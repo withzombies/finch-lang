@@ -1,0 +1,154 @@
+// The keyed hash functions have matching verification calls. `MacAlgorithm` lets a
+// caller supply an implementation to a generic helper.
+
+/// Computes the 32-byte RFC 2104 HMAC-SHA256 tag over `data` using `key` (any key length).
+pub func hmacSha256(key: [UInt8], data: [UInt8]) -> [UInt8] {
+    match HmacSha256().computeMac(key: key, data: data) {
+        case let .ok(tag) => tag
+        case .err(_) => []
+    }
+}
+
+/// Computes the 64-character lowercase hex HMAC-SHA256 tag over `data` using `key`.
+pub func hmacSha256Hex(key: [UInt8], data: [UInt8]) -> String {
+    encoding.encodeHex(hmacSha256(key: key, data: data))
+}
+
+/// Verifies an HMAC-SHA256 `expectedTag` in constant time.
+pub func verifyHmacSha256(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
+    HmacSha256().verifyMac(key: key, data: data, expectedTag: expectedTag)
+}
+
+/// Computes the 64-byte RFC 2104 HMAC-SHA512 tag over `data` using `key` (any key length).
+pub func hmacSha512(key: [UInt8], data: [UInt8]) -> [UInt8] {
+    match HmacSha512().computeMac(key: key, data: data) {
+        case let .ok(tag) => tag
+        case .err(_) => []
+    }
+}
+
+/// Computes the 128-character lowercase hex HMAC-SHA512 tag over `data` using `key`.
+pub func hmacSha512Hex(key: [UInt8], data: [UInt8]) -> String {
+    encoding.encodeHex(hmacSha512(key: key, data: data))
+}
+
+/// Verifies an HMAC-SHA512 `expectedTag` in constant time.
+pub func verifyHmacSha512(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
+    HmacSha512().verifyMac(key: key, data: data, expectedTag: expectedTag)
+}
+
+/// Computes the 32-byte keyed BLAKE3 MAC over `data` using a 32-byte `key`.
+pub func blake3Keyed(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
+    Blake3KeyedMac().computeMac(key: key, data: data)
+}
+
+/// Computes the 64-character lowercase hex keyed BLAKE3 MAC over `data` using a 32-byte `key`.
+pub func blake3KeyedHex(key: [UInt8], data: [UInt8]) -> Result<String, String> {
+    let tag = blake3Keyed(key: key, data: data)?
+    return .ok(encoding.encodeHex(tag))
+}
+
+/// Verifies a keyed BLAKE3 `expectedTag` in constant time.
+pub func verifyBlake3Keyed(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
+    Blake3KeyedMac().verifyMac(key: key, data: data, expectedTag: expectedTag)
+}
+
+/// RFC 2104 / RFC 4231 HMAC-SHA256 (32-byte authentication tag).
+pub struct HmacSha256: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl HmacSha256 {
+    /// Creates an `HmacSha256` MAC algorithm instance.
+    pub static func new() -> HmacSha256 {
+        HmacSha256(tag: 0)
+    }
+}
+
+/// RFC 2104 / RFC 4231 HMAC-SHA512 (64-byte authentication tag).
+pub struct HmacSha512: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl HmacSha512 {
+    /// Creates an `HmacSha512` MAC algorithm instance.
+    pub static func new() -> HmacSha512 {
+        HmacSha512(tag: 0)
+    }
+}
+
+/// Keyed BLAKE3 MAC requiring an exact 32-byte key (32-byte authentication tag).
+pub struct Blake3KeyedMac: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl Blake3KeyedMac {
+    /// Creates a `Blake3KeyedMac` MAC algorithm instance.
+    pub static func new() -> Blake3KeyedMac {
+        Blake3KeyedMac(tag: 0)
+    }
+}
+
+impl MacAlgorithm for HmacSha256 {
+    func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
+        decodeHmacWire(rt_hash_hmac(0, key, data))
+    }
+
+    func verifyMac(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
+        match self.computeMac(key: key, data: data) {
+            case let .ok(computed) => mem.constantTimeEq(computed, expectedTag)
+            case .err(_) => false
+        }
+    }
+}
+
+impl MacAlgorithm for HmacSha512 {
+    func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
+        decodeHmacWire(rt_hash_hmac(1, key, data))
+    }
+
+    func verifyMac(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
+        match self.computeMac(key: key, data: data) {
+            case let .ok(computed) => mem.constantTimeEq(computed, expectedTag)
+            case .err(_) => false
+        }
+    }
+}
+
+impl MacAlgorithm for Blake3KeyedMac {
+    func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
+        decodeHmacWire(rt_hash_hmac(2, key, data))
+    }
+
+    func verifyMac(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
+        match self.computeMac(key: key, data: data) {
+            case let .ok(computed) => mem.constantTimeEq(computed, expectedTag)
+            case .err(_) => false
+        }
+    }
+}
+
+// Private helpers
+
+func decodeAsciiLossy(_ bytes: [UInt8]) -> String {
+    // These diagnostic protocols use one question mark per non-ASCII byte.
+    strings.decodeLossy(bytes, as: .ascii).replacing("�", with: "?")
+}
+
+func decodeHmacWire(_ wire: [UInt8]) -> Result<[UInt8], String> {
+    if wire.isEmpty {
+        return .err("empty runtime response")
+    }
+    if wire[0] == UInt8(1) {
+        return .ok(wire.slice(1..<wire.count))
+    }
+    if wire.count < 2 {
+        return .err("malformed runtime error response")
+    }
+    let msgBytes = wire.slice(2..<wire.count)
+    let msg = decodeAsciiLossy(msgBytes)
+    if msg.isEmpty {
+        return .err("mac computation failed (code \(Int(wire[1])))")
+    }
+    return .err(msg)
+}

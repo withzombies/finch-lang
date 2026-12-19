@@ -1,0 +1,208 @@
+// SQL queries and parameter binding.
+
+struct SqliteUser: Equatable, Debug {
+    let id: Int
+    let name: String
+    let score: Float64
+    let active: Bool
+    let bio: String?
+}
+
+func decodeSqliteUser(_ row: sql.SqlRow) -> Result<SqliteUser, sql.SqlError> {
+    let id = row.int("id")?
+    let name = row.text("name")?
+    let score = row.float("score")?
+    let active = row.bool("active")?
+    let bio = row.optionalText("bio")?
+    return .ok(SqliteUser(id: id, name: name, score: score, active: active, bio: bio))
+}
+
+struct PortableCounterRepo<DB: sql.SqlExecutor> {
+    let db: DB
+}
+
+impl<DB: sql.SqlExecutor> PortableCounterRepo<DB> {
+    func increment(_ key: String, by delta: Int) -> Result<Int, sql.SqlError> {
+        sql.withTransaction(self.db, body: { tx in
+            let _ = tx.execute("UPDATE counters SET val = val + $1 WHERE k = $2", params: [.int(delta), .text(key)])?
+            return sql.queryOne(tx, "SELECT val FROM counters WHERE k = $1", params: [.text(key)], decodeRow: { r in r.int("val") })
+        })
+    }
+}
+
+@Test
+func sqliteOpenInMemoryAndBasicSelect() {
+    match SqliteDb.openInMemory() {
+        case let .ok(db) => {
+            let res = db.query("SELECT 1 + 2 AS total, 'finch' AS lang", params: [])
+            match res {
+                case let .ok(qr) => {
+                    #expect(qr.count() == 1)
+                    #expect(qr.columnNames() == ["total", "lang"])
+                    match qr.first() {
+                        case let .some(row) => {
+                            #expect(row.int("total") == .ok(3))
+                            #expect(row.text("lang") == .ok("finch"))
+                        }
+                        case nil => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqliteExecBatchCreatesSchemaAndSeedsData() {
+    match SqliteDb.openInMemory() {
+        case let .ok(db) => {
+            let ddl = "CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL); INSERT INTO items (name) VALUES ('a'); INSERT INTO items (name) VALUES ('b');"
+            let batch = db.execBatch(ddl)
+            match batch {
+                case let .ok(out) => {
+                    #expect(out.rowsAffected == 2)
+                    #expect(out.lastInsertId == .some(2))
+                }
+                case .err(_) => #expect(false)
+            }
+            let count = sql.queryOne(db, "SELECT COUNT(*) AS n FROM items", decodeRow: { r in r.int("n") })
+            #expect(count == .ok(2))
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqliteParameterizedAllValueTypesRoundtrip() {
+    match SqliteDb.openInMemory() {
+        case let .ok(db) => {
+            #expect(db.execBatch("CREATE TABLE samples (id INTEGER PRIMARY KEY, flag INTEGER, ratio REAL, label TEXT, raw BLOB, empty TEXT)").isOk)
+            let payload: [UInt8] = [0x00, 0x01, 0x7F, 0x80, 0xFE, 0xFF]
+            let ins = db.execute(
+                "INSERT INTO samples (id, flag, ratio, label, raw, empty) VALUES ($1, $2, $3, $4, $5, $6)",
+                params: [.int(42), .bool(true), .float(3.25), .text("caf\u{E9}"), .blob(payload), .nullValue]
+            )
+            match ins {
+                case let .ok(o) => {
+                    #expect(o.rowsAffected == 1)
+                    #expect(o.lastInsertId == .some(42))
+                }
+                case .err(_) => #expect(false)
+            }
+            match db.query("SELECT id, flag, ratio, label, raw, empty FROM samples WHERE id = $1", params: [.int(42)]) {
+                case let .ok(qr) => {
+                    match qr.first() {
+                        case let .some(row) => {
+                            #expect(row.int("id") == .ok(42))
+                            #expect(row.bool("flag") == .ok(true))
+                            #expect(row.float("ratio") == .ok(3.25))
+                            #expect(row.text("label") == .ok("caf\u{E9}"))
+                            #expect(row.blob("raw") == .ok(payload))
+                            #expect(row.isNull("empty") == .ok(true))
+                            #expect(row.optionalText("empty") == .ok(nil))
+                        }
+                        case nil => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqliteRepeatedDollarPlaceholdersAndPositionalQuestionMarks() {
+    match SqliteDb.openInMemory() {
+        case let .ok(db) => {
+            #expect(db.execBatch("CREATE TABLE nums (a INT, b INT); INSERT INTO nums VALUES (10, 10), (10, 20), (20, 20);").isOk)
+            let repeated = sql.queryAll(
+                db,
+                "SELECT a, b FROM nums WHERE a = $1 AND b = $1",
+                params: [.int(10)],
+                decodeRow: { r in r.int("a") }
+            )
+            #expect(repeated == .ok([10]))
+            let qmark = sql.queryAll(
+                db,
+                "SELECT b FROM nums WHERE a = ? AND b > ? ORDER BY b",
+                params: [.int(10), .int(15)],
+                decodeRow: { r in r.int("b") }
+            )
+            #expect(qmark == .ok([20]))
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqliteEmptyBlobAndEmptyStringPreserved() {
+    match SqliteDb.openInMemory() {
+        case let .ok(db) => {
+            #expect(db.execBatch("CREATE TABLE empties (s TEXT, b BLOB)").isOk)
+            let emptyBlob: [UInt8] = []
+            #expect(db.execute("INSERT INTO empties VALUES ($1, $2)", params: [.text(""), .blob(emptyBlob)]).isOk)
+            match db.query("SELECT s, b FROM empties", params: []) {
+                case let .ok(qr) => {
+                    match qr.first() {
+                        case let .some(row) => {
+                            #expect(row.text("s") == .ok(""))
+                            #expect(row.blob("b") == .ok(emptyBlob))
+                        }
+                        case nil => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqliteNegativeAndExtremeIntegers() {
+    match SqliteDb.openInMemory() {
+        case let .ok(db) => {
+            #expect(db.execBatch("CREATE TABLE ints (v INTEGER)").isOk)
+            let big = 9007199254740993
+            let neg = -9007199254740993
+            #expect(db.execute("INSERT INTO ints VALUES ($1)", params: [.int(big)]).isOk)
+            #expect(db.execute("INSERT INTO ints VALUES ($1)", params: [.int(neg)]).isOk)
+            let vals = sql.queryAll(db, "SELECT v FROM ints ORDER BY v ASC", decodeRow: { r in r.int("v") })
+            #expect(vals == .ok([neg, big]))
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqliteQueryAllOneAndOptionalTypedMapping() {
+    match SqliteDb.openInMemory() {
+        case let .ok(db) => {
+            #expect(db.execBatch("CREATE TABLE users (id INT PRIMARY KEY, name TEXT, score REAL, active INT, bio TEXT)").isOk)
+            #expect(db.execute("INSERT INTO users VALUES ($1, $2, $3, $4, $5)", params: [.int(1), .text("Ada"), .float(98.5), .bool(true), .text("math")]).isOk)
+            #expect(db.execute("INSERT INTO users VALUES ($1, $2, $3, $4, $5)", params: [.int(2), .text("Grace"), .float(99.0), .bool(false), .nullValue]).isOk)
+            let all = sql.queryAll(db, "SELECT id, name, score, active, bio FROM users ORDER BY id", decodeRow: decodeSqliteUser)
+            #expect(all == .ok([
+                SqliteUser(id: 1, name: "Ada", score: 98.5, active: true, bio: .some("math")),
+                SqliteUser(id: 2, name: "Grace", score: 99.0, active: false, bio: nil),
+            ]))
+            let one = sql.queryOne(db, "SELECT id, name, score, active, bio FROM users WHERE id = $1", params: [.int(2)], decodeRow: decodeSqliteUser)
+            #expect(one == .ok(SqliteUser(id: 2, name: "Grace", score: 99.0, active: false, bio: nil)))
+            let none = sql.queryOptional(db, "SELECT id, name, score, active, bio FROM users WHERE id = $1", params: [.int(99)], decodeRow: decodeSqliteUser)
+            #expect(none == .ok(nil))
+            let tooMany = sql.queryOne(db, "SELECT id, name, score, active, bio FROM users", decodeRow: decodeSqliteUser)
+            #expect(tooMany == .err(.unexpectedRowCount(2)))
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}

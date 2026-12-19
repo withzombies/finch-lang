@@ -1,0 +1,191 @@
+// A ring buffer supports operations at both ends. Choose whether a push on a full
+// buffer should fail or overwrite the oldest value.
+
+/// Fixed-capacity power-of-two circular ring buffer supporting O(1) index masking,
+/// double-ended push/pop/peek, overwriting push, and `Iterable` traversal.
+pub class RingBuffer<T> {
+    var slots: [T?]
+    var head: Int
+    var size: Int
+    let mask: Int
+}
+
+impl<T> RingBuffer<T> {
+    /// Returns the power-of-two slot capacity of the ring buffer.
+    pub func capacity() -> Int {
+        self.mask + 1
+    }
+
+    /// Returns the number of live elements currently stored.
+    pub func count() -> Int {
+        self.size
+    }
+
+    /// Returns `true` when the ring buffer contains no elements.
+    pub func isEmpty() -> Bool {
+        self.size == 0
+    }
+
+    /// Returns `true` when `count() == capacity()`.
+    pub func isFull() -> Bool {
+        self.size == (self.mask + 1)
+    }
+
+    /// Removes all elements from the ring buffer, resetting `head` and `size` to `0`.
+    pub func clear() {
+        var i = 0
+        while i < self.slots.count {
+            self.slots = self.slots.replacing(at: i, with: nil)
+            i += 1
+        }
+        self.head = 0
+        self.size = 0
+    }
+}
+
+/// Creates an empty `RingBuffer<T>` whose capacity is rounded up to a power of two (minimum `1`).
+pub func makeRingBuffer<T>(capacity minCapacity: Int) -> RingBuffer<T> {
+    let cap = roundUpPowerOfTwo(minCapacity)
+    var initial: [T?] = []
+    var i = 0
+    while i < cap {
+        initial = initial.appending(nil)
+        i += 1
+    }
+    return RingBuffer(slots: initial, head: 0, size: 0, mask: cap - 1)
+}
+
+/// Pushes `value` to the back of `ring` if space is available; returns `false` if full.
+pub func ringPushBack<T>(_ ring: RingBuffer<T>, _ value: T) -> Bool {
+    if ring.isFull() {
+        return false
+    }
+    let tail = (ring.head + ring.size) & ring.mask
+    ring.slots = ring.slots.replacing(at: tail, with: .some(value))
+    ring.size += 1
+    return true
+}
+
+/// Pushes `value` to the front of `ring` if space is available; returns `false` if full.
+pub func ringPushFront<T>(_ ring: RingBuffer<T>, _ value: T) -> Bool {
+    if ring.isFull() {
+        return false
+    }
+    let nextHead = (ring.head - 1) & ring.mask
+    ring.slots = ring.slots.replacing(at: nextHead, with: .some(value))
+    ring.head = nextHead
+    ring.size += 1
+    return true
+}
+
+/// Pushes `value` to the back of `ring`; if full, evicts and returns the oldest front element.
+pub func ringPushOverwriting<T>(_ ring: RingBuffer<T>, _ value: T) -> T? {
+    if !ring.isFull() {
+        let _ = ringPushBack(ring, value)
+        return nil
+    }
+    let evicted = ring.slots[ring.head]
+    ring.slots = ring.slots.replacing(at: ring.head, with: .some(value))
+    ring.head = (ring.head + 1) & ring.mask
+    return evicted
+}
+
+/// Removes and returns the front element of `ring`, or `nil` if empty.
+pub func ringPopFront<T>(_ ring: RingBuffer<T>) -> T? {
+    if ring.size == 0 {
+        return nil
+    }
+    let item = ring.slots[ring.head]
+    ring.slots = ring.slots.replacing(at: ring.head, with: nil)
+    ring.head = (ring.head + 1) & ring.mask
+    ring.size -= 1
+    return item
+}
+
+/// Removes and returns the back element of `ring`, or `nil` if empty.
+pub func ringPopBack<T>(_ ring: RingBuffer<T>) -> T? {
+    if ring.size == 0 {
+        return nil
+    }
+    let backIdx = (ring.head + ring.size - 1) & ring.mask
+    let item = ring.slots[backIdx]
+    ring.slots = ring.slots.replacing(at: backIdx, with: nil)
+    ring.size -= 1
+    return item
+}
+
+/// Returns the front element of `ring` without removing it, or `nil` if empty.
+pub func ringPeekFront<T>(_ ring: RingBuffer<T>) -> T? {
+    if ring.size == 0 {
+        return nil
+    }
+    return ring.slots[ring.head]
+}
+
+/// Returns the back element of `ring` without removing it, or `nil` if empty.
+pub func ringPeekBack<T>(_ ring: RingBuffer<T>) -> T? {
+    if ring.size == 0 {
+        return nil
+    }
+    let backIdx = (ring.head + ring.size - 1) & ring.mask
+    return ring.slots[backIdx]
+}
+
+/// Materializes all live elements of `ring` in front-to-back order.
+pub func ringToArray<T>(_ ring: RingBuffer<T>) -> [T] {
+    var out: [T] = []
+    var i = 0
+    while i < ring.size {
+        let slotIdx = (ring.head + i) & ring.mask
+        if let item = ring.slots[slotIdx] {
+            out = out.appending(item)
+        }
+        i += 1
+    }
+    return out
+}
+
+/// Task-local pull cursor iterating over a `RingBuffer<T>` snapshot in FIFO order.
+pub class RingBufferCursor<T> {
+    let items: [T]
+    var index: Int
+}
+
+impl<T> Cursor for RingBufferCursor<T> {
+    func next() -> T? {
+        if self.index >= self.items.count {
+            return nil
+        }
+        let value = self.items[self.index]
+        self.index += 1
+        return .some(value)
+    }
+}
+
+impl<T> Sequence for RingBuffer<T> {
+    func iter() -> RingBufferCursor<T> {
+        var snapshot: [T] = []
+        var i = 0
+        while i < self.size {
+            let slotIdx = (self.head + i) & self.mask
+            if let item = self.slots[slotIdx] {
+                snapshot = snapshot.appending(item)
+            }
+            i += 1
+        }
+        return RingBufferCursor(items: snapshot, index: 0)
+    }
+}
+
+// Private helpers
+
+func roundUpPowerOfTwo(_ n: Int) -> Int {
+    if n <= 1 {
+        return 1
+    }
+    var cap = 1
+    while cap < n {
+        cap = cap * 2
+    }
+    return cap
+}

@@ -1,0 +1,68 @@
+// Configure the endpoint, user, database and transport before connecting to MySQL.
+
+/// Connection settings for `MySqlConn` and `MySqlPool`.
+pub struct MySqlConfig {
+    pub let host: String
+    pub let port: Int
+    pub let user: String
+    pub let password: String
+    pub let database: String
+    pub let dialer: sql.WireDialer
+    pub let tls: sql.WireTlsPolicy
+}
+
+impl MySqlConfig {
+    /// Builds a direct-TCP plaintext MySQL configuration.
+    pub static func connect(
+        host: String,
+        port: Int,
+        user: String,
+        password: String,
+        database: String
+    ) -> MySqlConfig {
+        MySqlConfig(
+            host: host,
+            port: port,
+            user: user,
+            password: password,
+            database: database,
+            dialer: sql.WireDialer.tcp(),
+            tls: sql.WireTlsPolicy.disabled()
+        )
+    }
+
+    /// Returns a copy dialed through `dialer` (e.g. SOCKS5, HTTP CONNECT, or memory).
+    pub func withDialer(_ dialer: sql.WireDialer) -> MySqlConfig {
+        MySqlConfig(
+            host: self.host,
+            port: self.port,
+            user: self.user,
+            password: self.password,
+            database: self.database,
+            dialer: dialer,
+            tls: self.tls
+        )
+    }
+
+    /// Returns a copy using `tls` for mid-connection `CLIENT_SSL` STARTTLS negotiation.
+    pub func withTls(_ tls: sql.WireTlsPolicy) -> MySqlConfig {
+        MySqlConfig(
+            host: self.host,
+            port: self.port,
+            user: self.user,
+            password: self.password,
+            database: self.database,
+            dialer: self.dialer,
+            tls: tls
+        )
+    }
+
+    /// Pass the host without brackets. IPv6 needs brackets only in the
+    /// combined endpoint. A custom dialer can also accept opaque names.
+    pub func endpoint() -> String {
+        if case let .ok(pair) = io.HostPort.of(self.host, port: self.port) {
+            return pair.format()
+        }
+        return "\(self.host):\(self.port)"
+    }
+}

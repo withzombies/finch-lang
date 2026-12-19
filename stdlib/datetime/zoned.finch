@@ -1,0 +1,230 @@
+// A `Zoned` value keeps the instant and the zone together. Adding a calendar day can
+// cross an offset change.
+
+/// A timezone-aware instant pairing a physical `Instant` with its `TimeZone`, resolved
+/// local `CivilDateTime`, and active `UtcOffset`.
+pub struct Zoned: Equatable, Debug {
+    /// Physical UTC timeline instant.
+    pub let instant: Instant
+    /// Associated time zone.
+    pub let zone: TimeZone
+    /// Local wall-clock date and time in `zone`.
+    pub let civil: CivilDateTime
+    /// Active UTC offset at `instant` in `zone`.
+    pub let offset: UtcOffset
+}
+
+impl Zoned {
+    /// Returns the current wall-clock time in the host system's local time zone.
+    pub static func now() -> Zoned {
+        Instant.now().inZone(TimeZone.system())
+    }
+
+    /// Returns the current wall-clock time in `tz`.
+    pub static func nowIn(_ tz: TimeZone) -> Zoned {
+        Instant.now().inZone(tz)
+    }
+
+    /// Resolves a zoneless `CivilDateTime` in `tz` using `.compatible` disambiguation.
+    pub static func of(_ civil: CivilDateTime, in tz: TimeZone) -> Result<Zoned, DateTimeError> {
+        civil.inZone(tz, disambiguation: .compatible)
+    }
+
+    /// Resolves a zoneless `CivilDateTime` in `tz` using explicit `disambiguation`.
+    pub static func of(
+        _ civil: CivilDateTime,
+        in tz: TimeZone,
+        disambiguation: Disambiguation
+    ) -> Result<Zoned, DateTimeError> {
+        civil.inZone(tz, disambiguation: disambiguation)
+    }
+
+    /// Projects the same physical `instant` into another time zone `tz`.
+    pub func withZoneSameInstant(_ tz: TimeZone) -> Zoned {
+        self.instant.inZone(tz)
+    }
+
+    /// Re-interprets the same local `civil` wall-clock date/time in `tz` using `.compatible` disambiguation.
+    pub func withZoneSameCivil(_ tz: TimeZone) -> Result<Zoned, DateTimeError> {
+        self.civil.inZone(tz, disambiguation: .compatible)
+    }
+
+    /// Re-interprets the same local `civil` wall-clock date/time in another time zone `tz`.
+    pub func withZoneSameCivil(
+        _ tz: TimeZone,
+        disambiguation: Disambiguation
+    ) -> Result<Zoned, DateTimeError> {
+        self.civil.inZone(tz, disambiguation: disambiguation)
+    }
+
+    /// Adds a calendar + clock `Span` using `.constrain` overflow and `.compatible` disambiguation.
+    pub func addingSpan(_ span: Span) -> Result<Zoned, DateTimeError> {
+        self.addingSpan(span, overflow: .constrain, disambiguation: .compatible)
+    }
+
+    /// Adds a calendar + clock `Span` with explicit `overflow` and `.compatible` disambiguation.
+    pub func addingSpan(_ span: Span, overflow: OverflowMode) -> Result<Zoned, DateTimeError> {
+        self.addingSpan(span, overflow: overflow, disambiguation: .compatible)
+    }
+
+    /// Adds a calendar + clock `Span` with `.constrain` overflow and explicit `disambiguation`.
+    pub func addingSpan(
+        _ span: Span,
+        disambiguation: Disambiguation
+    ) -> Result<Zoned, DateTimeError> {
+        self.addingSpan(span, overflow: .constrain, disambiguation: disambiguation)
+    }
+
+    /// Adds a calendar + clock `Span` to this `Zoned` timestamp following Jiff/Temporal rules:
+    /// calendar units (`years`, `months`, `days`) are applied in local civil time and re-resolved
+    /// across DST transitions via `disambiguation`, then clock units (`hours`, `minutes`, `seconds`,
+    /// `nanoseconds`) are added to the physical `Instant`.
+    pub func addingSpan(
+        _ span: Span,
+        overflow: OverflowMode,
+        disambiguation: Disambiguation
+    ) -> Result<Zoned, DateTimeError> {
+        var baseInstant = self.instant
+        if span.years != 0 || span.months != 0 || span.days != 0 {
+            var newDate = self.civil.date
+            if span.years != 0 {
+                newDate = newDate.addingYears(span.years, overflow: overflow)?
+            }
+            if span.months != 0 {
+                newDate = newDate.addingMonths(span.months, overflow: overflow)?
+            }
+            if span.days != 0 {
+                newDate = newDate.addingDays(span.days)?
+            }
+            let shiftedCivil = CivilDateTime(date: newDate, time: self.civil.time)
+            let resolved = self.zone.resolveLocal(shiftedCivil, disambiguation: disambiguation)?
+            baseInstant = resolved.0
+        }
+        let clockDelta = spanClockToSecondsAndNanos(span)?
+        let withSecs = baseInstant.addSeconds(clockDelta.0)?
+        let finalInstant = withSecs.addNanos(clockDelta.1)?
+        return .ok(finalInstant.inZone(self.zone))
+    }
+
+    /// Formats this zoned timestamp as RFC 3339 (`"2026-12-17T10:16:47-05:00"`).
+    pub func toRfc3339() -> String {
+        "\(self.civil.formatIso())\(self.offset.formatIso())"
+    }
+
+    /// Formats this zoned timestamp as RFC 9557 IXDTF (`"2026-12-17T10:16:47-05:00[America/New_York]"`).
+    pub func toRfc9557() -> String {
+        "\(self.civil.formatIso())\(self.offset.formatIso())[\(self.zone.name())]"
+    }
+
+    /// Parses an RFC 9557 IXDTF timestamp (e.g. `"2026-12-17T10:16:47-05:00[America/New_York]"`),
+    /// verifying that the explicit numeric offset matches the annotated time zone at that instant.
+    pub static func parseRfc9557(_ text: String) -> Result<Zoned, DateTimeError> {
+        let raw = text.utf8.toArray()
+        var bracketStart = -1
+        var i = 0
+        while i < raw.count {
+            if Int(raw[i]) == 91 { // '['
+                bracketStart = i
+                break
+            }
+            i += 1
+        }
+        if bracketStart <= 0 {
+            return .err(.invalidFormat("missing RFC 9557 '[TimeZone]' annotation in '\(text)'"))
+        }
+        var bracketEnd = -1
+        var j = bracketStart + 1
+        while j < raw.count {
+            if Int(raw[j]) == 93 { // ']'
+                bracketEnd = j
+                break
+            }
+            j += 1
+        }
+        if bracketEnd <= bracketStart + 1 {
+            return .err(.invalidFormat("malformed RFC 9557 '[TimeZone]' annotation in '\(text)'"))
+        }
+        guard let rfc3339Part = text.slice(utf8: 0..<bracketStart) else {
+            return .err(.invalidFormat("invalid UTF-8 prefix in RFC 9557 string"))
+        }
+        var tzStart = bracketStart + 1
+        if Int(raw[tzStart]) == 33 { // optional RFC 9557 critical flag '!'
+            tzStart += 1
+        }
+        if tzStart >= bracketEnd {
+            return .err(.invalidFormat("empty time zone name in RFC 9557 annotation"))
+        }
+        guard let tzName = text.slice(utf8: tzStart..<bracketEnd) else {
+            return .err(.invalidFormat("invalid UTF-8 time zone annotation"))
+        }
+        // Validate any trailing RFC 9557 `[key=value]` suffix brackets
+        var tail = bracketEnd + 1
+        while tail < raw.count {
+            if Int(raw[tail]) != 91 {
+                return .err(.invalidFormat("unexpected trailing characters in RFC 9557 string '\(text)'"))
+            }
+            var nextEnd = tail + 1
+            while nextEnd < raw.count && Int(raw[nextEnd]) != 93 {
+                nextEnd += 1
+            }
+            if nextEnd >= raw.count || nextEnd == tail + 1 {
+                return .err(.invalidFormat("malformed trailing RFC 9557 bracket annotation"))
+            }
+            if Int(raw[tail + 1]) == 33 {
+                return .err(.invalidFormat("unsupported critical RFC 9557 extension annotation"))
+            }
+            tail = nextEnd + 1
+        }
+
+        let parts = parseRfc3339Parts(rfc3339Part)?
+        let parsedCivil = parts.0
+        let parsedOffset = parts.1
+        let localSecs = civilPartsToLocalEpochSeconds(parsedCivil)
+        guard let utcSecs = localSecs.checkedSubtract(parsedOffset.totalSeconds) else {
+            return .err(.outOfRange("RFC 9557 timestamp epoch overflow"))
+        }
+        let inst = Instant(epochSeconds: utcSecs, nanosecond: parsedCivil.time.nanosecond)
+
+        let tzRaw = tzName.utf8.toArray()
+        let firstTzByte = Int(tzRaw[0])
+        let tz: TimeZone = if tzName == "UTC" || tzName == "Z" {
+            TimeZone.utc()
+        } else if firstTzByte == 43 || firstTzByte == 45 {
+            TimeZone.fixed(UtcOffset.parse(tzName)?)
+        } else {
+            TimeZone.iana(tzName)?
+        }
+
+        let actualOffset = tz.offsetAt(inst)
+        if actualOffset != parsedOffset {
+            return .err(
+                .invalidFormat(
+                    "offset \(parsedOffset.formatIso()) does not match \(tz.name()) offset \(actualOffset.formatIso()) at \(inst.toRfc3339())"
+                )
+            )
+        }
+        return .ok(Zoned(instant: inst, zone: tz, civil: parsedCivil, offset: actualOffset))
+    }
+}
+
+impl Display for Zoned {
+    func description() -> String {
+        self.toRfc9557()
+    }
+}
+
+impl Encode for Zoned {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        self.toRfc9557().encode(to: encoder)
+    }
+}
+
+impl Decode for Zoned {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Zoned, DecodeError> {
+        let raw = decoder.string()?
+        return match Zoned.parseRfc9557(raw) {
+            case let .ok(z) => .ok(z)
+            case .err(_) => .err(.invalidValue("Zoned"))
+        }
+    }
+}

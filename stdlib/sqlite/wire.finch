@@ -1,0 +1,179 @@
+// Translate between Finch SQL values and the runtime’s byte representation for
+// statements and result rows.
+
+let SQL_TAG_NULL: UInt8 = 0
+
+let SQL_TAG_INT: UInt8 = 1
+
+let SQL_TAG_FLOAT: UInt8 = 2
+
+let SQL_TAG_TEXT: UInt8 = 3
+
+let SQL_TAG_BLOB: UInt8 = 4
+
+let SQLITE_OPEN_RW_CREATE: Int = 0
+
+let SQLITE_OPEN_READONLY_MODE: Int = 1
+
+let SQLITE_OPEN_MEMORY_MODE: Int = 2
+
+func classifySqliteError(_ code: Int, _ msg: String) -> sql.SqlError {
+    let lower = msg.lowercased()
+    if code == 19 || lower.contains("constraint") || lower.contains("unique") || lower.contains("foreign key") || lower.contains("not null") || lower.contains("check") {
+        return .constraint(msg)
+    }
+    if code == 23 {
+        return .auth(msg)
+    }
+    if code == 14 || code == 8 || code == 5 || code == 6 || code == 26 {
+        return .connection(msg)
+    }
+    if code == 1 || lower.contains("syntax") || lower.contains("no such") {
+        return .syntax(msg)
+    }
+    return .protocolError("sqlite(\(code)): \(msg)")
+}
+
+func decodeWireError(_ wire: [UInt8]) -> sql.SqlError {
+    if wire.count < 2 {
+        return .protocolError("truncated sqlite error wire")
+    }
+    let code = Int(wire[1])
+    let msgBytes = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
+    return classifySqliteError(code, String.fromUtf8Lossy(msgBytes))
+}
+
+func encodeParamsWire(_ params: [sql.SqlValue]) -> [UInt8] {
+    if params.isEmpty {
+        let empty: [UInt8] = []
+        return empty
+    }
+    let w = bytes.ByteWriter.empty()
+    w.writeU32BE(UInt32(params.count))
+    for param in params {
+        match param {
+            case .nullValue => {
+                w.writeU8(SQL_TAG_NULL)
+            }
+            case let .bool(b) => {
+                w.writeU8(SQL_TAG_INT)
+                w.writeI64BE(Int64(if b { 1 } else { 0 }))
+            }
+            case let .int(i) => {
+                w.writeU8(SQL_TAG_INT)
+                w.writeI64BE(Int64(i))
+            }
+            case let .float(f) => {
+                w.writeU8(SQL_TAG_FLOAT)
+                w.writeU64BE(bytes.float64ToBits(f))
+            }
+            case let .text(s) => {
+                w.writeU8(SQL_TAG_TEXT)
+                let raw = s.utf8.toArray()
+                w.writeU32BE(UInt32(raw.count))
+                w.writeBytes(raw)
+            }
+            case let .blob(b) => {
+                w.writeU8(SQL_TAG_BLOB)
+                w.writeU32BE(UInt32(b.count))
+                w.writeBytes(b)
+            }
+        }
+    }
+    return w.toBytes()
+}
+
+func mapPack<T>(_ res: Result<T, bytes.PackError>, _ msg: String) -> Result<T, sql.SqlError> {
+    res.mapError { _ in sql.SqlError.protocolError(msg) }
+}
+
+func readWireValue(_ r: bytes.ByteReader) -> Result<sql.SqlValue, sql.SqlError> {
+    let tag = mapPack(r.readU8(), "truncated sqlite value tag")?
+    if tag == SQL_TAG_NULL {
+        return .ok(.nullValue)
+    }
+    if tag == SQL_TAG_INT {
+        let i = mapPack(r.readI64BE(), "truncated sqlite int value")?
+        return .ok(.int(Int(i)))
+    }
+    if tag == SQL_TAG_FLOAT {
+        let bits = mapPack(r.readU64BE(), "truncated sqlite float value")?
+        return .ok(.float(bytes.float64FromBits(bits)))
+    }
+    if tag == SQL_TAG_TEXT {
+        let len = Int(mapPack(r.readU32BE(), "truncated sqlite text length")?)
+        let raw = mapPack(r.readExact(len), "truncated sqlite text payload")?
+        return .ok(.text(String.fromUtf8Lossy(raw)))
+    }
+    if tag == SQL_TAG_BLOB {
+        let len = Int(mapPack(r.readU32BE(), "truncated sqlite blob length")?)
+        let raw = mapPack(r.readExact(len), "truncated sqlite blob payload")?
+        return .ok(.blob(raw))
+    }
+    return .err(.protocolError("unknown sqlite value tag \(Int(tag))"))
+}
+
+func decodeQueryResultWire(_ wire: [UInt8]) -> Result<sql.QueryResult, sql.SqlError> {
+    if wire.isEmpty {
+        return .err(.protocolError("empty sqlite response wire"))
+    }
+    if wire[0] == 0 {
+        return .err(decodeWireError(wire))
+    }
+    if wire[0] != 1 {
+        return .err(.protocolError("invalid sqlite response status byte \(Int(wire[0]))"))
+    }
+    let r = bytes.ByteReader.fromBytes(wire)
+    let _ = r.readU8()
+    let changes = Int(mapPack(r.readI64BE(), "truncated sqlite changes")?)
+    let lastRowId = Int(mapPack(r.readI64BE(), "truncated sqlite last_insert_rowid")?)
+    let colCount = Int(mapPack(r.readU32BE(), "truncated sqlite column count")?)
+    var colNames: [String] = []
+    var cols: [sql.SqlColumn] = []
+    var c = 0
+    while c < colCount {
+        let nameLen = Int(mapPack(r.readU32BE(), "truncated sqlite column name length")?)
+        let nameBytes = mapPack(r.readExact(nameLen), "truncated sqlite column name")?
+        let name = String.fromUtf8Lossy(nameBytes)
+        colNames = colNames.appending(name)
+        cols = cols.appending(sql.SqlColumn(name: name, index: c))
+        c += 1
+    }
+    let rowCount = Int(mapPack(r.readU32BE(), "truncated sqlite row count")?)
+    var rows: [sql.SqlRow] = []
+    var rowIdx = 0
+    while rowIdx < rowCount {
+        var vals: [sql.SqlValue] = []
+        var colIdx = 0
+        while colIdx < colCount {
+            let cell = readWireValue(r)?
+            vals = vals.appending(cell)
+            colIdx += 1
+        }
+        rows = rows.appending(sql.SqlRow(columns: colNames, values: vals))
+        rowIdx += 1
+    }
+    let lastId: Int? = if lastRowId > 0 { .some(lastRowId) } else { nil }
+    return .ok(sql.QueryResult(columns: cols, rows: rows, rowsAffected: changes, lastInsertId: lastId))
+}
+
+func openRawSqlite(_ path: String, flags: Int) -> Result<Int, sql.SqlError> {
+    let wire = rt_sqlite_open(path, flags)
+    if wire.isEmpty {
+        return .err(.connection("sqlite open returned empty response"))
+    }
+    if wire[0] == 0 {
+        return .err(decodeWireError(wire))
+    }
+    if wire.count < 9 {
+        return .err(.protocolError("truncated sqlite open handle"))
+    }
+    let r = bytes.ByteReader.fromBytes(wire)
+    let _ = r.readU8()
+    let id = Int(mapPack(r.readI64BE(), "failed to decode sqlite db_id")?)
+    return .ok(id)
+}
+
+func closeRawSqlite(_ dbId: Int) {
+    let _ = rt_sqlite_close(dbId)
+}

@@ -1,0 +1,136 @@
+// Check buffering and framing across in-memory wire transports.
+
+@Test
+func sqlWireStreamMemoryPairBuffersAndEof() {
+    let pair = WireStream.memoryPair()
+    let client = pair.0
+    let server = pair.1
+    #expect(client.writeAll([1, 2, 3, 4, 5]).isOk)
+    #expect(client.writeText("line one\r\nline two\n").isOk)
+    #expect(server.readExact(2) == .ok([1, 2]))
+    #expect(server.readByte() == .ok(3))
+    #expect(server.readExact(2) == .ok([4, 5]))
+    #expect(server.readLine() == .ok("line one"))
+    #expect(server.readLine() == .ok("line two"))
+    client.close()
+    #expect(server.readExact(1) == .err(.closed))
+    #expect(client.writeAll([9]) == .err(.closed))
+}
+
+@Test
+func sqlMemoryPipeDeliversLastWriteBeforeEof() {
+    let drained = Atomic(0)
+    for _ in 0..<64 {
+        let pair = WireStream.memoryPair()
+        let reader = pair.0
+        let writer = pair.1
+        withScope { scope in
+            scope.spawn {
+                if reader.readExact(2) == .ok([1, 2]) &&
+                    reader.readExact(2) == .ok([3, 4]) &&
+                    reader.readExact(1) == .err(.closed) {
+                        _ = drained.add(1)
+                    }
+            }
+            #expect(writer.writeAll([1, 2, 3, 4]).isOk)
+            writer.close()
+        }
+    }
+    #expect(drained.read() == 64)
+}
+
+@Test
+func sqlWireStreamConcurrentReaderParksUntilData() {
+    let pair = WireStream.memoryPair()
+    let client = pair.0
+    let server = pair.1
+    let total = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            match server.readExact(6) {
+                case let .ok(b) => {
+                    var s = 0
+                    for x in b {
+                        s += Int(x)
+                    }
+                    _ = total.add(s)
+                }
+                case .err(_) => {}
+            }
+        }
+        tasks.yieldNow()
+        let _ = client.writeAll([1, 2])
+        tasks.yieldNow()
+        let _ = client.writeAll([3, 4, 5, 6])
+    }
+    #expect(total.read() == 21)
+}
+
+@Test
+func sqlWireStreamReadAheadSpansProtocolChanges() {
+    let pair = WireStream.memoryPair()
+    let client = pair.0
+    let server = pair.1
+    // One read contains the greeting, a transformed packet and a plain trailer.
+    let packet = xorBytes("abcde\r\n".utf8.toArray(), 0x5A)
+    let frame = "hi".utf8.toArray()
+        .appending(contentsOf: packet)
+        .appending(33)
+    #expect(client.writeAll(frame).isOk)
+    client.close()
+    #expect(server.readExact(2) == .ok("hi".utf8.toArray()))
+    #expect(server.bufferedCount() == 8)
+    let upgraded = server.withXorKey(0x5A)
+    #expect(upgraded.readBytes(maxBytes: 2) == .ok("ab".utf8.toArray()))
+    #expect(upgraded.readExact(1) == .ok("c".utf8.toArray()))
+    #expect(upgraded.readLine() == .ok("de"))
+    #expect(server.readByte() == .ok(33))
+    #expect(server.bufferedCount() == 0)
+}
+
+@Test
+func sqlWireStreamUpgradeSwapsTransformMidStream() {
+    let pair = WireStream.memoryPair()
+    let client = pair.0
+    let server = pair.1
+    #expect(client.writeText("SSL?").isOk)
+    #expect(server.readExact(4) == .ok("SSL?".utf8.toArray()))
+    let upgrader: any WireUpgrader & Send = XorWireUpgrader(key: 0x5A)
+    let secureClient = client.upgradeWith(upgrader, serverName: "db.local")
+    let secureServer = server.upgrade({ s in XorWireUpgrader(key: 0x5A).upgradeStream(s, serverName: "db.local") })
+    match (secureClient, secureServer) {
+        case let (.ok(c), .ok(s)) => {
+            #expect(c.writeText("secret").isOk)
+            #expect(s.readExact(6) == .ok("secret".utf8.toArray()))
+            #expect(server.bufferedCount() == 0)
+        }
+        case _ => #expect(false)
+    }
+    let policy = WireTlsPolicy.require(upgrader, serverName: "db.local")
+    #expect(policy.mode == .require)
+    #expect(WireTlsPolicy.disabled().mode == .disable)
+}
+
+@Test
+func sqlMemoryNetworkDialAcceptAndRefuse() {
+    let net = MemoryNetwork.create()
+    let listener = net.listen("db:5432")
+    let dialer = WireDialer.memory(net)
+    #expect(dialer.dial("other:1").isErr)
+    match dialer.dial("db:5432") {
+        case let .ok(conn) => {
+            #expect(conn.writeText("ping\n").isOk)
+            match listener.accept() {
+                case let .ok(srv) => #expect(srv.readLine() == .ok("ping"))
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+    listener.close()
+    match listener.accept() {
+        case .err(.closed) => {}
+        case _ => #expect(false)
+    }
+    #expect(dialer.dial("db:5432").isErr)
+}

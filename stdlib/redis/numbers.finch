@@ -1,0 +1,191 @@
+// RESP uses decimal text for numeric values. These conversions also handle special
+// floating-point spellings and validate UTF-8 replies.
+
+/// Formats a double the way RESP3 expects: `1.5`, `3`, `-0.25`, `1.25e20`, `inf`, `-inf`, `nan`.
+pub func formatDouble(_ value: Float64) -> String {
+    if value == 0.0 { return "0" }
+    let text = f"{value:.15g}"
+    // RESP3 omits the positive sign and leading zeros in an exponent.
+    if let scientific = strings.splitOnce(text, separator: "e") {
+        let exponent = strings.parseInt(scientific.1).unwrapOr(0)
+        return f"{scientific.0}e{exponent}"
+    }
+    return text
+}
+
+/// Parses RESP3 double text (`1.5`, `-2e3`, `inf`, `-inf`, `nan`).
+pub func parseDouble(_ text: String) -> Float64? {
+    let b = text.utf8.toArray()
+    return parseDoubleBytes(b, 0, b.count)
+}
+
+/// Decodes strict UTF-8 bytes into a `String` (rejects overlong forms, surrogates,
+/// truncated sequences and scalars above U+10FFFF).
+pub func utf8String(_ bytes: [UInt8]) -> String? {
+    String.fromUtf8(bytes)
+}
+
+/// Strict decimal integer parser (optional sign, ASCII digits, no overflow).
+pub func parseDecimal(_ text: String) -> Int? {
+    let b = text.utf8.toArray()
+    return parseIntBytes(b, 0, b.count)
+}
+
+// Private helpers
+
+func pow10Float(_ n: Int) -> Float64 {
+    var out: Float64 = 1.0
+    var i = 0
+    while i < n {
+        out = out * 10.0
+        i += 1
+    }
+    return out
+}
+
+func parseDoubleBytes(_ buf: [UInt8], _ start: Int, _ end: Int) -> Float64? {
+    let raw = asciiText(buf, start, end) ?? ""
+    let lower = raw.lowercased()
+    if lower == "inf" || lower == "+inf" {
+        return .some(1.0 / 0.0)
+    }
+    if lower == "-inf" {
+        return .some(-1.0 / 0.0)
+    }
+    if lower == "nan" || lower == "-nan" {
+        let inf: Float64 = 1.0 / 0.0
+        return .some(inf - inf)
+    }
+    var i = start
+    var negative = false
+    if i < end && (Int(buf[i]) == 45 || Int(buf[i]) == 43) {
+        negative = Int(buf[i]) == 45
+        i += 1
+    }
+    var mantissa = 0
+    var exp10 = 0
+    var significant = 0
+    var sawDigit = false
+    while i < end && isDigitByte(buf[i]) {
+        sawDigit = true
+        if significant < 18 {
+            mantissa = mantissa * 10 + (Int(buf[i]) - 48)
+            if mantissa > 0 {
+                significant += 1
+            }
+        } else {
+            exp10 += 1
+        }
+        i += 1
+    }
+    if i < end && Int(buf[i]) == 46 {
+        i += 1
+        while i < end && isDigitByte(buf[i]) {
+            sawDigit = true
+            if significant < 18 {
+                mantissa = mantissa * 10 + (Int(buf[i]) - 48)
+                exp10 -= 1
+                if mantissa > 0 {
+                    significant += 1
+                }
+            }
+            i += 1
+        }
+    }
+    if !sawDigit {
+        return nil
+    }
+    if i < end && (Int(buf[i]) == 101 || Int(buf[i]) == 69) {
+        i += 1
+        var expNegative = false
+        if i < end && (Int(buf[i]) == 45 || Int(buf[i]) == 43) {
+            expNegative = Int(buf[i]) == 45
+            i += 1
+        }
+        if i >= end {
+            return nil
+        }
+        var e = 0
+        while i < end && isDigitByte(buf[i]) {
+            if e < 10000 {
+                e = e * 10 + (Int(buf[i]) - 48)
+            }
+            i += 1
+        }
+        exp10 = if expNegative { exp10 - e } else { exp10 + e }
+    }
+    if i != end {
+        return nil
+    }
+    var value = Float64(mantissa)
+    if mantissa != 0 {
+        if exp10 > 0 {
+            if exp10 > 400 {
+                value = 1.0 / 0.0
+            } else {
+                value = value * pow10Float(exp10)
+            }
+        } else if exp10 < 0 {
+            if exp10 < -400 {
+                value = 0.0
+            } else if exp10 < -300 {
+                value = value / pow10Float(300)
+                value = value / pow10Float(-exp10 - 300)
+            } else {
+                value = value / pow10Float(-exp10)
+            }
+        }
+    }
+    if negative {
+        value = -value
+    }
+    return .some(value)
+}
+
+func isDigitByte(_ b: UInt8) -> Bool {
+    let c = Int(b)
+    return c >= 48 && c <= 57
+}
+
+func decodeUtf8(_ bytes: [UInt8], _ start: Int, _ end: Int) -> String? {
+    if start < 0 || end < start || end > bytes.count {
+        return nil
+    }
+    if start == 0 && end == bytes.count {
+        return String.fromUtf8(bytes)
+    }
+    return String.fromUtf8(bytes.slice(start..<end))
+}
+
+func asciiText(_ bytes: [UInt8], _ start: Int, _ end: Int) -> String? {
+    guard start >= 0 && start <= end && end <= bytes.count else { return nil }
+    return strings.decode(bytes.slice(start..<end), as: .ascii).ok()
+}
+
+func parseIntBytes(_ buf: [UInt8], _ start: Int, _ end: Int) -> Int? {
+    var i = start
+    var negative = false
+    if i < end && (Int(buf[i]) == 45 || Int(buf[i]) == 43) {
+        negative = Int(buf[i]) == 45
+        i += 1
+    }
+    if i >= end {
+        return nil
+    }
+    var acc = 0
+    while i < end {
+        let d = Int(buf[i]) - 48
+        if d < 0 || d > 9 {
+            return nil
+        }
+        if acc > 922337203685477580 || (acc == 922337203685477580 && d > 7) {
+            return nil
+        }
+        acc = acc * 10 + d
+        i += 1
+    }
+    if negative {
+        return .some(-acc)
+    }
+    return .some(acc)
+}

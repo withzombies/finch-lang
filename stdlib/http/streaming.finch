@@ -1,0 +1,176 @@
+// A streaming response exposes its head before the body has arrived. Returning early
+// from the consumer closes the body and ends the read.
+
+/// The status and headers arrive before the first body read.
+pub struct ResponseHead: Equatable, Debug {
+    pub let status: Int
+    pub let version: HttpVersion = .http1_1
+    pub let headers: Headers
+}
+
+/// A failure before the callback starts or the callback's own error.
+pub enum BodyError<E> {
+    case request(HttpError)
+    case consumer(E)
+}
+
+/// A task-local loan for one withResponseBody call. Only an empty
+/// successful read is EOF. The client closes the loan on every exit.
+pub class BodyReader {
+    let pull: (Int) -> Result<[UInt8], IOError>
+    var open: Bool = true
+}
+
+/// A transport returns the response without draining it. Only the
+/// client's callback has access to its reader.
+pub class ResponseStream {
+    pub let head: ResponseHead
+    let body: BodyReader
+    let socket: Socket?
+}
+
+impl ResponseStream {
+    /// Adapt a decoded, pull-based source owned by this response.
+    pub static func from<R: io.ByteReader>(_ head: ResponseHead, reader: R) -> ResponseStream {
+        let body = BodyReader(pull: { size in reader.read(size) })
+        return ResponseStream(head: head, body: body, socket: nil)
+    }
+
+    /// Stop reading the response and close its socket, if it has one. Any remaining
+    /// body bytes are discarded.
+    pub func close() {
+        self.body.open = false
+        if let socket = self.socket { socket.close() }
+    }
+}
+
+/// Streaming transports must return after reading the head, leaving
+/// the payload in a pull-based source. Retrying ends at this boundary.
+pub trait StreamingTransport: HttpTransport {
+    /// Return the response head as soon as it arrives. Let the caller pull the body
+    /// and handle subsequent read failures.
+    func openResponse(_ request: Request) -> Result<ResponseStream, HttpError>
+}
+
+impl io.ByteReader for BodyReader {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard self.open else { return .err(.closed) }
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        let pull = self.pull
+        return pull(maxBytes)
+    }
+}
+
+impl StreamingTransport for MockHttpTransport {
+    func openResponse(_ request: Request) -> Result<ResponseStream, HttpError> {
+        match self.nextOutcome(request) {
+            case let .respond(response) => .ok(mockStream(response))
+            case let .chunks(head, chunks) => .ok(ResponseStream.from(head, reader: MockChunks(chunks: chunks)))
+            case let .fail(error) => .err(error)
+        }
+    }
+}
+
+impl StreamingTransport for GreenHttp1Transport {
+    func openResponse(_ request: Request) -> Result<ResponseStream, HttpError> {
+        var next = request
+        var redirects = 0
+        while true {
+            let parsed = Url.parse(next.url)?
+            let socket = self.dialAuthority(parsed.authority())?
+            let started = http1StartExchange(next, parsed, socket)
+            if case .err(_) = started { socket.close() }
+            let stream = started?
+            let status = stream.head.status
+            let redirect = status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+            if next.followRedirects && redirects < self.maxRedirects && redirect {
+                if let location = stream.head.headers.get("location") {
+                    stream.close()
+                    let target = httpResolveRedirect(parsed, location)
+                    let destination = Url.parse(target)?
+                    var headers = next.headers.removing("host")
+                    if parsed.authority() != destination.authority() || parsed.scheme != destination.scheme {
+                        headers = headers.removing("authorization").removing("cookie")
+                    }
+                    if status == 303 {
+                        headers = headers.removing("content-length").removing("transfer-encoding")
+                        next = next.copy(method: .get, url: target, headers: headers, body: [])
+                    } else {
+                        next = next.copy(url: target, headers: headers)
+                    }
+                    redirects += 1
+                    continue
+                }
+            }
+            return .ok(stream)
+        }
+        return .err(.protocolError("missing redirected HTTP response"))
+    }
+}
+
+// Private helpers
+
+class MockChunks {
+    let chunks: [[UInt8]]
+    var index: Int = 0
+    var offset: Int = 0
+}
+
+impl io.ByteReader for MockChunks {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        while self.index < self.chunks.count {
+            let chunk = self.chunks[self.index]
+            let left = chunk.count - self.offset
+            if left > 0 {
+                let n = if maxBytes < left { maxBytes } else { left }
+                let start = self.offset
+                self.offset += n
+                return .ok(chunk.slice(start..<self.offset))
+            }
+            self.index += 1
+            self.offset = 0
+        }
+        return .ok([])
+    }
+}
+
+func mockStream(_ response: Response) -> ResponseStream {
+    let head = ResponseHead(status: response.status, version: response.version, headers: response.headers)
+    return ResponseStream.from(head, reader: MockChunks(chunks: [response.body]))
+}
+
+func http1OpenStream(
+    _ reader: HttpBufReader, socket: Socket, isHead: Bool
+) -> Result<ResponseStream, HttpError> {
+    let head = http1ReadHead(reader)?
+    let source = http1Body(reader, head, isHead: isHead)?
+    let encodings = head.headers.getAll("content-encoding")
+    let empty = isHead || head.status == 204 || head.status == 304
+    if !empty && encodings.count > 1 { return .err(.codec("multiple content encodings")) }
+    let encoding = if encodings.isEmpty || empty { "identity" } else { encodings[0].lowercased() }
+    if encoding == "gzip" {
+        let decoded = compress.gzipReader(source)
+        let body = BodyReader(pull: { n in decoded.read(n) })
+        return .ok(ResponseStream(head: head, body: body, socket: .some(socket)))
+    }
+    if encoding != "identity" { return .err(.codec("unsupported streamed content encoding \(encoding)")) }
+    let body = BodyReader(pull: { n in source.read(n) })
+    return .ok(ResponseStream(head: head, body: body, socket: .some(socket)))
+}
+
+func http1StartExchange(
+    _ request: Request, _ parsed: Url, _ socket: Socket
+) -> Result<ResponseStream, HttpError> {
+    let encoded = http1SerializeRequest(request, parsed)
+    if parsed.isTls() {
+        let secure = tls.TlsStream.upgradeClient(socket, serverName: parsed.serverIdentity())
+            .mapError { e in HttpError.transport(e.description()) }?
+        secure.writeAll(encoded).mapError { e in HttpError.transport(io.errorMessage(e)) }?
+        let reader = HttpBufReader.create({ n in secure.read(n) })
+        return http1OpenStream(reader, socket: socket, isHead: request.method == .head)
+    }
+    socket.writeBytes(encoded).mapError { e in HttpError.transport(io.errorMessage(e)) }?
+    let reader = HttpBufReader.create({ n in socket.read(maxBytes: n) })
+    return http1OpenStream(reader, socket: socket, isHead: request.method == .head)
+}

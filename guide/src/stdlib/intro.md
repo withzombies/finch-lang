@@ -11,6 +11,16 @@ Finch organizes its standard library into two parts so everyday code stays conci
 | **Prelude** | Always in scope (no `import` needed) | Five functions (`print`, `assert`, `precondition`, `scoped`, `withScope`), core traits (`Equatable`, `Hashable`, `Comparable`, `Display`, `Debug`, `Default`, `Iterable`, `Cursor`, `Drop`, `Send`, `Encode`, `Decode`, `Encoder`, `Decoder`, `RecordDecoder`), primitives, `String`, `Array`, `Dictionary`/`Map`, `Set`, `Optional`, `Result`, `Never`, `Field`, `Ordering`, `NormalizationForm`, `Range`/`ClosedRange`, and core handle/error types. |
 | **Standard Library Modules** | Explicit `import <module>` | [`tasks`](tasks.md), [`sync`](sync.md), [`streams`](streams.md), [`io`](io.md), [`time`](time.md), [`math`](primitives-and-math.md#checked-math--numeric-utilities-import-math), [`strings`](strings.md#integer-parsing-formatting--text-utilities-import-strings), [`collections`](collections.md#sequence-algorithms--additional-containers-import-collections), [`json`](codecs.md#json-module), [`codec`](codecs.md#round-trip--patch-helpers-import-codec), [`uri`](uri.md), [`cli`](cli.md), [`fmt`](fmt.md), [`term`](term.md), plus the full domain modules listed below. |
 
+### Reading the source
+
+In a Finch checkout, open `stdlib/README.md` for a map of the source.
+For example, `stdlib/http/http.finch` introduces the client,
+`request.finch` documents request options and `client_tests.finch` shows
+how a client behaves on success and failure. All three belong to `http`.
+The `///` comments above public declarations also appear in editor hovers.
+The `math`, `strings` and `collections` modules each have their own files in
+`stdlib/core/`.
+
 ### Standard Library Modules at a Glance
 
 ```finch

@@ -1,0 +1,169 @@
+// Escape a single path segment or encode an entire form query. Split form fields
+// before decoding their escapes so an escaped delimiter stays in its value.
+
+/// Percent-encodes raw `bytes` using RFC 3986 unreserved characters (`A-Za-z0-9-._~`).
+pub func percentEncodeBytes(_ bytes: [UInt8]) -> String {
+    PercentCodec.rfc3986().encode(bytes)
+}
+
+/// Percent-encodes the UTF-8 bytes of `text` using RFC 3986 unreserved rules.
+pub func percentEncode(_ text: String) -> String {
+    PercentCodec.rfc3986().encode(text.utf8.toArray())
+}
+
+/// Percent-encodes `text` as an RFC 3986 URL path segment (`pchar` rules; encodes `/`, `?`, `#`, `%`, spaces, and non-ASCII UTF-8).
+pub func percentEncodePathSegment(_ text: String) -> String {
+    encodePercent(text.utf8.toArray(), plusAsSpace: false, pathSegment: true)
+}
+
+/// Decodes a percent-encoded string into raw bytes, rejecting malformed `%XX` escapes.
+pub func percentDecode(_ text: String) -> Result<[UInt8], EncodingError> {
+    PercentCodec.rfc3986().decode(text)
+}
+
+/// Decodes a percent-encoded string into validated RFC 3629 UTF-8 bytes.
+pub func percentDecodeUtf8(_ text: String) -> Result<[UInt8], EncodingError> {
+    let raw = percentDecode(text)?
+    if !validateUtf8(raw) {
+        return .err(.invalidUtf8)
+    }
+    return .ok(raw)
+}
+
+/// Encodes key-value pairs as `application/x-www-form-urlencoded` (`key=value&...`).
+pub func encodeFormQuery(_ pairs: [(String, String)]) -> String {
+    let codec = PercentCodec.formUrlEncoded()
+    var segments: [String] = []
+    for pair in pairs {
+        let k = codec.encode(pair.0.utf8.toArray())
+        let v = codec.encode(pair.1.utf8.toArray())
+        segments = segments.appending("\(k)=\(v)")
+    }
+    return segments.join("&")
+}
+
+/// Decodes a form query into ordered UTF-8 key-value pairs, retaining duplicate keys.
+pub func decodeFormQuery(_ query: String) -> Result<[(String, String)], EncodingError> {
+    decodeForm(query) { bytes in String.fromUtf8(bytes) }
+}
+
+/// Returns the decoded bytes after validating every key and value as UTF-8.
+pub func decodeFormQueryBytes(_ query: String) -> Result<[([UInt8], [UInt8])], EncodingError> {
+    decodeForm(query) { bytes in
+        if validateUtf8(bytes) { return .some(bytes) }
+        return nil
+    }
+}
+
+/// RFC 3986 percent-encoding codec conforming to `ByteEncoding`.
+pub struct PercentCodec: Equatable, Debug {
+    /// When `true`, spaces (`0x20`) are encoded as `+` and decoded from `+`.
+    pub let plusAsSpace: Bool = false
+}
+
+impl PercentCodec {
+    /// Returns a standard RFC 3986 percent-encoding codec (`%20` for spaces).
+    pub static func rfc3986() -> PercentCodec {
+        PercentCodec(plusAsSpace: false)
+    }
+
+    /// Returns a `application/x-www-form-urlencoded` codec (`+` for spaces).
+    pub static func formUrlEncoded() -> PercentCodec {
+        PercentCodec(plusAsSpace: true)
+    }
+}
+
+impl ByteEncoding for PercentCodec {
+    func encode(_ bytes: [UInt8]) -> String {
+        encodePercent(bytes, plusAsSpace: self.plusAsSpace, pathSegment: false)
+    }
+
+    func decode(_ text: String) -> Result<[UInt8], EncodingError> {
+        let raw = text.utf8.toArray()
+        var out: [UInt8] = []
+        var idx = 0
+        while idx < raw.count {
+            let b = raw[idx]
+            let code = Int(b)
+            if self.plusAsSpace && code == 43 {
+                out = out.appending(UInt8(32))
+                idx += 1
+            } else if code == 37 {
+                if idx + 2 >= raw.count {
+                    return .err(.malformedEscape(idx))
+                }
+                guard let hi = hexNibble(raw[idx + 1]) else {
+                    return .err(.malformedEscape(idx))
+                }
+                guard let lo = hexNibble(raw[idx + 2]) else {
+                    return .err(.malformedEscape(idx))
+                }
+                out = out.appending(UInt8((hi << 4) | lo))
+                idx += 3
+            } else {
+                out = out.appending(b)
+                idx += 1
+            }
+        }
+        return .ok(out)
+    }
+}
+
+// Private helpers
+
+// Split on literal delimiters first so escaped ampersands and equals signs stay data.
+func decodeForm<T>(_ query: String, _ convert: ([UInt8]) -> T?) -> Result<[(T, T)], EncodingError> {
+    let codec = PercentCodec.formUrlEncoded()
+    var pairs: [(T, T)] = []
+    for part in query.split(separator: "&") {
+        if part.isEmpty {
+            continue
+        }
+        let fields = strings.splitOnce(part, separator: "=") ?? (part, "")
+        guard let key = convert(codec.decode(fields.0)?) else { return .err(.invalidUtf8) }
+        guard let value = convert(codec.decode(fields.1)?) else { return .err(.invalidUtf8) }
+        pairs = pairs.appending((key, value))
+    }
+    return .ok(pairs)
+}
+
+func isUnreservedByte(_ code: Int) -> Bool {
+    if code >= 65 && code <= 90 {
+        return true
+    }
+    if code >= 97 && code <= 122 {
+        return true
+    }
+    if code >= 48 && code <= 57 {
+        return true
+    }
+    // '-', '.', '_', '~'
+    return code == 45 || code == 46 || code == 95 || code == 126
+}
+
+func isPathSegmentDelimiter(_ code: Int) -> Bool {
+    // RFC 3986 pchar sub-delims + ':' + '@'
+    // ! $ & ' ( ) * + , ; = : @
+    return code == 33 || code == 36 || code == 38 || code == 39 ||
+        code == 40 || code == 41 || code == 42 || code == 43 ||
+        code == 44 || code == 59 || code == 61 || code == 58 ||
+        code == 64
+}
+
+func encodePercent(_ bytes: [UInt8], plusAsSpace: Bool, pathSegment: Bool) -> String {
+    let hex = "0123456789ABCDEF".utf8
+    var out: [UInt8] = []
+    for byte in bytes {
+        let code = Int(byte)
+        if plusAsSpace && code == 32 {
+            out = out.appending(43)
+        } else if isUnreservedByte(code) || (pathSegment && isPathSegmentDelimiter(code)) {
+            out = out.appending(byte)
+        } else {
+            out = out.appending(37)
+            out = out.appending(hex[code >> 4])
+            out = out.appending(hex[code & 0x0F])
+        }
+    }
+    return String.fromUtf8(out) ?? ""
+}

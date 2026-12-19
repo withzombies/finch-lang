@@ -1,0 +1,125 @@
+// Inspect the current process, its arguments, the environment and the executable
+// search path.
+
+/// Returns the normalized host OS family (`.macos`, `.linux`, `.windows`, or `.other`).
+pub func platform() -> PlatformOs {
+    queryHostInfo().0
+}
+
+/// Returns the OS process ID (PID) of the current Finch process.
+pub func currentPid() -> Int {
+    queryHostInfo().1
+}
+
+/// Returns the current working directory of this Finch process.
+pub func currentDir() -> String {
+    queryHostInfo().2
+}
+
+/// Looks up environment variable `key`, returning `nil` if unset.
+pub func envVar(_ key: String) -> String? {
+    let wire = rt_process_env_var(key)
+    if wire.count < 2 || wire[0] != UInt8(1) || wire[1] == UInt8(0) {
+        return nil
+    }
+    let valBytes: [UInt8] = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
+    return .some(String.fromUtf8Lossy(valBytes))
+}
+
+/// Returns a snapshot dictionary of all environment variables in the current process.
+pub func envMap() -> [String: String] {
+    let wire = rt_process_env_map()
+    var out: [String: String] = [:]
+    if wire.count < 5 || wire[0] != UInt8(1) {
+        return out
+    }
+    let r = bytes.ByteReader.fromBytes(wire)
+    let _ = r.skip(1)
+    let count = Int(r.readU32BE().unwrapOr(UInt32(0)))
+    var i = 0
+    while i < count {
+        let kb = r.readLengthPrefixedU32BE().unwrapOr([])
+        let vb = r.readLengthPrefixedU32BE().unwrapOr([])
+        out = out.inserting(String.fromUtf8Lossy(vb), forKey: String.fromUtf8Lossy(kb))
+        i += 1
+    }
+    return out
+}
+
+/// Returns the command-line arguments passed to the current Finch process.
+pub func args() -> [String] {
+    let wire = rt_process_args()
+    var out: [String] = []
+    if wire.count < 5 || wire[0] != UInt8(1) {
+        return out
+    }
+    let r = bytes.ByteReader.fromBytes(wire)
+    let _ = r.skip(1)
+    let count = Int(r.readU32BE().unwrapOr(UInt32(0)))
+    var i = 0
+    while i < count {
+        let ab = r.readLengthPrefixedU32BE().unwrapOr([])
+        out = out.appending(String.fromUtf8Lossy(ab))
+        i += 1
+    }
+    return out
+}
+
+/// Searches `PATH` (and `PATHEXT` on Windows) for an executable named `binary`.
+pub func which(_ binary: String) -> String? {
+    let wire = rt_process_which(binary)
+    if wire.count < 2 || wire[0] != UInt8(1) || wire[1] == UInt8(0) {
+        return nil
+    }
+    let pathBytes: [UInt8] = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
+    return .some(String.fromUtf8Lossy(pathBytes))
+}
+
+/// Host operating system family normalized for cross-platform shell and path logic.
+pub enum PlatformOs: Equatable, Hashable, Debug {
+    /// Apple macOS (`macos`).
+    case macos
+    /// Linux (`linux`).
+    case linux
+    /// Microsoft Windows (`windows`).
+    case windows
+    /// Any other OS identifier reported by the runtime.
+    case other(String)
+}
+
+impl Display for PlatformOs {
+    func description() -> String {
+        match self {
+            case .macos => "macos"
+            case .linux => "linux"
+            case .windows => "windows"
+            case let .other(name) => name
+        }
+    }
+}
+
+// Private helpers
+
+func queryHostInfo() -> (PlatformOs, Int, String) {
+    let wire = rt_process_host_info()
+    if wire.isEmpty || wire[0] != UInt8(1) {
+        return (.other("unknown"), 0, "")
+    }
+    let r = bytes.ByteReader.fromBytes(wire)
+    let _ = r.skip(1)
+    let osRaw = r.readLengthPrefixedU32BE().unwrapOr([])
+    let osName = String.fromUtf8Lossy(osRaw)
+    let pid = Int(r.readU32BE().unwrapOr(UInt32(0)))
+    let cwdRaw = r.readLengthPrefixedU32BE().unwrapOr([])
+    let cwd = String.fromUtf8Lossy(cwdRaw)
+    let os: PlatformOs = if osName == "macos" {
+        .macos
+    } else if osName == "linux" {
+        .linux
+    } else if osName == "windows" {
+        .windows
+    } else {
+        .other(osName)
+    }
+    return (os, pid, cwd)
+}

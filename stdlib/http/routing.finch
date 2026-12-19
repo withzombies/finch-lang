@@ -1,0 +1,294 @@
+// Start with `Router.builder()`, add routes, then call `build()` to check the
+// patterns before serving requests.
+
+/// `Send`-safe request handler contract for concurrent green-thread HTTP/1.1 servers.
+pub trait HttpHandler: Send {
+    /// Handles one parsed HTTP/1.1 `Request` and returns the `Response` to transmit.
+    func handle(_ request: Request) -> Response
+}
+
+/// The original request and the decoded parameters of one matched route.
+pub struct RoutedRequest {
+    pub let request: Request
+    let parameters: [(String, String)]
+}
+
+impl RoutedRequest {
+    /// Look up a decoded capture by its name. A parameter absent from the matched
+    /// pattern returns `nil`.
+    pub func pathParam(_ name: String) -> String? {
+        for pair in self.parameters {
+            if pair.0 == name { return .some(pair.1) }
+        }
+        return nil
+    }
+}
+
+/// A list of routes under construction. Keep the builder returned by each call, then
+/// use `build()` to validate the complete set.
+pub struct RouterBuilder {
+    let entries: [RouteSpec]
+}
+
+impl RouterBuilder {
+    /// Add a handler for this method and path pattern. Its captures must be safe to
+    /// share across requests.
+    pub func route(_ method: Method, _ pattern: String, handler: (RoutedRequest) -> Response) -> RouterBuilder {
+        let action = RouteAction(invoke: handler)
+        let entry = RouteSpec(method: method, pattern: pattern, action: action)
+        return RouterBuilder(entries: self.entries.appending(entry))
+    }
+
+    /// Handle GET requests whose path matches `pattern`.
+    pub func get(_ pattern: String, handler: (RoutedRequest) -> Response) -> RouterBuilder {
+        self.route(.get, pattern, handler: handler)
+    }
+
+    /// Handle POST requests whose path matches `pattern`.
+    pub func post(_ pattern: String, handler: (RoutedRequest) -> Response) -> RouterBuilder {
+        self.route(.post, pattern, handler: handler)
+    }
+
+    /// Handle PUT requests whose path matches `pattern`.
+    pub func put(_ pattern: String, handler: (RoutedRequest) -> Response) -> RouterBuilder {
+        self.route(.put, pattern, handler: handler)
+    }
+
+    /// Handle PATCH requests whose path matches `pattern`.
+    pub func patch(_ pattern: String, handler: (RoutedRequest) -> Response) -> RouterBuilder {
+        self.route(.patch, pattern, handler: handler)
+    }
+
+    /// Handle DELETE requests whose path matches `pattern`.
+    pub func delete(_ pattern: String, handler: (RoutedRequest) -> Response) -> RouterBuilder {
+        self.route(.delete, pattern, handler: handler)
+    }
+
+    /// Handle HEAD requests for this pattern. The server writes only the response
+    /// headers.
+    pub func head(_ pattern: String, handler: (RoutedRequest) -> Response) -> RouterBuilder {
+        self.route(.head, pattern, handler: handler)
+    }
+
+    /// Handle OPTIONS requests whose path matches `pattern`.
+    pub func options(_ pattern: String, handler: (RoutedRequest) -> Response) -> RouterBuilder {
+        self.route(.options, pattern, handler: handler)
+    }
+
+    /// Compile every pattern before a server binds. A malformed pattern
+    /// reports itself twice. A collision reports both source spellings.
+    pub func build() -> Result<Router, HttpError> {
+        var routes: [Route] = []
+        for entry in self.entries {
+            guard let segments = compilePattern(entry.pattern) else {
+                return .err(.invalidRoute(entry.pattern, entry.pattern))
+            }
+            for old in routes {
+                if old.spec.method == entry.method && sameShape(old.segments, segments) {
+                    return .err(.invalidRoute(old.spec.pattern, entry.pattern))
+                }
+            }
+            routes = routes.appending(Route(spec: entry, segments: segments))
+        }
+        return .ok(Router(routes: routes))
+    }
+}
+
+/// Immutable route table. The same handle method is used by local tests
+/// and concurrent servers. Method selection follows path specificity.
+pub struct Router {
+    let routes: [Route]
+}
+
+impl Router {
+    /// Start an empty route list. Keep the builder returned by each registration.
+    pub static func builder() -> RouterBuilder { RouterBuilder(entries: []) }
+}
+
+impl HttpHandler for Router {
+    func handle(_ request: Request) -> Response {
+        guard let parts = requestSegments(request.url) else { return Response.statusOnly(400) }
+        var best: [PathSegment] = []
+        var selected: RouteAction? = nil
+        var parameters: [(String, String)] = []
+        var allowed: [String] = []
+        for route in self.routes {
+            if let captures = route.matchParameters(parts) {
+                if allowed.isEmpty || preferRoute(route.segments, best) {
+                    allowed = []
+                    selected = nil
+                    best = route.segments
+                }
+                if sameShape(best, route.segments) {
+                    allowed = allowed.appending(route.spec.method.asString())
+                    if route.spec.method == request.method {
+                        selected = .some(route.spec.action)
+                        parameters = captures
+                    }
+                }
+            }
+        }
+        if allowed.isEmpty { return Response.statusOnly(404) }
+        guard let action = selected else {
+            return Response.statusOnly(405).withHeader("Allow", allowed.join(", "))
+        }
+        let run = action.invoke
+        return run(RoutedRequest(request: request, parameters: parameters))
+    }
+}
+
+// Private helpers
+
+// The compiler checks the environment of this immutable callback at
+// construction, including when it arrives through a forwarding helper.
+struct RouteAction {
+    let invoke: (RoutedRequest) -> Response
+}
+
+struct RouteSpec {
+    let method: Method
+    let pattern: String
+    let action: RouteAction
+}
+
+enum PathSegment {
+    case literal(String)
+    case parameter(String)
+}
+
+struct Route {
+    let spec: RouteSpec
+    let segments: [PathSegment]
+}
+
+/// Split raw bytes first. An encoded slash belongs to one segment.
+/// Preserve empty and trailing segments so "/a", "/a/" and "/a//"
+/// stay distinct.
+func rawSegments(_ path: String) -> [String]? {
+    let bytes = path.utf8.toArray()
+    if bytes.isEmpty || bytes[0] != UInt8(47) { return nil }
+    var result: [String] = []
+    var start = 1
+    var i = start
+    while i <= bytes.count {
+        if i == bytes.count || bytes[i] == UInt8(47) {
+            guard let value = path.slice(utf8: start..<i) else { return nil }
+            result = result.appending(value)
+            start = i + 1
+        }
+        i += 1
+    }
+    return .some(result)
+}
+
+func decodeSegment(_ segment: String) -> String? {
+    guard case let .ok(bytes) = encoding.percentDecode(segment) else { return nil }
+    return String.fromUtf8(bytes)
+}
+
+func parameterName(_ token: String) -> String? {
+    if !token.hasPrefix("{") || !token.hasSuffix("}") || token.utf8.count < 3 { return nil }
+    guard let name = token.slice(utf8: 1..<(token.utf8.count - 1)) else { return nil }
+    var first = true
+    for value in name.utf8 {
+        let c = Int(value)
+        if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+                || (!first && c >= 48 && c <= 57)) { return nil }
+        first = false
+    }
+    return .some(name)
+}
+
+func compilePattern(_ pattern: String) -> [PathSegment]? {
+    if pattern.contains("?") || pattern.contains("#") { return nil }
+    guard let raw = rawSegments(pattern) else { return nil }
+    var result: [PathSegment] = []
+    var names: [String] = []
+    for part in raw {
+        if part.contains("{") || part.contains("}") {
+            guard let name = parameterName(part) else { return nil }
+            if names.contains(name) { return nil }
+            names = names.appending(name)
+            result = result.appending(.parameter(name))
+        } else {
+            guard let text = decodeSegment(part) else { return nil }
+            result = result.appending(.literal(text))
+        }
+    }
+    return .some(result)
+}
+
+func sameShape(_ a: [PathSegment], _ b: [PathSegment]) -> Bool {
+    if a.count != b.count { return false }
+    var i = 0
+    while i < a.count {
+        match a[i] {
+            case let .literal(x) => {
+                guard case let .literal(y) = b[i] else { return false }
+                if x != y { return false }
+            }
+            case .parameter(_) => {
+                guard case .parameter(_) = b[i] else { return false }
+            }
+        }
+        i += 1
+    }
+    return true
+}
+
+/// Among matching shapes, a literal wins at the first differing position.
+func preferRoute(_ candidate: [PathSegment], _ current: [PathSegment]) -> Bool {
+    var i = 0
+    while i < candidate.count {
+        match candidate[i] {
+            case .literal(_) => {
+                if case .parameter(_) = current[i] { return true }
+            }
+            case .parameter(_) => {
+                if case .literal(_) = current[i] { return false }
+            }
+        }
+        i += 1
+    }
+    return false
+}
+
+func requestSegments(_ target: String) -> [String]? {
+    var path = target
+    if !target.hasPrefix("/") {
+        guard case let .ok(url) = Url.parse(target) else { return nil }
+        path = url.path
+    } else if let query = target.byteOffset(of: "?") {
+        path = target.slice(utf8: 0..<query) ?? ""
+    }
+    if path.contains("#") { return nil }
+    guard let raw = rawSegments(path) else { return nil }
+    var parts: [String] = []
+    for text in raw {
+        guard let decoded = decodeSegment(text) else { return nil }
+        parts = parts.appending(decoded)
+    }
+    return .some(parts)
+}
+
+impl Route {
+    func matchParameters(_ path: [String]) -> [(String, String)]? {
+        if path.count != self.segments.count { return nil }
+        var params: [(String, String)] = []
+        var i = 0
+        while i < path.count {
+            let part = path[i]
+            match self.segments[i] {
+                case let .literal(expected) => {
+                    if expected != part { return nil }
+                }
+                case let .parameter(name) => {
+                    if part.isEmpty { return nil }
+                    params = params.appending((name, part))
+                }
+            }
+            i += 1
+        }
+        return .some(params)
+    }
+}

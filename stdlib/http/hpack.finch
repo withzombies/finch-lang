@@ -1,0 +1,422 @@
+// Reuse an `HpackDecoder` across header blocks on a connection so dynamic table
+// references resolve in the order received.
+
+/// Encodes header fields using the HPACK static table (no dynamic indexing, no Huffman).
+pub func hpackEncode(_ fields: [HeaderField]) -> [UInt8] {
+    var out: [UInt8] = []
+    for field in fields {
+        let name = field.name.lowercased()
+        let value = field.value
+        let (idx, exact) = hpStaticFind(name, value)
+        if exact {
+            out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 7, flags: 128))
+        } else if idx > 0 {
+            out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 4, flags: 0))
+            out = out.appending(contentsOf: hpEncodeString(value))
+        } else {
+            out = out.appending(UInt8(0))
+            out = out.appending(contentsOf: hpEncodeString(name))
+            out = out.appending(contentsOf: hpEncodeString(value))
+        }
+    }
+    return out
+}
+
+/// Stateful HPACK decoder maintaining an RFC 7541 dynamic header table.
+pub class HpackDecoder {
+    var entries: [HeaderField]
+    var currentSize: Int
+    var maxSize: Int
+    var protocolMaxSize: Int
+}
+
+impl HpackDecoder {
+    /// Creates an HPACK decoder with the default RFC 7541 maximum dynamic table size (4096).
+    pub static func new() -> HpackDecoder {
+        let empty: [HeaderField] = []
+        return HpackDecoder(entries: empty, currentSize: 0, maxSize: 4096, protocolMaxSize: 4096)
+    }
+
+    /// Creates an HPACK decoder with an explicit maximum dynamic table size.
+    pub static func withMaxTableSize(_ maxTableSize: Int) -> HpackDecoder {
+        let clamped = if maxTableSize < 0 { 0 } else { maxTableSize }
+        let empty: [HeaderField] = []
+        return HpackDecoder(
+            entries: empty,
+            currentSize: 0,
+            maxSize: clamped,
+            protocolMaxSize: clamped,
+        )
+    }
+
+    /// Updates the protocol-level maximum dynamic table size (e.g. from SETTINGS).
+    pub func setMaxTableSize(_ maxTableSize: Int) {
+        let clamped = if maxTableSize < 0 { 0 } else { maxTableSize }
+        self.protocolMaxSize = clamped
+        if self.maxSize > clamped {
+            self.maxSize = clamped
+            self.evictToFit(0)
+        }
+    }
+
+    /// Current RFC 7541 accounted byte size of the dynamic table.
+    pub func dynamicTableSize() -> Int {
+        return self.currentSize
+    }
+
+    /// Current number of entries in the dynamic table.
+    pub func dynamicTableCount() -> Int {
+        return self.entries.count
+    }
+
+    /// Decodes an HPACK header block fragment, updating this decoder's dynamic table.
+    pub func decode(_ block: [UInt8]) -> Result<[HeaderField], HttpError> {
+        var out: [HeaderField] = []
+        var pos = 0
+        var allowSizeUpdate = true
+        while pos < block.count {
+            let b = Int(block[pos])
+            if (b & 128) != 0 {
+                // Indexed Header Field (1xxxxxxx, 7-bit prefix)
+                allowSizeUpdate = false
+                let (idx, nextPos) = hpackDecodeInt(block, offset: pos, prefixBits: 7)?
+                let entry = self.lookupIndex(idx)?
+                out = out.appending(entry)
+                pos = nextPos
+            } else if (b & 192) == 64 {
+                // Literal Header Field with Incremental Indexing (01xxxxxx, 6-bit prefix)
+                allowSizeUpdate = false
+                let (idx, p1) = hpackDecodeInt(block, offset: pos, prefixBits: 6)?
+                let (name, p2) = if idx == 0 {
+                    hpDecodeString(block, offset: p1)?
+                } else {
+                    ((self.lookupIndex(idx)?).name, p1)
+                }
+                let (value, p3) = hpDecodeString(block, offset: p2)?
+                let field = HeaderField(name: name, value: value)
+                self.insertDynamic(field)
+                out = out.appending(field)
+                pos = p3
+            } else if (b & 224) == 32 {
+                // Dynamic Table Size Update (001xxxxx, 5-bit prefix)
+                if !allowSizeUpdate {
+                    return .err(.protocolError("HPACK dynamic table size update must precede header fields"))
+                }
+                let (newSize, nextPos) = hpackDecodeInt(block, offset: pos, prefixBits: 5)?
+                if newSize > self.protocolMaxSize {
+                    return .err(.protocolError("HPACK dynamic table size update exceeds protocol max"))
+                }
+                self.maxSize = newSize
+                self.evictToFit(0)
+                pos = nextPos
+            } else {
+                // Literal Header Field without Indexing (0000xxxx) or Never Indexed (0001xxxx)
+                allowSizeUpdate = false
+                let (idx, p1) = hpackDecodeInt(block, offset: pos, prefixBits: 4)?
+                let (name, p2) = if idx == 0 {
+                    hpDecodeString(block, offset: p1)?
+                } else {
+                    ((self.lookupIndex(idx)?).name, p1)
+                }
+                let (value, p3) = hpDecodeString(block, offset: p2)?
+                out = out.appending(HeaderField(name: name, value: value))
+                pos = p3
+            }
+        }
+        return .ok(out)
+    }
+
+    func evictToFit(_ needed: Int) {
+        while self.currentSize + needed > self.maxSize && !self.entries.isEmpty {
+            let lastIdx = self.entries.count - 1
+            let removed = self.entries[lastIdx]
+            self.currentSize -= hpEntrySize(removed)
+            self.entries = self.entries.slice(0..<lastIdx)
+        }
+    }
+
+    func insertDynamic(_ field: HeaderField) {
+        let entrySize = hpEntrySize(field)
+        if entrySize > self.maxSize {
+            let empty: [HeaderField] = []
+            self.entries = empty
+            self.currentSize = 0
+            return
+        }
+        self.evictToFit(entrySize)
+        var next: [HeaderField] = [field]
+        next = next.appending(contentsOf: self.entries)
+        self.entries = next
+        self.currentSize += entrySize
+    }
+
+    func lookupIndex(_ index: Int) -> Result<HeaderField, HttpError> {
+        if index <= 0 {
+            return .err(.protocolError("HPACK index must be >= 1"))
+        }
+        if index <= 61 {
+            guard let entry = hpStaticEntry(index) else {
+                return .err(.protocolError("HPACK static index out of bounds"))
+            }
+            return .ok(entry)
+        }
+        let dynIdx = index - 62
+        if dynIdx >= self.entries.count {
+            return .err(.protocolError("HPACK dynamic index out of bounds"))
+        }
+        return .ok(self.entries[dynIdx])
+    }
+}
+
+/// Stateless convenience HPACK decoder using a fresh decoder instance.
+pub func hpackDecode(_ block: [UInt8]) -> Result<[HeaderField], HttpError> {
+    let decoder = HpackDecoder.new()
+    return decoder.decode(block)
+}
+
+/// Encodes a non-negative integer using HPACK's N-bit prefix representation (RFC 7541 §5.1).
+pub func hpackEncodeInt(_ value: Int, prefixBits: Int, flags: Int) -> [UInt8] {
+    let maxPrefix = (1 << prefixBits) - 1
+    let hiFlags = flags & (255 - maxPrefix)
+    if value < maxPrefix {
+        return [UInt8(hiFlags | value)]
+    }
+    var out: [UInt8] = [UInt8(hiFlags | maxPrefix)]
+    var rem = value - maxPrefix
+    while rem >= 128 {
+        out = out.appending(UInt8((rem & 127) | 128))
+        rem = rem >> 7
+    }
+    out = out.appending(UInt8(rem))
+    return out
+}
+
+/// Decodes an HPACK N-bit prefixed integer starting at `offset`, returning `(value, nextOffset)`.
+pub func hpackDecodeInt(
+    _ bytes: [UInt8],
+    offset: Int,
+    prefixBits: Int,
+) -> Result<(Int, Int), HttpError> {
+    if prefixBits < 1 || prefixBits > 8 {
+        return .err(.protocolError("HPACK prefix bits must be in 1..=8"))
+    }
+    if offset < 0 || offset >= bytes.count {
+        return .err(.protocolError("truncated HPACK integer"))
+    }
+    let maxPrefix = (1 << prefixBits) - 1
+    var value = Int(bytes[offset]) & maxPrefix
+    var pos = offset + 1
+    if value < maxPrefix {
+        return .ok((value, pos))
+    }
+    var shift = 0
+    while pos < bytes.count {
+        let b = Int(bytes[pos])
+        pos += 1
+        if shift > 56 {
+            return .err(.protocolError("HPACK integer overflow"))
+        }
+        let chunk = (b & 127) << shift
+        if value > 4611686018427387903 - chunk {
+            return .err(.protocolError("HPACK integer overflow"))
+        }
+        value += chunk
+        shift += 7
+        if (b & 128) == 0 {
+            return .ok((value, pos))
+        }
+    }
+    return .err(.protocolError("truncated HPACK multi-byte integer"))
+}
+
+// Private helpers
+
+func hpBytesToString(_ bytes: [UInt8]) -> Result<String, HttpError> {
+    strings.decode(bytes, as: .ascii).mapError { _ in
+        HttpError.protocolError("non-ASCII byte in header field string")
+    }
+}
+
+/// Decodes an RFC 7541 Appendix B canonical Huffman-encoded byte slice.
+func hpDecodeHuffman(_ data: [UInt8]) -> Result<[UInt8], HttpError> {
+    let firsts: [Int] = [
+        0, 0, 0, 0, 0, 0, 20, 92, 248, 0, 1016, 2042, 4090, 8184, 16380, 32764,
+        0, 0, 0, 524272, 1048550, 2097116, 4194258, 8388568, 16777194, 33554412,
+        67108832, 134217694, 268435426, 0, 1073741820,
+    ]
+    let counts: [Int] = [
+        0, 0, 0, 0, 0, 10, 26, 32, 6, 0, 5, 3, 2, 6, 2, 3,
+        0, 0, 0, 3, 8, 13, 26, 29, 12, 4, 15, 19, 29, 0, 3,
+    ]
+    let offsets: [Int] = [
+        0, 0, 0, 0, 0, 0, 10, 36, 68, 0, 74, 79, 82, 84, 90, 92,
+        0, 0, 0, 95, 98, 106, 119, 145, 174, 186, 190, 205, 224, 0, 253,
+    ]
+    let syms: [Int] = [
+        48, 49, 50, 97, 99, 101, 105, 111, 115, 116, 32, 37, 45, 46, 47, 51,
+        52, 53, 54, 55, 56, 57, 61, 65, 95, 98, 100, 102, 103, 104, 108, 109,
+        110, 112, 114, 117, 58, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
+        77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 89, 106, 107, 113, 118,
+        119, 120, 121, 122, 38, 42, 44, 59, 88, 90, 33, 34, 40, 41, 63, 39,
+        43, 124, 35, 62, 0, 36, 64, 91, 93, 126, 94, 125, 60, 96, 123, 92,
+        195, 208, 128, 130, 131, 162, 184, 194, 224, 226, 153, 161, 167, 172, 176, 177,
+        179, 209, 216, 217, 227, 229, 230, 129, 132, 133, 134, 136, 146, 154, 156, 160,
+        163, 164, 169, 170, 173, 178, 181, 185, 186, 187, 189, 190, 196, 198, 228, 232,
+        233, 1, 135, 137, 138, 139, 140, 141, 143, 147, 149, 150, 151, 152, 155, 157,
+        158, 165, 166, 168, 174, 175, 180, 182, 183, 188, 191, 197, 231, 239, 9, 142,
+        144, 145, 148, 159, 171, 206, 215, 225, 236, 237, 199, 207, 234, 235, 192, 193,
+        200, 201, 202, 205, 210, 213, 218, 219, 238, 240, 242, 243, 255, 203, 204, 211,
+        212, 214, 221, 222, 223, 241, 244, 245, 246, 247, 248, 250, 251, 252, 253, 254,
+        2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 19, 20,
+        21, 23, 24, 25, 26, 27, 28, 29, 30, 31, 127, 220, 249, 10, 13, 22,
+    ]
+    var out: [UInt8] = []
+    var code = 0
+    var bitLen = 0
+    for byteVal in data {
+        let bv = Int(byteVal)
+        var shift = 7
+        while shift >= 0 {
+            let bit = (bv >> shift) & 1
+            code = (code << 1) | bit
+            bitLen += 1
+            let cnt = counts[bitLen]
+            if cnt > 0 {
+                let fc = firsts[bitLen]
+                if code >= fc && code < fc + cnt {
+                    let sym = syms[offsets[bitLen] + (code - fc)]
+                    out = out.appending(UInt8(sym))
+                    code = 0
+                    bitLen = 0
+                }
+            }
+            if bitLen >= 30 {
+                return .err(.protocolError("invalid Huffman code or unexpected EOS"))
+            }
+            shift -= 1
+        }
+    }
+    if bitLen > 7 {
+        return .err(.protocolError("Huffman padding exceeds 7 bits"))
+    }
+    if bitLen > 0 && code != (1 << bitLen) - 1 {
+        return .err(.protocolError("invalid Huffman padding bits"))
+    }
+    return .ok(out)
+}
+
+func hpEncodeString(_ s: String) -> [UInt8] {
+    let raw = s.utf8.toArray()
+    let lenBytes = hpackEncodeInt(raw.count, prefixBits: 7, flags: 0)
+    return lenBytes.appending(contentsOf: raw)
+}
+
+func hpDecodeString(_ bytes: [UInt8], offset: Int) -> Result<(String, Int), HttpError> {
+    if offset < 0 || offset >= bytes.count {
+        return .err(.protocolError("truncated HPACK string header"))
+    }
+    let isHuffman = (Int(bytes[offset]) & 128) != 0
+    let (strLen, dataStart) = hpackDecodeInt(bytes, offset: offset, prefixBits: 7)?
+    if strLen < 0 || strLen > bytes.count - dataStart {
+        return .err(.protocolError("truncated HPACK string payload"))
+    }
+    let raw = bytes.slice(dataStart..<(dataStart + strLen))
+    let decodedBytes = if isHuffman {
+        hpDecodeHuffman(raw)?
+    } else {
+        raw
+    }
+    let s = hpBytesToString(decodedBytes)?
+    return .ok((s, dataStart + strLen))
+}
+
+/// RFC 7541 Appendix A 61-entry HPACK static table (1-indexed `1...61`).
+func hpStaticEntry(_ index: Int) -> HeaderField? {
+    return match index {
+        case 1 => .some(HeaderField(name: ":authority", value: ""))
+        case 2 => .some(HeaderField(name: ":method", value: "GET"))
+        case 3 => .some(HeaderField(name: ":method", value: "POST"))
+        case 4 => .some(HeaderField(name: ":path", value: "/"))
+        case 5 => .some(HeaderField(name: ":path", value: "/index.html"))
+        case 6 => .some(HeaderField(name: ":scheme", value: "http"))
+        case 7 => .some(HeaderField(name: ":scheme", value: "https"))
+        case 8 => .some(HeaderField(name: ":status", value: "200"))
+        case 9 => .some(HeaderField(name: ":status", value: "204"))
+        case 10 => .some(HeaderField(name: ":status", value: "206"))
+        case 11 => .some(HeaderField(name: ":status", value: "304"))
+        case 12 => .some(HeaderField(name: ":status", value: "400"))
+        case 13 => .some(HeaderField(name: ":status", value: "404"))
+        case 14 => .some(HeaderField(name: ":status", value: "500"))
+        case 15 => .some(HeaderField(name: "accept-charset", value: ""))
+        case 16 => .some(HeaderField(name: "accept-encoding", value: "gzip, deflate"))
+        case 17 => .some(HeaderField(name: "accept-language", value: ""))
+        case 18 => .some(HeaderField(name: "accept-ranges", value: ""))
+        case 19 => .some(HeaderField(name: "accept", value: ""))
+        case 20 => .some(HeaderField(name: "access-control-allow-origin", value: ""))
+        case 21 => .some(HeaderField(name: "age", value: ""))
+        case 22 => .some(HeaderField(name: "allow", value: ""))
+        case 23 => .some(HeaderField(name: "authorization", value: ""))
+        case 24 => .some(HeaderField(name: "cache-control", value: ""))
+        case 25 => .some(HeaderField(name: "content-disposition", value: ""))
+        case 26 => .some(HeaderField(name: "content-encoding", value: ""))
+        case 27 => .some(HeaderField(name: "content-language", value: ""))
+        case 28 => .some(HeaderField(name: "content-length", value: ""))
+        case 29 => .some(HeaderField(name: "content-location", value: ""))
+        case 30 => .some(HeaderField(name: "content-range", value: ""))
+        case 31 => .some(HeaderField(name: "content-type", value: ""))
+        case 32 => .some(HeaderField(name: "cookie", value: ""))
+        case 33 => .some(HeaderField(name: "date", value: ""))
+        case 34 => .some(HeaderField(name: "etag", value: ""))
+        case 35 => .some(HeaderField(name: "expect", value: ""))
+        case 36 => .some(HeaderField(name: "expires", value: ""))
+        case 37 => .some(HeaderField(name: "from", value: ""))
+        case 38 => .some(HeaderField(name: "host", value: ""))
+        case 39 => .some(HeaderField(name: "if-match", value: ""))
+        case 40 => .some(HeaderField(name: "if-modified-since", value: ""))
+        case 41 => .some(HeaderField(name: "if-none-match", value: ""))
+        case 42 => .some(HeaderField(name: "if-range", value: ""))
+        case 43 => .some(HeaderField(name: "if-unmodified-since", value: ""))
+        case 44 => .some(HeaderField(name: "last-modified", value: ""))
+        case 45 => .some(HeaderField(name: "link", value: ""))
+        case 46 => .some(HeaderField(name: "location", value: ""))
+        case 47 => .some(HeaderField(name: "max-forwards", value: ""))
+        case 48 => .some(HeaderField(name: "proxy-authenticate", value: ""))
+        case 49 => .some(HeaderField(name: "proxy-authorization", value: ""))
+        case 50 => .some(HeaderField(name: "range", value: ""))
+        case 51 => .some(HeaderField(name: "referer", value: ""))
+        case 52 => .some(HeaderField(name: "refresh", value: ""))
+        case 53 => .some(HeaderField(name: "retry-after", value: ""))
+        case 54 => .some(HeaderField(name: "server", value: ""))
+        case 55 => .some(HeaderField(name: "set-cookie", value: ""))
+        case 56 => .some(HeaderField(name: "strict-transport-security", value: ""))
+        case 57 => .some(HeaderField(name: "transfer-encoding", value: ""))
+        case 58 => .some(HeaderField(name: "user-agent", value: ""))
+        case 59 => .some(HeaderField(name: "vary", value: ""))
+        case 60 => .some(HeaderField(name: "via", value: ""))
+        case 61 => .some(HeaderField(name: "www-authenticate", value: ""))
+        case _ => nil
+    }
+}
+
+func hpStaticFind(_ name: String, _ value: String) -> (Int, Bool) {
+    var nameIdx = 0
+    var i = 1
+    while i <= 61 {
+        if let entry = hpStaticEntry(i) {
+            if entry.name == name {
+                if nameIdx == 0 {
+                    nameIdx = i
+                }
+                if entry.value == value {
+                    return (i, true)
+                }
+            }
+        }
+        i += 1
+    }
+    return (nameIdx, false)
+}
+
+func hpEntrySize(_ field: HeaderField) -> Int {
+    return 32 + field.name.utf8.count + field.value.utf8.count
+}

@@ -1,0 +1,212 @@
+// Rewrite placeholders for the target dialect without treating punctuation inside
+// quoted literals as a parameter.
+
+/// SQL dialect conventions for placeholders, identifier quoting, and transactions.
+pub enum SqlDialect: Equatable, Hashable, Debug {
+    /// `$1, $2` placeholders and `"ident"` quoting.
+    case postgres
+    /// `?, ?` placeholders and `` `ident` `` quoting.
+    case mysql
+    /// `?1, ?2` (or `?`) placeholders and `"ident"` quoting.
+    case sqlite
+}
+
+impl SqlDialect {
+    /// Native placeholder for 1-based parameter `n`.
+    pub func placeholder(_ n: Int) -> String {
+        match self {
+            case .postgres => "$\(n)"
+            case .mysql => "?"
+            case .sqlite => "?\(n)"
+        }
+    }
+
+    /// Quotes `name` as an identifier, doubling embedded quote characters.
+    pub func quoteIdentifier(_ name: String) -> String {
+        match self {
+            case .mysql => "`" + name.replacing("`", with: "``") + "`"
+            case _ => "\"" + name.replacing("\"", with: "\"\"") + "\""
+        }
+    }
+
+    /// Statement that opens a transaction.
+    pub func beginStatement() -> String {
+        match self {
+            case .mysql => "START TRANSACTION"
+            case _ => "BEGIN"
+        }
+    }
+}
+
+/// Rewrites portable `$1, $2` (repeats allowed) or positional `?` placeholders into
+/// `target`'s native syntax. Returns the rewritten SQL plus the zero-based source
+/// parameter index for each native parameter slot, in the order the driver must bind
+/// them. Text inside `'single quotes'`, `"double quotes"`, `` `backticks` ``,
+/// `-- line comments`, and `/* block comments */` is never modified.
+pub func rewritePlaceholders(_ query: String, to target: SqlDialect) -> Result<(String, [Int]), SqlError> {
+    let raw = query.utf8.toArray()
+    let n = raw.count
+    var parts: [String] = []
+    var order: [Int] = []
+    var segStart = 0
+    var i = 0
+    var sawDollar = false
+    var sawQuestion = false
+    var questionCount = 0
+    var maxDollar = 0
+
+    while i < n {
+        let c = Int(raw[i])
+        if c == 39 || c == 34 || c == 96 {
+            i = scanQuotedLiteral(raw, start: i, quote: c, target: target)?
+        } else if c == 45 && i + 1 < n && Int(raw[i + 1]) == 45 {
+            var j = i + 2
+            while j < n && Int(raw[j]) != 10 {
+                j += 1
+            }
+            i = j
+        } else if c == 47 && i + 1 < n && Int(raw[i + 1]) == 42 {
+            var j = i + 2
+            var closed = false
+            while j + 1 < n {
+                if Int(raw[j]) == 42 && Int(raw[j + 1]) == 47 {
+                    closed = true
+                    break
+                }
+                j += 1
+            }
+            if !closed {
+                return .err(.syntax("unterminated block comment starting at byte \(i)"))
+            }
+            i = j + 2
+        } else if c == 36 && i + 1 < n && isDigitByte(Int(raw[i + 1])) {
+            var j = i + 1
+            var num = 0
+            while j < n && isDigitByte(Int(raw[j])) {
+                num = num * 10 + (Int(raw[j]) - 48)
+                if num > 65535 {
+                    return .err(.syntax("placeholder number too large at byte \(i)"))
+                }
+                j += 1
+            }
+            if num == 0 {
+                return .err(.syntax("placeholder $0 is invalid; parameters are numbered from $1"))
+            }
+            if sawQuestion {
+                return .err(.syntax("cannot mix $n and ? placeholders"))
+            }
+            sawDollar = true
+            if num > maxDollar {
+                maxDollar = num
+            }
+            parts = parts.appending(query.slice(utf8: segStart..<i) ?? "")
+            match target {
+                case .postgres => {
+                    parts = parts.appending("$\(num)")
+                }
+                case .sqlite => {
+                    parts = parts.appending("?\(num)")
+                }
+                case .mysql => {
+                    parts = parts.appending("?")
+                    order = order.appending(num - 1)
+                }
+            }
+            segStart = j
+            i = j
+        } else if c == 63 {
+            if i + 1 < n && isDigitByte(Int(raw[i + 1])) {
+                return .err(.syntax("numbered ?N placeholders are not portable; use $N"))
+            }
+            if sawDollar {
+                return .err(.syntax("cannot mix $n and ? placeholders"))
+            }
+            sawQuestion = true
+            questionCount += 1
+            parts = parts.appending(query.slice(utf8: segStart..<i) ?? "")
+            match target {
+                case .postgres => {
+                    parts = parts.appending("$\(questionCount)")
+                }
+                case .sqlite => {
+                    parts = parts.appending("?\(questionCount)")
+                }
+                case .mysql => {
+                    parts = parts.appending("?")
+                }
+            }
+            order = order.appending(questionCount - 1)
+            segStart = i + 1
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    parts = parts.appending(query.slice(utf8: segStart..<n) ?? "")
+
+    if sawDollar && target != .mysql {
+        var k = 0
+        while k < maxDollar {
+            order = order.appending(k)
+            k += 1
+        }
+    }
+    return .ok((parts.join(""), order))
+}
+
+/// Counts the native parameter slots `query` expects after rewriting for `target`.
+pub func placeholderCount(_ query: String, for target: SqlDialect) -> Result<Int, SqlError> {
+    let rewritten = rewritePlaceholders(query, to: target)?
+    return .ok(rewritten.1.count)
+}
+
+/// Rewrites `query` for `target` and reorders `params` into native binding order,
+/// rejecting references to parameters that were not supplied.
+pub func bindPlaceholders(_ query: String, params: [SqlValue], for target: SqlDialect) -> Result<(String, [SqlValue]), SqlError> {
+    let rewritten = rewritePlaceholders(query, to: target)?
+    var bound: [SqlValue] = []
+    for idx in rewritten.1 {
+        if idx < 0 || idx >= params.count {
+            return .err(.syntax("statement references parameter \(idx + 1) but only \(params.count) supplied"))
+        }
+        bound = bound.appending(params[idx])
+    }
+    return .ok((rewritten.0, bound))
+}
+
+impl Display for SqlDialect {
+    func description() -> String {
+        match self {
+            case .postgres => "postgres"
+            case .mysql => "mysql"
+            case .sqlite => "sqlite"
+        }
+    }
+}
+
+// Private helpers
+
+func isDigitByte(_ b: Int) -> Bool {
+    b >= 48 && b <= 57
+}
+
+func scanQuotedLiteral(_ raw: [UInt8], start: Int, quote: Int, target: SqlDialect) -> Result<Int, SqlError> {
+    let n = raw.count
+    var j = start + 1
+    while j < n {
+        let cur = Int(raw[j])
+        if cur == quote {
+            if j + 1 < n && Int(raw[j + 1]) == quote {
+                j += 2
+                continue
+            }
+            return .ok(j + 1)
+        }
+        if quote == 39 && cur == 92 && target == .mysql && j + 1 < n {
+            j += 2
+            continue
+        }
+        j += 1
+    }
+    return .err(.syntax("unterminated quoted literal starting at byte \(start)"))
+}

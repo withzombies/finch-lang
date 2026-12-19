@@ -1,0 +1,116 @@
+// Compress into a byte writer or decompress from a byte reader. A successful write
+// can still be followed by an error while finishing the stream.
+
+/// Wrap a sink in a gzip encoder. Call `finish()` to write the final bytes and check
+/// for errors.
+pub func gzipWriter<W: io.ByteWriter>(_ sink: W) -> GzipWriter<W> {
+    GzipWriter(sink: sink, encoder: CodecHandle(id: rt_gzip_encoder()))
+}
+
+/// Read decompressed bytes on demand. Read through EOF to check the gzip trailer.
+pub func gzipReader<R: io.ByteReader>(_ source: R) -> GzipReader<R> {
+    GzipReader(source: source, decoder: CodecHandle(id: rt_gzip_decoder()))
+}
+
+/// Compresses chunks as written and forwards compressed bytes to a sink.
+/// Call finish() before reporting success so trailer errors are observable.
+pub class GzipWriter<W: io.ByteWriter> {
+    let sink: W
+    let encoder: CodecHandle
+    var status: CodecStatus = .open
+}
+
+impl<W: io.ByteWriter> GzipWriter<W> {
+    /// Write the final compressed bytes and trailer once. An upstream
+    /// write failure leaves this writer closed, including across aliases.
+    pub func finish() -> Result<Void, IOError> {
+        if self.status == .finished { return .ok(()) }
+        guard self.status == .open else { return .err(.closed) }
+        self.status = .inProgress
+        self.forward(rt_gzip_finish(self.encoder.id))?
+        self.status = .finished
+        return .ok(())
+    }
+
+    func forward(_ result: [UInt8]) -> Result<Void, IOError> {
+        guard !result.isEmpty && result[0] == UInt8(1) else {
+            return .err(.other("gzip encoding failed"))
+        }
+        if result.count > 1 {
+            self.sink.writeAll(result.slice(1..<result.count))?
+        }
+        return .ok(())
+    }
+}
+
+/// A bounded, pull-based decoder. Read through EOF to validate every trailer.
+pub class GzipReader<R: io.ByteReader> {
+    let source: R
+    let decoder: CodecHandle
+    var status: CodecStatus = .open
+}
+
+impl<W: io.ByteWriter> io.ByteWriter for GzipWriter<W> {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        guard self.status == .open else { return .err(.closed) }
+        self.status = .inProgress
+        var offset = 0
+        while offset < chunk.count {
+            let tail = chunk.count - offset
+            let end = if tail > chunkLimit { offset + chunkLimit } else { chunk.count }
+            let bytes = if offset == 0 && end == chunk.count {
+                chunk
+            } else {
+                chunk.slice(offset..<end)
+            }
+            self.forward(rt_gzip_write(self.encoder.id, bytes))?
+            offset = end
+        }
+        self.status = .open
+        return .ok(())
+    }
+}
+
+impl<R: io.ByteReader> io.ByteReader for GzipReader<R> {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        if self.status == .finished { return .ok([]) }
+        guard self.status == .open else { return .err(.closed) }
+        self.status = .inProgress
+        while true {
+            let result = rt_gzip_read(self.decoder.id, maxBytes)
+            guard !result.isEmpty else { return .err(.other("gzip decoder failed")) }
+            if result[0] == UInt8(1) {
+                self.status = if result.count == 1 { .finished } else { .open }
+                return .ok(result.slice(1..<result.count))
+            }
+            guard result[0] == UInt8(2) else {
+                return .err(.other("invalid or truncated gzip stream"))
+            }
+            let chunk = self.source.read(chunkLimit)?
+            guard rt_gzip_feed(self.decoder.id, chunk) == 1 else {
+                return .err(.other("gzip source exceeded requested size"))
+            }
+        }
+    }
+}
+
+// Private helpers
+
+// Only this acyclic handle has a Drop hook. Neither finalization nor calls
+// into arbitrary downstream writers belong in mandatory cleanup.
+class CodecHandle {
+    let id: Int
+}
+
+impl Drop for CodecHandle {
+    func drop() { let _ = rt_codec_abandon(self.id) }
+}
+
+enum CodecStatus: Equatable {
+    case open
+    case inProgress
+    case finished
+}
+
+let chunkLimit: Int = 65536

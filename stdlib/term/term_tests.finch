@@ -1,0 +1,144 @@
+// Examples of styles, column widths, color policies and progress indicators.
+
+@Test
+func termStylesAndShorthands() {
+    let plain = Style.new().paint("hi")
+    #expect(plain == "hi")
+    #expect(red("err", enabled: false) == "err")
+    #expect(red("err") == "\u{001B}[31merr\u{001B}[0m")
+    #expect(bold("ok") == "\u{001B}[1mok\u{001B}[0m")
+    #expect(Style.new().fg(.ansi256(208)).bold().paint("x") == "\u{001B}[1;38;5;208mx\u{001B}[0m")
+    #expect(Style.new().bg(.rgb(10, 20, 30)).paint("y") == "\u{001B}[48;2;10;20;30my\u{001B}[0m")
+    #expect(badge("PASS", color: .green) == "\u{001B}[1;32m[PASS]\u{001B}[0m")
+    #expect(badge("WARN", color: .yellow, bold: false, enabled: false) == "[WARN]")
+}
+
+@Test
+func termAnsiAwareLayoutAndBars() {
+    let colored = "\(green("OK")) \(gray("12ms"))"
+    #expect(stripAnsi(colored) == "OK 12ms")
+    #expect(visibleWidth(colored) == 7)
+    #expect(visibleWidth(padVisibleRight(colored, width: 10)) == 10)
+    #expect(padVisibleRight(colored, width: 10).hasSuffix("   "))
+    #expect(padVisibleLeft(red("9"), width: 3).hasPrefix("  "))
+    #expect(rule(5) == "─────")
+    #expect(bar(startCol: 2, spanCols: 3, width: 8) == "··███···")
+    #expect(bar(startCol: -1, spanCols: 2, width: 4, fill: "#", track: ".") == "#...")
+    #expect(progressBar(completed: 5, total: 10, width: 10) == "█████░░░░░")
+    #expect(progressBar(completed: 1, total: 4, width: 8, useUnicode: false) == "##------")
+    #expect(progressBar(completed: 0, total: 0, width: 4, useUnicode: false) == "----")
+}
+
+@Test
+func barsClampExtremeCoordinatesAndKeepFullWidthProgressExact() {
+    let high = 9223372036854775807
+    let low = -9223372036854775807 - 1
+    #expect(bar(startCol: 1, spanCols: high, width: 5) == "·████")
+    #expect(bar(startCol: low, spanCols: -1, width: 5) == "·····")
+    #expect(progressBar(completed: high - 1, total: high, width: 5) == "████░")
+    #expect(progressBar(completed: high / 2, total: high, width: 8) == "███░░░░░")
+    #expect(progressBar(completed: high / 2 + 1, total: high, width: 8) == "████░░░░")
+    #expect(progressBar(completed: high - 1, total: high, width: low) == "")
+}
+
+@Test
+func builderPreservesPreviousSnapshotsAndDropsEmptySpans() {
+    let builder = LineBuilder.new()
+    builder.append("first")
+    let snapshot = builder.build()
+    builder.append(line: snapshot)
+    #expect(builder.build().plain() == "firstfirst")
+    builder.clear()
+    #expect(snapshot.plain() == "first")
+    let strong = Style.new().fg(.green).bold()
+    builder.append("")
+    builder.append("o", style: strong)
+    builder.append("", style: Style.new().dim())
+    builder.append(span: Span.text("k", style: strong))
+    let first = builder.build()
+    #expect(first.runs.count == 1)
+    #expect(first.plain() == "ok")
+    #expect(first.render(mode: .always) == "\u{1B}[1;32mok\u{1B}[0m")
+    builder.append("!")
+    let second = builder.build()
+    #expect(second.render(mode: .always) == "\u{1B}[1;32mok\u{1B}[0m!")
+    builder.clear()
+    #expect(builder.build().plain().isEmpty)
+    builder.append(line: second)
+    builder.append(" [red]")
+    #expect(builder.build().plain() == "ok! [red]")
+    #expect(first.plain() == "ok")
+    #expect(second.plain() == "ok!")
+    #expect(first.appending(Span.text("!")) == second)
+    #expect(Line.from([Span.text("plain")]).render(mode: .always) == "plain")
+}
+
+@Test
+func rendererEscapesControlsBeforeMeasuringAndResetsDroppedAttributes() {
+    let strong = Style.new().bold().fg(.red)
+    let normal = Style.new().fg(.red)
+    let text = "x\r\n\t\u{1B}[31m\u{0}\u{7f}\u{9b}"
+    let safe = "x\\r\\n\\t\\x1B[31m\\x00\\x7F\\x9B"
+    let line = Line.from([Span.text(text, style: strong), Span.text("y", style: normal)])
+    #expect(line.plain() == safe + "y")
+    #expect(line.columns() == safe.count + 1)
+    #expect(line.render(mode: .never) == line.plain())
+    let painted = line.render(mode: .always)
+    #expect(painted == "\u{1B}[1;31m" + safe + "\u{1B}[0m\u{1B}[31my\u{1B}[0m")
+    #expect(stripAnsi(painted) == line.plain())
+    let row = Line.from([Span.text("r", style: normal), Span.text("g", style: Style.new().fg(.green))])
+    #expect(row.render(mode: .always) == "\u{1B}[31mr\u{1B}[32mg\u{1B}[0m")
+}
+
+@Test
+func rendererQuantizesAndClampsColorsWithExplicitCapabilities() {
+    let raw = Style.new()
+        .fg(.rgb(500, -1, 0))
+        .bg(.ansi256(400))
+        .underline()
+    let line = Line.from([Span.text("x", style: raw)])
+    #expect(line.render(capabilities: .truecolor) == "\u{1B}[4;38;2;255;0;0;48;5;255mx\u{1B}[0m")
+    #expect(line.render(capabilities: .indexed) == "\u{1B}[4;38;5;196;48;5;255mx\u{1B}[0m")
+    #expect(line.render(capabilities: .basic) == "\u{1B}[4;91;107mx\u{1B}[0m")
+    #expect(line.render(capabilities: .plain) == "x")
+    #expect(Style.new().fg(.ansi256(-1)).paint("a") == "\u{1B}[38;5;0ma\u{1B}[0m")
+    #expect(raw.paint("") == "")
+}
+
+@Test
+func wholeGraphemesUseFirstStyleAndCellWidthsAcrossSpans() {
+    let red = Style.new().fg(.red)
+    let blue = Style.new().fg(.blue)
+    let combined = Line.from([Span.text("e", style: red), Span.text("\u{301}", style: blue)])
+    #expect(combined.columns() == 1)
+    #expect(combined.render(mode: .always) == "\u{1B}[31me\u{301}\u{1B}[0m")
+    let joined = Line.from([Span.text("👩", style: blue), Span.text("🏽‍", style: red), Span.text("💻!")])
+    #expect(joined.columns() == 3)
+    #expect(joined.render(mode: .always) == "\u{1B}[34m👩🏽‍💻\u{1B}[0m!")
+    #expect(joined.truncated(to: 2, ellipsis: "").plain() == "👩🏽‍💻")
+    let line = Line.from([Span.text("鳥a", style: red)])
+    #expect(line.columns() == 3)
+    #expect(line.paddedRight(to: 5).render(mode: .always) == "\u{1B}[31m鳥a\u{1B}[0m  ")
+    #expect(line.paddedLeft(to: 4).plain() == " 鳥a")
+    #expect(line.truncated(to: -1).plain() == "")
+    #expect(line.truncated(to: 0).plain() == "")
+    #expect(line.truncated(to: 1).plain() == "…")
+    #expect(line.truncated(to: 2).plain() == "…")
+    #expect(line.truncated(to: 1, ellipsis: "鳥").plain() == "")
+    #expect(line.truncated(to: 2, ellipsis: "....").plain() == "鳥")
+    #expect(Line.from([Span.text("·")]).columns(wideAmbiguous: true) == 2)
+    #expect(visibleWidth("鳥") == 1)
+}
+
+@Test
+func styledWidgetsJoinBeforeChoosingColor() {
+    let style = Style.new().dim()
+    let line = Line.from([
+        badgeSpan("ok", color: .green),
+        ruleSpan(2, style: style, glyph: "-"),
+        barSpan(startCol: 1, spanCols: 1, width: 3, style: style, fill: "#", track: "."),
+        progressBarSpan(completed: 1, total: 2, style: style, width: 4, useUnicode: false),
+    ])
+    #expect(line.plain() == "[ok]--.#.##--")
+    #expect(stripAnsi(line.render(mode: .always)) == line.plain())
+}

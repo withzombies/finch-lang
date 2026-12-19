@@ -1,0 +1,250 @@
+// Choose where completed spans go. The in-memory and JSON lines exporters keep
+// records for the caller to inspect.
+
+/// Destination for completed spans; must be `Send` so tracers share across green threads.
+pub trait SpanExporter: Send {
+    /// Receive the final snapshot of one completed span. Calls can arrive from
+    /// multiple tasks.
+    func exportSpan(_ span: CompletedSpan)
+}
+
+/// Thread-safe in-memory span exporter backed by `Mutex<[CompletedSpan]>`.
+pub class InMemoryExporter {
+    let storage: Mutex<[CompletedSpan]>
+}
+
+impl InMemoryExporter {
+    /// Creates an empty `InMemoryExporter`.
+    pub static func create() -> InMemoryExporter {
+        let empty: [CompletedSpan] = []
+        return InMemoryExporter(storage: Mutex(empty))
+    }
+
+    /// Returns a point-in-time snapshot of all exported spans in completion order.
+    pub func spans() -> [CompletedSpan] {
+        self.storage.read()
+    }
+
+    /// Returns the total number of exported spans.
+    pub func count() -> Int {
+        self.storage.read().count
+    }
+
+    /// Removes all stored spans.
+    pub func clear() {
+        let empty: [CompletedSpan] = []
+        _ = self.storage.update { _ in empty }
+    }
+
+    /// Returns the first exported span whose `name` matches `name`, or `nil`.
+    pub func findByName(_ name: String) -> CompletedSpan? {
+        let snap = self.storage.read()
+        var idx = 0
+        while idx < snap.count {
+            let span = snap[idx]
+            if span.name == name {
+                return .some(span)
+            }
+            idx += 1
+        }
+        return nil
+    }
+
+    /// Returns all exported spans belonging to `traceId`.
+    pub func spansForTrace(_ traceId: TraceId) -> [CompletedSpan] {
+        let snap = self.storage.read()
+        var out: [CompletedSpan] = []
+        var idx = 0
+        while idx < snap.count {
+            let span = snap[idx]
+            if span.context.traceId == traceId {
+                out = out.appending(span)
+            }
+            idx += 1
+        }
+        return out
+    }
+}
+
+/// Exports OpenTelemetry-style JSON span lines into a `Mutex<[String]>` buffer (and optionally stdout).
+pub class JsonLinesExporter {
+    let buffer: Mutex<[String]>
+    pub let printToStdout: Bool
+}
+
+impl JsonLinesExporter {
+    /// Creates a `JsonLinesExporter` that captures JSON lines in memory without printing.
+    pub static func create() -> JsonLinesExporter {
+        let empty: [String] = []
+        return JsonLinesExporter(buffer: Mutex(empty), printToStdout: false)
+    }
+
+    /// Creates a `JsonLinesExporter` that both captures JSON lines and prints them to stdout.
+    pub static func stdout() -> JsonLinesExporter {
+        let empty: [String] = []
+        return JsonLinesExporter(buffer: Mutex(empty), printToStdout: true)
+    }
+
+    /// Returns a snapshot of all exported JSON lines.
+    pub func lines() -> [String] {
+        self.buffer.read()
+    }
+
+    /// Returns the number of exported JSON lines.
+    pub func count() -> Int {
+        self.buffer.read().count
+    }
+
+    /// Clears all buffered JSON lines.
+    pub func clear() {
+        let empty: [String] = []
+        _ = self.buffer.update { _ in empty }
+    }
+}
+
+/// Zero-overhead no-op exporter that discards completed spans.
+pub struct NoopExporter: Equatable, Debug {
+    let marker: Int = 0
+}
+
+impl NoopExporter {
+    /// Creates a `NoopExporter`.
+    pub static func create() -> NoopExporter {
+        NoopExporter(marker: 0)
+    }
+}
+
+/// Formats a `CompletedSpan` as an OpenTelemetry-style strict RFC 8259 JSON line.
+pub func formatSpanJsonLine(_ span: CompletedSpan) -> String {
+    let nameStr = escapeJsonString(span.name)
+    let traceHex = span.context.traceId.toHex()
+    let spanHex = span.context.spanId.toHex()
+    let parentJson = match span.parentSpanId {
+        case let .some(pid) => "\"\(pid.toHex())\""
+        case .none => "null"
+    }
+    let kindStr = span.kind.canonicalName()
+    let statusJson = formatSpanStatusJson(span.status)
+    let attrsJson = formatTraceAttrsJson(span.attrs)
+    let eventsJson = formatSpanEventsJson(span.events)
+    return "{\"name\":\"\(nameStr)\",\"trace_id\":\"\(traceHex)\",\"span_id\":\"\(spanHex)\",\"parent_span_id\":\(parentJson),\"kind\":\"\(kindStr)\",\"start_us\":\(span.startMicros),\"duration_us\":\(span.durationMicros),\"status\":\(statusJson),\"attrs\":\(attrsJson),\"events\":\(eventsJson)}"
+}
+
+/// Escapes `text` according to RFC 8259 JSON string rules, preserving valid UTF-8 sequences.
+pub func escapeJsonString(_ text: String) -> String {
+    let bytes = text.utf8.toArray()
+    var out = ""
+    var runStart = 0
+    var i = 0
+    while i < bytes.count {
+        let b = Int(bytes[i])
+        var replacement: String? = nil
+        if b == 34 {
+            replacement = .some("\\\"")
+        } else if b == 92 {
+            replacement = .some("\\\\")
+        } else if b == 8 {
+            replacement = .some("\\b")
+        } else if b == 12 {
+            replacement = .some("\\f")
+        } else if b == 10 {
+            replacement = .some("\\n")
+        } else if b == 13 {
+            replacement = .some("\\r")
+        } else if b == 9 {
+            replacement = .some("\\t")
+        } else if b < 32 {
+            replacement = .some(f"\\u{b:04x}")
+        }
+        if let esc = replacement {
+            if runStart < i {
+                out = out + (text.slice(utf8: runStart..<i) ?? "")
+            }
+            out = out + esc
+            runStart = i + 1
+        }
+        i += 1
+    }
+    if runStart < bytes.count {
+        out = out + (text.slice(utf8: runStart..<bytes.count) ?? "")
+    }
+    return out
+}
+
+impl SpanExporter for InMemoryExporter {
+    func exportSpan(_ span: CompletedSpan) {
+        _ = self.storage.update { items in items.appending(span) }
+    }
+}
+
+impl SpanExporter for JsonLinesExporter {
+    func exportSpan(_ span: CompletedSpan) {
+        let line = formatSpanJsonLine(span)
+        _ = self.buffer.update { items in items.appending(line) }
+        if self.printToStdout {
+            print(line)
+        }
+    }
+}
+
+impl SpanExporter for NoopExporter {
+    func exportSpan(_ span: CompletedSpan) {
+        let _ = span
+    }
+}
+
+// Private helpers
+
+func formatTraceAttrValueJson(_ value: TraceAttrValue) -> String {
+    match value {
+        case let .text(s) => "\"" + escapeJsonString(s) + "\""
+        case let .int(n) => "\(n)"
+        case let .bool(b) => if b { "true" } else { "false" }
+        case let .float(f) => formatFloat64Json(f)
+    }
+}
+
+func formatTraceAttrsJson(_ attrs: [TraceAttr]) -> String {
+    var parts: [String] = []
+    for attr in attrs {
+        let k = escapeJsonString(attr.key)
+        let v = formatTraceAttrValueJson(attr.value)
+        parts = parts.appending("\"\(k)\":\(v)")
+    }
+    return "{" + parts.join(",") + "}"
+}
+
+func formatSpanEventsJson(_ events: [SpanEvent]) -> String {
+    var parts: [String] = []
+    for ev in events {
+        let n = escapeJsonString(ev.name)
+        let attrsJson = formatTraceAttrsJson(ev.attrs)
+        parts = parts.appending(
+            "{\"name\":\"\(n)\",\"offset_us\":\(ev.offsetMicros),\"attrs\":\(attrsJson)}"
+        )
+    }
+    return "[" + parts.join(",") + "]"
+}
+
+func formatSpanStatusJson(_ status: SpanStatus) -> String {
+    match status {
+        case .unset => "{\"code\":\"UNSET\"}"
+        case .ok => "{\"code\":\"OK\"}"
+        case let .error(msg) => "{\"code\":\"ERROR\",\"message\":\"\(escapeJsonString(msg))\"}"
+    }
+}
+
+func formatFloat64(_ value: Float64) -> String {
+    if value.isNaN { return "NaN" }
+    var text = f"{value:.6f}"
+    if text == "-0.000000" { return "0.0" }
+    while text.hasSuffix("0") && !text.hasSuffix(".0") {
+        text = text.dropLast(1)
+    }
+    return text
+}
+
+func formatFloat64Json(_ value: Float64) -> String {
+    if !value.isFinite { return "null" }
+    return formatFloat64(value)
+}

@@ -1,0 +1,170 @@
+// Accept a `ProcessRunner` to make command execution replaceable. Tests can queue
+// replies on `MockProcessRunner` and inspect the calls it received.
+
+/// A replaceable way to run commands and pipelines. Accept a runner to test calling
+/// code using `MockProcessRunner`.
+pub trait ProcessRunner: Send {
+    /// Run a prepared command and capture its output and exit status.
+    func run(_ cmd: Command) -> Result<ProcessOutput, ProcessError>
+    /// Connect the commands in order. Return the final output and a result for each
+    /// stage.
+    func pipeline(_ stages: [Command]) -> Result<PipelineOutput, ProcessError>
+
+    /// Parse one command line with `Command.parse`, then pass the resulting command
+    /// to `run`.
+    func runLine(_ line: String) -> Result<ProcessOutput, ProcessError> {
+        let cmd = Command.parse(line)?
+        return self.run(cmd)
+    }
+}
+
+/// Real OS process runner with the standard capture budget.
+pub struct OsProcessRunner: Equatable, Debug {
+    let tag: Int
+}
+
+impl OsProcessRunner {
+    /// Returns the default OS process runner.
+    pub static func system() -> OsProcessRunner {
+        OsProcessRunner(tag: 0)
+    }
+}
+
+/// Thread-safe (`Send`) deterministic mock `ProcessRunner` that records all
+/// executed commands/pipelines and returns scripted responses in FIFO order.
+pub class MockProcessRunner {
+    let state: Mutex<MockProcessState>
+}
+
+impl MockProcessRunner {
+    /// Creates an empty `MockProcessRunner` with no queued responses.
+    pub static func create() -> MockProcessRunner {
+        let initial = MockProcessState(
+            recordedCommands: [],
+            recordedPipelines: [],
+            queuedReplies: [],
+            queuedPipelines: []
+        )
+        return MockProcessRunner(state: Mutex(initial))
+    }
+
+    /// Queues a scripted `ProcessOutput` reply for the next `run` or `pipeline` call.
+    pub func pushOutput(_ output: ProcessOutput) {
+        self.pushResult(.ok(output))
+    }
+
+    /// Queues a scripted success reply with `stdoutText` and exit code `0`.
+    pub func pushStdout(_ text: String) {
+        let out = ProcessOutput(
+            status: ExitStatus.exited(0),
+            stdout: text.utf8.toArray(),
+            stderr: []
+        )
+        self.pushResult(.ok(out))
+    }
+
+    /// Queues a scripted `Result<ProcessOutput, ProcessError>` reply.
+    pub func pushPipelineResult(_ reply: Result<PipelineOutput, ProcessError>) {
+        let _ = self.state.update { s in
+            s.copy(queuedPipelines: s.queuedPipelines.appending(reply))
+        }
+    }
+
+    /// Queue the next pipeline reply without launching any programs.
+    pub func pushPipelineOutput(_ output: PipelineOutput) {
+        self.pushPipelineResult(.ok(output))
+    }
+
+    /// Queue a command result, including a launch failure, for the next mock call.
+    pub func pushResult(_ reply: Result<ProcessOutput, ProcessError>) {
+        let _ = self.state.update { s in
+            s.copy(queuedReplies: s.queuedReplies.appending(reply))
+        }
+    }
+
+    /// Returns all single `Command`s executed through `run(_:)` in order.
+    pub func recordedCommands() -> [Command] {
+        self.state.read().recordedCommands
+    }
+
+    /// Returns all pipelines executed through `pipeline(_:)` in order.
+    pub func recordedPipelines() -> [[Command]] {
+        self.state.read().recordedPipelines
+    }
+}
+
+impl ProcessRunner for OsProcessRunner {
+    func run(_ cmd: Command) -> Result<ProcessOutput, ProcessError> {
+        runCommand(cmd)
+    }
+
+    func pipeline(_ stages: [Command]) -> Result<PipelineOutput, ProcessError> {
+        runStagesOnOs(stages, timeoutMs: 0, maxOutputBytes: 8388608)
+    }
+}
+
+impl ProcessRunner for MockProcessRunner {
+    func run(_ cmd: Command) -> Result<ProcessOutput, ProcessError> {
+        validateStages([cmd])?
+        return self.state.withLock { s in
+            let nextCmds = s.recordedCommands.appending(cmd)
+            if s.queuedReplies.isEmpty {
+                let fallback: Result<ProcessOutput, ProcessError> = .err(.io("no mocked reply queued"))
+                return (s.copy(recordedCommands: nextCmds), fallback)
+            }
+            let reply = s.queuedReplies[0]
+            let rest = s.queuedReplies.removingFirst()
+            return (s.copy(recordedCommands: nextCmds, queuedReplies: rest), reply)
+        }
+    }
+
+    func pipeline(_ stages: [Command]) -> Result<PipelineOutput, ProcessError> {
+        validateStages(stages)?
+        return self.state.withLock { s in
+            let next = s.copy(recordedPipelines: s.recordedPipelines.appending(stages))
+            if s.queuedPipelines.isEmpty {
+                let missing: Result<PipelineOutput, ProcessError> = .err(.io("no mocked pipeline queued"))
+                return (next, missing)
+            }
+            let reply = s.queuedPipelines[0]
+            let consumed = next.copy(queuedPipelines: s.queuedPipelines.removingFirst())
+            if case let .ok(out) = reply {
+                if out.stages.count != stages.count {
+                    let wrong: Result<PipelineOutput, ProcessError> = .err(.io("wrong mock stage count"))
+                    return (consumed, wrong)
+                }
+            }
+            return (consumed, reply)
+        }
+    }
+}
+
+// Private helpers
+
+func decodePipeline(_ wire: [UInt8], count: Int, pipeline: Bool) -> Result<PipelineOutput, ProcessError> {
+    if wire.isEmpty || wire[0] != UInt8(1) {
+        return .err(decodeWireError(wire, pipeline: pipeline))
+    }
+    let r = bytes.ByteReader.fromBytes(wire)
+    let _ = r.skip(1)
+    let actual = Int(r.readU32BE().mapError { _ in ProcessError.io("missing stage count") }?)
+    if count < 1 || count > 64 || actual != count { return .err(.io("invalid stage count")) }
+    var stages: [StageOutput] = []
+    while stages.count < count {
+        let index = Int(r.readU32BE().mapError { _ in ProcessError.io("missing stage index") }?)
+        if index != stages.count { return .err(.io("invalid stage order")) }
+        let status = decodeStatusFromWire(r)?
+        let diagnostic = r.readLengthPrefixedU32BE().mapError { _ in ProcessError.io("truncated stage stderr") }?
+        stages = stages.appending(StageOutput(status: status, stderr: diagnostic))
+    }
+    let output = r.readLengthPrefixedU32BE().mapError { _ in ProcessError.io("truncated final stdout") }?
+    if r.remaining() != 0 { return .err(.io("trailing process output")) }
+    return .ok(PipelineOutput(stages: stages, stdout: output))
+}
+
+struct MockProcessState {
+    let recordedCommands: [Command]
+    let recordedPipelines: [[Command]]
+    let queuedReplies: [Result<ProcessOutput, ProcessError>]
+    let queuedPipelines: [Result<PipelineOutput, ProcessError>]
+}

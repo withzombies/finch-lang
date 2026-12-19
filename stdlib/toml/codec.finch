@@ -1,0 +1,206 @@
+// These adapters connect Finch's record codecs to TOML tables and report the path of
+// a failed conversion.
+
+/// Pure-Finch `Encoder` building a `TomlValue` tree for compiler-synthesized or
+/// handwritten `Encode` types.
+pub class TomlEncoder {
+    var frames: [TomlRecordFrame]
+    var lastValue: TomlValue?
+    var lastWasNull: Bool
+}
+
+/// Pure-Finch `RecordDecoder` backed by a parsed TOML table with strict consumed-key
+/// tracking for unknown-key rejection.
+pub class TomlRecordDecoder {
+    let entries: [(String, TomlValue)]
+    var consumed: [String]
+    let tracker: TomlDecodeTracker
+}
+
+/// Pure-Finch `Decoder` backed by a parsed `TomlValue`.
+pub class TomlDecoder {
+    let value: TomlValue
+    let tracker: TomlDecodeTracker
+}
+
+impl Encoder for TomlEncoder {
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> {
+        let _ = name
+        self.frames = self.frames.appending(TomlRecordFrame(entries: []))
+        self.lastValue = nil
+        self.lastWasNull = false
+        return .ok(())
+    }
+
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
+        self.lastValue = nil
+        self.lastWasNull = false
+        value.encode(to: self)?
+        if self.lastWasNull {
+            // Optional `nil` values are cleanly omitted in TOML.
+            self.lastWasNull = false
+            self.lastValue = nil
+            return .ok(())
+        }
+        guard let encoded = self.lastValue else {
+            return .err(.failed("field `" + name + "` produced no TOML value"))
+        }
+        if self.frames.isEmpty {
+            return .err(.failed("field `" + name + "` encoded outside record"))
+        }
+        let top = self.frames[self.frames.count - 1]
+        for existing in top.entries {
+            if existing.key == name {
+                return .err(.failed("duplicate field `" + name + "` during TOML encoding"))
+            }
+        }
+        top.entries = top.entries.appending(TomlEntryBox(key: name, value: encoded))
+        self.lastValue = nil
+        return .ok(())
+    }
+
+    func endRecord() -> Result<Void, EncodeError> {
+        if self.frames.isEmpty {
+            return .err(.failed("endRecord called without matching beginRecord"))
+        }
+        let top = self.frames[self.frames.count - 1]
+        self.frames = self.frames.removingLast()
+        let pairs = top.entries.map { e in (e.key, e.value) }
+        self.lastValue = .some(.table(pairs))
+        self.lastWasNull = false
+        return .ok(())
+    }
+
+    func integer(_ value: Int) -> Result<Void, EncodeError> {
+        self.lastValue = .some(.integer(value))
+        self.lastWasNull = false
+        return .ok(())
+    }
+
+    func string(_ value: String) -> Result<Void, EncodeError> {
+        self.lastValue = .some(.string(value))
+        self.lastWasNull = false
+        return .ok(())
+    }
+
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> {
+        self.lastValue = .some(.boolean(value))
+        self.lastWasNull = false
+        return .ok(())
+    }
+
+    func null() -> Result<Void, EncodeError> {
+        self.lastValue = nil
+        self.lastWasNull = true
+        return .ok(())
+    }
+}
+
+impl RecordDecoder for TomlRecordDecoder {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+        self.consumed = self.consumed.appending(name)
+        var found: TomlValue? = nil
+        for entry in self.entries {
+            if entry.0 == name {
+                found = .some(entry.1)
+                break
+            }
+        }
+        guard let raw = found else {
+            return .ok(.missing)
+        }
+        let child = TomlDecoder(value: raw, tracker: self.tracker)
+        let decoded: T = T.decode(from: child)?
+        return .ok(.present(decoded))
+    }
+}
+
+impl Decoder for TomlDecoder {
+    func record(_ name: String) -> Result<TomlRecordDecoder, DecodeError> {
+        return match self.value {
+            case let .table(entries) => self.openRecord(entries)
+            case _ => .err(.invalidValue(name))
+        }
+    }
+
+    func integer() -> Result<Int, DecodeError> {
+        return match self.value {
+            case let .integer(n) => .ok(n)
+            case _ => .err(.invalidValue("Int"))
+        }
+    }
+
+    func string() -> Result<String, DecodeError> {
+        return match self.value {
+            case let .string(s) => .ok(s)
+            case _ => .err(.invalidValue("String"))
+        }
+    }
+
+    func boolean() -> Result<Bool, DecodeError> {
+        return match self.value {
+            case let .boolean(b) => .ok(b)
+            case _ => .err(.invalidValue("Bool"))
+        }
+    }
+
+    func optional<T: Decode>() -> Result<T?, DecodeError> {
+        let decoded: T = T.decode(from: self)?
+        return .ok(.some(decoded))
+    }
+}
+
+// Private helpers
+
+func mapEncodeError(_ err: EncodeError) -> CodecError {
+    return match err {
+        case let .failed(msg) => .failed(msg)
+        case .ambiguousNull => .ambiguousNull
+        case let .unsupportedName(name) => .unsupportedName(name)
+    }
+}
+
+func mapDecodeError(_ err: DecodeError) -> CodecError {
+    return match err {
+        case let .missingKey(k) => .missingKey(k)
+        case let .unknownKey(k) => .unknownKey(k)
+        case let .duplicateKey(k) => .duplicateKey(k)
+        case let .invalidValue(msg) => .invalidValue(msg)
+    }
+}
+
+func mapTomlError(_ err: TomlError) -> CodecError {
+    return match err {
+        case let .syntax(line, col, msg) => .syntax("line \(line):\(col): " + msg)
+        case let .duplicateKey(k) => .duplicateKey(k)
+        case let .conflictingTable(k) => .syntax("conflicting table: " + k)
+        case let .typeMismatch(msg) => .invalidValue(msg)
+        case let .codec(c) => c
+    }
+}
+
+class TomlRecordFrame {
+    var entries: [TomlEntryBox]
+}
+
+class TomlDecodeTracker {
+    var records: [TomlRecordDecoder]
+}
+
+impl TomlRecordDecoder {
+    func findUnknownKey() -> String? {
+        let consumed = Set<String>.from(self.consumed)
+        for entry in self.entries {
+            if !consumed.contains(entry.0) { return .some(entry.0) }
+        }
+        return nil
+    }
+}
+
+impl TomlDecoder {
+    func openRecord(_ entries: [(String, TomlValue)]) -> Result<TomlRecordDecoder, DecodeError> {
+        let rec = TomlRecordDecoder(entries: entries, consumed: [], tracker: self.tracker)
+        self.tracker.records = self.tracker.records.appending(rec)
+        return .ok(rec)
+    }
+}

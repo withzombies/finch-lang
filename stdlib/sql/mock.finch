@@ -1,0 +1,151 @@
+// Arrange expected calls and replies on `MockSqlDb`, then inspect the recorded calls
+// after running application code.
+
+/// Scripted reply consumed by `MockSqlDb`.
+pub enum MockSqlReply: Equatable, Debug {
+    case rows(QueryResult)
+    case exec(ExecOutcome)
+    case failure(SqlError)
+}
+
+/// A scripted expectation: the first expectation whose fragment occurs in the SQL text wins.
+pub struct MockSqlExpectation: Equatable, Debug {
+    pub let fragment: String
+    pub let reply: MockSqlReply
+    pub let persistent: Bool
+}
+
+/// One recorded statement and its parameters.
+pub struct MockSqlCall: Equatable, Debug {
+    pub let sql: String
+    pub let params: [SqlValue]
+}
+
+/// Task-local scriptable executor for repository tests without a database.
+///
+/// Unmatched `BEGIN` / `START TRANSACTION` / `COMMIT` / `ROLLBACK` / `SAVEPOINT` statements
+/// succeed automatically; any other unmatched statement fails with `.protocolError`.
+pub class MockSqlDb {
+    var mockDialect: SqlDialect
+    var expectations: [MockSqlExpectation]
+    var history: [MockSqlCall]
+}
+
+impl MockSqlDb {
+    /// Creates an empty mock using the PostgreSQL dialect.
+    pub static func create() -> MockSqlDb {
+        MockSqlDb.create(dialect: .postgres)
+    }
+
+    /// Creates an empty mock using `dialect`.
+    pub static func create(dialect: SqlDialect) -> MockSqlDb {
+        let exps: [MockSqlExpectation] = []
+        let calls: [MockSqlCall] = []
+        return MockSqlDb(mockDialect: dialect, expectations: exps, history: calls)
+    }
+
+    /// Queues a one-shot query reply for SQL containing `fragment`.
+    pub func expectQuery(_ fragment: String, columns: [String], rows: [[SqlValue]]) {
+        let reply: MockSqlReply = .rows(QueryResult.fromRows(columns: columns, rows: rows))
+        self.expectations = self.expectations.appending(MockSqlExpectation(fragment: fragment, reply: reply, persistent: false))
+    }
+
+    /// Queues a one-shot exec reply for SQL containing `fragment`.
+    pub func expectExec(_ fragment: String, rowsAffected: Int, lastInsertId: Int?) {
+        let reply: MockSqlReply = .exec(ExecOutcome(rowsAffected: rowsAffected, lastInsertId: lastInsertId))
+        self.expectations = self.expectations.appending(MockSqlExpectation(fragment: fragment, reply: reply, persistent: false))
+    }
+
+    /// Queues a one-shot failure for SQL containing `fragment`.
+    pub func expectError(_ fragment: String, error: SqlError) {
+        let reply: MockSqlReply = .failure(error)
+        self.expectations = self.expectations.appending(MockSqlExpectation(fragment: fragment, reply: reply, persistent: false))
+    }
+
+    /// Installs a reply reused for every statement containing `fragment`.
+    pub func stub(_ fragment: String, reply: MockSqlReply) {
+        self.expectations = self.expectations.appending(MockSqlExpectation(fragment: fragment, reply: reply, persistent: true))
+    }
+
+    /// Every statement executed so far, in order.
+    pub func calls() -> [MockSqlCall] {
+        self.history
+    }
+
+    /// SQL text of every statement executed so far.
+    pub func executedSql() -> [String] {
+        var out: [String] = []
+        for c in self.history {
+            out = out.appending(c.sql)
+        }
+        return out
+    }
+
+    /// Number of one-shot expectations not yet consumed.
+    pub func pendingExpectations() -> Int {
+        var n = 0
+        for e in self.expectations {
+            if !e.persistent {
+                n += 1
+            }
+        }
+        return n
+    }
+
+    func take(_ sqlText: String, params: [SqlValue]) -> MockSqlReply? {
+        self.history = self.history.appending(MockSqlCall(sql: sqlText, params: params))
+        var rest: [MockSqlExpectation] = []
+        var matched: MockSqlReply? = nil
+        var found = false
+        for e in self.expectations {
+            if !found && sqlText.contains(e.fragment) {
+                matched = .some(e.reply)
+                found = true
+                if e.persistent {
+                    rest = rest.appending(e)
+                }
+            } else {
+                rest = rest.appending(e)
+            }
+        }
+        self.expectations = rest
+        return matched
+    }
+}
+
+impl SqlExecutor for MockSqlDb {
+    func dialect() -> SqlDialect {
+        self.mockDialect
+    }
+
+    func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError> {
+        match self.take(sqlText, params: params) {
+            case let .some(.exec(outcome)) => .ok(outcome)
+            case let .some(.rows(result)) => .ok(result.outcome())
+            case let .some(.failure(e)) => .err(e)
+            case nil => if isTransactionControl(sqlText) {
+                .ok(ExecOutcome(rowsAffected: 0, lastInsertId: nil))
+            } else {
+                .err(.protocolError("MockSqlDb: unexpected statement: \(sqlText)"))
+            }
+        }
+    }
+
+    func query(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError> {
+        match self.take(sqlText, params: params) {
+            case let .some(.rows(result)) => .ok(result)
+            case let .some(.exec(outcome)) => .ok(QueryResult(columns: QueryResult.empty().columns, rows: QueryResult.empty().rows, rowsAffected: outcome.rowsAffected, lastInsertId: outcome.lastInsertId))
+            case let .some(.failure(e)) => .err(e)
+            case nil => .err(.protocolError("MockSqlDb: unexpected query: \(sqlText)"))
+        }
+    }
+}
+
+// Private helpers
+
+func isTransactionControl(_ sqlText: String) -> Bool {
+    let upper = sqlText.trimmed().uppercased()
+    let opens = upper.hasPrefix("BEGIN") || upper.hasPrefix("START TRANSACTION") || upper.hasPrefix("SAVEPOINT")
+    let closes = upper.hasPrefix("COMMIT") || upper.hasPrefix("ROLLBACK") || upper.hasPrefix("RELEASE")
+    return opens || closes
+}

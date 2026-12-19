@@ -1,0 +1,144 @@
+// Wrap a transport to add defaults, authentication or retries. The outer wrapper sees
+// each request first.
+
+/// Middleware transport that retries transient transport errors, timeouts, 429, and 5xx responses.
+pub struct RetryingTransport<Inner: HttpTransport> {
+    /// Wrapped downstream transport.
+    pub let inner: Inner
+    /// Maximum total attempts (`<= 1` disables retries).
+    pub let maxAttempts: Int = 3
+    /// Fixed backoff delay in milliseconds between retries (`<= 0` retries immediately).
+    pub let delayMs: Int = 0
+}
+
+/// Middleware transport that injects `Authorization: Bearer <token>` on every request
+/// that does not already carry an `Authorization` header.
+pub struct BearerAuthTransport<Inner: HttpTransport> {
+    /// Wrapped downstream transport.
+    pub let inner: Inner
+    /// Bearer token string.
+    pub let token: String
+}
+
+/// Middleware transport that adds default headers to requests without overwriting caller headers.
+pub struct DefaultHeadersTransport<Inner: HttpTransport> {
+    /// Wrapped downstream transport.
+    pub let inner: Inner
+    /// Default headers applied when absent on the outgoing request.
+    pub let defaults: Headers
+}
+
+impl<Inner: HttpTransport> HttpTransport for RetryingTransport<Inner> {
+    func send(_ request: Request) -> Result<Response, HttpError> {
+        let limit = if self.maxAttempts < 1 { 1 } else { self.maxAttempts }
+        var attempt = 1
+        while true {
+            match self.inner.send(request) {
+                case let .ok(resp) => {
+                    if attempt >= limit || !httpIsRetryableStatus(resp.status) {
+                        return .ok(resp)
+                    }
+                }
+                case let .err(err) => {
+                    if attempt >= limit || !httpIsRetryableError(err) {
+                        return .err(err)
+                    }
+                }
+            }
+            if self.delayMs > 0 {
+                tasks.sleep(milliseconds: self.delayMs)
+            }
+            attempt += 1
+        }
+        return .err(.transport("retry loop exhausted"))
+    }
+}
+
+impl<Inner: HttpTransport> HttpTransport for BearerAuthTransport<Inner> {
+    func send(_ request: Request) -> Result<Response, HttpError> {
+        let authed = if request.headers.contains("authorization") {
+            request
+        } else {
+            request.withBearerToken(self.token)
+        }
+        return self.inner.send(authed)
+    }
+}
+
+impl<Inner: HttpTransport> HttpTransport for DefaultHeadersTransport<Inner> {
+    func send(_ request: Request) -> Result<Response, HttpError> {
+        var hdrs = request.headers
+        for field in self.defaults.entries {
+            if !hdrs.contains(field.name) {
+                hdrs = hdrs.append(field.name, field.value)
+            }
+        }
+        let next = Request(
+            method: request.method,
+            url: request.url,
+            headers: hdrs,
+            body: request.body,
+            version: request.version,
+            timeoutMs: request.timeoutMs,
+            followRedirects: request.followRedirects
+        )
+        return self.inner.send(next)
+    }
+}
+
+impl<Inner: StreamingTransport> StreamingTransport for RetryingTransport<Inner> {
+    func openResponse(_ request: Request) -> Result<ResponseStream, HttpError> {
+        var attempt = 1
+        while true {
+            match self.inner.openResponse(request) {
+                case let .ok(stream) => {
+                    if attempt >= self.maxAttempts || !httpIsRetryableStatus(stream.head.status) {
+                        return .ok(stream)
+                    }
+                    stream.close()
+                }
+                case let .err(error) => {
+                    if attempt >= self.maxAttempts || !httpIsRetryableError(error) { return .err(error) }
+                }
+            }
+            if self.delayMs > 0 { tasks.sleep(milliseconds: self.delayMs) }
+            attempt += 1
+        }
+        return .err(.transport("retry loop exhausted"))
+    }
+}
+
+impl<Inner: StreamingTransport> StreamingTransport for BearerAuthTransport<Inner> {
+    func openResponse(_ request: Request) -> Result<ResponseStream, HttpError> {
+        let next = if request.headers.contains("authorization") {
+            request
+        } else {
+            request.withBearerToken(self.token)
+        }
+        return self.inner.openResponse(next)
+    }
+}
+
+impl<Inner: StreamingTransport> StreamingTransport for DefaultHeadersTransport<Inner> {
+    func openResponse(_ request: Request) -> Result<ResponseStream, HttpError> {
+        var headers = request.headers
+        for field in self.defaults.entries {
+            if !headers.contains(field.name) { headers = headers.append(field.name, field.value) }
+        }
+        return self.inner.openResponse(request.copy(headers: headers))
+    }
+}
+
+// Private helpers
+
+func httpIsRetryableError(_ err: HttpError) -> Bool {
+    match err {
+        case .transport(_) => true
+        case .timeout => true
+        case _ => false
+    }
+}
+
+func httpIsRetryableStatus(_ status: Int) -> Bool {
+    status == 429 || (status >= 500 && status <= 599)
+}

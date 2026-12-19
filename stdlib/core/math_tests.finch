@@ -1,0 +1,298 @@
+// Examples of integer bounds, negative operands, modular arithmetic and
+// floating-point operations.
+
+@Test
+func mathAbsAndSignum() {
+    #expect(abs(0) == 0)
+    #expect(abs(42) == 42)
+    #expect(abs(-42) == 42)
+    #expect(signum(-99) == -1)
+    #expect(signum(0) == 0)
+    #expect(signum(99) == 1)
+}
+
+@Test
+func mathMinMaxAndClamp() {
+    #expect(min(3, 9) == 3)
+    #expect(min(-5, -2) == -5)
+    #expect(max(3, 9) == 9)
+    #expect(max(-5, -2) == -2)
+
+    #expect(clamp(50, min: 0, max: 100) == 50)
+    #expect(clamp(-10, min: 0, max: 100) == 0)
+    #expect(clamp(150, min: 0, max: 100) == 100)
+    #expect(clamp(5, min: 5, max: 5) == 5)
+}
+
+@Test
+func mathCheckedClampValidAndInvalidRange() {
+    #expect(checkedClamp(10, min: 0, max: 20).unwrapOr(-1) == 10)
+    #expect(checkedClamp(-5, min: 0, max: 20).unwrapOr(-1) == 0)
+    #expect(checkedClamp(99, min: 0, max: 20).unwrapOr(-1) == 20)
+    #expect(checkedClamp(5, min: 10, max: 2) == .err(.invalidRange))
+}
+
+@Test
+func mathGcdAndLcmWithZeroNegativesAndPrimes() {
+    #expect(gcd(48, 18) == 6)
+    #expect(gcd(-48, 18) == 6)
+    #expect(gcd(17, 31) == 1)
+    #expect(gcd(0, 12) == 12)
+    #expect(gcd(0, 0) == 0)
+
+    #expect(lcm(12, 18) == 36)
+    #expect(lcm(-6, 8) == 24)
+    #expect(lcm(7, 13) == 91)
+    #expect(lcm(0, 15) == 0)
+}
+
+@Test
+func mathCheckedPowNormalCases() {
+    #expect(checkedPow(2, exp: 0) == .ok(1))
+    #expect(checkedPow(0, exp: 0) == .ok(1))
+    #expect(checkedPow(0, exp: 5) == .ok(0))
+    #expect(checkedPow(2, exp: 10) == .ok(1024))
+    #expect(checkedPow(-3, exp: 3) == .ok(-27))
+    #expect(checkedPow(-3, exp: 4) == .ok(81))
+}
+
+@Test
+func mathCheckedPowErrors() {
+    #expect(checkedPow(2, exp: -1) == .err(.negativeExponent(-1)))
+    #expect(checkedPow(10, exp: 30) == .err(.overflow))
+}
+
+@Test
+func mathDivEuclidAndRemEuclidPositiveAndNegative() {
+    #expect(divEuclid(7, by: 3) == .ok(2))
+    #expect(remEuclid(7, by: 3) == .ok(1))
+
+    #expect(divEuclid(-7, by: 3) == .ok(-3))
+    #expect(remEuclid(-7, by: 3) == .ok(2))
+
+    #expect(divEuclid(7, by: -3) == .ok(-2))
+    #expect(remEuclid(7, by: -3) == .ok(1))
+
+    #expect(divEuclid(-7, by: -3) == .ok(3))
+    #expect(remEuclid(-7, by: -3) == .ok(2))
+
+    #expect(divEuclid(-6, by: 3) == .ok(-2))
+    #expect(remEuclid(-6, by: 3) == .ok(0))
+}
+
+@Test
+func mathDivEuclidAndRemEuclidDivisionByZero() {
+    #expect(divEuclid(10, by: 0) == .err(.divisionByZero))
+    #expect(remEuclid(10, by: 0) == .err(.divisionByZero))
+}
+
+@Test
+func mathParityEvenAndOdd() {
+    #expect(isEven(0))
+    #expect(isEven(2))
+    #expect(isEven(-4))
+    #expect(!isEven(3))
+    #expect(!isEven(-3))
+
+    #expect(isOdd(1))
+    #expect(isOdd(-1))
+    #expect(isOdd(7))
+    #expect(!isOdd(0))
+    #expect(!isOdd(-8))
+}
+
+@Test
+func mathPowerOfTwoQueries() {
+    #expect(!isPowerOfTwo(-4))
+    #expect(!isPowerOfTwo(0))
+    #expect(isPowerOfTwo(1))
+    #expect(isPowerOfTwo(2))
+    #expect(!isPowerOfTwo(3))
+    #expect(isPowerOfTwo(16))
+    #expect(!isPowerOfTwo(18))
+    #expect(isPowerOfTwo(1024))
+}
+
+@Test
+func mathNextPowerOfTwo() {
+    #expect(nextPowerOfTwo(-5) == 1)
+    #expect(nextPowerOfTwo(0) == 1)
+    #expect(nextPowerOfTwo(1) == 1)
+    #expect(nextPowerOfTwo(2) == 2)
+    #expect(nextPowerOfTwo(3) == 4)
+    #expect(nextPowerOfTwo(5) == 8)
+    #expect(nextPowerOfTwo(16) == 16)
+    #expect(nextPowerOfTwo(17) == 32)
+}
+
+@Test
+func mathMidpointAndAggregations() {
+    #expect(midpoint(0, 10) == 5)
+    #expect(midpoint(1, 4) == 2)
+    #expect(midpoint(-10, 10) == 0)
+    #expect(midpoint(-5, -1) == -3)
+    #expect(midpoint(1_000_000_000, 1_000_000_004) == 1_000_000_002)
+
+    #expect(sumInts([]) == 0)
+    #expect(sumInts([1, 2, 3, 4, 5]) == 15)
+    #expect(sumInts([-3, 3, 7]) == 7)
+
+    #expect(productInts([]) == 1)
+    #expect(productInts([2, 3, 4]) == 24)
+    #expect(productInts([5, 0, 9]) == 0)
+}
+
+@Test
+func mathFloatOperationsAndApproxEqual() {
+    #expect(absFloat(-3.5) == 3.5)
+    #expect(absFloat(0.0) == 0.0)
+    #expect(minFloat(1.25, 2.5) == 1.25)
+    #expect(maxFloat(1.25, 2.5) == 2.5)
+    #expect(clampFloat(-1.0, min: 0.0, max: 1.0) == 0.0)
+    #expect(clampFloat(0.5, min: 0.0, max: 1.0) == 0.5)
+    #expect(clampFloat(2.5, min: 0.0, max: 1.0) == 1.0)
+
+    #expect(approxEqual(0.1 + 0.2, 0.3, epsilon: 0.0001))
+    #expect(!approxEqual(1.0, 1.5, epsilon: 0.01))
+}
+
+@Test
+func mathWrappingAndSaturatingArithmetic() {
+    let maxByte: UInt8 = 255
+    #expect((maxByte &+ 1) == 0)
+    #expect(((maxByte &+ 1) &- 1) == 255)
+    #expect((maxByte &* 2) == 254)
+
+    let level: UInt8 = 240
+    #expect(level.saturatingAdd(30) == 255)
+    #expect(level.saturatingSubtract(250) == 0)
+    #expect(level.saturatingMultiply(2) == 255)
+
+    #expect(10.checkedAdd(32).unwrapOr(0) == 42)
+    #expect(84.checkedDivide(2).unwrapOr(0) == 42)
+    #expect(84.checkedDivide(0).isNone)
+}
+
+@Test
+func mathFixedWidthLiteralsAndConversions() {
+    let byte: UInt8 = 42
+    #expect(Int(byte) == 42)
+    #expect(UInt8(exactly: 42).isSome)
+    #expect(UInt8(exactly: 300).isNone)
+    #expect(UInt8(exactly: -1).isNone)
+
+    let f = Float64(42)
+    #expect(approxEqual(f, 42.0, epsilon: 0.0001))
+
+    let i16: Int16 = 1_000
+    let i64: Int64 = 1_000_000
+    let u32: UInt32 = 0xFF
+    let u64: UInt64 = 0b1010_0101
+    #expect(i16 == 1000)
+    #expect(i64 == 1000000)
+    #expect(u32 == 255)
+    #expect(u64 == 165)
+}
+
+@Test
+func mathNativeLibmTranscendentalsAndRounding() {
+    #expect(approxEqual(sqrt(9.0), 3.0, epsilon: 1e-12))
+    #expect(approxEqual(sqrt(2.0), 1.4142135623730951, epsilon: 1e-12))
+    #expect(sqrt(-1.0).isNaN)
+
+    #expect(approxEqual(sin(0.0), 0.0, epsilon: 1e-12))
+    #expect(approxEqual(cos(0.0), 1.0, epsilon: 1e-12))
+    #expect(approxEqual(tan(0.0), 0.0, epsilon: 1e-12))
+    let pi = 3.141592653589793
+    #expect(approxEqual(sin(pi / 2.0), 1.0, epsilon: 1e-12))
+    #expect(approxEqual(cos(pi), -1.0, epsilon: 1e-12))
+    #expect(approxEqual(tan(pi / 4.0), 1.0, epsilon: 1e-12))
+
+    #expect(approxEqual(exp(0.0), 1.0, epsilon: 1e-12))
+    #expect(approxEqual(exp(1.0), 2.718281828459045, epsilon: 1e-12))
+    #expect(approxEqual(ln(2.718281828459045), 1.0, epsilon: 1e-12))
+    #expect(approxEqual(log2(1024.0), 10.0, epsilon: 1e-12))
+    #expect(approxEqual(log10(1000.0), 3.0, epsilon: 1e-12))
+
+    #expect(approxEqual(pow(2.0, 10.0), 1024.0, epsilon: 1e-12))
+    #expect(approxEqual(pow(9.0, 0.5), 3.0, epsilon: 1e-12))
+    #expect(approxEqual(atan2(1.0, 1.0), pi / 4.0, epsilon: 1e-12))
+    #expect(approxEqual(atan2(0.0, -1.0), pi, epsilon: 1e-12))
+
+    #expect(floor(2.9) == 2.0)
+    #expect(floor(-2.1) == -3.0)
+    #expect(ceil(2.1) == 3.0)
+    #expect(ceil(-2.9) == -2.0)
+    #expect(round(2.5) == 3.0)
+    #expect(round(-2.5) == -3.0)
+    #expect(round(2.4) == 2.0)
+}
+
+@Test
+func mathFloorDivisionAndRemainderAtLimits() {
+    let low = -9223372036854775808
+    let high = 9223372036854775807
+    #expect(divModFloor(-1, by: 86400) == .ok((-1, 86399)))
+    #expect(divModFloor(7, by: -3) == .ok((-3, -2)))
+    #expect(divModFloor(-7, by: -3) == .ok((2, -1)))
+    #expect(divModFloor(-6, by: -3) == .ok((2, 0)))
+    #expect(divModFloor(low, by: -1) == .err(.overflow))
+    #expect(divFloor(low, by: -1) == .err(.overflow))
+    #expect(modFloor(low, by: -1) == .ok(0))
+    #expect(modFloor(low, by: 0) == .err(.divisionByZero))
+    #expect(remEuclid(low, by: -1) == .ok(0))
+    #expect(remEuclid(-1, by: low) == .ok(high))
+    #expect(divModFloor(high, by: low) == .ok((-1, -1)))
+}
+
+@Test
+func mathModulusNormalizesBeforeMultiplication() {
+    let low = -9223372036854775808
+    let high = 9223372036854775807
+    #expect(Modulus.of(-1).isNone && Modulus.of(0).isNone)
+    guard let one = Modulus.of(1) else { #expect(false)
+        return }
+    guard let seven = Modulus.of(7) else { #expect(false)
+        return }
+    guard let large = Modulus.of(high) else { #expect(false)
+        return }
+    #expect(one.pow(0, exponent: 0) == 0)
+    #expect(seven.pow(0, exponent: 0) == 1)
+    #expect(seven.multiply(high, high) == 0)
+    #expect(large.add(high - 1, high - 1) == high - 2)
+    #expect(large.subtract(low, 1) == high - 2)
+    #expect(large.multiply(low, low) == 1)
+    #expect(large.pow(-1, exponent: 18446744073709551615) == high - 1)
+}
+
+@Test
+func mathEverySignedAndUnsignedBytePair() {
+    for i in 0..<256 {
+        let a = i - 128
+        let x = Int8(a)
+        let u = UInt8(i)
+        #expect(Int(x.saturatingNegate()) == clamp(-a, min: -128, max: 127))
+        #expect(Int(x.saturatingAbs()) == min(abs(a), 127))
+        for j in 0..<256 {
+            let b = j - 128
+            let y = Int8(b)
+            let v = UInt8(j)
+            #expect(Int(x.saturatingAdd(y)) == clamp(a + b, min: -128, max: 127))
+            #expect(Int(x.saturatingSubtract(y)) == clamp(a - b, min: -128, max: 127))
+            #expect(Int(x.saturatingMultiply(y)) == clamp(a * b, min: -128, max: 127))
+            if b != 0 { #expect(Int(x.saturatingDivide(y)) == clamp(a / b, min: -128, max: 127)) }
+            #expect(Int(u.saturatingAdd(v)) == min(i + j, 255))
+            #expect(Int(u.saturatingSubtract(v)) == max(i - j, 0))
+            #expect(Int(u.saturatingMultiply(v)) == min(i * j, 255))
+            if j != 0 { #expect(Int(u.saturatingDivide(v)) == i / j) }
+        }
+        var signedPower = 1
+        var unsignedPower = 1
+        for n in 0..<256 {
+            #expect(Int(x.saturatingPow(exponent: UInt(n))) == signedPower)
+            #expect(Int(u.saturatingPow(exponent: UInt(n))) == unsignedPower)
+            signedPower = clamp(signedPower * a, min: -128, max: 127)
+            unsignedPower = min(unsignedPower * i, 255)
+        }
+    }
+}

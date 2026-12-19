@@ -1,0 +1,209 @@
+// Check directory offsets and entry metadata against the local headers before handing
+// entries to the reader.
+
+struct Directory {
+    let count: Int
+    let offset: Int
+    let length: Int
+}
+
+struct Record {
+    let entry: Entry
+    let rawName: String
+    let flags: Int
+    let method: Int
+    let crc: UInt32
+    let stored: Int
+    let offset: Int
+    let bodyStart: Int = 0
+}
+
+// Fields are indexed only after checking the full fixed-size header.
+func short(_ bytes: [UInt8], _ offset: Int) -> Int {
+    Int(endian.readU16(bytes, at: offset, order: .little) ?? 0)
+}
+
+func word(_ bytes: [UInt8], _ offset: Int) -> Int {
+    Int(endian.readU32(bytes, at: offset, order: .little) ?? 0)
+}
+
+func position<R: SeekableByteReader>(_ source: R, _ offset: Int, _ name: String) -> Result<Void, ArchiveError> {
+    source.seek(to: offset).mapError { _ in ArchiveError(entry: name, issue: .io) }
+}
+
+func directory<R: SeekableByteReader>(_ source: R, _ limits: Limits) -> Result<Directory, ArchiveError> {
+    let label = "zip directory"
+    let length = source.length().mapError { _ in ArchiveError(entry: label, issue: .io) }?
+    guard length >= 22 else { return .err(ArchiveError(entry: label, issue: .truncated)) }
+    // The maximum 16-bit comment follows the 22-byte end record.
+    let start = if length > 65557 { length - 65557 } else { 0 }
+    position(source, start, label)?
+    let tail = archive.readExact(source, count: length - start, entry: label)?
+    var i = tail.count - 22
+    while i >= 0 {
+        if word(tail, i) == 0x06054b50 && short(tail, i + 20) == tail.count - i - 22 {
+            let count = short(tail, i + 10)
+            let size = word(tail, i + 12)
+            let offset = word(tail, i + 16)
+            guard short(tail, i + 4) == 0 && short(tail, i + 6) == 0 && short(tail, i + 8) == count else {
+                return .err(ArchiveError(entry: label, issue: .unsupported("multiple disks")))
+            }
+            guard count < 65535 && size < 0xffffffff && offset < 0xffffffff else {
+                return .err(ArchiveError(entry: label, issue: .unsupported("ZIP64")))
+            }
+            guard count <= limits.maxEntries else {
+                return .err(ArchiveError(entry: label, issue: .limit("entry count")))
+            }
+            guard size >= 46 * count && size + offset == start + i else {
+                return .err(ArchiveError(entry: label, issue: .malformed("central directory bounds")))
+            }
+            return .ok(Directory(count: count, offset: offset, length: size))
+        }
+        i -= 1
+    }
+    return .err(ArchiveError(entry: label, issue: .truncated))
+}
+
+// Allow metadata that does not change paths, compression, sizes or entry types.
+func checkExtras(_ data: [UInt8], _ name: String) -> Result<Void, ArchiveError> {
+    var i = 0
+    while i < data.count {
+        guard data.count - i >= 4 else {
+            return .err(ArchiveError(entry: name, issue: .malformed("extra field header")))
+        }
+        let tag = short(data, i)
+        let size = short(data, i + 2)
+        guard size <= data.count - i - 4 else {
+            return .err(ArchiveError(entry: name, issue: .malformed("extra field size")))
+        }
+        if tag != 0x5455 && tag != 0x7875 && tag != 0x000a && tag != 0x5855 && tag != 0x7855 {
+            return .err(ArchiveError(entry: name, issue: .unsupported("extra field \(tag)")))
+        }
+        i += size + 4
+    }
+    return .ok(())
+}
+
+func memberKind(_ raw: String, _ attributes: Int) -> Result<Kind, ArchiveError> {
+    let unix = (attributes >> 16) & 0xf000
+    // Reject symlinks, devices, DOS volume labels and Windows reparse points.
+    if (unix != 0 && unix != 0x8000 && unix != 0x4000) || (attributes & 0x408) != 0 {
+        return .err(ArchiveError(entry: raw, issue: .unsupported("special file")))
+    }
+    let directory = raw.hasSuffix("/") || (attributes & 16) != 0 || unix == 0x4000
+    if directory && unix == 0x8000 {
+        return .err(ArchiveError(entry: raw, issue: .malformed("conflicting file type")))
+    }
+    return .ok(if directory { .directory } else { .file })
+}
+
+func central<R: SeekableByteReader>(_ source: R, _ info: Directory, _ limits: Limits) -> Result<[Record], ArchiveError> {
+    position(source, info.offset, "zip directory")?
+    var records: [Record] = []
+    let index = archive.Index.new(limits)
+    var remaining = info.length
+    for ordinal in 1..<(info.count + 1) {
+        let label = "zip header \(ordinal)"
+        guard remaining >= 46 else { return .err(ArchiveError(entry: label, issue: .truncated)) }
+        let head = archive.readExact(source, count: 46, entry: label)?
+        guard word(head, 0) == 0x02014b50 else {
+            return .err(ArchiveError(entry: label, issue: .malformed("central header signature")))
+        }
+        let n = short(head, 28)
+        let x = short(head, 30)
+        let comment = short(head, 32)
+        remaining -= 46 + n + x + comment
+        guard remaining >= 0 else { return .err(ArchiveError(entry: label, issue: .truncated)) }
+        guard n <= limits.maxNameBytes else { return .err(ArchiveError(entry: label, issue: .limit("name bytes"))) }
+        let raw = archive.readExact(source, count: n, entry: label)?
+        guard let name = String.fromUtf8(raw) else {
+            return .err(ArchiveError(entry: label, issue: .malformed("non-UTF-8 name")))
+        }
+        let flags = short(head, 8)
+        let method = short(head, 10)
+        let stored = word(head, 20)
+        let size = word(head, 24)
+        let offset = word(head, 42)
+        guard short(head, 34) == 0 && short(head, 6) <= 20 && stored != 0xffffffff && size != 0xffffffff && offset != 0xffffffff else {
+            return .err(ArchiveError(entry: name, issue: .unsupported("ZIP version, disk or size")))
+        }
+        guard method == 0 || method == 8 else {
+            return .err(ArchiveError(entry: name, issue: .unsupported("compression method \(method)")))
+        }
+        let allowed = if method == 8 { 0x080e } else { 0x0808 }
+        guard (flags & allowed) == flags else {
+            return .err(ArchiveError(entry: name, issue: .unsupported("encryption or flags")))
+        }
+        guard stored <= limits.maxStoredBytes else {
+            return .err(ArchiveError(entry: name, issue: .limit("stored entry bytes")))
+        }
+        if method == 0 && stored != size {
+            return .err(ArchiveError(entry: name, issue: .malformed("stored size")))
+        }
+        let kind = memberKind(name, word(head, 38))?
+        let entry = index.accept(name, kind: kind, size: size)?
+        let extras = archive.readExact(source, count: x, entry: name)?
+        checkExtras(extras, name)?
+        if comment > 0 { position(source, info.offset + info.length - remaining, name)? }
+        let crc = UInt32(word(head, 16))
+        records = records.appending(Record(entry: entry, rawName: name, flags: flags, method: method, crc: crc, stored: stored, offset: offset))
+    }
+    guard remaining == 0 else {
+        return .err(ArchiveError(entry: "zip directory", issue: .malformed("central directory length")))
+    }
+    return .ok(records.sorted(by: { a, b in a.offset < b.offset }))
+}
+
+func correctValues(_ bytes: [UInt8], _ at: Int, _ record: Record, placeholders: Bool) -> Bool {
+    let crc = word(bytes, at)
+    let stored = word(bytes, at + 4)
+    let size = word(bytes, at + 8)
+    if crc != Int(record.crc) && !(placeholders && crc == 0) { return false }
+    if stored != record.stored && !(placeholders && stored == 0) { return false }
+    return size == record.entry.size || (placeholders && size == 0)
+}
+
+// Read every local header before exposing the directory. Reject gaps and
+// overlaps instead of silently skipping a second, unindexed interpretation.
+func local<R: SeekableByteReader>(_ source: R, _ record: Record, _ end: Int) -> Result<Record, ArchiveError> {
+    let name = record.rawName
+    guard record.offset + 30 <= end else {
+        return .err(ArchiveError(entry: name, issue: .malformed("local header bounds")))
+    }
+    position(source, record.offset, name)?
+    let head = archive.readExact(source, count: 30, entry: name)?
+    let descriptor = (record.flags & 8) != 0
+    guard word(head, 0) == 0x04034b50 && short(head, 4) <= 20 && short(head, 6) == record.flags && short(head, 8) == record.method else {
+        return .err(ArchiveError(entry: name, issue: .malformed("local header mismatch")))
+    }
+    if !correctValues(head, 14, record, placeholders: descriptor) {
+        return .err(ArchiveError(entry: name, issue: .malformed("local sizes or CRC")))
+    }
+    let n = short(head, 26)
+    let x = short(head, 28)
+    let start = record.offset + 30 + n + x
+    let tail = start + record.stored
+    guard n == name.utf8.count && tail <= end else {
+        return .err(ArchiveError(entry: name, issue: .malformed("entry bounds")))
+    }
+    let localName = archive.readExact(source, count: n, entry: name)?
+    guard localName == name.utf8.toArray() else {
+        return .err(ArchiveError(entry: name, issue: .malformed("local name mismatch")))
+    }
+    let extras = archive.readExact(source, count: x, entry: name)?
+    checkExtras(extras, name)?
+    if descriptor {
+        let size = end - tail
+        guard size == 12 || size == 16 else {
+            return .err(ArchiveError(entry: name, issue: .malformed("descriptor length")))
+        }
+        position(source, tail, name)?
+        let data = archive.readExact(source, count: size, entry: name)?
+        if (size == 16 && word(data, 0) != 0x08074b50) || !correctValues(data, size - 12, record, placeholders: false) {
+            return .err(ArchiveError(entry: name, issue: .malformed("descriptor mismatch")))
+        }
+    } else if tail != end {
+        return .err(ArchiveError(entry: name, issue: .malformed("unindexed bytes")))
+    }
+    return .ok(record.copy(bodyStart: start))
+}

@@ -1,0 +1,95 @@
+// Internal framing between the Finch session and the runtime’s TLS implementation.
+
+func tlsAppendU16BE(_ buf: [UInt8], _ val: Int) -> [UInt8] {
+    endian.appendU16(UInt16(val), to: buf, order: .big)
+}
+
+func tlsAppendU32BE(_ buf: [UInt8], _ val: Int) -> [UInt8] {
+    endian.appendU32(UInt32(val), to: buf, order: .big)
+}
+
+func tlsAppendLenU32Bytes(_ buf: [UInt8], _ data: [UInt8]) -> [UInt8] {
+    tlsAppendU32BE(buf, data.count).appending(contentsOf: data)
+}
+
+func tlsEncodeAlpnWire(_ protocols: [String]) -> [UInt8] {
+    var out: [UInt8] = []
+    out = tlsAppendU16BE(out, protocols.count)
+    for proto in protocols {
+        let raw = proto.utf8.toArray()
+        out = tlsAppendU16BE(out, raw.count).appending(contentsOf: raw)
+    }
+    return out
+}
+
+func tlsReadU16BE(_ data: [UInt8], _ offset: Int) -> Result<(Int, Int), TlsError> {
+    guard let val = endian.readU16(data, at: offset, order: .big) else {
+        return .err(.protocolError("truncated u16 in TLS wire response"))
+    }
+    return .ok((Int(val), offset + 2))
+}
+
+func tlsReadU32BE(_ data: [UInt8], _ offset: Int) -> Result<(Int, Int), TlsError> {
+    guard let val = endian.readU32(data, at: offset, order: .big) else {
+        return .err(.protocolError("truncated u32 in TLS wire response"))
+    }
+    return .ok((Int(val), offset + 4))
+}
+
+func tlsReadI64BE(_ data: [UInt8], _ offset: Int) -> Result<(Int, Int), TlsError> {
+    guard let val = endian.readI64(data, at: offset, order: .big) else {
+        return .err(.protocolError("truncated i64 in TLS wire response"))
+    }
+    return .ok((Int(val), offset + 8))
+}
+
+func tlsReadLenU32Bytes(_ data: [UInt8], _ offset: Int) -> Result<([UInt8], Int), TlsError> {
+    let hdr = tlsReadU32BE(data, offset)?
+    let len = hdr.0
+    let start = hdr.1
+    if len < 0 || len > data.count - start {
+        return .err(.protocolError("truncated length-prefixed slice in TLS wire response"))
+    }
+    return .ok((data.slice(start..<(start + len)), start + len))
+}
+
+func tlsReadLenU16Bytes(_ data: [UInt8], _ offset: Int) -> Result<([UInt8], Int), TlsError> {
+    let hdr = tlsReadU16BE(data, offset)?
+    let len = hdr.0
+    let start = hdr.1
+    if len < 0 || len > data.count - start {
+        return .err(.protocolError("truncated u16 length-prefixed slice in TLS wire response"))
+    }
+    return .ok((data.slice(start..<(start + len)), start + len))
+}
+
+func tlsClassifyError(_ msg: String) -> TlsError {
+    let low = msg.lowercased()
+    if low.contains("cert") || low.contains("unknownissuer") || low.contains("notvalidforname") || low.contains("invalidcertificate") {
+        return .certificateError(msg)
+    }
+    if low.contains("invalid") && (low.contains("pem") || low.contains("key") || low.contains("server name") || low.contains("dns")) {
+        return .invalidConfig(msg)
+    }
+    return .handshakeFailed(msg)
+}
+
+func tlsCheckWireOk(_ wire: [UInt8]) -> Result<[UInt8], TlsError> {
+    if wire.isEmpty {
+        return .err(.protocolError("empty response from TLS runtime"))
+    }
+    if wire[0] == UInt8(1) {
+        return .ok(wire.slice(1..<wire.count))
+    }
+    let msgBytes = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
+    let msg = String.fromUtf8(msgBytes) ?? "TLS runtime error code \(if wire.count > 1 { Int(wire[1]) } else { 0 })"
+    return .err(tlsClassifyError(msg))
+}
+
+func tlsVersionFromCode(_ code: Int) -> TlsVersion {
+    match code {
+        case 12 => .tls1_2
+        case 13 => .tls1_3
+        case _ => .unknown
+    }
+}

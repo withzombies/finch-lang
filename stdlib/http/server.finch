@@ -1,0 +1,282 @@
+// Bind a listener once. A server limits active handlers and gives them time to finish
+// when the caller requests a stop.
+
+/// A listener and a bounded set of workers. Each worker reserves its
+/// slot before accepting and keeps it until its connection closes.
+pub class Server {
+    let listener: Listener
+    let maxInFlight: Int
+    let maxHeaderBytes: Int
+    let maxBodyBytes: Int
+    let graceMs: Int
+    let started: Atomic<Int> = Atomic(0)
+}
+
+impl Server {
+    /// Open a listening socket with a bounded number of active handlers. Header and
+    /// body limits are in bytes. Set `graceMs` to zero to skip the shutdown grace
+    /// period.
+    pub static func bind(
+        _ address: String,
+        maxInFlight: Int,
+        maxHeaderBytes: Int = 65536,
+        maxBodyBytes: Int = 16777216,
+        graceMs: Int = 5000
+    ) -> Result<Server, HttpError> {
+        if maxInFlight <= 0 || maxHeaderBytes <= 0 || maxBodyBytes < 0 || graceMs < 0 {
+            return .err(.protocolError("invalid server limits"))
+        }
+        let listener = Listener.bind(address).mapError { e in HttpError.transport(io.errorMessage(e)) }?
+        return .ok(Server(listener: listener, maxInFlight: maxInFlight,
+            maxHeaderBytes: maxHeaderBytes, maxBodyBytes: maxBodyBytes, graceMs: graceMs))
+    }
+
+    /// Return the bound port. Use this after binding to port zero to discover the
+    /// port chosen by the OS.
+    pub func localPort() -> Int { self.listener.localPort() }
+
+    /// Close the listener to stop accepting new connections.
+    pub func close() { self.listener.close() }
+
+    /// Accept until stop is requested or the listener fails. Close the
+    /// listener first, allow active handlers their grace period, then
+    /// cancel and drain all remaining workers before returning.
+    pub func serve<H: HttpHandler>(_ handler: H, until stop: tasks.Cancellation) -> Result<Void, HttpError> {
+        if self.started.fetchAdd(1) != 0 { return .err(.transport("server already started")) }
+        let run = ServerRun()
+        let listener = self.listener
+        _ = run.workers.add(self.maxInFlight)
+        return scoped {
+            withScope { scope in
+                var i = 0
+                while i < self.maxInFlight {
+                    scope.spawn {
+                        scoped {
+                            let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(run.force) {
+                                self.worker(handler, run, stop)
+                                return .ok(())
+                            }
+                        } onExit: {
+                            if run.workers.add(-1) == 0 { run.drained.cancel() }
+                        }
+                    }
+                    i += 1
+                }
+                let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(stop) {
+                    httpWaitForSignal(run.failed)
+                    return .ok(())
+                }
+                run.stopping.cancel()
+                listener.close()
+                if self.graceMs > 0 && !run.drained.isCancelled() {
+                    let _: Result<Void, TimeoutError<Never>> = tasks.withTimeout(milliseconds: self.graceMs) {
+                        httpWaitForSignal(run.drained)
+                        return .ok(())
+                    }
+                }
+                run.force.cancel()
+            }
+            if let error = run.error.read() { return .err(error) }
+            return .ok(())
+        } onExit: {
+            listener.close()
+        }
+    }
+
+    func worker<H: HttpHandler>(_ handler: H, _ run: ServerRun, _ stop: tasks.Cancellation) {
+        while !stop.isCancelled() && !run.stopping.isCancelled() {
+            match self.listener.accept() {
+                case let .err(error) => {
+                    if !stop.isCancelled() && !run.stopping.isCancelled() {
+                        let failure = HttpError.transport(io.errorMessage(error))
+                        _ = run.error.withLock { previous in
+                            if previous.isSome { return (previous, false) }
+                            return (.some(failure), true)
+                        }
+                        run.failed.cancel()
+                    }
+                    return
+                }
+                case let .ok(socket) => {
+                    scoped {
+                        if !stop.isCancelled() && !run.stopping.isCancelled() {
+                            self.exchange(socket, handler)
+                        }
+                    } onExit: {
+                        socket.close()
+                    }
+                }
+            }
+        }
+    }
+
+    func exchange<H: HttpHandler>(_ socket: Socket, _ handler: H) {
+        let reader = HttpBufReader.create({ n in socket.read(maxBytes: n) })
+        reader.headerBytesLeft = self.maxHeaderBytes
+        reader.maxBodyBytes = self.maxBodyBytes
+        match http1ReadRequestFromReader(reader) {
+            case let .ok(req) => {
+                let resp = handler.handle(req)
+                _ = http1WriteReply(socket, method: req.method, response: resp)
+            }
+            case let .err(e) => {
+                let status = match e {
+                    case let .protocolError(message) => if message == "body limit exceeded" {
+                        413
+                    } else if message == "header limit exceeded" {
+                        431
+                    } else {
+                        400
+                    }
+                    case _ => 400
+                }
+                _ = writeHttp1Response(socket, Response.statusOnly(status))
+            }
+        }
+    }
+}
+
+/// Reads and parses a single HTTP/1.1 request from `socket`.
+pub func readHttp1Request(_ socket: Socket) -> Result<Request, HttpError> {
+    let reader = HttpBufReader.create({ n in socket.read(maxBytes: n) })
+    return http1ReadRequestFromReader(reader)
+}
+
+/// Serializes and writes a single HTTP/1.1 response onto `socket` (using `Transfer-Encoding: chunked`
+/// when `chunked` is `true`, otherwise `Content-Length`).
+pub func writeHttp1Response(
+    _ socket: Socket,
+    _ response: Response,
+    chunked: Bool = false
+) -> Result<Void, HttpError> {
+    let wire = http1SerializeResponse(response, chunked: chunked)
+    return match httpSocketWrite(socket, wire) {
+        case .ok(_) => .ok(())
+        case let .err(e) => .err(.transport(io.errorMessage(e)))
+    }
+}
+
+/// Write a response as bounded HTTP/1.1 chunks. Each write must
+/// complete before reading again. The caller owns and closes the socket.
+/// A failed producer leaves the stream incomplete, never a false EOF.
+pub func writeHttp1Body<R: io.ByteReader>(
+    _ socket: Socket, head: ResponseHead, body: R
+) -> Result<Void, HttpError> {
+    guard head.status >= 200 && head.status <= 599 && head.status != 204 && head.status != 304 else {
+        return .err(.protocolError("status cannot carry a streaming body"))
+    }
+    let headers = head.headers.removing("content-length").set("Transfer-Encoding", "chunked")
+    socket.writeBytes(http1ResponseHeader(head.status, headers))
+        .mapError { e in HttpError.transport(io.errorMessage(e)) }?
+    while true {
+        let data = body.read(16384).mapError { e in HttpError.transport(io.errorMessage(e)) }?
+        if data.isEmpty { break }
+        if data.count > 16384 { return .err(.protocolError("body source exceeded requested size")) }
+        let size = httpFormatHex(data.count)
+        socket.writeBytes("\(size)\r\n".utf8.toArray())
+            .mapError { e in HttpError.transport(io.errorMessage(e)) }?
+        socket.writeBytes(data).mapError { e in HttpError.transport(io.errorMessage(e)) }?
+        socket.writeBytes("\r\n".utf8.toArray())
+            .mapError { e in HttpError.transport(io.errorMessage(e)) }?
+    }
+    return socket.writeBytes("0\r\n\r\n".utf8.toArray())
+        .mapError { e in HttpError.transport(io.errorMessage(e)) }
+}
+
+/// Accepts one connection on `listener`, invokes `handler`, writes the HTTP/1.1 response, and closes.
+pub func serveOnce(_ listener: Listener, handler: (Request) -> Response) -> Result<Void, HttpError> {
+    let sock = httpAcceptSocket(listener)?
+    var out: Result<Void, HttpError> = .ok(())
+    match readHttp1Request(sock) {
+        case let .ok(req) => {
+            let resp = handler(req)
+            out = http1WriteReply(sock, method: req.method, response: resp)
+        }
+        case let .err(e) => {
+            let _ = writeHttp1Response(sock, Response.text(400, e.description()))
+            out = .err(e)
+        }
+    }
+    sock.close()
+    return out
+}
+
+/// Accepts up to `maxRequests` connections on `listener` and serves each through `handler`.
+pub func serveN(
+    _ listener: Listener,
+    maxRequests: Int,
+    handler: (Request) -> Response
+) -> Result<Int, HttpError> {
+    var served = 0
+    while served < maxRequests {
+        serveOnce(listener, handler: handler)?
+        served += 1
+    }
+    return .ok(served)
+}
+
+/// Accepts `maxRequests` connections on `listener` and handles every connection in its own
+/// concurrent green thread inside `withScope`, returning the total number of served requests.
+pub func serveConcurrent<H: HttpHandler>(
+    _ listener: Listener,
+    maxRequests: Int,
+    handler: H
+) -> Result<Int, HttpError> {
+    let served = Atomic(0)
+    withScope { scope in
+        var i = 0
+        while i < maxRequests {
+            match listener.accept() {
+                case let .ok(sock) => {
+                    let h = handler
+                    scope.spawn {
+                        match readHttp1Request(sock) {
+                            case let .ok(req) => {
+                                let resp = h.handle(req)
+                                let _ = http1WriteReply(sock, method: req.method, response: resp)
+                                let _ = served.add(1)
+                            }
+                            case .err(_) => {
+                                let _ = writeHttp1Response(sock, Response.text(400, "bad request"))
+                            }
+                        }
+                        sock.close()
+                    }
+                }
+                case .err(_) => {}
+            }
+            i += 1
+        }
+    }
+    return .ok(served.read())
+}
+
+// Private helpers
+
+func noServerError() -> HttpError? { nil }
+
+class ServerRun {
+    let failed: tasks.Cancellation = tasks.Cancellation()
+    let stopping: tasks.Cancellation = tasks.Cancellation()
+    let force: tasks.Cancellation = tasks.Cancellation()
+    let drained: tasks.Cancellation = tasks.Cancellation()
+    let workers: Atomic<Int> = Atomic(0)
+    let error: Mutex<HttpError?> = Mutex(noServerError())
+}
+
+/// Park until the signal fires. The long timer is a cancellable wait,
+/// so idle servers do no periodic polling for changes in the listener.
+func httpWaitForSignal(_ token: tasks.Cancellation) {
+    let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(token) {
+        while !token.isCancelled() { tasks.sleep(milliseconds: 3600000) }
+        return .ok(())
+    }
+}
+
+func http1WriteReply(_ socket: Socket, method: Method, response: Response) -> Result<Void, HttpError> {
+    let chunked = response.headers.get("transfer-encoding").map { value in
+        value.lowercased() == "chunked"
+    }.unwrapOr(false)
+    let wire = http1SerializeResponse(response, chunked: chunked, isHead: method == .head)
+    return httpSocketWrite(socket, wire).mapError { e in HttpError.transport(io.errorMessage(e)) }
+}

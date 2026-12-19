@@ -1,0 +1,452 @@
+// Examples of storage reuse, stale keys, wraparound and final cleanup.
+
+class DropObserver {
+    var droppedCount: Int
+}
+
+class TrackedSecretHolder {
+    let secret: SecretBytes
+    let observer: DropObserver
+}
+
+impl Drop for TrackedSecretHolder {
+    func drop() {
+        self.secret.clearForDrop()
+        self.observer.droppedCount += 1
+    }
+}
+
+func makeDropScope(_ obs: DropObserver) -> [UInt8] {
+    let s = SecretBytes.fromString("ephemeral-token")
+    let holder = TrackedSecretHolder(secret: s, observer: obs)
+    let _ = holder
+    return s.expose()
+}
+
+@Test
+func constantTimeEqMatchesAndDiffers() {
+    let a = "super-secret-key".utf8.toArray()
+    let b = "super-secret-key".utf8.toArray()
+    let c = "super-secret-kez".utf8.toArray()
+    let d = "short".utf8.toArray()
+
+    #expect(constantTimeEq([], []))
+    #expect(constantTimeEq(a, b))
+    #expect(!constantTimeEq(a, c))
+    #expect(!constantTimeEq(a, d))
+}
+
+@Test
+func constantTimeSelectBytesAndInts() {
+    #expect(constantTimeSelect(true, UInt8(0xAB), UInt8(0xCD)) == UInt8(0xAB))
+    #expect(constantTimeSelect(false, UInt8(0xAB), UInt8(0xCD)) == UInt8(0xCD))
+    #expect(constantTimeSelect(true, UInt8(0x00), UInt8(0xFF)) == UInt8(0x00))
+    #expect(constantTimeSelect(false, UInt8(0x00), UInt8(0xFF)) == UInt8(0xFF))
+
+    #expect(constantTimeSelectInt(true, -42, 99) == -42)
+    #expect(constantTimeSelectInt(false, -42, 99) == 99)
+
+    let left: [UInt8] = [1, 2, 3, 4]
+    let right: [UInt8] = [9, 8, 7, 6]
+    let pickedTrue = constantTimeSelectBytes(true, left, right)
+    let pickedFalse = constantTimeSelectBytes(false, left, right)
+    #expect(constantTimeEq(pickedTrue, left))
+    #expect(constantTimeEq(pickedFalse, right))
+}
+
+@Test
+func secretBytesRedactsDisplayAndDebugOutput() {
+    let secret = SecretBytes.fromString("my-super-secret-api-key")
+    let disp = secret.description()
+    let dbg = secret.debugDescription()
+
+    #expect(disp == "SecretBytes([REDACTED len=23])")
+    #expect(dbg == "SecretBytes([REDACTED len=23])")
+    #expect(!disp.contains("super-secret"))
+    #expect(!dbg.contains("api-key"))
+    #expect(secret.len() == 23 && !secret.isEmpty() && !secret.isWiped())
+}
+
+@Test
+func secretBytesExposeConstantTimeEqualsAndWipe() {
+    let s1 = SecretBytes.fromString("token-123")
+    let s2 = SecretBytes.fromString("token-123")
+    let s3 = SecretBytes.fromString("token-999")
+
+    #expect(s1.constantTimeEquals(s2))
+    #expect(!s1.constantTimeEquals(s3))
+    #expect(constantTimeEq(s1.expose(), "token-123".utf8.toArray()))
+
+    // Zeroize via polymorphic trait helper
+    zeroizeValue(s1)
+    #expect(s1.isWiped())
+    #expect(s1.len() == 9)
+    let after = s1.expose()
+    for b in after {
+        #expect(b == UInt8(0))
+    }
+    #expect(!s1.constantTimeEquals(s2))
+}
+
+@Test
+func secretBytesZerosConstructorAndDeterministicDrop() {
+    let z = SecretBytes.zeros(8)
+    #expect(z.len() == 8)
+    for b in z.expose() {
+        #expect(b == UInt8(0))
+    }
+
+    let obs = DropObserver(droppedCount: 0)
+    let snapshot = makeDropScope(obs)
+    #expect(snapshot.count == 15)
+    #expect(obs.droppedCount == 1)
+}
+
+@Test
+func secretBytesFromBytesAndEmpty() {
+    let s = SecretBytes.fromBytes([0xDE, 0xAD, 0xBE, 0xEF])
+    #expect(s.len() == 4 && !s.isEmpty())
+    #expect(s.description() == "SecretBytes([REDACTED len=4])")
+
+    let empty = SecretBytes.fromBytes([])
+    #expect(empty.isEmpty() && empty.len() == 0)
+    #expect(empty.description() == "SecretBytes([REDACTED len=0])")
+}
+
+@Test
+func ringBufferPowerOfTwoCapacityRounding() {
+    let r0: RingBuffer<Int> = makeRingBuffer(capacity: 0)
+    let r1: RingBuffer<Int> = makeRingBuffer(capacity: 1)
+    let r3: RingBuffer<Int> = makeRingBuffer(capacity: 3)
+    let r5: RingBuffer<Int> = makeRingBuffer(capacity: 5)
+    let r8: RingBuffer<Int> = makeRingBuffer(capacity: 8)
+
+    #expect(r0.capacity() == 1)
+    #expect(r1.capacity() == 1)
+    #expect(r3.capacity() == 4)
+    #expect(r5.capacity() == 8)
+    #expect(r8.capacity() == 8)
+}
+
+@Test
+func ringBufferPushBackPopFrontFifoAndWraparound() {
+    let rb: RingBuffer<Int> = makeRingBuffer(capacity: 4)
+    #expect(rb.isEmpty() && !rb.isFull())
+    #expect(ringPushBack(rb, 10))
+    #expect(ringPushBack(rb, 20))
+    #expect(ringPushBack(rb, 30))
+    #expect(ringPushBack(rb, 40))
+    #expect(rb.isFull() && !ringPushBack(rb, 50))
+
+    #expect(ringPeekFront(rb).unwrapOr(-1) == 10)
+    #expect(ringPeekBack(rb).unwrapOr(-1) == 40)
+
+    #expect(ringPopFront(rb).unwrapOr(-1) == 10)
+    #expect(ringPopFront(rb).unwrapOr(-1) == 20)
+    // Wrap tail around index 0
+    #expect(ringPushBack(rb, 50))
+    #expect(ringPushBack(rb, 60))
+    #expect(rb.isFull())
+
+    let arr = ringToArray(rb)
+    #expect(arr.count == 4 && arr[0] == 30 && arr[1] == 40 && arr[2] == 50 && arr[3] == 60)
+}
+
+@Test
+func ringBufferDoubleEndedPushFrontAndPopBack() {
+    let rb: RingBuffer<String> = makeRingBuffer(capacity: 4)
+    #expect(ringPushBack(rb, "b"))
+    #expect(ringPushFront(rb, "a"))
+    #expect(ringPushBack(rb, "c"))
+    #expect(ringPushFront(rb, "z"))
+    #expect(rb.isFull() && !ringPushFront(rb, "x"))
+
+    #expect(ringToArray(rb).join(",") == "z,a,b,c")
+    #expect(ringPopBack(rb).unwrapOr("") == "c")
+    #expect(ringPopFront(rb).unwrapOr("") == "z")
+    #expect(ringPeekFront(rb).unwrapOr("") == "a")
+    #expect(ringPeekBack(rb).unwrapOr("") == "b")
+    #expect(ringPopBack(rb).unwrapOr("") == "b")
+    #expect(ringPopBack(rb).unwrapOr("") == "a")
+    #expect(ringPopBack(rb).isNone && ringPopFront(rb).isNone)
+}
+
+@Test
+func ringBufferPushOverwritingEvictsOldest() {
+    let rb: RingBuffer<Int> = makeRingBuffer(capacity: 4)
+    #expect(ringPushOverwriting(rb, 1).isNone)
+    #expect(ringPushOverwriting(rb, 2).isNone)
+    #expect(ringPushOverwriting(rb, 3).isNone)
+    #expect(ringPushOverwriting(rb, 4).isNone)
+    // Buffer is full: overwriting pushes evict oldest in FIFO order
+    #expect(ringPushOverwriting(rb, 5).unwrapOr(-1) == 1)
+    #expect(ringPushOverwriting(rb, 6).unwrapOr(-1) == 2)
+    #expect(ringPushOverwriting(rb, 7).unwrapOr(-1) == 3)
+
+    let arr = ringToArray(rb)
+    #expect(arr.count == 4 && arr[0] == 4 && arr[1] == 5 && arr[2] == 6 && arr[3] == 7)
+}
+
+@Test
+func ringBufferIterableForLoopAndClear() {
+    let rb: RingBuffer<Int> = makeRingBuffer(capacity: 4)
+    let _ = ringPushBack(rb, 5)
+    let _ = ringPushBack(rb, 10)
+    let _ = ringPushBack(rb, 15)
+    var sum = 0
+    for n in rb {
+        sum += n
+    }
+    #expect(sum == 30)
+    rb.clear()
+    #expect(rb.isEmpty() && rb.count() == 0 && ringPeekFront(rb).isNone)
+}
+
+@Test
+func ringBufferSingleSlotCapacityEdgeCase() {
+    let rb: RingBuffer<String> = makeRingBuffer(capacity: 1)
+    #expect(rb.capacity() == 1 && rb.isEmpty())
+    #expect(ringPushBack(rb, "only"))
+    #expect(rb.isFull() && !ringPushBack(rb, "nope"))
+    #expect(ringPushOverwriting(rb, "next").unwrapOr("") == "only")
+    #expect(ringPeekFront(rb).unwrapOr("") == "next")
+    #expect(ringPeekBack(rb).unwrapOr("") == "next")
+    #expect(ringPopFront(rb).unwrapOr("") == "next")
+    #expect(rb.isEmpty())
+}
+
+@Test
+func bytePoolCheckoutCheckinReuseAndZeroScrubbing() {
+    let pool = BytePool.create(maxPooled: 4, maxBufferSize: 1024)
+    #expect(pool.availableCount() == 0)
+
+    var b1 = pool.checkout(minCapacity: 16)
+    #expect(b1.count == 16)
+    #expect(pool.totalCheckouts() == 1 && pool.poolHits() == 0)
+
+    // Mutate buffer with sensitive/dirty bytes and return it
+    b1 = b1.replacing(at: 0, with: UInt8(0xDE))
+    b1 = b1.replacing(at: 15, with: UInt8(0xAD))
+    pool.checkin(b1)
+    #expect(pool.availableCount() == 1 && pool.totalCheckins() == 1)
+
+    // Next checkout hits the pool and MUST receive scrubbed zero bytes!
+    let b2 = pool.checkout(minCapacity: 12)
+    #expect(b2.count == 16)
+    #expect(pool.poolHits() == 1 && pool.availableCount() == 0)
+    #expect(b2[0] == UInt8(0) && b2[15] == UInt8(0))
+}
+
+@Test
+func bytePoolBestFitSelectionAndBoundsEnforcement() {
+    let pool = BytePool.create(maxPooled: 2, maxBufferSize: 64)
+    pool.checkin(makeZeroBytes(64))
+    pool.checkin(makeZeroBytes(16))
+    // Pool is full (maxPooled == 2): third checkin is dropped
+    pool.checkin(makeZeroBytes(32))
+    #expect(pool.availableCount() == 2)
+
+    // Requesting 12 bytes picks the 16-byte best-fit buffer, leaving the 64-byte buffer
+    let small = pool.checkout(minCapacity: 12)
+    #expect(small.count == 16 && pool.availableCount() == 1)
+
+    // Oversized buffer (> maxBufferSize 64) is never retained
+    pool.checkin(makeZeroBytes(128))
+    #expect(pool.availableCount() == 1)
+
+    pool.clear()
+    #expect(pool.availableCount() == 0)
+}
+
+@Test
+func bytePoolPolymorphicWithPooledBufferHelper() {
+    let pool = BytePool.create()
+    let written = withPooledBuffer(pool, minCapacity: 8, body: { buf in
+        let updated = buf.replacing(at: 0, with: UInt8(0x42))
+        return (updated, Int(updated[0]))
+    })
+    #expect(written == 0x42)
+    #expect(pool.availableCount() == 1)
+
+    let reused = withPooledBuffer(pool, minCapacity: 8, body: { buf in
+        return (buf, Int(buf[0]))
+    })
+    // Buffer was scrubbed to 0 between calls and reused
+    #expect(reused == 0)
+    #expect(pool.poolHits() == 1)
+}
+
+@Test
+func slabInsertGetReplaceAndRemoveBasics() {
+    let slab: Slab<String> = makeSlab()
+    #expect(slab.isEmpty() && slab.count() == 0 && slab.capacity() == 0)
+
+    let k0 = slabInsert(slab, "alpha")
+    let k1 = slabInsert(slab, "beta")
+    let k2 = slabInsert(slab, "gamma")
+    #expect(slab.count() == 3 && slab.capacity() == 3)
+    #expect(slabGet(slab, k0).unwrapOr("") == "alpha")
+    #expect(slabGet(slab, k1).unwrapOr("") == "beta")
+    #expect(slabGet(slab, k2).unwrapOr("") == "gamma")
+
+    #expect(slabReplace(slab, k1, with: "BETA"))
+    #expect(slabGet(slab, k1).unwrapOr("") == "BETA")
+
+    #expect(slabRemove(slab, k1).unwrapOr("") == "BETA")
+    #expect(slab.count() == 2 && !slab.contains(k1) && slabGet(slab, k1).isNone)
+    #expect(slabValues(slab).join(",") == "alpha,gamma")
+}
+
+@Test
+func slabGenerationalKeysPreventAbaStaleHandleBugs() {
+    let slab: Slab<String> = makeSlab()
+    let oldKey = slabInsert(slab, "original-session")
+    #expect(oldKey.index == 0 && oldKey.generation == 1)
+
+    // Remove slot 0; its generation bumps to 2
+    let removed = slabRemove(slab, oldKey)
+    #expect(removed.unwrapOr("") == "original-session")
+
+    // Re-insert reuses index 0, but with generation 2!
+    let newKey = slabInsert(slab, "new-session")
+    #expect(newKey.index == 0 && newKey.generation == 2)
+    #expect(slab.capacity() == 1 && slab.count() == 1)
+    #expect(!oldKey.equals(newKey))
+
+    // ABA protection: oldKey MUST NOT read, replace, or remove the new occupant!
+    #expect(slabGet(slab, oldKey).isNone)
+    #expect(!slab.contains(oldKey))
+    #expect(!slabReplace(slab, oldKey, with: "hijacked"))
+    #expect(slabRemove(slab, oldKey).isNone)
+
+    // New occupant remains intact and accessible via newKey
+    #expect(slabGet(slab, newKey).unwrapOr("") == "new-session")
+    #expect(newKey.description() == "SlabKey(0@gen2)")
+}
+
+@Test
+func slabOutOfBoundsKeysAndKeysSnapshot() {
+    let slab: Slab<Int> = makeSlab()
+    let bogusNeg = SlabKey(index: -1, generation: 1)
+    let bogusHigh = SlabKey(index: 99, generation: 1)
+    #expect(slabGet(slab, bogusNeg).isNone && slabGet(slab, bogusHigh).isNone)
+    #expect(slabRemove(slab, bogusHigh).isNone)
+
+    let k0 = slabInsert(slab, 100)
+    let k1 = slabInsert(slab, 200)
+    let k2 = slabInsert(slab, 300)
+    let _ = slabRemove(slab, k1)
+
+    let liveKeys = slab.keys()
+    #expect(liveKeys.count == 2)
+    #expect(liveKeys[0].equals(k0) && liveKeys[1].equals(k2))
+}
+
+@Test
+func slabKeyHashableAsMapKey() {
+    let slab: Slab<String> = makeSlab()
+    let k1 = slabInsert(slab, "one")
+    let k2 = slabInsert(slab, "two")
+    var tags: Map<SlabKey, Int> = [:]
+    tags = tags.inserting(10, forKey: k1)
+    tags = tags.inserting(20, forKey: k2)
+    #expect(tags.get(k1, default: 0) == 10)
+    #expect(tags.get(k2, default: 0) == 20)
+}
+
+@Test
+func slabMultipleGenerationalCyclesOnSameSlot() {
+    let slab: Slab<Int> = makeSlab()
+    let k1 = slabInsert(slab, 1)
+    let _ = slabRemove(slab, k1)
+    let k2 = slabInsert(slab, 2)
+    let _ = slabRemove(slab, k2)
+    let k3 = slabInsert(slab, 3)
+
+    #expect(k1.index == 0 && k1.generation == 1)
+    #expect(k2.index == 0 && k2.generation == 2)
+    #expect(k3.index == 0 && k3.generation == 3)
+    #expect(slabGet(slab, k1).isNone && slabGet(slab, k2).isNone)
+    #expect(slabGet(slab, k3).unwrapOr(-1) == 3)
+}
+
+@Test
+func byteSizeConstructorsAndUnitAccessors() {
+    let b = ByteSize.bytes(512)
+    let k = ByteSize.kib(4)
+    let m = ByteSize.mib(2)
+    let g = ByteSize.gib(1)
+
+    #expect(b.asBytes() == 512 && !b.isZero())
+    #expect(ByteSize.bytes(0).isZero())
+    #expect(k.asBytes() == 4096 && k.asKib() == 4)
+    #expect(m.asBytes() == 2_097_152 && m.asKib() == 2048 && m.asMib() == 2)
+    #expect(g.asBytes() == 1_073_741_824 && g.asMib() == 1024 && g.asGib() == 1)
+}
+
+@Test
+func byteSizeAlignmentUpDownAndChecks() {
+    let page = 4096
+    #expect(ByteSize.bytes(0).isAligned(to: page))
+    #expect(ByteSize.bytes(4096).isAligned(to: page))
+    #expect(!ByteSize.bytes(4097).isAligned(to: page))
+    #expect(!ByteSize.bytes(16).isAligned(to: 0))
+
+    #expect(ByteSize.bytes(0).alignUp(to: 8).asBytes() == 0)
+    #expect(ByteSize.bytes(1).alignUp(to: 8).asBytes() == 8)
+    #expect(ByteSize.bytes(8).alignUp(to: 8).asBytes() == 8)
+    #expect(ByteSize.bytes(9).alignUp(to: 8).asBytes() == 16)
+    #expect(ByteSize.bytes(4097).alignUp(to: page).asBytes() == 8192)
+
+    // Non-power-of-two alignment works too
+    #expect(ByteSize.bytes(10).alignUp(to: 6).asBytes() == 12)
+    #expect(ByteSize.bytes(12).isAligned(to: 6))
+    #expect(ByteSize.bytes(10).alignDown(to: 6).asBytes() == 6)
+    #expect(ByteSize.bytes(4097).alignDown(to: page).asBytes() == 4096)
+}
+
+@Test
+func byteSizeHumanReadableDisplayFormatting() {
+    #expect(ByteSize.bytes(0).description() == "0 B")
+    #expect(ByteSize.bytes(512).description() == "512 B")
+    #expect(ByteSize.kib(4).description() == "4 KiB")
+    #expect(ByteSize.bytes(1536).description() == "1.50 KiB")
+    #expect(ByteSize.bytes(1075).description() == "1.05 KiB")
+    #expect(ByteSize.mib(2).description() == "2 MiB")
+    #expect(ByteSize.bytes(2_621_440).description() == "2.50 MiB")
+    #expect(ByteSize.gib(3).description() == "3 GiB")
+}
+
+@Test
+func byteSizeComparableHashableAndArithmetic() {
+    let s1 = ByteSize.kib(1)
+    let s2 = ByteSize.bytes(2048)
+    let s3 = ByteSize.kib(1)
+
+    #expect(s1.equals(s3) && !s1.equals(s2))
+    let cmp12 = match s1.compare(to: s2) {
+        case .less => true
+        case _ => false
+    }
+    let cmp21 = match s2.compare(to: s1) {
+        case .greater => true
+        case _ => false
+    }
+    let cmp13 = match s1.compare(to: s3) {
+        case .equal => true
+        case _ => false
+    }
+    #expect(cmp12 && cmp21 && cmp13)
+
+    // Hashable as Map key
+    var buckets: Map<ByteSize, String> = [:]
+    buckets = buckets.inserting("small", forKey: s1)
+    buckets = buckets.inserting("medium", forKey: s2)
+    #expect(buckets.get(ByteSize.bytes(1024), default: "") == "small")
+    #expect(buckets.get(ByteSize.kib(2), default: "") == "medium")
+
+    // Arithmetic
+    #expect(s1.adding(s2).asBytes() == 3072)
+    #expect(s2.saturatingSub(s1).asBytes() == 1024)
+    #expect(s1.saturatingSub(s2).asBytes() == 0)
+}

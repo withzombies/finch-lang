@@ -1,0 +1,205 @@
+// Build each tag, length and payload before combining constructed values. DER sets
+// need a canonical ordering of their encoded members.
+
+func isPrintableByte(_ b: Int) -> Bool {
+    if b >= 65 && b <= 90 {
+        return true
+    }
+    if b >= 97 && b <= 122 {
+        return true
+    }
+    if b >= 48 && b <= 57 {
+        return true
+    }
+    // Space, ', (, ), +, ,, -, ., /, :, =, ?
+    return b == 32 || b == 39 || b == 40 || b == 41 || b == 43 ||
+        b == 44 || b == 45 || b == 46 || b == 47 || b == 58 || b == 61 || b == 63
+}
+
+func decodeAsciiChecked(_ bytes: [UInt8], _ printableOnly: Bool) -> Result<String, Asn1Error> {
+    if printableOnly {
+        for byte in bytes {
+            if byte >= 128 { return .err(.invalidUtf8) }
+            if !isPrintableByte(Int(byte)) {
+                return .err(.codec(.invalidValue("invalid character in PrintableString")))
+            }
+        }
+    }
+    return strings.decode(bytes, as: .ascii).mapError { _ in Asn1Error.invalidUtf8 }
+}
+
+func encodeBase128(_ value: Int) -> [UInt8] {
+    if value == 0 {
+        return [UInt8(0)]
+    }
+    var rev: [UInt8] = []
+    var cur = value
+    while cur > 0 {
+        rev = rev.appending(UInt8(cur & 127))
+        cur = cur >> 7
+    }
+    var out: [UInt8] = []
+    var idx = rev.count - 1
+    while idx >= 0 {
+        var b = Int(rev[idx])
+        if idx > 0 {
+            b = b | 128
+        }
+        out = out.appending(UInt8(b))
+        idx -= 1
+    }
+    return out
+}
+
+func encodeDerLength(_ len: Int) -> [UInt8] {
+    if len < 128 {
+        return [UInt8(len)]
+    }
+    var rev: [UInt8] = []
+    var cur = len
+    while cur > 0 {
+        rev = rev.appending(UInt8(cur & 255))
+        cur = cur >> 8
+    }
+    var out: [UInt8] = [UInt8(128 | rev.count)]
+    var idx = rev.count - 1
+    while idx >= 0 {
+        out = out.appending(rev[idx])
+        idx -= 1
+    }
+    return out
+}
+
+func isMinimalIntegerBytes(_ bytes: [UInt8]) -> Bool {
+    if bytes.isEmpty {
+        return false
+    }
+    if bytes.count == 1 {
+        return true
+    }
+    let b0 = Int(bytes[0])
+    let b1 = Int(bytes[1])
+    if b0 == 0 && (b1 & 128) == 0 {
+        return false
+    }
+    if b0 == 255 && (b1 & 128) != 0 {
+        return false
+    }
+    return true
+}
+
+func compareBytesLex(_ a: [UInt8], _ b: [UInt8]) -> Int {
+    let limit = if a.count < b.count { a.count } else { b.count }
+    var i = 0
+    while i < limit {
+        let av = Int(a[i])
+        let bv = Int(b[i])
+        if av < bv {
+            return -1
+        }
+        if av > bv {
+            return 1
+        }
+        i += 1
+    }
+    if a.count < b.count {
+        return -1
+    }
+    if a.count > b.count {
+        return 1
+    }
+    return 0
+}
+
+func wrapTlv(_ tag: Asn1Tag, _ body: [UInt8]) -> Result<[UInt8], Asn1Error> {
+    var out = encodeTag(tag)?
+    out = out.appending(contentsOf: encodeDerLength(body.count))
+    out = out.appending(contentsOf: body)
+    return .ok(out)
+}
+
+func encodeSequenceDer(_ items: [Asn1Value], _ tag: Asn1Tag) -> Result<[UInt8], Asn1Error> {
+    var body: [UInt8] = []
+    for item in items {
+        let enc = encodeDer(item)?
+        body = body.appending(contentsOf: enc)
+    }
+    return wrapTlv(tag, body)
+}
+
+func encodeSetDer(_ items: [Asn1Value]) -> Result<[UInt8], Asn1Error> {
+    var encodedItems: [[UInt8]] = []
+    for item in items {
+        let enc = encodeDer(item)?
+        encodedItems = encodedItems.appending(enc)
+    }
+    // Canonical DER SET ordering (X.690 §11.6): sort encoded element byte sequences lexicographically.
+    var sorted = encodedItems
+    var i = 1
+    while i < sorted.count {
+        let key = sorted[i]
+        var j = i - 1
+        while j >= 0 && compareBytesLex(sorted[j], key) > 0 {
+            sorted = sorted.replacing(at: j + 1, with: sorted[j])
+            j -= 1
+        }
+        sorted = sorted.replacing(at: j + 1, with: key)
+        i += 1
+    }
+    var body: [UInt8] = []
+    for elem in sorted {
+        body = body.appending(contentsOf: elem)
+    }
+    return wrapTlv(Asn1Tag.set(), body)
+}
+
+func encodeBitStringDer(_ unusedBits: Int, _ bytes: [UInt8]) -> Result<[UInt8], Asn1Error> {
+    if unusedBits < 0 || unusedBits > 7 {
+        return .err(.invalidBitStringUnusedBits(unusedBits))
+    }
+    if bytes.isEmpty && unusedBits != 0 {
+        return .err(.invalidBitStringUnusedBits(unusedBits))
+    }
+    if !bytes.isEmpty && unusedBits > 0 {
+        let lastByte = Int(bytes[bytes.count - 1])
+        let mask = (1 << unusedBits) - 1
+        if (lastByte & mask) != 0 {
+            return .err(.invalidBitStringUnusedBits(unusedBits))
+        }
+    }
+    var body: [UInt8] = [UInt8(unusedBits)]
+    body = body.appending(contentsOf: bytes)
+    return wrapTlv(Asn1Tag.bitString(), body)
+}
+
+func encodeIntegerDer(_ bytes: [UInt8]) -> Result<[UInt8], Asn1Error> {
+    if !isMinimalIntegerBytes(bytes) {
+        return .err(.nonMinimalInteger)
+    }
+    return wrapTlv(Asn1Tag.integer(), bytes)
+}
+
+func encodeOidDer(_ oid: ObjectIdentifier) -> Result<[UInt8], Asn1Error> {
+    let body = oid.encodeBody()?
+    return wrapTlv(Asn1Tag.oid(), body)
+}
+
+func encodePrintableDer(_ text: String) -> Result<[UInt8], Asn1Error> {
+    let bytes = text.utf8.toArray()
+    for b in bytes {
+        if !isPrintableByte(Int(b)) {
+            return .err(.codec(.invalidValue("non-PrintableString character")))
+        }
+    }
+    return wrapTlv(Asn1Tag.printableString(), bytes)
+}
+
+func encodeIa5Der(_ text: String) -> Result<[UInt8], Asn1Error> {
+    let bytes = text.utf8.toArray()
+    for b in bytes {
+        if Int(b) >= 128 {
+            return .err(.invalidUtf8)
+        }
+    }
+    return wrapTlv(Asn1Tag.ia5String(), bytes)
+}

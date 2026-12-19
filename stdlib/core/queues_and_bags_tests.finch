@@ -1,0 +1,247 @@
+// Examples of adding, removing and traversing elements.
+
+@Test
+func queueEmptyAndPeekBehavior() {
+    let q: Queue<Int> = emptyQueue()
+    #expect(q.isEmpty())
+    #expect(q.count() == 0)
+    #expect(queuePeek(q).isNone)
+    let res = queueDequeue(q)
+    #expect(res.0.isEmpty())
+    #expect(res.1.isNone)
+}
+
+@Test
+func queueFifoOrderingAndTwoStackTransfer() {
+    var q: Queue<Int> = emptyQueue()
+    q = queueEnqueue(q, 10)
+    q = queueEnqueue(q, 20)
+    q = queueEnqueue(q, 30)
+    #expect(q.count() == 3)
+    #expect(queuePeek(q).unwrapOr(0) == 10)
+
+    let r1 = queueDequeue(q)
+    #expect(r1.1.unwrapOr(0) == 10)
+    // Enqueue after first shift to exercise both `front` and `back` simultaneously
+    let q2 = queueEnqueue(r1.0, 40)
+    #expect(queuePeek(q2).unwrapOr(0) == 20)
+    #expect(queueToArray(q2).count == 3)
+    #expect(queueToArray(q2)[0] == 20 && queueToArray(q2)[2] == 40)
+
+    let r2 = queueDequeue(q2)
+    let r3 = queueDequeue(r2.0)
+    let r4 = queueDequeue(r3.0)
+    #expect(r2.1.unwrapOr(0) == 20)
+    #expect(r3.1.unwrapOr(0) == 30)
+    #expect(r4.1.unwrapOr(0) == 40)
+    #expect(r4.0.isEmpty())
+}
+
+@Test
+func queueFromAndValueSemanticsSnapshot() {
+    let original = queueFrom(["first", "second", "third"])
+    let extended = queueEnqueue(original, "fourth")
+    let popped = queueDequeue(original)
+
+    #expect(original.count() == 3)
+    #expect(extended.count() == 4)
+    #expect(popped.0.count() == 2)
+    #expect(popped.1.unwrapOr("") == "first")
+    #expect(queuePeek(original).unwrapOr("") == "first")
+}
+
+@Test
+func queueIterableForLoopAndScopedCursor() {
+    let q = queueEnqueue(queueFrom([1, 2, 3]), 4)
+    var seen: [Int] = []
+    for item in q {
+        seen = seen.appending(item)
+    }
+    #expect(seen.count == 4)
+    #expect(seen[0] == 1 && seen[1] == 2 && seen[2] == 3 && seen[3] == 4)
+
+    let strQ = queueEnqueue(queueFrom(["a", "b"]), "c")
+    var words: [String] = []
+    for w in strQ {
+        words = words.appending(w)
+    }
+    #expect(words.join("-") == "a-b-c")
+}
+
+@Test
+func queueStressInterleavedEnqueueDequeue() {
+    var q: Queue<Int> = emptyQueue()
+    var i = 0
+    while i < 40 {
+        q = queueEnqueue(q, i)
+        i += 1
+    }
+    var expected = 0
+    while expected < 20 {
+        let step = queueDequeue(q)
+        #expect(step.1.unwrapOr(-1) == expected)
+        q = step.0
+        expected += 1
+    }
+    while i < 60 {
+        q = queueEnqueue(q, i)
+        i += 1
+    }
+    while !q.isEmpty() {
+        let step = queueDequeue(q)
+        #expect(step.1.unwrapOr(-1) == expected)
+        q = step.0
+        expected += 1
+    }
+    #expect(expected == 60)
+}
+
+@Test
+func stackEmptyAndLifoOperations() {
+    let s: Stack<String> = emptyStack()
+    #expect(s.isEmpty() && s.count() == 0)
+    #expect(stackPeek(s).isNone)
+    #expect(stackPop(s).1.isNone)
+
+    let s1 = stackPush(s, "a")
+    let s2 = stackPush(s1, "b")
+    let s3 = stackPush(s2, "c")
+    #expect(s3.count() == 3)
+    #expect(stackPeek(s3).unwrapOr("") == "c")
+    #expect(stackToArray(s3).join(",") == "c,b,a")
+
+    let p1 = stackPop(s3)
+    let p2 = stackPop(p1.0)
+    let p3 = stackPop(p2.0)
+    #expect(p1.1.unwrapOr("") == "c")
+    #expect(p2.1.unwrapOr("") == "b")
+    #expect(p3.1.unwrapOr("") == "a")
+    #expect(p3.0.isEmpty())
+}
+
+@Test
+func stackValueSemanticsAndFrom() {
+    let base = stackFrom([10, 20, 30])
+    let pushed = stackPush(base, 40)
+    let popped = stackPop(base)
+
+    #expect(base.count() == 3)
+    #expect(stackPeek(base).unwrapOr(0) == 30)
+    #expect(pushed.count() == 4 && stackPeek(pushed).unwrapOr(0) == 40)
+    #expect(popped.0.count() == 2 && popped.1.unwrapOr(0) == 30)
+}
+
+@Test
+func stackIterableForLoopTopToBottom() {
+    let s = stackFrom([1, 2, 3, 4])
+    var order: [Int] = []
+    for item in s {
+        order = order.appending(item)
+    }
+    #expect(order.count == 4)
+    #expect(order[0] == 4 && order[1] == 3 && order[2] == 2 && order[3] == 1)
+}
+
+@Test
+func counterEmptyAndIncrementDecrement() {
+    let c: Counter<String> = emptyCounter()
+    #expect(c.isEmpty() && c.total() == 0 && c.uniqueCount() == 0)
+    #expect(counterCount(c, for: "apple") == 0)
+
+    let c1 = counterIncrement(c, "apple", by: 3)
+    let c2 = counterIncrement(c1, "banana", by: 2)
+    #expect(c2.total() == 5)
+    #expect(c2.uniqueCount() == 2)
+    #expect(counterCount(c2, for: "apple") == 3)
+
+    // Decrementing to zero removes the entry cleanly
+    let c3 = counterIncrement(c2, "banana", by: -2)
+    #expect(c3.uniqueCount() == 1)
+    #expect(counterCount(c3, for: "banana") == 0)
+    #expect(c3.total() == 3)
+}
+
+@Test
+func counterFromAndKeys() {
+    let bag = counterFrom(["x", "y", "x", "z", "x", "y"])
+    #expect(bag.uniqueCount() == 3)
+    #expect(bag.total() == 6)
+    #expect(counterCount(bag, for: "x") == 3)
+    #expect(counterCount(bag, for: "y") == 2)
+    #expect(counterCount(bag, for: "z") == 1)
+    #expect(counterKeys(bag).sorted().join(",") == "x,y,z")
+}
+
+@Test
+func counterMergingAndRemoving() {
+    let left = counterFrom(["a", "b", "a"])
+    let right = counterFrom(["b", "c", "c"])
+    let combined = counterMerging(left, right)
+
+    #expect(counterCount(combined, for: "a") == 2)
+    #expect(counterCount(combined, for: "b") == 2)
+    #expect(counterCount(combined, for: "c") == 2)
+    #expect(combined.total() == 6)
+
+    let pruned = counterRemoving(combined, "b")
+    #expect(counterCount(pruned, for: "b") == 0)
+    #expect(pruned.total() == 4)
+    #expect(combined.total() == 6)
+}
+
+@Test
+func counterValueSemanticsIsolation() {
+    let base = counterFrom([1, 2, 2])
+    let copy = base
+    let updated = counterIncrement(base, 1, by: 5)
+    #expect(counterCount(copy, for: 1) == 1)
+    #expect(counterCount(updated, for: 1) == 6)
+}
+
+@Test
+func multiMapEmptyInsertAndLookup() {
+    let mm: MultiMap<String, Int> = emptyMultiMap()
+    #expect(mm.isEmpty() && mm.keyCount() == 0 && mm.totalCount() == 0)
+    #expect(!multiMapContainsKey(mm, "k"))
+    #expect(multiMapValues(mm, forKey: "k").isEmpty)
+
+    let mm1 = multiMapInserting(mm, 10, forKey: "a")
+    let mm2 = multiMapInserting(mm1, 20, forKey: "a")
+    let mm3 = multiMapInserting(mm2, 99, forKey: "b")
+
+    #expect(mm3.keyCount() == 2)
+    #expect(mm3.totalCount() == 3)
+    #expect(multiMapContainsKey(mm3, "a"))
+    let aVals = multiMapValues(mm3, forKey: "a")
+    #expect(aVals.count == 2 && aVals[0] == 10 && aVals[1] == 20)
+}
+
+@Test
+func multiMapRemovingKeyAndValueSemantics() {
+    let mm0: MultiMap<String, String> = emptyMultiMap()
+    let mm1 = multiMapInserting(mm0, "x", forKey: "tag")
+    let mm2 = multiMapInserting(mm1, "y", forKey: "tag")
+    let mm3 = multiMapInserting(mm2, "z", forKey: "other")
+
+    let removed = multiMapRemovingKey(mm3, "tag")
+    #expect(!multiMapContainsKey(removed, "tag"))
+    #expect(removed.keyCount() == 1 && removed.totalCount() == 1)
+    // Original snapshot untouched
+    #expect(multiMapContainsKey(mm3, "tag"))
+    #expect(mm3.totalCount() == 3)
+}
+
+@Test
+func multiMapIntKeysWithMultipleBuckets() {
+    var mm: MultiMap<Int, String> = emptyMultiMap()
+    mm = multiMapInserting(mm, "one", forKey: 1)
+    mm = multiMapInserting(mm, "uno", forKey: 1)
+    mm = multiMapInserting(mm, "two", forKey: 2)
+    mm = multiMapInserting(mm, "dos", forKey: 2)
+    mm = multiMapInserting(mm, "deux", forKey: 2)
+
+    #expect(mm.keyCount() == 2)
+    #expect(mm.totalCount() == 5)
+    #expect(multiMapValues(mm, forKey: 1).join(",") == "one,uno")
+    #expect(multiMapValues(mm, forKey: 2).join(",") == "two,dos,deux")
+}

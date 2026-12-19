@@ -1,0 +1,216 @@
+// Combine cursors without materializing the inputs. Each adapter shares its upstream
+// cursor, so even an early exit can change the next value another reader sees.
+
+/// Lazily yields at most `count` items from `source`, pulling zero extra items once reached.
+pub func pullTake<T>(_ source: PullSource<T>, count: Int) -> PullSource<T> {
+    var remaining = if count < 0 { 0 } else { count }
+    let f: () -> T? = {
+        if remaining <= 0 {
+            return nil
+        }
+        guard let item = source.next() else {
+            remaining = 0
+            return nil
+        }
+        remaining -= 1
+        return .some(item)
+    }
+    return PullSource(stepFn: f)
+}
+
+/// Lazily skips the first `count` items of `source`, then yields all remaining items.
+pub func pullDrop<T>(_ source: PullSource<T>, count: Int) -> PullSource<T> {
+    var toSkip = if count < 0 { 0 } else { count }
+    let f: () -> T? = {
+        while toSkip > 0 {
+            guard let skipped = source.next() else {
+                toSkip = 0
+                return nil
+            }
+            let _ = skipped
+            toSkip -= 1
+        }
+        return source.next()
+    }
+    return PullSource(stepFn: f)
+}
+
+/// Lazily maps each item pulled from `source` with `transform`.
+pub func pullMap<T, U>(_ source: PullSource<T>, _ transform: (T) -> U) -> PullSource<U> {
+    let f: () -> U? = {
+        guard let item = source.next() else {
+            return nil
+        }
+        return .some(transform(item))
+    }
+    return PullSource(stepFn: f)
+}
+
+/// Lazily yields only items from `source` that satisfy `predicate`.
+pub func pullFilter<T>(_ source: PullSource<T>, _ predicate: (T) -> Bool) -> PullSource<T> {
+    let f: () -> T? = {
+        while let item = source.next() {
+            if predicate(item) {
+                return .some(item)
+            }
+        }
+        return nil
+    }
+    return PullSource(stepFn: f)
+}
+
+/// Lazily pairs each pulled item with a running index starting at `start`.
+pub func pullEnumerate<T>(_ source: PullSource<T>, start: Int) -> PullSource<(Int, T)> {
+    var index = start
+    var first = true
+    let f: () -> (Int, T)? = {
+        guard let item = source.next() else {
+            return nil
+        }
+        if first {
+            first = false
+        } else {
+            index += 1
+        }
+        return .some((index, item))
+    }
+    return PullSource(stepFn: f)
+}
+
+/// Lazily groups pulled items from `source` into chunks of at most `size` elements.
+pub func pullChunked<T>(_ source: PullSource<T>, size: Int) -> PullSource<[T]> {
+    var exhausted = size <= 0
+    let f: () -> [T]? = {
+        if exhausted {
+            return nil
+        }
+        var batch: [T] = []
+        while batch.count < size {
+            guard let item = source.next() else {
+                exhausted = true
+                break
+            }
+            batch = batch.appending(item)
+        }
+        if batch.isEmpty {
+            return nil
+        }
+        return .some(batch)
+    }
+    return PullSource(stepFn: f)
+}
+
+/// Ignore failed transformations, stopping at the first successful value.
+pub func pullCompactMap<T, U>(_ source: PullSource<T>, _ transform: (T) -> U?) -> PullSource<U> {
+    let next: () -> U? = {
+        while let item = source.next() {
+            if let value = transform(item) { return .some(value) }
+        }
+        return nil
+    }
+    return pull(next)
+}
+
+/// Consume and discard the first item that fails the predicate.
+pub func pullTakeWhile<T>(_ source: PullSource<T>, _ predicate: (T) -> Bool) -> PullSource<T> {
+    let next: () -> T? = {
+        guard let item = source.next() else { return nil }
+        if predicate(item) { return .some(item) }
+        return nil
+    }
+    return pull(next)
+}
+
+/// Keep the first item that fails the predicate, then pass every item through.
+pub func pullDropWhile<T>(_ source: PullSource<T>, _ predicate: (T) -> Bool) -> PullSource<T> {
+    var skipping = true
+    let next: () -> T? = {
+        if !skipping { return source.next() }
+        while let item = source.next() {
+            if !predicate(item) {
+                skipping = false
+                return .some(item)
+            }
+        }
+        return nil
+    }
+    return pull(next)
+}
+
+/// Skip between requests so stopping after one result leaves the next item untouched.
+pub func pullStepBy<T>(_ source: PullSource<T>, _ step: Int) -> PullSource<T> {
+    var skip = 0
+    let next: () -> T? = {
+        if step <= 0 { return nil }
+        while skip > 0 {
+            if source.next().isNone { return nil }
+            skip -= 1
+        }
+        skip = step - 1
+        return source.next()
+    }
+    return pull(next)
+}
+
+/// Retain just the last window. Each yielded array owns a stable snapshot.
+pub func pullWindows<T>(_ source: PullSource<T>, size: Int) -> PullSource<[T]> {
+    var ring: [T] = []
+    var head = 0
+    let next: () -> [T]? = {
+        if size <= 0 { return nil }
+        if ring.count < size {
+            while ring.count < size {
+                guard let item = source.next() else { return nil }
+                ring = ring.appending(item)
+            }
+            return .some(ring)
+        }
+        guard let item = source.next() else { return nil }
+        ring = ring.replacing(at: head, with: item)
+        head += 1
+        if head == size { head = 0 }
+        if head == 0 { return .some(ring) }
+        return .some(ring.slice(head..<size).appending(contentsOf: ring.slice(0..<head)))
+    }
+    return pull(next)
+}
+
+/// Open the second source only after the first has stopped.
+pub func pullChain<T>(_ first: PullSource<T>, _ second: () -> PullSource<T>) -> PullSource<T> {
+    var right: PullSource<T>? = nil
+    let next: () -> T? = {
+        if let tail = right { return tail.next() }
+        if let item = first.next() { return .some(item) }
+        let tail = second()
+        right = .some(tail)
+        return tail.next()
+    }
+    return pull(next)
+}
+
+/// Read left before right. A shorter right side costs one unmatched left item.
+pub func pullZip<T, U>(_ left: PullSource<T>, _ right: PullSource<U>) -> PullSource<(T, U)> {
+    let next: () -> (T, U)? = {
+        guard let a = left.next() else { return nil }
+        guard let b = right.next() else { return nil }
+        return .some((a, b))
+    }
+    return pull(next)
+}
+
+/// Keep one inner cursor until it is exhausted.
+pub func pullFlatMap<T, S: Sequence>(_ source: PullSource<T>, _ transform: (T) -> S) -> PullSource<S.Item> {
+    var inner: PullSource<S.Item>? = nil
+    let next: () -> S.Item? = {
+        while true {
+            if let it = inner {
+                if let item = it.next() { return .some(item) }
+                inner = nil
+            }
+            guard let item = source.next() else { return nil }
+            inner = .some(pullCursor(transform(item).iter()))
+        }
+        return nil
+    }
+    return pull(next)
+}

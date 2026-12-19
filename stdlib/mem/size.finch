@@ -1,0 +1,158 @@
+// Represent memory sizes in bytes. Use `ByteSize` to choose units, align a size and
+// format it for display.
+
+/// Value-semantic non-negative byte size with binary-prefix constructors (`.bytes`,
+/// `.kib`, `.mib`, `.gib`), alignment helpers (`alignUp`, `alignDown`, `isAligned`),
+/// `Comparable`/`Hashable` support, and human-readable `Display` formatting.
+pub struct ByteSize: Equatable, Hashable, Debug {
+    /// Raw size in bytes.
+    pub let rawBytes: Int
+}
+
+impl ByteSize {
+    /// Constructs a `ByteSize` from an exact byte count (`n >= 0`).
+    pub static func bytes(_ n: Int) -> ByteSize {
+        precondition(n >= 0)
+        return ByteSize(rawBytes: n)
+    }
+
+    /// Constructs a `ByteSize` from kibibytes (`n * 1024`).
+    pub static func kib(_ n: Int) -> ByteSize {
+        precondition(n >= 0)
+        return ByteSize(rawBytes: n * 1024)
+    }
+
+    /// Constructs a `ByteSize` from mebibytes (`n * 1024 * 1024`).
+    pub static func mib(_ n: Int) -> ByteSize {
+        precondition(n >= 0)
+        return ByteSize(rawBytes: n * 1024 * 1024)
+    }
+
+    /// Constructs a `ByteSize` from gibibytes (`n * 1024 * 1024 * 1024`).
+    pub static func gib(_ n: Int) -> ByteSize {
+        precondition(n >= 0)
+        return ByteSize(rawBytes: n * 1024 * 1024 * 1024)
+    }
+
+    /// Returns the raw byte count.
+    pub func asBytes() -> Int {
+        self.rawBytes
+    }
+
+    /// Returns whole kibibytes (`rawBytes / 1024`).
+    pub func asKib() -> Int {
+        self.rawBytes / 1024
+    }
+
+    /// Returns whole mebibytes (`rawBytes / 1_048_576`).
+    pub func asMib() -> Int {
+        self.rawBytes / 1_048_576
+    }
+
+    /// Returns whole gibibytes (`rawBytes / 1_073_741_824`).
+    pub func asGib() -> Int {
+        self.rawBytes / 1_073_741_824
+    }
+
+    /// Returns `true` if `rawBytes == 0`.
+    pub func isZero() -> Bool {
+        self.rawBytes == 0
+    }
+
+    /// Returns `true` when `rawBytes` is an exact multiple of `alignment` (`alignment > 0`).
+    pub func isAligned(to alignment: Int) -> Bool {
+        if alignment <= 0 {
+            return false
+        }
+        if (alignment & (alignment - 1)) == 0 {
+            return (self.rawBytes & (alignment - 1)) == 0
+        }
+        return (self.rawBytes % alignment) == 0
+    }
+
+    /// Rounds `self` up to the smallest multiple of `alignment` greater than or equal to `self`.
+    pub func alignUp(to alignment: Int) -> ByteSize {
+        precondition(alignment > 0)
+        if alignment == 1 {
+            return self
+        }
+        let rem = self.rawBytes % alignment
+        if rem == 0 {
+            return self
+        }
+        return ByteSize(rawBytes: self.rawBytes + (alignment - rem))
+    }
+
+    /// Rounds `self` down to the largest multiple of `alignment` less than or equal to `self`.
+    pub func alignDown(to alignment: Int) -> ByteSize {
+        precondition(alignment > 0)
+        if alignment == 1 {
+            return self
+        }
+        return ByteSize(rawBytes: self.rawBytes - (self.rawBytes % alignment))
+    }
+
+    /// Returns the sum of `self` and `other`.
+    pub func adding(_ other: ByteSize) -> ByteSize {
+        ByteSize(rawBytes: self.rawBytes + other.rawBytes)
+    }
+
+    /// Returns `self - other`, clamped to `0` on underflow.
+    pub func saturatingSub(_ other: ByteSize) -> ByteSize {
+        if other.rawBytes >= self.rawBytes {
+            return ByteSize(rawBytes: 0)
+        }
+        return ByteSize(rawBytes: self.rawBytes - other.rawBytes)
+    }
+
+    /// Formats `self` using binary IEC units (`B`, `KiB`, `MiB`, `GiB`).
+    pub func formatted() -> String {
+        let gib = 1_073_741_824
+        let mib = 1_048_576
+        let kib = 1024
+        if self.rawBytes >= gib {
+            return formatScaledTwoDecimals(self.rawBytes, unit: gib, suffix: "GiB")
+        }
+        if self.rawBytes >= mib {
+            return formatScaledTwoDecimals(self.rawBytes, unit: mib, suffix: "MiB")
+        }
+        if self.rawBytes >= kib {
+            return formatScaledTwoDecimals(self.rawBytes, unit: kib, suffix: "KiB")
+        }
+        return "\(self.rawBytes) B"
+    }
+}
+
+impl Comparable for ByteSize {
+    func compare(to other: ByteSize) -> Ordering {
+        if self.rawBytes < other.rawBytes {
+            return .less
+        }
+        if self.rawBytes > other.rawBytes {
+            return .greater
+        }
+        return .equal
+    }
+}
+
+impl Display for ByteSize {
+    func description() -> String {
+        self.formatted()
+    }
+}
+
+// Private helpers
+
+func formatScaledTwoDecimals(_ totalBytes: Int, unit: Int, suffix: String) -> String {
+    let whole = totalBytes / unit
+    let rem = totalBytes % unit
+    if rem == 0 {
+        return "\(whole) \(suffix)"
+    }
+    // Two decimal places rounded to nearest hundredth: (rem * 100 + unit/2) / unit
+    let hundredths = ((rem * 100) + (unit / 2)) / unit
+    if hundredths >= 100 {
+        return "\(whole + 1) \(suffix)"
+    }
+    return f"{whole}.{hundredths:02d} {suffix}"
+}

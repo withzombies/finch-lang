@@ -1,0 +1,418 @@
+// Examples of binary numbers, byte strings, length prefixes and variable-width
+// integers.
+
+struct FrameHeader: Equatable, Debug {
+    let magic: UInt16
+    let version: UInt8
+    let flags: UInt8
+    let payloadLen: UInt32
+}
+
+impl BinaryPackable for FrameHeader {
+    func packInto(_ writer: ByteWriter, endian: Endian) {
+        writer.writeU16(self.magic, endian: endian)
+        writer.writeU8(self.version)
+        writer.writeU8(self.flags)
+        writer.writeU32(self.payloadLen, endian: endian)
+    }
+
+    static func unpackFrom(_ reader: ByteReader, endian: Endian) -> Result<FrameHeader, PackError> {
+        let magic = reader.readU16(endian: endian)?
+        let version = reader.readU8()?
+        let flags = reader.readU8()?
+        let payloadLen = reader.readU32(endian: endian)?
+        return .ok(FrameHeader(magic: magic, version: version, flags: flags, payloadLen: payloadLen))
+    }
+}
+
+func sameBytes(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+    if a.count != b.count {
+        return false
+    }
+    var i = 0
+    while i < a.count {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+@Test
+func byteWriterReaderU8AndI8SignedRoundtrip() {
+    let w = ByteWriter.empty()
+    w.writeU8(UInt8(0))
+    w.writeU8(UInt8(255))
+    w.writeI8(Int8(-128))
+    w.writeI8(Int8(-1))
+    w.writeI8(Int8(127))
+
+    let raw = w.toBytes()
+    #expect(sameBytes(raw, [0x00, 0xFF, 0x80, 0xFF, 0x7F]))
+
+    let r = ByteReader.fromBytes(raw)
+    match r.readU8() {
+        case let .ok(v) => #expect(v == UInt8(0))
+        case .err(_) => #expect(false)
+    }
+    match r.readU8() {
+        case let .ok(v) => #expect(v == UInt8(255))
+        case .err(_) => #expect(false)
+    }
+    match r.readI8() {
+        case let .ok(v) => #expect(v == Int8(-128))
+        case .err(_) => #expect(false)
+    }
+    match r.readI8() {
+        case let .ok(v) => #expect(v == Int8(-1))
+        case .err(_) => #expect(false)
+    }
+    match r.readI8() {
+        case let .ok(v) => #expect(v == Int8(127))
+        case .err(_) => #expect(false)
+    }
+    #expect(r.isAtEnd())
+}
+
+@Test
+func byteWriterReaderU16AndI16BigAndLittleEndian() {
+    let w = ByteWriter.empty()
+    w.writeU16BE(UInt16(0x1234))
+    w.writeU16LE(UInt16(0x1234))
+    w.writeI16BE(Int16(-2))
+    w.writeI16LE(Int16(-32768))
+
+    let raw = w.toBytes()
+    #expect(sameBytes(raw, [0x12, 0x34, 0x34, 0x12, 0xFF, 0xFE, 0x00, 0x80]))
+
+    let r = ByteReader.fromBytes(raw)
+    #expect(r.readU16BE().unwrapOr(UInt16(0)) == UInt16(0x1234))
+    #expect(r.readU16LE().unwrapOr(UInt16(0)) == UInt16(0x1234))
+    #expect(r.readI16BE().unwrapOr(Int16(0)) == Int16(-2))
+    #expect(r.readI16LE().unwrapOr(Int16(0)) == Int16(-32768))
+}
+
+@Test
+func byteWriterReaderU32AndI32BigAndLittleEndian() {
+    let w = ByteWriter.empty()
+    w.writeU32BE(UInt32(0xDEADBEEF))
+    w.writeU32LE(UInt32(0x01020304))
+    w.writeI32BE(Int32(-123456))
+    w.writeI32LE(Int32(-2147483648))
+
+    let raw = w.toBytes()
+    #expect(sameBytes(raw.slice(0..<8), [0xDE, 0xAD, 0xBE, 0xEF, 0x04, 0x03, 0x02, 0x01]))
+
+    let r = ByteReader.fromBytes(raw)
+    #expect(r.readU32BE().unwrapOr(UInt32(0)) == UInt32(0xDEADBEEF))
+    #expect(r.readU32LE().unwrapOr(UInt32(0)) == UInt32(0x01020304))
+    #expect(r.readI32BE().unwrapOr(Int32(0)) == Int32(-123456))
+    #expect(r.readI32LE().unwrapOr(Int32(0)) == Int32(-2147483648))
+}
+
+func u64FromHalves(_ hi: Int, _ lo: Int) -> UInt64 {
+    (UInt64(hi) << UInt64(32)) | UInt64(lo)
+}
+
+@Test
+func byteWriterReaderU64AndI64BigAndLittleEndian() {
+    let leVal = u64FromHalves(0xFEDCBA98, 0x76543210)
+    let w = ByteWriter.empty()
+    w.writeU64BE(UInt64(0x0123456789ABCDEF))
+    w.writeU64LE(leVal)
+    w.writeI64BE(Int64(-9876543210123))
+    w.writeI64LE(Int64(-1))
+
+    let raw = w.toBytes()
+    #expect(sameBytes(raw.slice(0..<8), [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF]))
+    #expect(sameBytes(raw.slice(8..<16), [0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE]))
+
+    let r = ByteReader.fromBytes(raw)
+    #expect(r.readU64BE().unwrapOr(UInt64(0)) == UInt64(0x0123456789ABCDEF))
+    #expect(r.readU64LE().unwrapOr(UInt64(0)) == leVal)
+    #expect(r.readI64BE().unwrapOr(Int64(0)) == Int64(-9876543210123))
+    #expect(r.readI64LE().unwrapOr(Int64(0)) == Int64(-1))
+}
+
+@Test
+func signedMinimaWithCallerSelectedByteOrder() {
+    let lo16: Int16 = -32_768
+    let lo32: Int32 = -2_147_483_648
+    let lo64: Int64 = -9_223_372_036_854_775_808
+    let writer = ByteWriter.empty()
+    writer.writeI16(lo16, endian: .little)
+    writer.writeI32(lo32, endian: .big)
+    writer.writeI64(lo64, endian: .little)
+
+    let data = writer.toBytes()
+    #expect(sameBytes(data, [0, 128, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128]))
+    let reader = ByteReader.fromBytes(data)
+    #expect(reader.readI16(endian: .little).unwrapOr(0) == lo16)
+    #expect(reader.readI32(endian: .big).unwrapOr(0) == lo32)
+    #expect(reader.readI64(endian: .little).unwrapOr(0) == lo64)
+    #expect(reader.isAtEnd())
+}
+
+@Test
+func ieee754Float64KnownExactBitVectors() {
+    // Canonical IEEE-754 binary64 bit patterns
+    #expect(float64ToBits(0.0) == UInt64(0x0000000000000000))
+    #expect(float64ToBits(-0.0) == u64FromHalves(0x80000000, 0x00000000))
+    #expect(float64ToBits(1.0) == UInt64(0x3FF0000000000000))
+    #expect(float64ToBits(-1.0) == u64FromHalves(0xBFF00000, 0x00000000))
+    #expect(float64ToBits(-2.0) == u64FromHalves(0xC0000000, 0x00000000))
+    #expect(float64ToBits(42.5) == UInt64(0x4045400000000000))
+    #expect(float64ToBits(3.141592653589793) == UInt64(0x400921FB54442D18))
+    #expect(float64ToBits(1.0 / 0.0) == UInt64(0x7FF0000000000000))
+    #expect(float64ToBits(-1.0 / 0.0) == u64FromHalves(0xFFF00000, 0x00000000))
+    // Arithmetic produces a quiet NaN. Its sign differs on ARM64 and
+    // x86-64. Explicit bit conversions must preserve both sign and payload.
+    let quietNaN = UInt64(0x7FF8000000000000)
+    #expect((float64ToBits(0.0 / 0.0) & quietNaN) == quietNaN)
+    let negativePayload = u64FromHalves(0xFFF80001, 0x10203040)
+    #expect(float64ToBits(float64FromBits(quietNaN)) == quietNaN)
+    #expect(float64ToBits(float64FromBits(negativePayload)) == negativePayload)
+
+    // First-class Float64 methods & IEEE-754 classification properties
+    let nanVal = 0.0 / 0.0
+    let posInf = 1.0 / 0.0
+    let negInf = -1.0 / 0.0
+    let negZero = -0.0
+    let posZero = 0.0
+    #expect(nanVal.isNaN && nanVal.isNaN() && !nanVal.isFinite && !nanVal.isInfinite)
+    #expect(posInf.isInfinite && posInf.isInfinite() && !posInf.isFinite && !posInf.isSignNegative)
+    #expect(negInf.isInfinite && negInf.isSignNegative && negInf.isSignNegative())
+    #expect(negZero.isFinite && negZero.isFinite() && negZero.isSignNegative)
+    #expect(posZero.isFinite && !posZero.isSignNegative)
+    #expect(Float64.fromBits(3.141592653589793.toBits()) == 3.141592653589793)
+}
+
+@Test
+func ieee754Float64RoundtripNormalsSubnormalsAndSpecials() {
+    let values: [Float64] = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        0.1,
+        3.141592653589793,
+        -2.718281828459045,
+        1e-100,
+        -1e200,
+        1.7976931348623157e308,
+        2.2250738585072014e-308,
+    ]
+    for v in values {
+        let bits = float64ToBits(v)
+        let back = float64FromBits(bits)
+        #expect(float64ToBits(back) == bits)
+    }
+
+    // Smallest positive subnormal (bit pattern 0x0000_0000_0000_0001)
+    let minSubBits = UInt64(1)
+    let minSub = float64FromBits(minSubBits)
+    #expect(minSub > 0.0)
+    #expect(float64ToBits(minSub) == minSubBits)
+
+    // Largest subnormal (0x000F_FFFF_FFFF_FFFF)
+    let maxSubBits = UInt64(0x000FFFFFFFFFFFFF)
+    let maxSub = float64FromBits(maxSubBits)
+    #expect(float64ToBits(maxSub) == maxSubBits)
+
+    // +Inf, -Inf, NaN via ByteWriter/ByteReader BE & LE
+    let w = ByteWriter.empty()
+    w.writeF64BE(3.141592653589793)
+    w.writeF64LE(-42.25)
+    w.writeF64BE(1.0 / 0.0)
+    w.writeF64LE(0.0 / 0.0)
+
+    let r = ByteReader.fromBytes(w.toBytes())
+    #expect(r.readF64BE().unwrapOr(0.0) == 3.141592653589793)
+    #expect(r.readF64LE().unwrapOr(0.0) == -42.25)
+    let infBack = r.readF64BE().unwrapOr(0.0)
+    #expect(float64ToBits(infBack) == UInt64(0x7FF0000000000000))
+    let nanBack = r.readF64LE().unwrapOr(0.0)
+    #expect(nanBack != nanBack)
+}
+
+@Test
+func byteWriterReaderLengthPrefixedBytes() {
+    let w = ByteWriter.empty()
+    let payload = "Finch binary frame!".utf8.toArray()
+    w.writeLengthPrefixedU32BE(payload)
+    w.writeLengthPrefixedU32BE([])
+
+    let r = ByteReader.fromBytes(w.toBytes())
+    match r.readLengthPrefixedU32BE() {
+        case let .ok(b) => #expect(sameBytes(b, payload))
+        case .err(_) => #expect(false)
+    }
+    match r.readLengthPrefixedU32BE() {
+        case let .ok(b) => #expect(b.isEmpty)
+        case .err(_) => #expect(false)
+    }
+    #expect(r.isAtEnd())
+}
+
+@Test
+func byteWriterReaderCStringAndInteriorNullRejection() {
+    let w = ByteWriter.empty()
+    match w.writeCString("hello") {
+        case .ok(_) => {}
+        case .err(_) => #expect(false)
+    }
+    match w.writeCString("") {
+        case .ok(_) => {}
+        case .err(_) => #expect(false)
+    }
+    // Reject interior NUL
+    let rejectsNul = match w.writeCString("a\0b") {
+        case .err(.interiorNull) => true
+        case _ => false
+    }
+    #expect(rejectsNul)
+
+    let r = ByteReader.fromBytes(w.toBytes())
+    #expect(r.readCString().unwrapOr("?") == "hello")
+    #expect(r.readCString().unwrapOr("?") == "")
+    #expect(r.isAtEnd())
+}
+
+@Test
+func byteReaderReadUntilByteAndMissingDelimiter() {
+    let r = ByteReader.fromBytes("line1\nline2\nrest".utf8.toArray())
+    match r.readUntilByte(UInt8(10)) {
+        case let .ok(b) => #expect(sameBytes(b, "line1".utf8.toArray()))
+        case .err(_) => #expect(false)
+    }
+    match r.readUntilByte(UInt8(10)) {
+        case let .ok(b) => #expect(sameBytes(b, "line2".utf8.toArray()))
+        case .err(_) => #expect(false)
+    }
+    let posBefore = r.position()
+    let missing = match r.readUntilByte(UInt8(10)) {
+        case .err(.delimiterNotFound(10)) => true
+        case _ => false
+    }
+    #expect(missing)
+    #expect(r.position() == posBefore)
+}
+
+@Test
+func float32ConsumesExactlyFourBytes() {
+    // Two independent wire representations of 1.0 followed by a sentinel.
+    let r = ByteReader.fromBytes([0x3f, 0x80, 0, 0, 0, 0, 0x80, 0x3f, 0xab])
+    let zero = Float32.fromBits(0)
+    #expect(r.readF32BE().unwrapOr(zero).toBits() == UInt32(0x3f800000))
+    #expect(r.position() == 4)
+    #expect(r.readF32LE().unwrapOr(zero).toBits() == UInt32(0x3f800000))
+    #expect(r.position() == 8)
+    #expect(r.readU8().unwrapOr(0) == UInt8(0xab))
+    #expect(r.isAtEnd())
+
+    let short = ByteReader.fromBytes([0, 0, 0])
+    #expect(short.readF32BE().err() == .some(.unexpectedEof(4, 3)))
+    #expect(short.readF32LE().err() == .some(.unexpectedEof(4, 3)))
+    #expect(short.position() == 0)
+}
+
+@Test
+func uleb128EncodingAndDecodingEdgeCases() {
+    let samples: [UInt64] = [
+        UInt64(0),
+        UInt64(1),
+        UInt64(127),
+        UInt64(128),
+        UInt64(300),
+        UInt64(16384),
+        UInt64(624485),
+        UInt64(0xFFFFFFFF),
+        0xffff_ffff_ffff_ffff,
+    ]
+    let w = ByteWriter.empty()
+    for s in samples {
+        w.writeUleb128(s)
+    }
+    // Check DWARF standard vector: 624485 -> [0xE5, 0x8E, 0x26]
+    let wCheck = ByteWriter.empty()
+    wCheck.writeUleb128(UInt64(624485))
+    #expect(sameBytes(wCheck.toBytes(), [0xE5, 0x8E, 0x26]))
+
+    let r = ByteReader.fromBytes(w.toBytes())
+    for expected in samples {
+        match r.readUleb128() {
+            case let .ok(v) => #expect(v == expected)
+            case .err(_) => #expect(false)
+        }
+    }
+    #expect(r.isAtEnd())
+}
+
+@Test
+func uleb128RejectsOverflowVarint() {
+    // 10th byte with payload 0x02 overflows 64 bits
+    let bad = ByteReader.fromBytes([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02])
+    let isOverflow = match bad.readUleb128() {
+        case .err(.invalidVarint) => true
+        case _ => false
+    }
+    #expect(isOverflow)
+    #expect(bad.position() == 0)
+}
+
+@Test
+func incompleteVarintsKeepTheCursorAtTheStartOfTheField() {
+    // The first byte belongs to a previous field. Retry both decoders at
+    // each possible truncation of a ten-byte value.
+    var input: [UInt8] = [42]
+    for _ in 0..<10 {
+        let r = ByteReader.fromBytes(input)
+        #expect(r.readU8().unwrapOr(0) == UInt8(42))
+        #expect(r.readUleb128().err() == .some(.unexpectedEof(1, 0)))
+        #expect(r.position() == 1)
+        #expect(r.readZigZagVarint().err() == .some(.unexpectedEof(1, 0)))
+        #expect(r.position() == 1)
+        input = input.appending(UInt8(0x80))
+    }
+    let tooLong = ByteReader.fromBytes(input.appending(UInt8(0)))
+    #expect(tooLong.skip(1).isOk)
+    #expect(tooLong.readUleb128().err() == .some(.invalidVarint))
+    #expect(tooLong.position() == 1)
+}
+
+@Test
+func zigZagVarintEncodingAndDecoding() {
+    // Verify canonical Protobuf ZigZag mapping: 0->0, -1->1, 1->2, -2->3, 2->4
+    let wSmall = ByteWriter.empty()
+    wSmall.writeZigZagVarint(Int64(0))
+    wSmall.writeZigZagVarint(Int64(-1))
+    wSmall.writeZigZagVarint(Int64(1))
+    wSmall.writeZigZagVarint(Int64(-2))
+    wSmall.writeZigZagVarint(Int64(2))
+    #expect(sameBytes(wSmall.toBytes(), [0x00, 0x01, 0x02, 0x03, 0x04]))
+
+    let values: [Int64] = [
+        Int64(0),
+        Int64(-1),
+        Int64(1),
+        Int64(-64),
+        Int64(64),
+        Int64(-2147483648),
+        Int64(2147483647),
+        Int64(-9223372036854775807) &- Int64(1),
+        Int64(9223372036854775807),
+    ]
+    let w = ByteWriter.empty()
+    for v in values {
+        w.writeZigZagVarint(v)
+    }
+    let r = ByteReader.fromBytes(w.toBytes())
+    for expected in values {
+        match r.readZigZagVarint() {
+            case let .ok(v) => #expect(v == expected)
+            case .err(_) => #expect(false)
+        }
+    }
+    #expect(r.isAtEnd())
+}

@@ -1,0 +1,83 @@
+// Check record and field boundaries when input arrives in pieces.
+
+@Test
+func csvRoundTripPreservesSpacesLineBreaksQuotesAndEmptyFields() {
+    let rows = [
+        ["name", "note", "extra"],
+        ["Finch, Inc.", "one\r\ntwo", ""],
+        ["", "said \"hello\"", " 🐦 "],
+        [" ", "x\ny", " "],
+    ]
+    let expected = "name,note,extra\r\n\"Finch, Inc.\",\"one\r\ntwo\",\r\n,\"said \"\"hello\"\"\", 🐦 \r\n ,\"x\ny\", "
+    #expect(formatCsv(rows).unwrapOr("") == expected)
+    #expect(parseCsv(expected).unwrapOr([]) == rows)
+    #expect(parseCsv(expected + "\r\n").unwrapOr([]) == rows)
+    #expect(parseCsv("a,b\nc,d\n").unwrapOr([]) == [["a", "b"], ["c", "d"]])
+    #expect(parseCsv("a,b,").unwrapOr([]) == [["a", "b", ""]])
+    #expect(parseCsv("\r\n\n").unwrapOr([]) == [[""], [""]])
+    #expect(parseCsv("").unwrapOr([["error"]]) == [])
+    #expect(formatCsv([]).unwrapOr("error") == "")
+    #expect(formatCsv([[""], [""]]).unwrapOr("") == "\"\"\r\n\"\"")
+    #expect(parseCsv("\"\"").unwrapOr([]) == [[""]])
+}
+
+func csvReadSplit(_ bytes: [UInt8], split: Int) -> Result<[[String]], EncodingError> {
+    let parser = CsvParser.new()
+    let first = parser.push(bytes: bytes.slice(0..<split))?
+    let empty = parser.push(bytes: [])?
+    let second = parser.push(bytes: bytes.slice(split..<bytes.count))?
+    let tail = parser.finish()?
+    return .ok(first.appending(contentsOf: empty).appending(contentsOf: second).appending(contentsOf: tail))
+}
+
+@Test
+func csvEveryByteBoundaryPreservesDoubledQuotesAndUnicode() {
+    let text = "name,note\r\n\"🐦,e\u{301}\",\"x\"\"y\r\nz\"\nlast,"
+    let rows = [["name", "note"], ["🐦,e\u{301}", "x\"y\r\nz"], ["last", ""]]
+    let bytes = text.utf8.toArray()
+    for index in 0...bytes.count {
+        #expect(csvReadSplit(bytes, split: index).unwrapOr([]) == rows)
+    }
+    let reader = CsvParser.new()
+    var actual: [[String]] = []
+    for byte in bytes {
+        let next = reader.push(bytes: [byte]).unwrapOr([["error"]])
+        actual = actual.appending(contentsOf: next)
+    }
+    #expect(actual == rows.prefix(2))
+    #expect(reader.finish().unwrapOr([]) == rows.suffix(1))
+    #expect(reader.finish().isErr)
+    #expect(reader.push("later").isErr)
+}
+
+func csvFailure(_ result: Result<[[String]], EncodingError>) -> EncodingError? {
+    match result {
+        case let .err(error) => .some(error)
+        case .ok(_) => nil
+    }
+}
+
+@Test
+func csvFailuresNameFirstBadRecordAndFieldAcrossPushes() {
+    #expect(csvFailure(parseCsv("a,\"unfinished")) == .some(.csv(1, 2, .unclosedQuote)))
+    #expect(csvFailure(parseCsv("a,b\nc")) == .some(.csv(2, 2, .wrongWidth(2, 1))))
+    #expect(csvFailure(parseCsv("a\nb,c\n")) == .some(.csv(2, 2, .wrongWidth(1, 2))))
+    #expect(csvFailure(parseCsv("a,b\r")) == .some(.csv(1, 2, .bareCarriageReturn)))
+    #expect(csvFailure(parseCsv("a\rb")) == .some(.csv(1, 1, .bareCarriageReturn)))
+    #expect(csvFailure(parseCsv("a,b\"c")) == .some(.csv(1, 2, .unexpectedQuote)))
+    #expect(csvFailure(parseCsv("a,\"b\"c")) == .some(.csv(1, 2, .afterQuote)))
+    let reader = CsvParser.new()
+    #expect(reader.push("a,b\r").unwrapOr([["error"]]) == [])
+    #expect(reader.push("\n1,\"two\r\n").unwrapOr([]) == [["a", "b"]])
+    #expect(csvFailure(reader.finish()) == .some(.csv(2, 2, .unclosedQuote)))
+    #expect(reader.push("more").isErr)
+    let invalid = CsvParser.new()
+    #expect(csvFailure(invalid.push(bytes: [65, 44, 255, 10])) == .some(.csv(1, 2, .invalidUtf8)))
+    #expect(invalid.finish().isErr)
+    let mismatch = match formatCsv([["a", "b"], ["x"]]) {
+        case let .err(e) => e.description()
+        case .ok(_) => ""
+    }
+    #expect(mismatch == "CSV record 2, field 2: expected 2 fields, found 1")
+    #expect(formatCsv([[]]).isErr)
+}

@@ -1,0 +1,254 @@
+// The cursor advances through tag, length and value bytes. Strictness is selected by
+// the public parse function in `asn1.finch`.
+
+class DerCursor {
+    let bytes: [UInt8]
+    var pos: Int
+    let strictDer: Bool
+}
+
+enum DecodedLength {
+    case definite(Int)
+    case indefinite
+}
+
+impl DerCursor {
+    func remaining() -> Int {
+        self.bytes.count - self.pos
+    }
+
+    func readByte() -> Result<Int, Asn1Error> {
+        if self.pos >= self.bytes.count {
+            return .err(.truncated(self.pos))
+        }
+        let b = Int(self.bytes[self.pos])
+        self.pos += 1
+        return .ok(b)
+    }
+
+    func readBytes(_ count: Int) -> Result<[UInt8], Asn1Error> {
+        if count < 0 || self.pos + count > self.bytes.count {
+            return .err(.truncated(self.pos))
+        }
+        let slice = self.bytes.slice(self.pos..<(self.pos + count))
+        self.pos += count
+        return .ok(slice)
+    }
+
+    func readTag() -> Result<Asn1Tag, Asn1Error> {
+        let first = self.readByte()?
+        let cls = tagClassFromBits(first & 192)
+        let constructed = (first & 32) != 0
+        let low = first & 31
+        if low < 31 {
+            return .ok(Asn1Tag(tagClass: cls, constructed: constructed, number: low))
+        }
+        // High-tag-number base-128 form
+        let firstCont = self.readByte()?
+        if self.strictDer && firstCont == 128 {
+            return .err(.nonMinimalLength)
+        }
+        var num = firstCont & 127
+        var more = (firstCont & 128) != 0
+        while more {
+            let nextB = self.readByte()?
+            if num > 72057594037927935 {
+                return .err(.codec(.invalidValue("high-tag number overflow")))
+            }
+            num = (num << 7) | (nextB & 127)
+            more = (nextB & 128) != 0
+        }
+        if self.strictDer && num < 31 {
+            return .err(.nonMinimalLength)
+        }
+        return .ok(Asn1Tag(tagClass: cls, constructed: constructed, number: num))
+    }
+
+    func readLength() -> Result<DecodedLength, Asn1Error> {
+        let first = self.readByte()?
+        if first < 128 {
+            return .ok(.definite(first))
+        }
+        if first == 128 {
+            if self.strictDer {
+                return .err(.indefiniteLengthForbiddenInDer)
+            }
+            return .ok(.indefinite)
+        }
+        if first == 255 {
+            return .err(.codec(.invalidValue("reserved ASN.1 length byte 0xFF")))
+        }
+        let numOctets = first & 127
+        if numOctets > 7 {
+            return .err(.codec(.invalidValue("ASN.1 length exceeds supported size")))
+        }
+        var len = 0
+        var i = 0
+        while i < numOctets {
+            let b = self.readByte()?
+            if self.strictDer && i == 0 && b == 0 {
+                return .err(.nonMinimalLength)
+            }
+            len = (len << 8) | b
+            i += 1
+        }
+        if self.strictDer && len < 128 {
+            return .err(.nonMinimalLength)
+        }
+        return .ok(.definite(len))
+    }
+
+    func readConstructedChildren(_ length: DecodedLength) -> Result<[Asn1Value], Asn1Error> {
+        var boxes: [Asn1ValueBox] = []
+        match length {
+            case let .definite(byteLen) => {
+                if self.pos + byteLen > self.bytes.count {
+                    return .err(.truncated(self.pos))
+                }
+                let endPos = self.pos + byteLen
+                while self.pos < endPos {
+                    let child = self.readValue()?
+                    boxes = boxes.appending(Asn1ValueBox(value: child))
+                }
+                if self.pos != endPos {
+                    return .err(.truncated(self.pos))
+                }
+            }
+            case .indefinite => {
+                while true {
+                    if self.pos + 2 > self.bytes.count {
+                        return .err(.truncated(self.pos))
+                    }
+                    if Int(self.bytes[self.pos]) == 0 && Int(self.bytes[self.pos + 1]) == 0 {
+                        self.pos += 2
+                        break
+                    }
+                    let child = self.readValue()?
+                    boxes = boxes.appending(Asn1ValueBox(value: child))
+                }
+            }
+        }
+        return .ok(boxes.map { b in b.value })
+    }
+
+    func readValue() -> Result<Asn1Value, Asn1Error> {
+        let tag = self.readTag()?
+        let length = self.readLength()?
+
+        // Context-specific constructed -> `.explicitContext(number, children)`
+        if tag.tagClass == .contextSpecific && tag.constructed {
+            let children = self.readConstructedChildren(length)?
+            return .ok(.explicitContext(tag.number, children))
+        }
+
+        // Universal constructed SEQUENCE / SET
+        if tag.tagClass == .universal && tag.constructed && tag.number == TAG_SEQUENCE {
+            let children = self.readConstructedChildren(length)?
+            return .ok(.sequence(children))
+        }
+        if tag.tagClass == .universal && tag.constructed && tag.number == TAG_SET {
+            let children = self.readConstructedChildren(length)?
+            return .ok(.set(children))
+        }
+
+        // Primitive or raw TLV must have definite length (indefinite only allowed for constructed in BER).
+        let byteLen = match length {
+            case let .definite(n) => n
+            case .indefinite => -1
+        }
+        if byteLen < 0 {
+            return .err(.indefiniteLengthForbiddenInDer)
+        }
+        let body = self.readBytes(byteLen)?
+
+        if tag.tagClass != .universal || tag.constructed {
+            return .ok(.rawTlv(tag, body))
+        }
+
+        if tag.number == TAG_BOOLEAN {
+            if body.count != 1 {
+                return .err(.codec(.invalidValue("BOOLEAN length must be 1")))
+            }
+            let b = Int(body[0])
+            if self.strictDer && b != 0 && b != 255 {
+                return .err(.codec(.invalidValue("DER BOOLEAN must be 0x00 or 0xFF")))
+            }
+            return .ok(.boolean(b != 0))
+        }
+
+        if tag.number == TAG_INTEGER {
+            if body.isEmpty {
+                return .err(.nonMinimalInteger)
+            }
+            if self.strictDer && !isMinimalIntegerBytes(body) {
+                return .err(.nonMinimalInteger)
+            }
+            return .ok(.integer(body))
+        }
+
+        if tag.number == TAG_BIT_STRING {
+            if body.isEmpty {
+                return .err(.truncated(self.pos))
+            }
+            let unused = Int(body[0])
+            if unused < 0 || unused > 7 {
+                return .err(.invalidBitStringUnusedBits(unused))
+            }
+            let payload = body.slice(1..<body.count)
+            if payload.isEmpty && unused != 0 {
+                return .err(.invalidBitStringUnusedBits(unused))
+            }
+            if self.strictDer && !payload.isEmpty && unused > 0 {
+                let lastByte = Int(payload[payload.count - 1])
+                let mask = (1 << unused) - 1
+                if (lastByte & mask) != 0 {
+                    return .err(.invalidBitStringUnusedBits(unused))
+                }
+            }
+            return .ok(.bitString(unused, payload))
+        }
+
+        if tag.number == TAG_OCTET_STRING {
+            return .ok(.octetString(body))
+        }
+
+        if tag.number == TAG_NULL {
+            if !body.isEmpty {
+                return .err(.codec(.invalidValue("NULL must have zero length")))
+            }
+            return .ok(.nullValue)
+        }
+
+        if tag.number == TAG_OBJECT_IDENTIFIER {
+            let oid = ObjectIdentifier.decodeBody(body, strictDer: self.strictDer)?
+            return .ok(.oid(oid))
+        }
+
+        if tag.number == TAG_UTF8_STRING {
+            guard let text = String.fromUtf8(body) else { return .err(.invalidUtf8) }
+            return .ok(.utf8String(text))
+        }
+
+        if tag.number == TAG_PRINTABLE_STRING {
+            let text = decodeAsciiChecked(body, true)?
+            return .ok(.printableString(text))
+        }
+
+        if tag.number == TAG_IA5_STRING {
+            let text = decodeAsciiChecked(body, false)?
+            return .ok(.ia5String(text))
+        }
+
+        if tag.number == TAG_UTC_TIME {
+            let text = decodeAsciiChecked(body, false)?
+            return .ok(.utcTime(text))
+        }
+
+        if tag.number == TAG_GENERALIZED_TIME {
+            let text = decodeAsciiChecked(body, false)?
+            return .ok(.generalizedTime(text))
+        }
+
+        return .ok(.rawTlv(tag, body))
+    }
+}

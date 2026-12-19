@@ -1,0 +1,88 @@
+// Examples of parsing command lines and displaying help.
+
+@Test
+func cliParseFlagsOptionsPositionalsAndRest() {
+    let cmd = Command.new("fetch")
+        .version("0.2.0")
+        .about("Download resources")
+        .flag(Flag.bool("verbose", short: "v", help: "Verbose logging"))
+        .option(Opt.string("output", short: "o", default: "out.bin", valueName: "FILE", help: "Output file"))
+        .option(Opt.int("retries", short: "r", default: 3, nonNegative: true, help: "Retry count"))
+        .arg(Arg.required("url", help: "Target URL"))
+        .arg(Arg.optional("mode", default: "fast", help: "Fetch mode"))
+        .allowRest()
+
+    match cmd.parseArgs(["-v", "--output=data.json", "--retries", "5", "https://example.com", "safe", "extra1", "--", "-literal"]) {
+        case let .ok(m) => {
+            #expect(!m.helpRequested)
+            #expect(m.bool("verbose"))
+            #expect(m.string("output") == "data.json")
+            #expect(m.optString("output") == .some("data.json"))
+            #expect(m.int("retries") == 5)
+            #expect(m.optInt("retries") == .some(5))
+            #expect(m.arg("url") == "https://example.com")
+            #expect(m.arg("mode") == "safe")
+            #expect(m.rest == ["extra1", "-literal"])
+        }
+        case .err(_) => #expect(false)
+    }
+
+    match cmd.parseArgs(["https://example.com"]) {
+        case let .ok(m) => {
+            #expect(!m.bool("verbose"))
+            #expect(m.string("output") == "out.bin")
+            #expect(m.optString("output") == nil)
+            #expect(m.int("retries") == 3)
+            #expect(m.optInt("retries") == nil)
+            #expect(m.arg("mode") == "fast")
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func cliHelpAndErrorCases() {
+    let cmd = Command.new("tool")
+        .option(Opt.int("count", short: "c", default: 0, nonNegative: true, help: "Item count"))
+        .arg(Arg.required("input", help: "Input path"))
+
+    match cmd.parseArgs(["--help"]) {
+        case let .ok(m) => #expect(m.helpRequested)
+        case .err(_) => #expect(false)
+    }
+    match cmd.parseArgs(["-h"]) {
+        case let .ok(m) => #expect(m.helpRequested)
+        case .err(_) => #expect(false)
+    }
+
+    #expect(cmd.parseArgs([]) == .err(.missingPositional("input")))
+    #expect(cmd.parseArgs(["a", "b"]) == .err(.unexpectedPositional("b")))
+    #expect(cmd.parseArgs(["--nope"]) == .err(.unknownOption("--nope")))
+    #expect(cmd.parseArgs(["-x"]) == .err(.unknownOption("-x")))
+    #expect(cmd.parseArgs(["--count"]) == .err(.missingValue("--count")))
+    #expect(cmd.parseArgs(["--count", "abc", "in"]) == .err(.invalidInt("--count", "abc")))
+    #expect(cmd.parseArgs(["-c", "-1", "in"]) == .err(.invalidInt("-c", "-1")))
+
+    let help = cmd.helpText()
+    #expect(help.contains("USAGE:"))
+    #expect(help.contains("ARGS:"))
+    #expect(help.contains("OPTIONS:"))
+    #expect(help.contains("--help"))
+    #expect(help.contains("<input>"))
+}
+
+@Test
+func optionHandlersAdvanceTheLoopCursorExactlyOnce() {
+    let parser = Command.new("convert")
+        .option(Opt.string("output", short: "o", default: "out"))
+        .allowRest()
+    for option in ["-o", "--output"] {
+        match parser.parseArgs(["input.txt", option, "data.json", "other.txt"]) {
+            case let .ok(args) => {
+                #expect(args.string("output") == "data.json")
+                #expect(args.rest == ["input.txt", "other.txt"])
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+}

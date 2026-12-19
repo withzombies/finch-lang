@@ -1,0 +1,221 @@
+// Record events on an `ActiveSpan` while work runs. Exporters receive a
+// `CompletedSpan` with the final status, attributes and timing.
+
+/// Handle passed to span closures for adding attributes, events, status updates, and
+/// reading `.context` to propagate into child spans (including across `par let` tasks).
+pub class ActiveSpan {
+    pub let context: SpanContext
+    let startInstant: Instant
+    let buffer: Mutex<ActiveSpanBuffer>
+}
+
+impl ActiveSpan {
+    /// Appends a structured attribute to this active span.
+    pub func addAttr(_ attr: TraceAttr) {
+        _ = self.buffer.update { st in
+            ActiveSpanBuffer(
+                attrs: st.attrs.appending(attr),
+                events: st.events,
+                status: st.status
+            )
+        }
+    }
+
+    /// Records a timestamped event with no attributes on this active span.
+    pub func addEvent(_ name: String) {
+        let empty: [TraceAttr] = []
+        self.addEvent(name, attrs: empty)
+    }
+
+    /// Records a timestamped event with structured attributes on this active span.
+    pub func addEvent(_ name: String, attrs: [TraceAttr]) {
+        let offset = Instant.now().elapsedMicros(since: self.startInstant)
+        let ev = SpanEvent(name: name, offsetMicros: offset, attrs: attrs)
+        _ = self.buffer.update { st in
+            ActiveSpanBuffer(
+                attrs: st.attrs,
+                events: st.events.appending(ev),
+                status: st.status
+            )
+        }
+    }
+
+    /// Sets the terminal `SpanStatus` for this active span.
+    pub func setStatus(_ status: SpanStatus) {
+        _ = self.buffer.update { st in
+            ActiveSpanBuffer(
+                attrs: st.attrs,
+                events: st.events,
+                status: status
+            )
+        }
+    }
+}
+
+/// Role of a span within a distributed trace.
+pub enum SpanKind: Equatable, Debug {
+    case internal
+    case server
+    case client
+    case producer
+    case consumer
+}
+
+impl SpanKind {
+    /// Returns the OpenTelemetry canonical uppercase name for this `SpanKind`.
+    pub func canonicalName() -> String {
+        match self {
+            case .internal => "INTERNAL"
+            case .server => "SERVER"
+            case .client => "CLIENT"
+            case .producer => "PRODUCER"
+            case .consumer => "CONSUMER"
+        }
+    }
+}
+
+/// Terminal outcome status recorded on a span.
+pub enum SpanStatus: Equatable, Debug {
+    case unset
+    case ok
+    case error(String)
+}
+
+/// Typed attribute value attached to spans and span events.
+pub enum TraceAttrValue: Equatable, Debug {
+    case text(String)
+    case int(Int)
+    case bool(Bool)
+    case float(Float64)
+}
+
+/// A named key-value attribute attached to a span or event.
+pub struct TraceAttr: Equatable, Debug {
+    pub let key: String
+    pub let value: TraceAttrValue
+}
+
+impl TraceAttr {
+    /// Creates a string-valued trace attribute.
+    pub static func str(_ key: String, _ val: String) -> TraceAttr {
+        TraceAttr(key: key, value: .text(val))
+    }
+
+    /// Creates an integer-valued trace attribute.
+    pub static func int(_ key: String, _ val: Int) -> TraceAttr {
+        TraceAttr(key: key, value: .int(val))
+    }
+
+    /// Creates a boolean-valued trace attribute.
+    pub static func bool(_ key: String, _ val: Bool) -> TraceAttr {
+        TraceAttr(key: key, value: .bool(val))
+    }
+
+    /// Creates a floating-point trace attribute.
+    pub static func float(_ key: String, _ val: Float64) -> TraceAttr {
+        TraceAttr(key: key, value: .float(val))
+    }
+}
+
+/// A timestamped annotation recorded during an active span's execution.
+pub struct SpanEvent: Equatable, Debug {
+    pub let name: String
+    pub let offsetMicros: Int
+    pub let attrs: [TraceAttr]
+}
+
+/// An immutable finished span delivered to a `SpanExporter`.
+pub struct CompletedSpan: Equatable, Debug {
+    pub let name: String
+    pub let context: SpanContext
+    pub let parentSpanId: SpanId?
+    pub let kind: SpanKind
+    pub let startMicros: Int
+    pub let durationMicros: Int
+    pub let status: SpanStatus
+    pub let attrs: [TraceAttr]
+    pub let events: [SpanEvent]
+}
+
+impl CompletedSpan {
+    /// Returns the span's elapsed duration in whole milliseconds.
+    pub func durationMillis() -> Int {
+        self.durationMicros / 1000
+    }
+}
+
+/// A monotonic point-in-time snapshot measured in microseconds for span timing.
+pub struct Instant: Equatable, Hashable, Debug {
+    pub let micros: Int
+}
+
+impl Instant {
+    /// Captures the next monotonic microsecond timestamp tick (lock-free and `onExit`-safe).
+    pub static func now() -> Instant {
+        Instant(micros: traceClockCounter.add(1))
+    }
+
+    /// Creates an `Instant` at an explicit microsecond offset (clamped to `>= 0`).
+    pub static func fromMicros(_ micros: Int) -> Instant {
+        if micros < 0 {
+            return Instant(micros: 0)
+        }
+        return Instant(micros: micros)
+    }
+
+    /// Returns non-negative microseconds elapsed since `origin`.
+    pub func elapsedMicros(since origin: Instant) -> Int {
+        if self.micros <= origin.micros {
+            return 0
+        }
+        return self.micros - origin.micros
+    }
+
+    /// Returns elapsed whole milliseconds since `origin`.
+    pub func elapsedMillis(since origin: Instant) -> Int {
+        self.elapsedMicros(since: origin) / 1000
+    }
+}
+
+impl Display for SpanKind {
+    func description() -> String {
+        self.canonicalName()
+    }
+}
+
+impl Display for SpanStatus {
+    func description() -> String {
+        match self {
+            case .unset => "UNSET"
+            case .ok => "OK"
+            case let .error(msg) => "ERROR: \(msg)"
+        }
+    }
+}
+
+impl Display for TraceAttrValue {
+    func description() -> String {
+        match self {
+            case let .text(s) => s
+            case let .int(n) => "\(n)"
+            case let .bool(b) => if b { "true" } else { "false" }
+            case let .float(f) => formatFloat64(f)
+        }
+    }
+}
+
+impl Display for TraceAttr {
+    func description() -> String {
+        "\(self.key)=\(self.value.description())"
+    }
+}
+
+// Private helpers
+
+struct ActiveSpanBuffer {
+    let attrs: [TraceAttr]
+    let events: [SpanEvent]
+    let status: SpanStatus
+}
+
+let traceClockCounter: Atomic<Int> = Atomic(0)

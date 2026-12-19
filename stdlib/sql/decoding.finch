@@ -1,0 +1,185 @@
+// Decode a single row or ask a query helper to decode each result. The private
+// decoder translates SQL columns into Finch record fields.
+
+/// Decodes `row` into a `Decode` type using exact column match first, then `camelCase` -> `snake_case`.
+pub func decodeRow<T: Decode>(_ row: SqlRow) -> Result<T, SqlError> {
+    let decoder = SqlValDecoder(target: .row(row))
+    let decoded: Result<T, DecodeError> = T.decode(from: decoder)
+    return decoded.mapError { err in mapDecodeError(err) }
+}
+
+/// Executes a parameterless `query` expecting exactly one row and decodes it via `Decode`.
+pub func queryOneDecoded<T: Decode, DB: SqlExecutor>(
+    _ db: DB,
+    _ query: String
+) -> Result<T, SqlError> {
+    let empty: [SqlValue] = []
+    return queryOneDecoded(db, query, params: empty)
+}
+
+/// Executes `query` expecting exactly one row and decodes it via `Decode`.
+pub func queryOneDecoded<T: Decode, DB: SqlExecutor>(
+    _ db: DB,
+    _ query: String,
+    params: [SqlValue]
+) -> Result<T, SqlError> {
+    let result = db.query(query, params: params)?
+    if result.rows.count != 1 {
+        return .err(.unexpectedRowCount(result.rows.count))
+    }
+    return decodeRow(result.rows[0])
+}
+
+/// Executes a parameterless `query` and decodes every returned row via `Decode`.
+pub func queryAllDecoded<T: Decode, DB: SqlExecutor>(
+    _ db: DB,
+    _ query: String
+) -> Result<[T], SqlError> {
+    let empty: [SqlValue] = []
+    return queryAllDecoded(db, query, params: empty)
+}
+
+/// Executes `query` and decodes every returned row via `Decode`.
+pub func queryAllDecoded<T: Decode, DB: SqlExecutor>(
+    _ db: DB,
+    _ query: String,
+    params: [SqlValue]
+) -> Result<[T], SqlError> {
+    let result = db.query(query, params: params)?
+    var out: [T] = []
+    for row in result.rows {
+        let item: T = decodeRow(row)?
+        out = out.appending(item)
+    }
+    return .ok(out)
+}
+
+// Private helpers
+
+enum SqlDecodeTarget {
+    case row(SqlRow)
+    case cell(SqlValue)
+}
+
+func camelCaseToSnakeCase(_ name: String) -> String {
+    let raw = name.utf8.toArray()
+    var parts: [String] = []
+    var segStart = 0
+    var idx = 0
+    for b in raw {
+        let code = Int(b)
+        if code >= 65 && code <= 90 {
+            if idx > segStart {
+                parts = parts.appending(name.slice(utf8: segStart..<idx) ?? "")
+            }
+            if idx > 0 {
+                parts = parts.appending("_")
+            }
+            let ch = name.slice(utf8: idx..<(idx + 1)) ?? ""
+            parts = parts.appending(ch.lowercased())
+            segStart = idx + 1
+        }
+        idx += 1
+    }
+    if segStart < raw.count {
+        parts = parts.appending(name.slice(utf8: segStart..<raw.count) ?? "")
+    }
+    return parts.join("")
+}
+
+func rowValueAt(_ row: SqlRow, _ idx: Int) -> SqlValue? {
+    if idx < 0 || idx >= row.values.count {
+        return nil
+    }
+    return .some(row.values[idx])
+}
+
+func findRowColumnValue(_ row: SqlRow, fieldName: String) -> SqlValue? {
+    if let index = row.columns.firstIndex(of: fieldName) {
+        return rowValueAt(row, index)
+    }
+    let snake = camelCaseToSnakeCase(fieldName)
+    if snake != fieldName {
+        if let index = row.columns.firstIndex(of: snake) { return rowValueAt(row, index) }
+    }
+    if let ciIdx = row.indexOf(fieldName) {
+        return rowValueAt(row, ciIdx)
+    }
+    if snake != fieldName {
+        if let ciSnakeIdx = row.indexOf(snake) {
+            return rowValueAt(row, ciSnakeIdx)
+        }
+    }
+    return nil
+}
+
+func mapDecodeError(_ err: DecodeError) -> SqlError {
+    match err {
+        case let .missingKey(k) => .decode("missing column '\(k)'")
+        case let .unknownKey(k) => .decode("unknown column '\(k)'")
+        case let .duplicateKey(k) => .decode("duplicate column '\(k)'")
+        case let .invalidValue(msg) => .decode("invalid value: \(msg)")
+    }
+}
+
+class SqlRowRecordDecoder {
+    let row: SqlRow
+}
+
+impl RecordDecoder for SqlRowRecordDecoder {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+        guard let raw = findRowColumnValue(self.row, fieldName: name) else {
+            return .ok(.missing)
+        }
+        let child = SqlValDecoder(target: .cell(raw))
+        let decoded: T = T.decode(from: child)?
+        return .ok(.present(decoded))
+    }
+}
+
+class SqlValDecoder {
+    let target: SqlDecodeTarget
+}
+
+impl Decoder for SqlValDecoder {
+    func record(_ name: String) -> Result<SqlRowRecordDecoder, DecodeError> {
+        match self.target {
+            case let .row(r) => .ok(SqlRowRecordDecoder(row: r))
+            case .cell(_) => .err(.invalidValue(name))
+        }
+    }
+
+    func integer() -> Result<Int, DecodeError> {
+        match self.target {
+            case let .cell(.int(n)) => .ok(n)
+            case _ => .err(.invalidValue("Int"))
+        }
+    }
+
+    func string() -> Result<String, DecodeError> {
+        match self.target {
+            case let .cell(.text(s)) => .ok(s)
+            case _ => .err(.invalidValue("String"))
+        }
+    }
+
+    func boolean() -> Result<Bool, DecodeError> {
+        match self.target {
+            case let .cell(.bool(b)) => .ok(b)
+            case let .cell(.int(n)) => .ok(n != 0)
+            case _ => .err(.invalidValue("Bool"))
+        }
+    }
+
+    func optional<T: Decode>() -> Result<T?, DecodeError> {
+        let isNull = match self.target {
+            case .cell(.nullValue) => true
+            case _ => false
+        }
+        if isNull {
+            return .ok(nil)
+        }
+        let decoded: T = T.decode(from: self)?
+        return .ok(.some(decoded))
+    }
+}

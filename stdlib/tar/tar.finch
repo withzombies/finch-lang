@@ -1,9 +1,156 @@
-/// Sequential POSIX ustar archives. Names are UTF-8. The reader visits only
-/// regular files and directories and checks skipped entries as it advances.
+// Process tar entries sequentially. A reader advances with `next()` and a writer ends
+// the archive with `finish()`. See `archive.extract` for unpacking to a directory.
+
 import archive
 import bytes
 import io
 import strings
+@Test import fs
+
+/// Read a tar stream using the default archive limits.
+pub func reader<R: io.ByteReader>(_ source: R) -> TarReader<R> {
+    reader(source, limits: Limits())
+}
+
+/// Apply the given limits as each header is read, before exposing the entry.
+pub func reader<R: io.ByteReader>(_ source: R, limits: Limits) -> TarReader<R> {
+    TarReader(source: source, index: archive.Index.new(limits))
+}
+
+/// Start an archive with the default entry and size limits.
+pub func writer<W: io.ByteWriter>(_ output: W) -> TarWriter<W> {
+    writer(output, limits: Limits())
+}
+
+/// Apply the supplied archive limits as entries are added.
+pub func writer<W: io.ByteWriter>(_ output: W, limits: Limits) -> TarWriter<W> {
+    TarWriter(output: output, index: archive.Index.new(limits))
+}
+
+/// A forward-only tar reader. Call `next()` for an entry, then `read(_:)` for its
+/// contents. Advancing skips any unread bytes.
+pub class TarReader<R: io.ByteReader> {
+    let source: R
+    let index: archive.Index
+    var name: String = "tar"
+    var number: Int = 0
+    var remaining: Int = 0
+    var skip: Int = 0
+    var ended: Bool = false
+    var busy: Bool = false
+    var error: ArchiveError? = nil
+}
+
+/// Write a sequence of tar entries to a byte sink. Call `finish()` after the last
+/// entry.
+pub class TarWriter<W: io.ByteWriter> {
+    let output: W
+    let index: archive.Index
+    var closed: Bool = false
+}
+
+impl<W: io.ByteWriter> TarWriter<W> {
+    /// Write a directory header with no body.
+    pub func addDirectory(_ name: String) -> Result<Void, ArchiveError> {
+        self.append(name, kind: .directory, size: 0, from: bytes.ByteReader.fromBytes([]))
+    }
+
+    /// Write a file header, its bytes and the padding needed to reach the next tar
+    /// block.
+    pub func addFile(_ name: String, data: [UInt8]) -> Result<Void, ArchiveError> {
+        self.addFile(name, size: data.count, from: bytes.ByteReader.fromBytes(data))
+    }
+
+    /// Consume exactly size bytes, leaving any following bytes in the source.
+    pub func addFile<R: io.ByteReader>(_ name: String, size: Int, from source: R) -> Result<Void, ArchiveError> {
+        self.append(name, kind: .file, size: size, from: source)
+    }
+
+    /// Write the two zero blocks that terminate a tar archive. Further writes fail.
+    pub func finish() -> Result<Void, ArchiveError> {
+        if self.closed { return .err(ArchiveError(entry: "tar", issue: .closed)) }
+        self.closed = true
+        return archive.write(self.output, zeroBytes(1024), entry: "tar terminator")
+    }
+
+    /// A failed write may leave a prefix in the sink. Only finish completes the archive.
+    func append<R: io.ByteReader>(_ path: String, kind: Kind, size: Int, from source: R) -> Result<Void, ArchiveError> {
+        if self.closed { return .err(ArchiveError(entry: path, issue: .closed)) }
+        self.closed = true
+        let entry = self.index.accept(path, kind: kind, size: size)?
+        let header = encodeHeader(entry)?
+        archive.write(self.output, header, entry: path)?
+        var remaining = size
+        while remaining > 0 {
+            let chunk = archive.readChunk(source, count: remaining, entry: path)?
+            archive.write(self.output, chunk, entry: path)?
+            remaining -= chunk.count
+        }
+        if padding(size) > 0 { archive.write(self.output, zeroBytes(padding(size)), entry: path)? }
+        self.closed = false
+        return .ok(())
+    }
+}
+
+impl<R: io.ByteReader> ArchiveReader for TarReader<R> {
+    func next() -> Result<Entry?, ArchiveError> {
+        if let error = self.error { return .err(error) }
+        if self.busy { return .err(ArchiveError(entry: self.name, issue: .malformed("reentrant read"))) }
+        self.busy = true
+        let result = self.advance()
+        self.busy = false
+        self.error = result.err()
+        return result
+    }
+
+    func read(_ maxBytes: Int) -> Result<[UInt8], ArchiveError> {
+        if let error = self.error { return .err(error) }
+        if self.busy { return .err(ArchiveError(entry: self.name, issue: .malformed("reentrant read"))) }
+        guard maxBytes > 0 else { return .err(ArchiveError(entry: self.name, issue: .malformed("read size"))) }
+        self.busy = true
+        let result = self.chunk(maxBytes)
+        self.busy = false
+        self.error = result.err()
+        return result
+    }
+}
+
+// Private helpers
+
+impl<R: io.ByteReader> TarReader<R> {
+    func chunk(_ maxBytes: Int) -> Result<[UInt8], ArchiveError> {
+        if self.remaining == 0 { return .ok([]) }
+        let count = if self.remaining > maxBytes { maxBytes } else { self.remaining }
+        let data = archive.readChunk(self.source, count: count, entry: self.name)?
+        self.remaining -= data.count
+        return .ok(data)
+    }
+
+    func advance() -> Result<Entry?, ArchiveError> {
+        if self.ended { return .ok(nil) }
+        while self.remaining > 0 { let _ = self.chunk(65536)? }
+        let tail = archive.readExact(self.source, count: self.skip, entry: self.name)?
+        if !isZero(tail) {
+            return .err(ArchiveError(entry: self.name, issue: .malformed("nonzero tar padding")))
+        }
+        self.number += 1
+        let label = "tar header \(self.number)"
+        let block = archive.readExact(self.source, count: 512, entry: label)?
+        if isZero(block) {
+            let end = archive.readExact(self.source, count: 512, entry: "tar terminator")?
+            if !isZero(end) {
+                return .err(ArchiveError(entry: "tar terminator", issue: .malformed("expected second zero block")))
+            }
+            self.ended = true
+            return .ok(nil)
+        }
+        let entry = parseHeader(block, label, self.index)?
+        self.name = entry.name
+        self.remaining = entry.size
+        self.skip = padding(entry.size)
+        return .ok(.some(entry))
+    }
+}
 
 func isZero(_ block: [UInt8]) -> Bool {
     for byte in block {
@@ -85,84 +232,6 @@ func parseHeader(_ block: [UInt8], _ label: String, _ index: archive.Index) -> R
     return index.accept(path, kind: kind, size: size)
 }
 
-pub class TarReader<R: io.ByteReader> {
-    let source: R
-    let index: archive.Index
-    var name: String = "tar"
-    var number: Int = 0
-    var remaining: Int = 0
-    var skip: Int = 0
-    var ended: Bool = false
-    var busy: Bool = false
-    var error: ArchiveError? = nil
-}
-
-pub func reader<R: io.ByteReader>(_ source: R) -> TarReader<R> {
-    reader(source, limits: Limits())
-}
-
-pub func reader<R: io.ByteReader>(_ source: R, limits: Limits) -> TarReader<R> {
-    TarReader(source: source, index: archive.Index.new(limits))
-}
-
-impl<R: io.ByteReader> TarReader<R> {
-    func chunk(_ maxBytes: Int) -> Result<[UInt8], ArchiveError> {
-        if self.remaining == 0 { return .ok([]) }
-        let count = if self.remaining > maxBytes { maxBytes } else { self.remaining }
-        let data = archive.readChunk(self.source, count: count, entry: self.name)?
-        self.remaining -= data.count
-        return .ok(data)
-    }
-
-    func advance() -> Result<Entry?, ArchiveError> {
-        if self.ended { return .ok(nil) }
-        while self.remaining > 0 { let _ = self.chunk(65536)? }
-        let tail = archive.readExact(self.source, count: self.skip, entry: self.name)?
-        if !isZero(tail) {
-            return .err(ArchiveError(entry: self.name, issue: .malformed("nonzero tar padding")))
-        }
-        self.number += 1
-        let label = "tar header \(self.number)"
-        let block = archive.readExact(self.source, count: 512, entry: label)?
-        if isZero(block) {
-            let end = archive.readExact(self.source, count: 512, entry: "tar terminator")?
-            if !isZero(end) {
-                return .err(ArchiveError(entry: "tar terminator", issue: .malformed("expected second zero block")))
-            }
-            self.ended = true
-            return .ok(nil)
-        }
-        let entry = parseHeader(block, label, self.index)?
-        self.name = entry.name
-        self.remaining = entry.size
-        self.skip = padding(entry.size)
-        return .ok(.some(entry))
-    }
-}
-
-impl<R: io.ByteReader> ArchiveReader for TarReader<R> {
-    func next() -> Result<Entry?, ArchiveError> {
-        if let error = self.error { return .err(error) }
-        if self.busy { return .err(ArchiveError(entry: self.name, issue: .malformed("reentrant read"))) }
-        self.busy = true
-        let result = self.advance()
-        self.busy = false
-        self.error = result.err()
-        return result
-    }
-
-    func read(_ maxBytes: Int) -> Result<[UInt8], ArchiveError> {
-        if let error = self.error { return .err(error) }
-        if self.busy { return .err(ArchiveError(entry: self.name, issue: .malformed("reentrant read"))) }
-        guard maxBytes > 0 else { return .err(ArchiveError(entry: self.name, issue: .malformed("read size"))) }
-        self.busy = true
-        let result = self.chunk(maxBytes)
-        self.busy = false
-        self.error = result.err()
-        return result
-    }
-}
-
 func number(_ value: Int, digits: Int) -> [UInt8] {
     let code = strings.formatInt(value, radix: 8)
     return strings.padLeft(code, toLength: digits, with: "0").utf8
@@ -208,61 +277,6 @@ func encodeHeader(_ entry: Entry) -> Result<[UInt8], ArchiveError> {
     return .ok(block.prefix(148).appending(contentsOf: sum).appending(32).appending(contentsOf: block.slice(156..<512)))
 }
 
-pub class TarWriter<W: io.ByteWriter> {
-    let output: W
-    let index: archive.Index
-    var closed: Bool = false
-}
-
-pub func writer<W: io.ByteWriter>(_ output: W) -> TarWriter<W> {
-    writer(output, limits: Limits())
-}
-
-pub func writer<W: io.ByteWriter>(_ output: W, limits: Limits) -> TarWriter<W> {
-    TarWriter(output: output, index: archive.Index.new(limits))
-}
-
-impl<W: io.ByteWriter> TarWriter<W> {
-    /// A failed write may leave a prefix in the sink. Only finish completes the archive.
-    func append<R: io.ByteReader>(_ path: String, kind: Kind, size: Int, from source: R) -> Result<Void, ArchiveError> {
-        if self.closed { return .err(ArchiveError(entry: path, issue: .closed)) }
-        self.closed = true
-        let entry = self.index.accept(path, kind: kind, size: size)?
-        let header = encodeHeader(entry)?
-        archive.write(self.output, header, entry: path)?
-        var remaining = size
-        while remaining > 0 {
-            let chunk = archive.readChunk(source, count: remaining, entry: path)?
-            archive.write(self.output, chunk, entry: path)?
-            remaining -= chunk.count
-        }
-        if padding(size) > 0 { archive.write(self.output, zeroBytes(padding(size)), entry: path)? }
-        self.closed = false
-        return .ok(())
-    }
-
-    pub func addDirectory(_ name: String) -> Result<Void, ArchiveError> {
-        self.append(name, kind: .directory, size: 0, from: bytes.ByteReader.fromBytes([]))
-    }
-
-    pub func addFile(_ name: String, data: [UInt8]) -> Result<Void, ArchiveError> {
-        self.addFile(name, size: data.count, from: bytes.ByteReader.fromBytes(data))
-    }
-
-    /// Consume exactly size bytes, leaving any following bytes in the source.
-    pub func addFile<R: io.ByteReader>(_ name: String, size: Int, from source: R) -> Result<Void, ArchiveError> {
-        self.append(name, kind: .file, size: size, from: source)
-    }
-
-    pub func finish() -> Result<Void, ArchiveError> {
-        if self.closed { return .err(ArchiveError(entry: "tar", issue: .closed)) }
-        self.closed = true
-        return archive.write(self.output, zeroBytes(1024), entry: "tar terminator")
-    }
-}
-
-@Test import fs
-
 class ShortSource {
     let data: [UInt8]
     var position: Int = 0
@@ -287,6 +301,8 @@ func sample() -> Result<[UInt8], ArchiveError> {
     out.finish()?
     return .ok(buffer.toBytes())
 }
+
+// Tests
 
 @Test
 func sequentialShortReadsCanSkipAnUnreadBody() {

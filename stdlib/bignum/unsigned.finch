@@ -1,0 +1,387 @@
+// `BigUInt` stores a nonnegative magnitude. The conversion helpers below keep zero
+// and leading bytes consistent across constructors.
+
+/// Arbitrary-precision non-negative integer backed by Rust `num-bigint`
+/// (stored as canonical little-endian magnitude bytes).
+pub struct BigUInt {
+    let hashTag: Int
+    let bytes: [UInt8]
+}
+
+impl BigUInt {
+    /// Returns the additive identity `0`.
+    pub static func zero() -> BigUInt {
+        makeBigUInt([])
+    }
+
+    /// Returns the multiplicative identity `1`.
+    pub static func one() -> BigUInt {
+        makeBigUInt([UInt8(1)])
+    }
+
+    /// Converts a non-negative `Int` into `BigUInt`, returning `.err(.negativeUnsigned)` if `< 0`.
+    pub static func fromInt(_ n: Int) -> Result<BigUInt, BigNumError> {
+        if n < 0 {
+            return .err(.negativeUnsigned)
+        }
+        return .ok(BigUInt.fromUInt64(UInt64(n)))
+    }
+
+    /// Converts a `UInt64` into `BigUInt`.
+    pub static func fromUInt64(_ n: UInt64) -> BigUInt {
+        if n == UInt64(0) {
+            return BigUInt.zero()
+        }
+        var out: [UInt8] = []
+        var rem = n
+        while rem > UInt64(0) {
+            out = out.appending(UInt8(rem & UInt64(0xFF)))
+            rem = rem >> UInt64(8)
+        }
+        return makeBigUInt(out)
+    }
+
+    /// Parses an unsigned integer in base 10, or with `0x`, `0b`, or `0o` prefix and optional `_` separators.
+    pub static func parse(_ s: String) -> Result<BigUInt, BigNumError> {
+        if s.isEmpty {
+            return .err(.invalidSyntax(s))
+        }
+        if s.hasPrefix("0x") || s.hasPrefix("0X") {
+            guard let tail = s.slice(utf8: 2..<s.utf8.count) else {
+                return .err(.invalidSyntax(s))
+            }
+            return BigUInt.parseRadix(tail, radix: 16)
+        }
+        if s.hasPrefix("0b") || s.hasPrefix("0B") {
+            guard let tail = s.slice(utf8: 2..<s.utf8.count) else {
+                return .err(.invalidSyntax(s))
+            }
+            return BigUInt.parseRadix(tail, radix: 2)
+        }
+        if s.hasPrefix("0o") || s.hasPrefix("0O") {
+            guard let tail = s.slice(utf8: 2..<s.utf8.count) else {
+                return .err(.invalidSyntax(s))
+            }
+            return BigUInt.parseRadix(tail, radix: 8)
+        }
+        return BigUInt.parseRadix(s, radix: 10)
+    }
+
+    /// Parses an unsigned integer in the given `radix` (`2...36`), allowing `_` digit separators.
+    pub static func parseRadix(_ s: String, radix: Int) -> Result<BigUInt, BigNumError> {
+        if radix < 2 || radix > 36 {
+            return .err(.invalidRadix(radix))
+        }
+        if s.isEmpty {
+            return .err(.invalidSyntax(s))
+        }
+        guard let magnitude = rt_bignum_parse_radix(s, radix: radix) else {
+            return .err(.invalidSyntax(s))
+        }
+        return .ok(makeBigUInt(magnitude))
+    }
+
+    /// Returns `true` when this value is `0`.
+    pub func isZero() -> Bool {
+        self.bytes.isEmpty
+    }
+
+    /// Returns `true` when this value is evenly divisible by `2`.
+    pub func isEven() -> Bool {
+        if self.bytes.isEmpty {
+            return true
+        }
+        return (self.bytes[0] & UInt8(1)) == UInt8(0)
+    }
+
+    /// Returns `true` when this value is not evenly divisible by `2`.
+    pub func isOdd() -> Bool {
+        !self.isEven()
+    }
+
+    /// Returns the minimum number of bits required to represent this value (`0` for `0`).
+    pub func bitLength() -> Int {
+        if self.bytes.isEmpty {
+            return 0
+        }
+        return rt_bignum_bit_len(self.bytes)
+    }
+
+    /// Returns `true` if bit `idx` (0-indexed from LSB) is set.
+    pub func testBit(_ idx: Int) -> Bool {
+        if idx < 0 || self.bytes.isEmpty {
+            return false
+        }
+        return rt_bignum_test_bit(self.bytes, idx)
+    }
+
+    /// Converts to `UInt64` if this value fits in 64 unsigned bits, otherwise `nil`.
+    pub func toUInt64() -> UInt64? {
+        if self.bytes.count > 8 {
+            return nil
+        }
+        var acc: UInt64 = 0
+        var i = self.bytes.count - 1
+        while i >= 0 {
+            acc = (acc << UInt64(8)) | UInt64(self.bytes[i])
+            i -= 1
+        }
+        return .some(acc)
+    }
+
+    /// Shifts left by `bits` positions (returns `self` unchanged if `bits <= 0` or `self` is zero).
+    pub func shl(_ bits: Int) -> BigUInt {
+        if bits <= 0 || self.bytes.isEmpty {
+            return self
+        }
+        return match rt_bignum_shl(self.bytes, bits) {
+            case let .ok(bytes) => makeBigUInt(bytes)
+            case .err(_) => self
+        }
+    }
+
+    /// Shifts right by `bits` positions (returns `self` unchanged if `bits <= 0`).
+    pub func shr(_ bits: Int) -> BigUInt {
+        if bits <= 0 || self.bytes.isEmpty {
+            return self
+        }
+        return match rt_bignum_shr(self.bytes, bits) {
+            case let .ok(bytes) => makeBigUInt(bytes)
+            case .err(_) => BigUInt.zero()
+        }
+    }
+
+    /// Returns `self + other`.
+    pub func add(_ other: BigUInt) -> BigUInt {
+        if self.bytes.isEmpty {
+            return other
+        }
+        if other.bytes.isEmpty {
+            return self
+        }
+        return makeBigUInt(rt_bignum_add(self.bytes, other.bytes))
+    }
+
+    /// Returns `self - other`, or `nil` when `self < other`.
+    pub func checkedSub(_ other: BigUInt) -> BigUInt? {
+        guard let bytes = rt_bignum_checked_sub(self.bytes, other.bytes) else {
+            return nil
+        }
+        return .some(makeBigUInt(bytes))
+    }
+
+    /// Saturating subtraction returning `0` when `self < other`.
+    pub func sub(_ other: BigUInt) -> BigUInt {
+        self.checkedSub(other) ?? BigUInt.zero()
+    }
+
+    /// Returns `self * other`.
+    pub func mul(_ other: BigUInt) -> BigUInt {
+        if self.bytes.isEmpty || other.bytes.isEmpty {
+            return BigUInt.zero()
+        }
+        return makeBigUInt(rt_bignum_mul(self.bytes, other.bytes))
+    }
+
+    /// Divides `self` by `rhs`, returning `(quotient, remainder)` via Rust `num-bigint`.
+    pub func divRem(_ rhs: BigUInt) -> Result<(BigUInt, BigUInt), BigNumError> {
+        if rhs.isZero() {
+            return .err(.divisionByZero)
+        }
+        return match rt_bignum_div_rem(self.bytes, rhs.bytes) {
+            case let .ok(pair) => .ok((makeBigUInt(pair.0), makeBigUInt(pair.1)))
+            case .err(_) => .err(.divisionByZero)
+        }
+    }
+
+    /// Returns the quotient `self / rhs`.
+    pub func div(_ rhs: BigUInt) -> Result<BigUInt, BigNumError> {
+        let pair = self.divRem(rhs)?
+        return .ok(pair.0)
+    }
+
+    /// Returns the remainder `self % rhs`.
+    pub func rem(_ rhs: BigUInt) -> Result<BigUInt, BigNumError> {
+        let pair = self.divRem(rhs)?
+        return .ok(pair.1)
+    }
+
+    /// Raises `self` to the non-negative power `exp`.
+    pub func pow(_ exp: Int) -> Result<BigUInt, BigNumError> {
+        if exp < 0 {
+            return .err(.negativeExponent(exp))
+        }
+        return match rt_bignum_pow(self.bytes, exp) {
+            case let .ok(bytes) => .ok(makeBigUInt(bytes))
+            case .err(_) => .err(.overflow)
+        }
+    }
+
+    /// Computes `(self ^ exp) mod modulus` via Rust `num-bigint` modular exponentiation.
+    pub func modPow(exp: BigUInt, modulus: BigUInt) -> Result<BigUInt, BigNumError> {
+        if modulus.isZero() {
+            return .err(.divisionByZero)
+        }
+        return match rt_bignum_mod_pow(self.bytes, exp.bytes, modulus.bytes) {
+            case let .ok(bytes) => .ok(makeBigUInt(bytes))
+            case .err(_) => .err(.divisionByZero)
+        }
+    }
+
+    /// Computes the greatest common divisor of `self` and `other`.
+    pub func gcd(_ other: BigUInt) -> BigUInt {
+        return makeBigUInt(rt_bignum_gcd(self.bytes, other.bytes))
+    }
+
+    /// Computes the least common multiple of `self` and `other` (`0` if either is zero).
+    pub func lcm(_ other: BigUInt) -> BigUInt {
+        if self.isZero() || other.isZero() {
+            return BigUInt.zero()
+        }
+        return makeBigUInt(rt_bignum_lcm(self.bytes, other.bytes))
+    }
+
+    /// Formats in base 2 through 36 with lowercase digits, no prefix or separators.
+    pub func toRadixString(_ radix: Int) -> Result<String, BigNumError> {
+        if radix < 2 || radix > 36 {
+            return .err(.invalidRadix(radix))
+        }
+        return .ok(formatMagnitude(self.bytes, radix: radix))
+    }
+
+    /// Formats this value in canonical base-10 decimal notation.
+    pub func toString() -> String {
+        formatMagnitude(self.bytes, radix: 10)
+    }
+
+    /// Formats this value in lowercase hexadecimal without a `0x` prefix.
+    pub func toHex() -> String {
+        formatMagnitude(self.bytes, radix: 16)
+    }
+
+    /// Formats this value in binary without a `0b` prefix.
+    pub func toBinary() -> String {
+        formatMagnitude(self.bytes, radix: 2)
+    }
+}
+
+impl Equatable for BigUInt {
+    func equals(_ other: BigUInt) -> Bool {
+        if self.bytes.count != other.bytes.count {
+            return false
+        }
+        var i = 0
+        while i < self.bytes.count {
+            if self.bytes[i] != other.bytes[i] {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+}
+
+impl Comparable for BigUInt {
+    func compare(to other: BigUInt) -> Ordering {
+        let order = rt_bignum_cmp(self.bytes, other.bytes)
+        if order < 0 { return .less }
+        if order > 0 { return .greater }
+        return .equal
+    }
+}
+
+impl Hashable for BigUInt {
+    func hash(into hasher: Hasher) {
+        hasher.combine(self.bytes.count)
+        for b in self.bytes {
+            hasher.combine(Int(b))
+        }
+    }
+}
+
+impl Display for BigUInt {
+    func description() -> String {
+        self.toString()
+    }
+}
+
+impl Debug for BigUInt {
+    func debugDescription() -> String {
+        "BigUInt(\(self.toString()))"
+    }
+}
+
+impl Default for BigUInt {
+    static func defaultValue() -> BigUInt {
+        BigUInt.zero()
+    }
+}
+
+impl NumericRing for BigUInt {
+    static func zero() -> BigUInt {
+        BigUInt.zero()
+    }
+
+    static func one() -> BigUInt {
+        BigUInt.one()
+    }
+
+    func add(_ other: BigUInt) -> BigUInt {
+        self.add(other)
+    }
+
+    func sub(_ other: BigUInt) -> BigUInt {
+        self.sub(other)
+    }
+
+    func mul(_ other: BigUInt) -> BigUInt {
+        self.mul(other)
+    }
+
+    func isZero() -> Bool {
+        self.isZero()
+    }
+}
+
+// Private helpers
+
+func repeatZero(_ count: Int) -> String {
+    if count <= 0 {
+        return ""
+    }
+    return "0".repeating(count)
+}
+
+func normalizeBytesLe(_ raw: [UInt8]) -> [UInt8] {
+    var end = raw.count
+    while end > 0 && raw[end - 1] == 0 {
+        end -= 1
+    }
+    if end == 0 {
+        return []
+    }
+    if end == raw.count {
+        return raw
+    }
+    return raw.slice(0..<end)
+}
+
+func hashBytes64(_ data: [UInt8]) -> Int {
+    var h: Int = 1_469_598_103_934_665_603
+    h = (h ^ data.count) &* 1_099_511_628_211
+    for b in data {
+        h = (h ^ Int(b)) &* 1_099_511_628_211
+    }
+    return h
+}
+
+func makeBigUInt(_ raw: [UInt8]) -> BigUInt {
+    let norm = normalizeBytesLe(raw)
+    return BigUInt(hashTag: hashBytes64(norm), bytes: norm)
+}
+
+func formatMagnitude(_ magnitude: [UInt8], radix: Int) -> String {
+    let text = rt_bignum_format_radix(magnitude, radix: radix)
+    precondition(!text.isEmpty)
+    return text
+}

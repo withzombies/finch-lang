@@ -1,0 +1,319 @@
+// Transactions, error handling and pooled connections.
+
+@Test
+func sqliteWithTransactionCommitsOnSuccess() {
+    match SqliteDb.openInMemory() {
+        case let .ok(db) => {
+            #expect(db.execBatch("CREATE TABLE ledger (id INT PRIMARY KEY, bal INT); INSERT INTO ledger VALUES (1, 100), (2, 50);").isOk)
+            let res = sql.withTransaction(db, body: { tx in
+                let _ = tx.execute("UPDATE ledger SET bal = bal - $1 WHERE id = 1", params: [.int(40)])?
+                let _ = tx.execute("UPDATE ledger SET bal = bal + $1 WHERE id = 2", params: [.int(40)])?
+                return .ok(40)
+            })
+            #expect(res == .ok(40))
+            let b1 = sql.queryOne(db, "SELECT bal FROM ledger WHERE id = 1", decodeRow: { r in r.int("bal") })
+            let b2 = sql.queryOne(db, "SELECT bal FROM ledger WHERE id = 2", decodeRow: { r in r.int("bal") })
+            #expect(b1 == .ok(60))
+            #expect(b2 == .ok(90))
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqliteWithTransactionRollsBackOnError() {
+    match SqliteDb.openInMemory() {
+        case let .ok(db) => {
+            #expect(db.execBatch("CREATE TABLE ledger (id INT PRIMARY KEY, bal INT); INSERT INTO ledger VALUES (1, 100);").isOk)
+            let res: Result<Int, sql.SqlError> = sql.withTransaction(db, body: { tx in
+                let _ = tx.execute("UPDATE ledger SET bal = 0 WHERE id = 1", params: [])?
+                return .err(.constraint("abort transfer"))
+            })
+            #expect(res == .err(.constraint("abort transfer")))
+            let b1 = sql.queryOne(db, "SELECT bal FROM ledger WHERE id = 1", decodeRow: { r in r.int("bal") })
+            #expect(b1 == .ok(100))
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqliteSavepointNestedCommitAndRollback() {
+    match SqliteDb.openInMemory() {
+        case let .ok(db) => {
+            #expect(db.execBatch("CREATE TABLE notes (v TEXT)").isOk)
+            let txRes = sql.withTransaction(db, body: { tx in
+                let _ = tx.execute("INSERT INTO notes VALUES ('outer')", params: [])?
+                let innerFail: Result<Int, sql.SqlError> = tx.withSavepoint("sp_abort", body: { sp in
+                    let _ = sp.execute("INSERT INTO notes VALUES ('rolled_back')", params: [])?
+                    return .err(.constraint("nope"))
+                })
+                #expect(innerFail.isErr)
+                let innerOk = tx.withSavepoint("sp_keep", body: { sp in
+                    let _ = sp.execute("INSERT INTO notes VALUES ('kept')", params: [])?
+                    return .ok(1)
+                })
+                #expect(innerOk == .ok(1))
+                return .ok(2)
+            })
+            #expect(txRes == .ok(2))
+            let rows = sql.queryAll(db, "SELECT v FROM notes ORDER BY rowid", decodeRow: { r in r.text("v") })
+            #expect(rows == .ok(["outer", "kept"]))
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqliteConstraintErrorsClassifyAsConstraint() {
+    match SqliteDb.openInMemory() {
+        case let .ok(db) => {
+            #expect(db.execBatch("CREATE TABLE uniq (id INT PRIMARY KEY, email TEXT NOT NULL UNIQUE, age INT CHECK(age >= 0))").isOk)
+            #expect(db.execute("INSERT INTO uniq VALUES (1, 'a@b', 10)", params: []).isOk)
+            let dup = db.execute("INSERT INTO uniq VALUES (2, 'a@b', 20)", params: [])
+            let isDupConstraint = match dup {
+                case .err(.constraint(_)) => true
+                case _ => false
+            }
+            #expect(isDupConstraint)
+            let notNull = db.execute("INSERT INTO uniq VALUES (3, $1, 20)", params: [.nullValue])
+            let isNullConstraint = match notNull {
+                case .err(.constraint(_)) => true
+                case _ => false
+            }
+            #expect(isNullConstraint)
+            let chk = db.execute("INSERT INTO uniq VALUES (4, 'c@d', -1)", params: [])
+            let isCheckConstraint = match chk {
+                case .err(.constraint(_)) => true
+                case _ => false
+            }
+            #expect(isCheckConstraint)
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqliteSyntaxErrorClassifiesAsSyntax() {
+    match SqliteDb.openInMemory() {
+        case let .ok(db) => {
+            let bad = db.query("SELEC * FORM nope", params: [])
+            let isSyntax = match bad {
+                case .err(.syntax(_)) => true
+                case _ => false
+            }
+            #expect(isSyntax)
+            let missing = db.query("SELECT * FROM does_not_exist", params: [])
+            let isMissingSyntax = match missing {
+                case .err(.syntax(_)) => true
+                case _ => false
+            }
+            #expect(isMissingSyntax)
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqliteClosedConnectionReturnsClosedError() {
+    match SqliteDb.openInMemory() {
+        case let .ok(db) => {
+            #expect(!db.isClosed())
+            db.close()
+            db.close()
+            #expect(db.isClosed())
+            #expect(db.query("SELECT 1", params: []) == .err(.closed))
+            #expect(db.execute("SELECT 1", params: []) == .err(.closed))
+            #expect(db.execBatch("SELECT 1") == .err(.closed))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqliteUpdateAndDeleteReportRowsAffected() {
+    match SqliteDb.openInMemory() {
+        case let .ok(db) => {
+            #expect(db.execBatch("CREATE TABLE kv (k TEXT PRIMARY KEY, v INT); INSERT INTO kv VALUES ('a', 1), ('b', 2), ('c', 3);").isOk)
+            let upd = db.execute("UPDATE kv SET v = v + 10 WHERE v >= $1", params: [.int(2)])
+            match upd {
+                case let .ok(o) => #expect(o.rowsAffected == 2)
+                case .err(_) => #expect(false)
+            }
+            let del = db.execute("DELETE FROM kv WHERE k = $1", params: [.text("a")])
+            match del {
+                case let .ok(o) => #expect(o.rowsAffected == 1)
+                case .err(_) => #expect(false)
+            }
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqliteFileOpenPersistenceAndReadOnlyMode() {
+    let path = "/tmp/finch_sqlite_ro_test_1.db"
+    match SqliteDb.open(path) {
+        case let .ok(db) => {
+            #expect(db.execBatch("DROP TABLE IF EXISTS cfg; CREATE TABLE cfg (k TEXT PRIMARY KEY, v TEXT); INSERT INTO cfg VALUES ('env', 'prod');").isOk)
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+    match SqliteDb.openReadOnly(path) {
+        case let .ok(ro) => {
+            let v = sql.queryOne(ro, "SELECT v FROM cfg WHERE k = $1", params: [.text("env")], decodeRow: { r in r.text("v") })
+            #expect(v == .ok("prod"))
+            let writeAttempt = ro.execute("INSERT INTO cfg VALUES ('x', 'y')", params: [])
+            #expect(writeAttempt.isErr)
+            ro.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqliteForeignKeyConstraintEnforced() {
+    match SqliteDb.openInMemory() {
+        case let .ok(db) => {
+            #expect(db.execBatch("PRAGMA foreign_keys = ON; CREATE TABLE p (id INT PRIMARY KEY); CREATE TABLE c (id INT PRIMARY KEY, pid INT REFERENCES p(id)); INSERT INTO p VALUES (1);").isOk)
+            #expect(db.execute("INSERT INTO c VALUES (10, 1)", params: []).isOk)
+            let badFk = db.execute("INSERT INTO c VALUES (11, 999)", params: [])
+            let isConstraint = match badFk {
+                case .err(.constraint(_)) => true
+                case _ => false
+            }
+            #expect(isConstraint)
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqlitePortableRepositoryRunsAgainstSqliteDb() {
+    match SqliteDb.openInMemory() {
+        case let .ok(db) => {
+            #expect(db.execBatch("CREATE TABLE counters (k TEXT PRIMARY KEY, val INT); INSERT INTO counters VALUES ('hits', 10);").isOk)
+            let repo = PortableCounterRepo(db: db)
+            #expect(repo.increment("hits", by: 5) == .ok(15))
+            #expect(repo.increment("hits", by: 7) == .ok(22))
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqlitePoolConcurrentGreenThreadQueriesAndTransactions() {
+    let path = "/tmp/finch_sqlite_pool_test_1.db"
+    match SqlitePool.open(path: path, maxConnections: 4) {
+        case let .ok(pool) => {
+            #expect(pool.execBatch("DROP TABLE IF EXISTS events; CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, worker INT, val INT);").isOk)
+            let inserted = Atomic(0)
+            withScope { scope in
+                var i = 0
+                while i < 12 {
+                    let w = i
+                    scope.spawn {
+                        let r = pool.execute("INSERT INTO events (worker, val) VALUES ($1, $2)", params: [.int(w), .int(w * 10)])
+                        if r.isOk {
+                            _ = inserted.add(1)
+                        }
+                    }
+                    i += 1
+                }
+            }
+            #expect(inserted.read() == 12)
+            #expect(pool.openedCount() >= 1 && pool.openedCount() <= 4)
+
+            let readSum = Atomic(0)
+            withScope { scope in
+                var i = 0
+                while i < 12 {
+                    let w = i
+                    scope.spawn {
+                        let got = sql.queryOne(pool, "SELECT val FROM events WHERE worker = $1", params: [.int(w)], decodeRow: { r in r.int("val") })
+                        match got {
+                            case let .ok(v) => {
+                                _ = readSum.add(v)
+                            }
+                            case .err(_) => {}
+                        }
+                    }
+                    i += 1
+                }
+            }
+            // sum(0..11) * 10 = 66 * 10 = 660
+            #expect(readSum.read() == 660)
+
+            // Transaction pinning across pool
+            let txRes = sql.withTransaction(pool, body: { tx in
+                let _ = tx.execute("INSERT INTO events (worker, val) VALUES (99, 1000)", params: [])?
+                return sql.queryOne(tx, "SELECT COUNT(*) AS n FROM events", decodeRow: { r in r.int("n") })
+            })
+            #expect(txRes == .ok(13))
+            #expect(pool.dialect() == .sqlite)
+            pool.close()
+            #expect(pool.query("SELECT 1", params: []) == .err(.closed))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqlitePoolPortableRepositoryAndRollback() {
+    let path = "/tmp/finch_sqlite_pool_repo_1.db"
+    match SqlitePool.open(path: path, maxConnections: 2) {
+        case let .ok(pool) => {
+            #expect(pool.execBatch("DROP TABLE IF EXISTS counters; CREATE TABLE counters (k TEXT PRIMARY KEY, val INT); INSERT INTO counters VALUES ('jobs', 1);").isOk)
+            let repo = PortableCounterRepo(db: pool)
+            #expect(repo.increment("jobs", by: 9) == .ok(10))
+            let aborted: Result<Int, sql.SqlError> = sql.withTransaction(pool, body: { tx in
+                let _ = tx.execute("UPDATE counters SET val = 999 WHERE k = 'jobs'", params: [])?
+                return .err(.constraint("rollback pool tx"))
+            })
+            #expect(aborted.isErr)
+            let still = sql.queryOne(pool, "SELECT val FROM counters WHERE k = 'jobs'", decodeRow: { r in r.int("val") })
+            #expect(still == .ok(10))
+            pool.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func sqliteTopLevelConvenienceOpenHelpers() {
+    match inMemory() {
+        case let .ok(db) => {
+            let one = sql.queryOne(db, "SELECT 7 AS n", decodeRow: { r in r.int("n") })
+            #expect(one == .ok(7))
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+
+    let path = "/tmp/finch_sqlite_ergonomic_test_1.db"
+    match open(path) {
+        case let .ok(db) => {
+            #expect(db.execBatch("DROP TABLE IF EXISTS t; CREATE TABLE t (v INT); INSERT INTO t VALUES (99);").isOk)
+            db.close()
+        }
+        case .err(_) => #expect(false)
+    }
+
+    match openPool(path, maxConnections: 2) {
+        case let .ok(pool) => {
+            let got = sql.queryOne(pool, "SELECT v FROM t", decodeRow: { r in r.int("v") })
+            #expect(got == .ok(99))
+            pool.close()
+        }
+        case .err(_) => #expect(false)
+    }
+}

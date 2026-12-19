@@ -1,0 +1,157 @@
+// Bind and connect in memory. Listener identity keeps pending connections associated
+// with the listener that accepted them.
+
+/// A pending in-memory connection waiting to be accepted.
+pub struct MemoryPendingConnection {
+    pub let endpoint: String
+    pub let stream: WireStream
+}
+
+/// Process-local in-memory network for socket-free protocol tests.
+pub class MemoryNetwork {
+    let endpoints: Mutex<[MemoryAcceptQueue]>
+}
+
+/// Accepts in-memory connections addressed to one endpoint name.
+pub class MemoryListener {
+    pub let endpoint: String
+    let network: MemoryNetwork
+    let queue: MemoryAcceptQueue
+}
+
+impl MemoryNetwork {
+    /// Creates an empty network.
+    pub static func create() -> MemoryNetwork {
+        let empty: [MemoryAcceptQueue] = []
+        return MemoryNetwork(endpoints: Mutex(empty))
+    }
+
+    /// Starts listening on `endpoint` (any string, e.g. `"db:5432"`).
+    pub func listen(_ endpoint: String) -> MemoryListener {
+        let queue = self.endpoints.withLock { items in
+            for item in items {
+                if item.endpoint == endpoint && item.closed.read() == 0 {
+                    return (items, item)
+                }
+            }
+            let pending: [MemoryPendingConnection] = []
+            let created = MemoryAcceptQueue(endpoint: endpoint, pending: Mutex(pending), closed: Atomic(0))
+            return (items.appending(created), created)
+        }
+        return MemoryListener(endpoint: endpoint, network: self, queue: queue)
+    }
+
+    /// Connects to a listening `endpoint`, returning the client end.
+    pub func connect(_ endpoint: String) -> Result<WireStream, IOError> {
+        guard let queue = self.activeQueue(endpoint) else {
+            return .err(.other("connection refused: \(endpoint)"))
+        }
+        let pair = WireStream.memoryPair()
+        let item = MemoryPendingConnection(endpoint: endpoint, stream: pair.1)
+        let accepted = queue.pending.withLock { items in
+            if queue.closed.read() > 0 {
+                return (items, false)
+            }
+            return (items.appending(item), true)
+        }
+        if !accepted {
+            return .err(.other("connection refused: \(endpoint)"))
+        }
+        return .ok(pair.0)
+    }
+
+    func activeQueue(_ endpoint: String) -> MemoryAcceptQueue? {
+        for queue in self.endpoints.read() {
+            if queue.endpoint == endpoint && queue.closed.read() == 0 {
+                return .some(queue)
+            }
+        }
+        return nil
+    }
+}
+
+impl MemoryListener {
+    /// Drains connections admitted before `close()`, then returns `.closed`.
+    pub func accept() -> Result<WireStream, IOError> {
+        while true {
+            let closed = self.queue.closed.read() > 0
+            let found: MemoryPendingConnection? = self.queue.pending.withLock { items in
+                if items.isEmpty {
+                    let none: MemoryPendingConnection? = nil
+                    return (items, none)
+                }
+                return (items.removingFirst(), items.first)
+            }
+            if let connection = found {
+                return .ok(connection.stream)
+            }
+            if closed {
+                return .err(.closed)
+            }
+            tasks.yieldNow()
+        }
+        return .err(.closed)
+    }
+
+    /// Stops listening and wakes pending `accept()` calls.
+    pub func close() {
+        _ = self.queue.closed.add(1)
+        _ = self.network.endpoints.update { items in
+            var open: [MemoryAcceptQueue] = []
+            for item in items {
+                if item.closed.read() == 0 {
+                    open = open.appending(item)
+                }
+            }
+            return open
+        }
+    }
+}
+
+/// A server-side listener over TCP or the in-memory network.
+pub enum WireListener {
+    case tcp(Listener)
+    case memory(MemoryListener)
+}
+
+impl WireListener {
+    /// Binds a TCP listener (e.g. `"127.0.0.1:0"`).
+    pub static func bindTcp(_ address: String) -> Result<WireListener, IOError> {
+        let l = io.Listener.bind(address)?
+        return .ok(.tcp(l))
+    }
+
+    /// The dialable endpoint (`"127.0.0.1:<port>"` or the memory endpoint name).
+    pub func endpoint() -> String {
+        match self {
+            case let .tcp(l) => "127.0.0.1:\(l.localPort())"
+            case let .memory(m) => m.endpoint
+        }
+    }
+
+    /// Accepts the next client stream.
+    pub func accept() -> Result<WireStream, IOError> {
+        match self {
+            case let .tcp(l) => l.accept().map { s in WireStream.tcp(s) }
+            case let .memory(m) => m.accept()
+        }
+    }
+
+    /// Stops listening.
+    pub func close() {
+        match self {
+            case let .tcp(l) => l.close()
+            case let .memory(m) => m.close()
+        }
+    }
+}
+
+// Private helpers
+
+// Each listening interval owns its queue. Closing and rebinding the same
+// name cannot redirect an in-flight connect or another listener's accept.
+class MemoryAcceptQueue {
+    let endpoint: String
+    let pending: Mutex<[MemoryPendingConnection]>
+    let closed: Atomic<Int>
+}

@@ -1,0 +1,394 @@
+// The `FileSystem` operations for `MemFs` share the same path normalization and tree
+// checks from memory.finch.
+
+impl FileSystem for MemFs {
+    func openRoot(_ directory: String) -> Result<Root, FsError> {
+        let name = memNormalizePath(directory)?
+        let st = self.state.read()
+        return match st.nodes[name] {
+            case let .some(.dir(_, born)) => .ok(Root(storage: .memory(self, born)))
+            case .some(.file(_, _, _)) => .err(.notDirectory(name))
+            case .none => .err(.notFound(name))
+        }
+    }
+
+    func readBytes(_ path: String) -> Result<[UInt8], FsError> {
+        let norm = memNormalizePath(path)?
+        return self.state.withLock { st in
+            var res: Result<[UInt8], FsError> = .err(.notFound(norm))
+            match st.nodes[norm] {
+                case let .some(.file(data, _, _)) => {
+                    res = .ok(data)
+                }
+                case .some(.dir(_, _)) => {
+                    res = .err(.isDirectory(norm))
+                }
+                case .none => {
+                    match memCheckAncestorsAreDirs(st.nodes, norm) {
+                        case .ok(_) => {
+                            res = .err(.notFound(norm))
+                        }
+                        case let .err(e) => {
+                            res = .err(e)
+                        }
+                    }
+                }
+            }
+            return (st, res)
+        }
+    }
+
+    func readString(_ path: String) -> Result<String, FsError> {
+        let raw = self.readBytes(path)?
+        return decodeUtf8(raw)
+    }
+
+    func writeBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
+        let norm = memNormalizePath(path)?
+        if norm == "/" {
+            return .err(.isDirectory("/"))
+        }
+        return self.state.withLock { st in
+            match memCheckAncestorsAreDirs(st.nodes, norm) {
+                case let .err(e) => { return (st, .err(e)) }
+                case .ok(_) => {}
+            }
+            var perms = 420
+            match st.nodes[norm] {
+                case .some(.dir(_, _)) => { return (st, .err(.isDirectory(norm))) }
+                case let .some(.file(_, existingPerms, _)) => { perms = existingPerms }
+                case .none => {}
+            }
+            let nextClock = st.clock + 1
+            let updated = st.nodes.inserting(.file(data, perms, nextClock), forKey: norm)
+            return (MemFsState(nodes: updated, clock: nextClock), .ok(()))
+        }
+    }
+
+    func writeString(_ path: String, _ text: String) -> Result<Void, FsError> {
+        self.writeBytes(path, text.utf8.toArray())
+    }
+
+    func appendBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
+        let norm = memNormalizePath(path)?
+        if norm == "/" {
+            return .err(.isDirectory("/"))
+        }
+        return self.state.withLock { st in
+            match memCheckAncestorsAreDirs(st.nodes, norm) {
+                case let .err(e) => { return (st, .err(e)) }
+                case .ok(_) => {}
+            }
+            let nextClock = st.clock + 1
+            match st.nodes[norm] {
+                case .some(.dir(_, _)) => {
+                    let res: Result<Void, FsError> = .err(.isDirectory(norm))
+                    return (st, res)
+                }
+                case let .some(.file(existing, perms, _)) => {
+                    let combined = concatBytes(existing, data)
+                    let updated = st.nodes.inserting(.file(combined, perms, nextClock), forKey: norm)
+                    let res: Result<Void, FsError> = .ok(())
+                    return (MemFsState(nodes: updated, clock: nextClock), res)
+                }
+                case .none => {
+                    let updated = st.nodes.inserting(.file(data, 420, nextClock), forKey: norm)
+                    let res: Result<Void, FsError> = .ok(())
+                    return (MemFsState(nodes: updated, clock: nextClock), res)
+                }
+            }
+        }
+    }
+
+    func appendString(_ path: String, _ text: String) -> Result<Void, FsError> {
+        self.appendBytes(path, text.utf8.toArray())
+    }
+
+    func atomicWriteBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
+        self.writeBytes(path, data)
+    }
+
+    func atomicWriteString(_ path: String, _ text: String) -> Result<Void, FsError> {
+        self.atomicWriteBytes(path, text.utf8.toArray())
+    }
+
+    func createNewBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
+        let norm = memNormalizePath(path)?
+        if norm == "/" {
+            return .err(.alreadyExists("/"))
+        }
+        return self.state.withLock { st in
+            match memCheckAncestorsAreDirs(st.nodes, norm) {
+                case let .err(e) => { return (st, .err(e)) }
+                case .ok(_) => {}
+            }
+            if st.nodes.containsKey(norm) {
+                return (st, .err(.alreadyExists(norm)))
+            }
+            let nextClock = st.clock + 1
+            let updated = st.nodes.inserting(.file(data, 420, nextClock), forKey: norm)
+            return (MemFsState(nodes: updated, clock: nextClock), .ok(()))
+        }
+    }
+
+    func metadata(_ path: String) -> Result<Metadata, FsError> {
+        let norm = memNormalizePath(path)?
+        return self.state.withLock { st in
+            var meta = Metadata(
+                exists: false,
+                kind: .other,
+                size: 0,
+                permissions: 0,
+                modifiedEpochSeconds: 0,
+                modifiedNanos: 0
+            )
+            match st.nodes[norm] {
+                case .none => {}
+                case let .some(.file(data, perms, mtime)) => {
+                    meta = Metadata(
+                        exists: true,
+                        kind: .file,
+                        size: data.count,
+                        permissions: perms,
+                        modifiedEpochSeconds: mtime,
+                        modifiedNanos: 0
+                    )
+                }
+                case let .some(.dir(perms, mtime)) => {
+                    meta = Metadata(
+                        exists: true,
+                        kind: .directory,
+                        size: 0,
+                        permissions: perms,
+                        modifiedEpochSeconds: mtime,
+                        modifiedNanos: 0
+                    )
+                }
+            }
+            let res: Result<Metadata, FsError> = .ok(meta)
+            return (st, res)
+        }
+    }
+
+    func symlinkMetadata(_ path: String) -> Result<Metadata, FsError> {
+        self.metadata(path)
+    }
+
+    func exists(_ path: String) -> Bool {
+        match self.metadata(path) {
+            case let .ok(m) => m.exists
+            case .err(_) => false
+        }
+    }
+
+    func isFile(_ path: String) -> Bool {
+        match self.metadata(path) {
+            case let .ok(m) => m.isFile()
+            case .err(_) => false
+        }
+    }
+
+    func isDir(_ path: String) -> Bool {
+        match self.metadata(path) {
+            case let .ok(m) => m.isDir()
+            case .err(_) => false
+        }
+    }
+
+    func createDir(_ path: String) -> Result<Void, FsError> {
+        let norm = memNormalizePath(path)?
+        return self.state.withLock { st in
+            if st.nodes.containsKey(norm) {
+                return (st, .err(.alreadyExists(norm)))
+            }
+            match memCheckAncestorsAreDirs(st.nodes, norm) {
+                case let .err(e) => { return (st, .err(e)) }
+                case .ok(_) => {}
+            }
+            let nextClock = st.clock + 1
+            let updated = st.nodes.inserting(.dir(493, nextClock), forKey: norm)
+            return (MemFsState(nodes: updated, clock: nextClock), .ok(()))
+        }
+    }
+
+    func createDirAll(_ path: String) -> Result<Void, FsError> {
+        let norm = memNormalizePath(path)?
+        return self.state.withLock { st in
+            let result = memCreateDirectories(st, norm)
+            return (result.unwrapOr(st), result.map { _ in () })
+        }
+    }
+
+    func removeFile(_ path: String) -> Result<Void, FsError> {
+        let norm = memNormalizePath(path)?
+        return self.state.withLock { st in
+            var nextSt = st
+            var res: Result<Void, FsError> = .ok(())
+            match st.nodes[norm] {
+                case .none => {
+                    res = .err(.notFound(norm))
+                }
+                case .some(.dir(_, _)) => {
+                    res = .err(.isDirectory(norm))
+                }
+                case .some(.file(_, _, _)) => {
+                    let updated = st.nodes.removing(norm)
+                    nextSt = MemFsState(nodes: updated, clock: st.clock + 1)
+                }
+            }
+            return (nextSt, res)
+        }
+    }
+
+    func removeDir(_ path: String) -> Result<Void, FsError> {
+        let norm = memNormalizePath(path)?
+        if norm == "/" {
+            return .err(.permissionDenied("cannot remove root directory"))
+        }
+        let childPrefix = norm + "/"
+        return self.state.withLock { st in
+            match st.nodes[norm] {
+                case .none => { return (st, .err(.notFound(norm))) }
+                case .some(.file(_, _, _)) => { return (st, .err(.notDirectory(norm))) }
+                case .some(.dir(_, _)) => {}
+            }
+            for k in st.nodes.keys() {
+                if k.hasPrefix(childPrefix) {
+                    return (st, .err(.io("directory not empty: \(norm)")))
+                }
+            }
+            let updated = st.nodes.removing(norm)
+            return (MemFsState(nodes: updated, clock: st.clock + 1), .ok(()))
+        }
+    }
+
+    func removeDirAll(_ path: String) -> Result<Void, FsError> {
+        let norm = memNormalizePath(path)?
+        if norm == "/" {
+            return .err(.permissionDenied("cannot remove root directory"))
+        }
+        let childPrefix = norm + "/"
+        return self.state.withLock { st in
+            match st.nodes[norm] {
+                case .none => { return (st, .err(.notFound(norm))) }
+                case .some(.file(_, _, _)) => { return (st, .err(.notDirectory(norm))) }
+                case .some(.dir(_, _)) => {}
+            }
+            var updated = st.nodes.removing(norm)
+            for k in st.nodes.keys() {
+                if k.hasPrefix(childPrefix) {
+                    updated = updated.removing(k)
+                }
+            }
+            return (MemFsState(nodes: updated, clock: st.clock + 1), .ok(()))
+        }
+    }
+
+    func copyTree(from: String, to: String, ignoring: [String] = []) -> Result<CopyStats, FsError> {
+        validateExclusions(ignoring)?
+        let src = memNormalizePath(from)?
+        let dst = memNormalizePath(to)?
+        if src == "/" || dst.hasPrefix(src + "/") {
+            return .err(.invalidInput("cannot copy a directory into itself"))
+        }
+        let prefix = src + "/"
+        return self.state.withLock { st in
+            match st.nodes[src] {
+                case .none => { return (st, .err(.notFound(src))) }
+                case .some(.file(_, _, _)) => { return (st, .err(.notDirectory(src))) }
+                case .some(.dir(_, _)) => {}
+            }
+            if st.nodes[dst].isSome { return (st, .err(.alreadyExists(dst))) }
+            match memCheckAncestorsAreDirs(st.nodes, dst) {
+                case let .err(e) => { return (st, .err(e)) }
+                case .ok(_) => {}
+            }
+            var clock = st.clock + 1
+            var updated = st.nodes.inserting(MemNode.dir(448, clock), forKey: dst)
+            var files = 0
+            var directories = 0
+            var bytes = 0
+            for (key, node) in st.nodes {
+                if !key.hasPrefix(prefix) { continue }
+                let relative = key.slice(utf8: prefix.utf8.count..<key.utf8.count) ?? ""
+                var skip = false
+                for part in path.split(relative) {
+                    if ignoredName(part, patterns: ignoring) {
+                        skip = true
+                        break
+                    }
+                }
+                if skip { continue }
+                clock += 1
+                let target = path.join(dst, relative)
+                match node {
+                    case .dir(_, _) => {
+                        directories += 1
+                        updated = updated.inserting(.dir(448, clock), forKey: target)
+                    }
+                    case let .file(data, permissions, _) => {
+                        if bytes > 9223372036854775807 - data.count {
+                            return (st, .err(.invalidInput("copy byte count overflow")))
+                        }
+                        files += 1
+                        bytes += data.count
+                        updated = updated.inserting(.file(data, 384 | (permissions & 64), clock), forKey: target)
+                    }
+                }
+            }
+            let stats = CopyStats(files: files, directories: directories, bytes: bytes)
+            return (MemFsState(nodes: updated, clock: clock), .ok(stats))
+        }
+    }
+
+    func move(from: String, to: String, acrossVolumes: AcrossVolumes = .fail) -> Result<Void, FsError> {
+        self.memRename(from: from, to: to, exclusive: true)
+    }
+
+    func rename(from: String, to: String) -> Result<Void, FsError> {
+        self.memRename(from: from, to: to, exclusive: false)
+    }
+
+    func copyFile(from: String, to: String) -> Result<Int, FsError> {
+        let src = memNormalizePath(from)?
+        let dst = memNormalizePath(to)?
+        if dst == "/" {
+            return .err(.isDirectory("/"))
+        }
+        return self.state.withLock { st in
+            var data: [UInt8] = []
+            match st.nodes[src] {
+                case .none => {
+                    let res: Result<Int, FsError> = .err(.notFound(src))
+                    return (st, res)
+                }
+                case .some(.dir(_, _)) => {
+                    let res: Result<Int, FsError> = .err(.isDirectory(src))
+                    return (st, res)
+                }
+                case let .some(.file(d, _, _)) => {
+                    data = d
+                }
+            }
+            if src == dst {
+                return (st, .err(.invalidInput("source and destination identify the same file")))
+            }
+            match memCheckAncestorsAreDirs(st.nodes, dst) {
+                case let .err(e) => { return (st, .err(e)) }
+                case .ok(_) => {}
+            }
+            match st.nodes[dst] {
+                case .some(.dir(_, _)) => { return (st, .err(.isDirectory(dst))) }
+                case _ => {}
+            }
+            let nextClock = st.clock + 1
+            let updated = st.nodes.inserting(.file(data, 420, nextClock), forKey: dst)
+            return (MemFsState(nodes: updated, clock: nextClock), .ok(data.count))
+        }
+    }
+
+    func readDir(_ directory: String) -> Result<[DirEntry], FsError> {
+        let norm = memNormalizePath(directory)?
+        return memList(self.state.read(), directory: norm, prefix: norm)
+    }
+}

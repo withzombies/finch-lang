@@ -1,0 +1,171 @@
+// Stage a directory tree under a temporary name. Publish it after the contents are
+// complete, or discard the staging area on failure.
+
+/// A private directory tree awaiting publication. Write through `root()`, then call
+/// `finish()` once or `discard()` to remove the staged tree.
+pub class PendingDirectory {
+    let storage: DirectoryStage
+    let staged: Root
+    var closed: Bool = false
+}
+
+impl Root {
+    /// A rename preserves identity. Deletion can eventually recycle a
+    /// token, so check the expected contents when recovering old writes.
+    pub func fileToken(_ name: String) -> Result<String, FsError> {
+        let relative = relativeName(name, directory: false)?
+        match self.storage {
+            case let .native(dir) => { return unwrapWireString(rt_fs_root_file_token(dir.id, relative)) }
+            case let .memory(files, identity) => {
+                let st = files.state.read()
+                let key = memRootName(st, identity, relative)?
+                match st.nodes[key] {
+                    case .none => { return .err(.notFound(key)) }
+                    case .some(.dir(_, _)) => { return .err(.isDirectory(key)) }
+                    case let .some(.file(_, _, birth)) => { return .ok("memory-\(birth)") }
+                }
+            }
+        }
+    }
+
+    /// Remove one regular file. Directories and links are errors.
+    /// A supplied token must match the current file before unlinking.
+    pub func removeFile(_ name: String, matching token: String? = nil) -> Result<Void, FsError> {
+        let relative = relativeName(name, directory: false)?
+        match self.storage {
+            case let .native(dir) => {
+                if let token { return unwrapWireVoid(rt_fs_root_remove_matching(dir.id, relative, token)) }
+                return unwrapWireVoid(rt_fs_root_remove_file(dir.id, relative))
+            }
+            case let .memory(files, identity) => {
+                return files.state.withLock { st in
+                    let key = memRootName(st, identity, relative)
+                    match key {
+                        case let .err(e) => { return (st, .err(e)) }
+                        case let .ok(path) => {
+                            match st.nodes[path] {
+                                case .none => { return (st, .err(.notFound(path))) }
+                                case .some(.dir(_, _)) => { return (st, .err(.isDirectory(path))) }
+                                case let .some(.file(_, _, birth)) => {
+                                    if let expected = token {
+                                        if expected != "memory-\(birth)" { return (st, .err(.invalidInput("file replaced before removal"))) }
+                                    }
+                                    let next = MemFsState(nodes: st.nodes.removing(path), clock: st.clock + 1)
+                                    return (next, .ok(()))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Stage below an existing parent. The final name must still be unused at finish.
+    pub func stageDirectory(_ name: String) -> Result<PendingDirectory, FsError> {
+        let relative = relativeName(name, directory: false)?
+        match self.storage {
+            case let .native(dir) => {
+                let id = decodeCopyCountWire(rt_fs_stage_directory(dir.id, relative))?
+                let root = Root(storage: .native(NativeDirectory(id: id)))
+                return .ok(PendingDirectory(storage: .disk(DirectoryStageHandle(id: id)), staged: root))
+            }
+            case let .memory(files, identity) => {
+                let _ = memDestination(files.state.read(), identity, relative)?
+                let temp = MemFs.empty()
+                let root = temp.openRoot("/")?
+                return .ok(PendingDirectory(storage: .memory(files, identity, relative, temp), staged: root))
+            }
+        }
+    }
+}
+
+impl PendingDirectory {
+    /// Use the returned root only while the staging area is open.
+    pub func root() -> Root { self.staged }
+
+    /// Return whether the staging area has already been finished, discarded or
+    /// abandoned.
+    pub func isClosed() -> Bool { self.closed }
+
+    /// Publish once. A failed publication discards the staged contents.
+    pub func finish() -> Result<Void, FsError> { self.complete(true) }
+
+    /// Remove the unpublished tree. Repeated calls on a closed stage succeed.
+    pub func discard() -> Result<Void, FsError> { self.complete(false) }
+
+    /// Cancellation cleanup. Schedule the directory walk outside onExit.
+    pub func abandon() {
+        if self.closed { return }
+        self.closed = true
+        match self.storage {
+            case let .disk(handle) => { let _ = rt_fs_directory_abandon(handle.id) }
+            case .memory(_, _, _, _) => {}
+        }
+    }
+
+    func complete(_ publish: Bool) -> Result<Void, FsError> {
+        if self.closed {
+            if publish { return .err(.io("closed staging directory")) }
+            return .ok(())
+        }
+        self.closed = true
+        match self.storage {
+            case let .disk(handle) => {
+                if publish { return unwrapWireVoid(rt_fs_directory_finish(handle.id)) }
+                return unwrapWireVoid(rt_fs_directory_discard(handle.id))
+            }
+            case let .memory(files, identity, relative, temp) => {
+                let tree = temp.state.update { st in MemFsState(nodes: [:], clock: st.clock) }
+                if !publish { return .ok(()) }
+                return files.state.withLock { st in
+                    let result = memPublishDirectory(st, identity, relative, tree)
+                    return (result.unwrapOr(st), result.map { _ in () })
+                }
+            }
+        }
+    }
+}
+
+// Private helpers
+
+/// Private staging area used to publish a fresh tree with a single operation.
+class DirectoryStageHandle {
+    let id: Int
+}
+
+impl Drop for DirectoryStageHandle {
+    func drop() { let _ = rt_fs_directory_abandon(self.id) }
+}
+
+enum DirectoryStage {
+    case disk(DirectoryStageHandle)
+    case memory(MemFs, Int, String, MemFs)
+}
+
+func memDestination(_ st: MemFsState, _ identity: Int, _ relative: String) -> Result<String, FsError> {
+    let key = memRootName(st, identity, relative)?
+    memCheckAncestorsAreDirs(st.nodes, key)?
+    if st.nodes[key].isSome { return .err(.alreadyExists(relative)) }
+    return .ok(key)
+}
+
+func memPublishDirectory(
+    _ st: MemFsState, _ identity: Int, _ relative: String, _ tree: MemFsState
+) -> Result<MemFsState, FsError> {
+    let destination = memDestination(st, identity, relative)?
+    var nodes = st.nodes
+    var clock = st.clock
+    // The staging volume has a separate identity space. Reusing one of
+    // its birth ticks could accidentally retarget an already open root.
+    for (source, node) in tree.nodes {
+        let key = if source == "/" { destination } else { destination + source }
+        clock += 1
+        let copied: MemNode = match node {
+            case let .dir(mode, _) => .dir(mode, clock)
+            case let .file(data, mode, _) => .file(data, mode, clock)
+        }
+        nodes = nodes.inserting(copied, forKey: key)
+    }
+    return .ok(MemFsState(nodes: nodes, clock: clock))
+}

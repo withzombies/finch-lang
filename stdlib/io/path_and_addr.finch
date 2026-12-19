@@ -1,51 +1,8 @@
-/// Pure-Finch network address (`HostPort`, `AddrParseError`) and POSIX path
-/// manipulation utilities (`joinPath`, `fileName`, `fileStem`, `fileExtension`,
-/// `parentDir`, `isAbsolutePath`, `normalizePath`) with `@Test` suite.
+// Use `HostPort` for an endpoint with a host name or IP literal. The path helpers
+// below work with strings, without opening a file.
 
 import path
 @Test import json
-
-/// Errors returned by `HostPort.parse(_:)`.
-pub enum AddrParseError: Equatable, Debug {
-    /// Input did not contain a `host:port` colon separator.
-    case missingSeparator
-    /// The host portion before `:` was empty.
-    case emptyHost
-    /// An invalid numeric address, malformed name or misplaced bracket.
-    case invalidHost(String)
-    /// The port portion after `:` was empty.
-    case emptyPort
-    /// The port portion contained non-digit characters.
-    case invalidPort(String)
-    /// The parsed port number fell outside `1...65535`.
-    case portOutOfRange(Int)
-}
-
-func parsePortDigits(_ text: String) -> Result<Int, AddrParseError> {
-    let bytes = text.utf8
-    if bytes.isEmpty {
-        return .err(.emptyPort)
-    }
-    var acc = 0
-    for b in bytes {
-        let code = Int(b)
-        if code < 48 || code > 57 {
-            return .err(.invalidPort(text))
-        }
-        let digit = code - 48
-        guard let shifted = acc.checkedMultiply(10) else {
-            return .err(.portOutOfRange(65536))
-        }
-        guard let next = shifted.checkedAdd(digit) else {
-            return .err(.portOutOfRange(65536))
-        }
-        acc = next
-    }
-    if acc < 1 || acc > 65535 {
-        return .err(.portOutOfRange(acc))
-    }
-    return .ok(acc)
-}
 
 /// A validated network endpoint consisting of a non-empty host and TCP/UDP port in `1...65535`.
 pub struct HostPort: Equatable, Hashable, Debug, Encode {
@@ -55,30 +12,7 @@ pub struct HostPort: Equatable, Hashable, Debug, Encode {
     pub let port: Int
 }
 
-impl Display for HostPort {
-    func description() -> String {
-        self.format()
-    }
-}
-
-impl Decode for HostPort {
-    static func decode<D: Decoder>(from decoder: D) -> Result<HostPort, DecodeError> {
-        let record = decoder.record("HostPort")?
-        let host: String = record.required("host")?
-        let port: Int = record.required("port")?
-        return match HostPort.of(host, port: port) {
-            case let .ok(pair) => .ok(pair)
-            case .err(_) => .err(.invalidValue("HostPort"))
-        }
-    }
-}
-
 impl HostPort {
-    init(host: String, port: Int) {
-        self.host = host
-        self.port = port
-    }
-
     /// Validate a host without URI brackets and a destination port.
     pub static func of(_ host: String, port: Int) -> Result<HostPort, AddrParseError> {
         if host.isEmpty { return .err(.emptyHost) }
@@ -131,12 +65,27 @@ impl HostPort {
         }
         return "\(self.host):\(self.port)"
     }
+
+    init(host: String, port: Int) {
+        self.host = host
+        self.port = port
+    }
 }
 
-func stripTrailingSlashes(_ path: String) -> String {
-    if path.isEmpty { return path }
-    guard let last = path.utf8.lastIndex(where: { byte in byte != 47 }) else { return "/" }
-    return path.slice(utf8: 0..<(last + 1)) ?? path
+/// Errors returned by `HostPort.parse(_:)`.
+pub enum AddrParseError: Equatable, Debug {
+    /// Input did not contain a `host:port` colon separator.
+    case missingSeparator
+    /// The host portion before `:` was empty.
+    case emptyHost
+    /// An invalid numeric address, malformed name or misplaced bracket.
+    case invalidHost(String)
+    /// The port portion after `:` was empty.
+    case emptyPort
+    /// The port portion contained non-digit characters.
+    case invalidPort(String)
+    /// The parsed port number fell outside `1...65535`.
+    case portOutOfRange(Int)
 }
 
 /// Returns `true` when `path` begins with the POSIX root slash `"/"`.
@@ -192,7 +141,59 @@ pub func normalizePath(_ value: String) -> String {
     path.normalize(value)
 }
 
-// ---- Tests ----
+impl Display for HostPort {
+    func description() -> String {
+        self.format()
+    }
+}
+
+impl Decode for HostPort {
+    static func decode<D: Decoder>(from decoder: D) -> Result<HostPort, DecodeError> {
+        let record = decoder.record("HostPort")?
+        let host: String = record.required("host")?
+        let port: Int = record.required("port")?
+        return match HostPort.of(host, port: port) {
+            case let .ok(pair) => .ok(pair)
+            case .err(_) => .err(.invalidValue("HostPort"))
+        }
+    }
+}
+
+// Private helpers
+
+func parsePortDigits(_ text: String) -> Result<Int, AddrParseError> {
+    let bytes = text.utf8
+    if bytes.isEmpty {
+        return .err(.emptyPort)
+    }
+    var acc = 0
+    for b in bytes {
+        let code = Int(b)
+        if code < 48 || code > 57 {
+            return .err(.invalidPort(text))
+        }
+        let digit = code - 48
+        guard let shifted = acc.checkedMultiply(10) else {
+            return .err(.portOutOfRange(65536))
+        }
+        guard let next = shifted.checkedAdd(digit) else {
+            return .err(.portOutOfRange(65536))
+        }
+        acc = next
+    }
+    if acc < 1 || acc > 65535 {
+        return .err(.portOutOfRange(acc))
+    }
+    return .ok(acc)
+}
+
+func stripTrailingSlashes(_ path: String) -> String {
+    if path.isEmpty { return path }
+    guard let last = path.utf8.lastIndex(where: { byte in byte != 47 }) else { return "/" }
+    return path.slice(utf8: 0..<(last + 1)) ?? path
+}
+
+// Tests
 
 @Test
 func hostPortParseValidIpv4HostnameAndIpv6() {

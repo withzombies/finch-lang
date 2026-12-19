@@ -1,0 +1,236 @@
+// Exercise rooted access, staged output and publication of copied directory trees.
+
+func checkRoot<F: FileSystem>(_ files: F, _ base: String) {
+    let dir = path.join(base, "current")
+    let moved = path.join(base, "moved")
+    precondition(files.createDirAll(dir).isOk)
+    guard let root = files.openRoot(dir).ok() else {
+        precondition(false)
+        return
+    }
+    for name in ["", "a/../page", "/page", "./page", "a//b", "page/", "a/.", "a/\u{00}x"] {
+        precondition(root.atomicWriteString(name, "bad", createParents: true).isErr)
+    }
+    precondition(root.readDir(".").unwrapOr([]).isEmpty)
+    guard let writer = root.stageFile("result").ok() else {
+        precondition(false)
+        return
+    }
+    let token = writer.fileToken().unwrapOr("")
+    precondition(!token.isEmpty && writer.write([1]).isOk && writer.finish().isOk)
+    precondition(writer.fileToken().isErr)
+    precondition(root.fileToken("result").ok() == .some(token))
+    precondition(root.atomicWriteBytes("result", [1]).isOk)
+    let replacement = root.fileToken("result").unwrapOr("")
+    precondition(!replacement.isEmpty && replacement != token)
+    precondition(root.removeFile("result", matching: .some(token)).isErr)
+    precondition(root.readBytes("result").ok() == .some([UInt8(1)]))
+    precondition(root.removeFile("result", matching: .some(replacement)).isOk)
+    precondition(root.fileToken("result").isErr)
+    let original = "a".repeating(52000).utf8.toArray()
+    precondition(root.createNewBytes("input", original).isOk)
+    let inputToken = root.fileToken("input").ok()
+    var seen: [UInt8] = []
+    let copied = root.readChunks("input", matching: inputToken) { chunk in
+        precondition(chunk.count > 0 && chunk.count <= 16384)
+        if seen.isEmpty { root.atomicWriteString("input", "replacement")? }
+        seen = seen.appending(contentsOf: chunk)
+        return .ok(())
+    }
+    precondition(copied.isOk && seen == original)
+    precondition(root.readString("input").ok() == .some("replacement"))
+    var visits = 0
+    let stale = root.readChunks("input", matching: inputToken) { _ in
+        visits += 1
+        return .ok(())
+    }
+    precondition(stale.isErr && visits == 0)
+    let stopped = root.readChunks("input") { _ in
+        visits += 1
+        return .err(.io("stop"))
+    }
+    precondition(stopped == .err(.io("stop")) && visits == 1)
+    precondition(root.atomicWriteBytes("input", []).isOk)
+    let empty = root.readChunks("input") { _ in
+        visits += 1
+        return .ok(())
+    }
+    precondition(empty.isOk && visits == 1)
+    precondition(root.atomicWriteString("pages/a", "one").isErr)
+    par let a = root.atomicWriteString("pages/a", "one", createParents: true)
+    par let b = root.atomicWriteString("pages/b", "two", createParents: true)
+    precondition(a.isOk && b.isOk)
+    par let x = root.createNewBytes("pages/lock", [1])
+    par let y = root.createNewBytes("pages/lock", [2])
+    precondition(x.isOk != y.isOk)
+    let entries = root.readDir("pages").unwrapOr([])
+    precondition(entries.count == 3)
+    precondition(entries[0].path == "pages/a")
+    precondition(root.readString(entries[0].path).unwrapOr("") == "one")
+    precondition(root.createDirAll("other/nested").isOk)
+    precondition(files.rename(from: dir, to: moved).isOk)
+    precondition(files.createDirAll(dir).isOk)
+    precondition(root.atomicWriteString("pages/a", "after").isOk)
+    precondition(files.readString(path.join(moved, "pages/a")).unwrapOr("") == "after")
+    precondition(!files.exists(path.join(dir, "pages/a")))
+}
+
+@Test
+func fsRootsRetainTheirDirectory() {
+    let memory = MemFs.empty()
+    checkRoot(memory, "/")
+    precondition(memory.diskUsage("/").isErr)
+    withOsTestDir("root-dir") { files, base in
+        checkRoot(files, base)
+        guard let usage = diskUsage(base).ok() else {
+            precondition(false)
+            return
+        }
+        precondition(usage.totalBytes > 0 && usage.availableBytes <= usage.freeBytes)
+    }
+}
+
+@Test
+func fsRootsNeverTraverseLinks() {
+    withOsTestDir("root-links") { disk, base in
+        let file = path.join(base, "outside")
+        let directory = path.join(base, "inside")
+        precondition(disk.writeString(file, "unchanged").isOk)
+        precondition(disk.createDir(directory).isOk)
+        precondition(disk.symlink(target: file, link: path.join(directory, "leaf")).isOk)
+        precondition(disk.symlink(target: base, link: path.join(directory, "link")).isOk)
+        guard let root = openRoot(directory).ok() else {
+            precondition(false)
+            return
+        }
+        precondition(root.readString("leaf").isErr)
+        let link = root.readChunks("leaf") { _ in .ok(()) }
+        precondition(link.isErr)
+        precondition(root.atomicWriteString("leaf", "wrong").isErr)
+        precondition(root.atomicWriteString("link/outside", "wrong", createParents: true).isErr)
+        precondition(root.createDirAll("link/child").isErr)
+        precondition(disk.readString(file).unwrapOr("") == "unchanged")
+        precondition(!disk.exists(path.join(base, "child")))
+        precondition(walk(directory).unwrapOr([]).count == 2)
+    }
+}
+
+func checkTreeCopies<F: FileSystem>(_ files: F, _ base: String) {
+    let src = path.join(base, "source")
+    let dst = path.join(base, "copied")
+    let moved = path.join(base, "moved")
+    precondition(files.createDirAll(path.join(src, "a/empty")).isOk)
+    precondition(files.createDirAll(path.join(src, "cache")).isOk)
+    precondition(files.writeString(path.join(src, ".config"), "cfg").isOk)
+    precondition(files.writeString(path.join(src, "a/page"), "12345").isOk)
+    precondition(files.writeString(path.join(src, "a/file9.tmp"), "ignored").isOk)
+    precondition(files.writeString(path.join(src, "cache/huge"), "ignored").isOk)
+    precondition(files.copyTree(from: src, to: path.join(src, "inside")).isErr)
+    precondition(!files.exists(path.join(src, "inside")))
+    precondition(files.copyTree(from: src, to: dst, ignoring: ["a/file*"]).isErr)
+    precondition(files.copyTree(from: src, to: dst, ignoring: ["x\0y"]).isErr)
+    precondition(!files.exists(dst))
+    let result = files.copyTree(from: src, to: dst, ignoring: ["c?che", "file[0-9].tmp"])
+    precondition(result == .ok(CopyStats(files: 2, directories: 2, bytes: 8)))
+    precondition(files.isDir(path.join(dst, "a/empty")))
+    precondition(files.readString(path.join(dst, ".config")).unwrapOr("") == "cfg")
+    precondition(files.readString(path.join(dst, "a/page")).unwrapOr("") == "12345")
+    precondition(!files.exists(path.join(dst, "a/file9.tmp")))
+    precondition(!files.exists(path.join(dst, "cache")))
+    precondition(files.copyTree(from: src, to: dst).isErr)
+    precondition(files.move(from: src, to: dst).isErr)
+    precondition(files.isDir(src))
+    precondition(files.move(from: dst, to: moved).isOk)
+    precondition(!files.exists(dst))
+    precondition(files.isDir(path.join(moved, "a/empty")))
+    precondition(files.move(from: path.join(moved, "a/page"), to: dst, acrossVolumes: .copyThenRemove).isOk)
+    precondition(files.readString(dst).unwrapOr("") == "12345")
+    precondition(files.move(from: dst, to: dst).isErr)
+    precondition(files.readString(path.join(src, "a/file9.tmp")).unwrapOr("") == "ignored")
+    precondition(files.copyTree(from: src, to: path.join(base, "absent/dir")).isErr)
+    precondition(files.copyTree(from: src, to: path.join(dst, "dir")).isErr)
+}
+
+@Test
+func fsCopyTreeAndExclusiveMove() {
+    checkTreeCopies(MemFs.empty(), "/")
+    withOsTestDir("tree-copy") { files, base in checkTreeCopies(files, base) }
+}
+
+@Test
+func fsCopyTreeRefusesLinksAndCleansStaging() {
+    withOsTestDir("tree-copy-link") { files, base in
+        let src = path.join(base, "src")
+        let dst = path.join(base, "dst")
+        let alias = path.join(base, "alias")
+        precondition(files.createDirAll(path.join(src, "a")).isOk)
+        precondition(files.writeString(path.join(src, "a/exe"), "x").isOk)
+        precondition(files.setPermissions(path.join(src, "a/exe"), mode: 511).isOk)
+        precondition(files.symlink(target: src, link: alias).isOk)
+        precondition(files.symlink(target: "missing", link: path.join(src, "z-link")).isOk)
+        precondition(copyTree(from: alias, to: dst).isErr)
+        precondition(copyTree(from: src, to: path.join(alias, "inside")).isErr)
+        precondition(copyTree(from: src, to: dst).isErr)
+        precondition(files.readDir(base).unwrapOr([]).count == 2)
+        precondition(copyTree(from: src, to: dst, ignoring: ["z-*"]).isOk)
+        guard let mode = files.metadata(path.join(dst, "a/exe")).ok() else {
+            precondition(false)
+            return
+        }
+        precondition((mode.permissions & 511) == 448)
+        let dangling = path.join(base, "dangling")
+        precondition(files.symlink(target: "absent", link: dangling).isOk)
+        precondition(move(from: dst, to: dangling).isErr)
+        precondition(files.isDir(dst))
+        precondition(files.readLink(dangling).unwrapOr("") == "absent")
+    }
+}
+
+func checkPendingDirectory<F: FileSystem>(_ files: F, _ parent: String) {
+    guard let root = files.openRoot(parent).ok() else {
+        precondition(false)
+        return
+    }
+    let initial = root.readDir(".").unwrapOr([]).count
+    precondition(root.stageDirectory("../away").isErr)
+    precondition(root.stageDirectory("missing/parent").isErr)
+    guard let staged = root.stageDirectory("published").ok() else {
+        precondition(false)
+        return
+    }
+    let subdir = staged.root()
+    precondition(subdir.atomicWriteString("child/data", "whole", createParents: true).isOk)
+    precondition(root.readDir("published").isErr)
+    precondition(staged.finish().isOk)
+    precondition(staged.isClosed() && staged.finish().isErr)
+    precondition(subdir.readString("child/data").isErr)
+    precondition(root.readString("published/child/data").unwrapOr("") == "whole")
+    precondition(root.removeFile("published/child").isErr)
+    precondition(root.removeFile("../published/child/data").isErr)
+    precondition(root.removeFile("published/child/data").isOk)
+    precondition(root.removeFile("published/child/data").isErr)
+    precondition(root.stageDirectory("published").isErr)
+    guard let race = root.stageDirectory("new").ok() else {
+        precondition(false)
+        return
+    }
+    precondition(race.root().atomicWriteString("lost", "no").isOk)
+    precondition(root.atomicWriteString("new", "winner").isOk)
+    precondition(race.finish().isErr)
+    precondition(root.readString("new").unwrapOr("") == "winner")
+    guard let abort = root.stageDirectory("aborted").ok() else {
+        precondition(false)
+        return
+    }
+    precondition(abort.root().atomicWriteString("a/b/c", "gone", createParents: true).isOk)
+    precondition(abort.discard().isOk && abort.discard().isOk)
+    precondition(root.readDir(".").unwrapOr([]).count == initial + 2)
+}
+
+@Test
+func fsPendingDirectoryPublishesOnceOrRollsBack() {
+    checkPendingDirectory(MemFs.empty(), "/")
+    withOsTestDir("staged-dir") { files, base in
+        checkPendingDirectory(files, base)
+    }
+}

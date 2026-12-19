@@ -1,0 +1,244 @@
+// Append fields in wire order. Choose the byte order for multibyte numbers and
+// retrieve the accumulated buffer when the record is complete.
+
+/// Mutable binary encoder writing integers, IEEE-754 floats, varints, C-strings,
+/// length-prefixed blobs, and alignment padding into a byte buffer.
+pub class ByteWriter {
+    var buffer: [UInt8]
+}
+
+impl ByteWriter {
+    /// Creates an empty `ByteWriter`.
+    pub static func empty() -> ByteWriter {
+        ByteWriter(buffer: [])
+    }
+
+    /// Creates a `ByteWriter` pre-populated with `initial` bytes.
+    pub static func fromBytes(_ initial: [UInt8]) -> ByteWriter {
+        ByteWriter(buffer: initial)
+    }
+
+    /// Returns the number of bytes written so far.
+    pub func count() -> Int {
+        self.buffer.count
+    }
+
+    /// Returns `true` if no bytes have been written.
+    pub func isEmpty() -> Bool {
+        self.buffer.isEmpty
+    }
+
+    /// Returns a snapshot copy of all written bytes.
+    pub func toBytes() -> [UInt8] {
+        self.buffer
+    }
+
+    /// Clears all written bytes.
+    pub func clear() {
+        self.buffer = []
+    }
+
+    /// Appends a single unsigned 8-bit integer.
+    pub func writeU8(_ value: UInt8) {
+        self.buffer = self.buffer.appending(value)
+    }
+
+    /// Appends a single signed 8-bit integer in two's complement.
+    pub func writeI8(_ value: Int8) {
+        self.buffer = self.buffer.appending(UInt8(truncatingIfNeeded: value))
+    }
+
+    /// Appends a 16-bit unsigned integer in big-endian byte order.
+    pub func writeU16BE(_ value: UInt16) {
+        self.buffer = endian.appendU16(value, to: self.buffer, order: .big)
+    }
+
+    /// Appends a 16-bit unsigned integer in little-endian byte order.
+    pub func writeU16LE(_ value: UInt16) {
+        self.buffer = endian.appendU16(value, to: self.buffer, order: .little)
+    }
+
+    /// Appends a 16-bit unsigned integer in the specified `endian` byte order.
+    pub func writeU16(_ value: UInt16, endian: Endian) {
+        match endian {
+            case .big => self.writeU16BE(value)
+            case .little => self.writeU16LE(value)
+        }
+    }
+
+    /// Appends a 16-bit signed integer in big-endian byte order.
+    pub func writeI16BE(_ value: Int16) {
+        self.buffer = endian.appendI16(value, to: self.buffer, order: .big)
+    }
+
+    /// Appends a 16-bit signed integer in little-endian byte order.
+    pub func writeI16LE(_ value: Int16) {
+        self.buffer = endian.appendI16(value, to: self.buffer, order: .little)
+    }
+
+    /// Appends a 16-bit signed integer in the specified `endian` byte order.
+    pub func writeI16(_ value: Int16, endian: Endian) {
+        self.writeU16(UInt16(truncatingIfNeeded: value), endian: endian)
+    }
+
+    /// Appends a 32-bit unsigned integer in big-endian byte order.
+    pub func writeU32BE(_ value: UInt32) {
+        self.buffer = endian.appendU32(value, to: self.buffer, order: .big)
+    }
+
+    /// Appends a 32-bit unsigned integer in little-endian byte order.
+    pub func writeU32LE(_ value: UInt32) {
+        self.buffer = endian.appendU32(value, to: self.buffer, order: .little)
+    }
+
+    /// Appends a 32-bit unsigned integer in the specified `endian` byte order.
+    pub func writeU32(_ value: UInt32, endian: Endian) {
+        match endian {
+            case .big => self.writeU32BE(value)
+            case .little => self.writeU32LE(value)
+        }
+    }
+
+    /// Appends a 32-bit signed integer in big-endian byte order.
+    pub func writeI32BE(_ value: Int32) {
+        self.buffer = endian.appendI32(value, to: self.buffer, order: .big)
+    }
+
+    /// Appends a 32-bit signed integer in little-endian byte order.
+    pub func writeI32LE(_ value: Int32) {
+        self.buffer = endian.appendI32(value, to: self.buffer, order: .little)
+    }
+
+    /// Appends a 32-bit signed integer in the specified `endian` byte order.
+    pub func writeI32(_ value: Int32, endian: Endian) {
+        self.writeU32(UInt32(truncatingIfNeeded: value), endian: endian)
+    }
+
+    /// Appends a 64-bit unsigned integer in big-endian byte order.
+    pub func writeU64BE(_ value: UInt64) {
+        self.buffer = endian.appendU64(value, to: self.buffer, order: .big)
+    }
+
+    /// Appends a 64-bit unsigned integer in little-endian byte order.
+    pub func writeU64LE(_ value: UInt64) {
+        self.buffer = endian.appendU64(value, to: self.buffer, order: .little)
+    }
+
+    /// Appends a 64-bit unsigned integer in the specified `endian` byte order.
+    pub func writeU64(_ value: UInt64, endian: Endian) {
+        match endian {
+            case .big => self.writeU64BE(value)
+            case .little => self.writeU64LE(value)
+        }
+    }
+
+    /// Appends a 64-bit signed integer in big-endian byte order.
+    pub func writeI64BE(_ value: Int64) {
+        self.buffer = endian.appendI64(value, to: self.buffer, order: .big)
+    }
+
+    /// Appends a 64-bit signed integer in little-endian byte order.
+    pub func writeI64LE(_ value: Int64) {
+        self.buffer = endian.appendI64(value, to: self.buffer, order: .little)
+    }
+
+    /// Appends a 64-bit signed integer in the specified `endian` byte order.
+    pub func writeI64(_ value: Int64, endian: Endian) {
+        self.writeU64(UInt64(truncatingIfNeeded: value), endian: endian)
+    }
+
+    /// Appends an IEEE-754 binary32 float in big-endian byte order.
+    pub func writeF32BE(_ value: Float32) {
+        self.buffer = endian.appendF32(value, to: self.buffer, order: .big)
+    }
+
+    /// Appends an IEEE-754 binary32 float in little-endian byte order.
+    pub func writeF32LE(_ value: Float32) {
+        self.buffer = endian.appendF32(value, to: self.buffer, order: .little)
+    }
+
+    /// Appends an IEEE-754 binary32 float in the specified `endian` byte order.
+    pub func writeF32(_ value: Float32, endian: Endian) {
+        self.writeU32(value.toBits(), endian: endian)
+    }
+
+    /// Appends an IEEE-754 binary64 float in big-endian byte order.
+    pub func writeF64BE(_ value: Float64) {
+        self.buffer = endian.appendF64(value, to: self.buffer, order: .big)
+    }
+
+    /// Appends an IEEE-754 binary64 float in little-endian byte order.
+    pub func writeF64LE(_ value: Float64) {
+        self.buffer = endian.appendF64(value, to: self.buffer, order: .little)
+    }
+
+    /// Appends an IEEE-754 binary64 float in the specified `endian` byte order.
+    pub func writeF64(_ value: Float64, endian: Endian) {
+        self.writeU64(float64ToBits(value), endian: endian)
+    }
+
+    /// Appends all bytes from `bytes`.
+    pub func writeBytes(_ bytes: [UInt8]) {
+        self.buffer = self.buffer.appending(contentsOf: bytes)
+    }
+
+    /// Appends a big-endian 32-bit length prefix followed by `bytes`.
+    pub func writeLengthPrefixedU32BE(_ bytes: [UInt8]) {
+        self.writeU32BE(UInt32(bytes.count))
+        self.writeBytes(bytes)
+    }
+
+    /// Appends UTF-8 bytes of `text` followed by a NUL (`0x00`) terminator.
+    /// Rejects strings containing an interior NUL byte.
+    pub func writeCString(_ text: String) -> Result<Void, PackError> {
+        let raw = text.utf8.toArray()
+        for b in raw {
+            if b == UInt8(0) {
+                return .err(.interiorNull)
+            }
+        }
+        self.writeBytes(raw)
+        self.writeU8(UInt8(0))
+        return .ok(())
+    }
+
+    /// Appends `value` encoded as an unsigned LEB128 varint (1 to 10 bytes).
+    pub func writeUleb128(_ value: UInt64) {
+        var remaining = value
+        while true {
+            var byte = remaining & UInt64(0x7F)
+            remaining = remaining >> UInt64(7)
+            if remaining != UInt64(0) {
+                byte = byte | UInt64(0x80)
+                self.writeU8(UInt8(byte))
+            } else {
+                self.writeU8(UInt8(byte))
+                break
+            }
+        }
+    }
+
+    /// Appends a signed 64-bit integer using ZigZag encoding followed by ULEB128.
+    pub func writeZigZagVarint(_ value: Int64) {
+        let raw = UInt64(truncatingIfNeeded: value)
+        let shifted = raw << UInt64(1)
+        let signMask: UInt64 = if value < Int64(0) { 0xffff_ffff_ffff_ffff } else { 0 }
+        self.writeUleb128(shifted ^ signMask)
+    }
+
+    /// Appends `fill` bytes until `self.count()` is a multiple of `alignment` (no-op if `alignment <= 1`).
+    pub func padTo(_ alignment: Int, with fill: UInt8 = 0) {
+        if alignment <= 1 {
+            return
+        }
+        let rem = self.buffer.count % alignment
+        if rem == 0 {
+            return
+        }
+        var needed = alignment - rem
+        while needed > 0 {
+            self.writeU8(fill)
+            needed -= 1
+        }
+    }
+}

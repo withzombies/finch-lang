@@ -1,0 +1,303 @@
+// `CivilTime` and `CivilDateTime` hold clock fields without a time zone. Keep them
+// local until you know where the event occurs.
+
+/// A validated zoneless wall-clock time of day (`00:00:00.000000000` through `23:59:59.999999999`).
+pub struct CivilTime: Equatable, Debug {
+    /// Hour of day (`0...23`).
+    pub let hour: Int
+    /// Minute of hour (`0...59`).
+    pub let minute: Int
+    /// Second of minute (`0...59`).
+    pub let second: Int
+    /// Nanosecond of second (`0...999_999_999`).
+    pub let nanosecond: Int
+}
+
+impl CivilTime {
+    /// Constructs a validated `CivilTime`, rejecting out-of-range components.
+    pub static func of(
+        hour: Int,
+        minute: Int,
+        second: Int,
+        nanosecond: Int = 0
+    ) -> Result<CivilTime, DateTimeError> {
+        if hour < 0 || hour > 23 || minute < 0 || minute > 59 ||
+            second < 0 || second > 59 || nanosecond < 0 || nanosecond >= NANOS_PER_SEC
+        {
+            return .err(.invalidTime(hour, minute, second, nanosecond))
+        }
+        return .ok(CivilTime(hour: hour, minute: minute, second: second, nanosecond: nanosecond))
+    }
+
+    /// Returns midnight (`00:00:00`).
+    pub static func midnight() -> CivilTime {
+        CivilTime(hour: 0, minute: 0, second: 0, nanosecond: 0)
+    }
+
+    /// Returns noon (`12:00:00`).
+    pub static func noon() -> CivilTime {
+        CivilTime(hour: 12, minute: 0, second: 0, nanosecond: 0)
+    }
+
+    /// Returns whole seconds elapsed since `00:00:00` (`0...86399`).
+    pub func secondsSinceMidnight() -> Int {
+        self.hour * SECONDS_PER_HOUR + self.minute * SECONDS_PER_MINUTE + self.second
+    }
+
+    /// Returns total nanoseconds elapsed since `00:00:00` (`0...86_399_999_999_999`).
+    pub func nanosSinceMidnight() -> Int {
+        self.secondsSinceMidnight() * NANOS_PER_SEC + self.nanosecond
+    }
+
+    /// Constructs a `CivilTime` from total nanoseconds since midnight (`0...86_399_999_999_999`).
+    pub static func fromNanosSinceMidnight(_ nanos: Int) -> Result<CivilTime, DateTimeError> {
+        let maxNanos = SECONDS_PER_DAY * NANOS_PER_SEC
+        if nanos < 0 || nanos >= maxNanos {
+            return .err(.outOfRange("nanoseconds since midnight \(nanos) outside 0..<\(maxNanos)"))
+        }
+        let totalSecs = nanos / NANOS_PER_SEC
+        let ns = nanos % NANOS_PER_SEC
+        let h = totalSecs / SECONDS_PER_HOUR
+        let m = (totalSecs % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE
+        let s = totalSecs % SECONDS_PER_MINUTE
+        return .ok(CivilTime(hour: h, minute: m, second: s, nanosecond: ns))
+    }
+
+    /// Parses an ISO 8601 wall-clock time (`"HH:MM"`, `"HH:MM:SS"`, or `"HH:MM:SS.frac"`).
+    pub static func parseIso(_ text: String) -> Result<CivilTime, DateTimeError> {
+        let raw = text.utf8.toArray()
+        if raw.count < 5 {
+            return .err(.invalidFormat("time string too short: '\(text)'"))
+        }
+        if Int(raw[2]) != 58 {
+            return .err(.invalidFormat("expected ':' in time '\(text)'"))
+        }
+        guard let h = parseExactDigits(raw, start: 0, count: 2) else {
+            return .err(.invalidFormat("invalid hour digits in '\(text)'"))
+        }
+        guard let m = parseExactDigits(raw, start: 3, count: 2) else {
+            return .err(.invalidFormat("invalid minute digits in '\(text)'"))
+        }
+        if raw.count == 5 {
+            return CivilTime.of(hour: h, minute: m, second: 0, nanosecond: 0)
+        }
+        if raw.count < 8 || Int(raw[5]) != 58 {
+            return .err(.invalidFormat("expected ':SS' in time '\(text)'"))
+        }
+        guard let s = parseExactDigits(raw, start: 6, count: 2) else {
+            return .err(.invalidFormat("invalid second digits in '\(text)'"))
+        }
+        if raw.count == 8 {
+            return CivilTime.of(hour: h, minute: m, second: s, nanosecond: 0)
+        }
+        let sep = Int(raw[8])
+        if sep != 46 && sep != 44 {
+            return .err(.invalidFormat("expected '.' fractional separator in '\(text)'"))
+        }
+        let ns = parseFractionalDigits(raw, start: 9, end: raw.count)?
+        return CivilTime.of(hour: h, minute: m, second: s, nanosecond: ns)
+    }
+
+    /// Formats this time as ISO 8601 `"HH:MM:SS"` (with trimmed fractional seconds when non-zero).
+    pub func formatIso() -> String {
+        f"{self.hour:02d}:{self.minute:02d}:{self.second:02d}{formatFractionalNanos(self.nanosecond)}"
+    }
+}
+
+/// A zoneless wall-clock date and time (`CivilDate` + `CivilTime`).
+///
+/// Project into a physical timeline instant using `.inZone(_:disambiguation:)`.
+pub struct CivilDateTime: Equatable, Debug {
+    /// Calendar date component.
+    pub let date: CivilDate
+    /// Wall-clock time-of-day component.
+    pub let time: CivilTime
+}
+
+impl CivilDateTime {
+    /// Constructs a validated `CivilDateTime` from individual components.
+    pub static func of(
+        year: Int,
+        month: Int,
+        day: Int,
+        hour: Int,
+        minute: Int,
+        second: Int,
+        nanosecond: Int = 0
+    ) -> Result<CivilDateTime, DateTimeError> {
+        let d = CivilDate.of(year: year, month: month, day: day)?
+        let t = CivilTime.of(hour: hour, minute: minute, second: second, nanosecond: nanosecond)?
+        return .ok(CivilDateTime(date: d, time: t))
+    }
+
+    /// Parses an ISO 8601 zoneless date-time (`"2026-12-17T14:05:09"` or `"2026-12-17 14:05:09.25"`).
+    pub static func parseIso(_ text: String) -> Result<CivilDateTime, DateTimeError> {
+        let raw = text.utf8.toArray()
+        var sepPos = -1
+        var i = 0
+        while i < raw.count {
+            let b = Int(raw[i])
+            if b == 84 || b == 116 || b == 32 { // 'T', 't', ' '
+                sepPos = i
+                break
+            }
+            i += 1
+        }
+        if sepPos <= 0 || sepPos + 1 >= raw.count {
+            return .err(.invalidFormat("expected date-time separator ('T' or ' ') in '\(text)'"))
+        }
+        guard let dateStr = text.slice(utf8: 0..<sepPos) else {
+            return .err(.invalidFormat("invalid UTF-8 date slice"))
+        }
+        guard let timeStr = text.slice(utf8: (sepPos + 1)..<raw.count) else {
+            return .err(.invalidFormat("invalid UTF-8 time slice"))
+        }
+        let d = CivilDate.parseIso(dateStr)?
+        let t = CivilTime.parseIso(timeStr)?
+        return .ok(CivilDateTime(date: d, time: t))
+    }
+
+    /// Formats this date-time as ISO 8601 `"YYYY-MM-DDTHH:MM:SS[.frac]"`.
+    pub func formatIso() -> String {
+        "\(self.date.formatIso())T\(self.time.formatIso())"
+    }
+
+    /// Resolves this zoneless wall-clock date-time in `tz` using `.compatible` disambiguation.
+    pub func inZone(_ tz: TimeZone) -> Result<Zoned, DateTimeError> {
+        self.inZone(tz, disambiguation: .compatible)
+    }
+
+    /// Resolves this zoneless wall-clock date-time in `tz` using explicit `disambiguation`.
+    pub func inZone(
+        _ tz: TimeZone,
+        disambiguation: Disambiguation
+    ) -> Result<Zoned, DateTimeError> {
+        let resolved = tz.resolveLocal(self, disambiguation: disambiguation)?
+        let inst = resolved.0
+        let off = resolved.1
+        let localSecs = inst.epochSeconds + off.totalSeconds
+        let projectedCivil = epochSecondsToCivilParts(localSecs, nanos: inst.nanosecond)?
+        return .ok(Zoned(instant: inst, zone: tz, civil: projectedCivil, offset: off))
+    }
+
+    /// Applies `span` to this zoneless date-time using `.constrain` overflow.
+    pub func addingSpan(_ span: Span) -> Result<CivilDateTime, DateTimeError> {
+        self.addingSpan(span, overflow: .constrain)
+    }
+
+    /// Applies `span` to this zoneless date-time: calendar units (`years`, `months`, `days`) first,
+    /// then clock units (`hours`, `minutes`, `seconds`, `nanoseconds`).
+    pub func addingSpan(
+        _ span: Span,
+        overflow: OverflowMode
+    ) -> Result<CivilDateTime, DateTimeError> {
+        var curDate = self.date
+        if span.years != 0 {
+            curDate = curDate.addingYears(span.years, overflow: overflow)?
+        }
+        if span.months != 0 {
+            curDate = curDate.addingMonths(span.months, overflow: overflow)?
+        }
+        if span.days != 0 {
+            curDate = curDate.addingDays(span.days)?
+        }
+        let clockDelta = spanClockToSecondsAndNanos(span)?
+        let totalNanosRaw = self.time.nanosecond + clockDelta.1
+        let nanoCarryParts = splitUnits(totalNanosRaw, NANOS_PER_SEC)
+        let nanoCarry = nanoCarryParts.0
+        let finalNanos = nanoCarryParts.1
+        guard let secDeltaWithCarry = clockDelta.0.checkedAdd(nanoCarry) else {
+            return .err(.outOfRange("clock span seconds overflow"))
+        }
+        guard let totalSecFromMidnight = self.time.secondsSinceMidnight().checkedAdd(secDeltaWithCarry) else {
+            return .err(.outOfRange("clock span seconds overflow"))
+        }
+        let dayCarryParts = splitUnits(totalSecFromMidnight, SECONDS_PER_DAY)
+        let dayCarry = dayCarryParts.0
+        let remSec = dayCarryParts.1
+        let finalDate = curDate.addingDays(dayCarry)?
+        let h = remSec / SECONDS_PER_HOUR
+        let m = (remSec % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE
+        let s = remSec % SECONDS_PER_MINUTE
+        let finalTime = CivilTime(hour: h, minute: m, second: s, nanosecond: finalNanos)
+        return .ok(CivilDateTime(date: finalDate, time: finalTime))
+    }
+}
+
+impl Hashable for CivilTime {
+    func hash(into hasher: Hasher) {
+        hasher.combine(self.nanosSinceMidnight())
+    }
+}
+
+impl Comparable for CivilTime {
+    func compare(to other: CivilTime) -> Ordering {
+        let a = self.nanosSinceMidnight()
+        let b = other.nanosSinceMidnight()
+        if a < b { return .less }
+        if a > b { return .greater }
+        return .equal
+    }
+}
+
+impl Display for CivilTime {
+    func description() -> String {
+        self.formatIso()
+    }
+}
+
+impl Encode for CivilTime {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        self.formatIso().encode(to: encoder)
+    }
+}
+
+impl Decode for CivilTime {
+    static func decode<D: Decoder>(from decoder: D) -> Result<CivilTime, DecodeError> {
+        let raw = decoder.string()?
+        return match CivilTime.parseIso(raw) {
+            case let .ok(t) => .ok(t)
+            case .err(_) => .err(.invalidValue("CivilTime"))
+        }
+    }
+}
+
+impl Hashable for CivilDateTime {
+    func hash(into hasher: Hasher) {
+        hasher.combine(self.date.daysSinceEpoch())
+        hasher.combine(self.time.nanosSinceMidnight())
+    }
+}
+
+impl Comparable for CivilDateTime {
+    func compare(to other: CivilDateTime) -> Ordering {
+        let dc = self.date.compare(to: other.date)
+        return match dc {
+            case .equal => self.time.compare(to: other.time)
+            case .less => .less
+            case .greater => .greater
+        }
+    }
+}
+
+impl Display for CivilDateTime {
+    func description() -> String {
+        self.formatIso()
+    }
+}
+
+impl Encode for CivilDateTime {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        self.formatIso().encode(to: encoder)
+    }
+}
+
+impl Decode for CivilDateTime {
+    static func decode<D: Decoder>(from decoder: D) -> Result<CivilDateTime, DecodeError> {
+        let raw = decoder.string()?
+        return match CivilDateTime.parseIso(raw) {
+            case let .ok(dt) => .ok(dt)
+            case .err(_) => .err(.invalidValue("CivilDateTime"))
+        }
+    }
+}

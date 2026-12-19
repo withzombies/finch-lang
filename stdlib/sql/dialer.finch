@@ -1,0 +1,307 @@
+// Compose a connector with proxy hops and an optional wire upgrade. Drivers use the
+// same interface for local and TCP connections.
+
+/// Opens a `WireStream` to an endpoint. Implementations must be `Send` structs.
+pub trait WireConnector {
+    /// Open a byte stream to `endpoint` or return the connection error to the driver.
+    func connect(_ endpoint: String) -> Result<WireStream, IOError>
+}
+
+/// Pluggable, `Send` connection factory: TCP, in-memory, SOCKS5, HTTP `CONNECT`,
+/// upgrade-on-connect, or any custom `WireConnector`.
+pub struct WireDialer {
+    let connector: any WireConnector & Send
+}
+
+/// Direct TCP connector.
+pub struct TcpWireConnector {
+    pub let label: String
+}
+
+/// In-memory network connector.
+pub struct MemoryWireConnector {
+    let network: MemoryNetwork
+}
+
+/// RFC 1928 SOCKS5 `CONNECT` tunnel (with optional RFC 1929 username/password).
+pub struct Socks5WireConnector {
+    pub let proxyAddr: String
+    pub let username: String
+    pub let password: String
+    let inner: WireDialer
+}
+
+/// HTTP/1.1 `CONNECT host:port` tunnel with optional `Proxy-Authorization`.
+pub struct HttpConnectWireConnector {
+    pub let proxyAddr: String
+    pub let proxyAuthorization: String
+    let inner: WireDialer
+}
+
+/// Dials through `inner`, then immediately upgrades the stream (implicit TLS).
+pub struct UpgradingWireConnector {
+    let upgrader: any WireUpgrader & Send
+    pub let serverName: String
+    let inner: WireDialer
+}
+
+impl WireDialer {
+    /// Direct TCP.
+    pub static func tcp() -> WireDialer {
+        let c: any WireConnector & Send = TcpWireConnector(label: "tcp")
+        return WireDialer(connector: c)
+    }
+
+    /// Dials endpoints on an in-memory `network`.
+    pub static func memory(_ network: MemoryNetwork) -> WireDialer {
+        let c: any WireConnector & Send = MemoryWireConnector(network: network)
+        return WireDialer(connector: c)
+    }
+
+    /// Any custom `Send` connector.
+    pub static func custom(_ connector: any WireConnector & Send) -> WireDialer {
+        WireDialer(connector: connector)
+    }
+
+    /// SOCKS5 proxy at `proxyAddr`, reached over direct TCP.
+    pub static func socks5(proxyAddr: String) -> WireDialer {
+        WireDialer.socks5(proxyAddr: proxyAddr, inner: WireDialer.tcp())
+    }
+
+    /// SOCKS5 proxy at `proxyAddr`, reached through `inner`.
+    pub static func socks5(proxyAddr: String, inner: WireDialer) -> WireDialer {
+        WireDialer.socks5(proxyAddr: proxyAddr, username: "", password: "", inner: inner)
+    }
+
+    /// SOCKS5 proxy with RFC 1929 username/password authentication.
+    pub static func socks5(proxyAddr: String, username: String, password: String, inner: WireDialer) -> WireDialer {
+        let c: any WireConnector & Send = Socks5WireConnector(proxyAddr: proxyAddr, username: username, password: password, inner: inner)
+        return WireDialer(connector: c)
+    }
+
+    /// HTTP `CONNECT` proxy at `proxyAddr`, reached over direct TCP.
+    pub static func httpConnect(proxyAddr: String) -> WireDialer {
+        WireDialer.httpConnect(proxyAddr: proxyAddr, proxyAuthorization: "", inner: WireDialer.tcp())
+    }
+
+    /// HTTP `CONNECT` proxy at `proxyAddr`, reached through `inner`.
+    pub static func httpConnect(proxyAddr: String, inner: WireDialer) -> WireDialer {
+        WireDialer.httpConnect(proxyAddr: proxyAddr, proxyAuthorization: "", inner: inner)
+    }
+
+    /// HTTP `CONNECT` proxy sending a `Proxy-Authorization` header value.
+    pub static func httpConnect(proxyAddr: String, proxyAuthorization: String, inner: WireDialer) -> WireDialer {
+        let c: any WireConnector & Send = HttpConnectWireConnector(proxyAddr: proxyAddr, proxyAuthorization: proxyAuthorization, inner: inner)
+        return WireDialer(connector: c)
+    }
+
+    /// Dials through `inner` and upgrades every new stream with `upgrader`.
+    pub static func withTlsUpgrade(_ upgrader: any WireUpgrader & Send, serverName: String, inner: WireDialer) -> WireDialer {
+        let c: any WireConnector & Send = UpgradingWireConnector(upgrader: upgrader, serverName: serverName, inner: inner)
+        return WireDialer(connector: c)
+    }
+
+    /// Opens a stream to `endpoint`.
+    pub func dial(_ endpoint: String) -> Result<WireStream, IOError> {
+        self.connector.connect(endpoint)
+    }
+}
+
+/// Mid-connection stream transformer (TLS, compression, test obfuscation).
+pub trait WireUpgrader {
+    /// Wraps `stream`, returning the upgraded stream.
+    func upgradeStream(_ stream: WireStream, serverName: String) -> Result<WireStream, IOError>
+}
+
+/// Identity upgrader (no transformation).
+pub struct IdentityWireUpgrader {
+    pub let label: String
+}
+
+/// Test-only XOR upgrader standing in for a TLS session in protocol tests.
+pub struct XorWireUpgrader {
+    pub let key: UInt8
+}
+
+/// Whether a driver negotiates an upgraded (TLS) session.
+pub enum WireTlsMode: Equatable, Debug {
+    /// Never request an upgrade.
+    case disable
+    /// Upgrade when the server supports it, otherwise continue in plaintext.
+    case prefer
+    /// Fail unless the server accepts the upgrade.
+    case require
+}
+
+/// Upgrade policy handed to PostgreSQL / MySQL drivers.
+pub struct WireTlsPolicy {
+    pub let mode: WireTlsMode
+    pub let serverName: String
+    let upgrader: any WireUpgrader & Send
+}
+
+impl WireTlsPolicy {
+    /// Plaintext only.
+    pub static func disabled() -> WireTlsPolicy {
+        let u: any WireUpgrader & Send = IdentityWireUpgrader(label: "none")
+        return WireTlsPolicy(mode: .disable, serverName: "", upgrader: u)
+    }
+
+    /// Requires an upgrade performed by `upgrader`.
+    pub static func require(_ upgrader: any WireUpgrader & Send, serverName: String) -> WireTlsPolicy {
+        WireTlsPolicy(mode: .require, serverName: serverName, upgrader: upgrader)
+    }
+
+    /// Upgrades with `upgrader` when the server allows it.
+    pub static func prefer(_ upgrader: any WireUpgrader & Send, serverName: String) -> WireTlsPolicy {
+        WireTlsPolicy(mode: .prefer, serverName: serverName, upgrader: upgrader)
+    }
+
+    /// Applies the upgrader to `stream`.
+    pub func apply(_ stream: WireStream) -> Result<WireStream, IOError> {
+        stream.upgradeWith(self.upgrader, serverName: self.serverName)
+    }
+}
+
+impl WireConnector for TcpWireConnector {
+    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
+        let s = io.Socket.connect(endpoint)?
+        return .ok(WireStream.tcp(s))
+    }
+}
+
+impl WireConnector for MemoryWireConnector {
+    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
+        self.network.connect(endpoint)
+    }
+}
+
+impl WireConnector for Socks5WireConnector {
+    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
+        let target = splitHostPort(endpoint)?
+        let req = io.socks5ConnectRequest(host: target.0, port: target.1)?
+        let stream = self.inner.dial(self.proxyAddr)?
+        let useAuth = !self.username.isEmpty
+        if useAuth {
+            stream.writeAll([5, 2, 0, 2])?
+        } else {
+            stream.writeAll([5, 1, 0])?
+        }
+        let choice = stream.readExact(2)?
+        if Int(choice[0]) != 5 {
+            stream.close()
+            return .err(.other("SOCKS5 proxy replied with version \(Int(choice[0]))"))
+        }
+        let method = Int(choice[1])
+        if method == 2 {
+            let user = self.username.utf8.toArray()
+            let pass = self.password.utf8.toArray()
+            if user.count > 255 || pass.count > 255 {
+                stream.close()
+                return .err(.other("SOCKS5 credentials exceed 255 bytes"))
+            }
+            var auth: [UInt8] = [1, UInt8(user.count)]
+            auth = auth.appending(contentsOf: user)
+            auth = auth.appending(UInt8(pass.count))
+            auth = auth.appending(contentsOf: pass)
+            stream.writeAll(auth)?
+            let status = stream.readExact(2)?
+            if Int(status[1]) != 0 {
+                stream.close()
+                return .err(.other("SOCKS5 authentication rejected"))
+            }
+        } else if method != 0 {
+            stream.close()
+            return .err(.other("SOCKS5 proxy accepted no offered auth method"))
+        }
+        stream.writeAll(req)?
+        let head = stream.readExact(4)?
+        if Int(head[0]) != 5 {
+            stream.close()
+            return .err(.other("malformed SOCKS5 reply"))
+        }
+        let rep = Int(head[1])
+        if rep != 0 {
+            stream.close()
+            return .err(.other("SOCKS5 CONNECT failed: \(socks5ReplyText(rep))"))
+        }
+        let atyp = Int(head[3])
+        if atyp == 1 {
+            let _ = stream.readExact(6)?
+        } else if atyp == 4 {
+            let _ = stream.readExact(18)?
+        } else if atyp == 3 {
+            let len = stream.readByte()?
+            let _ = stream.readExact(Int(len) + 2)?
+        } else {
+            stream.close()
+            return .err(.other("SOCKS5 reply has unknown address type \(atyp)"))
+        }
+        return .ok(stream)
+    }
+}
+
+impl WireConnector for HttpConnectWireConnector {
+    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
+        let _ = splitHostPort(endpoint)?
+        let stream = self.inner.dial(self.proxyAddr)?
+        var req = "CONNECT \(endpoint) HTTP/1.1\r\nHost: \(endpoint)\r\n"
+        if !self.proxyAuthorization.isEmpty {
+            req = req + "Proxy-Authorization: \(self.proxyAuthorization)\r\n"
+        }
+        req = req + "\r\n"
+        stream.writeText(req)?
+        let status = stream.readLine()?
+        let fields = status.split(separator: " ")
+        if fields.count < 2 || !fields[0].hasPrefix("HTTP/1.") {
+            stream.close()
+            return .err(.other("malformed HTTP CONNECT response: \(status)"))
+        }
+        if fields[1] != "200" {
+            stream.close()
+            return .err(.other("HTTP CONNECT refused: \(status)"))
+        }
+        while true {
+            let line = stream.readLine()?
+            if line.isEmpty {
+                break
+            }
+        }
+        return .ok(stream)
+    }
+}
+
+impl WireConnector for UpgradingWireConnector {
+    func connect(_ endpoint: String) -> Result<WireStream, IOError> {
+        let stream = self.inner.dial(endpoint)?
+        return stream.upgradeWith(self.upgrader, serverName: self.serverName)
+    }
+}
+
+impl WireUpgrader for IdentityWireUpgrader {
+    func upgradeStream(_ stream: WireStream, serverName: String) -> Result<WireStream, IOError> {
+        .ok(stream)
+    }
+}
+
+impl WireUpgrader for XorWireUpgrader {
+    func upgradeStream(_ stream: WireStream, serverName: String) -> Result<WireStream, IOError> {
+        .ok(stream.withXorKey(self.key))
+    }
+}
+
+// Private helpers
+
+func socks5ReplyText(_ code: Int) -> String {
+    match code {
+        case 1 => "general SOCKS server failure"
+        case 2 => "connection not allowed by ruleset"
+        case 3 => "network unreachable"
+        case 4 => "host unreachable"
+        case 5 => "connection refused"
+        case 6 => "TTL expired"
+        case 7 => "command not supported"
+        case 8 => "address type not supported"
+        case _ => "unknown SOCKS5 reply \(code)"
+    }
+}

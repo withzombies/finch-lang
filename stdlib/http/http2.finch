@@ -1,0 +1,325 @@
+// Encode and decode HTTP/2 frames. The frame header determines how many bytes belong
+// to the payload. Header compression lives in `hpack.finch`.
+
+/// Returns the 24-byte HTTP/2 client connection preface (`PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n`).
+pub func h2ConnectionPreface() -> [UInt8] {
+    return "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".utf8.toArray()
+}
+
+/// An HTTP/2 frame (RFC 9113 §4.1).
+pub struct H2Frame: Equatable, Debug {
+    pub let frameType: Int
+    pub let flags: Int
+    pub let streamId: Int
+    pub let payload: [UInt8]
+}
+
+/// A single identifier/value pair carried inside an HTTP/2 or HTTP/3 SETTINGS frame.
+pub struct H2Setting: Equatable, Debug {
+    pub let id: Int
+    pub let value: Int
+}
+
+/// Decoded contents of an HTTP/2 GOAWAY frame (RFC 9113 §6.8).
+pub struct H2Goaway: Equatable, Debug {
+    pub let lastStreamId: Int
+    pub let errorCode: Int
+    pub let debug: [UInt8]
+}
+
+impl H2Frame {
+    /// Encodes this frame into its 9-byte HTTP/2 header followed by the payload.
+    pub func encode() -> [UInt8] {
+        let len = self.payload.count
+        var out: [UInt8] = []
+        out = h2AppendBe24(out, len)
+        out = out.appending(UInt8(self.frameType & 255))
+        out = out.appending(UInt8(self.flags & 255))
+        out = h2AppendBe32(out, self.streamId & 2147483647)
+        return out.appending(contentsOf: self.payload)
+    }
+}
+
+/// Decodes one HTTP/2 frame starting at `offset`, returning `(frame, nextOffset)`.
+pub func h2DecodeFrame(_ bytes: [UInt8], offset: Int) -> Result<(H2Frame, Int), HttpError> {
+    if offset < 0 || offset > bytes.count || bytes.count - offset < 9 {
+        return .err(.protocolError("truncated HTTP/2 frame header"))
+    }
+    let length = h2ReadBe24(bytes, offset)
+    if length > 16777215 {
+        return .err(.protocolError("HTTP/2 frame length exceeds maximum 16777215"))
+    }
+    let payloadStart = offset + 9
+    if length > bytes.count - payloadStart {
+        return .err(.protocolError("truncated HTTP/2 frame payload"))
+    }
+    let frameType = Int(bytes[offset + 3])
+    let flags = Int(bytes[offset + 4])
+    let streamId = h2ReadBe32(bytes, offset + 5)? & 2147483647
+    let payload = bytes.slice(payloadStart..<(payloadStart + length))
+    let frame = H2Frame(frameType: frameType, flags: flags, streamId: streamId, payload: payload)
+    return .ok((frame, payloadStart + length))
+}
+
+/// Builds an HTTP/2 SETTINGS frame carrying the given identifier/value pairs.
+pub func h2SettingsFrame(_ settings: [H2Setting]) -> H2Frame {
+    var payload: [UInt8] = []
+    for s in settings {
+        payload = h2AppendBe16(payload, s.id)
+        payload = h2AppendBe32(payload, s.value)
+    }
+    return H2Frame(frameType: H2_FRAME_SETTINGS, flags: 0, streamId: 0, payload: payload)
+}
+
+/// Builds an empty HTTP/2 SETTINGS ACK frame.
+pub func h2SettingsAck() -> H2Frame {
+    let empty: [UInt8] = []
+    return H2Frame(frameType: H2_FRAME_SETTINGS, flags: H2_FLAG_ACK, streamId: 0, payload: empty)
+}
+
+/// Builds an HTTP/2 HEADERS frame (always setting `END_HEADERS`).
+pub func h2HeadersFrame(streamId: Int, block: [UInt8], endStream: Bool) -> H2Frame {
+    let flags = if endStream {
+        H2_FLAG_END_HEADERS | H2_FLAG_END_STREAM
+    } else {
+        H2_FLAG_END_HEADERS
+    }
+    return H2Frame(
+        frameType: H2_FRAME_HEADERS,
+        flags: flags,
+        streamId: streamId & 2147483647,
+        payload: block,
+    )
+}
+
+/// Builds an HTTP/2 DATA frame.
+pub func h2DataFrame(streamId: Int, payload: [UInt8], endStream: Bool) -> H2Frame {
+    let flags = if endStream { H2_FLAG_END_STREAM } else { 0 }
+    return H2Frame(
+        frameType: H2_FRAME_DATA,
+        flags: flags,
+        streamId: streamId & 2147483647,
+        payload: payload,
+    )
+}
+
+/// Builds an HTTP/2 PING frame with an 8-byte opaque payload.
+pub func h2PingFrame(_ opaque8: [UInt8], ack: Bool) -> H2Frame {
+    var payload: [UInt8] = []
+    var i = 0
+    while i < 8 {
+        if i < opaque8.count {
+            payload = payload.appending(opaque8[i])
+        } else {
+            payload = payload.appending(UInt8(0))
+        }
+        i += 1
+    }
+    let flags = if ack { H2_FLAG_ACK } else { 0 }
+    return H2Frame(frameType: H2_FRAME_PING, flags: flags, streamId: 0, payload: payload)
+}
+
+/// Builds an HTTP/2 WINDOW_UPDATE frame.
+pub func h2WindowUpdateFrame(streamId: Int, increment: Int) -> H2Frame {
+    let empty: [UInt8] = []
+    let payload = h2AppendBe32(empty, increment & 2147483647)
+    return H2Frame(
+        frameType: H2_FRAME_WINDOW_UPDATE,
+        flags: 0,
+        streamId: streamId & 2147483647,
+        payload: payload,
+    )
+}
+
+/// Builds an HTTP/2 GOAWAY frame.
+pub func h2GoawayFrame(lastStreamId: Int, errorCode: Int, debug: [UInt8]) -> H2Frame {
+    var payload: [UInt8] = []
+    payload = h2AppendBe32(payload, lastStreamId & 2147483647)
+    payload = h2AppendBe32(payload, errorCode)
+    payload = payload.appending(contentsOf: debug)
+    return H2Frame(frameType: H2_FRAME_GOAWAY, flags: 0, streamId: 0, payload: payload)
+}
+
+/// Builds an HTTP/2 RST_STREAM frame.
+pub func h2RstStreamFrame(streamId: Int, errorCode: Int) -> H2Frame {
+    let empty: [UInt8] = []
+    let payload = h2AppendBe32(empty, errorCode)
+    return H2Frame(
+        frameType: H2_FRAME_RST_STREAM,
+        flags: 0,
+        streamId: streamId & 2147483647,
+        payload: payload,
+    )
+}
+
+/// Parses the setting pairs out of an HTTP/2 SETTINGS frame.
+pub func h2ParseSettings(_ f: H2Frame) -> Result<[H2Setting], HttpError> {
+    if f.frameType != H2_FRAME_SETTINGS {
+        return .err(.protocolError("expected HTTP/2 SETTINGS frame"))
+    }
+    if f.streamId != 0 {
+        return .err(.protocolError("HTTP/2 SETTINGS frame must use stream ID 0"))
+    }
+    if (f.flags & H2_FLAG_ACK) != 0 {
+        if !f.payload.isEmpty {
+            return .err(.protocolError("HTTP/2 SETTINGS ACK frame must have empty payload"))
+        }
+        let empty: [H2Setting] = []
+        return .ok(empty)
+    }
+    if (f.payload.count % 6) != 0 {
+        return .err(.protocolError("HTTP/2 SETTINGS payload length must be a multiple of 6"))
+    }
+    var out: [H2Setting] = []
+    var i = 0
+    while i < f.payload.count {
+        let id = h2ReadBe16(f.payload, i)?
+        let val = h2ReadBe32(f.payload, i + 2)?
+        out = out.appending(H2Setting(id: id, value: val))
+        i += 6
+    }
+    return .ok(out)
+}
+
+/// Parses an HTTP/2 GOAWAY frame payload.
+pub func h2ParseGoaway(_ f: H2Frame) -> Result<H2Goaway, HttpError> {
+    if f.frameType != H2_FRAME_GOAWAY {
+        return .err(.protocolError("expected HTTP/2 GOAWAY frame"))
+    }
+    if f.streamId != 0 {
+        return .err(.protocolError("HTTP/2 GOAWAY frame must use stream ID 0"))
+    }
+    if f.payload.count < 8 {
+        return .err(.protocolError("HTTP/2 GOAWAY payload must be at least 8 bytes"))
+    }
+    let lastStreamId = h2ReadBe32(f.payload, 0)? & 2147483647
+    let errorCode = h2ReadBe32(f.payload, 4)?
+    let debug = f.payload.slice(8..<f.payload.count)
+    return .ok(H2Goaway(lastStreamId: lastStreamId, errorCode: errorCode, debug: debug))
+}
+
+/// Parses the 31-bit window size increment from an HTTP/2 WINDOW_UPDATE frame.
+pub func h2ParseWindowUpdate(_ f: H2Frame) -> Result<Int, HttpError> {
+    if f.frameType != H2_FRAME_WINDOW_UPDATE {
+        return .err(.protocolError("expected HTTP/2 WINDOW_UPDATE frame"))
+    }
+    if f.payload.count != 4 {
+        return .err(.protocolError("HTTP/2 WINDOW_UPDATE payload must be 4 bytes"))
+    }
+    let inc = h2ReadBe32(f.payload, 0)? & 2147483647
+    if inc == 0 {
+        return .err(.protocolError("HTTP/2 WINDOW_UPDATE increment must be non-zero"))
+    }
+    return .ok(inc)
+}
+
+/// Parses the 8-byte opaque payload from an HTTP/2 PING frame.
+pub func h2ParsePing(_ f: H2Frame) -> Result<[UInt8], HttpError> {
+    if f.frameType != H2_FRAME_PING {
+        return .err(.protocolError("expected HTTP/2 PING frame"))
+    }
+    if f.streamId != 0 {
+        return .err(.protocolError("HTTP/2 PING frame must use stream ID 0"))
+    }
+    if f.payload.count != 8 {
+        return .err(.protocolError("HTTP/2 PING payload must be 8 bytes"))
+    }
+    return .ok(f.payload)
+}
+
+/// Parses the 32-bit error code from an HTTP/2 RST_STREAM frame.
+pub func h2ParseRstStream(_ f: H2Frame) -> Result<Int, HttpError> {
+    if f.frameType != H2_FRAME_RST_STREAM {
+        return .err(.protocolError("expected HTTP/2 RST_STREAM frame"))
+    }
+    if f.streamId == 0 {
+        return .err(.protocolError("HTTP/2 RST_STREAM frame must not use stream ID 0"))
+    }
+    if f.payload.count != 4 {
+        return .err(.protocolError("HTTP/2 RST_STREAM payload must be 4 bytes"))
+    }
+    return .ok(h2ReadBe32(f.payload, 0)?)
+}
+
+/// HTTP/2 DATA carries part of a stream’s body.
+pub let H2_FRAME_DATA: Int = 0
+
+/// HTTP/2 HEADERS begins a header block on a stream.
+pub let H2_FRAME_HEADERS: Int = 1
+
+/// HTTP/2 PRIORITY carries stream dependency and weight information.
+pub let H2_FRAME_PRIORITY: Int = 2
+
+/// HTTP/2 RST_STREAM ends a single stream with an error code.
+pub let H2_FRAME_RST_STREAM: Int = 3
+
+/// HTTP/2 SETTINGS carries connection parameters or acknowledges them.
+pub let H2_FRAME_SETTINGS: Int = 4
+
+/// HTTP/2 PUSH_PROMISE announces a stream the server intends to open.
+pub let H2_FRAME_PUSH_PROMISE: Int = 5
+
+/// HTTP/2 PING carries eight bytes that the peer echoes in its reply.
+pub let H2_FRAME_PING: Int = 6
+
+/// HTTP/2 GOAWAY identifies the last stream the peer might have processed.
+pub let H2_FRAME_GOAWAY: Int = 7
+
+/// HTTP/2 WINDOW_UPDATE adds flow-control credit for a stream or connection.
+pub let H2_FRAME_WINDOW_UPDATE: Int = 8
+
+/// HTTP/2 CONTINUATION carries the next fragment of a header block.
+pub let H2_FRAME_CONTINUATION: Int = 9
+
+/// On DATA or HEADERS, this flag marks the sender’s last frame for the stream’s
+/// message.
+pub let H2_FLAG_END_STREAM: Int = 0x1
+
+/// On SETTINGS or PING, this flag marks an acknowledgment. It shares the bit used for
+/// END_STREAM on other frames.
+pub let H2_FLAG_ACK: Int = 0x1
+
+/// This frame contains the final fragment of the header block.
+pub let H2_FLAG_END_HEADERS: Int = 0x4
+
+/// The first payload byte specifies a padding length.
+pub let H2_FLAG_PADDED: Int = 0x8
+
+/// A HEADERS frame includes priority information before its header block.
+pub let H2_FLAG_PRIORITY: Int = 0x20
+
+// Private helpers
+
+func h2AppendBe16(_ out: [UInt8], _ v: Int) -> [UInt8] {
+    endian.appendU16(UInt16(v), to: out, order: .big)
+}
+
+func h2AppendBe24(_ out: [UInt8], _ v: Int) -> [UInt8] {
+    var res = out
+    res = res.appending(UInt8((v >> 16) & 255))
+    res = res.appending(UInt8((v >> 8) & 255))
+    res = res.appending(UInt8(v & 255))
+    return res
+}
+
+func h2AppendBe32(_ out: [UInt8], _ v: Int) -> [UInt8] {
+    endian.appendU32(UInt32(v), to: out, order: .big)
+}
+
+func h2ReadBe16(_ bytes: [UInt8], _ offset: Int) -> Result<Int, HttpError> {
+    guard let value = endian.readU16(bytes, at: offset, order: .big) else {
+        return .err(.protocolError("truncated 16-bit HTTP/2 field"))
+    }
+    return .ok(Int(value))
+}
+
+func h2ReadBe24(_ bytes: [UInt8], _ offset: Int) -> Int {
+    return (Int(bytes[offset]) << 16) | (Int(bytes[offset + 1]) << 8) | Int(bytes[offset + 2])
+}
+
+func h2ReadBe32(_ bytes: [UInt8], _ offset: Int) -> Result<Int, HttpError> {
+    guard let value = endian.readU32(bytes, at: offset, order: .big) else {
+        return .err(.protocolError("truncated 32-bit HTTP/2 field"))
+    }
+    return .ok(Int(value))
+}

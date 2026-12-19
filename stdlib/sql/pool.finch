@@ -1,0 +1,114 @@
+// Borrow a connection for the duration of a closure. The pool limits concurrent
+// checkouts and tracks connections it has to evict.
+
+/// `Send` green-thread connection pool: a `Semaphore` bounds concurrent checkouts,
+/// idle connections live in a `Mutex`, and broken connections are evicted.
+pub class SqlPool<C: Send> {
+    pub let maxConnections: Int
+    let gate: Semaphore
+    let idle: Mutex<[C]>
+    let opened: Atomic<Int>
+    let evicted: Atomic<Int>
+    let inUse: Atomic<Int>
+    let peakInUse: Mutex<Int>
+    let closedFlag: Atomic<Int>
+}
+
+/// Creates an empty pool allowing at most `maxConnections` (minimum 1) concurrent checkouts.
+pub func makeSqlPool<C: Send>(maxConnections: Int) -> SqlPool<C> {
+    let cap = if maxConnections < 1 { 1 } else { maxConnections }
+    let empty: [C] = []
+    return SqlPool(
+        maxConnections: cap,
+        gate: Semaphore(cap),
+        idle: Mutex(empty),
+        opened: Atomic(0),
+        evicted: Atomic(0),
+        inUse: Atomic(0),
+        peakInUse: Mutex(0),
+        closedFlag: Atomic(0)
+    )
+}
+
+/// Checks out a connection (reusing an idle one or calling `open`), runs `body`, and
+/// returns the connection to the idle list unless `body` failed with a broken-connection
+/// error, in which case `discard` closes it.
+pub func poolWithConnection<C: Send, T>(
+    _ pool: SqlPool<C>,
+    open: () -> Result<C, SqlError>,
+    discard: (C) -> Void,
+    body: (C) -> Result<T, SqlError>
+) -> Result<T, SqlError> {
+    if pool.closedFlag.read() > 0 {
+        return .err(.closed)
+    }
+    return pool.gate.withPermit {
+        let taken: C? = pool.idle.withLock { items in
+            if items.isEmpty {
+                let none: C? = nil
+                return (items, none)
+            }
+            return (items.removingFirst(), items.first)
+        }
+        var picked: C? = taken
+        if taken.isNone {
+            let fresh = open()?
+            _ = pool.opened.add(1)
+            picked = .some(fresh)
+        }
+        guard let conn = picked else {
+            return .err(.closed)
+        }
+        let now = pool.inUse.add(1)
+        _ = pool.peakInUse.update { prev in if now > prev { now } else { prev } }
+        let result = scoped {
+            body(conn)
+        } onExit: {
+            _ = pool.inUse.add(-1)
+        }
+        var broken = false
+        match result {
+            case let .err(e) => {
+                broken = isConnectionBroken(e)
+            }
+            case .ok(_) => {}
+        }
+        if broken || pool.closedFlag.read() > 0 {
+            _ = pool.evicted.add(1)
+            discard(conn)
+        } else {
+            _ = pool.idle.update { items in items.appending(conn) }
+        }
+        return result
+    }
+}
+
+/// Number of idle connections currently cached.
+pub func poolIdleCount<C: Send>(_ pool: SqlPool<C>) -> Int {
+    pool.idle.read().count
+}
+
+/// Total connections opened over the pool's lifetime.
+pub func poolOpenedCount<C: Send>(_ pool: SqlPool<C>) -> Int {
+    pool.opened.read()
+}
+
+/// Total connections evicted after broken-connection errors.
+pub func poolEvictedCount<C: Send>(_ pool: SqlPool<C>) -> Int {
+    pool.evicted.read()
+}
+
+/// Highest number of simultaneous checkouts observed.
+pub func poolPeakInUse<C: Send>(_ pool: SqlPool<C>) -> Int {
+    pool.peakInUse.read()
+}
+
+/// Closes the pool: new checkouts fail with `.closed` and idle connections are discarded.
+pub func poolClose<C: Send>(_ pool: SqlPool<C>, discard: (C) -> Void) {
+    _ = pool.closedFlag.add(1)
+    let empty: [C] = []
+    let drained: [C] = pool.idle.withLock { items in (empty, items) }
+    for c in drained {
+        discard(c)
+    }
+}

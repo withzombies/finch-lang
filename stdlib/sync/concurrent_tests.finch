@@ -1,0 +1,269 @@
+// Token buckets, queues and concurrent collections.
+
+@Test
+func syncOnceFlagSingleWinnerUnderContention() {
+    let flag = OnceFlag.create()
+    #expect(!flag.isSet())
+
+    let winners = Atomic(0)
+    let runs = Atomic(0)
+    withScope { scope in
+        var i = 0
+        while i < 16 {
+            scope.spawn {
+                if flag.callOnce({ _ = runs.add(1) }) {
+                    _ = winners.add(1)
+                }
+            }
+            i += 1
+        }
+    }
+    #expect(flag.isSet())
+    #expect(winners.read() == 1)
+    #expect(runs.read() == 1)
+}
+
+@Test
+func syncTokenBucketAcquireExhaustAndRefill() {
+    let bucket = TokenBucket.create(capacity: 5, initial: 3)
+    #expect(bucket.capacity() == 5)
+    #expect(bucket.available() == 3)
+
+    #expect(bucket.tryAcquire(2))
+    #expect(bucket.available() == 1)
+    #expect(!bucket.tryAcquire(2))
+    #expect(bucket.available() == 1)
+
+    #expect(bucket.refill(10) == 5)
+    #expect(bucket.available() == 5)
+    #expect(bucket.tryAcquire(5))
+    #expect(bucket.available() == 0)
+}
+
+@Test
+func syncTokenBucketConcurrentAdmissionControl() {
+    let bucket = TokenBucket.create(capacity: 6, initial: 6)
+    let granted = Atomic(0)
+    withScope { scope in
+        var i = 0
+        while i < 20 {
+            scope.spawn {
+                if bucket.tryAcquire(1) {
+                    _ = granted.add(1)
+                }
+            }
+            i += 1
+        }
+    }
+    #expect(granted.read() == 6)
+    #expect(bucket.available() == 0)
+}
+
+@Test
+func syncBoundedQueueFifoCapacityAndConcurrency() {
+    let q: BoundedQueue<Int> = makeBoundedQueue(capacity: 3)
+    #expect(q.capacity() == 3 && q.isEmpty() && !q.isFull())
+    #expect(boundedQueueTryPop(q).isNone)
+
+    #expect(boundedQueueTryPush(q, 10))
+    #expect(boundedQueueTryPush(q, 20))
+    #expect(boundedQueueTryPush(q, 30))
+    #expect(q.isFull() && q.count() == 3)
+    #expect(!boundedQueueTryPush(q, 40))
+
+    let snap = boundedQueueSnapshot(q)
+    #expect(snap.count == 3 && snap[0] == 10 && snap[2] == 30)
+
+    #expect(boundedQueueTryPop(q).unwrapOr(0) == 10)
+    #expect(boundedQueueTryPop(q).unwrapOr(0) == 20)
+    #expect(boundedQueueTryPop(q).unwrapOr(0) == 30)
+    #expect(q.isEmpty())
+
+    let concurrent: BoundedQueue<Int> = makeBoundedQueue(capacity: 24)
+    withScope { scope in
+        var i = 0
+        while i < 24 {
+            let v = i + 1
+            scope.spawn {
+                let ok = boundedQueueTryPush(concurrent, v)
+                #expect(ok)
+            }
+            i += 1
+        }
+    }
+    #expect(concurrent.count() == 24)
+    var sum = 0
+    while let item = boundedQueueTryPop(concurrent) {
+        sum += item
+    }
+    #expect(sum == 300)
+}
+
+@Test
+func syncActorCellLifecycleAndPostScopeClosed() {
+    var escaped: ActorCell<Int>? = nil
+    let boot: Result<Void, StartupError<Never>> = withScope { scope in
+        let cell = startActorCell(in: scope, initial: 10)?
+        escaped = .some(cell)
+        #expect(actorCellGet(cell).unwrapOr(0) == 10)
+
+        let prev = actorCellReplace(cell, with: 42)
+        #expect(prev.unwrapOr(0) == 10)
+        #expect(actorCellGet(cell).unwrapOr(0) == 42)
+        return .ok(())
+    }
+    #expect(boot.isOk)
+
+    if let cell = escaped {
+        let after = actorCellGet(cell)
+        let isClosed = match after {
+            case .ok(_) => false
+            case .err(.closed) => true
+            case .err(_) => false
+        }
+        #expect(isClosed)
+    }
+}
+
+@Test
+func syncShardMaskHandlesNegativeAndMinInt() {
+    let minInt = -9223372036854775807 - 1
+    let maxInt = 9223372036854775807
+    #expect(shardMask(0) == 0)
+    #expect(shardMask(1) == 1)
+    #expect(shardMask(31) == 31)
+    #expect(shardMask(32) == 0)
+    #expect(shardMask(35) == 3)
+    #expect(shardMask(-1) == 31)
+    #expect(shardMask(-32) == 0)
+    #expect(shardMask(-33) == 31)
+    #expect(shardMask(minInt) == 0)
+    #expect(shardMask(maxInt) == 31)
+    #expect(shardIndexFor("hello") >= 0 && shardIndexFor("hello") < 32)
+}
+
+@Test
+func syncConcurrentSetCrudAndSnapshots() {
+    let set: ConcurrentSet<String> = ConcurrentSet.new()
+    #expect(set.isEmpty() && set.count() == 0)
+    #expect(!set.contains("a"))
+    #expect(!set.remove("a"))
+
+    #expect(set.insert("a"))
+    #expect(!set.insert("a"))
+    let batch: [String] = ["a", "b", "c", "b"]
+    #expect(set.insertAll(batch) == 2)
+    #expect(set.count() == 3 && !set.isEmpty())
+    #expect(set.contains("b"))
+
+    let arr: [String] = set.toArray()
+    #expect(arr.count == 3)
+    let snap: Set<String> = set.toSet()
+    #expect(snap.count == 3 && snap.contains("a") && snap.contains("c"))
+
+    #expect(set.remove("b"))
+    #expect(!set.remove("b"))
+    #expect(set.count() == 2)
+
+    set.clear()
+    #expect(set.isEmpty() && set.count() == 0)
+
+    let seeded: ConcurrentSet<Int> = concurrentSetFrom([10, 20, 10, 30])
+    #expect(seeded.count() == 3 && seeded.contains(20))
+}
+
+@Test
+func syncConcurrentSet32GreenThreadsExactOnceInsert() {
+    let seen: ConcurrentSet<Int> = makeConcurrentSet()
+    let winners = Atomic(0)
+    withScope { scope in
+        var t = 0
+        while t < 32 {
+            let tid = t
+            scope.spawn { insertWorkerKeys(seen, winners, tid) }
+            t += 1
+        }
+    }
+    let expected = 16 + 32 * 4
+    #expect(winners.read() == expected)
+    #expect(seen.count() == expected)
+}
+
+@Test
+func syncConcurrentMapCrudAndAtomicOps() {
+    let map: ConcurrentMap<String, Int> = ConcurrentMap.new()
+    #expect(map.isEmpty() && map.count() == 0)
+    #expect(!map.containsKey("a"))
+    let missing: Int? = map.get("a")
+    #expect(missing.isNone)
+
+    let prevNone: Int? = map.set("a", 10)
+    #expect(prevNone.isNone)
+    let prevTen: Int? = map.set("a", 20)
+    #expect(prevTen.unwrapOr(0) == 10)
+    #expect(map.containsKey("a"))
+
+    #expect(!map.insertIfAbsent("a", 99))
+    #expect(map.insertIfAbsent("b", 30))
+    let gotA: Int? = map.get("a")
+    #expect(gotA.unwrapOr(0) == 20)
+
+    let factoryCalls = Atomic(0)
+    let existingA: Int = map.getOrInsert("a", default: {
+        _ = factoryCalls.add(1)
+        return 77
+    })
+    #expect(existingA == 20)
+    #expect(factoryCalls.read() == 0)
+
+    let createdC: Int = map.getOrInsert("c", default: {
+        _ = factoryCalls.add(1)
+        return 40
+    })
+    #expect(createdC == 40)
+    #expect(factoryCalls.read() == 1)
+
+    let upA: Int = map.upsert("a", default: { 1 }, update: { (v: Int) in v + 5 })
+    let upD: Int = map.upsert("d", default: { 50 }, update: { (v: Int) in v + 5 })
+    #expect(upA == 25 && upD == 50)
+
+    let ks: [String] = map.keys()
+    let vs: [Int] = map.values()
+    let snap: [String: Int] = map.snapshot()
+    #expect(ks.count == 4 && vs.count == 4 && snap.count == 4)
+
+    let removedB: Int? = map.remove("b")
+    #expect(removedB.unwrapOr(0) == 30)
+    let removedAgain: Int? = map.remove("b")
+    #expect(removedAgain.isNone)
+    #expect(map.count() == 3)
+
+    map.clear()
+    #expect(map.isEmpty() && map.count() == 0)
+
+    let seeded: ConcurrentMap<String, Int> = concurrentMapFrom([("x", 1), ("y", 2), ("x", 9)])
+    #expect(seeded.count() == 2)
+    let seededX: Int? = seeded.get("x")
+    #expect(seededX.unwrapOr(0) == 9)
+}
+
+@Test
+func syncConcurrentMap32GreenThreadsUpsertAndInsertIfAbsent() {
+    let map: ConcurrentMap<Int, Int> = makeConcurrentMap()
+    let claims = Atomic(0)
+    withScope { scope in
+        var t = 0
+        while t < 32 {
+            scope.spawn { updateWorkerMap(map, claims) }
+            t += 1
+        }
+    }
+    #expect(claims.read() == 8)
+    #expect(map.count() == 12)
+    var c = 0
+    while c < 4 {
+        let total: Int? = map.get(c)
+        #expect(total.unwrapOr(0) == 32)
+        c += 1
+    }
+}

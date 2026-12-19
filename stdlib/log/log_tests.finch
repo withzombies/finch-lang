@@ -1,0 +1,255 @@
+// Formatting and logger configuration.
+
+@Test
+func logLevelOrderingAndRanks() {
+    #expect(Level.trace.rank() == 0)
+    #expect(Level.debug.rank() == 1)
+    #expect(Level.info.rank() == 2)
+    #expect(Level.warn.rank() == 3)
+    #expect(Level.error.rank() == 4)
+
+    let ordered = [Level.error, Level.trace, Level.warn, Level.info, Level.debug].sorted(by: { a, b in
+        a.rank() < b.rank()
+    })
+    #expect(ordered == [Level.trace, Level.debug, Level.info, Level.warn, Level.error])
+
+    let traceLtDebug = match Level.trace.compare(to: .debug) {
+        case .less => true
+        case .equal => false
+        case .greater => false
+    }
+    let infoEqInfo = match Level.info.compare(to: .info) {
+        case .less => false
+        case .equal => true
+        case .greater => false
+    }
+    let errGtWarn = match Level.error.compare(to: .warn) {
+        case .less => false
+        case .equal => false
+        case .greater => true
+    }
+    #expect(traceLtDebug && infoEqInfo && errGtWarn)
+    #expect(Level.error.isAtLeast(.warn))
+    #expect(!Level.debug.isAtLeast(.info))
+}
+
+@Test
+func logLevelShortNamesDisplayHashableAndParse() {
+    #expect(Level.trace.shortName() == "TRACE")
+    #expect(Level.debug.shortName() == "DEBUG")
+    #expect(Level.info.description() == "INFO")
+    #expect(Level.warn.description() == "WARN")
+    #expect(Level.error.description() == "ERROR")
+
+    #expect(Level.parse("trace") == .some(.trace))
+    #expect(Level.parse("  DEBUG ") == .some(.debug))
+    #expect(Level.parse("Info") == .some(.info))
+    #expect(Level.parse("warning") == .some(.warn))
+    #expect(Level.parse("ERR") == .some(.error))
+    #expect(Level.parse("fatal") == nil)
+
+    // Verify Hashable conformance via rank/name set deduplication and generic Hashable helper.
+    let set = Set.from([Level.info.shortName(), Level.info.shortName(), Level.error.shortName()])
+    #expect(set.count == 2)
+    #expect(set.contains("ERROR"))
+    #expect(Level.info == Level.info)
+    #expect(Level.info != Level.error)
+}
+
+@Test
+func logAttrConstructorsAndDisplay() {
+    let a1 = Attr.str("host", "localhost")
+    let a2 = Attr.int("port", 8080)
+    let a3 = Attr.float("ratio", 0.75)
+    let a4 = Attr.bool("tls", true)
+    let a5 = Attr.null("err")
+    let a6 = Attr.list("tags", [.text("web"), .int(2), .flag(false), .nullValue])
+
+    #expect(a1.description() == "host=localhost")
+    #expect(a2.description() == "port=8080")
+    #expect(a3.description() == "ratio=0.75")
+    #expect(a4.description() == "tls=true")
+    #expect(a5.description() == "err=null")
+    #expect(a6.description() == "tags=[web,2,false,null]")
+}
+
+@Test
+func logAttrTextQuotingForSpacesAndSpecialChars() {
+    let spaced = Attr.str("msg", "hello world")
+    let empty = Attr.str("empty", "")
+    let quoted = Attr.str("raw", "a=\"b\"")
+    #expect(spaced.description() == "msg=\"hello world\"")
+    #expect(empty.description() == "empty=\"\"")
+    #expect(quoted.description() == "raw=\"a=\\\"b\\\"\"")
+}
+
+@Test
+func logTextFormatterCompactAndDetailed() {
+    let rec = LogRecord(
+        level: .info,
+        target: "http.server",
+        message: "listening",
+        attrs: [Attr.int("port", 8080), Attr.bool("tls", true)],
+        sequence: 7,
+        elapsedMicros: 120
+    )
+    let compact = TextFormatter.compact().format(rec)
+    #expect(compact == "INFO [http.server] listening port=8080 tls=true")
+
+    let detailed = TextFormatter.detailed().format(rec)
+    #expect(detailed == "#7 +120us INFO [http.server] listening port=8080 tls=true")
+
+    let emptyAttrs: [Attr] = []
+    let plain = LogRecord(
+        level: .warn,
+        target: "auth",
+        message: "retrying",
+        attrs: emptyAttrs,
+        sequence: 8,
+        elapsedMicros: 200
+    )
+    #expect(TextFormatter.compact().format(plain) == "WARN [auth] retrying")
+}
+
+@Test
+func logJsonFormatterBasicStructuredOutput() {
+    let rec = LogRecord(
+        level: .info,
+        target: "http.server",
+        message: "listening",
+        attrs: [
+            Attr.int("port", 8080),
+            Attr.bool("tls", true),
+            Attr.str("env", "prod"),
+            Attr.null("proxy"),
+            Attr.list("ports", [.int(80), .int(443)]),
+        ],
+        sequence: 3,
+        elapsedMicros: 55
+    )
+    let line = JsonLogFormatter.compact().format(rec)
+    #expect(
+        line
+            == "{\"level\":\"INFO\",\"target\":\"http.server\",\"msg\":\"listening\",\"attrs\":{\"port\":8080,\"tls\":true,\"env\":\"prod\",\"proxy\":null,\"ports\":[80,443]}}"
+    )
+
+    let detailed = JsonLogFormatter.detailed().format(rec)
+    #expect(detailed.contains("\"seq\":3"))
+    #expect(detailed.contains("\"elapsed_us\":55"))
+}
+
+@Test
+func logJsonFormatterRfc8259EscapingAndUtf8() {
+    let tricky = "quote=\"hi\" slash=\\ nl=\n cr=\r tab=\t ctrl=\u{0001} bs=\u{0008} ff=\u{000C} emoji=🚀 café"
+    let escaped = escapeJsonString(tricky)
+    #expect(escaped.contains("\\\"hi\\\""))
+    #expect(escaped.contains("slash=\\\\"))
+    #expect(escaped.contains("nl=\\n"))
+    #expect(escaped.contains("cr=\\r"))
+    #expect(escaped.contains("tab=\\t"))
+    #expect(escaped.contains("ctrl=\\u0001"))
+    #expect(escaped.contains("bs=\\b"))
+    #expect(escaped.contains("ff=\\f"))
+    #expect(escaped.contains("emoji=🚀"))
+    #expect(escaped.contains("café"))
+
+    let rec = LogRecord(
+        level: .error,
+        target: "parser\\json",
+        message: "bad \"input\"\nline2",
+        attrs: [Attr.str("k\t1", "v\r\n")],
+        sequence: 1,
+        elapsedMicros: 1
+    )
+    let jsonLine = JsonLogFormatter.compact().format(rec)
+    #expect(jsonLine.contains("\"target\":\"parser\\\\json\""))
+    #expect(jsonLine.contains("\"msg\":\"bad \\\"input\\\"\\nline2\""))
+    #expect(jsonLine.contains("\"k\\t1\":\"v\\r\\n\""))
+}
+
+@Test
+func logMemorySinkRecordsCountClearAndContains() {
+    let sink = MemorySink.create()
+    let logger = makeLogger(sink: sink, target: "app", minLevel: .trace)
+
+    #expect(sink.count() == 0)
+    #expect(!sink.containsMessage("boot"))
+
+    logger.info("boot complete")
+    logger.warn("slow query", attrs: [Attr.int("ms", 420)])
+
+    #expect(sink.count() == 2)
+    #expect(sink.containsMessage("boot"))
+    #expect(sink.containsMessage("slow query"))
+    #expect(!sink.containsMessage("missing"))
+
+    let lines = sink.formatAll(using: TextFormatter.compact())
+    #expect(lines.count == 2)
+    #expect(lines[0] == "INFO [app] boot complete")
+    #expect(lines[1] == "WARN [app] slow query ms=420")
+
+    sink.clear()
+    #expect(sink.count() == 0)
+}
+
+@Test
+func logLoggerMinLevelFilteringAllLevels() {
+    let sink = MemorySink.create()
+    let logger = makeLogger(sink: sink, target: "svc", minLevel: .warn)
+
+    logger.trace("t")
+    logger.debug("d")
+    logger.info("i")
+    logger.warn("w")
+    logger.error("e")
+
+    let recs = sink.records()
+    #expect(recs.count == 2)
+    #expect(recs[0].level == .warn && recs[0].message == "w")
+    #expect(recs[1].level == .error && recs[1].message == "e")
+}
+
+@Test
+func logLoggerAllConvenienceMethodsWithAttrs() {
+    let sink = MemorySink.create()
+    let logger = makeLogger(sink: sink, target: "all", minLevel: .trace)
+
+    logger.trace("m0", attrs: [Attr.int("i", 0)])
+    logger.debug("m1", attrs: [Attr.int("i", 1)])
+    logger.info("m2", attrs: [Attr.int("i", 2)])
+    logger.warn("m3", attrs: [Attr.int("i", 3)])
+    logger.error("m4", attrs: [Attr.int("i", 4)])
+
+    let recs = sink.records()
+    #expect(recs.count == 5)
+    #expect(recs[0].level == .trace && recs[0].attrs[0] == Attr.int("i", 0))
+    #expect(recs[4].level == .error && recs[4].attrs[0] == Attr.int("i", 4))
+}
+
+@Test
+func logLoggerImmutableValueBuildersAndContextualInheritance() {
+    let sink = MemorySink.create()
+    let l0 = makeLogger(sink: sink, target: "api", minLevel: .info)
+    let root: Logger<MemorySink> = l0.with(attrs: [Attr.str("service", "billing")])
+    let r1: Logger<MemorySink> = root.withTarget("api.charge")
+    let r2: Logger<MemorySink> = r1.with(attrs: [Attr.str("req_id", "r-42")])
+    let reqLogger: Logger<MemorySink> = r2.withMinLevel(.debug)
+
+    // Parent remains completely unaffected by child builder calls!
+    root.debug("ignored on parent")
+    root.info("parent event")
+    reqLogger.debug("child debug", attrs: [Attr.int("cents", 999)])
+
+    let recs = sink.records()
+    #expect(recs.count == 2)
+
+    #expect(recs[0].target == "api")
+    #expect(recs[0].attrs == [Attr.str("service", "billing")])
+
+    #expect(recs[1].target == "api.charge")
+    #expect(recs[1].level == .debug)
+    #expect(
+        recs[1].attrs
+            == [Attr.str("service", "billing"), Attr.str("req_id", "r-42"), Attr.int("cents", 999)]
+    )
+}

@@ -1,0 +1,455 @@
+// Both client and server use the same buffered reader. Bytes read past a header
+// boundary belong to the body or the next message.
+
+class HttpBufReader {
+    let readFn: (Int) -> Result<[UInt8], IOError>
+    var buf: [UInt8]
+    var eof: Bool
+    var headerBytesLeft: Int = 65536
+    var maxBodyBytes: Int = 16777216
+}
+
+impl HttpBufReader {
+    static func create(_ readFn: (Int) -> Result<[UInt8], IOError>) -> HttpBufReader {
+        let empty: [UInt8] = []
+        return HttpBufReader(readFn: readFn, buf: empty, eof: false)
+    }
+
+    func fillMore(maxBytes: Int = 16384) -> Result<Bool, HttpError> {
+        if self.eof {
+            return .ok(false)
+        }
+        let rf = self.readFn
+        match rf(maxBytes) {
+            case let .ok(chunk) => {
+                if chunk.isEmpty {
+                    self.eof = true
+                    return .ok(false)
+                }
+                self.buf = self.buf.appending(contentsOf: chunk)
+                return .ok(true)
+            }
+            case let .err(e) => {
+                return .err(.transport(io.errorMessage(e)))
+            }
+        }
+    }
+
+    func readHeaderLine() -> Result<String, HttpError> {
+        let line = self.readLine(limit: self.headerBytesLeft)?
+        self.headerBytesLeft -= line.utf8.count + 2
+        return .ok(line)
+    }
+
+    func readLine(limit: Int = 65536) -> Result<String, HttpError> {
+        var scanFrom = 0
+        while true {
+            var i = scanFrom
+            while i < self.buf.count && i < limit {
+                if self.buf[i] == UInt8(10) {
+                    if i == 0 || self.buf[i - 1] != UInt8(13) {
+                        return .err(.protocolError("missing CRLF in HTTP line"))
+                    }
+                    let lineBytes = self.buf.slice(0..<(i - 1))
+                    self.buf = self.buf.slice((i + 1)..<self.buf.count)
+                    guard let text = String.fromUtf8(lineBytes) else {
+                        return .err(.protocolError("invalid UTF-8 in HTTP line"))
+                    }
+                    return .ok(text)
+                }
+                i += 1
+            }
+            if self.buf.count >= limit { return .err(.protocolError("header limit exceeded")) }
+            scanFrom = self.buf.count
+            let left = limit - scanFrom
+            let got = self.fillMore(maxBytes: if left < 16384 { left } else { 16384 })?
+            if !got { return .err(.protocolError("unexpected EOF reading HTTP line")) }
+        }
+        return .err(.protocolError("unexpected HTTP line"))
+    }
+
+    func readExact(_ count: Int) -> Result<[UInt8], HttpError> {
+        if count <= 0 {
+            let empty: [UInt8] = []
+            return .ok(empty)
+        }
+        while self.buf.count < count {
+            let got = self.fillMore()?
+            if !got {
+                return .err(.protocolError("unexpected EOF reading \(count) HTTP body bytes"))
+            }
+        }
+        let out = self.buf.slice(0..<count)
+        self.buf = self.buf.slice(count..<self.buf.count)
+        return .ok(out)
+    }
+
+    // One bounded fill at most. Return a short read immediately, even
+    // when a much larger Content-Length or chunk was announced.
+    func readSome(_ maximum: Int) -> Result<[UInt8], HttpError> {
+        let size = if maximum > 16384 { 16384 } else { maximum }
+        if self.buf.isEmpty {
+            _ = self.fillMore(maxBytes: size)?
+        }
+        let n = if self.buf.count > size { size } else { self.buf.count }
+        let out = self.buf.slice(0..<n)
+        self.buf = self.buf.slice(n..<self.buf.count)
+        return .ok(out)
+    }
+}
+
+// Resolve framing once, before allocating or reading a payload. Reject
+// ambiguous lengths and transfer codings unsupported by this HTTP/1 parser.
+func http1Framing(_ headers: Headers) -> Result<(Bool, Int?), HttpError> {
+    let transfers = headers.getAll("transfer-encoding")
+    let lengths = headers.getAll("content-length")
+    if !transfers.isEmpty {
+        if !lengths.isEmpty || transfers.count != 1 || transfers[0].lowercased() != "chunked" {
+            return .err(.protocolError("invalid transfer encoding or conflicting content length"))
+        }
+        return .ok((true, nil))
+    }
+    if lengths.isEmpty { return .ok((false, nil)) }
+    if lengths.count != 1 { return .err(.protocolError("duplicate content length")) }
+    guard let value = httpParseNonNegInt(lengths[0]) else {
+        return .err(.protocolError("invalid content length"))
+    }
+    return .ok((false, .some(value)))
+}
+
+func http1ReadHeaders(_ reader: HttpBufReader) -> Result<Headers, HttpError> {
+    var fields: [HeaderField] = []
+    var count = 0
+    while true {
+        let line = reader.readHeaderLine()?
+        if line.isEmpty {
+            break
+        }
+        count += 1
+        if count > 512 {
+            return .err(.protocolError("too many HTTP headers"))
+        }
+        guard let colon = line.byteOffset(of: ":") else {
+            return .err(.protocolError("malformed HTTP header line '\(line)'"))
+        }
+        let name = line.slice(utf8: 0..<colon) ?? ""
+        let val = (line.slice(utf8: (colon + 1)..<line.utf8.count) ?? "").trimmed()
+        if !httpFieldName(name) { return .err(.protocolError("invalid HTTP header name")) }
+        for byte in val.utf8 {
+            if (byte < 32 && byte != 9) || byte == 127 {
+                return .err(.protocolError("invalid HTTP header value"))
+            }
+        }
+        fields = fields.appending(HeaderField(name: name, value: val))
+    }
+    return .ok(Headers(entries: fields))
+}
+
+// The same parser frames buffered messages, streaming downloads and
+// bounded server requests. -1 means a response delimited by socket EOF.
+class HttpBodyState {
+    let reader: HttpBufReader
+    let chunked: Bool
+    var remaining: Int
+    var limit: Int
+    var needsSeparator: Bool = false
+    var done: Bool = false
+    var failure: HttpError? = nil
+}
+
+impl HttpBodyState {
+    func advanceChunk() -> Result<Void, HttpError> {
+        if self.needsSeparator {
+            if !(self.reader.readLine(limit: 2)?).isEmpty {
+                return .err(.protocolError("missing CRLF after HTTP chunk payload"))
+            }
+            self.needsSeparator = false
+        }
+        let line = self.reader.readLine(limit: 4096)?
+        let hex = match line.byteOffset(of: ";") {
+            case let .some(index) => (line.slice(utf8: 0..<index) ?? "").trimmed()
+            case nil => line.trimmed()
+        }
+        guard let count = httpParseHexInt(hex) else {
+            return .err(.protocolError("invalid HTTP chunk size"))
+        }
+        if count == 0 {
+            _ = http1ReadHeaders(self.reader)?
+            self.done = true
+        } else {
+            if count > self.limit { return .err(.protocolError("body limit exceeded")) }
+            self.remaining = count
+        }
+        return .ok(())
+    }
+
+    func pull(_ maxBytes: Int) -> Result<[UInt8], HttpError> {
+        if self.done { return .ok([]) }
+        if self.chunked && self.remaining == 0 { self.advanceChunk()? }
+        if self.done || self.remaining == 0 { return .ok([]) }
+        let size = if self.remaining > 0 && self.remaining < maxBytes {
+            self.remaining
+        } else {
+            maxBytes
+        }
+        let data = self.reader.readSome(size)?
+        if data.isEmpty {
+            if self.remaining > 0 { return .err(.protocolError("unexpected EOF in HTTP body")) }
+            self.done = true
+        } else if self.remaining > 0 {
+            self.remaining -= data.count
+            self.limit -= data.count
+            self.needsSeparator = self.chunked && self.remaining == 0
+        }
+        return .ok(data)
+    }
+
+    func collectBytes() -> Result<[UInt8], HttpError> {
+        var body: [UInt8] = []
+        while true {
+            let next = self.pull(16384)?
+            if next.isEmpty { break }
+            body = body.appending(contentsOf: next)
+        }
+        return .ok(body)
+    }
+}
+
+impl io.ByteReader for HttpBodyState {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        if let error = self.failure { return .err(.other(error.description())) }
+        let next = self.pull(maxBytes)
+        if case let .err(error) = next { self.failure = .some(error) }
+        return next.mapError { error in IOError.other(error.description()) }
+    }
+}
+
+func http1ReadHead(_ reader: HttpBufReader) -> Result<ResponseHead, HttpError> {
+    while true {
+        let line = reader.readHeaderLine()?
+        let parts = line.split(separator: " ")
+        if parts.count < 2 || (parts[0] != "HTTP/1.1" && parts[0] != "HTTP/1.0") {
+            return .err(.protocolError("malformed HTTP/1.1 status line"))
+        }
+        guard let status = httpParseNonNegInt(parts[1]) else {
+            return .err(.protocolError("invalid HTTP status code"))
+        }
+        if status < 100 || status > 599 || parts[1].utf8.count != 3 || status == 101 {
+            return .err(.protocolError("invalid or unsupported HTTP status"))
+        }
+        let headers = http1ReadHeaders(reader)?
+        if status >= 200 { return .ok(ResponseHead(status: status, version: .http1_1, headers: headers)) }
+    }
+    return .err(.protocolError("missing final HTTP response"))
+}
+
+func http1Body(_ reader: HttpBufReader, _ head: ResponseHead, isHead: Bool) -> Result<HttpBodyState, HttpError> {
+    let framing = http1Framing(head.headers)?
+    let empty = isHead || head.status == 204 || head.status == 304
+    let remaining = if empty || framing.0 { 0 } else { framing.1 ?? -1 }
+    return .ok(HttpBodyState(reader: reader, chunked: !empty && framing.0, remaining: remaining, limit: 9223372036854775807))
+}
+
+func http1SerializeRequest(_ request: Request, _ url: Url) -> [UInt8] {
+    var head = "\(request.method.asString()) \(url.requestTarget()) HTTP/1.1\r\n"
+    var hdrs = request.headers
+    if !hdrs.contains("host") {
+        hdrs = hdrs.set("Host", url.hostHeader())
+    }
+    if !hdrs.contains("connection") {
+        hdrs = hdrs.set("Connection", "close")
+    }
+    if !hdrs.contains("accept-encoding") {
+        hdrs = hdrs.set("Accept-Encoding", "gzip")
+    }
+    if !request.body.isEmpty && !hdrs.contains("content-length") && !hdrs.contains("transfer-encoding") {
+        hdrs = hdrs.set("Content-Length", "\(request.body.count)")
+    }
+    for field in hdrs.entries {
+        head = head + "\(field.name): \(field.value)\r\n"
+    }
+    head = head + "\r\n"
+    return head.utf8.toArray().appending(contentsOf: request.body)
+}
+
+func http1ResponseHeader(_ status: Int, _ headers: Headers) -> [UInt8] {
+    var head = "HTTP/1.1 \(status) \(httpReasonPhrase(status))\r\n"
+    if !headers.contains("connection") { head = head + "Connection: close\r\n" }
+    for field in headers.entries {
+        head = head + "\(field.name): \(field.value)\r\n"
+    }
+    return (head + "\r\n").utf8.toArray()
+}
+
+func http1SerializeResponse(_ response: Response, chunked: Bool, isHead: Bool = false) -> [UInt8] {
+    var hdrs = response.headers
+    // These messages end at the empty header line. In particular, a HEAD
+    // response with chunked metadata must not include a final zero chunk.
+    if response.status < 200 || response.status == 204 {
+        return http1ResponseHeader(response.status, hdrs.removing("transfer-encoding").removing("content-length"))
+    }
+    if response.status == 304 {
+        return http1ResponseHeader(response.status, hdrs.removing("transfer-encoding"))
+    }
+    if chunked {
+        hdrs = hdrs.removing("content-length").set("Transfer-Encoding", "chunked")
+    } else {
+        hdrs = hdrs.removing("transfer-encoding")
+        if !isHead || !hdrs.contains("content-length") {
+            hdrs = hdrs.set("Content-Length", "\(response.body.count)")
+        }
+    }
+    var out = http1ResponseHeader(response.status, hdrs)
+    if isHead { return out }
+    if chunked {
+        if !response.body.isEmpty {
+            let chunkSizeHex = httpFormatHex(response.body.count)
+            out = out.appending(contentsOf: "\(chunkSizeHex)\r\n".utf8.toArray())
+            out = out.appending(contentsOf: response.body)
+            out = out.appending(contentsOf: "\r\n".utf8.toArray())
+        }
+        out = out.appending(contentsOf: "0\r\n\r\n".utf8.toArray())
+    } else {
+        out = out.appending(contentsOf: response.body)
+    }
+    return out
+}
+
+func http1ReadResponse(_ reader: HttpBufReader, isHead: Bool) -> Result<Response, HttpError> {
+    let head = http1ReadHead(reader)?
+    let status = head.status
+    let headers = head.headers
+    let source = http1Body(reader, head, isHead: isHead)?
+    var body = source.collectBytes()?
+    let isGzip = headers.get("content-encoding").map { v in v.lowercased().contains("gzip") }.unwrapOr(false)
+    if isGzip && !body.isEmpty {
+        match compress.gunzip(body) {
+            case let .ok(plain) => {
+                body = plain
+            }
+            case let .err(e) => {
+                return .err(.codec("gzip decompression failed: \(e.description())"))
+            }
+        }
+    }
+    return .ok(Response(status: status, version: .http1_1, headers: headers, body: body))
+}
+
+func http1ReadRequestFromReader(_ reader: HttpBufReader) -> Result<Request, HttpError> {
+    let reqLine = reader.readHeaderLine()?
+    let parts = reqLine.split(separator: " ")
+    if parts.count != 3 || (parts[2] != "HTTP/1.1" && parts[2] != "HTTP/1.0") || parts[1].isEmpty {
+        return .err(.protocolError("malformed HTTP/1.1 request line '\(reqLine)'"))
+    }
+    let method = Method.parse(parts[0])?
+    let target = parts[1]
+    let headers = http1ReadHeaders(reader)?
+    var body: [UInt8] = []
+    let framing = http1Framing(headers)?
+    if framing.0 {
+        let source = HttpBodyState(reader: reader, chunked: true, remaining: 0, limit: reader.maxBodyBytes)
+        body = source.collectBytes()?
+    } else if let cl = framing.1 {
+        if cl > reader.maxBodyBytes { return .err(.protocolError("body limit exceeded")) }
+        body = reader.readExact(cl)?
+    }
+    return .ok(
+        Request(
+            method: method,
+            url: target,
+            headers: headers,
+            body: body,
+            version: .http1_1,
+            timeoutMs: 0,
+            followRedirects: false
+        )
+    )
+}
+
+func httpSocketWrite(_ socket: Socket, _ bytes: [UInt8]) -> Result<Void, IOError> {
+    socket.writeBytes(bytes)
+}
+
+func httpParseNonNegInt(_ text: String) -> Int? {
+    let raw = text.utf8.toArray()
+    if raw.isEmpty || raw.count > 15 {
+        return nil
+    }
+    var acc = 0
+    for b in raw {
+        let c = Int(b)
+        if c < 48 || c > 57 {
+            return nil
+        }
+        acc = acc * 10 + (c - 48)
+    }
+    return .some(acc)
+}
+
+func httpParseHexInt(_ text: String) -> Int? {
+    let raw = text.utf8.toArray()
+    if raw.isEmpty || raw.count > 12 {
+        return nil
+    }
+    var acc = 0
+    for b in raw {
+        let c = Int(b)
+        var d = -1
+        if c >= 48 && c <= 57 {
+            d = c - 48
+        } else if c >= 65 && c <= 70 {
+            d = c - 55
+        } else if c >= 97 && c <= 102 {
+            d = c - 87
+        } else {
+            return nil
+        }
+        acc = (acc << 4) | d
+    }
+    return .some(acc)
+}
+
+func httpFormatHex(_ value: Int) -> String {
+    if value <= 0 {
+        return "0"
+    }
+    let digits = "0123456789abcdef"
+    var n = value
+    var rev: [String] = []
+    while n > 0 {
+        let d = n & 15
+        rev = rev.appending(digits.slice(utf8: d..<(d + 1)) ?? "0")
+        n = n >> 4
+    }
+    return rev.reversed().join("")
+}
+
+func httpReasonPhrase(_ status: Int) -> String {
+    match status {
+        case 200 => "OK"
+        case 201 => "Created"
+        case 202 => "Accepted"
+        case 204 => "No Content"
+        case 301 => "Moved Permanently"
+        case 302 => "Found"
+        case 303 => "See Other"
+        case 304 => "Not Modified"
+        case 307 => "Temporary Redirect"
+        case 308 => "Permanent Redirect"
+        case 400 => "Bad Request"
+        case 401 => "Unauthorized"
+        case 403 => "Forbidden"
+        case 404 => "Not Found"
+        case 405 => "Method Not Allowed"
+        case 409 => "Conflict"
+        case 413 => "Content Too Large"
+        case 429 => "Too Many Requests"
+        case 431 => "Request Header Fields Too Large"
+        case 500 => "Internal Server Error"
+        case 502 => "Bad Gateway"
+        case 503 => "Service Unavailable"
+        case 504 => "Gateway Timeout"
+        case _ => "Status \(status)"
+    }
+}

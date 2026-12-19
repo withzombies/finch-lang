@@ -1,0 +1,108 @@
+// Sign bytes with an Ed25519 signing key. Pass its verifying key to the code that
+// checks the signature.
+
+/// Composable digital signature generator contract.
+pub trait DigitalSigner: Send {
+    /// Signs `message`, returning raw signature bytes.
+    func sign(_ message: [UInt8]) -> Result<[UInt8], CryptoError>
+}
+
+/// Composable digital signature verification contract.
+pub trait SignatureVerifier: Send {
+    /// Returns `true` if `signature` is valid for `message` under this public key.
+    func verify(message: [UInt8], signature: [UInt8]) -> Bool
+}
+
+/// Signs `message` using any `DigitalSigner` implementation.
+pub func signWith<S: DigitalSigner>(_ message: [UInt8], using signer: S) -> Result<[UInt8], CryptoError> {
+    signer.sign(message)
+}
+
+/// Verifies `signature` over `message` using any `SignatureVerifier` implementation.
+pub func verifyWith<V: SignatureVerifier>(
+    message: [UInt8],
+    signature: [UInt8],
+    using verifier: V
+) -> Bool {
+    verifier.verify(message: message, signature: signature)
+}
+
+/// 32-byte Ed25519 public verifying key.
+pub struct Ed25519VerifyingKey: Equatable, Debug {
+    let raw: [UInt8]
+}
+
+impl Ed25519VerifyingKey {
+    /// Constructs an `Ed25519VerifyingKey` from an exact 32-byte public key encoding.
+    pub static func fromBytes(_ bytes: [UInt8]) -> Result<Ed25519VerifyingKey, CryptoError> {
+        if bytes.count != 32 {
+            return .err(.invalidKeyLength(32, bytes.count))
+        }
+        return .ok(Ed25519VerifyingKey(raw: bytes))
+    }
+
+    /// Returns the raw 32-byte compressed Edwards public key.
+    pub func toBytes() -> [UInt8] {
+        self.raw
+    }
+
+    /// Verifies `signature` over `message`, returning `.err(.invalidSignature)` on failure.
+    pub func verifyChecked(message: [UInt8], signature: [UInt8]) -> Result<Void, CryptoError> {
+        if self.verify(message: message, signature: signature) {
+            return .ok(())
+        }
+        return .err(.invalidSignature)
+    }
+}
+
+/// Redacted 32-byte Ed25519 secret signing key.
+pub struct Ed25519SigningKey {
+    let seed: [UInt8]
+    let pubBytes: [UInt8]
+}
+
+impl Ed25519SigningKey {
+    /// Generates a fresh Ed25519 signing key from 32 CSPRNG bytes.
+    pub static func generate() -> Result<Ed25519SigningKey, CryptoError> {
+        let seed = randomBytes(32)?
+        return Ed25519SigningKey.fromSeed(seed)
+    }
+
+    /// Derives an Ed25519 signing keypair from an exact 32-byte secret seed.
+    pub static func fromSeed(_ seed32: [UInt8]) -> Result<Ed25519SigningKey, CryptoError> {
+        if seed32.count != 32 {
+            return .err(.invalidKeyLength(32, seed32.count))
+        }
+        let pubBytes = decodeCryptoWire(rt_crypto_ed25519_pubkey(seed32))?
+        return .ok(Ed25519SigningKey(seed: seed32, pubBytes: pubBytes))
+    }
+
+    /// Returns the corresponding 32-byte `Ed25519VerifyingKey`.
+    pub func publicKey() -> Ed25519VerifyingKey {
+        Ed25519VerifyingKey(raw: self.pubBytes)
+    }
+}
+
+impl SignatureVerifier for Ed25519VerifyingKey {
+    func verify(message: [UInt8], signature: [UInt8]) -> Bool {
+        rt_crypto_ed25519_verify(self.raw, message, signature) == 1
+    }
+}
+
+impl DigitalSigner for Ed25519SigningKey {
+    func sign(_ message: [UInt8]) -> Result<[UInt8], CryptoError> {
+        decodeCryptoWire(rt_crypto_ed25519_sign(self.seed, message))
+    }
+}
+
+impl Display for Ed25519SigningKey {
+    func description() -> String {
+        "Ed25519SigningKey([REDACTED 256-bit])"
+    }
+}
+
+impl Debug for Ed25519SigningKey {
+    func debugDescription() -> String {
+        "Ed25519SigningKey([REDACTED 256-bit])"
+    }
+}

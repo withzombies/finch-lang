@@ -1,0 +1,121 @@
+// X25519 key agreement and HKDF-SHA256 key derivation. The session-key helpers take a
+// peer’s public key and the local secret key.
+
+/// 32-byte X25519 public key for Curve25519 Diffie-Hellman key agreement.
+pub struct X25519PublicKey: Equatable, Debug {
+    let raw: [UInt8]
+}
+
+impl X25519PublicKey {
+    /// Constructs an `X25519PublicKey` from an exact 32-byte encoding.
+    pub static func fromBytes(_ bytes: [UInt8]) -> Result<X25519PublicKey, CryptoError> {
+        if bytes.count != 32 {
+            return .err(.invalidKeyLength(32, bytes.count))
+        }
+        return .ok(X25519PublicKey(raw: bytes))
+    }
+
+    /// Returns the raw 32-byte Montgomery u-coordinate public key.
+    pub func toBytes() -> [UInt8] {
+        self.raw
+    }
+}
+
+/// Redacted 32-byte X25519 static secret key.
+pub struct X25519SecretKey {
+    let raw: [UInt8]
+    let pubBytes: [UInt8]
+}
+
+impl X25519SecretKey {
+    /// Generates a fresh 32-byte X25519 secret key from the OS CSPRNG.
+    pub static func generate() -> Result<X25519SecretKey, CryptoError> {
+        let raw = randomBytes(32)?
+        return X25519SecretKey.fromBytes(raw)
+    }
+
+    /// Constructs an `X25519SecretKey` from an exact 32-byte secret scalar.
+    pub static func fromBytes(_ bytes: [UInt8]) -> Result<X25519SecretKey, CryptoError> {
+        if bytes.count != 32 {
+            return .err(.invalidKeyLength(32, bytes.count))
+        }
+        let pubBytes = decodeCryptoWire(rt_crypto_x25519_pubkey(bytes))?
+        return .ok(X25519SecretKey(raw: bytes, pubBytes: pubBytes))
+    }
+
+    /// Returns the corresponding 32-byte `X25519PublicKey`.
+    pub func publicKey() -> X25519PublicKey {
+        X25519PublicKey(raw: self.pubBytes)
+    }
+
+    /// Computes the 32-byte X25519 Diffie-Hellman shared secret with `peerPublic`,
+    /// rejecting low-order peer keys that produce an all-zero shared secret.
+    pub func diffieHellman(peerPublic: X25519PublicKey) -> Result<[UInt8], CryptoError> {
+        let wire = rt_crypto_x25519_dh(self.raw, peerPublic.raw)
+        if wire.isEmpty {
+            return .err(.invalidParameter("empty runtime response"))
+        }
+        if wire[0] == UInt8(1) {
+            return .ok(wire.slice(1..<wire.count))
+        }
+        let msg = if wire.count >= 2 { decodeAsciiLossy(wire.slice(2..<wire.count)) } else { "" }
+        if msg.contains("low-order") || msg.contains("all-zero") {
+            return .err(.lowOrderPoint)
+        }
+        return .err(.invalidParameter(msg))
+    }
+}
+
+/// Derives `outputLength` bytes (`1 <= outputLength <= 8160`) using RFC 5869 HKDF-SHA256.
+pub func hkdfSha256(
+    ikm: [UInt8],
+    salt: [UInt8],
+    info: [UInt8],
+    outputLength: Int
+) -> Result<[UInt8], CryptoError> {
+    if outputLength < 1 || outputLength > 8160 {
+        return .err(.invalidParameter("hkdfSha256 outputLength must be in 1..=8160"))
+    }
+    return decodeCryptoWire(rt_crypto_hkdf_sha256(ikm, salt, info, outputLength))
+}
+
+/// Derives `outputLength` bytes using RFC 5869 HKDF-SHA256 with empty salt.
+pub func hkdfSha256(
+    ikm: [UInt8],
+    info: [UInt8],
+    outputLength: Int
+) -> Result<[UInt8], CryptoError> {
+    hkdfSha256(ikm: ikm, salt: [], info: info, outputLength: outputLength)
+}
+
+/// Performs X25519 key agreement followed by HKDF-SHA256 domain separation to derive
+/// a 256-bit `SymmetricKey` ready for AEAD encryption.
+pub func deriveSharedSessionKey(
+    mySecret: X25519SecretKey,
+    peerPublic: X25519PublicKey,
+    contextInfo: [UInt8]
+) -> Result<SymmetricKey, CryptoError> {
+    let shared = mySecret.diffieHellman(peerPublic: peerPublic)?
+    let okm = hkdfSha256(ikm: shared, salt: [], info: contextInfo, outputLength: 32)?
+    return SymmetricKey.fromBytes(okm)
+}
+
+/// Derives a shared 256-bit session key using X25519 + HKDF-SHA256 with empty context info.
+pub func deriveSharedSessionKey(
+    mySecret: X25519SecretKey,
+    peerPublic: X25519PublicKey
+) -> Result<SymmetricKey, CryptoError> {
+    deriveSharedSessionKey(mySecret: mySecret, peerPublic: peerPublic, contextInfo: [])
+}
+
+impl Display for X25519SecretKey {
+    func description() -> String {
+        "X25519SecretKey([REDACTED 256-bit])"
+    }
+}
+
+impl Debug for X25519SecretKey {
+    func debugDescription() -> String {
+        "X25519SecretKey([REDACTED 256-bit])"
+    }
+}

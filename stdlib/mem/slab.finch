@@ -1,0 +1,144 @@
+// Insert a value to receive a `SlabKey`. The generation in the key stops a stale
+// lookup from reading a slot’s next occupant.
+
+/// Generational handle referencing a slot inside a `Slab<T>`.
+///
+/// The `generation` counter increments whenever a slot is removed and reused,
+/// preventing stale keys from aliasing newly inserted values (ABA bug protection).
+pub struct SlabKey: Equatable, Hashable, Debug {
+    /// Zero-based slot index inside the slab.
+    pub let index: Int
+    /// Monotonic generation tag valid only for the specific insertion that created this key.
+    pub let generation: Int
+}
+
+/// Generational slot-reuse arena mapping `SlabKey` handles to stored values of type `T`.
+pub class Slab<T> {
+    var slots: [T?]
+    var generations: [Int]
+    var freeIndices: [Int]
+    var liveCount: Int
+}
+
+impl<T> Slab<T> {
+    /// Returns the number of live occupied entries in the slab.
+    pub func count() -> Int {
+        self.liveCount
+    }
+
+    /// Returns the total number of allocated slots (live + free).
+    pub func capacity() -> Int {
+        self.slots.count
+    }
+
+    /// Returns `true` when no live entries exist.
+    pub func isEmpty() -> Bool {
+        self.liveCount == 0
+    }
+
+    /// Returns `true` if `key` currently points to a live entry with matching generation.
+    pub func contains(_ key: SlabKey) -> Bool {
+        if key.index < 0 || key.index >= self.slots.count {
+            return false
+        }
+        if self.generations[key.index] != key.generation {
+            return false
+        }
+        return self.slots[key.index].isSome
+    }
+
+    /// Returns all currently live `SlabKey`s in slot-index order.
+    pub func keys() -> [SlabKey] {
+        var out: [SlabKey] = []
+        var idx = 0
+        while idx < self.slots.count {
+            if self.slots[idx].isSome {
+                out = out.appending(SlabKey(index: idx, generation: self.generations[idx]))
+            }
+            idx += 1
+        }
+        return out
+    }
+}
+
+/// Creates an empty generational `Slab<T>`.
+pub func makeSlab<T>() -> Slab<T> {
+    let emptySlots: [T?] = []
+    return Slab(slots: emptySlots, generations: [], freeIndices: [], liveCount: 0)
+}
+
+/// Inserts `value` into `slab`, reusing a freed slot if available, and returns its generational `SlabKey`.
+pub func slabInsert<T>(_ slab: Slab<T>, _ value: T) -> SlabKey {
+    if !slab.freeIndices.isEmpty {
+        let idx = slab.freeIndices[slab.freeIndices.count - 1]
+        slab.freeIndices = slab.freeIndices.removingLast()
+        let gen = slab.generations[idx]
+        slab.slots = slab.slots.replacing(at: idx, with: .some(value))
+        slab.liveCount += 1
+        return SlabKey(index: idx, generation: gen)
+    }
+    let idx = slab.slots.count
+    let gen = 1
+    slab.slots = slab.slots.appending(.some(value))
+    slab.generations = slab.generations.appending(gen)
+    slab.liveCount += 1
+    return SlabKey(index: idx, generation: gen)
+}
+
+/// Looks up the value referenced by `key` in `slab`, returning `nil` if out of bounds, vacant, or stale.
+pub func slabGet<T>(_ slab: Slab<T>, _ key: SlabKey) -> T? {
+    if key.index < 0 || key.index >= slab.slots.count {
+        return nil
+    }
+    if slab.generations[key.index] != key.generation {
+        return nil
+    }
+    return slab.slots[key.index]
+}
+
+/// Replaces the value at `key` in `slab` in-place if `key` is live and current; returns `false` if stale.
+pub func slabReplace<T>(_ slab: Slab<T>, _ key: SlabKey, with value: T) -> Bool {
+    if !slab.contains(key) {
+        return false
+    }
+    slab.slots = slab.slots.replacing(at: key.index, with: .some(value))
+    return true
+}
+
+/// Removes and returns the entry for `key` from `slab`, bumping the slot's generation to invalidate stale keys.
+pub func slabRemove<T>(_ slab: Slab<T>, _ key: SlabKey) -> T? {
+    if key.index < 0 || key.index >= slab.slots.count {
+        return nil
+    }
+    if slab.generations[key.index] != key.generation {
+        return nil
+    }
+    guard let existing = slab.slots[key.index] else {
+        return nil
+    }
+    let nextGen = slab.generations[key.index] + 1
+    slab.generations = slab.generations.replacing(at: key.index, with: nextGen)
+    slab.slots = slab.slots.replacing(at: key.index, with: nil)
+    slab.freeIndices = slab.freeIndices.appending(key.index)
+    slab.liveCount -= 1
+    return .some(existing)
+}
+
+/// Returns all currently live values in `slab` in slot-index order.
+pub func slabValues<T>(_ slab: Slab<T>) -> [T] {
+    var out: [T] = []
+    var idx = 0
+    while idx < slab.slots.count {
+        if let v = slab.slots[idx] {
+            out = out.appending(v)
+        }
+        idx += 1
+    }
+    return out
+}
+
+impl Display for SlabKey {
+    func description() -> String {
+        "SlabKey(\(self.index)@gen\(self.generation))"
+    }
+}

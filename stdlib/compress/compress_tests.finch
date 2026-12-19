@@ -1,0 +1,324 @@
+// Buffer codecs, data errors and output limits.
+
+func makeZeroPayload(_ count: Int) -> [UInt8] {
+    var out: [UInt8] = []
+    var i = 0
+    while i < count {
+        out = out.appending(UInt8(0))
+        i += 1
+    }
+    return out
+}
+
+@Test
+func emptyPayloadRoundtripAcrossGzipZlibDeflate() {
+    let empty: [UInt8] = []
+    match gzip(empty) {
+        case let .ok(c) => {
+            // Gzip header magic bytes 0x1F 0x8B
+            #expect(c.count >= 2 && c[0] == UInt8(0x1F) && c[1] == UInt8(0x8B))
+            match gunzip(c) {
+                case let .ok(d) => #expect(d.isEmpty)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+    match zlibCompress(empty) {
+        case let .ok(c) => {
+            match zlibDecompress(c) {
+                case let .ok(d) => #expect(d.isEmpty)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+    match deflate(empty) {
+        case let .ok(c) => {
+            match inflate(c) {
+                case let .ok(d) => #expect(d.isEmpty)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func smallPayloadRoundtripAcrossAllThreeFormats() {
+    let msg = "Hello, Finch compression!".utf8.toArray()
+    match gzip(msg) {
+        case let .ok(c) => {
+            match gunzip(c) {
+                case let .ok(d) => #expect(d == msg)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+    match zlibCompress(msg) {
+        case let .ok(c) => {
+            match zlibDecompress(c) {
+                case let .ok(d) => #expect(d == msg)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+    match deflate(msg) {
+        case let .ok(c) => {
+            match inflate(c) {
+                case let .ok(d) => #expect(d == msg)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func repetitivePayloadCompressesSignificantly() {
+    let payload = "Finch native compression test payload! ".repeating(200).utf8.toArray()
+    match gzip(payload) {
+        case let .ok(c) => {
+            #expect(c.count < payload.count / 10)
+            match gunzip(c) {
+                case let .ok(d) => #expect(d == payload)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+    match zlibCompress(payload) {
+        case let .ok(c) => {
+            #expect(c.count < payload.count / 10)
+            match zlibDecompress(c) {
+                case let .ok(d) => #expect(d == payload)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+    match deflate(payload) {
+        case let .ok(c) => {
+            #expect(c.count < payload.count / 10)
+            match inflate(c) {
+                case let .ok(d) => #expect(d == payload)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func pseudoRandomBinaryPayloadRoundtrip() {
+    let data = SmallRng.seeded(0x123456789ABCDEF)
+        .bytes(2048)
+        .unwrapOr([])
+    #expect(data.count == 2048)
+    match gzip(data) {
+        case let .ok(c) => {
+            match gunzip(c) {
+                case let .ok(d) => #expect(d == data)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+    match zlibCompress(data) {
+        case let .ok(c) => {
+            match zlibDecompress(c) {
+                case let .ok(d) => #expect(d == data)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+    match deflate(data) {
+        case let .ok(c) => {
+            match inflate(c) {
+                case let .ok(d) => #expect(d == data)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func allByteValues0Through255Roundtrip() {
+    var allBytes: [UInt8] = []
+    var i = 0
+    while i < 256 {
+        allBytes = allBytes.appending(UInt8(i))
+        i += 1
+    }
+    match deflate(allBytes, level: 9) {
+        case let .ok(c) => {
+            match inflate(c) {
+                case let .ok(d) => #expect(d == allBytes)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func allCompressionLevels0Through9Succeed() {
+    let sample = "level-check-data ".repeating(64).utf8.toArray()
+    var lvl = 0
+    while lvl <= 9 {
+        match gzip(sample, level: lvl) {
+            case let .ok(c) => {
+                match gunzip(c) {
+                    case let .ok(d) => #expect(d == sample)
+                    case .err(_) => #expect(false)
+                }
+            }
+            case .err(_) => #expect(false)
+        }
+        match zlibCompress(sample, level: lvl) {
+            case let .ok(c) => {
+                match zlibDecompress(c) {
+                    case let .ok(d) => #expect(d == sample)
+                    case .err(_) => #expect(false)
+                }
+            }
+            case .err(_) => #expect(false)
+        }
+        match deflate(sample, level: lvl) {
+            case let .ok(c) => {
+                match inflate(c) {
+                    case let .ok(d) => #expect(d == sample)
+                    case .err(_) => #expect(false)
+                }
+            }
+            case .err(_) => #expect(false)
+        }
+        lvl += 1
+    }
+}
+
+@Test
+func invalidCompressionLevelsRejected() {
+    let sample = "abc".utf8.toArray()
+    #expect(gzip(sample, level: -1) == .err(.invalidLevel(-1)))
+    #expect(gzip(sample, level: 10) == .err(.invalidLevel(10)))
+    #expect(zlibCompress(sample, level: -5) == .err(.invalidLevel(-5)))
+    #expect(deflate(sample, level: 99) == .err(.invalidLevel(99)))
+}
+
+@Test
+func gzipStringAndGunzipStringPreserveFullUnicodeUtf8() {
+    let text = "Finch: café, naïve, 日本語, 한국어, 🚀✨🔐!"
+    match gzipString(text) {
+        case let .ok(compressed) => {
+            match gunzipString(compressed) {
+                case let .ok(restored) => #expect(restored == text)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func gunzipStringRejectsInvalidUtf8Bytes() {
+    let badUtf8: [UInt8] = [UInt8(0xFF), UInt8(0xFE), UInt8(0x80)]
+    match gzip(badUtf8) {
+        case let .ok(compressed) => {
+            match gunzipString(compressed) {
+                case .ok(_) => #expect(false)
+                case let .err(e) => {
+                    let isCorrupt = match e {
+                        case .corruptStream(_) => true
+                        case .invalidLevel(_) => false
+                        case .outputLimitExceeded(_) => false
+                    }
+                    #expect(isCorrupt)
+                }
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func corruptAndTruncatedStreamsRejected() {
+    let garbage: [UInt8] = [UInt8(0xDE), UInt8(0xAD), UInt8(0xBE), UInt8(0xEF), UInt8(0x01)]
+    #expect(gunzip(garbage).isErr)
+    #expect(zlibDecompress(garbage).isErr)
+    #expect(inflate(garbage).isErr)
+
+    let payload = "truncated-stream-test-payload".repeating(10).utf8.toArray()
+    match gzip(payload) {
+        case let .ok(c) => {
+            let truncated = c.slice(0..<(c.count / 2))
+            #expect(gunzip(truncated).isErr)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func crossFormatMismatchRejected() {
+    let payload = "format-separation-check".utf8.toArray()
+    match zlibCompress(payload) {
+        case let .ok(z) => #expect(gunzip(z).isErr)
+        case .err(_) => #expect(false)
+    }
+    match gzip(payload) {
+        case let .ok(g) => #expect(zlibDecompress(g).isErr)
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func zipBombProtectionExactBoundaryAndOverflowRejection() {
+    let big = makeZeroPayload(16384)
+    match gzip(big, level: 9) {
+        case let .ok(bomb) => {
+            // Compressed size is tiny (~60 bytes) compared to 16 KiB output
+            #expect(bomb.count < 200)
+            // Exact limit succeeds
+            match gunzip(bomb, maxOutputBytes: 16384) {
+                case let .ok(out) => #expect(out.count == 16384)
+                case .err(_) => #expect(false)
+            }
+            // Limit 1 byte too small triggers `.outputLimitExceeded`
+            #expect(gunzip(bomb, maxOutputBytes: 16383) == .err(.outputLimitExceeded(16383)))
+            // Tiny cap (1024 bytes) triggers `.outputLimitExceeded`
+            #expect(gunzip(bomb, maxOutputBytes: 1024) == .err(.outputLimitExceeded(1024)))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func zipBombProtectionEnforcedForZlibAndDeflateToo() {
+    let big = makeZeroPayload(8192)
+    match zlibCompress(big, level: 9) {
+        case let .ok(z) => {
+            #expect(zlibDecompress(z, maxOutputBytes: 8192).isOk)
+            #expect(zlibDecompress(z, maxOutputBytes: 8191) == .err(.outputLimitExceeded(8191)))
+        }
+        case .err(_) => #expect(false)
+    }
+    match deflate(big, level: 9) {
+        case let .ok(d) => {
+            #expect(inflate(d, maxOutputBytes: 8192).isOk)
+            #expect(inflate(d, maxOutputBytes: 100) == .err(.outputLimitExceeded(100)))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func negativeMaxOutputBytesRejected() {
+    match gzip("hi".utf8.toArray()) {
+        case let .ok(c) => #expect(gunzip(c, maxOutputBytes: -1) == .err(.outputLimitExceeded(-1)))
+        case .err(_) => #expect(false)
+    }
+}

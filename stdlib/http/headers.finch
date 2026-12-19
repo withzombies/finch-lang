@@ -1,0 +1,144 @@
+// Header names compare without regard to ASCII case. Repeated fields retain their
+// individual values.
+
+/// A single HTTP header name/value pair.
+pub struct HeaderField: Equatable, Debug {
+    /// Header field name.
+    pub let name: String
+    /// Header field value.
+    pub let value: String
+}
+
+/// Ordered collection of HTTP headers with case-insensitive lookup and immutable updates.
+pub struct Headers: Equatable, Debug {
+    /// Stored header fields in insertion order.
+    pub let entries: [HeaderField]
+}
+
+impl Headers {
+    /// Returns an empty `Headers` collection.
+    pub static func empty() -> Headers {
+        let none: [HeaderField] = []
+        return Headers(entries: none)
+    }
+
+    /// Creates a `Headers` collection from `(name, value)` pairs.
+    pub static func fromPairs(_ pairs: [(String, String)]) -> Headers {
+        var fields: [HeaderField] = []
+        for pair in pairs {
+            fields = fields.appending(HeaderField(name: pair.0, value: pair.1))
+        }
+        return Headers(entries: fields)
+    }
+
+    /// Creates a `Headers` collection from `(name, value)` pairs (shorthand for `fromPairs`).
+    pub static func of(_ pairs: [(String, String)]) -> Headers {
+        Headers.fromPairs(pairs)
+    }
+
+    /// Creates a `Headers` collection containing a single `User-Agent` header.
+    pub static func userAgent(_ ua: String) -> Headers {
+        Headers(entries: [HeaderField(name: "User-Agent", value: ua)])
+    }
+
+    /// Returns the number of header entries.
+    pub func count() -> Int {
+        self.entries.count
+    }
+
+    /// Returns `true` when there are no header entries.
+    pub func isEmpty() -> Bool {
+        self.entries.isEmpty
+    }
+
+    /// Returns the first value matching `name` (case-insensitive), or `nil`.
+    pub func get(_ name: String) -> String? {
+        let needle = name.lowercased()
+        for field in self.entries {
+            if field.name.lowercased() == needle {
+                return .some(field.value)
+            }
+        }
+        return nil
+    }
+
+    /// Returns all values matching `name` (case-insensitive) in insertion order.
+    pub func getAll(_ name: String) -> [String] {
+        let needle = name.lowercased()
+        var out: [String] = []
+        for field in self.entries {
+            if field.name.lowercased() == needle {
+                out = out.appending(field.value)
+            }
+        }
+        return out
+    }
+
+    /// Returns `true` when at least one entry matches `name` (case-insensitive).
+    pub func contains(_ name: String) -> Bool {
+        self.get(name).isSome
+    }
+
+    /// Returns a copy with all existing entries matching `name` replaced by a single `name: value`.
+    pub func set(_ name: String, _ value: String) -> Headers {
+        let needle = name.lowercased()
+        var out: [HeaderField] = []
+        var inserted = false
+        for field in self.entries {
+            if field.name.lowercased() == needle {
+                if !inserted {
+                    out = out.appending(HeaderField(name: name, value: value))
+                    inserted = true
+                }
+            } else {
+                out = out.appending(field)
+            }
+        }
+        if !inserted {
+            out = out.appending(HeaderField(name: name, value: value))
+        }
+        return Headers(entries: out)
+    }
+
+    /// Returns a copy with `name: value` appended (preserving any existing headers with the same name).
+    pub func append(_ name: String, _ value: String) -> Headers {
+        Headers(entries: self.entries.appending(HeaderField(name: name, value: value)))
+    }
+
+    /// Returns a copy with all entries matching `name` (case-insensitive) removed.
+    pub func removing(_ name: String) -> Headers {
+        let needle = name.lowercased()
+        var out: [HeaderField] = []
+        for field in self.entries {
+            if field.name.lowercased() != needle {
+                out = out.appending(field)
+            }
+        }
+        return Headers(entries: out)
+    }
+
+    /// Returns the `Content-Type` header value, if present.
+    pub func contentType() -> String? {
+        self.get("content-type")
+    }
+
+    /// Parses and returns the non-negative `Content-Length` integer value, if present and valid.
+    pub func contentLength() -> Int? {
+        guard let raw = self.get("content-length") else {
+            return nil
+        }
+        return httpParseNonNegInt(raw.trimmed())
+    }
+}
+
+// Private helpers
+
+func httpFieldName(_ name: String) -> Bool {
+    if name.isEmpty { return false }
+    let punctuation = "!#$%&'*+-.^_`|~".utf8.toArray()
+    for c in name.utf8 {
+        if c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 { continue }
+        if !punctuation.contains(c) { return false }
+    }
+    return true
+}

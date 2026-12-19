@@ -1,0 +1,259 @@
+// Open a trusted directory once. All further names are relative to that root and are
+// checked before traversal.
+
+/// Open a trusted starting directory once and share its handle with workers.
+pub func openRoot(_ directory: String) -> Result<Root, FsError> {
+    OsFs().openRoot(directory)
+}
+
+/// All names are checked in their original spelling. No component below
+/// an OS root may be a symlink. Copies share the open directory.
+pub struct Root {
+    let storage: RootStorage
+}
+
+impl Root {
+    /// Read a file relative to this open root. The path may not escape through a
+    /// parent component or a symbolic link.
+    pub func readBytes(_ name: String) -> Result<[UInt8], FsError> {
+        let relative = relativeName(name, directory: false)?
+        match self.storage {
+            case let .native(dir) => { return unwrapWirePayload(rt_fs_root_read_bytes(dir.id, relative)) }
+            case let .memory(files, identity) => {
+                let st = files.state.read()
+                let key = memRootName(st, identity, relative)?
+                memCheckAncestorsAreDirs(st.nodes, key)?
+                return match st.nodes[key] {
+                    case .none => .err(.notFound(name))
+                    case .some(.dir(_, _)) => .err(.isDirectory(name))
+                    case let .some(.file(data, _, _)) => .ok(data)
+                }
+            }
+        }
+    }
+
+    /// Visit a regular file in nonempty chunks of at most 16 KiB. When
+    /// supplied, the token must match the opened file before the first call.
+    /// Replacing its path during a read cannot redirect later chunks.
+    pub func readChunks(
+        _ name: String, matching token: String? = nil,
+        body: ([UInt8]) -> Result<Void, FsError>
+    ) -> Result<Void, FsError> {
+        let relative = relativeName(name, directory: false)?
+        if token == .some("") { return .err(.invalidInput("empty file token")) }
+        match self.storage {
+            case let .native(dir) => {
+                let input = decodeCopyCountWire(rt_fs_root_open_input(dir.id, relative, token ?? ""))?
+                return scoped {
+                    while true {
+                        let chunk = unwrapWirePayload(rt_fs_read_chunk(input))?
+                        if chunk.isEmpty { break }
+                        body(chunk)?
+                    }
+                    return .ok(())
+                } onExit: {
+                    let _ = rt_fs_dispose_input(input)
+                }
+            }
+            case let .memory(files, identity) => {
+                let st = files.state.read()
+                let key = memRootName(st, identity, relative)?
+                memCheckAncestorsAreDirs(st.nodes, key)?
+                match st.nodes[key] {
+                    case .none => { return .err(.notFound(name)) }
+                    case .some(.dir(_, _)) => { return .err(.isDirectory(name)) }
+                    case let .some(.file(data, _, birth)) => {
+                        if let token {
+                            if token != "memory-\(birth)" { return .err(.invalidInput("file identity changed")) }
+                        }
+                        var offset = 0
+                        while offset < data.count {
+                            let left = data.count - offset
+                            let next = offset + (if left < 16384 { left } else { 16384 })
+                            body(data.slice(offset..<next))?
+                            offset = next
+                        }
+                        return .ok(())
+                    }
+                }
+            }
+        }
+    }
+
+    /// Read the file and decode it as UTF-8. Invalid byte sequences return an error.
+    pub func readString(_ name: String) -> Result<String, FsError> {
+        decodeUtf8(self.readBytes(name)?)
+    }
+
+    /// List the immediate children of a directory below this root.
+    pub func readDir(_ name: String) -> Result<[DirEntry], FsError> {
+        let relative = relativeName(name, directory: true)?
+        match self.storage {
+            case let .native(dir) => {
+                return decodeListDirWire(rt_fs_root_read_dir(dir.id, name), baseDir: relative)
+            }
+            case let .memory(files, identity) => {
+                let st = files.state.read()
+                let key = memRootName(st, identity, relative)?
+                return memList(st, directory: key, prefix: relative)
+            }
+        }
+    }
+
+    /// Create any missing directories along a relative path. Existing directories are
+    /// left in place.
+    pub func createDirAll(_ name: String) -> Result<Void, FsError> {
+        let relative = relativeName(name, directory: true)?
+        match self.storage {
+            case let .native(dir) => { return unwrapWireVoid(rt_fs_root_create_dirs(dir.id, name)) }
+            case let .memory(files, identity) => {
+                return files.state.withLock { st in
+                    let result = memRootName(st, identity, relative).andThen { key in memCreateDirectories(st, key) }
+                    return (result.unwrapOr(st), result.map { _ in () })
+                }
+            }
+        }
+    }
+
+    /// Write a new file. An existing destination fails. Pass `createParents: true` to
+    /// create intermediate directories.
+    pub func createNewBytes(_ name: String, _ data: [UInt8], createParents: Bool = false) -> Result<Void, FsError> {
+        self.write(name, data, parents: createParents, exclusive: true)
+    }
+
+    /// Replace a file in one publication step after the bytes are ready.
+    pub func atomicWriteBytes(_ name: String, _ data: [UInt8], createParents: Bool = false) -> Result<Void, FsError> {
+        self.write(name, data, parents: createParents, exclusive: false)
+    }
+
+    /// Encode the text as UTF-8 and publish it as a single replacement.
+    pub func atomicWriteString(_ name: String, _ text: String, createParents: Bool = false) -> Result<Void, FsError> {
+        self.atomicWriteBytes(name, text.utf8.toArray(), createParents: createParents)
+    }
+
+    func write(_ name: String, _ data: [UInt8], parents: Bool, exclusive: Bool, birth: Int = 0) -> Result<Void, FsError> {
+        let relative = relativeName(name, directory: false)?
+        match self.storage {
+            case let .native(dir) => {
+                if exclusive {
+                    return unwrapWireVoid(rt_fs_root_create_new(dir.id, relative, data, parents))
+                }
+                return unwrapWireVoid(rt_fs_root_write_atomic(dir.id, relative, data, parents))
+            }
+            case let .memory(files, identity) => {
+                return files.state.withLock { st in
+                    let result = memWriteBelow(
+                        st, identity: identity, name: relative, data: data,
+                        createParents: parents, exclusive: exclusive, birth: birth
+                    )
+                    return (result.unwrapOr(st), result.map { _ in () })
+                }
+            }
+        }
+    }
+}
+
+// Private helpers
+
+class NativeDirectory {
+    let id: Int
+}
+
+impl Drop for NativeDirectory {
+    func drop() {
+        let _ = rt_fs_dispose_root(self.id)
+    }
+}
+
+enum RootStorage {
+    case native(NativeDirectory)
+    case memory(MemFs, Int)
+}
+
+func relativeName(_ name: String, directory: Bool) -> Result<String, FsError> {
+    if directory && name == "." { return .ok("") }
+    if name.isEmpty || path.isAbsolute(name) || pathHasNul(name) || name.contains("//") {
+        return .err(.invalidInput("expected a relative path without empty components or NUL"))
+    }
+    if !directory && name.hasSuffix("/") {
+        return .err(.invalidInput("a file name cannot end with /"))
+    }
+    for part in path.split(name) {
+        if part == "." || part == ".." {
+            return .err(.invalidInput("unexpected dot or parent component"))
+        }
+    }
+    return .ok(if name.hasSuffix("/") { name.dropLast(1) } else { name })
+}
+
+// MemFs gives each newly created directory a distinct birth tick. Locate
+// the same object under the lock after a rename. A replacement directory
+// with the original spelling has a different identity.
+func memRootName(_ st: MemFsState, _ identity: Int, _ relative: String) -> Result<String, FsError> {
+    for (key, node) in st.nodes {
+        match node {
+            case let .dir(_, born) => {
+                if born == identity { return .ok(path.join(key, relative)) }
+            }
+            case .file(_, _, _) => {}
+        }
+    }
+    return .err(.notFound("open directory has been removed"))
+}
+
+func memCreateDirectories(_ st: MemFsState, _ directory: String) -> Result<MemFsState, FsError> {
+    var nodes = st.nodes
+    var clock = st.clock
+    for name in memAncestorPrefixes(directory) {
+        match nodes[name] {
+            case .some(.file(_, _, _)) => { return .err(.notDirectory(name)) }
+            case .some(.dir(_, _)) => {}
+            case .none => {
+                clock += 1
+                nodes = nodes.inserting(.dir(493, clock), forKey: name)
+            }
+        }
+    }
+    return .ok(MemFsState(nodes: nodes, clock: clock))
+}
+
+func memList(_ st: MemFsState, directory: String, prefix: String) -> Result<[DirEntry], FsError> {
+    match st.nodes[directory] {
+        case .none => { return .err(.notFound(directory)) }
+        case .some(.file(_, _, _)) => { return .err(.notDirectory(directory)) }
+        case .some(.dir(_, _)) => {}
+    }
+    var entries: [DirEntry] = []
+    for (key, node) in st.nodes {
+        if key == directory { continue }
+        let part = path.parse(key)
+        if part.dir == directory {
+            let entry = DirEntry(name: part.name, path: path.join(prefix, part.name), kind: memNodeKind(node))
+            entries = entries.appending(entry)
+        }
+    }
+    return .ok(sortDirEntries(entries))
+}
+
+func memWriteBelow(
+    _ st: MemFsState, identity: Int, name: String, data: [UInt8],
+    createParents: Bool, exclusive: Bool, birth: Int
+) -> Result<MemFsState, FsError> {
+    let key = memRootName(st, identity, name)?
+    var ready = st
+    if createParents {
+        ready = memCreateDirectories(st, memParentPath(key))?
+    } else {
+        memCheckAncestorsAreDirs(st.nodes, key)?
+    }
+    match ready.nodes[key] {
+        case .some(.dir(_, _)) => { return .err(.isDirectory(key)) }
+        case .some(.file(_, _, _)) => {
+            if exclusive { return .err(.alreadyExists(key)) }
+        }
+        case .none => {}
+    }
+    let clock = ready.clock + 1
+    let updated = ready.nodes.inserting(.file(data, 384, if birth == 0 { clock } else { birth }), forKey: key)
+    return .ok(MemFsState(nodes: updated, clock: clock))
+}

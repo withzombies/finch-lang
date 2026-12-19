@@ -1,0 +1,425 @@
+// Check integer conversions and arithmetic across word and sign boundaries.
+
+func mustUInt(_ s: String) -> BigUInt {
+    match BigUInt.parse(s) {
+        case let .ok(v) => v
+        case .err(_) => BigUInt.zero()
+    }
+}
+
+func mustInt(_ s: String) -> BigInt {
+    match BigInt.parse(s) {
+        case let .ok(v) => v
+        case .err(_) => BigInt.zero()
+    }
+}
+
+@Test
+func bignumUIntZeroOneConstructorsAndConversions() {
+    let z = BigUInt.zero()
+    let o = BigUInt.one()
+    #expect(z.isZero() && !o.isZero())
+    #expect(z.isEven() && !z.isOdd())
+    #expect(o.isOdd() && !o.isEven())
+    #expect(z.toString() == "0" && o.toString() == "1")
+    #expect(z.toHex() == "0" && z.toBinary() == "0")
+    #expect(BigUInt.defaultValue() == z)
+
+    #expect(BigUInt.fromInt(-1) == .err(.negativeUnsigned))
+    #expect(BigUInt.fromInt(0) == .ok(z))
+    #expect(BigUInt.fromInt(42).isOk)
+
+    let maxU64: UInt64 = 18_446_744_073_709_551_615
+    let bigMax = BigUInt.fromUInt64(maxU64)
+    #expect(bigMax.toString() == "18446744073709551615")
+    #expect(bigMax.toHex() == "ffffffffffffffff")
+    #expect(bigMax.toUInt64() == .some(maxU64))
+    #expect(bigMax.add(BigUInt.one()).toUInt64().isNone)
+}
+
+@Test
+func bignumUIntParseRadixesPrefixesAndSeparators() {
+    #expect(BigUInt.parse("0") == .ok(BigUInt.zero()))
+    #expect(BigUInt.parse("1_000_000_000_000") == .ok(BigUInt.fromUInt64(1_000_000_000_000)))
+    #expect(BigUInt.parse("0xdead_beef") == .ok(BigUInt.fromUInt64(3_735_928_559)))
+    #expect(BigUInt.parse("0XFF") == .ok(BigUInt.fromUInt64(255)))
+    #expect(BigUInt.parse("0b1010_0101") == .ok(BigUInt.fromUInt64(165)))
+    #expect(BigUInt.parse("0o755") == .ok(BigUInt.fromUInt64(493)))
+    #expect(BigUInt.parseRadix("zz", radix: 36) == .ok(BigUInt.fromUInt64(1295)))
+
+    #expect(BigUInt.parse("").isErr)
+    #expect(BigUInt.parse("_").isErr)
+    #expect(BigUInt.parse("0x").isErr)
+    #expect(BigUInt.parse("12a3").isErr)
+    #expect(BigUInt.parseRadix("10", radix: 1) == .err(.invalidRadix(1)))
+    #expect(BigUInt.parseRadix("10", radix: 37) == .err(.invalidRadix(37)))
+}
+
+@Test
+func bignumUIntTwoTo256AndBitOperations() {
+    let two = BigUInt.fromUInt64(2)
+    let pow256 = two.pow(256)
+    #expect(pow256.isOk)
+    if case let .ok(v) = pow256 {
+        #expect(
+            v.toString()
+                == "115792089237316195423570985008687907853269984665640564039457584007913129639936"
+        )
+        #expect(v.bitLength() == 257)
+        #expect(v.testBit(256))
+        #expect(!v.testBit(255))
+        #expect(!v.testBit(0))
+        #expect(!v.testBit(-1))
+
+        let shifted = BigUInt.one().shl(256)
+        #expect(shifted == v)
+        #expect(v.shr(256) == BigUInt.one())
+        #expect(v.shr(257).isZero())
+
+        let minusOne = v.checkedSub(BigUInt.one())
+        #expect(minusOne.isSome)
+        if let mask256 = minusOne {
+            #expect(mask256.bitLength() == 256)
+            #expect(mask256.toHex() == "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
+            #expect(mask256.testBit(0) && mask256.testBit(255) && !mask256.testBit(256))
+        }
+    }
+    #expect(two.pow(-1) == .err(.negativeExponent(-1)))
+}
+
+@Test
+func bignumUIntFactorial100ExactDecimal() {
+    var fact = BigUInt.one()
+    var i = 2
+    while i <= 100 {
+        fact = fact.mul(BigUInt.fromUInt64(UInt64(i)))
+        i += 1
+    }
+    let expected = "93326215443944152681699238856266700490715968264381621468592963895217599993229915608941463976156518286253697920827223758251185210916864000000000000000000000000"
+    #expect(fact.toString() == expected)
+    #expect(BigUInt.parse(expected) == .ok(fact))
+}
+
+@Test
+func bignumUIntCheckedSubAndCarryBorrowAcrossLimbs() {
+    let a = BigUInt.one().shl(96)
+    let b = BigUInt.one()
+    let diff = a.checkedSub(b)
+    #expect(diff.isSome)
+    if let d = diff {
+        #expect(d.toHex() == "ffffffffffffffffffffffff")
+        #expect(d.add(b) == a)
+    }
+    #expect(b.checkedSub(a).isNone)
+    #expect(b.sub(a).isZero())
+}
+
+@Test
+func bignumUIntKnuthDivisionMultiLimbInvariants() {
+    let dividend = mustUInt("12345678901234567890123456789012345678901234567890")
+    let divisor = mustUInt("98765432109876543210987654321")
+    match dividend.divRem(divisor) {
+        case let .ok(pair) => {
+            let q = pair.0
+            let r = pair.1
+            #expect(q.mul(divisor).add(r) == dividend)
+            let rLess = match r.compare(to: divisor) {
+                case .less => true
+                case _ => false
+            }
+            #expect(rLess)
+            #expect(q.toString() == "124999998860937500014")
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Division by zero and dividend < divisor
+    #expect(dividend.divRem(BigUInt.zero()) == .err(.divisionByZero))
+    match divisor.divRem(dividend) {
+        case let .ok(pair) => {
+            #expect(pair.0.isZero() && pair.1 == divisor)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func bignumUIntKnuthDivisionWorstCaseAddBackAndExactPowers() {
+    // Classic Knuth D trial-quotient edge case: high limb = 2^31, dividend close to overflow
+    let d = mustUInt("0x80000000ffffffffffffffff")
+    let qExpected = mustUInt("0xffffffffffffffff")
+    let rExpected = mustUInt("0x123456789abcdef")
+    let n = qExpected.mul(d).add(rExpected)
+    match n.divRem(d) {
+        case let .ok(pair) => {
+            #expect(pair.0 == qExpected)
+            #expect(pair.1 == rExpected)
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Exact power-of-two division across limbs
+    let p200 = BigUInt.one().shl(200)
+    let p73 = BigUInt.one().shl(73)
+    match p200.divRem(p73) {
+        case let .ok(pair) => {
+            #expect(pair.0 == BigUInt.one().shl(127))
+            #expect(pair.1.isZero())
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func bignumUIntGcdLcmAndBinaryFormatting() {
+    let a = mustUInt("123456789012345678901234567890")
+    let b = mustUInt("987654321098765432109876543210")
+    let g = a.gcd(b)
+    #expect(g == mustUInt("9000000000900000000090"))
+    let l = a.lcm(b)
+    #expect(l.mul(g) == a.mul(b))
+
+    #expect(BigUInt.zero().gcd(BigUInt.fromUInt64(19)) == BigUInt.fromUInt64(19))
+    #expect(BigUInt.zero().lcm(BigUInt.fromUInt64(19)).isZero())
+
+    #expect(BigUInt.fromUInt64(42).toBinary() == "101010")
+    #expect(BigUInt.fromUInt64(255).toBinary() == "11111111")
+}
+
+@Test
+func bignumUIntRsaDiffieHellman256BitModPow() {
+    // 256-bit prime modulus p = 2^255 - 19 (Curve25519 field prime!)
+    let p = BigUInt.one().shl(255).sub(BigUInt.fromUInt64(19))
+    let g = BigUInt.fromUInt64(9)
+
+    // Diffie-Hellman key agreement: (g^a)^b mod p == (g^b)^a mod p
+    let alicePriv = mustUInt("0x1a2b3c4d5e6f708192a3b4c5d6e7f809102132435465768798a9bacbdcedfe0f")
+    let bobPriv = mustUInt("0xfedcba98765432100123456789abcdef55aa33cc771199ee22446688aacc00ff")
+
+    let alicePub = g.modPow(exp: alicePriv, modulus: p)
+    let bobPub = g.modPow(exp: bobPriv, modulus: p)
+    #expect(alicePub.isOk && bobPub.isOk)
+
+    if case let .ok(aPub) = alicePub {
+        if case let .ok(bPub) = bobPub {
+            let sharedA = bPub.modPow(exp: alicePriv, modulus: p)
+            let sharedB = aPub.modPow(exp: bobPriv, modulus: p)
+            #expect(sharedA.isOk && sharedA == sharedB)
+        }
+    }
+
+    // Fermat's Little Theorem: g^(p - 1) mod p == 1 for prime p = 2^255 - 19
+    let pMinusOne = p.sub(BigUInt.one())
+    #expect(g.modPow(exp: pMinusOne, modulus: p) == .ok(BigUInt.one()))
+
+    // Edge cases
+    #expect(g.modPow(exp: BigUInt.one(), modulus: BigUInt.zero()) == .err(.divisionByZero))
+    #expect(g.modPow(exp: BigUInt.fromUInt64(5), modulus: BigUInt.one()) == .ok(BigUInt.zero()))
+}
+
+@Test
+func bignumIntMinBoundaryAndCanonicalZero() {
+    let intMin = -9_223_372_036_854_775_807 - 1
+    let intMax = 9_223_372_036_854_775_807
+
+    let bMin = BigInt.fromInt(intMin)
+    let bMax = BigInt.fromInt(intMax)
+    #expect(bMin.toString() == "-9223372036854775808")
+    #expect(bMax.toString() == "9223372036854775807")
+    #expect(bMin.toInt() == .some(intMin))
+    #expect(bMax.toInt() == .some(intMax))
+    #expect(bMin.sub(BigInt.one()).toInt().isNone)
+    #expect(bMax.add(BigInt.one()).toInt().isNone)
+    #expect(bMin.negated().toString() == "9223372036854775808")
+
+    // Canonical zero: -0 == 0 and equal hashes in Set
+    let negZero = mustInt("-0")
+    let posZero = mustInt("+0")
+    let zero = BigInt.zero()
+    #expect(negZero == zero && posZero == zero)
+    #expect(negZero.signum() == 0 && negZero.toString() == "0")
+    #expect(zero.negated() == zero)
+    let zeroSet = Set.from([negZero, posZero, zero])
+    #expect(zeroSet.count == 1)
+}
+
+@Test
+func bignumIntSignedArithmeticAndComparison() {
+    let a = mustInt("-100000000000000000000")
+    let b = mustInt("35000000000000000000")
+    #expect(a.add(b).toString() == "-65000000000000000000")
+    #expect(a.sub(b).toString() == "-135000000000000000000")
+    #expect(a.add(a.negated()).isZero())
+    #expect(a.mul(b).toString() == "-3500000000000000000000000000000000000000")
+    #expect(a.mul(mustInt("-2")).toString() == "200000000000000000000")
+
+    let cmpNeg = match mustInt("-10").compare(to: mustInt("-2")) {
+        case .less => true
+        case _ => false
+    }
+    let cmpZero = match BigInt.zero().compare(to: mustInt("-1")) {
+        case .greater => true
+        case _ => false
+    }
+    #expect(cmpNeg && cmpZero)
+}
+
+@Test
+func bignumIntTruncatingVsEuclideanDivisionAllSignCombos() {
+    let pos7 = BigInt.fromInt(7)
+    let neg7 = BigInt.fromInt(-7)
+    let pos3 = BigInt.fromInt(3)
+    let neg3 = BigInt.fromInt(-3)
+
+    // Truncating division toward zero
+    #expect(pos7.div(pos3) == .ok(BigInt.fromInt(2)))
+    #expect(pos7.rem(pos3) == .ok(BigInt.fromInt(1)))
+    #expect(neg7.div(pos3) == .ok(BigInt.fromInt(-2)))
+    #expect(neg7.rem(pos3) == .ok(BigInt.fromInt(-1)))
+    #expect(pos7.div(neg3) == .ok(BigInt.fromInt(-2)))
+    #expect(pos7.rem(neg3) == .ok(BigInt.fromInt(1)))
+    #expect(neg7.div(neg3) == .ok(BigInt.fromInt(2)))
+    #expect(neg7.rem(neg3) == .ok(BigInt.fromInt(-1)))
+
+    // Euclidean division: 0 <= r < |rhs| and a == q * b + r
+    match neg7.euclideanDivRem(pos3) {
+        case let .ok(p) => {
+            #expect(p.0 == BigInt.fromInt(-3) && p.1 == BigInt.fromInt(2))
+            #expect(p.0.mul(pos3).add(p.1) == neg7)
+        }
+        case .err(_) => #expect(false)
+    }
+    match pos7.euclideanDivRem(neg3) {
+        case let .ok(p) => {
+            #expect(p.0 == BigInt.fromInt(-2) && p.1 == BigInt.fromInt(1))
+            #expect(p.0.mul(neg3).add(p.1) == pos7)
+        }
+        case .err(_) => #expect(false)
+    }
+    match neg7.euclideanDivRem(neg3) {
+        case let .ok(p) => {
+            #expect(p.0 == BigInt.fromInt(3) && p.1 == BigInt.fromInt(2))
+            #expect(p.0.mul(neg3).add(p.1) == neg7)
+        }
+        case .err(_) => #expect(false)
+    }
+    #expect(pos7.euclideanDivRem(BigInt.zero()) == .err(.divisionByZero))
+}
+
+@Test
+func bignumIntExtendedGcdBezoutAndRsa256ModInverse() {
+    // Small signed cases verify Bezout identity a*x + b*y == g
+    let a = BigInt.fromInt(-240)
+    let b = BigInt.fromInt(46)
+    let res = a.extendedGcd(b)
+    #expect(res.0 == BigInt.fromInt(2))
+    #expect(a.mul(res.1).add(b.mul(res.2)) == res.0)
+
+    // 256-bit RSA encrypt/decrypt roundtrip using modInverse & modPow!
+    // Two 128-bit primes p and q
+    let p = mustInt("340282366920938463463374607431768211297")
+    let q = mustInt("340282366920938463463374607431768211283")
+    let n = p.mul(q)
+    let phi = p.sub(BigInt.one()).mul(q.sub(BigInt.one()))
+    let e = BigInt.fromInt(65537)
+
+    let maybeD = e.modInverse(modulus: phi)
+    #expect(maybeD.isSome)
+    if let d = maybeD {
+        // Verify e * d == 1 (mod phi)
+        let check = e.mul(d).euclideanDivRem(phi)
+        if case let .ok(pair) = check {
+            #expect(pair.1 == BigInt.one())
+        } else {
+            #expect(false)
+        }
+
+        // Encrypt & decrypt a 200-bit message
+        let msg = mustInt("314159265358979323846264338327950288419716939937510582097494")
+        let cipher = msg.modPow(exp: e.abs(), modulus: n)
+        #expect(cipher.isOk)
+        if case let .ok(ct) = cipher {
+            let plain = ct.modPow(exp: d.abs(), modulus: n)
+            #expect(plain == .ok(msg))
+        }
+    }
+
+    // Non-coprime has no inverse
+    #expect(BigInt.fromInt(6).modInverse(modulus: BigInt.fromInt(9)).isNone)
+}
+
+@Test
+func bignumIntPowNegativeBaseAndErrors() {
+    #expect(BigInt.fromInt(-3).pow(0) == .ok(BigInt.one()))
+    #expect(BigInt.fromInt(-3).pow(3) == .ok(BigInt.fromInt(-27)))
+    #expect(BigInt.fromInt(-3).pow(4) == .ok(BigInt.fromInt(81)))
+    #expect(BigInt.fromInt(2).pow(-2) == .err(.negativeExponent(-2)))
+}
+
+@Test
+func bignumUIntMultiLimbShiftsAcrossWordBoundaries() {
+    let base = mustUInt("0x123456789abcdef0")
+    let sh35 = base.shl(35)
+    #expect(sh35.shr(35) == base)
+    #expect(sh35.bitLength() == base.bitLength() + 35)
+    #expect(base.shl(0) == base)
+    #expect(base.shr(0) == base)
+    #expect(base.shl(-5) == base)
+    #expect(base.shr(-5) == base)
+    #expect(base.shr(64).isZero())
+}
+
+@Test
+func bignumIntParseRadixAndNegativeGcd() {
+    #expect(BigInt.parse("-0x10_00") == .ok(BigInt.fromInt(-4096)))
+    #expect(BigInt.parse("+0b1111_0000") == .ok(BigInt.fromInt(240)))
+    #expect(BigInt.parseRadix("-ff", radix: 16) == .ok(BigInt.fromInt(-255)))
+    #expect(BigInt.parse("-").isErr)
+    #expect(BigInt.parse("+").isErr)
+
+    #expect(BigInt.fromInt(-48).gcd(BigInt.fromInt(-18)) == BigInt.fromInt(6))
+    #expect(BigInt.fromInt(0).gcd(BigInt.fromInt(-25)) == BigInt.fromInt(25))
+}
+
+@Test
+func bignumLargeMultiplicationKaratsubaStyleCrossCheck() {
+    // (10^50 - 1) * (10^50 + 1) == 10^100 - 1 (100 nines!)
+    let p50 = mustUInt("10").pow(50)
+    if case let .ok(ten50) = p50 {
+        let lo = ten50.sub(BigUInt.one())
+        let hi = ten50.add(BigUInt.one())
+        let prod = lo.mul(hi)
+        #expect(prod.toString() == "9".repeating(100))
+        // Verify divRem back
+        match prod.divRem(hi) {
+            case let .ok(pair) => #expect(pair.0 == lo && pair.1.isZero())
+            case .err(_) => #expect(false)
+        }
+    } else {
+        #expect(false)
+    }
+}
+
+@Test
+func bignumUInt512BitModPowAndSetDistinctness() {
+    // 512-bit modulus m = 2^512 - 569 (512-bit prime)
+    let m = BigUInt.one().shl(512).sub(BigUInt.fromUInt64(569))
+    let base = mustUInt("0x123456789abcdef0fedcba9876543210")
+    let expA = mustUInt("0xabcdef0123456789abcdef0123456789")
+    let expB = mustUInt("0x0123456789abcdef0123456789abcdef")
+
+    // Verify (base^expA * base^expB) mod m == base^(expA + expB) mod m
+    let rA = base.modPow(exp: expA, modulus: m)
+    let rB = base.modPow(exp: expB, modulus: m)
+    let rSum = base.modPow(exp: expA.add(expB), modulus: m)
+    #expect(rA.isOk && rB.isOk && rSum.isOk)
+    if case let .ok(va) = rA {
+        if case let .ok(vb) = rB {
+            let combined = va.mul(vb).rem(m)
+            #expect(combined == rSum)
+        }
+    }
+
+    let uSet = Set.from([BigUInt.zero(), BigUInt.one(), BigUInt.fromUInt64(2), BigUInt.one()])
+    #expect(uSet.count == 3)
+}

@@ -1,0 +1,78 @@
+// Request random bytes, integers or hex text from the operating system. Use
+// `RandomIntBounds` to describe an integer interval.
+
+/// Generates `count` cryptographically secure random bytes from the OS CSPRNG (`0 <= count <= 64 MiB`).
+pub func randomBytes(_ count: Int) -> Result<[UInt8], CryptoError> {
+    if count < 0 {
+        return .err(.invalidParameter("randomBytes count must be non-negative"))
+    }
+    return decodeCryptoWire(rt_crypto_random_bytes(count))
+}
+
+/// Generates a uniformly random 64-bit unsigned integer from the OS CSPRNG.
+pub func randomU64() -> Result<UInt64, CryptoError> {
+    let raw = randomBytes(8)?
+    guard let value = endian.readU64(raw, at: 0, order: .little) else {
+        return .err(.invalidParameter("OS returned fewer than eight random bytes"))
+    }
+    return .ok(value)
+}
+
+/// Pure interval mapping shared by OS draws and repeatable simulations.
+/// Flipping the sign bit maps Int.min...Int.max to 0...UInt64.max in order.
+/// A width of zero is reserved for the entire 64-bit domain.
+pub struct RandomIntBounds {
+    let base: UInt64
+    let width: UInt64
+    let threshold: UInt64
+}
+
+impl RandomIntBounds {
+    /// Return `nil` for an empty range. Both forms include `low`. Only a closed
+    /// interval includes `high`.
+    pub static func checked(_ low: Int, _ high: Int, closed: Bool) -> RandomIntBounds? {
+        if low > high || (low == high && !closed) { return nil }
+        let sign = UInt64(1) << 63
+        let first = UInt64(truncatingIfNeeded: low) ^ sign
+        let last = UInt64(truncatingIfNeeded: high) ^ sign
+        let width = if closed { (last - first) &+ 1 } else { last - first }
+        let threshold = if width == 0 { UInt64(0) } else { (UInt64(0) &- width) % width }
+        return .some(RandomIntBounds(base: first, width: width, threshold: threshold))
+    }
+
+    /// A singleton needs no draw.
+    pub func singleton() -> Int? {
+        if self.width == 1 { return .some(Int(truncatingIfNeeded: self.base ^ (UInt64(1) << 63))) }
+        return nil
+    }
+
+    /// A rejected word returns nil. Retry with a fresh word.
+    pub func accept(_ word: UInt64) -> Int? {
+        if word < self.threshold { return nil }
+        let offset = if self.width == 0 { word } else { word % self.width }
+        return .some(Int(truncatingIfNeeded: (self.base + offset) ^ (UInt64(1) << 63)))
+    }
+}
+
+/// Generates a uniform Int in the half-open interval using OS words only.
+pub func randomInt(min: Int, maxExclusive: Int) -> Result<Int, CryptoError> {
+    guard let bounds = RandomIntBounds.checked(min, maxExclusive, closed: false) else {
+        return .err(.invalidParameter("randomInt requires maxExclusive > min"))
+    }
+    if let only = bounds.singleton() { return .ok(only) }
+    while true {
+        if let result = bounds.accept(randomU64()?) { return .ok(result) }
+    }
+    return .err(.invalidParameter("unavailable OS entropy"))
+}
+
+/// Generates a uniform Int from the endpoints without visiting any elements.
+pub func randomInt(in range: Range<Int>) -> Result<Int, CryptoError> {
+    return randomInt(min: range.lowerBound, maxExclusive: range.upperBound)
+}
+
+/// Generates `byteCount` random bytes encoded as `2 * byteCount` lowercase hex characters.
+pub func randomHex(_ byteCount: Int) -> Result<String, CryptoError> {
+    let raw = randomBytes(byteCount)?
+    return .ok(encoding.encodeHex(raw))
+}

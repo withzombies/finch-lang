@@ -1,0 +1,469 @@
+// Exercise launch, quoting, environment settings and child lifetimes.
+
+func runGitVersionVia<R: ProcessRunner>(_ runner: R) -> Result<String, ProcessError> {
+    let out = runner.run(Command.new("git").arg("--version"))?
+    let okOut = out.checkOk()?
+    return okOut.stdoutTrimmed()
+}
+
+func runCountPipelineVia<R: ProcessRunner>(_ runner: R, text: String) -> Result<String, ProcessError> {
+    let stages = [
+        Command.new("printf").arg("%s").arg(text),
+        Command.new("tr").arg("a-z").arg("A-Z"),
+    ]
+    let out = runner.pipeline(stages)?
+    let okOut = out.checkOk()?
+    return okOut.stdoutTrimmed()
+}
+
+@Test
+func processArgvNoShellInjectionWithMetacharacters() {
+    // Dangerous shell metacharacters MUST be passed literally as argv, never evaluated!
+    let evil = "hello; echo INJECTED $(whoami) `id` && rm -rf /nonexistent"
+    match run("printf", args: ["%s", evil]) {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.status.code() == .some(0))
+            #expect(out.status.signal().isNone)
+            #expect(out.stdoutText() == .ok(evil))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func processShellEchoExitCodesAndCheckOk() {
+    match shell("echo finch-shell-ok") {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.stdoutTrimmed() == .ok("finch-shell-ok"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    match shell("echo oops >&2; exit 42") {
+        case let .ok(out) => {
+            #expect(!out.success())
+            #expect(out.status.code() == .some(42))
+            #expect(out.status.exitCodeOrSignal() == 42)
+            #expect(out.stderrText() == .ok("oops\n"))
+            let checked = out.checkOk()
+            #expect(checked == .err(.nonZeroExit(ExitStatus.exited(42), "oops")))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    #expect(shellChecked("exit 0").isOk)
+    #expect(shellChecked("exit 7").isErr)
+}
+
+@Test
+func processRunCheckedSuccessAndFailure() {
+    match runChecked("echo", args: ["direct-checked"]) {
+        case let .ok(out) => #expect(out.stdoutTrimmed() == .ok("direct-checked"))
+        case .err(_) => #expect(false)
+    }
+    let failed = runChecked("/bin/sh", args: ["-c", "exit 3"])
+    let isNonZero = match failed {
+        case .err(.nonZeroExit(st, _)) => st.code() == .some(3)
+        case _ => false
+    }
+    #expect(isNonZero)
+}
+
+@Test
+func processHermeticClearEnvAndOverrides() {
+    let cmd = Command.new("/usr/bin/env")
+        .clearEnv()
+        .env("FINCH_CUSTOM", "hermetic-42")
+    match runCommand(cmd) {
+        case let .ok(out) => {
+            #expect(out.success())
+            // PATH was cleared by clearEnv()!
+            #expect(out.stdoutText() == .ok("FINCH_CUSTOM=hermetic-42\n"))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func processInheritedEnvAddAndRemove() {
+    var extra: [String: String] = [:]
+    extra = extra.inserting("alpha", forKey: "FINCH_A")
+    extra = extra.inserting("beta", forKey: "FINCH_B")
+    let cmd = Command.shell("printf '%s:%s:%s' \"$FINCH_A\" \"$FINCH_B\" \"$FINCH_DROP\"")
+        .envs(extra)
+        .env("FINCH_DROP", "gone")
+        .envRemove("FINCH_DROP")
+    match runCommand(cmd) {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.stdoutText() == .ok("alpha:beta:"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Verify envRemove strips an inherited env var like PATH when not re-added after removal
+    let cmdDrop = Command.shell("printf '%s' \"$HOME\"").envRemove("HOME")
+    match runCommand(cmdDrop) {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.stdoutText() == .ok(""))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func processWorkingDirectoryCwd() {
+    let cmd = Command.new("pwd").cwd("/tmp")
+    match runCommand(cmd) {
+        case let .ok(out) => {
+            #expect(out.success())
+            let dir = out.stdoutTrimmed().unwrapOr("")
+            // macOS resolves /tmp -> /private/tmp
+            #expect(dir == "/tmp" || dir == "/private/tmp")
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func processStdinTextAndBytesIntoCatAndTr() {
+    let cmd1 = Command.new("cat").stdinText("line1\nline2\n")
+    match runCommand(cmd1) {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.stdoutText() == .ok("line1\nline2\n"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    let cmd2 = Command.new("tr")
+        .args(["a-z", "A-Z"])
+        .stdinBytes("finch process".utf8.toArray())
+    match runCommand(cmd2) {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.stdoutText() == .ok("FINCH PROCESS"))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func processMergeStderrToStdout() {
+    let cmd = Command.shell("echo out-line; echo err-line >&2").mergeStderrToStdout()
+    match runCommand(cmd) {
+        case let .ok(out) => {
+            #expect(out.success())
+            let combined = out.stdoutText().unwrapOr("")
+            #expect(combined.contains("out-line"))
+            #expect(combined.contains("err-line"))
+            #expect(out.stderr.isEmpty)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func processNativeThreeStagePipelineWithoutShell() {
+    // Native OS pipes: echo -> tr -> wc -c (zero shell invocation!)
+    let stages = [
+        Command.new("printf").args(["%s", "hello finch world"]),
+        Command.new("tr").args(["a-z", "A-Z"]),
+        Command.new("wc").arg("-c"),
+    ]
+    match pipeline(stages) {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.stdoutTrimmed() == .ok("17"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // 2-stage verify transformed text
+    let upper = pipeline([
+        Command.new("printf").args(["%s", "hello; not-shell"]),
+        Command.new("tr").args(["a-z", "A-Z"]),
+    ])
+    match upper {
+        case let .ok(out) => #expect(out.stdoutText() == .ok("HELLO; NOT-SHELL"))
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func processTimeoutKillsRunawaySleepCleanly() {
+    let cmd = Command.new("sleep").arg("10").timeoutMs(50)
+    match runCommand(cmd) {
+        case .err(.timedOut(50)) => #expect(true)
+        case _ => #expect(false)
+    }
+}
+
+@Test
+func processNotFoundBinaryError() {
+    match run("/definitely/nonexistent/finch_binary_xyz_123", args: []) {
+        case .err(.notFound(_)) => #expect(true)
+        case _ => #expect(false)
+    }
+}
+
+@Test
+func processInteractiveWithChildBidirectionalPingPong() {
+    let res = withChild(Command.new("cat"), body: { child in
+        #expect(child.pid() > 0)
+        child.writeStdinLine("ping-one")?
+        let l1 = child.readStdoutLine()?
+        #expect(l1 == .some("ping-one"))
+
+        child.writeStdinLine("ping-two")?
+        let l2 = child.readStdoutLine()?
+        #expect(l2 == .some("ping-two"))
+
+        child.closeStdin()
+        let eofLine = child.readStdoutLine()?
+        #expect(eofLine.isNone)
+
+        let st = child.wait()?
+        #expect(st.success())
+        return .ok("done")
+    })
+    #expect(res == .ok("done"))
+}
+
+@Test
+func processWithChildAutoKillsLongRunningChildOnScopeExit() {
+    var spawnedPid = 0
+    let res = withChild(Command.new("sleep").arg("30"), body: { child in
+        spawnedPid = child.pid()
+        #expect(spawnedPid > 0)
+        let running = child.tryWait()?
+        #expect(running.isNone)
+        // Return immediately without killing: `withChild` onExit MUST kill & reap!
+        return .ok(spawnedPid)
+    })
+    #expect(res == .ok(spawnedPid))
+    #expect(spawnedPid > 0)
+}
+
+@Test
+func processChildKillReportsSignaledSigkill() {
+    let res = withChild(Command.new("sleep").arg("30"), body: { child in
+        let timed = child.waitWithTimeout(timeoutMs: 25)
+        let isTimeout = match timed {
+            case .err(.timedOut(_)) => true
+            case _ => false
+        }
+        #expect(isTimeout)
+
+        child.kill()?
+        let status = child.wait()?
+        #expect(!status.success())
+        #expect(status.signal() == .some(.kill))
+        #expect(status.exitCodeOrSignal() == 137)
+        return .ok(status)
+    })
+    #expect(res.isOk)
+}
+
+@Test
+func processChildRequestTerminateGracefulSigterm() {
+    let res = withChild(Command.new("sleep").arg("30"), body: { child in
+        child.requestTerminate()?
+        let status = child.waitWithTimeout(timeoutMs: 2000)?
+        #expect(!status.success())
+        #expect(status.signal() == .some(.terminate))
+        #expect(status.exitCodeOrSignal() == 143)
+        return .ok(status)
+    })
+    #expect(res.isOk)
+}
+
+@Test
+func processChildReadStderrLineAndChunkedStdout() {
+    let cmd = Command.shell("echo hello-stdout; echo hello-stderr >&2")
+    let res = withChild(cmd, body: { child in
+        let outChunk = child.readStdout(maxBytes: 64)?
+        let outStr = decodeUtf8Strict(outChunk)?
+        #expect(outStr.contains("hello-stdout"))
+        let errLine = child.readStderrLine()?
+        #expect(errLine == .some("hello-stderr"))
+        let st = child.wait()?
+        #expect(st.success())
+        return .ok(())
+    })
+    #expect(res.isOk)
+}
+
+@Test
+func processStdoutNullAndStderrNullDiscardStreams() {
+    let cmd = Command.shell("echo hidden-out; echo hidden-err >&2")
+        .stdoutNull()
+        .stderrNull()
+    match runCommand(cmd) {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.stdout.isEmpty)
+            #expect(out.stderr.isEmpty)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func processQuotePosixWindowsCmdAndPowerShell() {
+    // POSIX quoting
+    #expect(quotePosix("") == "''")
+    #expect(quotePosix("plain-file_1.txt") == "plain-file_1.txt")
+    #expect(quotePosix("hello world") == "'hello world'")
+    #expect(quotePosix("it's $HOME") == "'it'\\''s $HOME'")
+
+    // Windows cmd.exe quoting
+    #expect(quoteWindowsCmd("") == "\"\"")
+    #expect(quoteWindowsCmd("simple") == "simple")
+    #expect(quoteWindowsCmd("two words") == "\"two words\"")
+    #expect(quoteWindowsCmd("a\"b") == "\"a\\\"b\"")
+    #expect(quoteWindowsCmd("100%PATH%") == "\"100%%PATH%%\"")
+
+    // PowerShell quoting
+    #expect(quotePowerShell("") == "''")
+    #expect(quotePowerShell("flag=1") == "flag=1")
+    #expect(quotePowerShell("don't $expand") == "'don''t $expand'")
+
+    // Shell dispatcher
+    #expect(quoteForShell("a b", shell: .posixSh) == "'a b'")
+    #expect(quoteForShell("a b", shell: .cmd) == "\"a b\"")
+    #expect(quoteForShell("a'b", shell: .powershell) == "'a''b'")
+}
+
+@Test
+func processShellResolutionAcrossDialects() {
+    let mac = resolveShellInvocation("echo hi", shell: .systemDefault, host: .macos)
+    #expect(mac.0 == "/bin/sh" && mac.1.count == 2 && mac.1[0] == "-c")
+
+    let win = resolveShellInvocation("echo hi", shell: .systemDefault, host: .windows)
+    #expect(win.0 == "cmd.exe" && win.1.count == 4 && win.1[0] == "/d" && win.1[2] == "/c")
+
+    let psWin = resolveShellInvocation("Get-Date", shell: .powershell, host: .windows)
+    #expect(psWin.0 == "powershell.exe" && psWin.1[0] == "-NoProfile")
+
+    let psUnix = resolveShellInvocation("Get-Date", shell: .powershell, host: .linux)
+    #expect(psUnix.0 == "pwsh" && psUnix.1[0] == "-NoProfile")
+
+    let custom = resolveShellInvocation("ls", shell: .custom("fish", ["-c"]), host: .macos)
+    #expect(custom.0 == "fish" && custom.1.count == 2 && custom.1[1] == "ls")
+}
+
+@Test
+func processHostEnvironmentPidCwdArgsWhichAndPlatform() {
+    let os = platform()
+    let known = match os {
+        case .macos => true
+        case .linux => true
+        case .windows => true
+        case .other(_) => false
+    }
+    #expect(known)
+    #expect(currentPid() > 0)
+    #expect(!currentDir().isEmpty)
+    #expect(envVar("PATH").isSome)
+    #expect(envVar("FINCH_DEFINITELY_UNSET_ENV_VAR_99999").isNone)
+    #expect(envMap().containsKey("PATH"))
+    #expect(!args().isEmpty)
+
+    let shPath = which("sh")
+    #expect(shPath.isSome)
+    #expect(which("finch_definitely_missing_binary_99999").isNone)
+}
+
+@Test
+func processMockProcessRunnerGenericSwap() {
+    let mock = MockProcessRunner.create()
+    mock.pushStdout("git version 2.45.0\n")
+    let ok = StageOutput(status: ExitStatus.exited(0), stderr: [])
+    mock.pushPipelineOutput(PipelineOutput(stages: [ok, ok], stdout: "HELLO FINCH\n".utf8.toArray()))
+
+    let ver = runGitVersionVia(mock)
+    #expect(ver == .ok("git version 2.45.0"))
+
+    let piped = runCountPipelineVia(mock, text: "hello finch")
+    #expect(piped == .ok("HELLO FINCH"))
+
+    let recorded = mock.recordedCommands()
+    #expect(recorded.count == 1)
+    #expect(recorded[0].programName() == "git")
+    #expect(recorded[0].arguments().count == 1 && recorded[0].arguments()[0] == "--version")
+    #expect(mock.recordedPipelines().count == 1)
+    #expect(mock.recordedPipelines()[0].count == 2)
+
+    // Same generic function works seamlessly with real OsProcessRunner!
+    let realOut = runCountPipelineVia(OsProcessRunner.system(), text: "hello finch")
+    #expect(realOut == .ok("HELLO FINCH"))
+}
+
+@Test
+func processUtf8MultiByteOutputAndInvalidUtf8Rejection() {
+    // Valid multi-byte UTF-8 roundtrip through child process
+    match run("printf", args: ["%s", "café 日本語 🚀"]) {
+        case let .ok(out) => {
+            #expect(out.success())
+            #expect(out.stdoutText() == .ok("café 日本語 🚀"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Invalid UTF-8 bytes rejected cleanly by stdoutText()
+    let badOut = ProcessOutput(
+        status: ExitStatus.exited(0),
+        stdout: [UInt8(0xFF), UInt8(0xFE)],
+        stderr: []
+    )
+    #expect(badOut.stdoutText() == .err(.invalidUtf8))
+}
+
+@Test
+func processSignalAndErrorDisplayFormatting() {
+    #expect(PlatformOs.macos.description() == "macos")
+    #expect(PlatformOs.linux.description() == "linux")
+    #expect(PlatformOs.windows.description() == "windows")
+    #expect(ProcessSignal.terminate.description() == "SIGTERM")
+    #expect(ProcessSignal.kill.description() == "SIGKILL")
+    #expect(ProcessSignal.interrupt.description() == "SIGINT")
+    #expect(ExitStatus.exited(0).description() == "exited(0)")
+    #expect(ExitStatus.signaled(9).description() == "signaled(SIGKILL, 9)")
+    #expect(ProcessError.timedOut(100).description().contains("100ms"))
+    #expect(ProcessError.notFound("foo").description().contains("foo"))
+    #expect(ProcessError.closed.description().contains("closed"))
+}
+
+@Test
+func processParallelGreenThreadProcessExecution() {
+    let runner = OsProcessRunner.system()
+    let pair = withScope { scope in
+        par let a = runner.run(Command.new("echo").arg("task-alpha"))
+        par let b = runner.run(Command.new("echo").arg("task-beta"))
+        let _ = scope
+        return (a, b)
+    }
+    #expect(pair.0.isOk && pair.1.isOk)
+    if case let .ok(oa) = pair.0 {
+        #expect(oa.stdoutTrimmed() == .ok("task-alpha"))
+    }
+    if case let .ok(ob) = pair.1 {
+        #expect(ob.stdoutTrimmed() == .ok("task-beta"))
+    }
+}
+
+@Test
+func processCommandBuilderImmutability() {
+    let base = Command.new("echo").arg("one")
+    let branchA = base.arg("two").env("K", "A")
+    let branchB = base.arg("three").cwd("/tmp")
+
+    #expect(base.arguments().count == 1)
+    #expect(branchA.arguments().count == 2 && branchA.arguments()[1] == "two")
+    #expect(branchB.arguments().count == 2 && branchB.arguments()[1] == "three")
+    #expect(base.cwdPath().isNone && branchB.cwdPath() == .some("/tmp"))
+}

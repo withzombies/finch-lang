@@ -1,0 +1,61 @@
+// Choose how to round an inexact decimal result, including ties and negative numbers.
+
+/// Rounding strategies for `BigDecimal.round(scale:mode:)` and `BigDecimal.div(by:scale:rounding:)`.
+pub enum RoundingMode: Equatable, Hashable, Debug {
+    /// Round to nearest; ties round to the even digit (banker's rounding).
+    case halfEven
+    /// Round to nearest; ties round away from zero.
+    case halfUp
+    /// Truncate toward zero.
+    case down
+    /// Round toward negative infinity.
+    case floor
+    /// Round toward positive infinity.
+    case ceiling
+}
+
+// Private helpers
+
+func pow10BigUInt(_ exp: Int) -> BigUInt {
+    if exp <= 0 {
+        return BigUInt.one()
+    }
+    let ten = BigUInt.fromUInt64(10)
+    return match ten.pow(exp) {
+        case let .ok(v) => v
+        case .err(_) => BigUInt.one()
+    }
+}
+
+func pow10BigInt(_ exp: Int) -> BigInt {
+    BigInt.fromBigUInt(pow10BigUInt(exp))
+}
+
+func shouldRoundAway(
+    sign: Int,
+    quotientMag: BigUInt,
+    remMag: BigUInt,
+    divisorMag: BigUInt,
+    mode: RoundingMode
+) -> Bool {
+    if remMag.isZero() {
+        return false
+    }
+    let twiceRem = remMag.shl(1)
+    let cmp = twiceRem.compare(to: divisorMag)
+    return match mode {
+        case .down => false
+        case .floor => sign < 0
+        case .ceiling => sign > 0
+        case .halfUp => match cmp {
+            case .less => false
+            case .equal => true
+            case .greater => true
+        }
+        case .halfEven => match cmp {
+            case .less => false
+            case .greater => true
+            case .equal => quotientMag.isOdd()
+        }
+    }
+}

@@ -1,0 +1,354 @@
+// Examples of scoped bindings, child cancellation, retries and parallel work.
+
+enum TaskStepError: Equatable, Debug {
+    case cancelled
+    case transient(Int)
+    case rejected(String)
+}
+
+func slowStep(_ value: Int, delayMs: Int) -> Result<Int, TaskStepError> {
+    if delayMs > 0 {
+        tasks.sleep(milliseconds: delayMs)
+    }
+    if value < 0 {
+        return .err(.rejected("neg"))
+    }
+    return .ok(value * 10)
+}
+
+func runParLetPropagating(_ a: Int, _ b: Int) -> Result<Int, TaskStepError> {
+    par let left = slowStep(a, delayMs: 8)?
+    par let right = slowStep(b, delayMs: 0)?
+    return .ok(left + right)
+}
+
+func runParLetData(_ a: Int, _ b: Int) -> (Result<Int, TaskStepError>, Result<Int, TaskStepError>) {
+    par let left = slowStep(a, delayMs: 2)
+    par let right = slowStep(b, delayMs: 2)
+    return (left, right)
+}
+
+@Test
+func tasksParLetPropagationSuccessAndFailure() {
+    match runParLetPropagating(2, 3) {
+        case let .ok(total) => #expect(total == 50)
+        case .err(_) => #expect(false)
+    }
+
+    match runParLetPropagating(5, -1) {
+        case .ok(_) => #expect(false)
+        case let .err(.rejected(reason)) => #expect(reason == "neg")
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tasksParLetWithoutQuestionMarkKeepsResultsAsData() {
+    let outcomes = runParLetData(4, -2)
+    #expect(outcomes.0.isOk)
+    #expect(outcomes.0.unwrapOr(0) == 40)
+    #expect(outcomes.1.isErr)
+}
+
+@Test
+func tasksWithScopeDrainsAllDynamicChildren() {
+    let completed = Atomic(0)
+    withScope { scope in
+        var i = 0
+        while i < 16 {
+            let delta = i + 1
+            scope.spawn {
+                tasks.yieldNow()
+                _ = completed.add(delta)
+            }
+            i += 1
+        }
+    }
+    // 1 + 2 + ... + 16 == 136, guaranteed drained before withScope returns
+    #expect(completed.read() == 136)
+}
+
+@Test
+func tasksCancellationGroupedAliasesAndIdempotence() {
+    let stop = tasks.Cancellation()
+    let alias = stop
+    #expect(!stop.isCancelled())
+    #expect(!alias.isCancelled())
+
+    alias.cancel()
+    #expect(stop.isCancelled())
+    #expect(alias.isCancelled())
+
+    // Repeated cancel calls remain safe and idempotent
+    stop.cancel()
+    #expect(stop.isCancelled())
+}
+
+@Test
+func tasksCancellationErrorDistinguishesBoundaryVsDomain() {
+    let stop = tasks.Cancellation()
+    let okRun: Result<Int, CancellationError<TaskStepError>> = tasks.withCancellation(stop) {
+        .ok(42)
+    }
+    #expect(okRun.unwrapOr(0) == 42)
+
+    let domainCancelled: Result<Int, CancellationError<TaskStepError>> = tasks.withCancellation(stop) {
+        .err(.cancelled)
+    }
+    let matchedDomain = match domainCancelled {
+        case .ok(_) => false
+        case .err(.cancelled) => false
+        case .err(.operation(.cancelled)) => true
+        case .err(.operation(_)) => false
+    }
+    #expect(matchedDomain)
+
+    let boundaryCancelled: Result<Int, CancellationError<TaskStepError>> = .err(.cancelled)
+    let matchedBoundary = match boundaryCancelled {
+        case .ok(_) => false
+        case .err(.cancelled) => true
+        case .err(.operation(_)) => false
+    }
+    #expect(matchedBoundary)
+}
+
+@Test
+func tasksCancellationErrorWithNever() {
+    let stop = tasks.Cancellation()
+    let res: Result<Int, CancellationError<Never>> = tasks.withCancellation(stop) {
+        .ok(99)
+    }
+    #expect(res.unwrapOr(0) == 99)
+}
+
+@Test
+func tasksWithTimeoutSuccessOperationErrorAndExpired() {
+    let fast: Result<Int, TimeoutError<TaskStepError>> = tasks.withTimeout(milliseconds: 250) {
+        .ok(7)
+    }
+    #expect(fast.unwrapOr(0) == 7)
+
+    let opFailed: Result<Int, TimeoutError<TaskStepError>> = tasks.withTimeout(milliseconds: 250) {
+        .err(.rejected("bad"))
+    }
+    let matchedOp = match opFailed {
+        case .ok(_) => false
+        case .err(.expired) => false
+        case let .err(.operation(.rejected(m))) => m == "bad"
+        case .err(.operation(_)) => false
+    }
+    #expect(matchedOp)
+
+    let expired: Result<Int, TimeoutError<TaskStepError>> = .err(.expired)
+    let matchedExpired = match expired {
+        case .ok(_) => false
+        case .err(.expired) => true
+        case .err(.operation(_)) => false
+    }
+    #expect(matchedExpired)
+}
+
+@Test
+func tasksWithTimeoutInfallibleNever() {
+    let res: Result<Int, TimeoutError<Never>> = tasks.withTimeout(milliseconds: 100) {
+        .ok(123)
+    }
+    #expect(res.unwrapOr(0) == 123)
+}
+
+@Test
+func tasksParRaceSleepAndYieldNow() {
+    let winner = tasks.parRace(
+        {
+            tasks.yieldNow()
+            return 10
+        },
+        {
+            tasks.sleep(milliseconds: 1)
+            return 20
+        }
+    )
+    #expect(winner == 10 || winner == 20)
+}
+
+@Test
+func tasksRetrySucceedsAfterTransientFailures() {
+    let calls = Atomic(0)
+    let outcome: Result<Int, TaskStepError> = retry(attempts: 4, delayMs: 1, operation: {
+        let n = calls.add(1)
+        if n < 3 {
+            return .err(.transient(n))
+        }
+        return .ok(n * 100)
+    })
+    #expect(outcome.unwrapOr(0) == 300)
+    #expect(calls.read() == 3)
+}
+
+@Test
+func tasksRetryPolicyExhaustedReturnsLastError() {
+    let policy = RetryPolicy.fixed(attempts: 3, delayMs: 0)
+    #expect(policy.isValid())
+    #expect(RetryPolicy.immediate(attempts: 2).delayMs == 0)
+    #expect(!RetryPolicy(maxAttempts: 0, delayMs: 10).isValid())
+
+    let attempts = Atomic(0)
+    let outcome: Result<Int, TaskStepError> = retryWithPolicy(policy, operation: {
+        let n = attempts.add(1)
+        return .err(.transient(n))
+    })
+    #expect(attempts.read() == 3)
+    let isThird = match outcome {
+        case .ok(_) => false
+        case let .err(.transient(n)) => n == 3
+        case .err(_) => false
+    }
+    #expect(isThird)
+}
+
+@Test
+func tasksParMapFallibleAndParFilter() {
+    let okRes = parMapFallible([1, 2, 3, 4], limit: 2, transform: { n in
+        let r: Result<Int, TaskStepError> = .ok(n * n)
+        return r
+    })
+    match okRes {
+        case let .ok(vals) => {
+            #expect(vals.count == 4)
+            let sum = vals.reduce(0) { acc, v in acc + v }
+            #expect(sum == 30)
+        }
+        case .err(_) => #expect(false)
+    }
+
+    let errRes: Result<[Int], TaskStepError> = parMapFallible([1, -5, 3], limit: 2, transform: { n in
+        if n < 0 {
+            return .err(TaskStepError.rejected("neg"))
+        }
+        return .ok(n)
+    })
+    #expect(errRes.isErr)
+
+    let evens = parFilter([1, 2, 3, 4, 5, 6], limit: 3, predicate: { n in n % 2 == 0 })
+    #expect(evens.count == 3)
+    let evenSum = evens.reduce(0) { acc, v in acc + v }
+    #expect(evenSum == 12)
+}
+
+@Test
+func tasksCombinableEmptyCombineRecordAtAndReset() {
+    let acc: Combinable<Int> = makeCombinable(10)
+    let emptyVals: [Int] = acc.values()
+    #expect(emptyVals.isEmpty)
+    let emptyTotal: Int = acc.combine { (a: Int, b: Int) in a + b }
+    #expect(emptyTotal == 10)
+
+    let minInt = -9223372036854775807 - 1
+    acc.recordAt(minInt, { (v: Int) in v + 2 })
+    acc.recordAt(0, { (v: Int) in v + 3 })
+    acc.recordAt(-1, { (v: Int) in v + 7 })
+
+    let active: [Int] = acc.values()
+    #expect(active.count == 2)
+    // Stripe 0: 10 + 2 + 3 = 15; stripe 31: 10 + 7 = 17
+    let combined: Int = acc.combine { (a: Int, b: Int) in a + b }
+    #expect(combined == 32)
+
+    acc.reset()
+    let cleared: [Int] = acc.values()
+    #expect(cleared.isEmpty)
+    let afterReset: Int = acc.combine { (a: Int, b: Int) in a + b }
+    #expect(afterReset == 10)
+}
+
+@Test
+func tasksCombinable64GreenThreadsParallelSumAndHistogram() {
+    let sums: Combinable<Int> = makeCombinable(0)
+    let hist: Combinable<[Int]> = makeCombinable([0, 0, 0, 0])
+
+    withScope { scope in
+        var i = 0
+        while i < 64 {
+            let value = i + 1
+            let bucket = i % 4
+            scope.spawn {
+                sums.record { (acc: Int) in acc + value }
+                hist.record { (bins: [Int]) in bins.replacing(at: bucket, with: bins[bucket] + 1) }
+            }
+            i += 1
+        }
+    }
+
+    let sumSlots: [Int] = sums.values()
+    #expect(sumSlots.count == 32)
+    let total: Int = sums.combine { (a: Int, b: Int) in a + b }
+    #expect(total == 2080)
+
+    let merged: [Int] = hist.combine { (lhs: [Int], rhs: [Int]) in
+        [lhs[0] + rhs[0], lhs[1] + rhs[1], lhs[2] + rhs[2], lhs[3] + rhs[3]]
+    }
+    #expect(merged.count == 4)
+    #expect(merged[0] == 16 && merged[1] == 16 && merged[2] == 16 && merged[3] == 16)
+}
+
+@Test
+func tasksParFilterEdgeCases() {
+    let empty: [Int] = []
+    #expect(parFilter(empty, limit: 2, predicate: { n in n > 0 }).isEmpty)
+    #expect(parFilter([1, 3, 5], limit: 2, predicate: { n in n % 2 == 0 }).isEmpty)
+    let all = parFilter([2, 4, 6], limit: 2, predicate: { n in n % 2 == 0 })
+    #expect(all.count == 3)
+}
+
+@Test
+func scopedValuesRestoreAfterErrorsAndCancellation() {
+    let key = Scoped<String>(default: "outside")
+    key.withValue("request-7") {
+        par let inherited = key.value()
+        key.withValue("nested") { #expect(key.value() == "nested") }
+        #expect(inherited == "request-7")
+        #expect(key.value() == "request-7")
+    }
+    let error = key.withValue("error") { () -> Result<Int, String> in .err("offline") }
+    #expect(error == .err("offline"))
+    #expect(key.value() == "outside")
+    let result = tasks.withTimeout(milliseconds: 8) { () -> Result<Int, String> in
+        return key.withValue("cancelled") { () -> Result<Int, String> in
+            tasks.sleep(milliseconds: 2000)
+            return .ok(1)
+        }
+    }
+    #expect(result == .err(.expired))
+    #expect(key.value() == "outside")
+    #expect(remainingMilliseconds() == nil)
+}
+
+@Test
+func deadlineUsesEarliestTimeAndSkipsExpiredWork() {
+    let zero = tasks.withTimeout(milliseconds: 0) { () -> Result<Int, String> in
+        precondition(false)
+        return .ok(0)
+    }
+    #expect(zero == .err(.expired))
+    let result = tasks.withTimeout(milliseconds: 2000) { () -> Result<Int, String> in
+        let before = remainingMilliseconds().unwrapOr(-1)
+        let outer = tasks.withTimeout(milliseconds: 5000) { () -> Result<Int, String> in
+            par let inherited = remainingMilliseconds()
+            return .ok(inherited.unwrapOr(-1))
+        }
+        #expect(outer.unwrapOr(-1) <= before)
+        #expect(outer.unwrapOr(-1) > 0)
+        let local = tasks.withTimeout(milliseconds: 400) { () -> Result<Int, String> in
+            .ok(remainingMilliseconds().unwrapOr(-1))
+        }
+        #expect(local.unwrapOr(-1) <= 400)
+        #expect(local.unwrapOr(-1) > 0)
+        tasks.sleep(milliseconds: 8)
+        let after = remainingMilliseconds().unwrapOr(-1)
+        #expect(after < before)
+        #expect(after > 400)
+        return .ok(1)
+    }
+    #expect(result == .ok(1))
+    #expect(remainingMilliseconds() == nil)
+}

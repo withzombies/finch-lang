@@ -1,0 +1,214 @@
+// Write generic key-value operations against `KvStore`. Use `InMemoryKvStore` to try
+// the same commands without a network connection.
+
+/// String-based key/value operations shared by `InMemoryKvStore`, `RedisConn` and
+/// `RedisPool`. Implementors supply `command`; every other method has a default
+/// body that encodes the Redis command and decodes its reply.
+pub trait KvStore {
+    /// Runs one command; error replies become `.err(.server(..))` / `.err(.auth(..))`.
+    func command(_ args: [String]) -> Result<RespValue, RedisError>
+
+    /// `PING` → `"PONG"`.
+    func ping() -> Result<String, RedisError> {
+        let reply = self.command(["PING"])?
+        return replyText(reply, "PING")
+    }
+
+    /// `GET key`.
+    func get(_ key: String) -> Result<String?, RedisError> {
+        let reply = self.command(["GET", key])?
+        return replyOptionalText(reply, "GET")
+    }
+
+    /// `SET key value`.
+    func set(_ key: String, value: String) -> Result<Void, RedisError> {
+        let reply = self.command(["SET", key, value])?
+        return expectOkReply(reply, "SET")
+    }
+
+    /// `SETEX key seconds value`.
+    func setEx(_ key: String, value: String, seconds: Int) -> Result<Void, RedisError> {
+        let reply = self.command(["SETEX", key, "\(seconds)", value])?
+        return expectOkReply(reply, "SETEX")
+    }
+
+    /// `SETNX key value` → `true` when the key was set.
+    func setNx(_ key: String, value: String) -> Result<Bool, RedisError> {
+        let reply = self.command(["SETNX", key, value])?
+        let n = replyInt(reply, "SETNX")?
+        return .ok(n == 1)
+    }
+
+    /// `DEL key...` → number of keys removed.
+    func del(_ keys: [String]) -> Result<Int, RedisError> {
+        let reply = self.command(["DEL"].appending(contentsOf: keys))?
+        return replyInt(reply, "DEL")
+    }
+
+    /// `EXISTS key...` → number of listed keys that exist.
+    func exists(_ keys: [String]) -> Result<Int, RedisError> {
+        let reply = self.command(["EXISTS"].appending(contentsOf: keys))?
+        return replyInt(reply, "EXISTS")
+    }
+
+    /// `INCRBY key delta` → new value.
+    func incrBy(_ key: String, by delta: Int) -> Result<Int, RedisError> {
+        let reply = self.command(["INCRBY", key, "\(delta)"])?
+        return replyInt(reply, "INCRBY")
+    }
+
+    /// `HSET key field value` → `true` when the field is new.
+    func hset(_ key: String, field: String, value: String) -> Result<Bool, RedisError> {
+        let reply = self.command(["HSET", key, field, value])?
+        let n = replyInt(reply, "HSET")?
+        return .ok(n == 1)
+    }
+
+    /// `HGET key field`.
+    func hget(_ key: String, field: String) -> Result<String?, RedisError> {
+        let reply = self.command(["HGET", key, field])?
+        return replyOptionalText(reply, "HGET")
+    }
+
+    /// `HGETALL key` (accepts RESP2 flat arrays and RESP3 maps).
+    func hgetall(_ key: String) -> Result<[String: String], RedisError> {
+        let reply = self.command(["HGETALL", key])?
+        return replyStringMap(reply, "HGETALL")
+    }
+
+    /// `LPUSH key value...` → new length.
+    func lpush(_ key: String, values: [String]) -> Result<Int, RedisError> {
+        let reply = self.command(["LPUSH", key].appending(contentsOf: values))?
+        return replyInt(reply, "LPUSH")
+    }
+
+    /// `RPUSH key value...` → new length.
+    func rpush(_ key: String, values: [String]) -> Result<Int, RedisError> {
+        let reply = self.command(["RPUSH", key].appending(contentsOf: values))?
+        return replyInt(reply, "RPUSH")
+    }
+
+    /// `LPOP key`.
+    func lpop(_ key: String) -> Result<String?, RedisError> {
+        let reply = self.command(["LPOP", key])?
+        return replyOptionalText(reply, "LPOP")
+    }
+
+    /// `RPOP key`.
+    func rpop(_ key: String) -> Result<String?, RedisError> {
+        let reply = self.command(["RPOP", key])?
+        return replyOptionalText(reply, "RPOP")
+    }
+
+    /// `LRANGE key start stop` (negative indices count from the end).
+    func lrange(_ key: String, start: Int, stop: Int) -> Result<[String], RedisError> {
+        let reply = self.command(["LRANGE", key, "\(start)", "\(stop)"])?
+        return replyTextList(reply, "LRANGE")
+    }
+
+    /// `SADD key member...` → number of members added.
+    func sadd(_ key: String, members: [String]) -> Result<Int, RedisError> {
+        let reply = self.command(["SADD", key].appending(contentsOf: members))?
+        return replyInt(reply, "SADD")
+    }
+
+    /// `SMEMBERS key` (unordered; accepts RESP2 arrays and RESP3 sets).
+    func smembers(_ key: String) -> Result<[String], RedisError> {
+        let reply = self.command(["SMEMBERS", key])?
+        return replyTextList(reply, "SMEMBERS")
+    }
+}
+
+/// A process-local `KvStore` backed by a `KvEngine` (same semantics as the Redis
+/// commands it mirrors, including `WRONGTYPE` errors and logical-clock expiry).
+pub class InMemoryKvStore {
+    let engine: KvEngine
+}
+
+impl InMemoryKvStore {
+    /// Creates an empty store.
+    pub static func create() -> InMemoryKvStore {
+        InMemoryKvStore(engine: KvEngine.create())
+    }
+
+    /// Creates a store over an existing (possibly shared) engine.
+    pub static func over(_ engine: KvEngine) -> InMemoryKvStore {
+        InMemoryKvStore(engine: engine)
+    }
+
+    /// Advances the logical expiry clock.
+    pub func advanceClock(seconds: Int) {
+        self.engine.advanceClock(seconds: seconds)
+    }
+}
+
+impl KvStore for InMemoryKvStore {
+    func command(_ args: [String]) -> Result<RespValue, RedisError> {
+        checkReply(self.engine.execute(args, database: 0, protocolVersion: 3))
+    }
+}
+
+// Private helpers
+
+func replyText(_ value: RespValue, _ what: String) -> Result<String, RedisError> {
+    return match value.asText() {
+        case let .some(s) => .ok(s)
+        case nil => .err(.typeMismatch(what + " expected a string reply, got " + value.description()))
+    }
+}
+
+func replyOptionalText(_ value: RespValue, _ what: String) -> Result<String?, RedisError> {
+    if value.isNull() {
+        let none: String? = nil
+        return .ok(none)
+    }
+    let text = replyText(value, what)?
+    return .ok(.some(text))
+}
+
+func replyInt(_ value: RespValue, _ what: String) -> Result<Int, RedisError> {
+    return match value {
+        case let .integer(n) => .ok(n)
+        case _ => .err(.typeMismatch(what + " expected an integer reply, got " + value.description()))
+    }
+}
+
+func replyTextList(_ value: RespValue, _ what: String) -> Result<[String], RedisError> {
+    guard let items = value.asArray() else {
+        return .err(.typeMismatch(what + " expected an array reply, got " + value.description()))
+    }
+    var out: [String] = []
+    for item in items {
+        out = out.appending(replyText(item, what)?)
+    }
+    return .ok(out)
+}
+
+func replyStringMap(_ value: RespValue, _ what: String) -> Result<[String: String], RedisError> {
+    var out: [String: String] = [:]
+    match value {
+        case let .map(entries) => {
+            for entry in entries {
+                let k = replyText(entry.key, what)?
+                let v = replyText(entry.value, what)?
+                out = out.inserting(v, forKey: k)
+            }
+        }
+        case let .array(items) => {
+            if items.count % 2 != 0 {
+                return .err(.protocolError(what + " returned an odd number of elements"))
+            }
+            var i = 0
+            while i + 1 < items.count {
+                let k = replyText(items[i], what)?
+                let v = replyText(items[i + 1], what)?
+                out = out.inserting(v, forKey: k)
+                i += 2
+            }
+        }
+        case _ => {
+            return .err(.typeMismatch(what + " expected a map reply, got " + value.description()))
+        }
+    }
+    return .ok(out)
+}

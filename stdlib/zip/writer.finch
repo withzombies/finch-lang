@@ -1,0 +1,192 @@
+// Add files and directories to a ZIP archive. Choose stored or compressed data for
+// each file, then finish the archive once.
+
+/// A sequential ZIP writer that retains entry metadata until `finish()` writes the
+/// directory.
+pub class ZipWriter<W: io.ByteWriter> {
+    let output: W
+    let limits: Limits
+    let index: archive.Index
+    var offset: Int = 0
+    var records: [Record] = []
+    var closed: Bool = false
+}
+
+impl<W: io.ByteWriter> ZipWriter<W> {
+    /// Add a directory entry with no payload.
+    pub func addDirectory(_ name: String) -> Result<Void, ArchiveError> {
+        self.append(name, .directory, 0, bytes.ByteReader.fromBytes([]), .stored)
+    }
+
+    /// Add the given bytes as one file. The default stores them without compression.
+    pub func addFile(_ name: String, data: [UInt8], compression: Compression = .stored) -> Result<Void, ArchiveError> {
+        self.addFile(name, size: data.count, from: bytes.ByteReader.fromBytes(data), compression: compression)
+    }
+
+    /// Read a file of the declared uncompressed `size` from a byte reader. Choose
+    /// compression per file.
+    pub func addFile<R: io.ByteReader>(
+        _ name: String, size: Int, from source: R, compression: Compression = .stored
+    ) -> Result<Void, ArchiveError> {
+        self.append(name, .file, size, source, compression)
+    }
+
+    /// Write the central directory and end record. Propagate any write error before
+    /// reporting success. A second call returns a closed error.
+    pub func finish() -> Result<Void, ArchiveError> {
+        let label = "zip directory"
+        if self.closed { return .err(ArchiveError(entry: label, issue: .closed)) }
+        self.closed = true
+        let start = self.offset
+        let records = self.takeRecords()
+        for item in records { self.emit(header(item, central: true), item.rawName)? }
+        let info = Directory(count: records.count, offset: start, length: self.offset - start)
+        return self.emit(endRecord(info), label)
+    }
+
+    func takeRecords() -> [Record] {
+        let records = self.records
+        self.records = []
+        return records
+    }
+
+    func emit(_ bytes: [UInt8], _ name: String) -> Result<Void, ArchiveError> {
+        guard bytes.count < 0xffffffff - self.offset else {
+            return .err(ArchiveError(entry: name, issue: .limit("ZIP32 archive size")))
+        }
+        archive.write(self.output, bytes, entry: name)?
+        self.offset += bytes.count
+        return .ok(())
+    }
+
+    func body(_ data: [UInt8], _ start: Int, _ name: String) -> Result<Void, ArchiveError> {
+        if self.offset - start + data.count > self.limits.maxStoredBytes {
+            return .err(ArchiveError(entry: name, issue: .limit("stored entry bytes")))
+        }
+        if !data.isEmpty { self.emit(data, name)? }
+        return .ok(())
+    }
+
+    func encoded(_ result: [UInt8], _ start: Int, _ name: String) -> Result<Void, ArchiveError> {
+        guard result.first == .some(1) else {
+            return .err(ArchiveError(entry: name, issue: .malformed("deflate encoding failed")))
+        }
+        return self.body(result.dropFirst(1), start, name)
+    }
+
+    func stream<R: io.ByteReader>(_ record: Record, _ source: R) -> Result<Record, ArchiveError> {
+        let start = self.offset
+        let name = record.rawName
+        var remaining = record.entry.size
+        var crc: UInt32 = 0
+        var compressor: ZipCodec? = nil
+        if record.method == 8 { compressor = .some(ZipCodec(id: rt_zip_deflate_new())) }
+        while remaining > 0 {
+            let data = archive.readChunk(source, count: remaining, entry: name)?
+            remaining -= data.count
+            crc = hash.crc32Update(crc, with: data)
+            if let codec = compressor {
+                self.encoded(rt_zip_deflate_write(codec.id, data), start, name)?
+            } else {
+                self.body(data, start, name)?
+            }
+        }
+        if let codec = compressor {
+            let result = rt_zip_deflate_finish(codec.id)
+            codec.closed = true
+            self.encoded(result, start, name)?
+        }
+        return .ok(record.copy(crc: crc, stored: self.offset - start))
+    }
+
+    func append<R: io.ByteReader>(_ name: String, _ kind: Kind, _ size: Int, _ source: R, _ compression: Compression) -> Result<Void, ArchiveError> {
+        if self.closed { return .err(ArchiveError(entry: name, issue: .closed)) }
+        self.closed = true
+        let path = if kind == .directory && !name.hasSuffix("/") { name + "/" } else { name }
+        guard self.records.count < 65534 && size < 0xffffffff && path.utf8.count <= 65535 else {
+            return .err(ArchiveError(entry: name, issue: .limit("ZIP32 header fields")))
+        }
+        let entry = self.index.accept(path, kind: kind, size: size)?
+        let flags = if kind == .directory { 0x0800 } else { 0x0808 }
+        let method = if compression == .stored { 0 } else { 8 }
+        var record = Record(entry: entry, rawName: path, flags: flags, method: method, crc: 0, stored: 0, offset: self.offset)
+        self.emit(header(record, central: false), path)?
+        if kind == .file {
+            record = self.stream(record, source)?
+            self.emit(descriptor(record), path)?
+        }
+        self.records = self.takeRecords().appending(record)
+        self.closed = false
+        return .ok(())
+    }
+}
+
+/// Store file contents unchanged or compress them with deflate.
+pub enum Compression: Equatable, Debug {
+    case stored
+    case deflate
+}
+
+// Private helpers
+
+func values(_ output: bytes.ByteWriter, _ record: Record) {
+    output.writeU32LE(record.crc)
+    output.writeU32LE(UInt32(record.stored))
+    output.writeU32LE(UInt32(record.entry.size))
+}
+
+// Bit 3 allows a data descriptor after a streamed file. The local header uses
+// zero placeholders. The central directory and descriptor carry final values.
+func header(_ record: Record, central: Bool) -> [UInt8] {
+    let result = bytes.ByteWriter.empty()
+    if central {
+        result.writeU32LE(0x02014b50)
+        result.writeU16LE(0x0314)
+    } else {
+        result.writeU32LE(0x04034b50)
+    }
+    result.writeU16LE(20)
+    result.writeU16LE(UInt16(record.flags))
+    result.writeU16LE(UInt16(record.method))
+    result.writeU16LE(0)
+    result.writeU16LE(0x0021)
+    if central {
+        values(result, record)
+    } else {
+        result.writeU32LE(0)
+        result.writeU32LE(0)
+        result.writeU32LE(0)
+    }
+    let name = record.rawName.utf8.toArray()
+    result.writeU16LE(UInt16(name.count))
+    result.writeU16LE(0)
+    if central {
+        result.writeU16LE(0)
+        result.writeU16LE(0)
+        result.writeU16LE(0)
+        result.writeU32LE(if record.entry.kind == .file { 0x81a40000 } else { 0x41ed0010 })
+        result.writeU32LE(UInt32(record.offset))
+    }
+    result.writeBytes(name)
+    return result.toBytes()
+}
+
+func descriptor(_ record: Record) -> [UInt8] {
+    let data = bytes.ByteWriter.empty()
+    data.writeU32LE(0x08074b50)
+    values(data, record)
+    return data.toBytes()
+}
+
+func endRecord(_ info: Directory) -> [UInt8] {
+    let data = bytes.ByteWriter.empty()
+    data.writeU32LE(0x06054b50)
+    data.writeU16LE(0)
+    data.writeU16LE(0)
+    data.writeU16LE(UInt16(info.count))
+    data.writeU16LE(UInt16(info.count))
+    data.writeU32LE(UInt32(info.length))
+    data.writeU32LE(UInt32(info.offset))
+    data.writeU16LE(0)
+    return data.toBytes()
+}

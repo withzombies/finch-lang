@@ -1,0 +1,288 @@
+// RESP values, partial input and round trips, including malformed frames.
+
+@Test
+func testRedisErrorDisplayAndClassification() {
+    let connErr: RedisError = .connection("refused")
+    let protoErr: RedisError = .protocolError("bad frame")
+    let srvErr: RedisError = .server("ERR boom")
+    let typeErr: RedisError = .typeMismatch("expected int")
+    let closedErr: RedisError = .closed
+    let authErr: RedisError = .auth("WRONGPASS")
+
+    #expect(connErr.description().contains("refused"))
+    #expect(protoErr.description().contains("bad frame"))
+    #expect(srvErr.description().contains("ERR boom"))
+    #expect(typeErr.description().contains("expected int"))
+    #expect(closedErr.description().contains("closed"))
+    #expect(authErr.description().contains("WRONGPASS"))
+
+    #expect(isConnectionFatal(connErr))
+    #expect(isConnectionFatal(protoErr))
+    #expect(isConnectionFatal(closedErr))
+    #expect(!isConnectionFatal(srvErr))
+    #expect(!isConnectionFatal(typeErr))
+    #expect(!isConnectionFatal(authErr))
+    #expect(connErr == .connection("refused"))
+    #expect(connErr != srvErr)
+}
+
+@Test
+func testRespValueDisplayAndAccessors() {
+    let s: RespValue = .simpleString("OK")
+    let b: RespValue = .bulkString("hi")
+    let v: RespValue = .verbatim("txt", "note")
+    let n: RespValue = .integer(42)
+    let nul: RespValue = .nullValue
+    let arr: RespValue = .array([s, n])
+    let m: RespValue = .map([RespEntry(key: b, value: .boolean(true))])
+    let st: RespValue = .set([.double(1.5), .bigNumber("99999999999999999999")])
+    let p: RespValue = .push([.simpleString("invalidate")])
+    let e: RespValue = .serverError("ERR bad")
+
+    #expect(s.asText() == .some("OK"))
+    #expect(b.asText() == .some("hi"))
+    #expect(v.asText() == .some("note"))
+    #expect(n.asText() == nil)
+    #expect(n.asInt() == .some(42))
+    #expect(s.asInt() == nil)
+    #expect(nul.isNull())
+    #expect(!s.isNull())
+    #expect(arr.asArray() == .some([s, n]))
+    let stCount = match st.asArray() {
+        case let .some(xs) => xs.count
+        case nil => -1
+    }
+    let pCount = match p.asArray() {
+        case let .some(xs) => xs.count
+        case nil => -1
+    }
+    #expect(stCount == 2)
+    #expect(pCount == 1)
+
+    #expect(s.description() == "OK")
+    #expect(e.description() == "(error) ERR bad")
+    #expect(n.description() == "(integer) 42")
+    #expect(b.description() == "\"hi\"")
+    #expect(nul.description() == "(nil)")
+    #expect(m.description().contains("(true)"))
+    #expect(st.description().contains("1.5"))
+    #expect(st.description().contains("99999999999999999999"))
+    #expect(p.description().contains("invalidate"))
+}
+
+@Test
+func testRespEncodeCommandAndResp2Resp3Serialization() {
+    let cmd = encodeCommand(["SET", "k", "café"])
+    // "café" is 5 UTF-8 bytes
+    #expect(utf8String(cmd) == .some("*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$5\r\ncafé\r\n"))
+
+    let sample: RespValue = .map([
+        RespEntry(key: .bulkString("ok"), value: .boolean(true)),
+        RespEntry(key: .bulkString("pi"), value: .double(3.25)),
+        RespEntry(key: .bulkString("empty"), value: .nullValue)
+    ])
+    match encodeResp(sample) {
+        case let .ok(wire3) => {
+            #expect(utf8String(wire3) == .some("%3\r\n$2\r\nok\r\n#t\r\n$2\r\npi\r\n,3.25\r\n$5\r\nempty\r\n_\r\n"))
+            let parsed = parseResp(wire3, from: 0)
+            #expect(parsed == .complete(sample, wire3.count))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    match encodeResp(sample, protocolVersion: 2) {
+        case let .ok(wire2) => {
+            #expect(utf8String(wire2) == .some("*6\r\n$2\r\nok\r\n:1\r\n$2\r\npi\r\n$4\r\n3.25\r\n$5\r\nempty\r\n$-1\r\n"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    #expect(encodeResp(.simpleString("bad\r\nline")).isErr)
+    #expect(encodeResp(.serverError("ERR\nline")).isErr)
+    #expect(encodeResp(.bigNumber("12abc")).isErr)
+    #expect(encodeResp(.verbatim("toolong", "x")).isErr)
+}
+
+@Test
+func testRespParserAllResp2AndResp3Types() {
+    let frames = "+PONG\r\n" +
+        "-ERR bad key\r\n" +
+        "!11\r\nSYNTAX oops\r\n" +
+        ":12345\r\n" +
+        ":-77\r\n" +
+        "$0\r\n\r\n" +
+        "$10\r\na\r\ncafé🚀\r\n" +
+        "$-1\r\n" +
+        "*-1\r\n" +
+        "_\r\n" +
+        "#t\r\n" +
+        "#f\r\n" +
+        ",1.5\r\n" +
+        ",-0.25\r\n" +
+        ",inf\r\n" +
+        ",-inf\r\n" +
+        ",nan\r\n" +
+        "(123456789012345678901234567890\r\n" +
+        "=15\r\ntxt:Some string\r\n" +
+        "%2\r\n+a\r\n:1\r\n+b\r\n*2\r\n$1\r\nx\r\n$1\r\ny\r\n" +
+        "~2\r\n$1\r\nm\r\n$1\r\nn\r\n" +
+        ">2\r\n$4\r\npush\r\n:9\r\n" +
+        "|1\r\n+ttl\r\n:30\r\n+after-attr\r\n"
+    // Fix UTF-8 byte length of "a\r\ncafé🚀": 'a'(1) + \r\n(2) + "caf"(3) + "é"(2) + "🚀"(4) = 12 bytes
+    let wire = frames.replacing("$10\r\na\r\ncafé🚀", with: "$12\r\na\r\ncafé🚀").utf8.toArray()
+
+    var values: [RespValue] = []
+    var offset = 0
+    while offset < wire.count {
+        match parseResp(wire, from: offset) {
+            case let .complete(v, next) => {
+                values = values.appending(v)
+                offset = next
+            }
+            case _ => {
+                #expect(false)
+                break
+            }
+        }
+    }
+    #expect(values.count == 23)
+    #expect(values[0] == .simpleString("PONG"))
+    #expect(values[1] == .serverError("ERR bad key"))
+    #expect(values[2] == .serverError("SYNTAX oops"))
+    #expect(values[3] == .integer(12345))
+    #expect(values[4] == .integer(-77))
+    #expect(values[5] == .bulkString(""))
+    #expect(values[6] == .bulkString("a\r\ncafé🚀"))
+    #expect(values[7] == .nullValue)
+    #expect(values[8] == .nullValue)
+    #expect(values[9] == .nullValue)
+    #expect(values[10] == .boolean(true))
+    #expect(values[11] == .boolean(false))
+    #expect(values[12] == .double(1.5))
+    #expect(values[13] == .double(-0.25))
+    let isPosInf = match values[14] {
+        case let .double(d) => d > 1.0e308
+        case _ => false
+    }
+    let isNegInf = match values[15] {
+        case let .double(d) => d < -1.0e308
+        case _ => false
+    }
+    let isNan = match values[16] {
+        case let .double(d) => d != d
+        case _ => false
+    }
+    #expect(isPosInf)
+    #expect(isNegInf)
+    #expect(isNan)
+    #expect(values[17] == .bigNumber("123456789012345678901234567890"))
+    #expect(values[18] == .verbatim("txt", "Some string"))
+    #expect(values[19] == .map([
+        RespEntry(key: .simpleString("a"), value: .integer(1)),
+        RespEntry(key: .simpleString("b"), value: .array([.bulkString("x"), .bulkString("y")]))
+    ]))
+    #expect(values[20] == .set([.bulkString("m"), .bulkString("n")]))
+    #expect(values[21] == .push([.bulkString("push"), .integer(9)]))
+    #expect(values[22] == .simpleString("after-attr"))
+}
+
+@Test
+func testRespParserIncrementalByteByByte() {
+    let expected: RespValue = .map([
+        RespEntry(key: .bulkString("list"), value: .array([.bulkString("a\r\nb"), .nullValue, .integer(-9)])),
+        RespEntry(key: .bulkString("flag"), value: .boolean(false))
+    ])
+    guard case let .ok(wire) = encodeResp(expected) else {
+        #expect(false)
+        return
+    }
+    var i = 0
+    while i < wire.count {
+        #expect(parseResp(wire.slice(0..<i), from: 0) == .incomplete)
+        i += 1
+    }
+    #expect(parseResp(wire, from: 0) == .complete(expected, wire.count))
+
+    // Also stream two back-to-back values through a 1-byte-at-a-time transport.
+    let pair = memoryTransportPair()
+    let left: any RedisTransport & Send = pair.0
+    let rightChunked: any RedisTransport & Send = ChunkedMemoryTransport(inner: pair.1, chunkSize: 1)
+    let writer = RedisStream.wrap(left)
+    let reader = RedisStream.wrap(rightChunked)
+    let payload = wire.appending(contentsOf: "+DONE\r\n".utf8.toArray())
+    #expect(writer.writeAll(payload).isOk)
+    #expect(reader.readValue() == .ok(expected))
+    #expect(reader.readValue() == .ok(.simpleString("DONE")))
+    writer.close()
+    reader.close()
+}
+
+@Test
+func testRespParserInvalidInputRejection() {
+    let badCases: [String] = [
+        "+bare-lf\n",
+        "+bad-cr\rx\r\n",
+        "?unknown\r\n",
+        ":not-an-int\r\n",
+        "$-2\r\n",
+        "$3\r\nabcXX",
+        "*-2\r\n",
+        "_extra\r\n",
+        "#x\r\n",
+        "#true\r\n",
+        ",not-a-double\r\n",
+        "(12x\r\n",
+        "=3\r\nabc\r\n",
+        "=5\r\ntxtX1\r\n"
+    ]
+    for raw in badCases {
+        let isInvalid = match parseResp(raw.utf8.toArray(), from: 0) {
+            case .invalid(_) => true
+            case _ => false
+        }
+        #expect(isInvalid)
+    }
+
+    // Nesting beyond RESP_MAX_DEPTH (64) must be rejected cleanly.
+    var deep = ""
+    var d = 0
+    while d < 70 {
+        deep = deep + "*1\r\n"
+        d += 1
+    }
+    deep = deep + ":1\r\n"
+    let tooDeep = match parseResp(deep.utf8.toArray(), from: 0) {
+        case .invalid(_) => true
+        case _ => false
+    }
+    #expect(tooDeep)
+}
+
+@Test
+func testDoubleFormatAndParseRoundTrip() {
+    #expect(formatDouble(0.0) == "0")
+    #expect(formatDouble(1.5) == "1.5")
+    #expect(formatDouble(-0.25) == "-0.25")
+    #expect(formatDouble(42.0) == "42")
+    #expect(formatDouble(-0.0) == "0")
+    #expect(formatDouble(1.25e20) == "1.25e20")
+    #expect(formatDouble(1.25e-7) == "1.25e-7")
+    #expect(parseDouble("1.5") == .some(1.5))
+    #expect(parseDouble("-2.5e3") == .some(-2500.0))
+    #expect(parseDouble("1.25e-2") == .some(0.0125))
+    #expect(parseDouble("bogus") == nil)
+
+    let posInf = 1.0 / 0.0
+    let negInf = -1.0 / 0.0
+    let nan = posInf - posInf
+    #expect(formatDouble(posInf) == "inf")
+    #expect(formatDouble(negInf) == "-inf")
+    #expect(formatDouble(nan) == "nan")
+
+    let big = formatDouble(1.25e20)
+    #expect(big.contains("e"))
+    match parseDouble(big) {
+        case let .some(v) => #expect(v > 1.2e20 && v < 1.3e20)
+        case nil => #expect(false)
+    }
+}

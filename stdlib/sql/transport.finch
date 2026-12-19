@@ -1,0 +1,346 @@
+// Wrap a TCP or memory transport in a `WireStream` to buffer partial protocol reads
+// and writes.
+
+/// A duplex byte transport. Implementations must be `Send` structs so pooled
+/// connections can move between green threads.
+pub trait WireTransport {
+    /// Reads up to `maxBytes` bytes, returning `[]` at end of stream.
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError>
+    /// Writes every byte of `bytes`.
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError>
+    /// Closes the transport (idempotent, non-suspending).
+    func close()
+}
+
+/// TCP transport over a green-thread `io.Socket`.
+pub struct TcpWireTransport {
+    pub let socket: Socket
+}
+
+/// One direction of an in-memory duplex connection.
+pub class MemoryPipe {
+    let buffer: Mutex<[UInt8]>
+    let closedFlag: Atomic<Int>
+}
+
+impl MemoryPipe {
+    /// Creates an empty open pipe.
+    pub static func create() -> MemoryPipe {
+        let empty: [UInt8] = []
+        return MemoryPipe(buffer: Mutex(empty), closedFlag: Atomic(0))
+    }
+
+    /// Marks the pipe closed; buffered bytes remain readable.
+    pub func close() {
+        _ = self.closedFlag.add(1)
+    }
+
+    /// `true` once either side closed the pipe.
+    pub func isClosed() -> Bool {
+        self.closedFlag.read() > 0
+    }
+}
+
+/// In-memory duplex transport (one end of `WireStream.memoryPair()`).
+pub struct MemoryWireTransport {
+    let inbox: MemoryPipe
+    let outbox: MemoryPipe
+}
+
+/// Toy reversible XOR "cipher" used to exercise STARTTLS upgrade plumbing in tests.
+/// It provides NO security; real deployments plug in the `tls` module's upgrader.
+pub struct XorWireTransport {
+    let inner: any WireTransport & Send
+    pub let key: UInt8
+}
+
+/// Buffered, `Send` duplex byte stream used by every wire-protocol driver.
+pub struct WireStream {
+    let backend: WireBackend
+    let xorKey: UInt8
+    let pending: WireReadBuffer
+}
+
+impl WireStream {
+    /// Wraps any custom `Send` transport with an empty read buffer.
+    pub static func wrap(_ transport: any WireTransport & Send) -> WireStream {
+        let empty: [UInt8] = []
+        return WireStream(backend: .custom(transport), xorKey: 0, pending: WireReadBuffer(bytes: Mutex(empty)))
+    }
+
+    /// Wraps a connected TCP socket.
+    pub static func tcp(_ socket: Socket) -> WireStream {
+        let empty: [UInt8] = []
+        return WireStream(backend: .tcp(socket), xorKey: 0, pending: WireReadBuffer(bytes: Mutex(empty)))
+    }
+
+    /// Creates two connected in-memory endpoints (`(client, server)`).
+    pub static func memoryPair() -> (WireStream, WireStream) {
+        let a = MemoryPipe.create()
+        let b = MemoryPipe.create()
+        let e1: [UInt8] = []
+        let e2: [UInt8] = []
+        let left = WireStream(backend: .memory(a, b), xorKey: 0, pending: WireReadBuffer(bytes: Mutex(e1)))
+        let right = WireStream(backend: .memory(b, a), xorKey: 0, pending: WireReadBuffer(bytes: Mutex(e2)))
+        return (left, right)
+    }
+
+    /// Returns a view of this stream applying reversible byte XOR with `key` (test STARTTLS helper).
+    pub func withXorKey(_ key: UInt8) -> WireStream {
+        WireStream(backend: self.backend, xorKey: self.xorKey ^ key, pending: self.pending)
+    }
+
+    /// Number of bytes already buffered locally.
+    pub func bufferedCount() -> Int {
+        self.pending.bytes.read().count
+    }
+
+    /// Returns up to `maxBytes` bytes, preferring buffered data; `[]` at end of stream.
+    pub func readBytes(maxBytes: Int) -> Result<[UInt8], IOError> {
+        let cap = if maxBytes <= 0 { 1 } else { maxBytes }
+        let buffered: [UInt8] = self.pending.bytes.withLock { items in
+            if items.count <= cap {
+                let empty: [UInt8] = []
+                return (empty, items)
+            }
+            return (items.slice(cap..<items.count), items.slice(0..<cap))
+        }
+        if !buffered.isEmpty {
+            return .ok(self.decodeBytes(buffered))
+        }
+        let raw = self.rawReadSome(cap)?
+        return .ok(self.decodeBytes(raw))
+    }
+
+    /// Reads exactly `count` bytes or fails with `.closed` at end of stream.
+    pub func readExact(_ count: Int) -> Result<[UInt8], IOError> {
+        if count <= 0 {
+            let empty: [UInt8] = []
+            return .ok(empty)
+        }
+        while self.pending.bytes.read().count < count {
+            let more = self.rawReadSome(16384)?
+            if more.isEmpty {
+                return .err(.closed)
+            }
+            _ = self.pending.bytes.update { items in items.appending(contentsOf: more) }
+        }
+        let out: [UInt8] = self.pending.bytes.withLock { items in
+            (items.slice(count..<items.count), items.slice(0..<count))
+        }
+        return .ok(self.decodeBytes(out))
+    }
+
+    /// Reads one byte.
+    pub func readByte() -> Result<UInt8, IOError> {
+        let one = self.readExact(1)?
+        return .ok(one[0])
+    }
+
+    /// Reads one `\n`-terminated line (stripping `\r\n` / `\n`) as UTF-8 text.
+    pub func readLine() -> Result<String, IOError> {
+        var line: [UInt8] = []
+        while true {
+            let b = self.readByte()?
+            if b == 10 {
+                break
+            }
+            line = line.appending(b)
+            if line.count > 65536 {
+                return .err(.other("line exceeds 64 KiB"))
+            }
+        }
+        if !line.isEmpty && line[line.count - 1] == 13 {
+            line = line.slice(0..<(line.count - 1))
+        }
+        return .ok(decodeUtf8Lossy(line))
+    }
+
+    /// Writes every byte.
+    pub func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        self.rawWriteAll(bytes)
+    }
+
+    /// Writes the UTF-8 bytes of `text`.
+    pub func writeText(_ text: String) -> Result<Void, IOError> {
+        self.rawWriteAll(text.utf8.toArray())
+    }
+
+    /// Closes the underlying transport.
+    pub func close() {
+        match self.backend {
+            case let .tcp(sock) => sock.close()
+            case let .memory(inbox, outbox) => {
+                outbox.close()
+                inbox.close()
+            }
+            case let .custom(t) => t.close()
+        }
+    }
+
+    /// Replaces this stream mid-connection (PostgreSQL `SSLRequest` / MySQL `CLIENT_SSL`
+    /// STARTTLS): `transformer` receives this stream and returns the secured stream.
+    pub func upgrade(_ transformer: (WireStream) -> Result<WireStream, IOError>) -> Result<WireStream, IOError> {
+        transformer(self)
+    }
+
+    /// Upgrades through a `Send` `WireUpgrader` (the form used by pools and dialers).
+    pub func upgradeWith(_ upgrader: any WireUpgrader & Send, serverName: String) -> Result<WireStream, IOError> {
+        upgrader.upgradeStream(self, serverName: serverName)
+    }
+
+    func rawReadSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let raw = match self.backend {
+            case let .tcp(sock) => sock.read(maxBytes: maxBytes)?
+            case let .memory(inbox, _) => memoryPipeRead(inbox, maxBytes)?
+            case let .custom(t) => t.readSome(maxBytes)?
+        }
+        return .ok(raw)
+    }
+
+    // A transport read can cross an upgrade boundary. Keep raw bytes in the
+    // shared buffer and apply the consuming view's transform only on delivery.
+    func decodeBytes(_ raw: [UInt8]) -> [UInt8] {
+        if self.xorKey != 0 {
+            return xorBytes(raw, self.xorKey)
+        }
+        return raw
+    }
+
+    func rawWriteAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        if bytes.isEmpty {
+            return .ok(())
+        }
+        let payload = if self.xorKey != 0 { xorBytes(bytes, self.xorKey) } else { bytes }
+        return match self.backend {
+            case let .tcp(sock) => socketWriteBytes(sock, payload)
+            case let .memory(_, outbox) => memoryPipeWrite(outbox, payload)
+            case let .custom(t) => t.writeAll(payload)
+        }
+    }
+}
+
+impl WireTransport for TcpWireTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        self.socket.read(maxBytes: maxBytes)
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        if bytes.isEmpty {
+            return .ok(())
+        }
+        return socketWriteBytes(self.socket, bytes)
+    }
+
+    func close() {
+        self.socket.close()
+    }
+}
+
+impl WireTransport for MemoryWireTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        memoryPipeRead(self.inbox, maxBytes)
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        memoryPipeWrite(self.outbox, bytes)
+    }
+
+    func close() {
+        self.outbox.close()
+        self.inbox.close()
+    }
+}
+
+impl WireTransport for XorWireTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let raw = self.inner.readSome(maxBytes)?
+        return .ok(xorBytes(raw, self.key))
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        self.inner.writeAll(xorBytes(bytes, self.key))
+    }
+
+    func close() {
+        self.inner.close()
+    }
+}
+
+impl WireTransport for WireStream {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        self.readBytes(maxBytes: maxBytes)
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        self.rawWriteAll(bytes)
+    }
+
+    func close() {
+        self.close()
+    }
+}
+
+// Private helpers
+
+func socketWriteBytes(_ socket: Socket, _ bytes: [UInt8]) -> Result<Void, IOError> {
+    socket.writeBytes(bytes)
+}
+
+func xorBytes(_ bytes: [UInt8], _ key: UInt8) -> [UInt8] {
+    var out: [UInt8] = []
+    for b in bytes {
+        out = out.appending(b ^ key)
+    }
+    return out
+}
+
+/// Internal concrete transport backing `WireStream`, avoiding heap existential boxes
+/// for the built-in TCP and in-memory paths while still supporting custom `WireTransport`s.
+enum WireBackend {
+    case tcp(Socket)
+    case memory(MemoryPipe, MemoryPipe)
+    case custom(any WireTransport & Send)
+}
+
+// Views with a different XOR key still consume the same read buffer.
+class WireReadBuffer {
+    let bytes: Mutex<[UInt8]>
+}
+
+func memoryPipeRead(_ inbox: MemoryPipe, _ maxBytes: Int) -> Result<[UInt8], IOError> {
+    let cap = if maxBytes <= 0 { 1 } else { maxBytes }
+    while true {
+        // Observe close before draining. Sampling it after an empty read can
+        // lose the last write if the peer appends and closes in between.
+        let closed = inbox.isClosed()
+        let got: [UInt8] = inbox.buffer.withLock { items in
+            if items.count <= cap {
+                let empty: [UInt8] = []
+                return (empty, items)
+            }
+            return (items.slice(cap..<items.count), items.slice(0..<cap))
+        }
+        if !got.isEmpty || closed {
+            return .ok(got)
+        }
+        tasks.yieldNow()
+    }
+    let eof: [UInt8] = []
+    return .ok(eof)
+}
+
+func memoryPipeWrite(_ outbox: MemoryPipe, _ bytes: [UInt8]) -> Result<Void, IOError> {
+    // Check under the same lock that publishes the bytes. A reader that
+    // observes close must wait for any already admitted write to finish.
+    let accepted = outbox.buffer.withLock { items in
+        if outbox.isClosed() {
+            return (items, false)
+        }
+        return (items.appending(contentsOf: bytes), true)
+    }
+    if !accepted {
+        return .err(.closed)
+    }
+    return .ok(())
+}

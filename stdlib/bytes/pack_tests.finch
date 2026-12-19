@@ -1,0 +1,283 @@
+// Check alignment, binary packing formats and cursor recovery after failed reads.
+
+@Test
+func byteWriterPadToAlignmentAndByteReaderSeekSkip() {
+    let w = ByteWriter.empty()
+    w.writeBytes([0xAA, 0xBB, 0xCC])
+    w.padTo(8, with: UInt8(0xFF))
+    #expect(w.count() == 8)
+    #expect(sameBytes(w.toBytes(), [0xAA, 0xBB, 0xCC, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]))
+    // Already aligned: padTo is a no-op
+    w.padTo(8)
+    #expect(w.count() == 8)
+
+    let r = ByteReader.fromBytes(w.toBytes())
+    #expect(r.position() == 0 && r.remaining() == 8)
+    #expect(r.skip(3).isOk)
+    #expect(r.position() == 3 && r.remaining() == 5)
+    #expect(r.seek(1).isOk)
+    #expect(r.readU8().unwrapOr(UInt8(0)) == UInt8(0xBB))
+
+    let badSeek = match r.seek(99) {
+        case .err(.invalidSeek(99)) => true
+        case _ => false
+    }
+    #expect(badSeek)
+
+    let badSkip = match r.skip(10) {
+        case .err(.unexpectedEof(10, 6)) => true
+        case _ => false
+    }
+    #expect(badSkip)
+}
+
+@Test
+func byteReaderEofDiagnosticsPreserveCursor() {
+    let r = ByteReader.fromBytes([0x01, 0x02, 0x03])
+    let eof4 = match r.readU32BE() {
+        case .err(.unexpectedEof(4, 3)) => true
+        case _ => false
+    }
+    #expect(eof4)
+    #expect(r.position() == 0)
+
+    let eofExact = match r.readExact(5) {
+        case .err(.unexpectedEof(5, 3)) => true
+        case _ => false
+    }
+    #expect(eofExact)
+    #expect(r.position() == 0)
+}
+
+@Test
+func pythonStructCalcSizeBigLittleAndRepeatCounts() {
+    #expect(calcSize(">2BH4sQ").unwrapOr(-1) == 16)
+    #expect(calcSize("!bB?hHiIqQd2x3s").unwrapOr(-1) == 44)
+    #expect(calcSize("<4I").unwrapOr(-1) == 16)
+    #expect(calcSize("").unwrapOr(-1) == 0)
+
+    let badFmt = match calcSize(">2Z") {
+        case .err(.invalidFormat(_, 2)) => true
+        case _ => false
+    }
+    #expect(badFmt)
+
+    let dangling = match calcSize(">12") {
+        case .err(.invalidFormat(_, 1)) => true
+        case _ => false
+    }
+    #expect(dangling)
+}
+
+@Test
+func pythonStructPackUnpackBigEndianComposite() {
+    let fmt = ">2BH4sQ"
+    let vals: [PackValue] = [
+        .u8(UInt8(0x01)),
+        .u8(UInt8(0x02)),
+        .u16(UInt16(0x1234)),
+        .bytes("FNCH".utf8.toArray()),
+        .u64(UInt64(0x0102030405060708)),
+    ]
+    match pack(fmt, vals) {
+        case let .ok(encoded) => {
+            #expect(encoded.count == 16)
+            #expect(encoded[0] == UInt8(0x01) && encoded[1] == UInt8(0x02))
+            #expect(encoded[2] == UInt8(0x12) && encoded[3] == UInt8(0x34))
+            #expect(encoded[4] == UInt8(70) && encoded[7] == UInt8(72))
+            match unpack(fmt, encoded) {
+                case let .ok(back) => {
+                    #expect(back.count == 5)
+                    #expect(back[0].equals(vals[0]))
+                    #expect(back[1].equals(vals[1]))
+                    #expect(back[2].equals(vals[2]))
+                    #expect(back[3].equals(vals[3]))
+                    #expect(back[4].equals(vals[4]))
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func pythonStructPackUnpackAllFormatSpecifiersLittleEndian() {
+    let fmt = "<b B ? h H i I q Q d 2x 5s"
+    let vals: [PackValue] = [
+        .i8(Int8(-42)),
+        .u8(UInt8(200)),
+        .bool(true),
+        .i16(Int16(-1234)),
+        .u16(UInt16(60000)),
+        .i32(Int32(-999999)),
+        .u32(UInt32(3000000000)),
+        .i64(Int64(-123456789012345)),
+        .u64(UInt64(987654321098765)),
+        .f64(-123.75),
+        .bytes("hi".utf8.toArray()),
+    ]
+    match pack(fmt, vals) {
+        case let .ok(encoded) => {
+            #expect(encoded.count == calcSize(fmt).unwrapOr(-1))
+            match unpack(fmt, encoded) {
+                case let .ok(out) => {
+                    #expect(out.count == 11)
+                    #expect(out[0].equals(.i8(Int8(-42))))
+                    #expect(out[1].equals(.u8(UInt8(200))))
+                    #expect(out[2].equals(.bool(true)))
+                    #expect(out[3].equals(.i16(Int16(-1234))))
+                    #expect(out[4].equals(.u16(UInt16(60000))))
+                    #expect(out[5].equals(.i32(Int32(-999999))))
+                    #expect(out[6].equals(.u32(UInt32(3000000000))))
+                    #expect(out[7].equals(.i64(Int64(-123456789012345))))
+                    #expect(out[8].equals(.u64(UInt64(987654321098765))))
+                    #expect(out[9].equals(.f64(-123.75)))
+                    // "hi" padded to 5 bytes with trailing 0x00
+                    #expect(out[10].equals(.bytes([104, 105, 0, 0, 0])))
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func pythonStructFixedStringTruncatesWhenLonger() {
+    match pack("!3s", [.bytes("ABCDEF".utf8.toArray())]) {
+        case let .ok(b) => #expect(sameBytes(b, "ABC".utf8.toArray()))
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func pythonStructErrorDiagnosticsCountTypeAndSizeMismatch() {
+    let wrongCount = match pack(">HH", [.u16(UInt16(1))]) {
+        case .err(.valueCountMismatch(2, 1)) => true
+        case _ => false
+    }
+    #expect(wrongCount)
+
+    let wrongType = match pack(">H", [.u32(UInt32(1))]) {
+        case .err(.typeMismatch("H", 0)) => true
+        case _ => false
+    }
+    #expect(wrongType)
+
+    let wrongBuf = match unpack(">I", [0x01, 0x02]) {
+        case .err(.bufferSizeMismatch(4, 2)) => true
+        case _ => false
+    }
+    #expect(wrongBuf)
+}
+
+@Test
+func binaryPackableTraitRoundtripBigAndLittleEndian() {
+    let hdr = FrameHeader(
+        magic: UInt16(0xCAFE),
+        version: UInt8(2),
+        flags: UInt8(0x05),
+        payloadLen: UInt32(1024),
+    )
+    let beBytes = packBinary(hdr, endian: .big)
+    #expect(sameBytes(beBytes, [0xCA, 0xFE, 0x02, 0x05, 0x00, 0x00, 0x04, 0x00]))
+    let directBe = FrameHeader.unpackFrom(ByteReader.fromBytes(beBytes), endian: .big)
+    match directBe {
+        case let .ok(decoded) => #expect(decoded.equals(hdr))
+        case .err(_) => #expect(false)
+    }
+
+    let leBytes = packBinary(hdr, endian: .little)
+    #expect(sameBytes(leBytes, [0xFE, 0xCA, 0x02, 0x05, 0x00, 0x04, 0x00, 0x00]))
+    let viaHelper = unpackBinaryWith(leBytes, endian: .little, using: { r, e in
+        FrameHeader.unpackFrom(r, endian: e)
+    })
+    match viaHelper {
+        case let .ok(decoded) => #expect(decoded.equals(hdr))
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func hexdumpCanonicalOutputSingleAndMultiLine() {
+    #expect(hexdump([]) == "")
+
+    let shortDump = hexdump("Hello!".utf8.toArray())
+    #expect(shortDump.hasPrefix("00000000  48 65 6c 6c 6f 21 "))
+    #expect(shortDump.hasSuffix("|Hello!|"))
+
+    // 20 bytes spans 2 lines (00000000 and 00000010), non-printable bytes rendered as '.'
+    var buf: [UInt8] = [0x00, 0x01, 0x20, 0x41, 0x42, 0x43, 0x7E, 0x7F]
+    buf = buf.appending(contentsOf: [0x80, 0xFF, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35])
+    buf = buf.appending(contentsOf: [0x46, 0x69, 0x6E, 0x0A])
+    let dump = hexdump(buf)
+    let dumpLines = dump.split(separator: "\n")
+    #expect(dumpLines.count == 2)
+    #expect(dumpLines[0] == "00000000  00 01 20 41 42 43 7e 7f  80 ff 30 31 32 33 34 35  |.. ABC~...012345|")
+    #expect(dumpLines[1] == "00000010  46 69 6e 0a                                       |Fin.|")
+}
+
+@Test
+func packErrorDisplayMessages() {
+    #expect(PackError.unexpectedEof(8, 2).description().contains("needed 8"))
+    #expect(PackError.invalidFormat("bad", 3).description().contains("index 3"))
+    #expect(PackError.valueCountMismatch(4, 2).description().contains("expected 4"))
+    #expect(PackError.typeMismatch("Q", 1).description().contains("'Q'"))
+    #expect(PackError.invalidVarint.description().contains("varint"))
+    #expect(PackError.invalidSeek(-1).description().contains("-1"))
+    #expect(PackError.delimiterNotFound(UInt8(0)).description().contains("0"))
+    #expect(PackError.interiorNull.description().contains("NUL"))
+    #expect(PackError.invalidUtf8.description().contains("UTF-8"))
+    #expect(PackError.bufferSizeMismatch(8, 4).description().contains("8"))
+}
+
+@Test
+func byteWriterClearAndFromBytes() {
+    let w = ByteWriter.fromBytes([0x01, 0x02])
+    #expect(!w.isEmpty() && w.count() == 2)
+    w.writeU8(UInt8(0x03))
+    #expect(sameBytes(w.toBytes(), [0x01, 0x02, 0x03]))
+    w.clear()
+    #expect(w.isEmpty() && w.count() == 0)
+}
+
+@Test
+func byteReaderLengthPrefixedTruncatedPayloadRestoresCursor() {
+    // Header declares 10 bytes, but only 2 bytes follow
+    let r = ByteReader.fromBytes([0x00, 0x00, 0x00, 0x0A, 0xAA, 0xBB])
+    let res = r.readLengthPrefixedU32BE()
+    let isEof = match res {
+        case .err(.unexpectedEof(10, 2)) => true
+        case _ => false
+    }
+    #expect(isEof)
+    #expect(r.position() == 0)
+}
+
+@Test
+func byteReaderCStringBytesHandlesRawBinaryAndNonAsciiUtf8() {
+    let raw = "café".utf8.toArray().appending(UInt8(0))
+    let r = ByteReader.fromBytes(raw)
+    match r.readCStringBytes() {
+        case let .ok(b) => #expect(sameBytes(b, "café".utf8.toArray()))
+        case .err(_) => #expect(false)
+    }
+    #expect(r.isAtEnd())
+
+    let writer = ByteWriter.empty()
+    #expect(writer.writeCString("Łódź 🐦").isOk)
+    let reader = ByteReader.fromBytes(writer.toBytes())
+    #expect(reader.readCString().unwrapOr("") == "Łódź 🐦")
+    #expect(reader.isAtEnd())
+
+    // Malformed UTF-8 leaves the field available for a raw read.
+    let r2 = ByteReader.fromBytes([0xFF, 0x00])
+    let isBadUtf8 = match r2.readCString() {
+        case .err(.invalidUtf8) => true
+        case _ => false
+    }
+    #expect(isBadUtf8)
+    #expect(r2.position() == 0)
+    #expect(sameBytes(r2.readCStringBytes().unwrapOr([]), [0xff]))
+}

@@ -1,0 +1,202 @@
+// Internal parsing of the scheme, optional authority, path, query and fragment shared
+// by both entry points.
+
+struct ParsedReference {
+    let scheme: String
+    let hasAuthority: Bool
+    let userinfo: String?
+    let host: String
+    let port: Int?
+    let path: String
+    let query: String?
+    let fragment: String?
+}
+
+func detectScheme(_ rest: String) -> (String, String)? {
+    let bytes = rest.utf8
+    guard let colonIdx = bytes.firstIndex(where: { byte in
+        byte == 58 || byte == 47 || byte == 63 || byte == 35
+    }) else { return nil }
+    if bytes[colonIdx] != 58 { return nil }
+    let candidate = rest.slice(utf8: 0..<colonIdx) ?? ""
+    let after = rest.slice(utf8: (colonIdx + 1)..<bytes.count) ?? ""
+    return .some((candidate, after))
+}
+
+func parseRefParts(_ raw: String) -> Result<ParsedReference, UriError> {
+    var rest = raw
+    var fragment: String? = nil
+    if let fragPair = strings.splitOnce(rest, separator: "#") {
+        rest = fragPair.0
+        fragment = .some(fragPair.1)
+    }
+    var query: String? = nil
+    if let queryPair = strings.splitOnce(rest, separator: "?") {
+        rest = queryPair.0
+        query = .some(queryPair.1)
+    }
+    var scheme = ""
+    if let schemePair = detectScheme(rest) {
+        if !isValidScheme(schemePair.0) {
+            return .err(.invalidScheme(schemePair.0))
+        }
+        scheme = schemePair.0.lowercased()
+        rest = schemePair.1
+    }
+    if !rest.hasPrefix("//") {
+        return .ok(ParsedReference(
+            scheme: scheme,
+            hasAuthority: false,
+            userinfo: nil,
+            host: "",
+            port: nil,
+            path: rest,
+            query: query,
+            fragment: fragment
+        ))
+    }
+    let afterSlashes = strings.trimPrefix(rest, prefix: "//")
+    let authEnd = afterSlashes.byteOffset(of: "/") ?? afterSlashes.utf8.count
+    let authRaw = afterSlashes.slice(utf8: 0..<authEnd) ?? ""
+    let path = afterSlashes.slice(utf8: authEnd..<afterSlashes.utf8.count) ?? ""
+    let auth = parseAuthority(authRaw, scheme: scheme)?
+    return .ok(ParsedReference(
+        scheme: scheme,
+        hasAuthority: true,
+        userinfo: auth.userinfo,
+        host: auth.host,
+        port: auth.port,
+        path: path,
+        query: query,
+        fragment: fragment
+    ))
+}
+
+/// Internal intermediate holder for parsed authority parts.
+struct ParsedAuthority {
+    let userinfo: String?
+    let host: String
+    let port: Int?
+}
+
+func parsePortText(_ portText: String) -> Result<Int?, UriError> {
+    if portText.isEmpty {
+        return .ok(nil)
+    }
+    if !strings.isAsciiDigits(portText) {
+        return .err(.invalidPort(portText))
+    }
+    let parsed = strings.parseInt(portText).unwrapOr(-1)
+    if parsed < 0 || parsed > 65535 {
+        return .err(.invalidPort(portText))
+    }
+    return .ok(.some(parsed))
+}
+
+// An IPv6 address is case-insensitive. Its zone names a local interface
+// and preserves case, including through reference resolution.
+func foldedHost(_ host: String) -> String {
+    if host.hasPrefix("[") {
+        if let zone = strings.splitOnce(host, separator: "%") {
+            return zone.0.lowercased() + "%" + zone.1
+        }
+    }
+    return host.lowercased()
+}
+
+func parseAuthority(_ raw: String, scheme: String) -> Result<ParsedAuthority, UriError> {
+    var userinfo: String? = nil
+    var hostPort = raw
+    if let atPair = strings.splitOnce(raw, separator: "@") {
+        userinfo = .some(atPair.0)
+        hostPort = atPair.1
+    }
+    if hostPort.hasPrefix("[") {
+        return parseBracketedAuthority(hostPort, userinfo: userinfo, scheme: scheme, raw: raw)
+    }
+    var host = hostPort
+    var port: Int? = nil
+    if let colonPair = strings.splitOnce(hostPort, separator: ":") {
+        if colonPair.1.contains(":") {
+            return .err(.invalidAuthority(raw))
+        }
+        host = colonPair.0
+        port = parsePortText(colonPair.1)?
+    }
+    if shouldLowercaseHost(scheme) {
+        host = foldedHost(host)
+    }
+    return .ok(ParsedAuthority(userinfo: userinfo, host: host, port: port))
+}
+
+func parseBracketedAuthority(
+    _ hostPort: String,
+    userinfo: String?,
+    scheme: String,
+    raw: String
+) -> Result<ParsedAuthority, UriError> {
+    guard let closeIdx = hostPort.byteOffset(of: "]") else {
+        return .err(.invalidAuthority(raw))
+    }
+    var host = hostPort.slice(utf8: 0..<(closeIdx + 1)) ?? ""
+    if shouldLowercaseHost(scheme) {
+        host = foldedHost(host)
+    }
+    let after = hostPort.slice(utf8: (closeIdx + 1)..<hostPort.utf8.count) ?? ""
+    if after.isEmpty {
+        return .ok(ParsedAuthority(userinfo: userinfo, host: host, port: nil))
+    }
+    if !after.hasPrefix(":") {
+        return .err(.invalidAuthority(raw))
+    }
+    let portText = strings.trimPrefix(after, prefix: ":")
+    let port = parsePortText(portText)?
+    return .ok(ParsedAuthority(userinfo: userinfo, host: host, port: port))
+}
+
+func isAsciiAlpha(_ code: Int) -> Bool {
+    (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
+func isAsciiDigit(_ code: Int) -> Bool {
+    code >= 48 && code <= 57
+}
+
+func isSchemeChar(_ code: Int) -> Bool {
+    isAsciiAlpha(code) || isAsciiDigit(code) || code == 43 || code == 45 || code == 46
+}
+
+func isValidScheme(_ s: String) -> Bool {
+    let raw = s.utf8.toArray()
+    guard let first = raw.first else {
+        return false
+    }
+    if !isAsciiAlpha(Int(first)) {
+        return false
+    }
+    for b in raw {
+        if !isSchemeChar(Int(b)) {
+            return false
+        }
+    }
+    return true
+}
+
+func shouldLowercaseHost(_ scheme: String) -> Bool {
+    scheme == "http" || scheme == "https" || scheme == "ws" || scheme == "wss"
+}
+
+func defaultPortForScheme(_ scheme: String) -> Int? {
+    match scheme {
+        case "http" => .some(80)
+        case "ws" => .some(80)
+        case "https" => .some(443)
+        case "wss" => .some(443)
+        case "ftp" => .some(21)
+        case "postgres" => .some(5432)
+        case "postgresql" => .some(5432)
+        case "mysql" => .some(3306)
+        case "redis" => .some(6379)
+        case _ => nil
+    }
+}

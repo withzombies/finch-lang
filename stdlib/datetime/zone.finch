@@ -1,0 +1,289 @@
+// A local time can occur twice or be skipped at an offset transition. Choose a
+// disambiguation policy when resolving those times.
+
+/// An IANA, system, or fixed-offset time zone capable of projecting `Instant`s to wall-clock
+/// times and resolving local `CivilDateTime`s across DST transitions.
+pub struct TimeZone: Equatable, Debug {
+    let zoneName: String
+    let fixedOffset: Int?
+    let transitions: [Int]
+    let typeIndices: [Int]
+    let infos: [TzInfo]
+    let initialInfoIndex: Int
+    let posixFooter: PosixTzRule?
+}
+
+impl TimeZone {
+    /// Returns the UTC time zone (`+00:00`, named `"UTC"`).
+    pub static func utc() -> TimeZone {
+        TimeZone(
+            zoneName: "UTC",
+            fixedOffset: .some(0),
+            transitions: [],
+            typeIndices: [],
+            infos: [],
+            initialInfoIndex: 0,
+            posixFooter: nil
+        )
+    }
+
+    /// Returns a fixed-offset time zone with no DST transitions.
+    pub static func fixed(_ offset: UtcOffset) -> TimeZone {
+        TimeZone(
+            zoneName: offset.formatIso(),
+            fixedOffset: .some(offset.totalSeconds),
+            transitions: [],
+            typeIndices: [],
+            infos: [],
+            initialInfoIndex: 0,
+            posixFooter: nil
+        )
+    }
+
+    /// Parses raw RFC 8536 TZif binary bytes (version 1, 2, 3, or 4) into a `TimeZone`.
+    pub static func fromTzifBytes(_ data: [UInt8], name: String) -> Result<TimeZone, DateTimeError> {
+        let reader = ByteReader.fromBytes(data)
+        let h1 = readTzifHeader(reader, tzName: name)?
+        if h1.version == 1 {
+            let block = parseTzifBlock(reader, header: h1, is64Bit: false, tzName: name)?
+            return .ok(
+                TimeZone(
+                    zoneName: name,
+                    fixedOffset: nil,
+                    transitions: block.0,
+                    typeIndices: block.1,
+                    infos: block.2,
+                    initialInfoIndex: block.3,
+                    posixFooter: nil
+                )
+            )
+        }
+        // Version 2/3/4: skip v1 body and parse the 64-bit v2/v3 section + optional POSIX TZ footer.
+        let v1BodyBytes = h1.timeCnt * 4 + h1.timeCnt + h1.typeCnt * 6 +
+            h1.charCnt + h1.leapCnt * 8 + h1.isStdCnt + h1.isUtCnt
+        match reader.skip(v1BodyBytes) {
+            case .ok(_) => {}
+            case .err(_) => {
+                return .err(.unknownTimeZone("truncated v1 section in TZif v\(h1.version) for '\(name)'"))
+            }
+        }
+        let h2 = readTzifHeader(reader, tzName: name)?
+        let block2 = parseTzifBlock(reader, header: h2, is64Bit: true, tzName: name)?
+        var footerRule: PosixTzRule? = nil
+        if reader.remaining() > 0 {
+            let remBytes = match reader.readExact(reader.remaining()) {
+                case let .ok(b) => b
+                case .err(_) => []
+            }
+            // Trim leading/trailing '\n' (0x0A)
+            var s = 0
+            var e = remBytes.count
+            while s < e && Int(remBytes[s]) == 10 {
+                s += 1
+            }
+            while e > s && Int(remBytes[e - 1]) == 10 {
+                e -= 1
+            }
+            if e > s {
+                let footerStr = asciiBytesToString(remBytes.slice(s..<e))
+                footerRule = parsePosixTzFooter(footerStr)
+            }
+        }
+        return .ok(
+            TimeZone(
+                zoneName: name,
+                fixedOffset: nil,
+                transitions: block2.0,
+                typeIndices: block2.1,
+                infos: block2.2,
+                initialInfoIndex: block2.3,
+                posixFooter: footerRule
+            )
+        )
+    }
+
+    /// Loads an IANA time zone (e.g., `"America/New_York"`, `"Europe/London"`, `"Asia/Tokyo"`)
+    /// from the system zoneinfo database and parses its RFC 8536 TZif transitions in pure Finch.
+    pub static func iana(_ name: String) -> Result<TimeZone, DateTimeError> {
+        if name.isEmpty {
+            return .err(.unknownTimeZone(name))
+        }
+        let wire = rt_datetime_read_tzif(name)
+        if wire.isEmpty || Int(wire[0]) != 1 {
+            return .err(.unknownTimeZone(name))
+        }
+        let payload = wire.slice(1..<wire.count)
+        return TimeZone.fromTzifBytes(payload, name: name)
+    }
+
+    /// Detects and loads the host system's local IANA time zone, falling back to `TimeZone.utc()`.
+    pub static func system() -> TimeZone {
+        let wire = rt_datetime_system_tz()
+        if wire.count <= 1 || Int(wire[0]) != 1 {
+            return TimeZone.utc()
+        }
+        let tzName = asciiBytesToString(wire.slice(1..<wire.count))
+        if tzName == "UTC" || tzName.isEmpty {
+            return TimeZone.utc()
+        }
+        return match TimeZone.iana(tzName) {
+            case let .ok(tz) => tz
+            case .err(_) => TimeZone.utc()
+        }
+    }
+
+    /// Returns the canonical identifier for this time zone (IANA name, `"UTC"`, or ISO offset).
+    pub func name() -> String {
+        self.zoneName
+    }
+
+    /// Returns the UTC offset in effect at physical `instant`.
+    pub func offsetAt(_ instant: Instant) -> UtcOffset {
+        let info = self.infoAtEpochSeconds(instant.epochSeconds)
+        return UtcOffset(totalSeconds: info.utOffset)
+    }
+
+    /// Returns `true` if Daylight Saving Time is in effect at physical `instant`.
+    pub func isDstAt(_ instant: Instant) -> Bool {
+        self.infoAtEpochSeconds(instant.epochSeconds).isDst
+    }
+
+    /// Returns the short time zone abbreviation in effect at physical `instant` (e.g., `"EST"`, `"EDT"`).
+    pub func abbreviationAt(_ instant: Instant) -> String {
+        self.infoAtEpochSeconds(instant.epochSeconds).abbrev
+    }
+
+    /// Resolves a zoneless local `CivilDateTime` using `.compatible` disambiguation.
+    pub func resolveLocal(_ dt: CivilDateTime) -> Result<(Instant, UtcOffset), DateTimeError> {
+        self.resolveLocal(dt, disambiguation: .compatible)
+    }
+
+    /// Resolves a zoneless local `CivilDateTime` into a physical `(Instant, UtcOffset)` pair
+    /// according to `disambiguation`, detecting DST spring-forward gaps and fall-back folds.
+    pub func resolveLocal(
+        _ dt: CivilDateTime,
+        disambiguation: Disambiguation
+    ) -> Result<(Instant, UtcOffset), DateTimeError> {
+        let localSecs = civilPartsToLocalEpochSeconds(dt)
+        if let fixed = self.fixedOffset {
+            let utcSecs = localSecs - fixed
+            return .ok((Instant(epochSeconds: utcSecs, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: fixed)))
+        }
+        // Probe ±26h around localSecs to bracket any nearby transition (including 24h dateline jumps).
+        let probeWindow = 93600
+        let offLo = self.infoAtEpochSeconds(localSecs - probeWindow).utOffset
+        let offHi = self.infoAtEpochSeconds(localSecs + probeWindow).utOffset
+
+        let u1 = localSecs - offLo
+        let u2 = localSecs - offHi
+        let actual1 = self.infoAtEpochSeconds(u1).utOffset
+        let actual2 = self.infoAtEpochSeconds(u2).utOffset
+        let valid1 = actual1 == offLo
+        let valid2 = actual2 == offHi
+
+        // Case 1: Unambiguous match using earlier offset
+        if valid1 && !valid2 {
+            return .ok((Instant(epochSeconds: u1, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: offLo)))
+        }
+        // Case 2: Unambiguous match using later offset
+        if !valid1 && valid2 {
+            return .ok((Instant(epochSeconds: u2, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: offHi)))
+        }
+        // Case 3: Both probes valid
+        if valid1 && valid2 {
+            if offLo == offHi {
+                return .ok((Instant(epochSeconds: u1, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: offLo)))
+            }
+            // Fall-back FOLD: local time occurred twice (`u1` earlier with `offLo`, `u2` later with `offHi`)
+            match disambiguation {
+                case .compatible => {
+                    return .ok((Instant(epochSeconds: u1, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: offLo)))
+                }
+                case .earlier => {
+                    return .ok((Instant(epochSeconds: u1, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: offLo)))
+                }
+                case .later => {
+                    return .ok((Instant(epochSeconds: u2, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: offHi)))
+                }
+                case .reject => {
+                    return .err(
+                        .ambiguousLocalTime(
+                            "\(dt.formatIso()) is ambiguous in \(self.zoneName) (offsets \(UtcOffset(totalSeconds: offLo).formatIso()) and \(UtcOffset(totalSeconds: offHi).formatIso()))"
+                        )
+                    )
+                }
+            }
+        }
+        // Case 4: Neither probe valid -> Spring-forward GAP (`u1` shifts forward into `actual1`, `u2` shifts back into `actual2`)
+        match disambiguation {
+            case .compatible => {
+                return .ok((Instant(epochSeconds: u1, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: actual1)))
+            }
+            case .later => {
+                return .ok((Instant(epochSeconds: u1, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: actual1)))
+            }
+            case .earlier => {
+                return .ok((Instant(epochSeconds: u2, nanosecond: dt.time.nanosecond), UtcOffset(totalSeconds: actual2)))
+            }
+            case .reject => {
+                return .err(
+                    .skippedLocalTime(
+                        "\(dt.formatIso()) does not exist in \(self.zoneName) due to DST gap"
+                    )
+                )
+            }
+        }
+    }
+
+    func infoAtEpochSeconds(_ utcSeconds: Int) -> TzInfo {
+        if let fixed = self.fixedOffset {
+            let abbr = if self.zoneName == "UTC" { "UTC" } else { self.zoneName }
+            return TzInfo(utOffset: fixed, isDst: false, abbrev: abbr)
+        }
+        let count = self.transitions.count
+        if count == 0 {
+            if let rule = self.posixFooter {
+                return evalPosixRule(rule, utcSeconds: utcSeconds)
+            }
+            if !self.infos.isEmpty {
+                return self.infos[self.initialInfoIndex]
+            }
+            return TzInfo(utOffset: 0, isDst: false, abbrev: "UTC")
+        }
+        if utcSeconds < self.transitions[0] {
+            return self.infos[self.initialInfoIndex]
+        }
+        if utcSeconds >= self.transitions[count - 1] {
+            if let rule = self.posixFooter {
+                return evalPosixRule(rule, utcSeconds: utcSeconds)
+            }
+            return self.infos[self.typeIndices[count - 1]]
+        }
+        // Binary search for largest index `lo` with `transitions[lo] <= utcSeconds`
+        var lo = 0
+        var hi = count - 1
+        while lo < hi {
+            let mid = lo + (hi - lo + 1) / 2
+            if self.transitions[mid] <= utcSeconds {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return self.infos[self.typeIndices[lo]]
+    }
+}
+
+/// Policy for resolving ambiguous (DST fall-back fold) or nonexistent (DST spring-forward gap)
+/// civil wall-clock times in a `TimeZone`.
+pub enum Disambiguation: Equatable, Debug {
+    /// RFC 9557 / Temporal / Jiff default: chooses the earlier offset in a fall-back fold
+    /// and shifts forward by the gap duration in a spring-forward gap.
+    case compatible
+    /// Chooses the earlier offset in a fold and shifts backward into the pre-transition offset in a gap.
+    case earlier
+    /// Chooses the later offset in a fold and shifts forward into the post-transition offset in a gap.
+    case later
+    /// Returns `.err(.ambiguousLocalTime(...))` on a fold or `.err(.skippedLocalTime(...))` on a gap.
+    case reject
+}

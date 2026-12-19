@@ -1,0 +1,204 @@
+// QUIC integer, HTTP/3 frame and QPACK examples.
+
+@Test
+func quicVarintRfc9000AppendixA1Vectors() {
+    // RFC 9000 Appendix A.1 exact vectors
+    let v8 = h2FromHex("c2197c5eff14e88c")
+    #expect(quicVarintDecode(v8, offset: 0) == .ok((151288809941952652, 8)))
+    #expect(quicVarintEncode(151288809941952652) == v8)
+
+    let v4 = h2FromHex("9d7f3e7d")
+    #expect(quicVarintDecode(v4, offset: 0) == .ok((494878333, 4)))
+    #expect(quicVarintEncode(494878333) == v4)
+
+    let v2 = h2FromHex("7bbd")
+    #expect(quicVarintDecode(v2, offset: 0) == .ok((15293, 2)))
+    #expect(quicVarintEncode(15293) == v2)
+
+    let v1 = h2FromHex("25")
+    #expect(quicVarintDecode(v1, offset: 0) == .ok((37, 1)))
+    #expect(quicVarintEncode(37) == v1)
+
+    // Non-minimal 2-byte encoding of 37 (`40 25`) must decode to 37
+    #expect(quicVarintDecode(h2FromHex("4025"), offset: 0) == .ok((37, 2)))
+
+    // Boundary values across 1/2/4/8 byte forms
+    let boundaries = [0, 63, 64, 16383, 16384, 1073741823, 1073741824, 4611686018427387903]
+    for b in boundaries {
+        let enc = quicVarintEncode(b)
+        #expect(quicVarintDecode(enc, offset: 0) == .ok((b, enc.count)))
+    }
+
+    // Truncated varints rejected
+    #expect(quicVarintDecode(h2FromHex("40"), offset: 0).isErr)
+    #expect(quicVarintDecode(h2FromHex("800102"), offset: 0).isErr)
+    #expect(quicVarintDecode(h2FromHex("c0010203040506"), offset: 0).isErr)
+}
+
+@Test
+func h3FrameBuildersAndParsersRoundTrip() {
+    let fData = h3DataFrame("hello h3".utf8.toArray())
+    let fHdr = h3HeadersFrame(qpackEncode([
+        HeaderField(name: ":method", value: "GET"),
+        HeaderField(name: ":path", value: "/"),
+    ]))
+    let settings = [H2Setting(id: 1, value: 0), H2Setting(id: 6, value: 16384)]
+    let fSet = h3SettingsFrame(settings)
+    let fGoaway = h3GoawayFrame(100)
+
+    var stream: [UInt8] = []
+    stream = stream.appending(contentsOf: fData.encode())
+    stream = stream.appending(contentsOf: fHdr.encode())
+    stream = stream.appending(contentsOf: fSet.encode())
+    stream = stream.appending(contentsOf: fGoaway.encode())
+
+    match h3DecodeFrame(stream, offset: 0) {
+        case let .ok((d1, o1)) => {
+            #expect(d1 == fData)
+            match h3DecodeFrame(stream, offset: o1) {
+                case let .ok((d2, o2)) => {
+                    #expect(d2 == fHdr)
+                    match h3DecodeFrame(stream, offset: o2) {
+                        case let .ok((d3, o3)) => {
+                            #expect(d3 == fSet)
+                            #expect(h3ParseSettings(d3) == .ok(settings))
+                            match h3DecodeFrame(stream, offset: o3) {
+                                case let .ok((d4, o4)) => {
+                                    #expect(d4 == fGoaway)
+                                    #expect(h3ParseGoaway(d4) == .ok(100))
+                                    #expect(o4 == stream.count)
+                                }
+                                case .err(_) => {
+                                    #expect(false)
+                                }
+                            }
+                        }
+                        case .err(_) => {
+                            #expect(false)
+                        }
+                    }
+                }
+                case .err(_) => {
+                    #expect(false)
+                }
+            }
+        }
+        case .err(_) => {
+            #expect(false)
+        }
+    }
+}
+
+@Test
+func h3FrameErrorCases() {
+    // Truncated payload (type=0, len=5, only 2 bytes)
+    #expect(h3DecodeFrame(h2FromHex("0005aabb"), offset: 0).isErr)
+    // Truncated SETTINGS pair (id without value)
+    #expect(h3ParseSettings(H3Frame(frameType: H3_FRAME_SETTINGS, payload: h2FromHex("06"))).isErr)
+    // Trailing bytes in GOAWAY
+    #expect(h3ParseGoaway(H3Frame(frameType: H3_FRAME_GOAWAY, payload: h2FromHex("0400"))).isErr)
+    // Wrong frame type to parser
+    #expect(h3ParseGoaway(h3DataFrame(h2FromHex("04"))).isErr)
+    #expect(h3ParseSettings(h3GoawayFrame(4)).isErr)
+}
+
+@Test
+func qpackExactBytesAndAll99StaticEntries() {
+    // Exact QPACK bytes for `:path: /` -> 00 00 c1
+    let encodedPath = qpackEncode([HeaderField(name: ":path", value: "/")])
+    #expect(encodedPath == h2FromHex("0000c1"))
+    #expect(qpackDecode(encodedPath) == .ok([HeaderField(name: ":path", value: "/")]))
+
+    // High static indices >= 63 require multi-byte 6-bit prefix (index 98 -> 0xff 0x23)
+    let encodedLast = qpackEncode([HeaderField(name: "x-frame-options", value: "sameorigin")])
+    #expect(encodedLast == h2FromHex("0000ff23"))
+    #expect(qpackDecode(encodedLast) == .ok([
+        HeaderField(name: "x-frame-options", value: "sameorigin"),
+    ]))
+
+    // Verify all 99 static entries (0...98) decode cleanly
+    var i = 0
+    while i < 99 {
+        var block: [UInt8] = [UInt8(0), UInt8(0)]
+        block = block.appending(contentsOf: hpackEncodeInt(i, prefixBits: 6, flags: 192))
+        match qpackDecode(block) {
+            case let .ok(fields) => {
+                #expect(fields.count == 1)
+                #expect(qpackEncode(fields) == block)
+            }
+            case .err(_) => {
+                #expect(false)
+            }
+        }
+        i += 1
+    }
+}
+
+@Test
+func qpackTypicalRequestRoundTrip() {
+    let req = [
+        HeaderField(name: ":method", value: "GET"),
+        HeaderField(name: ":scheme", value: "https"),
+        HeaderField(name: ":authority", value: "api.example.com"),
+        HeaderField(name: ":path", value: "/index.html"),
+        HeaderField(name: "User-Agent", value: "finch-http/1.0"),
+        HeaderField(name: "X-Custom-Header", value: "hello-h3"),
+    ]
+    let encoded = qpackEncode(req)
+    // Prefix is 0x00 0x00, :method GET is idx 17 (0xc0 | 17 = 0xd1), :scheme https is idx 23 (0xd7)
+    #expect(encoded[0] == UInt8(0x00))
+    #expect(encoded[1] == UInt8(0x00))
+    #expect(encoded[2] == UInt8(0xd1))
+    #expect(encoded[3] == UInt8(0xd7))
+
+    let expected = [
+        HeaderField(name: ":method", value: "GET"),
+        HeaderField(name: ":scheme", value: "https"),
+        HeaderField(name: ":authority", value: "api.example.com"),
+        HeaderField(name: ":path", value: "/index.html"),
+        HeaderField(name: "user-agent", value: "finch-http/1.0"),
+        HeaderField(name: "x-custom-header", value: "hello-h3"),
+    ]
+    #expect(qpackDecode(encoded) == .ok(expected))
+}
+
+@Test
+func qpackRejectsDynamicAndInvalidAndDecodesHuffman() {
+    // Non-zero Required Insert Count rejected
+    #expect(qpackDecode(h2FromHex("0100c1")).isErr)
+    // Non-zero Delta Base rejected
+    #expect(qpackDecode(h2FromHex("0001c1")).isErr)
+    // Dynamic indexed field line (T=0: 0x80) rejected
+    #expect(qpackDecode(h2FromHex("000080")).isErr)
+    // Dynamic name reference (T=0: 0x40) rejected
+    #expect(qpackDecode(h2FromHex("0000400161")).isErr)
+    // Post-base indexed (0x10) and post-base literal (0x00) rejected
+    #expect(qpackDecode(h2FromHex("000010")).isErr)
+    #expect(qpackDecode(h2FromHex("0000000161")).isErr)
+    // Static index 99 out of bounds (0xff 0x24) rejected
+    #expect(qpackDecode(h2FromHex("0000ff24")).isErr)
+    // Truncated prefix rejected
+    #expect(qpackDecode(h2FromHex("00")).isErr)
+
+    // QPACK Huffman literal value (:authority = Huffman("www.example.com")) decodes properly
+    let qpackHuff = h2FromHex("0000508cf1e3c2e5f23a6ba0ab90f4ff")
+    #expect(qpackDecode(qpackHuff) == .ok([
+        HeaderField(name: ":authority", value: "www.example.com"),
+    ]))
+    // QPACK Huffman literal name + literal value (`custom-key: custom-value`, nameLen=8 with 3-bit prefix: 0x2f 0x01)
+    let qpackHuffLit = h2FromHex("00002f0125a849e95ba97d7f8925a849e95bb8e8b4bf")
+    #expect(qpackDecode(qpackHuffLit) == .ok([
+        HeaderField(name: "custom-key", value: "custom-value"),
+    ]))
+    // Invalid QPACK Huffman padding rejected identically to HPACK
+    #expect(qpackDecode(h2FromHex("00005081ff")).isErr)
+}
+
+@Test
+func hpackAndQpackDecodeOnlyAsciiHeaderBytes() {
+    #expect(hpBytesToString([0, 9, 65, 127]).ok() == .some("\0\tA\u{7f}"))
+    let invalid = HttpError.protocolError("non-ASCII byte in header field string")
+    #expect(hpBytesToString([65, 128]).err() == .some(invalid))
+    #expect(hpBytesToString([255]).err() == .some(invalid))
+    #expect(hpBytesToString("é".utf8.toArray()).err() == .some(invalid))
+}

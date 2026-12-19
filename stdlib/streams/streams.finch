@@ -1,7 +1,5 @@
-/// General-purpose lazy stream reducers (`takeStream`, `dropStream`, `foldStream`,
-/// `countStream`, `anyStream`, `allStream`, `collectFallibleStream`) and `@Test`
-/// suite covering `streams.chain`, `streams.zip`, `streams.merge`, `.buffer(capacity:)`,
-/// `.latest()`, `.parMap(limit:)`, and `.parEach(limit:)` (`guide/src/actors-locks-and-cleanup.md#pull-based-and-concurrent-streams`, `guide/src/stdlib/streams.md`).
+// Consume a stream one item at a time or reduce it to a value. Short-circuiting
+// operations can stop before the source is exhausted.
 
 import streams
 
@@ -86,7 +84,7 @@ pub func collectFallibleStream<T, E>(_ source: Stream<Result<T, E>>) -> Result<[
     return .ok(out)
 }
 
-// ---- Private test fixtures ----
+// Private helpers
 
 enum StreamItemError: Equatable, Debug {
     case dropped(Int)
@@ -97,7 +95,7 @@ enum StreamUnifiedEvent: Equatable, Debug {
     case tag(String)
 }
 
-// ---- Tests ----
+// Tests
 
 @Test
 func streamsChainNormalAndEmptySides() {

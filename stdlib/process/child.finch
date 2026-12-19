@@ -1,0 +1,269 @@
+// Use `withChild` for a conversation over standard input and output, or `stream` to
+// process output incrementally. Callers of `spawn` manage the child directly.
+
+/// Open a task-local interactive child. The limit applies to unread output.
+pub func spawn(_ cmd: Command, maxOutputBytes: Int = 8388608) -> Result<Child, ProcessError> {
+    let wire = encodePipelineSpecWire([cmd], interactive: true, timeoutMs: 0, maxOutputBytes: maxOutputBytes)?
+    return decodeHandle(rt_process_spawn(wire))
+}
+
+/// Limit the child's lifetime to the call. Cleanup also runs if the body returns an
+/// error.
+pub func withChild<T>(
+    _ cmd: Command, maxOutputBytes: Int = 8388608,
+    body: (Child) -> Result<T, ProcessError>
+) -> Result<T, ProcessError> {
+    let child = spawn(cmd, maxOutputBytes: maxOutputBytes)?
+    return withManagedChild(child, body: body)
+}
+
+/// A chunk of raw output tagged with its source. A line or UTF-8 character can span
+/// multiple chunks.
+pub enum OutputChunk: Equatable, Debug {
+    case stdout([UInt8])
+    case stderr([UInt8])
+}
+
+/// Consume chunks serially on this task. A UTF-8 sequence can span two chunks.
+pub func stream(
+    _ cmd: Command, _ body: (OutputChunk) -> Result<Void, ProcessError>
+) -> Result<ExitStatus, ProcessError> {
+    let spec = encodePipelineSpecWire([cmd], interactive: false, timeoutMs: 0, maxOutputBytes: 0)?
+    let child = decodeHandle(rt_process_stream(spec))?
+    return withManagedChild(child) { handle in
+        while true {
+            let wire = rt_process_next_chunk(handle.handleId)
+            if wire.count < 2 || wire[0] != UInt8(1) { return .err(decodeWireError(wire)) }
+            if wire[1] == UInt8(0) { break }
+            let payload = wire.slice(2..<wire.count)
+            if wire[1] == UInt8(1) {
+                body(.stdout(payload))?
+            } else if wire[1] == UInt8(2) {
+                body(.stderr(payload))?
+            } else {
+                return .err(.io("invalid process stream tag"))
+            }
+        }
+        return handle.wait()
+    }
+}
+
+/// Live interactive child process with piped stdin/stdout/stderr, timeout wait,
+/// graceful/forced termination, and deterministic `Drop` reaping.
+pub class Child {
+    let handleId: Int
+    let osPid: Int
+    var closed: Bool
+}
+
+impl Child {
+    /// Returns the OS process ID (PID) of this child.
+    pub func pid() -> Int {
+        self.osPid
+    }
+
+    /// Writes raw `data` bytes into the child's stdin and flushes.
+    pub func writeStdin(_ data: [UInt8]) -> Result<Void, ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let wire = rt_process_write_stdin(self.handleId, data)
+        if wire.isEmpty || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        return .ok(())
+    }
+
+    /// Writes UTF-8 `text` into the child's stdin and flushes.
+    pub func writeStdinText(_ text: String) -> Result<Void, ProcessError> {
+        self.writeStdin(text.utf8.toArray())
+    }
+
+    /// Writes `line` followed by `\n` into the child's stdin and flushes.
+    pub func writeStdinLine(_ line: String) -> Result<Void, ProcessError> {
+        self.writeStdinText(line + "\n")
+    }
+
+    /// Closes the child's stdin pipe, delivering EOF to the child.
+    pub func closeStdin() {
+        if !self.closed {
+            let _ = rt_process_close_stdin(self.handleId)
+        }
+    }
+
+    /// Reads up to `maxBytes` available bytes from child stdout (empty array on EOF).
+    pub func readStdout(maxBytes: Int = 4096) -> Result<[UInt8], ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let wire = rt_process_read_stdout(self.handleId, maxBytes)
+        if wire.count < 2 || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        if wire.count <= 2 {
+            return .ok([])
+        }
+        return .ok(wire.slice(2..<wire.count))
+    }
+
+    /// Reads one UTF-8 line (stripping `\r\n` / `\n`) from child stdout, or `nil` at EOF.
+    pub func readStdoutLine() -> Result<String?, ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let wire = rt_process_read_stdout_line(self.handleId)
+        if wire.count < 2 || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        if wire[1] == UInt8(0) {
+            return .ok(nil)
+        }
+        let lineBytes: [UInt8] = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
+        let text = decodeUtf8Strict(lineBytes)?
+        return .ok(.some(text))
+    }
+
+    /// Reads up to `maxBytes` available bytes from child stderr (empty array on EOF).
+    pub func readStderr(maxBytes: Int = 4096) -> Result<[UInt8], ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let wire = rt_process_read_stderr(self.handleId, maxBytes)
+        if wire.count < 2 || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        if wire.count <= 2 {
+            return .ok([])
+        }
+        return .ok(wire.slice(2..<wire.count))
+    }
+
+    /// Reads one UTF-8 line (stripping `\r\n` / `\n`) from child stderr, or `nil` at EOF.
+    pub func readStderrLine() -> Result<String?, ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let wire = rt_process_read_stderr_line(self.handleId)
+        if wire.count < 2 || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        if wire[1] == UInt8(0) {
+            return .ok(nil)
+        }
+        let lineBytes: [UInt8] = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
+        let text = decodeUtf8Strict(lineBytes)?
+        return .ok(.some(text))
+    }
+
+    /// Poll once. Only a running child returns nil.
+    pub func tryWait() -> Result<ExitStatus?, ProcessError> {
+        if self.closed { return .err(.closed) }
+        return decodeWait(rt_process_try_wait(self.handleId), polling: true)
+    }
+
+    /// Wait for the child to exit and return its status. Use a timeout when the
+    /// caller needs to bound the wait.
+    pub func wait() -> Result<ExitStatus, ProcessError> {
+        if self.closed { return .err(.closed) }
+        let result = decodeWait(rt_process_wait(self.handleId), polling: false)?
+        guard let status = result else { return .err(.io("child still running after wait")) }
+        return .ok(status)
+    }
+
+    /// A wait timeout leaves the child running. Zero polls once.
+    pub func waitWithTimeout(timeoutMs: Int) -> Result<ExitStatus, ProcessError> {
+        if self.closed { return .err(.closed) }
+        if timeoutMs < 0 { return .err(.invalidInput("negative wait timeout")) }
+        let result = decodeWait(rt_process_wait_timeout(self.handleId, timeoutMs), polling: false)?
+        guard let status = result else { return .err(.timedOut(timeoutMs)) }
+        return .ok(status)
+    }
+
+    /// Sends a graceful termination request (`SIGTERM` on Unix; `TerminateProcess` on Windows).
+    pub func requestTerminate() -> Result<Void, ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let wire = rt_process_request_terminate(self.handleId)
+        if wire.isEmpty || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        return .ok(())
+    }
+
+    /// Force-terminates the child immediately (`SIGKILL` on Unix; `TerminateProcess` on Windows).
+    pub func kill() -> Result<Void, ProcessError> {
+        if self.closed {
+            return .err(.closed)
+        }
+        let wire = rt_process_kill(self.handleId)
+        if wire.isEmpty || wire[0] != UInt8(1) {
+            return .err(decodeWireError(wire))
+        }
+        return .ok(())
+    }
+
+    /// Idempotently signal termination. Reaping runs outside the cleanup hook.
+    pub func close() {
+        if !self.closed {
+            self.closed = true
+            let _ = rt_process_dispose_child(self.handleId)
+        }
+    }
+
+    /// Wait for the owner to finish reaping under ordinary task control.
+    func finish() -> Result<Void, ProcessError> {
+        if self.closed { return .ok(()) }
+        let wire = rt_process_finish_child(self.handleId)
+        self.closed = true
+        if wire.isEmpty || wire[0] != UInt8(1) { return .err(decodeWireError(wire)) }
+        return .ok(())
+    }
+}
+
+impl Drop for Child {
+    func drop() {
+        if !self.closed {
+            self.closed = true
+            let _ = rt_process_dispose_child(self.handleId)
+        }
+    }
+}
+
+// Private helpers
+
+func withManagedChild<T>(_ child: Child, body: (Child) -> Result<T, ProcessError>) -> Result<T, ProcessError> {
+    scoped {
+        let result = body(child)
+        let cleanup = child.finish()
+        return match result {
+            case let .err(error) => .err(error)
+            case let .ok(value) => cleanup.map { _ in value }
+        }
+    } onExit: {
+        child.close()
+    }
+}
+
+func decodeWait(_ wire: [UInt8], polling: Bool) -> Result<ExitStatus?, ProcessError> {
+    if wire.count != 7 || wire[0] != UInt8(1) || wire[1] > UInt8(1) {
+        return .err(decodeWireError(wire))
+    }
+    if (wire[1] == UInt8(1)) != polling { return .ok(nil) }
+    let r = bytes.ByteReader.fromBytes(wire)
+    let _ = r.skip(2)
+    let status = decodeStatusFromWire(r)?
+    return .ok(.some(status))
+}
+
+func decodeHandle(_ wire: [UInt8]) -> Result<Child, ProcessError> {
+    if wire.count != 13 || wire[0] != UInt8(1) {
+        return .err(decodeWireError(wire))
+    }
+    let r = bytes.ByteReader.fromBytes(wire)
+    let _ = r.skip(1)
+    let id = Int(r.readI64BE().unwrapOr(Int64(0)))
+    let pid = Int(r.readU32BE().unwrapOr(UInt32(0)))
+    if id <= 0 || pid <= 0 { return .err(.io("invalid process handle")) }
+    return .ok(Child(handleId: id, osPid: pid, closed: false))
+}

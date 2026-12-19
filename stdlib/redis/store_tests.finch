@@ -1,0 +1,318 @@
+// Run common store checks against local and network-backed clients.
+
+class CountingTransport {
+    let inner: any RedisTransport & Send
+    let writes: Atomic<Int>
+    let bytesWritten: Atomic<Int>
+}
+
+impl RedisTransport for CountingTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        self.inner.readSome(maxBytes)
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        _ = self.writes.add(1)
+        _ = self.bytesWritten.add(bytes.count)
+        return self.inner.writeAll(bytes)
+    }
+
+    func close() {
+        self.inner.close()
+    }
+}
+
+struct ChunkedMemoryTransport {
+    let inner: MemoryTransport
+    let chunkSize: Int
+}
+
+impl RedisTransport for ChunkedMemoryTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let cap = if maxBytes < self.chunkSize { maxBytes } else { self.chunkSize }
+        return self.inner.readSome(cap)
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        self.inner.writeAll(bytes)
+    }
+
+    func close() {
+        self.inner.close()
+    }
+}
+
+func runTcpRedisAcceptLoop(_ listener: Listener, _ engine: KvEngine, _ password: String?) {
+    withScope { connScope in
+        while true {
+            match listener.accept() {
+                case let .ok(sock) => {
+                    connScope.spawn {
+                        serveRedisSession(RedisStream.overSocket(sock), engine: engine, password: password)
+                    }
+                }
+                case .err(_) => {
+                    break
+                }
+            }
+        }
+    }
+}
+
+func runHubRedisAcceptLoop(_ hub: MemoryHub, _ engine: KvEngine, _ password: String?) {
+    withScope { connScope in
+        while true {
+            match hub.accept() {
+                case let .ok(stream) => {
+                    connScope.spawn {
+                        serveRedisSession(stream, engine: engine, password: password)
+                    }
+                }
+                case .err(_) => {
+                    break
+                }
+            }
+        }
+    }
+}
+
+func bindAsciiPortListener() -> Result<(Listener, Int), IOError> {
+    // Pick a port whose high and low bytes are both < 128 so SOCKS5 CONNECT bytes
+    // are valid UTF-8 until `Socket.writeBytes` lands.
+    var port = 15104
+    while port < 15232 {
+        match io.Listener.bind("127.0.0.1:\(port)") {
+            case let .ok(listener) => {
+                return .ok((listener, port))
+            }
+            case .err(_) => {
+                port += 1
+            }
+        }
+    }
+    port = 10240
+    while port < 10368 {
+        match io.Listener.bind("127.0.0.1:\(port)") {
+            case let .ok(listener) => {
+                return .ok((listener, port))
+            }
+            case .err(_) => {
+                port += 1
+            }
+        }
+    }
+    return .err(.other("no free ASCII-range loopback port"))
+}
+
+/// Generic `<K: KvStore>` test suite exercising all 18 `KvStore` operations.
+func runKvStoreSuite<K: KvStore>(_ store: K, prefix: String) -> Result<Void, RedisError> {
+    let pong = store.ping()?
+    #expect(pong == "PONG")
+
+    let k1 = prefix + ":s1"
+    let k2 = prefix + ":s2"
+    let k3 = prefix + ":s3"
+    #expect(store.get(k1)? == nil)
+    store.set(k1, value: "hello-café")?
+    #expect(store.get(k1)? == .some("hello-café"))
+
+    store.setEx(k2, value: "ephemeral", seconds: 60)?
+    #expect(store.get(k2)? == .some("ephemeral"))
+
+    #expect(store.setNx(k1, value: "blocked")? == false)
+    #expect(store.setNx(k3, value: "created")? == true)
+    #expect(store.get(k3)? == .some("created"))
+
+    #expect(store.exists([k1, k2, prefix + ":missing"])? == 2)
+    #expect(store.del([k2, k3, prefix + ":missing"])? == 2)
+    #expect(store.exists([k1, k2, k3])? == 1)
+
+    let counter = prefix + ":counter"
+    #expect(store.incrBy(counter, by: 5)? == 5)
+    #expect(store.incrBy(counter, by: -2)? == 3)
+    #expect(store.get(counter)? == .some("3"))
+
+    let hkey = prefix + ":hash"
+    #expect(store.hset(hkey, field: "name", value: "finch")? == true)
+    #expect(store.hset(hkey, field: "name", value: "finch2")? == false)
+    #expect(store.hset(hkey, field: "lang", value: "native")? == true)
+    #expect(store.hget(hkey, field: "name")? == .some("finch2"))
+    #expect(store.hget(hkey, field: "missing")? == nil)
+    let allFields = store.hgetall(hkey)?
+    #expect(allFields.count == 2)
+    #expect(allFields["name"] == .some("finch2"))
+    #expect(allFields["lang"] == .some("native"))
+
+    let lkey = prefix + ":list"
+    #expect(store.lpush(lkey, values: ["b", "a"])? == 2)
+    #expect(store.rpush(lkey, values: ["c", "d"])? == 4)
+    #expect(store.lrange(lkey, start: 0, stop: -1)? == ["a", "b", "c", "d"])
+    #expect(store.lrange(lkey, start: 1, stop: 2)? == ["b", "c"])
+    #expect(store.lpop(lkey)? == .some("a"))
+    #expect(store.rpop(lkey)? == .some("d"))
+    #expect(store.lrange(lkey, start: 0, stop: -1)? == ["b", "c"])
+    #expect(store.lpop(prefix + ":emptyList")? == nil)
+    #expect(store.rpop(prefix + ":emptyList")? == nil)
+
+    let skey = prefix + ":set"
+    #expect(store.sadd(skey, members: ["x", "y", "x", "z"])? == 3)
+    #expect(store.sadd(skey, members: ["y"])? == 0)
+    let members = (store.smembers(skey)?).sorted()
+    #expect(members == ["x", "y", "z"])
+
+    // WRONGTYPE check: GET on a hash key returns a server error.
+    let wrongType = store.get(hkey)
+    let isServerErr = match wrongType {
+        case let .err(.server(m)) => m.contains("WRONGTYPE")
+        case _ => false
+    }
+    #expect(isServerErr)
+    return .ok(())
+}
+
+@Test
+func testMemoryTransportDrainsFinalBytesBeforeClose() {
+    let drained = Atomic(0)
+    for _ in 0..<64 {
+        let pair = memoryTransportPair()
+        let reader = pair.0
+        let writer = pair.1
+        withScope { scope in
+            scope.spawn {
+                if reader.readSome(2) == .ok([1, 2]) &&
+                    reader.readSome(4) == .ok([3, 4]) &&
+                    reader.readSome(1) == .err(.closed) {
+                        _ = drained.add(1)
+                    }
+            }
+            #expect(writer.writeAll([1, 2, 3, 4]).isOk)
+            writer.close()
+        }
+    }
+    #expect(drained.read() == 64)
+    let hub = MemoryHub.create()
+    #expect(hub.connect("first").isOk)
+    hub.close()
+    #expect(hub.accept().isOk)
+    #expect(hub.accept().isErr)
+    #expect(hub.connect("late").isErr)
+}
+
+@Test
+func testMemoryTransportPairAndPushSkipping() {
+    let pair = memoryStreamPair()
+    let client = pair.0
+    let server = pair.1
+    withScope { scope in
+        scope.spawn {
+            let req = server.readValue()
+            #expect(req.isOk)
+            // Send an out-of-band push notification followed by the real reply.
+            let pushWire = ">2\r\n$10\r\ninvalidate\r\n$2\r\nk1\r\n+PONG\r\n".utf8.toArray()
+            _ = server.writeAll(pushWire)
+        }
+        let conn = RedisConn(stream: client, options: RedisOptions.resp3())
+        #expect(conn.ping() == .ok("PONG"))
+        conn.close()
+    }
+    server.close()
+}
+
+@Test
+func testInMemoryKvStoreExpiryAndErrors() {
+    let store = InMemoryKvStore.create()
+    #expect(store.setEx("temp", value: "v1", seconds: 10).isOk)
+    #expect(store.get("temp") == .ok(.some("v1")))
+    #expect(store.exists(["temp"]) == .ok(1))
+
+    store.advanceClock(seconds: 9)
+    #expect(store.get("temp") == .ok(.some("v1")))
+
+    store.advanceClock(seconds: 1)
+    #expect(store.get("temp") == .ok(nil))
+    #expect(store.exists(["temp"]) == .ok(0))
+    #expect(store.setNx("temp", value: "reborn") == .ok(true))
+    #expect(store.get("temp") == .ok(.some("reborn")))
+
+    // Non-integer INCRBY fails with server error.
+    let badIncr = store.incrBy("temp", by: 1)
+    let isIntErr = match badIncr {
+        case let .err(.server(m)) => m.contains("not an integer")
+        case _ => false
+    }
+    #expect(isIntErr)
+}
+
+@Test
+func testGenericKvStoreSuiteOnInMemory() {
+    let store = InMemoryKvStore.create()
+    #expect(runKvStoreSuite(store, prefix: "mem").isOk)
+}
+
+@Test
+func testGenericKvStoreSuiteOnLoopbackTcpResp2() {
+    guard case let .ok(listener) = io.Listener.bind("127.0.0.1:0") else {
+        #expect(false)
+        return
+    }
+    let addr = "127.0.0.1:\(listener.localPort())"
+    let engine = KvEngine.create()
+    withScope { scope in
+        scope.spawn {
+            runTcpRedisAcceptLoop(listener, engine, nil)
+        }
+        scoped {
+            match RedisConn.connect(addr, options: RedisOptions(), dialer: RedisDialer.tcp()) {
+                case let .ok(conn) => {
+                    #expect(runKvStoreSuite(conn, prefix: "conn2").isOk)
+                    conn.close()
+                }
+                case .err(_) => #expect(false)
+            }
+            let pool = RedisPool.create(addr, options: RedisOptions(), dialer: RedisDialer.tcp(), maxConnections: 2)
+            #expect(runKvStoreSuite(pool, prefix: "pool2").isOk)
+            #expect(pool.openedCount() == 1)
+            #expect(pool.idleCount() == 1)
+            pool.close()
+        } onExit: {
+            listener.close()
+        }
+    }
+}
+
+@Test
+func testGenericKvStoreSuiteOnLoopbackTcpResp3() {
+    guard case let .ok(listener) = io.Listener.bind("127.0.0.1:0") else {
+        #expect(false)
+        return
+    }
+    let addr = "127.0.0.1:\(listener.localPort())"
+    let engine = KvEngine.create()
+    withScope { scope in
+        scope.spawn {
+            runTcpRedisAcceptLoop(listener, engine, nil)
+        }
+        scoped {
+            let opts = RedisOptions.resp3()
+            let pool = RedisPool.create(addr, options: opts, dialer: RedisDialer.tcp(), maxConnections: 2)
+            #expect(runKvStoreSuite(pool, prefix: "pool3").isOk)
+            // Verify HGETALL actually returns a native RESP3 map over the wire!
+            let rawMap = pool.command(["HGETALL", "pool3:hash"])
+            let gotResp3Map = match rawMap {
+                case let .ok(.map(entries)) => entries.count == 2
+                case _ => false
+            }
+            #expect(gotResp3Map)
+            // Verify SMEMBERS returns a native RESP3 set over the wire!
+            let rawSet = pool.command(["SMEMBERS", "pool3:set"])
+            let gotResp3Set = match rawSet {
+                case let .ok(.set(items)) => items.count == 3
+                case _ => false
+            }
+            #expect(gotResp3Set)
+            pool.close()
+        } onExit: {
+            listener.close()
+        }
+    }
+}

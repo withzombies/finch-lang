@@ -1,38 +1,107 @@
-/// Repeatable, task-local sampling for tests, simulations and games.
+// Use the top-level functions for occasional draws. For repeatable tests or
+// simulations, reuse `Rng.seeded` with a known seed. Implement `RandomSource.nextU64`
+// to supply your own generator and reuse the sampling methods.
+
 import crypto
 import endian
 
-pub enum RandomError: Debug, Equatable {
-    case emptyPopulation
-    case emptyRange
-    case invalidSampleCount(Int, Int)
-    case invalidByteCount(Int)
-    case entropy(CryptoError)
+/// Read the OS once to seed a fresh task-local generator.
+pub func create() -> Result<Rng, RandomError> { fromSeed(crypto.randomU64()) }
+
+/// Return one word from a fresh generator. Reuse `create()`’s result for repeated
+/// draws.
+pub func nextU64() -> Result<UInt64, RandomError> {
+    let rng = create()?
+    return .ok(rng.nextU64())
 }
 
-impl Display for RandomError {
-    func description() -> String {
-        match self {
-            case .emptyPopulation => "cannot choose from an empty population"
-            case .emptyRange => "random integer range is empty"
-            case let .invalidSampleCount(n, size) => "cannot sample \(n) positions from \(size) items"
-            case let .invalidByteCount(n) => "byte count \(n) is outside 0...67108864"
-            case let .entropy(error) => "OS seed unavailable: \(error)"
-        }
-    }
+/// Draw one Boolean from a fresh generator.
+pub func coin() -> Result<Bool, RandomError> {
+    let rng = create()?
+    return .ok(rng.coin())
 }
+
+/// Draw a floating-point value in `0.0..<1.0`.
+pub func unit() -> Result<Float64, RandomError> {
+    let rng = create()?
+    return .ok(rng.unit())
+}
+
+/// Draw an integer from a half-open range, excluding its upper bound. An empty range
+/// returns `.emptyRange`.
+pub func int(in range: Range<Int>) -> Result<Int, RandomError> {
+    if range.isEmpty { return .err(.emptyRange) }
+    if range.lowerBound + 1 == range.upperBound { return .ok(range.lowerBound) }
+    let rng = create()?
+    return rng.int(in: range)
+}
+
+/// Draw an integer including both endpoints. A range with equal endpoints always
+/// returns that value.
+pub func int(through range: ClosedRange<Int>) -> Result<Int, RandomError> {
+    if range.isEmpty { return .err(.emptyRange) }
+    if range.lowerBound == range.upperBound { return .ok(range.lowerBound) }
+    let rng = create()?
+    return rng.int(through: range)
+}
+
+/// Choose one array position uniformly. An empty array returns `.emptyPopulation`.
+pub func choice<T>(_ items: [T]) -> Result<T, RandomError> {
+    if items.isEmpty { return .err(.emptyPopulation) }
+    if items.count == 1 { return .ok(items[0]) }
+    let rng = create()?
+    return rng.choice(items)
+}
+
+/// Return a shuffled copy, leaving the original array in its input order.
+pub func shuffled<T>(_ items: [T]) -> Result<[T], RandomError> {
+    if items.count <= 1 { return .ok(items) }
+    let rng = create()?
+    return .ok(rng.shuffled(items))
+}
+
+/// Draw `count` distinct positions without replacement. Equal values at different
+/// positions can both appear.
+pub func sample<T>(_ items: [T], count: Int) -> Result<[T], RandomError> {
+    if count < 0 || count > items.count { return .err(.invalidSampleCount(count, items.count)) }
+    if count == 0 { return .ok([]) }
+    if items.count == 1 { return .ok(items) }
+    let rng = create()?
+    return rng.sample(items, count: count)
+}
+
+/// Produce `count` pseudorandom bytes for a test or simulation. Counts outside zero
+/// through 64 MiB return `.invalidByteCount`.
+pub func bytes(_ count: Int) -> Result<[UInt8], RandomError> {
+    if count < 0 || count > 67108864 { return .err(.invalidByteCount(count)) }
+    if count == 0 { return .ok([]) }
+    let rng = create()?
+    return rng.bytes(count)
+}
+
+/// The default task-local generator. Use `Rng.seeded` for a reproducible sequence.
+pub typealias Rng = Xoshiro256PlusPlus
+
+/// A generator with one word of state for callers that need a smaller instance.
+pub typealias SmallRng = SplitMix64
 
 /// A source supplies uniform, independently drawn words. Bounded operations
 /// may retry, so a source must advance on every call.
 pub trait RandomSource {
+    /// Advance the generator and return a full-width word. The other methods derive
+    /// their draws from this operation.
     func nextU64() -> UInt64
 
+    /// Use the high bit of a fresh word to choose between `true` and `false`.
     func coin() -> Bool { (self.nextU64() >> 63) != 0 }
 
+    /// Draw a value from zero up to, and excluding, one using 53 random bits.
     func unit() -> Float64 {
         Float64(self.nextU64() >> 11) / 9007199254740992.0
     }
 
+    /// Draw an integer from a half-open range, excluding its upper bound. An empty
+    /// range returns `.emptyRange`.
     func int(in range: Range<Int>) -> Result<Int, RandomError> {
         guard let bounds = RandomIntBounds.checked(range.lowerBound, range.upperBound, closed: false) else {
             return .err(.emptyRange)
@@ -40,6 +109,8 @@ pub trait RandomSource {
         return .ok(draw(bounds, using: self))
     }
 
+    /// Draw an integer including both endpoints. A range with equal endpoints always
+    /// returns that value.
     func int(through range: ClosedRange<Int>) -> Result<Int, RandomError> {
         guard let bounds = RandomIntBounds.checked(range.lowerBound, range.upperBound, closed: true) else {
             return .err(.emptyRange)
@@ -47,12 +118,15 @@ pub trait RandomSource {
         return .ok(draw(bounds, using: self))
     }
 
+    /// Choose one array position uniformly. An empty array returns
+    /// `.emptyPopulation`.
     func choice<T>(_ items: [T]) -> Result<T, RandomError> {
         if items.isEmpty { return .err(.emptyPopulation) }
         let index = self.int(in: 0..<items.count)?
         return .ok(items[index])
     }
 
+    /// Return a shuffled copy, leaving the original array in its input order.
     func shuffled<T>(_ items: [T]) -> [T] {
         var out = items
         var remaining = items.count
@@ -66,6 +140,8 @@ pub trait RandomSource {
         return out
     }
 
+    /// Draw `count` distinct positions without replacement. Equal values at different
+    /// positions can both appear.
     func sample<T>(_ items: [T], count: Int) -> Result<[T], RandomError> {
         if count < 0 || count > items.count {
             return .err(.invalidSampleCount(count, items.count))
@@ -82,6 +158,8 @@ pub trait RandomSource {
         return .ok(out)
     }
 
+    /// Produce up to 64 MiB of bytes, using the low byte of each word first. Discard
+    /// any unused bytes of the final word.
     func bytes(_ count: Int) -> Result<[UInt8], RandomError> {
         if count < 0 || count > 67108864 { return .err(.invalidByteCount(count)) }
         var out: [UInt8] = []
@@ -98,29 +176,40 @@ pub trait RandomSource {
     }
 }
 
-func draw<R: RandomSource>(_ bounds: RandomIntBounds, using source: R) -> Int {
-    if let only = bounds.singleton() { return only }
-    while true {
-        if let value = bounds.accept(source.nextU64()) { return value }
-    }
-    return 0
-}
-
-func indexBelow<R: RandomSource>(_ count: Int, using source: R) -> Int {
-    guard let bounds = RandomIntBounds.checked(0, count, closed: false) else {
-        precondition(false)
-        return 0
-    }
-    return draw(bounds, using: source)
-}
-
 /// SplitMix64 by Sebastiano Vigna. Start at the supplied seed, including zero.
 pub class SplitMix64 {
     var state: UInt64
 }
 
 impl SplitMix64 {
+    /// Create a one-word generator whose draws repeat for the same seed.
     pub static func seeded(_ seed: UInt64) -> SplitMix64 { SplitMix64(state: seed) }
+}
+
+/// xoshiro256++ 1.0 by David Blackman and Sebastiano Vigna.
+pub class Xoshiro256PlusPlus {
+    var a: UInt64
+    var b: UInt64
+    var c: UInt64
+    var d: UInt64
+}
+
+impl Xoshiro256PlusPlus {
+    /// Expand one seed into four state words using SplitMix64. Reuse the same seed to
+    /// replay a sequence.
+    pub static func seeded(_ seed: UInt64) -> Xoshiro256PlusPlus {
+        let s = SplitMix64.seeded(seed)
+        return Xoshiro256PlusPlus(a: s.nextU64(), b: s.nextU64(), c: s.nextU64(), d: s.nextU64())
+    }
+}
+
+/// An invalid population, range or count, or failure to seed a fresh generator.
+pub enum RandomError: Debug, Equatable {
+    case emptyPopulation
+    case emptyRange
+    case invalidSampleCount(Int, Int)
+    case invalidByteCount(Int)
+    case entropy(CryptoError)
 }
 
 impl RandomSource for SplitMix64 {
@@ -133,21 +222,6 @@ impl RandomSource for SplitMix64 {
         z = (z ^ (z >> 30)) &* first
         z = (z ^ (z >> 27)) &* second
         return z ^ (z >> 31)
-    }
-}
-
-/// xoshiro256++ 1.0 by David Blackman and Sebastiano Vigna.
-pub class Xoshiro256PlusPlus {
-    var a: UInt64
-    var b: UInt64
-    var c: UInt64
-    var d: UInt64
-}
-
-impl Xoshiro256PlusPlus {
-    pub static func seeded(_ seed: UInt64) -> Xoshiro256PlusPlus {
-        let s = SplitMix64.seeded(seed)
-        return Xoshiro256PlusPlus(a: s.nextU64(), b: s.nextU64(), c: s.nextU64(), d: s.nextU64())
     }
 }
 
@@ -165,74 +239,41 @@ impl RandomSource for Xoshiro256PlusPlus {
     }
 }
 
-pub typealias Rng = Xoshiro256PlusPlus
-pub typealias SmallRng = SplitMix64
+impl Display for RandomError {
+    func description() -> String {
+        match self {
+            case .emptyPopulation => "cannot choose from an empty population"
+            case .emptyRange => "random integer range is empty"
+            case let .invalidSampleCount(n, size) => "cannot sample \(n) positions from \(size) items"
+            case let .invalidByteCount(n) => "byte count \(n) is outside 0...67108864"
+            case let .entropy(error) => "OS seed unavailable: \(error)"
+        }
+    }
+}
+
+// Private helpers
+
+func draw<R: RandomSource>(_ bounds: RandomIntBounds, using source: R) -> Int {
+    if let only = bounds.singleton() { return only }
+    while true {
+        if let value = bounds.accept(source.nextU64()) { return value }
+    }
+    return 0
+}
+
+func indexBelow<R: RandomSource>(_ count: Int, using source: R) -> Int {
+    guard let bounds = RandomIntBounds.checked(0, count, closed: false) else {
+        precondition(false)
+        return 0
+    }
+    return draw(bounds, using: source)
+}
 
 func fromSeed(_ seed: Result<UInt64, CryptoError>) -> Result<Rng, RandomError> {
     match seed {
         case let .ok(word) => .ok(Rng.seeded(word))
         case let .err(error) => .err(.entropy(error))
     }
-}
-
-/// Read the OS once to seed a fresh task-local generator.
-pub func create() -> Result<Rng, RandomError> { fromSeed(crypto.randomU64()) }
-
-pub func nextU64() -> Result<UInt64, RandomError> {
-    let rng = create()?
-    return .ok(rng.nextU64())
-}
-
-pub func coin() -> Result<Bool, RandomError> {
-    let rng = create()?
-    return .ok(rng.coin())
-}
-
-pub func unit() -> Result<Float64, RandomError> {
-    let rng = create()?
-    return .ok(rng.unit())
-}
-
-pub func int(in range: Range<Int>) -> Result<Int, RandomError> {
-    if range.isEmpty { return .err(.emptyRange) }
-    if range.lowerBound + 1 == range.upperBound { return .ok(range.lowerBound) }
-    let rng = create()?
-    return rng.int(in: range)
-}
-
-pub func int(through range: ClosedRange<Int>) -> Result<Int, RandomError> {
-    if range.isEmpty { return .err(.emptyRange) }
-    if range.lowerBound == range.upperBound { return .ok(range.lowerBound) }
-    let rng = create()?
-    return rng.int(through: range)
-}
-
-pub func choice<T>(_ items: [T]) -> Result<T, RandomError> {
-    if items.isEmpty { return .err(.emptyPopulation) }
-    if items.count == 1 { return .ok(items[0]) }
-    let rng = create()?
-    return rng.choice(items)
-}
-
-pub func shuffled<T>(_ items: [T]) -> Result<[T], RandomError> {
-    if items.count <= 1 { return .ok(items) }
-    let rng = create()?
-    return .ok(rng.shuffled(items))
-}
-
-pub func sample<T>(_ items: [T], count: Int) -> Result<[T], RandomError> {
-    if count < 0 || count > items.count { return .err(.invalidSampleCount(count, items.count)) }
-    if count == 0 { return .ok([]) }
-    if items.count == 1 { return .ok(items) }
-    let rng = create()?
-    return rng.sample(items, count: count)
-}
-
-pub func bytes(_ count: Int) -> Result<[UInt8], RandomError> {
-    if count < 0 || count > 67108864 { return .err(.invalidByteCount(count)) }
-    if count == 0 { return .ok([]) }
-    let rng = create()?
-    return rng.bytes(count)
 }
 
 class ScriptedWords {
@@ -247,6 +288,13 @@ impl RandomSource for ScriptedWords {
         return self.words[index]
     }
 }
+
+func replay(_ seed: UInt64) -> [Int] {
+    let source = Rng.seeded(seed)
+    return source.shuffled([0, 1, 2, 3, 4, 5])
+}
+
+// Tests
 
 @Test
 func publishedZeroSeedVectorsAndAliasSharing() {
@@ -349,11 +397,6 @@ func fisherYatesVisitsAllSixPermutationsOnce() {
     #expect(draw.draws == 2)
     let duplicates = ScriptedWords(words: [0])
     #expect(duplicates.sample([9, 9], count: 2).unwrapOr([]) == [9, 9])
-}
-
-func replay(_ seed: UInt64) -> [Int] {
-    let source = Rng.seeded(seed)
-    return source.shuffled([0, 1, 2, 3, 4, 5])
 }
 
 @Test

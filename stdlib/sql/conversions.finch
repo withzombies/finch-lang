@@ -1,0 +1,136 @@
+// Shared driver conversions for text columns, numbers, bytes and endpoint addresses.
+
+/// Lowercase hexadecimal encoding of `bytes`.
+pub func hexLower(_ bytes: [UInt8]) -> String {
+    encoding.encodeHex(bytes)
+}
+
+/// Decodes lowercase or uppercase hexadecimal text into bytes.
+pub func hexDecode(_ text: String) -> [UInt8]? {
+    encoding.decodeHex(text).ok()
+}
+
+/// Strictly decodes RFC 3629 UTF-8 bytes into a `String`, or `nil` when malformed.
+pub func decodeUtf8(_ bytes: [UInt8]) -> String? {
+    String.fromUtf8(bytes)
+}
+
+/// Decodes UTF-8 bytes, replacing each malformed sequence with `U+FFFD`.
+pub func decodeUtf8Lossy(_ bytes: [UInt8]) -> String {
+    String.fromUtf8Lossy(bytes)
+}
+
+/// Formats `value` with up to 15 significant digits (`"1.5"`, `"3.0"`, `"1.25e-7"`, `"NaN"`).
+pub func formatFloat64(_ value: Float64) -> String {
+    if value.isNaN { return "NaN" }
+    let text = f"{value:.15g}"
+    if !value.isFinite { return text }
+    if let scientific = strings.splitOnce(text, separator: "e") {
+        let exponent = strings.parseInt(scientific.1).unwrapOr(0)
+        // SQL's compact decimal spelling retains the fixed 10^-5 interval.
+        if exponent == -5 {
+            var fixed = f"{value:.19f}"
+            while fixed.hasSuffix("0") { fixed = fixed.dropLast(1) }
+            return fixed
+        }
+        let mantissa = if scientific.0.contains(".") { scientific.0 } else { scientific.0 + ".0" }
+        return f"{mantissa}e{exponent}"
+    }
+    return if text.contains(".") { text } else { text + ".0" }
+}
+
+/// Parses decimal floating-point text (`"1.5"`, `"-2e3"`, `"NaN"`, `"Infinity"`).
+pub func parseFloat64(_ text: String) -> Float64? {
+    let t = text.trimmed()
+    if t.isEmpty {
+        return nil
+    }
+    let lower = t.lowercased()
+    if lower == "nan" {
+        let zero = 0.0
+        return .some(zero / zero)
+    }
+    if lower == "infinity" || lower == "inf" || lower == "+infinity" || lower == "+inf" {
+        return .some(1.0 / 0.0)
+    }
+    if lower == "-infinity" || lower == "-inf" {
+        return .some(-1.0 / 0.0)
+    }
+    let raw = t.utf8.toArray()
+    let n = raw.count
+    var i = 0
+    var neg = false
+    if Int(raw[i]) == 45 {
+        neg = true
+        i += 1
+    } else if Int(raw[i]) == 43 {
+        i += 1
+    }
+    var mantissa = 0.0
+    var digits = 0
+    while i < n && Int(raw[i]) >= 48 && Int(raw[i]) <= 57 {
+        mantissa = mantissa * 10.0 + Float64(Int(raw[i]) - 48)
+        digits += 1
+        i += 1
+    }
+    var fracExp = 0
+    if i < n && Int(raw[i]) == 46 {
+        i += 1
+        while i < n && Int(raw[i]) >= 48 && Int(raw[i]) <= 57 {
+            mantissa = mantissa * 10.0 + Float64(Int(raw[i]) - 48)
+            fracExp -= 1
+            digits += 1
+            i += 1
+        }
+    }
+    if digits == 0 {
+        return nil
+    }
+    var expVal = 0
+    if i < n && (Int(raw[i]) == 101 || Int(raw[i]) == 69) {
+        i += 1
+        var expNeg = false
+        if i < n && Int(raw[i]) == 45 {
+            expNeg = true
+            i += 1
+        } else if i < n && Int(raw[i]) == 43 {
+            i += 1
+        }
+        var expDigits = 0
+        while i < n && Int(raw[i]) >= 48 && Int(raw[i]) <= 57 {
+            if expVal < 10000 {
+                expVal = expVal * 10 + (Int(raw[i]) - 48)
+            }
+            expDigits += 1
+            i += 1
+        }
+        if expDigits == 0 {
+            return nil
+        }
+        if expNeg {
+            expVal = -expVal
+        }
+    }
+    if i != n {
+        return nil
+    }
+    var totalExp = expVal + fracExp
+    var result = mantissa
+    while totalExp > 0 {
+        result = result * 10.0
+        totalExp -= 1
+    }
+    while totalExp < 0 {
+        result = result / 10.0
+        totalExp += 1
+    }
+    if neg {
+        result = -result
+    }
+    return .some(result)
+}
+
+/// Splits `"host:port"` (or `"[v6]:port"`) into its host and numeric port.
+pub func splitHostPort(_ endpoint: String) -> Result<(String, Int), IOError> {
+    io.splitHostPort(endpoint)
+}

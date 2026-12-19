@@ -1,0 +1,300 @@
+// Examples of hex, base64 and base32 conversion, including invalid encodings and
+// padding.
+
+@Test
+func hexEncodeLowerUpperAndEmpty() {
+    let empty: [UInt8] = []
+    #expect(encodeHex(empty) == "")
+    #expect(encodeHexUpper(empty) == "")
+
+    let sample: [UInt8] = [0x00, 0x0A, 0x7F, 0xDE, 0xAD, 0xBE, 0xEF]
+    #expect(encodeHex(sample) == "000a7fdeadbeef")
+    #expect(encodeHexUpper(sample) == "000A7FDEADBEEF")
+}
+
+@Test
+func hexDecodeMixedCaseAndRfc4648Vectors() {
+    match decodeHex("") {
+        case let .ok(b) => #expect(b.isEmpty)
+        case .err(_) => #expect(false)
+    }
+    match decodeHex("666F6f626172") {
+        case let .ok(b) => #expect(b == "foobar".utf8.toArray())
+        case .err(_) => #expect(false)
+    }
+    #expect(encodeHexUpper("foobar".utf8.toArray()) == "666F6F626172")
+}
+
+@Test
+func hexDecodeRejectsOddLengthAndInvalidChars() {
+    let oddErr = match decodeHex("abc") {
+        case .err(.invalidLength(3)) => true
+        case _ => false
+    }
+    #expect(oddErr)
+
+    let badChar = match decodeHex("0aZZ") {
+        case .err(.invalidCharacter("Z", 2)) => true
+        case _ => false
+    }
+    #expect(badChar)
+}
+
+@Test
+func base64Rfc4648Section10TestVectors() {
+    // RFC 4648 §10 canonical Base64 test vectors
+    #expect(encodeBase64("".utf8.toArray()) == "")
+    #expect(encodeBase64("f".utf8.toArray()) == "Zg==")
+    #expect(encodeBase64("fo".utf8.toArray()) == "Zm8=")
+    #expect(encodeBase64("foo".utf8.toArray()) == "Zm9v")
+    #expect(encodeBase64("foob".utf8.toArray()) == "Zm9vYg==")
+    #expect(encodeBase64("fooba".utf8.toArray()) == "Zm9vYmE=")
+    #expect(encodeBase64("foobar".utf8.toArray()) == "Zm9vYmFy")
+
+    let pairs: [(String, String)] = [
+        ("", ""),
+        ("Zg==", "f"),
+        ("Zm8=", "fo"),
+        ("Zm9v", "foo"),
+        ("Zm9vYg==", "foob"),
+        ("Zm9vYmE=", "fooba"),
+        ("Zm9vYmFy", "foobar"),
+    ]
+    for p in pairs {
+        match decodeBase64(p.0) {
+            case let .ok(decoded) => #expect(decoded == p.1.utf8.toArray())
+            case .err(_) => #expect(false)
+        }
+    }
+}
+
+@Test
+func base64UrlSafeAlphabetDistinctFromStandard() {
+    // Bytes producing indices 62 ('+' vs '-') and 63 ('/' vs '_')
+    let raw: [UInt8] = [0xFB, 0xFF, 0xBF]
+    #expect(encodeBase64(raw) == "+/+/")
+    #expect(encodeBase64Url(raw) == "-_-_")
+
+    match decodeBase64Url("-_-_") {
+        case let .ok(b) => #expect(b == raw)
+        case .err(_) => #expect(false)
+    }
+
+    // Standard alphabet chars '+'/'/' must be rejected by URL-safe decoder
+    let rejectsPlus = match decodeBase64Url("+/+/") {
+        case .err(.invalidCharacter("+", 0)) => true
+        case _ => false
+    }
+    #expect(rejectsPlus)
+
+    // URL-safe chars '-'/'_' must be rejected by Standard decoder
+    let rejectsDash = match decodeBase64("-_-_") {
+        case .err(.invalidCharacter("-", 0)) => true
+        case _ => false
+    }
+    #expect(rejectsDash)
+}
+
+@Test
+func base64NoPadAndUrlNoPadRoundtrip() {
+    #expect(encodeBase64NoPad("f".utf8.toArray()) == "Zg")
+    #expect(encodeBase64NoPad("fo".utf8.toArray()) == "Zm8")
+    #expect(encodeBase64NoPad("foo".utf8.toArray()) == "Zm9v")
+    #expect(encodeBase64UrlNoPad([0xFB, 0xFF]) == "-_8")
+
+    match decodeBase64NoPad("Zg") {
+        case let .ok(b) => #expect(b == "f".utf8.toArray())
+        case .err(_) => #expect(false)
+    }
+    match decodeBase64UrlNoPad("-_8") {
+        case let .ok(b) => #expect(b == [0xFB, 0xFF])
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func base64StrictNonZeroPadBitRejection() {
+    // "Zg==" encodes 'f' (0x66). 'g' is 32 (0b100000), low 4 bits == 0.
+    // "Zh==" has 'h' = 33 (0b100001), low 4 bits != 0 -> MUST reject!
+    let bad2 = match decodeBase64("Zh==") {
+        case .err(.invalidPadding) => true
+        case _ => false
+    }
+    #expect(bad2)
+
+    // "Zm8=" encodes "fo". '8' is 60 (0b111100), low 2 bits == 0.
+    // "Zm9=" has '9' = 61 (0b111101), low 2 bits != 0 -> MUST reject!
+    let bad3 = match decodeBase64("Zm9=") {
+        case .err(.invalidPadding) => true
+        case _ => false
+    }
+    #expect(bad3)
+
+    // Same strict non-zero pad-bit check applies to unpadded mode!
+    let badNoPad = match decodeBase64UrlNoPad("Zh") {
+        case .err(.invalidPadding) => true
+        case _ => false
+    }
+    #expect(badNoPad)
+}
+
+@Test
+func base64RejectsMalformedPaddingAndInvalidLengths() {
+    // Padded decoder rejects non-multiple-of-4 length
+    let badLen = match decodeBase64("Zm8") {
+        case .err(.invalidLength(3)) => true
+        case _ => false
+    }
+    #expect(badLen)
+
+    // Padded decoder rejects '=' in interior
+    let interiorPad = match decodeBase64("Z=9v") {
+        case .err(.invalidPadding) => true
+        case _ => false
+    }
+    #expect(interiorPad)
+
+    // Padded decoder rejects 3 '=' pads
+    let triplePad = match decodeBase64("Z===") {
+        case .err(.invalidPadding) => true
+        case _ => false
+    }
+    #expect(triplePad)
+
+    // Unpadded decoder rejects '=' padding
+    let unexpectedPad = match decodeBase64UrlNoPad("Zg==") {
+        case .err(.invalidPadding) => true
+        case _ => false
+    }
+    #expect(unexpectedPad)
+
+    // Unpadded decoder rejects mod-4 == 1 length
+    let rem1 = match decodeBase64UrlNoPad("A") {
+        case .err(.invalidLength(1)) => true
+        case _ => false
+    }
+    #expect(rem1)
+}
+
+@Test
+func base32Rfc4648Section10TestVectors() {
+    // RFC 4648 §10 Base32 canonical vectors
+    #expect(encodeBase32("".utf8.toArray()) == "")
+    #expect(encodeBase32("f".utf8.toArray()) == "MY======")
+    #expect(encodeBase32("fo".utf8.toArray()) == "MZXQ====")
+    #expect(encodeBase32("foo".utf8.toArray()) == "MZXW6===")
+    #expect(encodeBase32("foob".utf8.toArray()) == "MZXW6YQ=")
+    #expect(encodeBase32("fooba".utf8.toArray()) == "MZXW6YTB")
+    #expect(encodeBase32("foobar".utf8.toArray()) == "MZXW6YTBOI======")
+
+    let vectors: [(String, String)] = [
+        ("", ""),
+        ("MY======", "f"),
+        ("MZXQ====", "fo"),
+        ("MZXW6===", "foo"),
+        ("MZXW6YQ=", "foob"),
+        ("MZXW6YTB", "fooba"),
+        ("MZXW6YTBOI======", "foobar"),
+    ]
+    for v in vectors {
+        match decodeBase32(v.0) {
+            case let .ok(b) => #expect(b == v.1.utf8.toArray())
+            case .err(_) => #expect(false)
+        }
+    }
+}
+
+@Test
+func base32HexRfc4648Section10TestVectors() {
+    // RFC 4648 §10 Base32Hex canonical vectors
+    #expect(encodeBase32Hex("".utf8.toArray()) == "")
+    #expect(encodeBase32Hex("f".utf8.toArray()) == "CO======")
+    #expect(encodeBase32Hex("fo".utf8.toArray()) == "CPNG====")
+    #expect(encodeBase32Hex("foo".utf8.toArray()) == "CPNMU===")
+    #expect(encodeBase32Hex("foob".utf8.toArray()) == "CPNMUOG=")
+    #expect(encodeBase32Hex("fooba".utf8.toArray()) == "CPNMUOJ1")
+    #expect(encodeBase32Hex("foobar".utf8.toArray()) == "CPNMUOJ1E8======")
+
+    match decodeBase32Hex("CPNMUOJ1E8======") {
+        case let .ok(b) => #expect(b == "foobar".utf8.toArray())
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func base32StrictPaddingAndNonZeroPadBitsRejection() {
+    // "MY======" encodes 'f'; 'Y' is 24 (0b11000). 'Z' is 25 (0b11001) -> non-zero trailing pad bit!
+    let badPadBits = match decodeBase32("MZ======") {
+        case .err(.invalidPadding) => true
+        case _ => false
+    }
+    #expect(badPadBits)
+
+    // Invalid pad count (2 '=' characters is never valid in Base32)
+    let badPadCount = match decodeBase32("MZXW6Y==") {
+        case .err(.invalidPadding) => true
+        case _ => false
+    }
+    #expect(badPadCount)
+
+    // Invalid character ('8' is outside RFC 4648 Base32 alphabet A-Z2-7)
+    let badChar = match decodeBase32("MZXW6YT8") {
+        case .err(.invalidCharacter("8", 7)) => true
+        case _ => false
+    }
+    #expect(badChar)
+}
+
+@Test
+func crockfordBase32EncodingAndAliasDecoding() {
+    let raw: [UInt8] = [0x00, 0x01, 0x02, 0x03, 0x04]
+    let encoded = encodeCrockford32(raw)
+    // 0x0001020304 in 5-bit groups:
+    // 00000 00000 00000 10000 00100 00000 11000 00100 -> 0, 0, 0, 16(G), 4, 0, 24(R), 4 -> "000G40R4"
+    #expect(encoded == "000G40R4")
+
+    // Crockford aliases: O/o -> 0, I/i/L/l -> 1, hyphens ignored, case-insensitive!
+    match decodeCrockford32("O0o-g4-or4") {
+        case let .ok(b) => #expect(b == raw)
+        case .err(_) => #expect(false)
+    }
+
+    // Test 1/I/L alias equivalence: "11111111" == "IilL-1iLl"
+    let onesA = decodeCrockford32("11111111")
+    let onesB = decodeCrockford32("IilL-1iLl")
+    match onesA {
+        case let .ok(a) => {
+            match onesB {
+                case let .ok(b) => #expect(a == b)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // 'U' is forbidden in Crockford Base32!
+    let rejectsU = match decodeCrockford32("000U0000") {
+        case .err(.invalidCharacter("U", 3)) => true
+        case _ => false
+    }
+    #expect(rejectsU)
+}
+
+@Test
+func crockfordBase32RoundtripsArbitraryLengths() {
+    let samples: [[UInt8]] = [
+        [],
+        [0xFF],
+        [0x12, 0x34],
+        [0xDE, 0xAD, 0xBE],
+        [0x01, 0x02, 0x03, 0x04],
+        "hello-crockford-32!".utf8.toArray(),
+    ]
+    for s in samples {
+        let enc = encodeCrockford32(s)
+        match decodeCrockford32(enc) {
+            case let .ok(dec) => #expect(dec == s)
+            case .err(_) => #expect(false)
+        }
+    }
+}

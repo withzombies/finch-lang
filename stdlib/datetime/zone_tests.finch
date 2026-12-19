@@ -1,0 +1,287 @@
+// Resolve missing and repeated local times and check the conversion back to an
+// instant.
+
+@Test
+func timeZoneIanaNewYorkSpringForwardGapDisambiguation() {
+    // Real macOS /usr/share/zoneinfo/America/New_York!
+    // 2026-03-08 02:00 EST -> 03:00 EDT (02:30 does not exist!)
+    let nyRes = TimeZone.iana("America/New_York")
+    match nyRes {
+        case let .ok(ny) => {
+            match CivilDateTime.parseIso("2026-03-08T02:30:00") {
+                case let .ok(gapDt) => {
+                    // .reject returns .skippedLocalTime
+                    let rejected = match gapDt.inZone(ny, disambiguation: .reject) {
+                        case .err(.skippedLocalTime(_)) => true
+                        case _ => false
+                    }
+                    #expect(rejected)
+
+                    // .compatible shifts forward to 03:30-04:00
+                    match gapDt.inZone(ny, disambiguation: .compatible) {
+                        case let .ok(z) => {
+                            #expect(z.toRfc3339() == "2026-03-08T03:30:00-04:00")
+                            #expect(z.toRfc9557() == "2026-03-08T03:30:00-04:00[America/New_York]")
+                            #expect(z.offset == UtcOffset(totalSeconds: -14400))
+                            #expect(ny.isDstAt(z.instant))
+                            #expect(ny.abbreviationAt(z.instant) == "EDT")
+                        }
+                        case .err(_) => #expect(false)
+                    }
+
+                    // .later matches .compatible on gap (03:30-04:00)
+                    match gapDt.inZone(ny, disambiguation: .later) {
+                        case let .ok(z) => #expect(z.toRfc3339() == "2026-03-08T03:30:00-04:00")
+                        case .err(_) => #expect(false)
+                    }
+
+                    // .earlier shifts backward to 01:30-05:00
+                    match gapDt.inZone(ny, disambiguation: .earlier) {
+                        case let .ok(z) => {
+                            #expect(z.toRfc3339() == "2026-03-08T01:30:00-05:00")
+                            #expect(!ny.isDstAt(z.instant))
+                            #expect(ny.abbreviationAt(z.instant) == "EST")
+                        }
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func timeZoneIanaNewYorkFallBackFoldDisambiguation() {
+    // Real macOS /usr/share/zoneinfo/America/New_York!
+    // 2026-11-01 02:00 EDT -> 01:00 EST (01:30 occurs twice: -04:00 and -05:00!)
+    match TimeZone.iana("America/New_York") {
+        case let .ok(ny) => {
+            match CivilDateTime.parseIso("2026-11-01T01:30:00") {
+                case let .ok(foldDt) => {
+                    // .reject returns .ambiguousLocalTime
+                    let rejected = match foldDt.inZone(ny, disambiguation: .reject) {
+                        case .err(.ambiguousLocalTime(_)) => true
+                        case _ => false
+                    }
+                    #expect(rejected)
+
+                    // .compatible chooses earlier (-04:00 EDT)
+                    match foldDt.inZone(ny, disambiguation: .compatible) {
+                        case let .ok(z) => {
+                            #expect(z.toRfc3339() == "2026-11-01T01:30:00-04:00")
+                            #expect(z.offset == UtcOffset(totalSeconds: -14400))
+                            #expect(ny.abbreviationAt(z.instant) == "EDT")
+                        }
+                        case .err(_) => #expect(false)
+                    }
+
+                    // .earlier chooses -04:00 EDT
+                    match foldDt.inZone(ny, disambiguation: .earlier) {
+                        case let .ok(zEarly) => {
+                            #expect(zEarly.toRfc3339() == "2026-11-01T01:30:00-04:00")
+                            // .later chooses -05:00 EST, exactly 1 hour later on the physical timeline!
+                            match foldDt.inZone(ny, disambiguation: .later) {
+                                case let .ok(zLate) => {
+                                    #expect(zLate.toRfc3339() == "2026-11-01T01:30:00-05:00")
+                                    #expect(zLate.offset == UtcOffset(totalSeconds: -18000))
+                                    #expect(ny.abbreviationAt(zLate.instant) == "EST")
+                                    #expect(zLate.instant.durationSince(zEarly.instant) == .ok(Duration.hours(1)))
+                                }
+                                case .err(_) => #expect(false)
+                            }
+                        }
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func timeZoneIanaMultiRegionOffsetsAndUnknownRejection() {
+    match Instant.parseRfc3339("2026-07-15T12:00:00Z") {
+        case let .ok(summer) => {
+            match TimeZone.iana("Asia/Tokyo") {
+                case let .ok(tokyo) => {
+                    #expect(summer.inZone(tokyo).toRfc9557() == "2026-07-15T21:00:00+09:00[Asia/Tokyo]")
+                }
+                case .err(_) => #expect(false)
+            }
+            match TimeZone.iana("Asia/Kolkata") {
+                case let .ok(kolkata) => {
+                    #expect(summer.inZone(kolkata).toRfc9557() == "2026-07-15T17:30:00+05:30[Asia/Kolkata]")
+                }
+                case .err(_) => #expect(false)
+            }
+            match TimeZone.iana("Europe/London") {
+                case let .ok(london) => {
+                    #expect(summer.inZone(london).toRfc9557() == "2026-07-15T13:00:00+01:00[Europe/London]")
+                    #expect(london.isDstAt(summer))
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+    #expect(TimeZone.iana("Mars/Olympus_Mons").isErr)
+    #expect(TimeZone.iana("../etc/passwd").isErr)
+    #expect(TimeZone.iana("").isErr)
+}
+
+@Test
+func timeZonePosixFooterPost2037DstSupport() {
+    // 2050-07-15 is beyond the explicit TZif transitions (2037), exercising the POSIX TZ footer!
+    match TimeZone.iana("America/New_York") {
+        case let .ok(ny) => {
+            match Instant.parseRfc3339("2050-07-15T16:00:00Z") {
+                case let .ok(summer2050) => {
+                    let z = summer2050.inZone(ny)
+                    #expect(z.toRfc9557() == "2050-07-15T12:00:00-04:00[America/New_York]")
+                    #expect(ny.isDstAt(summer2050))
+                }
+                case .err(_) => #expect(false)
+            }
+            match Instant.parseRfc3339("2050-01-15T17:00:00Z") {
+                case let .ok(winter2050) => {
+                    let z = winter2050.inZone(ny)
+                    #expect(z.toRfc9557() == "2050-01-15T12:00:00-05:00[America/New_York]")
+                    #expect(!ny.isDstAt(winter2050))
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func timeZoneTzifV1BinaryParserRoundtrip() {
+    let rawV1 = buildSyntheticTzifV1(offsetSeconds: 3 * 3600 + 30 * 60, abbr: "TEST")
+    match TimeZone.fromTzifBytes(rawV1, name: "Synthetic/V1") {
+        case let .ok(tz) => {
+            let inst = Instant.fromEpochSeconds(0)
+            #expect(tz.offsetAt(inst) == UtcOffset(totalSeconds: 12600))
+            #expect(tz.abbreviationAt(inst) == "TEST")
+            #expect(!tz.isDstAt(inst))
+            #expect(inst.inZone(tz).toRfc9557() == "1970-01-01T03:30:00+03:30[Synthetic/V1]")
+        }
+        case .err(_) => #expect(false)
+    }
+    // Reject corrupt magic bytes
+    #expect(TimeZone.fromTzifBytes("NOTZ".utf8.toArray(), name: "Bad").isErr)
+}
+
+@Test
+func zonedRfc9557RoundtripAndOffsetMismatchRejection() {
+    let text = "2026-12-17T10:16:47-05:00[America/New_York]"
+    match Zoned.parseRfc9557(text) {
+        case let .ok(z) => {
+            #expect(z.toRfc9557() == text)
+            #expect(z.toRfc3339() == "2026-12-17T10:16:47-05:00")
+            #expect(z.description() == text)
+            #expect(z.instant.toRfc3339() == "2026-12-17T15:16:47Z")
+            #expect(z.zone.name() == "America/New_York")
+            #expect(z.civil.date == CivilDate(year: 2026, month: 12, day: 17))
+            #expect(z.civil.time == CivilTime(hour: 10, minute: 16, second: 47, nanosecond: 0))
+
+            // Convert same physical instant to Asia/Tokyo (+09:00)
+            match TimeZone.iana("Asia/Tokyo") {
+                case let .ok(tokyo) => {
+                    let inTokyo = z.withZoneSameInstant(tokyo)
+                    #expect(inTokyo.instant == z.instant)
+                    #expect(inTokyo.toRfc9557() == "2026-12-18T00:16:47+09:00[Asia/Tokyo]")
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Offset mismatch: Dec 17 in America/New_York is -05:00, NOT -04:00!
+    #expect(Zoned.parseRfc9557("2026-12-17T10:16:47-04:00[America/New_York]").isErr)
+    // Missing [TimeZone] annotation must be rejected
+    #expect(Zoned.parseRfc9557("2026-12-17T10:16:47-05:00").isErr)
+    // Fixed offset and UTC annotations roundtrip
+    match Zoned.parseRfc9557("2026-12-17T15:16:47+00:00[UTC]") {
+        case let .ok(z) => #expect(z.toRfc9557() == "2026-12-17T15:16:47+00:00[UTC]")
+        case .err(_) => #expect(false)
+    }
+    match Zoned.parseRfc9557("2026-12-17T20:46:47+05:30[+05:30]") {
+        case let .ok(z) => #expect(z.toRfc9557() == "2026-12-17T20:46:47+05:30[+05:30]")
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func zonedAddingSpanAcrossDstSpringForwardTransition() {
+    // 2026-03-07T09:00:00-05:00[America/New_York] + 1 calendar day -> 2026-03-08T09:00:00-04:00 (23 physical hours!)
+    match Zoned.parseRfc9557("2026-03-07T09:00:00-05:00[America/New_York]") {
+        case let .ok(before) => {
+            match before.addingSpan(Span.days(1)) {
+                case let .ok(after) => {
+                    #expect(after.toRfc9557() == "2026-03-08T09:00:00-04:00[America/New_York]")
+                    #expect(after.instant.durationSince(before.instant) == .ok(Duration.hours(23)))
+                }
+                case .err(_) => #expect(false)
+            }
+            // Adding 24 clock hours instead of 1 calendar day yields 10:00-04:00!
+            match before.addingSpan(Span.hours(24)) {
+                case let .ok(after24h) => {
+                    #expect(after24h.toRfc9557() == "2026-03-08T10:00:00-04:00[America/New_York]")
+                    #expect(after24h.instant.durationSince(before.instant) == .ok(Duration.hours(24)))
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func zonedAddingSpanLandingInDstGapDisambiguation() {
+    match Zoned.parseRfc9557("2026-03-07T02:30:00-05:00[America/New_York]") {
+        case let .ok(before) => {
+            // Landing on 2026-03-08T02:30:00 with .compatible shifts forward to 03:30-04:00
+            match before.addingSpan(Span.days(1), disambiguation: .compatible) {
+                case let .ok(after) => #expect(after.toRfc9557() == "2026-03-08T03:30:00-04:00[America/New_York]")
+                case .err(_) => #expect(false)
+            }
+            // With .reject it reports .skippedLocalTime
+            let rejected = match before.addingSpan(Span.days(1), disambiguation: .reject) {
+                case .err(.skippedLocalTime(_)) => true
+                case _ => false
+            }
+            #expect(rejected)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func zonedAddingSpanPreservesFallBackFoldPosition() {
+    // Starting on the later (-05:00) side of the fall-back fold and adding 1 hour -> 02:30-05:00
+    match Zoned.parseRfc9557("2026-11-01T01:30:00-05:00[America/New_York]") {
+        case let .ok(lateFold) => {
+            match lateFold.addingSpan(Span.hours(1)) {
+                case let .ok(after) => #expect(after.toRfc9557() == "2026-11-01T02:30:00-05:00[America/New_York]")
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+    // Starting on the earlier (-04:00) side of the fall-back fold and adding 1 hour -> 01:30-05:00!
+    match Zoned.parseRfc9557("2026-11-01T01:30:00-04:00[America/New_York]") {
+        case let .ok(earlyFold) => {
+            match earlyFold.addingSpan(Span.hours(1)) {
+                case let .ok(after) => #expect(after.toRfc9557() == "2026-11-01T01:30:00-05:00[America/New_York]")
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}

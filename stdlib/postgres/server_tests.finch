@@ -1,0 +1,480 @@
+// The local PostgreSQL peer supplies the startup and query responses used by the
+// driver tests.
+
+struct PgMockRow {
+    let id: Int
+    let name: String
+    let score: Float64
+    let active: Bool
+    let raw: [UInt8]
+    let note: String?
+}
+
+class PgMockState {
+    let rows: Mutex<[PgMockRow]>
+    let queriesServed: Atomic<Int>
+    let sslUpgrades: Atomic<Int>
+    let txCommits: Atomic<Int>
+    let txRollbacks: Atomic<Int>
+}
+
+func makePgMockState() -> PgMockState {
+    let initial: [PgMockRow] = [
+        PgMockRow(id: 1, name: "Ada", score: 98.5, active: true, raw: [0x00, 0xDE, 0xAD, 0xFF], note: .some("founder")),
+        PgMockRow(id: 2, name: "Grace", score: 99.25, active: false, raw: [0xCA, 0xFE], note: nil),
+    ]
+    return PgMockState(
+        rows: Mutex(initial),
+        queriesServed: Atomic(0),
+        sslUpgrades: Atomic(0),
+        txCommits: Atomic(0),
+        txRollbacks: Atomic(0)
+    )
+}
+
+struct PgServerOptions {
+    let authMode: String // "ok", "cleartext", "scram", "scram_bad_sig"
+    let password: String
+    let allowSsl: Bool
+    let sslKey: UInt8
+}
+
+func pgSendError(_ s: sql.WireStream, code: String, msg: String) {
+    let w = bytes.ByteWriter.empty()
+    w.writeU8(83) // 'S'
+    writeCString(w, "ERROR")
+    w.writeU8(67) // 'C'
+    writeCString(w, code)
+    w.writeU8(77) // 'M'
+    writeCString(w, msg)
+    w.writeU8(0)
+    let _ = s.writeAll(writeFramed(69, w.toBytes()))
+}
+
+func pgSendReady(_ s: sql.WireStream, status: UInt8) {
+    let _ = s.writeAll(writeFramed(90, [status]))
+}
+
+func pgSendRowDesc(_ s: sql.WireStream, cols: [(String, Int)]) {
+    let w = bytes.ByteWriter.empty()
+    w.writeI16BE(Int16(cols.count))
+    for c in cols {
+        writeCString(w, c.0)
+        w.writeI32BE(0)
+        w.writeI16BE(0)
+        w.writeI32BE(Int32(c.1))
+        w.writeI16BE(-1)
+        w.writeI32BE(-1)
+        w.writeI16BE(0)
+    }
+    let _ = s.writeAll(writeFramed(84, w.toBytes()))
+}
+
+func pgSendDataRow(_ s: sql.WireStream, cells: [String?]) {
+    let w = bytes.ByteWriter.empty()
+    w.writeI16BE(Int16(cells.count))
+    for cell in cells {
+        match cell {
+            case let .some(text) => {
+                let raw = text.utf8.toArray()
+                w.writeI32BE(Int32(raw.count))
+                w.writeBytes(raw)
+            }
+            case nil => {
+                w.writeI32BE(-1)
+            }
+        }
+    }
+    let _ = s.writeAll(writeFramed(68, w.toBytes()))
+}
+
+func pgSendCmdComplete(_ s: sql.WireStream, _ tag: String) {
+    let w = bytes.ByteWriter.empty()
+    writeCString(w, tag)
+    let _ = s.writeAll(writeFramed(67, w.toBytes()))
+}
+
+func pgSendAuthInt(_ s: sql.WireStream, _ code: Int, extra: [UInt8]) {
+    let w = bytes.ByteWriter.empty()
+    w.writeI32BE(Int32(code))
+    w.writeBytes(extra)
+    let _ = s.writeAll(writeFramed(82, w.toBytes()))
+}
+
+func servePgStartupRes(_ rawStream: sql.WireStream, _ opts: PgServerOptions, _ state: PgMockState) -> Result<sql.WireStream, sql.SqlError> {
+    var stream = rawStream
+    let lenBytes = stream.readExact(4).mapError { e in sql.sqlErrorFromIO(e) }?
+    var msgLen = Int(bytes.ByteReader.fromBytes(lenBytes).readI32BE().mapError { _ in sql.SqlError.protocolError("len") }?)
+    var body = stream.readExact(msgLen - 4).mapError { e in sql.sqlErrorFromIO(e) }?
+    // Check for SSLRequest (80877103 = 0x04d2162f)
+    if msgLen == 8 && body.count == 4 && body[0] == 4 && body[1] == 210 && body[2] == 22 && body[3] == 47 {
+        if opts.allowSsl {
+            let _ = stream.writeAll([83]) // 'S'
+            stream = sql.XorWireUpgrader(key: opts.sslKey)
+                .upgradeStream(stream, serverName: "pg").mapError { e in sql.sqlErrorFromIO(e) }?
+            _ = state.sslUpgrades.add(1)
+        } else {
+            let _ = stream.writeAll([78]) // 'N'
+        }
+        // Now read the real StartupMessage
+        let lb2 = stream.readExact(4).mapError { e in sql.sqlErrorFromIO(e) }?
+        msgLen = Int(bytes.ByteReader.fromBytes(lb2).readI32BE().mapError { _ in sql.SqlError.protocolError("len") }?)
+        body = stream.readExact(msgLen - 4).mapError { e in sql.sqlErrorFromIO(e) }?
+    }
+
+    if opts.authMode == "cleartext" {
+        pgSendAuthInt(stream, 3, extra: [])
+        let pwMsg = readBackendMessage(stream)?
+        let pw = match readNullTermString(pwMsg.1, at: 0) {
+            case let .ok(p) => p.0
+            case .err(_) => ""
+        }
+        if pw != opts.password {
+            pgSendError(stream, code: "28P01", msg: "password authentication failed")
+            stream.close()
+            return .err(.auth("bad password"))
+        }
+        pgSendAuthInt(stream, 0, extra: [])
+    } else if opts.authMode == "scram" || opts.authMode == "scram_bad_sig" {
+        let mechs = bytes.ByteWriter.empty()
+        writeCString(mechs, "SCRAM-SHA-256")
+        mechs.writeU8(0)
+        pgSendAuthInt(stream, 10, extra: mechs.toBytes())
+
+        let initMsg = readBackendMessage(stream)?
+        let mechPair = readNullTermString(initMsg.1, at: 0)?
+        let cfLenStart = mechPair.1
+        let cfBytes = initMsg.1.slice((cfLenStart + 4)..<initMsg.1.count)
+        let cfStr = String.fromUtf8Lossy(cfBytes)
+        let clientFirstBare = cfStr.slice(utf8: 3..<cfStr.utf8.count) ?? ""
+        let cAttrs = parseScramAttrs(clientFirstBare)
+        let cNonce = cAttrs["r"] ?? ""
+        let combinedNonce = cNonce + "srvNonce987654"
+        let salt: [UInt8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        let iters = 16
+        let serverFirst = "r=\(combinedNonce),s=\(encoding.encodeBase64(salt)),i=\(iters)"
+        pgSendAuthInt(stream, 11, extra: serverFirst.utf8.toArray())
+
+        let finalMsg = readBackendMessage(stream)?
+        let clientFinal = String.fromUtf8Lossy(finalMsg.1)
+        let fAttrs = parseScramAttrs(clientFinal)
+        let proofB64 = fAttrs["p"] ?? ""
+        let clientProof = encoding.decodeBase64(proofB64).mapError { _ in sql.SqlError.protocolError("b64") }?
+        let salted = pbkdf2HmacSha256(password: opts.password.utf8.toArray(), salt: salt, iterations: iters)
+        let clientKey = hash.hmacSha256(key: salted, data: "Client Key".utf8.toArray())
+        let storedKey = hash.sha256(clientKey)
+        let clientFinalNoProof = "c=biws,r=\(combinedNonce)"
+        let authMessage = "\(clientFirstBare),\(serverFirst),\(clientFinalNoProof)"
+        let clientSig = hash.hmacSha256(key: storedKey, data: authMessage.utf8.toArray())
+        let expectedProof = xorEqualBytes(clientKey, clientSig)
+        if !constantTimeEqualBytes(clientProof, expectedProof) {
+            pgSendError(stream, code: "28P01", msg: "SCRAM-SHA-256 authentication failed")
+            stream.close()
+            return .err(.auth("bad scram"))
+        }
+        let serverKey = hash.hmacSha256(key: salted, data: "Server Key".utf8.toArray())
+        var serverSig = hash.hmacSha256(key: serverKey, data: authMessage.utf8.toArray())
+        if opts.authMode == "scram_bad_sig" {
+            serverSig = xorEqualBytes(serverSig, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        }
+        let serverFinal = "v=\(encoding.encodeBase64(serverSig))"
+        pgSendAuthInt(stream, 12, extra: serverFinal.utf8.toArray())
+        pgSendAuthInt(stream, 0, extra: [])
+    } else {
+        pgSendAuthInt(stream, 0, extra: [])
+    }
+
+    // ParameterStatus + BackendKeyData + ReadyForQuery
+    let ps = bytes.ByteWriter.empty()
+    writeCString(ps, "server_version")
+    writeCString(ps, "16.4-finch")
+    let _ = stream.writeAll(writeFramed(83, ps.toBytes()))
+    let bk = bytes.ByteWriter.empty()
+    bk.writeI32BE(1234)
+    bk.writeI32BE(5678)
+    let _ = stream.writeAll(writeFramed(75, bk.toBytes()))
+    pgSendReady(stream, status: 73)
+    return .ok(stream)
+}
+
+func servePgStartup(_ rawStream: sql.WireStream, _ opts: PgServerOptions, _ state: PgMockState) -> sql.WireStream? {
+    match servePgStartupRes(rawStream, opts, state) {
+        case let .ok(s) => .some(s)
+        case .err(_) => nil
+    }
+}
+
+func pgDispatchStatement(_ stream: sql.WireStream, _ query: String, _ params: [String?], _ state: PgMockState, _ txByte: UInt8) -> UInt8 {
+    _ = state.queriesServed.add(1)
+    let q = query.trimmed()
+    let upper = q.uppercased()
+    if upper == "BEGIN" {
+        pgSendCmdComplete(stream, "BEGIN")
+        return 84 // 'T'
+    }
+    if upper == "COMMIT" {
+        _ = state.txCommits.add(1)
+        pgSendCmdComplete(stream, "COMMIT")
+        return 73 // 'I'
+    }
+    if upper == "ROLLBACK" {
+        _ = state.txRollbacks.add(1)
+        pgSendCmdComplete(stream, "ROLLBACK")
+        return 73 // 'I'
+    }
+    if upper.contains("FORCE_DUP") {
+        pgSendError(stream, code: "23505", msg: "duplicate key value violates unique constraint")
+        return if txByte == 84 { 69 } else { 73 }
+    }
+    if upper.contains("FORCE_SYNTAX") {
+        pgSendError(stream, code: "42601", msg: "syntax error near FORCE_SYNTAX")
+        return if txByte == 84 { 69 } else { 73 }
+    }
+    if upper.contains("FORCE_SERIALIZE") {
+        pgSendError(stream, code: "40001", msg: "could not serialize access due to concurrent update")
+        return if txByte == 84 { 69 } else { 73 }
+    }
+    if upper.hasPrefix("SELECT ECHO") {
+        pgSendRowDesc(stream, cols: [
+            ("b", PG_OID_BOOL),
+            ("i", PG_OID_INT8),
+            ("f", PG_OID_FLOAT8),
+            ("t", PG_OID_TEXT),
+            ("raw", PG_OID_BYTEA),
+            ("n", PG_OID_TEXT),
+        ])
+        let c0 = if params.count > 0 { params[0] } else { nil }
+        let c1 = if params.count > 1 { params[1] } else { nil }
+        let c2 = if params.count > 2 { params[2] } else { nil }
+        let c3 = if params.count > 3 { params[3] } else { nil }
+        let c4 = if params.count > 4 { params[4] } else { nil }
+        let c5 = if params.count > 5 { params[5] } else { nil }
+        pgSendDataRow(stream, cells: [c0, c1, c2, c3, c4, c5])
+        pgSendCmdComplete(stream, "SELECT 1")
+        return txByte
+    }
+    if upper.hasPrefix("INSERT INTO USERS") {
+        let id = match strings.parseInt(params[0] ?? "0") {
+            case let .ok(n) => n
+            case .err(_) => 0
+        }
+        let name = params[1] ?? ""
+        let score = sql.parseFloat64(params[2] ?? "0.0") ?? 0.0
+        let active = (params[3] ?? "f") == "t"
+        var exists = false
+        for row in state.rows.read() {
+            if row.id == id {
+                exists = true
+            }
+        }
+        if exists {
+            pgSendError(stream, code: "23505", msg: "duplicate key id=\(id)")
+            return if txByte == 84 { 69 } else { 73 }
+        }
+        let newRow = PgMockRow(id: id, name: name, score: score, active: active, raw: [], note: nil)
+        _ = state.rows.update { items in items.appending(newRow) }
+        pgSendCmdComplete(stream, "INSERT 0 1")
+        return txByte
+    }
+    if upper.hasPrefix("UPDATE USERS") {
+        let delta = match strings.parseInt(params[0] ?? "0") {
+            case let .ok(n) => n
+            case .err(_) => 0
+        }
+        let targetId = match strings.parseInt(params[1] ?? "0") {
+            case let .ok(n) => n
+            case .err(_) => 0
+        }
+        let updated: Int = state.rows.withLock { items in
+            var next: [PgMockRow] = []
+            var cnt = 0
+            for r in items {
+                if r.id == targetId {
+                    next = next.appending(PgMockRow(id: r.id, name: r.name, score: r.score + Float64(delta), active: r.active, raw: r.raw, note: r.note))
+                    cnt += 1
+                } else {
+                    next = next.appending(r)
+                }
+            }
+            return (next, cnt)
+        }
+        pgSendCmdComplete(stream, "UPDATE \(updated)")
+        return txByte
+    }
+    if upper.hasPrefix("DELETE FROM USERS") {
+        let targetId = match strings.parseInt(params[0] ?? "0") {
+            case let .ok(n) => n
+            case .err(_) => 0
+        }
+        let deleted: Int = state.rows.withLock { items in
+            var next: [PgMockRow] = []
+            var cnt = 0
+            for r in items {
+                if r.id == targetId {
+                    cnt += 1
+                } else {
+                    next = next.appending(r)
+                }
+            }
+            return (next, cnt)
+        }
+        pgSendCmdComplete(stream, "DELETE \(deleted)")
+        return txByte
+    }
+    if upper.hasPrefix("SELECT") {
+        pgSendRowDesc(stream, cols: [
+            ("id", PG_OID_INT8),
+            ("name", PG_OID_TEXT),
+            ("score", PG_OID_FLOAT8),
+            ("active", PG_OID_BOOL),
+            ("raw", PG_OID_BYTEA),
+            ("note", PG_OID_TEXT),
+        ])
+        let filterId: Int? = if !params.isEmpty {
+            match strings.parseInt(params[0] ?? "") {
+                case let .ok(n) => .some(n)
+                case .err(_) => nil
+            }
+        } else {
+            nil
+        }
+        var sent = 0
+        for row in state.rows.read() {
+            var keep = true
+            if let fid = filterId {
+                keep = row.id == fid
+            }
+            if keep {
+                let rawCell = "\\x" + sql.hexLower(row.raw)
+                pgSendDataRow(stream, cells: [
+                    .some("\(row.id)"),
+                    .some(row.name),
+                    .some(sql.formatFloat64(row.score)),
+                    .some(if row.active { "t" } else { "f" }),
+                    .some(rawCell),
+                    row.note,
+                ])
+                sent += 1
+            }
+        }
+        pgSendCmdComplete(stream, "SELECT \(sent)")
+        return txByte
+    }
+    pgSendCmdComplete(stream, "OK")
+    return txByte
+}
+
+func servePgConnection(_ rawStream: sql.WireStream, _ opts: PgServerOptions, _ state: PgMockState) {
+    guard let stream = servePgStartup(rawStream, opts, state) else {
+        return
+    }
+    var txByte: UInt8 = 73 // 'I'
+    var parsedQuery = ""
+    var boundParams: [String?] = []
+    var running = true
+    while running {
+        match readBackendMessage(stream) {
+            case let .ok(msg) => {
+                let tag = msg.0
+                let body = msg.1
+                if tag == 88 {
+                    // 'X' Terminate
+                    running = false
+                } else if tag == 81 {
+                    // 'Q' Simple Query
+                    let q = match readNullTermString(body, at: 0) {
+                        case let .ok(p) => p.0
+                        case .err(_) => ""
+                    }
+                    let emptyP: [String?] = []
+                    txByte = pgDispatchStatement(stream, q, emptyP, state, txByte)
+                    pgSendReady(stream, status: txByte)
+                } else if tag == 80 {
+                    // 'P' Parse
+                    match readNullTermString(body, at: 0) {
+                        case let .ok(stmtPair) => {
+                            match readNullTermString(body, at: stmtPair.1) {
+                                case let .ok(qPair) => {
+                                    parsedQuery = qPair.0
+                                }
+                                case .err(_) => {}
+                            }
+                        }
+                        case .err(_) => {}
+                    }
+                    let _ = stream.writeAll(writeFramed(49, [])) // '1' ParseComplete
+                } else if tag == 66 {
+                    // 'B' Bind
+                    boundParams = []
+                    var pos = 0
+                    match readNullTermString(body, at: pos) {
+                        case let .ok(p1) => { pos = p1.1 }
+                        case .err(_) => {}
+                    }
+                    match readNullTermString(body, at: pos) {
+                        case let .ok(p2) => { pos = p2.1 }
+                        case .err(_) => {}
+                    }
+                    if pos + 2 <= body.count {
+                        let fmtCount = Int(body[pos]) * 256 + Int(body[pos + 1])
+                        pos += 2 + fmtCount * 2
+                    }
+                    if pos + 2 <= body.count {
+                        let pCount = Int(body[pos]) * 256 + Int(body[pos + 1])
+                        pos += 2
+                        var i = 0
+                        while i < pCount && pos + 4 <= body.count {
+                            let r = bytes.ByteReader.fromBytes(body.slice(pos..<(pos + 4)))
+                            let plen = match r.readI32BE() {
+                                case let .ok(v) => Int(v)
+                                case .err(_) => -1
+                            }
+                            pos += 4
+                            if plen == -1 {
+                                boundParams = boundParams.appending(nil)
+                            } else if plen >= 0 && pos + plen <= body.count {
+                                boundParams = boundParams.appending(.some(String.fromUtf8Lossy(body.slice(pos..<(pos + plen)))))
+                                pos += plen
+                            }
+                            i += 1
+                        }
+                    }
+                    let _ = stream.writeAll(writeFramed(50, [])) // '2' BindComplete
+                } else if tag == 68 {
+                    // 'D' Describe (wait for Execute to send RowDescription + rows)
+                } else if tag == 69 {
+                    // 'E' Execute
+                    txByte = pgDispatchStatement(stream, parsedQuery, boundParams, state, txByte)
+                } else if tag == 83 {
+                    // 'S' Sync
+                    pgSendReady(stream, status: txByte)
+                } else {
+                    running = false
+                }
+            }
+            case .err(_) => {
+                running = false
+            }
+        }
+    }
+    stream.close()
+}
+
+func runMockPgServer(_ listener: sql.WireListener, opts: PgServerOptions, state: PgMockState, maxConns: Int) {
+    withScope { scope in
+        var accepted = 0
+        while accepted < maxConns {
+            match listener.accept() {
+                case let .ok(client) => {
+                    scope.spawn {
+                        servePgConnection(client, opts, state)
+                    }
+                }
+                case .err(_) => {
+                    accepted = maxConns
+                }
+            }
+            accepted += 1
+        }
+    }
+}

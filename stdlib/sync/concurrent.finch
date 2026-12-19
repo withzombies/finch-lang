@@ -1,0 +1,323 @@
+// Share a set or map across tasks. Operations on separate shards can proceed
+// independently.
+
+/// 32-shard concurrent set with one lock per shard.
+pub struct ConcurrentSet<T: Hashable & Send> {
+    let shards: [SetShard<T>]
+}
+
+/// Creates an empty 32-shard `ConcurrentSet<T>`.
+pub func makeConcurrentSet<T: Hashable & Send>() -> ConcurrentSet<T> {
+    var shards: [SetShard<T>] = []
+    var i = 0
+    while i < 32 {
+        let empty: Set<T> = Set()
+        shards = shards.appending(SetShard(entries: Mutex(empty)))
+        i += 1
+    }
+    return ConcurrentSet(shards: shards)
+}
+
+/// Creates a 32-shard `ConcurrentSet<T>` populated with `items`.
+pub func concurrentSetFrom<T: Hashable & Send>(_ items: [T]) -> ConcurrentSet<T> {
+    let set: ConcurrentSet<T> = makeConcurrentSet()
+    _ = set.insertAll(items)
+    return set
+}
+
+impl<T: Hashable & Send> ConcurrentSet<T> {
+    /// Creates an empty 32-shard `ConcurrentSet<T>`.
+    pub static func new() -> ConcurrentSet<T> {
+        makeConcurrentSet()
+    }
+
+    /// Creates a 32-shard `ConcurrentSet<T>` populated with `items`.
+    pub static func from(_ items: [T]) -> ConcurrentSet<T> {
+        concurrentSetFrom(items)
+    }
+
+    /// Atomically inserts `value`, returning `true` iff it was not previously present.
+    pub func insert(_ value: T) -> Bool {
+        let idx = shardIndexFor(value)
+        return self.shards[idx].entries.withLock { current in
+            if current.contains(value) {
+                return (current, false)
+            }
+            return (current.inserting(value), true)
+        }
+    }
+
+    /// Inserts all elements of `items`, returning the count of newly inserted elements.
+    pub func insertAll(_ items: [T]) -> Int {
+        var added = 0
+        for item in items {
+            if self.insert(item) {
+                added += 1
+            }
+        }
+        return added
+    }
+
+    /// Atomically removes `value`, returning `true` iff it was present and removed.
+    pub func remove(_ value: T) -> Bool {
+        let idx = shardIndexFor(value)
+        return self.shards[idx].entries.withLock { current in
+            if !current.contains(value) {
+                return (current, false)
+            }
+            return (current.removing(value), true)
+        }
+    }
+
+    /// Returns `true` if `value` is currently present in its shard.
+    pub func contains(_ value: T) -> Bool {
+        let idx = shardIndexFor(value)
+        return self.shards[idx].entries.read().contains(value)
+    }
+
+    /// Returns the total element count summed across all shards.
+    pub func count() -> Int {
+        var total = 0
+        for shard in self.shards {
+            total += shard.entries.read().count
+        }
+        return total
+    }
+
+    /// Returns `true` when every shard is currently empty.
+    pub func isEmpty() -> Bool {
+        for shard in self.shards {
+            if !shard.entries.read().isEmpty {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Removes all elements from every shard.
+    pub func clear() {
+        let empty: Set<T> = Set()
+        let n = self.shards.count
+        var i = 0
+        while i < n {
+            _ = self.shards[i].entries.update { _ in empty }
+            i += 1
+        }
+    }
+
+    /// Collects a snapshot of all elements across shards into an array (unordered).
+    pub func toArray() -> [T] {
+        var out: [T] = []
+        for shard in self.shards {
+            let chunk = shard.entries.read().toArray()
+            if !chunk.isEmpty {
+                out = out.appending(contentsOf: chunk)
+            }
+        }
+        return out
+    }
+
+    /// Collects a snapshot of all elements across shards into a `Set<T>`.
+    pub func toSet() -> Set<T> {
+        var out: Set<T> = Set()
+        for shard in self.shards {
+            out = out.union(shard.entries.read())
+        }
+        return out
+    }
+}
+
+/// 32-shard concurrent dictionary with one lock per shard.
+pub struct ConcurrentMap<K: Hashable & Send, V: Send> {
+    let shards: [MapShard<K, V>]
+}
+
+/// Creates an empty 32-shard `ConcurrentMap<K, V>`.
+pub func makeConcurrentMap<K: Hashable & Send, V: Send>() -> ConcurrentMap<K, V> {
+    var shards: [MapShard<K, V>] = []
+    var i = 0
+    while i < 32 {
+        let empty: [K: V] = [:]
+        shards = shards.appending(MapShard(entries: Mutex(empty)))
+        i += 1
+    }
+    return ConcurrentMap(shards: shards)
+}
+
+/// Creates a 32-shard `ConcurrentMap<K, V>` populated from `(key, value)` pairs.
+/// Later entries overwrite earlier values for duplicate keys.
+pub func concurrentMapFrom<K: Hashable & Send, V: Send>(_ entries: [(K, V)]) -> ConcurrentMap<K, V> {
+    let map: ConcurrentMap<K, V> = makeConcurrentMap()
+    for entry in entries {
+        _ = map.set(entry.0, entry.1)
+    }
+    return map
+}
+
+impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
+    /// Creates an empty 32-shard `ConcurrentMap<K, V>`.
+    pub static func new() -> ConcurrentMap<K, V> {
+        makeConcurrentMap()
+    }
+
+    /// Creates a 32-shard `ConcurrentMap<K, V>` populated with `entries`.
+    pub static func from(_ entries: [(K, V)]) -> ConcurrentMap<K, V> {
+        concurrentMapFrom(entries)
+    }
+
+    /// Returns the value associated with `key`, or `nil` if absent.
+    pub func get(_ key: K) -> V? {
+        let idx = shardIndexFor(key)
+        return self.shards[idx].entries.read()[key]
+    }
+
+    /// Returns `true` if `key` is currently present in its shard.
+    pub func containsKey(_ key: K) -> Bool {
+        let idx = shardIndexFor(key)
+        return self.shards[idx].entries.read().containsKey(key)
+    }
+
+    /// Inserts or replaces the value for `key`, returning the previous value if any.
+    pub func set(_ key: K, _ value: V) -> V? {
+        let idx = shardIndexFor(key)
+        return self.shards[idx].entries.withLock { current in
+            let prev = current[key]
+            return (current.inserting(value, forKey: key), prev)
+        }
+    }
+
+    /// Inserts `(key, value)` only when `key` is absent, returning `true` iff inserted.
+    pub func insertIfAbsent(_ key: K, _ value: V) -> Bool {
+        let idx = shardIndexFor(key)
+        return self.shards[idx].entries.withLock { current in
+            if current.containsKey(key) {
+                return (current, false)
+            }
+            return (current.inserting(value, forKey: key), true)
+        }
+    }
+
+    /// Returns the existing value for `key`, or inserts and returns `make()` when absent.
+    pub func getOrInsert(_ key: K, default make: () -> V) -> V {
+        let idx = shardIndexFor(key)
+        return self.shards[idx].entries.withLock { current in
+            if let existing = current[key] {
+                return (current, existing)
+            }
+            let created = make()
+            return (current.inserting(created, forKey: key), created)
+        }
+    }
+
+    /// Updates the existing value for `key` with `update`, or inserts `make()` when absent,
+    /// returning the newly stored value.
+    pub func upsert(_ key: K, default make: () -> V, update: (V) -> V) -> V {
+        let idx = shardIndexFor(key)
+        return self.shards[idx].entries.withLock { current in
+            if let existing = current[key] {
+                let next = update(existing)
+                return (current.inserting(next, forKey: key), next)
+            }
+            let created = make()
+            return (current.inserting(created, forKey: key), created)
+        }
+    }
+
+    /// Removes `key` from its shard, returning its previous value if present.
+    pub func remove(_ key: K) -> V? {
+        let idx = shardIndexFor(key)
+        return self.shards[idx].entries.withLock { current in
+            if !current.containsKey(key) {
+                return (current, nil)
+            }
+            let prev = current[key]
+            return (current.removing(key), prev)
+        }
+    }
+
+    /// Returns the total entry count summed across all shards.
+    pub func count() -> Int {
+        var total = 0
+        for shard in self.shards {
+            total += shard.entries.read().count
+        }
+        return total
+    }
+
+    /// Returns `true` when every shard is currently empty.
+    pub func isEmpty() -> Bool {
+        for shard in self.shards {
+            if !shard.entries.read().isEmpty {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Removes all entries from every shard.
+    pub func clear() {
+        let empty: [K: V] = [:]
+        let n = self.shards.count
+        var i = 0
+        while i < n {
+            _ = self.shards[i].entries.update { _ in empty }
+            i += 1
+        }
+    }
+
+    /// Collects a snapshot of all keys across shards into an array (unordered).
+    pub func keys() -> [K] {
+        var out: [K] = []
+        for shard in self.shards {
+            let chunk = shard.entries.read().keys()
+            if !chunk.isEmpty {
+                out = out.appending(contentsOf: chunk)
+            }
+        }
+        return out
+    }
+
+    /// Collects a snapshot of all values across shards into an array (unordered).
+    pub func values() -> [V] {
+        var out: [V] = []
+        for shard in self.shards {
+            let chunk = shard.entries.read().values()
+            if !chunk.isEmpty {
+                out = out.appending(contentsOf: chunk)
+            }
+        }
+        return out
+    }
+
+    /// Collects a snapshot of all entries across shards into a dictionary.
+    pub func snapshot() -> [K: V] {
+        var out: [K: V] = [:]
+        for shard in self.shards {
+            out = out.merging(shard.entries.read())
+        }
+        return out
+    }
+}
+
+// Private helpers
+
+/// Maps any signed 64-bit hash (including minimum `Int`) to a shard index in `0..<32`
+/// without overflow or branching.
+func shardMask(_ raw: Int) -> Int {
+    raw & 31
+}
+
+/// Computes the 32-way shard index for `key` using `Hasher`.
+func shardIndexFor<K: Hashable>(_ key: K) -> Int {
+    let hasher = Hasher()
+    key.hash(into: hasher)
+    return shardMask(hasher.finish())
+}
+
+class SetShard<T: Hashable & Send> {
+    let entries: Mutex<Set<T>>
+}
+
+class MapShard<K: Hashable & Send, V: Send> {
+    let entries: Mutex<[K: V]>
+}

@@ -1,0 +1,125 @@
+// Inspect status and headers before decoding a buffered body. For incremental reads,
+// see `streaming.finch`.
+
+/// Immutable HTTP response returned by transports and constructed by server handlers.
+pub struct Response: Equatable, Debug {
+    /// Numeric HTTP status code (for example `200`, `404`, `503`).
+    pub let status: Int
+    /// Negotiated HTTP protocol version.
+    pub let version: HttpVersion
+    /// Response headers.
+    pub let headers: Headers
+    /// Raw response body bytes (automatically gunzipped by `GreenHttp1Transport`).
+    pub let body: [UInt8]
+}
+
+impl Response {
+    /// Builds a `200 OK` plain-text response.
+    pub static func ok(_ text: String) -> Response {
+        Response.text(200, text)
+    }
+
+    /// Builds a plain-text response with status code `status`.
+    pub static func text(_ status: Int, _ text: String) -> Response {
+        Response(
+            status: status,
+            version: .http1_1,
+            headers: Headers.empty().set("Content-Type", "text/plain; charset=utf-8"),
+            body: text.utf8.toArray()
+        )
+    }
+
+    /// Builds a binary response with `status`, `body`, and `contentType`.
+    pub static func bytes(_ status: Int, _ body: [UInt8], contentType: String) -> Response {
+        Response(
+            status: status,
+            version: .http1_1,
+            headers: Headers.empty().set("Content-Type", contentType),
+            body: body
+        )
+    }
+
+    /// Builds an empty-body response with status code `status`.
+    pub static func statusOnly(_ status: Int) -> Response {
+        let emptyBody: [UInt8] = []
+        return Response(status: status, version: .http1_1, headers: Headers.empty(), body: emptyBody)
+    }
+
+    /// Builds a JSON response by encoding `payload`.
+    pub static func json<T: Encode>(_ status: Int, _ payload: T) -> Result<Response, HttpError> {
+        return match json.encode(payload) {
+            case let .ok(raw) => .ok(
+                Response(
+                    status: status,
+                    version: .http1_1,
+                    headers: Headers.empty().set("Content-Type", "application/json"),
+                    body: raw.utf8.toArray()
+                )
+            )
+            case .err(_) => .err(.codec("failed to encode JSON response body"))
+        }
+    }
+
+    /// Returns a copy with header `name` set to `value`.
+    pub func withHeader(_ name: String, _ value: String) -> Response {
+        Response(
+            status: self.status,
+            version: self.version,
+            headers: self.headers.set(name, value),
+            body: self.body
+        )
+    }
+
+    /// Returns `true` when `status` is in `200...299`.
+    pub func isSuccess() -> Bool {
+        self.status >= 200 && self.status < 300
+    }
+
+    /// Returns `true` when `status` is in `300...399`.
+    pub func isRedirect() -> Bool {
+        self.status >= 300 && self.status < 400
+    }
+
+    /// Returns `true` when `status` is in `400...499`.
+    pub func isClientError() -> Bool {
+        self.status >= 400 && self.status < 500
+    }
+
+    /// Returns `true` when `status` is in `500...599`.
+    pub func isServerError() -> Bool {
+        self.status >= 500 && self.status < 600
+    }
+
+    /// Returns `.ok(self)` for 2xx responses, or `.err(.statusError(status, preview))` otherwise.
+    pub func errorForStatus() -> Result<Response, HttpError> {
+        if self.isSuccess() {
+            return .ok(self)
+        }
+        let preview = String.fromUtf8(self.body) ?? httpReasonPhrase(self.status)
+        return .err(.statusError(self.status, preview))
+    }
+
+    /// Decodes the response body as strict UTF-8 text.
+    pub func text() -> Result<String, HttpError> {
+        guard let s = String.fromUtf8(self.body) else {
+            return .err(.codec("response body is not valid UTF-8"))
+        }
+        return .ok(s)
+    }
+
+    /// Decodes the response body as JSON into `T`, returning `Result<T, HttpError>`.
+    pub func json<T: Decode>() -> Result<T, HttpError> {
+        let s = self.text()?
+        let decoded: Result<T, JsonError> = json.decode(s)
+        return match decoded {
+            case let .ok(v) => .ok(v)
+            case .err(_) => .err(.codec("failed to decode JSON response body"))
+        }
+    }
+
+    /// Decodes the response body as JSON into `T`, exposing the underlying `JsonError`.
+    pub func decodeJson<T: Decode>() -> Result<T, JsonError> {
+        let s = String.fromUtf8(self.body) ?? ""
+        return json.decode(s)
+    }
+}

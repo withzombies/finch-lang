@@ -1,0 +1,81 @@
+// A sampler decides which spans to record. Choose an always-on, always-off or
+// ratio-based policy when constructing the tracer.
+
+/// Head-based trace sampling policy; must be `Send`.
+pub trait Sampler: Send {
+    /// Decide whether to record a trace using its ID and the root span’s name.
+    func shouldSample(_ traceId: TraceId, _ name: String) -> Bool
+}
+
+/// Samples every root trace (`100%`).
+pub struct AlwaysOnSampler: Equatable, Debug {
+    let marker: Int = 0
+}
+
+impl AlwaysOnSampler {
+    /// Creates an `AlwaysOnSampler`.
+    pub static func create() -> AlwaysOnSampler {
+        AlwaysOnSampler(marker: 0)
+    }
+}
+
+/// Drops every root trace (`0%`).
+pub struct AlwaysOffSampler: Equatable, Debug {
+    let marker: Int = 0
+}
+
+impl AlwaysOffSampler {
+    /// Creates an `AlwaysOffSampler`.
+    pub static func create() -> AlwaysOffSampler {
+        AlwaysOffSampler(marker: 0)
+    }
+}
+
+/// Deterministic trace-ID ratio sampler (`0.0` drops all, `1.0` keeps all).
+pub struct RatioSampler: Equatable, Debug {
+    pub let ratio: Float64
+}
+
+impl RatioSampler {
+    /// Creates a `RatioSampler` with `ratio` clamped into `0.0...1.0`.
+    pub static func create(_ ratio: Float64) -> RatioSampler {
+        if ratio <= 0.0 {
+            return RatioSampler(ratio: 0.0)
+        }
+        if ratio >= 1.0 {
+            return RatioSampler(ratio: 1.0)
+        }
+        return RatioSampler(ratio: ratio)
+    }
+}
+
+impl Sampler for AlwaysOnSampler {
+    func shouldSample(_ traceId: TraceId, _ name: String) -> Bool {
+        let _ = traceId
+        let _ = name
+        return true
+    }
+}
+
+impl Sampler for AlwaysOffSampler {
+    func shouldSample(_ traceId: TraceId, _ name: String) -> Bool {
+        let _ = traceId
+        let _ = name
+        return false
+    }
+}
+
+impl Sampler for RatioSampler {
+    func shouldSample(_ traceId: TraceId, _ name: String) -> Bool {
+        let _ = name
+        if self.ratio <= 0.0 {
+            return false
+        }
+        if self.ratio >= 1.0 {
+            return true
+        }
+        let threshold = Int(self.ratio * 10_000.0)
+        let bucket = Int(traceId.low % 10_000)
+        return bucket < threshold
+    }
+}

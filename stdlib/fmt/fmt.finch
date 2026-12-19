@@ -1,11 +1,9 @@
-/// Text alignment, truncation, human-readable quantity formatting, and
-/// auto-sized table rendering (grapheme-cluster count aware).
+// Pad and truncate text, format quantities and assemble columns into a table. For
+// styled terminal output, see `terminalTable`.
 
 import bignum
 import strings
 import term
-
-// ---- Alignment ----
 
 /// Horizontal text alignment inside a fixed-width cell.
 pub enum Alignment: Equatable, Debug {
@@ -74,18 +72,6 @@ pub func column(_ text: String, width: Int, align: Alignment, ellipsis: String =
     }
 }
 
-// ---- Quantities & numbers ----
-
-// Scaling or negating first can overflow even when the rounded result is small.
-// Decimal division preserves every digit and rounds exact ties away from zero.
-func formatRatio(_ value: bignum.BigDecimal, over denominator: Int, decimals: Int) -> String {
-    let places = if decimals < 0 { 0 } else { decimals }
-    return match value.div(by: bignum.BigDecimal.fromInt(denominator), scale: places, rounding: .halfUp) {
-        case let .ok(rounded) => rounded.toString()
-        case .err(_) => if places == 0 { "0" } else { "0." + "0".repeating(places) }
-    }
-}
-
 /// Formats a byte count using binary (1024-based) units (`B`, `KB`, `MB`, `GB`, `TB`).
 pub func bytes(_ n: Int) -> String {
     if n > -1024 && n < 1024 {
@@ -134,38 +120,9 @@ pub func intWithCommas(_ n: Int) -> String {
     f"{n:,d}"
 }
 
-// ---- Joining & tables ----
-
 /// Maps each element of `items` with `render` and joins the results with `separator`.
 pub func joinMapped<T>(_ items: [T], separator: String = "", _ render: (T) -> String) -> String {
     items.map(render).join(separator)
-}
-
-func updateWidths(_ widths: [Int], cells: [String]) -> [Int] {
-    var out = widths
-    while out.count < cells.count {
-        out = out.appending(0)
-    }
-    var updated: [Int] = []
-    var col = 0
-    for w in out {
-        let cellLen = if col < cells.count { cells[col].count } else { 0 }
-        updated = updated.appending(if cellLen > w { cellLen } else { w })
-        col += 1
-    }
-    return updated
-}
-
-func renderTableRow(_ cells: [String], widths: [Int], alignments: [Alignment]) -> String {
-    var parts: [String] = []
-    var col = 0
-    for w in widths {
-        let text = if col < cells.count { cells[col] } else { "" }
-        let align = if col < alignments.count { alignments[col] } else { .left }
-        parts = parts.appending(column(text, width: w, align: align))
-        col += 1
-    }
-    return parts.join("  ")
 }
 
 /// Renders an auto-sized left-aligned table with a Unicode horizontal rule beneath the header.
@@ -197,29 +154,6 @@ pub func renderTable(headers: [String], rows: [[String]], alignments: [Alignment
     return lines.join("\n")
 }
 
-// ---- Terminal tables ----
-
-func alignTerminalCell(_ cell: term.Line, width: Int, align: Alignment) -> term.Line {
-    let gap = width - cell.columns()
-    if gap <= 0 { return cell }
-    if align == .right { return cell.paddedLeft(to: width) }
-    if align == .center {
-        return cell.paddedLeft(to: width - (gap - gap / 2)).paddedRight(to: width)
-    }
-    return cell.paddedRight(to: width)
-}
-
-func terminalRow(_ cells: [term.Line], widths: [Int], alignments: [Alignment]) -> term.Line {
-    let row = term.LineBuilder.new()
-    for i in 0..<widths.count {
-        if i != 0 { row.append("  ") }
-        let cell = if i < cells.count { cells[i] } else { term.Line.from([]) }
-        let align = if i < alignments.count { alignments[i] } else { .left }
-        row.append(line: alignTerminalCell(cell, width: widths[i], align: align))
-    }
-    return row.build()
-}
-
 /// Lay out styled rows in terminal cells. Choose color when writing each line.
 pub func terminalTable(headers: [String], rows: [[term.Line]], alignments: [Alignment]) -> [term.Line] {
     let header = headers.map { name in term.Line.from([term.Span.text(name, style: term.Style.new().bold())]) }
@@ -244,6 +178,68 @@ pub func terminalTable(headers: [String], rows: [[term.Line]], alignments: [Alig
     return output
 }
 
+// Private helpers
+
+// Scaling or negating first can overflow even when the rounded result is small.
+// Decimal division preserves every digit and rounds exact ties away from zero.
+func formatRatio(_ value: bignum.BigDecimal, over denominator: Int, decimals: Int) -> String {
+    let places = if decimals < 0 { 0 } else { decimals }
+    return match value.div(by: bignum.BigDecimal.fromInt(denominator), scale: places, rounding: .halfUp) {
+        case let .ok(rounded) => rounded.toString()
+        case .err(_) => if places == 0 { "0" } else { "0." + "0".repeating(places) }
+    }
+}
+
+func updateWidths(_ widths: [Int], cells: [String]) -> [Int] {
+    var out = widths
+    while out.count < cells.count {
+        out = out.appending(0)
+    }
+    var updated: [Int] = []
+    var col = 0
+    for w in out {
+        let cellLen = if col < cells.count { cells[col].count } else { 0 }
+        updated = updated.appending(if cellLen > w { cellLen } else { w })
+        col += 1
+    }
+    return updated
+}
+
+func renderTableRow(_ cells: [String], widths: [Int], alignments: [Alignment]) -> String {
+    var parts: [String] = []
+    var col = 0
+    for w in widths {
+        let text = if col < cells.count { cells[col] } else { "" }
+        let align = if col < alignments.count { alignments[col] } else { .left }
+        parts = parts.appending(column(text, width: w, align: align))
+        col += 1
+    }
+    return parts.join("  ")
+}
+
+func alignTerminalCell(_ cell: term.Line, width: Int, align: Alignment) -> term.Line {
+    let gap = width - cell.columns()
+    if gap <= 0 { return cell }
+    if align == .right { return cell.paddedLeft(to: width) }
+    if align == .center {
+        return cell.paddedLeft(to: width - (gap - gap / 2)).paddedRight(to: width)
+    }
+    return cell.paddedRight(to: width)
+}
+
+func terminalRow(_ cells: [term.Line], widths: [Int], alignments: [Alignment]) -> term.Line {
+    let row = term.LineBuilder.new()
+    for i in 0..<widths.count {
+        if i != 0 { row.append("  ") }
+        let cell = if i < cells.count { cells[i] } else { term.Line.from([]) }
+        let align = if i < alignments.count { alignments[i] } else { .left }
+        row.append(line: alignTerminalCell(cell, width: widths[i], align: align))
+    }
+    return row.build()
+}
+
+// Tests
+
 @Test
 func tablePreservesStylesAndAlignsCellsBeforeRendering() {
     let bird = term.Line.from([term.Span.text("鳥", style: term.Style.new().fg(.green))])
@@ -254,8 +250,6 @@ func tablePreservesStylesAndAlignsCellsBeforeRendering() {
     #expect(rows[2].columns() == rows[0].columns())
     #expect(rows[2].render(mode: .always) == "\u{1B}[32m鳥\u{1B}[0m      1")
 }
-
-// ---- Tests ----
 
 @Test
 func fmtPaddingTruncationAndColumns() {

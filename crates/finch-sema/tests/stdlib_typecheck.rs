@@ -67,6 +67,74 @@ fn workspace_stdlib_dir() -> PathBuf {
 }
 
 #[test]
+fn every_stdlib_source_has_one_owner_and_matches_the_embedded_text() {
+    use finch_sema::module_loader::{
+        STDLIB_MODULES, embedded_stdlib_sources, stdlib_module_id, toolchain_manifest_member,
+    };
+    use std::collections::BTreeSet;
+
+    let stdlib = workspace_stdlib_dir().canonicalize().unwrap();
+    let mut files = Vec::new();
+    collect_finch_files(&stdlib, &mut files);
+    let mut unregistered: BTreeSet<_> = files.into_iter().collect();
+    for &(name, owner) in STDLIB_MODULES {
+        assert_eq!(stdlib_module_id(name), Some(owner));
+        let Some((module, sources)) = embedded_stdlib_sources(owner) else {
+            assert_eq!(name, "json", "unexpected native-only module");
+            continue;
+        };
+        assert_eq!(module, name);
+        for &(relative, embedded) in sources {
+            let path = stdlib.parent().unwrap().join(relative);
+            assert!(
+                unregistered.remove(&path),
+                "missing or duplicate source {relative}"
+            );
+            assert_eq!(toolchain_manifest_member(&path), Some((owner, embedded)));
+            assert_eq!(fs::read_to_string(path).unwrap(), embedded, "{relative}");
+        }
+    }
+    assert!(
+        unregistered.is_empty(),
+        "unregistered sources {unregistered:?}"
+    );
+}
+
+#[test]
+fn checking_one_topic_includes_its_module_but_not_unrelated_neighbors() {
+    use finch_sema::module_loader::{embedded_stdlib_sources, toolchain_manifest_member};
+    let root = workspace_stdlib_dir().canonicalize().unwrap();
+    for topic in [
+        "http/routing.finch",
+        "core/modulus.finch",
+        "io/transport_tests.finch",
+    ] {
+        let path = root.join(topic);
+        let (owner, _) = toolchain_manifest_member(&path).unwrap();
+        let (_, expected) = embedded_stdlib_sources(owner).unwrap();
+        let out = check_source(
+            path.display().to_string(),
+            fs::read_to_string(&path).unwrap(),
+        );
+        assert!(out.is_ok(), "{topic}: {:?}", out.diagnostics.diagnostics());
+        let actual = out
+            .source_map
+            .files()
+            .iter()
+            .filter(|f| Path::new(f.name()).starts_with(&root))
+            .map(|f| Path::new(f.name()))
+            .collect::<Vec<_>>();
+        assert_eq!(actual.len(), expected.len(), "{topic}: {actual:?}");
+        for &(sibling, _) in expected {
+            assert!(
+                actual.iter().any(|p| p.ends_with(sibling)),
+                "missing {sibling}"
+            );
+        }
+    }
+}
+
+#[test]
 fn stdlib_all_finch_files_typecheck_cleanly() {
     let stdlib_root = workspace_stdlib_dir();
     assert!(

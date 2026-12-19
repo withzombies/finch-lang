@@ -1,0 +1,309 @@
+// Examples of instants, clocks, durations and serialization.
+
+@Test
+func instantPreEpochNormalizationAndEpochMillisRoundtrip() {
+    // -1.5s must normalize to epochSeconds = -2, nanosecond = 500_000_000
+    let negHalf = Instant.fromEpochMillis(-1500)
+    #expect(negHalf.epochSeconds == -2)
+    #expect(negHalf.nanosecond == 500_000_000)
+    #expect(negHalf.toEpochSeconds() == -2)
+    #expect(negHalf.toEpochMillis() == .ok(-1500))
+    #expect(negHalf.toRfc3339() == "1969-12-31T23:59:58.5Z")
+
+    match Instant.fromEpochNanos(seconds: -1, nanos: -500_000_000) {
+        case let .ok(inst) => #expect(inst == negHalf)
+        case .err(_) => #expect(false)
+    }
+
+    let neg1Ms = Instant.fromEpochMillis(-1)
+    #expect(neg1Ms.epochSeconds == -1 && neg1Ms.nanosecond == 999_000_000)
+    #expect(neg1Ms.toEpochMillis() == .ok(-1))
+}
+
+@Test
+func instantDurationArithmeticAndComparison() {
+    let t0 = Instant.fromEpochSeconds(1_700_000_000)
+    let dur = Duration.milliseconds(2500)
+    match t0.checkedAddDuration(dur) {
+        case let .ok(t1) => {
+            #expect(t1.epochSeconds == 1_700_000_002)
+            #expect(t1.nanosecond == 500_000_000)
+            #expect(t1.durationSince(t0) == .ok(dur))
+            #expect(t0.durationSince(t1).isErr)
+            #expect(t0.compare(to: t1) == .less)
+            #expect(t1.compare(to: t0) == .greater)
+            #expect(t1.checkedSubDuration(dur) == .ok(t0))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func instantRfc3339ParseAndFormatRoundtrip() {
+    match Instant.parseRfc3339("2026-12-17T15:30:00Z") {
+        case let .ok(inst) => {
+            #expect(inst.toRfc3339() == "2026-12-17T15:30:00Z")
+            #expect(inst.description() == "2026-12-17T15:30:00Z")
+        }
+        case .err(_) => #expect(false)
+    }
+    match Instant.parseRfc3339("2026-12-17T10:30:00.123456789-05:00") {
+        case let .ok(inst) => {
+            #expect(inst.toRfc3339() == "2026-12-17T15:30:00.123456789Z")
+        }
+        case .err(_) => #expect(false)
+    }
+    match Instant.parseRfc3339("2026-12-17T21:00:00.500+05:30") {
+        case let .ok(inst) => {
+            #expect(inst.toRfc3339() == "2026-12-17T15:30:00.5Z")
+        }
+        case .err(_) => #expect(false)
+    }
+    // Rejects missing offset (prevents confusing zoneless CivilDateTime with Instant!)
+    #expect(Instant.parseRfc3339("2026-12-17T15:30:00").isErr)
+    #expect(Instant.parseRfc3339("2026-02-30T15:30:00Z").isErr)
+}
+
+@Test
+func instantNowReadsLiveSystemClock() {
+    let now = Instant.now()
+    // Sanity bound: after 2020-01-01T00:00:00Z (1577836800) and valid nanosecond range
+    #expect(now.epochSeconds > 1_577_836_800)
+    #expect(now.nanosecond >= 0 && now.nanosecond < 1_000_000_000)
+}
+
+@Test
+func utcOffsetParseFormatAndMixedSignRejection() {
+    #expect(UtcOffset.utc().formatIso() == "+00:00")
+    #expect(UtcOffset.parse("Z") == .ok(UtcOffset.utc()))
+    #expect(UtcOffset.parse("+05:30") == UtcOffset.fromHoursMinutes(hours: 5, minutes: 30))
+    #expect(UtcOffset.parse("-05:00") == UtcOffset.fromHoursMinutes(hours: -5, minutes: 0))
+    #expect(UtcOffset.parse("-05:30") == UtcOffset.fromHoursMinutes(hours: -5, minutes: -30))
+
+    match UtcOffset.parse("+05:30") {
+        case let .ok(off) => {
+            #expect(off.totalSeconds == 19800)
+            #expect(off.formatIso() == "+05:30")
+        }
+        case .err(_) => #expect(false)
+    }
+    // Reject mixed sign (-5, +30)
+    #expect(UtcOffset.fromHoursMinutes(hours: -5, minutes: 30).isErr)
+    #expect(UtcOffset.parse("+25:00").isErr)
+}
+
+@Test
+func fixedClockDeterministicDependencyInjection() {
+    match TimeZone.iana("America/New_York") {
+        case let .ok(ny) => {
+            match Instant.parseRfc3339("2026-12-17T15:16:47Z") {
+                case let .ok(inst) => {
+                    let clock = FixedClock.at(inst, in: ny)
+                    #expect(formatAuditStamp(using: clock) == "2026-12-17T10:16:47-05:00[America/New_York]")
+                    #expect(clock.nowZoned().toRfc9557() == "2026-12-17T10:16:47-05:00[America/New_York]")
+
+                    match clock.advancing(Duration.minutes(15)) {
+                        case let .ok(nextClock) => {
+                            #expect(
+                                formatAuditStamp(using: nextClock) == "2026-12-17T10:31:47-05:00[America/New_York]"
+                            )
+                        }
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func systemClockAndZonedNowWorkEndToEnd() {
+    let sys = SystemClock.system()
+    let z = nowZoned(using: sys)
+    #expect(z.instant.epochSeconds > 1_577_836_800)
+    #expect(!z.zone.name().isEmpty)
+    #expect(!Zoned.now().toRfc9557().isEmpty)
+    #expect(Zoned.nowIn(TimeZone.utc()).zone == TimeZone.utc())
+}
+
+@Test
+func jsonEncodeDecodeRoundtripForAllCoreTypes() {
+    match Instant.parseRfc3339("2026-12-17T15:30:00.25Z") {
+        case let .ok(inst) => {
+            match CivilDate.of(year: 2026, month: 12, day: 17) {
+                case let .ok(d) => {
+                    match CivilTime.of(hour: 9, minute: 15, second: 0, nanosecond: 500_000_000) {
+                        case let .ok(t) => {
+                            let env = EventEnvelope(
+                                id: "evt-42",
+                                occurredAt: inst,
+                                billingDate: d,
+                                reminderAt: t,
+                                scheduledLocal: d.atTime(t)
+                            )
+                            match json.encode(env) {
+                                case let .ok(raw) => {
+                                    #expect(raw.contains("\"2026-12-17T15:30:00.25Z\""))
+                                    #expect(raw.contains("\"2026-12-17\""))
+                                    #expect(raw.contains("\"09:15:00.5\""))
+                                    #expect(raw.contains("\"2026-12-17T09:15:00.5\""))
+                                    let decoded: Result<EventEnvelope, JsonError> = json.decode(raw)
+                                    #expect(decoded == .ok(env))
+                                }
+                                case .err(_) => #expect(false)
+                            }
+                        }
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Invalid calendar date in JSON string must fail Decode cleanly!
+    let badDate: Result<CivilDate, JsonError> = json.decode("\"2026-02-30\"")
+    #expect(badDate.isErr)
+    let badInstant: Result<Instant, JsonError> = json.decode("\"2026-12-17T15:30:00\"")
+    #expect(badInstant.isErr)
+}
+
+@Test
+func zonedJsonEncodeDecodeRoundtrip() {
+    match Zoned.parseRfc9557("2026-12-17T10:16:47-05:00[America/New_York]") {
+        case let .ok(z) => {
+            match json.encode(z) {
+                case let .ok(raw) => {
+                    #expect(raw == "\"2026-12-17T10:16:47-05:00[America/New_York]\"")
+                    let back: Result<Zoned, JsonError> = json.decode(raw)
+                    #expect(back == .ok(z))
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func hashableSetAndMapDeduplication() {
+    let i1 = Instant.fromEpochMillis(1500)
+    let i2 = Instant.fromEpochNanos(seconds: 1, nanos: 500_000_000).unwrapOr(Instant.unixEpoch())
+    let i3 = Instant.fromEpochSeconds(2)
+    let setI = Set.from([i1, i2, i3])
+    #expect(setI.count == 2)
+    #expect(setI.contains(i1))
+    #expect(setI.contains(i3))
+
+    let d1 = CivilDate.parseIso("2026-12-17").unwrapOr(CivilDate(year: 1970, month: 1, day: 1))
+    let d2 = CivilDate.of(year: 2026, month: 12, day: 17)
+        .unwrapOr(CivilDate(year: 1970, month: 1, day: 1))
+    let d3 = CivilDate.of(year: 2027, month: 1, day: 1)
+        .unwrapOr(CivilDate(year: 1970, month: 1, day: 1))
+    let d4 = CivilDate.of(year: 2026, month: 12, day: 18)
+        .unwrapOr(CivilDate(year: 1970, month: 1, day: 1))
+    #expect(d1 == d2 && d1 != d4 && d1 != d3)
+    let setD = Set.from([d1, d2, d3])
+    #expect(setD.count == 2)
+    #expect(setD.contains(d1) && setD.contains(d3))
+
+    var labels: Map<CivilDate, Int> = [:]
+    labels = labels.inserting(10, forKey: d1)
+    labels = labels.inserting(20, forKey: d3)
+    #expect(labels.count == 2)
+    #expect(labels.get(d2, default: 0) == 10)
+    #expect(labels.get(d3, default: 0) == 20)
+
+    let t1 = CivilTime.midnight()
+    let t2 = CivilTime.of(hour: 0, minute: 0, second: 0).unwrapOr(CivilTime.noon())
+    let t3 = CivilTime.noon()
+    let setT = Set.from([t1, t2, t3])
+    #expect(setT.count == 2)
+    #expect(setT.contains(t1) && setT.contains(t3))
+
+    let dt1 = d1.atTime(t1)
+    let dt2 = d2.atTime(t2)
+    let dt3 = d3.atTime(t3)
+    let setDt = Set.from([dt1, dt2, dt3])
+    #expect(setDt.count == 2)
+    #expect(setDt.contains(dt1) && setDt.contains(dt3))
+
+    let o1 = UtcOffset.utc()
+    let o2 = UtcOffset.fromSeconds(0).unwrapOr(UtcOffset.utc())
+    let o3 = UtcOffset.fromHoursMinutes(hours: -5, minutes: 0).unwrapOr(UtcOffset.utc())
+    let setO = Set.from([o1, o2, o3])
+    #expect(setO.count == 2)
+    #expect(setO.contains(o1) && setO.contains(o3))
+
+    // Weekday equality & Hashable conformance
+    #expect(Weekday.monday == Weekday.monday)
+    #expect(Weekday.monday != Weekday.friday)
+    let wdMap = Set.from([Weekday.monday.isoNumber(), Weekday.monday.isoNumber(), Weekday.friday.isoNumber()])
+    #expect(wdMap.count == 2)
+}
+
+@Test
+func weekdayDisplayNavigationAndFromIsoNumber() {
+    #expect(Weekday.monday.description() == "Monday")
+    #expect(Weekday.sunday.description() == "Sunday")
+    #expect(Weekday.wednesday.shortName() == "Wed")
+    #expect(Weekday.sunday.next() == .monday)
+    #expect(Weekday.monday.previous() == .sunday)
+    #expect(Weekday.fromIsoNumber(1) == .ok(.monday))
+    #expect(Weekday.fromIsoNumber(7) == .ok(.sunday))
+    #expect(Weekday.fromIsoNumber(0).isErr)
+    #expect(Weekday.fromIsoNumber(8).isErr)
+}
+
+@Test
+func spanFluentBuilderAndNegation() {
+    let s = Span.days(2)
+        .withHours(3)
+        .withMinutes(4)
+        .withSeconds(5)
+        .withNanoseconds(6)
+    #expect(s.days == 2 && s.hours == 3 && s.minutes == 4 && s.seconds == 5 && s.nanoseconds == 6)
+    #expect(Span.days(2).withHours(3) == Span.days(2).adding(Span.hours(3)))
+    #expect(!s.isZero())
+    #expect(Span.zero().isZero())
+    let neg = s.negated()
+    #expect(neg.days == -2 && neg.hours == -3 && neg.minutes == -4 && neg.seconds == -5 && neg.nanoseconds == -6)
+    #expect(Span.weeks(2).days == 14)
+}
+
+@Test
+func dateTimeErrorDisplayMessagesAreDescriptive() {
+    let errs: [DateTimeError] = [
+        .outOfRange("overflow"),
+        .invalidCalendarDate(2026, 2, 30),
+        .invalidTime(25, 0, 0, 0),
+        .invalidFormat("bad"),
+        .unknownTimeZone("Mars/Phobos"),
+        .ambiguousLocalTime("fold"),
+        .skippedLocalTime("gap"),
+    ]
+    for e in errs {
+        #expect(!e.description().isEmpty)
+        #expect(!e.debugDescription().isEmpty)
+    }
+}
+
+@Test
+func calendarArithmeticBeforeEpochAndJanuary() {
+    #expect(Instant.fromEpochSeconds(-1).toRfc3339() == "1969-12-31T23:59:59Z")
+    #expect(Instant.fromEpochSeconds(1).toRfc3339() == "1970-01-01T00:00:01Z")
+    match Instant.fromEpochNanos(seconds: 0, nanos: -1) {
+        case let .ok(t) => #expect(t.epochSeconds == -1 && t.nanosecond == 999_999_999)
+        case .err(_) => #expect(false)
+    }
+    match CivilDate.of(year: 0, month: 1, day: 1) {
+        case let .ok(january) => {
+            #expect(january.addingMonths(-1) == CivilDate.of(year: -1, month: 12, day: 1))
+            #expect(january.addingMonths(1) == CivilDate.of(year: 0, month: 2, day: 1))
+        }
+        case .err(_) => #expect(false)
+    }
+}

@@ -1,0 +1,238 @@
+// Compute CRC32, FNV-1a or xxHash64 from bytes. Use `crc32Update` to process more
+// than one chunk.
+
+/// Computes the IEEE 802.3 CRC-32 checksum of `data` (`"123456789"` -> `0xCBF43926`).
+pub func crc32(_ data: [UInt8]) -> UInt32 {
+    crc32Update(0, with: data)
+}
+
+/// Extend an IEEE CRC-32 checksum. Use zero before the first chunk.
+pub func crc32Update(_ prior: UInt32, with data: [UInt8]) -> UInt32 {
+    var crc = prior ^ UInt32(0xFFFFFFFF)
+    let poly = UInt32(0xEDB88320)
+    for b in data {
+        crc = crc ^ UInt32(b)
+        var bit = 0
+        while bit < 8 {
+            if (crc & UInt32(1)) != UInt32(0) {
+                crc = (crc >> UInt32(1)) ^ poly
+            } else {
+                crc = crc >> UInt32(1)
+            }
+            bit += 1
+        }
+    }
+    return crc ^ UInt32(0xFFFFFFFF)
+}
+
+/// Computes the IEEE 802.3 CRC-32 checksum of `data` formatted as 8 lowercase hex characters.
+pub func crc32Hex(_ data: [UInt8]) -> String {
+    encoding.encodeHex(endian.encodeU32(crc32(data), order: .big))
+}
+
+/// Computes the 64-bit FNV-1a hash of `data`.
+pub func fnv1a64(_ data: [UInt8]) -> UInt64 {
+    var hash = makeU64(hi: 0xCBF29CE4, lo: 0x84222325)
+    let prime = makeU64(hi: 0x00000100, lo: 0x000001B3)
+    for b in data {
+        hash = hash ^ UInt64(b)
+        hash = hash &* prime
+    }
+    return hash
+}
+
+/// Computes the official xxHash64 hash of `data` with optional 64-bit `seed` (default `0`).
+pub func xxhash64(_ data: [UInt8], seed: UInt64 = 0) -> UInt64 {
+    let prime1 = makeU64(hi: 0x9E3779B1, lo: 0x85EBCA87)
+    let prime2 = makeU64(hi: 0xC2B2AE3D, lo: 0x27D4EB4F)
+    let prime3 = makeU64(hi: 0x165667B1, lo: 0x9E3779F9)
+    let prime4 = makeU64(hi: 0x85EBCA77, lo: 0xC2B2AE63)
+    let prime5 = makeU64(hi: 0x27D4EB2F, lo: 0x165667C5)
+
+    let len = data.count
+    var pos = 0
+    var h = UInt64(0)
+
+    if len >= 32 {
+        var v1 = (seed &+ prime1) &+ prime2
+        var v2 = seed &+ prime2
+        var v3 = seed
+        var v4 = seed &- prime1
+
+        while pos + 32 <= len {
+            v1 = xxh64Round(v1, xxhLane(data, at: pos))
+            v2 = xxh64Round(v2, xxhLane(data, at: pos + 8))
+            v3 = xxh64Round(v3, xxhLane(data, at: pos + 16))
+            v4 = xxh64Round(v4, xxhLane(data, at: pos + 24))
+            pos += 32
+        }
+
+        h = ((rotl64(v1, by: 1) &+ rotl64(v2, by: 7)) &+ rotl64(v3, by: 12)) &+ rotl64(v4, by: 18)
+        h = xxh64MergeRound(h, v1)
+        h = xxh64MergeRound(h, v2)
+        h = xxh64MergeRound(h, v3)
+        h = xxh64MergeRound(h, v4)
+    } else {
+        h = seed &+ prime5
+    }
+
+    h = h &+ UInt64(len)
+
+    while pos + 8 <= len {
+        let k1 = xxh64Round(UInt64(0), xxhLane(data, at: pos))
+        h = h ^ k1
+        h = (rotl64(h, by: 27) &* prime1) &+ prime4
+        pos += 8
+    }
+
+    if pos + 4 <= len {
+        h = h ^ (xxhTail(data, at: pos) &* prime1)
+        h = (rotl64(h, by: 23) &* prime2) &+ prime3
+        pos += 4
+    }
+
+    while pos < len {
+        h = h ^ (UInt64(data[pos]) &* prime5)
+        h = rotl64(h, by: 11) &* prime1
+        pos += 1
+    }
+
+    // Final avalanche
+    h = h ^ (h >> UInt64(33))
+    h = h &* prime2
+    h = h ^ (h >> UInt64(29))
+    h = h &* prime3
+    h = h ^ (h >> UInt64(32))
+    return h
+}
+
+/// IEEE 802.3 CRC-32 checksum (polynomial `0xEDB88320`, reflected).
+pub struct Crc32: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl Crc32 {
+    /// Creates an IEEE 802.3 `Crc32` hasher.
+    pub static func ieee() -> Crc32 {
+        Crc32(tag: 0)
+    }
+
+    /// Computes the IEEE 802.3 32-bit CRC checksum of `data`.
+    pub func checksum(_ data: [UInt8]) -> UInt32 {
+        crc32(data)
+    }
+}
+
+/// 64-bit FNV-1a non-cryptographic hash function.
+pub struct Fnv1a64: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl Fnv1a64 {
+    /// Creates a standard 64-bit FNV-1a hasher.
+    pub static func standard() -> Fnv1a64 {
+        Fnv1a64(tag: 0)
+    }
+}
+
+/// Official xxHash64 fast non-cryptographic 64-bit hasher with configurable seed.
+pub struct XxHash64: Equatable, Debug {
+    /// 64-bit seed value (default `0`).
+    pub let seed: UInt64 = 0
+}
+
+impl XxHash64 {
+    /// Creates an `XxHash64` hasher with seed `0`.
+    pub static func defaultSeed() -> XxHash64 {
+        XxHash64(seed: UInt64(0))
+    }
+
+    /// Creates an `XxHash64` hasher with the given `seed`.
+    pub static func withSeed(_ seed: UInt64) -> XxHash64 {
+        XxHash64(seed: seed)
+    }
+}
+
+impl ByteHasher for Crc32 {
+    func digest(_ data: [UInt8]) -> [UInt8] {
+        endian.encodeU32(crc32(data), order: .big)
+    }
+
+    func algorithmName() -> String {
+        "crc32"
+    }
+}
+
+impl FastHasher64 for Fnv1a64 {
+    func hash64(_ data: [UInt8]) -> UInt64 {
+        fnv1a64(data)
+    }
+}
+
+impl ByteHasher for Fnv1a64 {
+    func digest(_ data: [UInt8]) -> [UInt8] {
+        endian.encodeU64(fnv1a64(data), order: .big)
+    }
+
+    func algorithmName() -> String {
+        "fnv1a64"
+    }
+}
+
+impl FastHasher64 for XxHash64 {
+    func hash64(_ data: [UInt8]) -> UInt64 {
+        xxhash64(data, seed: self.seed)
+    }
+}
+
+impl ByteHasher for XxHash64 {
+    func digest(_ data: [UInt8]) -> [UInt8] {
+        endian.encodeU64(xxhash64(data, seed: self.seed), order: .big)
+    }
+
+    func algorithmName() -> String {
+        "xxhash64"
+    }
+}
+
+// Private helpers
+
+func rotl64(_ x: UInt64, by r: Int) -> UInt64 {
+    (x << UInt64(r)) | (x >> UInt64(64 - r))
+}
+
+func xxh64Round(_ acc: UInt64, _ input: UInt64) -> UInt64 {
+    let prime1 = makeU64(hi: 0x9E3779B1, lo: 0x85EBCA87)
+    let prime2 = makeU64(hi: 0xC2B2AE3D, lo: 0x27D4EB4F)
+    let next = acc &+ (input &* prime2)
+    return rotl64(next, by: 31) &* prime1
+}
+
+func xxh64MergeRound(_ acc: UInt64, _ val: UInt64) -> UInt64 {
+    let prime1 = makeU64(hi: 0x9E3779B1, lo: 0x85EBCA87)
+    let prime4 = makeU64(hi: 0x85EBCA77, lo: 0xC2B2AE63)
+    let v = xxh64Round(UInt64(0), val)
+    return ((acc ^ v) &* prime1) &+ prime4
+}
+
+func makeU64(hi: Int, lo: Int) -> UInt64 {
+    (UInt64(hi) << UInt64(32)) | UInt64(lo)
+}
+
+// The xxHash loops admit only full words. Assert that invariant here
+// so an internal indexing bug cannot silently change a digest.
+func xxhLane(_ data: [UInt8], at offset: Int) -> UInt64 {
+    guard let word = endian.readU64(data, at: offset, order: .little) else {
+        precondition(false)
+        return 0
+    }
+    return word
+}
+
+func xxhTail(_ data: [UInt8], at offset: Int) -> UInt64 {
+    guard let word = endian.readU32(data, at: offset, order: .little) else {
+        precondition(false)
+        return 0
+    }
+    return UInt64(word)
+}

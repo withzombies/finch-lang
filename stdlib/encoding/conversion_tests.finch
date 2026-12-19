@@ -1,0 +1,282 @@
+// Check percent encoding, decoding and conversions across formats.
+
+@Test
+func percentEncodeAsciiAndEmojiUtf8() {
+    #expect(percentEncode("hello-world_1.2~") == "hello-world_1.2~")
+    #expect(percentEncode("a b/c?d=e&f=100%") == "a%20b%2Fc%3Fd%3De%26f%3D100%25")
+    // Emoji 🚀 is UTF-8 [0xF0, 0x9F, 0x9A, 0x80]
+    #expect(percentEncode("🚀") == "%F0%9F%9A%80")
+    // Multi-byte UTF-8 "café" -> "caf%C3%A9"
+    #expect(percentEncode("café") == "caf%C3%A9")
+}
+
+@Test
+func percentEncodePathSegmentAllowsPcharButEscapesSlash() {
+    #expect(percentEncodePathSegment("user:admin@host") == "user:admin@host")
+    #expect(percentEncodePathSegment("a/b c%20🚀") == "a%2Fb%20c%2520%F0%9F%9A%80")
+}
+
+@Test
+func percentDecodeRoundtripAndMalformedEscapeDiagnostics() {
+    let rocket = "go 🚀 café!"
+    let encoded = percentEncode(rocket)
+    match percentDecodeUtf8(encoded) {
+        case let .ok(b) => #expect(b == rocket.utf8.toArray())
+        case .err(_) => #expect(false)
+    }
+
+    // Truncated trailing '%'
+    let trunc1 = match percentDecode("abc%") {
+        case .err(.malformedEscape(3)) => true
+        case _ => false
+    }
+    #expect(trunc1)
+
+    // Single hex digit after '%'
+    let trunc2 = match percentDecode("abc%2") {
+        case .err(.malformedEscape(3)) => true
+        case _ => false
+    }
+    #expect(trunc2)
+
+    // Non-hex digits after '%'
+    let badHex = match percentDecode("ok%GZ") {
+        case .err(.malformedEscape(2)) => true
+        case _ => false
+    }
+    #expect(badHex)
+}
+
+@Test
+func percentDecodeUtf8RejectsInvalidUtf8Sequences() {
+    // 0xFF is never valid UTF-8
+    let badByte = match percentDecodeUtf8("%FF") {
+        case .err(.invalidUtf8) => true
+        case _ => false
+    }
+    #expect(badByte)
+
+    // Overlong encoding of '/' (0xC0 0xAF)
+    let overlong = match percentDecodeUtf8("%C0%AF") {
+        case .err(.invalidUtf8) => true
+        case _ => false
+    }
+    #expect(overlong)
+
+    // UTF-16 surrogate U+D800 (0xED 0xA0 0x80)
+    let surrogate = match percentDecodeUtf8("%ED%A0%80") {
+        case .err(.invalidUtf8) => true
+        case _ => false
+    }
+    #expect(surrogate)
+
+    // Above U+10FFFF (0xF4 0x90 0x80 0x80)
+    let aboveMax = match percentDecodeUtf8("%F4%90%80%80") {
+        case .err(.invalidUtf8) => true
+        case _ => false
+    }
+    #expect(aboveMax)
+}
+
+@Test
+func formQueryEncodeAndDecodeRoundtrip() {
+    let pairs: [(String, String)] = [
+        ("name", "Ada Lovelace"),
+        ("lang", "Finch+1"),
+        ("note", "100% pure"),
+    ]
+    let encoded = encodeFormQuery(pairs)
+    #expect(encoded == "name=Ada+Lovelace&lang=Finch%2B1&note=100%25+pure")
+
+    match decodeFormQuery(encoded) {
+        case let .ok(decoded) => {
+            #expect(decoded.count == 3)
+            #expect(decoded[0].0 == "name" && decoded[0].1 == "Ada Lovelace")
+            #expect(decoded[1].0 == "lang" && decoded[1].1 == "Finch+1")
+            #expect(decoded[2].0 == "note" && decoded[2].1 == "100% pure")
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Empty query produces empty array
+    match decodeFormQuery("") {
+        case let .ok(empty) => #expect(empty.isEmpty)
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func formQueryEmojiAndLosslessByteDecode() {
+    let encoded = encodeFormQuery([("icon", "🚀"), ("city", "café")])
+    #expect(encoded == "icon=%F0%9F%9A%80&city=caf%C3%A9")
+
+    match decodeFormQueryBytes(encoded) {
+        case let .ok(pairs) => {
+            #expect(pairs.count == 2)
+            #expect(pairs[0].0 == "icon".utf8.toArray())
+            #expect(pairs[0].1 == "🚀".utf8.toArray())
+            #expect(pairs[1].0 == "city".utf8.toArray())
+            #expect(pairs[1].1 == "café".utf8.toArray())
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Invalid UTF-8 in form query returns .invalidUtf8
+    let badForm = match decodeFormQuery("k=%FF") {
+        case .err(.invalidUtf8) => true
+        case _ => false
+    }
+    #expect(badForm)
+}
+
+@Test
+func polymorphicByteEncodingTraitSwapAndTranscode() {
+    let payload = "Finch Native Composable Codecs 2026!".utf8.toArray()
+
+    // Swap any ByteEncoding implementation through generic helpers
+    let hexStr = encodeWith(payload, using: HexCodec.lowercase())
+    let b64Str = encodeWith(payload, using: Base64Codec.standard())
+    let b64UrlStr = encodeWith(payload, using: Base64Codec.urlNoPad())
+    let b32Str = encodeWith(payload, using: Base32Codec.standard())
+    let crockStr = encodeWith(payload, using: Base32Codec.crockford())
+    let pctStr = encodeWith(payload, using: PercentCodec.rfc3986())
+
+    match decodeWith(hexStr, using: HexCodec.uppercaseCodec()) {
+        case let .ok(b) => #expect(b == payload)
+        case .err(_) => #expect(false)
+    }
+    match decodeWith(b64Str, using: Base64Codec.standard()) {
+        case let .ok(b) => #expect(b == payload)
+        case .err(_) => #expect(false)
+    }
+    match decodeWith(b64UrlStr, using: Base64Codec.urlNoPad()) {
+        case let .ok(b) => #expect(b == payload)
+        case .err(_) => #expect(false)
+    }
+    match decodeWith(b32Str, using: Base32Codec.standard()) {
+        case let .ok(b) => #expect(b == payload)
+        case .err(_) => #expect(false)
+    }
+    match decodeWith(crockStr, using: Base32Codec.crockford()) {
+        case let .ok(b) => #expect(b == payload)
+        case .err(_) => #expect(false)
+    }
+    match decodeWith(pctStr, using: PercentCodec.rfc3986()) {
+        case let .ok(b) => #expect(b == payload)
+        case .err(_) => #expect(false)
+    }
+
+    // Direct transcode Hex -> Base64 -> Crockford32 -> Hex
+    let step1 = transcode(hexStr, from: HexCodec.lowercase(), to: Base64Codec.urlNoPad())
+    match step1 {
+        case let .ok(asB64) => {
+            #expect(asB64 == b64UrlStr)
+            match transcode(asB64, from: Base64Codec.urlNoPad(), to: Base32Codec.crockford()) {
+                case let .ok(asCrock) => #expect(asCrock == crockStr)
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func encodingErrorDisplayAndEquality() {
+    let e1 = EncodingError.invalidCharacter("!", 4)
+    let e2 = EncodingError.invalidCharacter("!", 4)
+    let e3 = EncodingError.invalidPadding
+    #expect(e1.equals(e2))
+    #expect(!e1.equals(e3))
+    #expect(e1.description().contains("index 4"))
+    #expect(EncodingError.invalidLength(3).description().contains("3"))
+    #expect(EncodingError.invalidPadding.description().contains("padding"))
+    #expect(EncodingError.invalidUtf8.description().contains("UTF-8"))
+    #expect(EncodingError.malformedEscape(7).description().contains("7"))
+}
+
+@Test
+func validateUtf8CoversAllValidWidthsAndEdgeCodePoints() {
+    #expect(validateUtf8("".utf8.toArray()))
+    #expect(validateUtf8("ASCII".utf8.toArray()))
+    #expect(validateUtf8("café 日本語 🚀".utf8.toArray()))
+    // Boundary: U+D7FF (0xED 0x9F 0xBF) valid, U+E000 (0xEE 0x80 0x80) valid
+    #expect(validateUtf8([0xED, 0x9F, 0xBF]))
+    #expect(validateUtf8([0xEE, 0x80, 0x80]))
+    // Boundary: U+10FFFF (0xF4 0x8F 0xBF 0xBF) valid
+    #expect(validateUtf8([0xF4, 0x8F, 0xBF, 0xBF]))
+    // Lone continuation byte 0x80 invalid
+    #expect(!validateUtf8([0x80]))
+    // Truncated 2/3/4-byte sequences invalid
+    #expect(!validateUtf8([0xC2]))
+    #expect(!validateUtf8([0xE2, 0x82]))
+    #expect(!validateUtf8([0xF0, 0x9F, 0x9A]))
+}
+
+@Test
+func base32UnpaddedRoundtripAndInvalidLengths() {
+    let codec = Base32Codec.standardNoPad()
+    let data = "Finch".utf8.toArray()
+    let enc = codec.encode(data)
+    #expect(!enc.contains("="))
+    match codec.decode(enc) {
+        case let .ok(dec) => #expect(dec == data)
+        case .err(_) => #expect(false)
+    }
+
+    // Invalid unpadded lengths (mod 8 in {1, 3, 6})
+    let bad1 = match codec.decode("A") {
+        case .err(.invalidLength(1)) => true
+        case _ => false
+    }
+    let bad3 = match codec.decode("AAA") {
+        case .err(.invalidLength(3)) => true
+        case _ => false
+    }
+    let bad6 = match codec.decode("AAAAAA") {
+        case .err(.invalidLength(6)) => true
+        case _ => false
+    }
+    #expect(bad1 && bad3 && bad6)
+}
+
+@Test
+func base32HexUnpaddedAndCaseInsensitiveDecode() {
+    let codec = Base32Codec.hexNoPad()
+    let data = "hello".utf8.toArray()
+    let enc = codec.encode(data)
+    #expect(enc == "D1IMOR3F")
+    match codec.decode("d1imor3f") {
+        case let .ok(dec) => #expect(dec == data)
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func encodeStringWithPolymorphicHelper() {
+    #expect(encodeStringWith("foo", using: Base64Codec.standard()) == "Zm9v")
+    #expect(encodeStringWith("foo", using: HexCodec.lowercase()) == "666f6f")
+    #expect(encodeStringWith("foo", using: Base32Codec.standard()) == "MZXW6===")
+}
+
+@Test
+func formTextDecodesEscapedUnicodeAndSplitsOnlyBeforeDecoding() {
+    let fields = [("clé", "🚀 café"), ("a+b", "=&"), ("empty", ""), ("nul", "\0")]
+    #expect(decodeFormQuery(encodeFormQuery(fields)).unwrapOr([]) == fields)
+    #expect(decodeFormQuery("clé=%F0%9F%9A%80+caf%c3%a9&a%2bb=%3D%26&empty&nul=%00").unwrapOr([]) == fields)
+    #expect(decodeFormQuery("x=%ed%a0%80").err() == .some(.invalidUtf8))
+    #expect(decodeFormQuery("%ff=x").err() == .some(.invalidUtf8))
+    #expect(decodeFormQuery("x=a%2").err() == .some(.malformedEscape(1)))
+}
+
+@Test
+func percentAndHexPreserveAllBytesAndReportTheInvalidScalar() {
+    var all: [UInt8] = []
+    for byte in 0..<256 { all = all.appending(UInt8(byte)) }
+    #expect(decodeHex(encodeHex(all)).ok() == .some(all))
+    #expect(decodeHex(encodeHexUpper(all)).ok() == .some(all))
+    #expect(percentDecode(percentEncodeBytes(all)).ok() == .some(all))
+    let form = PercentCodec.formUrlEncoded()
+    #expect(form.decode(form.encode(all)).ok() == .some(all))
+    #expect(decodeHex("01é").err() == .some(.invalidCharacter("é", 2)))
+    #expect(decodeHex("🚀").err() == .some(.invalidCharacter("🚀", 0)))
+}

@@ -1,0 +1,136 @@
+// Use `withPooledBuffer` to borrow a buffer for one operation and return it to the
+// pool on exit.
+
+/// Composable pool interface for reusing zeroed byte buffers.
+pub trait BufferPool {
+    /// Checks out a zeroed byte buffer with at least `minCapacity` bytes.
+    func checkout(minCapacity: Int) -> [UInt8]
+    /// Returns a buffer to the pool for scrubbing and reuse.
+    func checkin(_ buffer: [UInt8])
+    /// Returns the number of buffers currently cached in the pool.
+    func availableCount() -> Int
+}
+
+/// Checks out a buffer from any `BufferPool`, passes it to `body`, and always checks
+/// the returned buffer back into `pool` before returning the body's result.
+pub func withPooledBuffer<P: BufferPool, R>(
+    _ pool: P,
+    minCapacity: Int,
+    body: ([UInt8]) -> ([UInt8], R)
+) -> R {
+    let buf = pool.checkout(minCapacity: minCapacity)
+    let res = body(buf)
+    pool.checkin(res.0)
+    return res.1
+}
+
+/// Bounded best-fit byte buffer pool that zeroes buffers on check-in to prevent
+/// cross-caller data leakage and caps both pool size and maximum retained buffer size.
+pub class BytePool {
+    let maxPooled: Int
+    let maxBufferSize: Int
+    var pooled: [[UInt8]]
+    var checkouts: Int
+    var hits: Int
+    var checkins: Int
+}
+
+impl BytePool {
+    /// Creates a `BytePool` retaining at most `maxPooled` buffers, each at most `maxBufferSize` bytes.
+    pub static func create(maxPooled: Int = 64, maxBufferSize: Int = 65536) -> BytePool {
+        BytePool(
+            maxPooled: maxPooled,
+            maxBufferSize: maxBufferSize,
+            pooled: [],
+            checkouts: 0,
+            hits: 0,
+            checkins: 0,
+        )
+    }
+
+    /// Total number of `checkout(minCapacity:)` calls served.
+    pub func totalCheckouts() -> Int {
+        self.checkouts
+    }
+
+    /// Number of `checkout(minCapacity:)` calls satisfied from the pool without allocating fresh.
+    pub func poolHits() -> Int {
+        self.hits
+    }
+
+    /// Total number of `checkin(_:)` calls accepted into the pool.
+    pub func totalCheckins() -> Int {
+        self.checkins
+    }
+
+    /// Drops all currently cached buffers from the pool.
+    pub func clear() {
+        self.pooled = []
+    }
+}
+
+impl BufferPool for BytePool {
+    func checkout(minCapacity: Int) -> [UInt8] {
+        self.checkouts += 1
+        let target = if minCapacity < 0 { 0 } else { minCapacity }
+
+        // Best-fit selection: pick the smallest pooled buffer with count >= target
+        var bestIdx = -1
+        var bestLen = 0
+        var idx = 0
+        while idx < self.pooled.count {
+            let candidateLen = self.pooled[idx].count
+            if candidateLen >= target {
+                if bestIdx < 0 || candidateLen < bestLen {
+                    bestIdx = idx
+                    bestLen = candidateLen
+                }
+            }
+            idx += 1
+        }
+
+        if bestIdx >= 0 {
+            let chosen = self.pooled[bestIdx]
+            self.pooled = self.pooled.removing(at: bestIdx)
+            self.hits += 1
+            return chosen
+        }
+        return makeZeroBytes(target)
+    }
+
+    func checkin(_ buffer: [UInt8]) {
+        if buffer.isEmpty || buffer.count > self.maxBufferSize {
+            return
+        }
+        if self.pooled.count >= self.maxPooled {
+            return
+        }
+        self.pooled = self.pooled.appending(scrubBytes(buffer))
+        self.checkins += 1
+    }
+
+    func availableCount() -> Int {
+        self.pooled.count
+    }
+}
+
+// Private helpers
+
+func makeZeroBytes(_ count: Int) -> [UInt8] {
+    var out: [UInt8] = []
+    var i = 0
+    while i < count {
+        out = out.appending(UInt8(0))
+        i += 1
+    }
+    return out
+}
+
+func scrubBytes(_ buffer: [UInt8]) -> [UInt8] {
+    let count = buffer.count
+    let wiped = rt_mem_wipe_handle(buffer)
+    if wiped != 0 {
+        return buffer
+    }
+    return makeZeroBytes(count)
+}

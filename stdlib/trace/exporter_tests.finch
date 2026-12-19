@@ -1,0 +1,242 @@
+// Check sampling decisions and exported span contents.
+
+@Test
+func traceAlwaysOffSamplerDropsRootSpans() {
+    let exp = InMemoryExporter.create()
+    let tracer = makeTracer(serviceName: "quiet", exporter: exp, sampler: AlwaysOffSampler.create())
+
+    let val = tracer.withSpan(name: "dropped-work") { span in
+        #expect(!span.context.sampled)
+        return 123
+    }
+
+    #expect(val == 123)
+    #expect(exp.count() == 0)
+}
+
+@Test
+func traceUnsampledRemoteParentHonorsParentDecision() {
+    let exp = InMemoryExporter.create()
+    let tracer = makeTracer(serviceName: "edge", exporter: exp, sampler: AlwaysOnSampler.create())
+
+    let unsampledHeader = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"
+    match SpanContext.parseTraceparent(unsampledHeader) {
+        case let .ok(remoteCtx) => {
+            tracer.withSpan(name: "respects-unsampled", parent: .some(remoteCtx)) { span in
+                #expect(!span.context.sampled)
+            }
+            #expect(exp.count() == 0)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func traceRatioSamplerClampingAndDeterministicDecision() {
+    let zero = RatioSampler.create(-0.5)
+    let full = RatioSampler.create(1.5)
+    let half = RatioSampler.create(0.5)
+
+    #expect(zero.ratio == 0.0)
+    #expect(full.ratio == 1.0)
+
+    let lowTid = TraceId(high: 1, low: 1000)
+    let highTid = TraceId(high: 1, low: 9000)
+
+    #expect(!zero.shouldSample(lowTid, "op"))
+    #expect(full.shouldSample(highTid, "op"))
+    #expect(half.shouldSample(lowTid, "op"))
+    #expect(!half.shouldSample(highTid, "op"))
+    // Consistent across repeated calls for the same TraceId
+    #expect(half.shouldSample(lowTid, "other-op"))
+}
+
+@Test
+func traceRatioSamplerIntegrationWithTracer() {
+    let exp = InMemoryExporter.create()
+    let tracer = makeTracer(serviceName: "sampled", exporter: exp, sampler: RatioSampler.create(0.5))
+
+    var i = 0
+    while i < 40 {
+        tracer.withSpan(name: "req-\(i)") { _ in }
+        i += 1
+    }
+
+    // With 40 pseudo-random SplitMix64 traces at 50%, neither 0 nor 40 should occur.
+    let kept = exp.count()
+    #expect(kept > 0 && kept < 40)
+}
+
+@Test
+func traceJsonLinesExporterOpenTelemetryFormatAndEscaping() {
+    let jsonExp = JsonLinesExporter.create()
+    let tracer = makeTracer(serviceName: "otel", exporter: jsonExp)
+
+    let res: Result<Int, DemoRpcError> = tracer.withFallibleSpan(
+        name: "parse \"doc\"\n1",
+        kind: .producer,
+        attrs: [
+            TraceAttr.str("path", "a\\b"),
+            TraceAttr.int("bytes", 42),
+            TraceAttr.bool("ok", false),
+            TraceAttr.float("score", 0.5),
+        ]
+    ) { span in
+        span.addEvent("step\t1", attrs: [TraceAttr.str("note", "hi")])
+        return .err(.unauthorized)
+    }
+
+    #expect(res == .err(.unauthorized))
+    #expect(jsonExp.count() == 1)
+
+    let line = jsonExp.lines()[0]
+    #expect(line.contains("\"name\":\"parse \\\"doc\\\"\\n1\""))
+    #expect(line.contains("\"parent_span_id\":null"))
+    #expect(line.contains("\"kind\":\"PRODUCER\""))
+    #expect(line.contains("\"status\":{\"code\":\"ERROR\",\"message\":\"unauthorized\"}"))
+    #expect(line.contains("\"path\":\"a\\\\b\""))
+    #expect(line.contains("\"bytes\":42"))
+    #expect(line.contains("\"ok\":false"))
+    #expect(line.contains("\"score\":0.5"))
+    #expect(line.contains("\"name\":\"step\\t1\""))
+
+    jsonExp.clear()
+    #expect(jsonExp.count() == 0)
+}
+
+@Test
+func traceJsonLinesExporterIncludesParentSpanIdWhenPresent() {
+    let jsonExp = JsonLinesExporter.create()
+    let tracer = makeTracer(serviceName: "otel", exporter: jsonExp)
+
+    tracer.withSpan(name: "parent") { p in
+        tracer.withSpan(name: "child", parent: .some(p.context), kind: .consumer, attrs: []) { _ in }
+    }
+
+    let lines = jsonExp.lines()
+    #expect(lines.count == 2)
+    // Child finishes before parent
+    #expect(lines[0].contains("\"name\":\"child\""))
+    #expect(lines[0].contains("\"kind\":\"CONSUMER\""))
+    #expect(!lines[0].contains("\"parent_span_id\":null"))
+    #expect(lines[1].contains("\"name\":\"parent\""))
+    #expect(lines[1].contains("\"parent_span_id\":null"))
+}
+
+@Test
+func traceNoopExporterDiscardsSpansCleanly() {
+    let tracer = makeTracer(serviceName: "noop", exporter: NoopExporter.create())
+    let value = tracer.withSpan(name: "fast-path") { span in
+        span.addAttr(TraceAttr.int("n", 7))
+        return 7
+    }
+    #expect(value == 7)
+    #expect(tracer.activeSpanCount() == 0)
+}
+
+@Test
+func traceInMemoryExporterClearAndFindByName() {
+    let exp = InMemoryExporter.create()
+    let tracer = makeTracer(serviceName: "mem", exporter: exp)
+
+    tracer.withSpan(name: "alpha") { _ in }
+    tracer.withSpan(name: "beta") { _ in }
+    #expect(exp.count() == 2)
+    #expect(exp.findByName("alpha").isSome)
+    #expect(exp.findByName("gamma").isNone)
+
+    exp.clear()
+    #expect(exp.count() == 0)
+    #expect(exp.findByName("alpha").isNone)
+}
+
+@Test
+func traceDisplayImplementationsForEnumsErrorsAndAttrs() {
+    #expect(SpanKind.internal.description() == "INTERNAL")
+    #expect(SpanKind.server.description() == "SERVER")
+    #expect(SpanKind.client.description() == "CLIENT")
+    #expect(SpanKind.producer.description() == "PRODUCER")
+    #expect(SpanKind.consumer.description() == "CONSUMER")
+
+    #expect(SpanStatus.unset.description() == "UNSET")
+    #expect(SpanStatus.ok.description() == "OK")
+    #expect(SpanStatus.error("bad").description() == "ERROR: bad")
+
+    #expect(TraceAttr.str("k", "v").description() == "k=v")
+    #expect(TraceAttr.int("n", 9).description() == "n=9")
+    #expect(TraceAttr.bool("b", true).description() == "b=true")
+    #expect(TraceAttr.float("f", 1.25).description() == "f=1.25")
+
+    #expect(TraceError.zeroTraceId.description().contains("trace-id"))
+    #expect(TraceError.unsupportedVersion("ff").description().contains("ff"))
+}
+
+@Test
+func traceInstantAndCompletedSpanDurationConversion() {
+    let t0 = Instant.fromMicros(-10)
+    #expect(t0.micros == 0)
+    let t1 = Instant.fromMicros(2000)
+    let t2 = Instant.fromMicros(7500)
+    #expect(t2.elapsedMicros(since: t1) == 5500)
+    #expect(t1.elapsedMicros(since: t2) == 0)
+    #expect(t2.elapsedMillis(since: t1) == 5)
+
+    let exp = InMemoryExporter.create()
+    let tracer = makeTracer(serviceName: "dur", exporter: exp)
+    tracer.withSpan(name: "timed") { _ in }
+    guard let s = exp.findByName("timed") else {
+        #expect(false)
+        return
+    }
+    #expect(s.durationMillis() >= 0)
+}
+
+@Test
+func traceErgonomicTypealiasesAndFactories() {
+    let memPair = inMemoryTracer(serviceName: "web")
+    let memTracer: MemoryTracer = memPair.0
+    let memExp = memPair.1
+    #expect(memTracer.serviceName == "web")
+    let ans = memTracer.withSpan(name: "op") { _ in 42 }
+    #expect(ans == 42)
+    #expect(memExp.count() == 1)
+
+    let jlPair = jsonLinesTracer(serviceName: "api")
+    let jlTracer: JsonLinesTracer = jlPair.0
+    let jlExp = jlPair.1
+    jlTracer.withSpan(name: "req") { _ in }
+    #expect(jlExp.count() == 1)
+    #expect(jlExp.lines()[0].contains("\"name\":\"req\""))
+
+    let noop: NoopTracer = noopTracer(serviceName: "quiet")
+    let sampled = noop.withSpan(name: "skip") { span in span.context.sampled }
+    #expect(!sampled)
+}
+
+@Test
+func traceChildrenUseTheCurrentSpanOfTheirOwnTracer() {
+    let (tracer, exporter) = inMemoryTracer(serviceName: "trace-binding")
+    let (other, _) = inMemoryTracer(serviceName: "different")
+    #expect(tracer.currentContext() == nil)
+    tracer.withSpan(name: "parent") { parent in
+        let expected = parent.context
+        #expect(other.currentContext() == nil)
+        par let child = tracer.withSpan(name: "child") { span in
+            tracer.currentContext() == .some(span.context) && span.context.traceId == expected.traceId
+        }
+        #expect(child)
+        #expect(tracer.currentContext() == .some(expected))
+        #expect(exporter.findByName("child")?.parentSpanId == .some(expected.spanId))
+    }
+    #expect(tracer.currentContext() == nil)
+}
+
+@Test
+func finiteLargeFieldsStayNumericInTextAndJson() {
+    #expect(formatFloat64(1000000000000.0) == "1000000000000.0")
+    #expect(formatFloat64Json(-1000000000000.125) == "-1000000000000.125")
+    #expect(formatFloat64Json(0.00000125) == "0.000001")
+    #expect(formatFloat64Json(-0.0000001) == "0.0")
+    #expect(formatFloat64Json(0.0 / 0.0) == "null")
+    #expect(formatFloat64Json(1.0 / 0.0) == "null")
+}

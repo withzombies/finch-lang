@@ -1,0 +1,134 @@
+// HTTP/3 frame types and lengths use QUIC variable-length integers. Decode a HEADERS
+// payload with `qpackDecode`.
+
+/// An HTTP/3 frame (RFC 9114 §7.1).
+pub struct H3Frame: Equatable, Debug {
+    pub let frameType: Int
+    pub let payload: [UInt8]
+}
+
+impl H3Frame {
+    /// Encodes this HTTP/3 frame as `type(varint) || length(varint) || payload`.
+    pub func encode() -> [UInt8] {
+        var out = quicVarintEncode(self.frameType)
+        out = out.appending(contentsOf: quicVarintEncode(self.payload.count))
+        return out.appending(contentsOf: self.payload)
+    }
+}
+
+/// Decodes one HTTP/3 frame starting at `offset`, returning `(frame, nextOffset)`.
+pub func h3DecodeFrame(_ bytes: [UInt8], offset: Int) -> Result<(H3Frame, Int), HttpError> {
+    let (frameType, p1) = quicVarintDecode(bytes, offset: offset)?
+    let (length, p2) = quicVarintDecode(bytes, offset: p1)?
+    if length < 0 || length > bytes.count - p2 {
+        return .err(.protocolError("truncated HTTP/3 frame payload"))
+    }
+    let payload = bytes.slice(p2..<(p2 + length))
+    return .ok((H3Frame(frameType: frameType, payload: payload), p2 + length))
+}
+
+/// Builds an HTTP/3 DATA frame.
+pub func h3DataFrame(_ payload: [UInt8]) -> H3Frame {
+    return H3Frame(frameType: H3_FRAME_DATA, payload: payload)
+}
+
+/// Builds an HTTP/3 HEADERS frame carrying an encoded QPACK field section.
+pub func h3HeadersFrame(_ fieldSection: [UInt8]) -> H3Frame {
+    return H3Frame(frameType: H3_FRAME_HEADERS, payload: fieldSection)
+}
+
+/// Builds an HTTP/3 SETTINGS frame carrying varint identifier/value pairs.
+pub func h3SettingsFrame(_ settings: [H2Setting]) -> H3Frame {
+    var payload: [UInt8] = []
+    for s in settings {
+        payload = payload.appending(contentsOf: quicVarintEncode(s.id))
+        payload = payload.appending(contentsOf: quicVarintEncode(s.value))
+    }
+    return H3Frame(frameType: H3_FRAME_SETTINGS, payload: payload)
+}
+
+/// Builds an HTTP/3 GOAWAY frame carrying a stream/push ID varint.
+pub func h3GoawayFrame(_ id: Int) -> H3Frame {
+    return H3Frame(frameType: H3_FRAME_GOAWAY, payload: quicVarintEncode(id))
+}
+
+/// Parses identifier/value pairs from an HTTP/3 SETTINGS frame.
+pub func h3ParseSettings(_ f: H3Frame) -> Result<[H2Setting], HttpError> {
+    if f.frameType != H3_FRAME_SETTINGS {
+        return .err(.protocolError("expected HTTP/3 SETTINGS frame"))
+    }
+    var out: [H2Setting] = []
+    var pos = 0
+    while pos < f.payload.count {
+        let (id, p1) = quicVarintDecode(f.payload, offset: pos)?
+        let (val, p2) = quicVarintDecode(f.payload, offset: p1)?
+        out = out.appending(H2Setting(id: id, value: val))
+        pos = p2
+    }
+    return .ok(out)
+}
+
+/// Parses the varint stream/push ID from an HTTP/3 GOAWAY frame.
+pub func h3ParseGoaway(_ f: H3Frame) -> Result<Int, HttpError> {
+    if f.frameType != H3_FRAME_GOAWAY {
+        return .err(.protocolError("expected HTTP/3 GOAWAY frame"))
+    }
+    let (id, nextPos) = quicVarintDecode(f.payload, offset: 0)?
+    if nextPos != f.payload.count {
+        return .err(.protocolError("trailing bytes in HTTP/3 GOAWAY frame"))
+    }
+    return .ok(id)
+}
+
+/// Encodes a non-negative integer (`0..=2^62-1`) in minimal QUIC varint form (1/2/4/8 bytes).
+pub func quicVarintEncode(_ v: Int) -> [UInt8] {
+    if v < 64 {
+        return [UInt8(v & 63)]
+    }
+    if v < 16384 {
+        return endian.encodeU16(UInt16(v) | 0x4000, order: .big)
+    }
+    if v < 1073741824 {
+        return endian.encodeU32(UInt32(v) | 0x80000000, order: .big)
+    }
+    return endian.encodeU64(UInt64(v) | 0xc000000000000000, order: .big)
+}
+
+/// Decodes a QUIC variable-length integer starting at `offset`, returning `(value, nextOffset)`.
+pub func quicVarintDecode(_ bytes: [UInt8], offset: Int) -> Result<(Int, Int), HttpError> {
+    if offset < 0 || offset >= bytes.count {
+        return .err(.protocolError("truncated QUIC varint"))
+    }
+    let first = Int(bytes[offset])
+    let prefix = (first >> 6) & 3
+    let len = 1 << prefix
+    if len == 1 { return .ok((first, offset + 1)) }
+    if len == 2 {
+        guard let word = endian.readU16(bytes, at: offset, order: .big) else {
+            return .err(.protocolError("truncated QUIC varint"))
+        }
+        return .ok((Int(word & 0x3fff), offset + 2))
+    }
+    if len == 4 {
+        guard let word = endian.readU32(bytes, at: offset, order: .big) else {
+            return .err(.protocolError("truncated QUIC varint"))
+        }
+        return .ok((Int(word & 0x3fffffff), offset + 4))
+    }
+    guard let word = endian.readU64(bytes, at: offset, order: .big) else {
+        return .err(.protocolError("truncated QUIC varint"))
+    }
+    return .ok((Int(word & 0x3fffffffffffffff), offset + 8))
+}
+
+/// HTTP/3 frame type identifiers (RFC 9114 §7.2).
+pub let H3_FRAME_DATA: Int = 0x00
+
+/// HTTP/3 HEADERS carries a compressed field section.
+pub let H3_FRAME_HEADERS: Int = 0x01
+
+/// HTTP/3 SETTINGS advertises connection parameters on a control stream.
+pub let H3_FRAME_SETTINGS: Int = 0x04
+
+/// HTTP/3 GOAWAY indicates that the peer is winding down the connection.
+pub let H3_FRAME_GOAWAY: Int = 0x07

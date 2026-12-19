@@ -1,0 +1,339 @@
+// Run the same operations against temporary OS directories and in-memory trees.
+
+func createTestTempDir(_ prefix: String) -> Result<String, FsError> {
+    return unwrapWireString(rt_fs_create_temp_dir("", prefix))
+}
+
+func quietRemoveDirAll(_ path: String) {
+    let _ = rt_fs_dispose_dir_all(path)
+}
+
+func withOsTestDir(_ prefix: String, _ body: (OsFs, String) -> Void) {
+    match createTestTempDir(prefix) {
+        case let .ok(dir) => {
+            scoped {
+                body(OsFs(), dir)
+            } onExit: {
+                quietRemoveDirAll(dir)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+// Generic `<F: FileSystem>` test suites run identically against BOTH `MemFs` and `OsFs`!
+func runSuiteReadWriteAppendAtomic<F: FileSystem>(_ fsImpl: F, _ root: String) {
+    let p1 = path.join(root, "hello.txt")
+    #expect(!fsImpl.exists(p1))
+    #expect(!fsImpl.isFile(p1))
+    #expect(!fsImpl.isDir(p1))
+
+    let msg = "Hello Finch caf\u{E9} \u{1F680}!"
+    #expect(fsImpl.writeString(p1, msg).isOk)
+    #expect(fsImpl.exists(p1))
+    #expect(fsImpl.isFile(p1))
+    #expect(!fsImpl.isDir(p1))
+    #expect(fsImpl.readString(p1).unwrapOr("") == msg)
+
+    // Append text
+    #expect(fsImpl.appendString(p1, "\nline2").isOk)
+    #expect(fsImpl.readString(p1).unwrapOr("") == msg + "\nline2")
+
+    // Append creates missing file
+    let p2 = path.join(root, "appended.bin")
+    let rawA: [UInt8] = [UInt8(1), UInt8(2), UInt8(3)]
+    let rawB: [UInt8] = [UInt8(4), UInt8(5)]
+    #expect(fsImpl.appendBytes(p2, rawA).isOk)
+    #expect(fsImpl.appendBytes(p2, rawB).isOk)
+    let gotBytes = fsImpl.readBytes(p2).unwrapOr([])
+    #expect(gotBytes.count == 5 && Int(gotBytes[0]) == 1 && Int(gotBytes[4]) == 5)
+
+    // Atomic write creates and overwrites cleanly
+    let p3 = path.join(root, "atomic.json")
+    #expect(fsImpl.atomicWriteString(p3, "{\"v\":1}").isOk)
+    #expect(fsImpl.readString(p3).unwrapOr("") == "{\"v\":1}")
+    #expect(fsImpl.atomicWriteString(p3, "{\"v\":2}").isOk)
+    #expect(fsImpl.readString(p3).unwrapOr("") == "{\"v\":2}")
+
+    // Empty file roundtrip
+    let pEmpty = path.join(root, "empty.txt")
+    #expect(fsImpl.writeBytes(pEmpty, []).isOk)
+    #expect(fsImpl.readBytes(pEmpty).unwrapOr([UInt8(9)]).isEmpty)
+    #expect(fsImpl.readString(pEmpty).unwrapOr("x") == "")
+}
+
+func runSuiteCreateNewAndErrors<F: FileSystem>(_ fsImpl: F, _ root: String) {
+    let lockPath = path.join(root, "exclusive.lock")
+    #expect(fsImpl.createNewBytes(lockPath, "pid=1".utf8.toArray()).isOk)
+    let second = fsImpl.createNewBytes(lockPath, "pid=2".utf8.toArray())
+    let isAlreadyExists = match second {
+        case .err(.alreadyExists(_)) => true
+        case _ => false
+    }
+    #expect(isAlreadyExists)
+    #expect(fsImpl.readString(lockPath).unwrapOr("") == "pid=1")
+
+    // Reading nonexistent file -> .notFound
+    let missingRes = fsImpl.readString(path.join(root, "does-not-exist.txt"))
+    let isNotFound = match missingRes {
+        case .err(.notFound(_)) => true
+        case _ => false
+    }
+    #expect(isNotFound)
+
+    // Reading a directory as a file -> .isDirectory
+    let subDir = path.join(root, "adir")
+    #expect(fsImpl.createDir(subDir).isOk)
+    let readDirAsFile = fsImpl.readBytes(subDir)
+    let isDirErr = match readDirAsFile {
+        case .err(.isDirectory(_)) => true
+        case _ => false
+    }
+    #expect(isDirErr)
+
+    // Empty path -> .invalidInput
+    let emptyErr = match fsImpl.readBytes("") {
+        case .err(.invalidInput(_)) => true
+        case _ => false
+    }
+    #expect(emptyErr)
+
+    // Invalid UTF-8 bytes fail readString cleanly
+    let badUtf8Path = path.join(root, "bad.bin")
+    let badBytes: [UInt8] = [UInt8(255), UInt8(254)]
+    #expect(fsImpl.writeBytes(badUtf8Path, badBytes).isOk)
+    let badStr = match fsImpl.readString(badUtf8Path) {
+        case .err(.invalidInput(_)) => true
+        case _ => false
+    }
+    #expect(badStr)
+}
+
+func runSuiteMetadataDirsRenameCopy<F: FileSystem>(_ fsImpl: F, _ root: String) {
+    let absentMeta = fsImpl.metadata(path.join(root, "nope"))
+    match absentMeta {
+        case let .ok(m) => {
+            #expect(!m.exists && !m.isFile() && !m.isDir() && !m.isSymlink())
+        }
+        case .err(_) => #expect(false)
+    }
+
+    let nested = path.join(root, "a/b/c")
+    #expect(fsImpl.createDirAll(nested).isOk)
+    #expect(fsImpl.createDirAll(nested).isOk) // idempotent
+    #expect(fsImpl.isDir(nested))
+
+    // createDir on existing directory -> .alreadyExists
+    let dupDir = match fsImpl.createDir(nested) {
+        case .err(.alreadyExists(_)) => true
+        case _ => false
+    }
+    #expect(dupDir)
+
+    let f1 = path.join(nested, "data.txt")
+    #expect(fsImpl.writeString(f1, "0123456789").isOk)
+    match fsImpl.metadata(f1) {
+        case let .ok(m) => {
+            #expect(m.exists && m.isFile() && !m.isDir())
+            #expect(m.size == 10)
+            #expect(m.modifiedEpochSeconds > 0)
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // copyFile
+    let f2 = path.join(nested, "copy.txt")
+    let copied = fsImpl.copyFile(from: f1, to: f2)
+    #expect(copied.unwrapOr(-1) == 10)
+    #expect(fsImpl.readString(f2).unwrapOr("") == "0123456789")
+
+    // rename file
+    let f3 = path.join(nested, "moved.txt")
+    #expect(fsImpl.rename(from: f2, to: f3).isOk)
+    #expect(!fsImpl.exists(f2))
+    #expect(fsImpl.readString(f3).unwrapOr("") == "0123456789")
+
+    // readDir returns sorted entries
+    match fsImpl.readDir(nested) {
+        case let .ok(entries) => {
+            #expect(entries.count == 2)
+            #expect(entries[0].name == "data.txt" && entries[0].isFile())
+            #expect(entries[1].name == "moved.txt" && entries[1].isFile())
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // removeDir fails when non-empty, succeeds after removeFile
+    #expect(fsImpl.removeDir(nested).isErr)
+    #expect(fsImpl.removeFile(f1).isOk)
+    #expect(fsImpl.removeFile(f3).isOk)
+    #expect(fsImpl.removeDir(nested).isOk)
+    #expect(!fsImpl.exists(nested))
+
+    // rename directory + removeDirAll
+    let dirSrc = path.join(root, "a/b")
+    let dirDst = path.join(root, "a/b_renamed")
+    #expect(fsImpl.writeString(path.join(dirSrc, "keep.txt"), "ok").isOk)
+    #expect(fsImpl.rename(from: dirSrc, to: dirDst).isOk)
+    #expect(!fsImpl.exists(dirSrc))
+    #expect(fsImpl.readString(path.join(dirDst, "keep.txt")).unwrapOr("") == "ok")
+
+    #expect(fsImpl.removeDirAll(path.join(root, "a")).isOk)
+    #expect(!fsImpl.exists(path.join(root, "a")))
+}
+
+func runSuiteWalkAndGlob<F: FileSystem>(_ fsImpl: F, _ root: String) {
+    #expect(fsImpl.createDirAll(path.join(root, "src/net")).isOk)
+    #expect(fsImpl.createDirAll(path.join(root, "docs")).isOk)
+    #expect(fsImpl.writeString(path.join(root, "README.md"), "# hi").isOk)
+    #expect(fsImpl.writeString(path.join(root, "main.finch"), "func main() {}").isOk)
+    #expect(fsImpl.writeString(path.join(root, "src/lib.finch"), "pub func a() {}").isOk)
+    #expect(fsImpl.writeString(path.join(root, "src/net/http.finch"), "pub func b() {}").isOk)
+    #expect(fsImpl.writeString(path.join(root, "docs/guide.md"), "doc").isOk)
+
+    match walkIn(fsImpl, root) {
+        case let .ok(entries) => {
+            // README.md, docs, docs/guide.md, main.finch, src, src/lib.finch, src/net, src/net/http.finch == 8
+            #expect(entries.count == 8)
+            #expect(entries[0].name == "README.md")
+            #expect(entries[1].name == "docs" && entries[1].isDir())
+            #expect(entries[2].name == "guide.md" && entries[2].isFile())
+        }
+        case .err(_) => #expect(false)
+    }
+
+    match globIn(fsImpl, root: root, pattern: "**/*.finch") {
+        case let .ok(matches) => {
+            #expect(matches.count == 3)
+            #expect(matches[0].hasSuffix("main.finch"))
+            #expect(matches[1].hasSuffix("src/lib.finch"))
+            #expect(matches[2].hasSuffix("src/net/http.finch"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    match globIn(fsImpl, root: root, pattern: "*.finch") {
+        case let .ok(matches) => {
+            #expect(matches.count == 1)
+            #expect(matches[0].hasSuffix("main.finch"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    match globIn(fsImpl, root: root, pattern: "**/*.md") {
+        case let .ok(matches) => {
+            #expect(matches.count == 2)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+func runSuiteConcurrentAccess<F: FileSystem>(_ fsImpl: F, _ root: String) {
+    let okCount = Atomic(0)
+    withScope { scope in
+        var i = 0
+        while i < 8 {
+            let id = i
+            scope.spawn {
+                let p = path.join(root, "worker_\(id).txt")
+                let expected = "payload-\(id)"
+                if fsImpl.atomicWriteString(p, expected).isOk {
+                    if fsImpl.readString(p).unwrapOr("") == expected {
+                        _ = okCount.add(1)
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    #expect(okCount.read() == 8)
+    let entries = fsImpl.readDir(root).unwrapOr([])
+    #expect(entries.count == 8)
+}
+
+// Generic service demonstrating swappable `<F: FileSystem>` dependency injection
+struct ConfigStore<F: FileSystem> {
+    let backend: F
+    let baseDir: String
+}
+
+impl<F: FileSystem> ConfigStore<F> {
+    func save(name: String, value: String) -> Result<Void, FsError> {
+        self.backend.createDirAll(self.baseDir)?
+        return self.backend.atomicWriteString(path.join(self.baseDir, name + ".cfg"), value)
+    }
+
+    func load(name: String) -> Result<String, FsError> {
+        self.backend.readString(path.join(self.baseDir, name + ".cfg"))
+    }
+}
+
+@Test
+func fsMemReadWriteAppendAtomic() {
+    let mfs = MemFs.empty()
+    #expect(mfs.createDir("/work").isOk)
+    runSuiteReadWriteAppendAtomic(mfs, "/work")
+}
+
+@Test
+func fsOsReadWriteAppendAtomic() {
+    withOsTestDir("finch-fs-rw-") { osfs, dir in
+        runSuiteReadWriteAppendAtomic(osfs, dir)
+    }
+}
+
+@Test
+func fsMemCreateNewAndErrors() {
+    let mfs = MemFs.empty()
+    #expect(mfs.createDir("/err").isOk)
+    runSuiteCreateNewAndErrors(mfs, "/err")
+}
+
+@Test
+func fsOsCreateNewAndErrors() {
+    withOsTestDir("finch-fs-err-") { osfs, dir in
+        runSuiteCreateNewAndErrors(osfs, dir)
+    }
+}
+
+@Test
+func fsMemMetadataDirsRenameCopy() {
+    let mfs = MemFs.empty()
+    #expect(mfs.createDir("/ops").isOk)
+    runSuiteMetadataDirsRenameCopy(mfs, "/ops")
+}
+
+@Test
+func fsOsMetadataDirsRenameCopy() {
+    withOsTestDir("finch-fs-ops-") { osfs, dir in
+        runSuiteMetadataDirsRenameCopy(osfs, dir)
+    }
+}
+
+@Test
+func fsMemWalkAndGlob() {
+    let mfs = MemFs.empty()
+    #expect(mfs.createDir("/proj").isOk)
+    runSuiteWalkAndGlob(mfs, "/proj")
+}
+
+@Test
+func fsOsWalkAndGlob() {
+    withOsTestDir("finch-fs-walk-") { osfs, dir in
+        runSuiteWalkAndGlob(osfs, dir)
+    }
+}
+
+@Test
+func fsMemConcurrentGreenThreads() {
+    let mfs = MemFs.empty()
+    #expect(mfs.createDir("/par").isOk)
+    runSuiteConcurrentAccess(mfs, "/par")
+}
+
+@Test
+func fsOsConcurrentGreenThreads() {
+    withOsTestDir("finch-fs-par-") { osfs, dir in
+        runSuiteConcurrentAccess(osfs, dir)
+    }
+}

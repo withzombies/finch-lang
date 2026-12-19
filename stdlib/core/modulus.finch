@@ -1,0 +1,75 @@
+// Create a `Modulus` once and reuse it for counters or clock arithmetic. Every result
+// lies between zero and the modulus, excluding the upper bound.
+
+/// A positive modulus. All results lie in the half-open interval from zero
+/// to the modulus. Arithmetic is intended for ordinary clocks and counters.
+pub struct Modulus {
+    let value: Int
+}
+
+impl Modulus {
+    /// Accept a positive modulus. Return `nil` for zero or a negative value.
+    pub static func of(_ value: Int) -> Modulus? {
+        if value <= 0 { return nil }
+        return .some(Modulus(value: value))
+    }
+
+    /// Wrap `x` into the range from zero up to the modulus. For a 24-hour clock, −1
+    /// becomes 23.
+    pub func reduce(_ x: Int) -> Int {
+        let r = x % self.value
+        if r < 0 { return r + self.value }
+        return r
+    }
+
+    /// Add two integers modulo this value without overflowing the intermediate sum.
+    pub func add(_ a: Int, _ b: Int) -> Int {
+        self.addResidues(self.reduce(a), self.reduce(b))
+    }
+
+    /// Subtract and wrap the result into the same nonnegative range.
+    pub func subtract(_ a: Int, _ b: Int) -> Int {
+        let x = self.reduce(a)
+        let y = self.reduce(b)
+        if x >= y { return x - y }
+        return self.value - (y - x)
+    }
+
+    /// Multiply modulo this value without forming the full product.
+    pub func multiply(_ a: Int, _ b: Int) -> Int {
+        self.multiplyResidues(self.reduce(a), self.reduce(b))
+    }
+
+    /// Raise `base` to a nonnegative integer power, reducing intermediate products as
+    /// it goes.
+    pub func pow(_ base: Int, exponent: UInt) -> Int {
+        var n = exponent
+        var x = self.reduce(base)
+        var result = self.reduce(1)
+        while n > 0 {
+            if n % 2 == 1 { result = self.multiplyResidues(result, x) }
+            n = n / 2
+            if n > 0 { x = self.multiplyResidues(x, x) }
+        }
+        return result
+    }
+
+    // Both inputs are reduced. Subtract the distance to wrap before adding.
+    func addResidues(_ a: Int, _ b: Int) -> Int {
+        let gap = self.value - b
+        if a >= gap { return a - gap }
+        return a + b
+    }
+
+    func multiplyResidues(_ a: Int, _ b: Int) -> Int {
+        var x = a
+        var y = b
+        var result = 0
+        while y > 0 {
+            if y % 2 == 1 { result = self.addResidues(result, x) }
+            y = y / 2
+            if y > 0 { x = self.addResidues(x, x) }
+        }
+        return result
+    }
+}

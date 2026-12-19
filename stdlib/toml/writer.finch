@@ -1,0 +1,184 @@
+// Emit plain entries before nested sections. A table header changes the scope of
+// every following key.
+
+func formatTomlString(_ value: String) -> String {
+    let bytes = value.utf8.toArray()
+    var parts: [String] = ["\""]
+    var chunkStart = 0
+    var i = 0
+    while i < bytes.count {
+        let b = Int(bytes[i])
+        var esc: String? = nil
+        if b == 92 {
+            esc = .some("\\\\")
+        } else if b == 34 {
+            esc = .some("\\\"")
+        } else if b == 8 {
+            esc = .some("\\b")
+        } else if b == 9 {
+            esc = .some("\\t")
+        } else if b == 10 {
+            esc = .some("\\n")
+        } else if b == 12 {
+            esc = .some("\\f")
+        } else if b == 13 {
+            esc = .some("\\r")
+        } else if (b >= 0 && b <= 31) || b == 127 {
+            esc = .some(f"\\u{b:04X}")
+        }
+        if let replacement = esc {
+            if i > chunkStart {
+                if let chunk = value.slice(utf8: chunkStart..<i) {
+                    parts = parts.appending(chunk)
+                }
+            }
+            parts = parts.appending(replacement)
+            chunkStart = i + 1
+        }
+        i += 1
+    }
+    if chunkStart < bytes.count {
+        if let tail = value.slice(utf8: chunkStart..<bytes.count) {
+            parts = parts.appending(tail)
+        }
+    }
+    parts = parts.appending("\"")
+    return parts.join("")
+}
+
+func formatTomlKey(_ key: String) -> String {
+    if isBareKeyString(key) {
+        return key
+    }
+    return formatTomlString(key)
+}
+
+func formatTomlFloat(_ f: Float64) -> String {
+    let text = "\(f)"
+    if text.contains(".") || text.contains("e") || text.contains("E") || text.contains("inf") || text.contains("nan") {
+        return text
+    }
+    return text + ".0"
+}
+
+func formatInlineArray(_ items: [TomlValue]) -> String {
+    var parts: [String] = []
+    for item in items {
+        parts = parts.appending(formatInlineValue(item))
+    }
+    return "[" + parts.join(", ") + "]"
+}
+
+func formatInlineTable(_ entries: [(String, TomlValue)]) -> String {
+    var parts: [String] = []
+    for entry in entries {
+        parts = parts.appending(formatTomlKey(entry.0) + " = " + formatInlineValue(entry.1))
+    }
+    return "{ " + parts.join(", ") + " }"
+}
+
+func formatInlineValue(_ value: TomlValue) -> String {
+    return match value {
+        case let .string(s) => formatTomlString(s)
+        case let .integer(n) => "\(n)"
+        case let .float(f) => formatTomlFloat(f)
+        case let .boolean(b) => if b { "true" } else { "false" }
+        case let .datetime(dt) => dt
+        case let .array(items) => formatInlineArray(items)
+        case let .table(entries) => formatInlineTable(entries)
+    }
+}
+
+func allItemsAreTables(_ items: [TomlValue]) -> Bool {
+    if items.isEmpty { return false }
+    return ranges.all(items) { item in
+        match item {
+            case .table(_) => true
+            case _ => false
+        }
+    }
+}
+
+func isArrayOfTables(_ value: TomlValue) -> Bool {
+    return match value {
+        case let .array(items) => allItemsAreTables(items)
+        case _ => false
+    }
+}
+
+func isSectionEntry(_ value: TomlValue) -> Bool {
+    return match value {
+        case .table(_) => true
+        case _ => isArrayOfTables(value)
+    }
+}
+
+func emitTableSection(
+    _ entries: [(String, TomlValue)],
+    _ path: [String],
+    _ emitOwnHeader: Bool,
+    _ isArrayElemHeader: Bool,
+    _ lines: [String]
+) -> [String] {
+    var out = lines
+    var scalarCount = 0
+    var sectionCount = 0
+
+    for entry in entries {
+        if isSectionEntry(entry.1) {
+            sectionCount += 1
+        } else {
+            scalarCount += 1
+        }
+    }
+
+    let shouldPrintHeader = emitOwnHeader && (isArrayElemHeader || scalarCount > 0 || sectionCount == 0)
+    if shouldPrintHeader && !path.isEmpty {
+        if !out.isEmpty {
+            out = out.appending("")
+        }
+        if isArrayElemHeader {
+            out = out.appending("[[" + joinKeyPath(path) + "]]")
+        } else {
+            out = out.appending("[" + joinKeyPath(path) + "]")
+        }
+    }
+
+    for entry in entries {
+        if !isSectionEntry(entry.1) {
+            out = out.appending(formatTomlKey(entry.0) + " = " + formatInlineValue(entry.1))
+        }
+    }
+
+    for entry in entries {
+        if isSectionEntry(entry.1) {
+            let childPath = path.appending(entry.0)
+            match entry.1 {
+                case let .table(subEntries) => {
+                    out = emitTableSection(subEntries, childPath, true, false, out)
+                }
+                case let .array(items) => {
+                    for item in items {
+                        match item {
+                            case let .table(elemEntries) => {
+                                out = emitTableSection(elemEntries, childPath, true, true, out)
+                            }
+                            case _ => {}
+                        }
+                    }
+                }
+                case _ => {}
+            }
+        }
+    }
+
+    return out
+}
+
+func stringifyTableEntries(_ entries: [(String, TomlValue)]) -> Result<String, TomlError> {
+    let lines = emitTableSection(entries, [], false, false, [])
+    if lines.isEmpty {
+        return .ok("")
+    }
+    return .ok(lines.join("\n") + "\n")
+}

@@ -1,0 +1,270 @@
+// A dialer selects a TCP or memory endpoint and opens each proxy hop in order. The
+// Redis handshake runs over the resulting stream.
+
+/// One proxy hop of a `RedisDialer`, in the order the client reaches them.
+pub enum ProxyHop: Equatable, Debug {
+    /// RFC 1928 SOCKS5 proxy (no authentication), by `host:port`.
+    case socks5(String)
+    /// HTTP/1.1 `CONNECT` proxy, by `host:port`.
+    case httpConnect(String)
+}
+
+/// Data-only (and therefore `Send`) description of how to reach a Redis server:
+/// directly over TCP or an in-memory hub, optionally through chained proxies.
+pub struct RedisDialer {
+    let base: DialBase
+    let hops: [ProxyHop]
+}
+
+impl RedisDialer {
+    /// Direct TCP connections.
+    pub static func tcp() -> RedisDialer {
+        let none: [ProxyHop] = []
+        return RedisDialer(base: .tcp, hops: none)
+    }
+
+    /// Connections through an in-memory hub.
+    pub static func memory(_ hub: MemoryHub) -> RedisDialer {
+        let none: [ProxyHop] = []
+        return RedisDialer(base: .memory(hub), hops: none)
+    }
+
+    /// Reaches `proxyAddr` with `inner`, then asks it (SOCKS5 CONNECT) for the target.
+    pub static func socks5(proxyAddr: String, inner: RedisDialer) -> RedisDialer {
+        RedisDialer(base: inner.base, hops: inner.hops.appending(.socks5(proxyAddr)))
+    }
+
+    /// Reaches `proxyAddr` with `inner`, then tunnels with HTTP `CONNECT`.
+    pub static func httpConnect(proxyAddr: String, inner: RedisDialer) -> RedisDialer {
+        RedisDialer(base: inner.base, hops: inner.hops.appending(.httpConnect(proxyAddr)))
+    }
+
+    /// Proxy hops in contact order.
+    pub func proxyHops() -> [ProxyHop] {
+        self.hops
+    }
+
+    /// Opens a stream to `address`, negotiating every proxy hop.
+    pub func dial(_ address: String) -> Result<RedisStream, RedisError> {
+        if self.hops.isEmpty {
+            return self.dialBase(address)
+        }
+        let stream = self.dialBase(proxyAddress(self.hops[0]))?
+        var i = 0
+        while i < self.hops.count {
+            let next = if i + 1 < self.hops.count {
+                proxyAddress(self.hops[i + 1])
+            } else {
+                address
+            }
+            let step = match self.hops[i] {
+                case .socks5(_) => socks5Connect(stream, next)
+                case .httpConnect(_) => httpConnectTunnel(stream, next)
+            }
+            match step {
+                case let .err(e) => {
+                    stream.close()
+                    return .err(e)
+                }
+                case .ok(_) => {}
+            }
+            i += 1
+        }
+        return .ok(stream)
+    }
+
+    func dialBase(_ address: String) -> Result<RedisStream, RedisError> {
+        return match self.base {
+            case .tcp => match io.Socket.connect(address) {
+                case let .ok(socket) => .ok(RedisStream.overSocket(socket))
+                case let .err(e) => .err(.connection("connect " + address + ": " + ioToRedis(e).description()))
+            }
+            case let .memory(hub) => hub.connect(address)
+        }
+    }
+}
+
+/// Splits `host:port` (or `[v6]:port`) into its parts.
+pub func splitHostPort(_ address: String) -> Result<(String, Int), RedisError> {
+    io.splitHostPort(address).mapError { _ in RedisError.connection("invalid endpoint '\(address)'") }
+}
+
+/// Builds an RFC 1928 CONNECT request for an IPv4 literal, IPv6 literal or domain name.
+pub func socks5ConnectRequest(_ target: String) -> Result<[UInt8], RedisError> {
+    let hp = splitHostPort(target)?
+    return io.socks5ConnectRequest(host: hp.0, port: hp.1).mapError { _ in
+        RedisError.connection("invalid SOCKS5 endpoint '\(target)'")
+    }
+}
+
+/// An in-memory "network" for tests: `RedisDialer.memory(hub)` connects to it and a
+/// server green thread calls `accept()`.
+pub class MemoryHub {
+    let pending: Mutex<[PendingDial]>
+    let dialed: Mutex<[String]>
+    let closed: Atomic<Int>
+}
+
+impl MemoryHub {
+    /// Creates an open hub with no pending connections.
+    pub static func create() -> MemoryHub {
+        let none: [PendingDial] = []
+        let names: [String] = []
+        return MemoryHub(pending: Mutex(none), dialed: Mutex(names), closed: Atomic(0))
+    }
+
+    /// Opens a client stream to `address`, queueing the server end for `accept()`.
+    pub func connect(_ address: String) -> Result<RedisStream, RedisError> {
+        let pair = memoryTransportPair()
+        let server = PendingDial(address: address, transport: pair.1)
+        let accepted = self.pending.withLock { items in
+            if self.closed.read() > 0 {
+                return (items, false)
+            }
+            return (items.appending(server), true)
+        }
+        if !accepted {
+            return .err(.connection("memory hub is closed"))
+        }
+        _ = self.dialed.update { items in items.appending(address) }
+        let client: any RedisTransport & Send = pair.0
+        return .ok(RedisStream.wrap(client))
+    }
+
+    /// Waits for the next client connection; fails with `.closed` once the hub is closed.
+    pub func accept() -> Result<RedisStream, RedisError> {
+        while true {
+            let closed = self.closed.read() > 0
+            let next: PendingDial? = self.pending.withLock { items in
+                if items.isEmpty {
+                    let none: PendingDial? = nil
+                    return (items, none)
+                }
+                return (items.removingFirst(), items.first)
+            }
+            if let dial = next {
+                let server: any RedisTransport & Send = dial.transport
+                return .ok(RedisStream.wrap(server))
+            }
+            if closed {
+                return .err(.closed)
+            }
+            tasks.yieldNow()
+        }
+        return .err(.closed)
+    }
+
+    /// Every address passed to `connect`, in order.
+    pub func dialedAddresses() -> [String] {
+        self.dialed.read()
+    }
+
+    /// Stops accepting; parked `accept()` calls return `.closed`.
+    pub func close() {
+        _ = self.closed.add(1)
+    }
+}
+
+// Private helpers
+
+enum DialBase {
+    case tcp
+    case memory(MemoryHub)
+}
+
+func proxyAddress(_ hop: ProxyHop) -> String {
+    return match hop {
+        case let .socks5(a) => a
+        case let .httpConnect(a) => a
+    }
+}
+
+func socksReplyText(_ code: Int) -> String {
+    if code == 1 {
+        return "general SOCKS server failure"
+    }
+    if code == 2 {
+        return "connection not allowed by ruleset"
+    }
+    if code == 3 {
+        return "network unreachable"
+    }
+    if code == 4 {
+        return "host unreachable"
+    }
+    if code == 5 {
+        return "connection refused"
+    }
+    if code == 6 {
+        return "TTL expired"
+    }
+    if code == 7 {
+        return "command not supported"
+    }
+    if code == 8 {
+        return "address type not supported"
+    }
+    return "reply code \(code)"
+}
+
+func socks5Connect(_ stream: RedisStream, _ target: String) -> Result<Void, RedisError> {
+    let request = socks5ConnectRequest(target)?
+    stream.writeAll([5, 1, 0])?
+    let choice = stream.readExact(2)?
+    if Int(choice[0]) != 5 {
+        return .err(.protocolError("socks5: proxy answered with version \(Int(choice[0]))"))
+    }
+    if Int(choice[1]) == 255 {
+        return .err(.connection("socks5: proxy rejected the no-authentication method"))
+    }
+    if Int(choice[1]) != 0 {
+        return .err(.connection("socks5: proxy selected unsupported method \(Int(choice[1]))"))
+    }
+    stream.writeAll(request)?
+    let head = stream.readExact(4)?
+    if Int(head[0]) != 5 {
+        return .err(.protocolError("socks5: malformed CONNECT reply"))
+    }
+    let rep = Int(head[1])
+    if rep != 0 {
+        return .err(.connection("socks5: CONNECT " + target + " failed: " + socksReplyText(rep)))
+    }
+    let atyp = Int(head[3])
+    if atyp == 1 {
+        _ = stream.readExact(6)?
+    } else if atyp == 4 {
+        _ = stream.readExact(18)?
+    } else if atyp == 3 {
+        let len = stream.readExact(1)?
+        _ = stream.readExact(Int(len[0]) + 2)?
+    } else {
+        return .err(.protocolError("socks5: unknown bound address type \(atyp)"))
+    }
+    return .ok(())
+}
+
+func httpConnectTunnel(_ stream: RedisStream, _ target: String) -> Result<Void, RedisError> {
+    let _ = splitHostPort(target)?
+    let request = "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n"
+    stream.writeAll(request.utf8.toArray())?
+    let head = stream.readUntil([13, 10, 13, 10], limit: 16384)?
+    guard let text = String.fromUtf8(head) else {
+        return .err(.protocolError("http proxy: response head is not UTF-8"))
+    }
+    let lines = text.split(separator: "\r\n")
+    let statusLine = if lines.isEmpty { "" } else { lines[0] }
+    let parts = statusLine.split(separator: " ")
+    if parts.count < 2 || !parts[0].hasPrefix("HTTP/1.") {
+        return .err(.protocolError("http proxy: malformed status line: " + statusLine))
+    }
+    let code = parts[1]
+    if code.utf8.count != 3 || !code.hasPrefix("2") {
+        return .err(.connection("http proxy: CONNECT " + target + " failed: " + statusLine))
+    }
+    return .ok(())
+}
+
+struct PendingDial {
+    let address: String
+    let transport: MemoryTransport
+}

@@ -1,0 +1,230 @@
+// Exercise HTTP CONNECT and chained proxies with a local Redis server.
+
+@Test
+func testHttpConnectProxiedRedisPoolLoopbackTcp() {
+    guard case let .ok(redisListener) = io.Listener.bind("127.0.0.1:0") else {
+        #expect(false)
+        return
+    }
+    let redisAddr = "127.0.0.1:\(redisListener.localPort())"
+
+    guard case let .ok(proxyListener) = io.Listener.bind("127.0.0.1:0") else {
+        redisListener.close()
+        #expect(false)
+        return
+    }
+    let proxyAddr = "127.0.0.1:\(proxyListener.localPort())"
+    let engine = KvEngine.create()
+    let emptyTargets: [String] = []
+    let seenTargets = Mutex(emptyTargets)
+
+    withScope { scope in
+        scope.spawn {
+            runTcpRedisAcceptLoop(redisListener, engine, nil)
+        }
+        scope.spawn {
+            withScope { proxyScope in
+                while true {
+                    match proxyListener.accept() {
+                        case let .ok(sock) => {
+                            proxyScope.spawn {
+                                serveHttpConnectSession(
+                                    RedisStream.overSocket(sock),
+                                    RedisDialer.tcp(),
+                                    seenTargets,
+                                    "HTTP/1.1 200 Connection Established"
+                                )
+                            }
+                        }
+                        case .err(_) => {
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        scoped {
+            let dialer = RedisDialer.httpConnect(proxyAddr: proxyAddr, inner: RedisDialer.tcp())
+            let pool = RedisPool.create(redisAddr, options: RedisOptions(), dialer: dialer, maxConnections: 2)
+            #expect(pool.ping() == .ok("PONG"))
+            #expect(pool.set("via", value: "http-connect").isOk)
+            #expect(pool.get("via") == .ok(.some("http-connect")))
+            #expect(seenTargets.read() == [redisAddr])
+            pool.close()
+        } onExit: {
+            proxyListener.close()
+            redisListener.close()
+        }
+    }
+
+    // Verify HTTP 403 refusal surfaces cleanly as .err(.connection(_)).
+    let denyHub = MemoryHub.create()
+    let denyTargets = Mutex(emptyTargets)
+    withScope { scope in
+        scope.spawn {
+            match denyHub.accept() {
+                case let .ok(client) => {
+                    serveHttpConnectSession(client, RedisDialer.memory(denyHub), denyTargets, "HTTP/1.1 403 Forbidden")
+                }
+                case .err(_) => {}
+            }
+        }
+        scoped {
+            let dialer = RedisDialer.httpConnect(proxyAddr: "corp-proxy:3128", inner: RedisDialer.memory(denyHub))
+            let denied = dialer.dial("redis.prod:6379")
+            let isForbidden = match denied {
+                case let .err(.connection(m)) => m.contains("403")
+                case _ => false
+            }
+            #expect(isForbidden)
+        } onExit: {
+            denyHub.close()
+        }
+    }
+}
+
+@Test
+func testChainedProxyDialerHttpConnectThenSocks5() {
+    let httpHub = MemoryHub.create()
+    let socksHub = MemoryHub.create()
+    let redisHub = MemoryHub.create()
+    let engine = KvEngine.create()
+    let emptyTargets: [String] = []
+    let httpTargets = Mutex(emptyTargets)
+    let socksTargets = Mutex(emptyTargets)
+
+    withScope { scope in
+        scope.spawn {
+            runHubRedisAcceptLoop(redisHub, engine, nil)
+        }
+        scope.spawn {
+            withScope { sScope in
+                while true {
+                    match socksHub.accept() {
+                        case let .ok(client) => {
+                            sScope.spawn {
+                                serveSocks5Session(client, RedisDialer.memory(redisHub), socksTargets, false)
+                            }
+                        }
+                        case .err(_) => {
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        scope.spawn {
+            withScope { hScope in
+                while true {
+                    match httpHub.accept() {
+                        case let .ok(client) => {
+                            hScope.spawn {
+                                serveHttpConnectSession(
+                                    client,
+                                    RedisDialer.memory(socksHub),
+                                    httpTargets,
+                                    "HTTP/1.1 200 Connection Established"
+                                )
+                            }
+                        }
+                        case .err(_) => {
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        scoped {
+            let hop1 = RedisDialer.httpConnect(proxyAddr: "edge-http:8080", inner: RedisDialer.memory(httpHub))
+            let chained = RedisDialer.socks5(proxyAddr: "bastion-socks:1080", inner: hop1)
+            #expect(chained.proxyHops() == [.httpConnect("edge-http:8080"), .socks5("bastion-socks:1080")])
+
+            let pool = RedisPool.create("cache.internal:6379", options: RedisOptions(), dialer: chained, maxConnections: 1)
+            #expect(pool.set("chain", value: "double-hop").isOk)
+            #expect(pool.get("chain") == .ok(.some("double-hop")))
+            #expect(httpTargets.read() == ["bastion-socks:1080"])
+            #expect(socksTargets.read() == ["cache.internal:6379"])
+            pool.close()
+        } onExit: {
+            httpHub.close()
+            socksHub.close()
+            redisHub.close()
+        }
+    }
+}
+
+@Test
+func testMemoryHubDialerAndPool() {
+    let hub = MemoryHub.create()
+    let engine = KvEngine.create()
+    withScope { scope in
+        scope.spawn {
+            runHubRedisAcceptLoop(hub, engine, nil)
+        }
+        scoped {
+            let pool = RedisPool.create("inmem:6379", options: RedisOptions(), dialer: RedisDialer.memory(hub), maxConnections: 2)
+            #expect(pool.set("a", value: "1").isOk)
+            #expect(pool.set("b", value: "2").isOk)
+            #expect(pool.get("a") == .ok(.some("1")))
+            #expect(pool.get("b") == .ok(.some("2")))
+            #expect(pool.openedCount() == 1)
+            #expect(hub.dialedAddresses() == ["inmem:6379"])
+            pool.close()
+        } onExit: {
+            hub.close()
+        }
+    }
+}
+
+@Test
+func testStreamReadUntilAndChunkedSession() {
+    let pair = memoryStreamPair()
+    let w = pair.0
+    let r = pair.1
+    #expect(w.writeAll("HEAD\r\n\r\nTAIL".utf8.toArray()).isOk)
+    match r.readUntil([13, 10, 13, 10], limit: 32) {
+        case let .ok(head) => #expect(utf8String(head) == .some("HEAD\r\n\r\n"))
+        case .err(_) => #expect(false)
+    }
+    match r.readExact(4) {
+        case let .ok(tail) => #expect(utf8String(tail) == .some("TAIL"))
+        case .err(_) => #expect(false)
+    }
+    #expect(w.writeAll("0123456789ABCDEF".utf8.toArray()).isOk)
+    let overflow = r.readUntil([13, 10], limit: 8)
+    let isProtoErr = match overflow {
+        case .err(.protocolError(_)) => true
+        case _ => false
+    }
+    #expect(isProtoErr)
+    w.close()
+    r.close()
+
+    // Full HELLO 3 + HSET + HGETALL session over a 2-byte chunked transport.
+    let engine = KvEngine.create()
+    let tp = memoryTransportPair()
+    let clientChunked: any RedisTransport & Send = ChunkedMemoryTransport(inner: tp.0, chunkSize: 2)
+    let serverChunked: any RedisTransport & Send = ChunkedMemoryTransport(inner: tp.1, chunkSize: 2)
+    let clientStream = RedisStream.wrap(clientChunked)
+    let serverStream = RedisStream.wrap(serverChunked)
+    withScope { scope in
+        scope.spawn {
+            serveRedisSession(serverStream, engine: engine, password: nil)
+        }
+        match RedisConn.open(clientStream, options: RedisOptions.resp3()) {
+            case let .ok(conn) => {
+                #expect(conn.hset("profile", field: "city", value: "Zürich") == .ok(true))
+                #expect(conn.hget("profile", field: "city") == .ok(.some("Zürich")))
+                match conn.hgetall("profile") {
+                    case let .ok(fields) => {
+                        #expect(fields.count == 1)
+                        #expect(fields["city"] == .some("Zürich"))
+                    }
+                    case .err(_) => #expect(false)
+                }
+                conn.close()
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+}

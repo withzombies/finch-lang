@@ -1,0 +1,210 @@
+// Cursor consumption, lazy transformations and early exits.
+
+@Test
+func iterStreamTakeAndDrop() {
+    let base = streams.chain([10, 20, 30], [40, 50])
+    #expect(streamTake(base, count: 3).toArray() == [10, 20, 30])
+    #expect(streamTake(base, count: 0).toArray().isEmpty)
+    #expect(streamTake(base, count: 99).toArray() == [10, 20, 30, 40, 50])
+
+    #expect(streamDrop(base, count: 2).toArray() == [30, 40, 50])
+    #expect(streamDrop(base, count: 0).toArray() == [10, 20, 30, 40, 50])
+    #expect(streamDrop(base, count: 10).toArray().isEmpty)
+}
+
+@Test
+func iterStreamMapFilterPipeline() {
+    let base = streams.chain([1, 2, 3, 4], [5, 6])
+    let evens = streamFilter(base) { n in n % 2 == 0 }
+    let squared = streamMap(evens) { n in n * n }
+    #expect(squared.toArray() == [4, 16, 36])
+}
+
+@Test
+func iterStreamEnumerateAndChunked() {
+    let base = streams.chain(["x", "y"], ["z"])
+    let indexed = streamEnumerate(base).toArray()
+    #expect(indexed.count == 3)
+    #expect(indexed[0].0 == 0 && indexed[0].1 == "x")
+    #expect(indexed[2].0 == 2 && indexed[2].1 == "z")
+
+    let nums = streams.chain([1, 2, 3], [4, 5])
+    let batched = streamChunked(nums, size: 2).toArray()
+    #expect(batched.count == 3)
+    #expect(batched[0] == [1, 2])
+    #expect(batched[1] == [3, 4])
+    #expect(batched[2] == [5])
+    #expect(streamChunked(nums, size: 0).toArray().isEmpty)
+}
+
+@Test
+func iterStreamUnfoldFibonacciAndCountdown() {
+    let fibStep: ((Int, Int, Int)) -> (Int, (Int, Int, Int))? = { state in
+        if state.2 <= 0 {
+            return nil
+        }
+        return .some((state.0, (state.1, state.0 + state.1, state.2 - 1)))
+    }
+    let fib = unfold(initial: (0, 1, 7), next: fibStep).toArray()
+    #expect(fib == [0, 1, 1, 2, 3, 5, 8])
+
+    let emptyStep: (Int) -> (Int, Int)? = { _ in nil }
+    let empty = unfold(initial: 0, next: emptyStep).toArray()
+    #expect(empty.isEmpty)
+}
+
+@Test
+func iterLazyStepSourceEarlyTerminationPullsExactCount() {
+    let counter = EvalCounter(pulls: 0)
+    // Unbounded generator: would loop forever if evaluated eagerly!
+    let nextStep: (Int) -> (Int, Int)? = { n in
+        counter.pulls += 1
+        return .some((n * 10, n + 1))
+    }
+    let infinite = pullUnfold(initial: 1, next: nextStep)
+    let taken = pullTake(infinite, count: 4)
+    let results = collectSteps(taken)
+    #expect(results == [10, 20, 30, 40])
+    // Must pull strictly 4 items — zero lookahead or extra evaluations!
+    #expect(counter.pulls == 4)
+}
+
+@Test
+func iterLazyPullPipelineComposeDropFilterMapEnumerateChunked() {
+    let counter = EvalCounter(pulls: 0)
+    let nextNat: (Int) -> (Int, Int)? = { n in
+        counter.pulls += 1
+        return .some((n, n + 1))
+    }
+    let gen = pullUnfold(initial: 1, next: nextNat)
+    // Stream: 1, 2, 3, ... -> drop 2 => 3, 4, 5, ... -> evens => 4, 6, 8, 10, ...
+    // -> * 10 => 40, 60, 80, 100 -> enumerate from 1 -> chunked(2) -> take 2 chunks
+    let pipeline = pullTake(
+        pullChunked(
+            pullEnumerate(
+                pullMap(
+                    pullFilter(
+                        pullDrop(gen, count: 2),
+                        { n in n % 2 == 0 }
+                    ),
+                    { n in n * 10 }
+                ),
+                start: 1
+            ),
+            size: 2
+        ),
+        count: 2
+    )
+    let batches = collectSteps(pipeline)
+    #expect(batches.count == 2)
+    #expect(batches[0].count == 2 && batches[0][0].0 == 1 && batches[0][0].1 == 40)
+    #expect(batches[0][1].0 == 2 && batches[0][1].1 == 60)
+    #expect(batches[1].count == 2 && batches[1][0].0 == 3 && batches[1][0].1 == 80)
+    #expect(batches[1][1].0 == 4 && batches[1][1].1 == 100)
+    // Only integers 1..=10 were ever generated (10 pulls total)!
+    #expect(counter.pulls == 10)
+}
+
+@Test
+func iterLazyIterableForLoopBreakStopsPullingImmediately() {
+    let counter = EvalCounter(pulls: 0)
+    let nextSq: (Int) -> (Int, Int)? = { n in
+        counter.pulls += 1
+        return .some((n * n, n + 1))
+    }
+    let seq = lazyIterable {
+        pullUnfold(initial: 1, next: nextSq)
+    }
+    var collected: [Int] = []
+    for sq in seq {
+        collected = collected.appending(sq)
+        if sq >= 25 {
+            break
+        }
+    }
+    #expect(collected == [1, 4, 9, 16, 25])
+    #expect(counter.pulls == 5)
+}
+
+@Test
+func iterTakeStepsAndPullFromArray() {
+    let src = pullFromArray(["a", "b", "c", "d", "e"])
+    let firstTwo = takeSteps(src, count: 2)
+    let nextTwo = takeSteps(src, count: 2)
+    let rest = collectSteps(src)
+    #expect(firstTwo == ["a", "b"])
+    #expect(nextTwo == ["c", "d"])
+    #expect(rest == ["e"])
+    #expect(takeSteps(src, count: 5).isEmpty)
+}
+
+@Test
+func iterStringMinByKeyMaxByKeyAndMinMax() {
+    let words = ["pear", "fig", "apple", "banana"]
+    let shortest = minByKey(words, key: { w in w.count })
+    let longest = maxByKey(words, key: { w in w.count })
+    #expect(shortest == .some("fig"))
+    #expect(longest == .some("banana"))
+
+    let lexBounds = minMax(words)
+    #expect(lexBounds.isSome)
+    if let b = lexBounds {
+        #expect(b.0 == "apple" && b.1 == "pear")
+    }
+}
+
+@Test
+func iterStreamTakeOnMergedBufferedStreams() {
+    let left = [1, 2, 3, 4].buffer(capacity: 2)
+    let right = [10, 20, 30, 40].buffer(capacity: 2)
+    let taken = streamTake(streams.merge(left, right), count: 3).toArray()
+    #expect(taken.count == 3)
+}
+
+@Test
+func iterCombinationsAndPermutationsEmptyAndSingleton() {
+    let empty: [Int] = []
+    #expect(combinations(empty, k: 0).count == 1)
+    #expect(combinations(empty, k: 1).isEmpty)
+    #expect(permutations(empty, k: 0).count == 1)
+    #expect(permutations(empty, k: 1).isEmpty)
+
+    #expect(combinations([7], k: 1) == [[7]])
+    #expect(permutations([7], k: 1) == [[7]])
+}
+
+@Test
+func nestedOptionalAndTerminalNilAreDistinct() {
+    let counter = EvalCounter(pulls: 0)
+    let next: () -> Int?? = {
+        counter.pulls += 1
+        if counter.pulls == 1 { return .some(nil) }
+        if counter.pulls == 2 { return .some(.some(2)) }
+        precondition(counter.pulls == 3)
+        return nil
+    }
+    let source = pull(next)
+    let saved = source.iter()
+    #expect(saved.next() == .some(nil))
+    #expect(source.nextStep() == .some(.some(2)))
+    #expect(saved.next() == nil)
+    #expect(source.next() == nil)
+    #expect(counter.pulls == 3)
+}
+
+@Test
+func streamPullLimitDoesNotReadAhead() {
+    let counter = EvalCounter(pulls: 0)
+    let next: (Int) -> (Int, Int)? = { n in
+        counter.pulls += 1
+        precondition(counter.pulls <= 5)
+        return .some((n, n + 1))
+    }
+    let source = unfold(initial: 0, next: next)
+    let result = streamTake(streamDrop(source, count: 2), count: 3)
+    #expect(counter.pulls == 0)
+    #expect(streamTake(result, count: 0).toArray().isEmpty)
+    #expect(counter.pulls == 0)
+    #expect(result.toArray() == [2, 3, 4])
+    #expect(counter.pulls == 5)
+}

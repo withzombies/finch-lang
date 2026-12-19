@@ -1,0 +1,480 @@
+// Examples of file changes, multiple polls, overflow and cleanup on exit.
+
+func hasEventKind(_ events: [WatchEvent], _ kind: WatchEventKind) -> Bool {
+    var i = 0
+    while i < events.count {
+        if events[i].kind == kind {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+func hasEventMatching(_ events: [WatchEvent], kind: WatchEventKind, pathSuffix: String) -> Bool {
+    var i = 0
+    while i < events.count {
+        let ev = events[i]
+        if ev.kind == kind && ev.path.hasSuffix(pathSuffix) {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+// Generic hot-reloader helper demonstrating `<W: FileWatcher>` testability
+func countChangedEvents<W: FileWatcher>(_ watcher: W, polls: Int) -> Int {
+    var total = 0
+    for batch in eventStream(watcher, pollIntervalMs: 10, maxPolls: polls) {
+        total += batch.count
+    }
+    return total
+}
+
+@Test
+func watchEventKindAndWatchEventTraits() {
+    let kinds: [WatchEventKind] = [.created, .modified, .removed, .renamed, .attributes]
+    #expect(kinds[0].description() == "created")
+    #expect(kinds[1].description() == "modified")
+    #expect(kinds[2].description() == "removed")
+    #expect(kinds[3].description() == "renamed")
+    #expect(kinds[4].description() == "attributes")
+    #expect(kinds[0] == .created && kinds[0] != .modified)
+
+    let ev1 = WatchEvent(kind: .modified, path: "/tmp/app.cfg", rawFlags: 2)
+    let ev2 = WatchEvent(kind: .modified, path: "/tmp/app.cfg", rawFlags: 2)
+    let ev3 = WatchEvent(kind: .removed, path: "/tmp/app.cfg", rawFlags: 1)
+    #expect(ev1 == ev2 && ev1 != ev3)
+    #expect(ev1.description().contains("modified"))
+    #expect(ev1.description().contains("/tmp/app.cfg"))
+}
+
+@Test
+func watchKqueueBuilderImmutabilityAndEmptyPoll() {
+    let empty = KqueueWatcher.watch([])
+    #expect(empty.paths().isEmpty)
+    match empty.poll(timeoutMs: 10) {
+        case let .ok(events) => #expect(events.isEmpty)
+        case .err(_) => #expect(false)
+    }
+
+    let w1 = KqueueWatcher.single("/tmp/a")
+    let w2 = w1.withPath("/tmp/b")
+    #expect(w1.paths().count == 1)
+    #expect(w2.paths().count == 2)
+    #expect(w2.paths()[0] == "/tmp/a" && w2.paths()[1] == "/tmp/b")
+}
+
+@Test
+func watchKqueueMissingPathReturnsNotFoundError() {
+    let w = KqueueWatcher.single("/nonexistent_finch_watch_target_xyz_999")
+    let isNotFound = match w.poll(timeoutMs: 10) {
+        case .err(.notFound(_)) => true
+        case _ => false
+    }
+    #expect(isNotFound)
+}
+
+@Test
+func watchKqueueUntouchedDirTimesOutCleanly() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-idle-", body: { dir in
+        let watcher = KqueueWatcher.watch([dir.path()])
+        let events = watcher.poll(timeoutMs: 25)?
+        #expect(events.isEmpty)
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+// Registration must finish before the writer starts, even when the
+// scheduler runs the child before the parent reaches poll.
+func observeChange(
+    _ watcher: KqueueWatcher,
+    change: () -> Result<Void, fs.FsError>
+) -> Result<[WatchEvent], fs.FsError> {
+    withSubscription(watcher.paths()) { subscription in
+        par let changed = change()
+        let events = subscription.poll(timeoutMs: 2000)
+        let _ = changed?
+        return events
+    }
+}
+
+@Test
+func watchKqueueParLetDetectsFileCreationInDirectory() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-create-", body: { dir in
+        let watcher = KqueueWatcher.watch([dir.path()])
+        let target = dir.childPath("hello.txt")
+
+        let events = observeChange(watcher) { fs.writeString(target, "created!") }?
+        #expect(!events.isEmpty)
+        #expect(hasEventMatching(events, kind: .created, pathSuffix: "hello.txt"))
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+@Test
+func watchKqueueParLetDetectsFileModification() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-mod-", body: { dir in
+        let target = dir.childPath("config.toml")
+        fs.writeString(target, "v = 1\n")?
+
+        let watcher = KqueueWatcher.watch([dir.path()])
+        let events = observeChange(watcher) { fs.append(target, "v = 2\n") }?
+        #expect(!events.isEmpty)
+        #expect(hasEventMatching(events, kind: .modified, pathSuffix: "config.toml"))
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+@Test
+func watchKqueueParLetDetectsFileRemovalInDirectory() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-rm-", body: { dir in
+        let target = dir.childPath("ephemeral.txt")
+        fs.writeString(target, "bye")?
+
+        let watcher = KqueueWatcher.watch([dir.path()])
+        let events = observeChange(watcher) { fs.removeFile(target) }?
+        #expect(!events.isEmpty)
+        #expect(hasEventMatching(events, kind: .removed, pathSuffix: "ephemeral.txt"))
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+@Test
+func watchKqueueParLetDetectsFileRename() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-ren-", body: { dir in
+        let oldPath = dir.childPath("before.txt")
+        let newPath = dir.childPath("after.txt")
+        fs.writeString(oldPath, "move me")?
+
+        let watcher = KqueueWatcher.single(oldPath)
+        let events = observeChange(watcher) { fs.rename(from: oldPath, to: newPath) }?
+        #expect(!events.isEmpty)
+        #expect(hasEventKind(events, .renamed))
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+@Test
+func watchKqueueParLetDetectsAttributeChange() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-attr-", body: { dir in
+        let target = dir.childPath("mode.txt")
+        fs.writeString(target, "chmod me")?
+        fs.setPermissions(target, mode: 420)?
+
+        let watcher = KqueueWatcher.single(target)
+        let events = observeChange(watcher) { fs.setPermissions(target, mode: 384) }?
+        #expect(!events.isEmpty)
+        #expect(hasEventKind(events, .attributes))
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+@Test
+func watchOnceHelperStartsFreshAfterAWrite() {
+    let result: Result<Void, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-once-") { dir in
+        let target = dir.childPath("ping.txt")
+        fs.writeString(target, "ping")?
+        return withSubscription([target]) { subscription in
+            fs.append(target, "-pong")?
+            // The existing watch owns the pending change. A one-shot poll
+            // starts at the current state and cannot consume that event.
+            let fresh = watchOnce(target, timeoutMs: 0)?
+            #expect(fresh.isEmpty)
+            let queued = subscription.poll(timeoutMs: 2000)?
+            #expect(hasEventMatching(queued, kind: .modified, pathSuffix: "ping.txt"))
+            fs.removeFile(target)?
+            #expect(watchOnce(target, timeoutMs: 0).isErr)
+            return .ok(())
+        }
+    }
+    #expect(result.isOk)
+}
+
+@Test
+func watchKqueueMultiplePathsWithPath() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-multi-", body: { dir in
+        let f1 = dir.childPath("one.txt")
+        let f2 = dir.childPath("two.txt")
+        fs.writeString(f1, "a")?
+        fs.writeString(f2, "b")?
+
+        let watcher = KqueueWatcher.single(f1).withPath(f2)
+        let events = observeChange(watcher) { fs.append(f2, "-updated-b") }?
+        #expect(hasEventMatching(events, kind: .modified, pathSuffix: "two.txt"))
+        return .ok(true)
+    })
+    #expect(ok.unwrapOr(false))
+}
+
+@Test
+func watchMockWatcherFifoPushPollAndEmpty() {
+    let mock = MockWatcher.empty()
+    #expect(mock.remainingBatches() == 0 && mock.polls() == 0)
+    #expect(mock.poll(timeoutMs: 10).unwrapOr([]).isEmpty)
+    #expect(mock.polls() == 1)
+
+    let e1 = WatchEvent(kind: .created, path: "/a", rawFlags: 1)
+    let e2 = WatchEvent(kind: .modified, path: "/b", rawFlags: 2)
+    mock.push([e1])
+    mock.push([e2])
+    #expect(mock.remainingBatches() == 2)
+
+    let b1 = mock.poll(timeoutMs: 5).unwrapOr([])
+    #expect(b1.count == 1 && b1[0] == e1)
+    let b2 = mock.poll(timeoutMs: 5).unwrapOr([])
+    #expect(b2.count == 1 && b2[0] == e2)
+    let b3 = mock.poll(timeoutMs: 5).unwrapOr([])
+    #expect(b3.isEmpty)
+    #expect(mock.polls() == 4)
+}
+
+@Test
+func watchMockWatcherEventStreamMaxPollsAndFilter() {
+    let evA = WatchEvent(kind: .created, path: "/src/a.finch", rawFlags: 2)
+    let evB = WatchEvent(kind: .modified, path: "/src/b.finch", rawFlags: 2)
+    let evC = WatchEvent(kind: .removed, path: "/src/c.finch", rawFlags: 1)
+    let mock = MockWatcher.fromBatches([
+        [evA],
+        [],
+        [evB, evC]
+    ])
+
+    let nonEmpty = eventStream(mock, pollIntervalMs: 5, maxPolls: 3)
+        .filter { batch in !batch.isEmpty }
+        .toArray()
+    #expect(nonEmpty.count == 2)
+    #expect(nonEmpty[0].count == 1 && nonEmpty[0][0] == evA)
+    #expect(nonEmpty[1].count == 2 && nonEmpty[1][0] == evB && nonEmpty[1][1] == evC)
+    #expect(mock.polls() == 3)
+}
+
+@Test
+func watchMockWatcherEventStreamLazyEarlyBreakAndGenericReloader() {
+    let ev1 = WatchEvent(kind: .modified, path: "/cfg.toml", rawFlags: 2)
+    let ev2 = WatchEvent(kind: .modified, path: "/cfg.toml", rawFlags: 2)
+    let ev3 = WatchEvent(kind: .modified, path: "/cfg.toml", rawFlags: 2)
+    let mock = MockWatcher.fromBatches([[ev1], [ev2], [ev3]])
+
+    // True lazy pull cursor (`watchPull`) stops polling immediately on break!
+    var pulled: [[WatchEvent]] = []
+    for batch in watchPull(mock, pollIntervalMs: 5, maxPolls: 0) {
+        pulled = pulled.appending(batch)
+        if pulled.count >= 2 {
+            break
+        }
+    }
+    #expect(pulled.count == 2)
+    #expect(mock.polls() == 2)
+    #expect(mock.remainingBatches() == 1)
+
+    // `eventStream` with `maxPolls: 0` drains all non-empty batches into `Stream<[WatchEvent]>`
+    let mockStream = MockWatcher.fromBatches([[ev1], [ev2], [ev3]])
+    let firstTwo = streams.takeStream(eventStream(mockStream), count: 2)
+    #expect(firstTwo.count == 2)
+    #expect(firstTwo[0][0] == ev1 && firstTwo[1][0] == ev2)
+
+    // Generic `<W: FileWatcher>` consumer works directly on MockWatcher
+    let mock2 = MockWatcher.fromBatches([[ev1, ev2], [], [ev3]])
+    #expect(countChangedEvents(mock2, polls: 3) == 3)
+}
+
+@Test
+func watchKqueueWatchPullStreamWithConcurrentWriter() {
+    let ok: Result<Bool, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-pull-") { dir in
+        let target = dir.childPath("live.txt")
+        let watcher = KqueueWatcher.watch([dir.path()])
+        let source = watchPull(watcher, pollIntervalMs: 2000, maxPolls: 1)
+        // Opening the cursor attaches the real watch before the writer starts.
+        return source.withCursor { cursor in
+            par let write = fs.writeString(target, "streamed")
+            let events = cursor.next() ?? []
+            let _ = write?
+            #expect(cursor.next() == nil)
+            return .ok(hasEventMatching(events, kind: .created, pathSuffix: "live.txt"))
+        }
+    }
+    #expect(ok.unwrapOr(false))
+}
+
+// eventStream opens its own cursor. Drive real changes immediately after
+// registration, before the first read, so the test can verify both batches
+// without relying on the OS delivering writes in separate notifications.
+struct WriteOnOpenWatcher {
+    let watcher: KqueueWatcher
+    let first: String
+    let second: String
+}
+
+impl FileWatcher for WriteOnOpenWatcher {
+    func openSubscription(capacity: Int) -> Result<Subscription?, fs.FsError> {
+        let opened = self.watcher.openSubscription(capacity: capacity)?
+        fs.writeString(self.first, "a")?
+        fs.writeString(self.second, "b")?
+        return .ok(opened)
+    }
+
+    func poll(timeoutMs: Int) -> Result<[WatchEvent], fs.FsError> {
+        .err(.io("expected eventStream to read from the open subscription"))
+    }
+}
+
+@Test
+func watchKqueueEventStreamKeepsChangesBeforeFirstRead() {
+    let result: Result<Void, fs.FsError> = tempfile.withTempDir(prefix: "finch-watch-stream-") { dir in
+        let watcher = WriteOnOpenWatcher(
+            watcher: KqueueWatcher.single(dir.path()),
+            first: dir.childPath("live2_a.txt"),
+            second: dir.childPath("live2_b.txt")
+        )
+        let batches = eventStream(watcher, pollIntervalMs: 25, maxPolls: 2).toArray()
+        #expect(batches.count == 2)
+        let events = batches[0].appending(contentsOf: batches[1])
+        #expect(hasEventMatching(events, kind: .created, pathSuffix: "live2_a.txt"))
+        #expect(hasEventMatching(events, kind: .created, pathSuffix: "live2_b.txt"))
+        return .ok(())
+    }
+    #expect(result.isOk)
+}
+
+@Test
+func watchWireDecoderHandlesValidAndMalformedResponses() {
+    // Valid wire response with 2 events
+    let w = bytes.ByteWriter.empty()
+    w.writeU8(UInt8(1))
+    w.writeU32BE(UInt32(2))
+    w.writeU8(UInt8(1))
+    w.writeU32BE(UInt32(2))
+    w.writeLengthPrefixedU32BE("/x/a.txt".utf8.toArray())
+    w.writeU8(UInt8(4))
+    w.writeU32BE(UInt32(32))
+    w.writeLengthPrefixedU32BE("/x/b.txt".utf8.toArray())
+
+    match decodeWatchEventsWire(w.toBytes()) {
+        case let .ok(events) => {
+            #expect(events.count == 2)
+            #expect(events[0] == WatchEvent(kind: .created, path: "/x/a.txt", rawFlags: 2))
+            #expect(events[1] == WatchEvent(kind: .renamed, path: "/x/b.txt", rawFlags: 32))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Error wire response
+    let errWire: [UInt8] = [UInt8(0), UInt8(1), UInt8(110), UInt8(111)]
+    let isNotFound = match decodeWatchEventsWire(errWire) {
+        case .err(.notFound(_)) => true
+        case _ => false
+    }
+    #expect(isNotFound)
+
+    // Empty / truncated wire response
+    #expect(decodeWatchEventsWire([]).isErr)
+    #expect(decodeWatchEventsWire([UInt8(1), UInt8(0)]).isErr)
+}
+
+@Test
+func watchSubscriptionSeesChangesBetweenReads() {
+    let result: Result<Void, fs.FsError> = tempfile.withTempDir(prefix: "finch-between-") { dir in
+        let file = dir.childPath("notes")
+        fs.writeString(file, "before")?
+        return withSubscription([file]) { sub in
+            precondition((sub.poll(timeoutMs: 0)?).isEmpty)
+            fs.append(file, "after")?
+            let changed = sub.poll(timeoutMs: 1000)?
+            precondition(hasEventMatching(changed, kind: .modified, pathSuffix: "notes"))
+            fs.rename(from: file, to: dir.childPath("renamed"))?
+            precondition(hasEventKind(sub.poll(timeoutMs: 1000)?, .renamed))
+            return .ok(())
+        }
+    }
+    #expect(result.isOk)
+}
+
+@Test
+func watchRegistrationIsClosedAfterSuccessOrFailure() {
+    let result: Result<Void, fs.FsError> = tempfile.withTempDir(prefix: "finch-close-") { dir in
+        let registration: Subscription = withSubscription([dir.path()]) { sub in
+            return .ok(sub)
+        }?
+        precondition(registration.isClosed())
+        precondition(registration.poll(timeoutMs: 0).isErr)
+        registration.close()
+        var saved: Subscription? = nil
+        let failed: Result<Void, fs.FsError> = withSubscription([dir.path()]) { sub in
+            saved = .some(sub)
+            return .err(.io("stop"))
+        }
+        precondition(failed.isErr)
+        guard let saved else { return .err(.io("watch body was skipped")) }
+        precondition(saved.isClosed())
+        var ran = false
+        let invalid: Result<Void, fs.FsError> = withSubscription([dir.childPath("absent")]) { _ in
+            ran = true
+            return .ok(())
+        }
+        precondition(invalid.isErr && !ran)
+        return .ok(())
+    }
+    #expect(result.isOk)
+}
+
+@Test
+func watchSubscriptionDoesNotDeliverPartialOverflowBatches() {
+    let result: Result<Void, fs.FsError> = tempfile.withTempDir(prefix: "finch-overflow-") { dir in
+        return withSubscription([dir.path()], capacity: 1) { sub in
+            fs.writeString(dir.childPath("one"), "a")?
+            fs.writeString(dir.childPath("two"), "b")?
+            let changes = sub.poll(timeoutMs: 1000)?
+            precondition(changes.count == 1 && changes[0].kind == .rescan)
+            precondition(changes[0].path == "")
+            return .ok(())
+        }
+    }
+    #expect(result.isOk)
+}
+
+@Test
+func watchOwningTraversalIsLazyAndFallible() {
+    var calls = 0
+    for batch in batches(["/nonexistent_finch_watch_target_xyz_999"], pollIntervalMs: 0) {
+        #expect(batch.isErr)
+        calls += 1
+    }
+    #expect(calls == 1)
+    let result: Result<Void, fs.FsError> = tempfile.withTempDir(prefix: "finch-loop-") { dir in
+        let input = batches([dir.path()], pollIntervalMs: 0)
+        var index = 0
+        for batch in input {
+            let events = batch?
+            if index == 0 {
+                precondition(events.isEmpty)
+                fs.writeString(dir.childPath("new"), "data")?
+            } else {
+                precondition(hasEventMatching(events, kind: .created, pathSuffix: "new"))
+                break
+            }
+            index += 1
+        }
+        precondition(index == 1)
+        return .ok(())
+    }
+    #expect(result.isOk)
+}
+
+@Test
+func emptyTraversalReportsOneErrorWithoutPolling() {
+    var polls = 0
+    for batch in batches([], pollIntervalMs: 0) {
+        #expect(batch.isErr)
+        polls += 1
+        if polls > 1 { break }
+    }
+    #expect(polls == 1)
+}

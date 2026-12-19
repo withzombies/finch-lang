@@ -1,0 +1,165 @@
+// Drive a TLS session directly when you supply the I/O loop. Each step returns the
+// bytes to send and any plaintext received from the peer.
+
+/// Low-level sans-IO `rustls` state machine. Drives TLS handshakes and record
+/// encryption/decryption purely via byte slices with zero I/O assumptions.
+pub class TlsSession {
+    var sessionId: Int
+    var freed: Bool
+}
+
+impl TlsSession {
+    /// Creates a new TLS client state machine for `serverName`, returning the session and
+    /// the initial outbound `ClientHello` ciphertext bytes to transmit to the peer.
+    pub static func client(
+        serverName: String,
+        config: TlsClientConfig
+    ) -> Result<(TlsSession, [UInt8]), TlsError> {
+        if serverName.isEmpty {
+            return .err(.invalidConfig("serverName must not be empty"))
+        }
+        let wire = rt_tls_client_new(serverName, config.encodeWire())
+        let payload = tlsCheckWireOk(wire)?
+        let idPair = tlsReadI64BE(payload, 0)?
+        let initialOut = payload.slice(idPair.1..<payload.count)
+        return .ok((TlsSession(sessionId: idPair.0, freed: false), initialOut))
+    }
+
+    /// Creates a new TLS server state machine using `config`.
+    pub static func server(config: TlsServerConfig) -> Result<TlsSession, TlsError> {
+        if config.certPem.isEmpty || config.keyPem.isEmpty {
+            return .err(.invalidConfig("server certPem and keyPem must not be empty"))
+        }
+        let wire = rt_tls_server_new(config.certPem, config.keyPem, config.encodeAlpnWire())
+        let payload = tlsCheckWireOk(wire)?
+        let idPair = tlsReadI64BE(payload, 0)?
+        return .ok(TlsSession(sessionId: idPair.0, freed: false))
+    }
+
+    /// Returns `true` once `close()` has freed the underlying runtime session.
+    pub func isClosed() -> Bool {
+        self.freed
+    }
+
+    /// Feeds encrypted bytes from the peer and drains any outbound handshake/alert
+    /// ciphertext and decrypted application plaintext.
+    pub func feedCiphertext(_ ciphertext: [UInt8]) -> Result<TlsStepResult, TlsError> {
+        if self.freed {
+            return .err(.closed)
+        }
+        let wire = rt_tls_feed_ciphertext(self.sessionId, ciphertext)
+        let payload = tlsCheckWireOk(wire)?
+        if payload.isEmpty {
+            return .err(.protocolError("missing state byte in TLS step response"))
+        }
+        let state = Int(payload[0])
+        let outCipher = tlsReadLenU32Bytes(payload, 1)?
+        let plain = tlsReadLenU32Bytes(payload, outCipher.1)?
+        return .ok(TlsStepResult(state: state, outboundCiphertext: outCipher.0, plaintext: plain.0))
+    }
+
+    /// Encrypts application `plaintext` into outbound TLS record ciphertext.
+    pub func writePlaintext(_ plaintext: [UInt8]) -> Result<[UInt8], TlsError> {
+        if self.freed {
+            return .err(.closed)
+        }
+        if plaintext.isEmpty {
+            let empty: [UInt8] = []
+            return .ok(empty)
+        }
+        let wire = rt_tls_write_plaintext(self.sessionId, plaintext)
+        return tlsCheckWireOk(wire)
+    }
+
+    /// Queues a TLS `close_notify` alert and returns the resulting ciphertext to send.
+    pub func sendCloseNotify() -> Result<[UInt8], TlsError> {
+        if self.freed {
+            let empty: [UInt8] = []
+            return .ok(empty)
+        }
+        let wire = rt_tls_send_close_notify(self.sessionId)
+        return tlsCheckWireOk(wire)
+    }
+
+    /// Queries the current handshake state, negotiated TLS version, and ALPN protocol.
+    pub func info() -> Result<TlsSessionInfo, TlsError> {
+        if self.freed {
+            return .err(.closed)
+        }
+        let wire = rt_tls_session_info(self.sessionId)
+        let payload = tlsCheckWireOk(wire)?
+        if payload.count < 4 {
+            return .err(.protocolError("truncated TLS session info response"))
+        }
+        let state = Int(payload[0])
+        let version = tlsVersionFromCode(Int(payload[1]))
+        let alpnPair = tlsReadLenU16Bytes(payload, 2)?
+        return .ok(tlsSessionInfo(state, version, alpnPair.0))
+    }
+
+    /// Returns the negotiated TLS version, or `.unknown` if not yet established.
+    pub func negotiatedVersion() -> TlsVersion {
+        match self.info() {
+            case let .ok(i) => i.version
+            case .err(_) => .unknown
+        }
+    }
+
+    /// Returns the ALPN display name, or `nil` for missing or non-UTF-8 identifiers.
+    pub func negotiatedAlpn() -> String? {
+        match self.info() {
+            case let .ok(i) => i.alpn
+            case .err(_) => nil
+        }
+    }
+
+    /// Frees the underlying `rustls` session handle idempotently.
+    pub func close() {
+        if !self.freed {
+            self.freed = true
+            let _ = rt_tls_free(self.sessionId)
+        }
+    }
+}
+
+/// Result of one sans-IO `TlsSession.feedCiphertext(_:)` step.
+pub struct TlsStepResult: Equatable, Debug {
+    /// Session state code: `0` = handshaking, `1` = ready, `2` = peer closed cleanly.
+    pub let state: Int
+    /// Outbound TLS records (handshake flights or alerts) that MUST be sent to the peer.
+    pub let outboundCiphertext: [UInt8]
+    /// Decrypted application plaintext received from the peer in this step.
+    pub let plaintext: [UInt8]
+}
+
+impl TlsStepResult {
+    /// Returns `true` when the TLS handshake has completed.
+    pub func isReady() -> Bool {
+        self.state == 1
+    }
+
+    /// Returns `true` when the peer sent a clean TLS `close_notify` alert.
+    pub func isPeerClosed() -> Bool {
+        self.state == 2
+    }
+}
+
+/// Snapshot of negotiated TLS session metadata.
+pub struct TlsSessionInfo: Equatable, Debug {
+    /// Session state code (`0` = handshaking, `1` = ready).
+    pub let state: Int
+    /// Negotiated protocol version (`.tls1_2`, `.tls1_3`, or `.unknown`).
+    pub let version: TlsVersion
+    /// UTF-8 display text, absent for a missing or non-UTF-8 identifier.
+    pub let alpn: String?
+    /// Opaque protocol bytes, absent if no protocol was negotiated.
+    pub let alpnBytes: [UInt8]? = nil
+}
+
+// Private helpers
+
+func tlsSessionInfo(_ state: Int, _ version: TlsVersion, _ protocol: [UInt8]) -> TlsSessionInfo {
+    let label: String? = if protocol.isEmpty { nil } else { String.fromUtf8(protocol) }
+    let raw: [UInt8]? = if protocol.isEmpty { nil } else { .some(protocol) }
+    return TlsSessionInfo(state: state, version: version, alpn: label, alpnBytes: raw)
+}

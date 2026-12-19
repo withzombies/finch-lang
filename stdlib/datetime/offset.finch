@@ -1,0 +1,147 @@
+// Use `UtcOffset` when you know a fixed displacement from UTC. A region's changing
+// offset comes from `TimeZone`.
+
+/// Fixed signed offset from UTC in whole seconds (positive east of UTC, negative west of UTC).
+pub struct UtcOffset: Equatable, Hashable, Debug {
+    /// Total offset from UTC in seconds (e.g., `-18000` for `-05:00`, `19800` for `+05:30`).
+    pub let totalSeconds: Int
+}
+
+impl UtcOffset {
+    /// Returns the zero UTC offset (`+00:00`).
+    pub static func utc() -> UtcOffset {
+        UtcOffset(totalSeconds: 0)
+    }
+
+    /// Constructs a `UtcOffset` from signed total seconds within `-93599...93599`.
+    pub static func fromSeconds(_ seconds: Int) -> Result<UtcOffset, DateTimeError> {
+        if seconds < -MAX_OFFSET_SECONDS || seconds > MAX_OFFSET_SECONDS {
+            return .err(.outOfRange("UTC offset seconds \(seconds) outside -93599..=93599"))
+        }
+        return .ok(UtcOffset(totalSeconds: seconds))
+    }
+
+    /// Constructs a `UtcOffset` from signed `hours` (`-23...23`) and `minutes` (`-59...59`).
+    ///
+    /// Rejects mixed signs (such as `hours: -5, minutes: 30`) to prevent off-by-one-hour bugs;
+    /// pass `hours: -5, minutes: -30` for `-05:30`.
+    pub static func fromHoursMinutes(hours: Int, minutes: Int) -> Result<UtcOffset, DateTimeError> {
+        if hours < -23 || hours > 23 {
+            return .err(.outOfRange("UTC offset hours \(hours) outside -23..=23"))
+        }
+        if minutes < -59 || minutes > 59 {
+            return .err(.outOfRange("UTC offset minutes \(minutes) outside -59..=59"))
+        }
+        if (hours < 0 && minutes > 0) || (hours > 0 && minutes < 0) {
+            return .err(.outOfRange("UTC offset hours and minutes must not have opposite signs"))
+        }
+        return UtcOffset.fromSeconds(hours * SECONDS_PER_HOUR + minutes * SECONDS_PER_MINUTE)
+    }
+
+    /// Parses an ISO 8601 / RFC 3339 UTC offset (`"Z"`, `"z"`, `"+05:30"`, `"-05:00"`, `"+0530"`, `"-04:56:02"`).
+    pub static func parse(_ text: String) -> Result<UtcOffset, DateTimeError> {
+        let raw = text.utf8.toArray()
+        if raw.isEmpty {
+            return .err(.invalidFormat("empty UTC offset"))
+        }
+        if raw.count == 1 && (Int(raw[0]) == 90 || Int(raw[0]) == 122) {
+            return .ok(UtcOffset.utc())
+        }
+        let signByte = Int(raw[0])
+        var sign = 1
+        if signByte == 43 {
+            sign = 1
+        } else if signByte == 45 {
+            sign = -1
+        } else {
+            return .err(.invalidFormat("UTC offset must start with '+', '-', or 'Z'"))
+        }
+        // Supported forms: +HH:MM (6), +HHMM (5), +HH:MM:SS (9), +HHMMSS (7)
+        if raw.count == 6 && Int(raw[3]) == 58 {
+            guard let hh = parseExactDigits(raw, start: 1, count: 2) else {
+                return .err(.invalidFormat("invalid offset hours"))
+            }
+            guard let mm = parseExactDigits(raw, start: 4, count: 2) else {
+                return .err(.invalidFormat("invalid offset minutes"))
+            }
+            if hh > 23 || mm > 59 {
+                return .err(.outOfRange("UTC offset \(text) out of range"))
+            }
+            return UtcOffset.fromSeconds(sign * (hh * SECONDS_PER_HOUR + mm * SECONDS_PER_MINUTE))
+        }
+        if raw.count == 5 {
+            guard let hh = parseExactDigits(raw, start: 1, count: 2) else {
+                return .err(.invalidFormat("invalid offset hours"))
+            }
+            guard let mm = parseExactDigits(raw, start: 3, count: 2) else {
+                return .err(.invalidFormat("invalid offset minutes"))
+            }
+            if hh > 23 || mm > 59 {
+                return .err(.outOfRange("UTC offset \(text) out of range"))
+            }
+            return UtcOffset.fromSeconds(sign * (hh * SECONDS_PER_HOUR + mm * SECONDS_PER_MINUTE))
+        }
+        if raw.count == 9 && Int(raw[3]) == 58 && Int(raw[6]) == 58 {
+            guard let hh = parseExactDigits(raw, start: 1, count: 2) else {
+                return .err(.invalidFormat("invalid offset hours"))
+            }
+            guard let mm = parseExactDigits(raw, start: 4, count: 2) else {
+                return .err(.invalidFormat("invalid offset minutes"))
+            }
+            guard let ss = parseExactDigits(raw, start: 7, count: 2) else {
+                return .err(.invalidFormat("invalid offset seconds"))
+            }
+            if hh > 23 || mm > 59 || ss > 59 {
+                return .err(.outOfRange("UTC offset \(text) out of range"))
+            }
+            return UtcOffset.fromSeconds(
+                sign * (hh * SECONDS_PER_HOUR + mm * SECONDS_PER_MINUTE + ss)
+            )
+        }
+        if raw.count == 7 {
+            guard let hh = parseExactDigits(raw, start: 1, count: 2) else {
+                return .err(.invalidFormat("invalid offset hours"))
+            }
+            guard let mm = parseExactDigits(raw, start: 3, count: 2) else {
+                return .err(.invalidFormat("invalid offset minutes"))
+            }
+            guard let ss = parseExactDigits(raw, start: 5, count: 2) else {
+                return .err(.invalidFormat("invalid offset seconds"))
+            }
+            if hh > 23 || mm > 59 || ss > 59 {
+                return .err(.outOfRange("UTC offset \(text) out of range"))
+            }
+            return UtcOffset.fromSeconds(
+                sign * (hh * SECONDS_PER_HOUR + mm * SECONDS_PER_MINUTE + ss)
+            )
+        }
+        return .err(.invalidFormat("unrecognized UTC offset '\(text)'"))
+    }
+
+    /// Formats the offset in ISO 8601 form (`"+00:00"`, `"+05:30"`, `"-05:00"`, or `"-04:56:02"` when sub-minute).
+    pub func formatIso() -> String {
+        let sign = if self.totalSeconds < 0 { "-" } else { "+" }
+        let absSecs = if self.totalSeconds < 0 { -self.totalSeconds } else { self.totalSeconds }
+        let hh = absSecs / SECONDS_PER_HOUR
+        let mm = (absSecs % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE
+        let ss = absSecs % SECONDS_PER_MINUTE
+        if ss != 0 {
+            return f"{sign}{hh:02d}:{mm:02d}:{ss:02d}"
+        }
+        return f"{sign}{hh:02d}:{mm:02d}"
+    }
+}
+
+impl Comparable for UtcOffset {
+    func compare(to other: UtcOffset) -> Ordering {
+        if self.totalSeconds < other.totalSeconds { return .less }
+        if self.totalSeconds > other.totalSeconds { return .greater }
+        return .equal
+    }
+}
+
+impl Display for UtcOffset {
+    func description() -> String {
+        self.formatIso()
+    }
+}

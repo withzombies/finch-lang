@@ -1,0 +1,418 @@
+// HTTP/2 frame round trips and HPACK examples from RFC 7541.
+
+func h2HexNibble(_ ch: Int) -> Int {
+    if ch >= 48 && ch <= 57 {
+        return ch - 48
+    }
+    if ch >= 97 && ch <= 102 {
+        return ch - 87
+    }
+    if ch >= 65 && ch <= 70 {
+        return ch - 55
+    }
+    return -1
+}
+
+func h2FromHex(_ hex: String) -> [UInt8] {
+    let raw = hex.utf8.toArray()
+    var out: [UInt8] = []
+    var hi = -1
+    for b in raw {
+        let n = h2HexNibble(Int(b))
+        if n < 0 {
+            continue
+        }
+        if hi < 0 {
+            hi = n
+        } else {
+            out = out.appending(UInt8((hi << 4) | n))
+            hi = -1
+        }
+    }
+    return out
+}
+
+@Test
+func h2ConnectionPrefaceExactBytes() {
+    let preface = h2ConnectionPreface()
+    #expect(preface.count == 24)
+    #expect(preface == h2FromHex("505249202a20485454502f322e300d0a0d0a534d0d0a0d0a"))
+}
+
+@Test
+func h2AllFrameBuildersAndParsersRoundTrip() {
+    // SETTINGS
+    let settings = [
+        H2Setting(id: 1, value: 4096),
+        H2Setting(id: 3, value: 100),
+        H2Setting(id: 4, value: 65535),
+    ]
+    let fSettings = h2SettingsFrame(settings)
+    let encodedSettings = fSettings.encode()
+    match h2DecodeFrame(encodedSettings, offset: 0) {
+        case let .ok((dec, next)) => {
+            #expect(next == encodedSettings.count)
+            #expect(dec == fSettings)
+            #expect(h2ParseSettings(dec) == .ok(settings))
+        }
+        case .err(_) => {
+            #expect(false)
+        }
+    }
+
+    // SETTINGS ACK
+    let fAck = h2SettingsAck()
+    let encAck = fAck.encode()
+    #expect(encAck.count == 9)
+    match h2DecodeFrame(encAck, offset: 0) {
+        case let .ok((dec, next)) => {
+            #expect(next == 9)
+            #expect(dec.flags == H2_FLAG_ACK)
+            let emptySettings: [H2Setting] = []
+            #expect(h2ParseSettings(dec) == .ok(emptySettings))
+        }
+        case .err(_) => {
+            #expect(false)
+        }
+    }
+
+    // HEADERS
+    let block = h2FromHex("828684")
+    let fHdr = h2HeadersFrame(streamId: 1, block: block, endStream: true)
+    #expect(fHdr.flags == (H2_FLAG_END_HEADERS | H2_FLAG_END_STREAM))
+    match h2DecodeFrame(fHdr.encode(), offset: 0) {
+        case let .ok((dec, _)) => {
+            #expect(dec == fHdr)
+        }
+        case .err(_) => {
+            #expect(false)
+        }
+    }
+
+    // DATA
+    let body = "hello h2".utf8.toArray()
+    let fData = h2DataFrame(streamId: 3, payload: body, endStream: false)
+    match h2DecodeFrame(fData.encode(), offset: 0) {
+        case let .ok((dec, _)) => {
+            #expect(dec == fData)
+            #expect(dec.flags == 0)
+        }
+        case .err(_) => {
+            #expect(false)
+        }
+    }
+
+    // PING + PING ACK
+    let pingData = h2FromHex("0102030405060708")
+    let fPing = h2PingFrame(pingData, ack: false)
+    let fPingAck = h2PingFrame(pingData, ack: true)
+    #expect(fPingAck.flags == H2_FLAG_ACK)
+    match h2DecodeFrame(fPing.encode(), offset: 0) {
+        case let .ok((dec, _)) => {
+            #expect(h2ParsePing(dec) == .ok(pingData))
+        }
+        case .err(_) => {
+            #expect(false)
+        }
+    }
+
+    // WINDOW_UPDATE
+    let fWu = h2WindowUpdateFrame(streamId: 5, increment: 65536)
+    match h2DecodeFrame(fWu.encode(), offset: 0) {
+        case let .ok((dec, _)) => {
+            #expect(dec.streamId == 5)
+            #expect(h2ParseWindowUpdate(dec) == .ok(65536))
+        }
+        case .err(_) => {
+            #expect(false)
+        }
+    }
+
+    // GOAWAY
+    let dbg = "shutdown".utf8.toArray()
+    let fGoaway = h2GoawayFrame(lastStreamId: 7, errorCode: 0, debug: dbg)
+    match h2DecodeFrame(fGoaway.encode(), offset: 0) {
+        case let .ok((dec, _)) => {
+            #expect(h2ParseGoaway(dec) == .ok(H2Goaway(lastStreamId: 7, errorCode: 0, debug: dbg)))
+        }
+        case .err(_) => {
+            #expect(false)
+        }
+    }
+
+    // RST_STREAM
+    let fRst = h2RstStreamFrame(streamId: 9, errorCode: 8)
+    match h2DecodeFrame(fRst.encode(), offset: 0) {
+        case let .ok((dec, _)) => {
+            #expect(dec.streamId == 9)
+            #expect(h2ParseRstStream(dec) == .ok(8))
+        }
+        case .err(_) => {
+            #expect(false)
+        }
+    }
+}
+
+@Test
+func h2FrameErrorRejectionsAndReservedBit() {
+    // Truncated header (< 9 bytes)
+    #expect(h2DecodeFrame(h2FromHex("000001000000"), offset: 0).isErr)
+    // Truncated payload (claims length 4, only 2 bytes follow)
+    #expect(h2DecodeFrame(h2FromHex("000004000000000001aabb"), offset: 0).isErr)
+    // R-bit set on wire streamId (0x80000005) must be cleared to 5 on decode
+    match h2DecodeFrame(h2FromHex("000000000080000005"), offset: 0) {
+        case let .ok((dec, next)) => {
+            #expect(dec.streamId == 5)
+            #expect(next == 9)
+        }
+        case .err(_) => {
+            #expect(false)
+        }
+    }
+    // SETTINGS payload not a multiple of 6 bytes (5 bytes)
+    let badSettings = H2Frame(
+        frameType: H2_FRAME_SETTINGS,
+        flags: 0,
+        streamId: 0,
+        payload: h2FromHex("0001000010"),
+    )
+    #expect(h2ParseSettings(badSettings).isErr)
+    // SETTINGS ACK with non-empty payload
+    let badAck = H2Frame(
+        frameType: H2_FRAME_SETTINGS,
+        flags: H2_FLAG_ACK,
+        streamId: 0,
+        payload: h2FromHex("000100000001"),
+    )
+    #expect(h2ParseSettings(badAck).isErr)
+    // WINDOW_UPDATE with zero increment
+    #expect(h2ParseWindowUpdate(h2WindowUpdateFrame(streamId: 0, increment: 0)).isErr)
+}
+
+@Test
+func hpackIntegerVectorsRfcC1() {
+    // C.1.1: 10 with 5-bit prefix -> 0a
+    let enc10 = hpackEncodeInt(10, prefixBits: 5, flags: 0)
+    #expect(enc10 == h2FromHex("0a"))
+    #expect(hpackDecodeInt(enc10, offset: 0, prefixBits: 5) == .ok((10, 1)))
+
+    // C.1.2: 1337 with 5-bit prefix -> 1f 9a 0a
+    let enc1337 = hpackEncodeInt(1337, prefixBits: 5, flags: 0)
+    #expect(enc1337 == h2FromHex("1f9a0a"))
+    #expect(hpackDecodeInt(enc1337, offset: 0, prefixBits: 5) == .ok((1337, 3)))
+
+    // C.1.3: 42 with 8-bit prefix -> 2a
+    let enc42 = hpackEncodeInt(42, prefixBits: 8, flags: 0)
+    #expect(enc42 == h2FromHex("2a"))
+    #expect(hpackDecodeInt(enc42, offset: 0, prefixBits: 8) == .ok((42, 1)))
+
+    // Prefix flags preserved on encode and ignored on decode
+    let encFlagged = hpackEncodeInt(1337, prefixBits: 5, flags: 0x20)
+    #expect(encFlagged == h2FromHex("3f9a0a"))
+    #expect(hpackDecodeInt(encFlagged, offset: 0, prefixBits: 5) == .ok((1337, 3)))
+
+    // Truncated multi-byte integer rejected
+    #expect(hpackDecodeInt(h2FromHex("1f9a"), offset: 0, prefixBits: 5).isErr)
+}
+
+@Test
+func hpackHeaderFieldExamplesRfcC2() {
+    // C.2.1: Literal Header Field with Indexing (`custom-key: custom-header`)
+    let dec1 = HpackDecoder.new()
+    let c21 = h2FromHex("400a637573746f6d2d6b65790d637573746f6d2d686561646572")
+    let expected21 = [HeaderField(name: "custom-key", value: "custom-header")]
+    #expect(dec1.decode(c21) == .ok(expected21))
+    #expect(dec1.dynamicTableCount() == 1)
+    #expect(dec1.dynamicTableSize() == 55)
+
+    // C.2.2: Literal Header Field without Indexing (`:path: /sample/path`)
+    let dec2 = HpackDecoder.new()
+    let c22 = h2FromHex("040c2f73616d706c652f70617468")
+    let expected22 = [HeaderField(name: ":path", value: "/sample/path")]
+    #expect(dec2.decode(c22) == .ok(expected22))
+    #expect(dec2.dynamicTableCount() == 0)
+    #expect(dec2.dynamicTableSize() == 0)
+
+    // C.2.3: Literal Header Field Never Indexed (`password: secret`)
+    let dec3 = HpackDecoder.new()
+    let c23 = h2FromHex("100870617373776f726406736563726574")
+    let expected23 = [HeaderField(name: "password", value: "secret")]
+    #expect(dec3.decode(c23) == .ok(expected23))
+    #expect(dec3.dynamicTableCount() == 0)
+
+    // C.2.4: Indexed Header Field (`82` -> `:method: GET`)
+    let c24 = h2FromHex("82")
+    #expect(hpackDecode(c24) == .ok([HeaderField(name: ":method", value: "GET")]))
+}
+
+@Test
+func hpackRequestSequenceWithoutHuffmanRfcC3() {
+    let dec = HpackDecoder.new()
+
+    // C.3.1 First Request
+    let req1 = h2FromHex("828684410f7777772e6578616d706c652e636f6d")
+    let exp1 = [
+        HeaderField(name: ":method", value: "GET"),
+        HeaderField(name: ":scheme", value: "http"),
+        HeaderField(name: ":path", value: "/"),
+        HeaderField(name: ":authority", value: "www.example.com"),
+    ]
+    #expect(dec.decode(req1) == .ok(exp1))
+    #expect(dec.dynamicTableCount() == 1)
+    #expect(dec.dynamicTableSize() == 57)
+
+    // C.3.2 Second Request (reuses dynamic index 62 -> :authority: www.example.com)
+    let req2 = h2FromHex("828684be58086e6f2d6361636865")
+    let exp2 = [
+        HeaderField(name: ":method", value: "GET"),
+        HeaderField(name: ":scheme", value: "http"),
+        HeaderField(name: ":path", value: "/"),
+        HeaderField(name: ":authority", value: "www.example.com"),
+        HeaderField(name: "cache-control", value: "no-cache"),
+    ]
+    #expect(dec.decode(req2) == .ok(exp2))
+    #expect(dec.dynamicTableCount() == 2)
+    #expect(dec.dynamicTableSize() == 110)
+
+    // C.3.3 Third Request (reuses dynamic index 63 -> :authority: www.example.com)
+    let req3 = h2FromHex("828785bf400a637573746f6d2d6b65790c637573746f6d2d76616c7565")
+    let exp3 = [
+        HeaderField(name: ":method", value: "GET"),
+        HeaderField(name: ":scheme", value: "https"),
+        HeaderField(name: ":path", value: "/index.html"),
+        HeaderField(name: ":authority", value: "www.example.com"),
+        HeaderField(name: "custom-key", value: "custom-value"),
+    ]
+    #expect(dec.decode(req3) == .ok(exp3))
+    #expect(dec.dynamicTableCount() == 3)
+    #expect(dec.dynamicTableSize() == 164)
+}
+
+@Test
+func hpackRequestSequenceWithHuffmanRfcC4() {
+    let dec = HpackDecoder.new()
+
+    // C.4.1 First Request (Huffman)
+    let req1 = h2FromHex("828684418cf1e3c2e5f23a6ba0ab90f4ff")
+    let exp1 = [
+        HeaderField(name: ":method", value: "GET"),
+        HeaderField(name: ":scheme", value: "http"),
+        HeaderField(name: ":path", value: "/"),
+        HeaderField(name: ":authority", value: "www.example.com"),
+    ]
+    #expect(dec.decode(req1) == .ok(exp1))
+    #expect(dec.dynamicTableSize() == 57)
+
+    // C.4.2 Second Request (Huffman)
+    let req2 = h2FromHex("828684be5886a8eb10649cbf")
+    let exp2 = [
+        HeaderField(name: ":method", value: "GET"),
+        HeaderField(name: ":scheme", value: "http"),
+        HeaderField(name: ":path", value: "/"),
+        HeaderField(name: ":authority", value: "www.example.com"),
+        HeaderField(name: "cache-control", value: "no-cache"),
+    ]
+    #expect(dec.decode(req2) == .ok(exp2))
+    #expect(dec.dynamicTableSize() == 110)
+
+    // C.4.3 Third Request (Huffman)
+    let req3 = h2FromHex("828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf")
+    let exp3 = [
+        HeaderField(name: ":method", value: "GET"),
+        HeaderField(name: ":scheme", value: "https"),
+        HeaderField(name: ":path", value: "/index.html"),
+        HeaderField(name: ":authority", value: "www.example.com"),
+        HeaderField(name: "custom-key", value: "custom-value"),
+    ]
+    #expect(dec.decode(req3) == .ok(exp3))
+    #expect(dec.dynamicTableSize() == 164)
+
+    // Invalid Huffman padding (> 7 bits of 1s: 0xFF) and EOS must be rejected
+    #expect(hpackDecode(h2FromHex("0181ff")).isErr)
+    #expect(hpackDecode(h2FromHex("0184ffffffff")).isErr)
+}
+
+@Test
+func hpackDynamicTableEvictionAndSizeUpdates() {
+    // Max size 110 holds 2 entries (57 + 53 = 110); adding a 3rd (54) evicts the oldest (57)
+    let dec = HpackDecoder.withMaxTableSize(110)
+    let req1 = h2FromHex("828684410f7777772e6578616d706c652e636f6d")
+    let req2 = h2FromHex("828684be58086e6f2d6361636865")
+    #expect(dec.decode(req1).isOk)
+    #expect(dec.decode(req2).isOk)
+    #expect(dec.dynamicTableCount() == 2)
+    #expect(dec.dynamicTableSize() == 110)
+
+    // Insert custom-key: custom-value (size 54) -> evicts :authority (57), leaving 53 + 54 = 107
+    let req3 = h2FromHex("400a637573746f6d2d6b65790c637573746f6d2d76616c7565")
+    #expect(dec.decode(req3).isOk)
+    #expect(dec.dynamicTableCount() == 2)
+    #expect(dec.dynamicTableSize() == 107)
+
+    // Dynamic table size update to 0 (0x20) empties the table
+    #expect(dec.decode(h2FromHex("20")).isOk)
+    #expect(dec.dynamicTableCount() == 0)
+    #expect(dec.dynamicTableSize() == 0)
+
+    // Restore max size to 60 and verify inserting an entry > 60 bytes empties table without error
+    #expect(dec.decode(hpackEncodeInt(60, prefixBits: 5, flags: 32)).isOk)
+    #expect(dec.decode(req3).isOk)
+    #expect(dec.dynamicTableCount() == 1)
+    #expect(dec.dynamicTableSize() == 54)
+    // Entry of size 32 + 10 + 20 = 62 > 60 empties the dynamic table (RFC 7541 §4.4)
+    let bigEntry = h2FromHex("400a637573746f6d2d6b6579143031323334353637383930313233343536373839")
+    #expect(dec.decode(bigEntry).isOk)
+    #expect(dec.dynamicTableCount() == 0)
+    #expect(dec.dynamicTableSize() == 0)
+
+    // Size update exceeding protocol max (110) must fail: 111 -> 0x3f 0x50
+    #expect(dec.decode(hpackEncodeInt(111, prefixBits: 5, flags: 32)).isErr)
+    // Size update after a header field in the same block must fail
+    #expect(dec.decode(h2FromHex("8220")).isErr)
+}
+
+@Test
+func hpackEncodeStaticAndRoundTrip() {
+    let fields = [
+        HeaderField(name: ":method", value: "GET"),
+        HeaderField(name: ":scheme", value: "https"),
+        HeaderField(name: ":path", value: "/"),
+        HeaderField(name: ":Authority", value: "example.com"),
+        HeaderField(name: "Accept-Encoding", value: "gzip, deflate"),
+        HeaderField(name: "X-Trace-Id", value: "abc-123"),
+    ]
+    let encoded = hpackEncode(fields)
+    // First 3 headers are indexed static entries 2 (0x82), 7 (0x87), 4 (0x84)
+    #expect(encoded[0] == UInt8(0x82))
+    #expect(encoded[1] == UInt8(0x87))
+    #expect(encoded[2] == UInt8(0x84))
+    // Fourth header uses static name index 1 without indexing (0x01)
+    #expect(encoded[3] == UInt8(0x01))
+
+    let expectedDecoded = [
+        HeaderField(name: ":method", value: "GET"),
+        HeaderField(name: ":scheme", value: "https"),
+        HeaderField(name: ":path", value: "/"),
+        HeaderField(name: ":authority", value: "example.com"),
+        HeaderField(name: "accept-encoding", value: "gzip, deflate"),
+        HeaderField(name: "x-trace-id", value: "abc-123"),
+    ]
+    #expect(hpackDecode(encoded) == .ok(expectedDecoded))
+}
+
+@Test
+func hpackStaticTableBoundariesAndInvalidIndices() {
+    // Index 1 (:authority), index 16 (accept-encoding: gzip, deflate), index 61 (www-authenticate)
+    #expect(hpackDecode(hpackEncodeInt(1, prefixBits: 7, flags: 128)) == .ok([
+        HeaderField(name: ":authority", value: ""),
+    ]))
+    #expect(hpackDecode(hpackEncodeInt(16, prefixBits: 7, flags: 128)) == .ok([
+        HeaderField(name: "accept-encoding", value: "gzip, deflate"),
+    ]))
+    #expect(hpackDecode(hpackEncodeInt(61, prefixBits: 7, flags: 128)) == .ok([
+        HeaderField(name: "www-authenticate", value: ""),
+    ]))
+    // Index 0 and out-of-bounds dynamic index 62 must be rejected
+    #expect(hpackDecode(h2FromHex("80")).isErr)
+    #expect(hpackDecode(h2FromHex("be")).isErr)
+}

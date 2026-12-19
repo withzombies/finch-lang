@@ -1,0 +1,332 @@
+// Exercise simple and extended queries, transactions and pool connections.
+
+@Test
+func pgExtendedQueryAllTypesAndNullRoundtrip() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("pg:5432"))
+    let state = makePgMockState()
+    let opts = PgServerOptions(authMode: "scram", password: "pw", allowSsl: false, sslKey: 0)
+    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "pw", database: "db")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn {
+            runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
+        }
+        match PostgresConn.connect(cfg) {
+            case let .ok(conn) => {
+                let blob: [UInt8] = [0x00, 0x01, 0x7F, 0x80, 0xFE, 0xFF]
+                let qr = conn.query(
+                    "SELECT ECHO($1, $2, $3, $4, $5, $6)",
+                    params: [.bool(true), .int(-987654321), .float(42.125), .text("hello caf\u{E9}"), .blob(blob), .nullValue]
+                )
+                match qr {
+                    case let .ok(res) => {
+                        match res.first() {
+                            case let .some(row) => {
+                                #expect(row.bool("b") == .ok(true))
+                                #expect(row.int("i") == .ok(-987654321))
+                                #expect(row.float("f") == .ok(42.125))
+                                #expect(row.text("t") == .ok("hello caf\u{E9}"))
+                                #expect(row.blob("raw") == .ok(blob))
+                                #expect(row.isNull("n") == .ok(true))
+                            }
+                            case nil => #expect(false)
+                        }
+                    }
+                    case .err(_) => #expect(false)
+                }
+                conn.close()
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+}
+
+@Test
+func pgSimpleQueryAndInsertUpdateDeleteCounts() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("pg:5432"))
+    let state = makePgMockState()
+    let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
+    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "", database: "db")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn {
+            runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
+        }
+        match PostgresConn.connect(cfg) {
+            case let .ok(conn) => {
+                let simple = conn.simpleQuery("SELECT * FROM users")
+                match simple {
+                    case let .ok(qr) => #expect(qr.count() == 2)
+                    case .err(_) => #expect(false)
+                }
+                let ins = conn.execute("INSERT INTO users VALUES ($1, $2, $3, $4)", params: [.int(3), .text("Linus"), .float(95.0), .bool(true)])
+                #expect(ins == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
+                let upd = conn.execute("UPDATE users SET score = score + $1 WHERE id = $2", params: [.int(5), .int(3)])
+                #expect(upd == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
+                let del = conn.execute("DELETE FROM users WHERE id = $1", params: [.int(3)])
+                #expect(del == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: nil)))
+                conn.close()
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+}
+
+@Test
+func pgErrorResponseSqlStateMappingAndConnectionRecovery() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("pg:5432"))
+    let state = makePgMockState()
+    let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
+    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "", database: "db")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn {
+            runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
+        }
+        match PostgresConn.connect(cfg) {
+            case let .ok(conn) => {
+                let dup = conn.execute("INSERT INTO users VALUES ($1, $2, $3, $4)", params: [.int(1), .text("Dup"), .float(1.0), .bool(false)])
+                let isDup = match dup {
+                    case .err(.constraint(_)) => true
+                    case _ => false
+                }
+                #expect(isDup)
+                let syn = conn.query("SELECT FORCE_SYNTAX", params: [])
+                let isSyn = match syn {
+                    case .err(.syntax(_)) => true
+                    case _ => false
+                }
+                #expect(isSyn)
+                let ser = conn.query("SELECT FORCE_SERIALIZE", params: [])
+                let isTx = match ser {
+                    case .err(.transaction(_)) => true
+                    case _ => false
+                }
+                #expect(isTx)
+                // Connection stays usable after SQL errors because we drained ReadyForQuery 'Z'!
+                let ok = conn.query("SELECT * FROM users WHERE id = $1", params: [.int(2)])
+                match ok {
+                    case let .ok(qr) => #expect(qr.count() == 1)
+                    case .err(_) => #expect(false)
+                }
+                conn.close()
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+}
+
+@Test
+func pgWithTransactionCommitAndRollback() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("pg:5432"))
+    let state = makePgMockState()
+    let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
+    let cfg = PostgresConfig.connect(host: "pg", port: 5432, user: "u", password: "", database: "db")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn {
+            runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
+        }
+        let pool = PostgresPool.create(cfg, maxConnections: 2)
+        let committed = sql.withTransaction(pool, body: { tx in
+            let _ = tx.execute("UPDATE users SET score = score + $1 WHERE id = $2", params: [.int(1), .int(1)])?
+            return .ok(1)
+        })
+        #expect(committed == .ok(1))
+        let aborted: Result<Int, sql.SqlError> = sql.withTransaction(pool, body: { tx in
+            let _ = tx.execute("INSERT INTO users VALUES ($1, $2, $3, $4)", params: [.int(1), .text("Dup"), .float(0.0), .bool(false)])?
+            return .ok(0)
+        })
+        let isConstraint = match aborted {
+            case .err(.constraint(_)) => true
+            case _ => false
+        }
+        #expect(isConstraint)
+        pool.close()
+    }
+    #expect(state.txCommits.read() == 1)
+    #expect(state.txRollbacks.read() == 1)
+}
+
+@Test
+func pgPoolThroughLiveSocks5Proxy() {
+    pgCheckProxiedAddress("10.1.2.3", endpoint: "10.1.2.3:5432")
+    pgCheckProxiedAddress("2001:db8::7", endpoint: "[2001:db8::7]:5432")
+}
+
+func pgCheckProxiedAddress(_ host: String, endpoint: String) {
+    let net = sql.MemoryNetwork.create()
+    let pgListener: sql.WireListener = .memory(net.listen(endpoint))
+    let proxyListener: sql.WireListener = .memory(net.listen("socks:1080"))
+    let direct = sql.WireDialer.memory(net)
+    let viaSocks = sql.WireDialer.socks5(proxyAddr: "socks:1080", inner: direct)
+    let state = makePgMockState()
+    let opts = PgServerOptions(authMode: "scram", password: "proxied-pw", allowSsl: true, sslKey: 0x2A)
+    let upgrader: any sql.WireUpgrader & Send = sql.XorWireUpgrader(key: 0x2A)
+    let cfg = PostgresConfig.connect(host: host, port: 5432, user: "app", password: "proxied-pw", database: "appdb")
+        .withDialer(viaSocks)
+        .withTls(sql.WireTlsPolicy.require(upgrader, serverName: host))
+    #expect(cfg.endpoint() == endpoint)
+    withScope { scope in
+        scope.spawn {
+            runMockPgServer(pgListener, opts: opts, state: state, maxConns: 2)
+        }
+        scope.spawn {
+            sql.runSocks5Proxy(proxyListener, upstream: direct, count: 2)
+        }
+        let pool = PostgresPool.create(cfg, maxConnections: 2)
+        let r1 = sql.queryOne(pool, "SELECT * FROM users WHERE id = $1", params: [.int(1)], decodeRow: { r in r.text("name") })
+        let r2 = sql.queryOne(pool, "SELECT * FROM users WHERE id = $1", params: [.int(2)], decodeRow: { r in r.text("name") })
+        #expect(r1 == .ok("Ada"))
+        #expect(r2 == .ok("Grace"))
+        pool.close()
+        // Wait for proxy to accept second connection if pool only opened 1
+        let _ = direct.dial("socks:1080").map { s in s.close() }
+        let _ = direct.dial(endpoint).map { s in s.close() }
+    }
+    #expect(state.sslUpgrades.read() == 1)
+}
+
+@Test
+func pgPoolThroughLiveHttpConnectProxy() {
+    let net = sql.MemoryNetwork.create()
+    let pgListener: sql.WireListener = .memory(net.listen("pg.corp:5432"))
+    let proxyListener: sql.WireListener = .memory(net.listen("httpproxy:3128"))
+    let direct = sql.WireDialer.memory(net)
+    let viaHttp = sql.WireDialer.httpConnect(proxyAddr: "httpproxy:3128", inner: direct)
+    let state = makePgMockState()
+    let opts = PgServerOptions(authMode: "scram", password: "hpw", allowSsl: false, sslKey: 0)
+    let cfg = PostgresConfig.connect(host: "pg.corp", port: 5432, user: "app", password: "hpw", database: "db")
+        .withDialer(viaHttp)
+    withScope { scope in
+        scope.spawn {
+            runMockPgServer(pgListener, opts: opts, state: state, maxConns: 1)
+        }
+        scope.spawn {
+            sql.runHttpConnectProxy(proxyListener, upstream: direct, count: 1)
+        }
+        let pool = PostgresPool.create(cfg, maxConnections: 1)
+        let r = sql.queryOne(pool, "SELECT * FROM users WHERE id = $1", params: [.int(2)], decodeRow: { row in row.optionalText("note") })
+        #expect(r == .ok(nil))
+        pool.close()
+    }
+}
+
+@Test
+func pgPool12ConcurrentGreenThreads() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("pg-pool:5432"))
+    let state = makePgMockState()
+    let opts = PgServerOptions(authMode: "scram", password: "poolpw", allowSsl: false, sslKey: 0)
+    let cfg = PostgresConfig.connect(host: "pg-pool", port: 5432, user: "worker", password: "poolpw", database: "db")
+        .withDialer(sql.WireDialer.memory(net))
+    let pool = PostgresPool.create(cfg, maxConnections: 4)
+    let okCount = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            withScope { connScope in
+                var running = true
+                while running {
+                    match listener.accept() {
+                        case let .ok(client) => {
+                            connScope.spawn {
+                                servePgConnection(client, opts, state)
+                            }
+                        }
+                        case .err(_) => {
+                            running = false
+                        }
+                    }
+                }
+            }
+        }
+        withScope { clients in
+            var i = 0
+            while i < 12 {
+                let target = (i % 2) + 1
+                clients.spawn {
+                    let res = sql.queryOne(pool, "SELECT * FROM users WHERE id = $1", params: [.int(target)], decodeRow: { r in r.int("id") })
+                    if res == .ok(target) {
+                        _ = okCount.add(1)
+                    }
+                }
+                i += 1
+            }
+        }
+        pool.close()
+        listener.close()
+    }
+    #expect(okCount.read() == 12)
+    #expect(pool.openedCount() >= 1 && pool.openedCount() <= 4)
+    #expect(pool.peakInUse() <= 4)
+    #expect(state.queriesServed.read() == 12)
+    #expect(pool.query("SELECT 1", params: []) == .err(.closed))
+}
+
+@Test
+func pgPositionalQuestionMarksRewrittenToDollar() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("pg-q:5432"))
+    let state = makePgMockState()
+    let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
+    let cfg = PostgresConfig.connect(host: "pg-q", port: 5432, user: "u", password: "", database: "db")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn {
+            runMockPgServer(listener, opts: opts, state: state, maxConns: 1)
+        }
+        match PostgresConn.connect(cfg) {
+            case let .ok(conn) => {
+                let name = sql.queryOne(conn, "SELECT * FROM users WHERE id = ?", params: [.int(2)], decodeRow: { r in r.text("name") })
+                #expect(name == .ok("Grace"))
+                conn.close()
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+}
+
+@Test
+func pgPoolEvictsBrokenConnectionAndOpensReplacement() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("pg-drop:5432"))
+    let state = makePgMockState()
+    let opts = PgServerOptions(authMode: "ok", password: "", allowSsl: false, sslKey: 0)
+    let cfg = PostgresConfig.connect(host: "pg-drop", port: 5432, user: "u", password: "", database: "db")
+        .withDialer(sql.WireDialer.memory(net))
+    let pool = PostgresPool.create(cfg, maxConnections: 1)
+    withScope { scope in
+        scope.spawn {
+            // First connection reads one command and drops cleanly to simulate network reset!
+            match listener.accept() {
+                case let .ok(raw) => {
+                    match servePgStartupRes(raw, opts, state) {
+                        case let .ok(s) => {
+                            let _ = readBackendMessage(s)
+                            s.close()
+                        }
+                        case .err(_) => {}
+                    }
+                }
+                case .err(_) => {}
+            }
+            // Second connection behaves normally.
+            match listener.accept() {
+                case let .ok(raw) => {
+                    servePgConnection(raw, opts, state)
+                }
+                case .err(_) => {}
+            }
+        }
+        let first = pool.query("SELECT * FROM users WHERE id = $1", params: [.int(1)])
+        #expect(first.isErr)
+        #expect(pool.evictedCount() == 1)
+        let second = sql.queryOne(pool, "SELECT * FROM users WHERE id = $1", params: [.int(1)], decodeRow: { r in r.text("name") })
+        #expect(second == .ok("Ada"))
+        pool.close()
+    }
+}

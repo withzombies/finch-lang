@@ -1,0 +1,413 @@
+// Construct a checked civil date, inspect its weekday and choose how arithmetic
+// handles an invalid day at the end of a month.
+
+/// A validated zoneless proleptic Gregorian calendar date (`year`, `month: 1..=12`, `day: 1..=daysInMonth`).
+///
+/// Cannot be compared or added directly to `Instant` without an explicit `TimeZone`.
+pub struct CivilDate: Equatable, Debug {
+    /// Proleptic Gregorian year (`-9999...9999`).
+    pub let year: Int
+    /// Month of year (`1...12`).
+    pub let month: Int
+    /// Day of month (`1...daysInMonth(year:month:)`).
+    pub let day: Int
+}
+
+impl CivilDate {
+    /// Returns `true` if `year` is a leap year in the proleptic Gregorian calendar.
+    pub static func isLeapYear(year: Int) -> Bool {
+        (unitRemainder(year, 4) == 0 && unitRemainder(year, 100) != 0) || unitRemainder(year, 400) == 0
+    }
+
+    /// Returns the number of days in `month` (`1...12`) of `year`, or `0` if `month` is out of range.
+    pub static func daysInMonth(year: Int, month: Int) -> Int {
+        if month == 1 || month == 3 || month == 5 || month == 7 || month == 8 || month == 10 || month == 12 {
+            return 31
+        }
+        if month == 4 || month == 6 || month == 9 || month == 11 {
+            return 30
+        }
+        if month == 2 {
+            return if CivilDate.isLeapYear(year: year) { 29 } else { 28 }
+        }
+        return 0
+    }
+
+    /// Constructs a validated `CivilDate`, rejecting out-of-range years and nonexistent dates (e.g. Feb 29 on non-leap years).
+    pub static func of(year: Int, month: Int, day: Int) -> Result<CivilDate, DateTimeError> {
+        if year < MIN_CIVIL_YEAR || year > MAX_CIVIL_YEAR {
+            return .err(.outOfRange("year \(year) outside \(MIN_CIVIL_YEAR)..=\(MAX_CIVIL_YEAR)"))
+        }
+        let maxDay = CivilDate.daysInMonth(year: year, month: month)
+        if month < 1 || month > 12 || day < 1 || day > maxDay {
+            return .err(.invalidCalendarDate(year, month, day))
+        }
+        return .ok(CivilDate(year: year, month: month, day: day))
+    }
+
+    /// Converts signed days since Unix epoch (`1970-01-01` = `0`) to a `CivilDate` in O(1) time.
+    pub static func fromDaysSinceEpoch(_ days: Int) -> Result<CivilDate, DateTimeError> {
+        let parts = civilFromDays(days)
+        return CivilDate.of(year: parts.0, month: parts.1, day: parts.2)
+    }
+
+    /// Returns signed days since Unix epoch (`1970-01-01` = `0`, `1969-12-31` = `-1`) in O(1) time.
+    pub func daysSinceEpoch() -> Int {
+        daysFromCivil(year: self.year, month: self.month, day: self.day)
+    }
+
+    /// Parses an ISO 8601 calendar date (`"YYYY-MM-DD"` or signed `"-YYYY-MM-DD"` / `"+YYYY-MM-DD"`).
+    pub static func parseIso(_ text: String) -> Result<CivilDate, DateTimeError> {
+        let raw = text.utf8.toArray()
+        var idx = 0
+        var sign = 1
+        if !raw.isEmpty {
+            let b0 = Int(raw[0])
+            if b0 == 45 {
+                sign = -1
+                idx = 1
+            } else if b0 == 43 {
+                idx = 1
+            }
+        }
+        if raw.count - idx != 10 {
+            return .err(.invalidFormat("expected YYYY-MM-DD, got '\(text)'"))
+        }
+        if Int(raw[idx + 4]) != 45 || Int(raw[idx + 7]) != 45 {
+            return .err(.invalidFormat("expected '-' separators in '\(text)'"))
+        }
+        guard let yMag = parseExactDigits(raw, start: idx, count: 4) else {
+            return .err(.invalidFormat("invalid year digits in '\(text)'"))
+        }
+        guard let m = parseExactDigits(raw, start: idx + 5, count: 2) else {
+            return .err(.invalidFormat("invalid month digits in '\(text)'"))
+        }
+        guard let d = parseExactDigits(raw, start: idx + 8, count: 2) else {
+            return .err(.invalidFormat("invalid day digits in '\(text)'"))
+        }
+        return CivilDate.of(year: sign * yMag, month: m, day: d)
+    }
+
+    /// Formats this date as ISO 8601 `"YYYY-MM-DD"`.
+    pub func formatIso() -> String {
+        f"{formatYearIso(self.year)}-{self.month:02d}-{self.day:02d}"
+    }
+
+    /// Returns the day of the week for this date.
+    pub func weekday() -> Weekday {
+        let iso = unitRemainder(self.daysSinceEpoch() + 3, 7) + 1
+        if iso == 1 { return .monday }
+        if iso == 2 { return .tuesday }
+        if iso == 3 { return .wednesday }
+        if iso == 4 { return .thursday }
+        if iso == 5 { return .friday }
+        if iso == 6 { return .saturday }
+        return .sunday
+    }
+
+    /// Returns the 1-based ordinal day of the year (`1...366`).
+    pub func dayOfYear() -> Int {
+        let jan1 = daysFromCivil(year: self.year, month: 1, day: 1)
+        return self.daysSinceEpoch() - jan1 + 1
+    }
+
+    /// Returns the ISO 8601 week-based `(isoYear, isoWeekNumber)` pair (`isoWeekNumber` in `1...53`).
+    pub func isoWeek() -> (Int, Int) {
+        let doy = self.dayOfYear()
+        let dow = self.weekday().isoNumber()
+        let rawWeek = (doy - dow + 10) / 7
+        if rawWeek < 1 {
+            let prevYear = self.year - 1
+            return (prevYear, isoWeeksInYear(prevYear))
+        }
+        if rawWeek > isoWeeksInYear(self.year) {
+            return (self.year + 1, 1)
+        }
+        return (self.year, rawWeek)
+    }
+
+    /// Returns the signed number of whole calendar days from `self` until `other` (`other - self`).
+    pub func daysUntil(_ other: CivilDate) -> Int {
+        other.daysSinceEpoch() - self.daysSinceEpoch()
+    }
+
+    /// Returns a new `CivilDate` shifted by `days` calendar days.
+    pub func addingDays(_ days: Int) -> Result<CivilDate, DateTimeError> {
+        guard let target = self.daysSinceEpoch().checkedAdd(days) else {
+            return .err(.outOfRange("day addition overflow"))
+        }
+        return CivilDate.fromDaysSinceEpoch(target)
+    }
+
+    /// Returns a new `CivilDate` shifted by `months` calendar months using `.constrain` overflow.
+    pub func addingMonths(_ months: Int) -> Result<CivilDate, DateTimeError> {
+        self.addingMonths(months, overflow: .constrain)
+    }
+
+    /// Returns a new `CivilDate` shifted by `months` calendar months using explicit `overflow`.
+    pub func addingMonths(
+        _ months: Int,
+        overflow: OverflowMode
+    ) -> Result<CivilDate, DateTimeError> {
+        let baseMonths = self.year * 12 + (self.month - 1)
+        guard let totalMonths = baseMonths.checkedAdd(months) else {
+            return .err(.outOfRange("month addition overflow"))
+        }
+        let newYearParts = splitUnits(totalMonths, 12)
+        let newYear = newYearParts.0
+        let newMonth = newYearParts.1 + 1
+        if newYear < MIN_CIVIL_YEAR || newYear > MAX_CIVIL_YEAR {
+            return .err(.outOfRange("year \(newYear) outside \(MIN_CIVIL_YEAR)..=\(MAX_CIVIL_YEAR)"))
+        }
+        let maxDay = CivilDate.daysInMonth(year: newYear, month: newMonth)
+        if self.day > maxDay {
+            match overflow {
+                case .constrain => {
+                    return CivilDate.of(year: newYear, month: newMonth, day: maxDay)
+                }
+                case .reject => {
+                    return .err(.invalidCalendarDate(newYear, newMonth, self.day))
+                }
+            }
+        }
+        return CivilDate.of(year: newYear, month: newMonth, day: self.day)
+    }
+
+    /// Returns a new `CivilDate` shifted by `years` calendar years using `.constrain` overflow.
+    pub func addingYears(_ years: Int) -> Result<CivilDate, DateTimeError> {
+        self.addingYears(years, overflow: .constrain)
+    }
+
+    /// Returns a new `CivilDate` shifted by `years` calendar years using explicit `overflow`.
+    pub func addingYears(
+        _ years: Int,
+        overflow: OverflowMode
+    ) -> Result<CivilDate, DateTimeError> {
+        guard let newYear = self.year.checkedAdd(years) else {
+            return .err(.outOfRange("year addition overflow"))
+        }
+        if newYear < MIN_CIVIL_YEAR || newYear > MAX_CIVIL_YEAR {
+            return .err(.outOfRange("year \(newYear) outside \(MIN_CIVIL_YEAR)..=\(MAX_CIVIL_YEAR)"))
+        }
+        let maxDay = CivilDate.daysInMonth(year: newYear, month: self.month)
+        if self.day > maxDay {
+            match overflow {
+                case .constrain => {
+                    return CivilDate.of(year: newYear, month: self.month, day: maxDay)
+                }
+                case .reject => {
+                    return .err(.invalidCalendarDate(newYear, self.month, self.day))
+                }
+            }
+        }
+        return CivilDate.of(year: newYear, month: self.month, day: self.day)
+    }
+
+    /// Combines this date with `time` into a zoneless `CivilDateTime`.
+    pub func atTime(_ time: CivilTime) -> CivilDateTime {
+        CivilDateTime(date: self, time: time)
+    }
+
+    /// Combines this date with validated `(hour, minute, second)` into a `CivilDateTime`.
+    pub func atHour(_ hour: Int, minute: Int, second: Int) -> Result<CivilDateTime, DateTimeError> {
+        let t = CivilTime.of(hour: hour, minute: minute, second: second, nanosecond: 0)?
+        return .ok(CivilDateTime(date: self, time: t))
+    }
+}
+
+/// Day of the week in ISO 8601 order (`Monday = 1` through `Sunday = 7`).
+pub enum Weekday: Equatable, Debug {
+    case monday
+    case tuesday
+    case wednesday
+    case thursday
+    case friday
+    case saturday
+    case sunday
+}
+
+impl Weekday {
+    /// Returns the ISO 8601 weekday number (`1` for Monday through `7` for Sunday).
+    pub func isoNumber() -> Int {
+        match self {
+            case .monday => 1
+            case .tuesday => 2
+            case .wednesday => 3
+            case .thursday => 4
+            case .friday => 5
+            case .saturday => 6
+            case .sunday => 7
+        }
+    }
+
+    /// Returns the 3-letter English weekday abbreviation (`"Mon"`..`"Sun"`).
+    pub func shortName() -> String {
+        match self {
+            case .monday => "Mon"
+            case .tuesday => "Tue"
+            case .wednesday => "Wed"
+            case .thursday => "Thu"
+            case .friday => "Fri"
+            case .saturday => "Sat"
+            case .sunday => "Sun"
+        }
+    }
+
+    /// Constructs a `Weekday` from an ISO 8601 number (`1` = Monday .. `7` = Sunday).
+    pub static func fromIsoNumber(_ n: Int) -> Result<Weekday, DateTimeError> {
+        if n == 1 { return .ok(.monday) }
+        if n == 2 { return .ok(.tuesday) }
+        if n == 3 { return .ok(.wednesday) }
+        if n == 4 { return .ok(.thursday) }
+        if n == 5 { return .ok(.friday) }
+        if n == 6 { return .ok(.saturday) }
+        if n == 7 { return .ok(.sunday) }
+        return .err(.outOfRange("ISO weekday must be 1..=7, got \(n)"))
+    }
+
+    /// Returns the following weekday.
+    pub func next() -> Weekday {
+        match self {
+            case .monday => .tuesday
+            case .tuesday => .wednesday
+            case .wednesday => .thursday
+            case .thursday => .friday
+            case .friday => .saturday
+            case .saturday => .sunday
+            case .sunday => .monday
+        }
+    }
+
+    /// Returns the preceding weekday.
+    pub func previous() -> Weekday {
+        match self {
+            case .monday => .sunday
+            case .tuesday => .monday
+            case .wednesday => .tuesday
+            case .thursday => .wednesday
+            case .friday => .thursday
+            case .saturday => .friday
+            case .sunday => .saturday
+        }
+    }
+}
+
+/// Controls how month/year calendar arithmetic handles end-of-month clamping
+/// (for example, `2026-01-31 + 1 month`).
+pub enum OverflowMode: Equatable, Debug {
+    /// Clamps day-of-month to the last valid day of the target month (`Jan 31 + 1 month -> Feb 28/29`).
+    case constrain
+    /// Returns `.err(.invalidCalendarDate(...))` if the day does not exist in the target month.
+    case reject
+}
+
+impl Hashable for CivilDate {
+    func hash(into hasher: Hasher) {
+        hasher.combine(self.daysSinceEpoch())
+    }
+}
+
+impl Comparable for CivilDate {
+    func compare(to other: CivilDate) -> Ordering {
+        if self.year < other.year { return .less }
+        if self.year > other.year { return .greater }
+        if self.month < other.month { return .less }
+        if self.month > other.month { return .greater }
+        if self.day < other.day { return .less }
+        if self.day > other.day { return .greater }
+        return .equal
+    }
+}
+
+impl Display for CivilDate {
+    func description() -> String {
+        self.formatIso()
+    }
+}
+
+impl Encode for CivilDate {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        self.formatIso().encode(to: encoder)
+    }
+}
+
+impl Decode for CivilDate {
+    static func decode<D: Decoder>(from decoder: D) -> Result<CivilDate, DecodeError> {
+        let raw = decoder.string()?
+        return match CivilDate.parseIso(raw) {
+            case let .ok(d) => .ok(d)
+            case .err(_) => .err(.invalidValue("CivilDate"))
+        }
+    }
+}
+
+impl Hashable for Weekday {
+    func hash(into hasher: Hasher) {
+        hasher.combine(self.isoNumber())
+    }
+}
+
+impl Display for Weekday {
+    func description() -> String {
+        match self {
+            case .monday => "Monday"
+            case .tuesday => "Tuesday"
+            case .wednesday => "Wednesday"
+            case .thursday => "Thursday"
+            case .friday => "Friday"
+            case .saturday => "Saturday"
+            case .sunday => "Sunday"
+        }
+    }
+}
+
+// Private helpers
+
+func isoWeeksInYear(_ year: Int) -> Int {
+    let jan1Days = daysFromCivil(year: year, month: 1, day: 1)
+    let isoDow = unitRemainder(jan1Days + 3, 7) + 1 // 1=Mon..7=Sun
+    if isoDow == 4 || (isoDow == 3 && CivilDate.isLeapYear(year: year)) {
+        return 53
+    }
+    return 52
+}
+
+func daysFromCivil(year: Int, month: Int, day: Int) -> Int {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+    let yoe = y - era * 400
+    let mAdj = if month > 2 { month - 3 } else { month + 9 }
+    let doy = (153 * mAdj + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+func civilFromDays(_ daysSinceEpoch: Int) -> (Int, Int, Int) {
+    let z = daysSinceEpoch + 719468
+    let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let finalYear = if m <= 2 { y + 1 } else { y }
+    return (finalYear, m, d)
+}
+
+func epochSecondsToCivilParts(_ epochSecs: Int, nanos: Int) -> Result<CivilDateTime, DateTimeError> {
+    let daysParts = splitUnits(epochSecs, SECONDS_PER_DAY)
+    let days = daysParts.0
+    let secsOfDay = daysParts.1
+    let date = CivilDate.fromDaysSinceEpoch(days)?
+    let hour = secsOfDay / SECONDS_PER_HOUR
+    let minute = (secsOfDay % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE
+    let second = secsOfDay % SECONDS_PER_MINUTE
+    let time = CivilTime(hour: hour, minute: minute, second: second, nanosecond: nanos)
+    return .ok(CivilDateTime(date: date, time: time))
+}
+
+func civilPartsToLocalEpochSeconds(_ dt: CivilDateTime) -> Int {
+    dt.date.daysSinceEpoch() * SECONDS_PER_DAY + dt.time.secondsSinceMidnight()
+}

@@ -1,0 +1,425 @@
+// Examples of synthesized and handwritten codecs, defaults, validation and partial
+// updates.
+
+struct CodecPoint: Encode, Decode, Debug, Equatable {
+    let x: Int
+    let y: Int
+}
+
+enum CodecStatus: Encode, Decode, Debug, Equatable {
+    case idle
+    case active(Int)
+    case failed(String)
+    case paused(minutes: Int, reason: String?)
+    case queued
+}
+
+let fallbackStatus: CodecStatus = .queued
+
+let fallbackNote: String? = .some("hold")
+
+struct CodecDefaults: Encode, Decode, Equatable {
+    let status: CodecStatus = fallbackStatus
+    let retry: Int? = .some(3 + 4)
+    let note: String? = fallbackNote
+    let active: Bool? = .some(true)
+}
+
+struct CodecSettings: Encode, Decode, Debug, Equatable {
+    let port: Int
+    let label: String?
+    let retries: Int = 3
+    let enabled: Bool = true
+}
+
+struct CodecSecretAccount {
+    let name: String
+    let secretToken: String
+}
+
+impl Encode for CodecSecretAccount {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginRecord("CodecSecretAccount")?
+        encoder.field("name", value: self.name)?
+        return encoder.endRecord()
+    }
+}
+
+struct CodecHyphenRecord {
+    let userId: Int
+}
+
+impl Encode for CodecHyphenRecord {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginRecord("CodecHyphenRecord")?
+        encoder.field("user-id", value: self.userId)?
+        return encoder.endRecord()
+    }
+}
+
+struct CodecValidatedPort: Equatable, Debug {
+    let raw: Int
+}
+
+impl Encode for CodecValidatedPort {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        self.raw.encode(to: encoder)
+    }
+}
+
+impl Decode for CodecValidatedPort {
+    static func decode<D: Decoder>(from decoder: D) -> Result<CodecValidatedPort, DecodeError> {
+        let value = decoder.integer()?
+        if value < 1 || value > 65535 {
+            return .err(.invalidValue("Port"))
+        }
+        return .ok(CodecValidatedPort(raw: value))
+    }
+}
+
+struct CodecProfile: Equatable, Debug {
+    let name: String?
+    let active: Bool
+}
+
+struct CodecProfilePatch {
+    let name: Field<String?>
+    let active: Field<Bool>
+}
+
+impl Decode for CodecProfilePatch {
+    static func decode<D: Decoder>(from decoder: D) -> Result<CodecProfilePatch, DecodeError> {
+        let rec = decoder.record("CodecProfilePatch")?
+        let name: Field<String?> = rec.field("name")?
+        let active: Field<Bool> = rec.field("active")?
+        return .ok(CodecProfilePatch(name: name, active: active))
+    }
+}
+
+struct CodecPayload: Encode, Decode, Debug, Equatable {
+    let title: String
+    let origin: CodecPoint
+    let count: Int
+    let ok: Bool
+}
+
+@Test
+func codecsSynthesizedStructJsonAndTinyRoundTrip() {
+    let p = CodecPoint(x: 3, y: -4)
+    #expect(!p.debugDescription().isEmpty)
+
+    match roundTripJson(p) {
+        case let .ok(back) => #expect(back == p)
+        case .err(_) => #expect(false)
+    }
+    match json.encode(p) {
+        case let .ok(raw) => #expect(raw == "{\"x\":3,\"y\":-4}")
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func codecsSynthesizedEnumEncodeDecodeAndDebug() {
+    let idle = CodecStatus.idle
+    let active = CodecStatus.active(7)
+    let failed = CodecStatus.failed("timeout")
+
+    #expect(!idle.debugDescription().isEmpty)
+    #expect(!active.debugDescription().isEmpty)
+    #expect(!failed.debugDescription().isEmpty)
+
+    #expect(json.encode(idle) == .ok(#"{"case":"idle"}"#))
+    #expect(json.encode(active) == .ok(#"{"case":"active","data":{"_0":7}}"#))
+    #expect(json.encode(failed) == .ok(#"{"case":"failed","data":{"_0":"timeout"}}"#))
+    let paused = CodecStatus.paused(minutes: 9, reason: nil)
+    let text = #"{"case":"paused","data":{"minutes":9,"reason":null}}"#
+    #expect(json.encode(paused) == .ok(text))
+    #expect(encodeWithJsonWriter(paused) == .ok(text))
+    for item in [idle, active, failed, paused, .paused(minutes: 8, reason: .some("ready"))] {
+        #expect(roundTripJson(item) == .ok(item))
+    }
+
+    let reader = MemoryReader(value: .record(["data": .record(["_0": .integer(7)]), "case": .string("active")]))
+    let decoded: Result<CodecStatus, DecodeError> = CodecStatus.decode(from: reader)
+    #expect(decoded == .ok(active))
+}
+
+@Test
+func codecsEnumRequiresExactlyTheSelectedPayload() {
+    let noTag: Result<CodecStatus, JsonError> = json.decode("{}")
+    let invalid: Result<CodecStatus, JsonError> = json.decode(#"{"case":"other"}"#)
+    let missing: Result<CodecStatus, JsonError> = json.decode(#"{"case":"paused","data":{"minutes":9}}"#)
+    let extra: Result<CodecStatus, JsonError> = json.decode(#"{"case":"idle","_0":0}"#)
+    let repeated: Result<CodecStatus, JsonError> = json.decode(#"{"case":"idle","case":"idle"}"#)
+    let noData: Result<CodecStatus, JsonError> = json.decode(#"{"case":"active"}"#)
+    let unitData: Result<CodecStatus, JsonError> = json.decode(#"{"case":"idle","data":{}}"#)
+    let nestedExtra: Result<CodecStatus, JsonError> = json.decode(#"{"case":"active","data":{"_0":1,"extra":2}}"#)
+    let nestedDup: Result<CodecStatus, JsonError> = json.decode(#"{"case":"active","data":{"_0":1,"_0":2}}"#)
+    let flat: Result<CodecStatus, JsonError> = json.decode(#"{"case":"active","_0":1}"#)
+    #expect(noData == .err(.missingKey("data")))
+    #expect(unitData == .err(.unknownKey("data")))
+    #expect(nestedExtra == .err(.unknownKey("extra")))
+    #expect(nestedDup == .err(.duplicateKey("_0")))
+    #expect(flat.isErr)
+    #expect(noTag == .err(.missingKey("case")))
+    #expect(invalid == .err(.invalidValue("case")))
+    #expect(missing == .err(.missingKey("reason")))
+    #expect(extra == .err(.unknownKey("_0")))
+    #expect(repeated == .err(.duplicateKey("case")))
+}
+
+@Test
+func codecsMissingKeysUseTheSameDefaultsAsConstruction() {
+    let omitted: Result<CodecDefaults, JsonError> = json.decode("{}")
+    #expect(json.encode(fallbackStatus) == .ok(#"{"case":"queued"}"#))
+    #expect(json.encode(fallbackNote) == .ok(#""hold""#))
+    #expect(omitted == .ok(CodecDefaults()))
+    #expect(omitted == .ok(CodecDefaults(status: .queued, retry: .some(7), note: .some("hold"), active: .some(true))))
+    let cleared: Result<CodecDefaults, JsonError> = json.decode(#"{"note":null}"#)
+    #expect(cleared == .ok(CodecDefaults(note: nil)))
+    let changed = CodecDefaults(status: .paused(minutes: 3, reason: .some("ready")))
+    #expect(roundTripJson(changed) == .ok(changed))
+}
+
+@Test
+func codecsPureFinchTinyAndJsonWriters() {
+    let p = CodecPoint(x: 11, y: 22)
+    #expect(encodeWithTinyWriter(p) == .ok("CodecPoint{x=11;y=22;}"))
+    #expect(encodeWithJsonWriter(p) == .ok("{\"x\":11,\"y\":22}"))
+}
+
+@Test
+func codecsCustomEncoderRedactsPrivateSecrets() {
+    let acct = CodecSecretAccount(name: "Ada", secretToken: "super-secret-xyz")
+    match json.encode(acct) {
+        case let .ok(raw) => {
+            #expect(raw == "{\"name\":\"Ada\"}")
+            #expect(!raw.contains("super-secret-xyz"))
+        }
+        case .err(_) => #expect(false)
+    }
+    match encodeWithJsonWriter(acct) {
+        case let .ok(raw) => #expect(raw == "{\"name\":\"Ada\"}")
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func codecsCustomWriterRejectsInvalidIdentifiersWithUnsupportedName() {
+    let bad = CodecHyphenRecord(userId: 9)
+    let fromWriter = encodeWithTinyWriter(bad)
+    let matchedWriter = match fromWriter {
+        case .ok(_) => false
+        case let .err(.unsupportedName(name)) => name == "user-id"
+        case .err(_) => false
+    }
+    #expect(matchedWriter)
+}
+
+@Test
+func codecsFieldDefaultsAndExplicitNullForOptionals() {
+    let withNull: Result<CodecSettings, JsonError> =
+        json.decode("{\"port\":8080,\"label\":null}")
+    #expect(withNull == .ok(CodecSettings(port: 8080, label: nil, retries: 3, enabled: true)))
+
+    let overridden: Result<CodecSettings, JsonError> =
+        json.decode("{\"port\":443,\"label\":\"prod\",\"retries\":5,\"enabled\":false}")
+    #expect(overridden == .ok(CodecSettings(port: 443, label: .some("prod"), retries: 5, enabled: false)))
+}
+
+@Test
+func codecsRejectsMissingRequiredKeys() {
+    let missingLabel: Result<CodecSettings, JsonError> = json.decode("{\"port\":8080}")
+    match missingLabel {
+        case .ok(_) => #expect(false)
+        case let .err(err) => {
+            #expect(isMissingKeyError(err))
+            #expect(!isUnknownKeyError(err))
+            let isLabel = match err {
+                case let .missingKey(k) => k == "label"
+                case _ => false
+            }
+            #expect(isLabel)
+        }
+    }
+}
+
+@Test
+func codecsRejectsUnknownKeys() {
+    let extraKey: Result<CodecSettings, JsonError> =
+        json.decode("{\"port\":8080,\"label\":\"ok\",\"extra\":1}")
+    match extraKey {
+        case .ok(_) => #expect(false)
+        case let .err(err) => {
+            #expect(isUnknownKeyError(err))
+            #expect(!isMissingKeyError(err))
+            let isExtra = match err {
+                case let .unknownKey(k) => k == "extra"
+                case _ => false
+            }
+            #expect(isExtra)
+        }
+    }
+}
+
+@Test
+func codecsRejectsUnicodeEscapedDuplicateKeys() {
+    // `"p\u006frt"` decodes to `"port"` -> duplicate key!
+    let dup: Result<CodecSettings, JsonError> =
+        json.decode("{\"port\":8080,\"p\\u006frt\":9090,\"label\":null}")
+    let isDup = match dup {
+        case .ok(_) => false
+        case let .err(.duplicateKey(k)) => k == "port"
+        case .err(_) => false
+    }
+    #expect(isDup)
+}
+
+@Test
+func codecsRejectsTrailingBytesAndInvalidSyntax() {
+    let trailing: Result<CodecSettings, JsonError> =
+        json.decode("{\"port\":8080,\"label\":null} trailing")
+    let isSyntax = match trailing {
+        case .ok(_) => false
+        case .err(.invalidSyntax(_)) => true
+        case .err(_) => false
+    }
+    #expect(isSyntax)
+
+    let malformed: Result<CodecPoint, JsonError> = json.decode("{not-json}")
+    #expect(malformed.isErr)
+}
+
+@Test
+func codecsValidatedWrapperPreservesFactoryConstraints() {
+    let goodMem = MemoryReader(value: .integer(443))
+    let decodedGood: Result<CodecValidatedPort, DecodeError> = CodecValidatedPort.decode(from: goodMem)
+    #expect(decodedGood == .ok(CodecValidatedPort(raw: 443)))
+
+    let badMem = MemoryReader(value: .integer(70000))
+    let decodedBad: Result<CodecValidatedPort, DecodeError> = CodecValidatedPort.decode(from: badMem)
+    let isInvalid = match decodedBad {
+        case .ok(_) => false
+        case let .err(.invalidValue(m)) => m == "Port"
+        case .err(_) => false
+    }
+    #expect(isInvalid)
+
+    let badJson: Result<CodecValidatedPort, JsonError> = json.decode("0")
+    let isJsonInvalid = match badJson {
+        case .ok(_) => false
+        case let .err(.invalidValue(m)) => m == "Port"
+        case .err(_) => false
+    }
+    #expect(isJsonInvalid)
+}
+
+@Test
+func codecsApplyFieldAndTriStateProfilePatch() {
+    let base = CodecProfile(name: .some("Sam"), active: true)
+
+    // 1. Missing fields preserve existing values
+    let emptyPatch: Result<CodecProfilePatch, JsonError> = json.decode("{}")
+    match emptyPatch {
+        case let .ok(patch) => {
+            let next = CodecProfile(
+                name: applyField(base.name, patch.name),
+                active: applyField(base.active, patch.active)
+            )
+            #expect(next == base)
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // 2. Explicit null clears optional field while leaving omitted bool untouched
+    let clearPatch: Result<CodecProfilePatch, JsonError> = json.decode("{\"name\":null}")
+    match clearPatch {
+        case let .ok(patch) => {
+            let next = CodecProfile(
+                name: applyField(base.name, patch.name),
+                active: applyField(base.active, patch.active)
+            )
+            #expect(next == CodecProfile(name: nil, active: true))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // 3. MemoryReader decodes `.present(.some("Ada"))` and `.present(false)`
+    let memPatchReader = MemoryReader(
+        value: .record(["name": .string("Ada"), "active": .boolean(false)])
+    )
+    let memPatch: Result<CodecProfilePatch, DecodeError> = CodecProfilePatch.decode(from: memPatchReader)
+    match memPatch {
+        case let .ok(patch) => {
+            let next = CodecProfile(
+                name: applyField(base.name, patch.name),
+                active: applyField(base.active, patch.active)
+            )
+            #expect(next == CodecProfile(name: .some("Ada"), active: false))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func codecsNestedOptionalAmbiguousNullRejection() {
+    let absent: String?? = .none
+    let cleared: String?? = .some(nil)
+    let present: String?? = .some(.some("Ada"))
+
+    #expect(json.encode(absent).isOk)
+    #expect(json.encode(present).isOk)
+
+    let clearedRes = json.encode(cleared)
+    let isAmbiguous = match clearedRes {
+        case .ok(_) => false
+        case .err(.ambiguousNull) => true
+        case .err(_) => false
+    }
+    #expect(isAmbiguous)
+}
+
+@Test
+func codecsJsonNestedRecordsNumbersBooleansAndDecodeInt() {
+    let payload = CodecPayload(
+        title: "release",
+        origin: CodecPoint(x: -7, y: 42),
+        count: 3,
+        ok: true
+    )
+    match roundTripJson(payload) {
+        case let .ok(back) => {
+            #expect(back == payload)
+            #expect(back.origin == CodecPoint(x: -7, y: 42))
+            #expect(back.ok)
+        }
+        case .err(_) => #expect(false)
+    }
+
+    #expect(json.encode(0) == .ok("0"))
+    #expect(json.encode(-19) == .ok("-19"))
+    #expect(json.encode(true) == .ok("true"))
+    #expect(json.encode(false) == .ok("false"))
+    #expect(json.decodeInt("42") == .ok(42))
+    #expect(json.decodeInt("-19") == .ok(-19))
+    #expect(json.decodeInt("abc").isErr)
+    #expect(json.quote("a\"b") == "\"a\\\"b\"")
+}
+
+@Test
+func codecsJsonUtf8AndEscapedStringRoundTrip() {
+    let sample = CodecPayload(
+        title: "caf\u{E9} \"quoted\"\nline2\t\\slash 👩🏽‍💻",
+        origin: CodecPoint(x: 1, y: 2),
+        count: 0,
+        ok: false
+    )
+    match roundTripJson(sample) {
+        case let .ok(back) => {
+            #expect(back.title == sample.title)
+            #expect(back.origin == sample.origin)
+            #expect(!back.ok)
+        }
+        case .err(_) => #expect(false)
+    }
+}

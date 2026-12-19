@@ -1,211 +1,9 @@
-/// The loop and option handlers share one forward cursor over the arguments.
-/// A value consumed by an option is never parsed again as a separate token.
+// Build a `Command` with flags, options and positional arguments from
+// arguments.finch. Parse an explicit list with `parseArgs` or use `parseProcess` to
+// read the current invocation.
 
 import process
 import strings
-
-// ---- Errors ----
-
-/// Failure modes returned while parsing CLI arguments.
-pub enum CliError: Equatable, Debug {
-    /// An unrecognized `--flag`, `--option`, or `-s` token was supplied.
-    case unknownOption(String)
-    /// An option that requires a value reached the end of arguments.
-    case missingValue(String)
-    /// An integer option failed parsing or violated `nonNegative`.
-    case invalidInt(String, String)
-    /// A required positional argument was not supplied.
-    case missingPositional(String)
-    /// An extra positional argument was supplied without `.allowRest()`.
-    case unexpectedPositional(String)
-    /// A command-level validation rule failed.
-    case validation(String)
-}
-
-impl CliError {
-    /// Returns a human-readable diagnostic message for this error.
-    pub func message() -> String {
-        match self {
-            case let .unknownOption(opt) => "unknown option '\(opt)'"
-            case let .missingValue(opt) => "option '\(opt)' requires a value"
-            case let .invalidInt(opt, raw) => "option '\(opt)' expects a valid integer, got '\(raw)'"
-            case let .missingPositional(name) => "missing required argument '<\(name)>'"
-            case let .unexpectedPositional(val) => "unexpected argument '\(val)'"
-            case let .validation(msg) => msg
-        }
-    }
-}
-
-impl Display for CliError {
-    func description() -> String {
-        self.message()
-    }
-}
-
-// ---- Spec definitions ----
-
-/// Specification for a boolean flag (`--verbose`, `-v`).
-pub struct FlagSpec: Equatable, Debug {
-    pub let long: String
-    pub let short: String
-    pub let help: String
-}
-
-/// Namespace factory for `FlagSpec`.
-pub struct Flag {}
-
-impl Flag {
-    /// Declares a boolean flag with an optional single-character `short` alias.
-    pub static func bool(_ long: String, short: String = "", help: String = "") -> FlagSpec {
-        FlagSpec(long: long, short: short, help: help)
-    }
-}
-
-/// Value kind carried by an `OptSpec`.
-pub enum OptKind: Equatable, Debug {
-    case stringKind
-    case intKind
-}
-
-/// Specification for a valued option (`--output FILE`, `--limit=10`, `-n 5`).
-pub struct OptSpec: Equatable, Debug {
-    pub let long: String
-    pub let short: String
-    pub let kind: OptKind
-    pub let defaultString: String
-    pub let defaultInt: Int
-    pub let nonNegative: Bool
-    pub let valueName: String
-    pub let help: String
-}
-
-/// Namespace factory for `OptSpec`.
-pub struct Opt {}
-
-impl Opt {
-    /// Declares a string-valued option.
-    pub static func string(
-        _ long: String,
-        short: String = "",
-        default defaultValue: String = "",
-        valueName: String = "VALUE",
-        help: String = ""
-    ) -> OptSpec {
-        OptSpec(
-            long: long,
-            short: short,
-            kind: .stringKind,
-            defaultString: defaultValue,
-            defaultInt: 0,
-            nonNegative: false,
-            valueName: valueName,
-            help: help
-        )
-    }
-
-    /// Declares an integer-valued option, optionally requiring a non-negative value.
-    pub static func int(
-        _ long: String,
-        short: String = "",
-        default defaultValue: Int = 0,
-        nonNegative: Bool = false,
-        valueName: String = "N",
-        help: String = ""
-    ) -> OptSpec {
-        OptSpec(
-            long: long,
-            short: short,
-            kind: .intKind,
-            defaultString: "",
-            defaultInt: defaultValue,
-            nonNegative: nonNegative,
-            valueName: valueName,
-            help: help
-        )
-    }
-}
-
-/// Specification for a positional argument.
-pub struct ArgSpec: Equatable, Debug {
-    pub let name: String
-    pub let required: Bool
-    pub let defaultValue: String
-    pub let help: String
-}
-
-/// Namespace factory for `ArgSpec`.
-pub struct Arg {}
-
-impl Arg {
-    /// Declares a required positional argument.
-    pub static func required(_ name: String, help: String = "") -> ArgSpec {
-        ArgSpec(name: name, required: true, defaultValue: "", help: help)
-    }
-
-    /// Declares an optional positional argument with a fallback `defaultValue`.
-    pub static func optional(_ name: String, default defaultValue: String = "", help: String = "") -> ArgSpec {
-        ArgSpec(name: name, required: false, defaultValue: defaultValue, help: help)
-    }
-}
-
-// ---- Internal parse state ----
-
-class ParseState {
-    var helpRequested: Bool
-    var flags: [String: Bool]
-    var stringValues: [String: String]
-    var intValues: [String: Int]
-    var positionals: [String]
-    var rest: [String]
-}
-
-// ---- Matches ----
-
-/// Parsed command-line results returned by `Command.parseArgs` / `Command.parseProcess`.
-pub struct Matches: Equatable, Debug {
-    pub let helpRequested: Bool
-    pub let rest: [String]
-    let flags: [String: Bool]
-    let stringValues: [String: String]
-    let stringDefaults: [String: String]
-    let intValues: [String: Int]
-    let intDefaults: [String: Int]
-    let positionalValues: [String: String]
-}
-
-impl Matches {
-    /// Returns `true` when flag `name` was present on the command line.
-    pub func bool(_ name: String) -> Bool {
-        self.flags[name] ?? false
-    }
-
-    /// Returns the supplied string value for `name`, or its declared default.
-    pub func string(_ name: String) -> String {
-        self.stringValues[name] ?? (self.stringDefaults[name] ?? "")
-    }
-
-    /// Returns `.some(value)` when string option `name` was explicitly passed, or `nil`.
-    pub func optString(_ name: String) -> String? {
-        self.stringValues[name]
-    }
-
-    /// Returns the supplied integer value for `name`, or its declared default.
-    pub func int(_ name: String) -> Int {
-        self.intValues[name] ?? (self.intDefaults[name] ?? 0)
-    }
-
-    /// Returns `.some(value)` when integer option `name` was explicitly passed, or `nil`.
-    pub func optInt(_ name: String) -> Int? {
-        self.intValues[name]
-    }
-
-    /// Returns the value (or declared default) of positional argument `name`.
-    pub func arg(_ name: String) -> String {
-        self.positionalValues[name] ?? ""
-    }
-}
-
-// ---- Command ----
 
 /// Declarative CLI command definition with fluent builders and parser.
 pub struct Command: Equatable, Debug {
@@ -216,60 +14,6 @@ pub struct Command: Equatable, Debug {
     pub let options: [OptSpec]
     pub let args: [ArgSpec]
     pub let acceptsRest: Bool
-}
-
-func padColumn(_ label: String, width: Int) -> String {
-    strings.padRight(label, toLength: width, with: " ")
-}
-
-func dropFirstArg(_ items: [String]) -> [String] {
-    var out: [String] = []
-    var first = true
-    for item in items {
-        if first {
-            first = false
-        } else {
-            out = out.appending(item)
-        }
-    }
-    return out
-}
-
-func applyOptionValue(_ opt: OptSpec, raw: String, displayFlag: String, state: ParseState) -> Result<Void, CliError> {
-    if opt.kind == .stringKind {
-        var updated = state.stringValues
-        updated[opt.long] = raw
-        state.stringValues = updated
-        return .ok(())
-    }
-    let parsedRes = strings.parseInt(raw)
-    if parsedRes.isErr {
-        return .err(.invalidInt(displayFlag, raw))
-    }
-    let parsed = parsedRes.unwrapOr(0)
-    if opt.nonNegative && parsed < 0 {
-        return .err(.invalidInt(displayFlag, raw))
-    }
-    var updated = state.intValues
-    updated[opt.long] = parsed
-    state.intValues = updated
-    return .ok(())
-}
-
-func optionLabel(_ opt: OptSpec) -> String {
-    let prefix = if opt.short.isEmpty {
-        "    --\(opt.long) <\(opt.valueName)>"
-    } else {
-        "-\(opt.short), --\(opt.long) <\(opt.valueName)>"
-    }
-    return prefix
-}
-
-func flagLabel(_ flag: FlagSpec) -> String {
-    if flag.short.isEmpty {
-        return "    --\(flag.long)"
-    }
-    return "-\(flag.short), --\(flag.long)"
 }
 
 impl Command {
@@ -314,6 +58,102 @@ impl Command {
     /// Allows trailing positional arguments beyond declared `arg`s to populate `matches.rest`.
     pub func allowRest() -> Command {
         self.copy(acceptsRest: true)
+    }
+
+    /// Parses an explicit list of CLI arguments (without `argv[0]`).
+    pub func parseArgs(_ args: [String]) -> Result<Matches, CliError> {
+        let cursor = args.iter()
+        let state = ParseState(
+            helpRequested: false,
+            flags: [:],
+            stringValues: [:],
+            intValues: [:],
+            positionals: [],
+            rest: []
+        )
+        var afterDashDash = false
+        for token in cursor {
+            if afterDashDash {
+                self.pushPositional(token, state: state)?
+            } else if token == "--" {
+                afterDashDash = true
+            } else if token.hasPrefix("--") {
+                self.handleLongToken(token, cursor: cursor, state: state)?
+            } else if token.hasPrefix("-") && token != "-" {
+                self.handleShortToken(token, cursor: cursor, state: state)?
+            } else {
+                self.pushPositional(token, state: state)?
+            }
+        }
+        return self.buildMatches(state)
+    }
+
+    /// Parses the current process's arguments (`process.args()` dropping `argv[0]`).
+    pub func parseProcess() -> Result<Matches, CliError> {
+        self.parseArgs(dropFirstArg(process.args()))
+    }
+
+    /// Renders aligned `USAGE:`, `ARGS:`, and `OPTIONS:` help text (including `--help, -h`).
+    pub func helpText() -> String {
+        var lines: [String] = []
+        let header = if self.versionText.isEmpty {
+            self.name
+        } else {
+            "\(self.name) \(self.versionText)"
+        }
+        lines = lines.appending(header)
+        if !self.aboutText.isEmpty {
+            lines = lines.appending(self.aboutText)
+        }
+        var usage = "  \(self.name) [OPTIONS]"
+        for a in self.args {
+            if a.required {
+                usage = usage + " <\(a.name)>"
+            } else {
+                usage = usage + " [\(a.name)]"
+            }
+        }
+        if self.acceptsRest {
+            usage = usage + " [ARGS...]"
+        }
+        lines = lines.appending("")
+        lines = lines.appending("USAGE:")
+        lines = lines.appending(usage)
+        if !self.args.isEmpty {
+            lines = lines.appending("")
+            lines = lines.appending("ARGS:")
+            var maxArg = 0
+            for a in self.args {
+                let lbl = if a.required { "<\(a.name)>" } else { "[\(a.name)]" }
+                if lbl.count > maxArg {
+                    maxArg = lbl.count
+                }
+            }
+            for a in self.args {
+                let lbl = if a.required { "<\(a.name)>" } else { "[\(a.name)]" }
+                lines = lines.appending("  \(padColumn(lbl, width: maxArg + 2))\(a.help)")
+            }
+        }
+        lines = lines.appending("")
+        lines = lines.appending("OPTIONS:")
+        var optEntries: [(String, String)] = []
+        for f in self.flags {
+            optEntries = optEntries.appending((flagLabel(f), f.help))
+        }
+        for o in self.options {
+            optEntries = optEntries.appending((optionLabel(o), o.help))
+        }
+        optEntries = optEntries.appending(("-h, --help", "Print help information"))
+        var maxOpt = 0
+        for entry in optEntries {
+            if entry.0.count > maxOpt {
+                maxOpt = entry.0.count
+            }
+        }
+        for entry in optEntries {
+            lines = lines.appending("  \(padColumn(entry.0, width: maxOpt + 2))\(entry.1)")
+        }
+        return lines.join("\n")
     }
 
     func findFlagLong(_ name: String) -> FlagSpec? {
@@ -427,189 +267,149 @@ impl Command {
             positionalValues: posMap
         ))
     }
+}
 
-    /// Parses an explicit list of CLI arguments (without `argv[0]`).
-    pub func parseArgs(_ args: [String]) -> Result<Matches, CliError> {
-        let cursor = args.iter()
-        let state = ParseState(
-            helpRequested: false,
-            flags: [:],
-            stringValues: [:],
-            intValues: [:],
-            positionals: [],
-            rest: []
-        )
-        var afterDashDash = false
-        for token in cursor {
-            if afterDashDash {
-                self.pushPositional(token, state: state)?
-            } else if token == "--" {
-                afterDashDash = true
-            } else if token.hasPrefix("--") {
-                self.handleLongToken(token, cursor: cursor, state: state)?
-            } else if token.hasPrefix("-") && token != "-" {
-                self.handleShortToken(token, cursor: cursor, state: state)?
-            } else {
-                self.pushPositional(token, state: state)?
-            }
+/// Parsed command-line results returned by `Command.parseArgs` / `Command.parseProcess`.
+pub struct Matches: Equatable, Debug {
+    pub let helpRequested: Bool
+    pub let rest: [String]
+    let flags: [String: Bool]
+    let stringValues: [String: String]
+    let stringDefaults: [String: String]
+    let intValues: [String: Int]
+    let intDefaults: [String: Int]
+    let positionalValues: [String: String]
+}
+
+impl Matches {
+    /// Returns `true` when flag `name` was present on the command line.
+    pub func bool(_ name: String) -> Bool {
+        self.flags[name] ?? false
+    }
+
+    /// Returns the supplied string value for `name`, or its declared default.
+    pub func string(_ name: String) -> String {
+        self.stringValues[name] ?? (self.stringDefaults[name] ?? "")
+    }
+
+    /// Returns `.some(value)` when string option `name` was explicitly passed, or `nil`.
+    pub func optString(_ name: String) -> String? {
+        self.stringValues[name]
+    }
+
+    /// Returns the supplied integer value for `name`, or its declared default.
+    pub func int(_ name: String) -> Int {
+        self.intValues[name] ?? (self.intDefaults[name] ?? 0)
+    }
+
+    /// Returns `.some(value)` when integer option `name` was explicitly passed, or `nil`.
+    pub func optInt(_ name: String) -> Int? {
+        self.intValues[name]
+    }
+
+    /// Returns the value (or declared default) of positional argument `name`.
+    pub func arg(_ name: String) -> String {
+        self.positionalValues[name] ?? ""
+    }
+}
+
+/// Failure modes returned while parsing CLI arguments.
+pub enum CliError: Equatable, Debug {
+    /// An unrecognized `--flag`, `--option`, or `-s` token was supplied.
+    case unknownOption(String)
+    /// An option that requires a value reached the end of arguments.
+    case missingValue(String)
+    /// An integer option failed parsing or violated `nonNegative`.
+    case invalidInt(String, String)
+    /// A required positional argument was not supplied.
+    case missingPositional(String)
+    /// An extra positional argument was supplied without `.allowRest()`.
+    case unexpectedPositional(String)
+    /// A command-level validation rule failed.
+    case validation(String)
+}
+
+impl CliError {
+    /// Returns a human-readable diagnostic message for this error.
+    pub func message() -> String {
+        match self {
+            case let .unknownOption(opt) => "unknown option '\(opt)'"
+            case let .missingValue(opt) => "option '\(opt)' requires a value"
+            case let .invalidInt(opt, raw) => "option '\(opt)' expects a valid integer, got '\(raw)'"
+            case let .missingPositional(name) => "missing required argument '<\(name)>'"
+            case let .unexpectedPositional(val) => "unexpected argument '\(val)'"
+            case let .validation(msg) => msg
         }
-        return self.buildMatches(state)
     }
+}
 
-    /// Parses the current process's arguments (`process.args()` dropping `argv[0]`).
-    pub func parseProcess() -> Result<Matches, CliError> {
-        self.parseArgs(dropFirstArg(process.args()))
+impl Display for CliError {
+    func description() -> String {
+        self.message()
     }
+}
 
-    /// Renders aligned `USAGE:`, `ARGS:`, and `OPTIONS:` help text (including `--help, -h`).
-    pub func helpText() -> String {
-        var lines: [String] = []
-        let header = if self.versionText.isEmpty {
-            self.name
+// Private helpers
+
+func padColumn(_ label: String, width: Int) -> String {
+    strings.padRight(label, toLength: width, with: " ")
+}
+
+func dropFirstArg(_ items: [String]) -> [String] {
+    var out: [String] = []
+    var first = true
+    for item in items {
+        if first {
+            first = false
         } else {
-            "\(self.name) \(self.versionText)"
+            out = out.appending(item)
         }
-        lines = lines.appending(header)
-        if !self.aboutText.isEmpty {
-            lines = lines.appending(self.aboutText)
-        }
-        var usage = "  \(self.name) [OPTIONS]"
-        for a in self.args {
-            if a.required {
-                usage = usage + " <\(a.name)>"
-            } else {
-                usage = usage + " [\(a.name)]"
-            }
-        }
-        if self.acceptsRest {
-            usage = usage + " [ARGS...]"
-        }
-        lines = lines.appending("")
-        lines = lines.appending("USAGE:")
-        lines = lines.appending(usage)
-        if !self.args.isEmpty {
-            lines = lines.appending("")
-            lines = lines.appending("ARGS:")
-            var maxArg = 0
-            for a in self.args {
-                let lbl = if a.required { "<\(a.name)>" } else { "[\(a.name)]" }
-                if lbl.count > maxArg {
-                    maxArg = lbl.count
-                }
-            }
-            for a in self.args {
-                let lbl = if a.required { "<\(a.name)>" } else { "[\(a.name)]" }
-                lines = lines.appending("  \(padColumn(lbl, width: maxArg + 2))\(a.help)")
-            }
-        }
-        lines = lines.appending("")
-        lines = lines.appending("OPTIONS:")
-        var optEntries: [(String, String)] = []
-        for f in self.flags {
-            optEntries = optEntries.appending((flagLabel(f), f.help))
-        }
-        for o in self.options {
-            optEntries = optEntries.appending((optionLabel(o), o.help))
-        }
-        optEntries = optEntries.appending(("-h, --help", "Print help information"))
-        var maxOpt = 0
-        for entry in optEntries {
-            if entry.0.count > maxOpt {
-                maxOpt = entry.0.count
-            }
-        }
-        for entry in optEntries {
-            lines = lines.appending("  \(padColumn(entry.0, width: maxOpt + 2))\(entry.1)")
-        }
-        return lines.join("\n")
     }
+    return out
 }
 
-// ---- Tests ----
-
-@Test
-func cliParseFlagsOptionsPositionalsAndRest() {
-    let cmd = Command.new("fetch")
-        .version("0.2.0")
-        .about("Download resources")
-        .flag(Flag.bool("verbose", short: "v", help: "Verbose logging"))
-        .option(Opt.string("output", short: "o", default: "out.bin", valueName: "FILE", help: "Output file"))
-        .option(Opt.int("retries", short: "r", default: 3, nonNegative: true, help: "Retry count"))
-        .arg(Arg.required("url", help: "Target URL"))
-        .arg(Arg.optional("mode", default: "fast", help: "Fetch mode"))
-        .allowRest()
-
-    match cmd.parseArgs(["-v", "--output=data.json", "--retries", "5", "https://example.com", "safe", "extra1", "--", "-literal"]) {
-        case let .ok(m) => {
-            #expect(!m.helpRequested)
-            #expect(m.bool("verbose"))
-            #expect(m.string("output") == "data.json")
-            #expect(m.optString("output") == .some("data.json"))
-            #expect(m.int("retries") == 5)
-            #expect(m.optInt("retries") == .some(5))
-            #expect(m.arg("url") == "https://example.com")
-            #expect(m.arg("mode") == "safe")
-            #expect(m.rest == ["extra1", "-literal"])
-        }
-        case .err(_) => #expect(false)
+func applyOptionValue(_ opt: OptSpec, raw: String, displayFlag: String, state: ParseState) -> Result<Void, CliError> {
+    if opt.kind == .stringKind {
+        var updated = state.stringValues
+        updated[opt.long] = raw
+        state.stringValues = updated
+        return .ok(())
     }
-
-    match cmd.parseArgs(["https://example.com"]) {
-        case let .ok(m) => {
-            #expect(!m.bool("verbose"))
-            #expect(m.string("output") == "out.bin")
-            #expect(m.optString("output") == nil)
-            #expect(m.int("retries") == 3)
-            #expect(m.optInt("retries") == nil)
-            #expect(m.arg("mode") == "fast")
-        }
-        case .err(_) => #expect(false)
+    let parsedRes = strings.parseInt(raw)
+    if parsedRes.isErr {
+        return .err(.invalidInt(displayFlag, raw))
     }
+    let parsed = parsedRes.unwrapOr(0)
+    if opt.nonNegative && parsed < 0 {
+        return .err(.invalidInt(displayFlag, raw))
+    }
+    var updated = state.intValues
+    updated[opt.long] = parsed
+    state.intValues = updated
+    return .ok(())
 }
 
-@Test
-func cliHelpAndErrorCases() {
-    let cmd = Command.new("tool")
-        .option(Opt.int("count", short: "c", default: 0, nonNegative: true, help: "Item count"))
-        .arg(Arg.required("input", help: "Input path"))
-
-    match cmd.parseArgs(["--help"]) {
-        case let .ok(m) => #expect(m.helpRequested)
-        case .err(_) => #expect(false)
+func optionLabel(_ opt: OptSpec) -> String {
+    let prefix = if opt.short.isEmpty {
+        "    --\(opt.long) <\(opt.valueName)>"
+    } else {
+        "-\(opt.short), --\(opt.long) <\(opt.valueName)>"
     }
-    match cmd.parseArgs(["-h"]) {
-        case let .ok(m) => #expect(m.helpRequested)
-        case .err(_) => #expect(false)
-    }
-
-    #expect(cmd.parseArgs([]) == .err(.missingPositional("input")))
-    #expect(cmd.parseArgs(["a", "b"]) == .err(.unexpectedPositional("b")))
-    #expect(cmd.parseArgs(["--nope"]) == .err(.unknownOption("--nope")))
-    #expect(cmd.parseArgs(["-x"]) == .err(.unknownOption("-x")))
-    #expect(cmd.parseArgs(["--count"]) == .err(.missingValue("--count")))
-    #expect(cmd.parseArgs(["--count", "abc", "in"]) == .err(.invalidInt("--count", "abc")))
-    #expect(cmd.parseArgs(["-c", "-1", "in"]) == .err(.invalidInt("-c", "-1")))
-
-    let help = cmd.helpText()
-    #expect(help.contains("USAGE:"))
-    #expect(help.contains("ARGS:"))
-    #expect(help.contains("OPTIONS:"))
-    #expect(help.contains("--help"))
-    #expect(help.contains("<input>"))
+    return prefix
 }
 
-@Test
-func optionHandlersAdvanceTheLoopCursorExactlyOnce() {
-    let parser = Command.new("convert")
-        .option(Opt.string("output", short: "o", default: "out"))
-        .allowRest()
-    for option in ["-o", "--output"] {
-        match parser.parseArgs(["input.txt", option, "data.json", "other.txt"]) {
-            case let .ok(args) => {
-                #expect(args.string("output") == "data.json")
-                #expect(args.rest == ["input.txt", "other.txt"])
-            }
-            case .err(_) => #expect(false)
-        }
+func flagLabel(_ flag: FlagSpec) -> String {
+    if flag.short.isEmpty {
+        return "    --\(flag.long)"
     }
+    return "-\(flag.short), --\(flag.long)"
+}
+
+class ParseState {
+    var helpRequested: Bool
+    var flags: [String: Bool]
+    var stringValues: [String: String]
+    var intValues: [String: Int]
+    var positionals: [String]
+    var rest: [String]
 }

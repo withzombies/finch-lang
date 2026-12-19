@@ -1,0 +1,149 @@
+// Implement `FileSystem` to supply storage to generic code. `OsFs` and `MemFs` offer
+// the same core operations.
+
+/// Logical bytes and regular files copied. Directories exclude the source root.
+pub struct CopyStats: Equatable, Debug {
+    pub let files: Int
+    pub let directories: Int
+    pub let bytes: Int
+}
+
+/// Choose whether a move across file systems should fail or copy the tree before
+/// removing the source. A cleanup failure can leave both names present.
+pub enum AcrossVolumes: Equatable, Debug {
+    case fail
+    case copyThenRemove
+}
+
+/// Thread-safe (`Send`), swappable filesystem abstraction implemented by both
+/// `OsFs` (native OS calls) and `MemFs` (in-memory virtual filesystem for tests).
+pub trait FileSystem: Send {
+    /// A backend has to supply directory identity before it can open a root.
+    func openRoot(_ directory: String) -> Result<Root, FsError> {
+        .err(.unsupported("directory handles"))
+    }
+
+    /// Report capacity and free space on the volume containing `name`. The default
+    /// implementation returns `.unsupported`.
+    func diskUsage(_ name: String) -> Result<DiskUsage, FsError> {
+        .err(.unsupported("volume statistics"))
+    }
+
+    /// Reads the entire file at `path` as raw bytes.
+    func readBytes(_ path: String) -> Result<[UInt8], FsError>
+
+    /// Reads the entire file at `path` and decodes it as strict UTF-8 text.
+    func readString(_ path: String) -> Result<String, FsError> {
+        let raw = self.readBytes(path)?
+        return decodeUtf8(raw)
+    }
+
+    /// Writes `data` to `path`, creating or truncating the file.
+    func writeBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError>
+
+    /// Writes UTF-8 `text` to `path`, creating or truncating the file.
+    func writeString(_ path: String, _ text: String) -> Result<Void, FsError> {
+        self.writeBytes(path, text.utf8.toArray())
+    }
+
+    /// Appends `data` to `path`, creating the file if it does not exist.
+    func appendBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError>
+
+    /// Appends UTF-8 `text` to `path`, creating the file if it does not exist.
+    func appendString(_ path: String, _ text: String) -> Result<Void, FsError> {
+        self.appendBytes(path, text.utf8.toArray())
+    }
+
+    /// Atomically writes `data` to `path` (temp file + fsync + atomic rename on OS).
+    func atomicWriteBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError>
+
+    /// Atomically writes UTF-8 `text` to `path`.
+    func atomicWriteString(_ path: String, _ text: String) -> Result<Void, FsError> {
+        self.atomicWriteBytes(path, text.utf8.toArray())
+    }
+
+    /// Creates a brand-new file at `path` with `data`, failing with `.alreadyExists` if present.
+    func createNewBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError>
+
+    /// Returns metadata for `path`, following symbolic links (`exists == false` when absent).
+    func metadata(_ path: String) -> Result<Metadata, FsError>
+
+    /// Returns metadata for `path` without following a final symbolic link.
+    func symlinkMetadata(_ path: String) -> Result<Metadata, FsError>
+
+    /// Returns `true` when `path` exists (following symlinks).
+    func exists(_ path: String) -> Bool {
+        match self.metadata(path) {
+            case let .ok(m) => m.exists
+            case .err(_) => false
+        }
+    }
+
+    /// Returns `true` when `path` exists and is a regular file.
+    func isFile(_ path: String) -> Bool {
+        match self.metadata(path) {
+            case let .ok(m) => m.isFile()
+            case .err(_) => false
+        }
+    }
+
+    /// Returns `true` when `path` exists and is a directory.
+    func isDir(_ path: String) -> Bool {
+        match self.metadata(path) {
+            case let .ok(m) => m.isDir()
+            case .err(_) => false
+        }
+    }
+
+    /// Creates a single new directory at `path` (parent must already exist).
+    func createDir(_ path: String) -> Result<Void, FsError>
+
+    /// Creates `path` and any missing parent directories (idempotent if already a directory).
+    func createDirAll(_ path: String) -> Result<Void, FsError>
+
+    /// Removes a file (or symlink) at `path`.
+    func removeFile(_ path: String) -> Result<Void, FsError>
+
+    /// Removes an empty directory at `path`.
+    func removeDir(_ path: String) -> Result<Void, FsError>
+
+    /// Recursively removes a directory and all of its contents.
+    func removeDirAll(_ path: String) -> Result<Void, FsError>
+
+    /// Atomically renames or moves `from` to `to`.
+    func rename(from: String, to: String) -> Result<Void, FsError>
+
+    /// Copies the file at `from` to `to`, returning the number of bytes copied.
+    func copyFile(from: String, to: String) -> Result<Int, FsError>
+
+    /// Copy a tree without merging. Custom backends must guarantee exclusive publication.
+    func copyTree(from: String, to: String, ignoring: [String] = []) -> Result<CopyStats, FsError> {
+        .err(.unsupported("tree copying is unavailable on this filesystem"))
+    }
+
+    /// Move to a fresh name. Callers can explicitly allow copying across volumes.
+    func move(from: String, to: String, acrossVolumes: AcrossVolumes = .fail) -> Result<Void, FsError> {
+        .err(.unsupported("exclusive move is unavailable on this filesystem"))
+    }
+
+    /// Lists direct children of directory `path`, sorted lexicographically by `name`.
+    func readDir(_ path: String) -> Result<[DirEntry], FsError>
+
+    /// A walk must never descend through a link.
+    func readDirForWalk(_ directory: String) -> Result<[DirEntry], FsError> {
+        let info = self.symlinkMetadata(directory)?
+        if info.kind == .symlink { return .err(.invalidInput("walk cannot follow a symbolic link")) }
+        return self.readDir(directory)
+    }
+}
+
+// Private helpers
+
+func validateExclusions(_ patterns: [String]) -> Result<Void, FsError> {
+    for pattern in patterns {
+        if pattern.contains("/") || pathHasNul(pattern) {
+            return .err(.invalidInput("ignore patterns may not contain slash or NUL"))
+        }
+    }
+    return .ok(())
+}

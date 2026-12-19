@@ -1,17 +1,90 @@
-/// Pure-Finch ASN.1 DER / BER TLV codec, X.509 / PKCS primitives, and Finch
-/// `Encode` / `Decode` trait integration (`Encoder`, `Decoder`, `RecordDecoder`).
-///
-/// Supports universal/application/context-specific/private tags (both low-tag
-/// `0..=30` and base-128 multi-byte high-tag numbers), strict canonical DER
-/// encoding and decoding (minimal definite lengths, minimal two's-complement
-/// integers, canonical `0x00`/`0xFF` booleans, canonical `SET` byte sorting,
-/// strict `BIT STRING` unused-bit checks, RFC 3629 UTF-8 validation, and base-128
-/// VLQ `ObjectIdentifier`), lenient BER decoding (including non-minimal lengths,
-/// non-`0xFF` truthy booleans, and indefinite-length EOC), and zero-boilerplate
-/// synthesized `Encode` / `Decode` record serialization.
+// Use `parseDer` for strict DER input and `parseBer` when the input can use BER
+// forms. Use `encodeRecordDer` and `decodeRecordDer` for typed records.
 
 import encoding
 import strings
+
+/// Encodes an `Asn1Value` into canonical DER bytes.
+pub func encodeDer(_ value: Asn1Value) -> Result<[UInt8], Asn1Error> {
+    return match value {
+        case let .boolean(b) => wrapTlv(Asn1Tag.boolean(), [if b { UInt8(255) } else { UInt8(0) }])
+        case let .integer(bytes) => encodeIntegerDer(bytes)
+        case let .bitString(unused, bytes) => encodeBitStringDer(unused, bytes)
+        case let .octetString(bytes) => wrapTlv(Asn1Tag.octetString(), bytes)
+        case .nullValue => wrapTlv(Asn1Tag.nullTag(), [])
+        case let .oid(o) => encodeOidDer(o)
+        case let .utf8String(s) => wrapTlv(Asn1Tag.utf8String(), s.utf8.toArray())
+        case let .printableString(s) => encodePrintableDer(s)
+        case let .ia5String(s) => encodeIa5Der(s)
+        case let .utcTime(s) => wrapTlv(Asn1Tag.utcTime(), s.utf8.toArray())
+        case let .generalizedTime(s) => wrapTlv(Asn1Tag.generalizedTime(), s.utf8.toArray())
+        case let .sequence(items) => encodeSequenceDer(items, Asn1Tag.sequence())
+        case let .set(items) => encodeSetDer(items)
+        case let .explicitContext(num, items) => encodeSequenceDer(items, Asn1Tag.context(num, constructed: true))
+        case let .rawTlv(tag, body) => wrapTlv(tag, body)
+    }
+}
+
+/// Strictly parses a single canonical DER TLV from `bytes`, rejecting non-minimal
+/// lengths/integers, indefinite lengths, non-canonical booleans, invalid UTF-8,
+/// invalid `BIT STRING` unused bits, and trailing garbage bytes.
+pub func parseDer(_ bytes: [UInt8]) -> Result<Asn1Value, Asn1Error> {
+    if bytes.isEmpty {
+        return .err(.truncated(0))
+    }
+    let cursor = DerCursor(bytes: bytes, pos: 0, strictDer: true)
+    let value = cursor.readValue()?
+    if cursor.remaining() > 0 {
+        return .err(.trailingBytes(cursor.remaining()))
+    }
+    return .ok(value)
+}
+
+/// Leniently parses a BER TLV from `bytes`, accepting non-minimal definite lengths,
+/// indefinite-length constructed TLVs, non-`0xFF` nonzero booleans, and non-minimal integers.
+pub func parseBer(_ bytes: [UInt8]) -> Result<Asn1Value, Asn1Error> {
+    if bytes.isEmpty {
+        return .err(.truncated(0))
+    }
+    let cursor = DerCursor(bytes: bytes, pos: 0, strictDer: false)
+    let value = cursor.readValue()?
+    if cursor.remaining() > 0 {
+        return .err(.trailingBytes(cursor.remaining()))
+    }
+    return .ok(value)
+}
+
+/// Encodes any Finch `Encode` value (synthesized or handwritten) as canonical ASN.1 DER
+/// `SEQUENCE` of `(UTF8String fieldName, value)` pairs.
+pub func encodeRecordDer<T: Encode>(_ value: T) -> Result<[UInt8], CodecError> {
+    let encoder = Asn1Encoder(frames: [], lastValue: nil)
+    match value.encode(to: encoder) {
+        case .ok(_) => {}
+        case let .err(e) => {
+            return .err(mapEncodeError(e))
+        }
+    }
+    guard let root = encoder.lastValue else {
+        return .err(.failed("encoder produced no ASN.1 root value"))
+    }
+    return encodeDer(root).mapError { e in mapAsn1Error(e) }
+}
+
+/// Decodes canonical ASN.1 DER bytes into any Finch `Decode` value (synthesized or handwritten),
+/// enforcing strict missing-key, duplicate-key, and unknown-key rejection.
+pub func decodeRecordDer<T: Decode>(_ der: [UInt8]) -> Result<T, CodecError> {
+    let parsed = parseDer(der).mapError { e in mapAsn1Error(e) }?
+    let tracker = Asn1DecodeTracker(records: [])
+    let decoder = Asn1Decoder(value: parsed, tracker: tracker)
+    let decoded: Result<T, DecodeError> = T.decode(from: decoder)
+    let value: T = decoded.mapError { e in mapDecodeError(e) }?
+    for rec in tracker.records {
+        if let extra = rec.findUnknownKey() {
+            return .err(.unknownKey(extra))
+        }
+    }
+    return .ok(value)
+}
 
 /// Unified codec error returned by `encodeRecordDer(_:)` and `decodeRecordDer(_:)`
 /// and wrapped by `Asn1Error.codec(_:)`.
@@ -58,274 +131,6 @@ pub enum Asn1Error: Equatable, Debug {
     case codec(CodecError)
 }
 
-/// ASN.1 identifier octet tag class (bits 7..6).
-pub enum TagClass: Equatable, Hashable, Debug {
-    /// Class `00` (Universal, X.680 built-in types).
-    case universal
-    /// Class `01` (Application-specific).
-    case application
-    /// Class `10` (Context-specific `[n]`).
-    case contextSpecific
-    /// Class `11` (Private).
-    case privateClass
-}
-
-/// Universal ASN.1 tag numbers (X.680).
-pub let TAG_BOOLEAN: Int = 1
-pub let TAG_INTEGER: Int = 2
-pub let TAG_BIT_STRING: Int = 3
-pub let TAG_OCTET_STRING: Int = 4
-pub let TAG_NULL: Int = 5
-pub let TAG_OBJECT_IDENTIFIER: Int = 6
-pub let TAG_UTF8_STRING: Int = 12
-pub let TAG_SEQUENCE: Int = 16
-pub let TAG_SET: Int = 17
-pub let TAG_PRINTABLE_STRING: Int = 19
-pub let TAG_IA5_STRING: Int = 22
-pub let TAG_UTC_TIME: Int = 23
-pub let TAG_GENERALIZED_TIME: Int = 24
-
-/// Parsed ASN.1 identifier tag (supports both low-tag `0..=30` and high-tag base-128).
-pub struct Asn1Tag: Equatable, Hashable, Debug {
-    pub let tagClass: TagClass
-    pub let constructed: Bool
-    pub let number: Int
-}
-
-impl Asn1Tag {
-    pub static func universal(_ number: Int, constructed: Bool = false) -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: constructed, number: number)
-    }
-
-    pub static func context(_ number: Int, constructed: Bool = true) -> Asn1Tag {
-        Asn1Tag(tagClass: .contextSpecific, constructed: constructed, number: number)
-    }
-
-    pub static func boolean() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_BOOLEAN)
-    }
-
-    pub static func integer() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_INTEGER)
-    }
-
-    pub static func bitString() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_BIT_STRING)
-    }
-
-    pub static func octetString() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_OCTET_STRING)
-    }
-
-    pub static func nullTag() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_NULL)
-    }
-
-    pub static func oid() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_OBJECT_IDENTIFIER)
-    }
-
-    pub static func utf8String() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_UTF8_STRING)
-    }
-
-    pub static func sequence() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: true, number: TAG_SEQUENCE)
-    }
-
-    pub static func set() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: true, number: TAG_SET)
-    }
-
-    pub static func printableString() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_PRINTABLE_STRING)
-    }
-
-    pub static func ia5String() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_IA5_STRING)
-    }
-
-    pub static func utcTime() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_UTC_TIME)
-    }
-
-    pub static func generalizedTime() -> Asn1Tag {
-        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_GENERALIZED_TIME)
-    }
-}
-
-/// ASN.1 `OBJECT IDENTIFIER` represented as validated non-negative integer arcs.
-pub struct ObjectIdentifier: Equatable, Hashable, Debug {
-    pub let arcs: [Int]
-}
-
-impl Display for ObjectIdentifier {
-    func description() -> String {
-        self.toString()
-    }
-}
-
-impl ObjectIdentifier {
-    /// Parses a dotted-decimal OID string such as `"1.2.840.113549.1.1.11"`.
-    pub static func parse(_ dotted: String) -> Result<ObjectIdentifier, Asn1Error> {
-        if dotted.isEmpty {
-            return .err(.invalidOid("empty OID"))
-        }
-        let segments = dotted.split(separator: ".")
-        if segments.count < 2 {
-            return .err(.invalidOid("OID requires at least 2 arcs: " + dotted))
-        }
-        var arcs: [Int] = []
-        for seg in segments {
-            let bytes = seg.utf8.toArray()
-            if bytes.isEmpty {
-                return .err(.invalidOid("empty arc in OID: " + dotted))
-            }
-            if bytes.count > 1 && Int(bytes[0]) == 48 {
-                return .err(.invalidOid("leading zero in OID arc: " + seg))
-            }
-            var acc = 0
-            for b in bytes {
-                let c = Int(b)
-                if c < 48 || c > 57 {
-                    return .err(.invalidOid("non-digit in OID arc: " + seg))
-                }
-                guard let shifted = acc.checkedMultiply(10) else {
-                    return .err(.invalidOid("OID arc overflow: " + seg))
-                }
-                guard let next = shifted.checkedAdd(c - 48) else {
-                    return .err(.invalidOid("OID arc overflow: " + seg))
-                }
-                acc = next
-            }
-            arcs = arcs.appending(acc)
-        }
-        let first = arcs[0]
-        let second = arcs[1]
-        if first < 0 || first > 2 {
-            return .err(.invalidOid("first OID arc must be 0, 1, or 2"))
-        }
-        if first < 2 && second >= 40 {
-            return .err(.invalidOid("second OID arc must be < 40 when first arc is 0 or 1"))
-        }
-        return .ok(ObjectIdentifier(arcs: arcs))
-    }
-
-    /// Formats the OID in canonical dotted-decimal notation (e.g. `"1.3.101.112"`).
-    pub func toString() -> String {
-        var parts: [String] = []
-        for arc in self.arcs {
-            parts = parts.appending("\(arc)")
-        }
-        return parts.join(".")
-    }
-
-    /// Encodes the OID content octets using base-128 VLQ subidentifiers.
-    pub func encodeBody() -> Result<[UInt8], Asn1Error> {
-        if self.arcs.count < 2 {
-            return .err(.invalidOid("OID requires at least 2 arcs"))
-        }
-        let first = self.arcs[0]
-        let second = self.arcs[1]
-        if first < 0 || first > 2 || second < 0 {
-            return .err(.invalidOid("invalid initial OID arcs"))
-        }
-        if first < 2 && second >= 40 {
-            return .err(.invalidOid("second OID arc must be < 40 when first arc is 0 or 1"))
-        }
-        guard let combined = (first * 40).checkedAdd(second) else {
-            return .err(.invalidOid("initial OID subidentifier overflow"))
-        }
-        var out: [UInt8] = encodeBase128(combined)
-        var i = 2
-        while i < self.arcs.count {
-            let arc = self.arcs[i]
-            if arc < 0 {
-                return .err(.invalidOid("negative OID arc"))
-            }
-            out = out.appending(contentsOf: encodeBase128(arc))
-            i += 1
-        }
-        return .ok(out)
-    }
-
-    /// Decodes OID content octets using base-128 VLQ subidentifiers.
-    pub static func decodeBody(_ bytes: [UInt8], strictDer: Bool = true) -> Result<ObjectIdentifier, Asn1Error> {
-        if bytes.isEmpty {
-            return .err(.invalidOid("empty OID content octets"))
-        }
-        var subids: [Int] = []
-        var idx = 0
-        while idx < bytes.count {
-            let firstByte = Int(bytes[idx])
-            if strictDer && firstByte == 128 {
-                return .err(.invalidOid("non-minimal leading 0x80 byte in OID subidentifier"))
-            }
-            var acc = 0
-            var finished = false
-            while idx < bytes.count {
-                let b = Int(bytes[idx])
-                idx += 1
-                if acc > 72057594037927935 {
-                    return .err(.invalidOid("OID subidentifier overflow"))
-                }
-                acc = (acc << 7) | (b & 127)
-                if (b & 128) == 0 {
-                    finished = true
-                    break
-                }
-            }
-            if !finished {
-                return .err(.invalidOid("truncated base-128 OID subidentifier"))
-            }
-            subids = subids.appending(acc)
-        }
-        if subids.isEmpty {
-            return .err(.invalidOid("no subidentifiers in OID"))
-        }
-        let head = subids[0]
-        var arcs: [Int] = []
-        if head < 40 {
-            arcs = [0, head]
-        } else if head < 80 {
-            arcs = [1, head - 40]
-        } else {
-            arcs = [2, head - 80]
-        }
-        var i = 1
-        while i < subids.count {
-            arcs = arcs.appending(subids[i])
-            i += 1
-        }
-        return .ok(ObjectIdentifier(arcs: arcs))
-    }
-
-    /// Well-known OID: SHA-256 with RSA Encryption (`1.2.840.113549.1.1.11`).
-    pub static func sha256WithRsa() -> ObjectIdentifier {
-        ObjectIdentifier(arcs: [1, 2, 840, 113549, 1, 1, 11])
-    }
-
-    /// Well-known OID: Ed25519 (`1.3.101.112`).
-    pub static func ed25519() -> ObjectIdentifier {
-        ObjectIdentifier(arcs: [1, 3, 101, 112])
-    }
-
-    /// Well-known OID: ECDSA prime256v1 / P-256 (`1.2.840.10045.3.1.7`).
-    pub static func ecP256() -> ObjectIdentifier {
-        ObjectIdentifier(arcs: [1, 2, 840, 10045, 3, 1, 7])
-    }
-
-    /// Well-known OID: RSA Encryption (`1.2.840.113549.1.1.1`).
-    pub static func rsaEncryption() -> ObjectIdentifier {
-        ObjectIdentifier(arcs: [1, 2, 840, 113549, 1, 1, 1])
-    }
-
-    /// Well-known OID: X.520 Common Name (`2.5.4.3`).
-    pub static func commonName() -> ObjectIdentifier {
-        ObjectIdentifier(arcs: [2, 5, 4, 3])
-    }
-}
-
 /// ASN.1 value tree supporting Universal, Context-Specific EXPLICIT, and raw TLV nodes.
 pub enum Asn1Value {
     /// ASN.1 `BOOLEAN` (tag 1).
@@ -360,10 +165,62 @@ pub enum Asn1Value {
     case rawTlv(Asn1Tag, [UInt8])
 }
 
-// Private class box used internally during collection construction so recursive
-// `Asn1Value` arrays never trigger recursive `ty_has_drop` traversal.
-class Asn1ValueBox {
-    let value: Asn1Value
+impl Asn1Value {
+    /// Constructs a `[tag] EXPLICIT` context-specific wrapper around a single inner value.
+    pub static func explicit(_ tagNumber: Int, _ inner: Asn1Value) -> Asn1Value {
+        .explicitContext(tagNumber, [inner])
+    }
+
+    /// Unwraps a single-child `[tag] EXPLICIT` context-specific node.
+    pub func unwrapExplicit() -> (Int, Asn1Value)? {
+        return match self {
+            case let .explicitContext(tag, items) => if items.count == 1 {
+                .some((tag, items[0]))
+            } else {
+                nil
+            }
+            case _ => nil
+        }
+    }
+
+    /// Encodes a signed 64-bit `Int` into minimal DER two's-complement big-endian `INTEGER` bytes.
+    pub static func fromInt(_ n: Int) -> Asn1Value {
+        var raw: [UInt8] = []
+        var shift = 56
+        while shift >= 0 {
+            let byteVal = (n >> shift) & 255
+            raw = raw.appending(UInt8(byteVal))
+            shift -= 8
+        }
+        // Strip redundant leading 0x00 (when next high bit is 0) or 0xFF (when next high bit is 1).
+        var start = 0
+        while start + 1 < raw.count {
+            let cur = Int(raw[start])
+            let next = Int(raw[start + 1])
+            if cur == 0 && (next & 128) == 0 {
+                start += 1
+            } else if cur == 255 && (next & 128) != 0 {
+                start += 1
+            } else {
+                break
+            }
+        }
+        var minimal: [UInt8] = []
+        var i = start
+        while i < raw.count {
+            minimal = minimal.appending(raw[i])
+            i += 1
+        }
+        return .integer(minimal)
+    }
+
+    /// Converts an `Asn1Value.integer(_)` into a signed 64-bit `Int`, checking range.
+    pub func toInt() -> Result<Int, Asn1Error> {
+        return match self {
+            case let .integer(bytes) => decodeIntBytes(bytes)
+            case _ => .err(.unexpectedTag(TAG_INTEGER, asn1ValueTagNumber(self)))
+        }
+    }
 }
 
 impl Equatable for Asn1Value {
@@ -433,14 +290,6 @@ impl Equatable for Asn1Value {
     }
 }
 
-func formatAsn1ListDebug(_ name: String, _ items: [Asn1Value]) -> String {
-    var parts: [String] = []
-    for item in items {
-        parts = parts.appending(item.debugDescription())
-    }
-    return name + "([" + parts.join(", ") + "])"
-}
-
 impl Debug for Asn1Value {
     func debugDescription() -> String {
         return match self {
@@ -467,62 +316,20 @@ impl Debug for Asn1Value {
     }
 }
 
-impl Asn1Value {
-    /// Constructs a `[tag] EXPLICIT` context-specific wrapper around a single inner value.
-    pub static func explicit(_ tagNumber: Int, _ inner: Asn1Value) -> Asn1Value {
-        .explicitContext(tagNumber, [inner])
-    }
+// Private helpers
 
-    /// Unwraps a single-child `[tag] EXPLICIT` context-specific node.
-    pub func unwrapExplicit() -> (Int, Asn1Value)? {
-        return match self {
-            case let .explicitContext(tag, items) => if items.count == 1 {
-                .some((tag, items[0]))
-            } else {
-                nil
-            }
-            case _ => nil
-        }
-    }
+// Private class box used internally during collection construction so recursive
+// `Asn1Value` arrays never trigger recursive `ty_has_drop` traversal.
+class Asn1ValueBox {
+    let value: Asn1Value
+}
 
-    /// Encodes a signed 64-bit `Int` into minimal DER two's-complement big-endian `INTEGER` bytes.
-    pub static func fromInt(_ n: Int) -> Asn1Value {
-        var raw: [UInt8] = []
-        var shift = 56
-        while shift >= 0 {
-            let byteVal = (n >> shift) & 255
-            raw = raw.appending(UInt8(byteVal))
-            shift -= 8
-        }
-        // Strip redundant leading 0x00 (when next high bit is 0) or 0xFF (when next high bit is 1).
-        var start = 0
-        while start + 1 < raw.count {
-            let cur = Int(raw[start])
-            let next = Int(raw[start + 1])
-            if cur == 0 && (next & 128) == 0 {
-                start += 1
-            } else if cur == 255 && (next & 128) != 0 {
-                start += 1
-            } else {
-                break
-            }
-        }
-        var minimal: [UInt8] = []
-        var i = start
-        while i < raw.count {
-            minimal = minimal.appending(raw[i])
-            i += 1
-        }
-        return .integer(minimal)
+func formatAsn1ListDebug(_ name: String, _ items: [Asn1Value]) -> String {
+    var parts: [String] = []
+    for item in items {
+        parts = parts.appending(item.debugDescription())
     }
-
-    /// Converts an `Asn1Value.integer(_)` into a signed 64-bit `Int`, checking range.
-    pub func toInt() -> Result<Int, Asn1Error> {
-        return match self {
-            case let .integer(bytes) => decodeIntBytes(bytes)
-            case _ => .err(.unexpectedTag(TAG_INTEGER, asn1ValueTagNumber(self)))
-        }
-    }
+    return name + "([" + parts.join(", ") + "])"
 }
 
 func decodeIntBytes(_ bytes: [UInt8]) -> Result<Int, Asn1Error> {
@@ -558,1308 +365,4 @@ func asn1ValueTagNumber(_ value: Asn1Value) -> Int {
         case let .explicitContext(n, _) => n
         case let .rawTlv(t, _) => t.number
     }
-}
-
-// ---- Low-level encoding & UTF-8 helpers ----
-
-func isPrintableByte(_ b: Int) -> Bool {
-    if b >= 65 && b <= 90 {
-        return true
-    }
-    if b >= 97 && b <= 122 {
-        return true
-    }
-    if b >= 48 && b <= 57 {
-        return true
-    }
-    // Space, ', (, ), +, ,, -, ., /, :, =, ?
-    return b == 32 || b == 39 || b == 40 || b == 41 || b == 43 ||
-        b == 44 || b == 45 || b == 46 || b == 47 || b == 58 || b == 61 || b == 63
-}
-
-func decodeAsciiChecked(_ bytes: [UInt8], _ printableOnly: Bool) -> Result<String, Asn1Error> {
-    if printableOnly {
-        for byte in bytes {
-            if byte >= 128 { return .err(.invalidUtf8) }
-            if !isPrintableByte(Int(byte)) {
-                return .err(.codec(.invalidValue("invalid character in PrintableString")))
-            }
-        }
-    }
-    return strings.decode(bytes, as: .ascii).mapError { _ in Asn1Error.invalidUtf8 }
-}
-
-func encodeBase128(_ value: Int) -> [UInt8] {
-    if value == 0 {
-        return [UInt8(0)]
-    }
-    var rev: [UInt8] = []
-    var cur = value
-    while cur > 0 {
-        rev = rev.appending(UInt8(cur & 127))
-        cur = cur >> 7
-    }
-    var out: [UInt8] = []
-    var idx = rev.count - 1
-    while idx >= 0 {
-        var b = Int(rev[idx])
-        if idx > 0 {
-            b = b | 128
-        }
-        out = out.appending(UInt8(b))
-        idx -= 1
-    }
-    return out
-}
-
-func tagClassBits(_ cls: TagClass) -> Int {
-    return match cls {
-        case .universal => 0
-        case .application => 64
-        case .contextSpecific => 128
-        case .privateClass => 192
-    }
-}
-
-func tagClassFromBits(_ bits: Int) -> TagClass {
-    if bits == 0 {
-        return .universal
-    }
-    if bits == 64 {
-        return .application
-    }
-    if bits == 128 {
-        return .contextSpecific
-    }
-    return .privateClass
-}
-
-/// Encodes an `Asn1Tag` into 1 byte (low-tag `0..=30`) or multi-byte base-128 VLQ (`>= 31`).
-pub func encodeTag(_ tag: Asn1Tag) -> Result<[UInt8], Asn1Error> {
-    if tag.number < 0 {
-        return .err(.codec(.invalidValue("negative ASN.1 tag number")))
-    }
-    let classBits = tagClassBits(tag.tagClass)
-    let pcBit = if tag.constructed { 32 } else { 0 }
-    if tag.number < 31 {
-        return .ok([UInt8(classBits | pcBit | tag.number)])
-    }
-    var out: [UInt8] = [UInt8(classBits | pcBit | 31)]
-    out = out.appending(contentsOf: encodeBase128(tag.number))
-    return .ok(out)
-}
-
-func encodeDerLength(_ len: Int) -> [UInt8] {
-    if len < 128 {
-        return [UInt8(len)]
-    }
-    var rev: [UInt8] = []
-    var cur = len
-    while cur > 0 {
-        rev = rev.appending(UInt8(cur & 255))
-        cur = cur >> 8
-    }
-    var out: [UInt8] = [UInt8(128 | rev.count)]
-    var idx = rev.count - 1
-    while idx >= 0 {
-        out = out.appending(rev[idx])
-        idx -= 1
-    }
-    return out
-}
-
-func isMinimalIntegerBytes(_ bytes: [UInt8]) -> Bool {
-    if bytes.isEmpty {
-        return false
-    }
-    if bytes.count == 1 {
-        return true
-    }
-    let b0 = Int(bytes[0])
-    let b1 = Int(bytes[1])
-    if b0 == 0 && (b1 & 128) == 0 {
-        return false
-    }
-    if b0 == 255 && (b1 & 128) != 0 {
-        return false
-    }
-    return true
-}
-
-func compareBytesLex(_ a: [UInt8], _ b: [UInt8]) -> Int {
-    let limit = if a.count < b.count { a.count } else { b.count }
-    var i = 0
-    while i < limit {
-        let av = Int(a[i])
-        let bv = Int(b[i])
-        if av < bv {
-            return -1
-        }
-        if av > bv {
-            return 1
-        }
-        i += 1
-    }
-    if a.count < b.count {
-        return -1
-    }
-    if a.count > b.count {
-        return 1
-    }
-    return 0
-}
-
-func wrapTlv(_ tag: Asn1Tag, _ body: [UInt8]) -> Result<[UInt8], Asn1Error> {
-    var out = encodeTag(tag)?
-    out = out.appending(contentsOf: encodeDerLength(body.count))
-    out = out.appending(contentsOf: body)
-    return .ok(out)
-}
-
-func encodeSequenceDer(_ items: [Asn1Value], _ tag: Asn1Tag) -> Result<[UInt8], Asn1Error> {
-    var body: [UInt8] = []
-    for item in items {
-        let enc = encodeDer(item)?
-        body = body.appending(contentsOf: enc)
-    }
-    return wrapTlv(tag, body)
-}
-
-func encodeSetDer(_ items: [Asn1Value]) -> Result<[UInt8], Asn1Error> {
-    var encodedItems: [[UInt8]] = []
-    for item in items {
-        let enc = encodeDer(item)?
-        encodedItems = encodedItems.appending(enc)
-    }
-    // Canonical DER SET ordering (X.690 §11.6): sort encoded element byte sequences lexicographically.
-    var sorted = encodedItems
-    var i = 1
-    while i < sorted.count {
-        let key = sorted[i]
-        var j = i - 1
-        while j >= 0 && compareBytesLex(sorted[j], key) > 0 {
-            sorted = sorted.replacing(at: j + 1, with: sorted[j])
-            j -= 1
-        }
-        sorted = sorted.replacing(at: j + 1, with: key)
-        i += 1
-    }
-    var body: [UInt8] = []
-    for elem in sorted {
-        body = body.appending(contentsOf: elem)
-    }
-    return wrapTlv(Asn1Tag.set(), body)
-}
-
-func encodeBitStringDer(_ unusedBits: Int, _ bytes: [UInt8]) -> Result<[UInt8], Asn1Error> {
-    if unusedBits < 0 || unusedBits > 7 {
-        return .err(.invalidBitStringUnusedBits(unusedBits))
-    }
-    if bytes.isEmpty && unusedBits != 0 {
-        return .err(.invalidBitStringUnusedBits(unusedBits))
-    }
-    if !bytes.isEmpty && unusedBits > 0 {
-        let lastByte = Int(bytes[bytes.count - 1])
-        let mask = (1 << unusedBits) - 1
-        if (lastByte & mask) != 0 {
-            return .err(.invalidBitStringUnusedBits(unusedBits))
-        }
-    }
-    var body: [UInt8] = [UInt8(unusedBits)]
-    body = body.appending(contentsOf: bytes)
-    return wrapTlv(Asn1Tag.bitString(), body)
-}
-
-func encodeIntegerDer(_ bytes: [UInt8]) -> Result<[UInt8], Asn1Error> {
-    if !isMinimalIntegerBytes(bytes) {
-        return .err(.nonMinimalInteger)
-    }
-    return wrapTlv(Asn1Tag.integer(), bytes)
-}
-
-func encodeOidDer(_ oid: ObjectIdentifier) -> Result<[UInt8], Asn1Error> {
-    let body = oid.encodeBody()?
-    return wrapTlv(Asn1Tag.oid(), body)
-}
-
-func encodePrintableDer(_ text: String) -> Result<[UInt8], Asn1Error> {
-    let bytes = text.utf8.toArray()
-    for b in bytes {
-        if !isPrintableByte(Int(b)) {
-            return .err(.codec(.invalidValue("non-PrintableString character")))
-        }
-    }
-    return wrapTlv(Asn1Tag.printableString(), bytes)
-}
-
-func encodeIa5Der(_ text: String) -> Result<[UInt8], Asn1Error> {
-    let bytes = text.utf8.toArray()
-    for b in bytes {
-        if Int(b) >= 128 {
-            return .err(.invalidUtf8)
-        }
-    }
-    return wrapTlv(Asn1Tag.ia5String(), bytes)
-}
-
-/// Encodes an `Asn1Value` into canonical DER bytes.
-pub func encodeDer(_ value: Asn1Value) -> Result<[UInt8], Asn1Error> {
-    return match value {
-        case let .boolean(b) => wrapTlv(Asn1Tag.boolean(), [if b { UInt8(255) } else { UInt8(0) }])
-        case let .integer(bytes) => encodeIntegerDer(bytes)
-        case let .bitString(unused, bytes) => encodeBitStringDer(unused, bytes)
-        case let .octetString(bytes) => wrapTlv(Asn1Tag.octetString(), bytes)
-        case .nullValue => wrapTlv(Asn1Tag.nullTag(), [])
-        case let .oid(o) => encodeOidDer(o)
-        case let .utf8String(s) => wrapTlv(Asn1Tag.utf8String(), s.utf8.toArray())
-        case let .printableString(s) => encodePrintableDer(s)
-        case let .ia5String(s) => encodeIa5Der(s)
-        case let .utcTime(s) => wrapTlv(Asn1Tag.utcTime(), s.utf8.toArray())
-        case let .generalizedTime(s) => wrapTlv(Asn1Tag.generalizedTime(), s.utf8.toArray())
-        case let .sequence(items) => encodeSequenceDer(items, Asn1Tag.sequence())
-        case let .set(items) => encodeSetDer(items)
-        case let .explicitContext(num, items) => encodeSequenceDer(items, Asn1Tag.context(num, constructed: true))
-        case let .rawTlv(tag, body) => wrapTlv(tag, body)
-    }
-}
-
-// ---- Strict DER & Lenient BER Decoder ----
-
-class DerCursor {
-    let bytes: [UInt8]
-    var pos: Int
-    let strictDer: Bool
-}
-
-enum DecodedLength {
-    case definite(Int)
-    case indefinite
-}
-
-impl DerCursor {
-    func remaining() -> Int {
-        self.bytes.count - self.pos
-    }
-
-    func readByte() -> Result<Int, Asn1Error> {
-        if self.pos >= self.bytes.count {
-            return .err(.truncated(self.pos))
-        }
-        let b = Int(self.bytes[self.pos])
-        self.pos += 1
-        return .ok(b)
-    }
-
-    func readBytes(_ count: Int) -> Result<[UInt8], Asn1Error> {
-        if count < 0 || self.pos + count > self.bytes.count {
-            return .err(.truncated(self.pos))
-        }
-        let slice = self.bytes.slice(self.pos..<(self.pos + count))
-        self.pos += count
-        return .ok(slice)
-    }
-
-    func readTag() -> Result<Asn1Tag, Asn1Error> {
-        let first = self.readByte()?
-        let cls = tagClassFromBits(first & 192)
-        let constructed = (first & 32) != 0
-        let low = first & 31
-        if low < 31 {
-            return .ok(Asn1Tag(tagClass: cls, constructed: constructed, number: low))
-        }
-        // High-tag-number base-128 form
-        let firstCont = self.readByte()?
-        if self.strictDer && firstCont == 128 {
-            return .err(.nonMinimalLength)
-        }
-        var num = firstCont & 127
-        var more = (firstCont & 128) != 0
-        while more {
-            let nextB = self.readByte()?
-            if num > 72057594037927935 {
-                return .err(.codec(.invalidValue("high-tag number overflow")))
-            }
-            num = (num << 7) | (nextB & 127)
-            more = (nextB & 128) != 0
-        }
-        if self.strictDer && num < 31 {
-            return .err(.nonMinimalLength)
-        }
-        return .ok(Asn1Tag(tagClass: cls, constructed: constructed, number: num))
-    }
-
-    func readLength() -> Result<DecodedLength, Asn1Error> {
-        let first = self.readByte()?
-        if first < 128 {
-            return .ok(.definite(first))
-        }
-        if first == 128 {
-            if self.strictDer {
-                return .err(.indefiniteLengthForbiddenInDer)
-            }
-            return .ok(.indefinite)
-        }
-        if first == 255 {
-            return .err(.codec(.invalidValue("reserved ASN.1 length byte 0xFF")))
-        }
-        let numOctets = first & 127
-        if numOctets > 7 {
-            return .err(.codec(.invalidValue("ASN.1 length exceeds supported size")))
-        }
-        var len = 0
-        var i = 0
-        while i < numOctets {
-            let b = self.readByte()?
-            if self.strictDer && i == 0 && b == 0 {
-                return .err(.nonMinimalLength)
-            }
-            len = (len << 8) | b
-            i += 1
-        }
-        if self.strictDer && len < 128 {
-            return .err(.nonMinimalLength)
-        }
-        return .ok(.definite(len))
-    }
-
-    func readConstructedChildren(_ length: DecodedLength) -> Result<[Asn1Value], Asn1Error> {
-        var boxes: [Asn1ValueBox] = []
-        match length {
-            case let .definite(byteLen) => {
-                if self.pos + byteLen > self.bytes.count {
-                    return .err(.truncated(self.pos))
-                }
-                let endPos = self.pos + byteLen
-                while self.pos < endPos {
-                    let child = self.readValue()?
-                    boxes = boxes.appending(Asn1ValueBox(value: child))
-                }
-                if self.pos != endPos {
-                    return .err(.truncated(self.pos))
-                }
-            }
-            case .indefinite => {
-                while true {
-                    if self.pos + 2 > self.bytes.count {
-                        return .err(.truncated(self.pos))
-                    }
-                    if Int(self.bytes[self.pos]) == 0 && Int(self.bytes[self.pos + 1]) == 0 {
-                        self.pos += 2
-                        break
-                    }
-                    let child = self.readValue()?
-                    boxes = boxes.appending(Asn1ValueBox(value: child))
-                }
-            }
-        }
-        return .ok(boxes.map { b in b.value })
-    }
-
-    func readValue() -> Result<Asn1Value, Asn1Error> {
-        let tag = self.readTag()?
-        let length = self.readLength()?
-
-        // Context-specific constructed -> `.explicitContext(number, children)`
-        if tag.tagClass == .contextSpecific && tag.constructed {
-            let children = self.readConstructedChildren(length)?
-            return .ok(.explicitContext(tag.number, children))
-        }
-
-        // Universal constructed SEQUENCE / SET
-        if tag.tagClass == .universal && tag.constructed && tag.number == TAG_SEQUENCE {
-            let children = self.readConstructedChildren(length)?
-            return .ok(.sequence(children))
-        }
-        if tag.tagClass == .universal && tag.constructed && tag.number == TAG_SET {
-            let children = self.readConstructedChildren(length)?
-            return .ok(.set(children))
-        }
-
-        // Primitive or raw TLV must have definite length (indefinite only allowed for constructed in BER).
-        let byteLen = match length {
-            case let .definite(n) => n
-            case .indefinite => -1
-        }
-        if byteLen < 0 {
-            return .err(.indefiniteLengthForbiddenInDer)
-        }
-        let body = self.readBytes(byteLen)?
-
-        if tag.tagClass != .universal || tag.constructed {
-            return .ok(.rawTlv(tag, body))
-        }
-
-        if tag.number == TAG_BOOLEAN {
-            if body.count != 1 {
-                return .err(.codec(.invalidValue("BOOLEAN length must be 1")))
-            }
-            let b = Int(body[0])
-            if self.strictDer && b != 0 && b != 255 {
-                return .err(.codec(.invalidValue("DER BOOLEAN must be 0x00 or 0xFF")))
-            }
-            return .ok(.boolean(b != 0))
-        }
-
-        if tag.number == TAG_INTEGER {
-            if body.isEmpty {
-                return .err(.nonMinimalInteger)
-            }
-            if self.strictDer && !isMinimalIntegerBytes(body) {
-                return .err(.nonMinimalInteger)
-            }
-            return .ok(.integer(body))
-        }
-
-        if tag.number == TAG_BIT_STRING {
-            if body.isEmpty {
-                return .err(.truncated(self.pos))
-            }
-            let unused = Int(body[0])
-            if unused < 0 || unused > 7 {
-                return .err(.invalidBitStringUnusedBits(unused))
-            }
-            let payload = body.slice(1..<body.count)
-            if payload.isEmpty && unused != 0 {
-                return .err(.invalidBitStringUnusedBits(unused))
-            }
-            if self.strictDer && !payload.isEmpty && unused > 0 {
-                let lastByte = Int(payload[payload.count - 1])
-                let mask = (1 << unused) - 1
-                if (lastByte & mask) != 0 {
-                    return .err(.invalidBitStringUnusedBits(unused))
-                }
-            }
-            return .ok(.bitString(unused, payload))
-        }
-
-        if tag.number == TAG_OCTET_STRING {
-            return .ok(.octetString(body))
-        }
-
-        if tag.number == TAG_NULL {
-            if !body.isEmpty {
-                return .err(.codec(.invalidValue("NULL must have zero length")))
-            }
-            return .ok(.nullValue)
-        }
-
-        if tag.number == TAG_OBJECT_IDENTIFIER {
-            let oid = ObjectIdentifier.decodeBody(body, strictDer: self.strictDer)?
-            return .ok(.oid(oid))
-        }
-
-        if tag.number == TAG_UTF8_STRING {
-            guard let text = String.fromUtf8(body) else { return .err(.invalidUtf8) }
-            return .ok(.utf8String(text))
-        }
-
-        if tag.number == TAG_PRINTABLE_STRING {
-            let text = decodeAsciiChecked(body, true)?
-            return .ok(.printableString(text))
-        }
-
-        if tag.number == TAG_IA5_STRING {
-            let text = decodeAsciiChecked(body, false)?
-            return .ok(.ia5String(text))
-        }
-
-        if tag.number == TAG_UTC_TIME {
-            let text = decodeAsciiChecked(body, false)?
-            return .ok(.utcTime(text))
-        }
-
-        if tag.number == TAG_GENERALIZED_TIME {
-            let text = decodeAsciiChecked(body, false)?
-            return .ok(.generalizedTime(text))
-        }
-
-        return .ok(.rawTlv(tag, body))
-    }
-}
-
-/// Strictly parses a single canonical DER TLV from `bytes`, rejecting non-minimal
-/// lengths/integers, indefinite lengths, non-canonical booleans, invalid UTF-8,
-/// invalid `BIT STRING` unused bits, and trailing garbage bytes.
-pub func parseDer(_ bytes: [UInt8]) -> Result<Asn1Value, Asn1Error> {
-    if bytes.isEmpty {
-        return .err(.truncated(0))
-    }
-    let cursor = DerCursor(bytes: bytes, pos: 0, strictDer: true)
-    let value = cursor.readValue()?
-    if cursor.remaining() > 0 {
-        return .err(.trailingBytes(cursor.remaining()))
-    }
-    return .ok(value)
-}
-
-/// Leniently parses a BER TLV from `bytes`, accepting non-minimal definite lengths,
-/// indefinite-length constructed TLVs, non-`0xFF` nonzero booleans, and non-minimal integers.
-pub func parseBer(_ bytes: [UInt8]) -> Result<Asn1Value, Asn1Error> {
-    if bytes.isEmpty {
-        return .err(.truncated(0))
-    }
-    let cursor = DerCursor(bytes: bytes, pos: 0, strictDer: false)
-    let value = cursor.readValue()?
-    if cursor.remaining() > 0 {
-        return .err(.trailingBytes(cursor.remaining()))
-    }
-    return .ok(value)
-}
-
-// ---- Finch `Encode` / `Decode` / `Encoder` / `Decoder` / `RecordDecoder` Integration ----
-
-func mapEncodeError(_ err: EncodeError) -> CodecError {
-    return match err {
-        case let .failed(msg) => .failed(msg)
-        case .ambiguousNull => .ambiguousNull
-        case let .unsupportedName(name) => .unsupportedName(name)
-    }
-}
-
-func mapDecodeError(_ err: DecodeError) -> CodecError {
-    return match err {
-        case let .missingKey(k) => .missingKey(k)
-        case let .unknownKey(k) => .unknownKey(k)
-        case let .duplicateKey(k) => .duplicateKey(k)
-        case let .invalidValue(msg) => .invalidValue(msg)
-    }
-}
-
-func mapAsn1Error(_ err: Asn1Error) -> CodecError {
-    return match err {
-        case let .codec(c) => c
-        case _ => .asn1(err.debugDescription())
-    }
-}
-
-class Asn1RecordFrame {
-    var pairs: [Asn1ValueBox]
-    var keys: [String]
-}
-
-/// Pure-Finch `Encoder` encoding Finch records as ASN.1 DER `SEQUENCE` of
-/// `SEQUENCE { UTF8String fieldName, value }` pairs.
-pub class Asn1Encoder {
-    var frames: [Asn1RecordFrame]
-    var lastValue: Asn1Value?
-}
-
-impl Encoder for Asn1Encoder {
-    func beginRecord(_ name: String) -> Result<Void, EncodeError> {
-        let _ = name
-        self.frames = self.frames.appending(Asn1RecordFrame(pairs: [], keys: []))
-        self.lastValue = nil
-        return .ok(())
-    }
-
-    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
-        self.lastValue = nil
-        value.encode(to: self)?
-        guard let encoded = self.lastValue else {
-            return .err(.failed("field `" + name + "` produced no ASN.1 value"))
-        }
-        if self.frames.isEmpty {
-            return .err(.failed("field `" + name + "` encoded outside record"))
-        }
-        let top = self.frames[self.frames.count - 1]
-        for existing in top.keys {
-            if existing == name {
-                return .err(.failed("duplicate field `" + name + "` during ASN.1 encoding"))
-            }
-        }
-        top.keys = top.keys.appending(name)
-        let pair: Asn1Value = .sequence([.utf8String(name), encoded])
-        top.pairs = top.pairs.appending(Asn1ValueBox(value: pair))
-        self.lastValue = nil
-        return .ok(())
-    }
-
-    func endRecord() -> Result<Void, EncodeError> {
-        if self.frames.isEmpty {
-            return .err(.failed("endRecord called without matching beginRecord"))
-        }
-        let top = self.frames[self.frames.count - 1]
-        self.frames = self.frames.removingLast()
-        self.lastValue = .some(.sequence(top.pairs.map { b in b.value }))
-        return .ok(())
-    }
-
-    func integer(_ value: Int) -> Result<Void, EncodeError> {
-        self.lastValue = .some(Asn1Value.fromInt(value))
-        return .ok(())
-    }
-
-    func string(_ value: String) -> Result<Void, EncodeError> {
-        self.lastValue = .some(.utf8String(value))
-        return .ok(())
-    }
-
-    func boolean(_ value: Bool) -> Result<Void, EncodeError> {
-        self.lastValue = .some(.boolean(value))
-        return .ok(())
-    }
-
-    func null() -> Result<Void, EncodeError> {
-        self.lastValue = .some(.nullValue)
-        return .ok(())
-    }
-}
-
-class Asn1FieldEntry {
-    let key: String
-    let value: Asn1Value
-}
-
-class Asn1DecodeTracker {
-    var records: [Asn1RecordDecoder]
-}
-
-/// Pure-Finch `RecordDecoder` backed by an ASN.1 `SEQUENCE` of `(UTF8String, value)` pairs.
-pub class Asn1RecordDecoder {
-    let entries: [Asn1FieldEntry]
-    var consumed: [String]
-    let tracker: Asn1DecodeTracker
-}
-
-impl Asn1RecordDecoder {
-    func findUnknownKey() -> String? {
-        let consumed = Set<String>.from(self.consumed)
-        for entry in self.entries {
-            if !consumed.contains(entry.key) { return .some(entry.key) }
-        }
-        return nil
-    }
-}
-
-impl RecordDecoder for Asn1RecordDecoder {
-    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
-        self.consumed = self.consumed.appending(name)
-        var found: Asn1Value? = nil
-        for entry in self.entries {
-            if entry.key == name {
-                found = .some(entry.value)
-                break
-            }
-        }
-        guard let raw = found else {
-            return .ok(.missing)
-        }
-        let child = Asn1Decoder(value: raw, tracker: self.tracker)
-        let decoded: T = T.decode(from: child)?
-        return .ok(.present(decoded))
-    }
-}
-
-/// Pure-Finch `Decoder` backed by a parsed `Asn1Value`.
-pub class Asn1Decoder {
-    let value: Asn1Value
-    let tracker: Asn1DecodeTracker
-}
-
-impl Asn1Decoder {
-    func openRecord(_ items: [Asn1Value], _ recordName: String) -> Result<Asn1RecordDecoder, DecodeError> {
-        var entries: [Asn1FieldEntry] = []
-        for item in items {
-            let pair = match item {
-                case let .sequence(elems) => elems
-                case _ => []
-            }
-            if pair.count != 2 {
-                return .err(.invalidValue(recordName))
-            }
-            let key = match pair[0] {
-                case let .utf8String(k) => k
-                case _ => ""
-            }
-            let isStr = match pair[0] {
-                case .utf8String(_) => true
-                case _ => false
-            }
-            if !isStr {
-                return .err(.invalidValue(recordName))
-            }
-            for prev in entries {
-                if prev.key == key {
-                    return .err(.duplicateKey(key))
-                }
-            }
-            entries = entries.appending(Asn1FieldEntry(key: key, value: pair[1]))
-        }
-        let rec = Asn1RecordDecoder(entries: entries, consumed: [], tracker: self.tracker)
-        self.tracker.records = self.tracker.records.appending(rec)
-        return .ok(rec)
-    }
-
-    func decodeIntValue() -> Result<Int, DecodeError> {
-        return match self.value.toInt() {
-            case let .ok(n) => .ok(n)
-            case .err(_) => .err(.invalidValue("Int"))
-        }
-    }
-}
-
-impl Decoder for Asn1Decoder {
-    func record(_ name: String) -> Result<Asn1RecordDecoder, DecodeError> {
-        return match self.value {
-            case let .sequence(items) => self.openRecord(items, name)
-            case _ => .err(.invalidValue(name))
-        }
-    }
-
-    func integer() -> Result<Int, DecodeError> {
-        return match self.value {
-            case .integer(_) => self.decodeIntValue()
-            case _ => .err(.invalidValue("Int"))
-        }
-    }
-
-    func string() -> Result<String, DecodeError> {
-        return match self.value {
-            case let .utf8String(s) => .ok(s)
-            case _ => .err(.invalidValue("String"))
-        }
-    }
-
-    func boolean() -> Result<Bool, DecodeError> {
-        return match self.value {
-            case let .boolean(b) => .ok(b)
-            case _ => .err(.invalidValue("Bool"))
-        }
-    }
-
-    func optional<T: Decode>() -> Result<T?, DecodeError> {
-        let isNull = match self.value {
-            case .nullValue => true
-            case _ => false
-        }
-        if isNull {
-            return .ok(nil)
-        }
-        let decoded: T = T.decode(from: self)?
-        return .ok(.some(decoded))
-    }
-}
-
-/// Encodes any Finch `Encode` value (synthesized or handwritten) as canonical ASN.1 DER
-/// `SEQUENCE` of `(UTF8String fieldName, value)` pairs.
-pub func encodeRecordDer<T: Encode>(_ value: T) -> Result<[UInt8], CodecError> {
-    let encoder = Asn1Encoder(frames: [], lastValue: nil)
-    match value.encode(to: encoder) {
-        case .ok(_) => {}
-        case let .err(e) => {
-            return .err(mapEncodeError(e))
-        }
-    }
-    guard let root = encoder.lastValue else {
-        return .err(.failed("encoder produced no ASN.1 root value"))
-    }
-    return encodeDer(root).mapError { e in mapAsn1Error(e) }
-}
-
-/// Decodes canonical ASN.1 DER bytes into any Finch `Decode` value (synthesized or handwritten),
-/// enforcing strict missing-key, duplicate-key, and unknown-key rejection.
-pub func decodeRecordDer<T: Decode>(_ der: [UInt8]) -> Result<T, CodecError> {
-    let parsed = parseDer(der).mapError { e in mapAsn1Error(e) }?
-    let tracker = Asn1DecodeTracker(records: [])
-    let decoder = Asn1Decoder(value: parsed, tracker: tracker)
-    let decoded: Result<T, DecodeError> = T.decode(from: decoder)
-    let value: T = decoded.mapError { e in mapDecodeError(e) }?
-    for rec in tracker.records {
-        if let extra = rec.findUnknownKey() {
-            return .err(.unknownKey(extra))
-        }
-    }
-    return .ok(value)
-}
-
-// ---- Test fixtures for synthesized `Encode` / `Decode` ----
-
-struct SubjectInfo: Equatable, Debug, Encode, Decode {
-    let commonName: String
-    let org: String
-}
-
-struct CertMeta: Equatable, Debug, Encode, Decode {
-    let version: Int = 3
-    let serialNumber: Int
-    let isCa: Bool = false
-    let dnsName: String? = nil
-    let subject: SubjectInfo
-}
-
-// ---- Comprehensive @Test Suite (24 tests) ----
-
-@Test
-func asn1MinimalDerIntegerEncodingAndRoundTrip() {
-    let intMax = 9223372036854775807
-    let intMin = -9223372036854775807 - 1
-
-    let v0 = Asn1Value.fromInt(0)
-    #expect(v0 == .integer([UInt8(0)]))
-    #expect(v0.toInt() == .ok(0))
-
-    let v127 = Asn1Value.fromInt(127)
-    #expect(v127 == .integer([UInt8(127)]))
-    #expect(v127.toInt() == .ok(127))
-
-    let v128 = Asn1Value.fromInt(128)
-    #expect(v128 == .integer([UInt8(0), UInt8(128)]))
-    #expect(v128.toInt() == .ok(128))
-
-    let vm1 = Asn1Value.fromInt(-1)
-    #expect(vm1 == .integer([UInt8(255)]))
-    #expect(vm1.toInt() == .ok(-1))
-
-    let vm128 = Asn1Value.fromInt(-128)
-    #expect(vm128 == .integer([UInt8(128)]))
-    #expect(vm128.toInt() == .ok(-128))
-
-    let vm129 = Asn1Value.fromInt(-129)
-    #expect(vm129 == .integer([UInt8(255), UInt8(127)]))
-    #expect(vm129.toInt() == .ok(-129))
-
-    let vMax = Asn1Value.fromInt(intMax)
-    #expect(vMax.toInt() == .ok(intMax))
-
-    let vMin = Asn1Value.fromInt(intMin)
-    #expect(vMin.toInt() == .ok(intMin))
-
-    let cases = [0, 1, 127, 128, 255, 256, 32767, 32768, -1, -128, -129, -32768, -32769, intMax, intMin]
-    for n in cases {
-        let val = Asn1Value.fromInt(n)
-        match encodeDer(val) {
-            case let .ok(der) => {
-                match parseDer(der) {
-                    case let .ok(back) => #expect(back.toInt() == .ok(n))
-                    case .err(_) => #expect(false)
-                }
-            }
-            case .err(_) => #expect(false)
-        }
-    }
-}
-
-@Test
-func asn1DerRejectsNonMinimalIntegerWhileBerAccepts() {
-    // 0x02 0x02 0x00 0x01 -> redundant leading 0x00 for positive 1
-    let nonMinPos: [UInt8] = [UInt8(2), UInt8(2), UInt8(0), UInt8(1)]
-    #expect(parseDer(nonMinPos) == .err(.nonMinimalInteger))
-    match parseBer(nonMinPos) {
-        case let .ok(v) => #expect(v.toInt() == .ok(1))
-        case .err(_) => #expect(false)
-    }
-
-    // 0x02 0x02 0xFF 0x80 -> redundant leading 0xFF for -128
-    let nonMinNeg: [UInt8] = [UInt8(2), UInt8(2), UInt8(255), UInt8(128)]
-    #expect(parseDer(nonMinNeg) == .err(.nonMinimalInteger))
-    match parseBer(nonMinNeg) {
-        case let .ok(v) => #expect(v.toInt() == .ok(-128))
-        case .err(_) => #expect(false)
-    }
-}
-
-@Test
-func asn1BooleanStrictDerVsLenientBer() {
-    #expect(encodeDer(.boolean(false)) == .ok([UInt8(1), UInt8(1), UInt8(0)]))
-    #expect(encodeDer(.boolean(true)) == .ok([UInt8(1), UInt8(1), UInt8(255)]))
-    #expect(parseDer([UInt8(1), UInt8(1), UInt8(0)]) == .ok(.boolean(false)))
-    #expect(parseDer([UInt8(1), UInt8(1), UInt8(255)]) == .ok(.boolean(true)))
-
-    // Non-canonical 0x01 true boolean: DER rejects, BER accepts!
-    let berTrue: [UInt8] = [UInt8(1), UInt8(1), UInt8(1)]
-    #expect(parseDer(berTrue).isErr)
-    #expect(parseBer(berTrue) == .ok(.boolean(true)))
-}
-
-@Test
-func asn1OidParseDisplayAndDerRoundTrips() {
-    let sha256Rsa = ObjectIdentifier.parse("1.2.840.113549.1.1.11")
-    #expect(sha256Rsa == .ok(ObjectIdentifier.sha256WithRsa()))
-
-    let ed25519 = ObjectIdentifier.parse("1.3.101.112")
-    #expect(ed25519 == .ok(ObjectIdentifier.ed25519()))
-
-    let p256 = ObjectIdentifier.parse("1.2.840.10045.3.1.7")
-    #expect(p256 == .ok(ObjectIdentifier.ecP256()))
-
-    // Large arc under joint-iso-itu-t (2.999.3) where second arc >= 40!
-    match ObjectIdentifier.parse("2.999.3") {
-        case let .ok(o) => {
-            #expect(o.toString() == "2.999.3")
-            #expect(o.description() == "2.999.3")
-            match encodeDer(.oid(o)) {
-                case let .ok(der) => #expect(parseDer(der) == .ok(.oid(o)))
-                case .err(_) => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
-
-    // Exact RFC 8410 Ed25519 OID DER bytes: 06 03 2B 65 70
-    let edDer = encodeDer(.oid(ObjectIdentifier.ed25519()))
-    #expect(edDer == .ok([UInt8(6), UInt8(3), UInt8(43), UInt8(101), UInt8(112)]))
-    #expect(parseDer([UInt8(6), UInt8(3), UInt8(43), UInt8(101), UInt8(112)]) == .ok(.oid(ObjectIdentifier.ed25519())))
-
-    // Exact SHA256withRSA DER bytes: 06 09 2A 86 48 86 F7 0D 01 01 0B
-    let rsaDer = encodeDer(.oid(ObjectIdentifier.sha256WithRsa()))
-    let expectedRsa: [UInt8] = [
-        UInt8(6), UInt8(9), UInt8(42), UInt8(134), UInt8(72), UInt8(134),
-        UInt8(247), UInt8(13), UInt8(1), UInt8(1), UInt8(11),
-    ]
-    #expect(rsaDer == .ok(expectedRsa))
-    #expect(parseDer(expectedRsa) == .ok(.oid(ObjectIdentifier.sha256WithRsa())))
-}
-
-@Test
-func asn1OidRejectsInvalidStringsAndNonMinimalDerSubids() {
-    #expect(ObjectIdentifier.parse("").isErr)
-    #expect(ObjectIdentifier.parse("1").isErr)
-    #expect(ObjectIdentifier.parse("3.1").isErr)
-    #expect(ObjectIdentifier.parse("1.40").isErr)
-    #expect(ObjectIdentifier.parse("1.02.3").isErr)
-    #expect(ObjectIdentifier.parse("1.2.abc").isErr)
-
-    // Non-minimal leading 0x80 continuation byte in DER OID: 06 03 2B 80 01
-    let badOidDer: [UInt8] = [UInt8(6), UInt8(3), UInt8(43), UInt8(128), UInt8(1)]
-    #expect(parseDer(badOidDer).isErr)
-}
-
-@Test
-func asn1X509Ed25519SubjectPublicKeyInfoRoundTrip() {
-    // RFC 8410 Ed25519 SubjectPublicKeyInfo:
-    // SEQUENCE { SEQUENCE { OID 1.3.101.112 }, BIT STRING (0 unused, 32-byte pubkey) }
-    var pubKey: [UInt8] = []
-    var i = 0
-    while i < 32 {
-        pubKey = pubKey.appending(UInt8(i + 1))
-        i += 1
-    }
-    let spki: Asn1Value = .sequence([
-        .sequence([.oid(ObjectIdentifier.ed25519())]),
-        .bitString(0, pubKey),
-    ])
-    match encodeDer(spki) {
-        case let .ok(der) => {
-            // Total Ed25519 SPKI DER length is always 44 bytes (0x30 0x2A ...).
-            #expect(der.count == 44)
-            #expect(der[0] == UInt8(48))
-            #expect(der[1] == UInt8(42))
-            #expect(parseDer(der) == .ok(spki))
-        }
-        case .err(_) => #expect(false)
-    }
-}
-
-@Test
-func asn1BitStringValidationAndStrictPaddingBits() {
-    // Valid 3-bit BIT STRING: 0b1010_0000 with 5 unused bits
-    let valid: Asn1Value = .bitString(5, [UInt8(160)])
-    match encodeDer(valid) {
-        case let .ok(der) => #expect(parseDer(der) == .ok(valid))
-        case .err(_) => #expect(false)
-    }
-
-    // Empty BIT STRING with 0 unused bits is valid
-    let emptyBits: Asn1Value = .bitString(0, [])
-    match encodeDer(emptyBits) {
-        case let .ok(der) => #expect(parseDer(der) == .ok(emptyBits))
-        case .err(_) => #expect(false)
-    }
-
-    // Unused bits > 7 rejected
-    #expect(parseDer([UInt8(3), UInt8(2), UInt8(8), UInt8(0)]) == .err(.invalidBitStringUnusedBits(8)))
-    // Unused bits != 0 on empty bit string rejected
-    #expect(parseDer([UInt8(3), UInt8(1), UInt8(1)]) == .err(.invalidBitStringUnusedBits(1)))
-    // Non-zero trailing pad bit in DER rejected (unused=1, last byte 0xFF has bit 0 set)
-    #expect(parseDer([UInt8(3), UInt8(2), UInt8(1), UInt8(255)]) == .err(.invalidBitStringUnusedBits(1)))
-}
-
-@Test
-func asn1NullOctetStringAndStringTypesRoundTrip() {
-    let seq: Asn1Value = .sequence([
-        .nullValue,
-        .octetString([UInt8(222), UInt8(173), UInt8(190), UInt8(239)]),
-        .utf8String("Finch caf\u{E9} \u{1F680}"),
-        .printableString("US-East 2026"),
-        .ia5String("admin@finch.dev"),
-        .utcTime("261217153000Z"),
-        .generalizedTime("20261217153000Z"),
-    ])
-    match encodeDer(seq) {
-        case let .ok(der) => #expect(parseDer(der) == .ok(seq))
-        case .err(_) => #expect(false)
-    }
-}
-
-@Test
-func asn1Utf8StringRejectsInvalidOverlongAndSurrogateBytes() {
-    // Overlong 2-byte NUL: 0x0C 0x02 0xC0 0x80
-    #expect(parseDer([UInt8(12), UInt8(2), UInt8(192), UInt8(128)]) == .err(.invalidUtf8))
-    // UTF-16 surrogate U+D800: 0x0C 0x03 0xED 0xA0 0x80
-    #expect(parseDer([UInt8(12), UInt8(3), UInt8(237), UInt8(160), UInt8(128)]) == .err(.invalidUtf8))
-    // Truncated 2-byte sequence: 0x0C 0x01 0xC3
-    #expect(parseDer([UInt8(12), UInt8(1), UInt8(195)]) == .err(.invalidUtf8))
-}
-
-@Test
-func asn1DerSetCanonicalLexicographicalSorting() {
-    // Tags: UTF8String (0x0C), INTEGER (0x02), BOOLEAN (0x01)
-    // Canonical DER SET must sort bytes: BOOLEAN (0x01) < INTEGER (0x02) < UTF8String (0x0C).
-    let unsorted: Asn1Value = .set([
-        .utf8String("z"),
-        Asn1Value.fromInt(5),
-        .boolean(true),
-    ])
-    match encodeDer(unsorted) {
-        case let .ok(der) => {
-            match parseDer(der) {
-                case let .ok(.set(items)) => {
-                    #expect(items.count == 3)
-                    #expect(items[0] == .boolean(true))
-                    #expect(items[1] == Asn1Value.fromInt(5))
-                    #expect(items[2] == .utf8String("z"))
-                }
-                case _ => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
-}
-
-@Test
-func asn1ExplicitContextTagX509VersionRoundTrip() {
-    // X.509 v3 version field: `[0] EXPLICIT INTEGER 2` -> A0 03 02 01 02
-    let v3 = Asn1Value.explicit(0, Asn1Value.fromInt(2))
-    let expected: [UInt8] = [UInt8(160), UInt8(3), UInt8(2), UInt8(1), UInt8(2)]
-    #expect(encodeDer(v3) == .ok(expected))
-    match parseDer(expected) {
-        case let .ok(parsed) => {
-            #expect(parsed == v3)
-            match parsed.unwrapExplicit() {
-                case let .some(pair) => {
-                    #expect(pair.0 == 0)
-                    #expect(pair.1.toInt() == .ok(2))
-                }
-                case .none => #expect(false)
-            }
-        }
-        case .err(_) => #expect(false)
-    }
-}
-
-@Test
-func asn1HighTagNumberBase128RoundTrip() {
-    // Application primitive tag 200: 0x5F 0x81 0x48
-    let highTag = Asn1Tag(tagClass: .application, constructed: false, number: 200)
-    let raw: Asn1Value = .rawTlv(highTag, [UInt8(10), UInt8(20)])
-    match encodeDer(raw) {
-        case let .ok(der) => {
-            #expect(der[0] == UInt8(95))
-            #expect(der[1] == UInt8(129))
-            #expect(der[2] == UInt8(72))
-            #expect(parseDer(der) == .ok(raw))
-        }
-        case .err(_) => #expect(false)
-    }
-
-    // Context-specific constructed high tag 45
-    let ctxHigh = Asn1Value.explicit(45, .utf8String("ext"))
-    match encodeDer(ctxHigh) {
-        case let .ok(der) => #expect(parseDer(der) == .ok(ctxHigh))
-        case .err(_) => #expect(false)
-    }
-}
-
-@Test
-func asn1LongDefiniteLengthRoundTrip() {
-    // 200-byte OCTET STRING requires 2-byte long definite length: 0x04 0x81 0xC8 ...
-    var payload: [UInt8] = []
-    var i = 0
-    while i < 200 {
-        payload = payload.appending(UInt8(i & 255))
-        i += 1
-    }
-    let val: Asn1Value = .octetString(payload)
-    match encodeDer(val) {
-        case let .ok(der) => {
-            #expect(der.count == 203)
-            #expect(der[0] == UInt8(4))
-            #expect(der[1] == UInt8(129))
-            #expect(der[2] == UInt8(200))
-            #expect(parseDer(der) == .ok(val))
-        }
-        case .err(_) => #expect(false)
-    }
-}
-
-@Test
-func asn1DerRejectsNonMinimalLengthWhileBerAccepts() {
-    // Non-minimal length 0x81 0x01 for 1-byte NULL/OCTET STRING (0x04 0x81 0x01 0xAA)
-    let nonMin: [UInt8] = [UInt8(4), UInt8(129), UInt8(1), UInt8(170)]
-    #expect(parseDer(nonMin) == .err(.nonMinimalLength))
-    #expect(parseBer(nonMin) == .ok(.octetString([UInt8(170)])))
-
-    // Leading zero octet in long length: 0x04 0x82 0x00 0x80 ...
-    var leadingZero: [UInt8] = [UInt8(4), UInt8(130), UInt8(0), UInt8(128)]
-    var i = 0
-    while i < 128 {
-        leadingZero = leadingZero.appending(UInt8(1))
-        i += 1
-    }
-    #expect(parseDer(leadingZero) == .err(.nonMinimalLength))
-    #expect(parseBer(leadingZero).isOk)
-}
-
-@Test
-func asn1DerRejectsIndefiniteLengthWhileBerAccepts() {
-    // SEQUENCE (indefinite 0x80) { INTEGER 7 } EOC (0x00 0x00)
-    let indef: [UInt8] = [UInt8(48), UInt8(128), UInt8(2), UInt8(1), UInt8(7), UInt8(0), UInt8(0)]
-    #expect(parseDer(indef) == .err(.indefiniteLengthForbiddenInDer))
-    #expect(parseBer(indef) == .ok(.sequence([Asn1Value.fromInt(7)])))
-}
-
-@Test
-func asn1RejectsTruncatedAndTrailingBytes() {
-    #expect(parseDer([]) == .err(.truncated(0)))
-    #expect(parseDer([UInt8(2), UInt8(2), UInt8(1)]) == .err(.truncated(2)))
-    // Valid NULL (05 00) followed by 2 trailing bytes
-    #expect(parseDer([UInt8(5), UInt8(0), UInt8(1), UInt8(2)]) == .err(.trailingBytes(2)))
-}
-
-@Test
-func asn1SynthesizedCertMetaEncodeDecodeDerRoundTrip() {
-    let cert = CertMeta(
-        version: 3,
-        serialNumber: 987654321,
-        isCa: true,
-        dnsName: .some("api.finch.dev"),
-        subject: SubjectInfo(commonName: "Finch Root CA", org: "Finch Foundation")
-    )
-    match encodeRecordDer(cert) {
-        case let .ok(der) => {
-            // Must be valid canonical DER starting with SEQUENCE tag 0x30.
-            #expect(!der.isEmpty)
-            #expect(der[0] == UInt8(48))
-            #expect(parseDer(der).isOk)
-            let decoded: Result<CertMeta, CodecError> = decodeRecordDer(der)
-            #expect(decoded == .ok(cert))
-        }
-        case .err(_) => #expect(false)
-    }
-}
-
-@Test
-func asn1SynthesizedCertMetaOptionalNilAndDefaults() {
-    let cert = CertMeta(
-        version: 3,
-        serialNumber: 42,
-        isCa: false,
-        dnsName: nil,
-        subject: SubjectInfo(commonName: "leaf.local", org: "Dev")
-    )
-    match encodeRecordDer(cert) {
-        case let .ok(der) => {
-            let decoded: Result<CertMeta, CodecError> = decodeRecordDer(der)
-            #expect(decoded == .ok(cert))
-        }
-        case .err(_) => #expect(false)
-    }
-
-    // Build a minimal DER record omitting fields with defaults (`version`, `isCa`, `dnsName`).
-    let minimalAst: Asn1Value = .sequence([
-        .sequence([.utf8String("serialNumber"), Asn1Value.fromInt(42)]),
-        .sequence([
-            .utf8String("subject"),
-            .sequence([
-                .sequence([.utf8String("commonName"), .utf8String("leaf.local")]),
-                .sequence([.utf8String("org"), .utf8String("Dev")]),
-            ]),
-        ]),
-    ])
-    match encodeDer(minimalAst) {
-        case let .ok(der) => {
-            let decoded: Result<CertMeta, CodecError> = decodeRecordDer(der)
-            #expect(decoded == .ok(cert))
-        }
-        case .err(_) => #expect(false)
-    }
-}
-
-@Test
-func asn1RecordCodecRejectsUnknownKey() {
-    let extraAst: Asn1Value = .sequence([
-        .sequence([.utf8String("commonName"), .utf8String("host")]),
-        .sequence([.utf8String("org"), .utf8String("Acme")]),
-        .sequence([.utf8String("unexpected"), Asn1Value.fromInt(9)]),
-    ])
-    match encodeDer(extraAst) {
-        case let .ok(der) => {
-            let decoded: Result<SubjectInfo, CodecError> = decodeRecordDer(der)
-            #expect(decoded == .err(.unknownKey("unexpected")))
-        }
-        case .err(_) => #expect(false)
-    }
-}
-
-@Test
-func asn1RecordCodecRejectsDuplicateKeyAndMissingKey() {
-    let dupAst: Asn1Value = .sequence([
-        .sequence([.utf8String("commonName"), .utf8String("a")]),
-        .sequence([.utf8String("commonName"), .utf8String("b")]),
-        .sequence([.utf8String("org"), .utf8String("Acme")]),
-    ])
-    match encodeDer(dupAst) {
-        case let .ok(der) => {
-            let decoded: Result<SubjectInfo, CodecError> = decodeRecordDer(der)
-            #expect(decoded == .err(.duplicateKey("commonName")))
-        }
-        case .err(_) => #expect(false)
-    }
-
-    let missingAst: Asn1Value = .sequence([
-        .sequence([.utf8String("commonName"), .utf8String("only-cn")]),
-    ])
-    match encodeDer(missingAst) {
-        case let .ok(der) => {
-            let decoded: Result<SubjectInfo, CodecError> = decodeRecordDer(der)
-            #expect(decoded == .err(.missingKey("org")))
-        }
-        case .err(_) => #expect(false)
-    }
-}
-
-@Test
-func asn1RecordCodecRejectsWrongFieldType() {
-    let badTypeAst: Asn1Value = .sequence([
-        .sequence([.utf8String("commonName"), Asn1Value.fromInt(123)]),
-        .sequence([.utf8String("org"), .utf8String("Acme")]),
-    ])
-    match encodeDer(badTypeAst) {
-        case let .ok(der) => {
-            let decoded: Result<SubjectInfo, CodecError> = decodeRecordDer(der)
-            #expect(decoded == .err(.invalidValue("String")))
-        }
-        case .err(_) => #expect(false)
-    }
-}
-
-@Test
-func asn1TagConstantsAndDebugDescriptions() {
-    #expect(Asn1Tag.boolean().number == 1)
-    #expect(Asn1Tag.integer().number == 2)
-    #expect(Asn1Tag.bitString().number == 3)
-    #expect(Asn1Tag.octetString().number == 4)
-    #expect(Asn1Tag.nullTag().number == 5)
-    #expect(Asn1Tag.oid().number == 6)
-    #expect(Asn1Tag.utf8String().number == 12)
-    #expect(Asn1Tag.sequence().number == 16)
-    #expect(Asn1Tag.set().number == 17)
-    #expect(Asn1Tag.printableString().number == 19)
-    #expect(Asn1Tag.ia5String().number == 22)
-    #expect(Asn1Tag.utcTime().number == 23)
-    #expect(Asn1Tag.generalizedTime().number == 24)
-    #expect(Asn1Tag.sequence().constructed)
-    #expect(!Asn1Tag.integer().constructed)
-    #expect(Asn1Value.nullValue.debugDescription() == "Asn1Value.nullValue")
-    #expect(Asn1Value.oid(ObjectIdentifier.commonName()).debugDescription().contains("2.5.4.3"))
 }

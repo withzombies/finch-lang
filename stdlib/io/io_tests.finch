@@ -1,0 +1,296 @@
+// Examples of scoped files, buffered reads and loopback connections.
+
+@Test
+func ioErrorVariantsAndMissingFileNotFound() {
+    let samples: [IOError] = [.closed, .unsupported, .notFound, .limitExceeded, .other("timeout")]
+    var mask = 0
+    for err in samples {
+        match err {
+            case .closed => { mask += 1 }
+            case .unsupported => { mask += 2 }
+            case .notFound => { mask += 4 }
+            case .limitExceeded => { mask += 16 }
+            case let .other(msg) => {
+                if msg == "timeout" {
+                    mask += 8
+                }
+            }
+        }
+    }
+    #expect(mask == 31)
+
+    let missing: Result<String, IOError> = withFile("/nonexistent/finch_missing_io_test.txt", body: { f in
+        f.readAll()
+    })
+    let isNotFound = match missing {
+        case .ok(_) => false
+        case .err(.notFound) => true
+        case .err(_) => false
+    }
+    #expect(isNotFound)
+}
+
+@Test
+func ioWithFileReadsManifestLinesAndAll() {
+    let firstLine = withFile("stdlib/finch.toml", body: { file in
+        file.readLine()
+    })
+    match firstLine {
+        case let .ok(line) => #expect(line == "[package]")
+        case .err(_) => #expect(false)
+    }
+
+    let fullText = withFile("stdlib/finch.toml", body: { file in
+        file.readAll()
+    })
+    match fullText {
+        case let .ok(content) => {
+            #expect(content.contains("name = \"stdlib\""))
+            #expect(content.contains("version = \"0.1.0\""))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func ioFileIndependentPositionalReaders() {
+    let res: Result<(String, String, Int), IOError> = withFile("stdlib/finch.toml", body: { file in
+        let r1 = file.reader()?
+        let r2 = file.reader()?
+        let l1a = r1.readLine()?
+        let l1b = r1.readLine()?
+        let l2a = r2.readLine()?
+        let chunk = r2.readBytes(maxBytes: 4)?
+        #expect(l1a == "[package]")
+        #expect(l2a == "[package]")
+        return .ok((l1a, l1b, chunk.count))
+    })
+    match res {
+        case let .ok(triple) => {
+            #expect(triple.0 == "[package]")
+            #expect(triple.1.contains("name"))
+            #expect(triple.2 == 4)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func ioWithListenerBindsEphemeralPortAndClosesOnExit() {
+    let portRes: Result<Int, IOError> = withListener("127.0.0.1:0", body: { listener in
+        let port = listener.localPort()
+        return .ok(port)
+    })
+    match portRes {
+        case let .ok(port) => #expect(port > 0 && port <= 65535)
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func ioLoopbackAcceptConnectReadLineAndWriteAll() {
+    let exchange: Result<String, IOError> = withListener("127.0.0.1:0", body: { listener in
+        let addr = "127.0.0.1:\(listener.localPort())"
+        let pair: Result<(Socket, Socket), IOError> = withScope { _ in
+            par let accepted = listener.accept()?
+            par let connected = io.Socket.connect(addr)?
+            return .ok((accepted, connected))
+        }
+        let sockets = pair?
+        let server = sockets.0
+        let client = sockets.1
+        return scoped {
+            client.writeAll("hello-finch\n")?
+            let received = server.readLine()?
+            server.writeAll("ack:\(received)\n")?
+            return client.readLine()
+        } onExit: {
+            client.close()
+            server.close()
+        }
+    })
+    match exchange {
+        case let .ok(reply) => #expect(reply == "ack:hello-finch")
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func ioLoopbackSendAndReceiveLineWithConnectionWrapper() {
+    let reply: Result<String, IOError> = withListener("127.0.0.1:0", body: { listener in
+        let addr = "127.0.0.1:\(listener.localPort())"
+        let result: Result<String, IOError> = withScope { scope in
+            scope.spawn {
+                match listener.accept() {
+                    case let .ok(server) => {
+                        scoped {
+                            match server.readLine() {
+                                case let .ok(req) => {
+                                    let _ = server.writeAll("echo:\(req)\n")
+                                }
+                                case .err(_) => {}
+                            }
+                        } onExit: {
+                            server.close()
+                        }
+                    }
+                    case .err(_) => {}
+                }
+            }
+            return withConnection(addr, body: { client in
+                sendAndReceiveLine(client, line: "ping")
+            })
+        }
+        return result
+    })
+    match reply {
+        case let .ok(text) => #expect(text == "echo:ping")
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func ioLoopbackReadByteAndBoundedReadChunk() {
+    let outcome: Result<(Int, Int), IOError> = withListener("127.0.0.1:0", body: { listener in
+        let addr = "127.0.0.1:\(listener.localPort())"
+        let pair: Result<(Socket, Socket), IOError> = withScope { _ in
+            par let accepted = listener.accept()?
+            par let connected = io.Socket.connect(addr)?
+            return .ok((accepted, connected))
+        }
+        let sockets = pair?
+        let server = sockets.0
+        let client = sockets.1
+        return scoped {
+            client.writeAll("A12345")?
+            let firstByte = server.readByte()?
+            let rest = server.read(maxBytes: 5)?
+            return .ok((firstByte, rest.count))
+        } onExit: {
+            client.close()
+            server.close()
+        }
+    })
+    match outcome {
+        case let .ok(pair) => {
+            // 'A' is ASCII 65
+            #expect(pair.0 == 65)
+            #expect(pair.1 >= 1 && pair.1 <= 5)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func ioLoopbackFullDuplexParLetOverSharedSocket() {
+    let replyByteRes: Result<Int, IOError> = withListener("127.0.0.1:0", body: { listener in
+        let addr = "127.0.0.1:\(listener.localPort())"
+        let pair: Result<(Socket, Socket), IOError> = withScope { _ in
+            par let accepted = listener.accept()?
+            par let connected = io.Socket.connect(addr)?
+            return .ok((accepted, connected))
+        }
+        let sockets = pair?
+        let server = sockets.0
+        let client = sockets.1
+        return scoped {
+            let clientReader = client
+            par let gotByte = clientReader.readByte()?
+            client.writeAll("duplex\n")?
+
+            let gotLine = server.readLine()?
+            #expect(gotLine == "duplex")
+            server.writeAll("*")?
+            return .ok(gotByte)
+        } onExit: {
+            client.close()
+            server.close()
+        }
+    })
+    match replyByteRes {
+        case let .ok(b) => #expect(b == 42)
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func ioLoopbackMultiClientConcurrentExchange() {
+    let served = Atomic(0)
+    let res: Result<Int, IOError> = withListener("127.0.0.1:0", body: { listener in
+        let addr = "127.0.0.1:\(listener.localPort())"
+        let okReplies = Atomic(0)
+        withScope { scope in
+            // Server loop handling 4 accepts and spawning a green thread per socket inside a nested scope
+            scope.spawn {
+                withScope { connScope in
+                    var i = 0
+                    while i < 4 {
+                        match listener.accept() {
+                            case let .ok(sock) => {
+                                connScope.spawn {
+                                    scoped {
+                                        match sock.readLine() {
+                                            case let .ok(msg) => {
+                                                let _ = sock.writeAll("ok:\(msg)\n")
+                                                _ = served.add(1)
+                                            }
+                                            case .err(_) => {}
+                                        }
+                                    } onExit: {
+                                        sock.close()
+                                    }
+                                }
+                            }
+                            case .err(_) => {}
+                        }
+                        i += 1
+                    }
+                }
+            }
+
+            // 4 concurrent client green threads
+            var c = 0
+            while c < 4 {
+                let id = c
+                scope.spawn {
+                    let reply = withConnection(addr, body: { client in
+                        sendAndReceiveLine(client, line: "c\(id)")
+                    })
+                    match reply {
+                        case let .ok(text) => {
+                            if text == "ok:c\(id)" {
+                                _ = okReplies.add(1)
+                            }
+                        }
+                        case .err(_) => {}
+                    }
+                }
+                c += 1
+            }
+        }
+        return .ok(okReplies.read())
+    })
+    match res {
+        case let .ok(count) => {
+            #expect(count == 4)
+            #expect(served.read() == 4)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func ioScopedCleanupRunsEvenWhenBodyReturnsError() {
+    let cleaned = Atomic(0)
+    let res: Result<Int, IOError> = withListener("127.0.0.1:0", body: { listener in
+        let _ = listener.localPort()
+        return scoped {
+            let err: Result<Int, IOError> = .err(.other("abort"))
+            return err
+        } onExit: {
+            _ = cleaned.add(1)
+        }
+    })
+    #expect(res.isErr)
+    #expect(cleaned.read() == 1)
+}

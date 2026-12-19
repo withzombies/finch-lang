@@ -1,0 +1,365 @@
+// Request, response and client behavior with a mock transport.
+
+struct HttpTestItem: Equatable, Debug, Encode, Decode {
+    let id: Int
+    let name: String
+}
+
+func httpDecodeTestItem(_ resp: Response) -> HttpTestItem {
+    let dec: Result<HttpTestItem, HttpError> = resp.json()
+    return dec.unwrapOr(HttpTestItem(id: 0, name: "decode-err"))
+}
+
+class HttpEchoHandler {
+    let counter: Atomic<Int>
+}
+
+impl HttpHandler for HttpEchoHandler {
+    func handle(_ request: Request) -> Response {
+        let seq = self.counter.add(1)
+        let tag = request.headers.get("x-client-id") ?? "anon"
+        return Response.ok("seq=\(seq);tag=\(tag);path=\(request.url)")
+            .withHeader("X-Handled-By", "finch-http1")
+    }
+}
+
+@Test
+func httpUrlParseAndFormatVariants() {
+    match Url.parse("https://api.example.com:8443/v1/items?limit=10#top") {
+        case let .ok(u) => {
+            #expect(u.scheme == "https")
+            #expect(u.host == "api.example.com")
+            #expect(u.port == .some(8443))
+            #expect(u.effectivePort() == 8443)
+            #expect(u.isTls())
+            #expect(u.path == "/v1/items")
+            #expect(u.query == .some("limit=10"))
+            #expect(u.authority() == "api.example.com:8443")
+            #expect(u.hostHeader() == "api.example.com:8443")
+            #expect(u.requestTarget() == "/v1/items?limit=10")
+            #expect(u.withQueryParam("tag", "a b").toString() == "https://api.example.com:8443/v1/items?limit=10&tag=a+b")
+        }
+        case .err(_) => #expect(false)
+    }
+    match Url.parse("http://[::1]:8080") {
+        case let .ok(u) => {
+            #expect(u.host == "::1")
+            #expect(u.effectivePort() == 8080)
+            #expect(!u.isTls())
+            #expect(u.path == "/")
+            #expect(u.authority() == "[::1]:8080")
+        }
+        case .err(_) => #expect(false)
+    }
+    match Url.parse("https://finch.dev") {
+        case let .ok(u) => {
+            #expect(u.effectivePort() == 443)
+            #expect(u.hostHeader() == "finch.dev")
+        }
+        case .err(_) => #expect(false)
+    }
+    match Url.parse("https://[FE80::a%25En0]/status") {
+        case let .ok(u) => {
+            #expect(u.host == "FE80::a%En0")
+            #expect(u.port.isNone)
+            #expect(u.authority() == "[FE80::a%En0]:443")
+            #expect(u.hostHeader() == "[FE80::a]")
+            #expect(u.serverIdentity() == "FE80::a")
+            #expect(u.toString() == "https://[FE80::a%25En0]/status")
+            #expect(httpResolveRedirect(u, "/retry") == "https://[FE80::a%25En0]/retry")
+        }
+        case .err(_) => #expect(false)
+    }
+    for bad in ["[bad:ip]", "::1:8080", "300.1.1.1", "[127.0.0.1]", "[::1%En0]", "[::1%25]", "[::1%25ab%5D]"] {
+        #expect(Url.parse("http://\(bad)/path").isErr)
+    }
+    #expect(Url.parse("").isErr)
+    #expect(Url.parse("ftp://example.com/a").isErr)
+    #expect(Url.parse("http://example.com:99999/").isErr)
+    #expect(Url.parse("http://bad host/a").isErr)
+}
+
+@Test
+func httpHeadersCaseInsensitiveOperations() {
+    let h = Headers.empty()
+        .set("Content-Type", "application/json")
+        .append("X-Trace", "a")
+        .append("x-trace", "b")
+        .set("Content-Length", "42")
+    #expect(h.count() == 4)
+    #expect(h.get("content-type") == .some("application/json"))
+    #expect(h.contentType() == .some("application/json"))
+    #expect(h.contentLength() == .some(42))
+    #expect(h.getAll("X-TRACE") == ["a", "b"])
+    let replaced = h.set("X-Trace", "only")
+    #expect(replaced.getAll("x-trace") == ["only"])
+    #expect(replaced.removing("content-length").contentLength().isNone)
+}
+
+@Test
+func httpRequestFluentBuildersAndWireEncode() {
+    let req = Request.post("https://api.finch.dev/items")
+        .withQueryParam("page", "2")
+        .withBearerToken("tok-123")
+        .withHeader("X-Custom", "yes")
+        .withVersion(.http2)
+        .withTimeoutMs(5000)
+        .followingRedirects(false)
+        .withForm([("k", "v 1")])
+    #expect(req.method == .post)
+    #expect(req.url == "https://api.finch.dev/items?page=2")
+    #expect(req.headers.get("authorization") == .some("Bearer tok-123"))
+    #expect(req.headers.contentType() == .some("application/x-www-form-urlencoded"))
+    #expect(req.bodyText() == .ok("k=v+1"))
+    #expect(req.version == .http2)
+    #expect(req.timeoutMs == 5000)
+    #expect(!req.followRedirects)
+
+    let wire = req.encodeNativeWire()
+    #expect(wire[0] == UInt8(2))
+    #expect(wire[1] == UInt8(0))
+
+    let basic = Request.get("http://localhost/")
+        .withBasicAuth(username: "Aladdin", password: "open sesame")
+    #expect(basic.headers.get("authorization") == .some("Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ=="))
+}
+
+@Test
+func httpResponsePredicatesStatusAndJsonDecode() {
+    let ok = Response.ok("hello")
+    #expect(ok.isSuccess() && !ok.isRedirect() && !ok.isClientError() && !ok.isServerError())
+    #expect(ok.errorForStatus() == .ok(ok))
+    #expect(ok.text() == .ok("hello"))
+
+    let notFound = Response.text(404, "missing")
+    #expect(notFound.isClientError())
+    #expect(notFound.errorForStatus() == .err(.statusError(404, "missing")))
+
+    let redir = Response.statusOnly(302)
+    #expect(redir.isRedirect())
+    let srv = Response.statusOnly(503)
+    #expect(srv.isServerError())
+
+    match Response.json(201, HttpTestItem(id: 7, name: "widget")) {
+        case let .ok(resp) => {
+            #expect(resp.status == 201)
+            #expect(resp.headers.contentType() == .some("application/json"))
+            let decoded: Result<HttpTestItem, HttpError> = resp.json()
+            #expect(decoded == .ok(HttpTestItem(id: 7, name: "widget")))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func httpMockTransportRoutesAndRecordedRequests() {
+    let mock = MockHttpTransport.create()
+    mock.onGet("/ping", respond: Response.ok("pong"))
+    mock.on(.post, "/echo", respond: Response.text(201, "created"))
+    let client = clientWithBaseUrl("http://mock.local", transport: mock)
+
+    match client.get("/ping") {
+        case let .ok(r) => #expect(r.status == 200 && r.text() == .ok("pong"))
+        case .err(_) => #expect(false)
+    }
+    match client.postText("/echo", body: "hi") {
+        case let .ok(r) => #expect(r.status == 201 && r.text() == .ok("created"))
+        case .err(_) => #expect(false)
+    }
+    match client.get("/unknown") {
+        case let .ok(r) => #expect(r.status == 404)
+        case .err(_) => #expect(false)
+    }
+    #expect(mock.requestCount() == 3)
+    let log = mock.recordedRequests()
+    #expect(log[0].url == "http://mock.local/ping")
+    #expect(log[1].method == .post)
+}
+
+@Test
+func httpMiddlewareBearerAuthAndDefaultHeaders() {
+    let mock = MockHttpTransport.create()
+    mock.onGet("/me", respond: Response.ok("alice"))
+    let stack = BearerAuthTransport(
+        inner: DefaultHeadersTransport(
+            inner: mock,
+            defaults: Headers.empty()
+                .set("X-App", "finch")
+                .set("X-Region", "us-east")
+        ),
+        token: "jwt-xyz"
+    )
+    let client = clientWithBaseUrl("https://api.mock.local", transport: stack)
+    let r1 = client.send(Request.get("/me").withHeader("X-Region", "eu-west"))
+    #expect(r1.isOk)
+    let recorded = mock.recordedRequests()
+    #expect(recorded.count == 1)
+    #expect(recorded[0].headers.get("authorization") == .some("Bearer jwt-xyz"))
+    #expect(recorded[0].headers.get("x-app") == .some("finch"))
+    #expect(recorded[0].headers.get("x-region") == .some("eu-west"))
+}
+
+@Test
+func httpRetryingTransportRecoversAndStopsOn4xx() {
+    let mock = MockHttpTransport.create()
+    mock.enqueue(.get, "/flaky", outcome: .fail(.transport("reset")))
+    mock.enqueue(.get, "/flaky", outcome: .respond(Response.text(503, "busy")))
+    mock.enqueue(.get, "/flaky", outcome: .respond(Response.ok("recovered")))
+    mock.onGet("/bad", respond: Response.text(400, "invalid"))
+
+    let retrying = RetryingTransport(inner: mock, maxAttempts: 4, delayMs: 0)
+    let client = clientWithBaseUrl("http://mock.local", transport: retrying)
+
+    match client.get("/flaky") {
+        case let .ok(r) => #expect(r.status == 200 && r.text() == .ok("recovered"))
+        case .err(_) => #expect(false)
+    }
+    #expect(mock.requestCount() == 3)
+
+    // 400 is not retryable: should only be sent once
+    match client.get("/bad") {
+        case let .ok(r) => #expect(r.status == 400)
+        case .err(_) => #expect(false)
+    }
+    #expect(mock.requestCount() == 4)
+}
+
+@Test
+func httpClientJsonHelpersOverMock() {
+    let mock = MockHttpTransport.create()
+    let item = HttpTestItem(id: 99, name: "finch")
+    match Response.json(200, item) {
+        case let .ok(resp) => {
+            mock.onGet("/items/99", respond: resp)
+            mock.on(.post, "/items", respond: resp)
+        }
+        case .err(_) => #expect(false)
+    }
+    let client = clientWithBaseUrl("http://mock.local", transport: mock)
+    let got: Result<HttpTestItem, HttpError> = clientGetJson(client, "/items/99")
+    #expect(got == .ok(item))
+    let posted = clientPostJson(client, "/items", item)
+    #expect(posted.isOk)
+    #expect(mock.recordedRequests()[1].headers.contentType() == .some("application/json"))
+}
+
+@Test
+func httpNativeResponseWireDecoding() {
+    // Error code 28 -> timeout
+    let timeoutWire: [UInt8] = [UInt8(0), UInt8(28)].appending(contentsOf: "Operation timed out".utf8.toArray())
+    #expect(httpDecodeNativeResponseWire(timeoutWire) == .err(.timeout))
+
+    // Other error -> transport
+    let errWire: [UInt8] = [UInt8(0), UInt8(7)].appending(contentsOf: "Connection refused".utf8.toArray())
+    #expect(httpDecodeNativeResponseWire(errWire) == .err(.transport("Connection refused")))
+
+    // Valid HTTP/2 200 wire response
+    let w = bytes.ByteWriter.empty()
+    w.writeU8(UInt8(1))
+    w.writeU16BE(UInt16(200))
+    w.writeU8(UInt8(2))
+    w.writeU32BE(UInt32(1))
+    w.writeLengthPrefixedU32BE("x-proto".utf8.toArray())
+    w.writeLengthPrefixedU32BE("h2".utf8.toArray())
+    w.writeLengthPrefixedU32BE("ok-h2".utf8.toArray())
+    match httpDecodeNativeResponseWire(w.toBytes()) {
+        case let .ok(r) => {
+            #expect(r.status == 200)
+            #expect(r.version == .http2)
+            #expect(r.headers.get("x-proto") == .some("h2"))
+            #expect(r.text() == .ok("ok-h2"))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func httpErgonomicTypealiasesFactoriesAndFluentBuilders() {
+    // Headers convenience constructors
+    let uaHeaders = Headers.userAgent("finch-bot/1.0")
+    #expect(uaHeaders.get("User-Agent") == .some("finch-bot/1.0"))
+    let pairHeaders = Headers.of([("Accept", "application/json"), ("X-Env", "test")])
+    #expect(pairHeaders.count() == 2)
+    #expect(pairHeaders.get("x-env") == .some("test"))
+
+    // Typealiases & native factory functions
+    let native: NativeClient = defaultClient()
+    #expect(native.baseUrl == "")
+    let r1: ResilientClient = resilientClient()
+    #expect(r1.transport.maxAttempts == 3)
+    #expect(r1.transport.delayMs == 150)
+    #expect(r1.transport.inner.defaults.get("User-Agent") == .some("finch-http/0.1"))
+    let r2: ResilientClient = resilientClient(userAgent: "custom/2.0")
+    #expect(r2.transport.maxAttempts == 3)
+    #expect(r2.transport.inner.defaults.get("User-Agent") == .some("custom/2.0"))
+    let r3: ResilientClient = resilientClient(userAgent: "custom/3.0", maxAttempts: 5, delayMs: 25)
+    #expect(r3.transport.maxAttempts == 5)
+    #expect(r3.transport.delayMs == 25)
+
+    let a1: AuthenticatedClient = bearerClient(token: "tok-1")
+    #expect(a1.transport.token == "tok-1")
+    #expect(a1.transport.inner.inner.defaults.get("User-Agent") == .some("finch-http/0.1"))
+    let a2: AuthenticatedClient = bearerClient(token: "tok-2", userAgent: "auth/1.0")
+    #expect(a2.transport.token == "tok-2")
+    #expect(a2.transport.inner.inner.defaults.get("User-Agent") == .some("auth/1.0"))
+
+    // Empty mockClient and pre-populated mockClient(_:)
+    let emptyMock: MockClient = mockClient()
+    match emptyMock.get("https://example.com/missing") {
+        case let .ok(resp) => #expect(resp.status == 404)
+        case .err(_) => #expect(false)
+    }
+
+    let canned: MockClient = mockClient([
+        ("/ping", Response.ok("pong")),
+        ("/items", Response.ok("[]")),
+    ])
+    match canned.get("https://api.example.com/items") {
+        case let .ok(resp) => {
+            #expect(resp.status == 200)
+            #expect(resp.text() == .ok("[]"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Fluent builder methods (each step bound cleanly to a typed `let` to avoid the
+    // pre-existing compiler ARC/MIR quirk on deeply nested 6-layer generic `Client<T>` chains).
+    let authMock: MockClient = mockClient([("/headers", Response.ok("ok"))])
+    let cBase: Client<MockHttpTransport> = authMock.withBaseUrl("https://api.example.com")
+    let cUa: Client<DefaultHeadersTransport<MockHttpTransport>> = cBase.withUserAgent("fluent/1.0")
+    let cHdr: Client<DefaultHeadersTransport<DefaultHeadersTransport<MockHttpTransport>>> = cUa.withDefaultHeader("X-Trace", "abc")
+    let cHdrs: Client<DefaultHeadersTransport<DefaultHeadersTransport<DefaultHeadersTransport<MockHttpTransport>>>> = cHdr.withDefaultHeaders(Headers.of([("X-Extra", "1")]))
+    let cAuth: Client<BearerAuthTransport<DefaultHeadersTransport<DefaultHeadersTransport<DefaultHeadersTransport<MockHttpTransport>>>>> = cHdrs.withBearerAuth("secret-token")
+    match cAuth.get("/headers") {
+        case let .ok(resp) => {
+            #expect(resp.status == 200)
+            #expect(resp.text() == .ok("ok"))
+        }
+        case .err(_) => #expect(false)
+    }
+    let authRecorded = authMock.transport.recordedRequests()
+    #expect(authRecorded.count == 1)
+    #expect(authRecorded[0].url == "https://api.example.com/headers")
+    #expect(authRecorded[0].headers.get("User-Agent") == .some("fluent/1.0"))
+    #expect(authRecorded[0].headers.get("X-Trace") == .some("abc"))
+    #expect(authRecorded[0].headers.get("X-Extra") == .some("1"))
+    #expect(authRecorded[0].headers.get("Authorization") == .some("Bearer secret-token"))
+
+    let retryMock: MockClient = mockClient()
+    retryMock.transport.enqueue(.get, "/retry", outcome: .respond(Response.statusOnly(503)))
+    retryMock.transport.onGet("/retry", respond: Response.ok("pong"))
+    let retried: Client<RetryingTransport<MockHttpTransport>> = retryMock.withRetries(maxAttempts: 2, delayMs: 0)
+    match retried.get("https://api.example.com/retry") {
+        case let .ok(resp) => {
+            #expect(resp.status == 200)
+            #expect(resp.text() == .ok("pong"))
+        }
+        case .err(_) => #expect(false)
+    }
+    #expect(retryMock.transport.requestCount() == 2)
+
+    // Default withRetries() parameters
+    let defaultRetried: Client<RetryingTransport<MockHttpTransport>> = mockClient().withRetries()
+    #expect(defaultRetried.transport.maxAttempts == 3)
+    #expect(defaultRetried.transport.delayMs == 150)
+}

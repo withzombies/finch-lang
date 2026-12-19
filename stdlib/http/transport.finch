@@ -1,0 +1,348 @@
+// Choose the native transport for HTTPS or a Finch HTTP/1.1 transport for plain
+// sockets. Wrap a transport with the policies in `middleware.finch`.
+
+/// Composable HTTP client transport contract (`Send`-safe for concurrent green threads).
+pub trait HttpTransport: Send {
+    /// Executes `request` and returns the received `Response`.
+    func send(_ request: Request) -> Result<Response, HttpError>
+}
+
+/// Native `libcurl`-backed HTTP/HTTPS transport supporting TLS, HTTP/1.1, HTTP/2, and HTTP/3.
+pub struct NativeHttpTransport {
+    /// Optional default user-agent header sent when a request does not specify one.
+    pub let userAgent: String = "finch-http/0.1"
+}
+
+/// Optional proxy tunnel configuration for `GreenHttp1Transport`.
+pub enum ProxyMode: Equatable, Debug {
+    /// Direct TCP connection to the target origin.
+    case direct
+    /// Tunnel through an RFC 1928/1929 SOCKS5 proxy.
+    case socks5
+    /// Tunnel through an HTTP/1.1 `CONNECT` proxy.
+    case httpConnect
+}
+
+/// Pure-Finch green-thread HTTP/1.1 transport over `io.Socket` (with optional SOCKS5 or
+/// HTTP `CONNECT` proxy tunneling, `Content-Length`, `Transfer-Encoding: chunked`,
+/// automatic `Content-Encoding: gzip` decompression via `compress.gunzip`, and redirect following).
+pub struct GreenHttp1Transport {
+    /// Proxy tunnel mode (`.direct`, `.socks5`, or `.httpConnect`).
+    pub let proxyMode: ProxyMode
+    /// Proxy `"host:port"` when `proxyMode` is `.socks5` or `.httpConnect`.
+    pub let proxyAddress: String = ""
+    /// Optional SOCKS5 RFC 1929 username or HTTP proxy Basic username.
+    pub let proxyUsername: String = ""
+    /// Optional SOCKS5 RFC 1929 password or HTTP proxy Basic password.
+    pub let proxyPassword: String = ""
+    /// Maximum number of 3xx redirects followed when `request.followRedirects` is `true`.
+    pub let maxRedirects: Int = 5
+}
+
+impl GreenHttp1Transport {
+    /// Returns a direct TCP `GreenHttp1Transport`.
+    pub static func direct() -> GreenHttp1Transport {
+        GreenHttp1Transport(proxyMode: .direct)
+    }
+
+    /// Returns a `GreenHttp1Transport` tunneling through a SOCKS5 proxy at `proxyAddress`.
+    pub static func viaSocks5(
+        _ proxyAddress: String,
+        username: String = "",
+        password: String = ""
+    ) -> GreenHttp1Transport {
+        GreenHttp1Transport(
+            proxyMode: .socks5,
+            proxyAddress: proxyAddress,
+            proxyUsername: username,
+            proxyPassword: password,
+            maxRedirects: 5
+        )
+    }
+
+    /// Returns a `GreenHttp1Transport` tunneling through an HTTP `CONNECT` proxy at `proxyAddress`.
+    pub static func viaHttpConnect(
+        _ proxyAddress: String,
+        username: String = "",
+        password: String = ""
+    ) -> GreenHttp1Transport {
+        GreenHttp1Transport(
+            proxyMode: .httpConnect,
+            proxyAddress: proxyAddress,
+            proxyUsername: username,
+            proxyPassword: password,
+            maxRedirects: 5
+        )
+    }
+
+    func dialAuthority(_ authority: String) -> Result<Socket, HttpError> {
+        if self.proxyMode == .direct {
+            return httpConnectSocket(authority)
+        }
+        if authority.contains("%") {
+            return .err(.invalidUrl("a local IPv6 zone cannot be sent through a proxy"))
+        }
+        let sock = httpConnectSocket(self.proxyAddress)?
+        let tunnelRes: Result<Void, HttpError> = if self.proxyMode == .socks5 {
+            httpSocks5Tunnel(sock, authority: authority, username: self.proxyUsername, password: self.proxyPassword)
+        } else {
+            httpConnectTunnel(sock, authority: authority, username: self.proxyUsername, password: self.proxyPassword)
+        }
+        match tunnelRes {
+            case .ok(_) => {
+                return .ok(sock)
+            }
+            case let .err(e) => {
+                sock.close()
+                return .err(e)
+            }
+        }
+    }
+}
+
+/// Runs a single HTTP/1.1 exchange over arbitrary `(readFn, writeFn, closeFn)` callbacks
+/// (allowing SOCKS5/HTTP-CONNECT tunnels, TLS streams, or in-memory byte pipes to plug right in).
+pub func http1ExchangeOverCallbacks(
+    _ request: Request,
+    parsedUrl: Url,
+    readFn: (Int) -> Result<[UInt8], IOError>,
+    writeFn: ([UInt8]) -> Result<Void, IOError>,
+    closeFn: () -> Void
+) -> Result<Response, HttpError> {
+    let wireBytes = http1SerializeRequest(request, parsedUrl)
+    match writeFn(wireBytes) {
+        case .ok(_) => {}
+        case let .err(e) => {
+            closeFn()
+            return .err(.transport(io.errorMessage(e)))
+        }
+    }
+    let reader = HttpBufReader.create(readFn)
+    let respRes = http1ReadResponse(reader, isHead: request.method == .head)
+    closeFn()
+    return respRes
+}
+
+impl HttpTransport for NativeHttpTransport {
+    func send(_ request: Request) -> Result<Response, HttpError> {
+        let _ = Url.parse(request.url)?
+        let prepared = if !self.userAgent.isEmpty && !request.headers.contains("user-agent") {
+            request.withHeader("User-Agent", self.userAgent)
+        } else {
+            request
+        }
+        let reqWire = prepared.encodeNativeWire()
+        let respWire = rt_http_exchange(prepared.method.asString(), prepared.url, reqWire)
+        return httpDecodeNativeResponseWire(respWire)
+    }
+}
+
+impl HttpTransport for GreenHttp1Transport {
+    func send(_ request: Request) -> Result<Response, HttpError> {
+        var currentReq = request
+        var redirects = 0
+        while true {
+            let parsed = Url.parse(currentReq.url)?
+            if parsed.isTls() {
+                return .err(.transport("GreenHttp1Transport handles plaintext http:// (use NativeHttpTransport or tls.TlsStream for https://)"))
+            }
+            let sock = self.dialAuthority(parsed.authority())?
+            let exchangeRes = http1ExchangeOverCallbacks(
+                currentReq,
+                parsedUrl: parsed,
+                readFn: { n in sock.read(maxBytes: n) },
+                writeFn: { b in httpSocketWrite(sock, b) },
+                closeFn: { sock.close() }
+            )
+            let resp = exchangeRes?
+            if currentReq.followRedirects && resp.isRedirect() && redirects < self.maxRedirects {
+                if let loc = resp.headers.get("location") {
+                    let nextUrl = httpResolveRedirect(parsed, loc)
+                    let nextMethod: Method = if resp.status == 303 {
+                        .get
+                    } else {
+                        currentReq.method
+                    }
+                    let nextBody: [UInt8] = if resp.status == 303 { [] } else { currentReq.body }
+                    currentReq = Request(
+                        method: nextMethod,
+                        url: nextUrl,
+                        headers: currentReq.headers,
+                        body: nextBody,
+                        version: currentReq.version,
+                        timeoutMs: currentReq.timeoutMs,
+                        followRedirects: currentReq.followRedirects
+                    )
+                    redirects += 1
+                    continue
+                }
+            }
+            return .ok(resp)
+        }
+        return .err(.protocolError("unreachable redirect loop"))
+    }
+}
+
+// Private helpers
+
+func httpConnectSocket(_ address: String) -> Result<Socket, HttpError> {
+    match io.Socket.connect(address) {
+        case let .ok(s) => .ok(s)
+        case let .err(e) => .err(.transport(io.errorMessage(e)))
+    }
+}
+
+func httpAcceptSocket(_ listener: Listener) -> Result<Socket, HttpError> {
+    match listener.accept() {
+        case let .ok(s) => .ok(s)
+        case let .err(e) => .err(.transport(io.errorMessage(e)))
+    }
+}
+
+func httpMapPackErr<T>(_ res: Result<T, PackError>, _ msg: String) -> Result<T, HttpError> {
+    match res {
+        case let .ok(v) => .ok(v)
+        case .err(_) => .err(.protocolError(msg))
+    }
+}
+
+func httpDecodeNativeResponseWire(_ wire: [UInt8]) -> Result<Response, HttpError> {
+    if wire.isEmpty {
+        return .err(.protocolError("empty response from native HTTP runtime"))
+    }
+    if wire[0] == UInt8(0) {
+        let code = if wire.count > 1 { Int(wire[1]) } else { 0 }
+        let msgBytes = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
+        let msg = String.fromUtf8(msgBytes) ?? "native HTTP error code \(code)"
+        if code == 28 || msg.lowercased().contains("timed out") {
+            return .err(.timeout)
+        }
+        return .err(.transport(msg))
+    }
+    let reader = bytes.ByteReader.fromBytes(wire)
+    let _ = httpMapPackErr(reader.readU8(), "failed to read response tag")?
+    let statusU16 = httpMapPackErr(reader.readU16BE(), "truncated HTTP status in wire response")?
+    let verU8 = httpMapPackErr(reader.readU8(), "truncated HTTP version in wire response")?
+    let hdrCountU32 = httpMapPackErr(reader.readU32BE(), "truncated HTTP header count in wire response")?
+    let hdrCount = Int(hdrCountU32)
+    var fields: [HeaderField] = []
+    var i = 0
+    while i < hdrCount {
+        let kBytes = httpMapPackErr(reader.readLengthPrefixedU32BE(), "truncated HTTP response header name")?
+        let vBytes = httpMapPackErr(reader.readLengthPrefixedU32BE(), "truncated HTTP response header value")?
+        let k = String.fromUtf8(kBytes) ?? ""
+        let v = String.fromUtf8(vBytes) ?? ""
+        fields = fields.appending(HeaderField(name: k, value: v))
+        i += 1
+    }
+    let body = httpMapPackErr(reader.readLengthPrefixedU32BE(), "truncated HTTP response body")?
+    return .ok(
+        Response(
+            status: Int(statusU16),
+            version: HttpVersion.fromWireCode(Int(verU8)),
+            headers: Headers(entries: fields),
+            body: body
+        )
+    )
+}
+
+func httpSocks5Tunnel(
+    _ sock: Socket,
+    authority: String,
+    username: String,
+    password: String
+) -> Result<Void, HttpError> {
+    let hp = httpSplitUrlAuthority(authority)?
+    let host = hp.0
+    let port = hp.1 ?? 80
+    let useAuth = !username.isEmpty
+    let greeting: [UInt8] = if useAuth {
+        [UInt8(5), UInt8(1), UInt8(2)]
+    } else {
+        [UInt8(5), UInt8(1), UInt8(0)]
+    }
+    match httpSocketWrite(sock, greeting) {
+        case .ok(_) => {}
+        case let .err(e) => {
+            return .err(.transport(io.errorMessage(e)))
+        }
+    }
+    let reader = HttpBufReader.create({ n in sock.read(maxBytes: n) })
+    let choice = reader.readExact(2)?
+    if choice[0] != UInt8(5) || choice[1] == UInt8(255) {
+        return .err(.transport("socks5 proxy rejected greeting"))
+    }
+    if choice[1] == UInt8(2) {
+        let u = username.utf8.toArray()
+        let p = password.utf8.toArray()
+        let auth = [UInt8(1), UInt8(u.count)].appending(contentsOf: u)
+            .appending(UInt8(p.count))
+            .appending(contentsOf: p)
+        match httpSocketWrite(sock, auth) {
+            case .ok(_) => {}
+            case let .err(e) => {
+                return .err(.transport(io.errorMessage(e)))
+            }
+        }
+        let status = reader.readExact(2)?
+        if status[1] != UInt8(0) {
+            return .err(.transport("socks5 authentication failed"))
+        }
+    }
+    let req = io.socks5ConnectRequest(host: host, port: port)
+        .mapError { e in HttpError.transport(io.errorMessage(e)) }?
+    match httpSocketWrite(sock, req) {
+        case .ok(_) => {}
+        case let .err(e) => {
+            return .err(.transport(io.errorMessage(e)))
+        }
+    }
+    let head = reader.readExact(4)?
+    if head[0] != UInt8(5) || head[1] != UInt8(0) {
+        return .err(.transport("socks5 CONNECT failed with code \(Int(head[1]))"))
+    }
+    let atyp = Int(head[3])
+    if atyp == 1 {
+        let _ = reader.readExact(6)?
+    } else if atyp == 4 {
+        let _ = reader.readExact(18)?
+    } else if atyp == 3 {
+        let len = reader.readExact(1)?
+        let _ = reader.readExact(Int(len[0]) + 2)?
+    }
+    return .ok(())
+}
+
+func httpConnectTunnel(
+    _ sock: Socket,
+    authority: String,
+    username: String,
+    password: String
+) -> Result<Void, HttpError> {
+    var req = "CONNECT \(authority) HTTP/1.1\r\nHost: \(authority)\r\n"
+    if !username.isEmpty {
+        let b64 = encoding.encodeBase64("\(username):\(password)".utf8.toArray())
+        req = req + "Proxy-Authorization: Basic \(b64)\r\n"
+    }
+    req = req + "\r\n"
+    match httpSocketWrite(sock, req.utf8.toArray()) {
+        case .ok(_) => {}
+        case let .err(e) => {
+            return .err(.transport(io.errorMessage(e)))
+        }
+    }
+    let reader = HttpBufReader.create({ n in sock.read(maxBytes: n) })
+    let statusLine = reader.readHeaderLine()?
+    let parts = statusLine.split(separator: " ")
+    if parts.count < 2 || !parts[0].hasPrefix("HTTP/1.") {
+        return .err(.transport("malformed CONNECT proxy status '\(statusLine)'"))
+    }
+    guard let code = httpParseNonNegInt(parts[1]) else {
+        return .err(.transport("invalid CONNECT status '\(parts[1])'"))
+    }
+    let _ = http1ReadHeaders(reader)?
+    if code < 200 || code >= 300 {
+        return .err(.transport("HTTP CONNECT proxy returned status \(code)"))
+    }
+    return .ok(())
+}

@@ -1,0 +1,113 @@
+// Translate a process signal into cancellation for the duration of a scoped
+// operation.
+
+/// Signal registration failed, or the body reported its own error.
+pub enum SignalError<E> {
+    case registration(ProcessError)
+    case operation(E)
+}
+
+/// Install listeners for this call only. The first matching signal cancels
+/// stop once, leaving the body free to drain its work and flush completed data.
+pub func withSignalCancel<T, E>(
+    _ signals: [ProcessSignal],
+    _ body: (Cancellation) -> Result<T, E>
+) -> Result<T, SignalError<E>> {
+    if signals.isEmpty {
+        return .err(.registration(.io("expected at least one signal")))
+    }
+    var mask = 0
+    for signal in signals {
+        let code = subscriptionNumber(signal)
+        if code < 1 || code >= 32 {
+            return .err(.registration(.io("cannot install a listener for \(signal)")))
+        }
+        mask = mask | (1 << code)
+    }
+    let stop = tasks.Cancellation()
+    return scoped(acquire: { registerSignalCancel(mask, stop) }) { registration in
+        if registration <= 0 {
+            return .err(.registration(.io("cannot install signal listeners (errno \(-registration))")))
+        }
+        return body(stop).mapError { failure in SignalError<E>.operation(failure) }
+    } onExit: { registration in
+        if registration > 0 { precondition(rt_signal_unregister(registration)) }
+    }
+}
+
+/// Normalized termination signals across Unix and Windows hosts.
+pub enum ProcessSignal: Equatable, Hashable, Debug {
+    /// Interrupt (`SIGINT` = 2).
+    case interrupt
+    /// Graceful termination request (`SIGTERM` = 15).
+    case terminate
+    /// Forced termination (`SIGKILL` = 9).
+    case kill
+    /// Hangup (`SIGHUP` = 1).
+    case hangup
+    /// Broken pipe (`SIGPIPE` = 13).
+    case brokenPipe
+    /// Abort (`SIGABRT` = 6).
+    case aborted
+    /// Platform-specific signal number.
+    case other(Int)
+}
+
+impl<E: Display> Display for SignalError<E> {
+    func description() -> String {
+        match self {
+            case let .registration(error) => "signal registration failed: \(error)"
+            case let .operation(error) => error.description()
+        }
+    }
+}
+
+impl Display for ProcessSignal {
+    func description() -> String {
+        match self {
+            case .interrupt => "SIGINT"
+            case .terminate => "SIGTERM"
+            case .kill => "SIGKILL"
+            case .hangup => "SIGHUP"
+            case .brokenPipe => "SIGPIPE"
+            case .aborted => "SIGABRT"
+            case let .other(sig) => "SIG(\(sig))"
+        }
+    }
+}
+
+// Private helpers
+
+func subscriptionNumber(_ signal: ProcessSignal) -> Int {
+    match signal {
+        case .interrupt => 2
+        case .terminate => 15
+        case .hangup => 1
+        case .brokenPipe => 13
+        case let .other(code) => code
+        case .kill => 0
+        case .aborted => 0
+    }
+}
+
+func signalFromNumber(_ sig: Int) -> ProcessSignal {
+    if sig == 1 {
+        return .hangup
+    }
+    if sig == 2 {
+        return .interrupt
+    }
+    if sig == 6 {
+        return .aborted
+    }
+    if sig == 9 {
+        return .kill
+    }
+    if sig == 13 {
+        return .brokenPipe
+    }
+    if sig == 15 {
+        return .terminate
+    }
+    return .other(sig)
+}

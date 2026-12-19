@@ -1,3 +1,6 @@
+// Connect or listen using a numeric socket address. The operating system can choose
+// the port when binding a listener.
+
 import io
 import ip
 
@@ -20,6 +23,8 @@ impl Listener {
         Listener.bind(address.description())
     }
 }
+
+// Tests
 
 @Test
 func socketAddressAndHostConnection() {

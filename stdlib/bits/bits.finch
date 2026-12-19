@@ -10,6 +10,8 @@ pub func countOnes(_ value: UInt) -> Int {
     return count
 }
 
+// Tests
+
 @Test
 func populationCountUsesAll64Bits() {
     #expect(countOnes(UInt(0)) == 0)

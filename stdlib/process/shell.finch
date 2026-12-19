@@ -1,0 +1,147 @@
+// Choose a shell dialect explicitly when rendering an argument as script text. Prefer
+// an argument list when launching a program directly.
+
+/// Shell dialect used by `Command.shellWith(_:shell:)` and `quoteForShell(_:shell:)`.
+pub enum Shell: Equatable, Debug {
+    /// Host default shell (`/bin/sh -c` on macOS/Linux, `cmd.exe /d /s /c` on Windows).
+    case systemDefault
+    /// POSIX `/bin/sh -c`.
+    case posixSh
+    /// GNU/System `bash -c`.
+    case bash
+    /// Z shell `zsh -c`.
+    case zsh
+    /// PowerShell (`pwsh` on Unix / `powershell.exe` on Windows) with `-NoProfile -NonInteractive -Command`.
+    case powershell
+    /// Windows Command Prompt `cmd.exe /d /s /c`.
+    case cmd
+    /// Explicit custom shell binary and prefix flags (e.g. `custom("fish", ["-c"])`).
+    case custom(String, [String])
+}
+
+/// Quotes a single argument safely for POSIX shells (`sh`, `bash`, `zsh`) using
+/// single-quote wrapping (`'` escaped as `'\''`), preventing any variable
+/// expansion, globbing, or command substitution.
+pub func quotePosix(_ arg: String) -> String {
+    shlex.quotePosix(arg)
+}
+
+/// Quotes a single argument for Windows `cmd.exe` command lines, escaping
+/// embedded double quotes and `cmd.exe` metacharacters (`& | < > ^ % !`).
+pub func quoteWindowsCmd(_ arg: String) -> String {
+    if arg.isEmpty {
+        return "\"\""
+    }
+    let raw = arg.utf8.toArray()
+    var needsQuote = false
+    for b in raw {
+        let c = Int(b)
+        if c == 32 || c == 9 || c == 34 || c == 38 || c == 124 || c == 60 || c == 62 || c == 94 || c == 37 || c == 33 || c == 40 || c == 41 {
+            needsQuote = true
+            break
+        }
+    }
+    if !needsQuote {
+        return arg
+    }
+    var out = "\""
+    var backslashes = 0
+    for ch in arg {
+        if ch == "\\" {
+            backslashes += 1
+        } else if ch == "\"" {
+            if backslashes > 0 {
+                out = out + "\\".repeating(backslashes * 2)
+                backslashes = 0
+            }
+            out = out + "\\\""
+        } else if ch == "%" {
+            if backslashes > 0 {
+                out = out + "\\".repeating(backslashes)
+                backslashes = 0
+            }
+            out = out + "%%"
+        } else {
+            if backslashes > 0 {
+                out = out + "\\".repeating(backslashes)
+                backslashes = 0
+            }
+            out = out + ch
+        }
+    }
+    if backslashes > 0 {
+        out = out + "\\".repeating(backslashes * 2)
+    }
+    return out + "\""
+}
+
+/// Quotes a single argument safely for PowerShell using single-quote literal
+/// wrapping (`'` doubled to `''`).
+pub func quotePowerShell(_ arg: String) -> String {
+    if arg.isEmpty {
+        return "''"
+    }
+    let raw = arg.utf8.toArray()
+    var allSafe = true
+    for b in raw {
+        if !isSafePosixBareChar(b) {
+            allSafe = false
+            break
+        }
+    }
+    if allSafe {
+        return arg
+    }
+    return "'" + arg.replacing("'", with: "''") + "'"
+}
+
+/// Quotes `arg` according to the target `shell` dialect (using the host OS to
+/// resolve `.systemDefault`).
+pub func quoteForShell(_ arg: String, shell: Shell) -> String {
+    match shell {
+        case .systemDefault => match platform() {
+            case .windows => quoteWindowsCmd(arg)
+            case _ => quotePosix(arg)
+        }
+        case .posixSh => quotePosix(arg)
+        case .bash => quotePosix(arg)
+        case .zsh => quotePosix(arg)
+        case .powershell => quotePowerShell(arg)
+        case .cmd => quoteWindowsCmd(arg)
+        case .custom(_, _) => quotePosix(arg)
+    }
+}
+
+// Private helpers
+
+func isSafePosixBareChar(_ byte: UInt8) -> Bool {
+    let c = Int(byte)
+    if c >= 48 && c <= 57 {
+        return true
+    }
+    if c >= 65 && c <= 90 {
+        return true
+    }
+    if c >= 97 && c <= 122 {
+        return true
+    }
+    return c == 45 || c == 46 || c == 47 || c == 58 || c == 61 || c == 64 || c == 95 || c == 43
+}
+
+func resolveShellInvocation(_ script: String, shell: Shell, host: PlatformOs) -> (String, [String]) {
+    match shell {
+        case .systemDefault => match host {
+            case .windows => ("cmd.exe", ["/d", "/s", "/c", script])
+            case _ => ("/bin/sh", ["-c", script])
+        }
+        case .posixSh => ("/bin/sh", ["-c", script])
+        case .bash => ("bash", ["-c", script])
+        case .zsh => ("zsh", ["-c", script])
+        case .powershell => match host {
+            case .windows => ("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script])
+            case _ => ("pwsh", ["-NoProfile", "-NonInteractive", "-Command", script])
+        }
+        case .cmd => ("cmd.exe", ["/d", "/s", "/c", script])
+        case let .custom(bin, prefixArgs) => (bin, prefixArgs.appending(script))
+    }
+}

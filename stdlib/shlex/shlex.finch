@@ -1,53 +1,5 @@
-/// Command text represents one list of words. This module has no I/O
-/// dependencies. It cannot open a file, evaluate a variable or run a shell.
-
-pub enum SplitReason: Equatable, Debug {
-    case shellSyntax
-    case unclosedQuote
-    case trailingBackslash
-    case nul
-    case missingProgram
-}
-
-impl Display for SplitReason {
-    func description() -> String {
-        match self {
-            case .shellSyntax => "shell syntax requires an explicit shell call"
-            case .unclosedQuote => "unterminated quote"
-            case .trailingBackslash => "missing character after backslash"
-            case .nul => "an argument cannot contain NUL"
-            case .missingProgram => "expected a nonempty executable name"
-        }
-    }
-}
-
-pub struct SplitError: Equatable, Debug {
-    pub let offset: Int
-    pub let reason: SplitReason
-}
-
-impl Display for SplitError {
-    /// Mark the byte in a redacted preview. Never include the original text.
-    func description() -> String {
-        var prefix = ""
-        var i = 0
-        while i < self.offset && i < 40 {
-            prefix = prefix + "."
-            i += 1
-        }
-        return "\(self.reason) at byte \(self.offset)\n\(prefix)^"
-    }
-}
-
-func invalidByte(_ b: UInt8) -> SplitReason? {
-    if b == 0 { return .some(.nul) }
-    if b == 13 || b == 10 { return .some(.shellSyntax) }
-    return nil
-}
-
-func operatorByte(_ c: UInt8) -> Bool {
-    c == 59 || c == 38 || c == 124 || c == 60 || c == 62 || c == 40 || c == 41
-}
+// Split fixed command text into arguments or join arguments for a round trip through
+// `split`. This module performs no I/O, variable expansion or command execution.
 
 /// Split spaces and tabs outside quotes. Quotes may join fragments of one
 /// argument. An empty quoted fragment starts a word even when it adds no bytes.
@@ -109,11 +61,27 @@ pub func split(_ line: String) -> Result<[String], SplitError> {
     return .ok(words)
 }
 
-func safeBare(_ c: UInt8) -> Bool {
-    if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
-        return true
+/// Quote one argument for `split`, including an empty argument. Reject NUL, carriage
+/// return and newline.
+pub func quote(_ word: String) -> Result<String, SplitError> {
+    var i = 0
+    for byte in word.utf8 {
+        if let problem = invalidByte(byte) {
+            return .err(SplitError(offset: i, reason: problem))
+        }
+        i += 1
     }
-    return c == 45 || c == 46 || c == 47 || c == 58 || c == 61 || c == 64 || c == 95 || c == 43
+    return .ok(quotePosix(word))
+}
+
+/// Quote each word and separate the results with spaces. Calling `split` on the
+/// result recovers the original words, including empty ones.
+pub func join(_ words: [String]) -> Result<String, SplitError> {
+    var result: [String] = []
+    for word in words {
+        result = result.appending(quote(word)?)
+    }
+    return .ok(result.join(" "))
 }
 
 /// The POSIX quoting operation also accepts line breaks. Use quote and
@@ -126,24 +94,66 @@ pub func quotePosix(_ word: String) -> String {
     return word
 }
 
-pub func quote(_ word: String) -> Result<String, SplitError> {
-    var i = 0
-    for byte in word.utf8 {
-        if let problem = invalidByte(byte) {
-            return .err(SplitError(offset: i, reason: problem))
-        }
-        i += 1
-    }
-    return .ok(quotePosix(word))
+/// Why the input cannot represent an argument list or executable command.
+pub enum SplitReason: Equatable, Debug {
+    case shellSyntax
+    case unclosedQuote
+    case trailingBackslash
+    case nul
+    case missingProgram
 }
 
-pub func join(_ words: [String]) -> Result<String, SplitError> {
-    var result: [String] = []
-    for word in words {
-        result = result.appending(quote(word)?)
-    }
-    return .ok(result.join(" "))
+/// A parsing failure and its zero-based UTF-8 byte offset in the input.
+pub struct SplitError: Equatable, Debug {
+    pub let offset: Int
+    pub let reason: SplitReason
 }
+
+impl Display for SplitReason {
+    func description() -> String {
+        match self {
+            case .shellSyntax => "shell syntax requires an explicit shell call"
+            case .unclosedQuote => "unterminated quote"
+            case .trailingBackslash => "missing character after backslash"
+            case .nul => "an argument cannot contain NUL"
+            case .missingProgram => "expected a nonempty executable name"
+        }
+    }
+}
+
+impl Display for SplitError {
+    /// Mark the byte in a redacted preview. Never include the original text.
+    func description() -> String {
+        var prefix = ""
+        var i = 0
+        while i < self.offset && i < 40 {
+            prefix = prefix + "."
+            i += 1
+        }
+        return "\(self.reason) at byte \(self.offset)\n\(prefix)^"
+    }
+}
+
+// Private helpers
+
+func invalidByte(_ b: UInt8) -> SplitReason? {
+    if b == 0 { return .some(.nul) }
+    if b == 13 || b == 10 { return .some(.shellSyntax) }
+    return nil
+}
+
+func operatorByte(_ c: UInt8) -> Bool {
+    c == 59 || c == 38 || c == 124 || c == 60 || c == 62 || c == 40 || c == 41
+}
+
+func safeBare(_ c: UInt8) -> Bool {
+    if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+        return true
+    }
+    return c == 45 || c == 46 || c == 47 || c == 58 || c == 61 || c == 64 || c == 95 || c == 43
+}
+
+// Tests
 
 @Test
 func splitWordsAndRoundTrip() {

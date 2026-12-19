@@ -1,0 +1,339 @@
+// Array algorithms and combinations.
+
+struct IterTask: Equatable, Debug {
+    let id: Int
+    let priority: Int
+    let team: String
+}
+
+class EvalCounter {
+    var pulls: Int
+}
+
+@Test
+func iterEnumerateAndEnumerateFrom() {
+    let empty: [String] = []
+    #expect(enumerate(empty).isEmpty)
+
+    let single = enumerate(["only"])
+    #expect(single.count == 1 && single[0].0 == 0 && single[0].1 == "only")
+
+    let pairs = enumerate(["a", "b", "c"])
+    #expect(pairs.count == 3)
+    #expect(pairs[0].0 == 0 && pairs[0].1 == "a")
+    #expect(pairs[2].0 == 2 && pairs[2].1 == "c")
+
+    let shifted = enumerateFrom(["x", "y"], start: 10)
+    #expect(shifted.count == 2)
+    #expect(shifted[0].0 == 10 && shifted[0].1 == "x")
+    #expect(shifted[1].0 == 11 && shifted[1].1 == "y")
+}
+
+@Test
+func iterChunkedNormalPartialAndEdgeCases() {
+    let chunks = chunked([1, 2, 3, 4, 5], size: 2)
+    #expect(chunks.count == 3)
+    #expect(chunks[0] == [1, 2])
+    #expect(chunks[1] == [3, 4])
+    #expect(chunks[2] == [5])
+
+    #expect(chunked([9], size: 5) == [[9]])
+    #expect(chunked([1, 2, 3], size: 0).isEmpty)
+    #expect(chunked([1, 2, 3], size: -2).isEmpty)
+    let empty: [Int] = []
+    #expect(chunked(empty, size: 2).isEmpty)
+}
+
+@Test
+func iterWindowsNormalSingletonAndBounds() {
+    let wins = windows([10, 20, 30, 40], size: 3)
+    #expect(wins.count == 2)
+    #expect(wins[0] == [10, 20, 30])
+    #expect(wins[1] == [20, 30, 40])
+
+    #expect(windows([42], size: 1) == [[42]])
+    #expect(windows([1, 2], size: 3).isEmpty)
+    #expect(windows([1, 2], size: 0).isEmpty)
+    let empty: [Int] = []
+    #expect(windows(empty, size: 1).isEmpty)
+}
+
+@Test
+func iterStepByNormalAndInvalidSteps() {
+    #expect(stepBy([0, 1, 2, 3, 4, 5, 6], step: 2) == [0, 2, 4, 6])
+    #expect(stepBy([10, 20, 30, 40, 50], step: 3) == [10, 40])
+    #expect(stepBy([7], step: 4) == [7])
+    #expect(stepBy([1, 2, 3], step: 0).isEmpty)
+    #expect(stepBy([1, 2, 3], step: -1).isEmpty)
+    let empty: [Int] = []
+    #expect(stepBy(empty, step: 2).isEmpty)
+}
+
+@Test
+func iterIntersperseEmptySingletonAndMany() {
+    let empty: [String] = []
+    #expect(intersperse(empty, separator: ",").isEmpty)
+    #expect(intersperse(["solo"], separator: ",") == ["solo"])
+    #expect(intersperse(["a", "b", "c"], separator: "-") == ["a", "-", "b", "-", "c"])
+    #expect(intersperse([1, 2], separator: 0) == [1, 0, 2])
+}
+
+@Test
+func iterTakeWhileAndDropWhile() {
+    let nums = [2, 4, 6, 7, 8, 10]
+    #expect(takeWhile(nums) { n in n % 2 == 0 } == [2, 4, 6])
+    #expect(dropWhile(nums) { n in n % 2 == 0 } == [7, 8, 10])
+
+    #expect(takeWhile([1, 3, 5]) { n in n % 2 == 0 }.isEmpty)
+    #expect(dropWhile([1, 3, 5]) { n in n % 2 == 0 } == [1, 3, 5])
+
+    #expect(takeWhile([2, 4]) { n in n > 0 } == [2, 4])
+    #expect(dropWhile([2, 4]) { n in n > 0 }.isEmpty)
+
+    let empty: [Int] = []
+    #expect(takeWhile(empty) { _ in true }.isEmpty)
+    #expect(dropWhile(empty) { _ in true }.isEmpty)
+}
+
+@Test
+func iterPartitionPreservesRelativeOrder() {
+    let split = partition([5, 2, 9, 4, 1, 6]) { n in n % 2 == 0 }
+    #expect(split.0 == [2, 4, 6])
+    #expect(split.1 == [5, 9, 1])
+
+    let empty: [Int] = []
+    let emptySplit = partition(empty) { _ in true }
+    #expect(emptySplit.0.isEmpty && emptySplit.1.isEmpty)
+}
+
+@Test
+func iterGroupByAndFrequencies() {
+    let words = ["ant", "ape", "bear", "bat", "cat"]
+    let grouped = groupBy(words, key: { w in w.prefix(1) })
+    #expect(grouped.count == 3)
+    #expect(grouped.get("a", default: []) == ["ant", "ape"])
+    #expect(grouped.get("b", default: []) == ["bear", "bat"])
+    #expect(grouped.get("c", default: []) == ["cat"])
+
+    let freq = frequencies(["go", "finch", "go", "rust", "finch", "go"])
+    #expect(freq.count == 3)
+    #expect(freq.get("go", default: 0) == 3)
+    #expect(freq.get("finch", default: 0) == 2)
+    #expect(freq.get("rust", default: 0) == 1)
+    #expect(freq.get("zig", default: 0) == 0)
+
+    let empty: [String] = []
+    #expect(groupBy(empty, key: { s in s }).isEmpty)
+    #expect(frequencies(empty).isEmpty)
+}
+
+@Test
+func iterChunkByConsecutiveRuns() {
+    let runs = chunkBy([1, 1, 2, 3, 3, 3, 1, 1], sameGroup: { a, b in a == b })
+    #expect(runs.count == 4)
+    #expect(runs[0] == [1, 1])
+    #expect(runs[1] == [2])
+    #expect(runs[2] == [3, 3, 3])
+    #expect(runs[3] == [1, 1])
+
+    let ascending = chunkBy([1, 2, 5, 3, 4, 2], sameGroup: { prev, curr in curr >= prev })
+    #expect(ascending.count == 3)
+    #expect(ascending[0] == [1, 2, 5])
+    #expect(ascending[1] == [3, 4])
+    #expect(ascending[2] == [2])
+
+    let empty: [Int] = []
+    #expect(chunkBy(empty, sameGroup: { a, b in a == b }).isEmpty)
+    #expect(chunkBy([9], sameGroup: { a, b in a == b }) == [[9]])
+}
+
+@Test
+func iterDedupConsecutive() {
+    #expect(dedupConsecutive([1, 1, 2, 2, 2, 1, 3, 3]) == [1, 2, 1, 3])
+    #expect(dedupConsecutive(["a", "a", "b"]) == ["a", "b"])
+    #expect(dedupConsecutive([42]) == [42])
+    let empty: [Int] = []
+    #expect(dedupConsecutive(empty).isEmpty)
+}
+
+@Test
+func iterUniquePreservingOrderAndUniqueBy() {
+    #expect(uniquePreservingOrder([3, 1, 2, 3, 2, 4, 1, 5]) == [3, 1, 2, 4, 5])
+    let emptyInts: [Int] = []
+    #expect(uniquePreservingOrder(emptyInts).isEmpty)
+
+    let tasks = [
+        IterTask(id: 1, priority: 2, team: "core"),
+        IterTask(id: 2, priority: 5, team: "net"),
+        IterTask(id: 3, priority: 1, team: "core"),
+        IterTask(id: 4, priority: 3, team: "ui"),
+    ]
+    let onePerTeam = uniqueBy(tasks, key: { t in t.team })
+    #expect(onePerTeam.count == 3)
+    #expect(onePerTeam[0].id == 1)
+    #expect(onePerTeam[1].id == 2)
+    #expect(onePerTeam[2].id == 4)
+}
+
+@Test
+func iterScanRunningTotalsAndProducts() {
+    #expect(scan([1, 2, 3, 4], initial: 0) { acc, x in acc + x } == [1, 3, 6, 10])
+    #expect(scan([2, 3, 4], initial: 1) { acc, x in acc * x } == [2, 6, 24])
+    #expect(scan(["a", "b", "c"], initial: ">") { acc, s in acc + s } == [">a", ">ab", ">abc"])
+
+    let empty: [Int] = []
+    #expect(scan(empty, initial: 99) { acc, x in acc + x }.isEmpty)
+}
+
+@Test
+func iterFlatMapAndFlatten() {
+    let expanded = flatMap([1, 2, 3]) { n in [n, n * 10] }
+    #expect(expanded == [1, 10, 2, 20, 3, 30])
+
+    let expandSparse: (Int) -> [Int] = { n in
+        if n == 2 {
+            return []
+        }
+        return [n]
+    }
+    let sparse = flatMap([1, 2, 3], expandSparse)
+    #expect(sparse == [1, 3])
+
+    let nested: [[Int]] = [[1, 2], [], [3], [4, 5]]
+    #expect(flatten(nested) == [1, 2, 3, 4, 5])
+
+    let emptyNested: [[Int]] = []
+    #expect(flatten(emptyNested).isEmpty)
+}
+
+@Test
+func iterZipLongestEqualLeftLongerRightLongerAndEmpty() {
+    let leftLonger = zipLongest([1, 2, 3], ["a"])
+    #expect(leftLonger.count == 3)
+    let firstOk = match leftLonger[0] {
+        case let .both(n, s) => n == 1 && s == "a"
+        case _ => false
+    }
+    let secondOk = match leftLonger[1] {
+        case let .leftOnly(n) => n == 2
+        case _ => false
+    }
+    let thirdOk = match leftLonger[2] {
+        case let .leftOnly(n) => n == 3
+        case _ => false
+    }
+    #expect(firstOk && secondOk && thirdOk)
+
+    let rightLonger = zipLongest([10], ["x", "y"])
+    #expect(rightLonger.count == 2)
+    let tailOk = match rightLonger[1] {
+        case let .rightOnly(s) => s == "y"
+        case _ => false
+    }
+    #expect(tailOk)
+
+    let emptyInts: [Int] = []
+    let emptyStrs: [String] = []
+    #expect(zipLongest(emptyInts, emptyStrs).isEmpty)
+}
+
+@Test
+func iterCartesianProduct() {
+    let prod = cartesianProduct([1, 2], ["a", "b", "c"])
+    #expect(prod.count == 6)
+    #expect(prod[0].0 == 1 && prod[0].1 == "a")
+    #expect(prod[2].0 == 1 && prod[2].1 == "c")
+    #expect(prod[3].0 == 2 && prod[3].1 == "a")
+    #expect(prod[5].0 == 2 && prod[5].1 == "c")
+
+    let empty: [String] = []
+    #expect(cartesianProduct([1, 2], empty).isEmpty)
+    #expect(cartesianProduct(empty, [1, 2]).isEmpty)
+}
+
+@Test
+func iterCombinationsStandardAndEdgeCases() {
+    let c2 = combinations([1, 2, 3, 4], k: 2)
+    #expect(c2.count == 6)
+    #expect(c2[0] == [1, 2])
+    #expect(c2[1] == [1, 3])
+    #expect(c2[2] == [1, 4])
+    #expect(c2[3] == [2, 3])
+    #expect(c2[4] == [2, 4])
+    #expect(c2[5] == [3, 4])
+
+    let c0 = combinations([1, 2, 3], k: 0)
+    #expect(c0.count == 1 && c0[0].isEmpty)
+    #expect(combinations([1, 2, 3], k: 3) == [[1, 2, 3]])
+    #expect(combinations([1, 2, 3], k: 4).isEmpty)
+    #expect(combinations([1, 2, 3], k: -1).isEmpty)
+}
+
+@Test
+func iterPermutationsStandardAndEdgeCases() {
+    let p2 = permutations([1, 2, 3], k: 2)
+    #expect(p2.count == 6)
+    #expect(p2[0] == [1, 2])
+    #expect(p2[1] == [1, 3])
+    #expect(p2[2] == [2, 1])
+    #expect(p2[3] == [2, 3])
+    #expect(p2[4] == [3, 1])
+    #expect(p2[5] == [3, 2])
+
+    let p3 = permutations(["a", "b", "c"], k: 3)
+    #expect(p3.count == 6)
+
+    let p0 = permutations([1, 2], k: 0)
+    #expect(p0.count == 1 && p0[0].isEmpty)
+    #expect(permutations([1, 2], k: 3).isEmpty)
+    #expect(permutations([1, 2], k: -1).isEmpty)
+}
+
+@Test
+func iterMinByKeyMaxByKeyAndMinMax() {
+    let tasks = [
+        IterTask(id: 1, priority: 5, team: "a"),
+        IterTask(id: 2, priority: 1, team: "b"),
+        IterTask(id: 3, priority: 9, team: "c"),
+        IterTask(id: 4, priority: 1, team: "d"),
+    ]
+    let lowest = minByKey(tasks, key: { t in t.priority })
+    let highest = maxByKey(tasks, key: { t in t.priority })
+    #expect(lowest.isSome && highest.isSome)
+    if let l = lowest {
+        #expect(l.id == 2)
+    }
+    if let h = highest {
+        #expect(h.id == 3)
+    }
+
+    let bounds = minMax([7, -3, 12, 0, 5])
+    #expect(bounds.isSome)
+    if let b = bounds {
+        #expect(b.0 == -3 && b.1 == 12)
+    }
+
+    let singleBounds = minMax([42])
+    #expect(singleBounds.isSome)
+    if let sb = singleBounds {
+        #expect(sb.0 == 42 && sb.1 == 42)
+    }
+
+    let empty: [Int] = []
+    #expect(minByKey(empty, key: { x in x }).isNone)
+    #expect(maxByKey(empty, key: { x in x }).isNone)
+    #expect(minMax(empty).isNone)
+}
+
+@Test
+func iterFindPositionFoundMissingAndEmpty() {
+    let found = findPosition(["alpha", "beta", "gamma"]) { s in s.hasPrefix("b") }
+    #expect(found.isSome)
+    if let pair = found {
+        #expect(pair.0 == 1 && pair.1 == "beta")
+    }
+
+    #expect(findPosition([1, 3, 5]) { n in n % 2 == 0 }.isNone)
+    let empty: [Int] = []
+    #expect(findPosition(empty) { _ in true }.isNone)
+}

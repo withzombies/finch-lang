@@ -1,0 +1,256 @@
+// Use `encodeCommand` for a list of command arguments. Use `encodeResp` to serialize
+// a structured reply. The incremental reader is in `parser.finch`.
+
+/// One RESP2 or RESP3 value.
+pub enum RespValue: Equatable, Debug {
+    /// `+text`
+    case simpleString(String)
+    /// `-ERR text` or RESP3 blob error `!len`.
+    case serverError(String)
+    /// `:n`
+    case integer(Int)
+    /// `$len` binary-safe string (UTF-8 text in Finch).
+    case bulkString(String)
+    /// RESP3 `_`, RESP2 `$-1` and `*-1`.
+    case nullValue
+    /// `*n`
+    case array([RespValue])
+    /// RESP3 `#t` / `#f`.
+    case boolean(Bool)
+    /// RESP3 `,1.5` (also `inf`, `-inf`, `nan`).
+    case double(Float64)
+    /// RESP3 `(12345678901234567890`, kept as decimal text.
+    case bigNumber(String)
+    /// RESP3 `=len` verbatim string: (format, text), e.g. ("txt", "hello").
+    case verbatim(String, String)
+    /// RESP3 `%n` map in wire order.
+    case map([RespEntry])
+    /// RESP3 `~n` set in wire order.
+    case set([RespValue])
+    /// RESP3 `>n` out-of-band push.
+    case push([RespValue])
+}
+
+/// One key/value pair of a RESP3 map.
+pub struct RespEntry: Equatable, Debug {
+    pub let key: RespValue
+    pub let value: RespValue
+}
+
+impl RespValue {
+    /// Text of a simple, bulk or verbatim string.
+    pub func asText() -> String? {
+        return match self {
+            case let .simpleString(s) => .some(s)
+            case let .bulkString(s) => .some(s)
+            case let .verbatim(_, s) => .some(s)
+            case _ => nil
+        }
+    }
+
+    /// Value of an integer reply.
+    pub func asInt() -> Int? {
+        return match self {
+            case let .integer(n) => .some(n)
+            case _ => nil
+        }
+    }
+
+    /// Elements of an array, set or push reply.
+    pub func asArray() -> [RespValue]? {
+        return match self {
+            case let .array(items) => .some(items)
+            case let .set(items) => .some(items)
+            case let .push(items) => .some(items)
+            case _ => nil
+        }
+    }
+
+    /// `true` for RESP3 null and RESP2 null bulk/array.
+    pub func isNull() -> Bool {
+        return match self {
+            case .nullValue => true
+            case _ => false
+        }
+    }
+}
+
+/// Encodes one command as a RESP array of bulk strings.
+pub func encodeCommand(_ args: [String]) -> [UInt8] {
+    var parts: [String] = ["*\(args.count)\r\n"]
+    for arg in args {
+        parts = parts.appending("$\(arg.utf8.count)\r\n")
+        parts = parts.appending(arg)
+        parts = parts.appending(respCrlf())
+    }
+    return parts.join("").utf8.toArray()
+}
+
+/// Encodes `value` with RESP3 framing. Rejects values RESP cannot represent
+/// (CR/LF inside simple strings or errors, malformed big numbers, verbatim formats
+/// that are not exactly three bytes).
+pub func encodeResp(_ value: RespValue) -> Result<[UInt8], RedisError> {
+    encodeResp(value, protocolVersion: 3)
+}
+
+/// Encodes `value` for a RESP2 (`protocolVersion: 2`) or RESP3 peer. RESP2 output
+/// downgrades RESP3-only types the way Redis does (maps flatten to arrays, booleans
+/// become integers, doubles and big numbers become bulk strings, null becomes `$-1`).
+pub func encodeResp(_ value: RespValue, protocolVersion: Int) -> Result<[UInt8], RedisError> {
+    let text = respText(value, protocolVersion)?
+    return .ok(text.utf8.toArray())
+}
+
+impl Display for RespValue {
+    func description() -> String {
+        return match self {
+            case let .simpleString(s) => s
+            case let .serverError(s) => "(error) " + s
+            case let .integer(n) => "(integer) \(n)"
+            case let .bulkString(s) => "\"" + s + "\""
+            case .nullValue => "(nil)"
+            case let .array(items) => "[" + describeAll(items) + "]"
+            case let .boolean(b) => if b { "(true)" } else { "(false)" }
+            case let .double(d) => "(double) " + formatDouble(d)
+            case let .bigNumber(s) => "(big number) " + s
+            case let .verbatim(_, s) => s
+            case let .map(entries) => "{" + describeEntries(entries) + "}"
+            case let .set(items) => "~[" + describeAll(items) + "]"
+            case let .push(items) => ">[" + describeAll(items) + "]"
+        }
+    }
+}
+
+// Private helpers
+
+func describeAll(_ items: [RespValue]) -> String {
+    var parts: [String] = []
+    for item in items {
+        parts = parts.appending(item.description())
+    }
+    return parts.join(", ")
+}
+
+func describeEntries(_ entries: [RespEntry]) -> String {
+    var parts: [String] = []
+    for entry in entries {
+        parts = parts.appending(entry.key.description() + ": " + entry.value.description())
+    }
+    return parts.join(", ")
+}
+
+func respCrlf() -> String {
+    "\r\n"
+}
+
+func checkLine(_ text: String, _ what: String) -> Result<String, RedisError> {
+    if text.contains("\r") || text.contains("\n") {
+        return .err(.protocolError(what + " must not contain CR or LF"))
+    }
+    return .ok(text)
+}
+
+func respSequence(_ marker: String, _ items: [RespValue], _ version: Int) -> Result<String, RedisError> {
+    var parts: [String] = [marker + "\(items.count)\r\n"]
+    for item in items {
+        parts = parts.appending(respText(item, version)?)
+    }
+    return .ok(parts.join(""))
+}
+
+func respBulk(_ text: String) -> String {
+    "$\(text.utf8.count)\r\n" + text + "\r\n"
+}
+
+func respText(_ value: RespValue, _ version: Int) -> Result<String, RedisError> {
+    let resp3 = version >= 3
+    return match value {
+        case let .simpleString(s) => .ok("+" + checkLine(s, "simple string")? + "\r\n")
+        case let .serverError(s) => .ok("-" + checkLine(s, "error")? + "\r\n")
+        case let .integer(n) => .ok(":\(n)\r\n")
+        case let .bulkString(s) => .ok(respBulk(s))
+        case .nullValue => if resp3 { .ok("_\r\n") } else { .ok("$-1\r\n") }
+        case let .array(items) => respSequence("*", items, version)
+        case let .boolean(b) => if resp3 {
+            if b {
+                .ok("#t\r\n")
+            } else {
+                .ok("#f\r\n")
+            }
+        } else {
+            if b {
+                .ok(":1\r\n")
+            } else {
+                .ok(":0\r\n")
+            }
+        }
+        case let .double(d) => if resp3 {
+            .ok("," + formatDouble(d) + "\r\n")
+        } else {
+            .ok(respBulk(formatDouble(d)))
+        }
+        case let .bigNumber(s) => if isBigNumberText(s) {
+            if resp3 {
+                .ok("(" + s + "\r\n")
+            } else {
+                .ok(respBulk(s))
+            }
+        } else {
+            .err(.protocolError("big number must be an optionally signed decimal integer"))
+        }
+        case let .verbatim(format, text) => if format.utf8.count != 3 {
+            .err(.protocolError("verbatim string format must be exactly 3 bytes"))
+        } else if resp3 {
+            .ok("=\(text.utf8.count + 4)\r\n" + format + ":" + text + "\r\n")
+        } else {
+            .ok(respBulk(text))
+        }
+        case let .map(entries) => respMap(entries, version)
+        case let .set(items) => if resp3 {
+            respSequence("~", items, version)
+        } else {
+            respSequence("*", items, version)
+        }
+        case let .push(items) => if resp3 {
+            respSequence(">", items, version)
+        } else {
+            respSequence("*", items, version)
+        }
+    }
+}
+
+func respMap(_ entries: [RespEntry], _ version: Int) -> Result<String, RedisError> {
+    if version >= 3 {
+        var parts: [String] = ["%\(entries.count)\r\n"]
+        for entry in entries {
+            parts = parts.appending(respText(entry.key, version)?)
+            parts = parts.appending(respText(entry.value, version)?)
+        }
+        return .ok(parts.join(""))
+    }
+    var parts: [String] = ["*\(entries.count * 2)\r\n"]
+    for entry in entries {
+        parts = parts.appending(respText(entry.key, version)?)
+        parts = parts.appending(respText(entry.value, version)?)
+    }
+    return .ok(parts.join(""))
+}
+
+func isBigNumberText(_ text: String) -> Bool {
+    let b = text.utf8.toArray()
+    var i = 0
+    if i < b.count && (Int(b[i]) == 45 || Int(b[i]) == 43) {
+        i += 1
+    }
+    if i >= b.count {
+        return false
+    }
+    while i < b.count {
+        let c = Int(b[i])
+        if c < 48 || c > 57 {
+            return false
+        }
+        i += 1
+    }
+    return true
+}

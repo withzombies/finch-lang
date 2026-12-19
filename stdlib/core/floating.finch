@@ -1,0 +1,108 @@
+// Work with floating-point values, compare with a tolerance or choose a rounding
+// operation.
+
+/// Returns the absolute value of a `Float64`.
+pub func absFloat(_ value: Float64) -> Float64 {
+    if value < 0.0 {
+        return -value
+    }
+    return value
+}
+
+/// Returns the lesser of two `Float64` values.
+pub func minFloat(_ lhs: Float64, _ rhs: Float64) -> Float64 {
+    if lhs < rhs {
+        return lhs
+    }
+    return rhs
+}
+
+/// Returns the greater of two `Float64` values.
+pub func maxFloat(_ lhs: Float64, _ rhs: Float64) -> Float64 {
+    if lhs > rhs {
+        return lhs
+    }
+    return rhs
+}
+
+/// Clamps a `Float64` value to the inclusive range `low...high`.
+pub func clampFloat(_ value: Float64, min low: Float64, max high: Float64) -> Float64 {
+    precondition(low <= high)
+    if value < low {
+        return low
+    }
+    if value > high {
+        return high
+    }
+    return value
+}
+
+/// Returns `true` when `lhs` and `rhs` differ by at most `epsilon`.
+pub func approxEqual(_ lhs: Float64, _ rhs: Float64, epsilon: Float64) -> Bool {
+    absFloat(lhs - rhs) <= epsilon
+}
+
+/// Returns the square root of `x` (`NaN` for negative inputs).
+pub func sqrt(_ x: Float64) -> Float64 {
+    rt_math_sqrt(x)
+}
+
+/// Returns the sine of `x` (in radians).
+pub func sin(_ x: Float64) -> Float64 {
+    rt_math_sin(x)
+}
+
+/// Returns the cosine of `x` (in radians).
+pub func cos(_ x: Float64) -> Float64 {
+    rt_math_cos(x)
+}
+
+/// Returns the tangent of `x` (in radians).
+pub func tan(_ x: Float64) -> Float64 {
+    rt_math_tan(x)
+}
+
+/// Returns `e^x`.
+pub func exp(_ x: Float64) -> Float64 {
+    rt_math_exp(x)
+}
+
+/// Returns the natural logarithm (`ln(x)`).
+pub func ln(_ x: Float64) -> Float64 {
+    rt_math_ln(x)
+}
+
+/// Returns the base-2 logarithm (`log2(x)`).
+pub func log2(_ x: Float64) -> Float64 {
+    rt_math_log2(x)
+}
+
+/// Returns the base-10 logarithm (`log10(x)`).
+pub func log10(_ x: Float64) -> Float64 {
+    rt_math_log10(x)
+}
+
+/// Returns the largest integral `Float64` less than or equal to `x`.
+pub func floor(_ x: Float64) -> Float64 {
+    rt_math_floor(x)
+}
+
+/// Returns the smallest integral `Float64` greater than or equal to `x`.
+pub func ceil(_ x: Float64) -> Float64 {
+    rt_math_ceil(x)
+}
+
+/// Returns the nearest integral `Float64` to `x`, rounding half-way cases away from `0.0`.
+pub func round(_ x: Float64) -> Float64 {
+    rt_math_round(x)
+}
+
+/// Raises `base` to the floating-point power `exp`.
+pub func pow(_ base: Float64, _ exp: Float64) -> Float64 {
+    rt_math_pow(base, exp)
+}
+
+/// Computes the four-quadrant arctangent of `y` and `x` in radians (`-pi...pi`).
+pub func atan2(_ y: Float64, _ x: Float64) -> Float64 {
+    rt_math_atan2(y, x)
+}

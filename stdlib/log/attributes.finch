@@ -1,0 +1,178 @@
+// Build typed key-value pairs with `Attr`. Keeping the values typed lets a JSON
+// formatter preserve numbers and booleans.
+
+/// A named key-value structured attribute attached to a `LogRecord`.
+pub struct Attr: Equatable, Debug {
+    pub let key: String
+    pub let value: AttrValue
+}
+
+impl Attr {
+    /// Creates a string-valued attribute.
+    pub static func str(_ key: String, _ val: String) -> Attr {
+        Attr(key: key, value: .text(val))
+    }
+
+    /// Creates an integer-valued attribute.
+    pub static func int(_ key: String, _ val: Int) -> Attr {
+        Attr(key: key, value: .int(val))
+    }
+
+    /// Creates a floating-point attribute.
+    pub static func float(_ key: String, _ val: Float64) -> Attr {
+        Attr(key: key, value: .float(val))
+    }
+
+    /// Creates a boolean-valued attribute.
+    pub static func bool(_ key: String, _ val: Bool) -> Attr {
+        Attr(key: key, value: .flag(val))
+    }
+
+    /// Creates a list-valued attribute.
+    pub static func list(_ key: String, _ val: [AttrScalar]) -> Attr {
+        Attr(key: key, value: .list(val))
+    }
+
+    /// Creates a null-valued attribute.
+    pub static func null(_ key: String) -> Attr {
+        Attr(key: key, value: .nullValue)
+    }
+}
+
+/// Typed structured log attribute value.
+pub enum AttrValue: Equatable, Debug {
+    case text(String)
+    case int(Int)
+    case float(Float64)
+    case flag(Bool)
+    case list([AttrScalar])
+    case nullValue
+}
+
+/// Scalar structured log attribute element (stored inside `AttrValue.list`).
+pub enum AttrScalar: Equatable, Debug {
+    case text(String)
+    case int(Int)
+    case float(Float64)
+    case flag(Bool)
+    case nullValue
+}
+
+impl Display for Attr {
+    func description() -> String {
+        "\(self.key)=\(formatAttrValueText(self.value))"
+    }
+}
+
+impl Display for AttrScalar {
+    func description() -> String {
+        match self {
+            case let .text(s) => s
+            case let .int(n) => "\(n)"
+            case let .float(f) => formatFloat64(f)
+            case let .flag(b) => if b { "true" } else { "false" }
+            case .nullValue => "null"
+        }
+    }
+}
+
+impl Display for AttrValue {
+    func description() -> String {
+        match self {
+            case let .text(s) => s
+            case let .int(n) => "\(n)"
+            case let .float(f) => formatFloat64(f)
+            case let .flag(b) => if b { "true" } else { "false" }
+            case let .list(items) => formatAttrScalarListDisplay(items)
+            case .nullValue => "null"
+        }
+    }
+}
+
+// Private helpers
+
+/// Formats a `Float64` cleanly as a decimal string (e.g. `0.75` -> `"0.75"`, `3.0` -> `"3.0"`).
+func formatFloat64(_ value: Float64) -> String {
+    if value.isNaN { return "NaN" }
+    var text = f"{value:.6f}"
+    if text == "-0.000000" { return "0.0" }
+    while text.hasSuffix("0") && !text.hasSuffix(".0") {
+        text = text.dropLast(1)
+    }
+    return text
+}
+
+func formatFloat64Json(_ value: Float64) -> String {
+    if !value.isFinite { return "null" }
+    return formatFloat64(value)
+}
+
+func formatAttrScalarText(_ value: AttrScalar) -> String {
+    match value {
+        case let .text(s) => formatTextScalar(s)
+        case let .int(n) => "\(n)"
+        case let .float(f) => formatFloat64(f)
+        case let .flag(b) => if b { "true" } else { "false" }
+        case .nullValue => "null"
+    }
+}
+
+func formatAttrScalarJson(_ value: AttrScalar) -> String {
+    match value {
+        case let .text(s) => "\"" + escapeJsonString(s) + "\""
+        case let .int(n) => "\(n)"
+        case let .float(f) => formatFloat64Json(f)
+        case let .flag(b) => if b { "true" } else { "false" }
+        case .nullValue => "null"
+    }
+}
+
+func formatAttrScalarListText(_ items: [AttrScalar]) -> String {
+    var parts: [String] = []
+    for item in items {
+        parts = parts.appending(formatAttrScalarText(item))
+    }
+    return "[" + parts.join(",") + "]"
+}
+
+func formatAttrValueText(_ value: AttrValue) -> String {
+    match value {
+        case let .text(s) => formatTextScalar(s)
+        case let .int(n) => "\(n)"
+        case let .float(f) => formatFloat64(f)
+        case let .flag(b) => if b { "true" } else { "false" }
+        case let .list(items) => formatAttrScalarListText(items)
+        case .nullValue => "null"
+    }
+}
+
+func needsQuotingInText(_ s: String) -> Bool {
+    if s.isEmpty {
+        return true
+    }
+    let bytes = s.utf8.toArray()
+    var i = 0
+    while i < bytes.count {
+        let b = Int(bytes[i])
+        if b <= 32 || b == 34 || b == 61 || b == 92 {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+func formatTextScalar(_ s: String) -> String {
+    if needsQuotingInText(s) {
+        return "\"" + escapeJsonString(s) + "\""
+    }
+    return s
+}
+
+func formatAttrScalarListDisplay(_ items: [AttrScalar]) -> String {
+    var parts: [String] = []
+    for item in items {
+        parts = parts.appending(item.description())
+    }
+    return "[" + parts.join(", ") + "]"
+}

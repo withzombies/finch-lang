@@ -1,0 +1,418 @@
+// Validate numbers and date or time literals before placing them in the value tree.
+
+func parseTomlInt(_ raw: String, _ line: Int, _ col: Int) -> Result<TomlValue, TomlError> {
+    let bytes = raw.utf8.toArray()
+    if bytes.isEmpty {
+        return .err(.syntax(line, col, "empty integer"))
+    }
+    var idx = 0
+    var negative = false
+    var hasSign = false
+    let first = Int(bytes[0])
+    if first == 45 {
+        negative = true
+        hasSign = true
+        idx = 1
+    } else if first == 43 {
+        hasSign = true
+        idx = 1
+    }
+    if idx >= bytes.count {
+        return .err(.syntax(line, col, "sign without digits"))
+    }
+
+    var radix = 10
+    if !hasSign && Int(bytes[idx]) == 48 && idx + 1 < bytes.count {
+        let prefix = Int(bytes[idx + 1])
+        if prefix == 120 {
+            radix = 16
+            idx += 2
+        } else if prefix == 111 {
+            radix = 8
+            idx += 2
+        } else if prefix == 98 {
+            radix = 2
+            idx += 2
+        } else {
+            return .err(.syntax(line, col, "leading zeros are not allowed in TOML integers"))
+        }
+    } else if hasSign && Int(bytes[idx]) == 48 && idx + 1 < bytes.count {
+        return .err(.syntax(line, col, "leading zeros are not allowed in TOML integers"))
+    }
+
+    if idx >= bytes.count {
+        return .err(.syntax(line, col, "expected digits after base prefix"))
+    }
+
+    var acc = 0
+    var prevUnderscore = true
+    var digitCount = 0
+    while idx < bytes.count {
+        let b = Int(bytes[idx])
+        if b == 95 {
+            if prevUnderscore || idx + 1 >= bytes.count {
+                return .err(.syntax(line, col, "invalid underscore placement in integer"))
+            }
+            prevUnderscore = true
+            idx += 1
+        } else {
+            guard let d = hexDigitValue(b) else {
+                return .err(.syntax(line, col, "invalid digit in integer literal"))
+            }
+            if d >= radix {
+                return .err(.syntax(line, col, "digit out of range for integer radix"))
+            }
+            guard let shifted = acc.checkedMultiply(radix) else {
+                return .err(.syntax(line, col, "integer literal overflow"))
+            }
+            if negative {
+                guard let next = shifted.checkedSubtract(d) else {
+                    return .err(.syntax(line, col, "integer literal underflow"))
+                }
+                acc = next
+            } else {
+                guard let next = shifted.checkedAdd(d) else {
+                    return .err(.syntax(line, col, "integer literal overflow"))
+                }
+                acc = next
+            }
+            prevUnderscore = false
+            digitCount += 1
+            idx += 1
+        }
+    }
+    if digitCount == 0 || prevUnderscore {
+        return .err(.syntax(line, col, "invalid integer literal"))
+    }
+    return .ok(.integer(acc))
+}
+
+func isLikelyFloat(_ raw: String) -> Bool {
+    let bytes = raw.utf8.toArray()
+    // Reject hex/oct/bin prefixed integers from float path.
+    if bytes.count >= 2 && Int(bytes[0]) == 48 {
+        let p = Int(bytes[1])
+        if p == 120 || p == 111 || p == 98 {
+            return false
+        }
+    }
+    for b in bytes {
+        let c = Int(b)
+        if c == 46 || c == 101 || c == 69 {
+            return true
+        }
+    }
+    return false
+}
+
+func parseTomlFloat(_ raw: String, _ line: Int, _ col: Int) -> Result<TomlValue, TomlError> {
+    let bytes = raw.utf8.toArray()
+    var idx = 0
+    var negative = false
+    if idx < bytes.count && (Int(bytes[idx]) == 45 || Int(bytes[idx]) == 43) {
+        negative = Int(bytes[idx]) == 45
+        idx += 1
+    }
+    if idx >= bytes.count || !isDigit(Int(bytes[idx])) {
+        return .err(.syntax(line, col, "invalid float literal"))
+    }
+    // Check leading zero rule on integer part.
+    if Int(bytes[idx]) == 48 && idx + 1 < bytes.count {
+        let next = Int(bytes[idx + 1])
+        if next != 46 && next != 101 && next != 69 {
+            return .err(.syntax(line, col, "leading zeros are not allowed in TOML floats"))
+        }
+    }
+
+    var intVal: Float64 = 0.0
+    var prevUnderscore = false
+    while idx < bytes.count {
+        let b = Int(bytes[idx])
+        if b == 95 {
+            if prevUnderscore || idx + 1 >= bytes.count || !isDigit(Int(bytes[idx + 1])) {
+                return .err(.syntax(line, col, "invalid underscore in float"))
+            }
+            prevUnderscore = true
+            idx += 1
+        } else if isDigit(b) {
+            intVal = intVal * 10.0 + Float64(b - 48)
+            prevUnderscore = false
+            idx += 1
+        } else {
+            break
+        }
+    }
+
+    var fracVal: Float64 = 0.0
+    var fracScale: Float64 = 1.0
+    if idx < bytes.count && Int(bytes[idx]) == 46 {
+        idx += 1
+        if idx >= bytes.count || !isDigit(Int(bytes[idx])) {
+            return .err(.syntax(line, col, "expected digit after decimal point in float"))
+        }
+        prevUnderscore = false
+        while idx < bytes.count {
+            let b = Int(bytes[idx])
+            if b == 95 {
+                if prevUnderscore || idx + 1 >= bytes.count || !isDigit(Int(bytes[idx + 1])) {
+                    return .err(.syntax(line, col, "invalid underscore in float fraction"))
+                }
+                prevUnderscore = true
+                idx += 1
+            } else if isDigit(b) {
+                fracScale = fracScale * 10.0
+                fracVal = fracVal + Float64(b - 48) / fracScale
+                prevUnderscore = false
+                idx += 1
+            } else {
+                break
+            }
+        }
+    }
+
+    var expVal = 0
+    var expNeg = false
+    if idx < bytes.count && (Int(bytes[idx]) == 101 || Int(bytes[idx]) == 69) {
+        idx += 1
+        if idx < bytes.count && (Int(bytes[idx]) == 45 || Int(bytes[idx]) == 43) {
+            expNeg = Int(bytes[idx]) == 45
+            idx += 1
+        }
+        if idx >= bytes.count || !isDigit(Int(bytes[idx])) {
+            return .err(.syntax(line, col, "expected exponent digits in float"))
+        }
+        prevUnderscore = false
+        while idx < bytes.count {
+            let b = Int(bytes[idx])
+            if b == 95 {
+                if prevUnderscore || idx + 1 >= bytes.count || !isDigit(Int(bytes[idx + 1])) {
+                    return .err(.syntax(line, col, "invalid underscore in float exponent"))
+                }
+                prevUnderscore = true
+                idx += 1
+            } else if isDigit(b) {
+                expVal = expVal * 10 + (b - 48)
+                if expVal > 350 {
+                    expVal = 350
+                }
+                prevUnderscore = false
+                idx += 1
+            } else {
+                break
+            }
+        }
+    }
+
+    if idx != bytes.count {
+        return .err(.syntax(line, col, "unexpected trailing characters in float literal"))
+    }
+
+    var result = intVal + fracVal
+    if expVal > 0 {
+        var pow10: Float64 = 1.0
+        var base: Float64 = 10.0
+        var e = expVal
+        while e > 0 {
+            if (e & 1) == 1 {
+                pow10 = pow10 * base
+            }
+            base = base * base
+            e = e >> 1
+        }
+        if expNeg {
+            result = result / pow10
+        } else {
+            result = result * pow10
+        }
+    }
+    if negative {
+        result = -result
+    }
+    return .ok(.float(result))
+}
+
+func isLikelyDatetime(_ raw: String) -> Bool {
+    let bytes = raw.utf8.toArray()
+    // Date: `YYYY-MM-DD...`
+    if bytes.count >= 10 &&
+        isDigit(Int(bytes[0])) &&
+        isDigit(Int(bytes[1])) &&
+        isDigit(Int(bytes[2])) &&
+        isDigit(Int(bytes[3])) &&
+        Int(bytes[4]) == 45 &&
+        isDigit(Int(bytes[5])) &&
+        isDigit(Int(bytes[6])) &&
+        Int(bytes[7]) == 45 &&
+        isDigit(Int(bytes[8])) &&
+        isDigit(Int(bytes[9]))
+    {
+        return true
+    }
+    // Local time: `HH:MM:SS...`
+    if bytes.count >= 8 &&
+        isDigit(Int(bytes[0])) &&
+        isDigit(Int(bytes[1])) &&
+        Int(bytes[2]) == 58 &&
+        isDigit(Int(bytes[3])) &&
+        isDigit(Int(bytes[4])) &&
+        Int(bytes[5]) == 58 &&
+        isDigit(Int(bytes[6])) &&
+        isDigit(Int(bytes[7]))
+    {
+        return true
+    }
+    return false
+}
+
+func parseTwoDigits(_ bytes: [UInt8], _ offset: Int) -> Int {
+    (Int(bytes[offset]) - 48) * 10 + (Int(bytes[offset + 1]) - 48)
+}
+
+func validateTimeAt(_ bytes: [UInt8], _ start: Int, _ line: Int, _ col: Int) -> Result<Int, TomlError> {
+    if start + 8 > bytes.count {
+        return .err(.syntax(line, col, "incomplete time in datetime"))
+    }
+    if !isDigit(Int(bytes[start])) ||
+        !isDigit(Int(bytes[start + 1])) ||
+        Int(bytes[start + 2]) != 58 ||
+        !isDigit(Int(bytes[start + 3])) ||
+        !isDigit(Int(bytes[start + 4])) ||
+        Int(bytes[start + 5]) != 58 ||
+        !isDigit(Int(bytes[start + 6])) ||
+        !isDigit(Int(bytes[start + 7]))
+    {
+        return .err(.syntax(line, col, "invalid HH:MM:SS time format"))
+    }
+    let hour = parseTwoDigits(bytes, start)
+    let minute = parseTwoDigits(bytes, start + 3)
+    let second = parseTwoDigits(bytes, start + 6)
+    if hour > 23 || minute > 59 || second > 60 {
+        return .err(.syntax(line, col, "time component out of range"))
+    }
+    var idx = start + 8
+    // Optional fractional seconds `.digits`
+    if idx < bytes.count && Int(bytes[idx]) == 46 {
+        idx += 1
+        if idx >= bytes.count || !isDigit(Int(bytes[idx])) {
+            return .err(.syntax(line, col, "expected fractional digits after `.` in time"))
+        }
+        while idx < bytes.count && isDigit(Int(bytes[idx])) {
+            idx += 1
+        }
+    }
+    return .ok(idx)
+}
+
+func validateAndMakeDatetime(_ raw: String, _ line: Int, _ col: Int) -> Result<TomlValue, TomlError> {
+    let bytes = raw.utf8.toArray()
+    // Local time only
+    if bytes.count >= 8 && Int(bytes[2]) == 58 {
+        let endIdx = validateTimeAt(bytes, 0, line, col)?
+        if endIdx != bytes.count {
+            return .err(.syntax(line, col, "unexpected trailing characters in local time"))
+        }
+        return .ok(.datetime(raw))
+    }
+    // Date or datetime
+    let month = parseTwoDigits(bytes, 5)
+    let day = parseTwoDigits(bytes, 8)
+    if month < 1 || month > 12 || day < 1 || day > 31 {
+        return .err(.syntax(line, col, "date component out of range"))
+    }
+    if bytes.count == 10 {
+        return .ok(.datetime(raw))
+    }
+    let sep = Int(bytes[10])
+    if sep != 84 && sep != 116 && sep != 32 {
+        return .err(.syntax(line, col, "expected `T`, `t`, or space between date and time"))
+    }
+    let afterTime = validateTimeAt(bytes, 11, line, col)?
+    if afterTime == bytes.count {
+        return .ok(.datetime(raw))
+    }
+    // Optional timezone offset `Z`, `z`, or `+HH:MM` / `-HH:MM`
+    let tz = Int(bytes[afterTime])
+    if tz == 90 || tz == 122 {
+        if afterTime + 1 != bytes.count {
+            return .err(.syntax(line, col, "unexpected trailing characters after Z"))
+        }
+        return .ok(.datetime(raw))
+    }
+    if tz == 43 || tz == 45 {
+        if afterTime + 6 != bytes.count ||
+            !isDigit(Int(bytes[afterTime + 1])) ||
+            !isDigit(Int(bytes[afterTime + 2])) ||
+            Int(bytes[afterTime + 3]) != 58 ||
+            !isDigit(Int(bytes[afterTime + 4])) ||
+            !isDigit(Int(bytes[afterTime + 5]))
+        {
+            return .err(.syntax(line, col, "invalid timezone offset in datetime"))
+        }
+        let offH = parseTwoDigits(bytes, afterTime + 1)
+        let offM = parseTwoDigits(bytes, afterTime + 4)
+        if offH > 23 || offM > 59 {
+            return .err(.syntax(line, col, "timezone offset out of range"))
+        }
+        return .ok(.datetime(raw))
+    }
+    return .err(.syntax(line, col, "invalid datetime suffix"))
+}
+
+func isBareKeyByte(_ b: Int) -> Bool {
+    if b >= 65 && b <= 90 {
+        return true
+    }
+    if b >= 97 && b <= 122 {
+        return true
+    }
+    if b >= 48 && b <= 57 {
+        return true
+    }
+    return b == 45 || b == 95
+}
+
+func isBareKeyString(_ key: String) -> Bool {
+    let bytes = key.utf8.toArray()
+    if bytes.isEmpty {
+        return false
+    }
+    for b in bytes {
+        if !isBareKeyByte(Int(b)) {
+            return false
+        }
+    }
+    return true
+}
+
+func isDigit(_ b: Int) -> Bool {
+    b >= 48 && b <= 57
+}
+
+func hexDigitValue(_ b: Int) -> Int? {
+    if b >= 48 && b <= 57 {
+        return .some(b - 48)
+    }
+    if b >= 65 && b <= 70 {
+        return .some(b - 65 + 10)
+    }
+    if b >= 97 && b <= 102 {
+        return .some(b - 97 + 10)
+    }
+    return nil
+}
+
+func isControlByteDisallowedInString(_ b: Int) -> Bool {
+    // Disallow U+0000..=U+0008, U+000A..=U+001F, U+007F (tab 0x09 is allowed).
+    if b == 9 {
+        return false
+    }
+    return (b >= 0 && b <= 31) || b == 127
+}
+
+func joinKeyPath(_ segments: [String]) -> String {
+    var parts: [String] = []
+    for seg in segments {
+        parts = parts.appending(formatTomlKey(seg))
+    }
+    return parts.join(".")
+}

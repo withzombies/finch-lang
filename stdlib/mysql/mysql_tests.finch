@@ -1,0 +1,224 @@
+// Exercise client authentication and TLS startup using the local server.
+
+struct PortableAccount: Equatable, Debug {
+    let id: Int
+    let owner: String
+    let balance: Int
+}
+
+func decodePortableAccount(_ row: sql.SqlRow) -> Result<PortableAccount, sql.SqlError> {
+    let id = row.int("id")?
+    let owner = row.text("owner")?
+    let balance = row.int("balance")?
+    return .ok(PortableAccount(id: id, owner: owner, balance: balance))
+}
+
+struct AccountRepo<DB: sql.SqlExecutor> {
+    let db: DB
+}
+
+impl<DB: sql.SqlExecutor> AccountRepo<DB> {
+    func findById(_ id: Int) -> Result<PortableAccount?, sql.SqlError> {
+        sql.queryOptional(
+            self.db,
+            "SELECT id, owner, balance FROM accounts WHERE id = $1",
+            params: [.int(id)],
+            decodeRow: decodePortableAccount
+        )
+    }
+
+    func transfer(from: Int, to: Int, amount: Int) -> Result<Int, sql.SqlError> {
+        sql.withTransaction(self.db, body: { tx in
+            let debit = tx.execute(
+                "UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1",
+                params: [.int(amount), .int(from)]
+            )?
+            if debit.rowsAffected != 1 {
+                return .err(.constraint("insufficient funds"))
+            }
+            let _ = tx.execute(
+                "UPDATE accounts SET balance = balance + $1 WHERE id = $2",
+                params: [.int(amount), .int(to)]
+            )?
+            return .ok(amount)
+        })
+    }
+}
+
+@Test
+func mysqlSha1AndCachingSha2ScrambleVectors() {
+    // FIPS 180-4 SHA-1("abc") = a9993e364706816aba3e25717850c26c9cd0d89d
+    #expect(sql.hexLower(sha1Digest("abc".utf8.toArray())) == "a9993e364706816aba3e25717850c26c9cd0d89d")
+    #expect(sql.hexLower(sha1Digest([])) == "da39a3ee5e6b4b0d3255bfef95601890afd80709")
+    let nonce: [UInt8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    #expect(cachingSha2Scramble(password: "", nonce: nonce).isEmpty)
+    #expect(mysqlNativeScramble(password: "", nonce: nonce).isEmpty)
+    #expect(cachingSha2Scramble(password: "pw", nonce: nonce).count == 32)
+    #expect(mysqlNativeScramble(password: "pw", nonce: nonce).count == 20)
+}
+
+@Test
+func mysqlLengthEncodedIntAndErrClassification() {
+    let w = bytes.ByteWriter.empty()
+    writeLenEncInt(w, 0)
+    writeLenEncInt(w, 250)
+    writeLenEncInt(w, 300)
+    writeLenEncInt(w, 70000)
+    writeLenEncInt(w, 20000000)
+    let r = bytes.ByteReader.fromBytes(w.toBytes())
+    #expect(readLenEncInt(r) == .ok(0))
+    #expect(readLenEncInt(r) == .ok(250))
+    #expect(readLenEncInt(r) == .ok(300))
+    #expect(readLenEncInt(r) == .ok(70000))
+    #expect(readLenEncInt(r) == .ok(20000000))
+    #expect(classifyMySqlErr(1062, "23000", "dup") == .constraint("dup"))
+    #expect(classifyMySqlErr(1045, "28000", "denied") == .auth("denied"))
+    #expect(classifyMySqlErr(1064, "42000", "syn") == .syntax("syn"))
+    #expect(classifyMySqlErr(1213, "40001", "deadlock") == .transaction("deadlock"))
+}
+
+@Test
+func mysqlCachingSha2PasswordAuthAndPing() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("my:3306"))
+    let state = makeMyMockState()
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "mysql-secret", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    let cfg = MySqlConfig.connect(host: "my", port: 3306, user: "root", password: "mysql-secret", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn {
+            runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
+        }
+        match MySqlConn.connect(cfg) {
+            case let .ok(conn) => {
+                #expect(conn.serverVersion == "8.0.36-finch")
+                #expect(conn.connectionId == 42)
+                #expect(conn.dialect() == .mysql)
+                #expect(conn.ping().isOk)
+                conn.close()
+                #expect(conn.isClosed())
+                #expect(conn.ping() == .err(.closed))
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+}
+
+@Test
+func mysqlCachingSha2RejectsWrongPassword() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("my:3306"))
+    let state = makeMyMockState()
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "right", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    let cfg = MySqlConfig.connect(host: "my", port: 3306, user: "root", password: "wrong", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn {
+            runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
+        }
+        let res = MySqlConn.connect(cfg)
+        let isAuth = match res {
+            case .err(.auth(_)) => true
+            case _ => false
+        }
+        #expect(isAuth)
+    }
+}
+
+@Test
+func mysqlNativePasswordAndEmptyPasswordAuth() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("my-nat:3306"))
+    let state = makeMyMockState()
+    let opts = MyServerOptions(authPlugin: "mysql_native_password", password: "legacy-pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    let cfg = MySqlConfig.connect(host: "my-nat", port: 3306, user: "u", password: "legacy-pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn {
+            runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
+        }
+        match MySqlConn.connect(cfg) {
+            case let .ok(conn) => {
+                #expect(conn.ping().isOk)
+                conn.close()
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+
+    let listener2: sql.WireListener = .memory(net.listen("my-empty:3306"))
+    let opts2 = MyServerOptions(authPlugin: "caching_sha2_password", password: "", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    let cfg2 = MySqlConfig.connect(host: "my-empty", port: 3306, user: "root", password: "", database: "")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn {
+            runMockMyServer(listener2, opts: opts2, state: state, maxConns: 1)
+        }
+        match MySqlConn.connect(cfg2) {
+            case let .ok(conn) => {
+                #expect(conn.ping().isOk)
+                conn.close()
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+}
+
+@Test
+func mysqlClientSslStartTlsAndFullAuthUpgrade() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("my-tls:3306"))
+    let state = makeMyMockState()
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "full-auth-pw", allowSsl: true, sslKey: 0x7D, requireFullAuth: true)
+    let upgrader: any sql.WireUpgrader & Send = sql.XorWireUpgrader(key: 0x7D)
+    let cfg = MySqlConfig.connect(host: "my-tls", port: 3306, user: "tlsuser", password: "full-auth-pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+        .withTls(sql.WireTlsPolicy.require(upgrader, serverName: "my-tls"))
+    withScope { scope in
+        scope.spawn {
+            runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
+        }
+        match MySqlConn.connect(cfg) {
+            case let .ok(conn) => {
+                #expect(conn.ping().isOk)
+                let owner = sql.queryOne(conn, "SELECT * FROM accounts WHERE id = $1", params: [.int(1)], decodeRow: { r in r.text("owner") })
+                #expect(owner == .ok("Ada"))
+                conn.close()
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+    #expect(state.sslUpgrades.read() == 1)
+}
+
+@Test
+func mysqlSslRequireFailsWhenServerLacksSslAndPreferFallsBack() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("my-nossl:3306"))
+    let state = makeMyMockState()
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    let upgrader: any sql.WireUpgrader & Send = sql.XorWireUpgrader(key: 0x11)
+    let reqCfg = MySqlConfig.connect(host: "my-nossl", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+        .withTls(sql.WireTlsPolicy.require(upgrader, serverName: "my-nossl"))
+    let prefCfg = MySqlConfig.connect(host: "my-nossl", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+        .withTls(sql.WireTlsPolicy.prefer(upgrader, serverName: "my-nossl"))
+    withScope { scope in
+        scope.spawn {
+            runMockMyServer(listener, opts: opts, state: state, maxConns: 2)
+        }
+        match MySqlConn.connect(reqCfg) {
+            case .err(.connection(_)) => #expect(true)
+            case _ => #expect(false)
+        }
+        match MySqlConn.connect(prefCfg) {
+            case let .ok(conn) => {
+                #expect(conn.ping().isOk)
+                conn.close()
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+    #expect(state.sslUpgrades.read() == 0)
+}

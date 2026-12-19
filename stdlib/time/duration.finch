@@ -1,5 +1,5 @@
-/// Monotonic non-negative `Duration` value type with millisecond precision,
-/// arithmetic, ordering, `Encode`/`Decode`, and `@Test` suite.
+// Represent a nonnegative interval in milliseconds. Use a `Duration` factory to check
+// a value before converting it to the stored unit.
 
 @Test import json
 
@@ -7,26 +7,6 @@
 pub struct Duration: Equatable, Hashable, Debug, Encode, Decode {
     /// Total elapsed milliseconds (always `>= 0` for values created via factory methods).
     pub let millis: Int
-}
-
-impl Default for Duration {
-    static func defaultValue() -> Duration {
-        Duration(millis: 0)
-    }
-}
-
-impl Display for Duration {
-    func description() -> String {
-        "\(self.millis)ms"
-    }
-}
-
-impl Comparable for Duration {
-    func compare(to other: Duration) -> Ordering {
-        if self.millis < other.millis { return .less }
-        if self.millis > other.millis { return .greater }
-        return .equal
-    }
 }
 
 impl Duration {
@@ -104,7 +84,27 @@ impl Duration {
     }
 }
 
-// ---- Tests ----
+impl Default for Duration {
+    static func defaultValue() -> Duration {
+        Duration(millis: 0)
+    }
+}
+
+impl Display for Duration {
+    func description() -> String {
+        "\(self.millis)ms"
+    }
+}
+
+impl Comparable for Duration {
+    func compare(to other: Duration) -> Ordering {
+        if self.millis < other.millis { return .less }
+        if self.millis > other.millis { return .greater }
+        return .equal
+    }
+}
+
+// Tests
 
 @Test
 func durationZeroAndDefault() {

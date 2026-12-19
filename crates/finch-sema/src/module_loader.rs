@@ -191,407 +191,8 @@ pub struct LoadedPackage {
     pub topo_order: Vec<ModuleId>,
 }
 
-/// All well-known standard library modules in canonical `(import_name, ModuleId)` order.
-pub const STDLIB_MODULES: &[(&str, ModuleId)] = &[
-    ("tasks", ModuleId::STD_TASKS),
-    ("sync", ModuleId::STD_SYNC),
-    ("streams", ModuleId::STD_STREAMS),
-    ("json", ModuleId::STD_JSON),
-    ("path", ModuleId::STD_PATH),
-    ("shlex", ModuleId::STD_SHLEX),
-    ("io", ModuleId::STD_IO),
-    ("time", ModuleId::STD_TIME),
-    ("math", ModuleId::STD_MATH),
-    ("strings", ModuleId::STD_STRINGS),
-    ("collections", ModuleId::STD_COLLECTIONS),
-    ("codec", ModuleId::STD_CODEC),
-    ("toml", ModuleId::STD_TOML),
-    ("asn1", ModuleId::STD_ASN1),
-    ("encoding", ModuleId::STD_ENCODING),
-    ("bytes", ModuleId::STD_BYTES),
-    ("mem", ModuleId::STD_MEM),
-    ("iter", ModuleId::STD_ITER),
-    ("ranges", ModuleId::STD_RANGES),
-    ("endian", ModuleId::STD_ENDIAN),
-    ("random", ModuleId::STD_RANDOM),
-    ("archive", ModuleId::STD_ARCHIVE),
-    ("tar", ModuleId::STD_TAR),
-    ("zip", ModuleId::STD_ZIP),
-    ("uuid", ModuleId::STD_UUID),
-    ("bignum", ModuleId::STD_BIGNUM),
-    ("datetime", ModuleId::STD_DATETIME),
-    ("log", ModuleId::STD_LOG),
-    ("trace", ModuleId::STD_TRACE),
-    ("fs", ModuleId::STD_FS),
-    ("tempfile", ModuleId::STD_TEMPFILE),
-    ("watch", ModuleId::STD_WATCH),
-    ("hash", ModuleId::STD_HASH),
-    ("crypto", ModuleId::STD_CRYPTO),
-    ("compress", ModuleId::STD_COMPRESS),
-    ("regex", ModuleId::STD_REGEX),
-    ("sqlite", ModuleId::STD_SQLITE),
-    ("http", ModuleId::STD_HTTP),
-    ("redis", ModuleId::STD_REDIS),
-    ("postgres", ModuleId::STD_POSTGRES),
-    ("sql", ModuleId::STD_SQL),
-    ("mysql", ModuleId::STD_MYSQL),
-    ("tls", ModuleId::STD_TLS),
-    ("process", ModuleId::STD_PROCESS),
-    ("uri", ModuleId::STD_URI),
-    ("cli", ModuleId::STD_CLI),
-    ("fmt", ModuleId::STD_FMT),
-    ("term", ModuleId::STD_TERM),
-    ("bits", ModuleId::STD_BITS),
-    ("ip", ModuleId::STD_IP),
-    ("dns", ModuleId::STD_DNS),
-];
-
-/// Maps well-known standard library module names to reserved [`ModuleId`]s.
-pub fn stdlib_module_id(name: &str) -> Option<ModuleId> {
-    match name {
-        "tasks" => Some(ModuleId::STD_TASKS),
-        "sync" => Some(ModuleId::STD_SYNC),
-        "streams" => Some(ModuleId::STD_STREAMS),
-        "json" => Some(ModuleId::STD_JSON),
-        "path" => Some(ModuleId::STD_PATH),
-        "shlex" => Some(ModuleId::STD_SHLEX),
-        "io" => Some(ModuleId::STD_IO),
-        "time" => Some(ModuleId::STD_TIME),
-        "math" => Some(ModuleId::STD_MATH),
-        "strings" => Some(ModuleId::STD_STRINGS),
-        "collections" => Some(ModuleId::STD_COLLECTIONS),
-        "codec" => Some(ModuleId::STD_CODEC),
-        "toml" => Some(ModuleId::STD_TOML),
-        "asn1" => Some(ModuleId::STD_ASN1),
-        "encoding" => Some(ModuleId::STD_ENCODING),
-        "bytes" => Some(ModuleId::STD_BYTES),
-        "mem" => Some(ModuleId::STD_MEM),
-        "iter" => Some(ModuleId::STD_ITER),
-        "ranges" => Some(ModuleId::STD_RANGES),
-        "endian" => Some(ModuleId::STD_ENDIAN),
-        "random" => Some(ModuleId::STD_RANDOM),
-        "archive" => Some(ModuleId::STD_ARCHIVE),
-        "tar" => Some(ModuleId::STD_TAR),
-        "zip" => Some(ModuleId::STD_ZIP),
-        "uuid" => Some(ModuleId::STD_UUID),
-        "bignum" => Some(ModuleId::STD_BIGNUM),
-        "datetime" => Some(ModuleId::STD_DATETIME),
-        "log" => Some(ModuleId::STD_LOG),
-        "trace" => Some(ModuleId::STD_TRACE),
-        "fs" => Some(ModuleId::STD_FS),
-        "tempfile" => Some(ModuleId::STD_TEMPFILE),
-        "watch" => Some(ModuleId::STD_WATCH),
-        "hash" => Some(ModuleId::STD_HASH),
-        "crypto" => Some(ModuleId::STD_CRYPTO),
-        "compress" => Some(ModuleId::STD_COMPRESS),
-        "regex" => Some(ModuleId::STD_REGEX),
-        "sqlite" => Some(ModuleId::STD_SQLITE),
-        "http" => Some(ModuleId::STD_HTTP),
-        "redis" => Some(ModuleId::STD_REDIS),
-        "postgres" => Some(ModuleId::STD_POSTGRES),
-        "sql" => Some(ModuleId::STD_SQL),
-        "mysql" => Some(ModuleId::STD_MYSQL),
-        "tls" => Some(ModuleId::STD_TLS),
-        "process" => Some(ModuleId::STD_PROCESS),
-        "uri" => Some(ModuleId::STD_URI),
-        "cli" => Some(ModuleId::STD_CLI),
-        "fmt" => Some(ModuleId::STD_FMT),
-        "term" => Some(ModuleId::STD_TERM),
-        "bits" => Some(ModuleId::STD_BITS),
-        "ip" => Some(ModuleId::STD_IP),
-        "dns" => Some(ModuleId::STD_DNS),
-        _ => None,
-    }
-}
-
-/// Embedded pure-Finch standard library `.finch` sources loaded on demand when a
-/// package imports the corresponding standard module (`ModuleId::STD_*`).
-pub fn embedded_stdlib_sources(
-    mid: ModuleId,
-) -> Option<(&'static str, &'static [(&'static str, &'static str)])> {
-    const TASKS_FILES: &[(&str, &str)] = &[(
-        "stdlib/tasks/tasks.finch",
-        include_str!("../../../stdlib/tasks/tasks.finch"),
-    )];
-    const SYNC_FILES: &[(&str, &str)] = &[(
-        "stdlib/sync/sync.finch",
-        include_str!("../../../stdlib/sync/sync.finch"),
-    )];
-    const STREAMS_FILES: &[(&str, &str)] = &[(
-        "stdlib/streams/streams.finch",
-        include_str!("../../../stdlib/streams/streams.finch"),
-    )];
-    const PATH_FILES: &[(&str, &str)] = &[(
-        "stdlib/path/path.finch",
-        include_str!("../../../stdlib/path/path.finch"),
-    )];
-    const SHLEX_FILES: &[(&str, &str)] = &[(
-        "stdlib/shlex/shlex.finch",
-        include_str!("../../../stdlib/shlex/shlex.finch"),
-    )];
-    const IO_FILES: &[(&str, &str)] = &[
-        (
-            "stdlib/io/io.finch",
-            include_str!("../../../stdlib/io/io.finch"),
-        ),
-        (
-            "stdlib/io/path_and_addr.finch",
-            include_str!("../../../stdlib/io/path_and_addr.finch"),
-        ),
-        (
-            "stdlib/io/transport.finch",
-            include_str!("../../../stdlib/io/transport.finch"),
-        ),
-        (
-            "stdlib/io/network.finch",
-            include_str!("../../../stdlib/io/network.finch"),
-        ),
-    ];
-    const TIME_FILES: &[(&str, &str)] = &[(
-        "stdlib/time/duration.finch",
-        include_str!("../../../stdlib/time/duration.finch"),
-    )];
-    const MATH_FILES: &[(&str, &str)] = &[(
-        "stdlib/core/math.finch",
-        include_str!("../../../stdlib/core/math.finch"),
-    )];
-    const STRINGS_FILES: &[(&str, &str)] = &[(
-        "stdlib/core/strings.finch",
-        include_str!("../../../stdlib/core/strings.finch"),
-    )];
-    const COLLECTIONS_FILES: &[(&str, &str)] = &[
-        (
-            "stdlib/core/option_result.finch",
-            include_str!("../../../stdlib/core/option_result.finch"),
-        ),
-        (
-            "stdlib/core/collections.finch",
-            include_str!("../../../stdlib/core/collections.finch"),
-        ),
-        (
-            "stdlib/core/queues_and_bags.finch",
-            include_str!("../../../stdlib/core/queues_and_bags.finch"),
-        ),
-        (
-            "stdlib/core/traits.finch",
-            include_str!("../../../stdlib/core/traits.finch"),
-        ),
-    ];
-    const CODEC_FILES: &[(&str, &str)] = &[(
-        "stdlib/codec/codecs.finch",
-        include_str!("../../../stdlib/codec/codecs.finch"),
-    )];
-    const TOML_FILES: &[(&str, &str)] = &[(
-        "stdlib/toml/toml.finch",
-        include_str!("../../../stdlib/toml/toml.finch"),
-    )];
-    const ASN1_FILES: &[(&str, &str)] = &[(
-        "stdlib/asn1/asn1.finch",
-        include_str!("../../../stdlib/asn1/asn1.finch"),
-    )];
-    const ENCODING_FILES: &[(&str, &str)] = &[(
-        "stdlib/encoding/encoding.finch",
-        include_str!("../../../stdlib/encoding/encoding.finch"),
-    )];
-    const BYTES_FILES: &[(&str, &str)] = &[(
-        "stdlib/bytes/bytes.finch",
-        include_str!("../../../stdlib/bytes/bytes.finch"),
-    )];
-    const MEM_FILES: &[(&str, &str)] = &[(
-        "stdlib/mem/mem.finch",
-        include_str!("../../../stdlib/mem/mem.finch"),
-    )];
-    const ITER_FILES: &[(&str, &str)] = &[(
-        "stdlib/iter/iter.finch",
-        include_str!("../../../stdlib/iter/iter.finch"),
-    )];
-    const RANGES_FILES: &[(&str, &str)] = &[(
-        "stdlib/ranges/ranges.finch",
-        include_str!("../../../stdlib/ranges/ranges.finch"),
-    )];
-    const ARCHIVE_FILES: &[(&str, &str)] = &[(
-        "stdlib/archive/archive.finch",
-        include_str!("../../../stdlib/archive/archive.finch"),
-    )];
-    const TAR_FILES: &[(&str, &str)] = &[(
-        "stdlib/tar/tar.finch",
-        include_str!("../../../stdlib/tar/tar.finch"),
-    )];
-    const ZIP_FILES: &[(&str, &str)] = &[(
-        "stdlib/zip/zip.finch",
-        include_str!("../../../stdlib/zip/zip.finch"),
-    )];
-    const UUID_FILES: &[(&str, &str)] = &[(
-        "stdlib/uuid/uuid.finch",
-        include_str!("../../../stdlib/uuid/uuid.finch"),
-    )];
-    const RANDOM_FILES: &[(&str, &str)] = &[(
-        "stdlib/random/random.finch",
-        include_str!("../../../stdlib/random/random.finch"),
-    )];
-    const ENDIAN_FILES: &[(&str, &str)] = &[(
-        "stdlib/endian/endian.finch",
-        include_str!("../../../stdlib/endian/endian.finch"),
-    )];
-    const BIGNUM_FILES: &[(&str, &str)] = &[(
-        "stdlib/bignum/bignum.finch",
-        include_str!("../../../stdlib/bignum/bignum.finch"),
-    )];
-    const DATETIME_FILES: &[(&str, &str)] = &[(
-        "stdlib/datetime/datetime.finch",
-        include_str!("../../../stdlib/datetime/datetime.finch"),
-    )];
-    const LOG_FILES: &[(&str, &str)] = &[(
-        "stdlib/log/log.finch",
-        include_str!("../../../stdlib/log/log.finch"),
-    )];
-    const TRACE_FILES: &[(&str, &str)] = &[(
-        "stdlib/trace/trace.finch",
-        include_str!("../../../stdlib/trace/trace.finch"),
-    )];
-    const FS_FILES: &[(&str, &str)] = &[(
-        "stdlib/fs/fs.finch",
-        include_str!("../../../stdlib/fs/fs.finch"),
-    )];
-    const TEMPFILE_FILES: &[(&str, &str)] = &[(
-        "stdlib/tempfile/tempfile.finch",
-        include_str!("../../../stdlib/tempfile/tempfile.finch"),
-    )];
-    const WATCH_FILES: &[(&str, &str)] = &[(
-        "stdlib/watch/watch.finch",
-        include_str!("../../../stdlib/watch/watch.finch"),
-    )];
-    const HASH_FILES: &[(&str, &str)] = &[(
-        "stdlib/hash/hash.finch",
-        include_str!("../../../stdlib/hash/hash.finch"),
-    )];
-    const CRYPTO_FILES: &[(&str, &str)] = &[(
-        "stdlib/crypto/crypto.finch",
-        include_str!("../../../stdlib/crypto/crypto.finch"),
-    )];
-    const COMPRESS_FILES: &[(&str, &str)] = &[(
-        "stdlib/compress/compress.finch",
-        include_str!("../../../stdlib/compress/compress.finch"),
-    )];
-    const REGEX_FILES: &[(&str, &str)] = &[(
-        "stdlib/regex/regex.finch",
-        include_str!("../../../stdlib/regex/regex.finch"),
-    )];
-    const SQLITE_FILES: &[(&str, &str)] = &[(
-        "stdlib/sqlite/sqlite.finch",
-        include_str!("../../../stdlib/sqlite/sqlite.finch"),
-    )];
-    const HTTP_FILES: &[(&str, &str)] = &[(
-        "stdlib/http/http.finch",
-        include_str!("../../../stdlib/http/http.finch"),
-    )];
-    const REDIS_FILES: &[(&str, &str)] = &[(
-        "stdlib/redis/redis.finch",
-        include_str!("../../../stdlib/redis/redis.finch"),
-    )];
-    const POSTGRES_FILES: &[(&str, &str)] = &[(
-        "stdlib/postgres/postgres.finch",
-        include_str!("../../../stdlib/postgres/postgres.finch"),
-    )];
-    const SQL_FILES: &[(&str, &str)] = &[(
-        "stdlib/sql/sql.finch",
-        include_str!("../../../stdlib/sql/sql.finch"),
-    )];
-    const MYSQL_FILES: &[(&str, &str)] = &[(
-        "stdlib/mysql/mysql.finch",
-        include_str!("../../../stdlib/mysql/mysql.finch"),
-    )];
-    const TLS_FILES: &[(&str, &str)] = &[(
-        "stdlib/tls/tls.finch",
-        include_str!("../../../stdlib/tls/tls.finch"),
-    )];
-    const PROCESS_FILES: &[(&str, &str)] = &[(
-        "stdlib/process/process.finch",
-        include_str!("../../../stdlib/process/process.finch"),
-    )];
-    const URI_FILES: &[(&str, &str)] = &[(
-        "stdlib/uri/uri.finch",
-        include_str!("../../../stdlib/uri/uri.finch"),
-    )];
-    const CLI_FILES: &[(&str, &str)] = &[(
-        "stdlib/cli/cli.finch",
-        include_str!("../../../stdlib/cli/cli.finch"),
-    )];
-    const FMT_FILES: &[(&str, &str)] = &[(
-        "stdlib/fmt/fmt.finch",
-        include_str!("../../../stdlib/fmt/fmt.finch"),
-    )];
-    const IP_FILES: &[(&str, &str)] = &[(
-        "stdlib/ip/ip.finch",
-        include_str!("../../../stdlib/ip/ip.finch"),
-    )];
-    const DNS_FILES: &[(&str, &str)] = &[(
-        "stdlib/dns/dns.finch",
-        include_str!("../../../stdlib/dns/dns.finch"),
-    )];
-    const BITS_FILES: &[(&str, &str)] = &[(
-        "stdlib/bits/bits.finch",
-        include_str!("../../../stdlib/bits/bits.finch"),
-    )];
-    const TERM_FILES: &[(&str, &str)] = &[(
-        "stdlib/term/term.finch",
-        include_str!("../../../stdlib/term/term.finch"),
-    )];
-
-    match mid {
-        ModuleId::STD_TASKS => Some(("tasks", TASKS_FILES)),
-        ModuleId::STD_SYNC => Some(("sync", SYNC_FILES)),
-        ModuleId::STD_STREAMS => Some(("streams", STREAMS_FILES)),
-        ModuleId::STD_PATH => Some(("path", PATH_FILES)),
-        ModuleId::STD_SHLEX => Some(("shlex", SHLEX_FILES)),
-        ModuleId::STD_IO => Some(("io", IO_FILES)),
-        ModuleId::STD_TIME => Some(("time", TIME_FILES)),
-        ModuleId::STD_MATH => Some(("math", MATH_FILES)),
-        ModuleId::STD_STRINGS => Some(("strings", STRINGS_FILES)),
-        ModuleId::STD_COLLECTIONS => Some(("collections", COLLECTIONS_FILES)),
-        ModuleId::STD_CODEC => Some(("codec", CODEC_FILES)),
-        ModuleId::STD_TOML => Some(("toml", TOML_FILES)),
-        ModuleId::STD_ASN1 => Some(("asn1", ASN1_FILES)),
-        ModuleId::STD_ENCODING => Some(("encoding", ENCODING_FILES)),
-        ModuleId::STD_BYTES => Some(("bytes", BYTES_FILES)),
-        ModuleId::STD_MEM => Some(("mem", MEM_FILES)),
-        ModuleId::STD_ITER => Some(("iter", ITER_FILES)),
-        ModuleId::STD_RANGES => Some(("ranges", RANGES_FILES)),
-        ModuleId::STD_ENDIAN => Some(("endian", ENDIAN_FILES)),
-        ModuleId::STD_RANDOM => Some(("random", RANDOM_FILES)),
-        ModuleId::STD_ARCHIVE => Some(("archive", ARCHIVE_FILES)),
-        ModuleId::STD_TAR => Some(("tar", TAR_FILES)),
-        ModuleId::STD_ZIP => Some(("zip", ZIP_FILES)),
-        ModuleId::STD_UUID => Some(("uuid", UUID_FILES)),
-        ModuleId::STD_BIGNUM => Some(("bignum", BIGNUM_FILES)),
-        ModuleId::STD_DATETIME => Some(("datetime", DATETIME_FILES)),
-        ModuleId::STD_LOG => Some(("log", LOG_FILES)),
-        ModuleId::STD_TRACE => Some(("trace", TRACE_FILES)),
-        ModuleId::STD_FS => Some(("fs", FS_FILES)),
-        ModuleId::STD_TEMPFILE => Some(("tempfile", TEMPFILE_FILES)),
-        ModuleId::STD_WATCH => Some(("watch", WATCH_FILES)),
-        ModuleId::STD_HASH => Some(("hash", HASH_FILES)),
-        ModuleId::STD_CRYPTO => Some(("crypto", CRYPTO_FILES)),
-        ModuleId::STD_COMPRESS => Some(("compress", COMPRESS_FILES)),
-        ModuleId::STD_REGEX => Some(("regex", REGEX_FILES)),
-        ModuleId::STD_SQLITE => Some(("sqlite", SQLITE_FILES)),
-        ModuleId::STD_HTTP => Some(("http", HTTP_FILES)),
-        ModuleId::STD_REDIS => Some(("redis", REDIS_FILES)),
-        ModuleId::STD_POSTGRES => Some(("postgres", POSTGRES_FILES)),
-        ModuleId::STD_SQL => Some(("sql", SQL_FILES)),
-        ModuleId::STD_MYSQL => Some(("mysql", MYSQL_FILES)),
-        ModuleId::STD_TLS => Some(("tls", TLS_FILES)),
-        ModuleId::STD_PROCESS => Some(("process", PROCESS_FILES)),
-        ModuleId::STD_URI => Some(("uri", URI_FILES)),
-        ModuleId::STD_CLI => Some(("cli", CLI_FILES)),
-        ModuleId::STD_FMT => Some(("fmt", FMT_FILES)),
-        ModuleId::STD_TERM => Some(("term", TERM_FILES)),
-        ModuleId::STD_BITS => Some(("bits", BITS_FILES)),
-        ModuleId::STD_IP => Some(("ip", IP_FILES)),
-        ModuleId::STD_DNS => Some(("dns", DNS_FILES)),
-        _ => None,
-    }
-}
+mod standard_sources;
+pub use standard_sources::{STDLIB_MODULES, embedded_stdlib_sources, stdlib_module_id};
 
 /// Resolve only canonical files named by the toolchain's embedded manifest.
 /// Editors also use this to group files in logical modules that share a
@@ -648,6 +249,43 @@ fn trusted_toolchain_source(files: &[(String, String)], editor: bool) -> Option<
         .filter_map(|&(_, id)| owners.remove(&id).then_some(id))
         .collect();
     Some(ToolchainSources { owners, paths })
+}
+
+/// A direct `finchc test stdlib/http/http.finch` still checks the complete
+/// HTTP module. Use the selected file's manifest owner, not every source in
+/// its directory (several modules live in `core`). The editor has already
+/// supplied any open buffers, which take precedence over files on disk.
+fn toolchain_siblings(
+    selected: &mut ToolchainSources,
+    bag: &mut DiagnosticBag,
+) -> Vec<(String, String)> {
+    let mut siblings = Vec::new();
+    for &owner in &selected.owners {
+        let Some((_, files)) = embedded_stdlib_sources(owner) else {
+            continue;
+        };
+        for &(name, _) in files {
+            if !selected.paths.insert(name) {
+                continue;
+            }
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(name);
+            let canonical = path.canonicalize().ok().filter(|p| {
+                toolchain_entry(p).is_some_and(|(id, source, _)| id == owner && source == name)
+            });
+            if let Some(path) = canonical
+                && let Ok(text) = fs::read_to_string(&path)
+            {
+                siblings.push((path.display().to_string(), text));
+            } else {
+                bag.emit(Diagnostic::error(format!(
+                    "could not load standard library source `{name}`"
+                )));
+            }
+        }
+    }
+    siblings
 }
 
 /// Loads all `.finch` files from a directory tree into a [`PackageInput`],
@@ -813,12 +451,20 @@ fn load_package_input(
             id
         });
 
-        let mut parsed_files = Vec::with_capacity(mod_in.files.len());
+        let mut toolchain = trusted_toolchain_source(&mod_in.files, editor).unwrap_or_default();
+        let siblings = if input.modules.len() == 1 {
+            let files = toolchain_siblings(&mut toolchain, bag);
+            standalone_paths = toolchain.paths;
+            files
+        } else {
+            Vec::new()
+        };
+        let mut parsed_files = Vec::with_capacity(mod_in.files.len() + siblings.len());
         let mut raw_imports = Vec::new();
         let mut raw_test_imports = Vec::new();
         let include_tests = graph == ImportGraph::Tests && pkg_id == PackageId::ROOT;
 
-        for (file_name, source) in &mod_in.files {
+        for (file_name, source) in mod_in.files.iter().chain(&siblings) {
             let file_id: FileId = source_map.add_file(file_name.clone(), source.clone());
             let mut sf = parse_with_target(file_id, source, target, bag);
             sf.decls.retain(|decl| {
@@ -841,10 +487,6 @@ fn load_package_input(
             parsed_files.push(sf);
         }
 
-        let toolchain = trusted_toolchain_source(&mod_in.files, editor).unwrap_or_default();
-        if input.modules.len() == 1 {
-            standalone_paths = toolchain.paths;
-        }
         // A bare toolchain directory can have the same name as the native
         // module it extends (e.g. io.File). Keep that import bound to the
         // predeclared module. Ordinary user modules retain self-import errors.

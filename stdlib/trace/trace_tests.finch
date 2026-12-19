@@ -1,0 +1,380 @@
+// Examples of trace context, nested spans and concurrent child spans.
+
+enum DemoRpcError: Equatable, Debug {
+    case timeout(Int)
+    case unauthorized
+}
+
+impl Display for DemoRpcError {
+    func description() -> String {
+        match self {
+            case let .timeout(ms) => "rpc timeout after \(ms)ms"
+            case .unauthorized => "unauthorized"
+        }
+    }
+}
+
+func runConcurrentChildSpan(
+    _ tracer: Tracer<InMemoryExporter, AlwaysOnSampler>,
+    name: String,
+    parent: SpanContext,
+    value: Int
+) -> Int {
+    tracer.withSpan(name: name, parent: .some(parent), kind: .client, attrs: [TraceAttr.int("val", value)]) { span in
+        span.addEvent("rpc.sent")
+        tasks.yieldNow()
+        span.addAttr(TraceAttr.bool("ok", true))
+        span.setStatus(.ok)
+        return value * 2
+    }
+}
+
+@Test
+func traceIdFromU64PairParseHexAndRejectZero() {
+    let valid = TraceId.fromU64Pair(high: 0x4bf92f3577b34da6, low: 0xa3ce929d0e0e4736)
+    match valid {
+        case let .ok(tid) => {
+            #expect(tid.isValid())
+            #expect(tid.toHex() == "4bf92f3577b34da6a3ce929d0e0e4736")
+            #expect(tid.description() == "4bf92f3577b34da6a3ce929d0e0e4736")
+            let parsed = TraceId.parseHex(tid.toHex())
+            #expect(parsed == .ok(tid))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    #expect(TraceId.fromU64Pair(high: 0, low: 0) == .err(.zeroTraceId))
+    #expect(TraceId.parseHex("00000000000000000000000000000000") == .err(.zeroTraceId))
+    #expect(TraceId.parseHex("short") == .err(.invalidLength))
+    #expect(TraceId.parseHex("4BF92F3577B34DA6A3CE929D0E0E4736") == .err(.invalidHex))
+}
+
+@Test
+func traceSpanIdFromU64ParseHexAndRejectZero() {
+    let valid = SpanId.fromU64(0x00f067aa0ba902b7)
+    match valid {
+        case let .ok(sid) => {
+            #expect(sid.isValid())
+            #expect(sid.toHex() == "00f067aa0ba902b7")
+            #expect(sid.description() == "00f067aa0ba902b7")
+            #expect(SpanId.parseHex("00f067aa0ba902b7") == .ok(sid))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    #expect(SpanId.fromU64(0) == .err(.zeroSpanId))
+    #expect(SpanId.parseHex("0000000000000000") == .err(.zeroSpanId))
+    #expect(SpanId.parseHex("00f067aa") == .err(.invalidLength))
+    #expect(SpanId.parseHex("00f067aa0ba902g7") == .err(.invalidHex))
+}
+
+@Test
+func traceW3cTraceparentValidRoundTripSampledAndUnsampled() {
+    let header = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    match SpanContext.parseTraceparent(header) {
+        case let .ok(ctx) => {
+            #expect(ctx.traceId.toHex() == "4bf92f3577b34da6a3ce929d0e0e4736")
+            #expect(ctx.spanId.toHex() == "00f067aa0ba902b7")
+            #expect(ctx.sampled)
+            #expect(ctx.toTraceparent() == header)
+            #expect(ctx.description() == header)
+        }
+        case .err(_) => #expect(false)
+    }
+
+    let unsampled = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"
+    match SpanContext.parseTraceparent(unsampled) {
+        case let .ok(ctx) => {
+            #expect(!ctx.sampled)
+            #expect(ctx.toTraceparent() == unsampled)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func traceW3cTraceparentRejectsAllZeroIdsAndInvalidVersionFf() {
+    let zeroTrace = SpanContext.parseTraceparent(
+        "00-00000000000000000000000000000000-00f067aa0ba902b7-01"
+    )
+    #expect(zeroTrace == .err(.zeroTraceId))
+
+    let zeroSpan = SpanContext.parseTraceparent(
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"
+    )
+    #expect(zeroSpan == .err(.zeroSpanId))
+
+    let badVer = SpanContext.parseTraceparent(
+        "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    )
+    #expect(badVer == .err(.unsupportedVersion("ff")))
+}
+
+@Test
+func traceW3cTraceparentRejectsWrongLengthsAndMalformedFields() {
+    // Extra field is invalid for version 00
+    #expect(
+        SpanContext.parseTraceparent(
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra"
+        ) == .err(.invalidFormat)
+    )
+    // Too few parts
+    #expect(SpanContext.parseTraceparent("00-abc-def") == .err(.invalidFormat))
+    // Wrong trace-id length
+    #expect(
+        SpanContext.parseTraceparent("00-4bf92f3577b34da6-00f067aa0ba902b7-01")
+            == .err(.invalidLength)
+    )
+    // Wrong span-id length
+    #expect(
+        SpanContext.parseTraceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f0-01")
+            == .err(.invalidLength)
+    )
+    // Invalid flags
+    #expect(
+        SpanContext.parseTraceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-zz")
+            == .err(.invalidFlags)
+    )
+    // Forward-compatible future version 01 with trailing field parses cleanly
+    let future = SpanContext.parseTraceparent(
+        "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-vendor"
+    )
+    #expect(future.isOk)
+}
+
+@Test
+func traceBasicRootSpanAttributesEventsAndStatus() {
+    let exp = InMemoryExporter.create()
+    let tracer = makeTracer(serviceName: "checkout", exporter: exp)
+
+    let out = tracer.withSpan(
+        name: "GET /orders",
+        kind: .server,
+        attrs: [TraceAttr.str("http.method", "GET")]
+    ) { span in
+        #expect(tracer.activeSpanCount() == 1)
+        span.addAttr(TraceAttr.int("http.status", 200))
+        span.addAttr(TraceAttr.float("latency.ratio", 0.25))
+        span.addAttr(TraceAttr.bool("cache.hit", true))
+        span.addEvent("db.query.start")
+        span.addEvent("db.query.end", attrs: [TraceAttr.int("rows", 3)])
+        span.setStatus(.ok)
+        return "ok"
+    }
+
+    #expect(out == "ok")
+    #expect(tracer.activeSpanCount() == 0)
+    #expect(exp.count() == 1)
+
+    guard let s = exp.findByName("GET /orders") else {
+        #expect(false)
+        return
+    }
+    #expect(s.parentSpanId == nil)
+    #expect(s.kind == .server)
+    #expect(s.status == .ok)
+    #expect(s.context.traceId.isValid())
+    #expect(s.context.spanId.isValid())
+    #expect(s.durationMicros >= 0)
+    #expect(s.attrs.count == 4)
+    #expect(s.events.count == 2)
+    #expect(s.events[0].name == "db.query.start")
+    #expect(s.events[1].name == "db.query.end" && s.events[1].attrs == [TraceAttr.int("rows", 3)])
+}
+
+@Test
+func traceNestedParentChildSpanTreeLinkage() {
+    let exp = InMemoryExporter.create()
+    let tracer = makeTracer(serviceName: "api", exporter: exp)
+
+    tracer.withSpan(name: "root") { rootSpan in
+        let rootCtx = rootSpan.context
+        tracer.withSpan(name: "child-a", parent: .some(rootCtx)) { childA in
+            tracer.withSpan(name: "grandchild", parent: .some(childA.context)) { _ in
+                #expect(tracer.activeSpanCount() == 3)
+            }
+        }
+    }
+
+    #expect(tracer.activeSpanCount() == 0)
+    #expect(exp.count() == 3)
+
+    guard let root = exp.findByName("root") else {
+        #expect(false)
+        return
+    }
+    guard let child = exp.findByName("child-a") else {
+        #expect(false)
+        return
+    }
+    guard let grand = exp.findByName("grandchild") else {
+        #expect(false)
+        return
+    }
+
+    #expect(root.parentSpanId == nil)
+    #expect(child.context.traceId == root.context.traceId)
+    #expect(child.parentSpanId == .some(root.context.spanId))
+    #expect(child.context.spanId != root.context.spanId)
+    #expect(grand.context.traceId == root.context.traceId)
+    #expect(grand.parentSpanId == .some(child.context.spanId))
+    #expect(exp.spansForTrace(root.context.traceId).count == 3)
+}
+
+@Test
+func traceConcurrentParLetChildrenShareSingleTraceId() {
+    let exp = InMemoryExporter.create()
+    let tracer = makeTracer(serviceName: "gateway", exporter: exp)
+
+    let total = tracer.withSpan(name: "handle-request") { parentSpan in
+        let parentCtx = parentSpan.context
+        par let left = runConcurrentChildSpan(tracer, name: "fetch-profile", parent: parentCtx, value: 10)
+        par let right = runConcurrentChildSpan(tracer, name: "fetch-balance", parent: parentCtx, value: 25)
+        parentSpan.setStatus(.ok)
+        return left + right
+    }
+
+    #expect(total == 70)
+    #expect(exp.count() == 3)
+
+    guard let root = exp.findByName("handle-request") else {
+        #expect(false)
+        return
+    }
+    guard let profile = exp.findByName("fetch-profile") else {
+        #expect(false)
+        return
+    }
+    guard let balance = exp.findByName("fetch-balance") else {
+        #expect(false)
+        return
+    }
+
+    #expect(profile.context.traceId == root.context.traceId)
+    #expect(balance.context.traceId == root.context.traceId)
+    #expect(profile.parentSpanId == .some(root.context.spanId))
+    #expect(balance.parentSpanId == .some(root.context.spanId))
+    #expect(profile.context.spanId != balance.context.spanId)
+    #expect(profile.kind == .client && balance.kind == .client)
+}
+
+@Test
+func traceConcurrentWithScopeUniqueIdsZeroLockContention() {
+    let exp = InMemoryExporter.create()
+    let tracer = makeTracer(serviceName: "batch", exporter: exp)
+
+    tracer.withSpan(name: "batch-root") { rootSpan in
+        let rootCtx = rootSpan.context
+        withScope { scope in
+            var i = 0
+            while i < 20 {
+                let idx = i
+                scope.spawn {
+                    tracer.withSpan(name: "item-\(idx)", parent: .some(rootCtx)) { s in
+                        s.addAttr(TraceAttr.int("idx", idx))
+                        tasks.yieldNow()
+                    }
+                }
+                i += 1
+            }
+        }
+    }
+
+    #expect(tracer.activeSpanCount() == 0)
+    #expect(exp.count() == 21)
+
+    guard let root = exp.findByName("batch-root") else {
+        #expect(false)
+        return
+    }
+    let all = exp.spansForTrace(root.context.traceId)
+    #expect(all.count == 21)
+
+    // Verify all 21 SpanIds are distinct and non-zero.
+    var seenHex = Set<String>.from([])
+    for span in all {
+        #expect(span.context.spanId.isValid())
+        seenHex = seenHex.inserting(span.context.spanId.toHex())
+    }
+    #expect(seenHex.count == 21)
+}
+
+@Test
+func traceWithFallibleSpanMarksOkOnSuccess() {
+    let exp = InMemoryExporter.create()
+    let tracer = makeTracer(serviceName: "payments", exporter: exp)
+
+    let res: Result<Int, DemoRpcError> = tracer.withFallibleSpan(name: "charge") { span in
+        span.addAttr(TraceAttr.int("amount", 500))
+        return .ok(500)
+    }
+
+    #expect(res == .ok(500))
+    guard let s = exp.findByName("charge") else {
+        #expect(false)
+        return
+    }
+    #expect(s.status == .ok)
+    #expect(s.attrs == [TraceAttr.int("amount", 500)])
+}
+
+@Test
+func traceWithFallibleSpanAutomaticallyMarksErrorOnErr() {
+    let exp = InMemoryExporter.create()
+    let tracer = makeTracer(serviceName: "payments", exporter: exp)
+
+    let res: Result<Int, DemoRpcError> = tracer.withFallibleSpan(
+        name: "call-bank",
+        kind: .client,
+        attrs: [TraceAttr.str("peer", "bank-a")]
+    ) { span in
+        span.addEvent("retrying")
+        return .err(.timeout(250))
+    }
+
+    #expect(res == .err(.timeout(250)))
+    #expect(tracer.activeSpanCount() == 0)
+    guard let s = exp.findByName("call-bank") else {
+        #expect(false)
+        return
+    }
+    #expect(s.status == .error("rpc timeout after 250ms"))
+    #expect(s.kind == .client)
+    #expect(s.events.count == 1)
+}
+
+@Test
+func traceRemoteW3cParentContextPropagation() {
+    let exp = InMemoryExporter.create()
+    let tracer = makeTracer(serviceName: "edge", exporter: exp)
+
+    let incoming = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    match SpanContext.parseTraceparent(incoming) {
+        case let .ok(remoteCtx) => {
+            let outgoingHeader = tracer.withSpan(
+                name: "ingress",
+                parent: .some(remoteCtx),
+                kind: .server,
+                attrs: []
+            ) { span in
+                span.context.toTraceparent()
+            }
+
+            match SpanContext.parseTraceparent(outgoingHeader) {
+                case let .ok(parsedOut) => {
+                    #expect(parsedOut.traceId == remoteCtx.traceId)
+                    #expect(parsedOut.spanId != remoteCtx.spanId)
+                    #expect(parsedOut.sampled)
+                }
+                case .err(_) => #expect(false)
+            }
+
+            guard let exported = exp.findByName("ingress") else {
+                #expect(false)
+                return
+            }
+            #expect(exported.parentSpanId == .some(remoteCtx.spanId))
+        }
+        case .err(_) => #expect(false)
+    }
+}

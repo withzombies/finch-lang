@@ -1,0 +1,107 @@
+// A session establishes protocol and authentication settings before the first
+// application command. Pipelines send commands together and read their replies in
+// order.
+
+/// Runs the connection handshake (`HELLO 3`, `AUTH`, `SELECT`) on a fresh stream.
+pub func redisHandshake(_ stream: RedisStream, options: RedisOptions) -> Result<Void, RedisError> {
+    let user = options.username ?? "default"
+    if options.protocolVersion >= 3 {
+        var hello = ["HELLO", "3"]
+        if let pass = options.password {
+            hello = hello.appending(contentsOf: ["AUTH", user, pass])
+        }
+        let reply = runCommand(stream, hello)?
+        let isMap = match reply {
+            case .map(_) => true
+            case _ => false
+        }
+        if !isMap {
+            return .err(.protocolError("HELLO 3 did not return a map"))
+        }
+    } else if let pass = options.password {
+        let args = if options.username == nil { ["AUTH", pass] } else { ["AUTH", user, pass] }
+        let reply = runCommand(stream, args)?
+        expectOkReply(reply, "AUTH")?
+    }
+    if options.database != 0 {
+        let reply = runCommand(stream, ["SELECT", "\(options.database)"])?
+        expectOkReply(reply, "SELECT")?
+    }
+    return .ok(())
+}
+
+// Private helpers
+
+func classifyServerError(_ message: String) -> RedisError {
+    if message.hasPrefix("WRONGPASS") || message.hasPrefix("NOAUTH") || message.contains("invalid password") {
+        return .auth(message)
+    }
+    return .server(message)
+}
+
+func readReply(_ stream: RedisStream) -> Result<RespValue, RedisError> {
+    while true {
+        let value = stream.readValue()?
+        let isPush = match value {
+            case .push(_) => true
+            case _ => false
+        }
+        if !isPush {
+            return .ok(value)
+        }
+    }
+    return .err(.closed)
+}
+
+func roundTrip(_ stream: RedisStream, _ args: [String]) -> Result<RespValue, RedisError> {
+    if args.isEmpty {
+        return .err(.protocolError("empty command"))
+    }
+    stream.writeAll(encodeCommand(args))?
+    return readReply(stream)
+}
+
+func checkReply(_ value: RespValue) -> Result<RespValue, RedisError> {
+    return match value {
+        case let .serverError(m) => .err(classifyServerError(m))
+        case _ => .ok(value)
+    }
+}
+
+func runCommand(_ stream: RedisStream, _ args: [String]) -> Result<RespValue, RedisError> {
+    let reply = roundTrip(stream, args)?
+    return checkReply(reply)
+}
+
+func expectOkReply(_ value: RespValue, _ what: String) -> Result<Void, RedisError> {
+    return match value {
+        case let .simpleString(s) => if s == "OK" {
+            .ok(())
+        } else {
+            .err(.typeMismatch(what + " replied " + s))
+        }
+        case _ => .err(.typeMismatch(what + " expected +OK, got " + value.description()))
+    }
+}
+
+func pipelineOn(_ stream: RedisStream, _ commands: [[String]]) -> Result<[RespValue], RedisError> {
+    var replies: [RespValue] = []
+    if commands.isEmpty {
+        return .ok(replies)
+    }
+    var payload: [UInt8] = []
+    for command in commands {
+        if command.isEmpty {
+            return .err(.protocolError("empty command in pipeline"))
+        }
+        payload = payload.appending(contentsOf: encodeCommand(command))
+    }
+    stream.writeAll(payload)?
+    var i = 0
+    while i < commands.count {
+        let reply = readReply(stream)?
+        replies = replies.appending(reply)
+        i += 1
+    }
+    return .ok(replies)
+}

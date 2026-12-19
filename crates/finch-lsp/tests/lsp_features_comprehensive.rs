@@ -3042,7 +3042,9 @@ fn standalone_toolchain_overlays_are_distinct_from_lookalike_projects() {
         .unwrap();
     let real = root.join("crypto/crypto.finch");
     let mut h = LspHarness::new(Some(path_to_file_uri(&root)));
-    let diagnostics = h.open(&path_to_file_uri(&real), overlay);
+    // Preserve the definitions used by other members of the same module.
+    let edited = format!("{}\n{overlay}", fs::read_to_string(&real).unwrap());
+    let diagnostics = h.open(&path_to_file_uri(&real), &edited);
     assert!(
         diagnostics.iter().all(|p| p.diagnostics.is_empty()),
         "real toolchain overlay should see its private declarations: {diagnostics:?}"
@@ -3066,6 +3068,45 @@ fn edited_toolchain_members_replace_their_embedded_trait_impls() {
         diagnostics.iter().all(|p| p.diagnostics.is_empty()),
         "an edited ByteReader must resolve once: {diagnostics:?}"
     );
+}
+
+#[test]
+fn split_stdlib_exports_supply_docs_and_navigable_definitions() {
+    let source = r#"import term
+func main() {
+    let line = LineBuilder.new()
+    line.append("hello")
+    print(line.build().truncated(to: 3).plain())
+    print(term.bold("yes"))
+}
+"#;
+    let (_dir, mut h, uri) = make_single_file_session(source);
+    for (call, phrase, filename) in [
+        ("truncated(to:", "grapheme boundary", "term.finch"),
+        ("bold(", "Renders", "layout.finch"),
+    ] {
+        let pos = find_pos(source, call);
+        let hover = h.hover(&uri, pos).unwrap();
+        assert!(
+            hover.contents.value.contains(phrase),
+            "{}",
+            hover.contents.value
+        );
+        let target = h.definition(&uri, pos).expect("Go to definition");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../stdlib/term")
+            .join(filename)
+            .canonicalize()
+            .unwrap();
+        assert_eq!(target.uri, path_to_file_uri(&path));
+        let text = fs::read_to_string(path).unwrap();
+        assert!(
+            text.lines()
+                .nth(target.range.start.line as usize)
+                .unwrap()
+                .contains(call.split('(').next().unwrap())
+        );
+    }
 }
 
 #[test]

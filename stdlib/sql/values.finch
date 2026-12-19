@@ -1,0 +1,112 @@
+// Represent parameters and result cells with `SqlValue`. Implement `ToSqlValue` to
+// bind a domain type.
+
+/// A dynamically typed SQL parameter or result cell.
+pub enum SqlValue: Equatable, Debug {
+    case nullValue
+    case bool(Bool)
+    case int(Int)
+    case float(Float64)
+    case text(String)
+    case blob([UInt8])
+}
+
+impl SqlValue {
+    /// Returns `true` for `.nullValue`.
+    pub func isNull() -> Bool {
+        match self {
+            case .nullValue => true
+            case _ => false
+        }
+    }
+
+    /// Returns a short type name used in diagnostics (`"NULL"`, `"Int"`, ...).
+    pub func typeName() -> String {
+        match self {
+            case .nullValue => "NULL"
+            case .bool(_) => "Bool"
+            case .int(_) => "Int"
+            case .float(_) => "Float64"
+            case .text(_) => "String"
+            case .blob(_) => "[UInt8]"
+        }
+    }
+}
+
+/// Converts a Swift-style native value into a `SqlValue` parameter.
+pub trait ToSqlValue {
+    /// Convert this value to a typed parameter for a bound SQL statement.
+    func toSqlValue() -> SqlValue
+}
+
+/// Converts any `ToSqlValue` into a `SqlValue` (handy for building parameter arrays).
+pub func sqlValue<V: ToSqlValue>(_ value: V) -> SqlValue {
+    value.toSqlValue()
+}
+
+impl Display for SqlValue {
+    func description() -> String {
+        match self {
+            case .nullValue => "NULL"
+            case let .bool(b) => if b { "true" } else { "false" }
+            case let .int(i) => "\(i)"
+            case let .float(f) => formatFloat64(f)
+            case let .text(s) => "'" + s.replacing("'", with: "''") + "'"
+            case let .blob(b) => "x'" + hexLower(b) + "'"
+        }
+    }
+}
+
+impl ToSqlValue for SqlValue {
+    func toSqlValue() -> SqlValue {
+        self
+    }
+}
+
+impl ToSqlValue for Int {
+    func toSqlValue() -> SqlValue {
+        .int(self)
+    }
+}
+
+impl ToSqlValue for Float64 {
+    func toSqlValue() -> SqlValue {
+        .float(self)
+    }
+}
+
+impl ToSqlValue for Bool {
+    func toSqlValue() -> SqlValue {
+        .bool(self)
+    }
+}
+
+impl ToSqlValue for String {
+    func toSqlValue() -> SqlValue {
+        .text(self)
+    }
+}
+
+impl ToSqlValue for [UInt8] {
+    func toSqlValue() -> SqlValue {
+        .blob(self)
+    }
+}
+
+impl ToSqlValue for Int? {
+    func toSqlValue() -> SqlValue {
+        match self {
+            case let .some(v) => .int(v)
+            case nil => .nullValue
+        }
+    }
+}
+
+impl ToSqlValue for String? {
+    func toSqlValue() -> SqlValue {
+        match self {
+            case let .some(v) => .text(v)
+            case nil => .nullValue
+        }
+    }
+}

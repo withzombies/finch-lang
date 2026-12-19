@@ -1,0 +1,139 @@
+// Configure responses in a test, run the same client code, then inspect the requests
+// the client sent.
+
+/// Canned outcome stored in `MockHttpTransport`.
+pub enum MockOutcome: Equatable, Debug {
+    /// Return `Response`.
+    case respond(Response)
+    /// Return decoded chunks in order. Empty chunks are skipped.
+    case chunks(ResponseHead, [[UInt8]])
+    /// Fail with `HttpError`.
+    case fail(HttpError)
+}
+
+/// Thread-safe (`Send`) `Mutex`-backed mock HTTP transport for 100% offline unit tests.
+pub class MockHttpTransport {
+    let routes: Mutex<[MockRoute]>
+    let recorded: Mutex<[Request]>
+    let defaultStatus: Int
+}
+
+impl MockHttpTransport {
+    /// Creates an empty `MockHttpTransport` returning `404` for unmatched requests.
+    pub static func create() -> MockHttpTransport {
+        let emptyRoutes: [MockRoute] = []
+        let emptyReqs: [Request] = []
+        return MockHttpTransport(routes: Mutex(emptyRoutes), recorded: Mutex(emptyReqs), defaultStatus: 404)
+    }
+
+    /// Registers a reusable route matching any `GET` request whose URL equals or ends with `pattern`.
+    pub func onGet(_ pattern: String, respond response: Response) {
+        self.on(.get, pattern, respond: response)
+    }
+
+    /// Deliver decoded chunks with pressure from the consumer's reads.
+    pub func onGet(_ pattern: String, head: ResponseHead, chunks: [[UInt8]]) {
+        let route = MockRoute(method: .some(.get), pattern: pattern, outcome: .chunks(head, chunks), oneShot: false)
+        _ = self.routes.update { list in list.appending(route) }
+    }
+
+    /// Registers a reusable route matching `method` and `pattern` (exact URL, path, or prefix).
+    pub func on(_ method: Method, _ pattern: String, respond response: Response) {
+        let route = MockRoute(method: .some(method), pattern: pattern, outcome: .respond(response), oneShot: false)
+        let _ = self.routes.update { list in list.appending(route) }
+    }
+
+    /// Registers a reusable route matching any method for `pattern`.
+    pub func onAny(_ pattern: String, outcome: MockOutcome) {
+        let route = MockRoute(method: nil, pattern: pattern, outcome: outcome, oneShot: false)
+        let _ = self.routes.update { list in list.appending(route) }
+    }
+
+    /// Enqueues a one-shot response or error consumed on the next matching request (ideal for retry tests).
+    pub func enqueue(_ method: Method, _ pattern: String, outcome: MockOutcome) {
+        let route = MockRoute(method: .some(method), pattern: pattern, outcome: outcome, oneShot: true)
+        let _ = self.routes.update { list in list.appending(route) }
+    }
+
+    /// Returns every `Request` received by this mock in arrival order.
+    pub func recordedRequests() -> [Request] {
+        self.recorded.read()
+    }
+
+    /// Returns the total number of requests received so far.
+    pub func requestCount() -> Int {
+        self.recorded.read().count
+    }
+}
+
+impl HttpTransport for MockHttpTransport {
+    func send(_ request: Request) -> Result<Response, HttpError> {
+        match self.nextOutcome(request) {
+            case let .respond(resp) => .ok(resp)
+            case let .fail(err) => .err(err)
+            case let .chunks(head, chunks) => .ok(bufferMock(head, chunks))
+        }
+    }
+}
+
+// Private helpers
+
+struct MockRoute: Equatable, Debug {
+    let method: Method?
+    let pattern: String
+    let outcome: MockOutcome
+    let oneShot: Bool
+}
+
+func httpMockMatches(_ route: MockRoute, _ request: Request) -> Bool {
+    match route.method {
+        case let .some(m) => {
+            if m != request.method {
+                return false
+            }
+        }
+        case nil => {}
+    }
+    if route.pattern == "*" || route.pattern == request.url {
+        return true
+    }
+    match Url.parse(request.url) {
+        case let .ok(u) => {
+            if u.path == route.pattern || u.requestTarget() == route.pattern {
+                return true
+            }
+        }
+        case .err(_) => {}
+    }
+    return false
+}
+
+impl MockHttpTransport {
+    func nextOutcome(_ request: Request) -> MockOutcome {
+        let _ = self.recorded.update { list in list.appending(request) }
+        let matched: MockOutcome? = self.routes.withLock { list in
+            var idx = 0
+            while idx < list.count {
+                let r = list[idx]
+                if httpMockMatches(r, request) {
+                    if r.oneShot {
+                        let before = list.slice(0..<idx)
+                        let after = list.slice((idx + 1)..<list.count)
+                        return (before.appending(contentsOf: after), .some(r.outcome))
+                    }
+                    return (list, .some(r.outcome))
+                }
+                idx += 1
+            }
+            let none: MockOutcome? = nil
+            return (list, none)
+        }
+        return matched ?? .respond(Response.text(self.defaultStatus, "no mock route for \(request.method.asString()) \(request.url)"))
+    }
+}
+
+func bufferMock(_ head: ResponseHead, _ chunks: [[UInt8]]) -> Response {
+    var buffer: [UInt8] = []
+    for chunk in chunks { buffer = buffer.appending(contentsOf: chunk) }
+    return Response(status: head.status, version: head.version, headers: head.headers, body: buffer)
+}

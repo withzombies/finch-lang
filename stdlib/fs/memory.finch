@@ -1,0 +1,262 @@
+// Copies of a `MemFs` handle see the same tree. Each operation in
+// memory_operations.finch reads or replaces nodes while holding the file system's
+// lock.
+
+/// Thread-safe (`Mutex`-backed) virtual in-memory `FileSystem` implementation.
+///
+/// Allows any Finch service or algorithm generic over `<F: FileSystem>` to run
+/// deterministically and 100% in memory during unit tests without touching disk.
+pub class MemFs {
+    let state: Mutex<MemFsState>
+}
+
+impl MemFs {
+    /// Creates an empty in-memory filesystem containing only the root directory `"/"`.
+    pub static func empty() -> MemFs {
+        let initial: Map<String, MemNode> = ["/": MemNode.dir(493, 1)]
+        return MemFs(state: Mutex(MemFsState(nodes: initial, clock: 1)))
+    }
+
+    /// Creates an in-memory filesystem pre-populated with `(path, utf8Content)` pairs,
+    /// automatically creating any needed parent directories.
+    pub static func withFiles(_ files: [(String, String)]) -> Result<MemFs, FsError> {
+        let mfs = MemFs.empty()
+        for pair in files {
+            let norm = memNormalizePath(pair.0)?
+            let parent = memParentPath(norm)
+            if parent != "/" {
+                mfs.createDirAll(parent)?
+            }
+            mfs.writeString(norm, pair.1)?
+        }
+        return .ok(mfs)
+    }
+
+    /// Sets POSIX permission bits (`mode & 0o7777`) on an existing in-memory entry.
+    pub func setPermissions(_ path: String, mode: Int) -> Result<Void, FsError> {
+        let norm = memNormalizePath(path)?
+        if mode < 0 {
+            return .err(.invalidInput("negative permissions mode"))
+        }
+        let masked = mode & 4095
+        return self.state.withLock { st in
+            var nextSt = st
+            var res: Result<Void, FsError> = .ok(())
+            match st.nodes[norm] {
+                case .none => {
+                    res = .err(.notFound(norm))
+                }
+                case let .some(.file(data, _, _)) => {
+                    let nextClock = st.clock + 1
+                    let updated = st.nodes.inserting(.file(data, masked, nextClock), forKey: norm)
+                    nextSt = MemFsState(nodes: updated, clock: nextClock)
+                }
+                case let .some(.dir(_, born)) => {
+                    let nextClock = st.clock + 1
+                    let updated = st.nodes.inserting(.dir(masked, born), forKey: norm)
+                    nextSt = MemFsState(nodes: updated, clock: nextClock)
+                }
+            }
+            return (nextSt, res)
+        }
+    }
+
+    func memRename(from: String, to: String, exclusive: Bool) -> Result<Void, FsError> {
+        let src = memNormalizePath(from)?
+        let dst = memNormalizePath(to)?
+        if src == "/" || dst == "/" {
+            return .err(.permissionDenied("cannot rename root directory"))
+        }
+        return self.state.withLock { st in
+            guard let srcNode = st.nodes[src] else {
+                return (st, .err(.notFound(src)))
+            }
+            if exclusive && st.nodes[dst].isSome { return (st, .err(.alreadyExists(dst))) }
+            if src == dst {
+                return (st, .ok(()))
+            }
+            match memCheckAncestorsAreDirs(st.nodes, dst) {
+                case let .err(e) => { return (st, .err(e)) }
+                case .ok(_) => {}
+            }
+            match srcNode {
+                case .file(_, _, _) => {
+                    match st.nodes[dst] {
+                        case .some(.dir(_, _)) => { return (st, .err(.isDirectory(dst))) }
+                        case _ => {}
+                    }
+                    let updated = st.nodes.removing(src).inserting(srcNode, forKey: dst)
+                    return (MemFsState(nodes: updated, clock: st.clock + 1), .ok(()))
+                }
+                case .dir(_, _) => {
+                    let srcPrefix = src + "/"
+                    if dst.hasPrefix(srcPrefix) {
+                        return (st, .err(.invalidInput("cannot move directory into itself")))
+                    }
+                    match st.nodes[dst] {
+                        case .some(.file(_, _, _)) => { return (st, .err(.notDirectory(dst))) }
+                        case .some(.dir(_, _)) => {
+                            let dstPrefix = dst + "/"
+                            for k in st.nodes.keys() {
+                                if k.hasPrefix(dstPrefix) {
+                                    return (st, .err(.io("target directory not empty: \(dst)")))
+                                }
+                            }
+                        }
+                        case .none => {}
+                    }
+                    var updated = st.nodes.removing(src).inserting(srcNode, forKey: dst)
+                    let srcPrefixBytes = srcPrefix.utf8.count
+                    for k in st.nodes.keys() {
+                        if k.hasPrefix(srcPrefix) {
+                            if let node = st.nodes[k] {
+                                let suffix = k.slice(utf8: srcPrefixBytes..<k.utf8.count) ?? ""
+                                let newKey = dst + "/" + suffix
+                                updated = updated.removing(k).inserting(node, forKey: newKey)
+                            }
+                        }
+                    }
+                    return (MemFsState(nodes: updated, clock: st.clock + 1), .ok(()))
+                }
+            }
+        }
+    }
+}
+
+// Private helpers
+
+enum MemNode {
+    case file([UInt8], Int, Int)
+    case dir(Int, Int)
+}
+
+struct MemFsState {
+    let nodes: Map<String, MemNode>
+    let clock: Int
+}
+
+func pathHasNul(_ path: String) -> Bool {
+    for b in path.utf8.toArray() {
+        if Int(b) == 0 {
+            return true
+        }
+    }
+    return false
+}
+
+func memNormalizePath(_ value: String) -> Result<String, FsError> {
+    if value.isEmpty {
+        return .err(.invalidInput("path must not be empty"))
+    }
+    if pathHasNul(value) {
+        return .err(.invalidInput("path contains NUL byte"))
+    }
+    return .ok(path.normalize(path.join("/", value)))
+}
+
+func memParentPath(_ normalized: String) -> String {
+    path.parse(normalized).dir
+}
+
+func memAncestorPrefixes(_ normalized: String) -> [String] {
+    if normalized == "/" {
+        return ["/"]
+    }
+    let parts = normalized.split(separator: "/")
+    var out: [String] = ["/"]
+    var cur = ""
+    for part in parts {
+        if part.isEmpty {
+            continue
+        }
+        cur = cur + "/" + part
+        out = out.appending(cur)
+    }
+    return out
+}
+
+func memCheckAncestorsAreDirs(_ nodes: Map<String, MemNode>, _ normalized: String) -> Result<Void, FsError> {
+    let prefixes = memAncestorPrefixes(normalized)
+    var i = 0
+    // Check all strict ancestors (excluding `normalized` itself).
+    while i + 1 < prefixes.count {
+        let anc = prefixes[i]
+        match nodes[anc] {
+            case .none => { return .err(.notFound(anc)) }
+            case .some(.file(_, _, _)) => { return .err(.notDirectory(anc)) }
+            case .some(.dir(_, _)) => {}
+        }
+        i += 1
+    }
+    return .ok(())
+}
+
+func stringLessThan(_ a: String, _ b: String) -> Bool {
+    let ab = a.utf8.toArray()
+    let bb = b.utf8.toArray()
+    var i = 0
+    while i < ab.count && i < bb.count {
+        let av = Int(ab[i])
+        let bv = Int(bb[i])
+        if av != bv {
+            return av < bv
+        }
+        i += 1
+    }
+    return ab.count < bb.count
+}
+
+func sortDirEntries(_ entries: [DirEntry]) -> [DirEntry] {
+    var out: [DirEntry] = []
+    for entry in entries {
+        var inserted = false
+        var next: [DirEntry] = []
+        for existing in out {
+            if !inserted && stringLessThan(entry.name, existing.name) {
+                next = next.appending(entry)
+                inserted = true
+            }
+            next = next.appending(existing)
+        }
+        if !inserted {
+            next = next.appending(entry)
+        }
+        out = next
+    }
+    return out
+}
+
+func sortStrings(_ items: [String]) -> [String] {
+    var out: [String] = []
+    for item in items {
+        var inserted = false
+        var next: [String] = []
+        for existing in out {
+            if !inserted && stringLessThan(item, existing) {
+                next = next.appending(item)
+                inserted = true
+            }
+            next = next.appending(existing)
+        }
+        if !inserted {
+            next = next.appending(item)
+        }
+        out = next
+    }
+    return out
+}
+
+func concatBytes(_ a: [UInt8], _ b: [UInt8]) -> [UInt8] {
+    var out = a
+    for byte in b {
+        out = out.appending(byte)
+    }
+    return out
+}
+
+func memNodeKind(_ node: MemNode) -> EntryKind {
+    match node {
+        case .file(_, _, _) => .file
+        case .dir(_, _) => .directory
+    }
+}

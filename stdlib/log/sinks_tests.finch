@@ -1,0 +1,306 @@
+// Fanout, filtering, redaction and shared loggers.
+
+@Test
+func logLevelFilterSinkDropsBelowThreshold() {
+    let mem = MemorySink.create()
+    let filtered = LevelFilterSink(inner: mem, minLevel: .error)
+    let logger = makeLogger(sink: filtered, target: "db", minLevel: .trace)
+
+    logger.trace("trace")
+    logger.info("connected")
+    logger.warn("pool tight")
+    logger.error("connection refused")
+
+    let recs = mem.records()
+    #expect(recs.count == 1)
+    #expect(recs[0].level == .error)
+    #expect(recs[0].message == "connection refused")
+}
+
+@Test
+func logFanoutSinkTeesRecordsToBothSinks() {
+    let allSink = MemorySink.create()
+    let errSink = MemorySink.create()
+    let errFilter = LevelFilterSink(inner: errSink, minLevel: .error)
+    let fanout = FanoutSink(first: allSink, second: errFilter)
+    let logger = makeLogger(sink: fanout, target: "worker", minLevel: .debug)
+
+    logger.debug("tick")
+    logger.info("started")
+    logger.error("boom")
+
+    #expect(allSink.count() == 3)
+    #expect(errSink.count() == 1)
+    #expect(errSink.records()[0].message == "boom")
+}
+
+@Test
+func logRedactingSinkDefaultKeysCaseInsensitive() {
+    let mem = MemorySink.create()
+    let redacting = makeRedactingSink(mem)
+    let logger = makeLogger(sink: redacting, target: "auth", minLevel: .info)
+
+    logger.info(
+        "login",
+        attrs: [
+            Attr.str("user", "ada"),
+            Attr.str("password", "hunter2"),
+            Attr.str("Authorization", "Bearer xyz"),
+            Attr.str("TOKEN", "tok_123"),
+            Attr.str("secret", "top"),
+            Attr.int("status", 200),
+        ]
+    )
+
+    let recs = mem.records()
+    #expect(recs.count == 1)
+    let attrs = recs[0].attrs
+    #expect(attrs[0] == Attr.str("user", "ada"))
+    #expect(attrs[1] == Attr.str("password", "[REDACTED]"))
+    #expect(attrs[2] == Attr.str("Authorization", "[REDACTED]"))
+    #expect(attrs[3] == Attr.str("TOKEN", "[REDACTED]"))
+    #expect(attrs[4] == Attr.str("secret", "[REDACTED]"))
+    #expect(attrs[5] == Attr.int("status", 200))
+}
+
+@Test
+func logRedactingSinkCustomKeysAndInheritedAttrs() {
+    let mem = MemorySink.create()
+    let redacting = makeRedactingSink(mem, keys: ["ssn", "card_number"])
+    let logger0 = makeLogger(sink: redacting, target: "kyc", minLevel: .info)
+    let logger: Logger<RedactingSink<MemorySink>> = logger0.withAttr(Attr.str("SSN", "123-45-6789"))
+
+    logger.info("verify", attrs: [Attr.str("card_number", "4111"), Attr.str("password", "kept")])
+
+    let attrs = mem.records()[0].attrs
+    #expect(attrs[0] == Attr.str("SSN", "[REDACTED]"))
+    #expect(attrs[1] == Attr.str("card_number", "[REDACTED]"))
+    #expect(attrs[2] == Attr.str("password", "kept"))
+}
+
+@Test
+func logComposedPipelineRedactingFanoutAndFilter() {
+    let audit = MemorySink.create()
+    let alerts = MemorySink.create()
+    let pipeline = makeRedactingSink(
+        FanoutSink(first: audit, second: LevelFilterSink(inner: alerts, minLevel: .warn))
+    )
+    let logger = makeLogger(sink: pipeline, target: "gateway", minLevel: .info)
+
+    logger.info("req", attrs: [Attr.str("token", "secret-1")])
+    logger.warn("retry", attrs: [Attr.str("token", "secret-2")])
+
+    #expect(audit.count() == 2)
+    #expect(alerts.count() == 1)
+    #expect(audit.records()[0].attrs[0] == Attr.str("token", "[REDACTED]"))
+    #expect(alerts.records()[0].attrs[0] == Attr.str("token", "[REDACTED]"))
+}
+
+func logTestBranch(_ base: Logger<MemorySink>, _ branch: String) -> Int {
+    let child: Logger<MemorySink> = base.withAttr(Attr.str("branch", branch))
+    child.info("\(branch)-1")
+    child.info("\(branch)-2")
+    return 2
+}
+
+@Test
+func logConcurrentParLetSharingMemorySink() {
+    let sink = MemorySink.create()
+    let base = makeLogger(sink: sink, target: "par", minLevel: .info)
+
+    par let left = logTestBranch(base, "left")
+    par let right = logTestBranch(base, "right")
+
+    #expect(left + right == 4)
+    #expect(sink.count() == 4)
+    #expect(sink.containsMessage("left-1"))
+    #expect(sink.containsMessage("left-2"))
+    #expect(sink.containsMessage("right-1"))
+    #expect(sink.containsMessage("right-2"))
+}
+
+@Test
+func logConcurrentWithScopeMultiGreenThreadStress() {
+    let sink = MemorySink.create()
+    let logger = makeLogger(sink: sink, target: "pool", minLevel: .info)
+
+    withScope { scope in
+        var t = 0
+        while t < 16 {
+            let workerId = t
+            scope.spawn {
+                let childLogger: Logger<MemorySink> = logger.withAttr(Attr.int("worker", workerId))
+                var i = 0
+                while i < 5 {
+                    childLogger.info("job", attrs: [Attr.int("iter", i)])
+                    tasks.yieldNow()
+                    i += 1
+                }
+            }
+            t += 1
+        }
+    }
+
+    let recs = sink.records()
+    #expect(recs.count == 80)
+
+    // Every emitted record must receive a unique monotonic sequence number in 1...80.
+    var seqSet = Set<Int>.from([])
+    for r in recs {
+        #expect(r.sequence >= 1 && r.sequence <= 80)
+        #expect(r.elapsedMicros >= 0)
+        seqSet = seqSet.inserting(r.sequence)
+    }
+    #expect(seqSet.count == 80)
+}
+
+@Test
+func logScopedOperationTracksActiveCountWithOnExit() {
+    let sink = MemorySink.create()
+    let logger = makeLogger(sink: sink, target: "jobs", minLevel: .info)
+
+    #expect(logger.activeOperationCount() == 0)
+    let answer = logger.withLoggedOperation("compute") {
+        #expect(logger.activeOperationCount() == 1)
+        return 42
+    }
+    #expect(answer == 42)
+    #expect(logger.activeOperationCount() == 0)
+    #expect(sink.count() == 2)
+    #expect(sink.records()[0].message == "op.start")
+    #expect(sink.records()[1].message == "op.finish")
+}
+
+@Test
+func logSequenceMonotonicityAndDurationConversion() {
+    let sink = MemorySink.create()
+    let logger = makeLogger(sink: sink, target: "clock", minLevel: .info)
+
+    logger.info("first")
+    logger.info("second")
+    logger.info("third")
+
+    let recs = sink.records()
+    #expect(recs[0].sequence == 1)
+    #expect(recs[1].sequence == 2)
+    #expect(recs[2].sequence == 3)
+    #expect(recs[0].elapsedMicros <= recs[1].elapsedMicros)
+    #expect(recs[1].elapsedMicros <= recs[2].elapsedMicros)
+    #expect(recs[2].elapsedMillis() >= 0)
+}
+
+@Test
+func logConsoleSinkConstructionWithTextAndJsonFormatters() {
+    let textSink = textConsoleSink()
+    let jsonSink = jsonConsoleSink()
+    #expect(textSink.formatter == TextFormatter.compact())
+    #expect(jsonSink.formatter == JsonLogFormatter.compact())
+
+    // Verify both formatters produce valid lines without requiring stdout assertions.
+    let rec = LogRecord(
+        level: .info,
+        target: "cli",
+        message: "ready",
+        attrs: [Attr.bool("ok", true)],
+        sequence: 1,
+        elapsedMicros: 10
+    )
+    #expect(textSink.formatter.format(rec) == "INFO [cli] ready ok=true")
+    #expect(
+        jsonSink.formatter.format(rec)
+            == "{\"level\":\"INFO\",\"target\":\"cli\",\"msg\":\"ready\",\"attrs\":{\"ok\":true}}"
+    )
+}
+
+@Test
+func logFreeFunctionBuildersChainingWithoutTypeAnnotations() {
+    let sink = MemorySink.create()
+    let base = makeLogger(sink: sink, target: "root", minLevel: .info)
+    let child = loggerWithMinLevel(
+        loggerWithAttrs(loggerWithTarget(base, "root.sub"), [Attr.str("env", "test")]),
+        .debug
+    )
+    child.debug("hello", attrs: [Attr.int("n", 1)])
+    base.debug("filtered")
+
+    let recs = sink.records()
+    #expect(recs.count == 1)
+    #expect(recs[0].target == "root.sub")
+    #expect(recs[0].attrs == [Attr.str("env", "test"), Attr.int("n", 1)])
+}
+
+@Test
+func logInstantClampingAndElapsedCalculations() {
+    let clamped = Instant.fromMicros(-50)
+    #expect(clamped.micros == 0)
+    let t1 = Instant.fromMicros(1000)
+    let t2 = Instant.fromMicros(3500)
+    #expect(t2.elapsedMicros(since: t1) == 2500)
+    #expect(t1.elapsedMicros(since: t2) == 0)
+    #expect(t2.elapsedMillis(since: t1) == 2)
+}
+
+@Test
+func logErgonomicTypealiasesFactoriesAndWithAttrs() {
+    let t1: TextLogger = consoleLogger(target: "app")
+    #expect(t1.target == "app" && t1.minLevel == .info)
+    let t2: TextLogger = consoleLogger(target: "app.dbg", minLevel: .debug)
+    #expect(t2.minLevel == .debug)
+
+    let j1: JsonLogger = jsonLogger(target: "svc")
+    #expect(j1.target == "svc" && j1.minLevel == .info)
+    let j2: JsonLogger = jsonLogger(target: "svc.err", minLevel: .error)
+    #expect(j2.minLevel == .error)
+
+    let memPair = memoryLogger(target: "mem")
+    let memLog: MemoryLogger = memPair.0
+    let memSink = memPair.1
+    memLog.debug("dropped")
+    memLog.info("kept")
+    #expect(memSink.count() == 1)
+
+    let dbgPair = memoryLogger(target: "mem.dbg", minLevel: .debug)
+    let c1: MemoryLogger = dbgPair.0.withTarget("mem.child")
+    let c2: MemoryLogger = c1.withAttrs([Attr.str("a", "1"), Attr.int("b", 2)])
+    let c3: MemoryLogger = c2.withAttr(Attr.bool("c", true))
+    let child: MemoryLogger = c3.withMinLevel(.trace)
+    child.trace("hi")
+    #expect(dbgPair.1.count() == 1)
+    let rec = dbgPair.1.records()[0]
+    #expect(rec.target == "mem.child")
+    #expect(rec.attrs == [Attr.str("a", "1"), Attr.int("b", 2), Attr.bool("c", true)])
+
+    let auditedPair = auditedLogger(formatter: TextFormatter.compact(), target: "audit", minLevel: .info)
+    let audited: AuditedConsoleLogger<TextFormatter> = auditedPair.0
+    let auditSink = auditedPair.1
+    audited.info("login", attrs: [Attr.str("user", "ada"), Attr.str("token", "secret")])
+    #expect(auditSink.count() == 1)
+    #expect(auditSink.records()[0].attrs == [Attr.str("user", "ada"), Attr.str("token", "[REDACTED]")])
+}
+
+@Test
+func logTaskAttributesFollowTheWorkerAndRestoreAfterExit() {
+    let (base, sink) = memoryLogger(target: "context")
+    let key = tasks.Scoped<[Attr]>(default: [])
+    let logger = base.withContext(key)
+    let traceID = Attr.str("trace_id", "request-7")
+    key.withValue([traceID]) {
+        par let emitted = logger.info("inside")
+        let _ = emitted
+    }
+    logger.info("outside")
+    let records = sink.records()
+    #expect(records.count == 2)
+    #expect(records[0].attrs == [traceID])
+    #expect(records[1].attrs.isEmpty)
+}
+
+@Test
+func finiteLargeFieldsStayNumericInTextAndJson() {
+    #expect(formatFloat64(1000000000000.0) == "1000000000000.0")
+    #expect(formatFloat64Json(-1000000000000.125) == "-1000000000000.125")
+    #expect(formatFloat64Json(0.00000125) == "0.000001")
+    #expect(formatFloat64Json(-0.0000001) == "0.0")
+    #expect(formatFloat64Json(0.0 / 0.0) == "null")
+    #expect(formatFloat64Json(1.0 / 0.0) == "null")
+}

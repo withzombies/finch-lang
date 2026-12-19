@@ -1,0 +1,383 @@
+// Check result cardinality, transactions and record decoding with deterministic
+// replies.
+
+struct TestAccount: Equatable, Debug {
+    let id: Int
+    let owner: String
+    let balance: Int
+}
+
+func decodeTestAccount(_ row: SqlRow) -> Result<TestAccount, SqlError> {
+    let id = row.int("id")?
+    let owner = row.text("owner")?
+    let balance = row.int("balance")?
+    return .ok(TestAccount(id: id, owner: owner, balance: balance))
+}
+
+struct TestAccountRepo<DB: SqlExecutor> {
+    let db: DB
+}
+
+impl<DB: SqlExecutor> TestAccountRepo<DB> {
+    func find(_ id: Int) -> Result<TestAccount?, SqlError> {
+        queryOptional(self.db, "SELECT id, owner, balance FROM accounts WHERE id = $1", params: [.int(id)], decodeRow: decodeTestAccount)
+    }
+
+    func transfer(from: Int, to: Int, amount: Int) -> Result<Int, SqlError> {
+        withTransaction(self.db, body: { tx in
+            let debit = tx.execute("UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1", params: [.int(amount), .int(from)])?
+            if debit.rowsAffected != 1 {
+                return .err(.constraint("insufficient funds"))
+            }
+            let _ = tx.execute("UPDATE accounts SET balance = balance + $1 WHERE id = $2", params: [.int(amount), .int(to)])?
+            return .ok(amount)
+        })
+    }
+}
+
+@Test
+func sqlValueConversionsAndDisplay() {
+    #expect(sqlValue(42) == .int(42))
+    #expect(sqlValue(2.5) == .float(2.5))
+    #expect(sqlValue(true) == .bool(true))
+    #expect(sqlValue("hi") == .text("hi"))
+    let blob: [UInt8] = [0xDE, 0xAD]
+    #expect(sqlValue(blob) == .blob([0xDE, 0xAD]))
+    let noInt: Int? = nil
+    let someText: String? = .some("x")
+    #expect(noInt.toSqlValue() == .nullValue)
+    #expect(someText.toSqlValue() == .text("x"))
+    #expect(SqlValue.nullValue.isNull())
+    #expect(SqlValue.int(1).typeName() == "Int")
+    #expect(SqlValue.text("it's").description() == "'it''s'")
+    #expect(SqlValue.blob([0xDE, 0xAD]).description() == "x'dead'")
+    #expect(SqlValue.float(1.5).description() == "1.5")
+    #expect(SqlValue.bool(false).description() == "false")
+}
+
+@Test
+func sqlErrorDisplayAndBrokenClassification() {
+    #expect(SqlError.typeMismatch("age", "Int").description() == "column 'age' is not convertible to Int")
+    #expect(SqlError.unexpectedRowCount(3).description() == "expected exactly one row, got 3")
+    #expect(isConnectionBroken(.connection("reset")))
+    #expect(isConnectionBroken(.protocolError("bad tag")))
+    #expect(isConnectionBroken(.closed))
+    #expect(!isConnectionBroken(.constraint("dup")))
+    #expect(sqlErrorFromIO(.closed) == .connection("connection closed by peer"))
+}
+
+@Test
+func sqlRewriteQuestionMarksForEachDialect() {
+    let q = "SELECT * FROM t WHERE a = ? AND b = ?"
+    #expect(rewritePlaceholders(q, to: .postgres) == .ok(("SELECT * FROM t WHERE a = $1 AND b = $2", [0, 1])))
+    #expect(rewritePlaceholders(q, to: .mysql) == .ok(("SELECT * FROM t WHERE a = ? AND b = ?", [0, 1])))
+    #expect(rewritePlaceholders(q, to: .sqlite) == .ok(("SELECT * FROM t WHERE a = ?1 AND b = ?2", [0, 1])))
+}
+
+@Test
+func sqlRewriteDollarPlaceholdersWithRepeats() {
+    let q = "UPDATE t SET x = $2 WHERE id = $1 OR parent = $2"
+    #expect(rewritePlaceholders(q, to: .postgres) == .ok((q, [0, 1])))
+    #expect(rewritePlaceholders(q, to: .mysql) == .ok(("UPDATE t SET x = ? WHERE id = ? OR parent = ?", [1, 0, 1])))
+    #expect(rewritePlaceholders(q, to: .sqlite) == .ok(("UPDATE t SET x = ?2 WHERE id = ?1 OR parent = ?2", [0, 1])))
+    let bound = bindPlaceholders(q, params: [.int(7), .text("p")], for: .mysql)
+    #expect(bound == .ok(("UPDATE t SET x = ? WHERE id = ? OR parent = ?", [.text("p"), .int(7), .text("p")])))
+    #expect(bindPlaceholders(q, params: [.int(7)], for: .mysql).isErr)
+    #expect(placeholderCount("SELECT $1, $3", for: .postgres) == .ok(3))
+}
+
+@Test
+func sqlRewriteSkipsQuotesAndComments() {
+    let q = "SELECT '?', \"$1\", `a?b`, 'it''s $2' -- trailing ? $9\nFROM t /* ? $3 */ WHERE x = $1"
+    let expectedMy = "SELECT '?', \"$1\", `a?b`, 'it''s $2' -- trailing ? $9\nFROM t /* ? $3 */ WHERE x = ?"
+    #expect(rewritePlaceholders(q, to: .mysql) == .ok((expectedMy, [0])))
+    let q2 = "SELECT '$1' AS lit, ? AS v"
+    #expect(rewritePlaceholders(q2, to: .postgres) == .ok(("SELECT '$1' AS lit, $1 AS v", [0])))
+    #expect(rewritePlaceholders("SELECT price::numeric, $$ FROM t", to: .postgres) == .ok(("SELECT price::numeric, $$ FROM t", [])))
+}
+
+@Test
+func sqlRewriteRejectsMalformedPlaceholders() {
+    let mixed = rewritePlaceholders("SELECT $1, ?", to: .postgres)
+    #expect(mixed.isErr)
+    let zero = rewritePlaceholders("SELECT $0", to: .mysql)
+    #expect(zero.isErr)
+    let unterminated = rewritePlaceholders("SELECT 'oops", to: .sqlite)
+    #expect(unterminated.isErr)
+    let comment = rewritePlaceholders("SELECT 1 /* open", to: .sqlite)
+    #expect(comment.isErr)
+    let numbered = rewritePlaceholders("SELECT ?1", to: .postgres)
+    #expect(numbered.isErr)
+    let isSyntax = match mixed {
+        case .err(.syntax(_)) => true
+        case _ => false
+    }
+    #expect(isSyntax)
+}
+
+@Test
+func sqlDialectHelpers() {
+    #expect(SqlDialect.postgres.placeholder(3) == "$3")
+    #expect(SqlDialect.mysql.placeholder(3) == "?")
+    #expect(SqlDialect.sqlite.placeholder(3) == "?3")
+    #expect(SqlDialect.mysql.quoteIdentifier("we`ird") == "`we``ird`")
+    #expect(SqlDialect.postgres.quoteIdentifier("Order \"x\"") == "\"Order \"\"x\"\"\"")
+    #expect(SqlDialect.mysql.beginStatement() == "START TRANSACTION")
+    #expect(SqlDialect.sqlite.description() == "sqlite")
+}
+
+@Test
+func sqlRowTypedGettersByNameAndIndex() {
+    let row = SqlRow(
+        columns: ["id", "Name", "score", "active", "avatar", "note", "flag"],
+        values: [.int(7), .text("Ada"), .float(9.5), .bool(true), .blob([1, 2]), .nullValue, .int(0)]
+    )
+    #expect(row.int("id") == .ok(7))
+    #expect(row.intAt(0) == .ok(7))
+    #expect(row.text("name") == .ok("Ada"))
+    #expect(row.float("score") == .ok(9.5))
+    #expect(row.floatAt(0) == .ok(7.0))
+    #expect(row.bool("active") == .ok(true))
+    #expect(row.bool("flag") == .ok(false))
+    #expect(row.blob("avatar") == .ok([1, 2]))
+    #expect(row.blobAt(1) == .ok("Ada".utf8.toArray()))
+    #expect(row.isNull("note") == .ok(true))
+    #expect(row.isNullAt(0) == .ok(false))
+    #expect(row.optionalText("note") == .ok(nil))
+    #expect(row.optionalInt("id") == .ok(.some(7)))
+    #expect(row.optionalFloatAt(5) == .ok(nil))
+    #expect(row.optionalBool("active") == .ok(.some(true)))
+    #expect(row.optionalBlobAt(5) == .ok(nil))
+    #expect(row.text("id") == .err(.typeMismatch("id", "String")))
+    #expect(row.int("missing") == .err(.columnNotFound("missing")))
+    #expect(row.getAt(99) == .err(.columnNotFound("#99")))
+    #expect(row.count() == 7)
+}
+
+@Test
+func sqlQueryResultHelpers() {
+    let r = QueryResult.fromRows(columns: ["a", "b"], rows: [[.int(1), .text("x")], [.int(2), .text("y")]])
+    #expect(r.count() == 2)
+    #expect(!r.isEmpty())
+    #expect(r.columnNames() == ["a", "b"])
+    #expect(r.columns[1] == SqlColumn(name: "b", index: 1))
+    match r.first() {
+        case let .some(row) => #expect(row.text("b") == .ok("x"))
+        case nil => #expect(false)
+    }
+    #expect(QueryResult.empty().isEmpty())
+    #expect(QueryResult.empty().first().isNone)
+}
+
+@Test
+func sqlMockDbScriptsRepliesAndRecordsHistory() {
+    let db = MockSqlDb.create()
+    db.expectQuery("FROM accounts", columns: ["id", "owner", "balance"], rows: [[.int(1), .text("ada"), .int(100)]])
+    db.expectExec("INSERT", rowsAffected: 1, lastInsertId: .some(5))
+    db.expectError("DELETE", error: .constraint("fk"))
+    let found = queryOne(db, "SELECT id, owner, balance FROM accounts WHERE id = $1", params: [.int(1)], decodeRow: decodeTestAccount)
+    #expect(found == .ok(TestAccount(id: 1, owner: "ada", balance: 100)))
+    let ins = exec(db, "INSERT INTO accounts VALUES ($1)", params: [.text("bob")])
+    #expect(ins == .ok(ExecOutcome(rowsAffected: 1, lastInsertId: .some(5))))
+    #expect(exec(db, "DELETE FROM accounts") == .err(.constraint("fk")))
+    #expect(exec(db, "DROP TABLE x").isErr)
+    #expect(db.pendingExpectations() == 0)
+    #expect(db.calls().count == 4)
+    #expect(db.calls()[1].params == [.text("bob")])
+    #expect(db.executedSql()[2] == "DELETE FROM accounts")
+}
+
+@Test
+func sqlQueryHelpersRowCounts() {
+    let db = MockSqlDb.create(dialect: .sqlite)
+    db.stub("FROM many", reply: .rows(QueryResult.fromRows(columns: ["id", "owner", "balance"], rows: [[.int(1), .text("a"), .int(1)], [.int(2), .text("b"), .int(2)]])))
+    db.stub("FROM none", reply: .rows(QueryResult.fromRows(columns: ["id", "owner", "balance"], rows: [])))
+    let all = queryAll(db, "SELECT * FROM many", decodeRow: decodeTestAccount)
+    match all {
+        case let .ok(items) => {
+            #expect(items.count == 2)
+            #expect(items[1].owner == "b")
+        }
+        case .err(_) => #expect(false)
+    }
+    #expect(queryOne(db, "SELECT * FROM many", decodeRow: decodeTestAccount) == .err(.unexpectedRowCount(2)))
+    #expect(queryOne(db, "SELECT * FROM none", decodeRow: decodeTestAccount) == .err(.unexpectedRowCount(0)))
+    #expect(queryOptional(db, "SELECT * FROM none", decodeRow: decodeTestAccount) == .ok(nil))
+    #expect(queryOptional(db, "SELECT * FROM many", decodeRow: decodeTestAccount).isErr)
+    #expect(db.dialect() == .sqlite)
+}
+
+@Test
+func sqlWithTransactionCommitsAndRollsBack() {
+    let db = MockSqlDb.create()
+    db.expectExec("balance - $1", rowsAffected: 1, lastInsertId: nil)
+    db.expectExec("balance + $1", rowsAffected: 1, lastInsertId: nil)
+    let repo = TestAccountRepo(db: db)
+    #expect(repo.transfer(from: 1, to: 2, amount: 30) == .ok(30))
+    #expect(db.executedSql()[0] == "BEGIN")
+    #expect(db.executedSql()[3] == "COMMIT")
+
+    let db2 = MockSqlDb.create(dialect: .mysql)
+    db2.expectExec("balance - $1", rowsAffected: 0, lastInsertId: nil)
+    let repo2 = TestAccountRepo(db: db2)
+    #expect(repo2.transfer(from: 1, to: 2, amount: 999) == .err(.constraint("insufficient funds")))
+    let log = db2.executedSql()
+    #expect(log[0] == "START TRANSACTION")
+    #expect(log[log.count - 1] == "ROLLBACK")
+    #expect(log.count == 3)
+}
+
+@Test
+func sqlUtf8DecodeAndFloatFormatting() {
+    #expect(decodeUtf8("plain ascii".utf8.toArray()) == .some("plain ascii"))
+    #expect(decodeUtf8("caf\u{E9} \u{1F680} \u{4E2D}".utf8.toArray()) == .some("caf\u{E9} \u{1F680} \u{4E2D}"))
+    #expect(decodeUtf8([0xC0, 0x80]).isNone)
+    #expect(decodeUtf8([0xE2, 0x82]).isNone)
+    #expect(decodeUtf8([0xED, 0xA0, 0x80]).isNone)
+    #expect(decodeUtf8Lossy([104, 0xFF, 105]) == "h\u{FFFD}i")
+    #expect(formatFloat64(1.5) == "1.5")
+    #expect(formatFloat64(3.0) == "3.0")
+    #expect(formatFloat64(-0.25) == "-0.25")
+    #expect(formatFloat64(0.001) == "0.001")
+    #expect(formatFloat64(123.456) == "123.456")
+    #expect(formatFloat64(1e20) == "1.0e20")
+    #expect(formatFloat64(-0.0) == "-0.0")
+    #expect(formatFloat64(0.0000125) == "0.0000125")
+    #expect(formatFloat64(0.00000125) == "1.25e-6")
+    #expect(formatFloat64(1.25e17) == "1.25e17")
+    #expect(formatFloat64(1.0 / 0.0) == "inf")
+    #expect(formatFloat64(0.0 / 0.0) == "NaN")
+    #expect(parseFloat64("2.75") == .some(2.75))
+    #expect(parseFloat64("-1e3") == .some(-1000.0))
+    #expect(parseFloat64(".5") == .some(0.5))
+    #expect(parseFloat64("abc").isNone)
+    #expect(hexLower([0, 15, 255]) == "000fff")
+    #expect(hexDecode("DEadbe") == .some([0xDE, 0xAD, 0xBE]))
+    #expect(hexDecode("abc").isNone)
+    #expect(splitHostPort("db.local:5432") == .ok(("db.local", 5432)))
+    #expect(splitHostPort("[::1]:6379") == .ok(("::1", 6379)))
+    #expect(splitHostPort("nope").isErr)
+    for bad in ["[not:ip]:443", "::1:443", "300.1.1.1:6379", "host:0"] {
+        #expect(splitHostPort(bad).isErr)
+    }
+}
+
+@Test
+func sqlGenericRepositoryRunsAgainstMock() {
+    let db = MockSqlDb.create()
+    db.expectQuery("WHERE id = $1", columns: ["id", "owner", "balance"], rows: [[.int(3), .text("grace"), .int(70)]])
+    db.expectQuery("WHERE id = $1", columns: ["id", "owner", "balance"], rows: [])
+    let repo = TestAccountRepo(db: db)
+    #expect(repo.find(3) == .ok(.some(TestAccount(id: 3, owner: "grace", balance: 70))))
+    #expect(repo.find(4) == .ok(nil))
+    #expect(db.calls()[0].params == [.int(3)])
+}
+
+struct TestCrawlRecord: Decode, Equatable, Debug {
+    let id: Int
+    let localPath: String
+    let http2Count: Int
+    let isCached: Bool
+    let isVerified: Bool
+    let note: String?
+    let retries: Int = 2
+}
+
+@Test
+func sqlExecBatchAndTransactional() {
+    let db = MockSqlDb.create()
+    #expect(execBatch(db, "INSERT INTO t VALUES ($1)", batch: []) == .ok(0))
+    #expect(execBatchTransactional(db, "INSERT INTO t VALUES ($1)", batch: []) == .ok(0))
+    #expect(db.calls().isEmpty)
+
+    db.expectExec("INSERT INTO t", rowsAffected: 1, lastInsertId: .some(1))
+    db.expectExec("INSERT INTO t", rowsAffected: 2, lastInsertId: .some(2))
+    let total = execBatch(db, "INSERT INTO t VALUES ($1)", batch: [[.text("a")], [.text("b")]])
+    #expect(total == .ok(3))
+    #expect(db.calls().count == 2)
+
+    let txDb = MockSqlDb.create()
+    txDb.expectExec("INSERT INTO t", rowsAffected: 1, lastInsertId: nil)
+    txDb.expectExec("INSERT INTO t", rowsAffected: 1, lastInsertId: nil)
+    let txTotal = execBatchTransactional(txDb, "INSERT INTO t VALUES ($1)", batch: [[.int(10)], [.int(20)]])
+    #expect(txTotal == .ok(2))
+    #expect(txDb.executedSql() == ["BEGIN", "INSERT INTO t VALUES ($1)", "INSERT INTO t VALUES ($1)", "COMMIT"])
+
+    let failDb = MockSqlDb.create()
+    failDb.expectExec("INSERT INTO t", rowsAffected: 1, lastInsertId: nil)
+    failDb.expectError("INSERT INTO t", error: .constraint("unique"))
+    let failRes = execBatchTransactional(failDb, "INSERT INTO t VALUES ($1)", batch: [[.int(1)], [.int(1)]])
+    #expect(failRes == .err(.constraint("unique")))
+    #expect(failDb.executedSql() == ["BEGIN", "INSERT INTO t VALUES ($1)", "INSERT INTO t VALUES ($1)", "ROLLBACK"])
+}
+
+@Test
+func sqlDecodeRowAndQueryDecoded() {
+    #expect(camelCaseToSnakeCase("localPath") == "local_path")
+    #expect(camelCaseToSnakeCase("http2Count") == "http2_count")
+    #expect(camelCaseToSnakeCase("totalEntries") == "total_entries")
+
+    let row = SqlRow(
+        columns: ["id", "local_path", "http2_count", "is_cached", "is_verified", "note"],
+        values: [.int(7), .text("/index.html"), .int(12), .int(1), .int(0), .nullValue]
+    )
+    let expected = TestCrawlRecord(
+        id: 7,
+        localPath: "/index.html",
+        http2Count: 12,
+        isCached: true,
+        isVerified: false,
+        note: nil,
+        retries: 2
+    )
+    let d1: Result<TestCrawlRecord, SqlError> = decodeRow(row)
+    #expect(d1 == .ok(expected))
+    let d2: Result<TestCrawlRecord, SqlError> = row.decode()
+    #expect(d2 == .ok(expected))
+
+    let db = MockSqlDb.create()
+    db.expectQuery(
+        "SELECT * FROM crawl",
+        columns: ["id", "localPath", "http2_count", "is_cached", "is_verified", "note", "retries"],
+        rows: [[.int(8), .text("/a.css"), .int(3), .bool(true), .bool(false), .text("ok"), .int(5)]]
+    )
+    let one: Result<TestCrawlRecord, SqlError> = queryOneDecoded(db, "SELECT * FROM crawl WHERE id = $1", params: [.int(8)])
+    #expect(one == .ok(TestCrawlRecord(
+        id: 8,
+        localPath: "/a.css",
+        http2Count: 3,
+        isCached: true,
+        isVerified: false,
+        note: .some("ok"),
+        retries: 5
+    )))
+
+    db.expectQuery(
+        "SELECT * FROM crawl",
+        columns: ["id", "local_path", "http2_count", "is_cached", "is_verified", "note"],
+        rows: [
+            [.int(1), .text("/1"), .int(0), .int(0), .int(1), .nullValue],
+            [.int(2), .text("/2"), .int(4), .int(1), .int(1), .text("two")],
+        ]
+    )
+    let all: Result<[TestCrawlRecord], SqlError> = queryAllDecoded(db, "SELECT * FROM crawl")
+    match all {
+        case let .ok(items) => {
+            #expect(items.count == 2)
+            #expect(items[0].id == 1)
+            #expect(items[1].note == .some("two"))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    let badRow = SqlRow(
+        columns: ["id", "local_path", "http2_count", "is_cached", "is_verified", "note"],
+        values: [.text("nope"), .text("/x"), .int(0), .int(0), .int(0), .nullValue]
+    )
+    let badRes: Result<TestCrawlRecord, SqlError> = decodeRow(badRow)
+    let isDecodeErr = match badRes {
+        case .err(.decode(_)) => true
+        case _ => false
+    }
+    #expect(isDecodeErr)
+}

@@ -1,0 +1,320 @@
+// A row keeps column metadata alongside values. Use the typed accessors for
+// individual columns or see `decoding.finch` to read a whole record.
+
+/// Name and zero-based position of a result column.
+pub struct SqlColumn: Equatable, Debug {
+    pub let name: String
+    pub let index: Int
+}
+
+/// One result row with typed getters by column name and by zero-based index.
+pub struct SqlRow: Equatable, Debug {
+    pub let columns: [String]
+    pub let values: [SqlValue]
+}
+
+impl SqlRow {
+    /// Number of cells in this row.
+    pub func count() -> Int {
+        self.values.count
+    }
+
+    /// Zero-based index of column `name` (exact match first, then ASCII case-insensitive).
+    pub func indexOf(_ name: String) -> Int? {
+        if let exact = self.columns.firstIndex(of: name) { return .some(exact) }
+        let lowered = name.lowercased()
+        return self.columns.firstIndex(where: { col in col.lowercased() == lowered })
+    }
+
+    /// Returns the raw value of column `name`.
+    pub func get(_ name: String) -> Result<SqlValue, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.getAt(idx)
+    }
+
+    /// Returns the raw value at zero-based `index`.
+    pub func getAt(_ index: Int) -> Result<SqlValue, SqlError> {
+        if index < 0 || index >= self.values.count {
+            return .err(.columnNotFound("#\(index)"))
+        }
+        return .ok(self.values[index])
+    }
+
+    /// Returns `true` when column `name` is SQL `NULL`.
+    pub func isNull(_ name: String) -> Result<Bool, SqlError> {
+        let v = self.get(name)?
+        return .ok(v.isNull())
+    }
+
+    /// Returns `true` when the cell at `index` is SQL `NULL`.
+    pub func isNullAt(_ index: Int) -> Result<Bool, SqlError> {
+        let v = self.getAt(index)?
+        return .ok(v.isNull())
+    }
+
+    /// Reads a non-null `Int` (accepting `Bool` as `0`/`1`) from column `name`.
+    pub func int(_ name: String) -> Result<Int, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.intAt(idx)
+    }
+
+    /// Reads a non-null `Int` from zero-based `index`.
+    pub func intAt(_ index: Int) -> Result<Int, SqlError> {
+        let v = self.getAt(index)?
+        return match v {
+            case let .int(i) => .ok(i)
+            case let .bool(b) => .ok(if b { 1 } else { 0 })
+            case _ => .err(.typeMismatch(self.columnLabel(index), "Int"))
+        }
+    }
+
+    /// Reads an `Int?` (`nil` for SQL `NULL`) from column `name`.
+    pub func optionalInt(_ name: String) -> Result<Int?, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.optionalIntAt(idx)
+    }
+
+    /// Reads an `Int?` from zero-based `index`.
+    pub func optionalIntAt(_ index: Int) -> Result<Int?, SqlError> {
+        let v = self.getAt(index)?
+        if v.isNull() {
+            return .ok(nil)
+        }
+        let i = self.intAt(index)?
+        return .ok(.some(i))
+    }
+
+    /// Reads a non-null `Float64` (accepting integers) from column `name`.
+    pub func float(_ name: String) -> Result<Float64, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.floatAt(idx)
+    }
+
+    /// Reads a non-null `Float64` from zero-based `index`.
+    pub func floatAt(_ index: Int) -> Result<Float64, SqlError> {
+        let v = self.getAt(index)?
+        return match v {
+            case let .float(f) => .ok(f)
+            case let .int(i) => .ok(Float64(i))
+            case _ => .err(.typeMismatch(self.columnLabel(index), "Float64"))
+        }
+    }
+
+    /// Reads a `Float64?` from column `name`.
+    pub func optionalFloat(_ name: String) -> Result<Float64?, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.optionalFloatAt(idx)
+    }
+
+    /// Reads a `Float64?` from zero-based `index`.
+    pub func optionalFloatAt(_ index: Int) -> Result<Float64?, SqlError> {
+        let v = self.getAt(index)?
+        if v.isNull() {
+            return .ok(nil)
+        }
+        let f = self.floatAt(index)?
+        return .ok(.some(f))
+    }
+
+    /// Reads a non-null `Bool` (accepting integer `0`/`1`) from column `name`.
+    pub func bool(_ name: String) -> Result<Bool, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.boolAt(idx)
+    }
+
+    /// Reads a non-null `Bool` from zero-based `index`.
+    pub func boolAt(_ index: Int) -> Result<Bool, SqlError> {
+        let v = self.getAt(index)?
+        return match v {
+            case let .bool(b) => .ok(b)
+            case let .int(i) => if i == 0 {
+                .ok(false)
+            } else if i == 1 {
+                .ok(true)
+            } else {
+                .err(.typeMismatch(self.columnLabel(index), "Bool"))
+            }
+            case _ => .err(.typeMismatch(self.columnLabel(index), "Bool"))
+        }
+    }
+
+    /// Reads a `Bool?` from column `name`.
+    pub func optionalBool(_ name: String) -> Result<Bool?, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.optionalBoolAt(idx)
+    }
+
+    /// Reads a `Bool?` from zero-based `index`.
+    pub func optionalBoolAt(_ index: Int) -> Result<Bool?, SqlError> {
+        let v = self.getAt(index)?
+        if v.isNull() {
+            return .ok(nil)
+        }
+        let b = self.boolAt(index)?
+        return .ok(.some(b))
+    }
+
+    /// Reads a non-null `String` from column `name`.
+    pub func text(_ name: String) -> Result<String, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.textAt(idx)
+    }
+
+    /// Reads a non-null `String` from zero-based `index`.
+    pub func textAt(_ index: Int) -> Result<String, SqlError> {
+        let v = self.getAt(index)?
+        return match v {
+            case let .text(s) => .ok(s)
+            case _ => .err(.typeMismatch(self.columnLabel(index), "String"))
+        }
+    }
+
+    /// Reads a `String?` from column `name`.
+    pub func optionalText(_ name: String) -> Result<String?, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.optionalTextAt(idx)
+    }
+
+    /// Reads a `String?` from zero-based `index`.
+    pub func optionalTextAt(_ index: Int) -> Result<String?, SqlError> {
+        let v = self.getAt(index)?
+        if v.isNull() {
+            return .ok(nil)
+        }
+        let s = self.textAt(index)?
+        return .ok(.some(s))
+    }
+
+    /// Reads non-null bytes (accepting text as UTF-8) from column `name`.
+    pub func blob(_ name: String) -> Result<[UInt8], SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.blobAt(idx)
+    }
+
+    /// Reads non-null bytes from zero-based `index`.
+    pub func blobAt(_ index: Int) -> Result<[UInt8], SqlError> {
+        let v = self.getAt(index)?
+        return match v {
+            case let .blob(b) => .ok(b)
+            case let .text(s) => .ok(s.utf8.toArray())
+            case _ => .err(.typeMismatch(self.columnLabel(index), "[UInt8]"))
+        }
+    }
+
+    /// Reads `[UInt8]?` from column `name`.
+    pub func optionalBlob(_ name: String) -> Result<[UInt8]?, SqlError> {
+        guard let idx = self.indexOf(name) else {
+            return .err(.columnNotFound(name))
+        }
+        return self.optionalBlobAt(idx)
+    }
+
+    /// Reads `[UInt8]?` from zero-based `index`.
+    pub func optionalBlobAt(_ index: Int) -> Result<[UInt8]?, SqlError> {
+        let v = self.getAt(index)?
+        if v.isNull() {
+            return .ok(nil)
+        }
+        let b = self.blobAt(index)?
+        return .ok(.some(b))
+    }
+
+    /// Decodes this row into a `Decode` type using exact column names with `snake_case` fallback.
+    pub func decode<T: Decode>() -> Result<T, SqlError> {
+        decodeRow(self)
+    }
+
+    func columnLabel(_ index: Int) -> String {
+        if index >= 0 && index < self.columns.count {
+            return self.columns[index]
+        }
+        return "#\(index)"
+    }
+}
+
+/// Outcome of a statement that does not return rows.
+pub struct ExecOutcome: Equatable, Debug {
+    pub let rowsAffected: Int
+    pub let lastInsertId: Int?
+}
+
+/// Rows and metadata returned by a query.
+pub struct QueryResult: Equatable, Debug {
+    pub let columns: [SqlColumn]
+    pub let rows: [SqlRow]
+    pub let rowsAffected: Int
+    pub let lastInsertId: Int?
+}
+
+impl QueryResult {
+    /// Builds a result from column names and row cells.
+    pub static func fromRows(columns names: [String], rows cells: [[SqlValue]]) -> QueryResult {
+        var cols: [SqlColumn] = []
+        var idx = 0
+        for name in names {
+            cols = cols.appending(SqlColumn(name: name, index: idx))
+            idx += 1
+        }
+        var rows: [SqlRow] = []
+        for values in cells {
+            rows = rows.appending(SqlRow(columns: names, values: values))
+        }
+        return QueryResult(columns: cols, rows: rows, rowsAffected: 0, lastInsertId: nil)
+    }
+
+    /// An empty result with no columns.
+    pub static func empty() -> QueryResult {
+        let cols: [SqlColumn] = []
+        let rows: [SqlRow] = []
+        return QueryResult(columns: cols, rows: rows, rowsAffected: 0, lastInsertId: nil)
+    }
+
+    /// `true` when no rows were returned.
+    pub func isEmpty() -> Bool {
+        self.rows.isEmpty
+    }
+
+    /// Number of returned rows.
+    pub func count() -> Int {
+        self.rows.count
+    }
+
+    /// The first row, if any.
+    pub func first() -> SqlRow? {
+        self.rows.first
+    }
+
+    /// Column names in result order.
+    pub func columnNames() -> [String] {
+        var out: [String] = []
+        for c in self.columns {
+            out = out.appending(c.name)
+        }
+        return out
+    }
+
+    /// Execution summary of this result.
+    pub func outcome() -> ExecOutcome {
+        ExecOutcome(rowsAffected: self.rowsAffected, lastInsertId: self.lastInsertId)
+    }
+}

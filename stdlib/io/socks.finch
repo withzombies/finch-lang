@@ -1,0 +1,234 @@
+// Build a SOCKS5 connector or accept a request from a client. The handshake runs on
+// the supplied transport.
+
+/// SOCKS5 proxy connector dialing the proxy over plain TCP.
+pub typealias TcpSocks5Connector = Socks5Connector<TcpConnector>
+
+/// Creates a `TcpSocks5Connector` without authentication for `proxyAddress`.
+pub func socks5Connector(_ proxyAddress: String) -> TcpSocks5Connector {
+    Socks5Connector(inner: TcpConnector(), proxyAddress: proxyAddress, username: nil, password: nil)
+}
+
+/// Creates a `TcpSocks5Connector` with RFC 1929 username/password authentication for `proxyAddress`.
+pub func socks5Connector(_ proxyAddress: String, username: String, password: String) -> TcpSocks5Connector {
+    Socks5Connector(
+        inner: TcpConnector(),
+        proxyAddress: proxyAddress,
+        username: .some(username),
+        password: .some(password)
+    )
+}
+
+/// Encode IPv4 and IPv6 literals directly. A name is sent to the proxy
+/// unchanged for remote resolution. SOCKS5 has no IPv6 zone field.
+pub func socks5ConnectRequest(host: String, port: Int) -> Result<[UInt8], IOError> {
+    var req: [UInt8] = [UInt8(5), UInt8(1), UInt8(0)]
+    if case let .ok(address) = IpAddress.parse(host) {
+        let kind = if address.family() == .ipv4 { UInt8(1) } else { UInt8(4) }
+        req = req.appending(kind).appending(contentsOf: address.bytes())
+    } else {
+        if host.contains("%") || HostPort.of(host, port: port).isErr {
+            return .err(.other("socks5: invalid endpoint"))
+        }
+        let name = host.utf8.toArray()
+        if name.isEmpty || name.count > 255 {
+            return .err(.other("socks5: host name must be 1...255 bytes"))
+        }
+        req = req.appending(UInt8(3))
+            .appending(UInt8(name.count))
+            .appending(contentsOf: name)
+    }
+    if port < 1 || port > 65535 {
+        return .err(.other("socks5: port out of range"))
+    }
+    return .ok(endian.appendU16(UInt16(port), to: req, order: .big))
+}
+
+/// Tunnels connections through an RFC 1928 SOCKS5 proxy at `proxyAddress`, dialed with
+/// `inner`. Supplies RFC 1929 username/password authentication when `username` is set.
+pub struct Socks5Connector<Inner: StreamConnector> {
+    /// Connector used to reach the proxy itself.
+    pub let inner: Inner
+    /// Proxy endpoint (`"127.0.0.1:1080"`).
+    pub let proxyAddress: String
+    /// Optional RFC 1929 username.
+    pub let username: String? = nil
+    /// Optional RFC 1929 password.
+    pub let password: String? = nil
+}
+
+/// Performs the proxy side of a SOCKS5 handshake on `client` and returns the requested
+/// `"host:port"` target. When `username` is set, requires RFC 1929 authentication. The
+/// caller dials the target and then calls `socks5Reply(_:code:)`.
+pub func socks5Accept<T: ByteTransport>(
+    _ client: T,
+    username: String?,
+    password: String?
+) -> Result<String, IOError> {
+    let head = client.readExact(2)?
+    if head[0] != UInt8(5) {
+        return .err(.other("socks5: client sent version \(Int(head[0]))"))
+    }
+    let methods = client.readExact(Int(head[1]))?
+    let wanted = if username.isSome { UInt8(2) } else { UInt8(0) }
+    var offered = false
+    for m in methods {
+        if m == wanted {
+            offered = true
+        }
+    }
+    if !offered {
+        client.writeAll([UInt8(5), UInt8(255)])?
+        return .err(.other("socks5: no acceptable method offered"))
+    }
+    client.writeAll([UInt8(5), wanted])?
+    if username.isSome {
+        let ver = client.readExact(2)?
+        let user = client.readExact(Int(ver[1]))?
+        let plen = client.readExact(1)?
+        let pass = client.readExact(Int(plen[0]))?
+        let okUser = String.fromUtf8(user) == username
+        let okPass = String.fromUtf8(pass) == password
+        if !(okUser && okPass) {
+            client.writeAll([UInt8(1), UInt8(1)])?
+            return .err(.other("socks5: bad credentials"))
+        }
+        client.writeAll([UInt8(1), UInt8(0)])?
+    }
+    let req = client.readExact(4)?
+    if req[1] != UInt8(1) {
+        return .err(.other("socks5: only CONNECT is supported"))
+    }
+    let atyp = Int(req[3])
+    var host = ""
+    if atyp == 1 || atyp == 4 {
+        let size = if atyp == 1 { 4 } else { 16 }
+        let bytes = client.readExact(size)?
+        guard case let .ok(address) = IpAddress.fromBytes(bytes) else {
+            return .err(.other("socks5: invalid numeric address"))
+        }
+        host = address.description()
+    } else if atyp == 3 {
+        let len = client.readExact(1)?
+        let name = client.readExact(Int(len[0]))?
+        host = String.fromUtf8(name) ?? ""
+        if host.contains("%") || host.contains(":") {
+            return .err(.other("socks5: invalid domain"))
+        }
+    } else {
+        let _ = client.writeAll([UInt8(5), UInt8(8), UInt8(0), UInt8(1), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0)])
+        return .err(.other("socks5: unsupported address type \(atyp)"))
+    }
+    let portBytes = client.readExact(2)?
+    guard let value = endian.readU16(portBytes, at: 0, order: .big) else { return .err(.closed) }
+    let port = Int(value)
+    guard case let .ok(target) = HostPort.of(host, port: port) else {
+        return .err(.other("socks5: invalid endpoint"))
+    }
+    return .ok(target.format())
+}
+
+/// Sends a SOCKS5 reply with `code` (`0` = succeeded, `5` = connection refused, ...) and an
+/// all-zero IPv4 bound address.
+pub func socks5Reply<T: ByteTransport>(_ client: T, code: Int) -> Result<Void, IOError> {
+    client.writeAll([UInt8(5), UInt8(code & 255), UInt8(0), UInt8(1), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0)])
+}
+
+impl<Inner: StreamConnector> StreamConnector for Socks5Connector<Inner> {
+    func connect(_ endpoint: String) -> Result<Inner.Transport, IOError> {
+        let target = splitHostPort(endpoint)?
+        let t = self.inner.connect(self.proxyAddress)?
+        match tpSocks5Handshake(t, host: target.0, port: target.1, username: self.username, password: self.password) {
+            case .ok(_) => {
+                return .ok(t)
+            }
+            case let .err(e) => {
+                t.close()
+                return .err(e)
+            }
+        }
+    }
+}
+
+// Private helpers
+
+func tpSocks5ReplyText(_ rep: Int) -> String {
+    match rep {
+        case 1 => "general SOCKS server failure"
+        case 2 => "connection not allowed by ruleset"
+        case 3 => "network unreachable"
+        case 4 => "host unreachable"
+        case 5 => "connection refused"
+        case 6 => "TTL expired"
+        case 7 => "command not supported"
+        case 8 => "address type not supported"
+        case _ => "unknown reply code \(rep)"
+    }
+}
+
+func tpSocks5Handshake<T: ByteTransport>(
+    _ t: T,
+    host: String,
+    port: Int,
+    username: String?,
+    password: String?
+) -> Result<Void, IOError> {
+    let useAuth = username.isSome
+    let greeting: [UInt8] = if useAuth {
+        [UInt8(5), UInt8(1), UInt8(2)]
+    } else {
+        [UInt8(5), UInt8(1), UInt8(0)]
+    }
+    t.writeAll(greeting)?
+    t.flush()?
+    let choice = t.readExact(2)?
+    if choice[0] != UInt8(5) {
+        return .err(.other("socks5: proxy replied with version \(Int(choice[0]))"))
+    }
+    let method = Int(choice[1])
+    if method == 255 {
+        return .err(.other("socks5: no acceptable authentication method"))
+    }
+    if method == 2 {
+        let user = (username ?? "").utf8.toArray()
+        let pass = (password ?? "").utf8.toArray()
+        if user.count > 255 || pass.count > 255 {
+            return .err(.other("socks5: credentials longer than 255 bytes"))
+        }
+        let auth = [UInt8(1), UInt8(user.count)]
+            .appending(contentsOf: user)
+            .appending(UInt8(pass.count))
+            .appending(contentsOf: pass)
+        t.writeAll(auth)?
+        t.flush()?
+        let status = t.readExact(2)?
+        if status[1] != UInt8(0) {
+            return .err(.other("socks5: authentication failed"))
+        }
+    } else if method != 0 {
+        return .err(.other("socks5: proxy selected unsupported method \(method)"))
+    }
+    let req = socks5ConnectRequest(host: host, port: port)?
+    t.writeAll(req)?
+    t.flush()?
+    let head = t.readExact(4)?
+    if head[0] != UInt8(5) {
+        return .err(.other("socks5: malformed reply"))
+    }
+    let rep = Int(head[1])
+    if rep != 0 {
+        return .err(.other("socks5: \(tpSocks5ReplyText(rep))"))
+    }
+    let atyp = Int(head[3])
+    if atyp == 1 {
+        let _ = t.readExact(6)?
+    } else if atyp == 4 {
+        let _ = t.readExact(18)?
+    } else if atyp == 3 {
+        let len = t.readExact(1)?
+        let _ = t.readExact(Int(len[0]) + 2)?
+    } else {
+        return .err(.other("socks5: unknown bound address type \(atyp)"))
+    }
+    return .ok(())
+}

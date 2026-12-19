@@ -1,0 +1,326 @@
+// Path handling, links, permissions, matching and file contents on each backend.
+
+@Test
+func fsMemPathNormalizationAndNotDirectory() {
+    let mfs = MemFs.empty()
+    #expect(mfs.createDirAll("/a/b/c").isOk)
+    #expect(mfs.writeString("/a/b/../b/./c/file.txt", "norm").isOk)
+    #expect(mfs.readString("/a/b/c/file.txt").unwrapOr("") == "norm")
+    #expect(mfs.readString("a//b/c/file.txt").unwrapOr("") == "norm")
+
+    // Treating a file as a parent directory returns .notDirectory
+    let res = mfs.writeString("/a/b/c/file.txt/child", "x")
+    let isNotDir = match res {
+        case .err(.notDirectory(_)) => true
+        case _ => false
+    }
+    #expect(isNotDir)
+
+    let rdFile = match mfs.readDir("/a/b/c/file.txt") {
+        case .err(.notDirectory(_)) => true
+        case _ => false
+    }
+    #expect(rdFile)
+}
+
+@Test
+func fsMemWithFilesAndPermissions() {
+    let built = MemFs.withFiles([
+        ("/etc/app.conf", "port=8080"),
+        ("/var/log/boot.log", "started")
+    ])
+    match built {
+        case let .ok(mfs) => {
+            #expect(mfs.readString("/etc/app.conf").unwrapOr("") == "port=8080")
+            #expect(mfs.isDir("/var/log"))
+            #expect(mfs.setPermissions("/etc/app.conf", mode: 292).isOk) // 0o444
+            match mfs.metadata("/etc/app.conf") {
+                case let .ok(m) => #expect(m.isReadonly())
+                case .err(_) => #expect(false)
+            }
+            #expect(mfs.setPermissions("/etc/app.conf", mode: 420).isOk) // 0o644
+            match mfs.metadata("/etc/app.conf") {
+                case let .ok(m) => #expect(!m.isReadonly())
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func fsGenericConfigStoreRunsOnMemFsAndOsFs() {
+    let memStore = ConfigStore(backend: MemFs.empty(), baseDir: "/cfg")
+    #expect(memStore.save(name: "db", value: "sqlite://mem").isOk)
+    #expect(memStore.load(name: "db").unwrapOr("") == "sqlite://mem")
+
+    withOsTestDir("finch-fs-store-") { osfs, dir in
+        let osStore = ConfigStore(backend: osfs, baseDir: path.join(dir, "cfg"))
+        #expect(osStore.save(name: "db", value: "sqlite://disk").isOk)
+        #expect(osStore.load(name: "db").unwrapOr("") == "sqlite://disk")
+    }
+}
+
+@Test
+func fsOsSymlinkReadLinkAndCanonicalize() {
+    withOsTestDir("finch-fs-sym-") { osfs, dir in
+        let target = path.join(dir, "target.txt")
+        let link = path.join(dir, "alias.txt")
+        #expect(osfs.writeString(target, "linked-content").isOk)
+        #expect(osfs.symlink(target: target, link: link).isOk)
+
+        #expect(osfs.readLink(link).unwrapOr("") == target)
+        #expect(osfs.readString(link).unwrapOr("") == "linked-content")
+
+        // symlinkMetadata reports .symlink; metadata follows to .file
+        match osfs.symlinkMetadata(link) {
+            case let .ok(sm) => #expect(sm.exists && sm.isSymlink() && !sm.isFile())
+            case .err(_) => #expect(false)
+        }
+        match osfs.metadata(link) {
+            case let .ok(m) => #expect(m.exists && m.isFile() && !m.isSymlink() && m.size == 14)
+            case .err(_) => #expect(false)
+        }
+
+        let canonTarget = osfs.canonicalize(target).unwrapOr("")
+        let canonLink = osfs.canonicalize(link).unwrapOr("")
+        #expect(!canonTarget.isEmpty && canonTarget == canonLink)
+    }
+}
+
+@Test
+func fsOsSetPermissionsAndReadonlyFlag() {
+    withOsTestDir("finch-fs-perm-") { osfs, dir in
+        let f = path.join(dir, "secret.txt")
+        #expect(osfs.writeString(f, "data").isOk)
+        // 0o444 == 292 (readonly)
+        #expect(osfs.setPermissions(f, mode: 292).isOk)
+        match osfs.metadata(f) {
+            case let .ok(m) => {
+                #expect(m.isReadonly())
+                #expect((m.permissions & 511) == 292)
+            }
+            case .err(_) => #expect(false)
+        }
+        // Restore 0o644 == 420 so cleanup succeeds cleanly
+        #expect(osfs.setPermissions(f, mode: 420).isOk)
+        match osfs.metadata(f) {
+            case let .ok(m) => #expect(!m.isReadonly())
+            case .err(_) => #expect(false)
+        }
+    }
+}
+
+@Test
+func fsOsTempDirAndTopLevelWrappers() {
+    let tmp = tempDir().unwrapOr("")
+    #expect(!tmp.isEmpty && isDir(tmp))
+
+    withOsTestDir("finch-fs-top-") { _, dir in
+        let f = path.join(dir, "top.txt")
+        #expect(write(f, "one").isOk)
+        #expect(append(f, "-two").isOk)
+        #expect(readString(f).unwrapOr("") == "one-two")
+        #expect(atomicWrite(f, "three").isOk)
+        #expect(readString(f).unwrapOr("") == "three")
+        #expect(exists(f) && isFile(f) && !isDir(f))
+
+        let f2 = path.join(dir, "top2.txt")
+        #expect(copyFile(from: f, to: f2).unwrapOr(0) == 5)
+        let f3 = path.join(dir, "top3.txt")
+        #expect(rename(from: f2, to: f3).isOk)
+        #expect(exists(f3) && !exists(f2))
+
+        let all = walk(dir).unwrapOr([])
+        #expect(all.count == 2)
+        let txts = glob(root: dir, pattern: "*.txt").unwrapOr([])
+        #expect(txts.count == 2)
+    }
+}
+
+@Test
+func fsGlobMatchStarAndQuestionMark() {
+    #expect(globMatch(pattern: "*.finch", path: "main.finch"))
+    #expect(!globMatch(pattern: "*.finch", path: "src/main.finch"))
+    #expect(globMatch(pattern: "a?c.txt", path: "abc.txt"))
+    #expect(!globMatch(pattern: "a?c.txt", path: "a/c.txt"))
+    #expect(!globMatch(pattern: "a?c.txt", path: "ac.txt"))
+    #expect(globMatch(pattern: "foo*bar*baz", path: "foobarbaz"))
+    #expect(globMatch(pattern: "foo*bar*baz", path: "foo123bar456baz"))
+}
+
+@Test
+func fsGlobMatchGlobStarDoubleWildcard() {
+    #expect(globMatch(pattern: "**/*.finch", path: "main.finch"))
+    #expect(globMatch(pattern: "**/*.finch", path: "a/main.finch"))
+    #expect(globMatch(pattern: "**/*.finch", path: "a/b/c/main.finch"))
+    #expect(!globMatch(pattern: "**/*.finch", path: "a/b/c/main.rs"))
+    #expect(!globMatch(pattern: "**/foo", path: "afoo"))
+    #expect(globMatch(pattern: "src/**/test/*.finch", path: "src/test/a.finch"))
+    #expect(globMatch(pattern: "src/**/test/*.finch", path: "src/x/y/test/a.finch"))
+    #expect(globMatch(pattern: "src/**", path: "src/a/b/c.txt"))
+}
+
+@Test
+func fsGlobMatchCharacterClasses() {
+    #expect(globMatch(pattern: "file[0-9].txt", path: "file7.txt"))
+    #expect(!globMatch(pattern: "file[0-9].txt", path: "filea.txt"))
+    #expect(globMatch(pattern: "file[abc].txt", path: "fileb.txt"))
+    #expect(!globMatch(pattern: "file[abc].txt", path: "filed.txt"))
+    #expect(globMatch(pattern: "file[!0-9].txt", path: "filex.txt"))
+    #expect(!globMatch(pattern: "file[!0-9].txt", path: "file5.txt"))
+    #expect(globMatch(pattern: "file[^abc].txt", path: "filez.txt"))
+    #expect(!globMatch(pattern: "file[^abc].txt", path: "filea.txt"))
+    #expect(!globMatch(pattern: "a[!x]b", path: "a/b"))
+}
+
+@Test
+func fsErrorAndEntryKindDisplayAndEquatable() {
+    let errs: [FsError] = [
+        .notFound("/a"),
+        .permissionDenied("/b"),
+        .isDirectory("/c"),
+        .notDirectory("/d"),
+        .alreadyExists("/e"),
+        .invalidInput("bad"),
+        .io("boom")
+    ]
+    #expect(errs[0] == .notFound("/a"))
+    #expect(errs[0] != errs[1])
+    #expect(errs[0].description().contains("not found"))
+    #expect(errs[1].description().contains("permission denied"))
+    #expect(errs[2].description().contains("is a directory"))
+    #expect(errs[3].description().contains("not a directory"))
+    #expect(errs[4].description().contains("already exists"))
+    #expect(errs[5].description().contains("invalid input"))
+    #expect(errs[6].description().contains("io error"))
+
+    #expect(EntryKind.file.description() == "file")
+    #expect(EntryKind.directory.description() == "directory")
+    #expect(EntryKind.symlink.description() == "symlink")
+    #expect(EntryKind.other.description() == "other")
+}
+
+@Test
+func fsMemRenameDirectoryIntoItselfAndRootGuardsRejected() {
+    let mfs = MemFs.empty()
+    #expect(mfs.createDirAll("/a/b").isOk)
+    let intoSelf = match mfs.rename(from: "/a", to: "/a/b/sub") {
+        case .err(.invalidInput(_)) => true
+        case _ => false
+    }
+    #expect(intoSelf)
+
+    let rmRoot = match mfs.removeDirAll("/") {
+        case .err(.permissionDenied(_)) => true
+        case _ => false
+    }
+    #expect(rmRoot)
+}
+
+@Test
+func fsDecodeUtf8MultiByteAndRejectionCases() {
+    // 1-, 2-, 3-, and 4-byte valid UTF-8: "A", "é" (C3 A9), "中" (E4 B8 AD), "🚀" (F0 9F 9A 80)
+    let valid: [UInt8] = [
+        UInt8(65),
+        UInt8(195), UInt8(169),
+        UInt8(228), UInt8(184), UInt8(173),
+        UInt8(240), UInt8(159), UInt8(154), UInt8(128)
+    ]
+    #expect(decodeUtf8(valid).unwrapOr("") == "A\u{E9}\u{4E2D}\u{1F680}")
+
+    // Reject overlong 2-byte (C0 80), surrogate (ED A0 80), truncated 3-byte (E4 B8)
+    #expect(decodeUtf8([UInt8(192), UInt8(128)]).isErr)
+    #expect(decodeUtf8([UInt8(237), UInt8(160), UInt8(128)]).isErr)
+    #expect(decodeUtf8([UInt8(228), UInt8(184)]).isErr)
+}
+
+@Test
+func fsTopLevelConvenienceAliasesAtomicWriteStringListDirAndRemoveAll() {
+    let root = "/tmp/finch_fs_ergonomic_test_1"
+    let _ = removeAll(root)
+    #expect(createDirAll("\(root)/sub").isOk)
+    let filePath = "\(root)/sub/hello.txt"
+    #expect(atomicWriteString(filePath, "hi finch").isOk)
+    #expect(readString(filePath) == .ok("hi finch"))
+
+    match listDir("\(root)/sub") {
+        case let .ok(entries) => {
+            #expect(entries.count == 1)
+            #expect(entries[0].name == "hello.txt")
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // removeAll works on both a single file and a directory tree
+    #expect(removeAll(filePath).isOk)
+    #expect(!exists(filePath))
+    #expect(removeAll(root).isOk)
+    #expect(!exists(root))
+}
+
+@Test
+func fsNeverTruncatesItsSource() {
+    let files = MemFs.empty()
+    #expect(files.writeString("a", "Hello").isOk)
+    let duplicate = files.copyFile(from: "a", to: "/x/../a")
+    match duplicate {
+        case .err(.invalidInput(_)) => {}
+        case _ => precondition(false)
+    }
+    #expect(files.readString("a") == .ok("Hello"))
+    withOsTestDir("copy-alias") { disk, dir in
+        let source = path.join(dir, "file")
+        let link = path.join(dir, "link")
+        #expect(disk.writeString(source, "Hello").isOk)
+        #expect(disk.symlink(target: source, link: link).isOk)
+        #expect(disk.copyFile(from: source, to: source).isErr)
+        #expect(disk.copyFile(from: source, to: link).isErr)
+        #expect(disk.readString(source) == .ok("Hello"))
+    }
+}
+
+@Test
+func fsRelativeGlobUsesComponents() {
+    let files = MemFs.empty()
+    #expect(files.createDirAll("archive/pages").isOk)
+    #expect(files.createDirAll("archive2/pages").isOk)
+    #expect(files.writeString("archive/pages/index.html", "ok").isOk)
+    #expect(files.writeString("archive2/pages/other.html", "sibling").isOk)
+    let hit = ["/archive/pages/index.html"]
+    for base in ["archive", "/archive", "archive/", "./archive//"] {
+        #expect(globIn(files, root: base, pattern: "pages/*.html") == .ok(hit))
+        #expect(globIn(files, root: base, pattern: "/archive/pages/*.html") == .ok(hit))
+    }
+    for base in [".", "/"] {
+        #expect(globIn(files, root: base, pattern: "archive/pages/*.html") == .ok(hit))
+    }
+}
+
+@Test
+func fsWalkResumesPrunesAndReportsOneError() {
+    let files = MemFs.empty()
+    let source = walkEntriesIn(files, "archive", ignoring: [".git", "target"])
+    let before = source.iter()
+    #expect(files.createDirAll("archive/target").isOk)
+    #expect(files.createDirAll("archive/a/.git").isOk)
+    #expect(files.writeString("archive/a/file", "content").isOk)
+    #expect(files.writeString("archive/b", "more").isOk)
+    for result in before {
+        #expect(result.map { item in item.name } == .ok("a"))
+        break
+    }
+    var rest: [String] = []
+    for result in before {
+        if let item = result.ok() { rest = rest.appending(item.name) }
+    }
+    #expect(rest == ["file", "b"])
+    let second = source.iter()
+    #expect(second.next().isSome)
+    #expect(files.removeDirAll("archive/a").isOk)
+    guard let failed = second.next() else { precondition(false)
+        return }
+    #expect(failed.isErr)
+    #expect(second.next().isNone)
+    #expect(second.next().isNone)
+}

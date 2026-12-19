@@ -1,0 +1,269 @@
+// Validate calendar dates, times, arithmetic and parsing.
+
+struct EventEnvelope: Equatable, Debug, Encode, Decode {
+    let id: String
+    let occurredAt: Instant
+    let billingDate: CivilDate
+    let reminderAt: CivilTime
+    let scheduledLocal: CivilDateTime
+}
+
+func formatAuditStamp<C: Clock>(using clock: C) -> String {
+    nowZoned(using: clock).toRfc9557()
+}
+
+func buildSyntheticTzifV1(offsetSeconds: Int, abbr: String) -> [UInt8] {
+    let w = ByteWriter.empty()
+    // Magic "TZif" + version 0x00 (v1) + 15 reserved zero bytes
+    w.writeBytes("TZif".utf8.toArray())
+    w.writeU8(UInt8(0))
+    var i = 0
+    while i < 15 {
+        w.writeU8(UInt8(0))
+        i += 1
+    }
+    let abbrBytes = abbr.utf8.toArray()
+    // isutcnt=0, isstdcnt=0, leapcnt=0, timecnt=0, typecnt=1, charcnt=abbr+NUL
+    w.writeU32BE(UInt32(0))
+    w.writeU32BE(UInt32(0))
+    w.writeU32BE(UInt32(0))
+    w.writeU32BE(UInt32(0))
+    w.writeU32BE(UInt32(1))
+    w.writeU32BE(UInt32(abbrBytes.count + 1))
+    // ttinfo[0]: utoff (i32be), isdst=0, desigidx=0
+    w.writeI32BE(Int32(offsetSeconds))
+    w.writeU8(UInt8(0))
+    w.writeU8(UInt8(0))
+    w.writeBytes(abbrBytes)
+    w.writeU8(UInt8(0))
+    return w.toBytes()
+}
+
+@Test
+func leapYearRules2000And2024Vs1900And2026() {
+    #expect(CivilDate.isLeapYear(year: 2000))
+    #expect(CivilDate.isLeapYear(year: 2024))
+    #expect(CivilDate.isLeapYear(year: 1600))
+    #expect(!CivilDate.isLeapYear(year: 1900))
+    #expect(!CivilDate.isLeapYear(year: 2100))
+    #expect(!CivilDate.isLeapYear(year: 2026))
+    #expect(CivilDate.isLeapYear(year: 0))
+
+    #expect(CivilDate.daysInMonth(year: 2000, month: 2) == 29)
+    #expect(CivilDate.daysInMonth(year: 2024, month: 2) == 29)
+    #expect(CivilDate.daysInMonth(year: 1900, month: 2) == 28)
+    #expect(CivilDate.daysInMonth(year: 2026, month: 2) == 28)
+    #expect(CivilDate.daysInMonth(year: 2026, month: 4) == 30)
+    #expect(CivilDate.daysInMonth(year: 2026, month: 12) == 31)
+    #expect(CivilDate.daysInMonth(year: 2026, month: 13) == 0)
+}
+
+@Test
+func civilDateValidationRejectsImpossibleDates() {
+    #expect(CivilDate.of(year: 2024, month: 2, day: 29).isOk)
+    #expect(CivilDate.of(year: 2000, month: 2, day: 29).isOk)
+    #expect(CivilDate.of(year: 1900, month: 2, day: 29) == .err(.invalidCalendarDate(1900, 2, 29)))
+    #expect(CivilDate.of(year: 2026, month: 2, day: 29) == .err(.invalidCalendarDate(2026, 2, 29)))
+    #expect(CivilDate.of(year: 2026, month: 4, day: 31) == .err(.invalidCalendarDate(2026, 4, 31)))
+    #expect(CivilDate.of(year: 2026, month: 0, day: 10) == .err(.invalidCalendarDate(2026, 0, 10)))
+    #expect(CivilDate.of(year: 2026, month: 13, day: 1) == .err(.invalidCalendarDate(2026, 13, 1)))
+    #expect(CivilDate.of(year: 10000, month: 1, day: 1).isErr)
+}
+
+@Test
+func civilDateHowardHinnantEpochDaysRoundtrip() {
+    let epoch = CivilDate.of(year: 1970, month: 1, day: 1)
+    match epoch {
+        case let .ok(d) => {
+            #expect(d.daysSinceEpoch() == 0)
+            #expect(d.weekday() == .thursday)
+            #expect(d.weekday().isoNumber() == 4)
+        }
+        case .err(_) => #expect(false)
+    }
+
+    let beforeEpoch = CivilDate.of(year: 1969, month: 12, day: 31)
+    match beforeEpoch {
+        case let .ok(d) => {
+            #expect(d.daysSinceEpoch() == -1)
+            #expect(d.weekday() == .wednesday)
+            #expect(CivilDate.fromDaysSinceEpoch(-1) == .ok(d))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    let y2kLeap = CivilDate.of(year: 2000, month: 2, day: 29)
+    match y2kLeap {
+        case let .ok(d) => {
+            #expect(d.daysSinceEpoch() == 11016)
+            #expect(d.weekday() == .tuesday)
+            #expect(d.dayOfYear() == 60)
+            #expect(CivilDate.fromDaysSinceEpoch(11016) == .ok(d))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    let today = CivilDate.of(year: 2026, month: 12, day: 17)
+    match today {
+        case let .ok(d) => {
+            #expect(d.weekday() == .thursday)
+            #expect(d.dayOfYear() == 351)
+            #expect(CivilDate.fromDaysSinceEpoch(d.daysSinceEpoch()) == .ok(d))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func civilDateIsoWeekEdgeCases() {
+    // 2020-12-31 is ISO week 53 of 2020
+    match CivilDate.of(year: 2020, month: 12, day: 31) {
+        case let .ok(d) => {
+            let w = d.isoWeek()
+            #expect(w.0 == 2020 && w.1 == 53)
+        }
+        case .err(_) => #expect(false)
+    }
+    // 2021-01-01 belongs to ISO week 53 of 2020
+    match CivilDate.of(year: 2021, month: 1, day: 1) {
+        case let .ok(d) => {
+            let w = d.isoWeek()
+            #expect(w.0 == 2020 && w.1 == 53)
+        }
+        case .err(_) => #expect(false)
+    }
+    // 2019-12-30 belongs to ISO week 1 of 2020
+    match CivilDate.of(year: 2019, month: 12, day: 30) {
+        case let .ok(d) => {
+            let w = d.isoWeek()
+            #expect(w.0 == 2020 && w.1 == 1)
+        }
+        case .err(_) => #expect(false)
+    }
+    // 2026-01-01 (Thursday) is ISO week 1 of 2026
+    match CivilDate.of(year: 2026, month: 1, day: 1) {
+        case let .ok(d) => {
+            let w = d.isoWeek()
+            #expect(w.0 == 2026 && w.1 == 1)
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func civilDateJan31PlusOneMonthConstrainVsReject() {
+    match CivilDate.of(year: 2026, month: 1, day: 31) {
+        case let .ok(jan31) => {
+            // Non-leap 2026: constrain -> Feb 28; reject -> error
+            #expect(jan31.addingMonths(1, overflow: .constrain) == CivilDate.of(year: 2026, month: 2, day: 28))
+            #expect(jan31.addingMonths(1, overflow: .reject) == .err(.invalidCalendarDate(2026, 2, 31)))
+            // Default overflow is .constrain
+            #expect(jan31.addingMonths(1) == CivilDate.of(year: 2026, month: 2, day: 28))
+        }
+        case .err(_) => #expect(false)
+    }
+    // Leap 2024: Jan 31 + 1 month -> Feb 29 under .constrain
+    match CivilDate.of(year: 2024, month: 1, day: 31) {
+        case let .ok(jan31Leap) => {
+            #expect(jan31Leap.addingMonths(1, overflow: .constrain) == CivilDate.of(year: 2024, month: 2, day: 29))
+            #expect(jan31Leap.addingMonths(1, overflow: .reject) == .err(.invalidCalendarDate(2024, 2, 31)))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func civilDateAddingYearsLeapDayAndAddingDaysUntil() {
+    match CivilDate.of(year: 2024, month: 2, day: 29) {
+        case let .ok(leapDay) => {
+            #expect(leapDay.addingYears(1, overflow: .constrain) == CivilDate.of(year: 2025, month: 2, day: 28))
+            #expect(leapDay.addingYears(1, overflow: .reject) == .err(.invalidCalendarDate(2025, 2, 29)))
+            #expect(leapDay.addingYears(4, overflow: .reject) == CivilDate.of(year: 2028, month: 2, day: 29))
+            match leapDay.addingDays(365) {
+                case let .ok(next) => {
+                    #expect(next == CivilDate(year: 2025, month: 2, day: 28))
+                    #expect(leapDay.daysUntil(next) == 365)
+                    #expect(next.daysUntil(leapDay) == -365)
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func civilDateParseIsoAndFormatting() {
+    match CivilDate.parseIso("2026-12-17") {
+        case let .ok(d) => {
+            #expect(d.year == 2026 && d.month == 12 && d.day == 17)
+            #expect(d.formatIso() == "2026-12-17")
+            #expect(d.description() == "2026-12-17")
+        }
+        case .err(_) => #expect(false)
+    }
+    match CivilDate.parseIso("-0044-03-15") {
+        case let .ok(d) => {
+            #expect(d.year == -44 && d.month == 3 && d.day == 15)
+            #expect(d.formatIso() == "-0044-03-15")
+        }
+        case .err(_) => #expect(false)
+    }
+    #expect(CivilDate.parseIso("2026-02-29").isErr)
+    #expect(CivilDate.parseIso("2026/12/17").isErr)
+    #expect(CivilDate.parseIso("2026-12-1").isErr)
+}
+
+@Test
+func civilTimeValidationParsingAndNanosSinceMidnight() {
+    #expect(CivilTime.midnight().formatIso() == "00:00:00")
+    #expect(CivilTime.midnight().nanosSinceMidnight() == 0)
+
+    match CivilTime.parseIso("14:05:09.25") {
+        case let .ok(t) => {
+            #expect(t.hour == 14 && t.minute == 5 && t.second == 9 && t.nanosecond == 250_000_000)
+            #expect(t.formatIso() == "14:05:09.25")
+            let expectedNanos = (14 * 3600 + 5 * 60 + 9) * 1_000_000_000 + 250_000_000
+            #expect(t.nanosSinceMidnight() == expectedNanos)
+            #expect(CivilTime.fromNanosSinceMidnight(expectedNanos) == .ok(t))
+        }
+        case .err(_) => #expect(false)
+    }
+    match CivilTime.parseIso("08:30") {
+        case let .ok(t) => #expect(t.hour == 8 && t.minute == 30 && t.second == 0 && t.nanosecond == 0)
+        case .err(_) => #expect(false)
+    }
+    #expect(CivilTime.of(hour: 24, minute: 0, second: 0) == .err(.invalidTime(24, 0, 0, 0)))
+    #expect(CivilTime.of(hour: 12, minute: 60, second: 0) == .err(.invalidTime(12, 60, 0, 0)))
+    #expect(CivilTime.of(hour: 12, minute: 0, second: 0, nanosecond: -1).isErr)
+    #expect(CivilTime.parseIso("14:05:09.1234567890").isErr)
+}
+
+@Test
+func civilDateTimeParseIsoAtHourAndSpanArithmetic() {
+    match CivilDate.of(year: 2026, month: 12, day: 17) {
+        case let .ok(d) => {
+            match d.atHour(14, minute: 5, second: 9) {
+                case let .ok(dt) => {
+                    #expect(dt.formatIso() == "2026-12-17T14:05:09")
+                    #expect(CivilDateTime.parseIso("2026-12-17T14:05:09") == .ok(dt))
+                    // Add 2 days + 12 hours -> rolls over to Dec 20 02:05:09
+                    let span = Span.days(2).withHours(12)
+                    match dt.addingSpan(span) {
+                        case let .ok(later) => #expect(later.formatIso() == "2026-12-20T02:05:09")
+                        case .err(_) => #expect(false)
+                    }
+                    // Subtract via negated span returns to original
+                    match dt.addingSpan(span) {
+                        case let .ok(later) => {
+                            #expect(later.addingSpan(span.negated()) == .ok(dt))
+                        }
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}

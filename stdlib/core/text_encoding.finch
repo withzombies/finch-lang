@@ -1,0 +1,173 @@
+// Start with `decode` to report malformed input or `decodeLossy` to replace it. Use
+// `TextDecoder` when a character may straddle two input chunks.
+
+/// Strict conversion with the first malformed byte range on failure.
+pub func decode(_ data: [UInt8], as encoding: TextEncoding) -> Result<String, TextError> {
+    let result = rt_text_decode(data, encodingCode(encoding), false, true)
+    if result.1 != 0 {
+        return .err(textError(encoding, result.1, .bytes(result.2, result.3)))
+    }
+    return .ok(result.0)
+}
+
+/// Replaces each malformed maximal subpart, including a short final unit.
+pub func decodeLossy(_ data: [UInt8], as encoding: TextEncoding) -> String {
+    let result = rt_text_decode(data, encodingCode(encoding), true, true)
+    return result.0
+}
+
+/// Encode without inserting a byte order mark or a terminator.
+pub func encode(_ text: String, as encoding: TextEncoding) -> Result<[UInt8], TextError> {
+    let result = rt_text_encode(text, encodingCode(encoding))
+    if result.2 > 0 {
+        return .err(TextError(encoding: encoding, reason: .nonAscii, location: .bytes(result.1, result.2)))
+    }
+    return .ok(result.0)
+}
+
+/// Decode typed units directly. An error position counts UInt16 values.
+pub func decodeUtf16(_ units: [UInt16]) -> Result<String, TextError> {
+    let result = rt_text_decode_utf16(units)
+    if result.1 != 0 {
+        return .err(textError(.utf16(.little), result.1, .utf16Units(result.2, result.3)))
+    }
+    return .ok(result.0)
+}
+
+/// Decode typed units directly. An error position counts UInt32 values.
+pub func decodeUtf32(_ units: [UInt32]) -> Result<String, TextError> {
+    let result = rt_text_decode_utf32(units)
+    if result.1 != 0 {
+        return .err(textError(.utf32(.little), result.1, .utf32Units(result.2, result.3)))
+    }
+    return .ok(result.0)
+}
+
+/// A task-local incremental decoder. Only an unfinished code point survives
+/// a successful call. A failure or finish permanently closes the decoder.
+pub class TextDecoder {
+    let encoding: TextEncoding
+    let mode: TextDecodingMode
+    var pending: [UInt8]
+    var offset: Int = 0
+    var closed: Bool = false
+}
+
+impl TextDecoder {
+    /// Start a strict decoder with no buffered input.
+    pub static func new(_ encoding: TextEncoding) -> TextDecoder {
+        TextDecoder.new(encoding, mode: .strict)
+    }
+
+    /// Choose how malformed byte sequences are handled across successive calls to
+    /// `push`.
+    pub static func new(_ encoding: TextEncoding, mode: TextDecodingMode) -> TextDecoder {
+        TextDecoder(encoding: encoding, mode: mode, pending: [])
+    }
+
+    /// Return the complete text available so far. Hold an unfinished character for
+    /// the next chunk. An error closes the decoder.
+    pub func push(_ data: [UInt8]) -> Result<String, TextError> {
+        self.consume(data, final: false)
+    }
+
+    /// Process any unfinished character using the selected mode and close the
+    /// decoder. Call this once at end of input, even after an empty chunk.
+    pub func finish() -> Result<String, TextError> {
+        self.consume([], final: true)
+    }
+
+    func consume(_ chunk: [UInt8], final: Bool) -> Result<String, TextError> {
+        if self.closed {
+            return .err(TextError(encoding: self.encoding, reason: .closed, location: .bytes(self.offset, 0)))
+        }
+        let bytes = if self.pending.isEmpty {
+            chunk
+        } else {
+            self.pending.appending(contentsOf: chunk)
+        }
+        let result = rt_text_decode(bytes, encodingCode(self.encoding), self.mode == .replace, final)
+        self.offset += result.2
+        self.closed = final || result.1 != 0
+        if result.1 != 0 {
+            self.pending = []
+            return .err(textError(self.encoding, result.1, .bytes(self.offset, result.3)))
+        }
+        // This slice owns at most three bytes. A later push cannot keep a
+        // previous input buffer live or modify it through an alias.
+        self.pending = bytes.slice(result.2..<bytes.count)
+        return .ok(result.0)
+    }
+}
+
+/// Encoding of a byte stream. Endianness is always explicit.
+pub enum TextEncoding: Equatable, Debug {
+    case ascii
+    case utf8
+    case utf16(Endian)
+    case utf32(Endian)
+}
+
+/// Why conversion failed. An incomplete final sequence is distinct from an invalid
+/// sequence or a call after the decoder closed.
+pub enum TextErrorReason: Equatable, Debug {
+    case badLead
+    case badContinuation
+    case overlong
+    case surrogate
+    case outOfRange
+    case incomplete
+    case unpairedHigh
+    case unpairedLow
+    case nonAscii
+    case closed
+}
+
+/// A zero-based start and length measured in the input's units.
+pub enum TextLocation: Equatable, Debug {
+    case bytes(Int, Int)
+    case utf16Units(Int, Int)
+    case utf32Units(Int, Int)
+}
+
+/// The encoding, reason and input range of a conversion failure. Use `location` to
+/// identify which units its offsets count.
+pub struct TextError: Equatable, Debug {
+    pub let encoding: TextEncoding
+    pub let reason: TextErrorReason
+    pub let location: TextLocation
+}
+
+/// Stop on malformed input with `.strict` or insert a replacement character with
+/// `.replace`.
+pub enum TextDecodingMode: Equatable, Debug {
+    case strict
+    case replace
+}
+
+// Private helpers
+
+func encodingCode(_ encoding: TextEncoding) -> Int {
+    match encoding {
+        case .utf8 => 0
+        case .ascii => 1
+        case let .utf16(order) => if order == .little { 2 } else { 3 }
+        case let .utf32(order) => if order == .little { 4 } else { 5 }
+    }
+}
+
+func textError(_ encoding: TextEncoding, _ reasonCode: Int, _ location: TextLocation) -> TextError {
+    let reason: TextErrorReason = match reasonCode {
+        case 1 => .badLead
+        case 2 => .badContinuation
+        case 3 => .overlong
+        case 4 => .surrogate
+        case 5 => .outOfRange
+        case 6 => .incomplete
+        case 7 => .unpairedHigh
+        case 8 => .unpairedLow
+        case 9 => .nonAscii
+        case _ => .closed
+    }
+    return TextError(encoding: encoding, reason: reason, location: location)
+}

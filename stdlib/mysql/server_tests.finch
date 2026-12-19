@@ -1,0 +1,413 @@
+// A loopback MySQL peer for connection setup, prepared statements and text queries.
+
+struct MyMockAccount {
+    let id: Int
+    let owner: String
+    let balance: Int
+    let rate: Float64
+    let active: Bool
+    let tag: [UInt8]
+    let note: String?
+}
+
+class MyMockState {
+    let accounts: Mutex<[MyMockAccount]>
+    let nextId: Atomic<Int>
+    let queriesServed: Atomic<Int>
+    let sslUpgrades: Atomic<Int>
+    let txCommits: Atomic<Int>
+    let txRollbacks: Atomic<Int>
+}
+
+func makeMyMockState() -> MyMockState {
+    let initial: [MyMockAccount] = [
+        MyMockAccount(id: 1, owner: "Ada", balance: 100, rate: 1.75, active: true, tag: [0x00, 0xAB, 0xFF], note: .some("vip")),
+        MyMockAccount(id: 2, owner: "Grace", balance: 50, rate: 2.5, active: false, tag: [0x10, 0x20], note: nil),
+    ]
+    return MyMockState(
+        accounts: Mutex(initial),
+        nextId: Atomic(10),
+        queriesServed: Atomic(0),
+        sslUpgrades: Atomic(0),
+        txCommits: Atomic(0),
+        txRollbacks: Atomic(0)
+    )
+}
+
+struct MyServerOptions {
+    let authPlugin: String // "caching_sha2_password" or "mysql_native_password"
+    let password: String
+    let allowSsl: Bool
+    let sslKey: UInt8
+    let requireFullAuth: Bool
+}
+
+func serveMyStartupRes(_ rawStream: sql.WireStream, _ opts: MyServerOptions, _ state: MyMockState) -> Result<sql.WireStream, sql.SqlError> {
+    var stream = rawStream
+    let nonce: [UInt8] = [11, 22, 33, 44, 55, 66, 77, 88, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110]
+    var caps = CLIENT_LONG_PASSWORD | CLIENT_FOUND_ROWS | CLIENT_LONG_FLAG | CLIENT_CONNECT_WITH_DB | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH | CLIENT_DEPRECATE_EOF
+    if opts.allowSsl {
+        caps = caps | CLIENT_SSL
+    }
+    let hsW = bytes.ByteWriter.empty()
+    hsW.writeU8(10)
+    hsW.writeBytes("8.0.36-finch".utf8.toArray())
+    hsW.writeU8(0)
+    hsW.writeU32LE(42)
+    hsW.writeBytes(nonce.slice(0..<8))
+    hsW.writeU8(0)
+    hsW.writeU16LE(UInt16(caps & 65535))
+    hsW.writeU8(45)
+    hsW.writeU16LE(2)
+    hsW.writeU16LE(UInt16((caps >> 16) & 65535))
+    hsW.writeU8(21)
+    var z = 0
+    while z < 10 {
+        hsW.writeU8(0)
+        z += 1
+    }
+    hsW.writeBytes(nonce.slice(8..<20))
+    hsW.writeU8(0)
+    hsW.writeBytes(opts.authPlugin.utf8.toArray())
+    hsW.writeU8(0)
+    writePacket(stream, seq: 0, payload: hsW.toBytes())?
+
+    var pkt = readPacket(stream)?
+    // Check if client sent 32-byte SSLRequest (CLIENT_SSL set and packet len == 32)
+    if pkt.1.count == 32 {
+        let r = bytes.ByteReader.fromBytes(pkt.1)
+        let clientCaps = Int(r.readU32LE().mapError { _ in sql.SqlError.protocolError("caps") }?)
+        if (clientCaps & CLIENT_SSL) != 0 && opts.allowSsl {
+            stream = sql.XorWireUpgrader(key: opts.sslKey)
+                .upgradeStream(stream, serverName: "mysql").mapError { e in sql.sqlErrorFromIO(e) }?
+            _ = state.sslUpgrades.add(1)
+            pkt = readPacket(stream)?
+        }
+    }
+
+    // Parse HandshakeResponse41
+    let r = bytes.ByteReader.fromBytes(pkt.1)
+    let _ = r.readU32LE()
+    let _ = r.readU32LE()
+    let _ = r.readU8()
+    let _ = r.readExact(23)
+    let _ = readNullTerm(r)? // username
+    let authLen = Int(r.readU8().mapError { _ in sql.SqlError.protocolError("authLen") }?)
+    let authResp = r.readExact(authLen).mapError { _ in sql.SqlError.protocolError("authResp") }?
+
+    let expected = if opts.authPlugin == "caching_sha2_password" {
+        cachingSha2Scramble(password: opts.password, nonce: nonce)
+    } else {
+        mysqlNativeScramble(password: opts.password, nonce: nonce)
+    }
+    var seq = UInt8((Int(pkt.0) + 1) & 255)
+    if opts.authPlugin == "caching_sha2_password" && opts.requireFullAuth {
+        writePacket(stream, seq: seq, payload: [1, 4])?
+        let pwPkt = readPacket(stream)?
+        let pwStr = match readNullTerm(bytes.ByteReader.fromBytes(pwPkt.1)) {
+            case let .ok(s) => s
+            case .err(_) => ""
+        }
+        seq = UInt8((Int(pwPkt.0) + 1) & 255)
+        if pwStr != opts.password {
+            let _ = writePacket(stream, seq: seq, payload: myBuildErrPacket(code: 1045, state: "28000", msg: "Access denied"))
+            stream.close()
+            return .err(.auth("denied"))
+        }
+        writePacket(stream, seq: seq, payload: myBuildOkPacket(affected: 0, lastId: 0))?
+        return .ok(stream)
+    }
+    if !myBytesEqual(authResp, expected) {
+        let _ = writePacket(stream, seq: seq, payload: myBuildErrPacket(code: 1045, state: "28000", msg: "Access denied for user"))
+        stream.close()
+        return .err(.auth("denied"))
+    }
+    if opts.authPlugin == "caching_sha2_password" && !opts.password.isEmpty {
+        writePacket(stream, seq: seq, payload: [1, 3])?
+        seq = UInt8((Int(seq) + 1) & 255)
+    }
+    writePacket(stream, seq: seq, payload: myBuildOkPacket(affected: 0, lastId: 0))?
+    return .ok(stream)
+}
+
+func countQuestionMarks(_ q: String) -> Int {
+    var cnt = 0
+    for b in q.utf8.toArray() {
+        if b == 63 {
+            cnt += 1
+        }
+    }
+    return cnt
+}
+
+func myParamInt(_ p: sql.SqlValue) -> Int {
+    match p {
+        case let .int(n) => n
+        case _ => 0
+    }
+}
+
+func myParamText(_ p: sql.SqlValue) -> String {
+    match p {
+        case let .text(s) => s
+        case _ => ""
+    }
+}
+
+func myHandleTextQuery(_ stream: sql.WireStream, _ q: String, _ state: MyMockState) {
+    _ = state.queriesServed.add(1)
+    let upper = q.uppercased()
+    if upper == "START TRANSACTION" || upper == "BEGIN" {
+        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0))
+        return
+    }
+    if upper == "COMMIT" {
+        _ = state.txCommits.add(1)
+        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0))
+        return
+    }
+    if upper == "ROLLBACK" {
+        _ = state.txRollbacks.add(1)
+        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0))
+        return
+    }
+    if upper.contains("FORCE_SYNTAX") {
+        let _ = writePacket(stream, seq: 1, payload: myBuildErrPacket(code: 1064, state: "42000", msg: "You have an error in your SQL syntax"))
+        return
+    }
+    if upper.hasPrefix("SELECT") {
+        let _ = writePacket(stream, seq: 1, payload: [2])
+        let _ = writePacket(stream, seq: 2, payload: myBuildColDef("id", colType: MYSQL_TYPE_LONGLONG))
+        let _ = writePacket(stream, seq: 3, payload: myBuildColDef("owner", colType: MYSQL_TYPE_VAR_STRING))
+        var seq: UInt8 = 4
+        for a in state.accounts.read() {
+            let rw = bytes.ByteWriter.empty()
+            writeLenEncBytes(rw, "\(a.id)".utf8.toArray())
+            writeLenEncBytes(rw, a.owner.utf8.toArray())
+            let _ = writePacket(stream, seq: seq, payload: rw.toBytes())
+            seq = UInt8((Int(seq) + 1) & 255)
+        }
+        let _ = writePacket(stream, seq: seq, payload: myBuildEofPacket())
+        return
+    }
+    let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 1, lastId: 0))
+}
+
+func myHandleStmtExecute(_ stream: sql.WireStream, _ q: String, _ params: [sql.SqlValue], _ state: MyMockState) {
+    _ = state.queriesServed.add(1)
+    let upper = q.uppercased()
+    if upper.contains("FORCE_DUP") {
+        let _ = writePacket(stream, seq: 1, payload: myBuildErrPacket(code: 1062, state: "23000", msg: "Duplicate entry"))
+        return
+    }
+    if upper.hasPrefix("SELECT ECHO") {
+        let _ = writePacket(stream, seq: 1, payload: [6])
+        let _ = writePacket(stream, seq: 2, payload: myBuildColDef("b", colType: MYSQL_TYPE_TINY))
+        let _ = writePacket(stream, seq: 3, payload: myBuildColDef("i", colType: MYSQL_TYPE_LONGLONG))
+        let _ = writePacket(stream, seq: 4, payload: myBuildColDef("f", colType: MYSQL_TYPE_DOUBLE))
+        let _ = writePacket(stream, seq: 5, payload: myBuildColDef("t", colType: MYSQL_TYPE_VAR_STRING))
+        let _ = writePacket(stream, seq: 6, payload: myBuildColDef("raw", colType: MYSQL_TYPE_BLOB))
+        let _ = writePacket(stream, seq: 7, payload: myBuildColDef("n", colType: MYSQL_TYPE_VAR_STRING))
+        let colTypes: [UInt8] = [MYSQL_TYPE_TINY, MYSQL_TYPE_LONGLONG, MYSQL_TYPE_DOUBLE, MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_BLOB, MYSQL_TYPE_VAR_STRING]
+        let rowVals: [sql.SqlValue] = [
+            if params.count > 0 { params[0] } else { .nullValue },
+            if params.count > 1 { params[1] } else { .nullValue },
+            if params.count > 2 { params[2] } else { .nullValue },
+            if params.count > 3 { params[3] } else { .nullValue },
+            if params.count > 4 { params[4] } else { .nullValue },
+            if params.count > 5 { params[5] } else { .nullValue },
+        ]
+        let _ = writePacket(stream, seq: 8, payload: myBuildBinaryRow(colTypes, rowVals))
+        let _ = writePacket(stream, seq: 9, payload: myBuildEofPacket())
+        return
+    }
+    if upper.hasPrefix("INSERT INTO ACCOUNTS") {
+        let owner = if params.count > 0 { myParamText(params[0]) } else { "" }
+        let bal = if params.count > 1 { myParamInt(params[1]) } else { 0 }
+        var dup = false
+        for a in state.accounts.read() {
+            if a.owner == owner {
+                dup = true
+            }
+        }
+        if dup {
+            let _ = writePacket(stream, seq: 1, payload: myBuildErrPacket(code: 1062, state: "23000", msg: "Duplicate entry '\(owner)'"))
+            return
+        }
+        let newId = state.nextId.fetchAdd(1)
+        let acc = MyMockAccount(id: newId, owner: owner, balance: bal, rate: 1.0, active: true, tag: [], note: nil)
+        _ = state.accounts.update { items in items.appending(acc) }
+        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 1, lastId: newId))
+        return
+    }
+    if upper.hasPrefix("UPDATE ACCOUNTS SET BALANCE = BALANCE -") {
+        let amount = if params.count > 0 { myParamInt(params[0]) } else { 0 }
+        let fromId = if params.count > 1 { myParamInt(params[1]) } else { 0 }
+        let minRequired = if params.count > 2 { myParamInt(params[2]) } else { amount }
+        let changed: Int = state.accounts.withLock { items in
+            var next: [MyMockAccount] = []
+            var cnt = 0
+            for a in items {
+                if a.id == fromId && a.balance >= minRequired {
+                    next = next.appending(MyMockAccount(id: a.id, owner: a.owner, balance: a.balance - amount, rate: a.rate, active: a.active, tag: a.tag, note: a.note))
+                    cnt += 1
+                } else {
+                    next = next.appending(a)
+                }
+            }
+            return (next, cnt)
+        }
+        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: changed, lastId: 0))
+        return
+    }
+    if upper.hasPrefix("UPDATE ACCOUNTS SET BALANCE = BALANCE +") {
+        let amount = if params.count > 0 { myParamInt(params[0]) } else { 0 }
+        let toId = if params.count > 1 { myParamInt(params[1]) } else { 0 }
+        let changed: Int = state.accounts.withLock { items in
+            var next: [MyMockAccount] = []
+            var cnt = 0
+            for a in items {
+                if a.id == toId {
+                    next = next.appending(MyMockAccount(id: a.id, owner: a.owner, balance: a.balance + amount, rate: a.rate, active: a.active, tag: a.tag, note: a.note))
+                    cnt += 1
+                } else {
+                    next = next.appending(a)
+                }
+            }
+            return (next, cnt)
+        }
+        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: changed, lastId: 0))
+        return
+    }
+    if upper.hasPrefix("SELECT") {
+        let filterId: Int? = if !params.isEmpty { .some(myParamInt(params[0])) } else { nil }
+        let _ = writePacket(stream, seq: 1, payload: [7])
+        let _ = writePacket(stream, seq: 2, payload: myBuildColDef("id", colType: MYSQL_TYPE_LONGLONG))
+        let _ = writePacket(stream, seq: 3, payload: myBuildColDef("owner", colType: MYSQL_TYPE_VAR_STRING))
+        let _ = writePacket(stream, seq: 4, payload: myBuildColDef("balance", colType: MYSQL_TYPE_LONGLONG))
+        let _ = writePacket(stream, seq: 5, payload: myBuildColDef("rate", colType: MYSQL_TYPE_DOUBLE))
+        let _ = writePacket(stream, seq: 6, payload: myBuildColDef("active", colType: MYSQL_TYPE_TINY))
+        let _ = writePacket(stream, seq: 7, payload: myBuildColDef("tag", colType: MYSQL_TYPE_BLOB))
+        let _ = writePacket(stream, seq: 8, payload: myBuildColDef("note", colType: MYSQL_TYPE_VAR_STRING))
+        let colTypes: [UInt8] = [MYSQL_TYPE_LONGLONG, MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_LONGLONG, MYSQL_TYPE_DOUBLE, MYSQL_TYPE_TINY, MYSQL_TYPE_BLOB, MYSQL_TYPE_VAR_STRING]
+        var seq: UInt8 = 9
+        for a in state.accounts.read() {
+            var keep = true
+            if let fid = filterId {
+                keep = a.id == fid
+            }
+            if keep {
+                let noteVal: sql.SqlValue = match a.note {
+                    case let .some(s) => .text(s)
+                    case nil => .nullValue
+                }
+                let row = myBuildBinaryRow(colTypes, [.int(a.id), .text(a.owner), .int(a.balance), .float(a.rate), .bool(a.active), .blob(a.tag), noteVal])
+                let _ = writePacket(stream, seq: seq, payload: row)
+                seq = UInt8((Int(seq) + 1) & 255)
+            }
+        }
+        let _ = writePacket(stream, seq: seq, payload: myBuildEofPacket())
+        return
+    }
+    let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0))
+}
+
+func serveMyConnection(_ rawStream: sql.WireStream, _ opts: MyServerOptions, _ state: MyMockState) {
+    var streamOpt: sql.WireStream? = nil
+    match serveMyStartupRes(rawStream, opts, state) {
+        case let .ok(s) => { streamOpt = .some(s) }
+        case .err(_) => {}
+    }
+    guard let stream = streamOpt else {
+        return
+    }
+    var stmtSql: [Int: String] = [:]
+    var stmtParamCount: [Int: Int] = [:]
+    var nextStmtId = 1
+    var running = true
+    while running {
+        match readPacket(stream) {
+            case let .ok(pkt) => {
+                if pkt.1.isEmpty {
+                    running = false
+                } else {
+                    let cmd = pkt.1[0]
+                    if cmd == COM_QUIT {
+                        running = false
+                    } else if cmd == COM_PING {
+                        let _ = writePacket(stream, seq: 1, payload: myBuildOkPacket(affected: 0, lastId: 0))
+                    } else if cmd == COM_QUERY {
+                        let q = String.fromUtf8Lossy(pkt.1.slice(1..<pkt.1.count)).trimmed()
+                        myHandleTextQuery(stream, q, state)
+                    } else if cmd == COM_STMT_PREPARE {
+                        let q = String.fromUtf8Lossy(pkt.1.slice(1..<pkt.1.count)).trimmed()
+                        if q.uppercased().contains("FORCE_SYNTAX") {
+                            let _ = writePacket(stream, seq: 1, payload: myBuildErrPacket(code: 1064, state: "42000", msg: "You have an error in your SQL syntax"))
+                        } else {
+                            let sid = nextStmtId
+                            nextStmtId += 1
+                            let pc = countQuestionMarks(q)
+                            stmtSql[sid] = q
+                            stmtParamCount[sid] = pc
+                            let pw = bytes.ByteWriter.empty()
+                            pw.writeU8(0)
+                            pw.writeU32LE(UInt32(sid))
+                            pw.writeU16LE(0)
+                            pw.writeU16LE(UInt16(pc))
+                            pw.writeU8(0)
+                            pw.writeU16LE(0)
+                            let _ = writePacket(stream, seq: 1, payload: pw.toBytes())
+                            var seq: UInt8 = 2
+                            var p = 0
+                            while p < pc {
+                                let _ = writePacket(stream, seq: seq, payload: myBuildColDef("?", colType: MYSQL_TYPE_VAR_STRING))
+                                seq = UInt8((Int(seq) + 1) & 255)
+                                p += 1
+                            }
+                        }
+                    } else if cmd == COM_STMT_CLOSE {
+                        // no response
+                    } else if cmd == COM_STMT_EXECUTE {
+                        let r = bytes.ByteReader.fromBytes(pkt.1.slice(1..<5))
+                        let sid = match r.readU32LE() {
+                            case let .ok(v) => Int(v)
+                            case .err(_) => 0
+                        }
+                        let q = stmtSql[sid] ?? ""
+                        let pc = stmtParamCount[sid] ?? 0
+                        let params = match myParseExecuteParams(pkt.1, paramCount: pc) {
+                            case let .ok(ps) => ps
+                            case .err(_) => []
+                        }
+                        myHandleStmtExecute(stream, q, params, state)
+                    } else {
+                        running = false
+                    }
+                }
+            }
+            case .err(_) => {
+                running = false
+            }
+        }
+    }
+    stream.close()
+}
+
+func runMockMyServer(_ listener: sql.WireListener, opts: MyServerOptions, state: MyMockState, maxConns: Int) {
+    withScope { scope in
+        var accepted = 0
+        while accepted < maxConns {
+            match listener.accept() {
+                case let .ok(client) => {
+                    scope.spawn {
+                        serveMyConnection(client, opts, state)
+                    }
+                }
+                case .err(_) => {
+                    accepted = maxConns
+                }
+            }
+            accepted += 1
+        }
+    }
+}

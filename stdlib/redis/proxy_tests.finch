@@ -1,0 +1,345 @@
+// Exercise SOCKS5 proxy negotiation on a loopback connection.
+
+func pumpStream(_ src: RedisStream, _ dst: RedisStream) {
+    while true {
+        match src.readAvailable(4096) {
+            case let .ok(chunk) => {
+                if chunk.isEmpty {
+                    break
+                }
+                if dst.writeAll(chunk).isErr {
+                    break
+                }
+            }
+            case .err(_) => {
+                break
+            }
+        }
+    }
+    dst.close()
+}
+
+func bridgeBidirectional(_ left: RedisStream, _ right: RedisStream) {
+    withScope { scope in
+        scope.spawn {
+            pumpStream(left, right)
+        }
+        scope.spawn {
+            pumpStream(right, left)
+        }
+    }
+    left.close()
+    right.close()
+}
+
+func parseSocks5Target(_ stream: RedisStream) -> Result<String, RedisError> {
+    let head = stream.readExact(4)?
+    if Int(head[0]) != 5 || Int(head[1]) != 1 || Int(head[2]) != 0 {
+        return .err(.protocolError("socks5 proxy: invalid CONNECT header"))
+    }
+    let atyp = Int(head[3])
+    var host = ""
+    if atyp == 1 || atyp == 4 {
+        let octets = stream.readExact(if atyp == 1 { 4 } else { 16 })?
+        guard case let .ok(address) = ip.IpAddress.fromBytes(octets) else {
+            return .err(.protocolError("socks5 proxy: invalid IP address"))
+        }
+        host = address.description()
+    } else if atyp == 3 {
+        let lenBytes = stream.readExact(1)?
+        let nameBytes = stream.readExact(Int(lenBytes[0]))?
+        guard let decoded = String.fromUtf8(nameBytes) else {
+            return .err(.protocolError("socks5 proxy: non-utf8 domain"))
+        }
+        host = decoded
+        if host.contains("%") || host.contains(":") {
+            return .err(.protocolError("socks5 proxy: invalid domain"))
+        }
+    } else {
+        return .err(.protocolError("socks5 proxy: unsupported ATYP \(atyp)"))
+    }
+    let portBytes = stream.readExact(2)?
+    guard let value = endian.readU16(portBytes, at: 0, order: .big) else {
+        return .err(.protocolError("socks5 proxy: truncated port"))
+    }
+    let port = Int(value)
+    guard case let .ok(endpoint) = io.HostPort.of(host, port: port) else {
+        return .err(.protocolError("socks5 proxy: invalid endpoint"))
+    }
+    return .ok(endpoint.format())
+}
+
+func serveSocks5Session(
+    _ client: RedisStream,
+    _ upstreamDialer: RedisDialer,
+    _ seenTargets: Mutex<[String]>,
+    _ refuse: Bool
+) {
+    let greeting = client.readExact(2)
+    guard case let .ok(g) = greeting else {
+        client.close()
+        return
+    }
+    if Int(g[0]) != 5 {
+        client.close()
+        return
+    }
+    if client.readExact(Int(g[1])).isErr {
+        client.close()
+        return
+    }
+    if client.writeAll([5, 0]).isErr {
+        client.close()
+        return
+    }
+    let targetRes = parseSocks5Target(client)
+    guard case let .ok(target) = targetRes else {
+        client.close()
+        return
+    }
+    _ = seenTargets.update { items in items.appending(target) }
+    if refuse {
+        _ = client.writeAll([5, 5, 0, 1, 127, 0, 0, 1, 0, 0])
+        client.close()
+        return
+    }
+    match upstreamDialer.dial(target) {
+        case let .ok(upstream) => {
+            if client.writeAll([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).isErr {
+                upstream.close()
+                client.close()
+                return
+            }
+            bridgeBidirectional(client, upstream)
+        }
+        case .err(_) => {
+            _ = client.writeAll([5, 5, 0, 1, 127, 0, 0, 1, 0, 0])
+            client.close()
+        }
+    }
+}
+
+func serveHttpConnectSession(
+    _ client: RedisStream,
+    _ upstreamDialer: RedisDialer,
+    _ seenTargets: Mutex<[String]>,
+    _ statusLine: String
+) {
+    let headRes = client.readUntil([13, 10, 13, 10], limit: 4096)
+    guard case let .ok(head) = headRes else {
+        client.close()
+        return
+    }
+    guard let text = String.fromUtf8(head) else {
+        client.close()
+        return
+    }
+    let lines = text.split(separator: "\r\n")
+    if lines.isEmpty {
+        client.close()
+        return
+    }
+    let parts = lines[0].split(separator: " ")
+    if parts.count < 3 || parts[0] != "CONNECT" {
+        _ = client.writeAll("HTTP/1.1 400 Bad Request\r\n\r\n".utf8.toArray())
+        client.close()
+        return
+    }
+    let target = parts[1]
+    _ = seenTargets.update { items in items.appending(target) }
+    if !statusLine.hasPrefix("HTTP/1.1 200") {
+        _ = client.writeAll((statusLine + "\r\n\r\n").utf8.toArray())
+        client.close()
+        return
+    }
+    match upstreamDialer.dial(target) {
+        case let .ok(upstream) => {
+            if client.writeAll((statusLine + "\r\n\r\n").utf8.toArray()).isErr {
+                upstream.close()
+                client.close()
+                return
+            }
+            bridgeBidirectional(client, upstream)
+        }
+        case .err(_) => {
+            _ = client.writeAll("HTTP/1.1 502 Bad Gateway\r\n\r\n".utf8.toArray())
+            client.close()
+        }
+    }
+}
+
+@Test
+func testSocks5ConnectRequestEncoding() {
+    // IPv4 127.0.0.1:6379 (6379 = 0x18EB -> 24, 235)
+    let v4 = socks5ConnectRequest("127.0.0.1:6379")
+    #expect(v4 == .ok([5, 1, 0, 1, 127, 0, 0, 1, 24, 235]))
+
+    // High-bit IPv4 192.168.1.200:54321 (54321 = 0xD431 -> 212, 49)
+    let v4Hi = socks5ConnectRequest("192.168.1.200:54321")
+    #expect(v4Hi == .ok([5, 1, 0, 1, 192, 168, 1, 200, 212, 49]))
+
+    // Domain ATYP = 3 ("db.io": len 5) port 6379
+    let dom = socks5ConnectRequest("db.io:6379")
+    #expect(dom == .ok([5, 1, 0, 3, 5, 100, 98, 46, 105, 111, 24, 235]))
+
+    // Invalid targets rejected
+    #expect(socks5ConnectRequest("noport").isErr)
+    #expect(socks5ConnectRequest("127.0.0.1:0").isErr)
+    #expect(socks5ConnectRequest("127.0.0.1:70000").isErr)
+    #expect(socks5ConnectRequest("[::1]:6379") == .ok([5, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 24, 235]))
+    for bad in ["[fe80::1%en0]:6379", "::1:6379", "999.0.0.1:6379", "[not:ip]:6379"] {
+        #expect(socks5ConnectRequest(bad).isErr)
+    }
+}
+
+@Test
+func testSocks5ProxiedRedisPoolLoopbackTcp() {
+    guard case let .ok(redisBound) = bindAsciiPortListener() else {
+        #expect(false)
+        return
+    }
+    let redisListener = redisBound.0
+    let redisPort = redisBound.1
+    let redisAddr = "127.0.0.1:\(redisPort)"
+
+    guard case let .ok(proxyListener) = io.Listener.bind("127.0.0.1:0") else {
+        redisListener.close()
+        #expect(false)
+        return
+    }
+    let proxyAddr = "127.0.0.1:\(proxyListener.localPort())"
+    let engine = KvEngine.create()
+    let emptyTargets: [String] = []
+    let seenTargets = Mutex(emptyTargets)
+
+    withScope { scope in
+        scope.spawn {
+            runTcpRedisAcceptLoop(redisListener, engine, nil)
+        }
+        scope.spawn {
+            withScope { proxyScope in
+                while true {
+                    match proxyListener.accept() {
+                        case let .ok(clientSock) => {
+                            proxyScope.spawn {
+                                serveSocks5Session(
+                                    RedisStream.overSocket(clientSock),
+                                    RedisDialer.tcp(),
+                                    seenTargets,
+                                    false
+                                )
+                            }
+                        }
+                        case .err(_) => {
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        scoped {
+            let dialer = RedisDialer.socks5(proxyAddr: proxyAddr, inner: RedisDialer.tcp())
+            let pool = RedisPool.create(redisAddr, options: RedisOptions.resp3(), dialer: dialer, maxConnections: 3)
+            #expect(runKvStoreSuite(pool, prefix: "socks5tcp").isOk)
+
+            let okWorkers = Atomic(0)
+            withScope { workers in
+                var i = 0
+                while i < 6 {
+                    let id = i
+                    workers.spawn {
+                        if pool.incrBy("socks5:hits", by: 1).isOk && pool.set("socks5:w\(id)", value: "ok").isOk {
+                            _ = okWorkers.add(1)
+                        }
+                    }
+                    i += 1
+                }
+            }
+            #expect(okWorkers.read() == 6)
+            #expect(pool.get("socks5:hits") == .ok(.some("6")))
+
+            let recorded = seenTargets.read()
+            #expect(!recorded.isEmpty)
+            #expect(recorded[0] == redisAddr)
+            pool.close()
+        } onExit: {
+            proxyListener.close()
+            redisListener.close()
+        }
+    }
+}
+
+@Test
+func testSocks5ProxiedRedisPoolMemoryHubDomainAndHighPort() {
+    let proxyHub = MemoryHub.create()
+    let redisHub = MemoryHub.create()
+    let engine = KvEngine.create()
+    let emptyTargets: [String] = []
+    let seenTargets = Mutex(emptyTargets)
+
+    withScope { scope in
+        scope.spawn {
+            runHubRedisAcceptLoop(redisHub, engine, nil)
+        }
+        scope.spawn {
+            withScope { proxyScope in
+                while true {
+                    match proxyHub.accept() {
+                        case let .ok(client) => {
+                            proxyScope.spawn {
+                                serveSocks5Session(client, RedisDialer.memory(redisHub), seenTargets, false)
+                            }
+                        }
+                        case .err(_) => {
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        scoped {
+            // Domain name + high-bit port (63790 = 0xF92E) exercising binary ATYP=3 over MemoryHub.
+            let dialer = RedisDialer.socks5(proxyAddr: "proxy.internal:1080", inner: RedisDialer.memory(proxyHub))
+            let pool = RedisPool.create("redis.internal:63790", options: RedisOptions(), dialer: dialer, maxConnections: 2)
+            #expect(pool.set("domain", value: "worked").isOk)
+            #expect(pool.get("domain") == .ok(.some("worked")))
+            #expect(proxyHub.dialedAddresses() == ["proxy.internal:1080"])
+            #expect(seenTargets.read() == ["redis.internal:63790"])
+            #expect(redisHub.dialedAddresses() == ["redis.internal:63790"])
+            pool.close()
+            let v6 = RedisPool.create("[2001:db8::f]:63790", options: RedisOptions(), dialer: dialer, maxConnections: 1)
+            #expect(v6.get("domain") == .ok(.some("worked")))
+            #expect(seenTargets.read() == ["redis.internal:63790", "[2001:db8::f]:63790"])
+            #expect(redisHub.dialedAddresses() == seenTargets.read())
+            v6.close()
+        } onExit: {
+            proxyHub.close()
+            redisHub.close()
+        }
+    }
+
+    // Verify SOCKS5 refusal reply (REP = 5) surfaces as .err(.connection(_)).
+    let refuseHub = MemoryHub.create()
+    let refuseTargets = Mutex(emptyTargets)
+    withScope { scope in
+        scope.spawn {
+            match refuseHub.accept() {
+                case let .ok(client) => {
+                    serveSocks5Session(client, RedisDialer.memory(refuseHub), refuseTargets, true)
+                }
+                case .err(_) => {}
+            }
+        }
+        scoped {
+            let dialer = RedisDialer.socks5(proxyAddr: "proxy:1080", inner: RedisDialer.memory(refuseHub))
+            let denied = dialer.dial("192.168.1.200:54321")
+            let isRefused = match denied {
+                case let .err(.connection(m)) => m.contains("connection refused")
+                case _ => false
+            }
+            #expect(isRefused)
+        } onExit: {
+            refuseHub.close()
+        }
+    }
+}

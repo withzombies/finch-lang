@@ -1,0 +1,122 @@
+// Open an HTTP CONNECT tunnel through another connector or reply to a tunnel request
+// on the server side.
+
+/// HTTP `CONNECT` proxy connector dialing the proxy over plain TCP.
+pub typealias TcpHttpConnectConnector = HttpConnectConnector<TcpConnector>
+
+/// Creates a `TcpHttpConnectConnector` for `proxyAddress`.
+pub func httpConnectConnector(_ proxyAddress: String) -> TcpHttpConnectConnector {
+    HttpConnectConnector(inner: TcpConnector(), proxyAddress: proxyAddress, proxyAuthorization: nil)
+}
+
+/// Tunnels connections through an HTTP/1.1 proxy using `CONNECT host:port`, dialed with
+/// `inner`. Sends `Proxy-Authorization` when set (see `proxyBasicAuth(username:password:)`).
+pub struct HttpConnectConnector<Inner: StreamConnector> {
+    /// Connector used to reach the proxy itself.
+    pub let inner: Inner
+    /// Proxy endpoint (`"127.0.0.1:3128"`).
+    pub let proxyAddress: String
+    /// Optional `Proxy-Authorization` header value.
+    pub let proxyAuthorization: String? = nil
+}
+
+/// Performs the proxy side of an HTTP `CONNECT` on `client`: reads the request line and
+/// headers and returns `(authority, proxyAuthorization)`. The caller then answers with
+/// `httpConnectReply(_:status:reason:)`.
+pub func httpConnectAccept<T: ByteTransport>(_ client: T) -> Result<(String, String?), IOError> {
+    let requestLine = client.readLine()?
+    let parts = requestLine.split(separator: " ")
+    if parts.count != 3 || parts[0] != "CONNECT" {
+        return .err(.other("http connect: unexpected request '\(requestLine)'"))
+    }
+    var auth: String? = nil
+    while true {
+        let line = client.readLine()?
+        if line.isEmpty {
+            break
+        }
+        if let colon = line.byteOffset(of: ":") {
+            let name = (line.slice(utf8: 0..<colon) ?? "").lowercased()
+            if name == "proxy-authorization" {
+                auth = .some((line.slice(utf8: (colon + 1)..<line.utf8.count) ?? "").trimmed())
+            }
+        }
+    }
+    return .ok((parts[1], auth))
+}
+
+/// Writes an HTTP `CONNECT` response status line and blank line on `client`.
+pub func httpConnectReply<T: ByteTransport>(_ client: T, status: Int, reason: String) -> Result<Void, IOError> {
+    client.writeAll("HTTP/1.1 \(status) \(reason)\r\n\r\n".utf8.toArray())
+}
+
+impl<Inner: StreamConnector> StreamConnector for HttpConnectConnector<Inner> {
+    func connect(_ endpoint: String) -> Result<Inner.Transport, IOError> {
+        let _ = splitHostPort(endpoint)?
+        let t = self.inner.connect(self.proxyAddress)?
+        match tpHttpConnectHandshake(t, authority: endpoint, proxyAuthorization: self.proxyAuthorization) {
+            case .ok(_) => {
+                return .ok(t)
+            }
+            case let .err(e) => {
+                t.close()
+                return .err(e)
+            }
+        }
+    }
+}
+
+// Private helpers
+
+func tpStatusCode(_ statusLine: String) -> Int? {
+    let parts = statusLine.split(separator: " ")
+    if parts.count < 2 || !parts[0].hasPrefix("HTTP/1.") {
+        return nil
+    }
+    let raw = parts[1].utf8.toArray()
+    if raw.count != 3 {
+        return nil
+    }
+    var acc = 0
+    for b in raw {
+        let c = Int(b)
+        if c < 48 || c > 57 {
+            return nil
+        }
+        acc = acc * 10 + (c - 48)
+    }
+    return .some(acc)
+}
+
+func tpHttpConnectHandshake<T: ByteTransport>(
+    _ t: T,
+    authority: String,
+    proxyAuthorization: String?
+) -> Result<Void, IOError> {
+    var req = "CONNECT \(authority) HTTP/1.1\r\nHost: \(authority)\r\n"
+    if let auth = proxyAuthorization {
+        req = req + "Proxy-Authorization: \(auth)\r\n"
+    }
+    req = req + "\r\n"
+    t.writeAll(req.utf8.toArray())?
+    t.flush()?
+    let statusLine = t.readLine()?
+    guard let status = tpStatusCode(statusLine) else {
+        return .err(.other("http connect: malformed status line '\(statusLine)'"))
+    }
+    var headerCount = 0
+    while true {
+        let line = t.readLine()?
+        if line.isEmpty {
+            break
+        }
+        headerCount += 1
+        if headerCount > 100 {
+            return .err(.other("http connect: too many response headers"))
+        }
+    }
+    if status < 200 || status > 299 {
+        return .err(.other("http connect: proxy responded \(status)"))
+    }
+    return .ok(())
+}

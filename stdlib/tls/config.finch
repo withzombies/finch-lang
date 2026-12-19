@@ -1,0 +1,183 @@
+// Configure the client’s trust roots and the server’s identity before starting a
+// handshake. Both sides can advertise application protocols with ALPN.
+
+/// Immutable TLS client configuration (root CAs, ALPN, optional mTLS client identity).
+pub struct TlsClientConfig: Equatable, Debug {
+    /// Whether to load Mozilla's `webpki-roots` trust store.
+    pub let useWebpkiRoots: Bool
+    /// When `true`, skips server certificate and hostname verification (testing only).
+    pub let dangerAcceptInvalidCerts: Bool
+    /// Offered ALPN protocol identifiers in preference order (for example `["h2", "http/1.1"]`).
+    pub let alpnProtocols: [String]
+    /// Optional additional PEM-encoded root CA certificate(s).
+    pub let rootCaPem: String
+    /// Optional PEM-encoded client certificate chain for mutual TLS.
+    pub let clientCertPem: String
+    /// Optional PEM-encoded client private key for mutual TLS.
+    pub let clientKeyPem: String
+}
+
+impl TlsClientConfig {
+    /// Returns the default client configuration trusting Mozilla `webpki-roots`.
+    pub static func defaultWebpki() -> TlsClientConfig {
+        let emptyAlpn: [String] = []
+        return TlsClientConfig(
+            useWebpkiRoots: true,
+            dangerAcceptInvalidCerts: false,
+            alpnProtocols: emptyAlpn,
+            rootCaPem: "",
+            clientCertPem: "",
+            clientKeyPem: ""
+        )
+    }
+
+    /// Returns a copy that trusts the PEM-encoded root CA certificate(s) in `pem`.
+    pub func withRootCaPem(_ pem: String) -> TlsClientConfig {
+        TlsClientConfig(
+            useWebpkiRoots: self.useWebpkiRoots,
+            dangerAcceptInvalidCerts: self.dangerAcceptInvalidCerts,
+            alpnProtocols: self.alpnProtocols,
+            rootCaPem: pem,
+            clientCertPem: self.clientCertPem,
+            clientKeyPem: self.clientKeyPem
+        )
+    }
+
+    /// Returns a copy that disables Mozilla `webpki-roots` (trusting only `rootCaPem`).
+    pub func withoutWebpkiRoots() -> TlsClientConfig {
+        TlsClientConfig(
+            useWebpkiRoots: false,
+            dangerAcceptInvalidCerts: self.dangerAcceptInvalidCerts,
+            alpnProtocols: self.alpnProtocols,
+            rootCaPem: self.rootCaPem,
+            clientCertPem: self.clientCertPem,
+            clientKeyPem: self.clientKeyPem
+        )
+    }
+
+    /// Returns a copy offering `protocols` for ALPN negotiation.
+    pub func withAlpn(_ protocols: [String]) -> TlsClientConfig {
+        TlsClientConfig(
+            useWebpkiRoots: self.useWebpkiRoots,
+            dangerAcceptInvalidCerts: self.dangerAcceptInvalidCerts,
+            alpnProtocols: protocols,
+            rootCaPem: self.rootCaPem,
+            clientCertPem: self.clientCertPem,
+            clientKeyPem: self.clientKeyPem
+        )
+    }
+
+    /// Returns a copy configured with a client certificate and private key for mutual TLS.
+    pub func withClientIdentity(certPem: String, keyPem: String) -> TlsClientConfig {
+        TlsClientConfig(
+            useWebpkiRoots: self.useWebpkiRoots,
+            dangerAcceptInvalidCerts: self.dangerAcceptInvalidCerts,
+            alpnProtocols: self.alpnProtocols,
+            rootCaPem: self.rootCaPem,
+            clientCertPem: certPem,
+            clientKeyPem: keyPem
+        )
+    }
+
+    /// Returns a copy that skips server certificate verification. Use only for local testing.
+    pub func insecureSkipVerify() -> TlsClientConfig {
+        TlsClientConfig(
+            useWebpkiRoots: self.useWebpkiRoots,
+            dangerAcceptInvalidCerts: true,
+            alpnProtocols: self.alpnProtocols,
+            rootCaPem: self.rootCaPem,
+            clientCertPem: self.clientCertPem,
+            clientKeyPem: self.clientKeyPem
+        )
+    }
+
+    /// Encodes this configuration into the binary wire format expected by `rt_tls_client_new`.
+    pub func encodeWire() -> [UInt8] {
+        var flags = 0
+        if self.useWebpkiRoots {
+            flags = flags | 1
+        }
+        if self.dangerAcceptInvalidCerts {
+            flags = flags | 2
+        }
+        var out: [UInt8] = [UInt8(flags)]
+        out = out.appending(contentsOf: tlsEncodeAlpnWire(self.alpnProtocols))
+        out = tlsAppendLenU32Bytes(out, self.rootCaPem.utf8.toArray())
+        out = tlsAppendLenU32Bytes(out, self.clientCertPem.utf8.toArray())
+        out = tlsAppendLenU32Bytes(out, self.clientKeyPem.utf8.toArray())
+        return out
+    }
+}
+
+/// Immutable TLS server configuration (PEM certificate chain, private key, and ALPN).
+pub struct TlsServerConfig: Equatable, Debug {
+    /// PEM-encoded certificate chain.
+    pub let certPem: String
+    /// PEM-encoded private key.
+    pub let keyPem: String
+    /// Supported ALPN protocol identifiers in server preference order.
+    pub let alpnProtocols: [String]
+}
+
+impl TlsServerConfig {
+    /// Builds a server configuration from PEM-encoded certificate and private key strings.
+    pub static func fromPem(certPem: String, keyPem: String) -> TlsServerConfig {
+        let emptyAlpn: [String] = []
+        return TlsServerConfig(certPem: certPem, keyPem: keyPem, alpnProtocols: emptyAlpn)
+    }
+
+    /// Builds a server configuration from a generated `SelfSignedIdentity`.
+    pub static func fromIdentity(_ identity: SelfSignedIdentity) -> TlsServerConfig {
+        TlsServerConfig.fromPem(certPem: identity.certPem, keyPem: identity.keyPem)
+    }
+
+    /// Returns a copy supporting `protocols` for ALPN negotiation.
+    pub func withAlpn(_ protocols: [String]) -> TlsServerConfig {
+        TlsServerConfig(certPem: self.certPem, keyPem: self.keyPem, alpnProtocols: protocols)
+    }
+
+    /// Encodes the ALPN list into the binary wire format expected by `rt_tls_server_new`.
+    pub func encodeAlpnWire() -> [UInt8] {
+        tlsEncodeAlpnWire(self.alpnProtocols)
+    }
+}
+
+/// A PEM-encoded X.509 certificate and private key pair.
+pub struct SelfSignedIdentity: Equatable, Debug {
+    /// PEM-encoded certificate chain (`-----BEGIN CERTIFICATE-----`).
+    pub let certPem: String
+    /// PEM-encoded private key (`-----BEGIN PRIVATE KEY-----`).
+    pub let keyPem: String
+}
+
+impl SelfSignedIdentity {
+    /// Generates a self-signed certificate valid for every SAN in `hostnames`
+    /// (for example `["localhost", "127.0.0.1"]`).
+    pub static func generate(_ hostnames: [String]) -> Result<SelfSignedIdentity, TlsError> {
+        if hostnames.isEmpty {
+            return .err(.invalidConfig("at least one hostname or IP SAN is required"))
+        }
+        return SelfSignedIdentity.generateCsv(hostnames.join(","))
+    }
+
+    /// Generates a self-signed certificate from a comma-separated list of SANs.
+    pub static func generateCsv(_ hostnamesCsv: String) -> Result<SelfSignedIdentity, TlsError> {
+        let trimmed = hostnamesCsv.trimmed()
+        if trimmed.isEmpty {
+            return .err(.invalidConfig("hostnamesCsv must not be empty"))
+        }
+        let wire = rt_tls_self_signed_cert(trimmed)
+        let payload = tlsCheckWireOk(wire)?
+        var pos = 0
+        let certBytes = tlsReadLenU32Bytes(payload, pos)?
+        pos = certBytes.1
+        let keyBytes = tlsReadLenU32Bytes(payload, pos)?
+        guard let certPem = String.fromUtf8(certBytes.0) else {
+            return .err(.protocolError("self-signed cert PEM is not valid UTF-8"))
+        }
+        guard let keyPem = String.fromUtf8(keyBytes.0) else {
+            return .err(.protocolError("self-signed key PEM is not valid UTF-8"))
+        }
+        return .ok(SelfSignedIdentity(certPem: certPem, keyPem: keyPem))
+    }
+}

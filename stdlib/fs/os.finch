@@ -1,0 +1,312 @@
+// `OsFs` adapts OS results to Finch values and `FsError`. The decoders below unpack
+// file metadata and directory entries.
+
+/// Native operating system `FileSystem` implementation backed by `finch-rt`.
+pub struct OsFs: Equatable, Debug {
+    let _marker: Int = 0
+}
+
+impl OsFs {
+    /// Returns a handle to the native host OS filesystem.
+    pub static func default() -> OsFs {
+        OsFs()
+    }
+
+    /// Creates a symbolic link at `link` pointing to `target`.
+    pub func symlink(target: String, link: String) -> Result<Void, FsError> {
+        return unwrapWireVoid(rt_fs_symlink(target, link))
+    }
+
+    /// Reads the target path stored inside the symbolic link at `path`.
+    pub func readLink(_ path: String) -> Result<String, FsError> {
+        return unwrapWireString(rt_fs_read_link(path))
+    }
+
+    /// Resolves all symbolic links and relative segments to a canonical absolute path.
+    pub func canonicalize(_ path: String) -> Result<String, FsError> {
+        return unwrapWireString(rt_fs_canonicalize(path))
+    }
+
+    /// Sets POSIX permission bits (`mode & 0o7777`) on `path`.
+    pub func setPermissions(_ path: String, mode: Int) -> Result<Void, FsError> {
+        return unwrapWireVoid(rt_fs_set_permissions(path, mode))
+    }
+
+    /// Returns the operating system's default temporary directory path.
+    pub func tempDir() -> Result<String, FsError> {
+        return unwrapWireString(rt_fs_system_temp_dir())
+    }
+}
+
+/// Strict text decoding with a filesystem error for malformed input.
+pub func decodeUtf8(_ data: [UInt8]) -> Result<String, FsError> {
+    guard let text = String.fromUtf8(data) else {
+        return .err(.invalidInput("invalid UTF-8"))
+    }
+    return .ok(text)
+}
+
+/// Decodes a runtime error wire payload `[0u8, err_code_u8, ...utf8_msg...]` into `FsError`.
+pub func decodeWireError(_ wire: [UInt8]) -> FsError {
+    if wire.count < 2 {
+        return .io("malformed runtime error response")
+    }
+    let code = Int(wire[1])
+    let msgBytes = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
+    let msg = String.fromUtf8(msgBytes) ?? "non-UTF-8 error message"
+    if code == 1 {
+        return .notFound(msg)
+    }
+    if code == 2 {
+        return .permissionDenied(msg)
+    }
+    if code == 3 {
+        return .isDirectory(msg)
+    }
+    if code == 4 {
+        return .alreadyExists(msg)
+    }
+    if code == 5 {
+        return .invalidInput(msg)
+    }
+    if code == 7 { return .notDirectory(msg) }
+    if code == 8 { return .crossDevice(msg) }
+    if code == 9 { return .unsupported(msg) }
+    return .io(msg)
+}
+
+impl FileSystem for OsFs {
+    func readDirForWalk(_ directory: String) -> Result<[DirEntry], FsError> {
+        decodeListDirWire(rt_fs_walk_dir(directory), baseDir: directory)
+    }
+
+    func openRoot(_ directory: String) -> Result<Root, FsError> {
+        let id = decodeCopyCountWire(rt_fs_open_root(directory))?
+        return .ok(Root(storage: .native(NativeDirectory(id: id))))
+    }
+
+    func diskUsage(_ name: String) -> Result<DiskUsage, FsError> {
+        let payload = unwrapWirePayload(rt_fs_disk_usage(name))?
+        let reader = bytes.ByteReader.fromBytes(payload)
+        let failure = mapPackErr("truncated disk usage response")
+        let total = Int(reader.readU64BE().mapError(failure)?)
+        let free = Int(reader.readU64BE().mapError(failure)?)
+        let available = Int(reader.readU64BE().mapError(failure)?)
+        return .ok(DiskUsage(totalBytes: total, freeBytes: free, availableBytes: available))
+    }
+
+    func readBytes(_ path: String) -> Result<[UInt8], FsError> {
+        return unwrapWirePayload(rt_fs_read_bytes(path))
+    }
+
+    func readString(_ path: String) -> Result<String, FsError> {
+        let raw = self.readBytes(path)?
+        return decodeUtf8(raw)
+    }
+
+    func writeBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
+        unwrapWireVoid(rt_fs_write_bytes(path, data))
+    }
+
+    func writeString(_ path: String, _ text: String) -> Result<Void, FsError> {
+        self.writeBytes(path, text.utf8.toArray())
+    }
+
+    func appendBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
+        unwrapWireVoid(rt_fs_append_bytes(path, data))
+    }
+
+    func appendString(_ path: String, _ text: String) -> Result<Void, FsError> {
+        self.appendBytes(path, text.utf8.toArray())
+    }
+
+    func atomicWriteBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
+        unwrapWireVoid(rt_fs_write_atomic(path, data))
+    }
+
+    func atomicWriteString(_ path: String, _ text: String) -> Result<Void, FsError> {
+        self.atomicWriteBytes(path, text.utf8.toArray())
+    }
+
+    func createNewBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
+        unwrapWireVoid(rt_fs_create_file(path, data))
+    }
+
+    func metadata(_ path: String) -> Result<Metadata, FsError> {
+        return decodeMetadataWire(rt_fs_metadata(path))
+    }
+
+    func symlinkMetadata(_ path: String) -> Result<Metadata, FsError> {
+        return decodeMetadataWire(rt_fs_symlink_metadata(path))
+    }
+
+    func exists(_ path: String) -> Bool {
+        match self.metadata(path) {
+            case let .ok(m) => m.exists
+            case .err(_) => false
+        }
+    }
+
+    func isFile(_ path: String) -> Bool {
+        match self.metadata(path) {
+            case let .ok(m) => m.isFile()
+            case .err(_) => false
+        }
+    }
+
+    func isDir(_ path: String) -> Bool {
+        match self.metadata(path) {
+            case let .ok(m) => m.isDir()
+            case .err(_) => false
+        }
+    }
+
+    func createDir(_ path: String) -> Result<Void, FsError> {
+        return unwrapWireVoid(rt_fs_create_dir(path))
+    }
+
+    func createDirAll(_ path: String) -> Result<Void, FsError> {
+        return unwrapWireVoid(rt_fs_create_dir_all(path))
+    }
+
+    func removeFile(_ path: String) -> Result<Void, FsError> {
+        return unwrapWireVoid(rt_fs_remove_file(path))
+    }
+
+    func removeDir(_ path: String) -> Result<Void, FsError> {
+        return unwrapWireVoid(rt_fs_remove_dir(path))
+    }
+
+    func removeDirAll(_ path: String) -> Result<Void, FsError> {
+        return unwrapWireVoid(rt_fs_remove_dir_all(path))
+    }
+
+    func copyTree(from: String, to: String, ignoring: [String] = []) -> Result<CopyStats, FsError> {
+        validateExclusions(ignoring)?
+        let data = unwrapWirePayload(rt_fs_copy_tree(from, to, ignoring.join("\0")))?
+        let reader = bytes.ByteReader.fromBytes(data)
+        let files = reader.readI64BE().mapError(mapPackErr("missing file count"))?
+        let dirs = reader.readI64BE().mapError(mapPackErr("missing directory count"))?
+        let count = reader.readI64BE().mapError(mapPackErr("missing byte count"))?
+        return .ok(CopyStats(files: Int(files), directories: Int(dirs), bytes: Int(count)))
+    }
+
+    func move(from: String, to: String, acrossVolumes: AcrossVolumes = .fail) -> Result<Void, FsError> {
+        let wire = rt_fs_move(from, to, acrossVolumes == .copyThenRemove)
+        if wire.count >= 2 && wire[0] == UInt8(0) && wire[1] == UInt8(10) {
+            let detail = String.fromUtf8(wire.slice(2..<wire.count)) ?? "source cleanup failed"
+            return .err(.sourceCleanupFailed(from, to, detail))
+        }
+        return unwrapWireVoid(wire)
+    }
+
+    func rename(from: String, to: String) -> Result<Void, FsError> {
+        return unwrapWireVoid(rt_fs_rename(from, to))
+    }
+
+    func copyFile(from: String, to: String) -> Result<Int, FsError> {
+        return decodeCopyCountWire(rt_fs_copy_file(from, to))
+    }
+
+    func readDir(_ path: String) -> Result<[DirEntry], FsError> {
+        return decodeListDirWire(rt_fs_list_dir(path), baseDir: path)
+    }
+}
+
+// Private helpers
+
+func decodeKindCode(_ code: Int) -> EntryKind {
+    if code == 1 {
+        return .file
+    }
+    if code == 2 {
+        return .directory
+    }
+    if code == 3 {
+        return .symlink
+    }
+    return .other
+}
+
+func unwrapWirePayload(_ wire: [UInt8]) -> Result<[UInt8], FsError> {
+    if wire.isEmpty {
+        return .err(.io("empty runtime response"))
+    }
+    if Int(wire[0]) == 0 {
+        return .err(decodeWireError(wire))
+    }
+    if Int(wire[0]) != 1 {
+        return .err(.io("unexpected runtime wire tag"))
+    }
+    if wire.count == 1 {
+        return .ok([])
+    }
+    return .ok(wire.slice(1..<wire.count))
+}
+
+func unwrapWireVoid(_ wire: [UInt8]) -> Result<Void, FsError> {
+    let _ = unwrapWirePayload(wire)?
+    return .ok(())
+}
+
+func unwrapWireString(_ wire: [UInt8]) -> Result<String, FsError> {
+    let payload = unwrapWirePayload(wire)?
+    return decodeUtf8(payload)
+}
+
+func mapPackErr(_ msg: String) -> (bytes.PackError) -> FsError {
+    return { _ in FsError.io(msg) }
+}
+
+func decodeMetadataWire(_ wire: [UInt8]) -> Result<Metadata, FsError> {
+    let payload = unwrapWirePayload(wire)?
+    if payload.count < 26 {
+        return .err(.io("truncated metadata wire response"))
+    }
+    let reader = bytes.ByteReader.fromBytes(payload)
+    let existsByte = Int(reader.readU8().mapError(mapPackErr("failed reading metadata exists byte"))?)
+    let kindByte = Int(reader.readU8().mapError(mapPackErr("failed reading metadata kind byte"))?)
+    let sizeVal = Int(reader.readU64BE().mapError(mapPackErr("failed reading metadata size"))?)
+    let modeVal = Int(reader.readU32BE().mapError(mapPackErr("failed reading metadata mode"))?)
+    let mtimeSec = Int(reader.readI64BE().mapError(mapPackErr("failed reading metadata mtime seconds"))?)
+    let mtimeNsec = Int(reader.readU32BE().mapError(mapPackErr("failed reading metadata mtime nanos"))?)
+    let present = existsByte != 0
+    return .ok(
+        Metadata(
+            exists: present,
+            kind: if present { decodeKindCode(kindByte) } else { .other },
+            size: sizeVal,
+            permissions: modeVal,
+            modifiedEpochSeconds: mtimeSec,
+            modifiedNanos: mtimeNsec
+        )
+    )
+}
+
+func decodeCopyCountWire(_ wire: [UInt8]) -> Result<Int, FsError> {
+    let payload = unwrapWirePayload(wire)?
+    if payload.count < 8 {
+        return .err(.io("truncated copy_file wire response"))
+    }
+    let reader = bytes.ByteReader.fromBytes(payload)
+    let copied = reader.readU64BE().mapError(mapPackErr("failed reading copy_file byte count"))?
+    return .ok(Int(copied))
+}
+
+func decodeListDirWire(_ wire: [UInt8], baseDir: String) -> Result<[DirEntry], FsError> {
+    let payload = unwrapWirePayload(wire)?
+    let reader = bytes.ByteReader.fromBytes(payload)
+    let count = Int(reader.readU32BE().mapError(mapPackErr("truncated list_dir wire header"))?)
+    var entries: [DirEntry] = []
+    var i = 0
+    while i < count {
+        let kindByte = Int(reader.readU8().mapError(mapPackErr("truncated list_dir entry kind"))?)
+        let nameBytes = reader.readLengthPrefixedU32BE()
+            .mapError(mapPackErr("truncated list_dir entry name"))?
+        let name = decodeUtf8(nameBytes)?
+        let fullPath = path.join(baseDir, name)
+        entries = entries.appending(DirEntry(name: name, path: fullPath, kind: decodeKindCode(kindByte)))
+        i += 1
+    }
+    return .ok(entries)
+}

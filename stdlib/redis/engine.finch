@@ -1,0 +1,434 @@
+// The engine owns the key space. In-memory clients and the RESP server both use the
+// command implementation below.
+
+/// Mutex-backed Redis command engine with a logical clock for expirations. `Send`;
+/// shared by `InMemoryKvStore` and `serveRedisSession`.
+pub class KvEngine {
+    let data: Mutex<[String: KvEntry]>
+    let clock: Atomic<Int>
+}
+
+impl KvEngine {
+    /// Creates an empty engine at logical time 0.
+    pub static func create() -> KvEngine {
+        let empty: [String: KvEntry] = [:]
+        return KvEngine(data: Mutex(empty), clock: Atomic(0))
+    }
+
+    /// Advances the logical clock used by `SETEX` / `SET .. EX`.
+    pub func advanceClock(seconds: Int) {
+        _ = self.clock.add(seconds)
+    }
+
+    /// Executes one command for `database` and returns the reply shaped for
+    /// `protocolVersion` (RESP3 maps and sets, RESP2 flat arrays).
+    pub func execute(_ args: [String], database: Int, protocolVersion: Int) -> RespValue {
+        if args.isEmpty {
+            return .serverError("ERR empty command")
+        }
+        let now = self.clock.read()
+        let reply: RespValue = self.data.withLock { data in
+            applyKv(data, args, "\(database)\u{1F}", now, protocolVersion)
+        }
+        return reply
+    }
+}
+
+// Private helpers
+
+enum KvEntry {
+    case text(String, Int)
+    case hash([String: String])
+    case list([String])
+    case members(Set<String>)
+}
+
+func wrongTypeMessage() -> String {
+    "WRONGTYPE Operation against a key holding the wrong kind of value"
+}
+
+func notIntegerMessage() -> String {
+    "ERR value is not an integer or out of range"
+}
+
+func wrongArgs(_ name: String) -> RespValue {
+    .serverError("ERR wrong number of arguments for '" + name + "' command")
+}
+
+func liveEntry(_ data: [String: KvEntry], _ key: String, _ now: Int) -> KvEntry? {
+    if let entry = data[key] {
+        let expired = match entry {
+            case let .text(_, expiresAt) => expiresAt != 0 && expiresAt <= now
+            case _ => false
+        }
+        if expired {
+            return nil
+        }
+        return .some(entry)
+    }
+    return nil
+}
+
+func bulkList(_ items: [String]) -> [RespValue] {
+    var out: [RespValue] = []
+    for item in items {
+        out = out.appending(.bulkString(item))
+    }
+    return out
+}
+
+func checkedAdd(_ a: Int, _ b: Int) -> Int? {
+    if b > 0 && a > 9223372036854775807 - b {
+        return nil
+    }
+    if b < 0 && a < -9223372036854775807 - 1 - b {
+        return nil
+    }
+    return .some(a + b)
+}
+
+func applyKv(
+    _ data: [String: KvEntry],
+    _ args: [String],
+    _ prefix: String,
+    _ now: Int,
+    _ version: Int
+) -> ([String: KvEntry], RespValue) {
+    let name = args[0].lowercased()
+    let argc = args.count
+    if name == "ping" {
+        if argc == 1 {
+            return (data, .simpleString("PONG"))
+        }
+        if argc == 2 {
+            return (data, .bulkString(args[1]))
+        }
+        return (data, wrongArgs(name))
+    }
+    if name == "echo" {
+        if argc != 2 {
+            return (data, wrongArgs(name))
+        }
+        return (data, .bulkString(args[1]))
+    }
+    if name == "get" {
+        if argc != 2 {
+            return (data, wrongArgs(name))
+        }
+        return match liveEntry(data, prefix + args[1], now) {
+            case nil => (data, .nullValue)
+            case let .some(entry) => match entry {
+                case let .text(v, _) => (data, .bulkString(v))
+                case _ => (data, .serverError(wrongTypeMessage()))
+            }
+        }
+    }
+    if name == "set" {
+        if argc < 3 {
+            return (data, wrongArgs(name))
+        }
+        let key = prefix + args[1]
+        var expiresAt = 0
+        var onlyIfMissing = false
+        var i = 3
+        while i < argc {
+            let opt = args[i].lowercased()
+            if opt == "nx" {
+                onlyIfMissing = true
+                i += 1
+            } else if opt == "ex" && i + 1 < argc {
+                guard let secs = parseDecimal(args[i + 1]) else {
+                    return (data, .serverError(notIntegerMessage()))
+                }
+                if secs <= 0 {
+                    return (data, .serverError("ERR invalid expire time in 'set' command"))
+                }
+                expiresAt = now + secs
+                i += 2
+            } else {
+                return (data, .serverError("ERR syntax error"))
+            }
+        }
+        if onlyIfMissing {
+            if let existing = liveEntry(data, key, now) {
+                let _ = existing
+                return (data, .nullValue)
+            }
+        }
+        return (data.inserting(.text(args[2], expiresAt), forKey: key), .simpleString("OK"))
+    }
+    if name == "setex" {
+        if argc != 4 {
+            return (data, wrongArgs(name))
+        }
+        guard let secs = parseDecimal(args[2]) else {
+            return (data, .serverError(notIntegerMessage()))
+        }
+        if secs <= 0 {
+            return (data, .serverError("ERR invalid expire time in 'setex' command"))
+        }
+        return (data.inserting(.text(args[3], now + secs), forKey: prefix + args[1]), .simpleString("OK"))
+    }
+    if name == "setnx" {
+        if argc != 3 {
+            return (data, wrongArgs(name))
+        }
+        let key = prefix + args[1]
+        if let existing = liveEntry(data, key, now) {
+            let _ = existing
+            return (data, .integer(0))
+        }
+        return (data.inserting(.text(args[2], 0), forKey: key), .integer(1))
+    }
+    if name == "del" || name == "exists" {
+        if argc < 2 {
+            return (data, wrongArgs(name))
+        }
+        var next = data
+        var count = 0
+        var i = 1
+        while i < argc {
+            let key = prefix + args[i]
+            if let existing = liveEntry(next, key, now) {
+                let _ = existing
+                count += 1
+                if name == "del" {
+                    next = next.removing(key)
+                }
+            }
+            i += 1
+        }
+        return (next, .integer(count))
+    }
+    if name == "incr" || name == "decr" || name == "incrby" || name == "decrby" {
+        let wantsDelta = name == "incrby" || name == "decrby"
+        let expected = if wantsDelta { 3 } else { 2 }
+        if argc != expected {
+            return (data, wrongArgs(name))
+        }
+        var delta = 1
+        if wantsDelta {
+            guard let d = parseDecimal(args[2]) else {
+                return (data, .serverError(notIntegerMessage()))
+            }
+            delta = d
+        }
+        if name == "decr" || name == "decrby" {
+            if delta == -9223372036854775807 - 1 {
+                return (data, .serverError("ERR decrement would overflow"))
+            }
+            delta = -delta
+        }
+        let key = prefix + args[1]
+        var current = 0
+        var expiresAt = 0
+        match liveEntry(data, key, now) {
+            case nil => {}
+            case let .some(entry) => {
+                match entry {
+                    case let .text(v, exp) => {
+                        guard let n = parseDecimal(v) else {
+                            return (data, .serverError(notIntegerMessage()))
+                        }
+                        current = n
+                        expiresAt = exp
+                    }
+                    case _ => {
+                        return (data, .serverError(wrongTypeMessage()))
+                    }
+                }
+            }
+        }
+        guard let updated = checkedAdd(current, delta) else {
+            return (data, .serverError("ERR increment or decrement would overflow"))
+        }
+        return (data.inserting(.text("\(updated)", expiresAt), forKey: key), .integer(updated))
+    }
+    if name == "hset" {
+        if argc < 4 || (argc - 2) % 2 != 0 {
+            return (data, wrongArgs(name))
+        }
+        let key = prefix + args[1]
+        var fields: [String: String] = [:]
+        match liveEntry(data, key, now) {
+            case nil => {}
+            case let .some(entry) => {
+                match entry {
+                    case let .hash(h) => {
+                        fields = h
+                    }
+                    case _ => {
+                        return (data, .serverError(wrongTypeMessage()))
+                    }
+                }
+            }
+        }
+        var added = 0
+        var i = 2
+        while i + 1 < argc {
+            if !fields.containsKey(args[i]) {
+                added += 1
+            }
+            fields = fields.inserting(args[i + 1], forKey: args[i])
+            i += 2
+        }
+        return (data.inserting(.hash(fields), forKey: key), .integer(added))
+    }
+    if name == "hget" || name == "hgetall" {
+        let expected = if name == "hget" { 3 } else { 2 }
+        if argc != expected {
+            return (data, wrongArgs(name))
+        }
+        var fields: [String: String] = [:]
+        match liveEntry(data, prefix + args[1], now) {
+            case nil => {}
+            case let .some(entry) => {
+                match entry {
+                    case let .hash(h) => {
+                        fields = h
+                    }
+                    case _ => {
+                        return (data, .serverError(wrongTypeMessage()))
+                    }
+                }
+            }
+        }
+        if name == "hget" {
+            return match fields[args[2]] {
+                case let .some(v) => (data, .bulkString(v))
+                case nil => (data, .nullValue)
+            }
+        }
+        let names = fields.keys().sorted()
+        if version >= 3 {
+            var entries: [RespEntry] = []
+            for f in names {
+                entries = entries.appending(RespEntry(key: .bulkString(f), value: .bulkString(fields.get(f, default: ""))))
+            }
+            return (data, .map(entries))
+        }
+        var flat: [RespValue] = []
+        for f in names {
+            flat = flat.appending(.bulkString(f)).appending(.bulkString(fields.get(f, default: "")))
+        }
+        return (data, .array(flat))
+    }
+    if name == "lpush" || name == "rpush" || name == "lpop" || name == "rpop" || name == "lrange" {
+        if argc < 2 {
+            return (data, wrongArgs(name))
+        }
+        let key = prefix + args[1]
+        var items: [String] = []
+        match liveEntry(data, key, now) {
+            case nil => {}
+            case let .some(entry) => {
+                match entry {
+                    case let .list(l) => {
+                        items = l
+                    }
+                    case _ => {
+                        return (data, .serverError(wrongTypeMessage()))
+                    }
+                }
+            }
+        }
+        if name == "lpush" || name == "rpush" {
+            if argc < 3 {
+                return (data, wrongArgs(name))
+            }
+            var i = 2
+            while i < argc {
+                items = if name == "lpush" {
+                    items.inserting(args[i], at: 0)
+                } else {
+                    items.appending(args[i])
+                }
+                i += 1
+            }
+            return (data.inserting(.list(items), forKey: key), .integer(items.count))
+        }
+        if name == "lpop" || name == "rpop" {
+            if argc != 2 {
+                return (data, wrongArgs(name))
+            }
+            if items.isEmpty {
+                return (data, .nullValue)
+            }
+            let popped = if name == "lpop" { items[0] } else { items[items.count - 1] }
+            let rest = if name == "lpop" { items.removingFirst() } else { items.removingLast() }
+            let next = if rest.isEmpty {
+                data.removing(key)
+            } else {
+                data.inserting(.list(rest), forKey: key)
+            }
+            return (next, .bulkString(popped))
+        }
+        if argc != 4 {
+            return (data, wrongArgs(name))
+        }
+        guard let rawStart = parseDecimal(args[2]) else {
+            return (data, .serverError(notIntegerMessage()))
+        }
+        guard let rawStop = parseDecimal(args[3]) else {
+            return (data, .serverError(notIntegerMessage()))
+        }
+        let len = items.count
+        var start = if rawStart < 0 { len + rawStart } else { rawStart }
+        var stop = if rawStop < 0 { len + rawStop } else { rawStop }
+        if start < 0 {
+            start = 0
+        }
+        if stop >= len {
+            stop = len - 1
+        }
+        if start > stop || start >= len {
+            let none: [RespValue] = []
+            return (data, .array(none))
+        }
+        return (data, .array(bulkList(items.slice(start..<(stop + 1)))))
+    }
+    if name == "sadd" || name == "smembers" {
+        if argc < 2 {
+            return (data, wrongArgs(name))
+        }
+        let key = prefix + args[1]
+        var members: Set<String> = Set()
+        match liveEntry(data, key, now) {
+            case nil => {}
+            case let .some(entry) => {
+                match entry {
+                    case let .members(s) => {
+                        members = s
+                    }
+                    case _ => {
+                        return (data, .serverError(wrongTypeMessage()))
+                    }
+                }
+            }
+        }
+        if name == "sadd" {
+            if argc < 3 {
+                return (data, wrongArgs(name))
+            }
+            var added = 0
+            var i = 2
+            while i < argc {
+                if !members.contains(args[i]) {
+                    added += 1
+                    members = members.inserting(args[i])
+                }
+                i += 1
+            }
+            return (data.inserting(.members(members), forKey: key), .integer(added))
+        }
+        if argc != 2 {
+            return (data, wrongArgs(name))
+        }
+        let sorted = bulkList(members.toArray().sorted())
+        if version >= 3 {
+            return (data, .set(sorted))
+        }
+        return (data, .array(sorted))
+    }
+    return (data, .serverError("ERR unknown command '" + args[0] + "'"))
+}

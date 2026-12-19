@@ -1,5 +1,88 @@
+// Use `dns.lookup` for the host addresses the operating system would choose. Use
+// `DnsClient.at` to request specific records from one DNS server.
+
 import ip
 import endian
+
+/// Resolve through the OS, preserving its order without duplicates.
+/// Numeric literals need neither a worker nor a network packet.
+pub func lookup(_ host: String, timeoutMs: Int) -> Result<[IpAddress], ResolveError> {
+    systemLookup(host, timeoutMs)
+}
+
+/// A source of host addresses that can be supplied by the caller, including a test
+/// resolver.
+pub trait HostResolver {
+    /// Look up a host with the supplied timeout in milliseconds. Preserve the
+    /// resolver’s address preference.
+    func lookup(_ host: String, timeoutMs: Int) -> Result<[IpAddress], ResolveError>
+}
+
+/// A resolver backed by the operating system’s name service.
+pub struct Resolver {}
+
+impl Resolver {
+    /// Use the same lookup implementation as `dns.lookup` through the `HostResolver`
+    /// interface.
+    pub static func system() -> Resolver { Resolver() }
+}
+
+/// A single explicitly configured numeric server. No system fallback
+/// or process cache is used. DNS alone does not authenticate the peer.
+pub struct DnsClient {
+    let server: SocketAddress
+}
+
+impl DnsClient {
+    /// Send queries to this numeric endpoint without consulting the system resolver.
+    pub static func at(_ server: SocketAddress) -> DnsClient { DnsClient(server: server) }
+
+    /// Include the applicable CNAME chain alongside the requested records.
+    /// An empty successful answer differs from NXDOMAIN.
+    pub func query(_ name: String, type kind: RecordType, timeoutMs: Int) -> Result<DnsAnswer, ResolveError> {
+        if self.server.port() == 0 { return .err(.invalidHost(self.server.description())) }
+        let reply = rt_dns_query(self.server.description(), name, kind.number(), timeoutMs)
+        if reply.0 != 0 { return .err(failure(name, reply.0, reply.1)) }
+        return decodeAnswer(reply.2)
+    }
+}
+
+/// Select the kind of record to request from a DNS server.
+pub enum RecordType: Equatable, Debug {
+    case a
+    case aaaa
+    case ptr
+    case cname
+    case mx
+    case srv
+    case txt
+}
+
+/// TXT contains the original character strings. A DNS character string
+/// is arbitrary bytes and need not be valid UTF-8.
+pub enum RecordData: Equatable, Debug {
+    case a(IpAddress)
+    case aaaa(IpAddress)
+    case ptr(String)
+    case cname(String)
+    case mx(UInt16, String)
+    case srv(UInt16, UInt16, UInt16, String)
+    case txt([[UInt8]])
+}
+
+/// One resource record with its owner name, time to live in seconds and typed
+/// payload.
+pub struct DnsRecord: Equatable, Debug {
+    pub let name: String
+    pub let ttl: UInt32
+    pub let data: RecordData
+}
+
+/// Records returned by one query, including any applicable aliases. A successful
+/// answer can be empty.
+pub struct DnsAnswer: Equatable, Debug {
+    pub let records: [DnsRecord]
+}
 
 /// Failures distinguish the system name service from an explicit DNS server.
 /// Cancellation unwinds the caller through the ordinary task mechanism.
@@ -16,26 +99,26 @@ pub enum ResolveError: Equatable, Debug {
     case nxDomain(String)
 }
 
-pub trait HostResolver {
-    func lookup(_ host: String, timeoutMs: Int) -> Result<[IpAddress], ResolveError>
-}
-
-pub struct Resolver {}
-
-impl Resolver {
-    pub static func system() -> Resolver { Resolver() }
-}
-
 impl HostResolver for Resolver {
     func lookup(_ host: String, timeoutMs: Int) -> Result<[IpAddress], ResolveError> {
         systemLookup(host, timeoutMs)
     }
 }
 
-/// Resolve through the OS, preserving its order without duplicates.
-/// Numeric literals need neither a worker nor a network packet.
-pub func lookup(_ host: String, timeoutMs: Int) -> Result<[IpAddress], ResolveError> {
-    systemLookup(host, timeoutMs)
+// Private helpers
+
+impl RecordType {
+    func number() -> Int {
+        match self {
+            case .a => 1
+            case .aaaa => 28
+            case .ptr => 12
+            case .cname => 5
+            case .mx => 15
+            case .srv => 33
+            case .txt => 16
+        }
+    }
 }
 
 func failure(_ host: String, _ status: Int, _ detail: Int) -> ResolveError {
@@ -69,71 +152,6 @@ func systemLookup(_ host: String, _ timeout: Int) -> Result<[IpAddress], Resolve
     }
     if result.isEmpty { return .err(.noAddresses(host)) }
     return .ok(result)
-}
-
-pub enum RecordType: Equatable, Debug {
-    case a
-    case aaaa
-    case ptr
-    case cname
-    case mx
-    case srv
-    case txt
-}
-
-impl RecordType {
-    func number() -> Int {
-        match self {
-            case .a => 1
-            case .aaaa => 28
-            case .ptr => 12
-            case .cname => 5
-            case .mx => 15
-            case .srv => 33
-            case .txt => 16
-        }
-    }
-}
-
-/// TXT contains the original character strings. A DNS character string
-/// is arbitrary bytes and need not be valid UTF-8.
-pub enum RecordData: Equatable, Debug {
-    case a(IpAddress)
-    case aaaa(IpAddress)
-    case ptr(String)
-    case cname(String)
-    case mx(UInt16, String)
-    case srv(UInt16, UInt16, UInt16, String)
-    case txt([[UInt8]])
-}
-
-pub struct DnsRecord: Equatable, Debug {
-    pub let name: String
-    pub let ttl: UInt32
-    pub let data: RecordData
-}
-
-pub struct DnsAnswer: Equatable, Debug {
-    pub let records: [DnsRecord]
-}
-
-/// A single explicitly configured numeric server. No system fallback
-/// or process cache is used. DNS alone does not authenticate the peer.
-pub struct DnsClient {
-    let server: SocketAddress
-}
-
-impl DnsClient {
-    pub static func at(_ server: SocketAddress) -> DnsClient { DnsClient(server: server) }
-
-    /// Include the applicable CNAME chain alongside the requested records.
-    /// An empty successful answer differs from NXDOMAIN.
-    pub func query(_ name: String, type kind: RecordType, timeoutMs: Int) -> Result<DnsAnswer, ResolveError> {
-        if self.server.port() == 0 { return .err(.invalidHost(self.server.description())) }
-        let reply = rt_dns_query(self.server.description(), name, kind.number(), timeoutMs)
-        if reply.0 != 0 { return .err(failure(name, reply.0, reply.1)) }
-        return decodeAnswer(reply.2)
-    }
 }
 
 func recordData(_ kind: Int, _ data: [UInt8]) -> Result<RecordData, ResolveError> {
@@ -196,6 +214,8 @@ func decodeAnswer(_ data: [UInt8]) -> Result<DnsAnswer, ResolveError> {
     }
     return .ok(DnsAnswer(records: records))
 }
+
+// Tests
 
 @Test
 func dnsLiteralAndHostErrors() {

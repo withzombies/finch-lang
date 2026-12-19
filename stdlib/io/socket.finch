@@ -1,0 +1,222 @@
+// Open a TCP stream with `TcpConnector` or adapt an existing socket. The buffered
+// read helpers preserve bytes beyond a requested line or chunk.
+
+/// Buffered `ByteTransport` over a `kqueue`-backed green-thread `io.Socket`.
+///
+/// Bytes prefetched by `readLine()` remain in an internal buffer so `read`, `readExact`,
+/// and `readLine` compose without losing data. The transport is `Send`: one task may
+/// read while another writes.
+pub class SocketTransport {
+    let socket: Socket
+    let pending: Mutex<[UInt8]>
+    let chunkSize: Int
+}
+
+impl SocketTransport {
+    /// Wraps an already-connected `socket`, reading in chunks of up to `chunkSize` bytes.
+    pub static func wrap(_ socket: Socket, chunkSize: Int = 16384) -> SocketTransport {
+        let none: [UInt8] = []
+        let size = if chunkSize < 1 { 1 } else { chunkSize }
+        return SocketTransport(socket: socket, pending: Mutex(none), chunkSize: size)
+    }
+
+    /// Connects a TCP socket to `address` (`"127.0.0.1:8080"`) and wraps it.
+    pub static func connect(_ address: String) -> Result<SocketTransport, IOError> {
+        let socket = io.Socket.connect(address)?
+        return .ok(SocketTransport.wrap(socket))
+    }
+
+    /// Returns the underlying socket handle.
+    pub func rawSocket() -> Socket {
+        self.socket
+    }
+
+    /// Returns how many prefetched bytes are buffered but not yet consumed.
+    pub func bufferedCount() -> Int {
+        self.pending.withLock { q in (q, q.count) }
+    }
+
+    func rawRead(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        self.socket.read(maxBytes: maxBytes)
+    }
+}
+
+/// Split a validated destination into an unbracketed host and a TCP port.
+pub func splitHostPort(_ endpoint: String) -> Result<(String, Int), IOError> {
+    guard case let .ok(pair) = HostPort.parse(endpoint) else {
+        return .err(.other("invalid endpoint '\(endpoint)'"))
+    }
+    return .ok((pair.host, pair.port))
+}
+
+/// Builds a `Basic` `Proxy-Authorization` header value from `username` and `password`.
+pub func proxyBasicAuth(username: String, password: String) -> String {
+    "Basic " + encoding.encodeBase64((username + ":" + password).utf8.toArray())
+}
+
+/// Dials plain TCP endpoints with `io.Socket.connect` and returns a `SocketTransport`.
+pub struct TcpConnector {
+    /// Read chunk size for the produced `SocketTransport`.
+    pub let readChunkSize: Int = 16384
+}
+
+impl ByteReader for SocketTransport {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let sock = self.socket
+        return tpBufferedRead(self.pending, maxBytes, { n in sock.read(maxBytes: n) })
+    }
+}
+
+impl ByteWriter for SocketTransport {
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        if bytes.isEmpty {
+            return .ok(())
+        }
+        return tpSocketWrite(self.socket, bytes)
+    }
+}
+
+impl ByteTransport for SocketTransport {
+    func readExact(_ count: Int) -> Result<[UInt8], IOError> {
+        let sock = self.socket
+        return tpBufferedReadExact(self.pending, count, { n in sock.read(maxBytes: n) })
+    }
+
+    func readLine() -> Result<String, IOError> {
+        let sock = self.socket
+        return tpBufferedReadLine(self.pending, self.chunkSize, { n in sock.read(maxBytes: n) })
+    }
+
+    func flush() -> Result<Void, IOError> {
+        .ok(())
+    }
+
+    func close() {
+        self.socket.close()
+    }
+}
+
+impl StreamConnector for TcpConnector {
+    func connect(_ endpoint: String) -> Result<SocketTransport, IOError> {
+        let socket = io.Socket.connect(endpoint)?
+        return .ok(SocketTransport.wrap(socket, chunkSize: self.readChunkSize))
+    }
+}
+
+// Private helpers
+
+func tpSocketWrite(_ socket: Socket, _ bytes: [UInt8]) -> Result<Void, IOError> {
+    socket.writeBytes(bytes)
+}
+
+func tpTakeAll(_ pending: Mutex<[UInt8]>) -> [UInt8] {
+    pending.withLock { q in
+        let none: [UInt8] = []
+        return (none, q)
+    }
+}
+
+func tpTakeUpTo(_ pending: Mutex<[UInt8]>, _ maxBytes: Int) -> [UInt8] {
+    pending.withLock { q in
+        if q.count <= maxBytes {
+            let none: [UInt8] = []
+            return (none, q)
+        }
+        return (q.slice(maxBytes..<q.count), q.slice(0..<maxBytes))
+    }
+}
+
+func tpPushFront(_ pending: Mutex<[UInt8]>, _ bytes: [UInt8]) {
+    if bytes.isEmpty {
+        return
+    }
+    let _ = pending.update { q in bytes.appending(contentsOf: q) }
+}
+
+func tpLineFromBytes(_ raw: [UInt8]) -> Result<String, IOError> {
+    var line = raw
+    if !line.isEmpty && line[line.count - 1] == UInt8(13) {
+        line = line.slice(0..<(line.count - 1))
+    }
+    guard let text = String.fromUtf8(line) else {
+        return .err(.other("invalid UTF-8 in line"))
+    }
+    return .ok(text)
+}
+
+func tpBufferedRead(
+    _ pending: Mutex<[UInt8]>,
+    _ maxBytes: Int,
+    _ raw: (Int) -> Result<[UInt8], IOError>
+) -> Result<[UInt8], IOError> {
+    guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+    let buffered = tpTakeUpTo(pending, maxBytes)
+    if !buffered.isEmpty {
+        return .ok(buffered)
+    }
+    return raw(maxBytes)
+}
+
+func tpBufferedReadExact(
+    _ pending: Mutex<[UInt8]>,
+    _ count: Int,
+    _ raw: (Int) -> Result<[UInt8], IOError>
+) -> Result<[UInt8], IOError> {
+    if count <= 0 {
+        let none: [UInt8] = []
+        return .ok(none)
+    }
+    var acc = tpTakeUpTo(pending, count)
+    while acc.count < count {
+        match raw(count - acc.count) {
+            case let .ok(more) => {
+                if more.isEmpty {
+                    tpPushFront(pending, acc)
+                    return .err(.closed)
+                }
+                acc = acc.appending(contentsOf: more)
+            }
+            case let .err(e) => {
+                tpPushFront(pending, acc)
+                return .err(e)
+            }
+        }
+    }
+    return .ok(acc)
+}
+
+func tpBufferedReadLine(
+    _ pending: Mutex<[UInt8]>,
+    _ chunk: Int,
+    _ raw: (Int) -> Result<[UInt8], IOError>
+) -> Result<String, IOError> {
+    var acc = tpTakeAll(pending)
+    var scanFrom = 0
+    while true {
+        if let idx = acc.firstIndex(of: 10, in: scanFrom..<acc.count) {
+            tpPushFront(pending, acc.slice((idx + 1)..<acc.count))
+            return tpLineFromBytes(acc.slice(0..<idx))
+        }
+        if acc.count > 1048576 {
+            tpPushFront(pending, acc)
+            return .err(.other("line exceeds 1 MiB"))
+        }
+        scanFrom = acc.count
+        match raw(chunk) {
+            case let .ok(more) => {
+                if more.isEmpty {
+                    if acc.isEmpty {
+                        return .err(.closed)
+                    }
+                    return tpLineFromBytes(acc)
+                }
+                acc = acc.appending(contentsOf: more)
+            }
+            case let .err(e) => {
+                tpPushFront(pending, acc)
+                return .err(e)
+            }
+        }
+    }
+    return .err(.closed)
+}

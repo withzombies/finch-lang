@@ -1,0 +1,330 @@
+// Concrete examples of custom comparisons, hashing, traversal, trait dispatch and
+// resource lifetime.
+
+struct TraitPriority: Equatable, Hashable, Debug {
+    let level: Int
+    let label: String
+}
+
+impl Default for TraitPriority {
+    static func defaultValue() -> TraitPriority {
+        TraitPriority(level: 0, label: "")
+    }
+}
+
+impl Display for TraitPriority {
+    func description() -> String {
+        "\(self.label)#\(self.level)"
+    }
+}
+
+impl Comparable for TraitPriority {
+    func compare(to other: TraitPriority) -> Ordering {
+        if self.level < other.level { return .less }
+        if self.level > other.level { return .greater }
+        if self.label < other.label { return .less }
+        if self.label > other.label { return .greater }
+        return .equal
+    }
+}
+
+struct TraitBox<T: Equatable>: Equatable {
+    let value: T
+}
+
+struct CustomHashKey: Equatable {
+    let primary: Int
+    let note: String
+}
+
+impl Hashable for CustomHashKey {
+    func hash(into hasher: Hasher) {
+        hasher.combine(self.primary)
+    }
+}
+
+trait TraitMeasurable {
+    func weight() -> Int
+    func scaledWeight() -> Int {
+        return self.weight() * 2
+    }
+}
+
+struct LightItem {
+    let grams: Int
+}
+
+impl TraitMeasurable for LightItem {
+    func weight() -> Int {
+        self.grams
+    }
+}
+
+struct HeavyItem {
+    let grams: Int
+    let factor: Int
+}
+
+impl TraitMeasurable for HeavyItem {
+    func weight() -> Int {
+        self.grams
+    }
+
+    func scaledWeight() -> Int {
+        self.grams * self.factor
+    }
+}
+
+class TraitCountdownCursor {
+    var current: Int
+}
+
+impl Cursor for TraitCountdownCursor {
+    func next() -> Int? {
+        if self.current <= 0 {
+            return nil
+        }
+        let value = self.current
+        self.current -= 1
+        return .some(value)
+    }
+}
+
+struct TraitCountdown {
+    let start: Int
+}
+
+impl Iterable for TraitCountdown {
+    func cursor(in scope: Scope) -> TraitCountdownCursor {
+        let _ = scope
+        return TraitCountdownCursor(current: self.start)
+    }
+}
+
+class TraitDropRecorder {
+    var log: [String]
+}
+
+impl TraitDropRecorder {
+    func record(_ entry: String) {
+        self.log = self.log.appending(entry)
+    }
+}
+
+class TraitTrackedToken {
+    let name: String
+    let recorder: TraitDropRecorder
+}
+
+impl Drop for TraitTrackedToken {
+    func drop() {
+        self.recorder.record("drop:\(self.name)")
+    }
+}
+
+class TraitWeakObserver {
+    weak var target: TraitTrackedToken?
+}
+
+@Test
+func traitsDefaultConformances() {
+    #expect(Int.defaultValue() == 0)
+    #expect(!Bool.defaultValue())
+    #expect(String.defaultValue().isEmpty)
+    #expect(Array<Int>.defaultValue().isEmpty)
+    #expect(Dictionary<String, Int>.defaultValue().isEmpty)
+    #expect(Map<String, Int>.defaultValue().isEmpty)
+    #expect(Set<Int>.defaultValue().isEmpty)
+    #expect(Optional<Int>.defaultValue().isNone)
+
+    let defPriority: TraitPriority = defaultOrValue(nil)
+    #expect(defPriority.level == 0 && defPriority.label.isEmpty)
+
+    let present: TraitPriority? = .some(TraitPriority(level: 5, label: "ops"))
+    #expect(defaultOrValue(present).level == 5)
+}
+
+@Test
+func traitsDisplayDebugAndEquatableDispatch() {
+    let a = TraitPriority(level: 2, label: "alpha")
+    let b = TraitPriority(level: 2, label: "alpha")
+    let c = TraitPriority(level: 3, label: "beta")
+
+    #expect(formatDisplay(a) == "alpha#2")
+    #expect(!formatDebug(c).isEmpty)
+    #expect(areValuesEqual(a, b))
+    #expect(!areValuesEqual(a, c))
+}
+
+@Test
+func traitsCompareValuesAndOrdering() {
+    let low = TraitPriority(level: 1, label: "a")
+    let same = TraitPriority(level: 1, label: "a")
+    let tieHigh = TraitPriority(level: 1, label: "b")
+    let high = TraitPriority(level: 2, label: "a")
+
+    let r1 = match compareValues(low, high) {
+        case .less => true
+        case .equal => false
+        case .greater => false
+    }
+    let r2 = match compareValues(low, same) {
+        case .less => false
+        case .equal => true
+        case .greater => false
+    }
+    let r3 = match compareValues(tieHigh, low) {
+        case .less => false
+        case .equal => false
+        case .greater => true
+    }
+    #expect(r1 && r2 && r3)
+}
+
+@Test
+func traitsMinByKeyAndMaxByKey() {
+    let items = [
+        TraitPriority(level: 5, label: "mid"),
+        TraitPriority(level: 1, label: "low"),
+        TraitPriority(level: 9, label: "top"),
+    ]
+    let smallest = minByKey(items, key: { item in item })
+    let largest = maxByKey(items, key: { item in item })
+    #expect(smallest.isSome)
+    #expect(largest.isSome)
+    if let s = smallest {
+        #expect(s.label == "low")
+    }
+    if let l = largest {
+        #expect(l.label == "top")
+    }
+
+    let emptyItems: [TraitPriority] = []
+    #expect(minByKey(emptyItems, key: { x in x }).isNone)
+    #expect(maxByKey(emptyItems, key: { x in x }).isNone)
+}
+
+@Test
+func traitsIsSortedCheck() {
+    let emptyItems: [TraitPriority] = []
+    #expect(isSorted(emptyItems))
+
+    let single = [TraitPriority(level: 3, label: "only")]
+    #expect(isSorted(single))
+
+    let ordered = [
+        TraitPriority(level: 1, label: "a"),
+        TraitPriority(level: 1, label: "b"),
+        TraitPriority(level: 2, label: "a"),
+    ]
+    #expect(isSorted(ordered))
+
+    let unordered = [
+        TraitPriority(level: 2, label: "a"),
+        TraitPriority(level: 1, label: "b"),
+    ]
+    #expect(!isSorted(unordered))
+}
+
+@Test
+func traitsHashCombineDeterminismAndAvalanche() {
+    let h1 = hashCombine(0, 42)
+    let h2 = hashCombine(0, 42)
+    let h3 = hashCombine(0, 43)
+    let h4 = hashCombine(h1, 7)
+
+    #expect(h1 == h2)
+    #expect(h1 != h3)
+    #expect(h4 != h1)
+}
+
+@Test
+func traitsSynthesizedAndCustomHashableInCollections() {
+    let p1 = TraitPriority(level: 1, label: "net")
+    let p2 = TraitPriority(level: 1, label: "net")
+    let p3 = TraitPriority(level: 2, label: "disk")
+
+    let set = Set.from([p1, p2, p3])
+    #expect(set.count == 2)
+    #expect(set.contains(p1))
+    #expect(set.contains(p3))
+
+    var map: Map<CustomHashKey, Int> = [:]
+    let k1 = CustomHashKey(primary: 7, note: "first")
+    let k2 = CustomHashKey(primary: 8, note: "second")
+    map = map.inserting(100, forKey: k1).inserting(200, forKey: k2)
+    #expect(map.count == 2)
+    #expect(map.get(k1, default: 0) == 100)
+    #expect(map.get(k2, default: 0) == 200)
+}
+
+@Test
+func traitsBoundedGenericSynthesis() {
+    let b1 = TraitBox(value: 42)
+    let b2 = TraitBox(value: 42)
+    let b3 = TraitBox(value: 99)
+
+    #expect(b1 == b2)
+    #expect(b1 != b3)
+    #expect(areValuesEqual(b1, b2))
+}
+
+@Test
+func traitsDefaultMethodAndOverride() {
+    let light = LightItem(grams: 10)
+    let heavy = HeavyItem(grams: 10, factor: 5)
+
+    #expect(light.weight() == 10)
+    #expect(light.scaledWeight() == 20)
+    #expect(heavy.weight() == 10)
+    #expect(heavy.scaledWeight() == 50)
+}
+
+@Test
+func traitsDynamicExistentialArrayDispatch() {
+    let bag: [any TraitMeasurable] = [
+        LightItem(grams: 4),
+        HeavyItem(grams: 10, factor: 3),
+        LightItem(grams: 6),
+    ]
+    var rawSum = 0
+    var scaledSum = 0
+    for item in bag {
+        rawSum += item.weight()
+        scaledSum += item.scaledWeight()
+    }
+    #expect(rawSum == 20)
+    #expect(scaledSum == 50)
+}
+
+@Test
+func traitsIterableAndCursorProtocol() {
+    #expect(sumIntIterable(TraitCountdown(start: 5)) == 15)
+    #expect(sumIntIterable(TraitCountdown(start: 0)) == 0)
+    #expect(sumIntIterable([2, 4, 6, 8]) == 20)
+}
+
+@Test
+func traitsDropReleaseOrderingAndWeakVarNilZeroing() {
+    let recorder = TraitDropRecorder(log: [])
+    let observer = TraitWeakObserver(target: nil)
+
+    var active = TraitTrackedToken(name: "first", recorder: recorder)
+    observer.target = .some(active)
+    #expect(observer.target != nil)
+    #expect(recorder.log.isEmpty)
+
+    // Replacing `active` drops `"first"` immediately and zeroes `observer.target`
+    active = TraitTrackedToken(name: "second", recorder: recorder)
+    #expect(observer.target == nil)
+    #expect(recorder.log.count == 1)
+    #expect(recorder.log[0] == "drop:first")
+
+    // Releasing `"second"` via optional overwrite triggers the second drop in order
+    observer.target = .some(active)
+    #expect(observer.target != nil)
+    active = TraitTrackedToken(name: "third", recorder: recorder)
+    #expect(observer.target == nil)
+    #expect(recorder.log.count == 2)
+    #expect(recorder.log[1] == "drop:second")
+}

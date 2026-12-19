@@ -1,0 +1,83 @@
+// Inspect the full match and any capture groups, including optional groups that did
+// not participate.
+
+/// A single non-overlapping match span inside the searched UTF-8 string.
+pub struct Match: Equatable, Debug {
+    /// Inclusive UTF-8 byte start offset in the searched string.
+    pub let start: Int
+    /// Exclusive UTF-8 byte end offset in the searched string.
+    pub let end: Int
+    /// Matched substring slice.
+    pub let text: String
+    /// Length of the matched slice in UTF-8 bytes (`end - start`).
+    pub var byteLength: Int { self.end - self.start }
+}
+
+/// A single matched capture group (positional or named).
+pub struct Capture: Equatable, Debug {
+    /// Capture group index (`0` for the entire match, `1..` for parenthesized groups).
+    pub let index: Int
+    /// Optional capture group name (`(?P<name>...)`), or `nil` for unnamed groups.
+    pub let name: String?
+    /// Inclusive UTF-8 byte start offset in the searched string.
+    pub let start: Int
+    /// Exclusive UTF-8 byte end offset in the searched string.
+    pub let end: Int
+    /// Matched substring for this capture group.
+    pub let text: String
+    /// Length of the captured slice in UTF-8 bytes (`end - start`).
+    pub var byteLength: Int { self.end - self.start }
+}
+
+/// All capture groups produced by matching a `Regex` against a string.
+pub struct Captures: Equatable, Debug {
+    /// Full match (`group 0`).
+    pub let fullMatch: Match
+    /// All capture groups indexed by group number (`0` is full match; unmatched optional groups are `nil`).
+    pub let groups: [Capture?]
+}
+
+impl Captures {
+    /// Returns the total number of capture group slots (including group `0`).
+    pub func groupCount() -> Int {
+        self.groups.count
+    }
+
+    /// Returns the capture group at `index`, or `nil` if out of range or unmatched.
+    pub func get(_ index: Int) -> Capture? {
+        if index < 0 || index >= self.groups.count {
+            return nil
+        }
+        return self.groups[index]
+    }
+
+    /// Returns the matched text of capture group `index`, or `nil` if unmatched.
+    pub func textAt(_ index: Int) -> String? {
+        guard let cap = self.get(index) else {
+            return nil
+        }
+        return .some(cap.text)
+    }
+
+    /// Returns the matched capture group with the given `name`, or `nil` if absent or unmatched.
+    pub func named(_ name: String) -> Capture? {
+        for slot in self.groups {
+            if let cap = slot {
+                if let gname = cap.name {
+                    if gname == name {
+                        return .some(cap)
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Returns the matched text of the named capture group `name`, or `nil` if absent or unmatched.
+    pub func namedText(_ name: String) -> String? {
+        guard let cap = self.named(name) else {
+            return nil
+        }
+        return .some(cap.text)
+    }
+}

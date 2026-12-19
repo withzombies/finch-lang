@@ -190,6 +190,10 @@ enum PackageRootKey {
     Directory {
         root_dir: PathBuf,
     },
+    // One analysis and overlay set per logical module, including under stdlib/core.
+    Toolchain {
+        owner: ModuleId,
+    },
     SingleFile {
         canonical_file: PathBuf,
     },
@@ -533,6 +537,15 @@ impl Workspace {
                     }
                 }
             }
+            PackageRootKey::Toolchain { .. } => {
+                // Every non-embedded source in this input came from the owner's manifest.
+                for (&fid, file_uri) in &snapshot.file_to_uri {
+                    if !snapshot.embedded_stdlib_files.contains(&fid) {
+                        self.uri_to_package
+                            .insert(file_uri.clone(), pkg_key.clone());
+                    }
+                }
+            }
             PackageRootKey::Directory { root_dir } => {
                 for (&fid, file_uri) in &snapshot.file_to_uri {
                     if snapshot.embedded_stdlib_files.contains(&fid) {
@@ -594,10 +607,8 @@ impl Workspace {
         };
 
         let canon_doc_path = canonical_or_normalized(&path);
-        if module_loader::toolchain_manifest_member(&canon_doc_path).is_some() {
-            return PackageRootKey::SingleFile {
-                canonical_file: canon_doc_path,
-            };
+        if let Some((owner, _)) = module_loader::toolchain_manifest_member(&canon_doc_path) {
+            return PackageRootKey::Toolchain { owner };
         }
 
         // 1. Walk ALL ancestors looking for a `[package]` `finch.toml`.
@@ -755,27 +766,35 @@ impl Workspace {
                 ensure_non_empty_package(&mut input, overlays, trigger_uri);
                 (input, PackageLoadExtras::default())
             }
+            PackageRootKey::Toolchain { owner } => {
+                // Read overlays for each member, even when a different file
+                // triggered this analysis. Never scan other logical modules.
+                let files = module_loader::embedded_stdlib_sources(*owner)
+                    .into_iter()
+                    .flat_map(|(_, files)| files)
+                    .map(|&(name, _)| {
+                        read_single_file_source(&toolchain_path(name), overlays, None)
+                    })
+                    .collect();
+                let input = PackageInput {
+                    package_name: "main".into(),
+                    root_module_name: "main".into(),
+                    modules: vec![ModuleInput {
+                        name: "main".into(),
+                        package_name: None,
+                        files,
+                    }],
+                    external_modules: vec![],
+                };
+                (input, PackageLoadExtras::default())
+            }
             PackageRootKey::SingleFile { canonical_file } => {
                 let (file_name, text) =
                     read_single_file_source(canonical_file, overlays, trigger_uri);
-                let mut input = PackageInput::single_file(file_name, text);
-                if let Some((member, _)) = module_loader::toolchain_manifest_member(canonical_file)
-                    && let Some((_, files)) = module_loader::embedded_stdlib_sources(member)
-                    && let Some(module) = input.modules.first_mut()
-                {
-                    for &(name, _) in files {
-                        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                            .join("../..")
-                            .join(name);
-                        let sibling = canonical_or_normalized(&path);
-                        if &sibling != canonical_file {
-                            module
-                                .files
-                                .push(read_single_file_source(&sibling, overlays, None));
-                        }
-                    }
-                }
-                (input, PackageLoadExtras::default())
+                (
+                    PackageInput::single_file(file_name, text),
+                    PackageLoadExtras::default(),
+                )
             }
             PackageRootKey::SingleDocument { uri } => {
                 let text = overlays
@@ -1491,6 +1510,16 @@ fn inspect_direct_finch_dir(
     }
 }
 
+/// Embedded source names are relative to the toolchain, regardless of
+/// which project directory started the editor.
+fn toolchain_path(name: &str) -> PathBuf {
+    canonical_or_normalized(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(name),
+    )
+}
+
 fn read_single_file_source(
     canonical_file: &Path,
     overlays: &HashMap<String, OpenDocument>,
@@ -1534,7 +1563,9 @@ fn standalone_target_uri_for_key(
             .map(ToString::to_string)
             .or_else(|| preferred_uris.get(canonical_file).cloned())
             .or_else(|| Some(path_to_file_uri(canonical_file))),
-        PackageRootKey::Manifest { .. } | PackageRootKey::Directory { .. } => None,
+        PackageRootKey::Manifest { .. }
+        | PackageRootKey::Directory { .. }
+        | PackageRootKey::Toolchain { .. } => None,
     }
 }
 
@@ -1700,7 +1731,11 @@ fn run_full_analysis_with_extras_and_scope(
         } else if raw_name.contains("://") || raw_name.starts_with("untitled:") {
             (raw_name.to_string(), None)
         } else {
-            let p = PathBuf::from(raw_name);
+            let p = if is_embedded_std {
+                toolchain_path(raw_name)
+            } else {
+                PathBuf::from(raw_name)
+            };
             (path_to_file_uri(&p), Some(p))
         };
 

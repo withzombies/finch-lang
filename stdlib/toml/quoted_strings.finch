@@ -1,0 +1,258 @@
+// Internal parser for basic and literal strings, including their multiline forms.
+
+impl TomlParser {
+    func parseEscape() -> Result<String, TomlError> {
+        if self.isAtEnd() {
+            return .err(self.syntaxErr("unterminated escape sequence"))
+        }
+        let b = self.advance()
+        if b == 98 {
+            return .ok("\u{08}")
+        }
+        if b == 116 {
+            return .ok("\t")
+        }
+        if b == 110 {
+            return .ok("\n")
+        }
+        if b == 102 {
+            return .ok("\u{0C}")
+        }
+        if b == 114 {
+            return .ok("\r")
+        }
+        if b == 34 {
+            return .ok("\"")
+        }
+        if b == 92 {
+            return .ok("\\")
+        }
+        if b == 117 || b == 85 {
+            let count = if b == 117 { 4 } else { 8 }
+            var cp = 0
+            var i = 0
+            while i < count {
+                if self.isAtEnd() {
+                    return .err(self.syntaxErr("incomplete unicode escape"))
+                }
+                let hb = self.advance()
+                guard let d = hexDigitValue(hb) else {
+                    return .err(self.syntaxErr("invalid hex digit in unicode escape"))
+                }
+                cp = (cp << 4) | d
+                i += 1
+            }
+            guard let scalar = UnicodeScalar.fromInt(cp) else {
+                return .err(self.syntaxErr("invalid Unicode scalar value in escape"))
+            }
+            return .ok(String.fromScalars([scalar]))
+        }
+        return .err(self.syntaxErr("unknown escape sequence"))
+    }
+
+    func parseBasicString() -> Result<String, TomlError> {
+        // Opening `"`
+        let _ = self.advance()
+        var parts: [String] = []
+        var chunkStart = self.pos
+        while !self.isAtEnd() {
+            let b = self.peekByte()
+            if b == 34 {
+                if self.pos > chunkStart {
+                    let chunk = self.sliceSource(chunkStart, self.pos)?
+                    parts = parts.appending(chunk)
+                }
+                let _ = self.advance()
+                return .ok(parts.join(""))
+            }
+            if b == 92 {
+                if self.pos > chunkStart {
+                    let chunk = self.sliceSource(chunkStart, self.pos)?
+                    parts = parts.appending(chunk)
+                }
+                let _ = self.advance()
+                let esc = self.parseEscape()?
+                parts = parts.appending(esc)
+                chunkStart = self.pos
+            } else if b == 10 || b == 13 {
+                return .err(self.syntaxErr("newline not allowed in single-line basic string"))
+            } else if isControlByteDisallowedInString(b) {
+                return .err(self.syntaxErr("disallowed control character in basic string"))
+            } else {
+                let _ = self.advance()
+            }
+        }
+        return .err(self.syntaxErr("unterminated basic string"))
+    }
+
+    func parseMultilineBasicString() -> Result<String, TomlError> {
+        // Consume `"""`
+        let _ = self.advance()
+        let _ = self.advance()
+        let _ = self.advance()
+        // Trim immediate newline right after opening delimiter.
+        if self.peekByte() == 10 {
+            let _ = self.advance()
+        } else if self.peekByte() == 13 && self.peekAt(1) == 10 {
+            let _ = self.advance()
+            let _ = self.advance()
+        }
+
+        var parts: [String] = []
+        var chunkStart = self.pos
+        while !self.isAtEnd() {
+            let b = self.peekByte()
+            if b == 34 && self.peekAt(1) == 34 && self.peekAt(2) == 34 {
+                if self.pos > chunkStart {
+                    let chunk = self.sliceSource(chunkStart, self.pos)?
+                    parts = parts.appending(chunk)
+                }
+                // Count consecutive quotes (3..=5 valid; >5 is syntax error).
+                var qcount = 0
+                while self.peekByte() == 34 {
+                    let _ = self.advance()
+                    qcount += 1
+                }
+                if qcount > 5 {
+                    return .err(self.syntaxErr("too many quotes closing multiline basic string"))
+                }
+                let extra = qcount - 3
+                var k = 0
+                while k < extra {
+                    parts = parts.appending("\"")
+                    k += 1
+                }
+                return .ok(parts.join(""))
+            }
+            if b == 92 {
+                if self.pos > chunkStart {
+                    let chunk = self.sliceSource(chunkStart, self.pos)?
+                    parts = parts.appending(chunk)
+                }
+                let _ = self.advance()
+                // Line-ending backslash trims trailing horizontal ws + newline + following ws/newlines.
+                let nextB = self.peekByte()
+                if nextB == 32 || nextB == 9 || nextB == 10 || (nextB == 13 && self.peekAt(1) == 10) {
+                    self.skipHorizontalWs()
+                    if self.peekByte() == 10 {
+                        let _ = self.advance()
+                    } else if self.peekByte() == 13 && self.peekAt(1) == 10 {
+                        let _ = self.advance()
+                        let _ = self.advance()
+                    } else {
+                        return .err(self.syntaxErr("expected newline after line-ending backslash"))
+                    }
+                    while !self.isAtEnd() {
+                        let wb = self.peekByte()
+                        if wb == 32 || wb == 9 || wb == 10 {
+                            let _ = self.advance()
+                        } else if wb == 13 && self.peekAt(1) == 10 {
+                            let _ = self.advance()
+                            let _ = self.advance()
+                        } else {
+                            break
+                        }
+                    }
+                    chunkStart = self.pos
+                } else {
+                    let esc = self.parseEscape()?
+                    parts = parts.appending(esc)
+                    chunkStart = self.pos
+                }
+            } else if b == 10 {
+                let _ = self.advance()
+            } else if b == 13 && self.peekAt(1) == 10 {
+                // Normalize CRLF -> LF inside multiline basic string
+                if self.pos > chunkStart {
+                    let chunk = self.sliceSource(chunkStart, self.pos)?
+                    parts = parts.appending(chunk)
+                }
+                let _ = self.advance()
+                let _ = self.advance()
+                parts = parts.appending("\n")
+                chunkStart = self.pos
+            } else if isControlByteDisallowedInString(b) {
+                return .err(self.syntaxErr("disallowed control character in multiline basic string"))
+            } else {
+                let _ = self.advance()
+            }
+        }
+        return .err(self.syntaxErr("unterminated multiline basic string"))
+    }
+
+    func parseLiteralString() -> Result<String, TomlError> {
+        let _ = self.advance()
+        let start = self.pos
+        while !self.isAtEnd() {
+            let b = self.peekByte()
+            if b == 39 {
+                let out = self.sliceSource(start, self.pos)?
+                let _ = self.advance()
+                return .ok(out)
+            }
+            if b == 10 || b == 13 {
+                return .err(self.syntaxErr("newline not allowed in literal string"))
+            }
+            if isControlByteDisallowedInString(b) {
+                return .err(self.syntaxErr("disallowed control character in literal string"))
+            }
+            let _ = self.advance()
+        }
+        return .err(self.syntaxErr("unterminated literal string"))
+    }
+
+    func parseMultilineLiteralString() -> Result<String, TomlError> {
+        let _ = self.advance()
+        let _ = self.advance()
+        let _ = self.advance()
+        if self.peekByte() == 10 {
+            let _ = self.advance()
+        } else if self.peekByte() == 13 && self.peekAt(1) == 10 {
+            let _ = self.advance()
+            let _ = self.advance()
+        }
+        var parts: [String] = []
+        var chunkStart = self.pos
+        while !self.isAtEnd() {
+            let b = self.peekByte()
+            if b == 39 && self.peekAt(1) == 39 && self.peekAt(2) == 39 {
+                if self.pos > chunkStart {
+                    let chunk = self.sliceSource(chunkStart, self.pos)?
+                    parts = parts.appending(chunk)
+                }
+                var qcount = 0
+                while self.peekByte() == 39 {
+                    let _ = self.advance()
+                    qcount += 1
+                }
+                if qcount > 5 {
+                    return .err(self.syntaxErr("too many quotes closing multiline literal string"))
+                }
+                let extra = qcount - 3
+                var k = 0
+                while k < extra {
+                    parts = parts.appending("'")
+                    k += 1
+                }
+                return .ok(parts.join(""))
+            }
+            if b == 10 {
+                let _ = self.advance()
+            } else if b == 13 && self.peekAt(1) == 10 {
+                if self.pos > chunkStart {
+                    let chunk = self.sliceSource(chunkStart, self.pos)?
+                    parts = parts.appending(chunk)
+                }
+                let _ = self.advance()
+                let _ = self.advance()
+                parts = parts.appending("\n")
+                chunkStart = self.pos
+            } else if isControlByteDisallowedInString(b) {
+                return .err(self.syntaxErr("disallowed control character in multiline literal string"))
+            } else {
+                let _ = self.advance()
+            }
+        }
+        return .err(self.syntaxErr("unterminated multiline literal string"))
+    }
+}

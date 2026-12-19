@@ -1,0 +1,128 @@
+// Use `walkEntries` to visit entries one at a time or `walk` to collect a complete
+// traversal. Glob helpers select paths that match a pattern.
+
+/// Read siblings in sorted order and skip matching names before descent.
+pub func walkEntriesIn<F: FileSystem>(_ files: F, _ root: String, ignoring: [String] = []) -> Walk<F> {
+    Walk(files: files, start: root, ignoring: ignoring)
+}
+
+/// Walk a host directory lazily in sorted depth-first order. Matching names are
+/// skipped before descending into a directory.
+pub func walkEntries(_ root: String, ignoring: [String] = []) -> Walk<OsFs> {
+    walkEntriesIn(OsFs(), root, ignoring: ignoring)
+}
+
+/// Collect a complete walk of the supplied file system. Return the first read error
+/// instead of a partial list.
+pub func walkIn<F: FileSystem>(_ fsImpl: F, _ root: String) -> Result<[DirEntry], FsError> {
+    var entries: [DirEntry] = []
+    for result in walkEntriesIn(fsImpl, root) {
+        entries = entries.appending(result?)
+    }
+    return .ok(entries)
+}
+
+/// Collect the host directory tree in traversal order. Use `walkEntries` to stop
+/// early or process entries as they arrive.
+pub func walk(_ root: String) -> Result<[DirEntry], FsError> {
+    walkIn(OsFs(), root)
+}
+
+/// Match UTF-8 bytes using `?`, `*`, `**`, `**/` or a bracketed class.
+/// This is also the matcher used for exclusions during a tree copy.
+pub func globMatch(pattern: String, path: String) -> Bool {
+    rt_fs_glob_match(pattern, path)
+}
+
+/// Keep the path spelling supplied by the backend. The cursor tracks
+/// the relative name independently even when the backend anchors paths.
+pub func globIn<F: FileSystem>(_ fsImpl: F, root: String, pattern: String) -> Result<[String], FsError> {
+    let cursor = walkEntriesIn(fsImpl, root).iter()
+    let absolute = path.isAbsolute(pattern)
+    var matched: [String] = []
+    for result in cursor {
+        let entry = result?
+        let candidate = if absolute { entry.path } else { cursor.relative }
+        if globMatch(pattern: pattern, path: candidate) {
+            matched = matched.appending(entry.path)
+        }
+    }
+    return .ok(sortStrings(matched))
+}
+
+/// Finds all entries under `root` on the OS filesystem matching `pattern`, sorted lexicographically.
+pub func glob(root: String, pattern: String) -> Result<[String], FsError> {
+    globIn(OsFs(), root: root, pattern: pattern)
+}
+
+/// An unopened traversal. Each call to iter() reads the tree anew.
+pub struct Walk<F: FileSystem> {
+    let files: F
+    let start: String
+    let ignoring: [String]
+}
+
+/// A position in a sorted depth-first walk. Only siblings of active
+/// ancestors are kept. An unreadable directory is one final error item.
+pub class WalkCursor<F: FileSystem> {
+    let files: F
+    let ignoring: [String]
+    var pending: String?
+    var level: WalkLevel? = nil
+    var relative: String = ""
+}
+
+impl<F: FileSystem> Sequence for Walk<F> {
+    func iter() -> WalkCursor<F> {
+        WalkCursor(files: self.files, ignoring: self.ignoring, pending: .some(self.start))
+    }
+}
+
+impl<F: FileSystem> Cursor for WalkCursor<F> {
+    func next() -> Result<DirEntry, FsError>? {
+        // Delay descent until the next pull. A caller can stop at a
+        // directory without having opened any of its children.
+        if let directory = self.pending {
+            self.pending = nil
+            match self.files.readDirForWalk(directory) {
+                case let .err(e) => {
+                    self.level = nil
+                    return .some(.err(e))
+                }
+                case let .ok(entries) => {
+                    self.level = .some(WalkLevel(parent: self.level, prefix: self.relative, entries: entries))
+                }
+            }
+        }
+        while true {
+            guard let current = self.level else { return nil }
+            if current.index >= current.entries.count {
+                self.level = current.parent
+                continue
+            }
+            let entry = current.entries[current.index]
+            current.index += 1
+            if ignoredName(entry.name, patterns: self.ignoring) { continue }
+            self.relative = path.join(current.prefix, entry.name)
+            if entry.isDir() { self.pending = .some(entry.path) }
+            return .some(.ok(entry))
+        }
+        return nil
+    }
+}
+
+// Private helpers
+
+class WalkLevel {
+    let parent: WalkLevel?
+    let prefix: String
+    let entries: [DirEntry]
+    var index: Int = 0
+}
+
+func ignoredName(_ name: String, patterns: [String]) -> Bool {
+    for pattern in patterns {
+        if globMatch(pattern: pattern, path: name) { return true }
+    }
+    return false
+}

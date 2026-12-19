@@ -1,0 +1,87 @@
+// Accept a `Clock` parameter when calculating a value relative to now. A fixed clock
+// makes boundary cases repeatable in tests.
+
+/// Injectable `Send`-safe clock abstraction decoupling time-dependent logic from the OS clock.
+pub trait Clock: Send {
+    /// Returns the current physical UTC `Instant`.
+    func nowInstant() -> Instant
+    /// Returns the clock's configured `TimeZone`.
+    func timeZone() -> TimeZone
+}
+
+/// Returns the current `Zoned` timestamp from any `Clock` implementation.
+pub func nowZoned<C: Clock>(using clock: C) -> Zoned {
+    clock.nowInstant().inZone(clock.timeZone())
+}
+
+/// Live OS-backed `Clock` reading wall-clock UTC time and the system IANA time zone.
+pub struct SystemClock: Equatable, Debug {}
+
+impl SystemClock {
+    /// Returns a `SystemClock` backed by the host OS clock and system time zone.
+    pub static func system() -> SystemClock {
+        SystemClock()
+    }
+
+    /// Returns the current `Zoned` timestamp using the system clock and time zone.
+    pub func nowZoned() -> Zoned {
+        self.nowInstant().inZone(self.timeZone())
+    }
+}
+
+/// Deterministic fixed `Clock` for repeatable unit testing without OS clock nondeterminism.
+pub struct FixedClock: Equatable, Debug {
+    /// Fixed physical UTC instant returned by `nowInstant()`.
+    pub let instant: Instant
+    /// Fixed time zone returned by `timeZone()`.
+    pub let zone: TimeZone
+}
+
+impl FixedClock {
+    /// Creates a `FixedClock` pinned to `instant` in `zone`.
+    pub static func at(_ instant: Instant, in zone: TimeZone) -> FixedClock {
+        FixedClock(instant: instant, zone: zone)
+    }
+
+    /// Creates a `FixedClock` pinned to `instant` in `TimeZone.utc()`.
+    pub static func utc(_ instant: Instant) -> FixedClock {
+        FixedClock(instant: instant, zone: TimeZone.utc())
+    }
+
+    /// Returns the fixed `Zoned` timestamp of this clock.
+    pub func nowZoned() -> Zoned {
+        self.instant.inZone(self.zone)
+    }
+
+    /// Returns a new `FixedClock` advanced by `seconds`.
+    pub func advancing(seconds: Int) -> Result<FixedClock, DateTimeError> {
+        let next = self.instant.addSeconds(seconds)?
+        return .ok(FixedClock(instant: next, zone: self.zone))
+    }
+
+    /// Returns a new `FixedClock` advanced by `duration`.
+    pub func advancing(_ duration: Duration) -> Result<FixedClock, DateTimeError> {
+        let next = self.instant.checkedAddDuration(duration)?
+        return .ok(FixedClock(instant: next, zone: self.zone))
+    }
+}
+
+impl Clock for SystemClock {
+    func nowInstant() -> Instant {
+        Instant.now()
+    }
+
+    func timeZone() -> TimeZone {
+        TimeZone.system()
+    }
+}
+
+impl Clock for FixedClock {
+    func nowInstant() -> Instant {
+        self.instant
+    }
+
+    func timeZone() -> TimeZone {
+        self.zone
+    }
+}

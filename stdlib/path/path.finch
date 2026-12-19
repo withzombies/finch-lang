@@ -1,27 +1,5 @@
-/// Lexical POSIX paths. These operations never inspect the filesystem.
-/// Only an ASCII slash separates components. Dot and slash are single-byte
-/// scalars, so every cut below is on a UTF-8 boundary.
-
-/// The last component and its parent. The extension includes the dot.
-pub struct Parts: Equatable, Debug {
-    pub let root: String
-    pub let dir: String
-    pub let name: String
-    pub let stem: String
-    pub let ext: String
-    pub let hasTrailingSlash: Bool
-}
-
-impl Parts {
-    init(root: String, dir: String, name: String, stem: String, ext: String, hasTrailingSlash: Bool) {
-        self.root = root
-        self.dir = dir
-        self.name = name
-        self.stem = stem
-        self.ext = ext
-        self.hasTrailingSlash = hasTrailingSlash
-    }
-}
+// Work with path text without accessing the filesystem. Join and split components,
+// inspect a file name with `parse` or compute a relative path.
 
 /// An absolute name starts at the POSIX root.
 pub func isAbsolute(_ value: String) -> Bool {
@@ -88,25 +66,6 @@ pub func parse(_ value: String) -> Parts {
     return Parts(root: root, dir: dir, name: name, stem: stem, ext: ext, hasTrailingSlash: trailing)
 }
 
-func normalizedParts(_ value: String) -> [String] {
-    let absolute = isAbsolute(value)
-    var stack: [String] = []
-    for part in split(value) {
-        if part == "." { continue }
-        if part == ".." {
-            let top = stack.last ?? ""
-            if !top.isEmpty && top != ".." && top != "/" {
-                stack = stack.removingLast()
-            } else if !absolute {
-                stack = stack.appending(part)
-            }
-        } else {
-            stack = stack.appending(part)
-        }
-    }
-    return stack
-}
-
 /// Collapse separators, "." and cancellable ".." components lexically.
 pub func normalize(_ value: String) -> String {
     let parts = normalizedParts(value)
@@ -130,6 +89,48 @@ pub func relative(from base: String, to target: String) -> String? {
     return .some(if result.isEmpty { "." } else { result.join("/") })
 }
 
+/// The last component and its parent. The extension includes the dot.
+pub struct Parts: Equatable, Debug {
+    pub let root: String
+    pub let dir: String
+    pub let name: String
+    pub let stem: String
+    pub let ext: String
+    pub let hasTrailingSlash: Bool
+}
+
+// Private helpers
+
+func normalizedParts(_ value: String) -> [String] {
+    let absolute = isAbsolute(value)
+    var stack: [String] = []
+    for part in split(value) {
+        if part == "." { continue }
+        if part == ".." {
+            let top = stack.last ?? ""
+            if !top.isEmpty && top != ".." && top != "/" {
+                stack = stack.removingLast()
+            } else if !absolute {
+                stack = stack.appending(part)
+            }
+        } else {
+            stack = stack.appending(part)
+        }
+    }
+    return stack
+}
+
+impl Parts {
+    init(root: String, dir: String, name: String, stem: String, ext: String, hasTrailingSlash: Bool) {
+        self.root = root
+        self.dir = dir
+        self.name = name
+        self.stem = stem
+        self.ext = ext
+        self.hasTrailingSlash = hasTrailingSlash
+    }
+}
+
 // Keep these examples in sync with the table in the paths chapter.
 func checkParts(_ input: String, _ root: String, _ dir: String, _ name: String, _ stem: String, _ ext: String, _ trailing: Bool) {
     let p = parse(input)
@@ -141,6 +142,8 @@ func checkParts(_ input: String, _ root: String, _ dir: String, _ name: String, 
     #expect(p.hasTrailingSlash == trailing)
     #expect(p.stem + p.ext == p.name)
 }
+
+// Tests
 
 @Test
 func testFilenameAndRoot() {

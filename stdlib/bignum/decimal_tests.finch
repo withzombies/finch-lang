@@ -1,0 +1,233 @@
+// Check decimal scales, rounding and mixed numeric protocols.
+
+struct LedgerEntry: Equatable, Debug, Encode, Decode {
+    let account: String
+    let nonce: BigInt
+    let balance: BigDecimal
+}
+
+func mustDec(_ s: String) -> BigDecimal {
+    match BigDecimal.parse(s) {
+        case let .ok(v) => v
+        case .err(_) => BigDecimal.zero()
+    }
+}
+
+@Test
+func bignumDecimalExactPointOnePlusPointTwo() {
+    let a = mustDec("0.1")
+    let b = mustDec("0.2")
+    let c = mustDec("0.3")
+    let sum = a.add(b)
+    #expect(sum == c)
+    #expect(sum.toString() == "0.3")
+
+    // Exact multiplication & subtraction
+    let price = mustDec("19.99")
+    let qty = BigDecimal.fromInt(3)
+    #expect(price.mul(qty).toString() == "59.97")
+    #expect(mustDec("100.00").sub(mustDec("59.97")).toString() == "40.03")
+}
+
+@Test
+func bignumDecimalValueEqualityHashingAndNormalization() {
+    let a = mustDec("1.20")
+    let b = mustDec("1.2")
+    let c = mustDec("1.2000")
+    #expect(a == b && b == c)
+    #expect(a.toString() == "1.20")
+    #expect(a.normalized().toString() == "1.2")
+
+    // Equal values MUST hash identically in Set and Map
+    let set = Set.from([a, b, c])
+    #expect(set.count == 1)
+    #expect(set.contains(mustDec("1.20000")))
+
+    let hundredA = mustDec("100")
+    let hundredB = mustDec("100.00")
+    let hundredC = mustDec("1e2")
+    #expect(hundredA == hundredB && hundredB == hundredC)
+    #expect(Set.from([hundredA, hundredB, hundredC]).count == 1)
+
+    // Scientific notation parsing
+    #expect(mustDec("1.5e-3").toString() == "0.0015")
+    #expect(mustDec("-2.5E+2").toString() == "-250")
+    #expect(BigDecimal.parse("").isErr)
+    #expect(BigDecimal.parse("1.2.3").isErr)
+    #expect(BigDecimal.parse("1e").isErr)
+}
+
+@Test
+func bignumDecimalRoundingModesHalfEvenBankersAndDirected() {
+    // Banker's rounding (.halfEven): ties round to even digit
+    #expect(mustDec("2.5").round(scale: 0, mode: .halfEven).toString() == "2")
+    #expect(mustDec("3.5").round(scale: 0, mode: .halfEven).toString() == "4")
+    #expect(mustDec("-2.5").round(scale: 0, mode: .halfEven).toString() == "-2")
+    #expect(mustDec("-3.5").round(scale: 0, mode: .halfEven).toString() == "-4")
+    #expect(mustDec("2.51").round(scale: 0, mode: .halfEven).toString() == "3")
+    #expect(mustDec("1.235").round(scale: 2, mode: .halfEven).toString() == "1.24")
+    #expect(mustDec("1.245").round(scale: 2, mode: .halfEven).toString() == "1.24")
+
+    // Half-up (ties away from zero)
+    #expect(mustDec("2.5").round(scale: 0, mode: .halfUp).toString() == "3")
+    #expect(mustDec("-2.5").round(scale: 0, mode: .halfUp).toString() == "-3")
+
+    // Down (truncate toward zero), Floor (-inf), Ceiling (+inf)
+    #expect(mustDec("2.9").round(scale: 0, mode: .down).toString() == "2")
+    #expect(mustDec("-2.9").round(scale: 0, mode: .down).toString() == "-2")
+    #expect(mustDec("2.1").round(scale: 0, mode: .floor).toString() == "2")
+    #expect(mustDec("-2.1").round(scale: 0, mode: .floor).toString() == "-3")
+    #expect(mustDec("2.1").round(scale: 0, mode: .ceiling).toString() == "3")
+    #expect(mustDec("-2.1").round(scale: 0, mode: .ceiling).toString() == "-2")
+
+    // Rescaling up appends exact trailing zeros
+    #expect(mustDec("1.5").round(scale: 4, mode: .halfEven).toString() == "1.5000")
+}
+
+@Test
+func bignumDecimalDivisionAndPrecision() {
+    let one = BigDecimal.one()
+    let three = BigDecimal.fromInt(3)
+    match one.div(by: three, scale: 10, rounding: .halfEven) {
+        case let .ok(q) => #expect(q.toString() == "0.3333333333")
+        case .err(_) => #expect(false)
+    }
+
+    let two = BigDecimal.fromInt(2)
+    match two.div(by: three, scale: 6, rounding: .halfEven) {
+        case let .ok(q) => #expect(q.toString() == "0.666667")
+        case .err(_) => #expect(false)
+    }
+
+    // Exact midpoint tie in division with banker's rounding: 5/2 = 2.5 -> 2, 7/2 = 3.5 -> 4
+    match BigDecimal.fromInt(5).div(by: two, scale: 0, rounding: .halfEven) {
+        case let .ok(q) => #expect(q.toString() == "2")
+        case .err(_) => #expect(false)
+    }
+    match BigDecimal.fromInt(7).div(by: two, scale: 0, rounding: .halfEven) {
+        case let .ok(q) => #expect(q.toString() == "4")
+        case .err(_) => #expect(false)
+    }
+    #expect(one.div(by: BigDecimal.zero(), scale: 2, rounding: .halfEven) == .err(.divisionByZero))
+}
+
+@Test
+func bignumNumericRingPolymorphismAcrossAllThreeTypes() {
+    let uSum = ringSum([BigUInt.fromUInt64(10), BigUInt.fromUInt64(20), BigUInt.fromUInt64(30)])
+    #expect(uSum == BigUInt.fromUInt64(60))
+
+    let iSum = ringSum([BigInt.fromInt(-15), BigInt.fromInt(40), BigInt.fromInt(-5)])
+    #expect(iSum == BigInt.fromInt(20))
+
+    let dSum = ringSum([mustDec("0.1"), mustDec("0.2"), mustDec("0.7")])
+    #expect(dSum == BigDecimal.one())
+
+    #expect(ringPow(BigUInt.fromUInt64(3), exp: 5) == .ok(BigUInt.fromUInt64(243)))
+    #expect(ringPow(BigInt.fromInt(-2), exp: 5) == .ok(BigInt.fromInt(-32)))
+    #expect(ringPow(mustDec("1.1"), exp: 3) == .ok(mustDec("1.331")))
+    #expect(ringPow(BigInt.one(), exp: -1) == .err(.negativeExponent(-1)))
+}
+
+@Test
+func bignumJsonEncodeDecodeRoundTripForBigIntBigDecimalAndStructs() {
+    let huge = mustInt("-1234567890123456789012345678901234567890")
+    match json.encode(huge) {
+        case let .ok(raw) => {
+            #expect(raw == "\"-1234567890123456789012345678901234567890\"")
+            let back: Result<BigInt, JsonError> = json.decode(raw)
+            #expect(back == .ok(huge))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    let amount = mustDec("98765432109876543210.123456789")
+    match json.encode(amount) {
+        case let .ok(raw) => {
+            #expect(raw == "\"98765432109876543210.123456789\"")
+            let back: Result<BigDecimal, JsonError> = json.decode(raw)
+            #expect(back == .ok(amount))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Nested struct with synthesized Encode + Decode containing BigInt & BigDecimal
+    let entry = LedgerEntry(account: "treasury", nonce: huge, balance: amount)
+    match json.encode(entry) {
+        case let .ok(encodedJson) => {
+            let decoded: Result<LedgerEntry, JsonError> = json.decode(encodedJson)
+            #expect(decoded == .ok(entry))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Reject invalid BigInt/BigDecimal strings during JSON decoding
+    let badInt: Result<BigInt, JsonError> = json.decode("\"not-a-number\"")
+    #expect(badInt.isErr)
+    let badDec: Result<BigDecimal, JsonError> = json.decode("\"12.34.56\"")
+    #expect(badDec.isErr)
+}
+
+@Test
+func bignumDisplayDebugHashableMapKeys() {
+    let u = BigUInt.fromUInt64(12345)
+    let i = BigInt.fromInt(-67890)
+    let d = mustDec("3.14159")
+    #expect(u.description() == "12345")
+    #expect(u.debugDescription() == "BigUInt(12345)")
+    #expect(i.description() == "-67890")
+    #expect(i.debugDescription() == "BigInt(-67890)")
+    #expect(d.description() == "3.14159")
+    #expect(d.debugDescription() == "BigDecimal(3.14159)")
+
+    var balances: [BigInt: BigDecimal] = [:]
+    balances = balances.inserting(mustDec("10.50"), forKey: BigInt.fromInt(1))
+    balances = balances.inserting(mustDec("20.25"), forKey: BigInt.fromInt(2))
+    #expect(balances.get(BigInt.fromInt(1), default: BigDecimal.zero()) == mustDec("10.5"))
+    #expect(balances.get(BigInt.fromInt(2), default: BigDecimal.zero()) == mustDec("20.25"))
+}
+
+@Test
+func bignumDecimalComparisonAcrossScalesAndSigns() {
+    let vals = [mustDec("-10.5"), mustDec("-2.00"), mustDec("0.000"), mustDec("0.05"), mustDec("0.5")]
+    var idx = 0
+    while idx + 1 < vals.count {
+        let isLt = match vals[idx].compare(to: vals[idx + 1]) {
+            case .less => true
+            case _ => false
+        }
+        #expect(isLt)
+        idx += 1
+    }
+    let eqCmp = match mustDec("4.50").compare(to: mustDec("4.5")) {
+        case .equal => true
+        case _ => false
+    }
+    #expect(eqCmp)
+}
+
+@Test
+func bignumDecimalLargeDivisionAndNegativeRounding() {
+    // -1 / 3 to 6 places under floor (-0.333334) vs ceiling (-0.333333) vs down (-0.333333)
+    let negOne = BigDecimal.fromInt(-1)
+    let three = BigDecimal.fromInt(3)
+    #expect(negOne.div(by: three, scale: 6, rounding: .floor) == .ok(mustDec("-0.333334")))
+    #expect(negOne.div(by: three, scale: 6, rounding: .ceiling) == .ok(mustDec("-0.333333")))
+    #expect(negOne.div(by: three, scale: 6, rounding: .down) == .ok(mustDec("-0.333333")))
+}
+
+@Test
+func bignumDecimalSetDistinctValuesAndMapLookup() {
+    let items = [mustDec("1.20"), mustDec("1.2"), mustDec("1.3"), mustDec("-1.2")]
+    let set = Set.from(items)
+    #expect(set.count == 3)
+    #expect(set.contains(mustDec("1.200")))
+    #expect(set.contains(mustDec("1.30")))
+    #expect(set.contains(mustDec("-1.20")))
+    #expect(!set.contains(mustDec("1.4")))
+
+    var rates: [BigDecimal: String] = [:]
+    rates = rates.inserting("usd", forKey: mustDec("1.00"))
+    rates = rates.inserting("eur", forKey: mustDec("0.92"))
+    #expect(rates.get(mustDec("1"), default: "") == "usd")
+    #expect(rates.get(mustDec("0.9200"), default: "") == "eur")
+}

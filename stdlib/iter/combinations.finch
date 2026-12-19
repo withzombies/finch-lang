@@ -1,0 +1,131 @@
+// Pair uneven inputs or generate combinations and permutations. These functions build
+// the entire result array.
+
+/// Pairs corresponding elements of `left` and `right` up to the length of the longer array.
+pub func zipLongest<A, B>(_ left: [A], _ right: [B]) -> [PairOrSide<A, B>] {
+    var out: [PairOrSide<A, B>] = []
+    let maxLen = if left.count >= right.count { left.count } else { right.count }
+    var idx = 0
+    while idx < maxLen {
+        if idx < left.count && idx < right.count {
+            out = out.appending(.both(left[idx], right[idx]))
+        } else if idx < left.count {
+            out = out.appending(.leftOnly(left[idx]))
+        } else {
+            out = out.appending(.rightOnly(right[idx]))
+        }
+        idx += 1
+    }
+    return out
+}
+
+/// Returns the Cartesian product of `left` and `right` in lexicographical pair order.
+pub func cartesianProduct<A, B>(_ left: [A], _ right: [B]) -> [(A, B)] {
+    var out: [(A, B)] = []
+    for a in left {
+        for b in right {
+            out = out.appending((a, b))
+        }
+    }
+    return out
+}
+
+/// Returns all `k`-element combinations of `items` in input order (without replacement).
+/// Returns `[]` when `k < 0` or `k > items.count`, and `[[]]` when `k == 0`.
+pub func combinations<T>(_ items: [T], k: Int) -> [[T]] {
+    let n = items.count
+    if k < 0 || k > n {
+        return []
+    }
+    if k == 0 {
+        return [[]]
+    }
+    var indices: [Int] = []
+    var i = 0
+    while i < k {
+        indices = indices.appending(i)
+        i += 1
+    }
+    var out: [[T]] = []
+    while true {
+        var combo: [T] = []
+        var c = 0
+        while c < k {
+            combo = combo.appending(items[indices[c]])
+            c += 1
+        }
+        out = out.appending(combo)
+
+        // Advance rightmost index that has not reached its upper bound
+        var pos = k - 1
+        while pos >= 0 && indices[pos] == pos + n - k {
+            pos -= 1
+        }
+        if pos < 0 {
+            break
+        }
+        let nextVal = indices[pos] + 1
+        indices = indices.replacing(at: pos, with: nextVal)
+        var j = pos + 1
+        while j < k {
+            indices = indices.replacing(at: j, with: indices[j - 1] + 1)
+            j += 1
+        }
+    }
+    return out
+}
+
+/// Returns all ordered `k`-permutations of `items` (without replacement) in lexicographical index order.
+/// Returns `[]` when `k < 0` or `k > items.count`, and `[[]]` when `k == 0`.
+pub func permutations<T>(_ items: [T], k: Int) -> [[T]] {
+    let n = items.count
+    if k < 0 || k > n {
+        return []
+    }
+    if k == 0 {
+        return [[]]
+    }
+    // Iteratively build k-permutations of index arrays in lexicographical order
+    var partials: [[Int]] = [[]]
+    var step = 0
+    while step < k {
+        var nextPartials: [[Int]] = []
+        for prefix in partials {
+            var cand = 0
+            while cand < n {
+                var alreadyUsed = false
+                for usedIdx in prefix {
+                    if usedIdx == cand {
+                        alreadyUsed = true
+                        break
+                    }
+                }
+                if !alreadyUsed {
+                    nextPartials = nextPartials.appending(prefix.appending(cand))
+                }
+                cand += 1
+            }
+        }
+        partials = nextPartials
+        step += 1
+    }
+    var out: [[T]] = []
+    for indexSeq in partials {
+        var perm: [T] = []
+        for idx in indexSeq {
+            perm = perm.appending(items[idx])
+        }
+        out = out.appending(perm)
+    }
+    return out
+}
+
+/// Element yielded by `zipLongest`, preserving trailing items from the longer input.
+pub enum PairOrSide<A, B> {
+    /// Both inputs supplied an element at this position.
+    case both(A, B)
+    /// Only the left input had an element at this position.
+    case leftOnly(A)
+    /// Only the right input had an element at this position.
+    case rightOnly(B)
+}

@@ -1,0 +1,374 @@
+// `BigInt` keeps the sign separate from the magnitude. Zero has a single
+// representation.
+
+/// Arbitrary-precision signed integer using canonical sign-magnitude representation.
+/// Zero always has `sign == 0` and empty magnitude, so `-0 == 0` and hashes match.
+pub struct BigInt {
+    let hashTag: Int
+    let sign: Int
+    let mag: BigUInt
+}
+
+impl BigInt {
+    /// Returns `0`.
+    pub static func zero() -> BigInt {
+        canonicalBigInt(0, BigUInt.zero())
+    }
+
+    /// Returns `1`.
+    pub static func one() -> BigInt {
+        canonicalBigInt(1, BigUInt.one())
+    }
+
+    /// Converts any 64-bit signed `Int` (including `Int.min`) into `BigInt`.
+    pub static func fromInt(_ n: Int) -> BigInt {
+        if n == 0 {
+            return BigInt.zero()
+        }
+        if n > 0 {
+            return canonicalBigInt(1, BigUInt.fromUInt64(UInt64(n)))
+        }
+        // Avoid `-Int.min` overflow by converting `-(n + 1)` and adding 1 in `UInt64`.
+        let magMinusOne = UInt64(-(n + 1))
+        return canonicalBigInt(-1, BigUInt.fromUInt64(magMinusOne + UInt64(1)))
+    }
+
+    /// Converts a `BigUInt` into a non-negative `BigInt`.
+    pub static func fromBigUInt(_ value: BigUInt) -> BigInt {
+        canonicalBigInt(1, value)
+    }
+
+    /// Parses a signed integer with optional `+`/`-` sign, optional `0x`/`0b`/`0o` prefix, and `_` separators.
+    pub static func parse(_ s: String) -> Result<BigInt, BigNumError> {
+        if s.isEmpty {
+            return .err(.invalidSyntax(s))
+        }
+        var sign = 1
+        var body = s
+        if s.hasPrefix("-") {
+            sign = -1
+            guard let rest = s.slice(utf8: 1..<s.utf8.count) else {
+                return .err(.invalidSyntax(s))
+            }
+            body = rest
+        } else if s.hasPrefix("+") {
+            guard let rest = s.slice(utf8: 1..<s.utf8.count) else {
+                return .err(.invalidSyntax(s))
+            }
+            body = rest
+        }
+        let mag = BigUInt.parse(body)?
+        return .ok(canonicalBigInt(sign, mag))
+    }
+
+    /// Parses a signed integer in the given `radix` (`2...36`).
+    pub static func parseRadix(_ s: String, radix: Int) -> Result<BigInt, BigNumError> {
+        if s.isEmpty {
+            return .err(.invalidSyntax(s))
+        }
+        var sign = 1
+        var body = s
+        if s.hasPrefix("-") {
+            sign = -1
+            guard let rest = s.slice(utf8: 1..<s.utf8.count) else {
+                return .err(.invalidSyntax(s))
+            }
+            body = rest
+        } else if s.hasPrefix("+") {
+            guard let rest = s.slice(utf8: 1..<s.utf8.count) else {
+                return .err(.invalidSyntax(s))
+            }
+            body = rest
+        }
+        let mag = BigUInt.parseRadix(body, radix: radix)?
+        return .ok(canonicalBigInt(sign, mag))
+    }
+
+    /// Converts to `Int` if representable (`Int.min...Int.max`), otherwise `nil`.
+    pub func toInt() -> Int? {
+        if self.sign == 0 {
+            return .some(0)
+        }
+        guard let u = self.mag.toUInt64() else {
+            return nil
+        }
+        let maxPos: UInt64 = 9_223_372_036_854_775_807
+        if self.sign > 0 {
+            if u <= maxPos {
+                return .some(Int(u))
+            }
+            return nil
+        }
+        if u <= maxPos {
+            return .some(-Int(u))
+        }
+        let minMag: UInt64 = 9_223_372_036_854_775_808
+        if u == minMag {
+            return .some(-9_223_372_036_854_775_807 - 1)
+        }
+        return nil
+    }
+
+    /// Returns the non-negative magnitude of `self`.
+    pub func abs() -> BigUInt {
+        self.mag
+    }
+
+    /// Returns `-self` (preserving canonical zero).
+    pub func negated() -> BigInt {
+        if self.sign == 0 {
+            return self
+        }
+        return canonicalBigInt(-self.sign, self.mag)
+    }
+
+    /// Returns `-1` for negative values, `0` for zero, and `1` for positive values.
+    pub func signum() -> Int {
+        self.sign
+    }
+
+    /// Returns `true` when this value equals `0`.
+    pub func isZero() -> Bool {
+        self.sign == 0
+    }
+
+    /// Returns `self + other`.
+    pub func add(_ other: BigInt) -> BigInt {
+        if self.sign == 0 {
+            return other
+        }
+        if other.sign == 0 {
+            return self
+        }
+        if self.sign == other.sign {
+            return canonicalBigInt(self.sign, self.mag.add(other.mag))
+        }
+        return match self.mag.compare(to: other.mag) {
+            case .equal => BigInt.zero()
+            case .greater => canonicalBigInt(self.sign, self.mag.sub(other.mag))
+            case .less => canonicalBigInt(other.sign, other.mag.sub(self.mag))
+        }
+    }
+
+    /// Returns `self - other`.
+    pub func sub(_ other: BigInt) -> BigInt {
+        self.add(other.negated())
+    }
+
+    /// Returns `self * other`.
+    pub func mul(_ other: BigInt) -> BigInt {
+        if self.sign == 0 || other.sign == 0 {
+            return BigInt.zero()
+        }
+        return canonicalBigInt(self.sign * other.sign, self.mag.mul(other.mag))
+    }
+
+    /// Truncating division toward zero: `self == q * rhs + r` with `sign(r) == sign(self)` (or `0`).
+    pub func truncatingDivRem(_ rhs: BigInt) -> Result<(BigInt, BigInt), BigNumError> {
+        if rhs.isZero() {
+            return .err(.divisionByZero)
+        }
+        return match rt_bignum_signed_div_rem_trunc(self.sign, self.mag.bytes, rhs.sign, rhs.mag.bytes) {
+            case let .ok(pair) => .ok((makeSigned(pair.0), makeSigned(pair.1)))
+            case .err(_) => .err(.divisionByZero)
+        }
+    }
+
+    /// Truncating quotient `self / rhs`.
+    pub func div(_ rhs: BigInt) -> Result<BigInt, BigNumError> {
+        let pair = self.truncatingDivRem(rhs)?
+        return .ok(pair.0)
+    }
+
+    /// Truncating remainder `self % rhs`.
+    pub func rem(_ rhs: BigInt) -> Result<BigInt, BigNumError> {
+        let pair = self.truncatingDivRem(rhs)?
+        return .ok(pair.1)
+    }
+
+    /// Euclidean division: `self == q * rhs + r` with `0 <= r < |rhs|`.
+    pub func euclideanDivRem(_ rhs: BigInt) -> Result<(BigInt, BigInt), BigNumError> {
+        if rhs.isZero() {
+            return .err(.divisionByZero)
+        }
+        return match rt_bignum_signed_div_rem_euclid(self.sign, self.mag.bytes, rhs.sign, rhs.mag.bytes) {
+            case let .ok(pair) => .ok((makeSigned(pair.0), makeSigned(pair.1)))
+            case .err(_) => .err(.divisionByZero)
+        }
+    }
+
+    /// Raises `self` to the non-negative integer power `exp`.
+    pub func pow(_ exp: Int) -> Result<BigInt, BigNumError> {
+        if exp < 0 {
+            return .err(.negativeExponent(exp))
+        }
+        let magPow = self.mag.pow(exp)?
+        if self.sign < 0 && exp % 2 == 1 {
+            return .ok(canonicalBigInt(-1, magPow))
+        }
+        return .ok(canonicalBigInt(1, magPow))
+    }
+
+    /// Computes `(self ^ exp) mod modulus` in `[0, modulus)` for positive `modulus`.
+    pub func modPow(exp: BigUInt, modulus: BigInt) -> Result<BigInt, BigNumError> {
+        if modulus.sign <= 0 {
+            return .err(.divisionByZero)
+        }
+        let reduced = self.euclideanDivRem(modulus)?
+        let resMag = reduced.1.mag.modPow(exp: exp, modulus: modulus.mag)?
+        return .ok(BigInt.fromBigUInt(resMag))
+    }
+
+    /// Computes the non-negative greatest common divisor of `self` and `other`.
+    pub func gcd(_ other: BigInt) -> BigInt {
+        BigInt.fromBigUInt(self.mag.gcd(other.mag))
+    }
+
+    /// Extended Euclidean algorithm returning `(g, x, y)` where `g >= 0` and `self * x + other * y == g`.
+    pub func extendedGcd(_ other: BigInt) -> (BigInt, BigInt, BigInt) {
+        let triple = rt_bignum_signed_extended_gcd(self.sign, self.mag.bytes, other.sign, other.mag.bytes)
+        return (makeSigned(triple.0), makeSigned(triple.1), makeSigned(triple.2))
+    }
+
+    /// Returns the modular multiplicative inverse `x` in `0..<modulus` with `(self * x) mod modulus == 1`,
+    /// or `nil` if `modulus <= 1` or `gcd(self, modulus) != 1`.
+    pub func modInverse(modulus: BigInt) -> BigInt? {
+        if modulus.sign <= 0 || modulus.equals(BigInt.one()) {
+            return nil
+        }
+        match rt_bignum_signed_mod_inverse(self.sign, self.mag.bytes, modulus.sign, modulus.mag.bytes) {
+            case let .ok(value) => {
+                guard let parts = value else { return nil }
+                return .some(makeSigned(parts))
+            }
+            case .err(_) => { return nil }
+        }
+    }
+
+    /// Formats this signed integer as an exact base-10 decimal string.
+    pub func toString() -> String {
+        if self.sign == 0 {
+            return "0"
+        }
+        if self.sign < 0 {
+            return "-" + self.mag.toString()
+        }
+        return self.mag.toString()
+    }
+}
+
+impl Equatable for BigInt {
+    func equals(_ other: BigInt) -> Bool {
+        self.sign == other.sign && self.mag.equals(other.mag)
+    }
+}
+
+impl Comparable for BigInt {
+    func compare(to other: BigInt) -> Ordering {
+        if self.sign < other.sign {
+            return .less
+        }
+        if self.sign > other.sign {
+            return .greater
+        }
+        if self.sign == 0 {
+            return .equal
+        }
+        let magCmp = self.mag.compare(to: other.mag)
+        if self.sign > 0 {
+            return magCmp
+        }
+        return match magCmp {
+            case .less => .greater
+            case .equal => .equal
+            case .greater => .less
+        }
+    }
+}
+
+impl Hashable for BigInt {
+    func hash(into hasher: Hasher) {
+        hasher.combine(self.sign)
+        self.mag.hash(into: hasher)
+    }
+}
+
+impl Display for BigInt {
+    func description() -> String {
+        self.toString()
+    }
+}
+
+impl Debug for BigInt {
+    func debugDescription() -> String {
+        "BigInt(\(self.toString()))"
+    }
+}
+
+impl Default for BigInt {
+    static func defaultValue() -> BigInt {
+        BigInt.zero()
+    }
+}
+
+impl NumericRing for BigInt {
+    static func zero() -> BigInt {
+        BigInt.zero()
+    }
+
+    static func one() -> BigInt {
+        BigInt.one()
+    }
+
+    func add(_ other: BigInt) -> BigInt {
+        self.add(other)
+    }
+
+    func sub(_ other: BigInt) -> BigInt {
+        self.sub(other)
+    }
+
+    func mul(_ other: BigInt) -> BigInt {
+        self.mul(other)
+    }
+
+    func isZero() -> Bool {
+        self.isZero()
+    }
+}
+
+impl Encode for BigInt {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.string(self.toString())
+    }
+}
+
+impl Decode for BigInt {
+    static func decode<D: Decoder>(from decoder: D) -> Result<BigInt, DecodeError> {
+        let raw = decoder.string()?
+        return match BigInt.parse(raw) {
+            case let .ok(v) => .ok(v)
+            case .err(_) => .err(.invalidValue("BigInt"))
+        }
+    }
+}
+
+// Private helpers
+
+func hashBigInt64(_ sign: Int, _ mag: BigUInt) -> Int {
+    let h = (1_469_598_103_934_665_603 ^ sign) &* 1_099_511_628_211
+    return (h ^ mag.hashTag) &* 1_099_511_628_211
+}
+
+func canonicalBigInt(_ sign: Int, _ mag: BigUInt) -> BigInt {
+    if mag.isZero() || sign == 0 {
+        let z = BigUInt.zero()
+        return BigInt(hashTag: hashBigInt64(0, z), sign: 0, mag: z)
+    }
+    let normSign = if sign < 0 { -1 } else { 1 }
+    return BigInt(hashTag: hashBigInt64(normSign, mag), sign: normSign, mag: mag)
+}
+
+func makeSigned(_ parts: (Int, [UInt8])) -> BigInt {
+    canonicalBigInt(parts.0, makeBigUInt(parts.1))
+}

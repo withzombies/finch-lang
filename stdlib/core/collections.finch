@@ -1,5 +1,5 @@
-/// Copy-on-write `Array<T>`, `Dictionary<K, V>` / `Map<K, V>`, and `Set<T>`
-/// functional algorithms and `@Test` verification suite (`guide/src/strings-and-collections.md`, `guide/src/stdlib/collections.md`).
+// Count, partition, group and search collections. See queues_and_bags.finch for
+// additional containers and traits.finch for algorithms over generic values.
 
 /// Count matching items in a single traversal without storing the matches.
 pub func count<S: Iterable>(_ items: S, where matches: (S.Item) -> Bool) -> Int {
@@ -8,20 +8,6 @@ pub func count<S: Iterable>(_ items: S, where matches: (S.Item) -> Bool) -> Int 
         if matches(item) { total += 1 }
     }
     return total
-}
-
-@Test
-func collectionsCountMatchesOnce() {
-    let values = [200, 404, 503, 200]
-    var seen = 0
-    let n = count(values, where: { status in
-        seen += 1
-        return status >= 400
-    })
-    #expect(n == 2 && seen == 4)
-    #expect(count(values.stream(), where: { status in status >= 400 }) == 2)
-    let empty: [Int] = []
-    #expect(count(empty, where: { _ in true }) == 0)
 }
 
 /// Splits `items` into consecutive non-overlapping sub-arrays of at most `size` elements.
@@ -180,7 +166,21 @@ pub func frequencies<T: Hashable>(_ items: [T]) -> Map<T, Int> {
     return counts
 }
 
-// ---- Tests ----
+// Tests
+
+@Test
+func collectionsCountMatchesOnce() {
+    let values = [200, 404, 503, 200]
+    var seen = 0
+    let n = count(values, where: { status in
+        seen += 1
+        return status >= 400
+    })
+    #expect(n == 2 && seen == 4)
+    #expect(count(values.stream(), where: { status in status >= 400 }) == 2)
+    let empty: [Int] = []
+    #expect(count(empty, where: { _ in true }) == 0)
+}
 
 @Test
 func collectionsChunkedNormalPartialAndEdgeSizes() {

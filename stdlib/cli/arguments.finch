@@ -1,0 +1,106 @@
+// Define switches with `Flag`, named values with `Opt` and positional arguments with
+// `Arg`. Pass each specification to the corresponding `Command` builder method.
+
+/// Specification for a boolean flag (`--verbose`, `-v`).
+pub struct FlagSpec: Equatable, Debug {
+    pub let long: String
+    pub let short: String
+    pub let help: String
+}
+
+/// Namespace factory for `FlagSpec`.
+pub struct Flag {}
+
+impl Flag {
+    /// Declares a boolean flag with an optional single-character `short` alias.
+    pub static func bool(_ long: String, short: String = "", help: String = "") -> FlagSpec {
+        FlagSpec(long: long, short: short, help: help)
+    }
+}
+
+/// Value kind carried by an `OptSpec`.
+pub enum OptKind: Equatable, Debug {
+    case stringKind
+    case intKind
+}
+
+/// Specification for a valued option (`--output FILE`, `--limit=10`, `-n 5`).
+pub struct OptSpec: Equatable, Debug {
+    pub let long: String
+    pub let short: String
+    pub let kind: OptKind
+    pub let defaultString: String
+    pub let defaultInt: Int
+    pub let nonNegative: Bool
+    pub let valueName: String
+    pub let help: String
+}
+
+/// Namespace factory for `OptSpec`.
+pub struct Opt {}
+
+impl Opt {
+    /// Declares a string-valued option.
+    pub static func string(
+        _ long: String,
+        short: String = "",
+        default defaultValue: String = "",
+        valueName: String = "VALUE",
+        help: String = ""
+    ) -> OptSpec {
+        OptSpec(
+            long: long,
+            short: short,
+            kind: .stringKind,
+            defaultString: defaultValue,
+            defaultInt: 0,
+            nonNegative: false,
+            valueName: valueName,
+            help: help
+        )
+    }
+
+    /// Declares an integer-valued option, optionally requiring a non-negative value.
+    pub static func int(
+        _ long: String,
+        short: String = "",
+        default defaultValue: Int = 0,
+        nonNegative: Bool = false,
+        valueName: String = "N",
+        help: String = ""
+    ) -> OptSpec {
+        OptSpec(
+            long: long,
+            short: short,
+            kind: .intKind,
+            defaultString: "",
+            defaultInt: defaultValue,
+            nonNegative: nonNegative,
+            valueName: valueName,
+            help: help
+        )
+    }
+}
+
+/// Specification for a positional argument.
+pub struct ArgSpec: Equatable, Debug {
+    pub let name: String
+    pub let required: Bool
+    pub let defaultValue: String
+    pub let help: String
+}
+
+/// Namespace factory for `ArgSpec`.
+pub struct Arg {}
+
+impl Arg {
+    /// Declares a required positional argument.
+    pub static func required(_ name: String, help: String = "") -> ArgSpec {
+        ArgSpec(name: name, required: true, defaultValue: "", help: help)
+    }
+
+    /// Declares an optional positional argument with a fallback `defaultValue`.
+    pub static func optional(_ name: String, default defaultValue: String = "", help: String = "") -> ArgSpec {
+        ArgSpec(name: name, required: false, defaultValue: defaultValue, help: help)
+    }
+}

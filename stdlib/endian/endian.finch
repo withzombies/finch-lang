@@ -1,3 +1,7 @@
+// Choose `.big` or `.little` for each value. Reads and writes use byte offsets. An
+// encode starts a new array, an append grows a copy and a write replaces bytes only
+// if the whole value fits.
+
 /// Byte order for an explicitly sized integer, floating value or text code unit.
 pub enum Endian: Equatable, Debug {
     case big
@@ -11,10 +15,13 @@ pub struct Float32: Equatable, Debug {
 }
 
 impl Float32 {
+    /// Interpret the word as binary32 bits without numeric conversion.
     pub static func fromBits(_ bits: UInt32) -> Float32 {
         Float32(word: bits)
     }
 
+    /// Return the exact binary32 bit pattern, including the sign of zero and any NaN
+    /// payload.
     pub func toBits() -> UInt32 { self.word }
 
     /// Widen binary32 to binary64. Left-align the NaN payload.
@@ -65,6 +72,207 @@ impl Float32 {
     }
 }
 
+/// Read exactly 2 bytes, including at unaligned offsets.
+pub func readU16(_ data: [UInt8], at offset: Int, order: Endian) -> UInt16? {
+    if !fits(data.count, offset, 2) { return nil }
+    let b0 = UInt16(data[offset])
+    let b1 = UInt16(data[offset + 1])
+    if order == .little {
+        return .some(b0 | (b1 << 8))
+    }
+    return .some(b1 | (b0 << 8))
+}
+
+/// Encode the unsigned integer as 2 bytes in the requested order.
+pub func encodeU16(_ value: UInt16, order: Endian) -> [UInt8] {
+    appendU16(value, to: [], order: order)
+}
+
+/// Return a copy of `data` with the 2-byte unsigned integer appended.
+pub func appendU16(_ value: UInt16, to data: [UInt8], order: Endian) -> [UInt8] {
+    appendWord(UInt64(value), to: data, width: 2, order: order)
+}
+
+/// Replace 2 bytes at `offset` in a copy. Return `nil` if the unsigned integer does
+/// not fit.
+pub func writeU16(_ value: UInt16, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
+    writeWord(UInt64(value), into: data, at: offset, width: 2, order: order)
+}
+
+/// Read exactly 4 bytes, including at unaligned offsets.
+pub func readU32(_ data: [UInt8], at offset: Int, order: Endian) -> UInt32? {
+    if !fits(data.count, offset, 4) { return nil }
+    let b0 = UInt32(data[offset])
+    let b1 = UInt32(data[offset + 1])
+    let b2 = UInt32(data[offset + 2])
+    let b3 = UInt32(data[offset + 3])
+    if order == .little {
+        return .some(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+    }
+    return .some(b3 | (b2 << 8) | (b1 << 16) | (b0 << 24))
+}
+
+/// Encode the unsigned integer as 4 bytes in the requested order.
+pub func encodeU32(_ value: UInt32, order: Endian) -> [UInt8] {
+    appendU32(value, to: [], order: order)
+}
+
+/// Return a copy of `data` with the 4-byte unsigned integer appended.
+pub func appendU32(_ value: UInt32, to data: [UInt8], order: Endian) -> [UInt8] {
+    appendWord(UInt64(value), to: data, width: 4, order: order)
+}
+
+/// Replace 4 bytes at `offset` in a copy. Return `nil` if the unsigned integer does
+/// not fit.
+pub func writeU32(_ value: UInt32, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
+    writeWord(UInt64(value), into: data, at: offset, width: 4, order: order)
+}
+
+/// Read exactly 8 bytes, including at unaligned offsets.
+pub func readU64(_ data: [UInt8], at offset: Int, order: Endian) -> UInt64? {
+    if !fits(data.count, offset, 8) { return nil }
+    let b0 = UInt64(data[offset])
+    let b1 = UInt64(data[offset + 1])
+    let b2 = UInt64(data[offset + 2])
+    let b3 = UInt64(data[offset + 3])
+    let b4 = UInt64(data[offset + 4])
+    let b5 = UInt64(data[offset + 5])
+    let b6 = UInt64(data[offset + 6])
+    let b7 = UInt64(data[offset + 7])
+    if order == .little {
+        return .some(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) | (b4 << 32) | (b5 << 40) | (b6 << 48) | (b7 << 56))
+    }
+    return .some(b7 | (b6 << 8) | (b5 << 16) | (b4 << 24) | (b3 << 32) | (b2 << 40) | (b1 << 48) | (b0 << 56))
+}
+
+/// Encode the unsigned integer as 8 bytes in the requested order.
+pub func encodeU64(_ value: UInt64, order: Endian) -> [UInt8] {
+    appendU64(value, to: [], order: order)
+}
+
+/// Return a copy of `data` with the 8-byte unsigned integer appended.
+pub func appendU64(_ value: UInt64, to data: [UInt8], order: Endian) -> [UInt8] {
+    appendWord(value, to: data, width: 8, order: order)
+}
+
+/// Replace 8 bytes at `offset` in a copy. Return `nil` if the unsigned integer does
+/// not fit.
+pub func writeU64(_ value: UInt64, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
+    writeWord(value, into: data, at: offset, width: 8, order: order)
+}
+
+/// Read exactly 2 bytes, including at unaligned offsets.
+pub func readI16(_ data: [UInt8], at offset: Int, order: Endian) -> Int16? {
+    guard let word = readU16(data, at: offset, order: order) else { return nil }
+    return .some(Int16(truncatingIfNeeded: word))
+}
+
+/// Encode the signed integer as 2 bytes in the requested order.
+pub func encodeI16(_ value: Int16, order: Endian) -> [UInt8] {
+    appendI16(value, to: [], order: order)
+}
+
+/// Return a copy of `data` with the 2-byte signed integer appended.
+pub func appendI16(_ value: Int16, to data: [UInt8], order: Endian) -> [UInt8] {
+    appendU16(UInt16(truncatingIfNeeded: value), to: data, order: order)
+}
+
+/// Replace 2 bytes at `offset` in a copy. Return `nil` if the signed integer does not
+/// fit.
+pub func writeI16(_ value: Int16, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
+    writeU16(UInt16(truncatingIfNeeded: value), into: data, at: offset, order: order)
+}
+
+/// Read exactly 4 bytes, including at unaligned offsets.
+pub func readI32(_ data: [UInt8], at offset: Int, order: Endian) -> Int32? {
+    guard let word = readU32(data, at: offset, order: order) else { return nil }
+    return .some(Int32(truncatingIfNeeded: word))
+}
+
+/// Encode the signed integer as 4 bytes in the requested order.
+pub func encodeI32(_ value: Int32, order: Endian) -> [UInt8] {
+    appendI32(value, to: [], order: order)
+}
+
+/// Return a copy of `data` with the 4-byte signed integer appended.
+pub func appendI32(_ value: Int32, to data: [UInt8], order: Endian) -> [UInt8] {
+    appendU32(UInt32(truncatingIfNeeded: value), to: data, order: order)
+}
+
+/// Replace 4 bytes at `offset` in a copy. Return `nil` if the signed integer does not
+/// fit.
+pub func writeI32(_ value: Int32, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
+    writeU32(UInt32(truncatingIfNeeded: value), into: data, at: offset, order: order)
+}
+
+/// Read exactly 8 bytes, including at unaligned offsets.
+pub func readI64(_ data: [UInt8], at offset: Int, order: Endian) -> Int64? {
+    guard let word = readU64(data, at: offset, order: order) else { return nil }
+    return .some(Int64(truncatingIfNeeded: word))
+}
+
+/// Encode the signed integer as 8 bytes in the requested order.
+pub func encodeI64(_ value: Int64, order: Endian) -> [UInt8] {
+    appendI64(value, to: [], order: order)
+}
+
+/// Return a copy of `data` with the 8-byte signed integer appended.
+pub func appendI64(_ value: Int64, to data: [UInt8], order: Endian) -> [UInt8] {
+    appendU64(UInt64(truncatingIfNeeded: value), to: data, order: order)
+}
+
+/// Replace 8 bytes at `offset` in a copy. Return `nil` if the signed integer does not
+/// fit.
+pub func writeI64(_ value: Int64, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
+    writeU64(UInt64(truncatingIfNeeded: value), into: data, at: offset, order: order)
+}
+
+/// Read exactly 4 bytes, including at unaligned offsets.
+pub func readF32(_ data: [UInt8], at offset: Int, order: Endian) -> Float32? {
+    guard let word = readU32(data, at: offset, order: order) else { return nil }
+    return .some(Float32.fromBits(word))
+}
+
+/// Encode the binary32 value as 4 bytes in the requested order.
+pub func encodeF32(_ value: Float32, order: Endian) -> [UInt8] {
+    appendF32(value, to: [], order: order)
+}
+
+/// Return a copy of `data` with the 4-byte binary32 value appended.
+pub func appendF32(_ value: Float32, to data: [UInt8], order: Endian) -> [UInt8] {
+    appendU32(value.toBits(), to: data, order: order)
+}
+
+/// Replace 4 bytes at `offset` in a copy. Return `nil` if the binary32 value does not
+/// fit.
+pub func writeF32(_ value: Float32, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
+    writeU32(value.toBits(), into: data, at: offset, order: order)
+}
+
+/// Read exactly 8 bytes, including at unaligned offsets.
+pub func readF64(_ data: [UInt8], at offset: Int, order: Endian) -> Float64? {
+    guard let word = readU64(data, at: offset, order: order) else { return nil }
+    return .some(Float64.fromBits(word))
+}
+
+/// Encode the binary64 value as 8 bytes in the requested order.
+pub func encodeF64(_ value: Float64, order: Endian) -> [UInt8] {
+    appendF64(value, to: [], order: order)
+}
+
+/// Return a copy of `data` with the 8-byte binary64 value appended.
+pub func appendF64(_ value: Float64, to data: [UInt8], order: Endian) -> [UInt8] {
+    appendU64(value.toBits(), to: data, order: order)
+}
+
+/// Replace 8 bytes at `offset` in a copy. Return `nil` if the binary64 value does not
+/// fit.
+pub func writeF64(_ value: Float64, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
+    writeU64(value.toBits(), into: data, at: offset, order: order)
+}
+
+// Private helpers
+
 func rounded(_ value: UInt64, shift: UInt64) -> UInt32 {
     let half = UInt64(1) << (shift - 1)
     let rest = value & ((half << 1) - 1)
@@ -96,172 +304,7 @@ func writeWord(_ value: UInt64, into data: [UInt8], at offset: Int, width: Int, 
     return .some(output)
 }
 
-/// Read exactly 2 bytes, including at unaligned offsets.
-pub func readU16(_ data: [UInt8], at offset: Int, order: Endian) -> UInt16? {
-    if !fits(data.count, offset, 2) { return nil }
-    let b0 = UInt16(data[offset])
-    let b1 = UInt16(data[offset + 1])
-    if order == .little {
-        return .some(b0 | (b1 << 8))
-    }
-    return .some(b1 | (b0 << 8))
-}
-
-pub func encodeU16(_ value: UInt16, order: Endian) -> [UInt8] {
-    appendU16(value, to: [], order: order)
-}
-
-pub func appendU16(_ value: UInt16, to data: [UInt8], order: Endian) -> [UInt8] {
-    appendWord(UInt64(value), to: data, width: 2, order: order)
-}
-
-pub func writeU16(_ value: UInt16, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
-    writeWord(UInt64(value), into: data, at: offset, width: 2, order: order)
-}
-
-/// Read exactly 4 bytes, including at unaligned offsets.
-pub func readU32(_ data: [UInt8], at offset: Int, order: Endian) -> UInt32? {
-    if !fits(data.count, offset, 4) { return nil }
-    let b0 = UInt32(data[offset])
-    let b1 = UInt32(data[offset + 1])
-    let b2 = UInt32(data[offset + 2])
-    let b3 = UInt32(data[offset + 3])
-    if order == .little {
-        return .some(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
-    }
-    return .some(b3 | (b2 << 8) | (b1 << 16) | (b0 << 24))
-}
-
-pub func encodeU32(_ value: UInt32, order: Endian) -> [UInt8] {
-    appendU32(value, to: [], order: order)
-}
-
-pub func appendU32(_ value: UInt32, to data: [UInt8], order: Endian) -> [UInt8] {
-    appendWord(UInt64(value), to: data, width: 4, order: order)
-}
-
-pub func writeU32(_ value: UInt32, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
-    writeWord(UInt64(value), into: data, at: offset, width: 4, order: order)
-}
-
-/// Read exactly 8 bytes, including at unaligned offsets.
-pub func readU64(_ data: [UInt8], at offset: Int, order: Endian) -> UInt64? {
-    if !fits(data.count, offset, 8) { return nil }
-    let b0 = UInt64(data[offset])
-    let b1 = UInt64(data[offset + 1])
-    let b2 = UInt64(data[offset + 2])
-    let b3 = UInt64(data[offset + 3])
-    let b4 = UInt64(data[offset + 4])
-    let b5 = UInt64(data[offset + 5])
-    let b6 = UInt64(data[offset + 6])
-    let b7 = UInt64(data[offset + 7])
-    if order == .little {
-        return .some(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) | (b4 << 32) | (b5 << 40) | (b6 << 48) | (b7 << 56))
-    }
-    return .some(b7 | (b6 << 8) | (b5 << 16) | (b4 << 24) | (b3 << 32) | (b2 << 40) | (b1 << 48) | (b0 << 56))
-}
-
-pub func encodeU64(_ value: UInt64, order: Endian) -> [UInt8] {
-    appendU64(value, to: [], order: order)
-}
-
-pub func appendU64(_ value: UInt64, to data: [UInt8], order: Endian) -> [UInt8] {
-    appendWord(value, to: data, width: 8, order: order)
-}
-
-pub func writeU64(_ value: UInt64, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
-    writeWord(value, into: data, at: offset, width: 8, order: order)
-}
-
-/// Read exactly 2 bytes, including at unaligned offsets.
-pub func readI16(_ data: [UInt8], at offset: Int, order: Endian) -> Int16? {
-    guard let word = readU16(data, at: offset, order: order) else { return nil }
-    return .some(Int16(truncatingIfNeeded: word))
-}
-
-pub func encodeI16(_ value: Int16, order: Endian) -> [UInt8] {
-    appendI16(value, to: [], order: order)
-}
-
-pub func appendI16(_ value: Int16, to data: [UInt8], order: Endian) -> [UInt8] {
-    appendU16(UInt16(truncatingIfNeeded: value), to: data, order: order)
-}
-
-pub func writeI16(_ value: Int16, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
-    writeU16(UInt16(truncatingIfNeeded: value), into: data, at: offset, order: order)
-}
-
-/// Read exactly 4 bytes, including at unaligned offsets.
-pub func readI32(_ data: [UInt8], at offset: Int, order: Endian) -> Int32? {
-    guard let word = readU32(data, at: offset, order: order) else { return nil }
-    return .some(Int32(truncatingIfNeeded: word))
-}
-
-pub func encodeI32(_ value: Int32, order: Endian) -> [UInt8] {
-    appendI32(value, to: [], order: order)
-}
-
-pub func appendI32(_ value: Int32, to data: [UInt8], order: Endian) -> [UInt8] {
-    appendU32(UInt32(truncatingIfNeeded: value), to: data, order: order)
-}
-
-pub func writeI32(_ value: Int32, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
-    writeU32(UInt32(truncatingIfNeeded: value), into: data, at: offset, order: order)
-}
-
-/// Read exactly 8 bytes, including at unaligned offsets.
-pub func readI64(_ data: [UInt8], at offset: Int, order: Endian) -> Int64? {
-    guard let word = readU64(data, at: offset, order: order) else { return nil }
-    return .some(Int64(truncatingIfNeeded: word))
-}
-
-pub func encodeI64(_ value: Int64, order: Endian) -> [UInt8] {
-    appendI64(value, to: [], order: order)
-}
-
-pub func appendI64(_ value: Int64, to data: [UInt8], order: Endian) -> [UInt8] {
-    appendU64(UInt64(truncatingIfNeeded: value), to: data, order: order)
-}
-
-pub func writeI64(_ value: Int64, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
-    writeU64(UInt64(truncatingIfNeeded: value), into: data, at: offset, order: order)
-}
-
-/// Read exactly 4 bytes, including at unaligned offsets.
-pub func readF32(_ data: [UInt8], at offset: Int, order: Endian) -> Float32? {
-    guard let word = readU32(data, at: offset, order: order) else { return nil }
-    return .some(Float32.fromBits(word))
-}
-
-pub func encodeF32(_ value: Float32, order: Endian) -> [UInt8] {
-    appendF32(value, to: [], order: order)
-}
-
-pub func appendF32(_ value: Float32, to data: [UInt8], order: Endian) -> [UInt8] {
-    appendU32(value.toBits(), to: data, order: order)
-}
-
-pub func writeF32(_ value: Float32, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
-    writeU32(value.toBits(), into: data, at: offset, order: order)
-}
-
-/// Read exactly 8 bytes, including at unaligned offsets.
-pub func readF64(_ data: [UInt8], at offset: Int, order: Endian) -> Float64? {
-    guard let word = readU64(data, at: offset, order: order) else { return nil }
-    return .some(Float64.fromBits(word))
-}
-
-pub func encodeF64(_ value: Float64, order: Endian) -> [UInt8] {
-    appendF64(value, to: [], order: order)
-}
-
-pub func appendF64(_ value: Float64, to data: [UInt8], order: Endian) -> [UInt8] {
-    appendU64(value.toBits(), to: data, order: order)
-}
-
-pub func writeF64(_ value: Float64, into data: [UInt8], at offset: Int, order: Endian) -> [UInt8]? {
-    writeU64(value.toBits(), into: data, at: offset, order: order)
-}
+// Tests
 
 @Test
 func oddOffsetsAndTruncatedWords() {

@@ -1,0 +1,349 @@
+// Check short reads and writes, memory transports and loopback sockets.
+
+// Exercise the two directions independently with a short-reading source.
+class ShortSource {
+    var reads: Int = 0
+    var sizes: [Int] = []
+    let input: bytes.ByteReader
+}
+
+impl ByteReader for ShortSource {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        self.reads += 1
+        self.sizes = self.sizes.appending(maxBytes)
+        return self.input.read(if maxBytes > 2 { 2 } else { maxBytes })
+    }
+}
+
+struct FailedSink {}
+
+impl ByteWriter for FailedSink {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> { .err(.closed) }
+}
+
+@Test
+func pumpShortReadsIntoIndependentSinks() {
+    let input = ShortSource(input: bytes.ByteReader.fromBytes("abcde".utf8.toArray()))
+    let a = bytes.ByteWriter.empty()
+    let b = bytes.ByteWriter.empty()
+    let source = limitReader(input, maxBytes: 5)
+    let copied = pumpBytes(from: source, to: teeWriter(a, b))
+    #expect(copied == .ok(5))
+    #expect(a.toBytes() == "abcde".utf8.toArray())
+    #expect(b.toBytes() == a.toBytes())
+    #expect(source.read(1).unwrapOr([UInt8(1)]).isEmpty)
+    #expect(input.reads == 4)
+    #expect(input.sizes == [5, 3, 1, 1])
+}
+
+@Test
+func pumpLimitNeverWritesItsProbe() {
+    let input = bytes.ByteReader.fromBytes("abcdefg".utf8.toArray())
+    let out = bytes.ByteWriter.empty()
+    let source = limitReader(input, maxBytes: 3)
+    #expect(pumpBytes(from: source, to: out) == .err(.limitExceeded))
+    #expect(out.toBytes() == "abc".utf8.toArray())
+    #expect(source.read(1) == .err(.limitExceeded))
+    #expect(input.position() == 4)
+    #expect(input.read(0).isErr)
+    #expect(input.read(-1).isErr)
+    #expect(limitReader(input, maxBytes: -1).read(5).isErr)
+    #expect(input.position() == 4)
+    #expect(limitReader(input, maxBytes: 0).read(5) == .err(.limitExceeded))
+    #expect(input.position() == 5)
+    let empty = limitReader(bytes.ByteReader.fromBytes([]), maxBytes: 0)
+    #expect(pumpBytes(from: empty, to: out) == .ok(0))
+}
+
+@Test
+func pumpStopsAtFirstSinkError() {
+    let input = ShortSource(input: bytes.ByteReader.fromBytes("abcde".utf8.toArray()))
+    let out = bytes.ByteWriter.empty()
+    #expect(pumpBytes(from: input, to: teeWriter(out, FailedSink())) == .err(.closed))
+    #expect(input.reads == 1)
+    #expect(input.input.position() == 2)
+    #expect(out.toBytes() == "ab".utf8.toArray())
+}
+
+struct TpFixedConnector {
+    let end: MemoryDuplexTransport
+}
+
+impl StreamConnector for TpFixedConnector {
+    func connect(_ endpoint: String) -> Result<MemoryDuplexTransport, IOError> {
+        .ok(self.end)
+    }
+}
+
+func tpBytes(_ text: String) -> [UInt8] {
+    text.utf8.toArray()
+}
+
+@Test
+func ioErrorMessagesPreserveUnderlyingCauses() {
+    #expect(errorMessage(.closed) == "stream closed")
+    #expect(errorMessage(.unsupported) == "unsupported I/O operation")
+    #expect(errorMessage(.limitExceeded) == "byte limit exceeded")
+    #expect(errorMessage(.notFound) == "not found")
+    #expect(errorMessage(.other("disk full")) == "disk full")
+}
+
+func tpLoopbackPair(_ listener: Listener) -> Result<(SocketTransport, SocketTransport), IOError> {
+    let addr = "127.0.0.1:\(listener.localPort())"
+    let pair: Result<(Socket, Socket), IOError> = withScope { _ in
+        par let accepted = listener.accept()?
+        par let connected = io.Socket.connect(addr)?
+        return .ok((accepted, connected))
+    }
+    let sockets = pair?
+    return .ok((SocketTransport.wrap(sockets.0), SocketTransport.wrap(sockets.1)))
+}
+
+/// Serves one upstream echo connection: reads a line and answers `echo:<line>`.
+func tpServeEcho(_ listener: Listener) {
+    match listener.accept() {
+        case let .ok(sock) => {
+            let t = SocketTransport.wrap(sock)
+            match t.readLine() {
+                case let .ok(line) => {
+                    let _ = t.writeAll(tpBytes("echo:\(line)\n"))
+                }
+                case .err(_) => {}
+            }
+            t.close()
+        }
+        case .err(_) => {}
+    }
+}
+
+func tpExchangeLine<T: ByteTransport>(_ t: T, _ line: String) -> Result<String, IOError> {
+    let res: Result<String, IOError> = match t.writeAll(tpBytes(line + "\n")) {
+        case .ok(_) => t.readLine()
+        case let .err(e) => .err(e)
+    }
+    t.close()
+    return res
+}
+
+// Connectors are driven through generic helpers so `C.Transport` is resolved during
+// monomorphization.
+func tpDial<C: StreamConnector>(_ c: C, _ endpoint: String) -> Result<Void, IOError> {
+    let _ = c.connect(endpoint)?
+    return .ok(())
+}
+
+func tpDialAndSend<C: StreamConnector>(_ c: C, _ endpoint: String, _ bytes: [UInt8]) -> Result<Void, IOError> {
+    let t = c.connect(endpoint)?
+    return t.writeAll(bytes)
+}
+
+func tpDialExchange<C: StreamConnector>(_ c: C, _ endpoint: String, _ line: String) -> Result<String, IOError> {
+    let t = c.connect(endpoint)?
+    return tpExchangeLine(t, line)
+}
+
+/// Relays one accepted proxy client to its upstream until both directions end.
+func tpRelay(_ client: SocketTransport, _ upstream: SocketTransport) {
+    withScope { scope in
+        scope.spawn {
+            let _ = pumpBytes(from: client, to: upstream)
+        }
+        let _ = pumpBytes(from: upstream, to: client)
+        client.close()
+    }
+    upstream.close()
+}
+
+@Test
+func transportMemoryDuplexRoundTripAcrossTasks() {
+    let ends = MemoryDuplexTransport.pair()
+    let client = ends.0
+    let server = ends.1
+    let res: Result<String, IOError> = withScope { _ in
+        par let served = server.readLine()?
+        client.writeAll(tpBytes("hello over memory\n"))?
+        return .ok(served)
+    }
+    #expect(res == .ok("hello over memory"))
+    #expect(client.totalBytesWritten() == 18)
+}
+
+@Test
+func transportMemoryDuplexBinaryAndReadExactAcrossChunks() {
+    let ends = MemoryDuplexTransport.pair()
+    var all: [UInt8] = []
+    var v = 0
+    while v < 256 {
+        all = all.appending(UInt8(v))
+        v += 1
+    }
+    let _ = ends.0.writeAll(all.slice(0..<100))
+    let _ = ends.0.writeAll(all.slice(100..<256))
+    let first = ends.1.readExact(150)
+    let rest = ends.1.readExact(106)
+    #expect(first == .ok(all.slice(0..<150)))
+    #expect(rest == .ok(all.slice(150..<256)))
+}
+
+@Test
+func transportMemoryDuplexReadLineKeepsPrefetchedBytes() {
+    let ends = MemoryDuplexTransport.pair()
+    let _ = ends.0.writeAll(tpBytes("first\r\nsecond\nTAIL"))
+    #expect(ends.1.readLine() == .ok("first"))
+    #expect(ends.1.readLine() == .ok("second"))
+    #expect(ends.1.readExact(4) == .ok(tpBytes("TAIL")))
+}
+
+@Test
+func transportMemoryDuplexCloseEndsPeerAfterDrain() {
+    let ends = MemoryDuplexTransport.pair()
+    let _ = ends.0.writeAll(tpBytes("last words"))
+    ends.0.close()
+    #expect(ends.1.read(64) == .ok(tpBytes("last words")))
+    let none: [UInt8] = []
+    #expect(ends.1.read(64) == .ok(none))
+    #expect(ends.1.readExact(1) == .err(.closed))
+    #expect(ends.1.writeAll(tpBytes("x")) == .err(.closed))
+    #expect(ends.1.isClosed())
+}
+
+@Test
+func transportMemoryDuplexCloseRaceDrainsAcceptedWrites() {
+    let empty: [UInt8] = []
+    for _ in 0..<64 {
+        let ends = MemoryDuplexTransport.pair()
+        let sender = ends.0
+        let receiver = ends.1
+        let delivered = Atomic(0)
+        withScope { scope in
+            scope.spawn {
+                if sender.writeAll([7]).isOk {
+                    _ = delivered.add(1)
+                }
+            }
+            sender.close()
+            if receiver.read(8) == .ok([7]) {
+                _ = delivered.add(-1)
+            }
+        }
+        #expect(delivered.read() == 0)
+        #expect(receiver.read(1) == .ok(empty))
+    }
+}
+
+@Test
+func transportMemoryDuplexFinalUnterminatedLine() {
+    let ends = MemoryDuplexTransport.pair()
+    let _ = ends.0.writeAll(tpBytes("only"))
+    ends.0.close()
+    #expect(ends.1.readLine() == .ok("only"))
+    #expect(ends.1.readLine() == .err(.closed))
+}
+
+@Test
+func transportRecordingCapturesBothDirections() {
+    let ends = MemoryDuplexTransport.pair()
+    let rec = recording(ends.0)
+    let _ = rec.writeAll(tpBytes("PING\n"))
+    let _ = ends.1.writeAll(tpBytes("PONG\nxy"))
+    #expect(ends.1.readLine() == .ok("PING"))
+    #expect(rec.readLine() == .ok("PONG"))
+    #expect(rec.read(10) == .ok(tpBytes("xy")))
+    #expect(rec.writeTranscript() == [tpBytes("PING\n")])
+    #expect(rec.readTranscript().count == 2)
+    #expect(rec.allBytesRead() == tpBytes("PONG\nxy"))
+    #expect(rec.allBytesWritten() == tpBytes("PING\n"))
+}
+
+@Test
+func transportDecodeUtf8AsciiMultibyteAndInvalid() {
+    #expect(decodeUtf8(tpBytes("plain ascii")) == .some("plain ascii"))
+    #expect(decodeUtf8(tpBytes("caf\u{E9} \u{1F680} \"q\" \\ tab\t")) == .some("caf\u{E9} \u{1F680} \"q\" \\ tab\t"))
+    #expect(decodeUtf8([UInt8(0xC3)]) == nil)
+    #expect(decodeUtf8([UInt8(0xED), UInt8(0xA0), UInt8(0x80)]) == nil)
+    #expect(decodeUtf8([UInt8(0xC0), UInt8(0x80)]) == nil)
+    let empty: [UInt8] = []
+    #expect(decodeUtf8(empty) == .some(""))
+}
+
+@Test
+func transportSplitHostPortAndIpv4() {
+    #expect(splitHostPort("example.com:443") == .ok(("example.com", 443)))
+    #expect(splitHostPort("[::1]:8080") == .ok(("::1", 8080)))
+    #expect(splitHostPort("nohost").isErr)
+    #expect(splitHostPort("h:0").isErr)
+    #expect(splitHostPort("h:70000").isErr)
+}
+
+func tpWithListener<T>(_ address: String, body: (io.Listener) -> Result<T, IOError>) -> Result<T, IOError> {
+    let listener = io.Listener.bind(address)?
+    return scoped {
+        body(listener)
+    } onExit: {
+        listener.close()
+    }
+}
+
+@Test
+func transportSocketTransportComposesReadLineAndReadExact() {
+    let res: Result<(String, [UInt8], String), IOError> = tpWithListener("127.0.0.1:0", body: { listener in
+        let pair = tpLoopbackPair(listener)?
+        let server = pair.0
+        let client = pair.1
+        let out: Result<(String, [UInt8], String), IOError> = scoped {
+            client.writeAll(tpBytes("HEAD\r\n0123456789tail line\n"))?
+            let head = server.readLine()?
+            let fixed = server.readExact(10)?
+            let tail = server.readLine()?
+            return .ok((head, fixed, tail))
+        } onExit: {
+            client.close()
+            server.close()
+        }
+        return out
+    })
+    #expect(res == .ok(("HEAD", tpBytes("0123456789"), "tail line")))
+}
+
+@Test
+func transportTcpConnectorBinaryEchoAcrossTasks() {
+    let res: Result<[UInt8], IOError> = tpWithListener("127.0.0.1:0", body: { listener in
+        let addr = "127.0.0.1:\(listener.localPort())"
+        var payload: [UInt8] = []
+        var v = 0
+        while v < 256 {
+            payload = payload.appending(UInt8(255 - v))
+            v += 1
+        }
+        let body = payload
+        return withScope { scope in
+            scope.spawn {
+                match listener.accept() {
+                    case let .ok(sock) => {
+                        let t = SocketTransport.wrap(sock)
+                        match t.readExact(256) {
+                            case let .ok(got) => {
+                                let _ = t.writeAll(got)
+                            }
+                            case .err(_) => {}
+                        }
+                        t.close()
+                    }
+                    case .err(_) => {}
+                }
+            }
+            let t = TcpConnector().connect(addr)?
+            t.writeAll(body)?
+            let back = t.readExact(256)?
+            t.close()
+            return .ok(back)
+        }
+    })
+    match res {
+        case let .ok(back) => {
+            #expect(back.count == 256)
+            #expect(back[0] == UInt8(255) && back[255] == UInt8(0))
+        }
+        case .err(_) => #expect(false)
+    }
+}

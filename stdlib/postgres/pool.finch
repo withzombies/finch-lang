@@ -1,0 +1,94 @@
+// Share a pool across tasks and keep a checked-out connection inside the borrowing
+// closure.
+
+/// Concurrent green-thread PostgreSQL connection pool (`Send`, implementing
+/// `sql.SqlExecutor` and pinning one connection across `sql.withTransaction`).
+pub struct PostgresPool {
+    pub let config: PostgresConfig
+    let pool: sql.SqlPool<PostgresConn>
+    let pinnedConn: PostgresConn?
+}
+
+impl PostgresPool {
+    /// Creates a lazy pool bounded to at most `maxConnections` concurrent PostgreSQL sessions.
+    pub static func create(_ config: PostgresConfig, maxConnections: Int) -> PostgresPool {
+        PostgresPool(
+            config: config,
+            pool: sql.makeSqlPool(maxConnections: maxConnections),
+            pinnedConn: nil
+        )
+    }
+
+    /// Number of currently idle connections in the pool.
+    pub func idleCount() -> Int {
+        sql.poolIdleCount(self.pool)
+    }
+
+    /// Total connections opened by this pool so far.
+    pub func openedCount() -> Int {
+        sql.poolOpenedCount(self.pool)
+    }
+
+    /// Total broken connections evicted by this pool.
+    pub func evictedCount() -> Int {
+        sql.poolEvictedCount(self.pool)
+    }
+
+    /// Highest number of simultaneous active checkouts observed.
+    pub func peakInUse() -> Int {
+        sql.poolPeakInUse(self.pool)
+    }
+
+    /// Closes idle connections and rejects future checkouts with `.closed`.
+    pub func close() {
+        sql.poolClose(self.pool, discard: { c in c.close() })
+    }
+}
+
+impl sql.SqlExecutor for PostgresPool {
+    func dialect() -> sql.SqlDialect {
+        .postgres
+    }
+
+    func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
+        if let conn = self.pinnedConn {
+            return conn.execute(sqlText, params: params)
+        }
+        let cfg = self.config
+        return sql.poolWithConnection(
+            self.pool,
+            open: { PostgresConn.connect(cfg) },
+            discard: { c in c.close() },
+            body: { c in c.execute(sqlText, params: params) }
+        )
+    }
+
+    func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        if let conn = self.pinnedConn {
+            return conn.query(sqlText, params: params)
+        }
+        let cfg = self.config
+        return sql.poolWithConnection(
+            self.pool,
+            open: { PostgresConn.connect(cfg) },
+            discard: { c in c.close() },
+            body: { c in c.query(sqlText, params: params) }
+        )
+    }
+
+    func pinned<T>(_ body: (PostgresPool) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+        if self.pinnedConn.isSome {
+            return body(self)
+        }
+        let cfg = self.config
+        return sql.poolWithConnection(
+            self.pool,
+            open: { PostgresConn.connect(cfg) },
+            discard: { c in c.close() },
+            body: { c in
+                let leased = PostgresPool(config: cfg, pool: self.pool, pinnedConn: .some(c))
+                return body(leased)
+            }
+        )
+    }
+}

@@ -1,0 +1,182 @@
+// Use `parseCsv` for complete text. For incremental input, feed chunks to `CsvParser`
+// and finish once to emit a pending final row.
+
+/// Read UTF-8 CSV with CRLF or LF record separators. The first row is data.
+pub func parseCsv(_ text: String) -> Result<[[String]], EncodingError> {
+    CsvParser.new().consume(text.utf8.toArray(), final: true)
+}
+
+/// Encode records with CRLF between rows. Preserve spaces and embedded
+/// newlines. Quote special fields and double embedded quotes.
+pub func formatCsv(_ rows: [[String]]) -> Result<String, EncodingError> {
+    var output: [String] = []
+    var width = 0
+    for row in rows {
+        width = csvWidth(row.count, expected: width, record: output.count + 1)?
+        let only = width == 1
+        let fields = row.map { text in csvField(text, only: only) }
+        output = output.appending(fields.join(","))
+    }
+    return .ok(output.join("\r\n"))
+}
+
+/// Record and field numbers in EncodingError.csv start at one.
+pub enum CsvErrorReason: Equatable, Debug {
+    case unclosedQuote
+    case unexpectedQuote
+    case afterQuote
+    case bareCarriageReturn
+    case invalidUtf8
+    case emptyRecord
+    case wrongWidth(Int, Int)
+    case closed
+}
+
+/// A task-local parser. Each push returns completed records and retains
+/// only the current incomplete record. Finish exactly once at EOF.
+pub class CsvParser {
+    var state: CsvState
+    var data: [UInt8]
+    var fields: [String]
+    var record: Int = 1
+    var width: Int = 0
+    var closed: Bool = false
+}
+
+impl CsvParser {
+    /// Start a CSV reader at the first field of the first record.
+    pub static func new() -> CsvParser {
+        CsvParser(state: .start, data: [], fields: [])
+    }
+
+    /// Return complete rows from this chunk. The parser retains a partial row for the
+    /// next call.
+    pub func push(_ text: String) -> Result<[[String]], EncodingError> {
+        self.consume(text.utf8.toArray(), final: false)
+    }
+
+    /// Chunks may end inside a UTF-8 sequence, a doubled quote or CRLF.
+    pub func push(bytes chunk: [UInt8]) -> Result<[[String]], EncodingError> {
+        self.consume(chunk, final: false)
+    }
+
+    /// Mark the end of the input and emit any final record. An unterminated quoted
+    /// field is an error. Further input is rejected.
+    pub func finish() -> Result<[[String]], EncodingError> {
+        self.consume([], final: true)
+    }
+
+    func consume(_ chunk: [UInt8], final: Bool) -> Result<[[String]], EncodingError> {
+        if self.closed { return .err(.csv(self.record, 1, .closed)) }
+        // Clear stored references before appending. A failure drops the
+        // partial record and permanently closes the parser.
+        self.closed = true
+        var data = self.data
+        var fields = self.fields
+        self.data = []
+        self.fields = []
+        var state = self.state
+        var rows: [[String]] = []
+        for byte in chunk {
+            if state == .quoted {
+                if byte == 34 { state = .quoteSeen }
+                else { data = data.appending(byte) }
+                continue
+            }
+            if state == .carriageReturn && byte != 10 {
+                return .err(.csv(self.record, fields.count + 1, .bareCarriageReturn))
+            }
+            if byte == 34 {
+                if state == .quoteSeen { data = data.appending(byte) }
+                else if state != .start { return .err(.csv(self.record, fields.count + 1, .unexpectedQuote)) }
+                state = .quoted
+                continue
+            }
+            if byte == 13 {
+                state = .carriageReturn
+                continue
+            }
+            if byte == 44 || byte == 10 {
+                guard let field = String.fromUtf8(data) else {
+                    return .err(.csv(self.record, fields.count + 1, .invalidUtf8))
+                }
+                fields = fields.appending(field)
+                data = []
+                state = .start
+                if byte == 10 {
+                    self.width = csvWidth(fields.count, expected: self.width, record: self.record)?
+                    rows = rows.appending(fields)
+                    fields = []
+                    self.record += 1
+                }
+                continue
+            }
+            if state == .quoteSeen { return .err(.csv(self.record, fields.count + 1, .afterQuote)) }
+            state = .unquoted
+            data = data.appending(byte)
+        }
+
+        if final {
+            if state == .quoted { return .err(.csv(self.record, fields.count + 1, .unclosedQuote)) }
+            if state == .carriageReturn { return .err(.csv(self.record, fields.count + 1, .bareCarriageReturn)) }
+            // A terminal newline has already emitted its record. A trailing
+            // comma leaves one more empty field in an unfinished record.
+            if state != .start || !fields.isEmpty {
+                guard let field = String.fromUtf8(data) else {
+                    return .err(.csv(self.record, fields.count + 1, .invalidUtf8))
+                }
+                fields = fields.appending(field)
+                self.width = csvWidth(fields.count, expected: self.width, record: self.record)?
+                rows = rows.appending(fields)
+            }
+        } else {
+            self.fields = fields
+            self.data = data
+            self.state = state
+            self.closed = false
+        }
+        return .ok(rows)
+    }
+}
+
+impl Display for CsvErrorReason {
+    func description() -> String {
+        match self {
+            case .unclosedQuote => "unclosed quoted field"
+            case .unexpectedQuote => "quote inside an unquoted field"
+            case .afterQuote => "expected a separator or record terminator after a closing quote"
+            case .bareCarriageReturn => "expected LF after CR"
+            case .invalidUtf8 => "invalid UTF-8 in field"
+            case .emptyRecord => "a record must have at least one field"
+            case let .wrongWidth(expected, found) => "expected \(expected) fields, found \(found)"
+            case .closed => "CSV parser is closed"
+        }
+    }
+}
+
+// Private helpers
+
+func csvField(_ text: String, only: Bool) -> String {
+    // Quote a single empty field so a one-record document differs from
+    // empty input, including when the final record is empty.
+    if only && text.isEmpty { return "\"\"" }
+    if text.utf8.firstIndex(where: { byte in
+        byte == 34 || byte == 44 || byte == 10 || byte == 13
+    }) == nil { return text }
+    return "\"" + text.replacing("\"", with: "\"\"") + "\""
+}
+
+func csvWidth(_ actual: Int, expected: Int, record: Int) -> Result<Int, EncodingError> {
+    if actual == 0 { return .err(.csv(record, 1, .emptyRecord)) }
+    if expected == 0 || actual == expected { return .ok(actual) }
+    let field = if actual < expected { actual + 1 } else { expected + 1 }
+    return .err(.csv(record, field, .wrongWidth(expected, actual)))
+}
+
+enum CsvState: Equatable {
+    case start
+    case unquoted
+    case quoted
+    case quoteSeen
+    case carriageReturn
+}

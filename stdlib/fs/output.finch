@@ -1,0 +1,163 @@
+// Choose the write mode before opening a file. Only .atomicReplace keeps the old
+// destination visible until finish. Discarding a direct write cannot undo bytes
+// already written.
+
+/// Select when the destination changes. Only atomicReplace stages the write.
+pub enum WriteMode {
+    /// Fail if the destination already exists.
+    case createNew
+    /// Empty the destination on open, creating a file if needed.
+    case truncate
+    /// Keep the existing contents and write at the end of the file.
+    case append
+    /// Keep the old destination visible until `finish()` publishes the staged file.
+    case atomicReplace
+}
+
+/// A task-local destination used by io.withWriter and archive extraction.
+/// After finish or discard, every reference to the same output is closed.
+pub class PendingFile {
+    let storage: OutputStorage
+    var closed: Bool = false
+}
+
+/// Open an output for a sequence of writes. The default mode requires a new name.
+/// Choose `.atomicReplace` if readers must see the old contents until `finish()`.
+pub func openOutput(_ name: String, mode: WriteMode = .createNew) -> Result<PendingFile, FsError> {
+    match mode {
+        case .createNew => openOutputWire(rt_fs_output_create_new(name))
+        case .truncate => openOutputWire(rt_fs_output_truncate(name))
+        case .append => openOutputWire(rt_fs_output_append(name))
+        case .atomicReplace => openOutputWire(rt_fs_output_replace(name))
+    }
+}
+
+impl Root {
+    /// Stage a complete file without touching its destination until finish.
+    /// A fresh name is required unless replacement is explicitly requested.
+    pub func stageFile(
+        _ name: String,
+        createParents: Bool = false,
+        replace: Bool = false
+    ) -> Result<PendingFile, FsError> {
+        let relative = relativeName(name, directory: false)?
+        match self.storage {
+            case let .native(dir) => {
+                return openOutputWire(rt_fs_stage_file(dir.id, relative, createParents, !replace))
+            }
+            case let .memory(files, identity) => {
+                let parent = memParentPath(relative)
+                if createParents && !parent.isEmpty && parent != "." {
+                    self.createDirAll(parent)?
+                }
+                let st = files.state.read()
+                let key = memRootName(st, identity, relative)?
+                memCheckAncestorsAreDirs(st.nodes, key)?
+                guard let node = st.nodes[memParentPath(key)] else {
+                    return .err(.notFound(memParentPath(key)))
+                }
+                match node {
+                    case .file(_, _, _) => { return .err(.notDirectory(memParentPath(key))) }
+                    case .dir(_, _) => {}
+                }
+                if let entry = st.nodes[key] {
+                    if !replace { return .err(.alreadyExists(name)) }
+                    match entry {
+                        case .dir(_, _) => { return .err(.isDirectory(name)) }
+                        case .file(_, _, _) => {}
+                    }
+                }
+                // Reserve a distinct identity before publication, even
+                // when two writers are racing for the same final name.
+                let birth = files.state.withLock { current in
+                    let tick = current.clock + 1
+                    return (MemFsState(nodes: current.nodes, clock: tick), tick)
+                }
+                return .ok(PendingFile(storage: .memory(self, relative, !replace, bytes.ByteWriter.empty(), birth)))
+            }
+        }
+    }
+}
+
+impl PendingFile {
+    /// Return whether this handle has finished, discarded or abandoned its output.
+    pub func isClosed() -> Bool { self.closed }
+
+    /// Get the file identity while the staged name is still private.
+    pub func fileToken() -> Result<String, FsError> {
+        if self.closed { return .err(.io("closed file writer")) }
+        return match self.storage {
+            case let .disk(file) => unwrapWireString(rt_fs_output_file_token(file.id))
+            case let .memory(_, _, _, _, birth) => .ok("memory-\(birth)")
+        }
+    }
+
+    /// Write one chunk in order. A closed output rejects further writes.
+    pub func write(_ chunk: [UInt8]) -> Result<Void, FsError> {
+        if self.closed { return .err(.io("closed file writer")) }
+        match self.storage {
+            case let .disk(file) => { return unwrapWireVoid(rt_fs_output_write(file.id, chunk)) }
+            case let .memory(_, _, _, buffer, _) => {
+                buffer.writeBytes(chunk)
+                return .ok(())
+            }
+        }
+    }
+
+    /// Complete the output and publish a staged file. This closes the handle even if
+    /// the final operation fails.
+    pub func finish() -> Result<Void, FsError> {
+        if self.closed { return .err(.io("closed file writer")) }
+        let result: Result<Void, FsError> = match self.storage {
+            case let .disk(file) => unwrapWireVoid(rt_fs_output_finish(file.id))
+            case let .memory(root, name, exclusive, buffer, birth) =>
+                root.write(name, buffer.toBytes(), parents: false, exclusive: exclusive, birth: birth)
+        }
+        self.closed = true
+        return result
+    }
+
+    /// Close the output and discard staged data. Direct writes may already be
+    /// visible. Calling this again on a closed handle succeeds.
+    pub func discard() -> Result<Void, FsError> {
+        if self.closed { return .ok(()) }
+        let result: Result<Void, FsError> = match self.storage {
+            case let .disk(file) => unwrapWireVoid(rt_fs_output_discard(file.id))
+            case .memory(_, _, _, _, _) => .ok(())
+        }
+        self.closed = true
+        return result
+    }
+
+    /// Schedule cleanup at scope exit if cancellation prevented finish.
+    pub func abandon() {
+        if self.closed { return }
+        self.closed = true
+        match self.storage {
+            case let .disk(file) => { let _ = rt_fs_output_abandon(file.id) }
+            case .memory(_, _, _, _, _) => {}
+        }
+    }
+}
+
+// Private helpers
+
+class OutputHandle {
+    let id: Int
+}
+
+impl Drop for OutputHandle {
+    func drop() {
+        let _ = rt_fs_output_abandon(self.id)
+    }
+}
+
+enum OutputStorage {
+    case disk(OutputHandle)
+    case memory(Root, String, Bool, bytes.ByteWriter, Int)
+}
+
+func openOutputWire(_ data: [UInt8]) -> Result<PendingFile, FsError> {
+    let id = decodeCopyCountWire(data)?
+    return .ok(PendingFile(storage: .disk(OutputHandle(id: id))))
+}

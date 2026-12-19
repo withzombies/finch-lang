@@ -1,0 +1,303 @@
+// Check authentication, command pipelining and pool use on loopback connections.
+
+@Test
+func testLoopbackAuthAndSelectIsolation() {
+    guard case let .ok(listener) = io.Listener.bind("127.0.0.1:0") else {
+        #expect(false)
+        return
+    }
+    let addr = "127.0.0.1:\(listener.localPort())"
+    let engine = KvEngine.create()
+    withScope { scope in
+        scope.spawn {
+            runTcpRedisAcceptLoop(listener, engine, .some("s3cr3t"))
+        }
+        scoped {
+            // Wrong password in RESP2 fails with .auth
+            let badOpts = RedisOptions.resp2().withPassword("wrong")
+            let badConn = RedisConn.connect(addr, options: badOpts, dialer: RedisDialer.tcp())
+            let isAuthErr = match badConn {
+                case .err(.auth(_)) => true
+                case _ => false
+            }
+            #expect(isAuthErr)
+
+            // No password fails on first command with NOAUTH -> .auth
+            match RedisConn.connect(addr, options: RedisOptions.resp2(), dialer: RedisDialer.tcp()) {
+                case let .ok(unauthed) => {
+                    let denied = unauthed.ping()
+                    let gotNoAuth = match denied {
+                        case let .err(.auth(m)) => m.hasPrefix("NOAUTH")
+                        case _ => false
+                    }
+                    #expect(gotNoAuth)
+                    unauthed.close()
+                }
+                case .err(_) => #expect(false)
+            }
+
+            // DB 0 with RESP2 AUTH
+            let db0Opts = RedisOptions.resp2()
+                .withPassword("s3cr3t")
+                .withDatabase(0)
+            // DB 1 with RESP3 HELLO 3 AUTH + SELECT 1
+            let db1Opts = RedisOptions.resp3()
+                .withPassword("s3cr3t")
+                .withDatabase(1)
+            match RedisConn.connect(addr, options: db0Opts, dialer: RedisDialer.tcp()) {
+                case let .ok(c0) => {
+                    #expect(c0.set("shared", value: "from-db0").isOk)
+                    #expect(c0.get("shared") == .ok(.some("from-db0")))
+                    c0.close()
+                }
+                case .err(_) => #expect(false)
+            }
+            match RedisConn.connect(addr, options: db1Opts, dialer: RedisDialer.tcp()) {
+                case let .ok(c1) => {
+                    #expect(c1.get("shared") == .ok(nil))
+                    #expect(c1.set("shared", value: "from-db1").isOk)
+                    #expect(c1.get("shared") == .ok(.some("from-db1")))
+                    c1.close()
+                }
+                case .err(_) => #expect(false)
+            }
+            match RedisConn.connect(addr, options: db0Opts, dialer: RedisDialer.tcp()) {
+                case let .ok(c0Again) => {
+                    #expect(c0Again.get("shared") == .ok(.some("from-db0")))
+                    c0Again.close()
+                }
+                case .err(_) => #expect(false)
+            }
+        } onExit: {
+            listener.close()
+        }
+    }
+}
+
+@Test
+func testPipeline10CommandsSingleRoundTrip() {
+    let engine = KvEngine.create()
+    let pair = memoryTransportPair()
+    let clientInner: any RedisTransport & Send = pair.0
+    let transport = CountingTransport(inner: clientInner, writes: Atomic(0), bytesWritten: Atomic(0))
+    let counted: any RedisTransport & Send = transport
+    let serverTransport: any RedisTransport & Send = pair.1
+    let clientStream = RedisStream.wrap(counted)
+    let serverStream = RedisStream.wrap(serverTransport)
+
+    withScope { scope in
+        scope.spawn {
+            serveRedisSession(serverStream, engine: engine, password: nil)
+        }
+        let conn = RedisConn(stream: clientStream, options: RedisOptions())
+        let batch: [[String]] = [
+            ["PING"],
+            ["SET", "p1", "one"],
+            ["SET", "p2", "two"],
+            ["GET", "p1"],
+            ["INCRBY", "cnt", "10"],
+            ["INCRBY", "cnt", "5"],
+            ["HSET", "ph", "f", "v"],
+            ["GET", "ph"],
+            ["LPUSH", "pl", "a", "b"],
+            ["LRANGE", "pl", "0", "-1"]
+        ]
+        match conn.pipeline(batch) {
+            case let .ok(replies) => {
+                // Exactly ONE transport write for all 10 commands!
+                #expect(transport.writes.read() == 1)
+                #expect(transport.bytesWritten.read() > 0)
+                #expect(replies.count == 10)
+                #expect(replies[0] == .simpleString("PONG"))
+                #expect(replies[1] == .simpleString("OK"))
+                #expect(replies[2] == .simpleString("OK"))
+                #expect(replies[3] == .bulkString("one"))
+                #expect(replies[4] == .integer(10))
+                #expect(replies[5] == .integer(15))
+                #expect(replies[6] == .integer(1))
+                let inlineWrongType = match replies[7] {
+                    case let .serverError(m) => m.contains("WRONGTYPE")
+                    case _ => false
+                }
+                #expect(inlineWrongType)
+                #expect(replies[8] == .integer(2))
+                #expect(replies[9] == .array([.bulkString("b"), .bulkString("a")]))
+            }
+            case .err(_) => #expect(false)
+        }
+        conn.close()
+    }
+
+    // Also run the 10-command pipeline over loopback TCP through RedisPool.
+    guard case let .ok(listener) = io.Listener.bind("127.0.0.1:0") else {
+        #expect(false)
+        return
+    }
+    let addr = "127.0.0.1:\(listener.localPort())"
+    let tcpEngine = KvEngine.create()
+    withScope { scope in
+        scope.spawn {
+            runTcpRedisAcceptLoop(listener, tcpEngine, nil)
+        }
+        scoped {
+            let pool = RedisPool.create(addr, options: RedisOptions(), dialer: RedisDialer.tcp(), maxConnections: 2)
+            let batch: [[String]] = [
+                ["SET", "k0", "0"],
+                ["SET", "k1", "1"],
+                ["SET", "k2", "2"],
+                ["SET", "k3", "3"],
+                ["SET", "k4", "4"],
+                ["GET", "k0"],
+                ["GET", "k1"],
+                ["GET", "k2"],
+                ["GET", "k3"],
+                ["GET", "k4"]
+            ]
+            match pool.pipeline(batch) {
+                case let .ok(replies) => {
+                    #expect(replies.count == 10)
+                    #expect(replies[5] == .bulkString("0"))
+                    #expect(replies[9] == .bulkString("4"))
+                }
+                case .err(_) => #expect(false)
+            }
+            pool.close()
+        } onExit: {
+            listener.close()
+        }
+    }
+}
+
+@Test
+func testRedisPool12ConcurrentGreenThreadsLoopbackTcp() {
+    guard case let .ok(listener) = io.Listener.bind("127.0.0.1:0") else {
+        #expect(false)
+        return
+    }
+    let addr = "127.0.0.1:\(listener.localPort())"
+    let engine = KvEngine.create()
+    withScope { scope in
+        scope.spawn {
+            runTcpRedisAcceptLoop(listener, engine, nil)
+        }
+        scoped {
+            let pool = RedisPool.create(addr, options: RedisOptions(), dialer: RedisDialer.tcp(), maxConnections: 4)
+            let completed = Atomic(0)
+            withScope { workers in
+                var i = 0
+                while i < 12 {
+                    let id = i
+                    workers.spawn {
+                        let key = "worker:\(id)"
+                        let ok1 = pool.set(key, value: "val-\(id)").isOk
+                        let got = pool.get(key)
+                        let ok2 = got == .ok(.some("val-\(id)"))
+                        let ok3 = pool.incrBy("shared:total", by: 5).isOk
+                        let ok4 = pool.hset("shared:workers", field: key, value: "done").isOk
+                        let ok5 = pool.sadd("shared:ids", members: ["\(id)"]).isOk
+                        if ok1 && ok2 && ok3 && ok4 && ok5 {
+                            _ = completed.add(1)
+                        }
+                    }
+                    i += 1
+                }
+            }
+            #expect(completed.read() == 12)
+            #expect(pool.openedCount() >= 1 && pool.openedCount() <= 4)
+            #expect(pool.evictedCount() == 0)
+            #expect(pool.get("shared:total") == .ok(.some("60")))
+            match pool.hgetall("shared:workers") {
+                case let .ok(m) => #expect(m.count == 12)
+                case .err(_) => #expect(false)
+            }
+            match pool.smembers("shared:ids") {
+                case let .ok(ms) => #expect(ms.count == 12)
+                case .err(_) => #expect(false)
+            }
+            pool.close()
+        } onExit: {
+            listener.close()
+        }
+    }
+}
+
+@Test
+func testRedisPoolEvictsBrokenLinksAndRecovers() {
+    let hub = MemoryHub.create()
+    let engine = KvEngine.create()
+    let accepted = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            withScope { connScope in
+                while true {
+                    match hub.accept() {
+                        case let .ok(stream) => {
+                            let n = accepted.add(1)
+                            connScope.spawn {
+                                if n == 1 {
+                                    // First connection: serve 1 valid reply, then send garbage bytes on the 2nd request.
+                                    _ = stream.readValue()
+                                    _ = stream.writeAll("+PONG\r\n".utf8.toArray())
+                                    _ = stream.readValue()
+                                    _ = stream.writeAll("?CORRUPT\r\n".utf8.toArray())
+                                    stream.close()
+                                } else {
+                                    serveRedisSession(stream, engine: engine, password: nil)
+                                }
+                            }
+                        }
+                        case .err(_) => {
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        scoped {
+            let pool = RedisPool.create("mem:6379", options: RedisOptions(), dialer: RedisDialer.memory(hub), maxConnections: 2)
+            #expect(pool.ping() == .ok("PONG"))
+            #expect(pool.openedCount() == 1)
+            #expect(pool.idleCount() == 1)
+
+            // Second call hits the corrupt reply -> protocolError -> link is evicted, NOT returned to idle.
+            let broken = pool.ping()
+            let isProtoErr = match broken {
+                case .err(.protocolError(_)) => true
+                case _ => false
+            }
+            #expect(isProtoErr)
+            #expect(pool.evictedCount() == 1)
+            #expect(pool.idleCount() == 0)
+
+            // Third call dials a fresh healthy connection and succeeds!
+            #expect(pool.set("after", value: "recovered").isOk)
+            #expect(pool.get("after") == .ok(.some("recovered")))
+            #expect(pool.openedCount() == 2)
+            #expect(pool.idleCount() == 1)
+            pool.close()
+        } onExit: {
+            hub.close()
+        }
+    }
+}
+
+@Test
+func testRedisPoolCloseRejectsCheckouts() {
+    let hub = MemoryHub.create()
+    let engine = KvEngine.create()
+    withScope { scope in
+        scope.spawn {
+            runHubRedisAcceptLoop(hub, engine, nil)
+        }
+        scoped {
+            let pool = RedisPool.create("mem:6379", options: RedisOptions(), dialer: RedisDialer.memory(hub), maxConnections: 2)
+            #expect(pool.ping() == .ok("PONG"))
+            #expect(pool.idleCount() == 1)
+            pool.close()
+            #expect(pool.idleCount() == 0)
+            #expect(pool.ping() == .err(.closed))
+        } onExit: {
+            hub.close()
+        }
+    }
+}

@@ -1,0 +1,208 @@
+// Connect two tasks with an in-memory duplex pair or wrap another transport to record
+// the bytes it transfers.
+
+/// One end of an in-memory duplex byte pipe. Create connected ends with
+/// `MemoryDuplexTransport.pair()`; bytes written on one end are read on the other.
+///
+/// Both ends are `Send`, so client and server tasks in `par let` or `scope.spawn` can
+/// speak arbitrary binary protocols with no OS sockets. `close()` on either end ends the
+/// stream for the peer once queued bytes are drained.
+pub class MemoryDuplexTransport {
+    let inbox: PipeDirection
+    let outbox: PipeDirection
+    let pending: Mutex<[UInt8]>
+    let bytesSent: Atomic<Int>
+}
+
+impl MemoryDuplexTransport {
+    /// Creates two connected ends `(a, b)`.
+    pub static func pair() -> (MemoryDuplexTransport, MemoryDuplexTransport) {
+        let empty: [UInt8] = []
+        let aToB = PipeDirection(bytes: Mutex(empty), closed: Atomic(0))
+        let bToA = PipeDirection(bytes: Mutex(empty), closed: Atomic(0))
+        let a = MemoryDuplexTransport(
+            inbox: bToA, outbox: aToB, pending: Mutex(empty), bytesSent: Atomic(0)
+        )
+        let b = MemoryDuplexTransport(
+            inbox: aToB, outbox: bToA, pending: Mutex(empty), bytesSent: Atomic(0)
+        )
+        return (a, b)
+    }
+
+    /// Returns `true` once either end has been closed.
+    pub func isClosed() -> Bool {
+        self.outbox.closed.read() > 0 || self.inbox.closed.read() > 0
+    }
+
+    /// Returns the total number of bytes written through this end.
+    pub func totalBytesWritten() -> Int {
+        self.bytesSent.read()
+    }
+
+    func rawRead(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        var spins = 0
+        while true {
+            if self.outbox.closed.read() > 0 {
+                return .err(.closed)
+            }
+            // An empty read is EOF only after observing the peer close.
+            let closed = self.inbox.closed.read() > 0
+            let got = tpTakeUpTo(self.inbox.bytes, maxBytes)
+            if !got.isEmpty || closed {
+                return .ok(got)
+            }
+            if spins < 64 {
+                tasks.yieldNow()
+            } else {
+                tasks.sleep(milliseconds: 1)
+            }
+            spins += 1
+        }
+        return .err(.closed)
+    }
+}
+
+/// Wraps any `ByteTransport` and records every byte slice read and written, in order,
+/// for protocol debugging and tests.
+pub class RecordingTransport<Inner: ByteTransport> {
+    let inner: Inner
+    let readLog: Mutex<[[UInt8]]>
+    let writeLog: Mutex<[[UInt8]]>
+}
+
+/// Wraps `inner` in a `RecordingTransport` with empty transcripts.
+pub func recording<Inner: ByteTransport>(_ inner: Inner) -> RecordingTransport<Inner> {
+    let r: [[UInt8]] = []
+    let w: [[UInt8]] = []
+    return RecordingTransport(inner: inner, readLog: Mutex(r), writeLog: Mutex(w))
+}
+
+impl<Inner: ByteTransport> RecordingTransport<Inner> {
+    /// Returns the wrapped transport.
+    pub func innerTransport() -> Inner {
+        self.inner
+    }
+
+    /// Returns each slice returned by reads, in order.
+    pub func readTranscript() -> [[UInt8]] {
+        self.readLog.read()
+    }
+
+    /// Returns each slice passed to `writeAll`, in order.
+    pub func writeTranscript() -> [[UInt8]] {
+        self.writeLog.read()
+    }
+
+    /// Returns every byte read, concatenated.
+    pub func allBytesRead() -> [UInt8] {
+        var out: [UInt8] = []
+        for chunk in self.readLog.read() {
+            out = out.appending(contentsOf: chunk)
+        }
+        return out
+    }
+
+    /// Returns every byte written, concatenated.
+    pub func allBytesWritten() -> [UInt8] {
+        var out: [UInt8] = []
+        for chunk in self.writeLog.read() {
+            out = out.appending(contentsOf: chunk)
+        }
+        return out
+    }
+
+    func recordRead(_ bytes: [UInt8]) {
+        if !bytes.isEmpty {
+            let _ = self.readLog.update { log in log.appending(bytes) }
+        }
+    }
+}
+
+impl ByteReader for MemoryDuplexTransport {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let me = self
+        return tpBufferedRead(self.pending, maxBytes, { n in me.rawRead(n) })
+    }
+}
+
+impl ByteWriter for MemoryDuplexTransport {
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        let accepted = self.outbox.bytes.withLock { q in
+            if self.isClosed() {
+                return (q, false)
+            }
+            return (q.appending(contentsOf: bytes), true)
+        }
+        if !accepted {
+            return .err(.closed)
+        }
+        let _ = self.bytesSent.add(bytes.count)
+        return .ok(())
+    }
+}
+
+impl ByteTransport for MemoryDuplexTransport {
+    func readExact(_ count: Int) -> Result<[UInt8], IOError> {
+        let me = self
+        return tpBufferedReadExact(self.pending, count, { n in me.rawRead(n) })
+    }
+
+    func readLine() -> Result<String, IOError> {
+        let me = self
+        return tpBufferedReadLine(self.pending, 4096, { n in me.rawRead(n) })
+    }
+
+    func flush() -> Result<Void, IOError> {
+        .ok(())
+    }
+
+    func close() {
+        let _ = self.outbox.closed.add(1)
+    }
+}
+
+impl<Inner: ByteTransport> ByteReader for RecordingTransport<Inner> {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let got = self.inner.read(maxBytes)?
+        self.recordRead(got)
+        return .ok(got)
+    }
+}
+
+impl<Inner: ByteTransport> ByteWriter for RecordingTransport<Inner> {
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        let _ = self.writeLog.update { log in log.appending(bytes) }
+        return self.inner.writeAll(bytes)
+    }
+}
+
+impl<Inner: ByteTransport> ByteTransport for RecordingTransport<Inner> {
+    func readExact(_ count: Int) -> Result<[UInt8], IOError> {
+        let got = self.inner.readExact(count)?
+        self.recordRead(got)
+        return .ok(got)
+    }
+
+    func readLine() -> Result<String, IOError> {
+        let line = self.inner.readLine()?
+        self.recordRead(line.utf8.toArray().appending(UInt8(10)))
+        return .ok(line)
+    }
+
+    func flush() -> Result<Void, IOError> {
+        self.inner.flush()
+    }
+
+    func close() {
+        self.inner.close()
+    }
+}
+
+// Private helpers
+
+// A direction owns its byte queue and the flag set by its writer.
+// The two endpoints view that same direction as an inbox and an outbox.
+class PipeDirection {
+    let bytes: Mutex<[UInt8]>
+    let closed: Atomic<Int>
+}

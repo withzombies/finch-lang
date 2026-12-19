@@ -1,0 +1,238 @@
+// Preserve whether a table was implicit, declared or inline while parsing. Those
+// distinctions determine which keys can still be added.
+
+// Private class wrappers used only internally during parsing/encoding so
+// incremental collection building never triggers recursive `ty_has_drop` traversal.
+class TomlValueBox {
+    let value: TomlValue
+}
+
+class TomlEntryBox {
+    let key: String
+    let value: TomlValue
+}
+
+enum TableKind {
+    case root
+    case explicitHeader
+    case implicitSuper
+    case dottedKey
+    case inlineTable
+    case arrayElement
+}
+
+class ParsedCell {
+    var node: ParsedNode
+}
+
+class TableBuilder {
+    var kind: TableKind
+    var keys: [String]
+    var values: [ParsedCell]
+}
+
+enum ParsedNode {
+    case value(TomlValue)
+    case table(TableBuilder)
+    case arrayOfTables([TableBuilder])
+}
+
+impl TableBuilder {
+    func findIndex(_ key: String) -> Int? {
+        self.keys.firstIndex(of: key)
+    }
+
+    func setAt(_ idx: Int, _ node: ParsedNode) {
+        self.values[idx].node = node
+    }
+
+    func appendEntry(_ key: String, _ node: ParsedNode) {
+        self.keys = self.keys.appending(key)
+        self.values = self.values.appending(ParsedCell(node: node))
+    }
+
+    func freeze() -> TomlValue {
+        var indices: [Int] = []
+        var i = 0
+        while i < self.keys.count {
+            indices = indices.appending(i)
+            i += 1
+        }
+        let entries = indices.map { idx in (self.keys[idx], freezeNode(self.values[idx].node)) }
+        return .table(entries)
+    }
+}
+
+func freezeNode(_ node: ParsedNode) -> TomlValue {
+    return match node {
+        case let .value(v) => v
+        case let .table(tb) => tb.freeze()
+        case let .arrayOfTables(tables) => .array(tables.map { t in t.freeze() })
+    }
+}
+
+func newTableBuilder(_ kind: TableKind) -> TableBuilder {
+    TableBuilder(kind: kind, keys: [], values: [])
+}
+
+func isTableClosed(_ kind: TableKind) -> Bool {
+    return match kind {
+        case .inlineTable => true
+        case _ => false
+    }
+}
+
+func navigateSuperTable(_ root: TableBuilder, _ segments: [String], _ endExclusive: Int) -> Result<TableBuilder, TomlError> {
+    var cur = root
+    var walked: [String] = []
+    var i = 0
+    while i < endExclusive {
+        let seg = segments[i]
+        walked = walked.appending(seg)
+        if let idx = cur.findIndex(seg) {
+            let existing = cur.values[idx].node
+            match existing {
+                case let .table(sub) => {
+                    if isTableClosed(sub.kind) {
+                        return .err(.conflictingTable(joinKeyPath(walked)))
+                    }
+                    cur = sub
+                }
+                case let .arrayOfTables(arr) => {
+                    cur = arr[arr.count - 1]
+                }
+                case .value(_) => {
+                    return .err(.conflictingTable(joinKeyPath(walked)))
+                }
+            }
+        } else {
+            let fresh = newTableBuilder(.implicitSuper)
+            cur.appendEntry(seg, .table(fresh))
+            cur = fresh
+        }
+        i += 1
+    }
+    return .ok(cur)
+}
+
+func openTableHeader(_ root: TableBuilder, _ path: [String]) -> Result<TableBuilder, TomlError> {
+    let parent = navigateSuperTable(root, path, path.count - 1)?
+    let leaf = path[path.count - 1]
+    if let idx = parent.findIndex(leaf) {
+        let existing = parent.values[idx].node
+        match existing {
+            case let .table(sub) => {
+                match sub.kind {
+                    case .implicitSuper => {
+                        sub.kind = TableKind.explicitHeader
+                        return .ok(sub)
+                    }
+                    case .explicitHeader => {
+                        return .err(.duplicateKey(joinKeyPath(path)))
+                    }
+                    case .dottedKey => {
+                        return .err(.conflictingTable(joinKeyPath(path)))
+                    }
+                    case .inlineTable => {
+                        return .err(.conflictingTable(joinKeyPath(path)))
+                    }
+                    case .arrayElement => {
+                        return .err(.duplicateKey(joinKeyPath(path)))
+                    }
+                    case .root => {
+                        return .err(.duplicateKey(joinKeyPath(path)))
+                    }
+                }
+            }
+            case .arrayOfTables(_) => {
+                return .err(.conflictingTable(joinKeyPath(path)))
+            }
+            case .value(_) => {
+                return .err(.conflictingTable(joinKeyPath(path)))
+            }
+        }
+    }
+    let fresh = newTableBuilder(.explicitHeader)
+    parent.appendEntry(leaf, .table(fresh))
+    return .ok(fresh)
+}
+
+func openArrayOfTables(_ root: TableBuilder, _ path: [String]) -> Result<TableBuilder, TomlError> {
+    let parent = navigateSuperTable(root, path, path.count - 1)?
+    let leaf = path[path.count - 1]
+    if let idx = parent.findIndex(leaf) {
+        let existing = parent.values[idx].node
+        match existing {
+            case let .arrayOfTables(arr) => {
+                let elem = newTableBuilder(.arrayElement)
+                parent.setAt(idx, .arrayOfTables(arr.appending(elem)))
+                return .ok(elem)
+            }
+            case .table(_) => {
+                return .err(.conflictingTable(joinKeyPath(path)))
+            }
+            case .value(_) => {
+                return .err(.conflictingTable(joinKeyPath(path)))
+            }
+        }
+    }
+    let elem = newTableBuilder(.arrayElement)
+    parent.appendEntry(leaf, .arrayOfTables([elem]))
+    return .ok(elem)
+}
+
+func insertDottedValue(
+    _ target: TableBuilder,
+    _ prefix: [String],
+    _ keyPath: [String],
+    _ val: TomlValue
+) -> Result<Void, TomlError> {
+    var cur = target
+    var walked = prefix
+    var i = 0
+    while i < keyPath.count - 1 {
+        let seg = keyPath[i]
+        walked = walked.appending(seg)
+        if let idx = cur.findIndex(seg) {
+            let existing = cur.values[idx].node
+            match existing {
+                case let .table(sub) => {
+                    if isTableClosed(sub.kind) {
+                        return .err(.conflictingTable(joinKeyPath(walked)))
+                    }
+                    let isExplicit = match sub.kind {
+                        case .explicitHeader => true
+                        case _ => false
+                    }
+                    if isExplicit {
+                        return .err(.conflictingTable(joinKeyPath(walked)))
+                    }
+                    cur = sub
+                }
+                case .arrayOfTables(_) => {
+                    return .err(.conflictingTable(joinKeyPath(walked)))
+                }
+                case .value(_) => {
+                    return .err(.conflictingTable(joinKeyPath(walked)))
+                }
+            }
+        } else {
+            let fresh = newTableBuilder(.dottedKey)
+            cur.appendEntry(seg, .table(fresh))
+            cur = fresh
+        }
+        i += 1
+    }
+    let leaf = keyPath[keyPath.count - 1]
+    walked = walked.appending(leaf)
+    if let idx = cur.findIndex(leaf) {
+        let existing = cur.values[idx].node
+        return match existing {
+            case .value(_) => .err(.duplicateKey(joinKeyPath(walked)))
+            case .table(_) => .err(.conflictingTable(joinKeyPath(walked)))
+            case .arrayOfTables(_) => .err(.conflictingTable(joinKeyPath(walked)))
+        }
+    }
+    cur.appendEntry(leaf, .value(val))
+    return .ok(())
+}

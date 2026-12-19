@@ -1,0 +1,52 @@
+// Supply events directly in a test that accepts a `FileWatcher`.
+
+/// Thread-safe (`Mutex<[[WatchEvent]]>`-backed) deterministic `FileWatcher`
+/// for unit-testing hot-reloaders and event-driven pipelines without disk I/O.
+pub class MockWatcher {
+    let batches: Mutex<[[WatchEvent]]>
+    let pollCounter: Atomic<Int>
+}
+
+impl MockWatcher {
+    /// Creates an empty `MockWatcher` with no queued event batches.
+    pub static func empty() -> MockWatcher {
+        let none: [[WatchEvent]] = []
+        return MockWatcher(batches: Mutex(none), pollCounter: Atomic(0))
+    }
+
+    /// Creates a `MockWatcher` pre-populated with FIFO event `batches`.
+    pub static func fromBatches(_ batches: [[WatchEvent]]) -> MockWatcher {
+        MockWatcher(batches: Mutex(batches), pollCounter: Atomic(0))
+    }
+
+    /// Appends a batch of `events` to the tail of the FIFO queue.
+    pub func push(_ events: [WatchEvent]) {
+        _ = self.batches.update { current in current.appending(events) }
+    }
+
+    /// Returns the number of unread batches currently queued.
+    pub func remainingBatches() -> Int {
+        self.batches.read().count
+    }
+
+    /// Returns the total number of times `poll(timeoutMs:)` has been called.
+    pub func polls() -> Int {
+        self.pollCounter.read()
+    }
+}
+
+impl FileWatcher for MockWatcher {
+    func poll(timeoutMs: Int) -> Result<[WatchEvent], fs.FsError> {
+        let _ = timeoutMs
+        _ = self.pollCounter.add(1)
+        let batch: [WatchEvent] = self.batches.withLock { queue in
+            if queue.isEmpty {
+                let emptyEvents: [WatchEvent] = []
+                return (queue, emptyEvents)
+            }
+            let first = queue[0]
+            return (queue.removingFirst(), first)
+        }
+        return .ok(batch)
+    }
+}

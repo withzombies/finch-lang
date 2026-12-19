@@ -1,0 +1,173 @@
+// A sink chooses where a log record goes. Apply filtering or redaction before
+// forwarding records to one or more destinations.
+
+/// Destination for emitted `LogRecord`s; must be `Send` so loggers share safely across tasks.
+pub trait LogSink: Send {
+    /// Deliver one record to this destination. Calls from different tasks may
+    /// overlap.
+    func emit(_ record: LogRecord)
+}
+
+/// Prints formatted log records to standard output using any `LogFormatter`.
+pub struct ConsoleSink<F: LogFormatter> {
+    pub let formatter: F
+}
+
+/// Creates a `ConsoleSink` configured with the compact `TextFormatter`.
+pub func textConsoleSink() -> ConsoleSink<TextFormatter> {
+    ConsoleSink(formatter: TextFormatter.compact())
+}
+
+/// Creates a `ConsoleSink` configured with the compact `JsonLogFormatter`.
+pub func jsonConsoleSink() -> ConsoleSink<JsonLogFormatter> {
+    ConsoleSink(formatter: JsonLogFormatter.compact())
+}
+
+/// Thread-safe in-memory sink backed by `Mutex<[LogRecord]>` for testing and inspection.
+pub class MemorySink {
+    let storage: Mutex<[LogRecord]>
+}
+
+impl MemorySink {
+    /// Creates an empty `MemorySink`.
+    pub static func create() -> MemorySink {
+        let empty: [LogRecord] = []
+        return MemorySink(storage: Mutex(empty))
+    }
+
+    /// Returns a point-in-time snapshot of all recorded `LogRecord`s in arrival order.
+    pub func records() -> [LogRecord] {
+        self.storage.read()
+    }
+
+    /// Returns the number of captured records.
+    pub func count() -> Int {
+        self.storage.read().count
+    }
+
+    /// Removes all captured records from the sink.
+    pub func clear() {
+        let empty: [LogRecord] = []
+        _ = self.storage.update { _ in empty }
+    }
+
+    /// Returns `true` if any captured record message contains `needle`.
+    pub func containsMessage(_ needle: String) -> Bool {
+        let snap = self.storage.read()
+        for rec in snap {
+            if rec.message.contains(needle) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Formats all currently stored records using `formatter`.
+    pub func formatAll<F: LogFormatter>(using formatter: F) -> [String] {
+        let snap = self.storage.read()
+        var out: [String] = []
+        for rec in snap {
+            out = out.appending(formatter.format(rec))
+        }
+        return out
+    }
+}
+
+/// Composable sink decorator that forwards only records at or above `minLevel`.
+pub struct LevelFilterSink<S: LogSink> {
+    pub let inner: S
+    pub let minLevel: Level
+}
+
+/// Composable sink that tees every record to two independent sinks simultaneously.
+pub struct FanoutSink<A: LogSink, B: LogSink> {
+    pub let first: A
+    pub let second: B
+}
+
+/// Default list of sensitive attribute keys scrubbed by `RedactingSink`.
+pub func defaultSensitiveKeys() -> [String] {
+    ["password", "token", "authorization", "secret", "api_key", "cookie"]
+}
+
+/// Composable sink decorator that replaces values of sensitive attribute keys with `"[REDACTED]"`.
+pub struct RedactingSink<S: LogSink> {
+    pub let inner: S
+    pub let sensitiveKeys: [String]
+    pub let replacement: String
+}
+
+/// Creates a `RedactingSink` with the default sensitive key list and `"[REDACTED]"` placeholder.
+pub func makeRedactingSink<S: LogSink>(_ inner: S) -> RedactingSink<S> {
+    RedactingSink(inner: inner, sensitiveKeys: defaultSensitiveKeys(), replacement: "[REDACTED]")
+}
+
+/// Creates a `RedactingSink` with custom sensitive keys (matched case-insensitively).
+pub func makeRedactingSink<S: LogSink>(_ inner: S, keys: [String]) -> RedactingSink<S> {
+    var lowered: [String] = []
+    for k in keys {
+        lowered = lowered.appending(k.lowercased())
+    }
+    return RedactingSink(inner: inner, sensitiveKeys: lowered, replacement: "[REDACTED]")
+}
+
+impl<F: LogFormatter> LogSink for ConsoleSink<F> {
+    func emit(_ record: LogRecord) {
+        print(self.formatter.format(record))
+    }
+}
+
+impl LogSink for MemorySink {
+    func emit(_ record: LogRecord) {
+        _ = self.storage.update { items in items.appending(record) }
+    }
+}
+
+impl<S: LogSink> LogSink for LevelFilterSink<S> {
+    func emit(_ record: LogRecord) {
+        if record.level.rank() >= self.minLevel.rank() {
+            self.inner.emit(record)
+        }
+    }
+}
+
+impl<A: LogSink, B: LogSink> LogSink for FanoutSink<A, B> {
+    func emit(_ record: LogRecord) {
+        self.first.emit(record)
+        self.second.emit(record)
+    }
+}
+
+impl<S: LogSink> LogSink for RedactingSink<S> {
+    func emit(_ record: LogRecord) {
+        var scrubbed: [Attr] = []
+        for attr in record.attrs {
+            if isSensitiveKey(attr.key, sensitiveKeys: self.sensitiveKeys) {
+                scrubbed = scrubbed.appending(Attr(key: attr.key, value: .text(self.replacement)))
+            } else {
+                scrubbed = scrubbed.appending(attr)
+            }
+        }
+        let cleanRecord = LogRecord(
+            level: record.level,
+            target: record.target,
+            message: record.message,
+            attrs: scrubbed,
+            sequence: record.sequence,
+            elapsedMicros: record.elapsedMicros
+        )
+        self.inner.emit(cleanRecord)
+    }
+}
+
+// Private helpers
+
+func isSensitiveKey(_ key: String, sensitiveKeys: [String]) -> Bool {
+    let lower = key.lowercased()
+    for s in sensitiveKeys {
+        if lower == s.lowercased() {
+            return true
+        }
+    }
+    return false
+}

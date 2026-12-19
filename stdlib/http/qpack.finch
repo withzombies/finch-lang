@@ -1,0 +1,224 @@
+// Encode and decode header blocks with the QPACK static table. A reference that needs
+// a dynamic table returns an error.
+
+/// Encodes header fields into a QPACK field section using the static table only (RIC=0, Base=0).
+pub func qpackEncode(_ fields: [HeaderField]) -> [UInt8] {
+    var out: [UInt8] = [UInt8(0), UInt8(0)]
+    for field in fields {
+        let name = field.name.lowercased()
+        let value = field.value
+        let (idx, exact) = qpStaticFind(name, value)
+        if exact {
+            // Indexed Field Line (static): 1 1 Index(6+)
+            out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 6, flags: 192))
+        } else if idx >= 0 {
+            // Literal Field Line with Name Reference (static, N=0): 0 1 0 1 NameIdx(4+)
+            out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 4, flags: 80))
+            out = out.appending(contentsOf: hpEncodeString(value))
+        } else {
+            // Literal Field Line with Literal Name (N=0, H=0): 0 0 1 0 0 NameLen(3+)
+            let nameBytes = name.utf8.toArray()
+            out = out.appending(contentsOf: hpackEncodeInt(nameBytes.count, prefixBits: 3, flags: 32))
+            out = out.appending(contentsOf: nameBytes)
+            out = out.appending(contentsOf: hpEncodeString(value))
+        }
+    }
+    return out
+}
+
+/// Decodes a QPACK field section that uses static table references and literals (RIC=0).
+pub func qpackDecode(_ block: [UInt8]) -> Result<[HeaderField], HttpError> {
+    if block.count < 2 {
+        return .err(.protocolError("truncated QPACK field section prefix"))
+    }
+    let (ric, p1) = hpackDecodeInt(block, offset: 0, prefixBits: 8)?
+    if ric != 0 {
+        return .err(.protocolError("QPACK non-zero Required Insert Count is not supported"))
+    }
+    if p1 >= block.count {
+        return .err(.protocolError("truncated QPACK Delta Base"))
+    }
+    let signBit = (Int(block[p1]) & 128) != 0
+    let (deltaBase, startPos) = hpackDecodeInt(block, offset: p1, prefixBits: 7)?
+    if signBit || deltaBase != 0 {
+        return .err(.protocolError("QPACK non-zero Base is not supported"))
+    }
+    var out: [HeaderField] = []
+    var pos = startPos
+    while pos < block.count {
+        let b = Int(block[pos])
+        if (b & 128) != 0 {
+            // Indexed Field Line: 1 T Index(6+)
+            if (b & 64) == 0 {
+                return .err(.protocolError("QPACK dynamic table references are not supported"))
+            }
+            let (idx, nextPos) = hpackDecodeInt(block, offset: pos, prefixBits: 6)?
+            guard let entry = qpStaticEntry(idx) else {
+                return .err(.protocolError("QPACK static index out of bounds"))
+            }
+            out = out.appending(entry)
+            pos = nextPos
+        } else if (b & 192) == 64 {
+            // Literal Field Line with Name Reference: 0 1 N T NameIdx(4+)
+            if (b & 16) == 0 {
+                return .err(.protocolError("QPACK dynamic table name references are not supported"))
+            }
+            let (idx, p2) = hpackDecodeInt(block, offset: pos, prefixBits: 4)?
+            guard let entry = qpStaticEntry(idx) else {
+                return .err(.protocolError("QPACK static name index out of bounds"))
+            }
+            let (value, p3) = hpDecodeString(block, offset: p2)?
+            out = out.appending(HeaderField(name: entry.name, value: value))
+            pos = p3
+        } else if (b & 224) == 32 {
+            // Literal Field Line with Literal Name: 0 0 1 N H NameLen(3+)
+            let isHuffman = (b & 8) != 0
+            let (nameLen, p2) = hpackDecodeInt(block, offset: pos, prefixBits: 3)?
+            if nameLen < 0 || nameLen > block.count - p2 {
+                return .err(.protocolError("truncated QPACK literal name"))
+            }
+            let rawName = block.slice(p2..<(p2 + nameLen))
+            let nameBytes = if isHuffman {
+                hpDecodeHuffman(rawName)?
+            } else {
+                rawName
+            }
+            let name = hpBytesToString(nameBytes)?
+            let (value, p3) = hpDecodeString(block, offset: p2 + nameLen)?
+            out = out.appending(HeaderField(name: name, value: value))
+            pos = p3
+        } else if (b & 240) == 16 {
+            return .err(.protocolError("QPACK post-base indexed references are not supported"))
+        } else {
+            return .err(.protocolError("QPACK post-base literal name references are not supported"))
+        }
+    }
+    return .ok(out)
+}
+
+// Private helpers
+
+/// RFC 9204 Appendix A 99-entry QPACK static table (0-indexed `0...98`).
+func qpStaticEntry(_ index: Int) -> HeaderField? {
+    return match index {
+        case 0 => .some(HeaderField(name: ":authority", value: ""))
+        case 1 => .some(HeaderField(name: ":path", value: "/"))
+        case 2 => .some(HeaderField(name: "age", value: "0"))
+        case 3 => .some(HeaderField(name: "content-disposition", value: ""))
+        case 4 => .some(HeaderField(name: "content-length", value: "0"))
+        case 5 => .some(HeaderField(name: "cookie", value: ""))
+        case 6 => .some(HeaderField(name: "date", value: ""))
+        case 7 => .some(HeaderField(name: "etag", value: ""))
+        case 8 => .some(HeaderField(name: "if-modified-since", value: ""))
+        case 9 => .some(HeaderField(name: "if-none-match", value: ""))
+        case 10 => .some(HeaderField(name: "last-modified", value: ""))
+        case 11 => .some(HeaderField(name: "link", value: ""))
+        case 12 => .some(HeaderField(name: "location", value: ""))
+        case 13 => .some(HeaderField(name: "referer", value: ""))
+        case 14 => .some(HeaderField(name: "set-cookie", value: ""))
+        case 15 => .some(HeaderField(name: ":method", value: "CONNECT"))
+        case 16 => .some(HeaderField(name: ":method", value: "DELETE"))
+        case 17 => .some(HeaderField(name: ":method", value: "GET"))
+        case 18 => .some(HeaderField(name: ":method", value: "HEAD"))
+        case 19 => .some(HeaderField(name: ":method", value: "OPTIONS"))
+        case 20 => .some(HeaderField(name: ":method", value: "POST"))
+        case 21 => .some(HeaderField(name: ":method", value: "PUT"))
+        case 22 => .some(HeaderField(name: ":scheme", value: "http"))
+        case 23 => .some(HeaderField(name: ":scheme", value: "https"))
+        case 24 => .some(HeaderField(name: ":status", value: "103"))
+        case 25 => .some(HeaderField(name: ":status", value: "200"))
+        case 26 => .some(HeaderField(name: ":status", value: "304"))
+        case 27 => .some(HeaderField(name: ":status", value: "404"))
+        case 28 => .some(HeaderField(name: ":status", value: "503"))
+        case 29 => .some(HeaderField(name: "accept", value: "*/*"))
+        case 30 => .some(HeaderField(name: "accept", value: "application/dns-message"))
+        case 31 => .some(HeaderField(name: "accept-encoding", value: "gzip, deflate, br"))
+        case 32 => .some(HeaderField(name: "accept-ranges", value: "bytes"))
+        case 33 => .some(HeaderField(name: "access-control-allow-headers", value: "cache-control"))
+        case 34 => .some(HeaderField(name: "access-control-allow-headers", value: "content-type"))
+        case 35 => .some(HeaderField(name: "access-control-allow-origin", value: "*"))
+        case 36 => .some(HeaderField(name: "cache-control", value: "max-age=0"))
+        case 37 => .some(HeaderField(name: "cache-control", value: "max-age=2592000"))
+        case 38 => .some(HeaderField(name: "cache-control", value: "max-age=604800"))
+        case 39 => .some(HeaderField(name: "cache-control", value: "no-cache"))
+        case 40 => .some(HeaderField(name: "cache-control", value: "no-store"))
+        case 41 => .some(HeaderField(name: "cache-control", value: "public, max-age=31536000"))
+        case 42 => .some(HeaderField(name: "content-encoding", value: "br"))
+        case 43 => .some(HeaderField(name: "content-encoding", value: "gzip"))
+        case 44 => .some(HeaderField(name: "content-type", value: "application/dns-message"))
+        case 45 => .some(HeaderField(name: "content-type", value: "application/javascript"))
+        case 46 => .some(HeaderField(name: "content-type", value: "application/json"))
+        case 47 => .some(HeaderField(name: "content-type", value: "application/x-www-form-urlencoded"))
+        case 48 => .some(HeaderField(name: "content-type", value: "image/gif"))
+        case 49 => .some(HeaderField(name: "content-type", value: "image/jpeg"))
+        case 50 => .some(HeaderField(name: "content-type", value: "image/png"))
+        case 51 => .some(HeaderField(name: "content-type", value: "text/css"))
+        case 52 => .some(HeaderField(name: "content-type", value: "text/html; charset=utf-8"))
+        case 53 => .some(HeaderField(name: "content-type", value: "text/plain"))
+        case 54 => .some(HeaderField(name: "content-type", value: "text/plain;charset=utf-8"))
+        case 55 => .some(HeaderField(name: "range", value: "bytes=0-"))
+        case 56 => .some(HeaderField(name: "strict-transport-security", value: "max-age=31536000"))
+        case 57 => .some(HeaderField(name: "strict-transport-security", value: "max-age=31536000; includesubdomains"))
+        case 58 => .some(HeaderField(name: "strict-transport-security", value: "max-age=31536000; includesubdomains; preload"))
+        case 59 => .some(HeaderField(name: "vary", value: "accept-encoding"))
+        case 60 => .some(HeaderField(name: "vary", value: "origin"))
+        case 61 => .some(HeaderField(name: "x-content-type-options", value: "nosniff"))
+        case 62 => .some(HeaderField(name: "x-xss-protection", value: "1; mode=block"))
+        case 63 => .some(HeaderField(name: ":status", value: "100"))
+        case 64 => .some(HeaderField(name: ":status", value: "204"))
+        case 65 => .some(HeaderField(name: ":status", value: "206"))
+        case 66 => .some(HeaderField(name: ":status", value: "302"))
+        case 67 => .some(HeaderField(name: ":status", value: "400"))
+        case 68 => .some(HeaderField(name: ":status", value: "403"))
+        case 69 => .some(HeaderField(name: ":status", value: "421"))
+        case 70 => .some(HeaderField(name: ":status", value: "425"))
+        case 71 => .some(HeaderField(name: ":status", value: "500"))
+        case 72 => .some(HeaderField(name: "accept-language", value: ""))
+        case 73 => .some(HeaderField(name: "access-control-allow-credentials", value: "FALSE"))
+        case 74 => .some(HeaderField(name: "access-control-allow-credentials", value: "TRUE"))
+        case 75 => .some(HeaderField(name: "access-control-allow-headers", value: "*"))
+        case 76 => .some(HeaderField(name: "access-control-allow-methods", value: "get"))
+        case 77 => .some(HeaderField(name: "access-control-allow-methods", value: "get, post, options"))
+        case 78 => .some(HeaderField(name: "access-control-allow-methods", value: "options"))
+        case 79 => .some(HeaderField(name: "access-control-expose-headers", value: "content-length"))
+        case 80 => .some(HeaderField(name: "access-control-request-headers", value: "content-type"))
+        case 81 => .some(HeaderField(name: "access-control-request-method", value: "get"))
+        case 82 => .some(HeaderField(name: "access-control-request-method", value: "post"))
+        case 83 => .some(HeaderField(name: "alt-svc", value: "clear"))
+        case 84 => .some(HeaderField(name: "authorization", value: ""))
+        case 85 => .some(HeaderField(name: "content-security-policy", value: "script-src 'none'; object-src 'none'; base-uri 'none'"))
+        case 86 => .some(HeaderField(name: "early-data", value: "1"))
+        case 87 => .some(HeaderField(name: "expect-ct", value: ""))
+        case 88 => .some(HeaderField(name: "forwarded", value: ""))
+        case 89 => .some(HeaderField(name: "if-range", value: ""))
+        case 90 => .some(HeaderField(name: "origin", value: ""))
+        case 91 => .some(HeaderField(name: "purpose", value: "prefetch"))
+        case 92 => .some(HeaderField(name: "server", value: ""))
+        case 93 => .some(HeaderField(name: "timing-allow-origin", value: "*"))
+        case 94 => .some(HeaderField(name: "upgrade-insecure-requests", value: "1"))
+        case 95 => .some(HeaderField(name: "user-agent", value: ""))
+        case 96 => .some(HeaderField(name: "x-forwarded-for", value: ""))
+        case 97 => .some(HeaderField(name: "x-frame-options", value: "deny"))
+        case 98 => .some(HeaderField(name: "x-frame-options", value: "sameorigin"))
+        case _ => nil
+    }
+}
+
+func qpStaticFind(_ name: String, _ value: String) -> (Int, Bool) {
+    var nameIdx = -1
+    var i = 0
+    while i < 99 {
+        if let entry = qpStaticEntry(i) {
+            if entry.name == name {
+                if nameIdx < 0 {
+                    nameIdx = i
+                }
+                if entry.value == value {
+                    return (i, true)
+                }
+            }
+        }
+        i += 1
+    }
+    return (nameIdx, false)
+}

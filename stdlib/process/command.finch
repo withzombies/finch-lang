@@ -1,0 +1,325 @@
+// Build a command one argument at a time. Each change returns a new value, so a
+// common command can be reused with different arguments or environments.
+
+/// Key-value environment override entry stored in `Command`.
+pub struct EnvEntry: Equatable, Debug {
+    /// Environment variable name.
+    pub let key: String
+    /// Environment variable value.
+    pub let value: String
+}
+
+/// Immutable, `Send` process invocation specification.
+///
+/// Direct `Command.new(program)` invocations pass arguments directly to the OS
+/// `argv` vector with **zero shell evaluation**, eliminating command injection.
+/// Use `Command.shell(...)` or `Command.shellWith(_:shell:)` when shell
+/// interpretation is explicitly desired.
+pub struct Command: Equatable, Debug {
+    let program: String
+    let argList: [String]
+    let workingDir: String?
+    let clearEnvironment: Bool
+    let envOverrides: [EnvEntry]
+    let envRemovals: [String]
+    // -1 = default, 0 = null, 1 = inherit, 2 = finite input, 3 = interactive
+    let stdinMode: Int
+    let stdinPayload: [UInt8]
+    // -1 = default, 0 = piped, 1 = null, 2 = inherit
+    let stdoutMode: Int
+    // 0 = piped, 1 = null, 2 = inherit, 3 = mergeToStdout
+    let stderrMode: Int
+    let timeoutMillis: Int
+}
+
+impl Command {
+    /// Creates a new direct-`argv` command for `program` (piped stdout/stderr, null stdin).
+    pub static func new(_ program: String) -> Command {
+        Command(
+            program: program,
+            argList: [],
+            workingDir: nil,
+            clearEnvironment: false,
+            envOverrides: [],
+            envRemovals: [],
+            stdinMode: -1,
+            stdinPayload: [],
+            stdoutMode: -1,
+            stderrMode: 0,
+            timeoutMillis: 0
+        )
+    }
+
+    /// Split one command into literal words. No shell fallback.
+    pub static func parse(_ line: String) -> Result<Command, ProcessError> {
+        let words = shlex.split(line).mapError { e in ProcessError.commandLine(e) }?
+        if words.isEmpty || words[0].isEmpty {
+            let raw = line.utf8.toArray()
+            var at = 0
+            while at < raw.count && (raw[at] == UInt8(32) || raw[at] == UInt8(9)) { at += 1 }
+            return .err(.commandLine(shlex.SplitError(offset: at, reason: .missingProgram)))
+        }
+        return .ok(Command.new(words[0]).args(words.slice(1..<words.count)))
+    }
+
+    /// Creates a command running `script` under the host default shell
+    /// (`/bin/sh -c` on macOS/Linux, `cmd.exe /d /s /c` on Windows).
+    pub static func shell(_ script: String) -> Command {
+        Command.shellWith(script, shell: .systemDefault)
+    }
+
+    /// Creates a command running `script` under the explicitly chosen `shell`.
+    pub static func shellWith(_ script: String, shell: Shell) -> Command {
+        let pair = resolveShellInvocation(script, shell: shell, host: platform())
+        return Command.new(pair.0).args(pair.1)
+    }
+
+    /// Returns the executable name or path.
+    pub func programName() -> String {
+        self.program
+    }
+
+    /// Returns the configured argument list.
+    pub func arguments() -> [String] {
+        self.argList
+    }
+
+    /// Returns the configured working directory, or `nil` to inherit the parent's.
+    pub func cwdPath() -> String? {
+        self.workingDir
+    }
+
+    /// Appends a single argument without shell interpretation.
+    pub func arg(_ value: String) -> Command {
+        self.copy(argList: self.argList.appending(value))
+    }
+
+    /// Appends multiple arguments without shell interpretation.
+    pub func args(_ values: [String]) -> Command {
+        self.copy(argList: self.argList.appending(contentsOf: values))
+    }
+
+    /// Sets the working directory for the child process.
+    pub func cwd(_ dir: String) -> Command {
+        self.copy(workingDir: .some(dir))
+    }
+
+    /// Each change supersedes every earlier setting for this key.
+    pub func env(_ key: String, _ value: String) -> Command {
+        let kept = self.envOverrides.filter { entry in entry.key != key }
+        return self.copy(
+            envOverrides: kept.appending(EnvEntry(key: key, value: value)),
+            envRemovals: self.envRemovals.filter { name in name != key }
+        )
+    }
+
+    /// Apply all overrides and return a new command. Unmentioned keys keep their
+    /// previous settings.
+    pub func envs(_ entries: [String: String]) -> Command {
+        var next = self
+        for k in entries.keys() {
+            next = next.env(k, entries.get(k, default: ""))
+        }
+        return next
+    }
+
+    /// Remove a key from the child environment, including an inherited value. A later
+    /// `env` call can set it again.
+    pub func envRemove(_ key: String) -> Command {
+        if self.envRemovals.contains(key) { return self }
+        return self.copy(
+            envOverrides: self.envOverrides.filter { entry in entry.key != key },
+            envRemovals: self.envRemovals.appending(key)
+        )
+    }
+
+    /// Starts the child with an empty hermetic environment (only subsequent `.env(...)` entries are visible).
+    pub func clearEnv() -> Command {
+        self.copy(clearEnvironment: true, envOverrides: [], envRemovals: [])
+    }
+
+    /// Connects child stdin to `/dev/null` / `NUL`.
+    pub func stdinNull() -> Command {
+        self.copy(stdinMode: 0, stdinPayload: [])
+    }
+
+    /// Request a writable pipe for spawn or withChild.
+    pub func stdinPiped() -> Command {
+        self.copy(stdinMode: 3, stdinPayload: [])
+    }
+
+    /// Inherits the parent's stdin descriptor.
+    pub func stdinInherit() -> Command {
+        self.copy(stdinMode: 1, stdinPayload: [])
+    }
+
+    /// Feeds UTF-8 `text` to the child's piped stdin.
+    pub func stdinText(_ text: String) -> Command {
+        self.copy(stdinMode: 2, stdinPayload: text.utf8.toArray())
+    }
+
+    /// Feeds raw `data` bytes to the child's piped stdin.
+    pub func stdinBytes(_ data: [UInt8]) -> Command {
+        self.copy(stdinMode: 2, stdinPayload: data)
+    }
+
+    /// Captures child stdout via pipe (default).
+    pub func stdoutPiped() -> Command {
+        self.copy(stdoutMode: 0)
+    }
+
+    /// Redirects child stdout to `/dev/null` / `NUL`.
+    pub func stdoutNull() -> Command {
+        self.copy(stdoutMode: 1)
+    }
+
+    /// Inherits parent stdout directly.
+    pub func stdoutInherit() -> Command {
+        self.copy(stdoutMode: 2)
+    }
+
+    /// Captures child stderr via pipe (default).
+    pub func stderrPiped() -> Command {
+        self.copy(stderrMode: 0)
+    }
+
+    /// Redirects child stderr to `/dev/null` / `NUL`.
+    pub func stderrNull() -> Command {
+        self.copy(stderrMode: 1)
+    }
+
+    /// Inherits parent stderr directly.
+    pub func stderrInherit() -> Command {
+        self.copy(stderrMode: 2)
+    }
+
+    /// Merges child stderr into captured stdout (`2>&1`-equivalent across all platforms).
+    pub func mergeStderrToStdout() -> Command {
+        self.copy(stdoutMode: 0, stderrMode: 3)
+    }
+
+    /// Sets an execution deadline in milliseconds; exceeding it kills the child and returns `.err(.timedOut(ms))`.
+    pub func timeoutMs(_ ms: Int) -> Command {
+        self.copy(timeoutMillis: ms)
+    }
+}
+
+// Private helpers
+
+// All variable-size fields are counted in bytes in the v1 job format.
+// Validate before building an argument array or narrowing the count to UInt32.
+func fitsProcessField(_ count: Int) -> Bool {
+    count >= 0 && count <= 4294967295
+}
+
+func validKey(_ key: String) -> Bool {
+    !key.isEmpty && !key.contains("=") && !key.contains("\u{0}")
+}
+
+/// Check the entire job before we start stage zero or consume a mock reply.
+func validateStages(_ stages: [Command], interactive: Bool = false) -> Result<Void, ProcessError> {
+    if stages.isEmpty || stages.count > 64 { return .err(.invalidInput("expected 1 to 64 commands")) }
+    var i = 0
+    for cmd in stages {
+        if !fitsProcessField(cmd.program.utf8.count) {
+            return .err(.invalidInput("program exceeds the 32-bit wire length"))
+        }
+        if cmd.program.isEmpty || cmd.program.contains("\u{0}") {
+            return .err(.invalidInput("expected a nonempty program without NUL"))
+        }
+        if cmd.timeoutMillis < 0 { return .err(.invalidInput("negative command timeout")) }
+        if cmd.argList.count > 4096 || cmd.envOverrides.count > 4096 || cmd.envRemovals.count > 4096 {
+            return .err(.invalidInput("too many arguments or environment entries"))
+        }
+        if i > 0 && cmd.stdinMode != -1 {
+            return .err(.invalidInput("only the first command can select stdin"))
+        }
+        if cmd.stdinMode == 3 && !interactive {
+            return .err(.invalidInput("writable stdin requires withChild or spawn"))
+        }
+        if i + 1 < stages.count && cmd.stdoutMode != -1 {
+            return .err(.invalidInput("intermediate stdout must feed the next command"))
+        }
+        if cmd.stderrMode == 3 && (cmd.stdoutMode != 0 || i + 1 < stages.count) {
+            return .err(.invalidInput("merge requires captured final stdout"))
+        }
+        if !fitsProcessField(cmd.stdinPayload.count) {
+            return .err(.invalidInput("stdin payload exceeds the 32-bit wire length"))
+        }
+        if let dir = cmd.workingDir {
+            if !fitsProcessField(dir.utf8.count) || dir.isEmpty || dir.contains("\u{0}") {
+                return .err(.invalidInput("invalid working directory"))
+            }
+        }
+        for value in cmd.argList {
+            if !fitsProcessField(value.utf8.count) {
+                return .err(.invalidInput("argument exceeds the 32-bit wire length"))
+            }
+            if value.contains("\u{0}") { return .err(.invalidInput("argument contains NUL")) }
+        }
+        for entry in cmd.envOverrides {
+            if !fitsProcessField(entry.key.utf8.count) || !fitsProcessField(entry.value.utf8.count) {
+                return .err(.invalidInput("environment entry exceeds the 32-bit wire length"))
+            }
+            if !validKey(entry.key) || entry.value.contains("\u{0}") {
+                return .err(.invalidInput("invalid environment entry"))
+            }
+        }
+        for name in cmd.envRemovals {
+            if !fitsProcessField(name.utf8.count) || !validKey(name) {
+                return .err(.invalidInput("invalid environment key"))
+            }
+        }
+        i += 1
+    }
+    return .ok(())
+}
+
+func encodePipelineSpecWire(
+    _ stages: [Command], interactive: Bool, timeoutMs: Int, maxOutputBytes: Int
+) -> Result<[UInt8], ProcessError> {
+    if timeoutMs < 0 || maxOutputBytes < 0 { return .err(.invalidInput("negative time or output limit")) }
+    validateStages(stages, interactive: interactive)?
+    let first = stages[0]
+    let last = stages[stages.count - 1]
+    var deadline = timeoutMs
+    for stage in stages {
+        if stage.timeoutMillis > 0 && (deadline == 0 || stage.timeoutMillis < deadline) {
+            deadline = stage.timeoutMillis
+        }
+    }
+    let defaultInput = if interactive { 3 } else { 0 }
+    let w = bytes.ByteWriter.empty()
+    w.writeU8(UInt8(1))
+    w.writeU32BE(UInt32(stages.count))
+    w.writeI64BE(Int64(deadline))
+    w.writeI64BE(Int64(maxOutputBytes))
+    w.writeU8(UInt8(if first.stdinMode < 0 { defaultInput } else { first.stdinMode }))
+    w.writeLengthPrefixedU32BE(first.stdinPayload)
+    w.writeU8(UInt8(if last.stdoutMode < 0 { 0 } else { last.stdoutMode }))
+    for stage in stages {
+        w.writeU8(UInt8(stage.stderrMode))
+        w.writeLengthPrefixedU32BE(stage.program.utf8.toArray())
+        w.writeU32BE(UInt32(stage.argList.count))
+        for a in stage.argList {
+            w.writeLengthPrefixedU32BE(a.utf8.toArray())
+        }
+        if let dir = stage.workingDir {
+            w.writeU8(UInt8(1))
+            w.writeLengthPrefixedU32BE(dir.utf8.toArray())
+        } else {
+            w.writeU8(UInt8(0))
+        }
+        w.writeU8(if stage.clearEnvironment { UInt8(1) } else { UInt8(0) })
+        w.writeU32BE(UInt32(stage.envOverrides.count))
+        for entry in stage.envOverrides {
+            w.writeLengthPrefixedU32BE(entry.key.utf8.toArray())
+            w.writeLengthPrefixedU32BE(entry.value.utf8.toArray())
+        }
+        w.writeU32BE(UInt32(stage.envRemovals.count))
+        for remKey in stage.envRemovals {
+            w.writeLengthPrefixedU32BE(remKey.utf8.toArray())
+        }
+    }
+    return .ok(w.toBytes())
+}

@@ -1,0 +1,353 @@
+// A tag names a value's class and number. An object identifier names a sequence of
+// integer arcs. Both are used by the value codec.
+
+/// ASN.1 identifier octet tag class (bits 7..6).
+pub enum TagClass: Equatable, Hashable, Debug {
+    /// Class `00` (Universal, X.680 built-in types).
+    case universal
+    /// Class `01` (Application-specific).
+    case application
+    /// Class `10` (Context-specific `[n]`).
+    case contextSpecific
+    /// Class `11` (Private).
+    case privateClass
+}
+
+/// Universal tag number for a Boolean value.
+pub let TAG_BOOLEAN: Int = 1
+
+/// Universal tag number for a signed integer.
+pub let TAG_INTEGER: Int = 2
+
+/// Universal tag number for a bit string, which may end partway through a byte.
+pub let TAG_BIT_STRING: Int = 3
+
+/// Universal tag number for a sequence of raw bytes.
+pub let TAG_OCTET_STRING: Int = 4
+
+/// Universal tag number for a NULL value with empty contents.
+pub let TAG_NULL: Int = 5
+
+/// Universal tag number for an object identifier.
+pub let TAG_OBJECT_IDENTIFIER: Int = 6
+
+/// Universal tag number for UTF-8 text.
+pub let TAG_UTF8_STRING: Int = 12
+
+/// Universal tag number for an ordered sequence of values.
+pub let TAG_SEQUENCE: Int = 16
+
+/// Universal tag number for a set of values.
+pub let TAG_SET: Int = 17
+
+/// Universal tag number for text in the PrintableString character set.
+pub let TAG_PRINTABLE_STRING: Int = 19
+
+/// Universal tag number for seven-bit IA5 text.
+pub let TAG_IA5_STRING: Int = 22
+
+/// Universal tag number for UTCTime with a two-digit year.
+pub let TAG_UTC_TIME: Int = 23
+
+/// Universal tag number for GeneralizedTime with a four-digit year.
+pub let TAG_GENERALIZED_TIME: Int = 24
+
+/// Parsed ASN.1 identifier tag (supports both low-tag `0..=30` and high-tag base-128).
+pub struct Asn1Tag: Equatable, Hashable, Debug {
+    /// Namespace in which the tag number is interpreted.
+    pub let tagClass: TagClass
+    /// Set when the contents are themselves encoded values.
+    pub let constructed: Bool
+    /// The identifier within the tag class, without the class or construction bits.
+    pub let number: Int
+}
+
+impl Asn1Tag {
+    /// Construct a universal tag. Primitive encoding is the default.
+    pub static func universal(_ number: Int, constructed: Bool = false) -> Asn1Tag {
+        Asn1Tag(tagClass: .universal, constructed: constructed, number: number)
+    }
+
+    /// Construct a context-specific tag. The default marks a constructed value.
+    pub static func context(_ number: Int, constructed: Bool = true) -> Asn1Tag {
+        Asn1Tag(tagClass: .contextSpecific, constructed: constructed, number: number)
+    }
+
+    /// Tag for a BOOLEAN value.
+    pub static func boolean() -> Asn1Tag {
+        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_BOOLEAN)
+    }
+
+    /// Tag for a signed INTEGER value.
+    pub static func integer() -> Asn1Tag {
+        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_INTEGER)
+    }
+
+    /// Tag for a BIT STRING, which may end with unused bits.
+    pub static func bitString() -> Asn1Tag {
+        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_BIT_STRING)
+    }
+
+    /// Tag for an OCTET STRING of arbitrary bytes.
+    pub static func octetString() -> Asn1Tag {
+        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_OCTET_STRING)
+    }
+
+    /// Tag for a NULL value with no payload.
+    pub static func nullTag() -> Asn1Tag {
+        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_NULL)
+    }
+
+    /// Tag for an OBJECT IDENTIFIER.
+    pub static func oid() -> Asn1Tag {
+        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_OBJECT_IDENTIFIER)
+    }
+
+    /// Tag for a UTF8String value.
+    pub static func utf8String() -> Asn1Tag {
+        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_UTF8_STRING)
+    }
+
+    /// Constructed tag for an ordered SEQUENCE.
+    pub static func sequence() -> Asn1Tag {
+        Asn1Tag(tagClass: .universal, constructed: true, number: TAG_SEQUENCE)
+    }
+
+    /// Constructed tag for a SET.
+    pub static func set() -> Asn1Tag {
+        Asn1Tag(tagClass: .universal, constructed: true, number: TAG_SET)
+    }
+
+    /// Tag for the restricted PrintableString alphabet.
+    pub static func printableString() -> Asn1Tag {
+        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_PRINTABLE_STRING)
+    }
+
+    /// Tag for an IA5String of seven-bit characters.
+    pub static func ia5String() -> Asn1Tag {
+        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_IA5_STRING)
+    }
+
+    /// Tag for a UTCTime value with a two-digit year.
+    pub static func utcTime() -> Asn1Tag {
+        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_UTC_TIME)
+    }
+
+    /// Tag for a GeneralizedTime value with a four-digit year.
+    pub static func generalizedTime() -> Asn1Tag {
+        Asn1Tag(tagClass: .universal, constructed: false, number: TAG_GENERALIZED_TIME)
+    }
+}
+
+/// ASN.1 `OBJECT IDENTIFIER` represented as validated non-negative integer arcs.
+pub struct ObjectIdentifier: Equatable, Hashable, Debug {
+    /// Numeric components in dotted order, including the first two arcs encoded
+    /// together on the wire.
+    pub let arcs: [Int]
+}
+
+impl ObjectIdentifier {
+    /// Parses a dotted-decimal OID string such as `"1.2.840.113549.1.1.11"`.
+    pub static func parse(_ dotted: String) -> Result<ObjectIdentifier, Asn1Error> {
+        if dotted.isEmpty {
+            return .err(.invalidOid("empty OID"))
+        }
+        let segments = dotted.split(separator: ".")
+        if segments.count < 2 {
+            return .err(.invalidOid("OID requires at least 2 arcs: " + dotted))
+        }
+        var arcs: [Int] = []
+        for seg in segments {
+            let bytes = seg.utf8.toArray()
+            if bytes.isEmpty {
+                return .err(.invalidOid("empty arc in OID: " + dotted))
+            }
+            if bytes.count > 1 && Int(bytes[0]) == 48 {
+                return .err(.invalidOid("leading zero in OID arc: " + seg))
+            }
+            var acc = 0
+            for b in bytes {
+                let c = Int(b)
+                if c < 48 || c > 57 {
+                    return .err(.invalidOid("non-digit in OID arc: " + seg))
+                }
+                guard let shifted = acc.checkedMultiply(10) else {
+                    return .err(.invalidOid("OID arc overflow: " + seg))
+                }
+                guard let next = shifted.checkedAdd(c - 48) else {
+                    return .err(.invalidOid("OID arc overflow: " + seg))
+                }
+                acc = next
+            }
+            arcs = arcs.appending(acc)
+        }
+        let first = arcs[0]
+        let second = arcs[1]
+        if first < 0 || first > 2 {
+            return .err(.invalidOid("first OID arc must be 0, 1, or 2"))
+        }
+        if first < 2 && second >= 40 {
+            return .err(.invalidOid("second OID arc must be < 40 when first arc is 0 or 1"))
+        }
+        return .ok(ObjectIdentifier(arcs: arcs))
+    }
+
+    /// Formats the OID in canonical dotted-decimal notation (e.g. `"1.3.101.112"`).
+    pub func toString() -> String {
+        var parts: [String] = []
+        for arc in self.arcs {
+            parts = parts.appending("\(arc)")
+        }
+        return parts.join(".")
+    }
+
+    /// Encodes the OID content octets using base-128 VLQ subidentifiers.
+    pub func encodeBody() -> Result<[UInt8], Asn1Error> {
+        if self.arcs.count < 2 {
+            return .err(.invalidOid("OID requires at least 2 arcs"))
+        }
+        let first = self.arcs[0]
+        let second = self.arcs[1]
+        if first < 0 || first > 2 || second < 0 {
+            return .err(.invalidOid("invalid initial OID arcs"))
+        }
+        if first < 2 && second >= 40 {
+            return .err(.invalidOid("second OID arc must be < 40 when first arc is 0 or 1"))
+        }
+        guard let combined = (first * 40).checkedAdd(second) else {
+            return .err(.invalidOid("initial OID subidentifier overflow"))
+        }
+        var out: [UInt8] = encodeBase128(combined)
+        var i = 2
+        while i < self.arcs.count {
+            let arc = self.arcs[i]
+            if arc < 0 {
+                return .err(.invalidOid("negative OID arc"))
+            }
+            out = out.appending(contentsOf: encodeBase128(arc))
+            i += 1
+        }
+        return .ok(out)
+    }
+
+    /// Decodes OID content octets using base-128 VLQ subidentifiers.
+    pub static func decodeBody(_ bytes: [UInt8], strictDer: Bool = true) -> Result<ObjectIdentifier, Asn1Error> {
+        if bytes.isEmpty {
+            return .err(.invalidOid("empty OID content octets"))
+        }
+        var subids: [Int] = []
+        var idx = 0
+        while idx < bytes.count {
+            let firstByte = Int(bytes[idx])
+            if strictDer && firstByte == 128 {
+                return .err(.invalidOid("non-minimal leading 0x80 byte in OID subidentifier"))
+            }
+            var acc = 0
+            var finished = false
+            while idx < bytes.count {
+                let b = Int(bytes[idx])
+                idx += 1
+                if acc > 72057594037927935 {
+                    return .err(.invalidOid("OID subidentifier overflow"))
+                }
+                acc = (acc << 7) | (b & 127)
+                if (b & 128) == 0 {
+                    finished = true
+                    break
+                }
+            }
+            if !finished {
+                return .err(.invalidOid("truncated base-128 OID subidentifier"))
+            }
+            subids = subids.appending(acc)
+        }
+        if subids.isEmpty {
+            return .err(.invalidOid("no subidentifiers in OID"))
+        }
+        let head = subids[0]
+        var arcs: [Int] = []
+        if head < 40 {
+            arcs = [0, head]
+        } else if head < 80 {
+            arcs = [1, head - 40]
+        } else {
+            arcs = [2, head - 80]
+        }
+        var i = 1
+        while i < subids.count {
+            arcs = arcs.appending(subids[i])
+            i += 1
+        }
+        return .ok(ObjectIdentifier(arcs: arcs))
+    }
+
+    /// Well-known OID: SHA-256 with RSA Encryption (`1.2.840.113549.1.1.11`).
+    pub static func sha256WithRsa() -> ObjectIdentifier {
+        ObjectIdentifier(arcs: [1, 2, 840, 113549, 1, 1, 11])
+    }
+
+    /// Well-known OID: Ed25519 (`1.3.101.112`).
+    pub static func ed25519() -> ObjectIdentifier {
+        ObjectIdentifier(arcs: [1, 3, 101, 112])
+    }
+
+    /// Well-known OID: ECDSA prime256v1 / P-256 (`1.2.840.10045.3.1.7`).
+    pub static func ecP256() -> ObjectIdentifier {
+        ObjectIdentifier(arcs: [1, 2, 840, 10045, 3, 1, 7])
+    }
+
+    /// Well-known OID: RSA Encryption (`1.2.840.113549.1.1.1`).
+    pub static func rsaEncryption() -> ObjectIdentifier {
+        ObjectIdentifier(arcs: [1, 2, 840, 113549, 1, 1, 1])
+    }
+
+    /// Well-known OID: X.520 Common Name (`2.5.4.3`).
+    pub static func commonName() -> ObjectIdentifier {
+        ObjectIdentifier(arcs: [2, 5, 4, 3])
+    }
+}
+
+/// Encodes an `Asn1Tag` into 1 byte (low-tag `0..=30`) or multi-byte base-128 VLQ (`>= 31`).
+pub func encodeTag(_ tag: Asn1Tag) -> Result<[UInt8], Asn1Error> {
+    if tag.number < 0 {
+        return .err(.codec(.invalidValue("negative ASN.1 tag number")))
+    }
+    let classBits = tagClassBits(tag.tagClass)
+    let pcBit = if tag.constructed { 32 } else { 0 }
+    if tag.number < 31 {
+        return .ok([UInt8(classBits | pcBit | tag.number)])
+    }
+    var out: [UInt8] = [UInt8(classBits | pcBit | 31)]
+    out = out.appending(contentsOf: encodeBase128(tag.number))
+    return .ok(out)
+}
+
+impl Display for ObjectIdentifier {
+    func description() -> String {
+        self.toString()
+    }
+}
+
+// Private helpers
+
+func tagClassBits(_ cls: TagClass) -> Int {
+    return match cls {
+        case .universal => 0
+        case .application => 64
+        case .contextSpecific => 128
+        case .privateClass => 192
+    }
+}
+
+func tagClassFromBits(_ bits: Int) -> TagClass {
+    if bits == 0 {
+        return .universal
+    }
+    if bits == 64 {
+        return .application
+    }
+    if bits == 128 {
+        return .contextSpecific
+    }
+    return .privateClass
+}

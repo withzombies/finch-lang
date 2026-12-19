@@ -1,0 +1,293 @@
+// Check connection lifetimes and framing across transports, proxies and pooled
+// checkouts.
+
+@Test
+func sqlMemoryNetworkRebindKeepsPendingConnectionsWithTheirListener() {
+    let net = MemoryNetwork.create()
+    let previous = net.listen("db")
+    guard case let .ok(first) = net.connect("db") else {
+        #expect(false)
+        return
+    }
+    #expect(first.writeAll([1]).isOk)
+    previous.close()
+    let next = net.listen("db")
+    previous.close()
+    guard case let .ok(second) = net.connect("db") else {
+        #expect(false)
+        return
+    }
+    #expect(second.writeAll([2]).isOk)
+    next.close()
+    guard case let .ok(current) = next.accept() else {
+        #expect(false)
+        return
+    }
+    #expect(current.readByte() == .ok(2))
+    match next.accept() {
+        case .err(.closed) => {}
+        case _ => #expect(false)
+    }
+    guard case let .ok(old) = previous.accept() else {
+        #expect(false)
+        return
+    }
+    #expect(old.readByte() == .ok(1))
+    match previous.accept() {
+        case .err(.closed) => {}
+        case _ => #expect(false)
+    }
+}
+
+func handleEchoConn(_ conn: WireStream) {
+    match conn.readLine() {
+        case let .ok(line) => { let _ = conn.writeText("echo:\(line)\n") }
+        case .err(_) => {}
+    }
+    conn.close()
+}
+
+func echoServer(_ listener: WireListener, count: Int) {
+    withScope { scope in
+        var i = 0
+        while i < count {
+            match listener.accept() {
+                case let .ok(conn) => {
+                    scope.spawn {
+                        handleEchoConn(conn)
+                    }
+                }
+                case .err(_) => {
+                    i = count
+                }
+            }
+            i += 1
+        }
+    }
+}
+
+func roundTrip(_ dialer: WireDialer, _ endpoint: String, _ message: String) -> Result<String, IOError> {
+    let conn = dialer.dial(endpoint)?
+    conn.writeText(message + "\n")?
+    let reply = conn.readLine()?
+    conn.close()
+    return .ok(reply)
+}
+
+@Test
+func sqlSocks5DialerTunnelsThroughProxy() {
+    let net = MemoryNetwork.create()
+    let upstream: WireListener = .memory(net.listen("10.0.0.7:5432"))
+    let v6: WireListener = .memory(net.listen("[2001:db8::a]:63790"))
+    let proxy: WireListener = .memory(net.listen("proxy:1080"))
+    let direct = WireDialer.memory(net)
+    let viaProxy = WireDialer.socks5(proxyAddr: "proxy:1080", inner: direct)
+    let named = WireDialer.socks5(proxyAddr: "proxy:1080", inner: direct)
+    let replies = Mutex(0)
+    withScope { scope in
+        scope.spawn {
+            echoServer(upstream, count: 1)
+        }
+        scope.spawn {
+            echoServer(v6, count: 1)
+        }
+        scope.spawn {
+            runSocks5Proxy(proxy, upstream: direct, count: 3)
+        }
+        let r = roundTrip(viaProxy, "10.0.0.7:5432", "hello")
+        if r == .ok("echo:hello") {
+            _ = replies.update { v in v + 1 }
+        }
+        if roundTrip(viaProxy, "[2001:db8::a]:63790", "v6") == .ok("echo:v6") {
+            _ = replies.update { v in v + 100 }
+        }
+        let refused = roundTrip(named, "missing.host:9", "x")
+        if refused.isErr {
+            _ = replies.update { v in v + 10 }
+        }
+    }
+    #expect(replies.read() == 111)
+}
+
+@Test
+func sqlSocks5UsernamePasswordAuth() {
+    let net = MemoryNetwork.create()
+    let upstream: WireListener = .memory(net.listen("db.internal:5432"))
+    let proxyListener = net.listen("proxy:1080")
+    let direct = WireDialer.memory(net)
+    let good = WireDialer.socks5(proxyAddr: "proxy:1080", username: "svc", password: "s3cret", inner: direct)
+    let bad = WireDialer.socks5(proxyAddr: "proxy:1080", username: "svc", password: "wrong", inner: direct)
+    let score = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            echoServer(upstream, count: 1)
+        }
+        scope.spawn {
+            var i = 0
+            while i < 2 {
+                match proxyListener.accept() {
+                    case let .ok(c) => {
+                        let _ = serveSocks5Client(c, upstream: direct, username: "svc", password: "s3cret")
+                    }
+                    case .err(_) => {}
+                }
+                i += 1
+            }
+        }
+        if roundTrip(bad, "db.internal:5432", "nope").isErr {
+            _ = score.add(1)
+        }
+        if roundTrip(good, "db.internal:5432", "auth") == .ok("echo:auth") {
+            _ = score.add(2)
+        }
+    }
+    #expect(score.read() == 3)
+}
+
+@Test
+func sqlHttpConnectDialerTunnelsThroughProxy() {
+    let net = MemoryNetwork.create()
+    let upstream: WireListener = .memory(net.listen("cache:6379"))
+    let proxy: WireListener = .memory(net.listen("webproxy:3128"))
+    let direct = WireDialer.memory(net)
+    let viaProxy = WireDialer.httpConnect(proxyAddr: "webproxy:3128", proxyAuthorization: "Basic dXNlcjpwdw==", inner: direct)
+    let score = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            echoServer(upstream, count: 1)
+        }
+        scope.spawn {
+            runHttpConnectProxy(proxy, upstream: direct, count: 2)
+        }
+        if roundTrip(viaProxy, "cache:6379", "via-http") == .ok("echo:via-http") {
+            _ = score.add(1)
+        }
+        if roundTrip(viaProxy, "nowhere:1", "x").isErr {
+            _ = score.add(2)
+        }
+    }
+    #expect(score.read() == 3)
+}
+
+@Test
+func sqlChainedProxiesAndUpgradeOnConnect() {
+    let net = MemoryNetwork.create()
+    let upstream = net.listen("secure-db:5432")
+    let proxy: WireListener = .memory(net.listen("proxy:1080"))
+    let direct = WireDialer.memory(net)
+    let upgrader: any WireUpgrader & Send = XorWireUpgrader(key: 0x33)
+    let dialer = WireDialer.withTlsUpgrade(upgrader, serverName: "secure-db", inner: WireDialer.socks5(proxyAddr: "proxy:1080", inner: direct))
+    let ok = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            runSocks5Proxy(proxy, upstream: direct, count: 1)
+        }
+        scope.spawn {
+            let _ = handleTlsUpstream(upstream)
+        }
+        if roundTrip(dialer, "secure-db:5432", "hi") == .ok("tls:hi") {
+            _ = ok.add(1)
+        }
+    }
+    #expect(ok.read() == 1)
+}
+
+func handleTlsUpstream(_ upstream: MemoryListener) -> Result<Void, IOError> {
+    let raw = upstream.accept()?
+    let s = XorWireUpgrader(key: 0x33).upgradeStream(raw, serverName: "secure-db")?
+    let line = s.readLine()?
+    let _ = s.writeText("tls:\(line)\n")
+    s.close()
+    return .ok(())
+}
+
+@Test
+func sqlTcpLoopbackWireStream() {
+    let res: Result<String, IOError> = withListener("127.0.0.1:0", body: { listener in
+        let wl: WireListener = .tcp(listener)
+        let endpoint = wl.endpoint()
+        let out: Result<String, IOError> = withScope { scope in
+            scope.spawn {
+                echoServer(wl, count: 1)
+            }
+            return roundTrip(WireDialer.tcp(), endpoint, "over-tcp")
+        }
+        return out
+    })
+    #expect(res == .ok("echo:over-tcp"))
+}
+
+func withListener<T>(_ address: String, body: (Listener) -> Result<T, IOError>) -> Result<T, IOError> {
+    let listener = io.Listener.bind(address)?
+    return scoped {
+        body(listener)
+    } onExit: {
+        listener.close()
+    }
+}
+
+struct FakeConn {
+    let id: Int
+    let healthy: Bool
+}
+
+func hammerPool(_ pool: SqlPool<FakeConn>, _ ids: Atomic<Int>, _ successes: Atomic<Int>, workers: Int) {
+    withScope { scope in
+        var i = 0
+        while i < workers {
+            let n = i
+            scope.spawn {
+                let r: Result<Int, SqlError> = poolWithConnection(
+                    pool,
+                    open: { .ok(FakeConn(id: ids.add(1), healthy: true)) },
+                    discard: { c in },
+                    body: { c in
+                        tasks.yieldNow()
+                        tasks.yieldNow()
+                        return .ok(c.id + n * 0)
+                    }
+                )
+                if r.isOk {
+                    _ = successes.add(1)
+                }
+            }
+            i += 1
+        }
+    }
+}
+
+@Test
+func sqlPoolBoundsConcurrentCheckoutsAcrossGreenThreads() {
+    let pool: SqlPool<FakeConn> = makeSqlPool(maxConnections: 4)
+    let ids = Atomic(0)
+    let successes = Atomic(0)
+    hammerPool(pool, ids, successes, workers: 16)
+    #expect(successes.read() == 16)
+    #expect(poolOpenedCount(pool) <= 4)
+    #expect(poolPeakInUse(pool) <= 4)
+    #expect(poolPeakInUse(pool) >= 1)
+    #expect(poolIdleCount(pool) == poolOpenedCount(pool))
+    #expect(poolEvictedCount(pool) == 0)
+}
+
+@Test
+func sqlPoolEvictsBrokenConnectionsAndCloses() {
+    let pool: SqlPool<FakeConn> = makeSqlPool(maxConnections: 2)
+    let ids = Atomic(0)
+    let discarded = Atomic(0)
+    let first: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1), healthy: true)) }, discard: { c in _ = discarded.add(1) }, body: { c in .ok(c.id) })
+    #expect(first == .ok(1))
+    let broken: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1), healthy: true)) }, discard: { c in _ = discarded.add(1) }, body: { c in .err(.connection("reset by peer")) })
+    #expect(broken.isErr)
+    #expect(poolEvictedCount(pool) == 1)
+    #expect(poolIdleCount(pool) == 0)
+    let sqlErr: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1), healthy: true)) }, discard: { c in _ = discarded.add(1) }, body: { c in .err(.constraint("dup")) })
+    #expect(sqlErr == .err(.constraint("dup")))
+    #expect(poolIdleCount(pool) == 1)
+    let reused: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: ids.add(1), healthy: true)) }, discard: { c in _ = discarded.add(1) }, body: { c in .ok(c.id) })
+    #expect(reused == .ok(2))
+    poolClose(pool, discard: { c in _ = discarded.add(1) })
+    #expect(discarded.read() == 2)
+    let after: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: 0, healthy: true)) }, discard: { c in }, body: { c in .ok(c.id) })
+    #expect(after == .err(.closed))
+}

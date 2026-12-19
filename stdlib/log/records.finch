@@ -1,0 +1,131 @@
+// Each log record captures a level, target, message, attributes and timing. Levels
+// are ordered from least to most severe.
+
+/// An immutable structured log event emitted by a `Logger`.
+pub struct LogRecord: Equatable, Debug {
+    pub let level: Level
+    pub let target: String
+    pub let message: String
+    pub let attrs: [Attr]
+    pub let sequence: Int
+    pub let elapsedMicros: Int
+}
+
+impl LogRecord {
+    /// Returns the elapsed time since logger origin in whole milliseconds.
+    pub func elapsedMillis() -> Int {
+        self.elapsedMicros / 1000
+    }
+}
+
+/// Ordered log severity level from most verbose (`trace`) to most severe (`error`).
+pub enum Level: Equatable, Hashable, Debug {
+    case trace
+    case debug
+    case info
+    case warn
+    case error
+}
+
+impl Level {
+    /// Returns the numeric severity rank (`0` for `.trace` through `4` for `.error`).
+    pub func rank() -> Int {
+        match self {
+            case .trace => 0
+            case .debug => 1
+            case .info => 2
+            case .warn => 3
+            case .error => 4
+        }
+    }
+
+    /// Returns `true` when `self` is at least as severe as `minimum`.
+    pub func isAtLeast(_ minimum: Level) -> Bool {
+        self.rank() >= minimum.rank()
+    }
+
+    /// Returns the uppercase canonical label for this severity level.
+    pub func shortName() -> String {
+        match self {
+            case .trace => "TRACE"
+            case .debug => "DEBUG"
+            case .info => "INFO"
+            case .warn => "WARN"
+            case .error => "ERROR"
+        }
+    }
+
+    /// Parses a severity level case-insensitively (accepting `"warning"` and `"err"` aliases).
+    pub static func parse(_ text: String) -> Level? {
+        let normalized = text.trimmed().lowercased()
+        if normalized == "trace" {
+            return .some(.trace)
+        }
+        if normalized == "debug" {
+            return .some(.debug)
+        }
+        if normalized == "info" {
+            return .some(.info)
+        }
+        if normalized == "warn" || normalized == "warning" {
+            return .some(.warn)
+        }
+        if normalized == "error" || normalized == "err" {
+            return .some(.error)
+        }
+        return nil
+    }
+}
+
+/// A monotonic point-in-time snapshot measured in microseconds for structured log timing.
+pub struct Instant: Equatable, Hashable, Debug {
+    pub let micros: Int
+}
+
+impl Instant {
+    /// Captures the next monotonic timestamp tick (lock-free and `onExit`-safe).
+    pub static func now() -> Instant {
+        Instant(micros: logClockCounter.add(1))
+    }
+
+    /// Creates an `Instant` at an explicit microsecond offset (clamped to `>= 0`).
+    pub static func fromMicros(_ micros: Int) -> Instant {
+        if micros < 0 {
+            return Instant(micros: 0)
+        }
+        return Instant(micros: micros)
+    }
+
+    /// Returns non-negative microseconds elapsed since `origin`.
+    pub func elapsedMicros(since origin: Instant) -> Int {
+        if self.micros <= origin.micros {
+            return 0
+        }
+        return self.micros - origin.micros
+    }
+
+    /// Returns elapsed whole milliseconds since `origin`.
+    pub func elapsedMillis(since origin: Instant) -> Int {
+        self.elapsedMicros(since: origin) / 1000
+    }
+}
+
+impl Comparable for Level {
+    func compare(to other: Level) -> Ordering {
+        let lhs = self.rank()
+        let rhs = other.rank()
+        if lhs < rhs { return .less }
+        if lhs > rhs { return .greater }
+        return .equal
+    }
+}
+
+impl Display for Level {
+    func description() -> String {
+        self.shortName()
+    }
+}
+
+// Private helpers
+
+let logClockCounter: Atomic<Int> = Atomic(0)

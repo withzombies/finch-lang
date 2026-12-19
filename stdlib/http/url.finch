@@ -1,0 +1,217 @@
+// Parse a URL into its components once. The transport uses the authority to connect
+// and the path and query to build the request target.
+
+/// Parsed HTTP or HTTPS URL.
+pub struct Url: Equatable, Debug {
+    /// Lowercased scheme (`"http"` or `"https"`).
+    pub let scheme: String
+    /// Hostname or IP literal (unbracketed for IPv6).
+    pub let host: String
+    /// Explicit port, or `nil` when using the scheme's default port.
+    pub let port: Int?
+    /// Path component (always starts with `"/"`).
+    pub let path: String
+    /// Optional query string without the leading `"?"`.
+    pub let query: String?
+}
+
+impl Url {
+    /// Parses an `http://` or `https://` URL string.
+    pub static func parse(_ raw: String) -> Result<Url, HttpError> {
+        let text = raw.trimmed()
+        if text.isEmpty {
+            return .err(.invalidUrl("URL must not be empty"))
+        }
+        for b in text.utf8.toArray() {
+            let code = Int(b)
+            if code == 0 || code == 10 || code == 13 || code == 32 {
+                return .err(.invalidUrl("URL contains forbidden whitespace or control byte"))
+            }
+        }
+        guard let sep = text.byteOffset(of: "://") else {
+            return .err(.invalidUrl("URL missing '://' scheme separator"))
+        }
+        let scheme = (text.slice(utf8: 0..<sep) ?? "").lowercased()
+        if scheme != "http" && scheme != "https" {
+            return .err(.invalidUrl("unsupported URL scheme '\(scheme)'"))
+        }
+        let afterScheme = text.slice(utf8: (sep + 3)..<text.utf8.count) ?? ""
+        if afterScheme.isEmpty {
+            return .err(.invalidUrl("URL missing authority/host"))
+        }
+        // Strip optional #fragment first
+        let withoutFrag = match afterScheme.byteOffset(of: "#") {
+            case let .some(hashIdx) => afterScheme.slice(utf8: 0..<hashIdx) ?? ""
+            case nil => afterScheme
+        }
+        // Split authority from path/query at first '/' or '?'
+        let rawBytes = withoutFrag.utf8.toArray()
+        var authEnd = rawBytes.count
+        var i = 0
+        while i < rawBytes.count {
+            let c = Int(rawBytes[i])
+            if c == 47 || c == 63 {
+                authEnd = i
+                break
+            }
+            i += 1
+        }
+        let authority = withoutFrag.slice(utf8: 0..<authEnd) ?? ""
+        if authority.isEmpty {
+            return .err(.invalidUrl("URL host must not be empty"))
+        }
+        let hostPort = httpSplitUrlAuthority(authority)?
+        let host = hostPort.0
+        let port = hostPort.1
+
+        let rest = withoutFrag.slice(utf8: authEnd..<withoutFrag.utf8.count) ?? ""
+        var path = "/"
+        var query: String? = nil
+        if !rest.isEmpty {
+            match rest.byteOffset(of: "?") {
+                case let .some(qIdx) => {
+                    let p = rest.slice(utf8: 0..<qIdx) ?? ""
+                    path = if p.isEmpty { "/" } else { p }
+                    query = .some(rest.slice(utf8: (qIdx + 1)..<rest.utf8.count) ?? "")
+                }
+                case nil => {
+                    path = rest
+                }
+            }
+        }
+        return .ok(Url(scheme: scheme, host: host, port: port, path: path, query: query))
+    }
+
+    /// Returns the explicit port if set, or the scheme default (`443` for `https`, `80` for `http`).
+    pub func effectivePort() -> Int {
+        match self.port {
+            case let .some(p) => p
+            case nil => if self.scheme == "https" { 443 } else { 80 }
+        }
+    }
+
+    /// Returns `true` when the scheme is `"https"`.
+    pub func isTls() -> Bool {
+        self.scheme == "https"
+    }
+
+    /// Returns `"host:effectivePort"` (bracketing IPv6 hosts).
+    pub func authority() -> String {
+        let hostPart = if self.host.contains(":") { "[\(self.host)]" } else { self.host }
+        return "\(hostPart):\(self.effectivePort())"
+    }
+
+    /// Returns the `Host` header value (omitting default port 80/443).
+    pub func hostHeader() -> String {
+        let identity = self.serverIdentity()
+        let hostPart = if identity.contains(":") { "[\(identity)]" } else { identity }
+        return match self.port {
+            case let .some(p) => if (self.scheme == "http" && p == 80) || (self.scheme == "https" && p == 443) {
+                hostPart
+            } else {
+                "\(hostPart):\(p)"
+            }
+            case nil => hostPart
+        }
+    }
+
+    /// Returns the HTTP origin-form request target (`"/path"` or `"/path?query"`).
+    pub func requestTarget() -> String {
+        match self.query {
+            case let .some(q) => "\(self.path)?\(q)"
+            case nil => self.path
+        }
+    }
+
+    /// Returns a copy with `key=value` percent-encoded and appended to the query string.
+    pub func withQueryParam(_ key: String, _ value: String) -> Url {
+        let pair = encoding.encodeFormQuery([(key, value)])
+        let nextQuery: String = match self.query {
+            case let .some(existing) => if existing.isEmpty { pair } else { "\(existing)&\(pair)" }
+            case nil => pair
+        }
+        return Url(
+            scheme: self.scheme,
+            host: self.host,
+            port: self.port,
+            path: self.path,
+            query: .some(nextQuery)
+        )
+    }
+
+    /// Formats the URL back into canonical string form.
+    pub func toString() -> String {
+        let hostPart = self.escapedHost()
+        let portPart = match self.port {
+            case let .some(p) => ":\(p)"
+            case nil => ""
+        }
+        return "\(self.scheme)://\(hostPart)\(portPart)\(self.requestTarget())"
+    }
+
+    // The IPv6 zone belongs to the local socket, never the TLS identity
+    // or the Host header sent to another machine.
+    func serverIdentity() -> String {
+        self.host.split(separator: "%").first ?? self.host
+    }
+
+    func escapedHost() -> String {
+        if !self.host.contains(":") { return self.host }
+        if let offset = self.host.byteOffset(of: "%") {
+            let zone = self.host.slice(utf8: (offset + 1)..<self.host.utf8.count) ?? ""
+            return "[\(self.serverIdentity())%25\(uri.percentEncode(zone))]"
+        }
+        return "[\(self.host)]"
+    }
+}
+
+impl Display for Url {
+    func description() -> String {
+        self.toString()
+    }
+}
+
+// Private helpers
+
+func httpSplitUrlAuthority(_ authority: String) -> Result<(String, Int?), HttpError> {
+    let implicitPort = authority.hasSuffix("]") || !authority.contains(":")
+    var endpoint = if implicitPort { authority + ":80" } else { authority }
+    if let start = authority.byteOffset(of: "%") {
+        // Decode only the zone, after splitting structural URI delimiters.
+        guard let close = authority.byteOffset(of: "]") else {
+            return .err(.invalidUrl("zone outside IPv6 brackets"))
+        }
+        if !authority.hasPrefix("[") || start >= close {
+            return .err(.invalidUrl("zone outside IPv6 brackets"))
+        }
+        let encoded = authority.slice(utf8: start..<close) ?? ""
+        if !encoded.hasPrefix("%25") { return .err(.invalidUrl("escape the IPv6 zone delimiter as %25")) }
+        let zone = uri.percentDecode(encoded).mapError { _ in HttpError.invalidUrl("invalid IPv6 zone escape") }?
+        if zone.contains("]") { return .err(.invalidUrl("invalid IPv6 zone")) }
+        let before = endpoint.slice(utf8: 0..<start) ?? ""
+        let after = endpoint.slice(utf8: close..<endpoint.utf8.count) ?? ""
+        endpoint = before + zone + after
+    }
+    guard case let .ok(pair) = io.HostPort.parse(endpoint) else {
+        return .err(.invalidUrl("invalid destination '\(authority)'"))
+    }
+    if implicitPort { return .ok((pair.host, nil)) }
+    return .ok((pair.host, .some(pair.port)))
+}
+
+func httpResolveRedirect(_ base: Url, _ location: String) -> String {
+    let loc = location.trimmed()
+    if loc.hasPrefix("http://") || loc.hasPrefix("https://") {
+        return loc
+    }
+    let portPart = match base.port {
+        case let .some(p) => ":\(p)"
+        case nil => ""
+    }
+    let hostPart = base.escapedHost()
+    let origin = "\(base.scheme)://\(hostPart)\(portPart)"
+    if loc.hasPrefix("/") {
+        return origin + loc
+    }
+    return "\(origin)/\(loc)"
+}

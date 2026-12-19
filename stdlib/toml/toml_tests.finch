@@ -1,0 +1,477 @@
+// Verify parsing, serialization and typed round trips, including duplicate and
+// conflicting keys.
+
+struct ServerConfig: Equatable, Debug, Encode, Decode {
+    let host: String
+    let port: Int
+    let tls: Bool = true
+}
+
+struct DatabaseConfig: Equatable, Debug, Encode, Decode {
+    let url: String
+    let poolSize: Int = 8
+}
+
+struct AppConfig: Equatable, Debug, Encode, Decode {
+    let name: String
+    let version: String
+    let debug: Bool = false
+    let retries: Int = 3
+    let banner: String? = nil
+    let server: ServerConfig
+    let database: DatabaseConfig
+}
+
+struct SimpleRecord: Equatable, Debug, Encode, Decode {
+    let title: String
+    let count: Int
+}
+
+@Test
+func tomlParseScalarsAndComments() {
+    let src = "# Top comment\ntitle = \"Finch\" # inline comment\nport = 8080\npi = 3.14159\nenabled = true\ndisabled = false\n"
+    match parse(src) {
+        case let .ok(doc) => {
+            #expect(doc.getString("title") == .some("Finch"))
+            #expect(doc.getInt("port") == .some(8080))
+            #expect(doc.getBool("enabled") == .some(true))
+            #expect(doc.getBool("disabled") == .some(false))
+            #expect(doc.containsKey("pi"))
+            #expect(!doc.containsKey("missing"))
+            match doc.getFloat("pi") {
+                case let .some(f) => #expect(f > 3.1415 && f < 3.1417)
+                case .none => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tomlParseIntegersRadicesAndUnderscores() {
+    let src = "dec = 1_000_000\nneg = -42\npos = +99\nzero = 0\nhex = 0xdead_beef\noct = 0o755\nbin = 0b1101_0110\n"
+    match parse(src) {
+        case let .ok(doc) => {
+            #expect(doc.getInt("dec") == .some(1000000))
+            #expect(doc.getInt("neg") == .some(-42))
+            #expect(doc.getInt("pos") == .some(99))
+            #expect(doc.getInt("zero") == .some(0))
+            #expect(doc.getInt("hex") == .some(3735928559))
+            #expect(doc.getInt("oct") == .some(493))
+            #expect(doc.getInt("bin") == .some(214))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tomlRejectsInvalidIntegerSyntax() {
+    #expect(parse("a = 01\n").isErr)
+    #expect(parse("a = 1__0\n").isErr)
+    #expect(parse("a = _10\n").isErr)
+    #expect(parse("a = 10_\n").isErr)
+    #expect(parse("a = 0x\n").isErr)
+    #expect(parse("a = 0b102\n").isErr)
+}
+
+@Test
+func tomlParseFloatsAndExponents() {
+    let src = "a = 1.5\nb = -0.25\nc = 1e-5\nd = 2.5E+3\ne = 1_000.5_0\n"
+    match parse(src) {
+        case let .ok(doc) => {
+            #expect(doc.getFloat("a") == .some(1.5))
+            #expect(doc.getFloat("b") == .some(-0.25))
+            match doc.getFloat("c") {
+                case let .some(v) => #expect(v > 0.000009 && v < 0.000011)
+                case .none => #expect(false)
+            }
+            #expect(doc.getFloat("d") == .some(2500.0))
+            #expect(doc.getFloat("e") == .some(1000.5))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tomlParseBasicStringsAndUnicodeEscapes() {
+    let src = "s1 = \"hello\\nworld\\t\\\"quoted\\\"\\\\slash\"\ncafe = \"caf\\u00e9\"\nrocket = \"\\U0001F680\"\n"
+    match parse(src) {
+        case let .ok(doc) => {
+            #expect(doc.getString("s1") == .some("hello\nworld\t\"quoted\"\\slash"))
+            #expect(doc.getString("cafe") == .some("caf\u{E9}"))
+            #expect(doc.getString("rocket") == .some("\u{1F680}"))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tomlRejectsInvalidUnicodeEscapes() {
+    // Surrogate U+D800 is forbidden in TOML strings.
+    #expect(parse("bad = \"\\uD800\"\n").isErr)
+    #expect(parse("bad = \"\\U00110000\"\n").isErr)
+    #expect(parse("bad = \"\\q\"\n").isErr)
+}
+
+@Test
+func tomlParseLiteralAndMultilineStrings() {
+    let src = "lit = 'C:\\Users\\finch'\nml_basic = \"\"\"\nline 1\nline 2\"\"\"\nml_trim = \"\"\"\nThe quick brown \\\n    fox\"\"\"\nml_lit = '''\nraw \\n text\n'''\n"
+    match parse(src) {
+        case let .ok(doc) => {
+            #expect(doc.getString("lit") == .some("C:\\Users\\finch"))
+            #expect(doc.getString("ml_basic") == .some("line 1\nline 2"))
+            #expect(doc.getString("ml_trim") == .some("The quick brown fox"))
+            #expect(doc.getString("ml_lit") == .some("raw \\n text\n"))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tomlParseIso8601Datetimes() {
+    let src = "odt1 = 1979-05-27T07:32:00Z\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27 07:32:00.999999Z\nldt = 1979-05-27T07:32:00\nld = 1979-05-27\nlt = 07:32:00.500\n"
+    match parse(src) {
+        case let .ok(doc) => {
+            #expect(doc.getDatetime("odt1") == .some("1979-05-27T07:32:00Z"))
+            #expect(doc.getDatetime("odt2") == .some("1979-05-27T00:32:00-07:00"))
+            #expect(doc.getDatetime("odt3") == .some("1979-05-27 07:32:00.999999Z"))
+            #expect(doc.getDatetime("ldt") == .some("1979-05-27T07:32:00"))
+            #expect(doc.getDatetime("ld") == .some("1979-05-27"))
+            #expect(doc.getDatetime("lt") == .some("07:32:00.500"))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tomlRejectsOutOfRangeDatetimes() {
+    #expect(parse("d = 2026-13-01\n").isErr)
+    #expect(parse("t = 25:00:00\n").isErr)
+    #expect(parse("t = 12:60:00\n").isErr)
+}
+
+@Test
+func tomlParseBareQuotedAndDottedKeys() {
+    let src = "bare_key-1 = 1\n\"quoted.key\" = 2\n'literal key' = 3\nserver.host = \"127.0.0.1\"\nserver.port = 9000\nsite.\"google.com\" = true\n"
+    match parse(src) {
+        case let .ok(doc) => {
+            #expect(doc.getInt("bare_key-1") == .some(1))
+            #expect(doc.getInt("quoted.key") == .some(2))
+            #expect(doc.getInt("literal key") == .some(3))
+            guard let server = doc.get("server") else {
+                #expect(false)
+                return
+            }
+            #expect(server.getString("host") == .some("127.0.0.1"))
+            #expect(server.getInt("port") == .some(9000))
+            guard let site = doc.get("site") else {
+                #expect(false)
+                return
+            }
+            #expect(site.getBool("google.com") == .some(true))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tomlParseArraysMultilineAndTrailingComma() {
+    let src = "nums = [\n  1,\n  2, # comment\n  3,\n]\nnested = [[1, 2], [\"a\", \"b\"]]\nempty = []\n"
+    match parse(src) {
+        case let .ok(doc) => {
+            #expect(doc.getArray("nums") == .some([.integer(1), .integer(2), .integer(3)]))
+            #expect(doc.getArray("empty") == .some([]))
+            match doc.getArray("nested") {
+                case let .some(arr) => {
+                    #expect(arr.count == 2)
+                    #expect(arr[0] == .array([.integer(1), .integer(2)]))
+                    #expect(arr[1] == .array([.string("a"), .string("b")]))
+                }
+                case .none => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tomlParseInlineTablesAndRejectsInlineNewlines() {
+    let src = "point = { x = 10, y = 20, meta.tag = \"origin\" }\nempty = {}\n"
+    match parse(src) {
+        case let .ok(doc) => {
+            guard let pt = doc.get("point") else {
+                #expect(false)
+                return
+            }
+            #expect(pt.getInt("x") == .some(10))
+            #expect(pt.getInt("y") == .some(20))
+            guard let meta = pt.get("meta") else {
+                #expect(false)
+                return
+            }
+            #expect(meta.getString("tag") == .some("origin"))
+            #expect(doc.getTable("empty").isSome)
+        }
+        case .err(_) => #expect(false)
+    }
+    // Trailing comma and newlines in inline tables are invalid per TOML v1.0.
+    #expect(parse("bad = { x = 1, }\n").isErr)
+    #expect(parse("bad = {\n x = 1 }\n").isErr)
+}
+
+@Test
+func tomlParseCargoLikePackageDependenciesAndBinArrayOfTables() {
+    let src = "[package]\nname = \"finch-app\"\nversion = \"0.1.0\"\n\n[dependencies]\nhttp = { version = \"1.2\", tls = true }\ntoml = \"1.0\"\n\n[[bin]]\nname = \"server\"\npath = \"src/server.finch\"\n\n[[bin]]\nname = \"cli\"\npath = \"src/cli.finch\"\n"
+    match parse(src) {
+        case let .ok(doc) => {
+            guard let pkg = doc.get("package") else {
+                #expect(false)
+                return
+            }
+            #expect(pkg.getString("name") == .some("finch-app"))
+            #expect(pkg.getString("version") == .some("0.1.0"))
+
+            guard let deps = doc.get("dependencies") else {
+                #expect(false)
+                return
+            }
+            #expect(deps.getString("toml") == .some("1.0"))
+            guard let http = deps.get("http") else {
+                #expect(false)
+                return
+            }
+            #expect(http.getString("version") == .some("1.2"))
+            #expect(http.getBool("tls") == .some(true))
+
+            guard let bins = doc.getArray("bin") else {
+                #expect(false)
+                return
+            }
+            #expect(bins.count == 2)
+            #expect(bins[0].getString("name") == .some("server"))
+            #expect(bins[1].getString("name") == .some("cli"))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tomlParseNestedTablesAndSubtablesUnderArrayOfTables() {
+    let src = "[a.b.c]\nval = 7\n\n[[products]]\nname = \"Hammer\"\n\n[products.meta]\nweight = 500\n\n[[products]]\nname = \"Nail\"\n"
+    match parse(src) {
+        case let .ok(doc) => {
+            guard let a = doc.get("a") else {
+                #expect(false)
+                return
+            }
+            guard let b = a.get("b") else {
+                #expect(false)
+                return
+            }
+            guard let c = b.get("c") else {
+                #expect(false)
+                return
+            }
+            #expect(c.getInt("val") == .some(7))
+
+            guard let products = doc.getArray("products") else {
+                #expect(false)
+                return
+            }
+            #expect(products.count == 2)
+            #expect(products[0].getString("name") == .some("Hammer"))
+            guard let meta = products[0].get("meta") else {
+                #expect(false)
+                return
+            }
+            #expect(meta.getInt("weight") == .some(500))
+            #expect(products[1].getString("name") == .some("Nail"))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tomlRejectsDuplicateKeys() {
+    let dupTop = parse("a = 1\na = 2\n")
+    #expect(dupTop == .err(.duplicateKey("a")))
+
+    let dupTable = parse("[server]\nhost = \"a\"\n\n[server]\nhost = \"b\"\n")
+    #expect(dupTable == .err(.duplicateKey("server")))
+
+    let dupDotted = parse("a.b = 1\na.b = 2\n")
+    #expect(dupDotted == .err(.duplicateKey("a.b")))
+}
+
+@Test
+func tomlRejectsConflictingTablesAndScalars() {
+    // Scalar redefined as table
+    #expect(parse("a = 1\n[a]\nb = 2\n") == .err(.conflictingTable("a")))
+    // Table redefined as scalar
+    #expect(parse("[a]\nb = 1\n[a.b]\nc = 2\n") == .err(.conflictingTable("a.b")))
+    // Extending inline table is forbidden
+    #expect(parse("a = { b = 1 }\n[a]\nc = 2\n") == .err(.conflictingTable("a")))
+    // Reopening dotted-key table via header is forbidden
+    #expect(parse("a.b = 1\n[a]\nc = 2\n") == .err(.conflictingTable("a")))
+    // Colliding table and array-of-tables
+    #expect(parse("[items]\nx = 1\n[[items]]\ny = 2\n") == .err(.conflictingTable("items")))
+}
+
+@Test
+func tomlStringifyCanonicalOrderAndRoundTrip() {
+    let doc: TomlValue = .table([
+        ("sub", .table([("k", .string("v"))])),
+        ("title", .string("Demo")),
+        ("items", .array([
+            .table([("id", .integer(1))]),
+            .table([("id", .integer(2))]),
+        ])),
+        ("count", .integer(42)),
+    ])
+    match stringify(doc) {
+        case let .ok(text) => {
+            // Scalar keys must appear before [sub] and [[items]].
+            let titlePos = text.byteOffset(of: "title = \"Demo\"") ?? 999
+            let countPos = text.byteOffset(of: "count = 42") ?? 999
+            let subPos = text.byteOffset(of: "[sub]") ?? -1
+            let itemsPos = text.byteOffset(of: "[[items]]") ?? -1
+            #expect(titlePos < subPos)
+            #expect(countPos < subPos)
+            #expect(subPos < itemsPos)
+
+            // Round-trip parse matches structure.
+            match parse(text) {
+                case let .ok(reparsed) => {
+                    #expect(reparsed.getString("title") == .some("Demo"))
+                    #expect(reparsed.getInt("count") == .some(42))
+                    guard let sub = reparsed.get("sub") else {
+                        #expect(false)
+                        return
+                    }
+                    #expect(sub.getString("k") == .some("v"))
+                    guard let items = reparsed.getArray("items") else {
+                        #expect(false)
+                        return
+                    }
+                    #expect(items.count == 2)
+                    #expect(items[0].getInt("id") == .some(1))
+                    #expect(items[1].getInt("id") == .some(2))
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tomlStringifyRejectsNonTableRoot() {
+    #expect(stringify(.integer(5)).isErr)
+    #expect(stringify(.array([])).isErr)
+}
+
+@Test
+func tomlStringifyEscapesQuotedKeysAndSpecialChars() {
+    let doc: TomlValue = .table([
+        ("needs.quote", .string("line1\nline2\t\"q\"\\")),
+        ("ok_key-1", .boolean(true)),
+    ])
+    match stringify(doc) {
+        case let .ok(text) => {
+            #expect(text.contains("\"needs.quote\" = \"line1\\nline2\\t\\\"q\\\"\\\\\""))
+            #expect(parse(text) == .ok(doc))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tomlSynthesizedAppConfigEncodeDecodeRoundTrip() {
+    let cfg = AppConfig(
+        name: "finch-api",
+        version: "2.4.0",
+        debug: true,
+        retries: 5,
+        banner: .some("Welcome"),
+        server: ServerConfig(host: "0.0.0.0", port: 8443, tls: true),
+        database: DatabaseConfig(url: "postgres://localhost/app", poolSize: 16)
+    )
+    match encode(cfg) {
+        case let .ok(tomlText) => {
+            #expect(tomlText.contains("name = \"finch-api\""))
+            #expect(tomlText.contains("[server]"))
+            #expect(tomlText.contains("[database]"))
+            let decoded: Result<AppConfig, CodecError> = decode(tomlText)
+            #expect(decoded == .ok(cfg))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func tomlSynthesizedOptionalNilOmittedAndDefaultsApplied() {
+    let cfg = AppConfig(
+        name: "minimal",
+        version: "1.0.0",
+        debug: false,
+        retries: 3,
+        banner: nil,
+        server: ServerConfig(host: "127.0.0.1", port: 8080, tls: true),
+        database: DatabaseConfig(url: "sqlite://mem", poolSize: 8)
+    )
+    match encode(cfg) {
+        case let .ok(tomlText) => {
+            // Optional nil field `banner` must be omitted from TOML output.
+            #expect(!tomlText.contains("banner"))
+            let decoded: Result<AppConfig, CodecError> = decode(tomlText)
+            #expect(decoded == .ok(cfg))
+        }
+        case .err(_) => #expect(false)
+    }
+
+    // Minimal TOML relying on struct defaults (`debug`, `retries`, `banner`, `tls`, `poolSize`).
+    let minimalSrc = "name = \"minimal\"\nversion = \"1.0.0\"\n\n[server]\nhost = \"127.0.0.1\"\nport = 8080\n\n[database]\nurl = \"sqlite://mem\"\n"
+    let decodedMinimal: Result<AppConfig, CodecError> = decode(minimalSrc)
+    #expect(decodedMinimal == .ok(cfg))
+}
+
+@Test
+func tomlDecodeRejectsUnknownKeysAtRootAndNestedTables() {
+    let extraRoot = "title = \"ok\"\ncount = 1\nextra = 99\n"
+    let resRoot: Result<SimpleRecord, CodecError> = decode(extraRoot)
+    #expect(resRoot == .err(.unknownKey("extra")))
+
+    let extraNested = "name = \"app\"\nversion = \"1.0\"\n[server]\nhost = \"localhost\"\nport = 80\nbogus = true\n[database]\nurl = \"pg://\"\n"
+    let resNested: Result<AppConfig, CodecError> = decode(extraNested)
+    #expect(resNested == .err(.unknownKey("bogus")))
+}
+
+@Test
+func tomlDecodeRejectsMissingRequiredKeysAndTypeMismatch() {
+    let missingCount = "title = \"only-title\"\n"
+    let resMissing: Result<SimpleRecord, CodecError> = decode(missingCount)
+    #expect(resMissing == .err(.missingKey("count")))
+
+    let wrongType = "title = \"ok\"\ncount = \"not-an-int\"\n"
+    let resType: Result<SimpleRecord, CodecError> = decode(wrongType)
+    #expect(resType == .err(.invalidValue("Int")))
+}
+
+@Test
+func tomlDecodeRejectsDuplicateKeysInCodecPath() {
+    let dup = "title = \"a\"\ntitle = \"b\"\ncount = 1\n"
+    let res: Result<SimpleRecord, CodecError> = decode(dup)
+    #expect(res == .err(.duplicateKey("title")))
+}
+
+@Test
+func tomlValueDisplayAndDebugFormatting() {
+    let v: TomlValue = .table([("k", .integer(7))])
+    #expect(v.description() == "k = 7\n")
+    #expect(v.debugDescription().contains("TomlValue.table"))
+    #expect(TomlValue.boolean(true).description() == "true")
+    #expect(TomlValue.string("hi").asString() == .some("hi"))
+    #expect(TomlValue.integer(5).asInt() == .some(5))
+    #expect(TomlValue.boolean(false).asBool() == .some(false))
+    #expect(TomlValue.float(2.5).asFloat() == .some(2.5))
+}

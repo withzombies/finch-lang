@@ -1,25 +1,21 @@
-/// RFC 9562 identifiers. OS randomness supplies every variable bit.
+// Generate a random UUID with `v4` or use `v7` to include the current Unix time in
+// milliseconds. Use `Uuid` to convert between the text and 16-byte forms.
+
 import crypto
 import datetime
 import encoding
 import endian
 
-pub enum UuidError: Equatable, Debug {
-    case invalidText
-    case invalidByteCount(Int)
-    case timestampOutOfRange
-    case entropy(CryptoError)
+/// A fresh UUIDv4 with 122 random bits.
+pub func v4() -> Result<Uuid, UuidError> {
+    assemble(crypto.randomBytes(16), millis: nil)
 }
 
-impl Display for UuidError {
-    func description() -> String {
-        match self {
-            case .invalidText => "expected a UUID in 8-4-4-4-12 hexadecimal form"
-            case let .invalidByteCount(n) => "expected 16 UUID bytes, received \(n)"
-            case .timestampOutOfRange => "Unix milliseconds do not fit in a UUIDv7 timestamp"
-            case let .entropy(error) => "OS randomness unavailable: \(error)"
-        }
-    }
+/// A 48-bit Unix millisecond timestamp followed by 74 random bits and the
+/// required version and variant. The clock can move backwards.
+pub func v7() -> Result<Uuid, UuidError> {
+    let time = Instant.now().toEpochMillis().mapError { _ in UuidError.timestampOutOfRange }?
+    return assemble(crypto.randomBytes(16), millis: .some(time))
 }
 
 /// The 128 bits of an identifier in network order. Parsing accepts all versions.
@@ -41,6 +37,7 @@ impl Uuid {
         return Uuid.fromBytes(raw)
     }
 
+    /// Read exactly 16 bytes in network order. This accepts any UUID version.
     pub static func fromBytes(_ raw: [UInt8]) -> Result<Uuid, UuidError> {
         if raw.count != 16 { return .err(.invalidByteCount(raw.count)) }
         guard let high = endian.readU64(raw, at: 0, order: .big) else {
@@ -52,11 +49,22 @@ impl Uuid {
         return .ok(Uuid(high: high, low: low))
     }
 
+    /// Return the 16 bytes in network order, suitable for `Uuid.fromBytes`.
     pub func bytes() -> [UInt8] {
         endian.appendU64(self.low, to: endian.encodeU64(self.high, order: .big), order: .big)
     }
 
+    /// Read the four version bits from the identifier.
     pub func version() -> Int { Int((self.high >> 12) & 15) }
+}
+
+/// An invalid text or byte representation, a timestamp outside the v7 range, or a
+/// failure to obtain random bytes.
+pub enum UuidError: Equatable, Debug {
+    case invalidText
+    case invalidByteCount(Int)
+    case timestampOutOfRange
+    case entropy(CryptoError)
 }
 
 impl Display for Uuid {
@@ -69,6 +77,19 @@ impl Display for Uuid {
             encoding.encodeHex(data.slice(10..<16))
     }
 }
+
+impl Display for UuidError {
+    func description() -> String {
+        match self {
+            case .invalidText => "expected a UUID in 8-4-4-4-12 hexadecimal form"
+            case let .invalidByteCount(n) => "expected 16 UUID bytes, received \(n)"
+            case .timestampOutOfRange => "Unix milliseconds do not fit in a UUIDv7 timestamp"
+            case let .entropy(error) => "OS randomness unavailable: \(error)"
+        }
+    }
+}
+
+// Private helpers
 
 /// Apply the variant and version fields after verifying the entropy result.
 /// For v7 only the low 12 bits of the high word come from entropy.
@@ -85,17 +106,7 @@ func assemble(_ entropy: Result<[UInt8], CryptoError>, millis: Int?) -> Result<U
     return .ok(Uuid(high: high, low: low))
 }
 
-/// A fresh UUIDv4 with 122 random bits.
-pub func v4() -> Result<Uuid, UuidError> {
-    assemble(crypto.randomBytes(16), millis: nil)
-}
-
-/// A 48-bit Unix millisecond timestamp followed by 74 random bits and the
-/// required version and variant. The clock can move backwards.
-pub func v7() -> Result<Uuid, UuidError> {
-    let time = Instant.now().toEpochMillis().mapError { _ in UuidError.timestampOutOfRange }?
-    return assemble(crypto.randomBytes(16), millis: .some(time))
-}
+// Tests
 
 @Test
 func publishedVersionAndVariantVectors() {

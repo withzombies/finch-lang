@@ -1,0 +1,176 @@
+// String helpers for individual styles, padding and progress bars. Use the spans in
+// term.finch to compose a line that can also render as plain text.
+
+/// Renders `text` in bold when `enabled`.
+pub func bold(_ text: String, enabled: Bool = true) -> String {
+    Style.new().bold().paint(text, enabled: enabled)
+}
+
+/// Renders `text` dimmed when `enabled`.
+pub func dim(_ text: String, enabled: Bool = true) -> String {
+    Style.new().dim().paint(text, enabled: enabled)
+}
+
+/// Renders `text` underlined when `enabled`.
+pub func underline(_ text: String, enabled: Bool = true) -> String {
+    Style.new().underline().paint(text, enabled: enabled)
+}
+
+/// Renders `text` in red when `enabled`.
+pub func red(_ text: String, enabled: Bool = true) -> String {
+    Style.new().fg(.red).paint(text, enabled: enabled)
+}
+
+/// Renders `text` in green when `enabled`.
+pub func green(_ text: String, enabled: Bool = true) -> String {
+    Style.new().fg(.green).paint(text, enabled: enabled)
+}
+
+/// Renders `text` in yellow when `enabled`.
+pub func yellow(_ text: String, enabled: Bool = true) -> String {
+    Style.new().fg(.yellow).paint(text, enabled: enabled)
+}
+
+/// Renders `text` in blue when `enabled`.
+pub func blue(_ text: String, enabled: Bool = true) -> String {
+    Style.new().fg(.blue).paint(text, enabled: enabled)
+}
+
+/// Renders `text` in magenta when `enabled`.
+pub func magenta(_ text: String, enabled: Bool = true) -> String {
+    Style.new().fg(.magenta).paint(text, enabled: enabled)
+}
+
+/// Renders `text` in cyan when `enabled`.
+pub func cyan(_ text: String, enabled: Bool = true) -> String {
+    Style.new().fg(.cyan).paint(text, enabled: enabled)
+}
+
+/// Renders `text` in bright black (gray) when `enabled`.
+pub func gray(_ text: String, enabled: Bool = true) -> String {
+    Style.new().fg(.brightBlack).paint(text, enabled: enabled)
+}
+
+/// Renders a bracketed badge `"[label]"` styled with `color` and optional bold weight.
+pub func badge(_ label: String, color: Color, bold isBold: Bool = true, enabled: Bool = true) -> String {
+    let base = Style.new().fg(color)
+    let styled = if isBold { base.bold() } else { base }
+    return styled.paint("[\(label)]", enabled: enabled)
+}
+
+/// Strips ANSI CSI escape sequences (`\u{001B}[...m`) from `text`.
+pub func stripAnsi(_ text: String) -> String {
+    let raw = text.utf8
+    let total = raw.count
+    var parts: [String] = []
+    var segStart = 0
+    var pos = 0
+    while pos < total {
+        let code = Int(raw[pos])
+        if code == 0x1B && pos + 1 < total && Int(raw[pos + 1]) == 0x5B {
+            if pos > segStart {
+                parts = parts.appending(text.slice(utf8: segStart..<pos) ?? "")
+            }
+            pos += 2
+            while pos < total && !isCsiFinalByte(Int(raw[pos])) {
+                pos += 1
+            }
+            if pos < total {
+                pos += 1
+            }
+            segStart = pos
+        } else {
+            pos += 1
+        }
+    }
+    if segStart < total {
+        parts = parts.appending(text.slice(utf8: segStart..<total) ?? "")
+    }
+    return parts.join("")
+}
+
+/// Returns the visible grapheme-cluster width of `text` ignoring ANSI escape codes.
+pub func visibleWidth(_ text: String) -> Int {
+    stripAnsi(text).count
+}
+
+/// Pads `text` on the right with ASCII spaces based on `visibleWidth(text)`.
+pub func padVisibleRight(_ text: String, width: Int) -> String {
+    let vis = visibleWidth(text)
+    if vis >= width {
+        return text
+    }
+    return text + strings.repeatString(" ", count: width - vis)
+}
+
+/// Pads `text` on the left with ASCII spaces based on `visibleWidth(text)`.
+pub func padVisibleLeft(_ text: String, width: Int) -> String {
+    let vis = visibleWidth(text)
+    if vis >= width {
+        return text
+    }
+    return strings.repeatString(" ", count: width - vis) + text
+}
+
+/// Renders a horizontal rule of `width` repetitions of `glyph`.
+pub func rule(_ width: Int, glyph: String = "─") -> String {
+    if width <= 0 {
+        return ""
+    }
+    return strings.repeatString(glyph, count: width)
+}
+
+/// Renders a single-line span bar of total `width` where `[startCol, startCol + spanCols)` uses `fill`.
+pub func bar(startCol: Int, spanCols: Int, width: Int, fill: String = "█", track: String = "·") -> String {
+    if width <= 0 {
+        return ""
+    }
+    let clampedStart = math.clamp(startCol, min: 0, max: width)
+    let end = startCol.saturatingAdd(spanCols)
+    let clampedEnd = math.clamp(end, min: clampedStart, max: width)
+    let left = strings.repeatString(track, count: clampedStart)
+    let mid = strings.repeatString(fill, count: clampedEnd - clampedStart)
+    let right = strings.repeatString(track, count: width - clampedEnd)
+    return left + mid + right
+}
+
+/// Renders a progress bar for `completed / total` across `width` columns.
+pub func progressBar(completed: Int, total: Int, width: Int = 30, useUnicode: Bool = true) -> String {
+    if width <= 0 { return "" }
+    let fill = if useUnicode { "█" } else { "#" }
+    let track = if useUnicode { "░" } else { "-" }
+    if total <= 0 || completed <= 0 {
+        return bar(startCol: 0, spanCols: 0, width: width, fill: fill, track: track)
+    }
+    if completed >= total {
+        return bar(startCol: 0, spanCols: width, width: width, fill: fill, track: track)
+    }
+    let filled = completedColumns(completed, total: total, width: width)
+    return bar(startCol: 0, spanCols: filled, width: width, fill: fill, track: track)
+}
+
+// Private helpers
+
+func isCsiFinalByte(_ code: Int) -> Bool {
+    code >= 0x40 && code <= 0x7E
+}
+
+// Here 0 < completed < total. If the product overflows, count one
+// carry per filled column without ever forming the wide intermediate.
+func completedColumns(_ completed: Int, total: Int, width: Int) -> Int {
+    if let scaled = completed.checkedMultiply(width) {
+        return scaled / total
+    }
+    let gap = total - completed
+    var remainder = 0
+    var filled = 0
+    for _ in 0..<width {
+        if remainder >= gap {
+            remainder -= gap
+            filled += 1
+        } else {
+            remainder += completed
+        }
+    }
+    return filled
+}

@@ -1,0 +1,250 @@
+// Examples of random bounds and authenticated encryption.
+
+func mustHex(_ hex: String) -> [UInt8] {
+    match encoding.decodeHex(hex) {
+        case let .ok(b) => b
+        case .err(_) => []
+    }
+}
+
+func sameBytes(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+    mem.constantTimeEq(a, b)
+}
+
+@Test
+func asciiDiagnosticsPreserveControlBytesAndReplaceEachHighByte() {
+    #expect(decodeAsciiLossy([0, 65, 127, 128, 255, 66]) == "\u{0}A\u{7f}??B")
+}
+
+@Test
+func randomBytesU64HexAndRejectNegative() {
+    match randomBytes(0) {
+        case let .ok(empty) => #expect(empty.isEmpty)
+        case .err(_) => #expect(false)
+    }
+    match randomBytes(32) {
+        case let .ok(a) => {
+            #expect(a.count == 32)
+            match randomBytes(32) {
+                case let .ok(b) => #expect(!sameBytes(a, b))
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+    #expect(randomBytes(-1).isErr)
+    match randomHex(16) {
+        case let .ok(h) => #expect(h.utf8.count == 32)
+        case .err(_) => #expect(false)
+    }
+    #expect(randomU64().isOk)
+}
+
+@Test
+func randomBoundsPreserveBothHalvesOfTheSignedRange() {
+    let low = -9_223_372_036_854_775_808
+    let high = 9_223_372_036_854_775_807
+    let sign: UInt64 = 0x8000_0000_0000_0000
+    guard let all = RandomIntBounds.checked(low, high, closed: true) else {
+        #expect(false)
+        return
+    }
+    #expect(all.accept(0) == .some(low))
+    #expect(all.accept(sign - 1) == .some(-1))
+    #expect(all.accept(sign) == .some(0))
+    #expect(all.accept(0xffff_ffff_ffff_ffff) == .some(high))
+    guard let one = RandomIntBounds.checked(low, low, closed: true) else {
+        #expect(false)
+        return
+    }
+    #expect(one.singleton() == .some(low))
+}
+
+@Test
+func randomIntInRangeAndRejectionOfEmptyRange() {
+    var i = 0
+    while i < 32 {
+        match randomInt(in: 10..<20) {
+            case let .ok(v) => #expect(v >= 10 && v < 20)
+            case .err(_) => #expect(false)
+        }
+        i += 1
+    }
+    match randomInt(in: 7..<8) {
+        case let .ok(v) => #expect(v == 7)
+        case .err(_) => #expect(false)
+    }
+    #expect(randomInt(in: 5..<5).isErr)
+    #expect(randomInt(min: 100, maxExclusive: 100).isErr)
+    #expect(randomInt(min: 100, maxExclusive: 50).isErr)
+}
+
+@Test
+func symmetricKeyValidationConstantTimeEqAndRedaction() {
+    let raw = mustHex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    match SymmetricKey.fromBytes(raw) {
+        case let .ok(k1) => {
+            match SymmetricKey.fromBytes(raw) {
+                case let .ok(k2) => {
+                    #expect(k1.constantTimeEquals(k2))
+                    #expect(k1 == k2)
+                }
+                case .err(_) => #expect(false)
+            }
+            #expect(k1.description() == "SymmetricKey([REDACTED 256-bit])")
+            #expect(k1.debugDescription() == "SymmetricKey([REDACTED 256-bit])")
+            #expect(!k1.description().contains("000102"))
+            #expect(sameBytes(k1.toBytes(), raw))
+        }
+        case .err(_) => #expect(false)
+    }
+    #expect(SymmetricKey.fromBytes([UInt8(1), UInt8(2)]) == .err(.invalidKeyLength(32, 2)))
+    #expect(SymmetricKey.generate().isOk)
+}
+
+@Test
+func chacha20Poly1305DefaultEncryptDecryptAndFreshNonces() {
+    match SymmetricKey.generate() {
+        case let .ok(key) => {
+            let pt = "Finch misuse-resistant AEAD message!".utf8.toArray()
+            let aad = "header:v1".utf8.toArray()
+            match encrypt(key: key, plaintext: pt, aad: aad) {
+                case let .ok(sealed1) => {
+                    // [nonce12 || ciphertext || tag16]
+                    #expect(sealed1.count == 12 + pt.count + 16)
+                    match decrypt(key: key, sealed: sealed1, aad: aad) {
+                        case let .ok(out) => #expect(sameBytes(out, pt))
+                        case .err(_) => #expect(false)
+                    }
+                    // Second encryption of identical plaintext must use a fresh random nonce
+                    match encrypt(key: key, plaintext: pt, aad: aad) {
+                        case let .ok(sealed2) => #expect(!sameBytes(sealed1, sealed2))
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func chacha20Poly1305RejectsTamperedCiphertextAadOrWrongKey() {
+    match SymmetricKey.generate() {
+        case let .ok(key) => {
+            let pt = "sensitive payload".utf8.toArray()
+            let aad = "context-A".utf8.toArray()
+            match encrypt(key: key, plaintext: pt, aad: aad) {
+                case let .ok(sealed) => {
+                    // Flip bit in ciphertext
+                    let badCt = sealed.replacing(at: 14, with: sealed[14] ^ UInt8(1))
+                    #expect(decrypt(key: key, sealed: badCt, aad: aad) == .err(.authenticationFailed))
+                    // Flip bit in nonce
+                    let badNonce = sealed.replacing(at: 0, with: sealed[0] ^ UInt8(1))
+                    #expect(decrypt(key: key, sealed: badNonce, aad: aad) == .err(.authenticationFailed))
+                    // Wrong AAD
+                    #expect(decrypt(key: key, sealed: sealed, aad: "context-B".utf8.toArray()) == .err(.authenticationFailed))
+                    // Truncated sealed payload (< 28 bytes)
+                    #expect(decrypt(key: key, sealed: sealed.slice(0..<20), aad: aad) == .err(.authenticationFailed))
+                    // Wrong key
+                    match SymmetricKey.generate() {
+                        case let .ok(otherKey) => #expect(decrypt(key: otherKey, sealed: sealed, aad: aad) == .err(.authenticationFailed))
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func chacha20Poly1305Rfc8439Section282TestVector() {
+    let keyBytes = mustHex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    let nonce = mustHex("070000004041424344454647")
+    let aad = mustHex("50515253c0c1c2c3c4c5c6c7")
+    let pt = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".utf8.toArray()
+    let expectedHex = "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691"
+
+    match SymmetricKey.fromBytes(keyBytes) {
+        case let .ok(key) => {
+            let cipher = ChaCha20Poly1305.new()
+            match cipher.sealDetached(key: key, nonce: nonce, plaintext: pt, aad: aad) {
+                case let .ok(ctAndTag) => {
+                    #expect(encoding.encodeHex(ctAndTag) == expectedHex)
+                    match cipher.openDetached(key: key, nonce: nonce, ciphertext: ctAndTag, aad: aad) {
+                        case let .ok(recovered) => #expect(sameBytes(recovered, pt))
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func aes256GcmRoundtripTamperAndNistVector() {
+    let zeroKey = mustHex("0000000000000000000000000000000000000000000000000000000000000000")
+    let zeroNonce = mustHex("000000000000000000000000")
+    match SymmetricKey.fromBytes(zeroKey) {
+        case let .ok(key) => {
+            let gcm = Aes256Gcm.new()
+            // NIST SP 800-38D Test Case 13 (empty pt, empty aad)
+            match gcm.sealDetached(key: key, nonce: zeroNonce, plaintext: [], aad: []) {
+                case let .ok(tag) => #expect(encoding.encodeHex(tag) == "530f8afbc74536b9a963b4f1c4cb738b")
+                case .err(_) => #expect(false)
+            }
+            // Auto-nonce seal/open + tamper rejection
+            let msg = "AES-256-GCM payload".utf8.toArray()
+            let aad = "meta".utf8.toArray()
+            match gcm.seal(key: key, plaintext: msg, aad: aad) {
+                case let .ok(sealed) => {
+                    match gcm.open(key: key, sealed: sealed, aad: aad) {
+                        case let .ok(plain) => #expect(sameBytes(plain, msg))
+                        case .err(_) => #expect(false)
+                    }
+                    #expect(gcm.open(key: key, sealed: sealed, aad: "bad-meta".utf8.toArray()) == .err(.authenticationFailed))
+                }
+                case .err(_) => #expect(false)
+            }
+            // Invalid nonce length check
+            #expect(gcm.sealDetached(key: key, nonce: [UInt8(1)], plaintext: msg, aad: []) == .err(.invalidNonceLength(12, 1)))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func polymorphicAeadCipherSwap() {
+    match SymmetricKey.generate() {
+        case let .ok(key) => {
+            let msg = "polymorphic cipher test".utf8.toArray()
+            let aad = "v2".utf8.toArray()
+            match sealWith(key: key, plaintext: msg, aad: aad, using: ChaCha20Poly1305.new()) {
+                case let .ok(s) => {
+                    match openWith(key: key, sealed: s, aad: aad, using: ChaCha20Poly1305.new()) {
+                        case let .ok(p) => #expect(sameBytes(p, msg))
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+            match sealWith(key: key, plaintext: msg, aad: aad, using: Aes256Gcm.new()) {
+                case let .ok(s) => {
+                    match openWith(key: key, sealed: s, aad: aad, using: Aes256Gcm.new()) {
+                        case let .ok(p) => #expect(sameBytes(p, msg))
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+            #expect(ChaCha20Poly1305.new().algorithmName() == "chacha20-poly1305")
+            #expect(Aes256Gcm.new().algorithmName() == "aes-256-gcm")
+        }
+        case .err(_) => #expect(false)
+    }
+}

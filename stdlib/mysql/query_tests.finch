@@ -1,0 +1,375 @@
+// Execute text and prepared statements, transactions and pooled queries.
+
+@Test
+func mysqlPreparedBinaryAllTypesAndNullBitmap() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("my-bin:3306"))
+    let state = makeMyMockState()
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    let cfg = MySqlConfig.connect(host: "my-bin", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn {
+            runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
+        }
+        match MySqlConn.connect(cfg) {
+            case let .ok(conn) => {
+                let raw: [UInt8] = [0x00, 0x01, 0x7F, 0x80, 0xFE, 0xFF]
+                let qr = conn.query(
+                    "SELECT ECHO($1, $2, $3, $4, $5, $6)",
+                    params: [.bool(true), .int(-123456789012), .float(6.625), .text("finch caf\u{E9}"), .blob(raw), .nullValue]
+                )
+                match qr {
+                    case let .ok(res) => {
+                        match res.first() {
+                            case let .some(row) => {
+                                #expect(row.bool("b") == .ok(true))
+                                #expect(row.int("i") == .ok(-123456789012))
+                                #expect(row.float("f") == .ok(6.625))
+                                #expect(row.text("t") == .ok("finch caf\u{E9}"))
+                                #expect(row.blob("raw") == .ok(raw))
+                                #expect(row.isNull("n") == .ok(true))
+                            }
+                            case nil => #expect(false)
+                        }
+                    }
+                    case .err(_) => #expect(false)
+                }
+                conn.close()
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+}
+
+@Test
+func mysqlPreparedBinaryRowMultipleColumnsAndNullNote() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("my-rows:3306"))
+    let state = makeMyMockState()
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    let cfg = MySqlConfig.connect(host: "my-rows", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn {
+            runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
+        }
+        match MySqlConn.connect(cfg) {
+            case let .ok(conn) => {
+                match conn.query("SELECT * FROM accounts", params: []) {
+                    case let .ok(qr) => {
+                        #expect(qr.count() == 2)
+                        #expect(qr.rows[0].text("owner") == .ok("Ada"))
+                        #expect(qr.rows[0].float("rate") == .ok(1.75))
+                        #expect(qr.rows[0].bool("active") == .ok(true))
+                        #expect(qr.rows[0].blob("tag") == .ok([0x00, 0xAB, 0xFF]))
+                        #expect(qr.rows[0].optionalText("note") == .ok(.some("vip")))
+                        #expect(qr.rows[1].text("owner") == .ok("Grace"))
+                        #expect(qr.rows[1].bool("active") == .ok(false))
+                        #expect(qr.rows[1].optionalText("note") == .ok(nil))
+                    }
+                    case .err(_) => #expect(false)
+                }
+                conn.close()
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+}
+
+@Test
+func mysqlTextQueryProtocolAndInsertLastInsertId() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("my-txt:3306"))
+    let state = makeMyMockState()
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    let cfg = MySqlConfig.connect(host: "my-txt", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn {
+            runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
+        }
+        match MySqlConn.connect(cfg) {
+            case let .ok(conn) => {
+                match conn.textQuery("SELECT id, owner FROM accounts") {
+                    case let .ok(qr) => {
+                        #expect(qr.count() == 2)
+                        #expect(qr.rows[0].int("id") == .ok(1))
+                        #expect(qr.rows[1].text("owner") == .ok("Grace"))
+                    }
+                    case .err(_) => #expect(false)
+                }
+                let ins = conn.execute("INSERT INTO accounts (owner, balance) VALUES ($1, $2)", params: [.text("Linus"), .int(250)])
+                #expect(ins == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: .some(10))))
+                conn.close()
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+}
+
+@Test
+func mysqlErrorPacketsClassifyConstraintAndSyntax() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("my-err:3306"))
+    let state = makeMyMockState()
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    let cfg = MySqlConfig.connect(host: "my-err", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn {
+            runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
+        }
+        match MySqlConn.connect(cfg) {
+            case let .ok(conn) => {
+                let dup = conn.execute("INSERT INTO accounts (owner, balance) VALUES ($1, $2)", params: [.text("Ada"), .int(5)])
+                let isConstraint = match dup {
+                    case .err(.constraint(_)) => true
+                    case _ => false
+                }
+                #expect(isConstraint)
+                let syn = conn.query("SELECT FORCE_SYNTAX", params: [])
+                let isSyntax = match syn {
+                    case .err(.syntax(_)) => true
+                    case _ => false
+                }
+                #expect(isSyntax)
+                // Connection remains healthy after SQL errors
+                #expect(conn.ping().isOk)
+                conn.close()
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+}
+
+@Test
+func mysqlTransactionCommitAndRollbackWithRepeatedPlaceholders() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("my-tx:3306"))
+    let state = makeMyMockState()
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    let cfg = MySqlConfig.connect(host: "my-tx", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn {
+            runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
+        }
+        let pool = MySqlPool.create(cfg, maxConnections: 2)
+        let repo = AccountRepo(db: pool)
+        // Transfers 30 from Ada (100) to Grace (50) using repeated $1 placeholder rewritten to ?, ?, ?
+        #expect(repo.transfer(from: 1, to: 2, amount: 30) == .ok(30))
+        #expect(repo.findById(1) == .ok(.some(PortableAccount(id: 1, owner: "Ada", balance: 70))))
+        #expect(repo.findById(2) == .ok(.some(PortableAccount(id: 2, owner: "Grace", balance: 80))))
+        // Insufficient funds triggers automatic ROLLBACK
+        #expect(repo.transfer(from: 1, to: 2, amount: 999) == .err(.constraint("insufficient funds")))
+        pool.close()
+    }
+    #expect(state.txCommits.read() == 1)
+    #expect(state.txRollbacks.read() == 1)
+}
+
+@Test
+func mysqlPoolThroughLiveSocks5Proxy() {
+    mysqlCheckProxiedAddress("10.2.3.4", endpoint: "10.2.3.4:3306")
+    mysqlCheckProxiedAddress("2001:db8::7", endpoint: "[2001:db8::7]:3306")
+}
+
+func mysqlCheckProxiedAddress(_ host: String, endpoint: String) {
+    let net = sql.MemoryNetwork.create()
+    let myListener: sql.WireListener = .memory(net.listen(endpoint))
+    let proxyListener: sql.WireListener = .memory(net.listen("socks:1080"))
+    let direct = sql.WireDialer.memory(net)
+    let viaSocks = sql.WireDialer.socks5(proxyAddr: "socks:1080", inner: direct)
+    let state = makeMyMockState()
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "spw", allowSsl: true, sslKey: 0x5C, requireFullAuth: false)
+    let upgrader: any sql.WireUpgrader & Send = sql.XorWireUpgrader(key: 0x5C)
+    let cfg = MySqlConfig.connect(host: host, port: 3306, user: "app", password: "spw", database: "app")
+        .withDialer(viaSocks)
+        .withTls(sql.WireTlsPolicy.require(upgrader, serverName: host))
+    #expect(cfg.endpoint() == endpoint)
+    withScope { scope in
+        scope.spawn {
+            runMockMyServer(myListener, opts: opts, state: state, maxConns: 1)
+        }
+        scope.spawn {
+            sql.runSocks5Proxy(proxyListener, upstream: direct, count: 1)
+        }
+        let pool = MySqlPool.create(cfg, maxConnections: 2)
+        let owner = sql.queryOne(pool, "SELECT * FROM accounts WHERE id = $1", params: [.int(1)], decodeRow: { r in r.text("owner") })
+        #expect(owner == .ok("Ada"))
+        pool.close()
+    }
+    #expect(state.sslUpgrades.read() == 1)
+}
+
+@Test
+func mysqlPoolThroughLiveHttpConnectProxy() {
+    let net = sql.MemoryNetwork.create()
+    let myListener: sql.WireListener = .memory(net.listen("mysql.corp:3306"))
+    let proxyListener: sql.WireListener = .memory(net.listen("httpproxy:3128"))
+    let direct = sql.WireDialer.memory(net)
+    let viaHttp = sql.WireDialer.httpConnect(proxyAddr: "httpproxy:3128", inner: direct)
+    let state = makeMyMockState()
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "hpw", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    let cfg = MySqlConfig.connect(host: "mysql.corp", port: 3306, user: "app", password: "hpw", database: "app")
+        .withDialer(viaHttp)
+    withScope { scope in
+        scope.spawn {
+            runMockMyServer(myListener, opts: opts, state: state, maxConns: 1)
+        }
+        scope.spawn {
+            sql.runHttpConnectProxy(proxyListener, upstream: direct, count: 1)
+        }
+        let pool = MySqlPool.create(cfg, maxConnections: 1)
+        let bal = sql.queryOne(pool, "SELECT * FROM accounts WHERE id = $1", params: [.int(2)], decodeRow: { r in r.int("balance") })
+        #expect(bal == .ok(50))
+        pool.close()
+    }
+}
+
+@Test
+func mysqlPool12ConcurrentGreenThreads() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("my-pool:3306"))
+    let state = makeMyMockState()
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "poolpw", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    let cfg = MySqlConfig.connect(host: "my-pool", port: 3306, user: "w", password: "poolpw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+    let pool = MySqlPool.create(cfg, maxConnections: 4)
+    let okCount = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            withScope { connScope in
+                var running = true
+                while running {
+                    match listener.accept() {
+                        case let .ok(client) => {
+                            connScope.spawn {
+                                serveMyConnection(client, opts, state)
+                            }
+                        }
+                        case .err(_) => {
+                            running = false
+                        }
+                    }
+                }
+            }
+        }
+        withScope { clients in
+            var i = 0
+            while i < 12 {
+                let target = (i % 2) + 1
+                clients.spawn {
+                    let res = sql.queryOne(pool, "SELECT * FROM accounts WHERE id = $1", params: [.int(target)], decodeRow: { r in r.int("id") })
+                    if res == .ok(target) {
+                        _ = okCount.add(1)
+                    }
+                }
+                i += 1
+            }
+        }
+        pool.close()
+        listener.close()
+    }
+    #expect(okCount.read() == 12)
+    #expect(pool.openedCount() >= 1 && pool.openedCount() <= 4)
+    #expect(pool.peakInUse() <= 4)
+    #expect(state.queriesServed.read() == 12)
+    #expect(pool.query("SELECT 1", params: []) == .err(.closed))
+}
+
+@Test
+func mysqlPoolEvictsBrokenConnectionAndRecovers() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("my-drop:3306"))
+    let state = makeMyMockState()
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    let cfg = MySqlConfig.connect(host: "my-drop", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+    let pool = MySqlPool.create(cfg, maxConnections: 1)
+    withScope { scope in
+        scope.spawn {
+            match listener.accept() {
+                case let .ok(raw) => {
+                    match serveMyStartupRes(raw, opts, state) {
+                        case let .ok(s) => {
+                            // Read first command then close without replying so client sees EOF!
+                            let _ = readPacket(s)
+                            s.close()
+                        }
+                        case .err(_) => {}
+                    }
+                }
+                case .err(_) => {}
+            }
+            match listener.accept() {
+                case let .ok(raw) => {
+                    serveMyConnection(raw, opts, state)
+                }
+                case .err(_) => {}
+            }
+        }
+        let first = pool.query("SELECT * FROM accounts WHERE id = $1", params: [.int(1)])
+        #expect(first.isErr)
+        #expect(pool.evictedCount() == 1)
+        let second = sql.queryOne(pool, "SELECT * FROM accounts WHERE id = $1", params: [.int(1)], decodeRow: { r in r.text("owner") })
+        #expect(second == .ok("Ada"))
+        pool.close()
+    }
+}
+
+@Test
+func mysqlCrossDatabaseAccountRepoPortabilityMockAndMySqlPool() {
+    // 1. Same generic AccountRepo<DB: sql.SqlExecutor> against MockSqlDb
+    let mock = sql.MockSqlDb.create(dialect: .postgres)
+    mock.expectQuery("WHERE id = $1", columns: ["id", "owner", "balance"], rows: [[.int(1), .text("Ada"), .int(100)]])
+    mock.expectExec("balance - $1", rowsAffected: 1, lastInsertId: nil)
+    mock.expectExec("balance + $1", rowsAffected: 1, lastInsertId: nil)
+    let mockRepo = AccountRepo(db: mock)
+    #expect(mockRepo.findById(1) == .ok(.some(PortableAccount(id: 1, owner: "Ada", balance: 100))))
+    #expect(mockRepo.transfer(from: 1, to: 2, amount: 25) == .ok(25))
+
+    // 2. Exact same AccountRepo<DB: sql.SqlExecutor> unmodified against live MySqlPool
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("my-port:3306"))
+    let state = makeMyMockState()
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    let cfg = MySqlConfig.connect(host: "my-port", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn {
+            runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
+        }
+        let pool = MySqlPool.create(cfg, maxConnections: 2)
+        let myRepo = AccountRepo(db: pool)
+        #expect(myRepo.findById(1) == .ok(.some(PortableAccount(id: 1, owner: "Ada", balance: 100))))
+        #expect(myRepo.transfer(from: 1, to: 2, amount: 25) == .ok(25))
+        #expect(myRepo.findById(1) == .ok(.some(PortableAccount(id: 1, owner: "Ada", balance: 75))))
+        #expect(myRepo.findById(2) == .ok(.some(PortableAccount(id: 2, owner: "Grace", balance: 75))))
+        pool.close()
+    }
+}
+
+@Test
+func mysqlPositionalQuestionMarksWorkNatively() {
+    let net = sql.MemoryNetwork.create()
+    let listener: sql.WireListener = .memory(net.listen("my-q:3306"))
+    let state = makeMyMockState()
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: "pw", allowSsl: false, sslKey: 0, requireFullAuth: false)
+    let cfg = MySqlConfig.connect(host: "my-q", port: 3306, user: "u", password: "pw", database: "app")
+        .withDialer(sql.WireDialer.memory(net))
+    withScope { scope in
+        scope.spawn {
+            runMockMyServer(listener, opts: opts, state: state, maxConns: 1)
+        }
+        match MySqlConn.connect(cfg) {
+            case let .ok(conn) => {
+                let owner = sql.queryOne(conn, "SELECT * FROM accounts WHERE id = ?", params: [.int(2)], decodeRow: { r in r.text("owner") })
+                #expect(owner == .ok("Grace"))
+                conn.close()
+            }
+            case .err(_) => #expect(false)
+        }
+    }
+}

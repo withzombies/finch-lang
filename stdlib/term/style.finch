@@ -1,0 +1,191 @@
+// Choose a foreground, background and text attributes with `Style`. Pass the style to
+// a span to keep the text separate from its terminal representation.
+
+/// Immutable, fluent ANSI SGR text style.
+pub struct Style: Equatable, Debug {
+    let fgColor: Color
+    let bgColor: Color
+    let isBold: Bool
+    let isDim: Bool
+    let isItalic: Bool
+    let isUnderline: Bool
+    let isInverse: Bool
+}
+
+impl Style {
+    /// Creates an empty style with no ANSI attributes.
+    pub static func new() -> Style {
+        Style(
+            fgColor: .defaultColor,
+            bgColor: .defaultColor,
+            isBold: false,
+            isDim: false,
+            isItalic: false,
+            isUnderline: false,
+            isInverse: false
+        )
+    }
+
+    /// Sets the foreground color.
+    pub func fg(_ color: Color) -> Style {
+        self.copy(fgColor: resolveColor(color, forOutput: .truecolor))
+    }
+
+    /// Sets the background color.
+    pub func bg(_ color: Color) -> Style {
+        self.copy(bgColor: resolveColor(color, forOutput: .truecolor))
+    }
+
+    /// Enables bold weight.
+    pub func bold() -> Style {
+        self.copy(isBold: true)
+    }
+
+    /// Enables dim / faint intensity.
+    pub func dim() -> Style {
+        self.copy(isDim: true)
+    }
+
+    /// Enables italic text.
+    pub func italic() -> Style {
+        self.copy(isItalic: true)
+    }
+
+    /// Enables underline.
+    pub func underline() -> Style {
+        self.copy(isUnderline: true)
+    }
+
+    /// Enables inverse video.
+    pub func inverse() -> Style {
+        self.copy(isInverse: true)
+    }
+
+    /// Wraps `text` in ANSI SGR escape sequences when enabled and styled.
+    pub func paint(_ text: String, enabled: Bool = true) -> String {
+        if !enabled || text.isEmpty { return text }
+        let prefix = self.sgr()
+        if prefix.isEmpty { return text }
+        return "\(prefix)\(text)\u{1B}[0m"
+    }
+
+    func resolved(_ support: Capabilities) -> Style {
+        self.copy(
+            fgColor: resolveColor(self.fgColor, forOutput: support),
+            bgColor: resolveColor(self.bgColor, forOutput: support)
+        )
+    }
+
+    func needsReset(_ next: Style) -> Bool {
+        if self.isBold && !next.isBold { return true }
+        if self.isDim && !next.isDim { return true }
+        if self.isItalic && !next.isItalic { return true }
+        if self.isUnderline && !next.isUnderline { return true }
+        if self.isInverse && !next.isInverse { return true }
+        if self.fgColor != .defaultColor && next.fgColor == .defaultColor { return true }
+        if self.bgColor != .defaultColor && next.bgColor == .defaultColor { return true }
+        return false
+    }
+
+    func sgr() -> String {
+        var codes: [String] = []
+        if self.isBold {
+            codes = codes.appending("1")
+        }
+        if self.isDim {
+            codes = codes.appending("2")
+        }
+        if self.isItalic {
+            codes = codes.appending("3")
+        }
+        if self.isUnderline {
+            codes = codes.appending("4")
+        }
+        if self.isInverse {
+            codes = codes.appending("7")
+        }
+        let fg = fgCode(self.fgColor)
+        if !fg.isEmpty {
+            codes = codes.appending(fg)
+        }
+        let bg = bgCode(self.bgColor)
+        if !bg.isEmpty {
+            codes = codes.appending(bg)
+        }
+        if codes.isEmpty { return "" }
+        return "\u{1B}[\(codes.join(";"))m"
+    }
+}
+
+/// Terminal foreground or background color.
+pub enum Color: Equatable, Debug {
+    case defaultColor
+    case black
+    case red
+    case green
+    case yellow
+    case blue
+    case magenta
+    case cyan
+    case white
+    case brightBlack
+    case brightRed
+    case brightGreen
+    case brightYellow
+    case brightBlue
+    case brightMagenta
+    case brightCyan
+    case brightWhite
+    case ansi256(Int)
+    case rgb(Int, Int, Int)
+}
+
+// Private helpers
+
+func fgCode(_ color: Color) -> String {
+    match color {
+        case .defaultColor => ""
+        case .black => "30"
+        case .red => "31"
+        case .green => "32"
+        case .yellow => "33"
+        case .blue => "34"
+        case .magenta => "35"
+        case .cyan => "36"
+        case .white => "37"
+        case .brightBlack => "90"
+        case .brightRed => "91"
+        case .brightGreen => "92"
+        case .brightYellow => "93"
+        case .brightBlue => "94"
+        case .brightMagenta => "95"
+        case .brightCyan => "96"
+        case .brightWhite => "97"
+        case let .ansi256(n) => "38;5;\(n)"
+        case let .rgb(r, g, b) => "38;2;\(r);\(g);\(b)"
+    }
+}
+
+func bgCode(_ color: Color) -> String {
+    match color {
+        case .defaultColor => ""
+        case .black => "40"
+        case .red => "41"
+        case .green => "42"
+        case .yellow => "43"
+        case .blue => "44"
+        case .magenta => "45"
+        case .cyan => "46"
+        case .white => "47"
+        case .brightBlack => "100"
+        case .brightRed => "101"
+        case .brightGreen => "102"
+        case .brightYellow => "103"
+        case .brightBlue => "104"
+        case .brightMagenta => "105"
+        case .brightCyan => "106"
+        case .brightWhite => "107"
+        case let .ansi256(n) => "48;5;\(n)"
+        case let .rgb(r, g, b) => "48;2;\(r);\(g);\(b)"
+    }
+}

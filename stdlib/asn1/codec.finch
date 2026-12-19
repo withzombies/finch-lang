@@ -1,0 +1,236 @@
+// These adapters map record fields and scalar values to the ASN.1 value tree consumed
+// by the DER writer.
+
+/// Pure-Finch `Encoder` encoding Finch records as ASN.1 DER `SEQUENCE` of
+/// `SEQUENCE { UTF8String fieldName, value }` pairs.
+pub class Asn1Encoder {
+    var frames: [Asn1RecordFrame]
+    var lastValue: Asn1Value?
+}
+
+/// Pure-Finch `RecordDecoder` backed by an ASN.1 `SEQUENCE` of `(UTF8String, value)` pairs.
+pub class Asn1RecordDecoder {
+    let entries: [Asn1FieldEntry]
+    var consumed: [String]
+    let tracker: Asn1DecodeTracker
+}
+
+/// Pure-Finch `Decoder` backed by a parsed `Asn1Value`.
+pub class Asn1Decoder {
+    let value: Asn1Value
+    let tracker: Asn1DecodeTracker
+}
+
+impl Encoder for Asn1Encoder {
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> {
+        let _ = name
+        self.frames = self.frames.appending(Asn1RecordFrame(pairs: [], keys: []))
+        self.lastValue = nil
+        return .ok(())
+    }
+
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
+        self.lastValue = nil
+        value.encode(to: self)?
+        guard let encoded = self.lastValue else {
+            return .err(.failed("field `" + name + "` produced no ASN.1 value"))
+        }
+        if self.frames.isEmpty {
+            return .err(.failed("field `" + name + "` encoded outside record"))
+        }
+        let top = self.frames[self.frames.count - 1]
+        for existing in top.keys {
+            if existing == name {
+                return .err(.failed("duplicate field `" + name + "` during ASN.1 encoding"))
+            }
+        }
+        top.keys = top.keys.appending(name)
+        let pair: Asn1Value = .sequence([.utf8String(name), encoded])
+        top.pairs = top.pairs.appending(Asn1ValueBox(value: pair))
+        self.lastValue = nil
+        return .ok(())
+    }
+
+    func endRecord() -> Result<Void, EncodeError> {
+        if self.frames.isEmpty {
+            return .err(.failed("endRecord called without matching beginRecord"))
+        }
+        let top = self.frames[self.frames.count - 1]
+        self.frames = self.frames.removingLast()
+        self.lastValue = .some(.sequence(top.pairs.map { b in b.value }))
+        return .ok(())
+    }
+
+    func integer(_ value: Int) -> Result<Void, EncodeError> {
+        self.lastValue = .some(Asn1Value.fromInt(value))
+        return .ok(())
+    }
+
+    func string(_ value: String) -> Result<Void, EncodeError> {
+        self.lastValue = .some(.utf8String(value))
+        return .ok(())
+    }
+
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> {
+        self.lastValue = .some(.boolean(value))
+        return .ok(())
+    }
+
+    func null() -> Result<Void, EncodeError> {
+        self.lastValue = .some(.nullValue)
+        return .ok(())
+    }
+}
+
+impl RecordDecoder for Asn1RecordDecoder {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+        self.consumed = self.consumed.appending(name)
+        var found: Asn1Value? = nil
+        for entry in self.entries {
+            if entry.key == name {
+                found = .some(entry.value)
+                break
+            }
+        }
+        guard let raw = found else {
+            return .ok(.missing)
+        }
+        let child = Asn1Decoder(value: raw, tracker: self.tracker)
+        let decoded: T = T.decode(from: child)?
+        return .ok(.present(decoded))
+    }
+}
+
+impl Decoder for Asn1Decoder {
+    func record(_ name: String) -> Result<Asn1RecordDecoder, DecodeError> {
+        return match self.value {
+            case let .sequence(items) => self.openRecord(items, name)
+            case _ => .err(.invalidValue(name))
+        }
+    }
+
+    func integer() -> Result<Int, DecodeError> {
+        return match self.value {
+            case .integer(_) => self.decodeIntValue()
+            case _ => .err(.invalidValue("Int"))
+        }
+    }
+
+    func string() -> Result<String, DecodeError> {
+        return match self.value {
+            case let .utf8String(s) => .ok(s)
+            case _ => .err(.invalidValue("String"))
+        }
+    }
+
+    func boolean() -> Result<Bool, DecodeError> {
+        return match self.value {
+            case let .boolean(b) => .ok(b)
+            case _ => .err(.invalidValue("Bool"))
+        }
+    }
+
+    func optional<T: Decode>() -> Result<T?, DecodeError> {
+        let isNull = match self.value {
+            case .nullValue => true
+            case _ => false
+        }
+        if isNull {
+            return .ok(nil)
+        }
+        let decoded: T = T.decode(from: self)?
+        return .ok(.some(decoded))
+    }
+}
+
+// Private helpers
+
+func mapEncodeError(_ err: EncodeError) -> CodecError {
+    return match err {
+        case let .failed(msg) => .failed(msg)
+        case .ambiguousNull => .ambiguousNull
+        case let .unsupportedName(name) => .unsupportedName(name)
+    }
+}
+
+func mapDecodeError(_ err: DecodeError) -> CodecError {
+    return match err {
+        case let .missingKey(k) => .missingKey(k)
+        case let .unknownKey(k) => .unknownKey(k)
+        case let .duplicateKey(k) => .duplicateKey(k)
+        case let .invalidValue(msg) => .invalidValue(msg)
+    }
+}
+
+func mapAsn1Error(_ err: Asn1Error) -> CodecError {
+    return match err {
+        case let .codec(c) => c
+        case _ => .asn1(err.debugDescription())
+    }
+}
+
+class Asn1RecordFrame {
+    var pairs: [Asn1ValueBox]
+    var keys: [String]
+}
+
+class Asn1FieldEntry {
+    let key: String
+    let value: Asn1Value
+}
+
+class Asn1DecodeTracker {
+    var records: [Asn1RecordDecoder]
+}
+
+impl Asn1RecordDecoder {
+    func findUnknownKey() -> String? {
+        let consumed = Set<String>.from(self.consumed)
+        for entry in self.entries {
+            if !consumed.contains(entry.key) { return .some(entry.key) }
+        }
+        return nil
+    }
+}
+
+impl Asn1Decoder {
+    func openRecord(_ items: [Asn1Value], _ recordName: String) -> Result<Asn1RecordDecoder, DecodeError> {
+        var entries: [Asn1FieldEntry] = []
+        for item in items {
+            let pair = match item {
+                case let .sequence(elems) => elems
+                case _ => []
+            }
+            if pair.count != 2 {
+                return .err(.invalidValue(recordName))
+            }
+            let key = match pair[0] {
+                case let .utf8String(k) => k
+                case _ => ""
+            }
+            let isStr = match pair[0] {
+                case .utf8String(_) => true
+                case _ => false
+            }
+            if !isStr {
+                return .err(.invalidValue(recordName))
+            }
+            for prev in entries {
+                if prev.key == key {
+                    return .err(.duplicateKey(key))
+                }
+            }
+            entries = entries.appending(Asn1FieldEntry(key: key, value: pair[1]))
+        }
+        let rec = Asn1RecordDecoder(entries: entries, consumed: [], tracker: self.tracker)
+        self.tracker.records = self.tracker.records.appending(rec)
+        return .ok(rec)
+    }
+
+    func decodeIntValue() -> Result<Int, DecodeError> {
+        return match self.value.toInt() {
+            case let .ok(n) => .ok(n)
+            case .err(_) => .err(.invalidValue("Int"))
+        }
+    }
+}

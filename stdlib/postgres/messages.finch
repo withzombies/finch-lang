@@ -1,0 +1,364 @@
+// Encode and decode PostgreSQL messages. Column type identifiers determine how the
+// driver converts row values.
+
+func writeCString(_ w: bytes.ByteWriter, _ text: String) {
+    w.writeBytes(text.utf8.toArray())
+    w.writeU8(0)
+}
+
+func writeFramed(_ tag: UInt8, _ payload: [UInt8]) -> [UInt8] {
+    let w = bytes.ByteWriter.empty()
+    w.writeU8(tag)
+    w.writeI32BE(Int32(4 + payload.count))
+    w.writeBytes(payload)
+    return w.toBytes()
+}
+
+func readBackendMessage(_ stream: sql.WireStream) -> Result<(UInt8, [UInt8]), sql.SqlError> {
+    let header = stream.readExact(5).mapError { e in sql.sqlErrorFromIO(e) }?
+    let tag = header[0]
+    let r = bytes.ByteReader.fromBytes(header.slice(1..<5))
+    let totalLen = Int(r.readI32BE().mapError { _ in sql.SqlError.protocolError("truncated postgres frame length") }?)
+    if totalLen < 4 || totalLen > 67108864 {
+        return .err(.protocolError("invalid postgres message length \(totalLen)"))
+    }
+    let bodyLen = totalLen - 4
+    let body = stream.readExact(bodyLen).mapError { e in sql.sqlErrorFromIO(e) }?
+    return .ok((tag, body))
+}
+
+func readNullTermString(_ data: [UInt8], at start: Int) -> Result<(String, Int), sql.SqlError> {
+    var i = start
+    while i < data.count && data[i] != 0 {
+        i += 1
+    }
+    if i >= data.count {
+        return .err(.protocolError("unterminated C-string in postgres frame"))
+    }
+    let slice = data.slice(start..<i)
+    return .ok((String.fromUtf8Lossy(slice), i + 1))
+}
+
+func classifySqlState(_ code: String, _ msg: String) -> sql.SqlError {
+    if code.hasPrefix("23") {
+        return .constraint(msg)
+    }
+    if code.hasPrefix("42") {
+        return .syntax(msg)
+    }
+    if code.hasPrefix("28") {
+        return .auth(msg)
+    }
+    if code.hasPrefix("25") || code.hasPrefix("40") {
+        return .transaction(msg)
+    }
+    if code.hasPrefix("08") || code.hasPrefix("57") {
+        return .connection(msg)
+    }
+    if code.isEmpty {
+        return .protocolError(msg)
+    }
+    return .protocolError("SQLSTATE \(code): \(msg)")
+}
+
+func parseErrorResponse(_ body: [UInt8]) -> sql.SqlError {
+    var code = ""
+    var msg = ""
+    var i = 0
+    while i < body.count {
+        let fieldType = body[i]
+        i += 1
+        if fieldType == 0 {
+            break
+        }
+        match readNullTermString(body, at: i) {
+            case let .ok(pair) => {
+                if fieldType == 67 {
+                    code = pair.0
+                } else if fieldType == 77 {
+                    msg = pair.0
+                }
+                i = pair.1
+            }
+            case .err(_) => {
+                break
+            }
+        }
+    }
+    if msg.isEmpty {
+        msg = "postgres server error"
+    }
+    return classifySqlState(code, msg)
+}
+
+struct PgColMeta {
+    let name: String
+    let oid: Int
+    let format: Int
+}
+
+func parseRowDescription(_ body: [UInt8]) -> Result<[PgColMeta], sql.SqlError> {
+    if body.count < 2 {
+        return .err(.protocolError("truncated RowDescription"))
+    }
+    let count = Int(body[0]) * 256 + Int(body[1])
+    var pos = 2
+    var cols: [PgColMeta] = []
+    var i = 0
+    while i < count {
+        let namePair = readNullTermString(body, at: pos)?
+        pos = namePair.1
+        if pos + 18 > body.count {
+            return .err(.protocolError("truncated RowDescription column metadata"))
+        }
+        let r = bytes.ByteReader.fromBytes(body.slice(pos..<(pos + 18)))
+        let _ = r.readI32BE()
+        let _ = r.readI16BE()
+        let oid = match r.readI32BE() {
+            case let .ok(v) => Int(v)
+            case .err(_) => 0
+        }
+        let _ = r.readI16BE()
+        let _ = r.readI32BE()
+        let fmt = match r.readI16BE() {
+            case let .ok(v) => Int(v)
+            case .err(_) => 0
+        }
+        pos += 18
+        cols = cols.appending(PgColMeta(name: namePair.0, oid: oid, format: fmt))
+        i += 1
+    }
+    return .ok(cols)
+}
+
+func decodePgCell(_ meta: PgColMeta, _ raw: [UInt8]) -> Result<sql.SqlValue, sql.SqlError> {
+    if meta.oid == PG_OID_BYTEA {
+        if meta.format == 1 {
+            return .ok(.blob(raw))
+        }
+        let s = String.fromUtf8Lossy(raw)
+        if s.hasPrefix("\\x") || s.hasPrefix("\\X") {
+            let hexPart = s.slice(utf8: 2..<s.utf8.count) ?? ""
+            guard let decoded = sql.hexDecode(hexPart) else {
+                return .err(.protocolError("invalid postgres bytea hex literal"))
+            }
+            return .ok(.blob(decoded))
+        }
+        return .ok(.blob(raw))
+    }
+    let text = String.fromUtf8Lossy(raw)
+    if meta.oid == PG_OID_BOOL {
+        let lower = text.lowercased()
+        if lower == "t" || lower == "true" || lower == "1" {
+            return .ok(.bool(true))
+        }
+        return .ok(.bool(false))
+    }
+    if meta.oid == PG_OID_INT2 || meta.oid == PG_OID_INT4 || meta.oid == PG_OID_INT8 {
+        match strings.parseInt(text) {
+            case let .ok(n) => { return .ok(.int(n)) }
+            case .err(_) => { return .err(.protocolError("invalid postgres integer '\(text)'")) }
+        }
+    }
+    if meta.oid == PG_OID_FLOAT4 || meta.oid == PG_OID_FLOAT8 {
+        guard let f = sql.parseFloat64(text) else {
+            return .err(.protocolError("invalid postgres float '\(text)'"))
+        }
+        return .ok(.float(f))
+    }
+    return .ok(.text(text))
+}
+
+func parseDataRow(_ body: [UInt8], cols: [PgColMeta]) -> Result<sql.SqlRow, sql.SqlError> {
+    if body.count < 2 {
+        return .err(.protocolError("truncated DataRow"))
+    }
+    let count = Int(body[0]) * 256 + Int(body[1])
+    var pos = 2
+    var colNames: [String] = []
+    var vals: [sql.SqlValue] = []
+    var i = 0
+    while i < count {
+        if pos + 4 > body.count {
+            return .err(.protocolError("truncated DataRow column length"))
+        }
+        let r = bytes.ByteReader.fromBytes(body.slice(pos..<(pos + 4)))
+        let len = match r.readI32BE() {
+            case let .ok(v) => Int(v)
+            case .err(_) => -2
+        }
+        pos += 4
+        let meta = if i < cols.count {
+            cols[i]
+        } else {
+            PgColMeta(name: "col\(i)", oid: PG_OID_TEXT, format: 0)
+        }
+        colNames = colNames.appending(meta.name)
+        if len == -1 {
+            vals = vals.appending(.nullValue)
+        } else if len < 0 || pos + len > body.count {
+            return .err(.protocolError("invalid DataRow field length \(len)"))
+        } else {
+            let raw = body.slice(pos..<(pos + len))
+            pos += len
+            let cell = decodePgCell(meta, raw)?
+            vals = vals.appending(cell)
+        }
+        i += 1
+    }
+    return .ok(sql.SqlRow(columns: colNames, values: vals))
+}
+
+func parseCommandCompleteRows(_ tag: String) -> Int {
+    let parts = tag.trimmed().split(separator: " ")
+    if parts.isEmpty {
+        return 0
+    }
+    let last = parts[parts.count - 1]
+    return match strings.parseInt(last) {
+        case let .ok(n) => n
+        case .err(_) => 0
+    }
+}
+
+func pgParamOid(_ val: sql.SqlValue) -> Int {
+    match val {
+        case .nullValue => 0
+        case .bool(_) => PG_OID_BOOL
+        case .int(_) => PG_OID_INT8
+        case .float(_) => PG_OID_FLOAT8
+        case .text(_) => PG_OID_TEXT
+        case .blob(_) => PG_OID_BYTEA
+    }
+}
+
+func pgEncodeParamText(_ val: sql.SqlValue) -> [UInt8]? {
+    match val {
+        case .nullValue => nil
+        case let .bool(b) => .some((if b { "t" } else { "f" }).utf8.toArray())
+        case let .int(i) => .some("\(i)".utf8.toArray())
+        case let .float(f) => .some(sql.formatFloat64(f).utf8.toArray())
+        case let .text(s) => .some(s.utf8.toArray())
+        case let .blob(b) => .some(("\\x" + sql.hexLower(b)).utf8.toArray())
+    }
+}
+
+func performSaslScram(_ stream: sql.WireStream, _ config: PostgresConfig, _ mechBody: [UInt8]) -> Result<Void, sql.SqlError> {
+    var hasScram = false
+    var pos = 0
+    while pos < mechBody.count && mechBody[pos] != 0 {
+        let pair = readNullTermString(mechBody, at: pos)?
+        if pair.0 == "SCRAM-SHA-256" {
+            hasScram = true
+        }
+        pos = pair.1
+    }
+    if !hasScram {
+        return .err(.auth("server did not offer SCRAM-SHA-256"))
+    }
+
+    let clientNonce = makeClientNonce(config.user)
+    let clientFirstBare = "n=,r=\(clientNonce)"
+    let clientFirstFull = "n,,\(clientFirstBare)"
+    let initWriter = bytes.ByteWriter.empty()
+    writeCString(initWriter, "SCRAM-SHA-256")
+    let cfBytes = clientFirstFull.utf8.toArray()
+    initWriter.writeI32BE(Int32(cfBytes.count))
+    initWriter.writeBytes(cfBytes)
+    stream.writeAll(writeFramed(112, initWriter.toBytes())).mapError { e in sql.sqlErrorFromIO(e) }?
+
+    let msg1 = readBackendMessage(stream)?
+    if msg1.0 == 69 {
+        return .err(parseErrorResponse(msg1.1))
+    }
+    if msg1.0 != 82 || msg1.1.count < 4 {
+        return .err(.protocolError("expected AuthenticationSASLContinue"))
+    }
+    let r1 = bytes.ByteReader.fromBytes(msg1.1.slice(0..<4))
+    let authType1 = match r1.readI32BE() {
+        case let .ok(v) => Int(v)
+        case .err(_) => -1
+    }
+    if authType1 != 11 {
+        return .err(.protocolError("expected SASLContinue (11), got \(authType1)"))
+    }
+    let serverFirst = String.fromUtf8Lossy(msg1.1.slice(4..<msg1.1.count))
+    let attrs = parseScramAttrs(serverFirst)
+    guard let combinedNonce = attrs["r"] else {
+        return .err(.protocolError("SCRAM server-first-message missing nonce"))
+    }
+    if !combinedNonce.hasPrefix(clientNonce) {
+        return .err(.auth("SCRAM server nonce does not extend client nonce"))
+    }
+    guard let saltB64 = attrs["s"] else {
+        return .err(.protocolError("SCRAM server-first-message missing salt"))
+    }
+    let saltBytes = encoding.decodeBase64(saltB64).mapError { _ in sql.SqlError.protocolError("invalid base64 salt in SCRAM") }?
+    guard let iterText = attrs["i"] else {
+        return .err(.protocolError("SCRAM server-first-message missing iteration count"))
+    }
+    let iterations = strings.parseInt(iterText).mapError { _ in sql.SqlError.protocolError("invalid SCRAM iteration count") }?
+    if iterations < 1 || iterations > 1000000 {
+        return .err(.protocolError("SCRAM iteration count out of range: \(iterations)"))
+    }
+
+    let salted = pbkdf2HmacSha256(password: config.password.utf8.toArray(), salt: saltBytes, iterations: iterations)
+    let clientKey = hash.hmacSha256(key: salted, data: "Client Key".utf8.toArray())
+    let storedKey = hash.sha256(clientKey)
+    let clientFinalNoProof = "c=biws,r=\(combinedNonce)"
+    let authMessage = "\(clientFirstBare),\(serverFirst),\(clientFinalNoProof)"
+    let authBytes = authMessage.utf8.toArray()
+    let clientSig = hash.hmacSha256(key: storedKey, data: authBytes)
+    let clientProof = xorEqualBytes(clientKey, clientSig)
+    let clientFinal = "\(clientFinalNoProof),p=\(encoding.encodeBase64(clientProof))"
+    stream.writeAll(writeFramed(112, clientFinal.utf8.toArray())).mapError { e in sql.sqlErrorFromIO(e) }?
+
+    let msg2 = readBackendMessage(stream)?
+    if msg2.0 == 69 {
+        return .err(parseErrorResponse(msg2.1))
+    }
+    if msg2.0 != 82 || msg2.1.count < 4 {
+        return .err(.protocolError("expected AuthenticationSASLFinal"))
+    }
+    let r2 = bytes.ByteReader.fromBytes(msg2.1.slice(0..<4))
+    let authType2 = match r2.readI32BE() {
+        case let .ok(v) => Int(v)
+        case .err(_) => -1
+    }
+    if authType2 != 12 {
+        return .err(.auth("SCRAM authentication rejected (code \(authType2))"))
+    }
+    let serverFinal = String.fromUtf8Lossy(msg2.1.slice(4..<msg2.1.count))
+    let finalAttrs = parseScramAttrs(serverFinal)
+    if let errVal = finalAttrs["e"] {
+        return .err(.auth("SCRAM error: \(errVal)"))
+    }
+    guard let serverSigB64 = finalAttrs["v"] else {
+        return .err(.protocolError("SCRAM server-final-message missing verifier"))
+    }
+    let serverSigBytes = encoding.decodeBase64(serverSigB64).mapError { _ in sql.SqlError.protocolError("invalid base64 SCRAM server signature") }?
+    let serverKey = hash.hmacSha256(key: salted, data: "Server Key".utf8.toArray())
+    let expectedServerSig = hash.hmacSha256(key: serverKey, data: authBytes)
+    if !constantTimeEqualBytes(serverSigBytes, expectedServerSig) {
+        return .err(.auth("SCRAM server signature verification failed"))
+    }
+    return .ok(())
+}
+
+let PG_OID_BOOL: Int = 16
+
+let PG_OID_BYTEA: Int = 17
+
+let PG_OID_INT8: Int = 20
+
+let PG_OID_INT2: Int = 21
+
+let PG_OID_INT4: Int = 23
+
+let PG_OID_TEXT: Int = 25
+
+let PG_OID_FLOAT4: Int = 700
+
+let PG_OID_FLOAT8: Int = 701
+
+let PG_OID_VARCHAR: Int = 1043

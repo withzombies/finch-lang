@@ -1,0 +1,155 @@
+// Serve commands on one stream backed by a `KvEngine`. Several sessions can share the
+// same engine.
+
+/// Serves one client connection with Redis semantics backed by `engine` until the
+/// peer disconnects: `HELLO`, `AUTH`, `SELECT`, `QUIT` plus every `KvEngine` command.
+/// `password: nil` disables authentication.
+pub func serveRedisSession(_ stream: RedisStream, engine: KvEngine, password: String?) {
+    var authed = password == nil
+    var version = 2
+    var database = 0
+    var running = true
+    while running {
+        match stream.readValue() {
+            case let .ok(request) => {
+                var reply: RespValue = .serverError("ERR Protocol error: expected an array of bulk strings")
+                if let args = requestArgs(request) {
+                    let name = args[0].lowercased()
+                    if name == "hello" {
+                        var requested = version
+                        var ok = true
+                        if args.count >= 2 {
+                            match parseDecimal(args[1]) {
+                                case let .some(v) => {
+                                    requested = v
+                                }
+                                case nil => {
+                                    ok = false
+                                }
+                            }
+                        }
+                        if !ok || requested < 2 || requested > 3 {
+                            reply = .serverError("NOPROTO unsupported protocol version")
+                        } else {
+                            var authOk = true
+                            if args.count >= 5 && args[2].lowercased() == "auth" {
+                                let matches = match password {
+                                    case let .some(p) => args[3] == "default" && args[4] == p
+                                    case nil => false
+                                }
+                                if matches {
+                                    authed = true
+                                } else {
+                                    authOk = false
+                                }
+                            }
+                            if !authOk {
+                                reply = .serverError("WRONGPASS invalid username-password pair or user is disabled.")
+                            } else if !authed {
+                                reply = .serverError("NOAUTH HELLO must be called with the client already authenticated")
+                            } else {
+                                version = requested
+                                reply = helloMap(version)
+                            }
+                        }
+                    } else if name == "auth" {
+                        if args.count < 2 || args.count > 3 {
+                            reply = wrongArgs(name)
+                        } else {
+                            let user = if args.count == 3 { args[1] } else { "default" }
+                            let pass = args[args.count - 1]
+                            match password {
+                                case nil => {
+                                    reply = .serverError("ERR AUTH <password> called without any password configured for the default user")
+                                }
+                                case let .some(p) => {
+                                    if user == "default" && pass == p {
+                                        authed = true
+                                        reply = .simpleString("OK")
+                                    } else {
+                                        reply = .serverError("WRONGPASS invalid username-password pair or user is disabled.")
+                                    }
+                                }
+                            }
+                        }
+                    } else if name == "quit" {
+                        reply = .simpleString("OK")
+                        running = false
+                    } else if !authed {
+                        reply = .serverError("NOAUTH Authentication required.")
+                    } else if name == "select" {
+                        if args.count != 2 {
+                            reply = wrongArgs(name)
+                        } else {
+                            match parseDecimal(args[1]) {
+                                case let .some(n) => {
+                                    if n >= 0 && n < 16 {
+                                        database = n
+                                        reply = .simpleString("OK")
+                                    } else {
+                                        reply = .serverError("ERR DB index is out of range")
+                                    }
+                                }
+                                case nil => {
+                                    reply = .serverError(notIntegerMessage())
+                                }
+                            }
+                        }
+                    } else {
+                        reply = engine.execute(args, database: database, protocolVersion: version)
+                    }
+                }
+                match encodeResp(reply, protocolVersion: version) {
+                    case let .ok(bytes) => {
+                        if stream.writeAll(bytes).isErr {
+                            running = false
+                        }
+                    }
+                    case .err(_) => {
+                        running = false
+                    }
+                }
+            }
+            case .err(_) => {
+                running = false
+            }
+        }
+    }
+    stream.close()
+}
+
+// Private helpers
+
+func requestArgs(_ request: RespValue) -> [String]? {
+    guard let items = request.asArray() else {
+        return nil
+    }
+    if items.isEmpty {
+        return nil
+    }
+    var out: [String] = []
+    for item in items {
+        match item {
+            case let .bulkString(s) => {
+                out = out.appending(s)
+            }
+            case _ => {
+                return nil
+            }
+        }
+    }
+    return .some(out)
+}
+
+func helloMap(_ version: Int) -> RespValue {
+    let none: [RespValue] = []
+    return .map([
+        RespEntry(key: .bulkString("server"), value: .bulkString("redis")),
+        RespEntry(key: .bulkString("version"), value: .bulkString("7.2.0-finch")),
+        RespEntry(key: .bulkString("proto"), value: .integer(version)),
+        RespEntry(key: .bulkString("id"), value: .integer(1)),
+        RespEntry(key: .bulkString("mode"), value: .bulkString("standalone")),
+        RespEntry(key: .bulkString("role"), value: .bulkString("master")),
+        RespEntry(key: .bulkString("modules"), value: .array(none))
+    ])
+}

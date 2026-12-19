@@ -1,0 +1,138 @@
+// Examples of reading, writing and rejecting invalid archives.
+
+func sample() -> Result<[UInt8], ArchiveError> {
+    let buffer = bytes.ByteWriter.empty()
+    let out = writer(buffer)
+    out.addDirectory("docs")?
+    out.addFile("docs/raw", data: [1, 2, 3])?
+    out.addFile("docs/π", data: "0123456789".utf8.toArray(), compression: .deflate)?
+    out.addFile("empty", data: [], compression: .deflate)?
+    out.finish()?
+    return .ok(buffer.toBytes())
+}
+
+@Test
+func inspectAndReadStoredAndCompressedEntries() {
+    let data = sample().unwrapOr([])
+    match reader(bytes.ByteReader.fromBytes(data)) {
+        case let .err(error) => {
+            print(error.description())
+            #expect(false)
+        }
+        case let .ok(input) => {
+            let entries = input.entries()
+            #expect(entries.count == 4)
+            #expect(input.next().unwrapOr(nil) == .some(Entry(name: "docs", kind: .directory, size: 0)))
+            #expect(input.next().unwrapOr(nil) == .some(Entry(name: "docs/raw", kind: .file, size: 3)))
+            #expect(input.read(1).unwrapOr([]) == [1])
+            #expect(input.next().unwrapOr(nil) == .some(Entry(name: "docs/π", kind: .file, size: 10)))
+            #expect(input.read(2).unwrapOr([]) == [48, 49])
+            #expect(input.read(65536).unwrapOr([]) == "23456789".utf8.toArray())
+            #expect(input.next().unwrapOr(nil) == .some(Entry(name: "empty", kind: .file, size: 0)))
+            #expect(input.read(1).unwrapOr([1]) == [])
+            #expect(input.next().err() == nil)
+            #expect(input.next().unwrapOr(nil) == nil)
+        }
+    }
+}
+
+// Build a well-framed entry around independently supplied raw DEFLATE bytes.
+// This isolates payload checks from structural errors in the directory.
+func fixture(_ name: String, _ packed: [UInt8], _ size: Int, _ crc: UInt32) -> [UInt8] {
+    let entry = Entry(name: name, kind: .file, size: size)
+    let record = Record(entry: entry, rawName: name, flags: 0x0808, method: 8, crc: crc, stored: packed.count, offset: 0)
+    let output = bytes.ByteWriter.empty()
+    output.writeBytes(header(record, central: false))
+    output.writeBytes(packed)
+    output.writeBytes(descriptor(record))
+    let start = output.count()
+    output.writeBytes(header(record, central: true))
+    output.writeBytes(endRecord(Directory(count: 1, offset: start, length: output.count() - start)))
+    return output.toBytes()
+}
+
+func verify(_ data: [UInt8]) -> Result<Void, ArchiveError> {
+    let input = reader(bytes.ByteReader.fromBytes(data))?
+    while true {
+        guard let entry = input.next()? else { break }
+        let _ = entry
+    }
+    return .ok(())
+}
+
+@Test
+func rejectTruncatedTrailingOrMisdeclaredDeflate() {
+    let raw: [UInt8] = [75, 76, 74, 6, 0]
+    let crc = hash.crc32("abc".utf8.toArray())
+    let name = "file"
+    let valid = fixture(name, raw, 3, crc)
+    #expect(verify(valid).err() == nil)
+    #expect(verify(fixture(name, raw.prefix(4), 3, crc)).err() != nil)
+    #expect(verify(fixture(name, raw.appending(0), 3, crc)).err() != nil)
+    #expect(verify(fixture(name, raw, 4, crc)).err() == .some(ArchiveError(entry: name, issue: .truncated)))
+    #expect(verify(fixture(name, raw, 2, crc)).err() == .some(ArchiveError(entry: name, issue: .malformed("expanded size"))))
+    #expect(verify(fixture(name, raw, 3, 0)).err() == .some(ArchiveError(entry: name, issue: .checksum)))
+    #expect(verify(fixture("../file", raw, 3, crc)).err() == .some(ArchiveError(entry: "../file", issue: .invalidName)))
+    #expect(verify(valid.dropLast(1)).err() != nil)
+    #expect(verify(valid.prefix(21)).err() != nil)
+    #expect(reader(bytes.ByteReader.fromBytes(valid), limits: Limits(maxStoredBytes: 4)).err() == .some(ArchiveError(entry: name, issue: .limit("stored entry bytes"))))
+    #expect(reader(bytes.ByteReader.fromBytes(valid), limits: Limits(maxEntryBytes: 2)).err() == .some(ArchiveError(entry: name, issue: .limit("expanded entry bytes"))))
+}
+
+@Test
+func rejectSpecialFilesDisagreementsAndDescriptorCorruption() {
+    let raw: [UInt8] = [75, 76, 74, 6, 0]
+    let data = fixture("file", raw, 3, hash.crc32("abc".utf8.toArray()))
+    let central = 30 + 4 + 5 + 16
+    let links = endian.writeU32(0xa1ff0000, into: data, at: central + 38, order: .little) ?? []
+    #expect(verify(links).err() == .some(ArchiveError(entry: "file", issue: .unsupported("special file"))))
+    let name = data.prefix(30)
+        .appending(97)
+        .appending(contentsOf: data.dropFirst(31))
+    #expect(verify(name).err() == .some(ArchiveError(entry: "file", issue: .malformed("local name mismatch"))))
+    let bad = endian.writeU32(4, into: data, at: central - 4, order: .little) ?? []
+    #expect(verify(bad).err() == .some(ArchiveError(entry: "file", issue: .malformed("descriptor mismatch"))))
+    let offset = endian.writeU32(1, into: data, at: central + 42, order: .little) ?? []
+    #expect(verify(offset).err() != nil)
+    let encrypted = endian.writeU16(1, into: data, at: central + 8, order: .little) ?? []
+    #expect(verify(encrypted).err() != nil)
+    let zip64 = endian.writeU32(0xffffffff, into: data, at: central + 24, order: .little) ?? []
+    #expect(verify(zip64).err() != nil)
+}
+
+@Test
+func checksumFailureAfterAValidEntryRollsBackTheDirectory() {
+    let data = sample().unwrapOr([])
+    guard data.count > 74 else {
+        #expect(false)
+        return
+    }
+    let damaged = data.prefix(73)
+        .appending(9)
+        .appending(contentsOf: data.dropFirst(74))
+    match MemFs.empty().openRoot("/") {
+        case .err(_) => #expect(false)
+        case let .ok(root) => {
+            #expect(reader(bytes.ByteReader.fromBytes(damaged)).andThen { input in archive.extract(input, to: root, directory: "out") }.err() == .some(ArchiveError(entry: "docs/raw", issue: .checksum)))
+            #expect(root.readDir("out").err() != nil)
+            #expect(reader(bytes.ByteReader.fromBytes(data)).andThen { input in archive.extract(input, to: root, directory: "out") }.err() == nil)
+            #expect(root.readString("out/docs/π").unwrapOr("") == "0123456789")
+            #expect(root.readBytes("out/docs/raw").unwrapOr([]) == [1, 2, 3])
+        }
+    }
+}
+
+@Test
+func prohibitConflictsAndPoisonFailedWriters() {
+    let buffer = bytes.ByteWriter.empty()
+    let output = writer(buffer)
+    #expect(output.addDirectory("docs").err() == nil)
+    #expect(output.addFile("docs", data: []).err() == .some(ArchiveError(entry: "docs", issue: .duplicate)))
+    #expect(output.finish().err() != nil)
+    let short = writer(bytes.ByteWriter.empty())
+    #expect(short.addFile("short", size: 2, from: bytes.ByteReader.fromBytes([1]), compression: .deflate).err() == .some(ArchiveError(entry: "short", issue: .truncated)))
+    #expect(short.finish().err() != nil)
+    let empty = bytes.ByteWriter.empty()
+    #expect(writer(empty).finish().err() == nil)
+    #expect(verify(empty.toBytes()).err() == nil)
+}

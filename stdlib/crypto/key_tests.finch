@@ -1,0 +1,319 @@
+// Signatures, key agreement and password hashing.
+
+@Test
+func ed25519Rfc8032TestVector1() {
+    let seed = mustHex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    let expectedPub = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    let expectedSig = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+
+    match Ed25519SigningKey.fromSeed(seed) {
+        case let .ok(sk) => {
+            let pk = sk.publicKey()
+            #expect(encoding.encodeHex(pk.toBytes()) == expectedPub)
+            match sk.sign([]) {
+                case let .ok(sig) => {
+                    #expect(sig.count == 64)
+                    #expect(encoding.encodeHex(sig) == expectedSig)
+                    #expect(pk.verify(message: [], signature: sig))
+                    #expect(pk.verifyChecked(message: [], signature: sig).isOk)
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func ed25519GenerateSignVerifyTamperAndRedaction() {
+    match Ed25519SigningKey.generate() {
+        case let .ok(sk) => {
+            #expect(sk.description() == "Ed25519SigningKey([REDACTED 256-bit])")
+            #expect(sk.debugDescription() == "Ed25519SigningKey([REDACTED 256-bit])")
+            let pk = sk.publicKey()
+            let msg = "signed release artifact".utf8.toArray()
+            match signWith(msg, using: sk) {
+                case let .ok(sig) => {
+                    #expect(verifyWith(message: msg, signature: sig, using: pk))
+                    // Flip bit in signature
+                    let badSig = sig.replacing(at: 0, with: sig[0] ^ UInt8(1))
+                    #expect(!pk.verify(message: msg, signature: badSig))
+                    #expect(pk.verifyChecked(message: msg, signature: badSig) == .err(.invalidSignature))
+                    // Wrong message
+                    #expect(!pk.verify(message: "tampered".utf8.toArray(), signature: sig))
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+    #expect(Ed25519SigningKey.fromSeed([UInt8(0)]).isErr)
+    #expect(Ed25519VerifyingKey.fromBytes([UInt8(0)]).isErr)
+}
+
+@Test
+func x25519Rfc7748TestVector() {
+    let alicePriv = mustHex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    let aliceExpectedPub = "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
+    let bobPriv = mustHex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+    let bobExpectedPub = "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"
+    let expectedShared = "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+
+    match X25519SecretKey.fromBytes(alicePriv) {
+        case let .ok(alice) => {
+            match X25519SecretKey.fromBytes(bobPriv) {
+                case let .ok(bob) => {
+                    #expect(encoding.encodeHex(alice.publicKey().toBytes()) == aliceExpectedPub)
+                    #expect(encoding.encodeHex(bob.publicKey().toBytes()) == bobExpectedPub)
+                    match alice.diffieHellman(peerPublic: bob.publicKey()) {
+                        case let .ok(s1) => {
+                            #expect(encoding.encodeHex(s1) == expectedShared)
+                            match bob.diffieHellman(peerPublic: alice.publicKey()) {
+                                case let .ok(s2) => #expect(sameBytes(s1, s2))
+                                case .err(_) => #expect(false)
+                            }
+                        }
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func x25519RejectsLowOrderPeerPointAndRedactsSecret() {
+    match X25519SecretKey.generate() {
+        case let .ok(sk) => {
+            #expect(sk.description() == "X25519SecretKey([REDACTED 256-bit])")
+            #expect(sk.debugDescription() == "X25519SecretKey([REDACTED 256-bit])")
+            let zeroPoint = mustHex("0000000000000000000000000000000000000000000000000000000000000000")
+            match X25519PublicKey.fromBytes(zeroPoint) {
+                case let .ok(badPeer) => #expect(sk.diffieHellman(peerPublic: badPeer) == .err(.lowOrderPoint))
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func hkdfSha256Rfc5869TestCase1AndBounds() {
+    let ikm = mustHex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    let salt = mustHex("000102030405060708090a0b0c")
+    let info = mustHex("f0f1f2f3f4f5f6f7f8f9")
+    let expectedOkm = "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+
+    match hkdfSha256(ikm: ikm, salt: salt, info: info, outputLength: 42) {
+        case let .ok(okm) => #expect(encoding.encodeHex(okm) == expectedOkm)
+        case .err(_) => #expect(false)
+    }
+    #expect(hkdfSha256(ikm: ikm, salt: salt, info: info, outputLength: 0).isErr)
+    #expect(hkdfSha256(ikm: ikm, salt: salt, info: info, outputLength: 8161).isErr)
+}
+
+@Test
+func aliceBobEndToEndX25519HkdfAeadMessageExchange() {
+    match X25519SecretKey.generate() {
+        case let .ok(aliceSecret) => {
+            match X25519SecretKey.generate() {
+                case let .ok(bobSecret) => {
+                    let ctx = "finch-session-v1".utf8.toArray()
+                    match deriveSharedSessionKey(
+                        mySecret: aliceSecret,
+                        peerPublic: bobSecret.publicKey(),
+                        contextInfo: ctx,
+                    ) {
+                        case let .ok(aliceSessionKey) => {
+                            match deriveSharedSessionKey(
+                                mySecret: bobSecret,
+                                peerPublic: aliceSecret.publicKey(),
+                                contextInfo: ctx,
+                            ) {
+                                case let .ok(bobSessionKey) => {
+                                    #expect(aliceSessionKey.constantTimeEquals(bobSessionKey))
+                                    let secretMsg = "Hello Bob, end-to-end encrypted!".utf8.toArray()
+                                    let aad = "seq=1".utf8.toArray()
+                                    match encrypt(key: aliceSessionKey, plaintext: secretMsg, aad: aad) {
+                                        case let .ok(sealed) => {
+                                            match decrypt(key: bobSessionKey, sealed: sealed, aad: aad) {
+                                                case let .ok(decrypted) => #expect(sameBytes(decrypted, secretMsg))
+                                                case .err(_) => #expect(false)
+                                            }
+                                        }
+                                        case .err(_) => #expect(false)
+                                    }
+                                }
+                                case .err(_) => #expect(false)
+                            }
+                        }
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func argon2idPasswordHashVerifyAndMismatch() {
+    let params = Argon2Params.fastForTesting()
+    match hashPassword("correct-horse-battery-staple", params: params) {
+        case let .ok(phc) => {
+            #expect(phc.hasPrefix("$argon2id$v=19$"))
+            #expect(verifyPassword("correct-horse-battery-staple", against: phc) == .ok(true))
+            #expect(verifyPassword("wrong-password", against: phc) == .ok(false))
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func argon2idGeneratesFreshSaltPerCallAndRejectsMalformedPhc() {
+    let params = Argon2Params.fastForTesting()
+    match hashPassword("same-password", params: params) {
+        case let .ok(h1) => {
+            match hashPassword("same-password", params: params) {
+                case let .ok(h2) => {
+                    #expect(h1 != h2)
+                    #expect(verifyPassword("same-password", against: h1) == .ok(true))
+                    #expect(verifyPassword("same-password", against: h2) == .ok(true))
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+    #expect(verifyPassword("pw", against: "not-a-phc-string").isErr)
+    #expect(Argon2Params.interactive() == Argon2Params(mCostKib: 19456, tCost: 2, pCost: 1))
+}
+
+@Test
+func emptyPlaintextAeadRoundtripBothCiphers() {
+    match SymmetricKey.generate() {
+        case let .ok(key) => {
+            match encrypt(key: key, plaintext: []) {
+                case let .ok(sealed) => {
+                    #expect(sealed.count == 28)
+                    match decrypt(key: key, sealed: sealed) {
+                        case let .ok(pt) => #expect(pt.isEmpty)
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+            let gcm = Aes256Gcm.new()
+            match gcm.seal(key: key, plaintext: []) {
+                case let .ok(sealed) => {
+                    #expect(sealed.count == 28)
+                    match gcm.open(key: key, sealed: sealed) {
+                        case let .ok(pt) => #expect(pt.isEmpty)
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func ed25519VerifyingKeyRoundtripBytes() {
+    match Ed25519SigningKey.generate() {
+        case let .ok(sk) => {
+            let pkBytes = sk.publicKey().toBytes()
+            match Ed25519VerifyingKey.fromBytes(pkBytes) {
+                case let .ok(restored) => {
+                    #expect(restored == sk.publicKey())
+                    let payload = "verify after serialization".utf8.toArray()
+                    match sk.sign(payload) {
+                        case let .ok(sig) => #expect(restored.verify(message: payload, signature: sig))
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func x25519ContextInfoSeparatesDerivedSessionKeys() {
+    match X25519SecretKey.generate() {
+        case let .ok(a) => {
+            match X25519SecretKey.generate() {
+                case let .ok(b) => {
+                    match deriveSharedSessionKey(mySecret: a, peerPublic: b.publicKey(), contextInfo: "c2s".utf8.toArray()) {
+                        case let .ok(k1) => {
+                            match deriveSharedSessionKey(mySecret: a, peerPublic: b.publicKey(), contextInfo: "s2c".utf8.toArray()) {
+                                case let .ok(k2) => #expect(!k1.constantTimeEquals(k2))
+                                case .err(_) => #expect(false)
+                            }
+                        }
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func cryptoErrorDisplayDescriptionsAreInformative() {
+    #expect(CryptoError.invalidKeyLength(32, 16).description().contains("32"))
+    #expect(CryptoError.invalidNonceLength(12, 8).description().contains("12"))
+    #expect(CryptoError.authenticationFailed.description().contains("authentication"))
+    #expect(CryptoError.invalidSignature.description().contains("signature"))
+    #expect(CryptoError.lowOrderPoint.description().contains("low-order"))
+    #expect(CryptoError.invalidParameter("bad").description().contains("bad"))
+    #expect(CryptoError.passwordHashError("malformed").description().contains("malformed"))
+}
+
+@Test
+func hkdfNoSaltOverloadProducesDeterministicOutput() {
+    let ikm = "input-key-material".utf8.toArray()
+    let info = "app-key".utf8.toArray()
+    match hkdfSha256(ikm: ikm, info: info, outputLength: 32) {
+        case let .ok(a) => {
+            match hkdfSha256(ikm: ikm, salt: [], info: info, outputLength: 32) {
+                case let .ok(b) => {
+                    #expect(a.count == 32)
+                    #expect(sameBytes(a, b))
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func deriveSharedSessionKeyWithoutContextInfoMatchesEmptyContext() {
+    match X25519SecretKey.generate() {
+        case let .ok(a) => {
+            match X25519SecretKey.generate() {
+                case let .ok(b) => {
+                    match deriveSharedSessionKey(mySecret: a, peerPublic: b.publicKey()) {
+                        case let .ok(k1) => {
+                            match deriveSharedSessionKey(mySecret: b, peerPublic: a.publicKey(), contextInfo: []) {
+                                case let .ok(k2) => #expect(k1.constantTimeEquals(k2))
+                                case .err(_) => #expect(false)
+                            }
+                        }
+                        case .err(_) => #expect(false)
+                    }
+                }
+                case .err(_) => #expect(false)
+            }
+        }
+        case .err(_) => #expect(false)
+    }
+}

@@ -1,0 +1,341 @@
+// Exercise SOCKS5 and HTTP CONNECT handshakes, including chained proxies.
+
+func tpFakeSocksProxy(_ proxySide: MemoryDuplexTransport) -> Result<([UInt8], [UInt8]), IOError> {
+    let greeting = proxySide.readExact(3)?
+    proxySide.writeAll([UInt8(5), UInt8(0)])?
+    let request = proxySide.readExact(15)?
+    socks5Reply(proxySide, code: 0)?
+    return .ok((greeting, request))
+}
+
+func tpRefusingSocksProxy(_ proxySide: MemoryDuplexTransport) -> Result<Void, IOError> {
+    let _ = socks5Accept(proxySide, username: nil, password: nil)?
+    return socks5Reply(proxySide, code: 5)
+}
+
+func tpRejectingConnectProxy(_ proxySide: MemoryDuplexTransport) -> Result<Void, IOError> {
+    let _ = httpConnectAccept(proxySide)?
+    return httpConnectReply(proxySide, status: 407, reason: "Proxy Authentication Required")
+}
+
+func tpFakeChainedProxies(_ proxySide: MemoryDuplexTransport) -> Result<(String, String), IOError> {
+    let first = httpConnectAccept(proxySide)?
+    httpConnectReply(proxySide, status: 200, reason: "OK")?
+    let second = socks5Accept(proxySide, username: nil, password: nil)?
+    socks5Reply(proxySide, code: 0)?
+    return .ok((first.0, second))
+}
+
+@Test
+func transportSocks5RequestEncodingIpv4AndDomain() {
+    let v4 = socks5ConnectRequest(host: "127.0.0.1", port: 8080)
+    #expect(v4 == .ok([UInt8(5), UInt8(1), UInt8(0), UInt8(1), UInt8(127), UInt8(0), UInt8(0), UInt8(1), UInt8(0x1F), UInt8(0x90)]))
+    let v6 = socks5ConnectRequest(host: "2001:db8::7", port: 443)
+    let packet: [UInt8] = [5, 1, 0, 4, 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 1, 187]
+    #expect(v6 == .ok(packet))
+    #expect(socks5ConnectRequest(host: "10.0.0.256", port: 1).isErr)
+    #expect(socks5ConnectRequest(host: "fe80::1%en0", port: 1).isErr)
+    let domain = socks5ConnectRequest(host: "db.local", port: 5432)
+    let expected = [UInt8(5), UInt8(1), UInt8(0), UInt8(3), UInt8(8)]
+        .appending(contentsOf: tpBytes("db.local"))
+        .appending(UInt8(0x15))
+        .appending(UInt8(0x38))
+    #expect(domain == .ok(expected))
+    #expect(proxyBasicAuth(username: "Aladdin", password: "open sesame") == "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==")
+}
+
+@Test
+func transportSocks5ConnectorNoAuthOverMemory() {
+    let ends = MemoryDuplexTransport.pair()
+    let proxySide = ends.1
+    let connector = Socks5Connector(inner: TpFixedConnector(end: ends.0), proxyAddress: "proxy:1080")
+    let res: Result<(String, String), IOError> = withScope { _ in
+        par let sent = tpDialAndSend(connector, "10.1.2.3:443", tpBytes("through\n"))?
+        let target = socks5Accept(proxySide, username: nil, password: nil)?
+        socks5Reply(proxySide, code: 0)?
+        let line = proxySide.readLine()?
+        return .ok((target, line))
+    }
+    #expect(res == .ok(("10.1.2.3:443", "through")))
+}
+
+@Test
+func transportSocks5ConnectorExactWireBytes() {
+    let ends = MemoryDuplexTransport.pair()
+    let rec = recording(ends.0)
+    let proxySide = ends.1
+    let res: Result<([UInt8], [UInt8]), IOError> = withScope { _ in
+        par let seen = tpFakeSocksProxy(proxySide)
+        tpSocks5Handshake(rec, host: "db.local", port: 5432, username: nil, password: nil)?
+        return seen
+    }
+    let expectedRequest = [UInt8(5), UInt8(1), UInt8(0), UInt8(3), UInt8(8)]
+        .appending(contentsOf: tpBytes("db.local"))
+        .appending(UInt8(0x15))
+        .appending(UInt8(0x38))
+    #expect(res == .ok(([UInt8(5), UInt8(1), UInt8(0)], expectedRequest)))
+    #expect(rec.allBytesWritten() == [UInt8(5), UInt8(1), UInt8(0)].appending(contentsOf: expectedRequest))
+    #expect(rec.allBytesRead().count == 12)
+}
+
+@Test
+func transportSocks5ConnectorDomainAndPasswordAuth() {
+    let ends = MemoryDuplexTransport.pair()
+    let proxySide = ends.1
+    let rec = recording(ends.0)
+    let connector = Socks5Connector(
+        inner: TpFixedConnector(end: ends.0),
+        proxyAddress: "proxy:1080",
+        username: .some("alice"),
+        password: .some("s3cret")
+    )
+    let res: Result<String, IOError> = withScope { _ in
+        par let dialed = tpDial(connector, "db.local:5432")?
+        let target = socks5Accept(proxySide, username: .some("alice"), password: .some("s3cret"))?
+        socks5Reply(proxySide, code: 0)?
+        return .ok(target)
+    }
+    #expect(res == .ok("db.local:5432"))
+    let _ = rec
+}
+
+@Test
+func transportSocks5ConnectorRejectsBadCredentials() {
+    let ends = MemoryDuplexTransport.pair()
+    let proxySide = ends.1
+    let connector = Socks5Connector(
+        inner: TpFixedConnector(end: ends.0),
+        proxyAddress: "proxy:1080",
+        username: .some("alice"),
+        password: .some("wrong")
+    )
+    let outcome: (Bool, String) = withScope { _ in
+        par let served = socks5Accept(proxySide, username: .some("alice"), password: .some("s3cret"))
+        let dialed = tpDial(connector, "db.local:5432")
+        let msg = match dialed {
+            case .ok(_) => "unexpected success"
+            case let .err(e) => errorMessage(e)
+        }
+        return (served.isErr, msg)
+    }
+    #expect(outcome.0)
+    #expect(outcome.1 == "socks5: authentication failed")
+}
+
+@Test
+func transportSocks5ConnectorReportsRefusedReply() {
+    let ends = MemoryDuplexTransport.pair()
+    let proxySide = ends.1
+    let connector = Socks5Connector(inner: TpFixedConnector(end: ends.0), proxyAddress: "proxy:1080")
+    let msg: String = withScope { _ in
+        par let served = tpRefusingSocksProxy(proxySide)
+        return match tpDial(connector, "10.9.9.9:22") {
+            case .ok(_) => "unexpected success"
+            case let .err(e) => errorMessage(e)
+        }
+    }
+    #expect(msg == "socks5: connection refused")
+    #expect(ends.0.isClosed())
+}
+
+@Test
+func transportHttpConnectConnectorWithProxyAuthorization() {
+    let ends = MemoryDuplexTransport.pair()
+    let proxySide = ends.1
+    let auth = proxyBasicAuth(username: "bob", password: "pw")
+    let connector = HttpConnectConnector(
+        inner: TpFixedConnector(end: ends.0),
+        proxyAddress: "proxy:3128",
+        proxyAuthorization: .some(auth)
+    )
+    let res: Result<(String, String?, String), IOError> = withScope { _ in
+        par let sent = tpDialAndSend(connector, "api.internal:8443", tpBytes("tunneled\n"))?
+        let accepted = httpConnectAccept(proxySide)?
+        httpConnectReply(proxySide, status: 200, reason: "Connection Established")?
+        let line = proxySide.readLine()?
+        return .ok((accepted.0, accepted.1, line))
+    }
+    #expect(res == .ok(("api.internal:8443", .some("Basic Ym9iOnB3"), "tunneled")))
+}
+
+@Test
+func transportHttpConnectConnectorRejectsNon2xx() {
+    let ends = MemoryDuplexTransport.pair()
+    let proxySide = ends.1
+    let connector = HttpConnectConnector(inner: TpFixedConnector(end: ends.0), proxyAddress: "proxy:3128")
+    let msg: String = withScope { _ in
+        par let served = tpRejectingConnectProxy(proxySide)
+        return match tpDial(connector, "api.internal:8443") {
+            case .ok(_) => "unexpected success"
+            case let .err(e) => errorMessage(e)
+        }
+    }
+    #expect(msg == "http connect: proxy responded 407")
+}
+
+@Test
+func transportChainedSocks5OverHttpConnectOverMemory() {
+    let ends = MemoryDuplexTransport.pair()
+    let proxySide = ends.1
+    let chained = Socks5Connector(
+        inner: HttpConnectConnector(inner: TpFixedConnector(end: ends.0), proxyAddress: "edge:3128"),
+        proxyAddress: "inner-socks:1080"
+    )
+    let res: Result<(String, String), IOError> = withScope { _ in
+        par let hops = tpFakeChainedProxies(proxySide)
+        par let dialed = tpDial(chained, "db.local:5432")?
+        return hops
+    }
+    #expect(res == .ok(("inner-socks:1080", "db.local:5432")))
+}
+
+@Test
+func transportLiveSocks5ProxyTunnelsToUpstreamEcho() {
+    let res: Result<(String, String), IOError> = tpWithListener("127.0.0.1:0", body: { upstream in
+        tpWithListener("127.0.0.1:0", body: { proxy in
+            let upstreamAddr = "127.0.0.1:\(upstream.localPort())"
+            let proxyAddr = "127.0.0.1:\(proxy.localPort())"
+            let seen = Mutex("")
+            let out: Result<(String, String), IOError> = withScope { scope in
+                scope.spawn {
+                    tpServeEcho(upstream)
+                }
+                scope.spawn {
+                    match proxy.accept() {
+                        case let .ok(sock) => {
+                            let client = SocketTransport.wrap(sock)
+                            match socks5Accept(client, username: .some("u"), password: .some("p")) {
+                                case let .ok(target) => {
+                                    let _ = seen.update { _ in target }
+                                    match SocketTransport.connect(target) {
+                                        case let .ok(up) => {
+                                            let _ = socks5Reply(client, code: 0)
+                                            tpRelay(client, up)
+                                        }
+                                        case .err(_) => {
+                                            let _ = socks5Reply(client, code: 5)
+                                            client.close()
+                                        }
+                                    }
+                                }
+                                case .err(_) => client.close()
+                            }
+                        }
+                        case .err(_) => {}
+                    }
+                }
+                let connector = Socks5Connector(
+                    inner: TcpConnector(),
+                    proxyAddress: proxyAddr,
+                    username: .some("u"),
+                    password: .some("p")
+                )
+                let reply = tpDialExchange(connector, upstreamAddr, "via socks")
+                let line = reply?
+                return .ok((line, seen.read()))
+            }
+            return out
+        })
+    })
+    match res {
+        case let .ok(pair) => {
+            #expect(pair.0 == "echo:via socks")
+            #expect(pair.1.hasPrefix("127.0.0.1:"))
+        }
+        case let .err(e) => {
+            print(errorMessage(e))
+            #expect(false)
+        }
+    }
+}
+
+@Test
+func transportLiveHttpConnectProxyTunnelsToUpstreamEcho() {
+    let res: Result<(String, String?), IOError> = tpWithListener("127.0.0.1:0", body: { upstream in
+        tpWithListener("127.0.0.1:0", body: { proxy in
+            let upstreamAddr = "127.0.0.1:\(upstream.localPort())"
+            let proxyAddr = "127.0.0.1:\(proxy.localPort())"
+            let noAuth: String? = nil
+            let seenAuth = Mutex(noAuth)
+            let out: Result<(String, String?), IOError> = withScope { scope in
+                scope.spawn {
+                    tpServeEcho(upstream)
+                }
+                scope.spawn {
+                    match proxy.accept() {
+                        case let .ok(sock) => {
+                            let client = SocketTransport.wrap(sock)
+                            match httpConnectAccept(client) {
+                                case let .ok(req) => {
+                                    let _ = seenAuth.update { _ in req.1 }
+                                    match SocketTransport.connect(req.0) {
+                                        case let .ok(up) => {
+                                            let _ = httpConnectReply(client, status: 200, reason: "Connection Established")
+                                            tpRelay(client, up)
+                                        }
+                                        case .err(_) => {
+                                            let _ = httpConnectReply(client, status: 502, reason: "Bad Gateway")
+                                            client.close()
+                                        }
+                                    }
+                                }
+                                case .err(_) => client.close()
+                            }
+                        }
+                        case .err(_) => {}
+                    }
+                }
+                let connector = HttpConnectConnector(
+                    inner: TcpConnector(),
+                    proxyAddress: proxyAddr,
+                    proxyAuthorization: .some(proxyBasicAuth(username: "svc", password: "token"))
+                )
+                let reply = tpDialExchange(connector, upstreamAddr, "via connect")
+                let line = reply?
+                return .ok((line, seenAuth.read()))
+            }
+            return out
+        })
+    })
+    match res {
+        case let .ok(pair) => {
+            #expect(pair.0 == "echo:via connect")
+            #expect(pair.1 == .some("Basic c3ZjOnRva2Vu"))
+        }
+        case let .err(e) => {
+            print(errorMessage(e))
+            #expect(false)
+        }
+    }
+}
+
+@Test
+func transportGenericHelperRunsOverAnyTransport() {
+    let ends = MemoryDuplexTransport.pair()
+    let res: Result<Int, IOError> = withScope { _ in
+        par let copied = pumpBytes(from: ends.1, to: recording(MemoryDuplexTransport.pair().0))?
+        ends.0.writeAll(tpBytes("abc"))?
+        ends.0.writeAll(tpBytes("defg"))?
+        ends.0.close()
+        return .ok(copied)
+    }
+    #expect(res == .ok(7))
+}
+
+@Test
+func transportErgonomicProxyTypealiasesAndFactories() {
+    let s1: TcpSocks5Connector = socks5Connector("127.0.0.1:1080")
+    #expect(s1.proxyAddress == "127.0.0.1:1080")
+    #expect(s1.username == nil)
+    #expect(s1.password == nil)
+    #expect(s1.inner.readChunkSize == 16384)
+
+    let s2: TcpSocks5Connector = socks5Connector("127.0.0.1:1080", username: "u", password: "p")
+    #expect(s2.proxyAddress == "127.0.0.1:1080")
+    #expect(s2.username == .some("u"))
+    #expect(s2.password == .some("p"))
+
+    let h: TcpHttpConnectConnector = httpConnectConnector("127.0.0.1:3128")
+    #expect(h.proxyAddress == "127.0.0.1:3128")
+    #expect(h.proxyAuthorization == nil)
+}

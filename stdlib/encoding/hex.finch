@@ -1,0 +1,69 @@
+// Encode arbitrary bytes with lower- or uppercase hexadecimal digits, or decode pairs
+// of digits back to bytes.
+
+/// Encodes `bytes` as lowercase hexadecimal (`0-9a-f`).
+pub func encodeHex(_ bytes: [UInt8]) -> String {
+    HexCodec(uppercase: false).encode(bytes)
+}
+
+/// Encodes `bytes` as uppercase hexadecimal (`0-9A-F`).
+pub func encodeHexUpper(_ bytes: [UInt8]) -> String {
+    HexCodec(uppercase: true).encode(bytes)
+}
+
+/// Decodes a hexadecimal string (case-insensitive) into raw bytes.
+pub func decodeHex(_ text: String) -> Result<[UInt8], EncodingError> {
+    HexCodec(uppercase: false).decode(text)
+}
+
+/// Hexadecimal (Base16) byte codec supporting lowercase or uppercase output
+/// and case-insensitive strict decoding.
+pub struct HexCodec: Equatable, Debug {
+    /// Whether `encode(_:)` emits uppercase (`A-F`) rather than lowercase (`a-f`) digits.
+    pub let uppercase: Bool = false
+}
+
+impl HexCodec {
+    /// Returns a lowercase hexadecimal codec.
+    pub static func lowercase() -> HexCodec {
+        HexCodec(uppercase: false)
+    }
+
+    /// Returns an uppercase hexadecimal codec.
+    pub static func uppercaseCodec() -> HexCodec {
+        HexCodec(uppercase: true)
+    }
+}
+
+impl ByteEncoding for HexCodec {
+    func encode(_ bytes: [UInt8]) -> String {
+        let digits = if self.uppercase { "0123456789ABCDEF" } else { "0123456789abcdef" }
+        var out: [UInt8] = []
+        for b in bytes {
+            let v = Int(b)
+            out = out.appending(digits.utf8[v >> 4])
+            out = out.appending(digits.utf8[v & 0x0F])
+        }
+        return String.fromUtf8(out) ?? ""
+    }
+
+    func decode(_ text: String) -> Result<[UInt8], EncodingError> {
+        let raw = text.utf8.toArray()
+        if raw.count % 2 != 0 {
+            return .err(.invalidLength(raw.count))
+        }
+        var out: [UInt8] = []
+        var idx = 0
+        while idx < raw.count {
+            guard let hi = hexNibble(raw[idx]) else {
+                return .err(.invalidCharacter(byteDisplayChar(text, at: idx), idx))
+            }
+            guard let lo = hexNibble(raw[idx + 1]) else {
+                return .err(.invalidCharacter(byteDisplayChar(text, at: idx + 1), idx + 1))
+            }
+            out = out.appending(UInt8((hi << 4) | lo))
+            idx += 2
+        }
+        return .ok(out)
+    }
+}

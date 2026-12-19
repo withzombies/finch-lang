@@ -1,0 +1,246 @@
+// A `RedisStream` buffers a byte transport so reads may split or combine frames. Use
+// an in-memory pair when both ends live in the same process.
+
+/// A byte transport a `RedisStream` reads from and writes to. Implementations
+/// that are `Send` structs can be pooled and shared across green threads.
+pub trait RedisTransport {
+    /// Returns between 1 and `maxBytes` bytes, or an error (`.closed` at end of stream).
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError>
+    /// Writes every byte or fails.
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError>
+    /// Closes the transport; pending and future reads fail with `.closed`.
+    func close()
+}
+
+/// TCP transport over an `io.Socket`.
+pub struct TcpTransport {
+    let socket: Socket
+}
+
+impl TcpTransport {
+    /// Wraps a connected socket.
+    pub static func create(_ socket: Socket) -> TcpTransport {
+        TcpTransport(socket: socket)
+    }
+}
+
+/// One direction of an in-memory duplex pipe.
+pub class MemoryPipe {
+    let buf: Mutex<[UInt8]>
+    let closed: Atomic<Int>
+}
+
+impl MemoryPipe {
+    /// Creates an empty open pipe.
+    pub static func create() -> MemoryPipe {
+        let empty: [UInt8] = []
+        return MemoryPipe(buf: Mutex(empty), closed: Atomic(0))
+    }
+}
+
+/// One end of an in-memory duplex connection (polls with `tasks.yieldNow()`).
+pub struct MemoryTransport {
+    let inbox: MemoryPipe
+    let outbox: MemoryPipe
+}
+
+/// Creates two connected in-memory transports.
+pub func memoryTransportPair() -> (MemoryTransport, MemoryTransport) {
+    let a = MemoryPipe.create()
+    let b = MemoryPipe.create()
+    return (MemoryTransport(inbox: a, outbox: b), MemoryTransport(inbox: b, outbox: a))
+}
+
+/// Creates two connected in-memory buffered streams.
+pub func memoryStreamPair() -> (RedisStream, RedisStream) {
+    let pair = memoryTransportPair()
+    let left: any RedisTransport & Send = pair.0
+    let right: any RedisTransport & Send = pair.1
+    return (RedisStream.wrap(left), RedisStream.wrap(right))
+}
+
+/// A buffered RESP stream over any `Send` transport. `Send`, so it can be parked in
+/// a pool's idle list, but it should be driven by one task at a time.
+pub class RedisStream {
+    let transport: any RedisTransport & Send
+    let rbuf: Mutex<[UInt8]>
+}
+
+impl RedisStream {
+    /// Wraps a transport with an empty read buffer.
+    pub static func wrap(_ transport: any RedisTransport & Send) -> RedisStream {
+        let empty: [UInt8] = []
+        return RedisStream(transport: transport, rbuf: Mutex(empty))
+    }
+
+    /// Wraps a connected TCP socket.
+    pub static func overSocket(_ socket: Socket) -> RedisStream {
+        let t: any RedisTransport & Send = TcpTransport(socket: socket)
+        return RedisStream.wrap(t)
+    }
+
+    /// Writes all bytes to the transport.
+    pub func writeAll(_ bytes: [UInt8]) -> Result<Void, RedisError> {
+        liftIO(self.transport.writeAll(bytes))
+    }
+
+    /// Reads one complete RESP value, reassembling it across partial reads.
+    pub func readValue() -> Result<RespValue, RedisError> {
+        while true {
+            let snapshot = self.rbuf.read()
+            match parseResp(snapshot, from: 0) {
+                case let .complete(value, used) => {
+                    _ = self.rbuf.update { items in items.slice(used..<items.count) }
+                    return .ok(value)
+                }
+                case .incomplete => {
+                    self.fill()?
+                }
+                case let .invalid(m) => {
+                    return .err(.protocolError(m))
+                }
+            }
+        }
+        return .err(.closed)
+    }
+
+    /// Reads exactly `count` bytes.
+    pub func readExact(_ count: Int) -> Result<[UInt8], RedisError> {
+        while self.rbuf.read().count < count {
+            self.fill()?
+        }
+        let out: [UInt8] = self.rbuf.withLock { items in (items.slice(count..<items.count), items.slice(0..<count)) }
+        return .ok(out)
+    }
+
+    /// Returns buffered bytes if any, otherwise performs one transport read.
+    pub func readAvailable(_ maxBytes: Int) -> Result<[UInt8], RedisError> {
+        let buffered: [UInt8] = self.rbuf.withLock { items in
+            let empty: [UInt8] = []
+            return (empty, items)
+        }
+        if !buffered.isEmpty {
+            return .ok(buffered)
+        }
+        return liftIO(self.transport.readSome(maxBytes))
+    }
+
+    /// Reads through the first occurrence of `delimiter` (inclusive), failing if more
+    /// than `limit` bytes arrive without it.
+    pub func readUntil(_ delimiter: [UInt8], limit: Int) -> Result<[UInt8], RedisError> {
+        while true {
+            let snapshot = self.rbuf.read()
+            let found = indexOf(snapshot, delimiter)
+            if found >= 0 {
+                let cut = found + delimiter.count
+                let out: [UInt8] = self.rbuf.withLock { items in (items.slice(cut..<items.count), items.slice(0..<cut)) }
+                return .ok(out)
+            }
+            if snapshot.count > limit {
+                return .err(.protocolError("delimiter not found within \(limit) bytes"))
+            }
+            self.fill()?
+        }
+        return .err(.closed)
+    }
+
+    /// Closes the underlying transport.
+    pub func close() {
+        self.transport.close()
+    }
+
+    func fill() -> Result<Void, RedisError> {
+        let more = liftIO(self.transport.readSome(65536))?
+        if more.isEmpty {
+            return .err(.closed)
+        }
+        _ = self.rbuf.update { items in items.appending(contentsOf: more) }
+        return .ok(())
+    }
+}
+
+impl RedisTransport for TcpTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let got = self.socket.read(maxBytes: maxBytes)?
+        if got.isEmpty {
+            return .err(.closed)
+        }
+        return .ok(got)
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        socketWriteBytes(self.socket, bytes)
+    }
+
+    func close() {
+        self.socket.close()
+    }
+}
+
+impl RedisTransport for MemoryTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let limit = if maxBytes < 1 { 1 } else { maxBytes }
+        while true {
+            // The peer may write and close between these two observations.
+            // Only an empty drain after seeing close is terminal.
+            let closed = self.inbox.closed.read() > 0
+            let got: [UInt8] = self.inbox.buf.withLock { items in
+                if items.count <= limit {
+                    let empty: [UInt8] = []
+                    return (empty, items)
+                }
+                return (items.slice(limit..<items.count), items.slice(0..<limit))
+            }
+            if !got.isEmpty {
+                return .ok(got)
+            }
+            if closed {
+                return .err(.closed)
+            }
+            tasks.yieldNow()
+        }
+        return .err(.closed)
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        let accepted = self.outbox.buf.withLock { items in
+            if self.outbox.closed.read() > 0 {
+                return (items, false)
+            }
+            return (items.appending(contentsOf: bytes), true)
+        }
+        if !accepted {
+            return .err(.closed)
+        }
+        return .ok(())
+    }
+
+    func close() {
+        _ = self.outbox.closed.add(1)
+        _ = self.inbox.closed.add(1)
+    }
+}
+
+// Private helpers
+
+func socketWriteBytes(_ socket: Socket, _ bytes: [UInt8]) -> Result<Void, IOError> {
+    socket.writeBytes(bytes)
+}
+
+func indexOf(_ haystack: [UInt8], _ needle: [UInt8]) -> Int {
+    if needle.isEmpty || haystack.count < needle.count {
+        return -1
+    }
+    var i = 0
+    while i + needle.count <= haystack.count {
+        var j = 0
+        while j < needle.count && haystack[i + j] == needle[j] {
+            j += 1
+        }
+        if j == needle.count {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}

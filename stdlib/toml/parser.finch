@@ -1,0 +1,385 @@
+// Read keys, arrays, tables and scalar values. String escapes live in
+// quoted_strings.finch and table construction lives in tables.finch.
+
+class TomlParser {
+    let source: String
+    let bytes: [UInt8]
+    var pos: Int
+    var line: Int
+    var col: Int
+}
+
+impl TomlParser {
+    func isAtEnd() -> Bool {
+        self.pos >= self.bytes.count
+    }
+
+    func peekByte() -> Int {
+        if self.pos >= self.bytes.count {
+            return -1
+        }
+        return Int(self.bytes[self.pos])
+    }
+
+    func peekAt(_ offset: Int) -> Int {
+        let idx = self.pos + offset
+        if idx < 0 || idx >= self.bytes.count {
+            return -1
+        }
+        return Int(self.bytes[idx])
+    }
+
+    func advance() -> Int {
+        if self.pos >= self.bytes.count {
+            return -1
+        }
+        let b = Int(self.bytes[self.pos])
+        self.pos += 1
+        if b == 10 {
+            self.line += 1
+            self.col = 1
+        } else {
+            self.col += 1
+        }
+        return b
+    }
+
+    func syntaxErr(_ msg: String) -> TomlError {
+        .syntax(self.line, self.col, msg)
+    }
+
+    func skipHorizontalWs() {
+        while !self.isAtEnd() {
+            let b = self.peekByte()
+            if b == 32 || b == 9 {
+                let _ = self.advance()
+            } else {
+                break
+            }
+        }
+    }
+
+    func skipComment() -> Result<Void, TomlError> {
+        if self.peekByte() != 35 {
+            return .ok(())
+        }
+        let _ = self.advance()
+        while !self.isAtEnd() {
+            let b = self.peekByte()
+            if b == 10 {
+                break
+            }
+            if b == 13 && self.peekAt(1) == 10 {
+                break
+            }
+            if isControlByteDisallowedInString(b) {
+                return .err(self.syntaxErr("disallowed control character in comment"))
+            }
+            let _ = self.advance()
+        }
+        return .ok(())
+    }
+
+    func consumeNewlineOrEof() -> Result<Void, TomlError> {
+        self.skipHorizontalWs()
+        if self.peekByte() == 35 {
+            self.skipComment()?
+        }
+        if self.isAtEnd() {
+            return .ok(())
+        }
+        let b = self.peekByte()
+        if b == 10 {
+            let _ = self.advance()
+            return .ok(())
+        }
+        if b == 13 && self.peekAt(1) == 10 {
+            let _ = self.advance()
+            let _ = self.advance()
+            return .ok(())
+        }
+        return .err(self.syntaxErr("expected newline or end of input"))
+    }
+
+    func skipWsAndComments() -> Result<Void, TomlError> {
+        while !self.isAtEnd() {
+            let b = self.peekByte()
+            if b == 32 || b == 9 || b == 10 {
+                let _ = self.advance()
+            } else if b == 13 && self.peekAt(1) == 10 {
+                let _ = self.advance()
+                let _ = self.advance()
+            } else if b == 35 {
+                self.skipComment()?
+            } else {
+                break
+            }
+        }
+        return .ok(())
+    }
+
+    func sliceSource(_ start: Int, _ end: Int) -> Result<String, TomlError> {
+        guard let s = self.source.slice(utf8: start..<end) else {
+            return .err(self.syntaxErr("invalid UTF-8 boundary in TOML input"))
+        }
+        return .ok(s)
+    }
+
+    func parseSimpleKey() -> Result<String, TomlError> {
+        let b = self.peekByte()
+        if b == 34 {
+            if self.peekAt(1) == 34 && self.peekAt(2) == 34 {
+                return .err(self.syntaxErr("multiline string cannot be used as a key"))
+            }
+            return self.parseBasicString()
+        }
+        if b == 39 {
+            if self.peekAt(1) == 39 && self.peekAt(2) == 39 {
+                return .err(self.syntaxErr("multiline literal string cannot be used as a key"))
+            }
+            return self.parseLiteralString()
+        }
+        let start = self.pos
+        while !self.isAtEnd() && isBareKeyByte(self.peekByte()) {
+            let _ = self.advance()
+        }
+        if self.pos == start {
+            return .err(self.syntaxErr("expected key"))
+        }
+        return self.sliceSource(start, self.pos)
+    }
+
+    func parseDottedKey() -> Result<[String], TomlError> {
+        var segments: [String] = []
+        let first = self.parseSimpleKey()?
+        segments = segments.appending(first)
+        while true {
+            self.skipHorizontalWs()
+            if self.peekByte() == 46 {
+                let _ = self.advance()
+                self.skipHorizontalWs()
+                let next = self.parseSimpleKey()?
+                segments = segments.appending(next)
+            } else {
+                break
+            }
+        }
+        return .ok(segments)
+    }
+
+    // ---- Values ----
+
+    func parseValue() -> Result<TomlValue, TomlError> {
+        let b = self.peekByte()
+        if b < 0 {
+            return .err(self.syntaxErr("expected value, found end of input"))
+        }
+        if b == 34 {
+            if self.peekAt(1) == 34 && self.peekAt(2) == 34 {
+                let s = self.parseMultilineBasicString()?
+                return .ok(.string(s))
+            }
+            let s = self.parseBasicString()?
+            return .ok(.string(s))
+        }
+        if b == 39 {
+            if self.peekAt(1) == 39 && self.peekAt(2) == 39 {
+                let s = self.parseMultilineLiteralString()?
+                return .ok(.string(s))
+            }
+            let s = self.parseLiteralString()?
+            return .ok(.string(s))
+        }
+        if b == 91 {
+            return self.parseArray()
+        }
+        if b == 123 {
+            return self.parseInlineTable()
+        }
+        return self.parseScalarToken()
+    }
+
+    func parseArray() -> Result<TomlValue, TomlError> {
+        let _ = self.advance()
+        var items: [TomlValueBox] = []
+        while true {
+            self.skipWsAndComments()?
+            if self.isAtEnd() {
+                return .err(self.syntaxErr("unterminated array"))
+            }
+            if self.peekByte() == 93 {
+                let _ = self.advance()
+                return .ok(.array(items.map { b in b.value }))
+            }
+            let item = self.parseValue()?
+            items = items.appending(TomlValueBox(value: item))
+            self.skipWsAndComments()?
+            let nextB = self.peekByte()
+            if nextB == 44 {
+                let _ = self.advance()
+                self.skipWsAndComments()?
+                if self.peekByte() == 93 {
+                    let _ = self.advance()
+                    return .ok(.array(items.map { b in b.value }))
+                }
+            } else if nextB == 93 {
+                let _ = self.advance()
+                return .ok(.array(items.map { b in b.value }))
+            } else {
+                return .err(self.syntaxErr("expected `,` or `]` in array"))
+            }
+        }
+        return .err(self.syntaxErr("unterminated array"))
+    }
+
+    func parseInlineTable() -> Result<TomlValue, TomlError> {
+        let _ = self.advance()
+        let builder = newTableBuilder(.inlineTable)
+        self.skipHorizontalWs()
+        if self.peekByte() == 125 {
+            let _ = self.advance()
+            return .ok(builder.freeze())
+        }
+        while true {
+            self.skipHorizontalWs()
+            if self.peekByte() == 10 || self.peekByte() == 13 {
+                return .err(self.syntaxErr("newlines are not allowed inside inline tables"))
+            }
+            let keyPath = self.parseDottedKey()?
+            self.skipHorizontalWs()
+            if self.peekByte() != 61 {
+                return .err(self.syntaxErr("expected `=` in inline table"))
+            }
+            let _ = self.advance()
+            self.skipHorizontalWs()
+            let val = self.parseValue()?
+            insertDottedValue(builder, [], keyPath, val)?
+            self.skipHorizontalWs()
+            let nextB = self.peekByte()
+            if nextB == 44 {
+                let _ = self.advance()
+                self.skipHorizontalWs()
+                if self.peekByte() == 125 {
+                    return .err(self.syntaxErr("trailing comma not allowed in inline table"))
+                }
+            } else if nextB == 125 {
+                let _ = self.advance()
+                return .ok(builder.freeze())
+            } else {
+                return .err(self.syntaxErr("expected `,` or `}` in inline table"))
+            }
+        }
+        return .err(self.syntaxErr("unterminated inline table"))
+    }
+
+    func parseScalarToken() -> Result<TomlValue, TomlError> {
+        let start = self.pos
+        let startLine = self.line
+        let startCol = self.col
+        // Read until a TOML value delimiter (comma, `]`, `}`, `#`, newline, CR)
+        // Note: offset/local datetime can contain a single space between date and time (`YYYY-MM-DD HH:MM:SS`).
+        while !self.isAtEnd() {
+            let b = self.peekByte()
+            if b == 44 || b == 93 || b == 125 || b == 35 || b == 10 || b == 13 || b == 9 {
+                break
+            }
+            if b == 32 {
+                // Allow a space inside a datetime like `1979-05-27 07:32:00Z` if we have `YYYY-MM-DD` and next is `HH:MM`
+                let lenSoFar = self.pos - start
+                if lenSoFar == 10 && isDigit(self.peekAt(1)) && isDigit(self.peekAt(2)) && self.peekAt(3) == 58 {
+                    let _ = self.advance()
+                } else {
+                    break
+                }
+            } else {
+                let _ = self.advance()
+            }
+        }
+        if self.pos == start {
+            return .err(.syntax(startLine, startCol, "expected value"))
+        }
+        let raw = self.sliceSource(start, self.pos)?
+
+        if raw == "true" {
+            return .ok(.boolean(true))
+        }
+        if raw == "false" {
+            return .ok(.boolean(false))
+        }
+        if isLikelyDatetime(raw) {
+            return validateAndMakeDatetime(raw, startLine, startCol)
+        }
+        if raw == "inf" || raw == "+inf" {
+            return .ok(.float(1.0 / 0.0))
+        }
+        if raw == "-inf" {
+            return .ok(.float(-1.0 / 0.0))
+        }
+        if raw == "nan" || raw == "+nan" || raw == "-nan" {
+            return .ok(.float(0.0 / 0.0))
+        }
+        if isLikelyFloat(raw) {
+            return parseTomlFloat(raw, startLine, startCol)
+        }
+        return parseTomlInt(raw, startLine, startCol)
+    }
+
+    // ---- Top-level document loop ----
+
+    func parseDocument() -> Result<TomlValue, TomlError> {
+        let root = newTableBuilder(.root)
+        var current = root
+        var currentPrefix: [String] = []
+
+        while true {
+            self.skipWsAndComments()?
+            if self.isAtEnd() {
+                break
+            }
+            let b = self.peekByte()
+            if b == 91 {
+                if self.peekAt(1) == 91 {
+                    // `[[array_of_tables]]`
+                    let _ = self.advance()
+                    let _ = self.advance()
+                    self.skipHorizontalWs()
+                    let path = self.parseDottedKey()?
+                    self.skipHorizontalWs()
+                    if self.peekByte() != 93 || self.peekAt(1) != 93 {
+                        return .err(self.syntaxErr("expected `]]` closing array-of-tables header"))
+                    }
+                    let _ = self.advance()
+                    let _ = self.advance()
+                    self.consumeNewlineOrEof()?
+                    current = openArrayOfTables(root, path)?
+                    currentPrefix = path
+                } else {
+                    // `[table]`
+                    let _ = self.advance()
+                    self.skipHorizontalWs()
+                    let path = self.parseDottedKey()?
+                    self.skipHorizontalWs()
+                    if self.peekByte() != 93 {
+                        return .err(self.syntaxErr("expected `]` closing table header"))
+                    }
+                    let _ = self.advance()
+                    self.consumeNewlineOrEof()?
+                    current = openTableHeader(root, path)?
+                    currentPrefix = path
+                }
+            } else {
+                let keyPath = self.parseDottedKey()?
+                self.skipHorizontalWs()
+                if self.peekByte() != 61 {
+                    return .err(self.syntaxErr("expected `=` after key"))
+                }
+                let _ = self.advance()
+                self.skipHorizontalWs()
+                let val = self.parseValue()?
+                self.consumeNewlineOrEof()?
+                insertDottedValue(current, currentPrefix, keyPath, val)?
+            }
+        }
+        return .ok(root.freeze())
+    }
+}

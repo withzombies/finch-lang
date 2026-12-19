@@ -1,0 +1,239 @@
+// Inspect how each process ended before deciding whether to decode captured bytes as
+// text. A pipeline records one status for each stage.
+
+/// Captured output and exit status of a finished process or pipeline.
+pub struct ProcessOutput: Equatable, Debug {
+    /// Exit status of the command (or last stage in a pipeline).
+    pub let status: ExitStatus
+    /// Captured standard output bytes.
+    pub let stdout: [UInt8]
+    /// Captured standard error bytes.
+    pub let stderr: [UInt8]
+}
+
+impl ProcessOutput {
+    /// Returns `true` when the command exited cleanly with exit code `0`.
+    pub func success() -> Bool {
+        self.status.success()
+    }
+
+    /// Decodes `stdout` as strict UTF-8 text.
+    pub func stdoutText() -> Result<String, ProcessError> {
+        decodeUtf8Strict(self.stdout)
+    }
+
+    /// Decodes `stderr` as strict UTF-8 text.
+    pub func stderrText() -> Result<String, ProcessError> {
+        decodeUtf8Strict(self.stderr)
+    }
+
+    /// Decodes `stdout` as strict UTF-8 and trims surrounding whitespace.
+    pub func stdoutTrimmed() -> Result<String, ProcessError> {
+        let s = self.stdoutText()?
+        return .ok(s.trimmed())
+    }
+
+    /// Returns `.ok(self)` if `self.success()`, otherwise `.err(.nonZeroExit(status, stderrPreview))`.
+    pub func checkOk() -> Result<ProcessOutput, ProcessError> {
+        if self.success() {
+            return .ok(self)
+        }
+        let detail = diagnosticText(self.stderr).trimmed()
+        return .err(.nonZeroExit(self.status, detail))
+    }
+}
+
+/// The exit status and captured standard error for one pipeline stage. The final
+/// standard output belongs to `PipelineOutput`.
+pub struct StageOutput: Equatable, Debug {
+    pub let status: ExitStatus
+    pub let stderr: [UInt8]
+}
+
+impl StageOutput {
+    /// Decode this stage's standard error as UTF-8. Invalid input yields
+    /// `.invalidUtf8`.
+    pub func stderrText() -> Result<String, ProcessError> {
+        decodeUtf8Strict(self.stderr)
+    }
+}
+
+/// The stage order is always the command order, independent of exit order.
+pub struct PipelineOutput: Equatable, Debug {
+    pub let stages: [StageOutput]
+    pub let stdout: [UInt8]
+
+    pub var lastStatus: ExitStatus { self.stages[self.stages.count - 1].status }
+}
+
+impl PipelineOutput {
+    /// Supply per-stage results in command order and the final command's output
+    /// bytes.
+    pub init(stages: [StageOutput], stdout: [UInt8]) {
+        precondition(!stages.isEmpty)
+        self.stages = stages
+        self.stdout = stdout
+    }
+
+    /// Return true only when every stage succeeded. A successful final stage alone is
+    /// insufficient.
+    pub func success() -> Bool {
+        for stage in self.stages {
+            if !stage.status.success() { return false }
+        }
+        return true
+    }
+
+    /// Return the pipeline on success. On failure, identify the first failing stage
+    /// in command order, its status and its diagnostic text.
+    pub func checkOk() -> Result<PipelineOutput, ProcessError> {
+        var i = self.stages.count
+        while i > 0 {
+            i -= 1
+            let stage = self.stages[i]
+            if !stage.status.success() {
+                return .err(.stageFailed(i, stage.status, diagnosticText(stage.stderr).trimmed()))
+            }
+        }
+        return .ok(self)
+    }
+
+    /// Decode the final command's output as UTF-8, retaining spaces and line endings.
+    pub func stdoutText() -> Result<String, ProcessError> { decodeUtf8Strict(self.stdout) }
+
+    /// Decode the final output and remove surrounding whitespace.
+    pub func stdoutTrimmed() -> Result<String, ProcessError> {
+        let text = self.stdoutText()?
+        return .ok(text.trimmed())
+    }
+}
+
+/// How a child process terminated: normal exit code or OS signal.
+pub enum TerminationKind: Equatable, Debug {
+    /// Exited normally with the given integer exit code (`0` = success).
+    case exited(Int)
+    /// Terminated by an OS signal `(normalizedSignal, rawSignalNumber)`.
+    case signaled(ProcessSignal, Int)
+}
+
+/// Completed process exit status.
+pub struct ExitStatus: Equatable, Debug {
+    /// Underlying termination reason.
+    pub let termination: TerminationKind
+}
+
+impl ExitStatus {
+    /// Constructs a normal exit status with `code`.
+    pub static func exited(_ code: Int) -> ExitStatus {
+        ExitStatus(termination: .exited(code))
+    }
+
+    /// Constructs a signal termination status from raw signal number `rawSig`.
+    pub static func signaled(_ rawSig: Int) -> ExitStatus {
+        ExitStatus(termination: .signaled(signalFromNumber(rawSig), rawSig))
+    }
+
+    /// Returns the exit code if the process exited normally, or `nil` if signaled.
+    pub func code() -> Int? {
+        match self.termination {
+            case let .exited(c) => .some(c)
+            case .signaled(_, _) => nil
+        }
+    }
+
+    /// Returns the normalized signal if the process was terminated by a signal, or `nil`.
+    pub func signal() -> ProcessSignal? {
+        match self.termination {
+            case .exited(_) => nil
+            case let .signaled(sig, _) => .some(sig)
+        }
+    }
+
+    /// Returns `true` when the process exited normally with code `0`.
+    pub func success() -> Bool {
+        match self.termination {
+            case let .exited(c) => c == 0
+            case .signaled(_, _) => false
+        }
+    }
+
+    /// Returns the exit code for normal exit, or `128 + signal` (POSIX convention) when signaled.
+    pub func exitCodeOrSignal() -> Int {
+        match self.termination {
+            case let .exited(c) => c
+            case let .signaled(_, raw) => 128 + raw
+        }
+    }
+}
+
+impl Display for TerminationKind {
+    func description() -> String {
+        match self {
+            case let .exited(code) => "exited(\(code))"
+            case let .signaled(sig, raw) => "signaled(\(sig.description()), \(raw))"
+        }
+    }
+}
+
+impl Display for ExitStatus {
+    func description() -> String {
+        self.termination.description()
+    }
+}
+
+// Private helpers
+
+func decodeUtf8Strict(_ raw: [UInt8]) -> Result<String, ProcessError> {
+    guard let text = String.fromUtf8(raw) else { return .err(.invalidUtf8) }
+    return .ok(text)
+}
+
+// Diagnostics deliberately summarize a malformed message as a whole.
+func diagnosticText(_ raw: [UInt8]) -> String {
+    if raw.count > 4096 {
+        let preview = String.fromUtf8Lossy(raw.slice(0..<4096))
+        return preview + " [truncated, \(raw.count) bytes total]"
+    }
+    return String.fromUtf8(raw) ?? "<non-utf8 (\(raw.count) bytes)>"
+}
+
+func launchError(_ code: Int, _ message: String) -> LaunchError {
+    if code == 1 { return .notFound(message) }
+    if code == 2 { return .permissionDenied(message) }
+    if code == 3 { return .invalidInput(message) }
+    return .io(message)
+}
+
+func decodeWireError(_ wire: [UInt8], pipeline: Bool = false) -> ProcessError {
+    let malformed = ProcessError.io("malformed runtime error response")
+    if wire.count < 2 || wire[0] != UInt8(0) { return malformed }
+    let code = Int(wire[1])
+    if code == 4 { return .closed }
+    let r = bytes.ByteReader.fromBytes(wire)
+    let _ = r.skip(2)
+    if code == 6 {
+        if wire.count < 7 { return malformed }
+        let index = Int(r.readU32BE().unwrapOr(UInt32(64)))
+        if index >= 64 { return malformed }
+        let failure = launchError(Int(wire[6]), diagnosticText(wire.slice(7..<wire.count)))
+        if pipeline { return .stageStartFailed(index, failure) }
+        return failure.asProcessError()
+    }
+    if code == 7 || code == 8 {
+        if wire.count != 10 { return malformed }
+        let limit = Int(r.readI64BE().unwrapOr(Int64(-1)))
+        if limit < 0 { return malformed }
+        if code == 7 { return .timedOut(limit) }
+        return .outputLimitExceeded(limit)
+    }
+    if code == 9 { return .incompleteOutput }
+    return launchError(code, diagnosticText(wire.slice(2..<wire.count))).asProcessError()
+}
+
+func decodeStatusFromWire(_ r: bytes.ByteReader) -> Result<ExitStatus, ProcessError> {
+    let kind = Int(r.readU8().mapError { _ in ProcessError.io("truncated status") }?)
+    let code = Int(r.readI32BE().mapError { _ in ProcessError.io("truncated exit code") }?)
+    if kind == 0 && code >= 0 && code <= 255 { return .ok(ExitStatus.exited(code)) }
+    if kind == 1 && code > 0 { return .ok(ExitStatus.signaled(code)) }
+    return .err(.io("invalid child status"))
+}

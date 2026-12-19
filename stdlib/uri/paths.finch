@@ -1,0 +1,133 @@
+// Work on URI paths one segment at a time. These functions use forward slashes
+// independently of the host filesystem.
+
+/// Resolves `.` and `..` dot-segments in `path` following RFC 3986 §5.2.4 semantics.
+pub func normalizePath(_ path: String) -> String {
+    if path.isEmpty {
+        return ""
+    }
+    let leadingSlash = path.hasPrefix("/")
+    let trailingSlash = path.hasSuffix("/")
+    let segments = path.split(separator: "/")
+    var stack: [String] = []
+    var endedWithDot = false
+    for seg in segments {
+        if seg.isEmpty || seg == "." {
+            endedWithDot = seg == "."
+        } else if seg == ".." {
+            endedWithDot = true
+            if !stack.isEmpty && stack[stack.count - 1] != ".." {
+                stack = stack.dropLast()
+            } else if !leadingSlash {
+                stack = stack.appending("..")
+            }
+        } else {
+            endedWithDot = false
+            stack = stack.appending(seg)
+        }
+    }
+    let joined = stack.join("/")
+    var out = joined
+    if leadingSlash {
+        out = "/" + out
+    }
+    if (trailingSlash || endedWithDot) && !out.isEmpty && !out.hasSuffix("/") {
+        out = out + "/"
+    }
+    return out
+}
+
+/// Returns the parent directory portion of a slash-separated path.
+pub func parentPath(_ path: String) -> String {
+    if path.isEmpty {
+        return ""
+    }
+    let trimmed = if path.count > 1 && path.hasSuffix("/") {
+        strings.trimSuffix(path, suffix: "/")
+    } else {
+        path
+    }
+    guard let slashIdx = trimmed.lastByteOffset(of: "/") else {
+        return ""
+    }
+    if slashIdx == 0 {
+        return "/"
+    }
+    return trimmed.slice(utf8: 0..<slashIdx) ?? ""
+}
+
+/// Returns the final path segment (excluding any trailing slash).
+pub func fileName(_ path: String) -> String {
+    if path.isEmpty || path == "/" {
+        return ""
+    }
+    let trimmed = strings.trimSuffix(path, suffix: "/")
+    guard let slashIdx = trimmed.lastByteOffset(of: "/") else {
+        return trimmed
+    }
+    return trimmed.slice(utf8: (slashIdx + 1)..<trimmed.utf8.count) ?? ""
+}
+
+/// Returns the file extension (without leading `.`) of the final path segment, or `nil`.
+pub func fileExtension(_ path: String) -> String? {
+    let name = fileName(path)
+    if name.isEmpty {
+        return nil
+    }
+    guard let dotIdx = name.lastByteOffset(of: ".") else {
+        return nil
+    }
+    if dotIdx == 0 || dotIdx + 1 >= name.utf8.count {
+        return nil
+    }
+    return name.slice(utf8: (dotIdx + 1)..<name.utf8.count)
+}
+
+/// Computes a relative slash-separated path from `fromFile`'s directory to `toFile`.
+pub func relativePath(from fromFile: String, to toFile: String) -> String {
+    let fromDir = parentPath(normalizePath(fromFile))
+    let normTo = normalizePath(toFile)
+    let fromSegs = nonEmptySegments(fromDir)
+    let toSegs = nonEmptySegments(normTo)
+    var common = 0
+    while common < fromSegs.count && common < toSegs.count && fromSegs[common] == toSegs[common] {
+        common += 1
+    }
+    var parts: [String] = []
+    let ups = fromSegs.count - common
+    var upCount = 0
+    while upCount < ups {
+        parts = parts.appending("..")
+        upCount += 1
+    }
+    for seg in toSegs.dropFirst(common) {
+        parts = parts.appending(seg)
+    }
+    if parts.isEmpty {
+        return "."
+    }
+    return parts.join("/")
+}
+
+// Private helpers
+
+func nonEmptySegments(_ path: String) -> [String] {
+    var out: [String] = []
+    for seg in path.split(separator: "/") {
+        if !seg.isEmpty {
+            out = out.appending(seg)
+        }
+    }
+    return out
+}
+
+func mergePaths(baseHasAuthority: Bool, basePath: String, relPath: String) -> String {
+    if baseHasAuthority && basePath.isEmpty {
+        return "/" + relPath
+    }
+    guard let slashIdx = basePath.lastByteOffset(of: "/") else {
+        return relPath
+    }
+    let prefix = basePath.slice(utf8: 0..<(slashIdx + 1)) ?? ""
+    return prefix + relPath
+}

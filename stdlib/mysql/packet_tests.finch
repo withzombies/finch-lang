@@ -1,0 +1,167 @@
+// Encode the packets and inspect statement parameters sent to the test peer.
+
+func myBuildOkPacket(affected: Int, lastId: Int) -> [UInt8] {
+    let w = bytes.ByteWriter.empty()
+    w.writeU8(0)
+    writeLenEncInt(w, affected)
+    writeLenEncInt(w, lastId)
+    w.writeU16LE(2) // SERVER_STATUS_AUTOCOMMIT
+    w.writeU16LE(0)
+    return w.toBytes()
+}
+
+func myBuildErrPacket(code: Int, state: String, msg: String) -> [UInt8] {
+    let w = bytes.ByteWriter.empty()
+    w.writeU8(255)
+    w.writeU16LE(UInt16(code))
+    w.writeU8(35) // '#'
+    w.writeBytes(state.utf8.toArray())
+    w.writeBytes(msg.utf8.toArray())
+    return w.toBytes()
+}
+
+func myBuildEofPacket() -> [UInt8] {
+    [254, 0, 0, 2, 0]
+}
+
+func myBuildColDef(_ name: String, colType: UInt8) -> [UInt8] {
+    let w = bytes.ByteWriter.empty()
+    writeLenEncBytes(w, "def".utf8.toArray())
+    writeLenEncBytes(w, "app".utf8.toArray())
+    writeLenEncBytes(w, "accounts".utf8.toArray())
+    writeLenEncBytes(w, "accounts".utf8.toArray())
+    writeLenEncBytes(w, name.utf8.toArray())
+    writeLenEncBytes(w, name.utf8.toArray())
+    w.writeU8(12)
+    w.writeU16LE(45) // utf8mb4
+    w.writeU32LE(255)
+    w.writeU8(colType)
+    w.writeU16LE(0)
+    w.writeU8(0)
+    w.writeU16LE(0)
+    return w.toBytes()
+}
+
+func myBuildBinaryRow(_ cols: [UInt8], _ vals: [sql.SqlValue]) -> [UInt8] {
+    let w = bytes.ByteWriter.empty()
+    w.writeU8(0)
+    let bitmapLen = (vals.count + 9) / 8
+    var bitmap: [UInt8] = []
+    var b = 0
+    while b < bitmapLen {
+        bitmap = bitmap.appending(0)
+        b += 1
+    }
+    var i = 0
+    while i < vals.count {
+        if vals[i].isNull() {
+            let bitIndex = i + 2
+            let idx = bitIndex / 8
+            let bit = UInt8(1 << (bitIndex % 8))
+            var next: [UInt8] = []
+            var k = 0
+            while k < bitmap.count {
+                if k == idx {
+                    next = next.appending(bitmap[k] | bit)
+                } else {
+                    next = next.appending(bitmap[k])
+                }
+                k += 1
+            }
+            bitmap = next
+        }
+        i += 1
+    }
+    w.writeBytes(bitmap)
+    i = 0
+    while i < vals.count {
+        let v = vals[i]
+        let t = cols[i]
+        match v {
+            case .nullValue => {}
+            case let .bool(flag) => {
+                w.writeU8(if flag { 1 } else { 0 })
+            }
+            case let .int(n) => {
+                if t == MYSQL_TYPE_TINY {
+                    w.writeI8(Int8(n))
+                } else {
+                    w.writeI64LE(Int64(n))
+                }
+            }
+            case let .float(f) => {
+                w.writeU64LE(bytes.float64ToBits(f))
+            }
+            case let .text(s) => {
+                writeLenEncBytes(w, s.utf8.toArray())
+            }
+            case let .blob(raw) => {
+                writeLenEncBytes(w, raw)
+            }
+        }
+        i += 1
+    }
+    return w.toBytes()
+}
+
+func myParseExecuteParams(_ body: [UInt8], paramCount: Int) -> Result<[sql.SqlValue], sql.SqlError> {
+    if paramCount == 0 {
+        let empty: [sql.SqlValue] = []
+        return .ok(empty)
+    }
+    let r = bytes.ByteReader.fromBytes(body)
+    let _ = r.readU8() // COM_STMT_EXECUTE
+    let _ = r.readU32LE() // stmt_id
+    let _ = r.readU8() // flags
+    let _ = r.readU32LE() // iter
+    let bitmapLen = (paramCount + 7) / 8
+    let bitmap = r.readExact(bitmapLen).mapError { _ in sql.SqlError.protocolError("bitmap") }?
+    let _ = r.readU8() // new_params_bound_flag
+    var types: [UInt8] = []
+    var i = 0
+    while i < paramCount {
+        let t = r.readU8().mapError { _ in sql.SqlError.protocolError("ptype") }?
+        let _ = r.readU8()
+        types = types.appending(t)
+        i += 1
+    }
+    var out: [sql.SqlValue] = []
+    i = 0
+    while i < paramCount {
+        let isNull = ((Int(bitmap[i / 8]) >> (i % 8)) & 1) != 0
+        if isNull || types[i] == MYSQL_TYPE_NULL {
+            out = out.appending(.nullValue)
+        } else if types[i] == MYSQL_TYPE_TINY {
+            let v = r.readI8().mapError { _ in sql.SqlError.protocolError("ptiny") }?
+            out = out.appending(.bool(Int(v) != 0))
+        } else if types[i] == MYSQL_TYPE_LONGLONG {
+            let v = r.readI64LE().mapError { _ in sql.SqlError.protocolError("pi64") }?
+            out = out.appending(.int(Int(v)))
+        } else if types[i] == MYSQL_TYPE_DOUBLE {
+            let bits = r.readU64LE().mapError { _ in sql.SqlError.protocolError("pf64") }?
+            out = out.appending(.float(bytes.float64FromBits(bits)))
+        } else if types[i] == MYSQL_TYPE_BLOB {
+            let raw = readLenEncBytes(r)?
+            out = out.appending(.blob(raw))
+        } else {
+            let raw = readLenEncBytes(r)?
+            out = out.appending(.text(String.fromUtf8Lossy(raw)))
+        }
+        i += 1
+    }
+    return .ok(out)
+}
+
+func myBytesEqual(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+    if a.count != b.count {
+        return false
+    }
+    var i = 0
+    while i < a.count {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}

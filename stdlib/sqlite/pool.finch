@@ -1,0 +1,116 @@
+// Check out a SQLite connection for a block of work. The pool bounds how many
+// connections can be in use at once.
+
+/// Concurrent green-thread SQLite3 connection pool (`Send`, implementing
+/// `sql.SqlExecutor` and pinning one connection across `sql.withTransaction`).
+pub struct SqlitePool {
+    pub let path: String
+    let openFlags: Int
+    let pool: sql.SqlPool<SqliteDb>
+    let pinnedConn: SqliteDb?
+}
+
+impl SqlitePool {
+    /// Opens a concurrent SQLite3 connection pool targeting `path` with up to
+    /// `maxConnections` pooled handles (enabling WAL mode + 5s busy timeout on each file handle).
+    pub static func open(path: String, maxConnections: Int) -> Result<SqlitePool, sql.SqlError> {
+        let flags = if path == ":memory:" { SQLITE_OPEN_MEMORY_MODE } else { SQLITE_OPEN_RW_CREATE }
+        let p = SqlitePool(path: path, openFlags: flags, pool: sql.makeSqlPool(maxConnections: maxConnections), pinnedConn: nil)
+        // Eagerly validate that the database can be opened and enable WAL on files.
+        let probe = p.openOne()?
+        probe.close()
+        return .ok(p)
+    }
+
+    /// Opens a read-only SQLite3 connection pool targeting `path`.
+    pub static func openReadOnly(path: String, maxConnections: Int) -> Result<SqlitePool, sql.SqlError> {
+        let p = SqlitePool(path: path, openFlags: SQLITE_OPEN_READONLY_MODE, pool: sql.makeSqlPool(maxConnections: maxConnections), pinnedConn: nil)
+        let probe = p.openOne()?
+        probe.close()
+        return .ok(p)
+    }
+
+    /// Runs `ddl` on a checked-out connection.
+    pub func execBatch(_ ddl: String) -> Result<sql.ExecOutcome, sql.SqlError> {
+        if let conn = self.pinnedConn {
+            return conn.execBatch(ddl)
+        }
+        return sql.poolWithConnection(
+            self.pool,
+            open: { self.openOne() },
+            discard: { c in c.close() },
+            body: { c in c.execBatch(ddl) }
+        )
+    }
+
+    /// Number of currently idle SQLite handles in this pool.
+    pub func idleCount() -> Int {
+        sql.poolIdleCount(self.pool)
+    }
+
+    /// Total SQLite handles opened by this pool so far.
+    pub func openedCount() -> Int {
+        sql.poolOpenedCount(self.pool)
+    }
+
+    /// Closes all idle connections and rejects further checkouts with `.closed`.
+    pub func close() {
+        sql.poolClose(self.pool, discard: { c in c.close() })
+    }
+
+    func openOne() -> Result<SqliteDb, sql.SqlError> {
+        let id = openRawSqlite(self.path, flags: self.openFlags)?
+        let db = SqliteDb(dbId: id, closedFlag: Atomic(0))
+        if self.openFlags == SQLITE_OPEN_RW_CREATE {
+            let _ = db.execBatch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")
+        } else if self.openFlags == SQLITE_OPEN_READONLY_MODE {
+            let _ = db.execBatch("PRAGMA busy_timeout=5000;")
+        }
+        return .ok(db)
+    }
+}
+
+impl sql.SqlExecutor for SqlitePool {
+    func dialect() -> sql.SqlDialect {
+        .sqlite
+    }
+
+    func execute(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.ExecOutcome, sql.SqlError> {
+        if let conn = self.pinnedConn {
+            return conn.execute(sqlText, params: params)
+        }
+        return sql.poolWithConnection(
+            self.pool,
+            open: { self.openOne() },
+            discard: { c in c.close() },
+            body: { c in c.execute(sqlText, params: params) }
+        )
+    }
+
+    func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
+        if let conn = self.pinnedConn {
+            return conn.query(sqlText, params: params)
+        }
+        return sql.poolWithConnection(
+            self.pool,
+            open: { self.openOne() },
+            discard: { c in c.close() },
+            body: { c in c.query(sqlText, params: params) }
+        )
+    }
+
+    func pinned<T>(_ body: (SqlitePool) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+        if self.pinnedConn.isSome {
+            return body(self)
+        }
+        return sql.poolWithConnection(
+            self.pool,
+            open: { self.openOne() },
+            discard: { c in c.close() },
+            body: { c in
+                let leased = SqlitePool(path: self.path, openFlags: self.openFlags, pool: self.pool, pinnedConn: .some(c))
+                return body(leased)
+            }
+        )
+    }
+}

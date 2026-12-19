@@ -1,0 +1,417 @@
+// Read and write packets, column metadata, rows and prepared statement arguments.
+// Keep the protocol constants beside the packet codecs.
+
+func writeU24LE(_ w: bytes.ByteWriter, _ v: Int) {
+    w.writeU8(UInt8(v & 255))
+    w.writeU8(UInt8((v >> 8) & 255))
+    w.writeU8(UInt8((v >> 16) & 255))
+}
+
+func writeLenEncInt(_ w: bytes.ByteWriter, _ v: Int) {
+    if v < 251 {
+        w.writeU8(UInt8(v))
+    } else if v < 65536 {
+        w.writeU8(252)
+        w.writeU16LE(UInt16(v))
+    } else if v < 16777216 {
+        w.writeU8(253)
+        writeU24LE(w, v)
+    } else {
+        w.writeU8(254)
+        w.writeU64LE(UInt64(v))
+    }
+}
+
+func readLenEncInt(_ r: bytes.ByteReader) -> Result<Int, sql.SqlError> {
+    let first = Int(r.readU8().mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc int") }?)
+    if first < 251 {
+        return .ok(first)
+    }
+    if first == 252 {
+        let v = r.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc u16") }?
+        return .ok(Int(v))
+    }
+    if first == 253 {
+        let raw = r.readExact(3).mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc u24") }?
+        return .ok(Int(raw[0]) + Int(raw[1]) * 256 + Int(raw[2]) * 65536)
+    }
+    if first == 254 {
+        let v = r.readU64LE().mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc u64") }?
+        return .ok(Int(v))
+    }
+    return .err(.protocolError("invalid mysql length-encoded integer prefix \(first)"))
+}
+
+func writeLenEncBytes(_ w: bytes.ByteWriter, _ data: [UInt8]) {
+    writeLenEncInt(w, data.count)
+    w.writeBytes(data)
+}
+
+func readLenEncBytes(_ r: bytes.ByteReader) -> Result<[UInt8], sql.SqlError> {
+    let len = readLenEncInt(r)?
+    return r.readExact(len).mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc bytes") }
+}
+
+func readNullTerm(_ r: bytes.ByteReader) -> Result<String, sql.SqlError> {
+    let raw = r.readCStringBytes().mapError { _ in sql.SqlError.protocolError("unterminated mysql NUL string") }?
+    return .ok(String.fromUtf8Lossy(raw))
+}
+
+func writePacket(_ stream: sql.WireStream, seq: UInt8, payload: [UInt8]) -> Result<Void, sql.SqlError> {
+    let w = bytes.ByteWriter.empty()
+    writeU24LE(w, payload.count)
+    w.writeU8(seq)
+    w.writeBytes(payload)
+    return stream.writeAll(w.toBytes()).mapError { e in sql.sqlErrorFromIO(e) }
+}
+
+func readPacket(_ stream: sql.WireStream) -> Result<(UInt8, [UInt8]), sql.SqlError> {
+    let head = stream.readExact(4).mapError { e in sql.sqlErrorFromIO(e) }?
+    let len = Int(head[0]) + Int(head[1]) * 256 + Int(head[2]) * 65536
+    let seq = head[3]
+    let body = stream.readExact(len).mapError { e in sql.sqlErrorFromIO(e) }?
+    return .ok((seq, body))
+}
+
+func classifyMySqlErr(_ code: Int, _ state: String, _ msg: String) -> sql.SqlError {
+    if state.hasPrefix("23") || code == 1062 || code == 1451 || code == 1452 || code == 1048 {
+        return .constraint(msg)
+    }
+    if state.hasPrefix("28") || code == 1045 || code == 1044 {
+        return .auth(msg)
+    }
+    if state.hasPrefix("42") || code == 1064 || code == 1146 || code == 1054 {
+        return .syntax(msg)
+    }
+    if state.hasPrefix("40") || code == 1213 || code == 1205 {
+        return .transaction(msg)
+    }
+    if state.hasPrefix("08") {
+        return .connection(msg)
+    }
+    return .protocolError("mysql(\(code) #\(state)): \(msg)")
+}
+
+func parseErrPacket(_ body: [UInt8]) -> sql.SqlError {
+    if body.count < 3 {
+        return .protocolError("truncated mysql ERR_Packet")
+    }
+    let code = Int(body[1]) + Int(body[2]) * 256
+    var state = ""
+    var msgStart = 3
+    if body.count >= 9 && body[3] == 35 {
+        // '#' followed by 5-byte SQLSTATE
+        state = String.fromUtf8Lossy(body.slice(4..<9))
+        msgStart = 9
+    }
+    let msg = if msgStart < body.count {
+        String.fromUtf8Lossy(body.slice(msgStart..<body.count))
+    } else {
+        "mysql error"
+    }
+    return classifyMySqlErr(code, state, msg)
+}
+
+func parseOkPacket(_ body: [UInt8]) -> Result<sql.ExecOutcome, sql.SqlError> {
+    let r = bytes.ByteReader.fromBytes(body)
+    let _ = r.readU8()
+    let affected = readLenEncInt(r)?
+    let lastIdRaw = readLenEncInt(r)?
+    let lastId: Int? = if lastIdRaw > 0 { .some(lastIdRaw) } else { nil }
+    return .ok(sql.ExecOutcome(rowsAffected: affected, lastInsertId: lastId))
+}
+
+func isEofPacket(_ body: [UInt8]) -> Bool {
+    !body.isEmpty && body[0] == 254 && body.count < 9
+}
+
+struct MySqlHandshake {
+    let serverVersion: String
+    let connectionId: Int
+    let capabilities: Int
+    let nonce: [UInt8]
+    let authPlugin: String
+}
+
+func parseInitialHandshake(_ body: [UInt8]) -> Result<MySqlHandshake, sql.SqlError> {
+    let r = bytes.ByteReader.fromBytes(body)
+    let proto = r.readU8().mapError { _ in sql.SqlError.protocolError("empty mysql handshake") }?
+    if proto == 255 {
+        return .err(parseErrPacket(body))
+    }
+    if proto != 10 {
+        return .err(.protocolError("unsupported mysql handshake protocol \(Int(proto))"))
+    }
+    let version = readNullTerm(r)?
+    let connId = Int(r.readU32LE().mapError { _ in sql.SqlError.protocolError("truncated connection_id") }?)
+    let scramble1 = r.readExact(8).mapError { _ in sql.SqlError.protocolError("truncated scramble1") }?
+    let _ = r.readU8() // filler 0x00
+    let capLo = Int(r.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated cap_lo") }?)
+    var capHi = 0
+    var authDataLen = 0
+    var nonce = scramble1
+    var plugin = "mysql_native_password"
+    if r.remaining() >= 15 {
+        let _ = r.readU8() // charset
+        let _ = r.readU16LE() // status flags
+        capHi = Int(r.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated cap_hi") }?)
+        authDataLen = Int(r.readU8().mapError { _ in sql.SqlError.protocolError("truncated auth_data_len") }?)
+        let _ = r.readExact(10) // reserved
+        var part2Len = 13
+        if authDataLen > 8 && (authDataLen - 8) > 13 {
+            part2Len = authDataLen - 8
+        }
+        if r.remaining() >= part2Len {
+            let raw2 = r.readExact(part2Len).mapError { _ in sql.SqlError.protocolError("truncated scramble2") }?
+            var trimmed2 = raw2
+            if !trimmed2.isEmpty && trimmed2[trimmed2.count - 1] == 0 {
+                trimmed2 = trimmed2.slice(0..<(trimmed2.count - 1))
+            }
+            nonce = nonce.appending(contentsOf: trimmed2)
+        }
+        if r.remaining() > 0 {
+            let rest = r.readExact(r.remaining()).mapError { _ in sql.SqlError.protocolError("truncated plugin name") }?
+            var end = rest.count
+            var i = 0
+            while i < rest.count {
+                if rest[i] == 0 {
+                    end = i
+                    break
+                }
+                i += 1
+            }
+            plugin = String.fromUtf8Lossy(rest.slice(0..<end))
+        }
+    }
+    let caps = capLo | (capHi << 16)
+    return .ok(MySqlHandshake(serverVersion: version, connectionId: connId, capabilities: caps, nonce: nonce, authPlugin: plugin))
+}
+
+struct MySqlColDef {
+    let name: String
+    let colType: UInt8
+}
+
+func parseColumnDef41(_ body: [UInt8]) -> Result<MySqlColDef, sql.SqlError> {
+    let r = bytes.ByteReader.fromBytes(body)
+    let _ = readLenEncBytes(r)? // catalog
+    let _ = readLenEncBytes(r)? // schema
+    let _ = readLenEncBytes(r)? // table
+    let _ = readLenEncBytes(r)? // org_table
+    let nameBytes = readLenEncBytes(r)? // name
+    let _ = readLenEncBytes(r)? // org_name
+    let _ = readLenEncInt(r)? // fixed-length fields len (0x0C)
+    let _ = r.readU16LE() // charset
+    let _ = r.readU32LE() // column length
+    let colType = r.readU8().mapError { _ in sql.SqlError.protocolError("truncated column type") }?
+    return .ok(MySqlColDef(name: String.fromUtf8Lossy(nameBytes), colType: colType))
+}
+
+func decodeTextCell(_ col: MySqlColDef, _ raw: [UInt8]) -> Result<sql.SqlValue, sql.SqlError> {
+    if col.colType == MYSQL_TYPE_BLOB {
+        return .ok(.blob(raw))
+    }
+    let text = String.fromUtf8Lossy(raw)
+    if col.colType == MYSQL_TYPE_TINY || col.colType == MYSQL_TYPE_SHORT || col.colType == MYSQL_TYPE_LONG || col.colType == MYSQL_TYPE_LONGLONG {
+        match strings.parseInt(text) {
+            case let .ok(n) => { return .ok(.int(n)) }
+            case .err(_) => { return .err(.protocolError("invalid mysql integer '\(text)'")) }
+        }
+    }
+    if col.colType == MYSQL_TYPE_FLOAT || col.colType == MYSQL_TYPE_DOUBLE {
+        guard let f = sql.parseFloat64(text) else {
+            return .err(.protocolError("invalid mysql float '\(text)'"))
+        }
+        return .ok(.float(f))
+    }
+    return .ok(.text(text))
+}
+
+func decodeBinaryRow(_ body: [UInt8], cols: [MySqlColDef]) -> Result<sql.SqlRow, sql.SqlError> {
+    let r = bytes.ByteReader.fromBytes(body)
+    let header = r.readU8().mapError { _ in sql.SqlError.protocolError("empty mysql binary row") }?
+    if header != 0 {
+        return .err(.protocolError("expected 0x00 binary row header, got \(Int(header))"))
+    }
+    // MySQL binary protocol row NULL-bitmap has offset of 2 bits: (colCount + 7 + 2) / 8 bytes
+    let bitmapLen = (cols.count + 9) / 8
+    let bitmap = r.readExact(bitmapLen).mapError { _ in sql.SqlError.protocolError("truncated mysql binary row NULL bitmap") }?
+    var colNames: [String] = []
+    var vals: [sql.SqlValue] = []
+    var i = 0
+    while i < cols.count {
+        let col = cols[i]
+        colNames = colNames.appending(col.name)
+        let bitIndex = i + 2
+        let bytePos = bitIndex / 8
+        let bitPos = bitIndex % 8
+        let isNull = ((Int(bitmap[bytePos]) >> bitPos) & 1) != 0
+        if isNull {
+            vals = vals.appending(.nullValue)
+        } else if col.colType == MYSQL_TYPE_TINY {
+            let v = r.readI8().mapError { _ in sql.SqlError.protocolError("truncated mysql TINY") }?
+            vals = vals.appending(.int(Int(v)))
+        } else if col.colType == MYSQL_TYPE_SHORT {
+            let v = r.readI16LE().mapError { _ in sql.SqlError.protocolError("truncated mysql SHORT") }?
+            vals = vals.appending(.int(Int(v)))
+        } else if col.colType == MYSQL_TYPE_LONG {
+            let v = r.readI32LE().mapError { _ in sql.SqlError.protocolError("truncated mysql LONG") }?
+            vals = vals.appending(.int(Int(v)))
+        } else if col.colType == MYSQL_TYPE_LONGLONG {
+            let v = r.readI64LE().mapError { _ in sql.SqlError.protocolError("truncated mysql LONGLONG") }?
+            vals = vals.appending(.int(Int(v)))
+        } else if col.colType == MYSQL_TYPE_DOUBLE {
+            let bits = r.readU64LE().mapError { _ in sql.SqlError.protocolError("truncated mysql DOUBLE") }?
+            vals = vals.appending(.float(bytes.float64FromBits(bits)))
+        } else if col.colType == MYSQL_TYPE_BLOB {
+            let raw = readLenEncBytes(r)?
+            vals = vals.appending(.blob(raw))
+        } else {
+            let raw = readLenEncBytes(r)?
+            vals = vals.appending(.text(String.fromUtf8Lossy(raw)))
+        }
+        i += 1
+    }
+    return .ok(sql.SqlRow(columns: colNames, values: vals))
+}
+
+func buildStmtExecutePayload(_ stmtId: Int, _ params: [sql.SqlValue]) -> [UInt8] {
+    let w = bytes.ByteWriter.empty()
+    w.writeU8(COM_STMT_EXECUTE)
+    w.writeU32LE(UInt32(stmtId))
+    w.writeU8(0) // flags: CURSOR_TYPE_NO_CURSOR
+    w.writeU32LE(1) // iteration_count = 1
+    if !params.isEmpty {
+        let bitmapLen = (params.count + 7) / 8
+        var bitmap: [UInt8] = []
+        var b = 0
+        while b < bitmapLen {
+            bitmap = bitmap.appending(0)
+            b += 1
+        }
+        var i = 0
+        while i < params.count {
+            if params[i].isNull() {
+                let idx = i / 8
+                let bit = UInt8(1 << (i % 8))
+                var next: [UInt8] = []
+                var k = 0
+                while k < bitmap.count {
+                    if k == idx {
+                        next = next.appending(bitmap[k] | bit)
+                    } else {
+                        next = next.appending(bitmap[k])
+                    }
+                    k += 1
+                }
+                bitmap = next
+            }
+            i += 1
+        }
+        w.writeBytes(bitmap)
+        w.writeU8(1) // new_params_bound_flag = 1
+        for p in params {
+            match p {
+                case .nullValue => {
+                    w.writeU8(MYSQL_TYPE_NULL)
+                    w.writeU8(0)
+                }
+                case .bool(_) => {
+                    w.writeU8(MYSQL_TYPE_TINY)
+                    w.writeU8(0)
+                }
+                case .int(_) => {
+                    w.writeU8(MYSQL_TYPE_LONGLONG)
+                    w.writeU8(0)
+                }
+                case .float(_) => {
+                    w.writeU8(MYSQL_TYPE_DOUBLE)
+                    w.writeU8(0)
+                }
+                case .text(_) => {
+                    w.writeU8(MYSQL_TYPE_VAR_STRING)
+                    w.writeU8(0)
+                }
+                case .blob(_) => {
+                    w.writeU8(MYSQL_TYPE_BLOB)
+                    w.writeU8(0)
+                }
+            }
+        }
+        for p in params {
+            match p {
+                case .nullValue => {}
+                case let .bool(flag) => {
+                    w.writeU8(if flag { 1 } else { 0 })
+                }
+                case let .int(v) => {
+                    w.writeI64LE(Int64(v))
+                }
+                case let .float(f) => {
+                    w.writeU64LE(bytes.float64ToBits(f))
+                }
+                case let .text(s) => {
+                    writeLenEncBytes(w, s.utf8.toArray())
+                }
+                case let .blob(raw) => {
+                    writeLenEncBytes(w, raw)
+                }
+            }
+        }
+    }
+    return w.toBytes()
+}
+
+let CLIENT_LONG_PASSWORD: Int = 1
+
+let CLIENT_FOUND_ROWS: Int = 2
+
+let CLIENT_LONG_FLAG: Int = 4
+
+let CLIENT_CONNECT_WITH_DB: Int = 8
+
+let CLIENT_PROTOCOL_41: Int = 512
+
+let CLIENT_SSL: Int = 2048
+
+let CLIENT_TRANSACTIONS: Int = 8192
+
+let CLIENT_SECURE_CONNECTION: Int = 32768
+
+let CLIENT_PLUGIN_AUTH: Int = 524288
+
+let CLIENT_DEPRECATE_EOF: Int = 16777216
+
+let COM_QUIT: UInt8 = 1
+
+let COM_QUERY: UInt8 = 3
+
+let COM_PING: UInt8 = 14
+
+let COM_STMT_PREPARE: UInt8 = 22
+
+let COM_STMT_EXECUTE: UInt8 = 23
+
+let COM_STMT_CLOSE: UInt8 = 25
+
+let MYSQL_TYPE_TINY: UInt8 = 1
+
+let MYSQL_TYPE_SHORT: UInt8 = 2
+
+let MYSQL_TYPE_LONG: UInt8 = 3
+
+let MYSQL_TYPE_FLOAT: UInt8 = 4
+
+let MYSQL_TYPE_DOUBLE: UInt8 = 5
+
+let MYSQL_TYPE_NULL: UInt8 = 6
+
+let MYSQL_TYPE_LONGLONG: UInt8 = 8
+
+let MYSQL_TYPE_VARCHAR: UInt8 = 15
+
+let MYSQL_TYPE_BLOB: UInt8 = 252
+
+let MYSQL_TYPE_VAR_STRING: UInt8 = 253
+
+let MYSQL_TYPE_STRING: UInt8 = 254

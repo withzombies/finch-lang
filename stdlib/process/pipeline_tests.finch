@@ -1,0 +1,202 @@
+// Check argument boundaries, pipeline status, output limits and streaming cleanup.
+
+@Test
+func processParseFixedCommandsAndPassLiteralDataSeparately() {
+    let literal = #"May's notes; draft && copy || $(date)"#
+    #expect(runText("printf '%s' 'Field notes'") == .ok("Field notes"))
+    #expect(runText("printf", args: ["%s", literal]) == .ok(literal))
+    #expect(runText("printf '%s%s' ' x' ' '") == .ok(" x "))
+    #expect(runText("printf", args: ["%s", "a\n"]) == .ok("a\n"))
+    let cmd = Command.parse("printf '%s'").ok()
+    if let cmd {
+        #expect(runCommand(cmd.arg(literal)).andThen { out in out.stdoutText() } == .ok(literal))
+    } else {
+        #expect(false) }
+    let script = #"printf '%s' "$1" && printf '%s' ' done'"#
+    let out = shellChecked(script, args: [literal])
+    #expect(out.andThen { result in result.stdoutText() } == .ok(literal + " done"))
+    #expect(runText("printf '%s' '$HOME'") == .ok("$HOME"))
+    #expect(runText("printf '%s' ''") == .ok(""))
+    #expect(runText("printf '\\377'").isErr)
+    match runText("/bin/sh", args: ["-c", "printf '\\377'\nexit 5"]) {
+        case let .err(.nonZeroExit(status, _)) => #expect(status.code() == .some(5))
+        case _ => #expect(false)
+    }
+}
+
+@Test
+func processRejectedTextNeverConsumesTheMockReply() {
+    let runner = MockProcessRunner.create()
+    runner.pushStdout("ready")
+    for text in ["", "  ", "  ''", "a; b", "a||b", "x && y", "a|b", "x&y", "$(cmd)", "x>y", "x < y",
+        "x\n", "a\rb", "a\u{0}b", "a 'b", "a \\"] {
+            match runner.runLine(text) {
+                case .err(.commandLine(_)) => {}
+                case _ => #expect(false)
+            }
+        }
+    let bad = Command.new("x").arg("a\u{0}b")
+    for cmd in [bad, Command.new(""), Command.new("x").env("", "v"),
+        Command.new("x").env("a=b", "v"), Command.new("x").envRemove("a=b"),
+        Command.new("x").env("k", "a\u{0}b"), Command.new("x").cwd("a\u{0}b"),
+        Command.new("x").timeoutMs(-1)] {
+            #expect(runner.run(cmd).isErr)
+        }
+    let cat = Command.new("cat")
+    #expect(runner.pipeline([]).isErr)
+    #expect(runner.pipeline([cat.stdoutNull(), cat]).isErr)
+    #expect(runner.pipeline([cat.stdoutPiped(), cat]).isErr)
+    #expect(runner.pipeline([cat.mergeStderrToStdout(), cat]).isErr)
+    #expect(runner.pipeline([cat, cat.stdinNull()]).isErr)
+    #expect(runner.pipeline([cat, cat.stdinText("")]).isErr)
+    #expect(runner.pipeline([cat, bad]).isErr)
+    #expect(runner.recordedCommands().isEmpty)
+    #expect(runner.recordedPipelines().isEmpty)
+    #expect(runner.runLine("cat 'my file'").andThen { out in out.stdoutText() } == .ok("ready"))
+    #expect(runner.recordedCommands()[0].arguments() == ["my file"])
+}
+
+@Test
+func processPipelineCapturesEveryStatusAndDiagnostic() {
+    let read = Command.new("cat").arg("/dev/null/missing.csv")
+    let count = Command.new("wc").arg("-c")
+    guard let out = pipeline([read, count]).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(out.stdoutTrimmed() == .ok("0"))
+    #expect(!out.success() && out.lastStatus.success())
+    #expect(out.stages.count == 2)
+    #expect(!out.stages[0].stderr.isEmpty && out.stages[1].stderr.isEmpty)
+    match out.checkOk() {
+        case let .err(.stageFailed(i, status, detail)) => {
+            #expect(i == 0 && !status.success() && !detail.isEmpty)
+        }
+        case _ => #expect(false)
+    }
+    let a = Command.shell("printf first >&2\nexit 3")
+    let b = Command.shell("printf second >&2\nexit 4")
+    guard let many = pipeline([a, b, count]).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(many.stages[0].stderrText() == .ok("first"))
+    #expect(many.stages[1].stderrText() == .ok("second"))
+    #expect(many.checkOk() == .err(.stageFailed(1, ExitStatus.exited(4), "second")))
+    let missing = Command.new("finch-definitely-missing-program-9386")
+    match pipeline([Command.new("sleep").arg("30"), missing]) {
+        case let .err(.stageStartFailed(i, .notFound(_))) => #expect(i == 1)
+        case _ => #expect(false)
+    }
+}
+
+@Test
+func processCaptureLimitsCountOnlyOwnedBytes() {
+    let cmd = Command.shell("printf ab\nprintf cd >&2")
+    #expect(runCommand(cmd, maxOutputBytes: 4).isOk)
+    #expect(runCommand(cmd, maxOutputBytes: 3) == .err(.outputLimitExceeded(3)))
+    #expect(runCommand(cmd.stdoutNull().stderrNull(), maxOutputBytes: 0).isOk)
+    #expect(runText("printf a", maxOutputBytes: 0) == .err(.outputLimitExceeded(0)))
+    #expect(runText("printf ''", maxOutputBytes: 0) == .ok(""))
+    #expect(runText("printf ''", maxOutputBytes: -1).isErr)
+    #expect(runText("printf '%s' '☀'", maxOutputBytes: 2) == .err(.outputLimitExceeded(2)))
+    let tail = Command.new("cat").stdoutNull()
+    #expect(pipeline([cmd, tail], maxOutputBytes: 2).isOk)
+    #expect(pipeline([cmd, tail], maxOutputBytes: 1) == .err(.outputLimitExceeded(1)))
+    let cat = Command.new("cat")
+    #expect(runCommand(cat.stdinBytes([UInt8(0)])).map { out in out.stdout.count } == .ok(1))
+    #expect(runCommand(cat.stdinPiped()).isErr)
+    let delay = Command.new("sleep").arg("2")
+    #expect(pipeline([delay.timeoutMs(2000), cat.timeoutMs(25)]) == .err(.timedOut(25)))
+    #expect(pipeline([delay.timeoutMs(2000), cat], timeoutMs: 15) == .err(.timedOut(15)))
+    #expect(pipeline([cat], timeoutMs: -1).isErr)
+}
+
+@Test
+func processSignalFromAnEarlyConsumerIsVisible() {
+    let result = pipeline([Command.new("yes"), Command.new("head").args(["-n", "1"])], timeoutMs: 3000)
+    guard let out = result.ok() else {
+        #expect(false)
+        return
+    }
+    #expect(out.lastStatus.success() && !out.success())
+    #expect(out.stages[0].status == ExitStatus.signaled(13))
+    #expect(out.stdoutText() == .ok("y\n"))
+}
+
+@Test
+func processStreamChunksAreSerialAndErrorsWin() {
+    var out: [UInt8] = []
+    var err: [UInt8] = []
+    let status = stream(Command.shell("printf abc\nprintf def >&2")) { chunk in
+        match chunk {
+            case let .stdout(data) => { out = out.appending(contentsOf: data) }
+            case let .stderr(data) => { err = err.appending(contentsOf: data) }
+        }
+        return .ok(())
+    }
+    #expect(status == .ok(ExitStatus.exited(0)))
+    #expect(out == "abc".utf8.toArray() && err == "def".utf8.toArray())
+    let failed = stream(Command.new("yes").timeoutMs(3000)) { _ in
+        return .err(.io("stop counting"))
+    }
+    #expect(failed == .err(.io("stop counting")))
+}
+
+@Test
+func processInteractivePreservesExplicitModesLinesAndWaitTimeouts() {
+    let cat = Command.new("cat").timeoutMs(3000)
+    for cmd in [cat.stdinNull(), cat.stdinText(""), cat.stdinBytes([])] {
+        let result: Result<String?, ProcessError> = withChild(cmd) { child in
+            child.readStdoutLine()
+        }
+        #expect(result == .ok(nil))
+    }
+    let text = cat.stdinText("\nsecond\r\nlast")
+    let result: Result<ExitStatus, ProcessError> = withChild(text) { child in
+        #expect(child.readStdoutLine() == .ok(.some("")))
+        #expect(child.readStdoutLine() == .ok(.some("second")))
+        #expect(child.readStdoutLine() == .ok(.some("last")))
+        #expect(child.readStdoutLine() == .ok(nil))
+        return child.wait()
+    }
+    #expect(result == .ok(ExitStatus.exited(0)))
+    let piped: Result<ExitStatus, ProcessError> = withChild(cat.stdinPiped()) { child in
+        #expect(child.waitWithTimeout(timeoutMs: 0) == .err(.timedOut(0)))
+        #expect(child.waitWithTimeout(timeoutMs: -1).isErr)
+        child.writeStdinLine("ping")?
+        child.closeStdin()
+        #expect(child.readStdoutLine() == .ok(.some("ping")))
+        return child.wait()
+    }
+    #expect(piped == .ok(ExitStatus.exited(0)))
+    let excess: Result<String?, ProcessError> = withChild(cat.stdinText("abcd"), maxOutputBytes: 3) { child in
+        child.readStdoutLine()
+    }
+    #expect(excess == .err(.outputLimitExceeded(3)))
+}
+
+@Test
+func processFieldLengthIsCheckedBeforeNarrowing() {
+    #expect(!fitsProcessField(-1))
+    #expect(fitsProcessField(0))
+    #expect(fitsProcessField(4294967295))
+    #expect(!fitsProcessField(4294967296))
+}
+
+@Test
+func processOutputWireRejectsTruncationDuplicateStagesAndJunk() {
+    let ok: [UInt8] = [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    #expect(decodePipeline(ok, count: 1, pipeline: false).isOk)
+    for end in 0..<ok.count {
+        #expect(decodePipeline(ok.slice(0..<end), count: 1, pipeline: false).isErr)
+    }
+    #expect(decodePipeline(ok.appending(UInt8(0)), count: 1, pipeline: false).isErr)
+    let two: [UInt8] = [1, 0, 0, 0, 2]
+    let first = ok.slice(5..<18)
+    let duplicate = two.appending(contentsOf: first).appending(contentsOf: ok.slice(5..<ok.count))
+    #expect(decodePipeline(duplicate, count: 2, pipeline: true).isErr)
+    #expect(decodeWait([1, 0, 0, 0, 0, 1, 0], polling: false).isErr)
+    #expect(decodeWait([1, 0, 1, 0, 0, 0, 0], polling: false).isErr)
+    #expect(decodeWait([1, 1, 2, 0, 0, 0, 1], polling: true).isErr)
+}

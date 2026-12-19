@@ -1,0 +1,463 @@
+// Examples of text operations, number conversion and incremental decoding.
+
+@Test
+func stringsParseIntDecimalAndSigns() {
+    #expect(parseInt("0") == .ok(0))
+    #expect(parseInt("42") == .ok(42))
+    #expect(parseInt("+12345") == .ok(12345))
+    #expect(parseInt("-98765") == .ok(-98765))
+    #expect(parseInt("9223372036854775807") == .ok(9223372036854775807))
+    #expect(parseInt("-9223372036854775808") == .ok(-9223372036854775807 - 1))
+}
+
+@Test
+func stringsParseIntRadixAndCaseInsensitive() {
+    #expect(parseInt("101010", radix: 2) == .ok(42))
+    #expect(parseInt("77", radix: 8) == .ok(63))
+    #expect(parseInt("ff", radix: 16) == .ok(255))
+    #expect(parseInt("-FF", radix: 16) == .ok(-255))
+    #expect(parseInt("z", radix: 36) == .ok(35))
+    #expect(parseInt("10", radix: 36) == .ok(36))
+}
+
+@Test
+func stringsParseIntErrors() {
+    #expect(parseInt("") == .err(.empty))
+    #expect(parseInt("-") == .err(.empty))
+    #expect(parseInt("+") == .err(.empty))
+    #expect(parseInt("12", radix: 1) == .err(.invalidRadix(1)))
+    #expect(parseInt("12", radix: 37) == .err(.invalidRadix(37)))
+    #expect(parseInt("12x3") == .err(.invalidDigit("x")))
+    #expect(parseInt("2", radix: 2) == .err(.invalidDigit("2")))
+    #expect(parseInt("9223372036854775808") == .err(.overflow))
+    #expect(parseInt("-9223372036854775809") == .err(.overflow))
+}
+
+@Test
+func stringsFormatIntRadicesAndRoundTrip() {
+    #expect(formatInt(0, radix: 10) == "0")
+    #expect(formatInt(42, radix: 2) == "101010")
+    #expect(formatInt(63, radix: 8) == "77")
+    #expect(formatInt(255, radix: 16) == "ff")
+    #expect(formatInt(-255, radix: 16) == "-ff")
+    #expect(formatInt(1295, radix: 36) == "zz")
+
+    let formatted = formatInt(-48879, radix: 16)
+    #expect(formatted == "-beef")
+    #expect(parseInt(formatted, radix: 16) == .ok(-48879))
+}
+
+@Test
+func stringsPadLeftAndPadRight() {
+    #expect(padLeft("42", toLength: 5, with: "0") == "00042")
+    #expect(padLeft("hello", toLength: 3, with: "0") == "hello")
+    #expect(padLeft("a", toLength: 4, with: "xy") == "xyxa")
+    #expect(padLeft("a", toLength: 4, with: "") == "a")
+
+    #expect(padRight("ok", toLength: 5, with: ".") == "ok...")
+    #expect(padRight("hello", toLength: 2, with: ".") == "hello")
+    #expect(padRight("a", toLength: 4, with: "xy") == "axyx")
+    #expect(padLeft("x", toLength: 5, with: "🇺").count == 5)
+    #expect(padRight("x", toLength: 5, with: "🇺").count == 5)
+    #expect(padRight("🇺", toLength: 2, with: "🇺") == "🇺🇺🇺")
+    #expect(padRight("x", toLength: 5, with: "\u{301}") == "x")
+    #expect(padLeft("a", toLength: 3, with: "\u{301}") == "a")
+    #expect(padRight("x", toLength: 16_384, with: "abc").count == 16_384)
+}
+
+@Test
+func stringsTrimPrefixAndTrimSuffix() {
+    #expect(trimPrefix("https://finch.dev", prefix: "https://") == "finch.dev")
+    #expect(trimPrefix("finch.dev", prefix: "https://") == "finch.dev")
+    #expect(trimPrefix("abc", prefix: "") == "abc")
+
+    #expect(trimSuffix("main.finch", suffix: ".finch") == "main")
+    #expect(trimSuffix("main.rs", suffix: ".finch") == "main.rs")
+    #expect(trimSuffix("abc", suffix: "") == "abc")
+}
+
+@Test
+func stringsSplitOnce() {
+    let pair = splitOnce("key=value=extra", separator: "=")
+    #expect(pair.isSome)
+    if let p = pair {
+        #expect(p.0 == "key")
+        #expect(p.1 == "value=extra")
+    }
+    #expect(splitOnce("no-delim", separator: "=").isNone)
+    #expect(splitOnce("abc", separator: "").isNone)
+}
+
+@Test
+func stringsLinesAndWords() {
+    #expect(lines("").isEmpty)
+    let ls = lines("alpha\r\nbeta\ngamma")
+    #expect(ls.count == 3)
+    #expect(ls[0] == "alpha" && ls[1] == "beta" && ls[2] == "gamma")
+
+    let ws = words("  one\ttwo\n\rthree   four ")
+    #expect(ws.count == 4)
+    #expect(ws.join(",") == "one,two,three,four")
+    #expect(words("   \t\n  ").isEmpty)
+    #expect(words("").isEmpty)
+    #expect(words("  é\t🐦\r\n e\u{301}") == ["é", "🐦", "e\u{301}"])
+    // Non-breaking space, vertical tab, form feed and NUL stay inside a word.
+    let embedded = "x\u{a0}y\u{b}z\u{c}\0"
+    #expect(words(embedded + " last ") == [embedded, "last"])
+}
+
+@Test
+func stringsRepeatAndCommonPrefix() {
+    #expect(repeatString("ab", count: 3) == "ababab")
+    #expect(repeatString("ab", count: 0) == "")
+    #expect(repeatString("ab", count: -2) == "")
+    #expect(repeatString("", count: 5) == "")
+
+    #expect(commonPrefix("prefix_one", "prefix_two") == "prefix_")
+    #expect(commonPrefix("abc", "xyz") == "")
+    #expect(commonPrefix("caf\u{E9}1", "caf\u{E9}2") == "caf\u{E9}")
+}
+
+@Test
+func stringsCommonPrefixComparesWholeClusters() {
+    #expect(commonPrefix("", "word") == "")
+    #expect(commonPrefix("word", "") == "")
+    #expect(commonPrefix("e", "e\u{301}") == "")
+    #expect(commonPrefix("e\u{301}", "\u{e9}") == "")
+    #expect(commonPrefix("go👩🏽", "go👩🏽‍💻") == "go")
+    let shared = "e\u{301}👩🏽‍💻\0"
+    #expect(commonPrefix(shared, shared) == shared)
+    #expect(commonPrefix(shared, shared + "x") == shared)
+    #expect(commonPrefix(shared + "y", shared) == shared)
+    let tail = "x".repeating(16_384)
+    #expect(commonPrefix("a" + tail, "b" + tail) == "")
+}
+
+@Test
+func stringsAsciiPredicates() {
+    #expect(isAscii(""))
+    #expect(isAscii("Hello, 123!"))
+    #expect(!isAscii("caf\u{E9}"))
+    #expect(!isAscii("👩🏽‍💻"))
+
+    #expect(isAsciiDigits("0123456789"))
+    #expect(!isAsciiDigits(""))
+    #expect(!isAsciiDigits("-123"))
+    #expect(!isAsciiDigits("12a3"))
+    #expect(isAscii("\0\u{7f}"))
+    #expect(!isAscii("\u{80}"))
+    #expect(!isAsciiDigits("12\0"))
+    #expect(!isAsciiDigits("１"))
+    let malformed: [UInt8] = [49, 0xe2, 0x82]
+    #expect(String.fromUtf8(malformed).isNone)
+    let repaired = String.fromUtf8Lossy(malformed)
+    #expect(!isAscii(repaired) && !isAsciiDigits(repaired))
+}
+
+@Test
+func stringsCountOccurrences() {
+    #expect(countOccurrences("banana", of: "na") == 2)
+    #expect(countOccurrences("aaaa", of: "aa") == 2)
+    #expect(countOccurrences("hello", of: "z") == 0)
+    #expect(countOccurrences("hello", of: "") == 0)
+}
+
+@Test
+func stringsReverseClustersPreservesEmojiAndCombiningMarks() {
+    #expect(reverseClusters("") == "")
+    #expect(reverseClusters("finch") == "hcnif")
+    let sample = "e\u{301}👩🏽‍💻!"
+    #expect(reverseClusters(sample) == "!👩🏽‍💻e\u{301}")
+}
+
+@Test
+func stringsUtf8ExactBytesVsNfcNormalization() {
+    let composed = "\u{E9}"
+    let decomposed = "e\u{301}"
+    #expect(composed != decomposed)
+
+    let exactTable = [composed: "stored"]
+    #expect((exactTable[decomposed] ?? "missing") == "missing")
+
+    #expect(composed.normalized(.nfc) == decomposed.normalized(.nfc))
+    #expect(composed.normalized(.nfd) == decomposed.normalized(.nfd))
+    #expect(!composed.normalized(.nfkc).isEmpty)
+    #expect(!composed.normalized(.nfkd).isEmpty)
+}
+
+@Test
+func stringsGraphemeScalarAndUtf8Views() {
+    let text = "e\u{301}👩🏽‍💻"
+    #expect(text.count == 2)
+    #expect(text.scalars.count == 6)
+    #expect(!text.scalars.isEmpty)
+    #expect(text.utf8.count == 18)
+    #expect(!text.utf8.isEmpty)
+    #expect(text.utf8.toArray().count == 18)
+    #expect(text.scalars.toArray().count == 6)
+    #expect(text.prefix(1) == "e\u{301}")
+    #expect(text.suffix(1) == "👩🏽‍💻")
+}
+
+@Test
+func stringsCheckedUtf8SlicingValidAndMidCodepoint() {
+    let word = "e\u{301}"
+    #expect((word.slice(utf8: 0..<1) ?? "bad") == "e")
+    #expect((word.slice(utf8: 1..<3) ?? "bad") == "\u{301}")
+    // Byte 2 splits the 2-byte UTF-8 sequence for U+0301 -> rejected with nil
+    #expect(word.slice(utf8: 0..<2).isNone)
+    #expect(word.slice(utf8: 0..<99).isNone)
+}
+
+@Test
+func stringsSplitReplaceTrimmedAndCaseTransforms() {
+    let raw = "  Hello, Finch!  "
+    let trimmed = raw.trimmed()
+    #expect(trimmed == "Hello, Finch!")
+    #expect(trimmed.hasPrefix("Hello"))
+    #expect(trimmed.hasSuffix("Finch!"))
+    #expect(trimmed.contains("Finch"))
+    #expect(trimmed.byteOffset(of: "Finch").unwrapOr(-1) == 7)
+
+    #expect(trimmed.lowercased() == "hello, finch!")
+    #expect(trimmed.uppercased() == "HELLO, FINCH!")
+    #expect(trimmed.replacing("Finch", with: "World") == "Hello, World!")
+
+    let parts = "alpha,beta,gamma".split(separator: ",")
+    #expect(parts.count == 3)
+    #expect(parts.join("-") == "alpha-beta-gamma")
+}
+
+@Test
+func stringsDropPrefixSuffixAndRawMultilineLiterals() {
+    let s = "Hello, Finch!"
+    #expect(s.dropFirst() == "ello, Finch!")
+    #expect(s.dropFirst(7) == "Finch!")
+    #expect(s.dropLast() == "Hello, Finch")
+    #expect(s.dropLast(7) == "Hello,")
+
+    let multi = """
+        first
+        second
+        """
+    #expect(multi.lines().count == 2)
+
+    let raw = #"\d+\.finch"#
+    let lang = "Finch"
+    let interp = #"Lang: "\#(lang)""#
+    #expect(raw.contains(".finch"))
+    #expect(interp.contains("Finch"))
+}
+
+@Test
+func stringsLexicographicalOrderingAndSortedArray() {
+    #expect("apple" < "banana")
+    #expect("banana" > "apple")
+    #expect("finch" <= "finch")
+    #expect("finch" >= "finch")
+
+    let unsorted = ["pear", "apple", "orange", "banana"]
+    let sorted = unsorted.sorted()
+    #expect(sorted.join(",") == "apple,banana,orange,pear")
+}
+
+@Test
+func stringsFromUtf8AndLossyDecoding() {
+    let empty: [UInt8] = []
+    #expect(String.fromUtf8(empty) == .some(""))
+    #expect(String.fromUtf8Lossy(empty) == "")
+
+    let hello = "Hello, caf\u{00E9} \u{1F980}!"
+    let helloBytes = hello.utf8.toArray()
+    #expect(String.fromUtf8(helloBytes) == .some(hello))
+    #expect(String.fromUtf8Lossy(helloBytes) == hello)
+
+    // Overlong encoding of '/'
+    let overlong: [UInt8] = [0xC0, 0xAF]
+    #expect(String.fromUtf8(overlong).isNone)
+    // UTF-16 surrogate U+D800
+    let surrogate: [UInt8] = [0xED, 0xA0, 0x80]
+    #expect(String.fromUtf8(surrogate).isNone)
+    // Above U+10FFFF
+    let tooHigh: [UInt8] = [0xF4, 0x90, 0x80, 0x80]
+    #expect(String.fromUtf8(tooHigh).isNone)
+    // Truncated 3-byte sequence
+    let truncated: [UInt8] = [0xE2, 0x82]
+    #expect(String.fromUtf8(truncated).isNone)
+
+    let bad: [UInt8] = [0x68, 0xFF, 0x69]
+    #expect(String.fromUtf8(bad).isNone)
+    #expect(String.fromUtf8Lossy(bad) == "h\u{FFFD}i")
+}
+
+@Test
+func codeUnitViewsAreTypedAndPreserveScalarValues() {
+    let text = "e\u{301}🐦"
+    let utf16: [UInt16] = [101, 0x301, 0xd83d, 0xdc26]
+    let utf32: [UInt32] = [101, 0x301, 0x1f426]
+    #expect(text.utf16.count == 4)
+    #expect(text.utf32.count == 3)
+    #expect(text.utf16.toArray() == utf16)
+    #expect(text.utf32.toArray() == utf32)
+    #expect(decodeUtf16(utf16) == .ok(text))
+    #expect(decodeUtf32(utf32) == .ok(text))
+    #expect(String.fromScalars(text.scalars.toArray()) == text)
+    #expect(UnicodeScalar.fromInt(-1) == nil)
+    #expect(UnicodeScalar.fromInt(0xd800) == nil)
+    #expect(UnicodeScalar.fromInt(0xdfff) == nil)
+    #expect(UnicodeScalar.fromInt(0x110000) == nil)
+    #expect(UnicodeScalar.fromInt(0x10ffff)?.value() == .some(0x10ffff))
+    var values: [Int] = []
+    for scalar in text.scalars { values = values.appending(scalar.value()) }
+    #expect(values == [101, 769, 128038])
+    var short: [UInt16] = []
+    var long: [UInt32] = []
+    for unit in text.utf16 { short = short.appending(unit) }
+    for unit in text.utf32 { long = long.appending(unit) }
+    #expect(short == utf16)
+    #expect(long == utf32)
+}
+
+@Test
+func textDiagnosticsKeepUnitsWithoutRetainingInput() {
+    #expect(decode([65, 255, 66], as: .utf8) == .err(TextError(encoding: .utf8, reason: .badLead, location: .bytes(1, 1))))
+    #expect(decode([0xe2, 0x82], as: .utf8) == .err(TextError(encoding: .utf8, reason: .incomplete, location: .bytes(0, 2))))
+    #expect(decode([0xff, 0xfe, 65], as: .utf16(.little)) == .err(TextError(encoding: .utf16(.little), reason: .incomplete, location: .bytes(2, 1))))
+    #expect(decodeUtf16([65, 0xd83d, 65]) == .err(TextError(encoding: .utf16(.little), reason: .unpairedHigh, location: .utf16Units(1, 1))))
+    #expect(decodeUtf32([0x110000]) == .err(TextError(encoding: .utf32(.little), reason: .outOfRange, location: .utf32Units(0, 1))))
+    #expect(encode("e\u{301}🐦", as: .ascii) == .err(TextError(encoding: .ascii, reason: .nonAscii, location: .bytes(1, 2))))
+    #expect(decode([0, 127], as: .ascii) == .ok("\0\u{7f}"))
+    #expect(decodeLossy([128], as: .ascii) == "�")
+    #expect(decodeLossy([0xc0, 0xaf], as: .utf8) == "��")
+    #expect(decodeLossy([0xe2, 0x28, 0xa1], as: .utf8) == "�(�")
+}
+
+@Test
+func explicitTextEncodingsPreserveMarksAndEverySplit() {
+    let text = "\u{feff}e\u{301}é\0🐦"
+    let encodings: [TextEncoding] = [.utf8, .utf16(.little), .utf16(.big), .utf32(.little), .utf32(.big)]
+    for format in encodings {
+        let raw = encode(text, as: format).unwrapOr([])
+        #expect(decode(raw, as: format) == .ok(text))
+        for split in 0...raw.count {
+            let reader = TextDecoder.new(format)
+            let left = reader.push(raw.slice(0..<split)).unwrapOr("failed")
+            #expect(reader.push([]) == .ok(""))
+            let right = reader.push(raw.slice(split..<raw.count)).unwrapOr("failed")
+            #expect(left + right == text)
+            #expect(reader.finish() == .ok(""))
+            #expect(reader.finish().isErr)
+        }
+    }
+    #expect(encode("🐦", as: .utf16(.big)) == .ok([0xd8, 0x3d, 0xdc, 0x26]))
+    #expect(encode("🐦", as: .utf32(.little)) == .ok([0x26, 0xf4, 1, 0]))
+}
+
+@Test
+func textDecoderErrorsAreAbsoluteAndFinal() {
+    let reader = TextDecoder.new(.utf8)
+    #expect(reader.push([65, 0xf0, 0x9f]) == .ok("A"))
+    #expect(reader.push([0x90, 0xa6, 66]) == .ok("🐦B"))
+    #expect(reader.push([67, 0xc0]) == .err(TextError(encoding: .utf8, reason: .overlong, location: .bytes(7, 1))))
+    #expect(reader.push([]) == .err(TextError(encoding: .utf8, reason: .closed, location: .bytes(7, 0))))
+    let replace = TextDecoder.new(.utf16(.little), mode: .replace)
+    #expect(replace.push([0x3d, 0xd8, 0x26]) == .ok(""))
+    #expect(replace.push([0xdc, 65]) == .ok("🐦"))
+    #expect(replace.finish() == .ok("�"))
+}
+
+@Test
+func boundedByteSearchUsesScalarBoundariesAndAbsoluteOffsets() {
+    let text = "a/🐦/b"
+    #expect(text.byteOffset(of: "/", in: 2..<8) == .some(6))
+    #expect(text.lastByteOffset(of: "/") == .some(6))
+    #expect(text.lastByteOffset(of: "/", in: 0..<6) == .some(1))
+    #expect(text.byteOffset(of: "", in: 2..<6) == .some(2))
+    #expect(text.lastByteOffset(of: "", in: 2..<6) == .some(6))
+    #expect(text.byteOffset(of: "", in: 3..<3) == nil)
+    #expect(text.lastByteOffset(of: "/", in: 0..<3) == nil)
+    #expect(text.lastByteOffset(of: "/", in: 3..<8) == nil)
+    #expect(text.byteOffset(of: "/", in: -1..<2) == nil)
+    #expect(text.lastByteOffset(of: "/", in: 7..<2) == nil)
+    #expect(text.lastByteOffset(of: "/", in: 0..<9) == nil)
+    #expect(text.utf8.firstIndex(of: 0x9f) == .some(3))
+    #expect(text.slice(utf8: 0..<3) == nil)
+    #expect(text.utf8.lastIndex(of: 47, in: 1..<6) == .some(1))
+    #expect(text.utf8.firstIndex(where: { byte in byte == 47 }, in: 2..<7) == .some(6))
+    #expect(text.utf8.lastIndex(where: { b in b == 47 }) == .some(6))
+    #expect("a\u{0}b".lastByteOffset(of: "\u{0}") == .some(1))
+    #expect("e\u{301}".lastByteOffset(of: "\u{301}") == .some(1))
+    #expect("e\u{301}".lastByteOffset(of: "é") == nil)
+}
+
+@Test
+func splitAndCountUseExactOverlappingOrNonOverlappingMatches() {
+    #expect("aaa".lastByteOffset(of: "aa") == .some(1))
+    #expect(splitOnce("aaa", separator: "aa") == .some(("", "a")))
+    #expect(splitLast("aaa", separator: "aa") == .some(("a", "")))
+    #expect(splitLast("a=b=c", separator: "=") == .some(("a=b", "c")))
+    #expect(splitLast("🐦", separator: "🐦") == .some(("", "")))
+    #expect(splitLast("aaa", separator: "b") == nil)
+    #expect(splitLast("aaa", separator: "") == nil)
+    #expect(splitOnce("aaa", separator: "") == nil)
+    #expect(countOccurrences("aaaaa", of: "aa") == 2)
+    #expect(countOccurrences("🐦🐦", of: "🐦") == 2)
+}
+
+@Test
+func searchPredicatesVisitEachOriginalClusterInTheRequestedOrder() {
+    let text = "e\u{301}🐦ab"
+    var seen: [String] = []
+    let matchFirst = text.first(where: { c in
+        seen = seen.appending(c)
+        return c == "🐦"
+    })
+    #expect(matchFirst == .some("🐦"))
+    #expect(seen == ["e\u{301}", "🐦"])
+    seen = []
+    let matchLast = text.last(where: { c in
+        seen = seen.appending(c)
+        return c == "🐦"
+    })
+    #expect(matchLast == .some("🐦"))
+    #expect(seen == ["b", "a", "🐦"])
+    #expect(text.map { c in c.utf8.count } == [3, 4, 1, 1])
+    #expect(text.filter { c in c.utf8.count > 1 } == "e\u{301}🐦")
+    #expect("🇺x🇸".filter { c in c != "x" }.count == 1)
+    #expect("".filter { c in true } == "")
+    #expect("".sorted().isEmpty)
+    #expect("🐦ba".sorted() == ["a", "b", "🐦"])
+    #expect("b🐦aé".sorted(by: { l, r in l.utf8.count < r.utf8.count }) == ["b", "a", "é", "🐦"])
+}
+
+@Test
+func arraySearchAndSlicingPreserveValuesAndClampCounts() {
+    let values = [3, 5, 7, 5, 9]
+    #expect(values.firstIndex(of: 5) == .some(1))
+    #expect(values.lastIndex(of: 5) == .some(3))
+    #expect(values.firstIndex(of: 5, in: 2..<4) == .some(3))
+    #expect(values.lastIndex(of: 5, in: 1..<3) == .some(1))
+    #expect(values.firstIndex(where: { x in x > 6 }) == .some(2))
+    #expect(values.lastIndex(where: { x in x < 8 }) == .some(3))
+    #expect(values.last(where: { x in x < 8 }) == .some(5))
+    #expect(values.prefix(2) == [3, 5])
+    #expect(values.suffix(2) == [5, 9])
+    #expect(values.dropFirst() == [5, 7, 5, 9])
+    #expect(values.dropLast() == [3, 5, 7, 5])
+    #expect(values.dropFirst(-4) == values)
+    #expect(values.dropLast(999).isEmpty)
+    #expect(values.prefix(-1).isEmpty)
+    #expect(values.suffix(999) == values)
+    #expect(values.hasPrefix([3, 5]))
+    #expect(values.hasSuffix([5, 9]))
+    #expect(values.hasPrefix([]))
+    #expect(!values.hasSuffix([9, 5]))
+    #expect(!values.hasPrefix([3, 5, 7, 5, 9, 1]))
+    #expect(values.splitOnce(separator: 5) == .some(([3], [7, 5, 9])))
+    #expect(values.splitLast(separator: 5) == .some(([3, 5, 7], [9])))
+    #expect(values.splitLast(separator: 3) == .some(([], [5, 7, 5, 9])))
+    #expect(values.splitLast(separator: 8) == nil)
+    let maybe: [Int?] = [.some(2), nil]
+    #expect(maybe.last(where: { x in x == nil }) == .some(nil))
+    #expect(maybe.last(where: { x in false }) == nil)
+}

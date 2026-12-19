@@ -1,0 +1,103 @@
+// Adapt an iterable or transform a stream. Each traversal opens its upstream cursor
+// inside the traversal’s scope.
+
+/// Adapt a scope-dependent source without opening it yet.
+pub func asStream<S: Iterable>(_ source: S) -> Stream<S.Item> {
+    staged(source) { cursor in cursor }
+}
+
+/// At most the requested count, without an extra read or an eager array.
+pub func streamTake<T>(_ source: Stream<T>, count: Int) -> Stream<T> {
+    if count <= 0 { return emptyStream() }
+    return staged(source) { cursor in pullTake(cursor, count: count) }
+}
+
+/// Skip the first `count` elements on each traversal, then yield the rest.
+pub func streamDrop<T>(_ source: Stream<T>, count: Int) -> Stream<T> {
+    staged(source) { cursor in pullDrop(cursor, count: count) }
+}
+
+/// Yield each element that satisfies `predicate`. Finding one match can consume
+/// several inputs.
+pub func streamFilter<T>(_ source: Stream<T>, _ predicate: (T) -> Bool) -> Stream<T> {
+    source.filter(predicate)
+}
+
+/// Transform one element at a time, preserving the input order.
+pub func streamMap<T, U>(_ source: Stream<T>, _ transform: (T) -> U) -> Stream<U> {
+    source.map(transform)
+}
+
+/// Pair each item with its index. The first item gets `start`, which defaults to
+/// zero.
+pub func streamEnumerate<T>(_ source: Stream<T>, start: Int = 0) -> Stream<(Int, T)> {
+    staged(source) { cursor in pullEnumerate(cursor, start: start) }
+}
+
+/// Yield non-overlapping groups of at most `size` items, including a short last
+/// group. A nonpositive size yields no groups.
+pub func streamChunked<T>(_ source: Stream<T>, size: Int) -> Stream<[T]> {
+    if size <= 0 { return emptyStream() }
+    return staged(source) { cursor in pullChunked(cursor, size: size) }
+}
+
+/// Yield overlapping snapshots of exactly `size` items, advancing one item at a time.
+/// A nonpositive size yields no windows.
+pub func streamWindows<T>(_ source: Stream<T>, size: Int) -> Stream<[T]> {
+    if size <= 0 { return emptyStream() }
+    return staged(source) { cursor in pullWindows(cursor, size: size) }
+}
+
+/// Yield the first item and then every `stride`th item. A nonpositive stride yields
+/// no items.
+pub func streamStepBy<T>(_ source: Stream<T>, _ stride: Int) -> Stream<T> {
+    if stride <= 0 { return emptyStream() }
+    return staged(source) { cursor in pullStepBy(cursor, stride) }
+}
+
+/// Apply `transform` to each item, yielding only the non-`nil` results.
+pub func streamCompactMap<T, U>(_ source: Stream<T>, _ transform: (T) -> U?) -> Stream<U> {
+    staged(source) { cursor in pullCompactMap(cursor, transform) }
+}
+
+/// Yield a prefix, consuming the first item for which `predicate` is false.
+pub func streamTakeWhile<T>(_ source: Stream<T>, _ predicate: (T) -> Bool) -> Stream<T> {
+    staged(source) { cursor in pullTakeWhile(cursor, predicate) }
+}
+
+/// Skip the matching prefix, then yield the first nonmatching item and all later
+/// items.
+pub func streamDropWhile<T>(_ source: Stream<T>, _ predicate: (T) -> Bool) -> Stream<T> {
+    staged(source) { cursor in pullDropWhile(cursor, predicate) }
+}
+
+/// Transform each item into a sequence and exhaust it before requesting the next
+/// item.
+pub func streamFlatMap<T, S: Sequence>(_ source: Stream<T>, _ transform: (T) -> S) -> Stream<S.Item> {
+    staged(source) { cursor in pullFlatMap(cursor, transform) }
+}
+
+/// Start from the initial state for each traversal and advance on demand.
+pub func unfold<S, T>(initial: S, next: (S) -> (T, S)?) -> Stream<T> {
+    let step: (PullSource<T>) -> T? = { cursor in cursor.next() }
+    return makePullStream({ scope in
+        pullUnfold(initial: initial, next: next)
+    }, step)
+}
+
+// Private helpers
+
+/// Open one scoped cursor for each traversal. Only this private bridge owns
+/// the borrowed cursor. Its parent stream closes it before draining the scope.
+func staged<S: Iterable, U>(_ source: S, _ stage: (PullSource<S.Item>) -> PullSource<U>) -> Stream<U> {
+    let step: (PullSource<U>) -> U? = { cursor in cursor.next() }
+    return makePullStream({ scope in
+        let upstream = pullCursor(source.cursor(in: scope))
+        return stage(upstream)
+    }, step)
+}
+
+func emptyStream<T>() -> Stream<T> {
+    let items: [T] = []
+    return items.stream()
+}

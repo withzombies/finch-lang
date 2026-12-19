@@ -1,0 +1,436 @@
+// Routing, streaming and connection cleanup, including live loopback exchanges.
+
+@Test
+func httpRouterMatchesDecodedSegmentsWithoutLosingTheQuery() {
+    let routes = Router.builder()
+        .get("/users/{id}") { r in
+            Response.ok((r.pathParam("id") ?? "") + "|" + r.request.url)
+        }
+        .post("/users/{id}") { _ in Response.statusOnly(202) }
+        .get("/users/new") { _ in Response.ok("literal") }
+    guard let router = routes.build().ok() else {
+        precondition(false)
+        return
+    }
+    #expect(router.handle(Request.get("/users/new")).text().ok() == .some("literal"))
+    #expect(router.handle(Request.get("/users/a%2Fb?all=yes")).text().ok() == .some("a/b|/users/a%2Fb?all=yes"))
+    #expect(router.handle(Request.get("/users/a%252Fb")).text().ok() == .some("a%2Fb|/users/a%252Fb"))
+    #expect(router.handle(Request.get("/users/%")).status == 400)
+    #expect(router.handle(Request.get("/users/%FF")).status == 400)
+    #expect(router.handle(Request.get("/users/42/")).status == 404)
+    #expect(router.handle(Request.get("/users/a/b")).status == 404)
+    let disallowed = router.handle(Request.delete("/users/42"))
+    #expect(disallowed.status == 405)
+    #expect(disallowed.headers.get("Allow") == .some("GET, POST"))
+    let duplicate = routes.get("/users/{name}") { _ in Response.ok("") }.build()
+    #expect(duplicate.err() == .some(.invalidRoute("/users/{id}", "/users/{name}")))
+    for invalid in ["missing-slash", "/{id}/{id}", "/{9}", "/{}", "/a?b", "/{open", "/%gg"] {
+        let bad = Router.builder().get(invalid) { _ in Response.ok("") }.build()
+        #expect(bad.err() == .some(.invalidRoute(invalid, invalid)))
+    }
+}
+
+@Test
+func httpStreamingRetryStopsAtHeadAndKeepsConsumerFailureSeparate() {
+    let mock = MockHttpTransport.create()
+    mock.enqueue(.get, "/stream", outcome: .fail(.timeout))
+    mock.enqueue(.get, "/stream", outcome: .respond(Response.statusOnly(503)))
+    let head = ResponseHead(status: 200, headers: Headers.empty())
+    mock.onGet("/stream", head: head, chunks: [[], "abc".utf8.toArray(), "def".utf8.toArray()])
+    let client = clientWithTransport(mock).withRetries(maxAttempts: 5, delayMs: 0)
+    let req = Request.get("https://mock.test/stream")
+    var callbacks = 0
+    let result: Result<Int, BodyError<IOError>> = client.withResponseBody(req) { response, body in
+        callbacks += 1
+        #expect(response.status == 200)
+        #expect(body.read(0).err().isSome)
+        #expect(body.read(2).ok() == .some("ab".utf8.toArray()))
+        #expect(body.read(30).ok() == .some("c".utf8.toArray()))
+        return .err(.limitExceeded)
+    }
+    let failed = match result {
+        case .err(.consumer(.limitExceeded)) => true
+        case _ => false
+    }
+    #expect(failed)
+    #expect(callbacks == 1)
+    #expect(mock.requestCount() == 3)
+    let errors = MockHttpTransport.create()
+    errors.onAny("*", outcome: .fail(.timeout))
+    let timed: Result<Int, BodyError<IOError>> = clientWithTransport(errors).withResponseBody(req) { _, _ in
+        callbacks += 1
+        return .ok(0)
+    }
+    let requestFailed = match timed {
+        case .err(.request(.timeout)) => true
+        case _ => false
+    }
+    #expect(requestFailed)
+    #expect(callbacks == 1)
+}
+
+@Test
+func httpServerFramingHonorsHeadAndRejectsMalformedLines() {
+    let data = Response.ok("abcd")
+    let head = String.fromUtf8(http1SerializeResponse(data, chunked: false, isHead: true)) ?? ""
+    #expect(head.contains("Content-Length: 4\r\n") && head.hasSuffix("\r\n\r\n"))
+    let chunkedHead = String.fromUtf8(http1SerializeResponse(data, chunked: true, isHead: true)) ?? ""
+    #expect(chunkedHead.contains("Transfer-Encoding: chunked\r\n") && chunkedHead.hasSuffix("\r\n\r\n"))
+    let noBody = String.fromUtf8(http1SerializeResponse(Response.text(204, "none"), chunked: true)) ?? ""
+    #expect(!noBody.contains("Transfer-Encoding") && !noBody.contains("Content-Length"))
+    #expect(noBody.hasSuffix("\r\n\r\n"))
+    for message in [
+        "GET / HTTP/1.x\r\n\r\n",
+        "GET / HTTP/1.1\r\nBad Header: test\r\n\r\n",
+        "GET / HTTP/1.1\r\nContent-Length : 0\r\n\r\n",
+        "GET / HTTP/1.1\r\nX-A: a\0b\r\n\r\n"
+    ] {
+        let fragments = MockChunks(chunks: [message.utf8.toArray()])
+        let input = HttpBufReader.create({ size in fragments.read(size) })
+        #expect(http1ReadRequestFromReader(input).isErr)
+    }
+}
+
+@Test
+func httpStreamingFramingReportsPrematureEofAndConflictingLengths() {
+    let fragments = MockChunks(chunks: [
+        "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".utf8.toArray(),
+        "6;foo=1\r\na".utf8.toArray(), "bc".utf8.toArray()
+    ])
+    let reader = HttpBufReader.create({ n in fragments.read(n) })
+    guard let head = http1ReadHead(reader).ok() else {
+        precondition(false)
+        return
+    }
+    guard let source = http1Body(reader, head, isHead: false).ok() else {
+        precondition(false)
+        return
+    }
+    #expect(source.read(1024).ok() == .some("a".utf8.toArray()))
+    #expect(source.read(1024).ok() == .some("bc".utf8.toArray()))
+    #expect(source.read(1024).err().isSome)
+    #expect(source.read(1024).err().isSome)
+    let headers = Headers.empty()
+        .set("Content-Length", "10")
+        .set("Transfer-Encoding", "chunked")
+    #expect(http1Framing(headers).err().isSome)
+}
+
+@Test
+func httpStreamingLimitCountsDecodedGzipBytes() {
+    let plain = "abc".repeating(23000).utf8.toArray()
+    let encoded = compress.gzip(plain).unwrapOr([])
+    precondition(!encoded.isEmpty)
+    let served: Result<Void, IOError> = io.withListener("127.0.0.1:0") { listener in
+        let req = Request.get("http://127.0.0.1:\(listener.localPort())/asset")
+        let client = clientWithTransport(GreenHttp1Transport.direct())
+        return withScope { scope in
+            scope.spawn {
+                _ = serveN(listener, maxRequests: 2, handler: { _ in
+                    Response.bytes(200, encoded, contentType: "application/octet-stream")
+                        .withHeader("Content-Encoding", "gzip")
+                        .withHeader("Transfer-Encoding", "chunked")
+                })
+            }
+            for limit in [plain.count, plain.count - 1] {
+                let target = bytes.ByteWriter.empty()
+                let result: Result<Int, BodyError<IOError>> = client.withResponseBody(req) { _, body in
+                    let input = io.limitReader(body, maxBytes: limit)
+                    return io.pumpBytes(from: input, to: target)
+                }
+                #expect(target.toBytes() == plain.slice(0..<limit))
+                if limit == plain.count {
+                    #expect(result.ok() == .some(limit))
+                } else {
+                    let tooLong = match result {
+                        case .err(.consumer(.limitExceeded)) => true
+                        case _ => false
+                    }
+                    #expect(tooLong)
+                }
+            }
+            return .ok(())
+        }
+    }
+    #expect(served.isOk)
+}
+
+func httpTestObserveClose(_ listener: Listener) -> Result<Bool, IOError> {
+    let socket = listener.accept()?
+    return scoped {
+        _ = readHttp1Request(socket)
+        socket.writeAll("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")?
+        let data = socket.read(maxBytes: 1)?
+        return .ok(data.isEmpty)
+    } onExit: { socket.close() }
+}
+
+@Test
+func httpStreamingEarlyReturnAndTimeoutCloseWithoutDraining() {
+    let done: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 4000) {
+        io.withListener("127.0.0.1:0") { listener in
+            let req = Request.get("http://127.0.0.1:\(listener.localPort())/slow")
+            let client = clientWithTransport(GreenHttp1Transport.direct())
+            par let first = httpTestObserveClose(listener)
+            let early: Result<Int, BodyError<IOError>> = client.withResponseBody(req) { head, _ in
+                return .ok(head.status)
+            }
+            #expect(early.ok() == .some(200))
+            #expect(first.ok() == .some(true))
+            par let second = httpTestObserveClose(listener)
+            let timed: Result<[UInt8], BodyError<IOError>> = client.withResponseBody(req.withTimeoutMs(125)) { _, body in
+                body.read(1)
+            }
+            let expired = match timed {
+                case .err(.request(.timeout)) => true
+                case _ => false
+            }
+            #expect(expired)
+            #expect(second.ok() == .some(true))
+            return .ok(())
+        }
+    }
+    #expect(done.isOk)
+}
+
+@Test
+func httpGreenHttp1LiveLoopbackGetAndJsonPost() {
+    let res: Result<(String, HttpTestItem), IOError> = io.withListener("127.0.0.1:0", body: { listener in
+        let base = "http://127.0.0.1:\(listener.localPort())"
+        let out: Result<(String, HttpTestItem), IOError> = withScope { scope in
+            scope.spawn {
+                let _ = serveN(listener, maxRequests: 2, handler: { req in
+                    if req.method == .get {
+                        return Response.ok("hello:\(req.url)")
+                    }
+                    return Response(
+                        status: 201,
+                        version: .http1_1,
+                        headers: Headers.empty().set("Content-Type", "application/json"),
+                        body: req.body
+                    )
+                })
+            }
+            let client = clientWithTransport(GreenHttp1Transport.direct())
+            let gRes = client.get("\(base)/greet?who=finch")
+            let gText = match gRes {
+                case let .ok(r) => r.text().unwrapOr("")
+                case let .err(e) => "err:\(e.description())"
+            }
+            let pRes = clientPostJson(client, "\(base)/echo", HttpTestItem(id: 12, name: "oak"))
+            let item: HttpTestItem = match pRes {
+                case let .ok(r) => httpDecodeTestItem(r)
+                case .err(_) => HttpTestItem(id: -1, name: "err")
+            }
+            return .ok((gText, item))
+        }
+        return out
+    })
+    #expect(res == .ok(("hello:/greet?who=finch", HttpTestItem(id: 12, name: "oak"))))
+}
+
+@Test
+func httpGreenHttp1ChunkedTransferEncodingLiveLoopback() {
+    let res: Result<String, IOError> = io.withListener("127.0.0.1:0", body: { listener in
+        let url = "http://127.0.0.1:\(listener.localPort())/chunked"
+        let out: Result<String, IOError> = withScope { scope in
+            scope.spawn {
+                match listener.accept() {
+                    case let .ok(sock) => {
+                        let _ = readHttp1Request(sock)
+                        let raw = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nHello\r\n7;ext=1\r\n, Finch\r\n1\r\n!\r\n0\r\nX-Trailer: ok\r\n\r\n"
+                        let _ = sock.writeAll(raw)
+                        sock.close()
+                    }
+                    case .err(_) => {}
+                }
+            }
+            let r = GreenHttp1Transport.direct().send(Request.get(url))
+            return match r {
+                case let .ok(resp) => .ok(resp.text().unwrapOr(""))
+                case let .err(e) => .err(.other(e.description()))
+            }
+        }
+        return out
+    })
+    #expect(res == .ok("Hello, Finch!"))
+}
+
+@Test
+func httpGreenHttp1FollowsRedirectsAndRespectsOptOut() {
+    let res: Result<(Int, String, Int), IOError> = io.withListener("127.0.0.1:0", body: { listener in
+        let base = "http://127.0.0.1:\(listener.localPort())"
+        let out: Result<(Int, String, Int), IOError> = withScope { scope in
+            scope.spawn {
+                let _ = serveN(listener, maxRequests: 3, handler: { req in
+                    if req.url == "/old" {
+                        return Response.statusOnly(302).withHeader("Location", "/new")
+                    }
+                    return Response.ok("arrived-at-new")
+                })
+            }
+            let t = GreenHttp1Transport.direct()
+            let followed = t.send(Request.get("\(base)/old"))
+            let noFollow = t.send(Request.get("\(base)/old").followingRedirects(false))
+            let s1 = match followed {
+                case let .ok(r) => r.status
+                case .err(_) => 0
+            }
+            let b1 = match followed {
+                case let .ok(r) => r.text().unwrapOr("")
+                case .err(_) => ""
+            }
+            let s2 = match noFollow {
+                case let .ok(r) => r.status
+                case .err(_) => 0
+            }
+            return .ok((s1, b1, s2))
+        }
+        return out
+    })
+    #expect(res == .ok((200, "arrived-at-new", 302)))
+}
+
+@Test
+func httpGreenHttp1AutoDecompressesGzipResponse() {
+    let plain = "Finch HTTP gzip payload repeated repeated repeated 1234567890"
+    let gzRes = compress.gzip(plain.utf8.toArray())
+    #expect(gzRes.isOk)
+    let emptyBytes: [UInt8] = []
+    let gzBytes: [UInt8] = gzRes.unwrapOr(emptyBytes)
+    let reqGz = Request.post("http://localhost/upload").withGzipBody(plain.utf8.toArray())
+    #expect(reqGz.isOk)
+
+    let res: Result<String, IOError> = io.withListener("127.0.0.1:0", body: { listener in
+        let url = "http://127.0.0.1:\(listener.localPort())/gz"
+        let out: Result<String, IOError> = withScope { scope in
+            scope.spawn {
+                let _ = serveOnce(listener, handler: { _ in
+                    Response.bytes(200, gzBytes, contentType: "text/plain")
+                        .withHeader("Content-Encoding", "gzip")
+                })
+            }
+            let r = GreenHttp1Transport.direct().send(Request.get(url))
+            return match r {
+                case let .ok(resp) => .ok(resp.text().unwrapOr(""))
+                case let .err(e) => .err(.other(e.description()))
+            }
+        }
+        return out
+    })
+    #expect(res == .ok(plain))
+}
+
+@Test
+func httpNativeLibcurlTransportLiveLoopbackGetAndJsonPost() {
+    let res: Result<(Int, String, HttpTestItem), IOError> = io.withListener("127.0.0.1:0", body: { listener in
+        let base = "http://127.0.0.1:\(listener.localPort())"
+        let out: Result<(Int, String, HttpTestItem), IOError> = withScope { scope in
+            scope.spawn {
+                let _ = serveN(listener, maxRequests: 2, handler: { req in
+                    if req.method == .get {
+                        return Response.ok("curl-saw:\(req.url)")
+                            .withHeader("X-Server", "finch-green")
+                    }
+                    return Response(
+                        status: 201,
+                        version: .http1_1,
+                        headers: Headers.empty().set("Content-Type", "application/json"),
+                        body: req.body
+                    )
+                })
+            }
+            // Real libcurl exchange via top-level `http.get` & `http.postJson`
+            let gRes = get("\(base)/native-check")
+            let status = match gRes {
+                case let .ok(r) => r.status
+                case .err(_) => 0
+            }
+            let body = match gRes {
+                case let .ok(r) => r.text().unwrapOr("")
+                case .err(_) => ""
+            }
+            let pRes = postJson("\(base)/items", HttpTestItem(id: 42, name: "libcurl"))
+            let decoded: HttpTestItem = match pRes {
+                case let .ok(r) => httpDecodeTestItem(r)
+                case .err(_) => HttpTestItem(id: -1, name: "post-err")
+            }
+            return .ok((status, body, decoded))
+        }
+        return out
+    })
+    #expect(res == .ok((200, "curl-saw:/native-check", HttpTestItem(id: 42, name: "libcurl"))))
+}
+
+@Test
+func httpConcurrentGreenThreadServerHandlesParallelClients() {
+    let res: Result<(Int, Int), IOError> = io.withListener("127.0.0.1:0", body: { listener in
+        let base = "http://127.0.0.1:\(listener.localPort())"
+        let handler = HttpEchoHandler(counter: Atomic(0))
+        let okCount = Atomic(0)
+        let out: Result<(Int, Int), IOError> = withScope { scope in
+            scope.spawn {
+                let _ = serveConcurrent(listener, maxRequests: 6, handler: handler)
+            }
+            var c = 0
+            while c < 6 {
+                let id = c
+                scope.spawn {
+                    let req = Request.get("\(base)/job/\(id)").withHeader("X-Client-Id", "c\(id)")
+                    match GreenHttp1Transport.direct().send(req) {
+                        case let .ok(r) => {
+                            let txt = r.text().unwrapOr("")
+                            if r.status == 200 && txt.contains("tag=c\(id)") && txt.contains("path=/job/\(id)") {
+                                let _ = okCount.add(1)
+                            }
+                        }
+                        case .err(_) => {}
+                    }
+                }
+                c += 1
+            }
+            return .ok((0, 0))
+        }
+        let _ = out
+        return .ok((okCount.read(), handler.counter.read()))
+    })
+    #expect(res == .ok((6, 6)))
+}
+
+class CallbackExchangeState {
+    let sent: Mutex<String>
+    let reads: Atomic<Int>
+}
+
+@Test
+func httpExchangeOverCustomCallbacksWithoutSockets() {
+    let parsedRes = Url.parse("http://inmem.local/v1/ping")
+    #expect(parsedRes.isOk)
+    let parsed = parsedRes.unwrapOr(Url(scheme: "http", host: "inmem.local", port: nil, path: "/v1/ping", query: nil))
+    let rawResp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\npong".utf8.toArray()
+    let state = CallbackExchangeState(sent: Mutex(""), reads: Atomic(0))
+    let resp = http1ExchangeOverCallbacks(
+        Request.get("http://inmem.local/v1/ping"),
+        parsedUrl: parsed,
+        readFn: { _ in
+            if state.reads.fetchAdd(1) == 0 {
+                return .ok(rawResp)
+            }
+            let none: [UInt8] = []
+            return .ok(none)
+        },
+        writeFn: { b in
+            let _ = state.sent.update { s in s + (String.fromUtf8(b) ?? "") }
+            return .ok(())
+        },
+        closeFn: {}
+    )
+    match resp {
+        case let .ok(r) => {
+            #expect(r.status == 200)
+            #expect(r.text() == .ok("pong"))
+            #expect(state.sent.read().hasPrefix("GET /v1/ping HTTP/1.1\r\n"))
+        }
+        case .err(_) => #expect(false)
+    }
+}

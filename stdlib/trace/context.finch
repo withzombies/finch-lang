@@ -1,0 +1,196 @@
+// Carry the trace and parent span IDs across service boundaries in the W3C
+// `traceparent` header.
+
+/// Immutable W3C Trace Context v1 propagation token (`trace-id`, `span-id`, `sampled`).
+pub struct SpanContext: Equatable, Hashable, Debug {
+    pub let traceId: TraceId
+    pub let spanId: SpanId
+    pub let sampled: Bool
+}
+
+impl SpanContext {
+    /// Parses a W3C Trace Context v1 `traceparent` header
+    /// (`"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"`).
+    ///
+    /// Rejects malformed structure, invalid version `"ff"`, non-lowercase or invalid hex,
+    /// wrong field lengths, all-zero `trace-id`, and all-zero `parent-id`.
+    pub static func parseTraceparent(_ header: String) -> Result<SpanContext, TraceError> {
+        let trimmed = header.trimmed()
+        let parts = trimmed.split(separator: "-")
+        if parts.count < 4 {
+            return .err(.invalidFormat)
+        }
+        let versionStr = parts[0]
+        var versionByte: UInt64 = 0
+        match parseHexU64Exact(versionStr, expectedLen: 2) {
+            case let .ok(v) => {
+                versionByte = v
+            }
+            case .err(_) => {
+                return .err(.invalidFormat)
+            }
+        }
+        if versionByte == 255 {
+            return .err(.unsupportedVersion(versionStr))
+        }
+        if versionByte == 0 && parts.count != 4 {
+            return .err(.invalidFormat)
+        }
+
+        let traceId = TraceId.parseHex(parts[1])?
+        let spanId = SpanId.parseHex(parts[2])?
+
+        var flagsByte: UInt64 = 0
+        match parseHexU64Exact(parts[3], expectedLen: 2) {
+            case let .ok(v) => {
+                flagsByte = v
+            }
+            case .err(_) => {
+                return .err(.invalidFlags)
+            }
+        }
+        let sampled = (flagsByte & 1) != 0
+        return .ok(SpanContext(traceId: traceId, spanId: spanId, sampled: sampled))
+    }
+
+    /// Formats this context as a canonical W3C Trace Context v1 `traceparent` header.
+    pub func toTraceparent() -> String {
+        let flags = if self.sampled { "01" } else { "00" }
+        return "00-\(self.traceId.toHex())-\(self.spanId.toHex())-\(flags)"
+    }
+}
+
+/// A 128-bit W3C Trace Context identifier (32 lowercase hexadecimal characters).
+pub struct TraceId: Equatable, Hashable, Debug {
+    pub let high: UInt64
+    pub let low: UInt64
+}
+
+impl TraceId {
+    /// Returns `true` when at least one bit of this 128-bit `TraceId` is non-zero.
+    pub func isValid() -> Bool {
+        self.high != 0 || self.low != 0
+    }
+
+    /// Constructs a `TraceId` from two 64-bit halves, rejecting all-zero IDs.
+    pub static func fromU64Pair(high: UInt64, low: UInt64) -> Result<TraceId, TraceError> {
+        if high == 0 && low == 0 {
+            return .err(.zeroTraceId)
+        }
+        return .ok(TraceId(high: high, low: low))
+    }
+
+    /// Parses a 32-character lowercase hexadecimal W3C `trace-id`.
+    pub static func parseHex(_ hex: String) -> Result<TraceId, TraceError> {
+        let bytes = hex.utf8.toArray()
+        if bytes.count != 32 {
+            return .err(.invalidLength)
+        }
+        guard let hiStr = hex.slice(utf8: 0..<16) else {
+            return .err(.invalidHex)
+        }
+        guard let loStr = hex.slice(utf8: 16..<32) else {
+            return .err(.invalidHex)
+        }
+        let hi = parseHexU64Exact(hiStr, expectedLen: 16)?
+        let lo = parseHexU64Exact(loStr, expectedLen: 16)?
+        return TraceId.fromU64Pair(high: hi, low: lo)
+    }
+
+    /// Formats this `TraceId` as 32 lowercase hexadecimal characters.
+    pub func toHex() -> String {
+        u64ToHex16(self.high) + u64ToHex16(self.low)
+    }
+}
+
+/// A 64-bit W3C Trace Context span/parent identifier (16 lowercase hexadecimal characters).
+pub struct SpanId: Equatable, Hashable, Debug {
+    pub let value: UInt64
+}
+
+impl SpanId {
+    /// Returns `true` when this 64-bit `SpanId` is non-zero.
+    pub func isValid() -> Bool {
+        self.value != 0
+    }
+
+    /// Constructs a `SpanId` from a 64-bit unsigned integer, rejecting `0`.
+    pub static func fromU64(_ value: UInt64) -> Result<SpanId, TraceError> {
+        if value == 0 {
+            return .err(.zeroSpanId)
+        }
+        return .ok(SpanId(value: value))
+    }
+
+    /// Parses a 16-character lowercase hexadecimal W3C `parent-id`.
+    pub static func parseHex(_ hex: String) -> Result<SpanId, TraceError> {
+        let raw = parseHexU64Exact(hex, expectedLen: 16)?
+        return SpanId.fromU64(raw)
+    }
+
+    /// Formats this `SpanId` as 16 lowercase hexadecimal characters.
+    pub func toHex() -> String {
+        u64ToHex16(self.value)
+    }
+}
+
+impl Display for SpanContext {
+    func description() -> String {
+        self.toTraceparent()
+    }
+}
+
+impl Display for TraceId {
+    func description() -> String {
+        self.toHex()
+    }
+}
+
+impl Display for SpanId {
+    func description() -> String {
+        self.toHex()
+    }
+}
+
+// Private helpers
+
+func nextNonZeroU64(_ counter: Atomic<Int>, salt: UInt64) -> UInt64 {
+    let ticket = UInt64(counter.add(1))
+    let mixed = SplitMix64.seeded(ticket ^ salt).nextU64()
+    if mixed == 0 {
+        return 1
+    }
+    return mixed
+}
+
+func parseLowerHexNibble(_ byte: UInt8) -> UInt64? {
+    let code = Int(byte)
+    if code >= 48 && code <= 57 {
+        return .some(UInt64(code - 48))
+    }
+    if code >= 97 && code <= 102 {
+        return .some(UInt64(code - 97 + 10))
+    }
+    return nil
+}
+
+func u64ToHex16(_ value: UInt64) -> String {
+    f"{value:016x}"
+}
+
+func parseHexU64Exact(_ text: String, expectedLen: Int) -> Result<UInt64, TraceError> {
+    let bytes = text.utf8.toArray()
+    if bytes.count != expectedLen {
+        return .err(.invalidLength)
+    }
+    var acc: UInt64 = 0
+    var i = 0
+    while i < bytes.count {
+        guard let nib = parseLowerHexNibble(bytes[i]) else {
+            return .err(.invalidHex)
+        }
+        acc = (acc << 4) | nib
+        i += 1
+    }
+    return .ok(acc)
+}
