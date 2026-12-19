@@ -27,8 +27,7 @@ pub func utf8String(_ bytes: [UInt8]) -> String? {
 
 /// Strict decimal integer parser (optional sign, ASCII digits, no overflow).
 pub func parseDecimal(_ text: String) -> Int? {
-    let b = text.utf8.toArray()
-    return parseIntBytes(b, 0, b.count)
+    strings.parseInt(text).ok()
 }
 
 // Private helpers
@@ -163,29 +162,6 @@ func asciiText(_ bytes: [UInt8], _ start: Int, _ end: Int) -> String? {
 }
 
 func parseIntBytes(_ buf: [UInt8], _ start: Int, _ end: Int) -> Int? {
-    var i = start
-    var negative = false
-    if i < end && (Int(buf[i]) == 45 || Int(buf[i]) == 43) {
-        negative = Int(buf[i]) == 45
-        i += 1
-    }
-    if i >= end {
-        return nil
-    }
-    var acc = 0
-    while i < end {
-        let d = Int(buf[i]) - 48
-        if d < 0 || d > 9 {
-            return nil
-        }
-        if acc > 922337203685477580 || (acc == 922337203685477580 && d > 7) {
-            return nil
-        }
-        acc = acc * 10 + d
-        i += 1
-    }
-    if negative {
-        return .some(-acc)
-    }
-    return .some(acc)
+    guard let text = decodeUtf8(buf, start, end) else { return nil }
+    return parseDecimal(text)
 }

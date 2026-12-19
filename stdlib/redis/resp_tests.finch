@@ -286,3 +286,14 @@ func testDoubleFormatAndParseRoundTrip() {
         case nil => #expect(false)
     }
 }
+
+@Test
+func testIntegerReplyBoundaries() {
+    for value in [Int.min, -1, 0, 1, Int.max] {
+        let wire = encodeResp(.integer(value)).unwrapOr([])
+        #expect(parseResp(wire, from: 0) == .complete(.integer(value), wire.count))
+    }
+    #expect(parseDecimal("+42") == .some(42))
+    #expect(parseDecimal("-9223372036854775809") == nil)
+    #expect(parseDecimal("9223372036854775808") == nil)
+}
