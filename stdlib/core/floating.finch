@@ -1,12 +1,10 @@
 // Work with floating-point values, compare with a tolerance or choose a rounding
 // operation.
 
-/// Returns the absolute value of a `Float64`.
+/// Clear the sign bit, preserving the other bits even for a NaN payload.
+/// Both signed zeros become positive zero.
 pub func absFloat(_ value: Float64) -> Float64 {
-    if value < 0.0 {
-        return -value
-    }
-    return value
+    Float64.fromBits(value.toBits() & 0x7FFF_FFFF_FFFF_FFFF)
 }
 
 /// Returns the lesser of two `Float64` values.

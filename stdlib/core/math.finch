@@ -2,12 +2,9 @@
 // positive modulus see modulus.finch. For floating-point operations see
 // floating.finch.
 
-/// Returns the absolute value of `value`.
+/// Returns the absolute value of `value`. The magnitude of `Int.min` overflows.
 pub func abs(_ value: Int) -> Int {
-    if value < 0 {
-        return -value
-    }
-    return value
+    value.abs()
 }
 
 /// Returns `-1` for negative values, `0` for zero, and `1` for positive values.
@@ -23,30 +20,18 @@ pub func signum(_ value: Int) -> Int {
 
 /// Returns the lesser of `lhs` and `rhs`.
 pub func min(_ lhs: Int, _ rhs: Int) -> Int {
-    if lhs < rhs {
-        return lhs
-    }
-    return rhs
+    lhs.min(rhs)
 }
 
 /// Returns the greater of `lhs` and `rhs`.
 pub func max(_ lhs: Int, _ rhs: Int) -> Int {
-    if lhs > rhs {
-        return lhs
-    }
-    return rhs
+    lhs.max(rhs)
 }
 
 /// Clamps `value` to the inclusive range `low...high`.
 pub func clamp(_ value: Int, min low: Int, max high: Int) -> Int {
     precondition(low <= high)
-    if value < low {
-        return low
-    }
-    if value > high {
-        return high
-    }
-    return value
+    value.clamped(to: low...high)
 }
 
 /// Clamps `value` to `low...high`, returning `.err(.invalidRange)` when `low > high`.
@@ -54,25 +39,23 @@ pub func checkedClamp(_ value: Int, min low: Int, max high: Int) -> Result<Int, 
     if low > high {
         return .err(.invalidRange)
     }
-    if value < low {
-        return .ok(low)
-    }
-    if value > high {
-        return .ok(high)
-    }
-    return .ok(value)
+    return .ok(value.clamped(to: low...high))
 }
 
-/// Computes the non-negative greatest common divisor of `lhs` and `rhs`.
+/// Returns the nonnegative greatest common divisor, or zero for `gcd(0, 0)`.
+/// Traps if the result exceeds `Int.max`.
 pub func gcd(_ lhs: Int, _ rhs: Int) -> Int {
-    var a = abs(lhs)
-    var b = abs(rhs)
+    // Every magnitude fits on the negative side, including that of Int.min.
+    var a = if lhs > 0 { -lhs } else { lhs }
+    var b = if rhs > 0 { -rhs } else { rhs }
     while b != 0 {
+        // Avoid Int.min % -1. Once the divisor is a unit the answer is known.
+        if b == -1 { return 1 }
         let next = a % b
         a = b
         b = next
     }
-    return a
+    return -a
 }
 
 /// Computes the non-negative least common multiple of `lhs` and `rhs`, returning `0` if either is zero.
@@ -213,12 +196,12 @@ pub func nextPowerOfTwo(_ value: Int) -> Int {
     return current
 }
 
-/// Computes the arithmetic midpoint of `lhs` and `rhs` without intermediate addition overflow.
+/// Returns the midpoint rounded toward zero, even if the sum would overflow.
 pub func midpoint(_ lhs: Int, _ rhs: Int) -> Int {
-    let halfL = lhs / 2
-    let halfR = rhs / 2
-    let remSum = (lhs % 2) + (rhs % 2)
-    return halfL + halfR + (remSum / 2)
+    // Opposite signs can cancel a fractional half. Round only after adding.
+    if (lhs < 0) != (rhs < 0) { return (lhs + rhs) / 2 }
+    let halves = lhs / 2 + rhs / 2
+    return halves + (lhs % 2 + rhs % 2) / 2
 }
 
 /// Returns the sum of all integers in `values`, or `0` for an empty array.

@@ -193,7 +193,7 @@ pub enum MathError: Equatable, Debug {
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |
-| `abs` | `pub func abs(_ value: Int) -> Int` | Absolute value of `value`. |
+| `abs` | `pub func abs(_ value: Int) -> Int` | Absolute value. Traps for `Int.min`. |
 | `signum` | `pub func signum(_ value: Int) -> Int` | Returns `-1`, `0`, or `1`. |
 | `min` | `pub func min(_ lhs: Int, _ rhs: Int) -> Int` | Smaller of `lhs` and `rhs`. |
 | `max` | `pub func max(_ lhs: Int, _ rhs: Int) -> Int` | Larger of `lhs` and `rhs`. |
@@ -211,9 +211,32 @@ pub enum MathError: Equatable, Debug {
 | `isOdd` | `pub func isOdd(_ value: Int) -> Bool` | Returns `true` when `value % 2 != 0`. |
 | `isPowerOfTwo` | `pub func isPowerOfTwo(_ value: Int) -> Bool` | Returns `true` when `value > 0` and `value` is an exact power of 2. |
 | `nextPowerOfTwo` | `pub func nextPowerOfTwo(_ value: Int) -> Int` | Smallest power of two `>= value` (returns `1` for `value <= 1`). |
-| `midpoint` | `pub func midpoint(_ lhs: Int, _ rhs: Int) -> Int` | Overflow-safe midpoint between `lhs` and `rhs`. |
+| `midpoint` | `pub func midpoint(_ lhs: Int, _ rhs: Int) -> Int` | Midpoint rounded toward zero, even when the sum would overflow. |
 | `sumInts` | `pub func sumInts(_ values: [Int]) -> Int` | Sum of all elements in `values` (`0` for empty array). |
 | `productInts` | `pub func productInts(_ values: [Int]) -> Int` | Product of all elements in `values` (`1` for empty array). |
+
+### Working near the integer limits
+
+`midpoint` computes the average without requiring the sum to fit in an
+`Int`. It rounds a fractional result toward zero. Use `gcd` directly on
+signed inputs. Taking `abs(Int.min)` first would overflow even when the
+greatest common divisor is small.
+
+```finch
+import math
+
+func main() {
+    precondition(math.midpoint(Int.max, Int.max) == Int.max)
+    precondition(math.midpoint(Int.min, Int.max) == 0)
+    precondition(math.midpoint(-4, 1) == -1)
+    precondition(math.gcd(Int.min, 6) == 2)
+    precondition(math.gcd(0, 0) == 0)
+    precondition(math.lcm(12, 18) == 36)
+}
+```
+
+`gcd` and `lcm` trap if the nonnegative answer exceeds `Int.max`.
+For example, `gcd(Int.min, 0)` would need to return 2⁶³.
 
 ### Splitting a signed interval
 
@@ -226,6 +249,8 @@ func main() {
     precondition(math.divModFloor(-1, by: 86400) == .ok((-1, 86399)))
     precondition(math.divModFloor(7, by: -3) == .ok((-3, -2)))
     precondition(math.remEuclid(7, by: -3) == .ok(1))
+    precondition(math.divEuclid(-7, by: 4) == .ok(-2))
+    precondition(math.remEuclid(-7, by: 4) == .ok(1))
     precondition(7 / -3 == -2 && 7 % -3 == 1)
 }
 ```
@@ -276,7 +301,7 @@ func main() {
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |
-| `absFloat` | `pub func absFloat(_ value: Float64) -> Float64` | Absolute value of a `Float64`. |
+| `absFloat` | `pub func absFloat(_ value: Float64) -> Float64` | Clears the sign bit. Both signed zeros become positive zero. |
 | `minFloat` | `pub func minFloat(_ lhs: Float64, _ rhs: Float64) -> Float64` | Smaller of `lhs` and `rhs`. |
 | `maxFloat` | `pub func maxFloat(_ lhs: Float64, _ rhs: Float64) -> Float64` | Larger of `lhs` and `rhs`. |
 | `clampFloat` | `pub func clampFloat(_ value: Float64, min low: Float64, max high: Float64) -> Float64` | Clamps `value` to `[low, high]`. |
@@ -285,13 +310,10 @@ func main() {
 ```finch
 import math
 
-# func demo() -> Result<Void, MathError> {
-let q = divEuclid(-7, by: 4)?    // -2
-let r = remEuclid(-7, by: 4)?    // 1  (because -2 * 4 + 1 == -7)
-let cap = nextPowerOfTwo(100)    // 128
-assert(gcd(48, 18) == 6)
-assert(approxEqual(0.1 + 0.2, 0.3, epsilon: 0.000001))
-# let _ = (q, r, cap)
-# return .ok(())
-# }
+func main() {
+    let error = math.absFloat(0.1 + 0.2 - 0.3)
+    precondition(error < 1e-12)
+    precondition(math.approxEqual(0.1 + 0.2, 0.3, epsilon: 1e-12))
+    precondition(math.absFloat(-0.0).toBits() == 0)
+}
 ```

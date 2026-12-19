@@ -47,6 +47,17 @@ func mathGcdAndLcmWithZeroNegativesAndPrimes() {
 }
 
 @Test
+func mathGcdWithMinimumInputAndRepresentableAnswer() {
+    #expect(gcd(Int.min, 2) == 2)
+    #expect(gcd(-8, Int.min) == 8)
+    #expect(gcd(Int.min, -1) == 1)
+    #expect(gcd(1, Int.min) == 1)
+    #expect(gcd(Int.min, Int.max) == 1)
+    #expect(gcd(Int.min, 1 << 62) == 1 << 62)
+    #expect(lcm(0, Int.min) == 0)
+}
+
+@Test
 func mathCheckedPowNormalCases() {
     #expect(checkedPow(2, exp: 0) == .ok(1))
     #expect(checkedPow(0, exp: 0) == .ok(1))
@@ -140,6 +151,29 @@ func mathMidpointAndAggregations() {
     #expect(productInts([]) == 1)
     #expect(productInts([2, 3, 4]) == 24)
     #expect(productInts([5, 0, 9]) == 0)
+}
+
+@Test
+func mathMidpointRoundsTowardZeroAfterAdding() {
+    #expect(midpoint(Int.min, Int.max) == 0)
+    #expect(midpoint(Int.max, Int.min) == 0)
+    #expect(midpoint(Int.max, Int.max) == Int.max)
+    #expect(midpoint(Int.max - 1, Int.max) == Int.max - 1)
+    #expect(midpoint(Int.min, Int.min) == Int.min)
+    #expect(midpoint(Int.min + 1, Int.min) == Int.min + 1)
+    for a in -8...8 {
+        for b in -8...8 {
+            #expect(midpoint(a, b) == (a + b) / 2)
+        }
+    }
+}
+
+@Test
+func mathAbsFloatClearsOnlyTheSignBit() {
+    #expect(absFloat(-0.0).toBits() == 0)
+    #expect(absFloat(Float64.fromBits(0xFFF0_0000_0000_0000)).toBits() == 0x7FF0_0000_0000_0000)
+    let nan = Float64.fromBits(0xFFF8_0000_0000_0011)
+    #expect(absFloat(nan).toBits() == 0x7FF8_0000_0000_0011)
 }
 
 @Test
