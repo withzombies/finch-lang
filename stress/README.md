@@ -91,9 +91,15 @@ chunks to a synchronized receiver. Both tasks can use the same handle.
 The check accepts either arrival order, requires one copy of each chunk
 and verifies that mutating the initial array leaves the callback data intact.
 
-The package tests also check rejected programs, run both profiles and,
-on macOS, require `leaks --atExit` to report zero leaked bytes. The runtime
-test uses one scheduler worker, one pool thread and one queue slot.
+The [package tests](../crates/finch-pkg/tests/rust_callbacks.rs) also keep
+an `Rc` callback on its original thread while Finch waits for Rust. They
+check that it runs and drops there, and that Rust rejects a `send_types`
+entry for it. Wrapping a task-local handle in a Finch class still prevents
+passing it to a child or returning it from one.
+
+Both profiles run under `leaks --atExit` on macOS and must report zero
+leaked bytes. The runtime test uses one scheduler worker, one pool thread
+and one queue slot.
 It cancels three calls while running, queued and waiting for capacity.
 Each must finish once before the task can read the result.
 

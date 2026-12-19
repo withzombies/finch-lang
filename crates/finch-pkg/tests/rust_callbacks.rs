@@ -144,6 +144,60 @@ fn a_task_local_callback_ticket_cannot_move_without_the_rust_thread_safety_proof
 }
 
 #[test]
+fn a_finch_wrapper_cannot_hide_a_task_local_handle_in_either_direction() {
+    let project = fixture("tickets");
+    let main = project.path().join("src/main.finch");
+    for (body, context) in [
+        (
+            "let box = makeBox()\n    par let answer = inspect(move box)\n    print(answer)",
+            "child argument",
+        ),
+        (
+            "par let box = makeBox()\n    print(inspect(box))",
+            "child result",
+        ),
+    ] {
+        fs::write(
+            &main,
+            format!(
+                r#"import callback
+class Box {{ let ticket: callback.Ticket }}
+func makeBox() -> Box {{ Box(ticket: callback.Ticket.start("test")) }}
+func inspect(_ box: Box) -> Bool {{ box.ticket.completed() }}
+func main() {{
+    {body}
+}}
+"#
+            ),
+        )
+        .unwrap();
+        // First check the same program with a transferable Rust handle.
+        configure(&project, |binding| {
+            binding["blocking"] = toml::Value::Array(vec![]);
+            binding["send_types"] = toml::Value::Array(vec!["Ticket".into()]);
+        });
+        let valid = run(&project, &["check"]);
+        assert!(
+            valid.status.success(),
+            "{}",
+            String::from_utf8_lossy(&valid.stderr)
+        );
+        configure(&project, |binding| {
+            binding["send_types"] = toml::Value::Array(vec![]);
+        });
+        let invalid = run(&project, &["check"]);
+        let diagnostic = String::from_utf8_lossy(&invalid.stderr);
+        assert!(
+            !invalid.status.success()
+                && diagnostic.contains(context)
+                && diagnostic.contains("cannot change tasks")
+                && diagnostic.contains("main.finch:"),
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
 fn blocking_methods_run_off_the_creator_and_keep_the_borrow_until_the_reply() {
     let project = fixture("tickets");
     fs::write(
@@ -167,6 +221,87 @@ func main() {
     )
     .unwrap();
     verify_native(&project, "joined");
+}
+
+#[test]
+fn a_local_callback_survives_parking_but_cannot_be_declared_thread_safe() {
+    let project = fixture("tickets");
+    let src = project.path().join("callbacks/src/lib.rs");
+    let mut code = fs::read_to_string(&src).unwrap();
+    // Unlike Ticket, this callback really is !Send and !Sync. Calling or
+    // releasing it on a pool thread would violate the Rust library's contract.
+    code.push_str(
+        r#"
+pub struct LocalCallback(std::rc::Rc<dyn Fn() -> bool>);
+static RELEASED_HERE: AtomicUsize = AtomicUsize::new(0);
+
+impl LocalCallback {
+    pub fn new() -> Self {
+        let owner = thread::current().id();
+        Self(std::rc::Rc::new(move || owner == thread::current().id()))
+    }
+    pub fn on_owner(&self) -> bool { (self.0)() }
+}
+
+impl Drop for LocalCallback {
+    fn drop(&mut self) {
+        if self.on_owner() { RELEASED_HERE.fetch_add(1, Ordering::SeqCst); }
+    }
+}
+
+pub fn released_here() -> usize { RELEASED_HERE.load(Ordering::SeqCst) }
+"#,
+    );
+    fs::write(src, code).unwrap();
+    configure(&project, |binding| {
+        let exports = binding["exports"].as_array_mut().unwrap();
+        for name in [
+            "LocalCallback::new",
+            "LocalCallback::on_owner",
+            "released_here",
+        ] {
+            exports.push(name.into());
+        }
+    });
+    fs::write(
+        project.path().join("src/main.finch"),
+        r#"import callback
+func check() {
+    let local = callback.LocalCallback.new()
+    let ticket = callback.Ticket.start("owned")
+    precondition(local.onOwner())
+    precondition(ticket.offThread())
+    precondition(ticket.request() == .some("owned"))
+    precondition(ticket.respond("done").ok() == .some("[done]"))
+    precondition(local.onOwner())
+}
+
+func main() {
+    check()
+    precondition(callback.releasedHere() == 1)
+    print("resumed on owner")
+}
+"#,
+    )
+    .unwrap();
+    verify_native(&project, "resumed on owner");
+
+    // A manifest entry requests a Rust trait check. It cannot override it.
+    configure(&project, |binding| {
+        binding["send_types"]
+            .as_array_mut()
+            .unwrap()
+            .push("LocalCallback".into());
+    });
+    let out = run(&project, &["build"]);
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success()
+            && why.contains("LocalCallback")
+            && why.contains("__finch_assert_send_sync")
+            && why.contains("Rc<"),
+        "{why}"
+    );
 }
 
 #[test]
