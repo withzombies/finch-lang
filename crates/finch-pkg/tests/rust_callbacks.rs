@@ -99,21 +99,31 @@ fn a_callback_ticket_cannot_be_shared_or_reused_through_a_moved_alias() {
 fn rejects_function_pointers_that_could_run_without_a_finch_task() {
     let project = fixture("tickets");
     let src = project.path().join("callbacks/src/lib.rs");
-    let mut code = fs::read_to_string(&src).unwrap();
-    code.push_str("pub fn unscoped(f: fn(i64) -> i64) -> i64 { f(7) }\n");
-    fs::write(src, code).unwrap();
+    let code = fs::read_to_string(&src).unwrap();
     configure(&project, |binding| {
         binding["exports"]
             .as_array_mut()
             .unwrap()
             .push("unscoped".into());
     });
-    let out = run(&project, &["check"]);
-    let error = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success() && error.contains("unscoped") && error.contains("callback"),
-        "{error}"
-    );
+    for ty in [
+        "fn(i64) -> i64",
+        "unsafe fn(i64) -> i64",
+        "extern \"C\" fn(i64) -> i64",
+        "&dyn Fn(i64) -> i64",
+    ] {
+        fs::write(&src, format!("{code}\npub fn unscoped(_f: {ty}) {{}}\n")).unwrap();
+        let out = run(&project, &["check"]);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && error.contains("unscoped")
+                && error.contains("callback parameter")
+                && error.contains("without a Finch task")
+                && error.contains("stress/rust_callbacks/tickets"),
+            "checking {ty} got {error}"
+        );
+    }
 }
 
 #[test]

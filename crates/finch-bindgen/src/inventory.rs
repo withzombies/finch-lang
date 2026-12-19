@@ -289,9 +289,13 @@ impl RustType {
                 "`Result` parameter `{self}` is not supported; pass concrete values or write an adapter"
             )),
             Self::Unsupported(raw) => {
-                if raw.contains("Fn") || raw.starts_with("fn") || raw.contains("extern") {
+                if raw.contains("Fn")
+                    || raw.starts_with("fn")
+                    || raw.starts_with("unsafe fn")
+                    || raw.contains("extern")
+                {
                     Err(format!(
-                        "callback parameter `{raw}` is rejected in the first FFI bridge (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`)"
+                        "callback parameter `{raw}` cannot be passed directly. Rust may call it after return or on a thread without a Finch task. Keep the callback in Rust and send owned data to Finch as in `stress/rust_callbacks/tickets`"
                     ))
                 } else {
                     Err(format!("unsupported parameter type `{raw}`"))
