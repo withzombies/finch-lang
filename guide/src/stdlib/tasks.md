@@ -233,7 +233,7 @@ that reads the current attributes at each call.
 mutable handle concurrently. The compiler reports that `File` does not
 satisfy the required `Send` bound.
 
-```finch,ignore
+```finch,compile_fail
 import io
 import tasks
 
@@ -366,7 +366,17 @@ Yields the current green thread back to the scheduler run queue so other ready g
 
 ## Low-Contention Parallel Accumulators (`tasks.Combinable<T>`)
 
-`Combinable<T: Send>` is a **32-slot lock-striped accumulator** for parallel reductions where many green threads record partial results without contending on a single `Mutex<T>`. Each stripe is lazily initialized from `initial` on its first write; untouched stripes are skipped during `combine` (returning `initial` when no stripe was touched).
+`Combinable<T: Send>` splits a parallel reduction across 32 independently
+locked slots called stripes. Each stripe starts with `initial` on its
+first write. For a sum, choose zero so that touching more stripes leaves
+the answer unchanged. `combine` skips untouched stripes and returns
+`initial` if all are empty.
+
+`record` and `recordAt` run the update under the selected stripe's lock.
+Use the partial value passed to the callback. Calling `values()` on the
+same accumulator inside the callback would try to lock that stripe again.
+Finish the writers before reading a final total, since `combine` reads
+one stripe at a time.
 
 - **`Send`**: `Send` (requires `T: Send`).
 - **Construction**: `tasks.Combinable.of(initial)` or `tasks.makeCombinable(initial)`.
@@ -432,5 +442,53 @@ Value `struct` (`Send`) describing bounded retry behavior:
 | :--- | :--- | :--- |
 | `retry` | `pub func retry<T, E>(attempts: Int, delayMs: Int, operation: () -> Result<T, E>) -> Result<T, E>` | Runs `operation` up to `attempts` times, sleeping `delayMs` between failed attempts; returns the first `.ok` or the final `.err`. |
 | `retryWithPolicy` | `pub func retryWithPolicy<T, E>(_ policy: RetryPolicy, operation: () -> Result<T, E>) -> Result<T, E>` | Executes `operation` using `policy.maxAttempts` and `policy.delayMs`. |
-| `parMapFallible` | `pub func parMapFallible<T: Send, U: Send, E: Send>(_ items: [T], limit: Int, transform: (T) -> Result<U, E>) -> Result<[U], E>` | Applies a fallible `transform` concurrently with concurrency `limit`, returning `.err` on the first failure. |
-| `parFilter` | `pub func parFilter<T: Send>(_ items: [T], limit: Int, predicate: (T) -> Bool) -> [T]` | Evaluates `predicate` concurrently across `items` (bounded by `limit`) and collects matching elements. |
+| `parMapFallible` | `pub func parMapFallible<T: Send, U: Send, E: Send>(_ items: [T], limit: Int, transform: (T) -> Result<U, E>) -> Result<[U], E>` | Waits for every transform. Returns the first error in completion order or the successful values in completion order. |
+| `parFilter` | `pub func parFilter<T: Send>(_ items: [T], limit: Int, predicate: (T) -> Bool) -> [T]` | Evaluates `predicate` concurrently across `items` (bounded by `limit`) and returns matches in input order. |
+
+### Deciding how much work to finish after an error
+
+`tasks.parMapFallible` first calls [`Array.parMap`](collections.md) to
+collect every result. An `.err` is a value at this point, so every input
+gets a turn. The helper then checks those results in completion order.
+If several transforms fail, the reported error can vary across runs.
+
+Use a [stream](streams.md) when you want to stop pulling values as soon
+as you see a failure. In the example below the negative input is second.
+The array runs four checks. The sequential stream runs just two.
+
+```finch
+import tasks
+import streams
+
+func checked(_ n: Int) -> Result<Int, String> {
+    if n < 0 { return .err("negative") }
+    return .ok(n * 2)
+}
+
+func main() {
+    let items = [1, -1, 3, 4]
+    let attempts = Atomic(0)
+    let eager = tasks.parMapFallible(items, limit: 2, transform: { n in
+        _ = attempts.add(1)
+        return checked(n)
+    })
+    precondition(eager.isErr && attempts.read() == 4)
+
+    var reads = 0
+    let lazy = items.stream().map { n in
+        reads += 1
+        return checked(n)
+    }
+    let stopped = streams.collectFallibleStream(lazy)
+    precondition(stopped.isErr && reads == 2)
+
+    let parallel = items.stream().parMap(limit: 2, maxInFlight: 2) { n in checked(n) }
+    precondition(streams.collectFallibleStream(parallel).isErr)
+}
+```
+
+The last example keeps at most two transformations in flight. When
+`collectFallibleStream` receives an error, it stops reading, cancels
+the upstream workers and waits for them to finish. Another worker may
+already have processed a later item. Choose sequential `map` when even
+starting that later work would be a problem.

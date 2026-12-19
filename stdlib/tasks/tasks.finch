@@ -97,7 +97,9 @@ pub func retryWithPolicy<T, E>(
     retry(attempts: policy.maxAttempts, delayMs: policy.delayMs, operation: operation)
 }
 
-/// Maps `items` concurrently with bounded parallelism `limit`, returning the first error if any fails.
+/// Run every transform and wait for all results, even after an error.
+/// Return the first error in completion order or the values in completion order.
+/// For early exit, consume a lazy stream with `streams.collectFallibleStream`.
 pub func parMapFallible<T: Send, U: Send, E: Send>(
     _ items: [T],
     limit: Int,
@@ -112,7 +114,7 @@ pub func parMapFallible<T: Send, U: Send, E: Send>(
     return .ok(values)
 }
 
-/// Evaluates `predicate` concurrently across `items` (bounded by `limit`) and returns matching elements.
+/// Test items concurrently and return the matches in the original input order.
 pub func parFilter<T: Send>(
     _ items: [T],
     limit: Int,
@@ -158,15 +160,14 @@ impl<T: Send> Combinable<T> {
         makeCombinable(initial)
     }
 
-    /// Selects a stripe via round-robin atomic cursor and updates it with `transform`,
-    /// lazily initializing the stripe from `initial`.
+    /// Select the next stripe in round-robin order. The transform runs under
+    /// its lock, so avoid calling the accumulator from inside the transform.
     pub func record(_ transform: (T) -> T) {
-        let idx = self.cursor.fetchAdd(1) & 31
-        self.recordAt(idx, transform)
+        self.recordAt(self.cursor.fetchAdd(1), transform)
     }
 
-    /// Updates stripe `stripe & 31` directly with `transform` (zero atomic traffic),
-    /// lazily initializing the stripe from `initial`.
+    /// Update stripe `stripe & 31` under its lock without advancing the cursor.
+    /// The first update starts with `initial`.
     pub func recordAt(_ stripe: Int, _ transform: (T) -> T) {
         let idx = stripe & 31
         let fallback = self.initial

@@ -236,6 +236,20 @@ func tasksParMapFallibleAndParFilter() {
 }
 
 @Test
+func tasksParMapFallibleChecksErrorsAfterAllTransforms() {
+    let inputs = [10, 20, 30, 40]
+    let attempts = Atomic(0)
+    // With one worker, the first failure is available before the second call.
+    let result: Result<[Int], TaskStepError> = parMapFallible(inputs, limit: 1, transform: { n in
+        let index = attempts.fetchAdd(1)
+        if index < 2 { return .err(.transient(index)) }
+        return .ok(n)
+    })
+    #expect(result == .err(.transient(0)))
+    #expect(attempts.read() == inputs.count)
+}
+
+@Test
 func tasksCombinableEmptyCombineRecordAtAndReset() {
     let acc: Combinable<Int> = makeCombinable(10)
     let emptyVals: [Int] = acc.values()
