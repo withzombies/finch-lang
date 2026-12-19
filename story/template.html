@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#100c38">
+  <title>The Making of Finch</title>
+  <meta name="description" content="Step through the prompts, replies and milestones that turned a conversation with Gemini into Finch, a native programming language.">
+  <!-- favicon -->
+  <!-- styles -->
+</head>
+<body>
+  <!-- symbols -->
+  <div class="sky" aria-hidden="true">
+    <div id="stars"></div>
+    <i class="meteor"></i><i class="meteor second"></i>
+  </div>
+  <header class="toolbar">
+    <button id="home" class="brand" aria-label="finch-lang home">
+      <img src="art/finch.svg" alt="" width="42" height="40">
+      <span>finch-lang</span>
+    </button>
+    <nav aria-label="Story tools">
+      <button class="tool" data-dialog="design" aria-label="Design constellation" title="Design constellation" aria-haspopup="dialog">
+        <svg class="icon"><use href="#i-constellation"/></svg><span>Constellation</span>
+      </button>
+      <button class="tool" data-dialog="swarm" aria-label="Swarm replay" title="Swarm replay" aria-haspopup="dialog">
+        <svg class="icon"><use href="#i-bee"/></svg><span>Swarm replay</span>
+      </button>
+      <button class="tool" data-dialog="map" aria-label="Timeline" title="Timeline" aria-haspopup="dialog">
+        <svg class="icon"><use href="#i-map"/></svg><span>Timeline</span>
+      </button>
+      <button class="tool" data-dialog="archive" aria-label="Transcripts" title="Transcripts" aria-haspopup="dialog">
+        <svg class="icon"><use href="#i-book"/></svg><span>Transcripts</span>
+      </button>
+      <span class="divider"></span>
+      <button class="tool square" id="sound" aria-pressed="false" aria-label="Sound" title="Turn on sound">
+        <svg class="icon"><use href="#i-mute"/></svg>
+      </button>
+      <button class="tool square" id="motion" aria-label="Pause animation" title="Pause animation">
+        <svg class="icon"><use href="#i-pause"/></svg>
+      </button>
+      <button class="tool square" id="fullscreen" aria-label="Enter full screen" title="Enter full screen">
+        <svg class="icon"><use href="#i-full"/></svg>
+      </button>
+    </nav>
+  </header>
+  <main>
+    <section id="cover" aria-label="The Making of Finch">
+      <div class="opening">
+        <div class="title-group">
+          <h1 id="main-title" tabindex="-1">
+            <span class="overline"><svg class="icon"><use href="#i-star"/></svg>The making of<svg class="icon"><use href="#i-star"/></svg></span>
+            <img class="lettering" src="art/title.svg" alt="Finch">
+            <svg class="glint first" aria-hidden="true"><use href="#i-star"/></svg>
+            <svg class="glint last" aria-hidden="true"><use href="#i-star"/></svg>
+          </h1>
+          <p>How I built a programming language with AI,<br> one prompt at a time.</p>
+          <div class="start-actions">
+            <button id="start" class="pixel primary">
+              <svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Start story
+            </button>
+            <a href="#tour" id="tour-link"><span id="tour-name">Take the tour</span> <svg class="icon" aria-hidden="true"><use href="#i-play"/></svg></a>
+          </div>
+        </div>
+        <div class="actor left" data-character="ryan"></div>
+        <div class="actor right" data-character="bot"></div>
+      </div>
+      <nav id="milestones" aria-label="Jump to a milestone"></nav>
+    </section>
+    <section id="player" aria-labelledby="scene-title" hidden>
+      <div id="page">
+        <header class="story-heading">
+          <div class="context">
+            <span id="setting"></span>
+            <button class="elapsed" id="clock" data-dialog="map" aria-haspopup="dialog" title="Explore the timeline"></button>
+            <button id="sky-progress" aria-haspopup="dialog" hidden></button>
+            <button id="exit-tour" title="Leave the tour and continue with every step" aria-label="Tour · Exit to all steps" hidden>Tour <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+          </div>
+          <h1 id="scene-title" tabindex="-1"></h1>
+          <p id="intro"></p>
+        </header>
+        <aside id="changes" aria-label="Design history" hidden></aside>
+        <div id="action"></div>
+        <div class="references">
+          <button id="exchange" class="quiet" aria-haspopup="dialog">
+            <svg class="icon"><use href="#i-book"/></svg><span>Read full exchange</span>
+          </button>
+          <button id="watch" class="quiet" data-dialog="swarm" aria-haspopup="dialog" hidden>
+            <svg class="icon"><use href="#i-bee"/></svg>Watch swarm
+          </button>
+        </div>
+      </div>
+      <nav class="transport" aria-label="Story navigation">
+        <button id="back" class="pixel secondary">Back</button>
+        <div class="scrub">
+          <div id="rail" aria-label="Story step" role="slider" tabindex="0" aria-valuemin="1"></div>
+          <div class="scrub-info">
+            <span id="position" aria-live="polite"></span>
+            <button id="auto" aria-pressed="false" title="Read through the story automatically">
+              <svg class="icon"><use href="#i-play"/></svg><span>Autoplay</span>
+            </button>
+          </div>
+          <div id="preview" aria-hidden="true" hidden></div>
+        </div>
+        <button id="next" class="pixel primary"><span>Next</span><svg class="icon"><use href="#i-play"/></svg></button>
+      </nav>
+    </section>
+    <noscript>Please enable JavaScript to step through Finch’s story.</noscript>
+  </main>
+  <dialog id="ledger" aria-labelledby="ledger-title">
+    <div class="dialog-head">
+      <h2 id="ledger-title"><svg class="icon"><use href="#i-shield"/></svg>Verification report</h2>
+      <button class="tool square close" aria-label="Close report" autofocus><svg class="icon"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="ledger-tools">
+      <select aria-label="Report revision" id="edition"></select>
+      <select aria-label="Jump to a section" id="section-jump"></select>
+      <button class="quiet" id="save-report"><svg class="icon"><use href="#i-file"/></svg>Save Markdown</button>
+    </div>
+    <article id="paper" class="message" tabindex="0" aria-label="Historical verification report"></article>
+  </dialog>
+  <dialog id="design" aria-labelledby="design-title">
+    <div class="dialog-head">
+      <h2 id="design-title"><svg class="icon"><use href="#i-constellation"/></svg>Design constellation</h2>
+      <button class="tool square close" aria-label="Close constellation" autofocus><svg class="icon"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="atlas">
+      <div class="sky-column">
+        <div class="atlas-heading"><span id="sky-total"></span><span id="sky-time"></span></div>
+        <div id="sky-field"></div>
+        <div class="legend"><span>Undecided</span><span>Open</span><span>Specified</span><span>Revised</span></div>
+        <div class="sky-controls">
+          <button id="sky-prev" class="tool square" aria-label="Previous design change"><svg class="icon"><use href="#i-skip"/></svg></button>
+          <button id="sky-play" class="pixel primary" aria-label="Play design changes"><svg class="icon"><use href="#i-play"/></svg></button>
+          <button id="sky-next" class="tool square" aria-label="Next design change"><svg class="icon"><use href="#i-skip"/></svg></button>
+          <input type="range" id="sky-range" min="0" value="0" aria-label="Design progress">
+        </div>
+        <div id="sky-groups"></div>
+      </div>
+      <section id="star-panel">
+        <label for="find-star">Explore a feature</label>
+        <select id="find-star"></select>
+        <div id="star-content"></div>
+      </section>
+    </div>
+  </dialog>
+  <dialog id="map" aria-labelledby="map-title">
+    <div class="dialog-head">
+      <h2 id="map-title"><svg class="icon"><use href="#i-map"/></svg>Story timeline</h2>
+      <button class="tool square close" aria-label="Close timeline" autofocus><svg class="icon"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="map-tools">
+      <div class="map-tabs" role="group" aria-label="Timeline filters">
+        <button data-map="all" aria-pressed="true">All steps</button>
+        <button data-map="highlights" aria-pressed="false">Milestones</button>
+        <button data-map="tour" aria-pressed="false">Tour</button>
+        <button data-map="choices" aria-pressed="false">Choices</button>
+        <button data-map="changes" aria-pressed="false">Changes</button>
+        <button data-map="code" aria-pressed="false">Code</button>
+        <button data-map="swarm" aria-pressed="false">Swarm outcomes</button>
+      </div>
+      <input id="filter-steps" type="search" placeholder="Find a step or feature" aria-label="Find a step or feature" autocomplete="off">
+    </div>
+    <div class="map-scroll">
+      <p class="map-note"><strong>Active time</strong> starts with my first Astra prompt. The Gemini web export has no timestamps. The clock counts background work and up to three minutes between a finished reply and my next prompt. Two nights of sleep and a dinner break appear where the clock pauses. Their placement is approximate. The second night starts after the last reply.</p>
+      <div id="chapter-list"></div>
+      <p id="no-steps" hidden>No matching steps. Try a shorter phrase or choose All steps.</p>
+    </div>
+  </dialog>
+  <dialog id="swarm" aria-labelledby="swarm-title">
+    <div class="dialog-head">
+      <h2 id="swarm-title"><svg class="icon"><use href="#i-bee"/></svg>Swarm replay</h2>
+      <button id="swarm-source" class="quiet" aria-haspopup="dialog"><svg class="icon"><use href="#i-book"/></svg>Exchange</button>
+      <button class="tool square close" aria-label="Close swarm replay" autofocus><svg class="icon"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="theater">
+      <div id="dispatch"></div>
+      <div class="flight">
+        <div id="coordinator" aria-hidden="true"></div>
+        <div class="airspace" aria-hidden="true">
+          <svg viewBox="0 0 320 156" preserveAspectRatio="none" fill="none">
+            <path d="M0 25 C69 80 252 -30 320 25 M0 88 C68 135 229 18 320 88 M0 143 C75 165 219 68 320 143"/>
+          </svg>
+          <div id="bees"></div>
+        </div>
+        <div class="hive">
+          <p><strong id="total"></strong> workers assigned</p>
+          <div id="comb" role="group" aria-label="Worker assignments, in order. Use the arrow keys to inspect each worker."></div>
+          <p id="bee-label"></p>
+        </div>
+      </div>
+      <div id="delivered" aria-live="polite" aria-atomic="true"></div>
+    </div>
+    <footer class="replay-controls">
+      <button id="previous-cue" class="tool square" aria-label="Previous outcome" title="Previous outcome"><svg class="icon"><use href="#i-skip"/></svg></button>
+      <button id="play-cue" class="pixel primary" aria-label="Play swarm replay"><svg class="icon"><use href="#i-play"/></svg></button>
+      <button id="next-cue" class="tool square" aria-label="Next outcome" title="Next outcome"><svg class="icon"><use href="#i-skip"/></svg></button>
+      <input type="range" id="cue" min="1" step="1" aria-label="Swarm outcome">
+      <span id="cue-index"></span>
+      <button id="speed" class="tool" title="Playback speed" aria-label="Playback speed 1×">1×</button>
+    </footer>
+  </dialog>
+  <dialog id="archive" aria-labelledby="archive-title">
+    <div class="dialog-head">
+      <h2 id="archive-title"><svg class="icon"><use href="#i-book"/></svg>Transcripts</h2>
+      <button class="quiet" id="download">Save gemini.txt</button>
+      <button class="tool square close" aria-label="Close transcripts" autofocus><svg class="icon"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="archive-layout">
+      <aside>
+        <label class="search">
+          <svg class="icon"><use href="#i-search"/></svg>
+          <input type="search" id="query" placeholder="Search all exchanges" aria-label="Search prompts and replies" autocomplete="off">
+        </label>
+        <div id="filter" role="group" aria-label="Filter by session"></div>
+        <div id="count" role="status"></div>
+        <nav id="results" aria-label="Exchanges"></nav>
+      </aside>
+      <div class="reading">
+        <header role="group" aria-label="Reading controls">
+          <button id="show-results" class="quiet"><svg class="icon"><use href="#i-list"/></svg>List</button>
+          <span id="source-label"></span>
+          <button id="jump" class="quiet">In story</button>
+        </header>
+        <article id="document" tabindex="0" aria-label="Selected exchange"></article>
+        <footer>
+          <button id="earlier" class="quiet">Previous</button>
+          <span id="place"></span>
+          <button id="later" class="quiet">Next</button>
+        </footer>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="diagnostic" aria-labelledby="diag-title">
+    <div class="dialog-head">
+      <h2 id="diag-title"><svg class="icon"><use href="#i-bug"/></svg>Recreated screenshot</h2>
+      <button class="tool square close" aria-label="Close editor view" autofocus><svg class="icon"><use href="#i-close"/></svg></button>
+    </div>
+    <div id="full-file"></div>
+  </dialog>
+  <!-- data -->
+  <!-- scripts -->
+  <!-- font licenses -->
+</body>
+</html>

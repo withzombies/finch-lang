@@ -1,0 +1,56 @@
+{
+  "samples": [
+    "func quote(for trip: Trip) -> Result<Int, CostError> {\n    let air = flight(trip)?\n    let room = hotel(trip)?\n    return .ok(air + room)\n}",
+    "func quote(for trip: Trip) -> Result<Int, CostError> {\n    par let air = flight(trip)?\n    par let room = hotel(trip)?\n    return .ok(air + room)\n}"
+  ],
+  "tokens": [
+    {
+      "token": "func",
+      "vim": "finchKeywordFunc",
+      "textmate": "keyword.declaration.function.finch"
+    },
+    {
+      "token": "quote",
+      "vim": "finchFuncName",
+      "textmate": "entity.name.function.finch"
+    },
+    {
+      "token": "Result",
+      "vim": "finchCoreType",
+      "textmate": "support.type.builtin.finch"
+    },
+    {
+      "token": "par",
+      "vim": "finchModifier",
+      "textmate": "storage.modifier.finch"
+    },
+    {
+      "token": "return",
+      "vim": "finchControl",
+      "textmate": "keyword.control.flow.finch"
+    }
+  ],
+  "slots": [
+    "toml",
+    "asn1",
+    "encoding",
+    "bytes",
+    "mem",
+    "iter",
+    "bignum",
+    "datetime",
+    "log",
+    "trace",
+    "fs",
+    "tempfile",
+    "watch",
+    "hash",
+    "crypto",
+    "compress",
+    "regex",
+    "sqlite",
+    "http",
+    "redis",
+    "postgres"
+  ]
+}

@@ -1,0 +1,37 @@
+<svg viewBox="0 0 110 34" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" role="img" aria-label="Finch">
+  <defs>
+    <!-- A stepped face and a four-layer extrusion keep the lettering sharp. -->
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fffdd9"/>
+      <stop stop-color="#ffe898" offset=".32"/>
+      <stop stop-color="#ffdb74" offset=".32"/>
+      <stop stop-color="#ffcb60" offset=".57"/>
+      <stop stop-color="#ffbb51" offset=".57"/>
+      <stop stop-color="#ffb34d" offset=".78"/>
+      <stop stop-color="#ffa34b" offset=".78"/>
+      <stop stop-color="#ff9451" offset="1"/>
+    </linearGradient>
+    <path id="word" d="
+      M3 3H21V9H10V13H19V18H10V27H3Z
+      M24 3H38V8H34V22H38V27H24V22H28V8H24Z
+      M41 3H48V6H50V9H52V12H54V15H55V3H61V27H55V25H53V22H51V19H49V16H47V27H41Z
+      M68 3H80V5H82V7H84V12H77V9H71V21H77V18H84V23H82V25H80V27H68V25H66V23H64V7H66V5H68Z
+      M87 3H94V12H100V3H107V27H100V18H94V27H87Z"/>
+  </defs>
+  <g fill="#180f40" stroke="#180f40" stroke-width="4">
+    <use href="#word" y="4"/>
+    <use href="#word"/>
+  </g>
+  <g fill="#7b3179" stroke="#843375" stroke-width="2">
+    <use href="#word" y="3"/>
+    <use href="#word"/>
+  </g>
+  <use href="#word" y="3" fill="#bd405e"/>
+  <use href="#word" y="2" fill="#f15f42"/>
+  <use href="#word" y="1" fill="#ee7639"/>
+  <use href="#word" fill="url(#sun)"/>
+  <path fill="#fff" d="M3 3H21V4H4V7H3ZM24 3H38V4H24ZM41 3H48V4H42V7H41ZM55 3H61V4H55ZM68 3H80V4H68ZM66 5H68V6H66ZM64 7H65V10H64ZM87 3H94V4H88V7H87ZM100 3H107V4H101V7H100Z"/>
+  <path fill="#fff4b4" d="M10 13H19V14H10ZM71 21H77V22H71ZM94 12H100V13H94ZM77 18H84V19H77ZM24 22H28V23H24ZM34 22H38V23H34Z"/>
+  <path fill="#ffda73" d="M3 10H4V20H3ZM28 8H29V21H28ZM41 10H42V21H41ZM64 12H65V20H64ZM87 9H88V21H87ZM100 18H101V23H100Z"/>
+  <path fill="#e8693d" d="M9 18H10V27H9ZM18 14H19V18H18ZM37 23H38V27H37ZM60 15H61V27H60ZM83 19H84V23H83ZM93 18H94V27H93ZM106 15H107V27H106Z"/>
+</svg>

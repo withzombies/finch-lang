@@ -1,0 +1,474 @@
+{
+  "export": {
+    "sha": "1027f8a",
+    "file": "examples/rust_interop_demo/finch.toml",
+    "start": 5,
+    "end": 13,
+    "code": "[rust.stats]\ncrate = \"rust_stats\"\npath = \"rust_stats\"\nexports = [\n    \"weighted_sum\",\n    \"Accumulator::new\",\n    \"Accumulator::push\",\n    \"Accumulator::total\",\n]",
+    "language": "toml"
+  },
+  "rust": {
+    "sha": "1027f8a",
+    "file": "examples/rust_interop_demo/rust_stats/src/lib.rs",
+    "start": 5,
+    "end": 7,
+    "code": "pub fn weighted_sum(base: i64, a: i64, b: i64) -> i64 {\n    base + a * 2 + b * 3\n}",
+    "language": "rust"
+  },
+  "interop": {
+    "sha": "1027f8a",
+    "file": "examples/rust_interop_demo/src/main.finch",
+    "start": 7,
+    "end": 20,
+    "code": "import stats\n\nfunc main() {\n    let weighted = stats.weightedSum(10, 4, 8)\n    print(weighted)\n\n    let acc = stats.Accumulator.new(10)\n    let afterFirst = acc.push(12)\n    let afterSecond = acc.push(20)\n    let finalTotal = acc.total()\n    print(\"push1=\\(afterFirst)\")\n    print(\"push2=\\(afterSecond)\")\n    print(\"total=\\(finalTotal)\")\n}",
+    "language": "finch"
+  },
+  "bridge-view": {
+    "sha": "f8d7a50",
+    "file": "examples/rust_interop_demo/src/main.finch",
+    "start": 4,
+    "end": 20,
+    "code": "/// The compiled Mach-O binary links the generated C-ABI static wrapper archive and runs\n/// completely standalone without `cargo` or `finchc` on `PATH`.\n\nimport stats\n\nfunc main() {\n    let weighted = stats.weightedSum(10, 4, 8)\n    print(weighted)\n\n    let acc = stats.Accumulator.new(10)\n    let afterFirst = acc.push(12)\n    let afterSecond = acc.push(20)\n    let finalTotal = acc.total()\n    print(\"push1=\\(afterFirst)\")\n    print(\"push2=\\(afterSecond)\")\n    print(\"total=\\(finalTotal)\")\n}",
+    "language": "finch"
+  },
+  "server-view": {
+    "sha": "f8d7a50",
+    "file": "examples/kv_network_server.finch",
+    "start": 12,
+    "end": 43,
+    "code": "import io\nimport sync\nimport tasks\n\nfunc stringLess(_ a: String, _ b: String) -> Bool {\n    let ab = a.utf8.toArray()\n    let bb = b.utf8.toArray()\n    let limit = if ab.count < bb.count { ab.count } else { bb.count }\n    var i = 0\n    while i < limit {\n        let av = Int(ab[i])\n        let bv = Int(bb[i])\n        if av != bv {\n            return av < bv\n        }\n        i += 1\n    }\n    return ab.count < bb.count\n}\n\nfunc sortedStrings(_ items: [String]) -> [String] {\n    return items.sorted(by: { a, b in stringLess(a, b) })\n}\n\nstruct StoreStats: Equatable, Debug {\n    let keys: Int\n    let totalTags: Int\n    let auditCount: Int\n}\n\nclass KvStore {\n    var values: [String: String]",
+    "language": "finch"
+  },
+  "alias": {
+    "sha": "03cb02e",
+    "file": "crates/finch-lsp/tests/lsp_protocol_e2e.rs",
+    "start": 122,
+    "end": 127,
+    "code": "func testSending() -> Int {\n    let first = Box(value: 10)\n    let alias = first\n    let n = consume(first)\n    return n + alias.value\n}",
+    "language": "finch"
+  },
+  "no-alias": {
+    "sha": "03cb02e",
+    "file": "crates/finch-lsp/tests/lsp_protocol_e2e.rs",
+    "start": 162,
+    "end": 165,
+    "code": "func testSending() -> Int {\n    let first = Box(value: 10)\n    return consume(first)\n}",
+    "language": "finch"
+  },
+  "send": {
+    "sha": "03cb02e",
+    "file": "crates/finch-lsp/tests/lsp_protocol_e2e.rs",
+    "start": 114,
+    "end": 116,
+    "code": "func consume(_ b: sending Box) -> Int {\n    return b.value\n}",
+    "language": "finch"
+  },
+  "ping": {
+    "sha": "f0fb700",
+    "file": "stdlib/io/io.finch",
+    "start": 25,
+    "end": 30,
+    "code": "pub func pingSocket(_ socket: Socket) -> Result<Int, IOError> {\n    let reader = socket\n    par let reply = reader.readByte()?\n    socket.writeAll(\"ping\\n\")?\n    return .ok(reply)\n}",
+    "language": "finch"
+  },
+  "line": {
+    "sha": "05080d5",
+    "file": "stdlib/io/io.finch",
+    "start": 47,
+    "end": 51,
+    "code": "pub func sendAndReceiveLine(_ socket: Socket, line: String) -> Result<String, IOError> {\n    let payload = if line.hasSuffix(\"\\n\") { line } else { line + \"\\n\" }\n    socket.writeAll(payload)?\n    return socket.readLine()\n}",
+    "language": "finch"
+  },
+  "layers": {
+    "sha": "d3892f1",
+    "file": "guide/src/stdlib/intro.md",
+    "start": 7,
+    "end": 7,
+    "code": "Finch divides its standard library into three layers so everyday code stays terse while concurrency, I/O, and serialization boundaries remain explicit:",
+    "language": "prose"
+  },
+  "unified": {
+    "sha": "0a4f984",
+    "file": "guide/src/stdlib/intro.md",
+    "start": 7,
+    "end": 7,
+    "code": "Finch organizes its standard library into two parts so everyday code stays concise while concurrency, I/O, math, text utilities, collections, and serialization boundaries remain explicit:",
+    "language": "prose"
+  },
+  "old-codecs": {
+    "sha": "d3892f1",
+    "file": "guide/src/stdlib/codecs.md",
+    "start": 4,
+    "end": 5,
+    "code": "import Json\nimport Tiny",
+    "language": "finch"
+  },
+  "new-codecs": {
+    "sha": "25d1e97",
+    "file": "guide/src/stdlib/codecs.md",
+    "start": 4,
+    "end": 5,
+    "code": "import json\nimport codec",
+    "language": "finch"
+  },
+  "server-config": {
+    "sha": "d3892f1",
+    "file": "guide/src/stdlib/codecs.md",
+    "start": 17,
+    "end": 21,
+    "code": "pub struct ServerConfig: Equatable, Debug, Encode, Decode {\n    pub let host: String\n    pub let port: Int = 8080\n    pub let debugMode: Bool = false\n}",
+    "language": "finch"
+  },
+  "float": {
+    "sha": "9f05e58",
+    "file": "stdlib/bytes/bytes.finch",
+    "start": 162,
+    "end": 173,
+    "code": "pub func float64ToBits(_ value: Float64) -> UInt64 {\n    // NaN check: NaN != NaN\n    if value != value {\n        return UInt64(0x7FF8000000000000)\n    }\n    // Zero check (+0.0 vs -0.0 distinguished via reciprocal sign)\n    if value == 0.0 {\n        if (1.0 / value) < 0.0 {\n            return UInt64(1) << UInt64(63)\n        }\n        return UInt64(0)\n    }",
+    "language": "finch"
+  },
+  "float-bits": {
+    "sha": "9907215",
+    "file": "stdlib/bytes/bytes.finch",
+    "start": 87,
+    "end": 94,
+    "code": "pub func float64ToBits(_ value: Float64) -> UInt64 {\n    value.toBits()\n}\n\n/// Reconstructs an IEEE-754 `Float64` from its exact 64-bit binary64 bit pattern.\npub func float64FromBits(_ bits: UInt64) -> Float64 {\n    Float64.fromBits(bits)\n}",
+    "language": "finch"
+  },
+  "float-mir": {
+    "sha": "9907215",
+    "file": "crates/finch-mir/src/lower_hir/builtins.rs",
+    "start": 706,
+    "end": 715,
+    "code": "let out = self.b.new_temp(MirType::u64(), None, span);\nself.b.assign(\n    out,\n    Rvalue::UnaryOp {\n        op: UnaryOp::FloatToBits,\n        operand: rec,\n    },\n    span,\n);\nOperand::move_local(out)",
+    "language": "rust"
+  },
+  "sql": {
+    "sha": "5fc628d",
+    "file": "stdlib/sql/sql.finch",
+    "start": 735,
+    "end": 741,
+    "code": "pub trait SqlExecutor {\n    /// Dialect used for placeholder and identifier conventions.\n    func dialect() -> SqlDialect\n    /// Runs a statement that does not return rows.\n    func execute(_ sqlText: String, params: [SqlValue]) -> Result<ExecOutcome, SqlError>\n    /// Runs a statement and collects every returned row.\n    func query(_ sqlText: String, params: [SqlValue]) -> Result<QueryResult, SqlError>",
+    "language": "finch"
+  },
+  "transport": {
+    "sha": "5fc628d",
+    "file": "stdlib/sql/sql.finch",
+    "start": 1375,
+    "end": 1382,
+    "code": "pub trait WireTransport {\n    /// Reads up to `maxBytes` bytes, returning `[]` at end of stream.\n    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError>\n    /// Writes every byte of `bytes`.\n    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError>\n    /// Closes the transport (idempotent, non-suspending).\n    func close()\n}",
+    "language": "finch"
+  },
+  "upgrade": {
+    "sha": "5fc628d",
+    "file": "stdlib/sql/sql.finch",
+    "start": 1720,
+    "end": 1724,
+    "code": "/// Mid-connection stream transformer (TLS, compression, test obfuscation).\npub trait WireUpgrader {\n    /// Wraps `stream`, returning the upgraded stream.\n    func upgradeStream(_ stream: WireStream, serverName: String) -> Result<WireStream, IOError>\n}",
+    "language": "finch"
+  },
+  "tls": {
+    "sha": "fffdb53",
+    "file": "stdlib/tls/tls.finch",
+    "start": 1046,
+    "end": 1058,
+    "code": "pub func upgradeTransportClient<T: ByteTransport>(\n    _ transport: T,\n    serverName: String,\n    config: TlsClientConfig\n) -> Result<TlsStream, TlsError> {\n    TlsStream.upgradeClientWith(\n        serverName: serverName,\n        config: config,\n        readFn: { n in transport.read(n) },\n        writeFn: { b in transport.writeAll(b) },\n        closeFn: { transport.close() }\n    )\n}",
+    "language": "finch"
+  },
+  "command": {
+    "sha": "c7a0921",
+    "file": "stdlib/process/process.finch",
+    "start": 923,
+    "end": 932,
+    "code": "/// Runs `program` with direct `args` (no shell interpretation).\npub func run(_ program: String, args: [String]) -> Result<ProcessOutput, ProcessError> {\n    runStagesOnOs([Command.new(program).args(args)])\n}\n\n/// Runs `program` with `args` and returns `.err(.nonZeroExit(...))` on non-zero exit.\npub func runChecked(_ program: String, args: [String]) -> Result<ProcessOutput, ProcessError> {\n    let out = run(program, args: args)?\n    return out.checkOk()\n}",
+    "language": "finch"
+  },
+  "fake": {
+    "sha": "633a764",
+    "file": "crates/finch-rt/src/batteries_sys/http_rt.rs",
+    "start": 435,
+    "end": 452,
+    "code": "#[cfg(any(not(target_os = \"macos\"), miri, kani))]\nmod os_impl {\n    use super::*;\n\n    pub(super) fn perform_http_exchange(\n        method: &str,\n        _url: &str,\n        spec: &HttpRequestSpec,\n    ) -> Result<Vec<u8>, (u8, String)> {\n        let ver_opt = map_http_version_pref(spec.version_pref);\n        let negotiated = map_curl_negotiated_version(ver_opt);\n        let headers = vec![\n            (\"x-mock-method\".to_owned(), method.to_owned()),\n            (\n                \"content-type\".to_owned(),\n                \"application/octet-stream\".to_owned(),\n            ),\n        ];",
+    "language": "rust"
+  },
+  "boundary": {
+    "sha": "457ce99",
+    "file": "crates/finch-rt/src/batteries_sys/http_rt.rs",
+    "start": 443,
+    "end": 457,
+    "code": "#[cfg(any(not(target_os = \"macos\"), miri, kani))]\nmod os_impl {\n    use super::*;\n\n    pub(super) fn perform_http_exchange(\n        _method: &str,\n        _url: &str,\n        _spec: &HttpRequestSpec,\n    ) -> Result<Vec<u8>, (u8, String)> {\n        Err((\n            FS_ERR_OTHER,\n            \"http libcurl C FFI unavailable under Miri/Kani\".to_owned(),\n        ))\n    }\n}",
+    "language": "rust"
+  },
+  "dns": {
+    "sha": "75f117e",
+    "file": "examples/doh_dns_racer.finch",
+    "start": 341,
+    "end": 359,
+    "code": "// Race Cloudflare and Google DoH concurrently on sibling green threads.\npar let cf = queryResolver(\n    client: client,\n    tracer: tracer,\n    parent: ctx,\n    provider: \"cloudflare\",\n    hostname: hostname,\n    url: cfUrl,\n    acceptJson: true\n)\npar let google = queryResolver(\n    client: client,\n    tracer: tracer,\n    parent: ctx,\n    provider: \"google\",\n    hostname: hostname,\n    url: gUrl,\n    acceptJson: false\n)",
+    "language": "finch"
+  },
+  "live": {
+    "sha": "75f117e",
+    "file": "examples/web_archiver/src/main.finch",
+    "start": 61,
+    "end": 71,
+    "code": "let client = buildLiveClient()\nlet store = ManifestStore(db: db)\nlet report = runArchiver(\n    client: client,\n    filesystem: osFs,\n    store: store,\n    config: config,\n    logger: logger,\n    tracer: tracer,\n    manifestDbPath: dbPath\n)?",
+    "language": "finch"
+  },
+  "reactor": {
+    "sha": "02b0ba4",
+    "file": "crates/finch-rt/src/sched/mod.rs",
+    "start": 28,
+    "end": 32,
+    "code": "#[cfg(target_os = \"macos\")]\npub type OsPoller = poller_kqueue::KqueuePoller;\n/// Active OS reactor type (`KqueuePoller` on macOS, `IoUringPoller` on Linux).\n#[cfg(target_os = \"linux\")]\npub type OsPoller = poller_io_uring::IoUringPoller;",
+    "language": "rust"
+  },
+  "limits": {
+    "sha": "75f117e",
+    "file": "examples/web_archiver/src/cli.finch",
+    "start": 38,
+    "end": 48,
+    "code": "pub func defaultConfig() -> ArchiveConfig {\n    ArchiveConfig(\n        seedUrl: \"https://www.iana.org/domains/reserved\",\n        outDir: \"\",\n        maxPages: 6,\n        maxDepth: 1,\n        concurrency: 4,\n        gzip: false,\n        showHelp: false\n    )\n}",
+    "language": "finch"
+  },
+  "raised": {
+    "sha": "3969a00",
+    "file": "examples/web_archiver/src/cli.finch",
+    "start": 38,
+    "end": 48,
+    "code": "pub func defaultConfig() -> ArchiveConfig {\n    ArchiveConfig(\n        seedUrl: \"https://www.iana.org/domains/reserved\",\n        outDir: \"\",\n        maxPages: 1000,\n        maxDepth: 64,\n        concurrency: 0,\n        gzip: false,\n        showHelp: false\n    )\n}",
+    "language": "finch"
+  },
+  "budget": {
+    "sha": "75f117e",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 28,
+    "end": 39,
+    "code": "func enqueue(_ item: FrontierItem) -> Bool {\n    if self.scheduled >= self.maxPages {\n        return false\n    }\n    if self.visited.containsKey(item.url) {\n        return false\n    }\n    self.visited[item.url] = true\n    self.scheduled += 1\n    self.nextWave = self.nextWave.appending(item)\n    return true\n}",
+    "language": "finch"
+  },
+  "assets": {
+    "sha": "3969a00",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 29,
+    "end": 43,
+    "code": "func enqueue(_ item: FrontierItem) -> Bool {\n    let key = urlDedupKey(item.url)\n    if self.visited.containsKey(key) {\n        return false\n    }\n    if !item.isAsset && self.maxPages > 0 && self.pagesScheduled >= self.maxPages {\n        return false\n    }\n    self.visited[key] = true\n    if !item.isAsset {\n        self.pagesScheduled += 1\n    }\n    self.nextWave = self.nextWave.appending(item)\n    return true\n}",
+    "language": "finch"
+  },
+  "http": {
+    "sha": "3969a00",
+    "file": "examples/web_archiver/src/main.finch",
+    "start": 8,
+    "end": 14,
+    "code": "func buildLiveClient() -> http.Client<http.RetryingTransport<http.DefaultHeadersTransport<http.NativeHttpTransport>>> {\n    let base = http.NativeHttpTransport()\n    let headers = http.Headers.empty().set(\"User-Agent\", \"finch-web-archiver/0.1\")\n    let withHeaders = http.DefaultHeadersTransport(inner: base, defaults: headers)\n    let retrying = http.RetryingTransport(inner: withHeaders, maxAttempts: 3, delayMs: 150)\n    return http.clientWithTransport(retrying)\n}",
+    "language": "finch"
+  },
+  "simple": {
+    "sha": "2b1eeb5",
+    "file": "examples/web_archiver/src/main.finch",
+    "start": 35,
+    "end": 35,
+    "code": "let client = http.resilientClient(userAgent: \"finch-web-archiver/0.1\")",
+    "language": "finch"
+  },
+  "factory": {
+    "sha": "7cbeb0b",
+    "file": "stdlib/http/http.finch",
+    "start": 1259,
+    "end": 1261,
+    "code": "pub func resilientClient(userAgent: String) -> ResilientClient {\n    resilientClient(userAgent: userAgent, maxAttempts: 3, delayMs: 150)\n}",
+    "language": "finch"
+  },
+  "mock": {
+    "sha": "3969a00",
+    "file": "guide/src/projects/website-archiver.md",
+    "start": 189,
+    "end": 201,
+    "code": "let mock = http.MockHttpTransport.create()\nmock.enqueue(.get, \"https://example.test/\", outcome: .respond(http.Response.text(503, \"busy\")))\nmock.enqueue(.get, \"https://example.test/\", outcome: .respond(http.Response.ok(\"recovered\")))\n\nlet headers = http.Headers.empty().set(\"User-Agent\", \"finch-web-archiver/0.1\")\nlet stack = http.RetryingTransport(\n    inner: http.DefaultHeadersTransport(inner: mock, defaults: headers),\n    maxAttempts: 3,\n    delayMs: 0\n)\nlet client = http.clientWithTransport(stack)\nassert(fetchWithRetry(client, url: \"https://example.test/\") == .ok(200))\nassert(mock.requestCount() == 2)",
+    "language": "finch"
+  },
+  "middleware": {
+    "sha": "2b1eeb5",
+    "file": "guide/src/projects/website-archiver.md",
+    "start": 185,
+    "end": 192,
+    "code": "func withArchiverMiddleware<T: http.HttpTransport>(\n    _ transport: T,\n    delayMs: Int\n) -> http.Client<http.RetryingTransport<http.DefaultHeadersTransport<T>>> {\n    let withUa = http.DefaultHeadersTransport(inner: transport, defaults: http.Headers.userAgent(\"finch-web-archiver/0.1\"))\n    let retrying = http.RetryingTransport(inner: withUa, maxAttempts: 3, delayMs: delayMs)\n    return http.clientWithTransport(retrying)\n}",
+    "language": "finch"
+  },
+  "headers": {
+    "sha": "3969a00",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 224,
+    "end": 236,
+    "code": "if ok && (html || css || tocJs) {\n    match http.Url.parse(item.url) {\n        case let .ok(baseUrl) => {\n            var toQueue: [FrontierItem] = []\n            if html {\n                let links = extractLinks(bodyText, base: baseUrl)\n                for link in links {\n                    match http.Url.parse(link.resolved) {\n                        case let .ok(candidateUrl) => {\n                            if !isSameOrigin(seedUrl, candidateUrl) {\n                                continue\n                            }\n                            if link.isAsset {",
+    "language": "finch"
+  },
+  "append": {
+    "sha": "2b1eeb5",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 227,
+    "end": 234,
+    "code": "if isHtml {\n    for link in extractLinks(bodyText, base: baseUrl, rx: ctx.rx) {\n        if link.isAsset {\n            toQueue = appendSameOrigin([link], seedUrl: ctx.seedUrl, depth: nextDepth, isAsset: true, webRoot: nil, into: toQueue)\n        } else if item.depth < ctx.maxDepth {\n            toQueue = appendSameOrigin([link], seedUrl: ctx.seedUrl, depth: nextDepth, isAsset: false, webRoot: .some(ctx.webRoot), into: toQueue)\n        }\n    }",
+    "language": "finch"
+  },
+  "persist": {
+    "sha": "3969a00",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 657,
+    "end": 666,
+    "code": "var fi = 0\nwhile fi < fetched.count {\n    let item = fetched[fi]\n    let entry = item.entry\n    if entry.ok && !entry.localPath.isEmpty {\n        let fullPath = joinPath(config.outDir, entry.localPath)\n        let parent = parentDir(fullPath)\n        if !parent.isEmpty {\n            match self.filesystem.createDirAll(parent) {\n                case .ok(_) => {}",
+    "language": "finch"
+  },
+  "concurrent": {
+    "sha": "2b1eeb5",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 562,
+    "end": 576,
+    "code": "let _: Void = withScope { persistScope in\n    for item in fetched {\n        persistScope.spawn {\n            match writeSingleResource(filesystem: filesystem, item: item, outDir: outDir, gzip: gzip, urlToLocal: urlToLocal, rx: rx) {\n                case let .ok(pf) => {\n                    let _ = written.update { list in list.appending(pf) }\n                }\n                case let .err(msg) => {\n                    let _ = firstErr.update { prev in if prev == nil { .some(msg) } else { prev } }\n                }\n            }\n        }\n    }\n    return ()\n}",
+    "language": "finch"
+  },
+  "waking": {
+    "sha": "ee16666",
+    "file": "crates/finch-rt/src/sched/worker.rs",
+    "start": 467,
+    "end": 480,
+    "code": "for w in &snapshot {\n    if Some(w.index) == skip_worker {\n        continue;\n    }\n    if matches!(\n        w.control.lock().unwrap_or_else(|e| e.into_inner()).state,\n        WorkerState::Idle\n    ) {\n        idle_or_waking_count += 1;\n        if w.try_wake_unnotified() {\n            return;\n        }\n    }\n}",
+    "language": "rust"
+  },
+  "blocked": {
+    "sha": "06532e3",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 632,
+    "end": 633,
+    "code": "let crawl = runStreamingCrawl(client: client, logger: logger, tracer: tracer, plan: plan)?\nreturn persistArchive(filesystem: filesystem, store: store, plan: plan, crawl: crawl, logger: logger)",
+    "language": "finch"
+  },
+  "write": {
+    "sha": "0ddf768",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 499,
+    "end": 516,
+    "code": "case let .ok(prepared) => {\n    // Stage 3 — Storage: create parent dir and write payload (+ optional .gz) immediately.\n    var diskMs = 0\n    var savedOk = true\n    var wroteGzip = prepared.gzBytes != nil\n    match writePayloadToDisk(\n        filesystem: ctx.filesystem, seenDirs: ctx.seenDirs, outDir: ctx.outDir,\n        localPath: localPath, payloadBytes: prepared.payloadBytes, gzBytes: prepared.gzBytes\n    ) {\n        case let .ok(ms) => { diskMs = ms }\n        case let .err(msg) => {\n            savedOk = false\n            wroteGzip = false\n            let _ = firstErr.update { prev in if prev == nil { .some(msg) } else { prev } }\n        }\n    }\n\n    let totalMs = elapsedSince(startMs)",
+    "language": "finch"
+  },
+  "timed": {
+    "sha": "0ddf768",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 520,
+    "end": 528,
+    "code": "let lvl: log.Level = if savedOk { .info } else { .warn }\nctx.logger.log(lvl, \"saved \\(localPath)\", attrs: [\n    log.Attr.int(\"status\", resp.status),\n    log.Attr.str(\"proto\", proto),\n    log.Attr.str(\"bytes\", formatBytes(prepared.payloadBytes.count)),\n    log.Attr.str(\"net\", \"\\(netMs)ms\"),\n    log.Attr.str(\"cpu\", \"\\(prepared.cpuMs)ms\"),\n    log.Attr.str(\"disk\", \"\\(diskMs)ms\"),\n])",
+    "language": "finch"
+  },
+  "arc": {
+    "sha": "669f087",
+    "file": "crates/finch-mir/src/passes/arc_elaborate.rs",
+    "start": 746,
+    "end": 758,
+    "code": "// `ok` edge: release borrowed `Move` args first (in case `dest` aliased one),\n// then perform strict replacement of `dest`, then set `drop_flag = true`.\nlet ok_entry = func.add_block();\nlet mut cur_bb = ok_entry;\ncur_bb = emit_borrowed_move_decs(\n    module,\n    func,\n    cur_bb,\n    &action.borrowed_move_decs,\n    &drop_flags,\n    span,\n    &mut stats,\n);",
+    "language": "rust"
+  },
+  "nested": {
+    "sha": "0ddf768",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 637,
+    "end": 649,
+    "code": "for item in batch {\n    let _ = inFlight.add(1)\n    match maybeSem {\n        case let .some(sem) => {\n            workerScope.spawn {\n                let _: Void = scoped {\n                    let res = sem.withPermit {\n                        runTrackedArchive(ctx: ctx, item: item, firstErr: firstErr, activeFetches: activeFetches, peakInFlight: peakInFlight)\n                    }\n                    let _ = collected.update { list in list.appending(res) }\n                    return ()\n                } onExit: { let _ = inFlight.add(-1) }\n            }",
+    "language": "finch"
+  },
+  "stages": {
+    "sha": "0ddf768",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 394,
+    "end": 400,
+    "code": "let digest = hash.sha256Hex(payloadBytes)\nlet gzBytes: [UInt8]? = if ctx.gzip {\n    .some(compress.gzip(payloadBytes).mapError { e in \"gzip failed for '\\(kind.localPath)': \\(e)\" }?)\n} else {\n    nil\n}\nreturn .ok(PreparedPayload(payloadBytes: payloadBytes, gzBytes: gzBytes, digest: digest, cpuMs: elapsedSince(cpuStart)))",
+    "language": "finch"
+  },
+  "overlap": {
+    "sha": "e7e2c89",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 415,
+    "end": 417,
+    "code": "par let digest = hash.sha256Hex(payloadBytes)\npar let gzBytes = compressPayload(payloadBytes, localPath: kind.localPath, enabled: ctx.gzip)?\nreturn .ok(PreparedPayload(payloadBytes: payloadBytes, gzBytes: gzBytes, digest: digest, cpuMs: elapsedSince(cpuStart)))",
+    "language": "finch"
+  },
+  "writes": {
+    "sha": "e7e2c89",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 446,
+    "end": 453,
+    "code": "let diskStart = nowEpochMillis()\nlet fullPath = joinPath(outDir, localPath)\nensureParentDir(filesystem: filesystem, seenDirs: seenDirs, fullPath: fullPath)?\npar let rawOk = writeRawFile(filesystem, fullPath: fullPath, bytes: payloadBytes)?\npar let gzOk = writeGzipSidecar(filesystem, fullPath: fullPath, gzBytes: gzBytes)?\nlet _ = rawOk\nlet _ = gzOk\nreturn .ok(elapsedSince(diskStart))",
+    "language": "finch"
+  },
+  "split": {
+    "sha": "e7e2c89",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 622,
+    "end": 631,
+    "code": "if wave.count == 1 {\n    let item = runTrackedArchive(ctx: self, item: wave[0])?\n    return .ok([item])\n}\nlet mid = wave.count / 2\nlet leftSlice = wave.slice(0..<mid)\nlet rightSlice = wave.slice(mid..<wave.count)\npar let left = self.archiveWave(leftSlice)?\npar let right = self.archiveWave(rightSlice)?\nreturn .ok(left.appending(contentsOf: right))",
+    "language": "finch"
+  },
+  "worklist": {
+    "sha": "fb15899",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 738,
+    "end": 752,
+    "code": "return tasks.withPool(limit: concurrency) {\n    let fetched = streams.worklist(\n        seeds: [seedItem],\n        dedupBy: { item in urlDedupKey(item.url) }\n    ) { item, feeder in\n        fetchStage(ctx: ctx, item: item, feeder: feeder)\n    }\n    let prepared = fetched.parMap { stage in\n        prepareStage(ctx: ctx, stage: stage)\n    }\n    let written = prepared.parMap { stageRes in\n        writeStage(ctx: ctx, stageRes: stageRes)\n    }\n    return consumeBatches(written, store: store)\n}",
+    "language": "finch"
+  },
+  "manifest": {
+    "sha": "fb15899",
+    "file": "examples/web_archiver/src/manifest.finch",
+    "start": 25,
+    "end": 30,
+    "code": "pub func encodeManifestJson(_ manifest: ArchiveManifest) -> Result<String, JsonError> {\n    var encodedEntries: [String] = []\n    for entry in manifest.entries {\n        let itemJson = json.encode(entry)?\n        encodedEntries = encodedEntries.appending(itemJson)\n    }",
+    "language": "finch"
+  },
+  "manifest-type": {
+    "sha": "0d32e22",
+    "file": "examples/web_archiver/src/manifest.finch",
+    "start": 23,
+    "end": 32,
+    "code": "pub struct ArchiveManifest: Equatable, Debug, Encode, Decode {\n    pub let seedUrl: String\n    pub let createdAt: String\n    pub let totalEntries: Int\n    pub let pagesSaved: Int\n    pub let assetsSaved: Int\n    pub let uniqueDigests: Int\n    pub let totalBytes: Int\n    pub let entries: [ArchivedEntry]\n}",
+    "language": "finch"
+  },
+  "encode": {
+    "sha": "0d32e22",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 470,
+    "end": 477,
+    "code": "let manifest = ArchiveManifest(\n    seedUrl: seedUrl, createdAt: datetime.Instant.now().toRfc3339(),\n    totalEntries: entries.count, pagesSaved: pagesSaved, assetsSaved: assetsSaved,\n    uniqueDigests: seenDigests.count, totalBytes: totalBytes, entries: entries\n)\nlet jsonText = json.encode(manifest).mapError { e in \"failed to encode manifest.json: \\(e)\" }?\nlet jsonPath = joinPath(options.config.outDir, \"manifest.json\")\nfilesystem.atomicWriteString(jsonPath, jsonText).mapError { e in \"failed to write manifest.json: \\(e)\" }?",
+    "language": "finch"
+  },
+  "pipeline": {
+    "sha": "0d32e22",
+    "file": "examples/web_archiver/src/crawler.finch",
+    "start": 534,
+    "end": 546,
+    "code": "let outcome: Result<([ArchivedEntry], Int), String> = tasks.withPool(limit: config.concurrency) {\n    let pipeline = streams.worklist(\n        seeds: [seedItem],\n        dedupBy: { item in urlDedupKey(item.url) }\n    ) { item, feeder in\n        ctx.fetchStage(item, feeder: feeder)\n    }\n        .tryParMap { page in ctx.prepareStage(page) }\n        .tryParMap { page in writeStage(ctx, stage: page) }\n\n    var all: [ArchivedEntry] = []\n    var insertedRows = 0\n    for batch in pipeline.batched(size: 50, flushAfterMs: 100) {",
+    "language": "finch"
+  },
+  "cli": {
+    "sha": "0d32e22",
+    "file": "examples/web_archiver/src/cli.finch",
+    "start": 42,
+    "end": 48,
+    "code": "pub func cliApp() -> cli.Command {\n    let d = defaultConfig()\n    return cli.Command.new(\"web_archiver\")\n        .about(\"Concurrent Website Archiver CLI (Finch)\")\n        .arg(cli.Arg.optional(\"seed_url\", default: d.seedUrl, help: \"Starting http:// or https:// URL (default: \\(d.seedUrl))\"))\n        .option(cli.Opt.string(\"out\", default: d.outDir, valueName: \"dir\", help: \"Output directory (default: fresh folder in system temp dir)\"))\n        .option(cli.Opt.int(\"max-pages\", default: d.maxPages, nonNegative: true, valueName: \"n\", help: \"Maximum in-scope HTML pages; 0 = unlimited (default: \\(d.maxPages))\"))",
+    "language": "finch"
+  },
+  "join": {
+    "sha": "0d32e22",
+    "file": "examples/web_archiver/src/logger.finch",
+    "start": 64,
+    "end": 70,
+    "code": "if !record.attrs.isEmpty {\n    let attrs = fmt.joinMapped(record.attrs, separator: \" \") { attr in\n        term.dim(\"\\(attr.key)=\", enabled: useColor) + formatAttrValue(attr.value)\n    }\n    parts = parts.appending(attrs)\n}\nreturn parts.join(\" \")",
+    "language": "finch"
+  },
+  "shared-trip": {
+    "sha": "1a4f209",
+    "file": "guide/src/isolation-and-sending.md",
+    "start": 24,
+    "end": 28,
+    "code": "func quote(for trip: Trip) -> Result<Int, CostError> {\n    par let air = flight(trip)?\n    par let room = hotel(trip)?\n    return .ok(air + room)\n}",
+    "language": "finch"
+  }
+}

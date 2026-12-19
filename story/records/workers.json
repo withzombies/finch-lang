@@ -1,0 +1,394 @@
+[
+  {
+    "elapsed": 33858,
+    "name": "architect"
+  },
+  {
+    "elapsed": 33858,
+    "name": "verifier-0"
+  },
+  {
+    "elapsed": 33858,
+    "name": "monitor"
+  },
+  {
+    "elapsed": 34810,
+    "name": "syntax"
+  },
+  {
+    "elapsed": 34811,
+    "name": "mir-core"
+  },
+  {
+    "elapsed": 34811,
+    "name": "bindgen"
+  },
+  {
+    "elapsed": 34811,
+    "name": "rt-memory"
+  },
+  {
+    "elapsed": 34811,
+    "name": "rt-sched"
+  },
+  {
+    "elapsed": 34811,
+    "name": "rt-sync"
+  },
+  {
+    "elapsed": 34811,
+    "name": "verifier-fe"
+  },
+  {
+    "elapsed": 34811,
+    "name": "verifier-rt"
+  },
+  {
+    "elapsed": 36259,
+    "name": "sema"
+  },
+  {
+    "elapsed": 36260,
+    "name": "codegen"
+  },
+  {
+    "elapsed": 38947,
+    "name": "mir-lower"
+  },
+  {
+    "elapsed": 38947,
+    "name": "sema-stdlib"
+  },
+  {
+    "elapsed": 38947,
+    "name": "driver-cli"
+  },
+  {
+    "elapsed": 43631,
+    "name": "examples-core"
+  },
+  {
+    "elapsed": 43631,
+    "name": "examples-io-ffi"
+  },
+  {
+    "elapsed": 43632,
+    "name": "reject-suite"
+  },
+  {
+    "elapsed": 65224,
+    "name": "vim-syntax"
+  },
+  {
+    "elapsed": 65224,
+    "name": "verifier-vim"
+  },
+  {
+    "elapsed": 65688,
+    "name": "book-lang-stdlib"
+  },
+  {
+    "elapsed": 65688,
+    "name": "book-compiler-decisions"
+  },
+  {
+    "elapsed": 65688,
+    "name": "book-integrator"
+  },
+  {
+    "elapsed": 65866,
+    "name": "jetbrains-syntax"
+  },
+  {
+    "elapsed": 66300,
+    "name": "nopanic-rt"
+  },
+  {
+    "elapsed": 66300,
+    "name": "nopanic-be"
+  },
+  {
+    "elapsed": 66300,
+    "name": "net-examples"
+  },
+  {
+    "elapsed": 66300,
+    "name": "verifier-nopanic"
+  },
+  {
+    "elapsed": 66318,
+    "name": "nopanic-fe"
+  },
+  {
+    "elapsed": 66582,
+    "name": "jetbrains-icons"
+  },
+  {
+    "elapsed": 66797,
+    "name": "finch-lsp"
+  },
+  {
+    "elapsed": 67572,
+    "name": "finch-fmt"
+  },
+  {
+    "elapsed": 67572,
+    "name": "finch-pkg"
+  },
+  {
+    "elapsed": 67861,
+    "name": "stdlib-expand"
+  },
+  {
+    "elapsed": 67861,
+    "name": "stdlib-book"
+  },
+  {
+    "elapsed": 67861,
+    "name": "rt-miri"
+  },
+  {
+    "elapsed": 68012,
+    "name": "user-book"
+  },
+  {
+    "elapsed": 70120,
+    "name": "book-merger"
+  },
+  {
+    "elapsed": 70120,
+    "name": "book-verifier"
+  },
+  {
+    "elapsed": 70564,
+    "name": "stdlib-unify-sema"
+  },
+  {
+    "elapsed": 70564,
+    "name": "book-unify-prose"
+  },
+  {
+    "elapsed": 70564,
+    "name": "unify-integrator"
+  },
+  {
+    "elapsed": 70747,
+    "name": "miri-kani-rt"
+  },
+  {
+    "elapsed": 70747,
+    "name": "miri-kani-compiler"
+  },
+  {
+    "elapsed": 70876,
+    "name": "kani-rt-sched-sync"
+  },
+  {
+    "elapsed": 71133,
+    "name": "mdbook-github-syntax"
+  },
+  {
+    "elapsed": 71273,
+    "name": "book-refs-disjoint"
+  },
+  {
+    "elapsed": 71706,
+    "name": "vscode-editor"
+  },
+  {
+    "elapsed": 71877,
+    "name": "kani-mega-rt"
+  },
+  {
+    "elapsed": 71877,
+    "name": "kani-mega-frontend"
+  },
+  {
+    "elapsed": 76446,
+    "name": "lsp-fixer"
+  },
+  {
+    "elapsed": 76446,
+    "name": "lsp-test-suite"
+  },
+  {
+    "elapsed": 76446,
+    "name": "lsp-integrator"
+  },
+  {
+    "elapsed": 76994,
+    "name": "mdbook-doctest-gate"
+  },
+  {
+    "elapsed": 78742,
+    "name": "w1-pure-iter-bignum"
+  },
+  {
+    "elapsed": 78743,
+    "name": "w1-pure-toml-asn1"
+  },
+  {
+    "elapsed": 78743,
+    "name": "w1-pure-log-trace"
+  },
+  {
+    "elapsed": 78743,
+    "name": "w1-integrator"
+  },
+  {
+    "elapsed": 78835,
+    "name": "w1-sema-json"
+  },
+  {
+    "elapsed": 78835,
+    "name": "w1-rt-crypto-regex"
+  },
+  {
+    "elapsed": 78836,
+    "name": "w1-rt-fs-sql-http"
+  },
+  {
+    "elapsed": 78836,
+    "name": "w1-pure-enc-bytes"
+  },
+  {
+    "elapsed": 78955,
+    "name": "gh-pages-book"
+  },
+  {
+    "elapsed": 82940,
+    "name": "w2-rt-tls-bignum"
+  },
+  {
+    "elapsed": 82940,
+    "name": "w2-datetime"
+  },
+  {
+    "elapsed": 82940,
+    "name": "w2-fs-watch"
+  },
+  {
+    "elapsed": 82940,
+    "name": "w2-crypto-hash-re"
+  },
+  {
+    "elapsed": 82941,
+    "name": "w2-tls-and-http"
+  },
+  {
+    "elapsed": 82941,
+    "name": "w2-sql-and-redis"
+  },
+  {
+    "elapsed": 82941,
+    "name": "w2-integrator"
+  },
+  {
+    "elapsed": 83479,
+    "name": "redis-author"
+  },
+  {
+    "elapsed": 83930,
+    "name": "h2h3-codec"
+  },
+  {
+    "elapsed": 86690,
+    "name": "w2-live-examples"
+  },
+  {
+    "elapsed": 87798,
+    "name": "linux-uring-core"
+  },
+  {
+    "elapsed": 87798,
+    "name": "linux-io-docker"
+  },
+  {
+    "elapsed": 88170,
+    "name": "verify-doc-auditor"
+  },
+  {
+    "elapsed": 90567,
+    "name": "archiver-whole-site"
+  },
+  {
+    "elapsed": 91130,
+    "name": "stdlib-ergonomics"
+  },
+  {
+    "elapsed": 91952,
+    "name": "sched-multicore-fix"
+  },
+  {
+    "elapsed": 92059,
+    "name": "finch-lint"
+  },
+  {
+    "elapsed": 93875,
+    "name": "perf-utf8-curl-archiver"
+  },
+  {
+    "elapsed": 96345,
+    "name": "archiver-flat-clean"
+  },
+  {
+    "elapsed": 100458,
+    "name": "tbb-rt-engine"
+  },
+  {
+    "elapsed": 100458,
+    "name": "tbb-compiler-fe"
+  },
+  {
+    "elapsed": 100459,
+    "name": "tbb-stdlib-sync-tasks"
+  },
+  {
+    "elapsed": 101691,
+    "name": "tbb-verifier"
+  },
+  {
+    "elapsed": 105209,
+    "name": "tbb-mir-codegen"
+  },
+  {
+    "elapsed": 106528,
+    "name": "tbb-web-archiver"
+  },
+  {
+    "elapsed": 106528,
+    "name": "tbb-guide-docs"
+  },
+  {
+    "elapsed": 114306,
+    "name": "ergo-compiler"
+  },
+  {
+    "elapsed": 114323,
+    "name": "ergo-fmt-lint"
+  },
+  {
+    "elapsed": 114361,
+    "name": "ergo-stdlib-batteries"
+  },
+  {
+    "elapsed": 115386,
+    "name": "ergo-archiver-polish"
+  },
+  {
+    "elapsed": 115400,
+    "name": "ergo-guide-polish"
+  },
+  {
+    "elapsed": 116352,
+    "name": "premiere-web-archiver"
+  },
+  {
+    "elapsed": 116367,
+    "name": "modernize-all-examples"
+  },
+  {
+    "elapsed": 116380,
+    "name": "modernize-book-showcase"
+  }
+]
