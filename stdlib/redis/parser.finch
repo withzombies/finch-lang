@@ -11,10 +11,11 @@ pub enum RespParse: Equatable, Debug {
     case invalid(String)
 }
 
-/// Parses one RESP2/RESP3 value starting at `start`. Never consumes a partial value:
-/// callers append more bytes and retry on `.incomplete`. Uses an explicit stack so
-/// deeply nested frames never overflow the task stack.
+/// Parse one RESP2/RESP3 value at the byte offset `start`. A negative offset is
+/// invalid. If the buffer ends before the value is complete, append more bytes
+/// and retry at the same offset. Nested frames use an explicit stack.
 pub func parseResp(_ buf: [UInt8], from start: Int) -> RespParse {
+    if start < 0 { return .invalid("negative RESP offset") }
     var stack: [AggregateFrame] = []
     var pos = start
     while true {

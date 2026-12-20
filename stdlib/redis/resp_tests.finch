@@ -104,6 +104,20 @@ func testRespEncodeCommandAndResp2Resp3Serialization() {
 }
 
 @Test
+func testRespParserOffsets() {
+    let wire = "+OK\r\n:4\r\n".utf8.toArray()
+    for offset in [Int.min, -1] {
+        guard case .invalid(_) = parseResp(wire, from: offset) else {
+            #expect(false)
+            return
+        }
+    }
+    #expect(parseResp(wire, from: 5) == .complete(.integer(4), wire.count))
+    #expect(parseResp(wire, from: wire.count) == .incomplete)
+    #expect(parseResp(wire, from: Int.max) == .incomplete)
+}
+
+@Test
 func testRespParserAllResp2AndResp3Types() {
     let frames = "+PONG\r\n" +
         "-ERR bad key\r\n" +
