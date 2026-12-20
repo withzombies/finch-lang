@@ -327,15 +327,25 @@ impl MySqlConn {
         }
 
         var rows: [sql.SqlRow] = []
+        var rowError: sql.SqlError? = nil
         while true {
             let packet = self.readResultPacket()?
             if isEofPacket(packet) { break }
-            let values = match format {
-                case .text => decodeTextRow(packet, cols: definitions)?
-                case .binary => decodeBinaryRow(packet, cols: definitions)?
+            // A malformed row still has a valid packet boundary. Consume the
+            // rest of this result before the caller sends another command.
+            if rowError.isSome { continue }
+            let decoded = match format {
+                case .text => decodeTextRow(packet, cols: definitions)
+                case .binary => decodeBinaryRow(packet, cols: definitions)
             }
-            rows = rows.appending(sql.SqlRow(columns: names, values: values))
+            match decoded {
+                case let .ok(values) => {
+                    rows = rows.appending(sql.SqlRow(columns: names, values: values))
+                }
+                case let .err(error) => { rowError = .some(error) }
+            }
         }
+        if let error = rowError { return .err(error) }
         return .ok(sql.QueryResult(columns: columns, rows: rows, rowsAffected: 0, lastInsertId: nil))
     }
 
