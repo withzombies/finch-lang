@@ -358,6 +358,9 @@ func spanFluentBuilderAndNegation() {
     let neg = s.negated()
     #expect(neg.days == -2 && neg.hours == -3 && neg.minutes == -4 && neg.seconds == -5 && neg.nanoseconds == -6)
     #expect(Span.weeks(2).days == 14)
+    let adjusted = s.withYears(1).withMonths(2).withDays(-3)
+    #expect(adjusted == Span(years: 1, months: 2, days: -3, hours: 3, minutes: 4, seconds: 5, nanoseconds: 6))
+    #expect(s.years == 0 && s.months == 0 && s.days == 2)
 }
 
 @Test

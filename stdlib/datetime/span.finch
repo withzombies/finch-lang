@@ -34,138 +34,82 @@ pub struct Span: Equatable, Debug {
 impl Span {
     /// Returns a zero span with all components equal to `0`.
     pub static func zero() -> Span {
-        Span(years: 0, months: 0, days: 0, hours: 0, minutes: 0, seconds: 0, nanoseconds: 0)
+        Span()
     }
 
     /// Creates a span of `n` calendar years.
     pub static func years(_ n: Int) -> Span {
-        Span(years: n, months: 0, days: 0, hours: 0, minutes: 0, seconds: 0, nanoseconds: 0)
+        Span(years: n)
     }
 
     /// Creates a span of `n` calendar months.
     pub static func months(_ n: Int) -> Span {
-        Span(years: 0, months: n, days: 0, hours: 0, minutes: 0, seconds: 0, nanoseconds: 0)
+        Span(months: n)
     }
 
     /// Creates a span of `n` calendar weeks (`n * 7` days).
     pub static func weeks(_ n: Int) -> Span {
-        Span(years: 0, months: 0, days: n * 7, hours: 0, minutes: 0, seconds: 0, nanoseconds: 0)
+        Span(days: n * 7)
     }
 
     /// Creates a span of `n` calendar days.
     pub static func days(_ n: Int) -> Span {
-        Span(years: 0, months: 0, days: n, hours: 0, minutes: 0, seconds: 0, nanoseconds: 0)
+        Span(days: n)
     }
 
     /// Creates a span of `n` clock hours.
     pub static func hours(_ n: Int) -> Span {
-        Span(years: 0, months: 0, days: 0, hours: n, minutes: 0, seconds: 0, nanoseconds: 0)
+        Span(hours: n)
     }
 
     /// Creates a span of `n` clock minutes.
     pub static func minutes(_ n: Int) -> Span {
-        Span(years: 0, months: 0, days: 0, hours: 0, minutes: n, seconds: 0, nanoseconds: 0)
+        Span(minutes: n)
     }
 
     /// Creates a span of `n` clock seconds.
     pub static func seconds(_ n: Int) -> Span {
-        Span(years: 0, months: 0, days: 0, hours: 0, minutes: 0, seconds: n, nanoseconds: 0)
+        Span(seconds: n)
     }
 
     /// Creates a span of `n` clock nanoseconds.
     pub static func nanoseconds(_ n: Int) -> Span {
-        Span(years: 0, months: 0, days: 0, hours: 0, minutes: 0, seconds: 0, nanoseconds: n)
+        Span(nanoseconds: n)
     }
 
     /// Returns a copy of this span with `years` set to `n`.
     pub func withYears(_ n: Int) -> Span {
-        Span(
-            years: n,
-            months: self.months,
-            days: self.days,
-            hours: self.hours,
-            minutes: self.minutes,
-            seconds: self.seconds,
-            nanoseconds: self.nanoseconds
-        )
+        self.copy(years: n)
     }
 
     /// Returns a copy of this span with `months` set to `n`.
     pub func withMonths(_ n: Int) -> Span {
-        Span(
-            years: self.years,
-            months: n,
-            days: self.days,
-            hours: self.hours,
-            minutes: self.minutes,
-            seconds: self.seconds,
-            nanoseconds: self.nanoseconds
-        )
+        self.copy(months: n)
     }
 
     /// Returns a copy of this span with `days` set to `n`.
     pub func withDays(_ n: Int) -> Span {
-        Span(
-            years: self.years,
-            months: self.months,
-            days: n,
-            hours: self.hours,
-            minutes: self.minutes,
-            seconds: self.seconds,
-            nanoseconds: self.nanoseconds
-        )
+        self.copy(days: n)
     }
 
     /// Returns a copy of this span with `hours` set to `n`.
     pub func withHours(_ n: Int) -> Span {
-        Span(
-            years: self.years,
-            months: self.months,
-            days: self.days,
-            hours: n,
-            minutes: self.minutes,
-            seconds: self.seconds,
-            nanoseconds: self.nanoseconds
-        )
+        self.copy(hours: n)
     }
 
     /// Returns a copy of this span with `minutes` set to `n`.
     pub func withMinutes(_ n: Int) -> Span {
-        Span(
-            years: self.years,
-            months: self.months,
-            days: self.days,
-            hours: self.hours,
-            minutes: n,
-            seconds: self.seconds,
-            nanoseconds: self.nanoseconds
-        )
+        self.copy(minutes: n)
     }
 
     /// Returns a copy of this span with `seconds` set to `n`.
     pub func withSeconds(_ n: Int) -> Span {
-        Span(
-            years: self.years,
-            months: self.months,
-            days: self.days,
-            hours: self.hours,
-            minutes: self.minutes,
-            seconds: n,
-            nanoseconds: self.nanoseconds
-        )
+        self.copy(seconds: n)
     }
 
     /// Returns a copy of this span with `nanoseconds` set to `n`.
     pub func withNanoseconds(_ n: Int) -> Span {
-        Span(
-            years: self.years,
-            months: self.months,
-            days: self.days,
-            hours: self.hours,
-            minutes: self.minutes,
-            seconds: self.seconds,
-            nanoseconds: n
-        )
+        self.copy(nanoseconds: n)
     }
 
     /// Combines two spans component-wise.
@@ -183,8 +127,7 @@ impl Span {
 
     /// Returns `true` when every component of this span is `0`.
     pub func isZero() -> Bool {
-        self.years == 0 && self.months == 0 && self.days == 0 &&
-            self.hours == 0 && self.minutes == 0 && self.seconds == 0 && self.nanoseconds == 0
+        self == Span.zero()
     }
 
     /// Returns a new `Span` with every component negated.
