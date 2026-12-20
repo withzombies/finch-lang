@@ -1,0 +1,145 @@
+// Check the public builder against compiled patterns and capture results.
+
+func mustBuild(_ parts: [RegexPart]) -> Regex {
+    guard case let .ok(re) = Regex.build(parts) else {
+        precondition(false)
+        return mustCompile("")
+    }
+    return re
+}
+
+@Test
+func choicesMatchWholeLiteralsInOrder() {
+    let bird = mustBuild([.start, .oneOf(["bird", "birdhouse", "c++", "a.b"]), .end])
+    #expect(bird.isMatch("birdhouse"))
+    #expect(bird.isMatch("c++"))
+    #expect(bird.isMatch("a.b"))
+    #expect(!bird.isMatch("prebird"))
+    #expect(!bird.isMatch("aXb"))
+    #expect(!bird.isMatch("bird\n"))
+    let priority = mustBuild([.oneOf(["fin", "finch"])])
+    #expect(priority.findFirst("finch")?.text == .some("fin"))
+}
+
+@Test
+func literalTextAndCharacterClassesEscapeMetacharacters() {
+    let text = ".*+?[]\\|(){}^$#&-~"
+    let literal = mustBuild([.start, .text(text), .end])
+    #expect(literal.isMatch(text))
+    #expect(!literal.isMatch("anything"))
+    let punctuation = mustBuild([.start, .anyOf("a-z[]\\^&~🪶"), .end])
+    for c in ["a", "-", "z", "[", "]", "\\", "^", "&", "~", "🪶"] {
+        #expect(punctuation.isMatch(c))
+    }
+    #expect(!punctuation.isMatch("m"))
+    #expect(!punctuation.isMatch("aa"))
+    let excluded = mustBuild([.start, .oneOrMore([.noneOf("]-^")]), .end])
+    #expect(excluded.isMatch("🪶abc"))
+    #expect(!excluded.isMatch("a-b"))
+}
+
+@Test
+func repetitionsApplyToASequenceAndHonorBothBounds() {
+    let many = mustBuild([.start, .manyOf([.text("a"), .text("b")]), .end])
+    #expect(many.isMatch(""))
+    #expect(many.isMatch("abab"))
+    #expect(!many.isMatch("abb"))
+    let count = mustBuild([.start, .between(1, 2, [.text("ha")]), .exactly(2, [.asciiDigit]), .end])
+    #expect(count.isMatch("ha12"))
+    #expect(count.isMatch("haha00"))
+    #expect(!count.isMatch("12"))
+    #expect(!count.isMatch("hahaha00"))
+    #expect(!count.isMatch("ha1"))
+    #expect(mustBuild([.start, .exactly(0, [.letter]), .end]).isMatch(""))
+}
+
+@Test
+func onlyExplicitCapturesAffectGroupNumbers() {
+    let tag = mustBuild([
+        .start, .oneOf(["v", "V"]),
+        .capture("major", [.oneOrMore([.asciiDigit])]),
+        .text("."), .group([.oneOrMore([.asciiDigit])]),
+        .optional([.text("-"), .capture("kind", [.oneOf(["dev", "rc"])])]),
+        .end,
+    ])
+    #expect(tag.groupCount() == 4)
+    #expect(tag.groupNames() == [nil, .some("major"), nil, .some("kind")])
+    #expect(tag.captures("v12.3-rc")?.namedText("major") == .some("12"))
+    #expect(tag.captures("v12.3-rc")?.textAt(2) == .some("3"))
+    #expect(tag.captures("v12.3-rc")?.namedText("kind") == .some("rc"))
+    #expect(tag.isMatch("V1.0"))
+    #expect(tag.captures("V1.0")?.namedText("kind") == nil)
+    #expect(!tag.isMatch("V1.0-"))
+    #expect(tag.replaceFirst("v12.3-rc", with: "$2/$major") == "3/12")
+    #expect(matchesPattern("v12.3-rc", using: tag))
+    #expect(mustCompile(tag.pattern()).findAll("V1.0") == tag.findAll("V1.0"))
+}
+
+@Test
+func patternAlternativesAndRawSyntaxStayWithinTheirGroups() {
+    let prefix: [RegexPart] = [.text("#"), .oneOrMore([.asciiDigit])]
+    let name: [RegexPart] = [.text("@"), .oneOrMore([.letter])]
+    let token = mustBuild([.start, .choice([prefix, name]), .text("!"), .end])
+    #expect(token.isMatch("#12!"))
+    #expect(token.isMatch("@é!"))
+    #expect(!token.isMatch("#12"))
+    #expect(!token.isMatch("x@a!"))
+    let mixed = mustBuild([.start, .raw("(?i)yes|no"), .text(".OK"), .end])
+    #expect(mixed.isMatch("Yes.OK"))
+    #expect(mixed.isMatch("NO.OK"))
+    #expect(!mixed.isMatch("no.ok"))
+    #expect(!mixed.isMatch("yes"))
+    let direct = mustCompile("\\A(?:ab|cd)\\z")
+    let built = mustBuild([.start, .raw("ab|cd"), .end])
+    #expect(direct.pattern() == built.pattern())
+}
+
+@Test
+func unicodeClassesAndCompileOptions() {
+    #expect(mustBuild([.digit]).isMatch("٣"))
+    #expect(!mustBuild([.asciiDigit]).isMatch("٣"))
+    #expect(mustBuild([.letter, .whitespace, .wordCharacter]).isMatch("Ł\t_"))
+    #expect(!mustBuild([.anyCharacter]).isMatch("\n"))
+    let options = RegexOptions(caseInsensitive: true, multiLine: true, dotMatchesNewline: true)
+    guard case let .ok(re) = Regex.buildWith(
+        [.start, .text("A"), .anyCharacter, .text("B"), .end], options: options
+    ) else {
+        #expect(false)
+        return
+    }
+    #expect(re.isMatch("a\nb"))
+    #expect(!re.isMatch("other\na\nb"))
+}
+
+@Test
+func builderRejectsInvalidBoundsEmptySetsAndBrokenFragments() {
+    #expect(Regex.build([.anyOf("")]).isErr)
+    #expect(Regex.build([.noneOf("")]).isErr)
+    #expect(Regex.build([.oneOf([])]).isErr)
+    #expect(Regex.build([.choice([])]).isErr)
+    #expect(Regex.build([.exactly(-1, [.letter])]).isErr)
+    #expect(Regex.build([.between(-1, 2, [.letter])]).isErr)
+    #expect(Regex.build([.between(3, 1, [.letter])]).isErr)
+    #expect(Regex.build([.capture("", [.letter])]).isErr)
+    #expect(Regex.build([.capture("a>.*)(?:", [.letter])]).isErr)
+    #expect(Regex.build([.capture("a", [.letter]), .capture("a", [.letter])]).isErr)
+    #expect(Regex.build([.raw("["), .raw("]")]).isErr)
+    #expect(Regex.build([.raw(")(")]).isErr)
+    #expect(Regex.build([]).isOk)
+}
+
+@Test
+func builderHandlesNestedGroupsInAChildTask() {
+    var part: RegexPart = .text("a")
+    for _ in 0..<40 {
+        part = .optional([part])
+    }
+    par let built = Regex.build([.start, part, .end])
+    guard case let .ok(re) = built else {
+        #expect(false)
+        return
+    }
+    #expect(re.isMatch("a"))
+    #expect(re.isMatch(""))
+    #expect(!re.isMatch("b"))
+}

@@ -73,13 +73,9 @@ impl Captures {
     /// Returns the matched capture group with the given `name`, or `nil` if absent or unmatched.
     pub func named(_ name: String) -> Capture? {
         for slot in self.groups {
-            if let cap = slot {
-                if let gname = cap.name {
-                    if gname == name {
-                        return .some(cap)
-                    }
-                }
-            }
+            guard let cap = slot else { continue }
+            guard cap.name == .some(name) else { continue }
+            return .some(cap)
         }
         return nil
     }

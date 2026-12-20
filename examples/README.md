@@ -30,6 +30,7 @@ examples start their own servers on loopback.
 | [collections_and_traits](collections_and_traits.finch) | Generic and dynamic dispatch, Unicode text, maps and sets. |
 | [lazy_ranges](lazy_ranges.finch) | Taking five squares pulls just five inputs from a million possible values. |
 | [stream_pipeline](stream_pipeline.finch) | Combine, merge, transform and stop streams early. |
+| [regex_builder](regex_builder.finch) | Read platform names from release archives with a pattern string and a builder. |
 | [json_and_tiny](json_and_tiny.finch) | Two encoders and a set of deliberately invalid inputs. Look for errors on unknown and duplicate keys. |
 | [scoped_copy](scoped_copy.finch) | A short limit leaves the previous file intact. An exact fit replaces it. |
 | [watch_changes](watch_changes.finch) | Listen for a change to a temporary file, then close the subscription. |

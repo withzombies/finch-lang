@@ -1,0 +1,190 @@
+// Match a filename without treating the dot as a wildcard. Build once
+// and reuse the result just like a regex compiled from a string.
+//
+// ```finch
+// import regex
+// func main() -> Result<Void, regex.RegexError> {
+//     let photo = regex.Regex.build([
+//         .start, .text("IMG_"), .capture("id", [.exactly(4, [.asciiDigit])]),
+//         .text("."), .oneOf(["jpg", "png"]), .end,
+//     ])?
+//     precondition(photo.captures("IMG_0042.jpg")?.namedText("id") == .some("0042"))
+//     precondition(!photo.isMatch("IMG_0042Xjpg"))
+//     return .ok(())
+// }
+// ```
+
+/// A piece of a pattern for `Regex.build`. Adjacent pieces match in order.
+/// Text and choices are literal. Only `raw` interprets regex syntax.
+pub enum RegexPart {
+    /// Start of input, even in multiline mode.
+    case start
+    /// End of input, even in multiline mode.
+    case end
+    /// Match this text literally, including punctuation.
+    case text(String)
+    /// Embed a complete regex fragment in its own noncapturing group.
+    case raw(String)
+    /// One Unicode decimal digit.
+    case digit
+    /// One digit from 0 through 9.
+    case asciiDigit
+    /// One Unicode letter.
+    case letter
+    /// One Unicode word character, including underscore.
+    case wordCharacter
+    /// One Unicode whitespace character.
+    case whitespace
+    /// One scalar. Newlines require the dotMatchesNewline option.
+    case anyCharacter
+    /// One Unicode scalar from a literal set. A dash is always a dash.
+    case anyOf(String)
+    /// One Unicode scalar outside a literal set.
+    case noneOf(String)
+    /// One of the literal strings, tried from left to right.
+    case oneOf([String])
+    /// One of several sequences of parts, tried from left to right.
+    case choice([[RegexPart]])
+    /// Match the entire sequence zero or more times.
+    case manyOf([RegexPart])
+    /// Match the entire sequence at least once.
+    case oneOrMore([RegexPart])
+    /// Match the entire sequence zero or one time.
+    case optional([RegexPart])
+    /// Match the sequence exactly the given number of times.
+    case exactly(Int, [RegexPart])
+    /// Match the sequence between the lower and upper counts, inclusive.
+    case between(Int, Int, [RegexPart])
+    /// Capture the sequence by number, starting at one.
+    case group([RegexPart])
+    /// Capture the sequence by name and by number.
+    case capture(String, [RegexPart])
+}
+
+impl Regex {
+    /// Compile a sequence of parts. Use `start` and `end` for a full match.
+    pub static func build(_ parts: [RegexPart]) -> Result<Regex, RegexError> {
+        Regex.buildWith(parts, options: RegexOptions.defaults())
+    }
+
+    /// Build a regex with the same options and errors as `compileWith`.
+    pub static func buildWith(
+        _ parts: [RegexPart],
+        options: RegexOptions
+    ) -> Result<Regex, RegexError> {
+        let writer = PatternWriter()
+        let source = writer.render(parts)?
+        return Regex.compileWith(source, options: options)
+    }
+}
+
+// Keep pending groups on a work list. A large pattern should not consume
+// one native stack frame per nested capture or repetition on a green thread.
+enum PatternStep {
+    case part(RegexPart)
+    case token(String)
+}
+
+class PatternWriter {
+    var pending: [PatternStep] = []
+    var output: [String] = []
+}
+
+impl PatternWriter {
+    func render(_ parts: [RegexPart]) -> Result<String, RegexError> {
+        self.push(parts)
+        while !self.pending.isEmpty {
+            let next = self.pending[self.pending.count - 1]
+            self.pending = self.pending.removingLast()
+            match next {
+                case let .token(s) => self.write(s)
+                case let .part(part) => self.expand(part)?
+            }
+        }
+        return .ok(self.output.join(""))
+    }
+
+    func write(_ text: String) {
+        self.output = self.output.appending(text)
+    }
+
+    func push(_ parts: [RegexPart]) {
+        for part in parts.reversed() {
+            self.pending = self.pending.appending(.part(part))
+        }
+    }
+
+    func wrap(_ parts: [RegexPart], open: String, close: String) {
+        self.write(open)
+        self.pending = self.pending.appending(.token(close))
+        self.push(parts)
+    }
+
+    func expand(_ part: RegexPart) -> Result<Void, RegexError> {
+        match part {
+            case .start => self.write("\\A")
+            case .end => self.write("\\z")
+            case let .text(s) => self.write(escape(s))
+            case let .raw(s) => {
+                // A fragment must balance its own groups. Local flags and
+                // alternatives cannot change the surrounding sequence.
+                let _ = Regex.compile(s)?
+                self.write("(?:" + s + ")")
+            }
+            case .digit => self.write("\\d")
+            case .asciiDigit => self.write("[0-9]")
+            case .letter => self.write("\\p{L}")
+            case .wordCharacter => self.write("\\w")
+            case .whitespace => self.write("\\s")
+            case .anyCharacter => self.write(".")
+            case let .anyOf(chars) => self.characterSet(chars, negated: false)?
+            case let .noneOf(chars) => self.characterSet(chars, negated: true)?
+            case let .oneOf(words) => {
+                if words.isEmpty { return .err(.invalidPattern("oneOf needs a literal choice")) }
+                let escaped = words.map { word in escape(word) }
+                self.write("(?:" + escaped.join("|") + ")")
+            }
+            case let .choice(branches) => {
+                if branches.isEmpty { return .err(.invalidPattern("choice needs an alternative")) }
+                self.write("(?:")
+                self.pending = self.pending.appending(.token(")"))
+                var first = true
+                for branch in branches.reversed() {
+                    if !first { self.pending = self.pending.appending(.token("|")) }
+                    self.push(branch)
+                    first = false
+                }
+            }
+            case let .manyOf(parts) => self.wrap(parts, open: "(?:", close: ")*")
+            case let .oneOrMore(parts) => self.wrap(parts, open: "(?:", close: ")+")
+            case let .optional(parts) => self.wrap(parts, open: "(?:", close: ")?")
+            case let .exactly(count, parts) => {
+                if count < 0 { return .err(.invalidPattern("exactly needs a nonnegative count")) }
+                self.wrap(parts, open: "(?:", close: "){\(count)}")
+            }
+            case let .between(low, high, parts) => {
+                if low < 0 || high < low {
+                    return .err(.invalidPattern("between needs 0 <= minimum <= maximum"))
+                }
+                self.wrap(parts, open: "(?:", close: "){\(low),\(high)}")
+            }
+            case let .group(parts) => self.wrap(parts, open: "(", close: ")")
+            case let .capture(name, parts) => {
+                // Block termination of the name here. The engine checks its
+                // identifier rules and uniqueness for the combined pattern.
+                if name.isEmpty || name.utf8.firstIndex(of: ">".utf8[0]) != nil {
+                    return .err(.invalidPattern("invalid capture name"))
+                }
+                self.wrap(parts, open: "(?P<" + name + ">", close: ")")
+            }
+        }
+        return .ok(())
+    }
+
+    func characterSet(_ chars: String, negated: Bool) -> Result<Void, RegexError> {
+        if chars.isEmpty { return .err(.invalidPattern("a character set cannot be empty")) }
+        let open = if negated { "[^" } else { "[" }
+        self.write(open + escape(chars) + "]")
+        return .ok(())
+    }
+}

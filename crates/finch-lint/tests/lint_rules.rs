@@ -476,6 +476,25 @@ func check(_ flag: Bool) -> Bool {
 
 #[test]
 fn l0007_repeated_compile_in_loop_positive_clean_and_suppressed() {
+    let variants = r#"
+import regex
+struct Regex {}
+impl Regex {
+    static func build() -> Int { 1 }
+}
+func scan(_ lines: [String]) {
+    let options = regex.RegexOptions.defaults()
+    for line in lines {
+        let _ = regex.Regex.build([.oneOf(["a", "b"])])
+        let _ = regex.Regex.compileWith("[ab]", options: options)
+        for word in lines {
+            let _ = regex.Regex.buildWith([.anyOf("ab")], options: options)
+            let _ = Regex.build()
+        }
+    }
+}
+"#;
+    assert_eq!(warning_codes(variants), vec!["L0007"; 3]);
     let bad = r#"
 import regex
 

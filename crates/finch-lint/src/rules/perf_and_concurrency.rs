@@ -1,16 +1,20 @@
 //! Performance and concurrency lints:
-//! - `L0007` (`repeated-compile-in-loop`): `Regex.compile(...)` inside `for`/`while`.
+//! - `L0007` (`repeated-compile-in-loop`): compiling or building a regex inside `for`/`while`.
 //! - `L0008` (`sequential-work-in-loop`): blocking/network/compression calls inside a
 //!   sequential `for`/`while` loop (outside `withScope`/`spawn`).
 //! - `L0009` (`manual-middleware-stack`): manual 3-layer nested
 //!   `RetryingTransport(inner: DefaultHeadersTransport(inner: NativeHttpTransport()...))`.
 
+use std::collections::BTreeMap;
+
+use finch_sema::visit::{self, Visitor};
+use finch_sema::{CallTarget, DefId, HirBlock, HirExpr, HirExprKind, ModuleId, Ty};
 use finch_syntax::ast::{
     self, Block, CallArg, Decl, DeclKind, Expr, ExprKind, IfCondition, ImplItem, Stmt, StmtKind,
 };
 
-use crate::LintCode;
 use crate::rules::{LintContext, unwrap_grouped};
+use crate::{CheckedModules, LintCode};
 
 const SEQUENTIAL_WORK_CALLS: [(&str, &str); 7] = [
     ("client", "get"),
@@ -22,18 +26,78 @@ const SEQUENTIAL_WORK_CALLS: [(&str, &str); 7] = [
     ("fs", "atomicWriteBytes"),
 ];
 
-/// Runs `L0007`, `L0008`, and `L0009` on a parsed AST source file.
+/// Resolve the actual constructors once. A similarly named static method
+/// on a user-defined type should never trigger this warning.
+pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
+    let Some(regex) = modules.get(&ModuleId::STD_REGEX) else {
+        return;
+    };
+    if !ctx.config.is_enabled(LintCode::L0007) {
+        return;
+    }
+    let Some(ty) = regex.structs.iter().find(|s| s.name == "Regex") else {
+        return;
+    };
+    let methods: BTreeMap<_, _> = regex
+        .callables()
+        .filter(|f| matches!(&f.owner_ty, Some(Ty::Struct { def, .. }) if *def == ty.def_id))
+        .filter(|f| {
+            matches!(
+                f.name.as_str(),
+                "compile" | "compileWith" | "build" | "buildWith"
+            )
+        })
+        .map(|f| (f.def_id, f.name.as_str()))
+        .collect();
+    ctx.for_each_body(modules, |_, body, ctx| {
+        visit::visit_block(
+            body,
+            &mut RegexLoops {
+                methods: &methods,
+                ctx,
+            },
+        );
+    });
+}
+
+struct RegexLoops<'a, 'b> {
+    methods: &'a BTreeMap<DefId, &'a str>,
+    ctx: &'a mut LintContext<'b>,
+}
+
+impl Visitor for RegexLoops<'_, '_> {
+    fn loop_body(&mut self, body: &HirBlock) -> bool {
+        visit::visit_block(body, &mut |expr: &HirExpr| {
+            if let HirExprKind::Call {
+                target: CallTarget::Direct { def_id, .. },
+                ..
+            } = &expr.kind
+                && let Some(name) = self.methods.get(def_id)
+            {
+                self.ctx.emit_warning(
+                    LintCode::L0007,
+                    expr.span,
+                    format!("`Regex.{name}` called inside a loop"),
+                    "the loop constructs a regular expression on each iteration",
+                    "when the pattern is unchanged, build it before the loop and reuse it",
+                );
+            }
+            true
+        });
+        false // The inner walk already visited all nested loops.
+    }
+}
+
+/// Runs `L0008` and `L0009` on a parsed AST source file.
 pub fn check_file(file: &ast::SourceFile, ctx: &mut LintContext<'_>) {
-    let check_l7 = !ctx.config.is_allowed(LintCode::L0007);
     let check_l8 = !ctx.config.is_allowed(LintCode::L0008);
     let check_l9 = !ctx.config.is_allowed(LintCode::L0009);
-    if (!check_l7 && !check_l8 && !check_l9) || !ctx.should_lint_file(file.file) {
+    if (!check_l8 && !check_l9) || !ctx.should_lint_file(file.file) {
         return;
     }
 
     let mut visitor = PerfVisitor {
         ctx,
-        check_l7,
         check_l8,
         check_l9,
         loop_depth: 0,
@@ -44,7 +108,6 @@ pub fn check_file(file: &ast::SourceFile, ctx: &mut LintContext<'_>) {
 
 struct PerfVisitor<'a, 'b> {
     ctx: &'a mut LintContext<'b>,
-    check_l7: bool,
     check_l8: bool,
     check_l9: bool,
     loop_depth: usize,
@@ -174,16 +237,6 @@ impl PerfVisitor<'_, '_> {
     fn visit_expr(&mut self, expr: &Expr) {
         match &expr.kind {
             ExprKind::Call { callee, args, .. } => {
-                if self.check_l7 && self.loop_depth > 0 && is_regex_compile(callee) {
-                    self.ctx.emit_warning(
-                        LintCode::L0007,
-                        expr.span,
-                        "`Regex.compile` called inside a loop",
-                        "recompiles the regular expression on every iteration",
-                        "hoist `Regex.compile(...)` outside the loop so the pattern is compiled once",
-                    );
-                }
-
                 if self.check_l8
                     && self.loop_depth > 0
                     && self.concurrent_depth == 0
@@ -297,22 +350,6 @@ impl PerfVisitor<'_, '_> {
             _ => {}
         }
     }
-}
-
-fn is_regex_compile(callee: &Expr) -> bool {
-    let ExprKind::FieldAccess { receiver, field } = &unwrap_grouped(callee).kind else {
-        return false;
-    };
-    if field.name != "compile" {
-        return false;
-    }
-    matches!(
-        &unwrap_grouped(receiver).kind,
-        ExprKind::Ident(id) if id.name == "Regex"
-    ) || matches!(
-        &unwrap_grouped(receiver).kind,
-        ExprKind::FieldAccess { field, .. } if field.name == "Regex"
-    )
 }
 
 fn match_sequential_work_call(callee: &Expr) -> Option<(&str, &str)> {

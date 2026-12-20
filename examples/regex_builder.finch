@@ -1,0 +1,36 @@
+// Read the platform from a Finch release archive. Run this file with
+// finchc run examples/regex_builder.finch
+import regex
+
+func archivePattern() -> Result<regex.Regex, regex.RegexError> {
+    // The dot in ".tar.gz" is literal. The two Linux alternatives share
+    // a prefix, while the macOS branch accepts one architecture.
+    let linux: [regex.RegexPart] = [.text("linux-"), .oneOf(["arm64", "x64"])]
+    let mac: [regex.RegexPart] = [.text("macos-arm64")]
+    return regex.Regex.build([
+        .start,
+        .text("finch-"),
+        .capture("target", [.choice([linux, mac])]),
+        .text(".tar.gz"),
+        .end,
+    ])
+}
+
+func main() -> Result<Void, regex.RegexError> {
+    let archive = archivePattern()?
+    // Both ways of writing a pattern produce an ordinary regex.Regex.
+    let compact = regex.Regex.compile("\\Afinch-(?P<target>linux-(?:arm64|x64)|macos-arm64)\\.tar\\.gz\\z")?
+    for file in [
+        "finch-macos-arm64.tar.gz",
+        "finch-linux-arm64.tar.gz",
+        "finch-linux-x64.tar.gz",
+        "finch-macos-x64.tar.gz",
+        "finch-linux-x64.tar.gz.sha256",
+    ] {
+        let target = archive.captures(file)?.namedText("target")
+        precondition(target == compact.captures(file)?.namedText("target"))
+        let label = target ?? "skip"
+        print("\(file) -> \(label)")
+    }
+    return .ok(())
+}

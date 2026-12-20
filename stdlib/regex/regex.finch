@@ -34,8 +34,8 @@ impl Regex {
     ) -> Result<Regex, RegexError> {
         let bits = options.toFlagBits()
         let wire = rt_regex_validate(pattern, bits)
-        let meta = parseValidateWire(wire)?
-        return .ok(Regex(pat: pattern, flagBits: bits, numGroups: meta.0, names: meta.1))
+        let (numGroups, names) = parseValidateWire(wire)?
+        return .ok(Regex(pat: pattern, flagBits: bits, numGroups: numGroups, names: names))
     }
 
     /// Returns the original source pattern string.

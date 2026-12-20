@@ -144,23 +144,85 @@ sinks. Discard staged files when any part of the operation fails.
 
 ## Linear-Time Regular Expressions (`import regex`)
 
-`regex` wraps Rust's finite-automaton `regex` crate (guaranteed linear-time matching, immune to ReDoS catastrophic backtracking) with `Regex`, `RegexOptions`, `Captures`, `Match`, `TextPattern`, and `regex.escape`:
+Use `regex.Regex.compile` for a pattern string or `regex.Regex.build` to
+compose named parts. Both return `Result<regex.Regex, regex.RegexError>`.
+The resulting `Regex` has the same search, capture, split and replacement
+operations. Build it once and reuse it.
+
+### Build a pattern from parts
+
+Suppose you want to accept `v12.5` and `v12.5-rc`. The prefix and the dot
+are literal text. Each number needs at least one ASCII digit. A suffix
+may be absent, but when present it must contain both a dash and a label.
 
 ```finch
 import regex
 
-func extractTag(_ text: String) -> Result<String?, regex.RegexError> {
-    let re = regex.Regex.compile("v([0-9]+\\.[0-9]+)")?
-    match re.captures(text) {
-        case let .some(caps) => {
-            if let g = caps.get(1) {
-                return .ok(.some(g.text))
-            }
-            return .ok(nil)
-        }
-        case .none => {
-            return .ok(nil)
-        }
-    }
+func main() -> Result<Void, regex.RegexError> {
+    let number: [regex.RegexPart] = [.oneOrMore([.asciiDigit])]
+    let tag = regex.Regex.build([
+        .start, .text("v"),
+        .capture("major", number),
+        .text("."),
+        .capture("minor", number),
+        .optional([.text("-"), .oneOf(["dev", "rc"])]),
+        .end,
+    ])?
+
+    precondition(tag.isMatch("v12.5"))
+    precondition(tag.captures("v12.5-rc")?.namedText("major") == .some("12"))
+    precondition(!tag.isMatch("v12X5"))
+    precondition(!tag.isMatch("v12.5-"))
+    return .ok(())
 }
 ```
+
+The surrounding brackets describe an ordered sequence. A repetition
+applies to **the entire sequence** inside its brackets. For instance,
+`.manyOf([.text("ab")])` matches zero or more copies of `ab`. Add
+`.start` and `.end` to require a full match. Without them, `isMatch`
+searches for a match anywhere in the input.
+
+| Part | Meaning |
+| --- | --- |
+| `.text("a.b")` | Literal `a.b`, including the dot. Use this for input supplied by a caller. |
+| `.oneOf(["jpg", "png"])` | Either whole word, tried in order. |
+| `.anyOf("._-")`, `.noneOf("._-")` | One Unicode scalar inside or outside the given set. A dash is literal. |
+| `.choice([[.text("#"), .digit], [.letter]])` | Either a hash followed by a digit or one letter. |
+| `.digit`, `.asciiDigit` | A Unicode decimal digit or a digit from `0` through `9`. |
+| `.letter`, `.wordCharacter`, `.whitespace`, `.anyCharacter` | Unicode letter, word character, whitespace, or a single scalar subject to the newline option. |
+| `.optional(parts)`, `.manyOf(parts)`, `.oneOrMore(parts)` | Zero or one, zero or more, or at least one occurrence. |
+| `.exactly(3, parts)`, `.between(2, 4, parts)` | A fixed count or an inclusive count range. |
+| `.group(parts)`, `.capture("id", parts)` | A numbered capture or a capture accessible by name and number. Group zero is the full match. |
+| `.raw("[A-Z]+")` | A complete pattern fragment. Alternatives and flags stay inside this part. |
+
+**Reject** `.oneOf([])`, an empty character set, a negative count, an
+inverted range or an invalid capture name. The builder returns
+`.err(.invalidPattern(...))`. Each `.raw` fragment must compile on its
+own. Pass plain text to `.text` without pre-escaping it.
+
+### Use pattern strings and options
+
+Here the first pattern is a string. The second mixes a pattern fragment
+with literal choices. A flag applies to the whole compiled pattern.
+
+```finch
+import regex
+
+func main() -> Result<Void, regex.RegexError> {
+    let options = regex.RegexOptions(caseInsensitive: true)
+    let direct = regex.Regex.compileWith("[a-z]+\\.(jpg|png)", options: options)?
+    let built = regex.Regex.buildWith([
+        .raw("[a-z]+"), .text("."), .group([.oneOf(["jpg", "png"])]),
+    ], options: options)?
+    let file = "Bird.JPG"
+    precondition(direct.isMatch(file) && built.isMatch(file))
+    precondition(built.captures(file)?.textAt(1) == .some("JPG"))
+    return .ok(())
+}
+```
+
+`Regex.pattern()` returns the generated pattern when you want to inspect
+it. For string patterns, `regex.escape` quotes literal text. See the
+[full regex API](../api/regex.md) for capture offsets, replacement
+syntax and the `TextPattern` trait.

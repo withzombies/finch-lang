@@ -219,7 +219,13 @@ standard_modules! {
         "compress/compress_tests",
         "compress/streaming_tests",
     ],
-    "regex" => STD_REGEX ["regex/regex", "regex/matches", "regex/regex_tests"],
+    "regex" => STD_REGEX [
+        "regex/regex",
+        "regex/builder",
+        "regex/matches",
+        "regex/regex_tests",
+        "regex/builder_tests",
+    ],
     "sqlite" => STD_SQLITE [
         "sqlite/sqlite",
         "sqlite/pool",

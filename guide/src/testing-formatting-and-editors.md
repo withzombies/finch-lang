@@ -348,7 +348,7 @@ Run `finch test` after editing.
 | `L0004` | `anonymous-wide-tuple` | Function or method return type containing a tuple with 3 or more elements (including inside `T?` or `Result`); prefer a named `struct`. |
 | `L0005` | `too-many-parameters` | Function, method, or initializer taking more than 6 parameters; consider grouping related parameters into a named `struct`. |
 | `L0006` | `redundant-bool-expr` | `if cond { return true } else { return false }` (or inverted) and `expr == true` / `expr == false` comparisons. |
-| `L0007` | `repeated-compile-in-loop` | Calling `Regex.compile(...)` inside a `for` or `while` loop; hoist compilation outside the loop. |
+| `L0007` | `repeated-compile-in-loop` | Constructing a regex via `compile`, `compileWith`, `build` or `buildWith` inside a loop. Reuse an unchanged pattern. |
 | `L0008` | `sequential-work-in-loop` | Calling `client.get`, `client.send`, `http.get`, `http.send`, `compress.gzip`, `filesystem.atomicWriteBytes`, or `fs.atomicWriteBytes` inside a sequential loop (outside `withScope` / `spawn`); consider parallelizing with `withScope` or `streams.parMap`. |
 | `L0009` | `manual-middleware-stack` | Manual 3-layer nested `RetryingTransport(inner: DefaultHeadersTransport(inner: NativeHttpTransport()...))`; prefer `http.resilientClient(userAgent: ...)` or fluent `.withUserAgent(...).withRetries()`. |
 | `L0010` | `deep-nesting` | Control-flow or closure nesting depth exceeding 4; flatten with `guard let`, `?`, or helper functions. |
