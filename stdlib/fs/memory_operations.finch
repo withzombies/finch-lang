@@ -4,37 +4,19 @@
 impl FileSystem for MemFs {
     func openRoot(_ directory: String) -> Result<Root, FsError> {
         let name = memNormalizePath(directory)?
-        let st = self.state.read()
-        return match st.nodes[name] {
-            case let .some(.dir(_, born)) => .ok(Root(storage: .memory(self, born)))
-            case .some(.file(_)) => .err(.notDirectory(name))
-            case .none => .err(.notFound(name))
+        let node = memLookup(self.state.read(), name)?
+        return match node {
+            case let .dir(_, born) => .ok(Root(storage: .memory(self, born)))
+            case .file(_) => .err(.notDirectory(name))
         }
     }
 
     func readBytes(_ path: String) -> Result<[UInt8], FsError> {
-        let norm = memNormalizePath(path)?
-        return self.state.withLock { st in
-            var res: Result<[UInt8], FsError> = .err(.notFound(norm))
-            match st.nodes[norm] {
-                case let .some(.file(file)) => {
-                    res = .ok(file.data)
-                }
-                case .some(.dir(_, _)) => {
-                    res = .err(.isDirectory(norm))
-                }
-                case .none => {
-                    match memCheckAncestorsAreDirs(st.nodes, norm) {
-                        case .ok(_) => {
-                            res = .err(.notFound(norm))
-                        }
-                        case let .err(e) => {
-                            res = .err(e)
-                        }
-                    }
-                }
-            }
-            return (st, res)
+        let name = memNormalizePath(path)?
+        let node = memLookup(self.state.read(), name)?
+        return match node {
+            case let .file(file) => .ok(file.data)
+            case .dir(_, _) => .err(.isDirectory(name))
         }
     }
 
@@ -72,41 +54,33 @@ impl FileSystem for MemFs {
     }
 
     func metadata(_ path: String) -> Result<Metadata, FsError> {
-        let norm = memNormalizePath(path)?
-        return self.state.withLock { st in
-            var meta = Metadata(
+        let name = memNormalizePath(path)?
+        return match memLookup(self.state.read(), name) {
+            case .err(.notFound(_)) => .ok(Metadata(
                 exists: false,
                 kind: .other,
                 size: 0,
                 permissions: 0,
                 modifiedEpochSeconds: 0,
                 modifiedNanos: 0
-            )
-            match st.nodes[norm] {
-                case .none => {}
-                case let .some(.file(file)) => {
-                    meta = Metadata(
-                        exists: true,
-                        kind: .file,
-                        size: file.data.count,
-                        permissions: file.mode,
-                        modifiedEpochSeconds: file.modified,
-                        modifiedNanos: 0
-                    )
-                }
-                case let .some(.dir(perms, mtime)) => {
-                    meta = Metadata(
-                        exists: true,
-                        kind: .directory,
-                        size: 0,
-                        permissions: perms,
-                        modifiedEpochSeconds: mtime,
-                        modifiedNanos: 0
-                    )
-                }
-            }
-            let res: Result<Metadata, FsError> = .ok(meta)
-            return (st, res)
+            ))
+            case let .err(error) => .err(error)
+            case let .ok(.file(file)) => .ok(Metadata(
+                exists: true,
+                kind: .file,
+                size: file.data.count,
+                permissions: file.mode,
+                modifiedEpochSeconds: file.modified,
+                modifiedNanos: 0
+            ))
+            case let .ok(.dir(perms, born)) => .ok(Metadata(
+                exists: true,
+                kind: .directory,
+                size: 0,
+                permissions: perms,
+                modifiedEpochSeconds: born,
+                modifiedNanos: 0
+            ))
         }
     }
 

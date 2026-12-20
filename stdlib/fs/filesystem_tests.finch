@@ -109,6 +109,13 @@ func runSuiteCreateNewAndErrors<F: FileSystem>(_ fsImpl: F, _ root: String) {
     #expect(badStr)
 }
 
+func isNotDirectory<T>(_ result: Result<T, FsError>) -> Bool {
+    match result {
+        case .err(.notDirectory(_)) => true
+        case _ => false
+    }
+}
+
 func runSuiteMetadataDirsRenameCopy<F: FileSystem>(_ fsImpl: F, _ root: String) {
     let absentMeta = fsImpl.metadata(path.join(root, "nope"))
     match absentMeta {
@@ -132,6 +139,18 @@ func runSuiteMetadataDirsRenameCopy<F: FileSystem>(_ fsImpl: F, _ root: String) 
 
     let f1 = path.join(nested, "data.txt")
     #expect(fsImpl.writeString(f1, "0123456789").isOk)
+    // A missing ancestor means the path is absent. A regular file in its
+    // place makes the path invalid, even if the final name is missing.
+    let absent = path.join(root, "missing/folder/file.txt")
+    #expect(fsImpl.metadata(absent).ok()?.exists == .some(false))
+    #expect(fsImpl.symlinkMetadata(absent).ok()?.exists == .some(false))
+    let invalid = path.join(f1, "folder/file.txt")
+    #expect(isNotDirectory(fsImpl.metadata(invalid)))
+    #expect(isNotDirectory(fsImpl.symlinkMetadata(invalid)))
+    #expect(isNotDirectory(fsImpl.readBytes(invalid)))
+    #expect(isNotDirectory(fsImpl.readDir(invalid)))
+    #expect(isNotDirectory(fsImpl.openRoot(invalid)))
+
     match fsImpl.metadata(f1) {
         case let .ok(m) => {
             #expect(m.exists && m.isFile() && !m.isDir())

@@ -221,6 +221,14 @@ func memAncestorPrefixes(_ normalized: String) -> [String] {
     return out
 }
 
+// A missing leaf and a missing parent both give .notFound. A file used
+// as a directory must give .notDirectory even when the leaf is absent.
+func memLookup(_ state: MemFsState, _ name: String) -> Result<MemNode, FsError> {
+    if let node = state.nodes[name] { return .ok(node) }
+    memCheckAncestorsAreDirs(state.nodes, name)?
+    return .err(.notFound(name))
+}
+
 func memCheckAncestorsAreDirs(_ nodes: Map<String, MemNode>, _ normalized: String) -> Result<Void, FsError> {
     let prefixes = memAncestorPrefixes(normalized)
     var i = 0

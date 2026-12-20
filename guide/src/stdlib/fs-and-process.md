@@ -28,7 +28,23 @@ func writeConfig<F: fs.FileSystem>(_ storage: F, path: String, body: String) -> 
     storage.writeString(path, body)?
     return storage.readString(path)
 }
+
+func main() {
+    let files = fs.MemFs.empty()
+    precondition(writeConfig(files, path: "config", body: "port=8080") == .ok("port=8080"))
+    precondition(files.metadata("missing/settings").ok()?.exists == .some(false))
+    guard case .err(.notDirectory(_)) = files.metadata("config/settings") else {
+        precondition(false)
+        return
+    }
+}
 ```
+
+Use `metadata` when you need to distinguish a missing path from an
+invalid one. Both `OsFs` and `MemFs` return `exists == false` for a
+missing directory. In the example, `config` exists as a file, so looking
+up a child of it returns `.notDirectory`. The convenience method
+`exists` returns `false` in both cases.
 
 ### Copying a directory and moving it
 

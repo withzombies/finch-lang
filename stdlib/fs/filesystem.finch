@@ -65,7 +65,8 @@ pub trait FileSystem: Send {
     /// Creates a brand-new file at `path` with `data`, failing with `.alreadyExists` if present.
     func createNewBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError>
 
-    /// Returns metadata for `path`, following symbolic links (`exists == false` when absent).
+    /// Follow symbolic links and report metadata. A missing path gives
+    /// `exists == false`. A regular file used as a directory gives `.notDirectory`.
     func metadata(_ path: String) -> Result<Metadata, FsError>
 
     /// Returns metadata for `path` without following a final symbolic link.

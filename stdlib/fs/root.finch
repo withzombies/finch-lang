@@ -219,11 +219,8 @@ func memCreateDirectories(_ st: MemFsState, _ directory: String) -> Result<MemFs
 }
 
 func memList(_ st: MemFsState, directory: String, prefix: String) -> Result<[DirEntry], FsError> {
-    match st.nodes[directory] {
-        case .none => { return .err(.notFound(directory)) }
-        case .some(.file(_)) => { return .err(.notDirectory(directory)) }
-        case .some(.dir(_, _)) => {}
-    }
+    let parent = memLookup(st, directory)?
+    if case .file(_) = parent { return .err(.notDirectory(directory)) }
     var entries: [DirEntry] = []
     for (key, node) in st.nodes {
         if key == directory { continue }
