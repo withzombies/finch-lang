@@ -36,6 +36,7 @@ use crate::traits::{
 };
 use crate::ty::{IntKind, TupleFieldTy, Ty};
 
+mod or_patterns;
 mod patterns;
 mod properties;
 mod results;
@@ -2209,24 +2210,17 @@ impl<'a> FnChecker<'a> {
         }
     }
 
-    fn check_pattern(&mut self, pat: &Pattern, expected_ty: &Ty, is_var: bool) -> HirPattern {
+    fn check_subpattern(
+        &mut self,
+        pat: &Pattern,
+        expected_ty: &Ty,
+        bindings: &mut or_patterns::Bindings,
+    ) -> HirPattern {
         let norm_ty = self.where_env.normalize(self.ctx, expected_ty);
         let kind = match &pat.kind {
             PatternKind::Wildcard => HirPatternKind::Wildcard,
             PatternKind::Binding { name, .. } => {
-                let loc = self.alloc_local(
-                    name.name.clone(),
-                    norm_ty.clone(),
-                    is_var,
-                    false,
-                    false,
-                    false,
-                    false,
-                    false,
-                    name.span,
-                );
-                self.bind_local(&name.name, loc);
-                HirPatternKind::Binding(loc)
+                HirPatternKind::Binding(self.pattern_binding(name, &norm_ty, bindings))
             }
             PatternKind::Literal(lit) => {
                 let (hlit, lit_ty) = match lit {
@@ -2311,7 +2305,7 @@ impl<'a> FnChecker<'a> {
                     .iter()
                     .enumerate()
                     .map(|(i, p)| {
-                        self.check_pattern(p, elem_tys.get(i).unwrap_or(&Ty::Error), is_var)
+                        self.check_subpattern(p, elem_tys.get(i).unwrap_or(&Ty::Error), bindings)
                     })
                     .collect();
                 HirPatternKind::Tuple(subs)
@@ -2344,7 +2338,11 @@ impl<'a> FnChecker<'a> {
                         .iter()
                         .enumerate()
                         .map(|(i, a)| {
-                            self.check_pattern(a, payload_tys.get(i).unwrap_or(&Ty::Error), is_var)
+                            self.check_subpattern(
+                                a,
+                                payload_tys.get(i).unwrap_or(&Ty::Error),
+                                bindings,
+                            )
                         })
                         .collect();
                     HirPatternKind::EnumCase {
@@ -2368,13 +2366,7 @@ impl<'a> FnChecker<'a> {
                     HirPatternKind::Error
                 }
             }
-            PatternKind::Or(alts) => {
-                let subs = alts
-                    .iter()
-                    .map(|a| self.check_pattern(a, &norm_ty, is_var))
-                    .collect();
-                HirPatternKind::Or(subs)
-            }
+            PatternKind::Or(alts) => self.check_alternatives(alts, &norm_ty, bindings),
             PatternKind::Error => HirPatternKind::Error,
         };
 
