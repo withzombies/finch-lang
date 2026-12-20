@@ -8,6 +8,7 @@ mod actors;
 mod assignment;
 pub(crate) mod builtins;
 pub(crate) mod closures;
+mod codec_methods;
 pub(crate) mod codecs;
 mod derived;
 mod equality;

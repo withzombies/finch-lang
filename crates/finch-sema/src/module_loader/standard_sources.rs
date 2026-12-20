@@ -81,7 +81,7 @@ standard_modules! {
         "core/traits",
         "core/traits_tests",
     ],
-    "codec" => STD_CODEC ["codec/codecs", "codec/codecs_tests"],
+    "codec" => STD_CODEC ["codec/codecs", "codec/codecs_tests", "codec/custom_tests"],
     "toml" => STD_TOML [
         "toml/toml",
         "toml/codec",

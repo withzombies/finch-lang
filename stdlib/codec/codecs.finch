@@ -9,7 +9,8 @@ pub func roundTripJson<T: Encode & Decode>(_ value: T) -> Result<T, JsonError> {
     return json.decode(encoded)
 }
 
-/// Applies a tri-state decoded `Field<T>` patch to `current`, preserving `current` on `.missing`.
+/// Keep `current` for `.missing` and replace it for `.present(value)`.
+/// For an optional field, `.present(nil)` clears the old value.
 pub func applyField<T>(_ current: T, _ patch: Field<T>) -> T {
     return match patch {
         case .missing => current
@@ -33,14 +34,17 @@ pub func isUnknownKeyError(_ error: JsonError) -> Bool {
     }
 }
 
-/// Encodes any `Encode` value using the pure-Finch reference `Tiny` `Encoder`.
+/// Write a record or integer in the example Tiny format, such as `Point{x=1;y=2;}`.
+/// A string, boolean or null value returns `EncodeError.failed`.
 pub func encodeWithTinyWriter<T: Encode>(_ value: T) -> Result<String, EncodeError> {
     let writer = TinyFormatWriter(text: "")
     value.encode(to: writer)?
     return .ok(writer.text)
 }
 
-/// Encodes any `Encode` value using the pure-Finch reference JSON `Encoder`.
+/// Write records, integers that fit in `Int`, strings, booleans and null.
+/// Use `json.encode` for arrays, dictionaries, floating-point values and
+/// integers above `Int.max`.
 pub func encodeWithJsonWriter<T: Encode>(_ value: T) -> Result<String, EncodeError> {
     let writer = JsonFormatWriter(text: "")
     value.encode(to: writer)?

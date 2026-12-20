@@ -1,0 +1,278 @@
+// Handwritten readers and writers exercise the public codec traits.
+// The built-in JSON codec also supports arrays, dictionaries and Float64.
+
+@Test import tasks
+
+struct CodecSecretAccount {
+    let name: String
+    let secretToken: String
+}
+
+impl Encode for CodecSecretAccount {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginRecord("CodecSecretAccount")?
+        encoder.field("name", value: self.name)?
+        return encoder.endRecord()
+    }
+}
+
+struct CodecHyphenRecord {
+    let userId: Int
+}
+
+impl Encode for CodecHyphenRecord {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginRecord("CodecHyphenRecord")?
+        encoder.field("user-id", value: self.userId)?
+        return encoder.endRecord()
+    }
+}
+
+struct CodecValidatedPort: Equatable, Debug {
+    let raw: Int
+}
+
+impl Encode for CodecValidatedPort {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        self.raw.encode(to: encoder)
+    }
+}
+
+impl Decode for CodecValidatedPort {
+    static func decode<D: Decoder>(from decoder: D) -> Result<CodecValidatedPort, DecodeError> {
+        let value = decoder.integer()?
+        if value < 1 || value > Int(UInt16.max) {
+            return .err(.invalidValue("Port"))
+        }
+        return .ok(CodecValidatedPort(raw: value))
+    }
+}
+
+struct CodecEmpty: Encode {}
+
+struct CodecEnvelope: Encode {
+    let empty: CodecEmpty
+    let n: Int
+}
+
+@Test
+func codecsPureFinchTinyAndJsonWriters() {
+    let p = CodecPoint(x: 11, y: 22)
+    #expect(encodeWithTinyWriter(p) == .ok("CodecPoint{x=11;y=22;}"))
+    #expect(encodeWithJsonWriter(p) == .ok("{\"x\":11,\"y\":22}"))
+}
+
+@Test
+func jsonWriterSeparatesFieldsAfterNestedRecords() {
+    let envelope = CodecEnvelope(empty: CodecEmpty(), n: 7)
+    let expected = #"{"empty":{},"n":7}"#
+    #expect(json.encode(envelope) == .ok(expected))
+    #expect(encodeWithJsonWriter(envelope) == .ok(expected))
+
+    let point = CodecPoint(x: 1, y: 2)
+    let payload = CodecPayload(title: "p", origin: point, count: 3, ok: true)
+    #expect(encodeWithJsonWriter(payload) == .ok(json.encode(payload).unwrapOr("")))
+}
+
+@Test
+func codecsCustomEncoderRedactsPrivateSecrets() {
+    let acct = CodecSecretAccount(name: "Ada", secretToken: "super-secret-xyz")
+    match json.encode(acct) {
+        case let .ok(raw) => {
+            #expect(raw == "{\"name\":\"Ada\"}")
+            #expect(!raw.contains("super-secret-xyz"))
+        }
+        case .err(_) => #expect(false)
+    }
+    match encodeWithJsonWriter(acct) {
+        case let .ok(raw) => #expect(raw == "{\"name\":\"Ada\"}")
+        case .err(_) => #expect(false)
+    }
+}
+
+@Test
+func codecsCustomWriterRejectsInvalidIdentifiersWithUnsupportedName() {
+    let bad = CodecHyphenRecord(userId: 9)
+    let fromWriter = encodeWithTinyWriter(bad)
+    let matchedWriter = match fromWriter {
+        case .ok(_) => false
+        case let .err(.unsupportedName(name)) => name == "user-id"
+        case .err(_) => false
+    }
+    #expect(matchedWriter)
+}
+
+@Test
+func codecsValidatedWrapperPreservesFactoryConstraints() {
+    let goodMem = MemoryReader(value: .integer(443))
+    let decodedGood: Result<CodecValidatedPort, DecodeError> = CodecValidatedPort.decode(from: goodMem)
+    #expect(decodedGood == .ok(CodecValidatedPort(raw: 443)))
+
+    let badMem = MemoryReader(value: .integer(70000))
+    let decodedBad: Result<CodecValidatedPort, DecodeError> = CodecValidatedPort.decode(from: badMem)
+    let isInvalid = match decodedBad {
+        case .ok(_) => false
+        case let .err(.invalidValue(m)) => m == "Port"
+        case .err(_) => false
+    }
+    #expect(isInvalid)
+
+    let badJson: Result<CodecValidatedPort, JsonError> = json.decode("0")
+    let isJsonInvalid = match badJson {
+        case .ok(_) => false
+        case let .err(.invalidValue(m)) => m == "Port"
+        case .err(_) => false
+    }
+    #expect(isJsonInvalid)
+}
+
+struct ByteRecord: Encode, Decode, Equatable {
+    let flag: UInt8
+}
+
+@Test
+func customIntegerCodecsRejectUnrepresentableNumbers() {
+    #expect(encodeWithJsonWriter(ByteRecord(flag: 255)) == .ok(#"{"flag":255}"#))
+    #expect(encodeWithJsonWriter(UInt64.max).isErr)
+    let legal = MemoryReader(value: .record(["flag": .integer(255)]))
+    #expect(ByteRecord.decode(from: legal) == .ok(ByteRecord(flag: 255)))
+    let tooLarge = MemoryReader(value: .record(["flag": .integer(256)]))
+    #expect(ByteRecord.decode(from: tooLarge).isErr)
+    let negative = MemoryReader(value: .record(["flag": .integer(-1)]))
+    #expect(ByteRecord.decode(from: negative).isErr)
+}
+
+struct CodecItems: Encode {
+    let title: String
+    let items: [String]?
+}
+
+@Test
+func unsupportedFieldsFailInsteadOfWritingPartialJson() {
+    let packet = CodecItems(title: "letters", items: .some(["a", "b"]))
+    let failed = match encodeWithJsonWriter(packet) {
+        case let .err(.failed(reason)) => reason.contains("array")
+        case _ => false
+    }
+    #expect(failed)
+    #expect(encodeWithJsonWriter([1, 2]).isErr)
+    #expect(encodeWithJsonWriter(["key": true]).isErr)
+    #expect(encodeWithJsonWriter(2.5).isErr)
+    #expect(json.encode(packet) == .ok(#"{"title":"letters","items":["a","b"]}"#))
+
+    // A missing optional payload only needs the encoder's null operation.
+    #expect(encodeWithJsonWriter(packet.copy(items: nil)) == .ok(#"{"title":"letters","items":null}"#))
+}
+
+// Call a method directly through a generic parameter as well as through
+// synthesized Encode. Both paths must honor the writer's overrides.
+func writeFlag<E: Encoder>(_ writer: E) -> Result<Void, EncodeError> {
+    writer.boolean(true)
+}
+
+@Test
+func encoderDefaultsExplainUnsupportedScalars() {
+    let absent: Int? = nil
+    #expect(encodeWithTinyWriter("name").isErr)
+    #expect(encodeWithTinyWriter(true).isErr)
+    #expect(encodeWithTinyWriter(absent).isErr)
+    #expect(writeFlag(TinyFormatWriter(text: "")).isErr)
+    let writer = JsonFormatWriter(text: "")
+    #expect(writeFlag(writer).isOk)
+    #expect(writer.text == "true")
+}
+
+struct NumberOnlyReader {}
+
+impl Decoder for NumberOnlyReader {
+    func record(_ name: String) -> Result<MemoryRecordReader, DecodeError> {
+        .err(.invalidValue(name))
+    }
+
+    func integer() -> Result<Int, DecodeError> { .ok(42) }
+
+    func string() -> Result<String, DecodeError> { .err(.invalidValue("String")) }
+
+    func optional<T: Decode>() -> Result<T?, DecodeError> { .err(.invalidValue("Optional")) }
+}
+
+func readFlag<D: Decoder>(_ reader: D) -> Result<Bool, DecodeError> {
+    reader.boolean()
+}
+
+@Test
+func decoderDefaultRejectsUnsupportedBooleans() {
+    #expect(readFlag(NumberOnlyReader()) == .err(.invalidValue("Bool")))
+    #expect(readFlag(MemoryReader(value: .boolean(true))) == .ok(true))
+}
+
+func readCount<R: RecordDecoder>(_ record: R) -> Result<Int, DecodeError> {
+    record.required("count")
+}
+
+@Test
+func requiredUsesFieldAndPreservesPresentNull() {
+    let record = MemoryRecordReader(fields: [
+        "count": .integer(7),
+        "title": .string("Finch"),
+        "note": .null
+    ])
+    #expect(readCount(record) == .ok(7))
+    let title: Result<String, DecodeError> = record.required("title")
+    #expect(title == .ok("Finch"))
+    let note: Result<String?, DecodeError> = record.required("note")
+    #expect(note == .ok(nil))
+    let missing: Result<String?, DecodeError> = record.required("other")
+    #expect(missing == .err(.missingKey("other")))
+    let wrong: Result<Int, DecodeError> = record.required("title")
+    #expect(wrong == .err(.invalidValue("Int")))
+}
+
+struct StrictReader {}
+
+impl RecordDecoder for StrictReader {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> { .ok(.missing) }
+
+    func required<T: Decode>(_ name: String) -> Result<T, DecodeError> {
+        .err(.unknownKey(name))
+    }
+}
+
+@Test
+func requiredUsesTheReadersOverride() {
+    #expect(readCount(StrictReader()) == .err(.unknownKey("count")))
+}
+
+class CancellingReader {
+    let interrupt: () -> Void
+    var exits: Int = 0
+}
+
+impl RecordDecoder for CancellingReader {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+        return scoped {
+            self.interrupt()
+            return .ok(.missing)
+        } onExit: {
+            self.exits += 1
+        }
+    }
+}
+
+@Test
+func requiredPropagatesCancellationAfterFieldCleanup() {
+    let stop = tasks.Cancellation()
+    let reader = CancellingReader(interrupt: {
+        stop.cancel()
+        tasks.yieldNow()
+    })
+    let result: Result<Int, CancellationError<DecodeError>> = tasks.withCancellation(stop) {
+        readCount(reader)
+    }
+    let cancelled = match result {
+        case .err(.cancelled) => true
+        case _ => false
+    }
+    #expect(cancelled)
+    #expect(reader.exits == 1)
+}

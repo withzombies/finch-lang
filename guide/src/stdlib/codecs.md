@@ -35,7 +35,7 @@ is required, even when its value can be `null`.
 1. **All stored fields**: Synthesized `Encode`, `Decode`, and `Debug` include every stored field in declaration order.
 2. **Omission requires a default**: A missing key in encoded input is accepted **only** if the corresponding field has a declared default value; otherwise decoding fails with `.missingKey(name)`.
 3. **Explicit `null`**: Explicit `null` requires an `Optional<T>` (`T?`) field and decodes to `nil`. Passing `null` to a non-optional field fails with `.invalidValue`.
-4. **Strict validation**: Unknown keys (`.unknownKey`), duplicate keys including escaped duplicates such as `\u0061` (`.duplicateKey`), invalid values (`.invalidValue`), and trailing non-whitespace bytes are **always rejected**.
+4. **Strict validation** rejects unknown keys (`.unknownKey`) by default. You can [ignore unknown keys](../json-and-rust-interop.md#reading-part-of-an-api-response). Both modes reject duplicate keys including escaped duplicates such as `\u0061` (`.duplicateKey`), invalid values (`.invalidValue`), and trailing non-whitespace bytes.
 5. **Nested optionals (`T??`)**: Encoding or decoding `T??` in formats that cannot distinguish `null` from absent rejects ambiguity with `.ambiguousNull`. Use [`Field<T?>`](#fieldt) for partial update patches instead.
 6. **Custom overrides**: Omit `Encode` or `Decode` from the type header and write `impl Encode for T` or `impl Decode for T` manually to preserve factory validation or custom wire formats.
 
@@ -72,6 +72,26 @@ pub trait Encoder {
 }
 ```
 
+An encoder must implement the record operations and `integer(_:)`.
+The defaults for `string(_:)`, `boolean(_:)` and `null()` return
+`.err(.failed(...))`. Override each operation your format supports.
+An unsupported field fails the enclosing record when the writer
+propagates the error with `?`.
+
+```finch,compile_fail
+struct IncompleteWriter {}
+
+impl Encoder for IncompleteWriter {
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> { .ok(()) }
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
+        value.encode(to: self)
+    }
+    func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+}
+```
+
+**Reject** `IncompleteWriter` because `Encoder.integer(_:)` has no default.
+
 ### `Decoder` and `RecordDecoder`
 
 ```finch
@@ -87,6 +107,35 @@ pub trait Decoder {
 pub trait RecordDecoder {
     func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError>
     func required<T: Decode>(_ name: String) -> Result<T, DecodeError>  // default provided
+}
+```
+
+The default `Decoder.boolean()` returns `.err(.invalidValue("Bool"))`.
+The default `RecordDecoder.required(_:)` calls `field(_:)` once. It
+returns the field's value, propagates a decoding error, or reports
+`.missingKey(name)` if the key is absent. A key can be required even
+when its value is optional.
+
+```finch
+import json
+
+struct Status: Equatable {
+    let note: String?
+}
+
+impl Decode for Status {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Status, DecodeError> {
+        let record = decoder.record("Status")?
+        let note: String? = record.required("note")?
+        return .ok(Status(note: note))
+    }
+}
+
+func main() {
+    let cleared: Result<Status, JsonError> = json.decode(#"{"note":null}"#)
+    precondition(cleared == .ok(Status(note: nil)))
+    let missing: Result<Status, JsonError> = json.decode("{}")
+    precondition(missing == .err(.missingKey("note")))
 }
 ```
 
@@ -236,7 +285,7 @@ pub struct ValidPort: Equatable, Debug {
 
 impl ValidPort {
     pub static func parse(_ value: Int) -> Result<ValidPort, DecodeError> {
-        if value < 1 || value > 65535 {
+        if value < 1 || value > Int(UInt16.max) {
             return .err(.invalidValue("port must be in 1...65535"))
         }
         return .ok(ValidPort(raw: value))
@@ -263,7 +312,7 @@ impl Decode for ValidPort {
 import codec
 ```
 
-The `codec` module provides round-trip helpers, patch application, error predicates, and reference `Encoder`/`Decoder` writers:
+The `codec` module provides round-trip helpers, patch application, error predicates, and two example writers. `CodecValue` represents the values in the module's in-memory reader tests.
 
 ```finch
 pub enum CodecValue {
@@ -283,6 +332,30 @@ pub enum CodecValue {
 | `isUnknownKeyError` | `pub func isUnknownKeyError(_ error: JsonError) -> Bool` | `true` when `error` is `.unknownKey(_)`. |
 | `encodeWithTinyWriter` | `pub func encodeWithTinyWriter<T: Encode>(_ value: T) -> Result<String, EncodeError>` | Encodes `value` using the `codec` module's reference pure-Finch record `Encoder`. |
 | `encodeWithJsonWriter` | `pub func encodeWithJsonWriter<T: Encode>(_ value: T) -> Result<String, EncodeError>` | Encodes `value` using the `codec` module's reference pure-Finch JSON `Encoder`. |
+
+Use `json.encode` for application JSON. The two writers in `codec`
+show how to implement the public `Encoder` trait in Finch. Tiny writes
+integers and records. The example JSON writer adds strings, booleans
+and null. Both return `EncodeError.failed` for an array, dictionary or
+`Float64` because the public trait has no operations for those values.
+
+```finch
+import codec
+import json
+
+struct Point: Encode {
+    let x: Int
+    let y: Int
+}
+
+func main() {
+    let point = Point(x: 1, y: 2)
+    precondition(codec.encodeWithTinyWriter(point) == .ok("Point{x=1;y=2;}"))
+    precondition(codec.encodeWithJsonWriter(point) == .ok(#"{"x":1,"y":2}"#))
+    precondition(codec.encodeWithJsonWriter([point]).isErr)
+    precondition(json.encode([point]) == .ok(#"[{"x":1,"y":2}]"#))
+}
+```
 
 ---
 

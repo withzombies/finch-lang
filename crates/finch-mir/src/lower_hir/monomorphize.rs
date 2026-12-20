@@ -15,6 +15,7 @@ use crate::ir::{
 };
 
 use super::LowerCtx;
+use super::codec_methods;
 use super::fn_lower::FnLowerer;
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
 
@@ -830,7 +831,10 @@ impl<'pkg> LowerCtx<'pkg> {
         if let Some(conf) = witness {
             let chosen_mdef = self.implementation(conf, method_def).unwrap_or(method_def);
 
-            if conf.is_synthesized {
+            if conf.is_synthesized
+                || (chosen_mdef == method_def
+                    && codec_methods::default_method(method_def).is_some())
+            {
                 return Some(self.request_synthesized_trait_method(
                     trait_def,
                     concrete_self.clone(),
@@ -1228,6 +1232,12 @@ impl<'pkg> LowerCtx<'pkg> {
                 } else {
                     self.emit_synth_decode(&mut b, &target_ty, format, span);
                 }
+            }
+            Some(WellKnown::Encoder | WellKnown::Decoder | WellKnown::RecordDecoder) if !matches!(&target_ty, Ty::Opaque { def, .. } if *def == trait_def) =>
+            {
+                // Only the compiler's opaque handles may enter the runtime
+                // codec functions. A Finch type can inherit a prelude default.
+                self.emit_codec_default(&mut b, &target_ty, method_def, &type_args, span);
             }
             Some(WellKnown::Encoder) => {
                 self.emit_rt_encoder_method(&mut b, method_def, &type_args, span);
@@ -1640,7 +1650,7 @@ impl<'pkg> LowerCtx<'pkg> {
         );
 
         if let Ty::Int(kind) = target_ty {
-            self.emit_integer_encode(b, *kind, enc_ty, res_eid, span);
+            self.emit_integer_encode(b, *kind, enc_ty, span);
             return;
         }
         let prim_method = match target_ty {
@@ -2062,18 +2072,7 @@ impl<'pkg> LowerCtx<'pkg> {
                 b.switch_to_block(bb_after);
                 b.ret(span);
             } else {
-                b.assign(
-                    LocalId::RETURN_PLACE,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Enum {
-                            enum_id: res_eid,
-                            tag: RES_OK_TAG,
-                        },
-                        operands: vec![Operand::const_void()],
-                    },
-                    span,
-                );
-                b.ret(span);
+                self.reject_encoding(b, "null", span);
             }
 
             // `.some(inner)`
@@ -2193,33 +2192,19 @@ impl<'pkg> LowerCtx<'pkg> {
                 b.ret(span);
                 return;
             }
-            b.assign(
-                LocalId::RETURN_PLACE,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Enum {
-                        enum_id: res_eid,
-                        tag: RES_OK_TAG,
-                    },
-                    operands: vec![Operand::const_void()],
-                },
-                span,
-            );
-            b.ret(span);
+            self.reject_encoding(b, "optional payload", span);
             return;
         }
 
-        b.assign(
-            LocalId::RETURN_PLACE,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id: res_eid,
-                    tag: RES_OK_TAG,
-                },
-                operands: vec![Operand::const_void()],
-            },
-            span,
-        );
-        b.ret(span);
+        // The public Encoder trait has no operations for these shapes.
+        // Succeeding without writing a value would corrupt the enclosing record.
+        let kind = match target_ty {
+            Ty::Float64 => "Float64",
+            Ty::Array(_) => "array",
+            Ty::Dict(_, _) => "dictionary",
+            _ => "value",
+        };
+        self.reject_encoding(b, kind, span);
     }
 
     fn emit_synth_decode(&mut self, b: &mut MirBuilder, target_ty: &Ty, dec_ty: &Ty, span: Span) {
@@ -2644,40 +2629,13 @@ impl<'pkg> LowerCtx<'pkg> {
             return;
         }
 
-        let dec_err_eid = self.ensure_enum(WellKnown::DecodeError.def_id(), &[]);
-        let Some(inv_tag) = self.required_tag(dec_err_eid, "invalidValue", span) else {
-            return;
-        };
-        let msg = b.new_temp(MirType::String, None, span);
-        b.assign(
-            msg,
-            Rvalue::Use(Operand::const_str("cannot decode value")),
+        self.codec_error(
+            b,
+            WellKnown::DecodeError,
+            "invalidValue",
+            Operand::const_str("cannot decode value"),
             span,
         );
-        let err_val = b.new_temp(MirType::Enum(dec_err_eid), None, span);
-        b.assign(
-            err_val,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id: dec_err_eid,
-                    tag: inv_tag,
-                },
-                operands: vec![Operand::move_local(msg)],
-            },
-            span,
-        );
-        b.assign(
-            LocalId::RETURN_PLACE,
-            Rvalue::Aggregate {
-                kind: AggregateKind::Enum {
-                    enum_id: res_eid,
-                    tag: RES_ERR_TAG,
-                },
-                operands: vec![Operand::move_local(err_val)],
-            },
-            span,
-        );
-        b.ret(span);
     }
 
     fn emit_rt_encoder_method(
