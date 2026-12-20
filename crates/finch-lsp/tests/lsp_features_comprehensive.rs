@@ -3130,6 +3130,76 @@ fn bignum_consumers_complete_public_methods_only() {
 }
 
 #[test]
+fn filesystem_defaults_use_the_same_declaration_on_generic_and_concrete_receivers() {
+    let src = r#"import fs
+func inspect<F: fs.FileSystem>(_ files: F) {
+    let _ = files.readString("config")
+}
+func main() {
+    let mem = fs.MemFs.empty()
+    let os = fs.OsFs.default()
+    let _ = mem.readString("config")
+    let _ = os.readString("config")
+}
+"#;
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("files.finch");
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    h.open_clean(&uri, src);
+    for receiver in ["files.", "mem.", "os."] {
+        let pos = find_pos_after(src, receiver);
+        let items = h.completion(&uri, pos).items;
+        for label in ["readString(_:)", "writeBytes(_:_:)", "exists(_:)"] {
+            assert_eq!(
+                items.iter().filter(|i| i.label == label).count(),
+                1,
+                "{receiver}{label}"
+            );
+        }
+        let def = h.definition(&uri, pos).unwrap();
+        assert!(def.uri.ends_with("/fs/filesystem.finch"), "{def:?}");
+        let call = find_pos_after(src, &format!("{receiver}readString("));
+        let help = h.signature_help(&uri, call).unwrap();
+        assert_eq!(help.signatures.len(), 1);
+        assert!(help.signatures[0].label.contains("readString("));
+    }
+    let partial = src.replace("files.readString(\"config\")", "files.rea");
+    h.change_full(&uri, 2, &partial);
+    let items = h
+        .completion(&uri, find_pos_after(&partial, "files.rea"))
+        .items;
+    assert!(items.iter().any(|i| i.label == "readString(_:)"));
+    assert!(items.iter().all(|i| i.label.starts_with("rea")));
+}
+
+#[test]
+fn completion_includes_supertraits_of_a_bound_associated_type() {
+    let src = r#"trait Render {
+    func render() -> String
+    static func empty() -> Self
+}
+trait Described: Render {
+    func name() -> String { self.render() }
+}
+func describe<S: Sequence>(_ item: S.Item, _ sequence: S) -> String where S.Item: Described {
+    item.name()
+}
+"#;
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("bounds.finch");
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    h.open_clean(&uri, src);
+    let items = h.completion(&uri, find_pos_after(src, "item.")).items;
+    assert!(items.iter().any(|i| i.label == "name()"));
+    assert!(items.iter().any(|i| i.label == "render()"));
+    assert!(!items.iter().any(|i| i.label == "empty()"));
+}
+
+#[test]
 fn completion_iteration_methods_follow_sequence_and_cursor_bounds() {
     let src = r#"func consume<S: Sequence>(_ source: S) {
     let items = [1, 2]

@@ -727,7 +727,7 @@ fn complete_dot_member(
             raw_ty
         };
         collector.collect_type_members(&effective_ty, simple_recv_ident.as_deref() == Some("self"));
-        for sig in super::iteration_methods(
+        for sig in super::bound_methods(
             dctx.snap,
             &effective_ty,
             dctx.file_id,

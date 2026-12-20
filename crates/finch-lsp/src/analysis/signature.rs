@@ -124,7 +124,7 @@ pub fn signature_help_at(
                                 signatures.push(func_sig_to_signature_info(&snap, &sig));
                             }
                         }
-                        for sig in super::iteration_methods(
+                        for sig in super::bound_methods(
                             &snap,
                             &recv_ty,
                             file_id,

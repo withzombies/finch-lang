@@ -537,9 +537,9 @@ pub fn builtin_properties_for_ty(
     }
 }
 
-/// Offer iteration operations from the receiver's actual trait bounds.
-/// In particular a scoped stream can open a cursor but cannot use `iter()`.
-pub fn iteration_methods<'a>(
+/// Methods available through generic bounds, including defaults, supertraits
+/// and associated types. Completion and signature help use the same selectors.
+pub fn bound_methods<'a>(
     snap: &'a AnalysisSnapshot,
     ty: &Ty,
     file: Option<FileId>,
@@ -548,22 +548,28 @@ pub fn iteration_methods<'a>(
     if ty.is_error() {
         return Vec::new();
     }
+    let ctx = &snap.ctx;
     let env = file
         .and_then(|id| find_enclosing_function(snap, id, pos))
-        .map(|f| finch_sema::assoc::WhereEnv::for_function(&snap.ctx, f))
+        .map(|f| finch_sema::assoc::WhereEnv::for_function(ctx, f))
         .unwrap_or_default();
-    [
-        (WellKnown::Sequence, WellKnown::SequenceIterMethod),
-        (WellKnown::Cursor, WellKnown::CursorNextMethod),
-        (WellKnown::Iterable, WellKnown::IterableCursorMethod),
-        (WellKnown::Iterable, WellKnown::IterableWithCursorMethod),
-    ]
-    .into_iter()
-    .filter_map(|(required, method)| {
-        let sig = snap.ctx.funcs.get(&method.def_id())?;
-        finch_sema::traits::satisfies_trait(&snap.ctx, ty, required.def_id(), &env).then_some(sig)
-    })
-    .collect()
+    let mut bounds = env.bounds_of(ctx, ty);
+    // Concrete containers also have compiler-supplied iteration methods.
+    // A scoped stream can open a cursor but cannot use `iter()`.
+    for required in [WellKnown::Sequence, WellKnown::Cursor, WellKnown::Iterable] {
+        let id = required.def_id();
+        if !bounds.contains(&id) && finch_sema::traits::satisfies_trait(ctx, ty, id, &env) {
+            bounds.push(id);
+        }
+    }
+    bounds.sort_unstable();
+    bounds
+        .into_iter()
+        .filter_map(|bound| ctx.traits.get(&bound))
+        .flat_map(|info| &info.methods)
+        .filter_map(|id| ctx.funcs.get(id))
+        .filter(|sig| !sig.is_static && sig.def_id != WellKnown::DropMethod.def_id())
+        .collect()
 }
 
 /// A ranges extension is a public function called with an implicit source.
