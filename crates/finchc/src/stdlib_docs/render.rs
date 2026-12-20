@@ -1,7 +1,7 @@
 //! Render compact reference entries. Declarations are highlighted HTML,
 //! examples are real Markdown fences so doctests see precisely what readers see.
 
-use super::{Item, Kind, Module, Source};
+use super::{Item, Kind, Module, Origins, Source};
 use std::collections::BTreeMap;
 
 const SOURCE: &str = "https://github.com/withzombies/finch-lang/blob/main";
@@ -227,7 +227,7 @@ fn article(out: &mut String, name: &str, entry: &Entry<'_>, module: &Module) {
     out.push_str("</article>\n\n");
 }
 
-pub(super) fn module(out: &mut String, name: &str, module: &Module) {
+pub(super) fn module(out: &mut String, name: &str, module: &Module, origins: &mut Origins) {
     let all = top(name, module);
     out.push_str(&format!("<nav class=\"api-jump\" aria-label=\"On this page\"><a href=\"index.html\">All modules</a><a href=\"index.html#api-query\">Search all APIs</a><a href=\"#examples-{name}\">Examples</a>"));
     let mut previous = None;
@@ -264,6 +264,7 @@ pub(super) fn module(out: &mut String, name: &str, module: &Module) {
         if !example.title.is_empty() {
             out.push_str(&format!("<p>{}</p>\n\n", prose(&example.title)));
         }
+        origins.insert(out.len(), (path.into(), example.line));
         out.push_str(&format!("```finch\n{}```\n\n", example.code));
     }
 }

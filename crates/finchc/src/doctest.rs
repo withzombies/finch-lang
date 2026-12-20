@@ -27,6 +27,7 @@ use serde_json::Value as JsonValue;
 
 use crate::driver::DriverError;
 use crate::runtime_locator::{RuntimeSearchConfig, locate_runtime_lib};
+use crate::stdlib_docs::{Origins, Reference};
 
 static DOCTEST_RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -58,11 +59,11 @@ impl DoctestMode {
 /// A single extracted ` ```finch ` code block from a Markdown document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctestBlock {
-    /// Path to the Markdown file containing this block.
+    /// Path to the Markdown chapter or standard library source containing the fence.
     pub file: PathBuf,
     /// 1-based line number of the opening fence line in `file`.
     pub start_line: usize,
-    /// 1-based index of this Finch doctest block within `file`.
+    /// 1-based index of this Finch doctest block within the rendered chapter.
     pub index: usize,
     /// Parsed doctest mode (`Check`, `NoRun`, `CompileFail`, `Ignore`).
     pub mode: DoctestMode,
@@ -108,18 +109,18 @@ pub struct DoctestOptions {
     pub runtime_lib: Option<PathBuf>,
     /// Optional target triple override.
     pub target: Option<String>,
-    /// Optional substring filter applied to `<file>:<line> (doctest #<n>)`.
+    /// Substring of the chapter path or the source label `<file>:<line> (doctest #<n>)`.
     pub filter: Option<String>,
 }
 
 /// Recorded failure for a single Markdown doctest block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctestFailure {
-    /// Path to the Markdown file.
+    /// Path to the Markdown chapter or standard library source containing the fence.
     pub file: PathBuf,
     /// 1-based line number of the opening fence.
     pub start_line: usize,
-    /// 1-based block index within `file`.
+    /// 1-based block index within the rendered chapter.
     pub index: usize,
     /// Mode of the failing block.
     pub mode: DoctestMode,
@@ -269,36 +270,60 @@ pub fn unwrap_hidden_lines(raw: &str) -> String {
 /// inside outer non-Finch blocks (e.g. ```` ````markdown ```` showing ```` ```finch ````)
 /// are not misclassified.
 pub fn extract_markdown_doctests(path: &Path, markdown: &str) -> Vec<DoctestBlock> {
+    extract_fences(path, markdown, &Origins::new())
+}
+
+/// Expand once for both the CLI and mdBook. Parse the final chapter, so an
+/// enclosing Markdown fence, hidden line or repeated snippet keeps its meaning.
+fn chapter_doctests(
+    reference: &mut Reference,
+    path: &Path,
+    markdown: &mut String,
+    target: SupportedTarget,
+) -> Result<Vec<DoctestBlock>, DriverError> {
+    let origins = reference.expand(path, markdown, target)?;
+    Ok(extract_fences(path, markdown, &origins))
+}
+
+pub(crate) fn extract_fences(path: &Path, markdown: &str, origins: &Origins) -> Vec<DoctestBlock> {
     struct ActiveFence {
         fence_char: char,
         fence_len: usize,
         finch_mode: Option<DoctestMode>,
         start_line: usize,
+        start_byte: usize,
         body: String,
     }
 
     let mut blocks = Vec::new();
     let mut active: Option<ActiveFence> = None;
     let mut finch_index: usize = 0;
+    let mut offset = 0;
 
     for (zero_idx, raw_line) in markdown.split('\n').enumerate() {
         let line_no = zero_idx + 1;
+        let start_byte = offset;
+        offset += raw_line.len() + 1;
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
 
         if let Some(mut fence) = active.take() {
             if is_closing_fence(line, fence.fence_char, fence.fence_len) {
                 if let Some(mode) = fence.finch_mode {
                     finch_index += 1;
+                    let (file, start_line) = origins
+                        .get(&fence.start_byte)
+                        .cloned()
+                        .unwrap_or_else(|| (path.to_owned(), fence.start_line));
                     blocks.push(DoctestBlock {
-                        file: path.to_path_buf(),
-                        start_line: fence.start_line,
+                        file,
+                        start_line,
                         index: finch_index,
                         mode,
                         raw_source: fence.body,
                     });
                 }
             } else {
-                if !fence.body.is_empty() {
+                if line_no > fence.start_line + 1 {
                     fence.body.push('\n');
                 }
                 fence.body.push_str(line);
@@ -314,6 +339,7 @@ pub fn extract_markdown_doctests(path: &Path, markdown: &str) -> Vec<DoctestBloc
                 fence_len,
                 finch_mode,
                 start_line: line_no,
+                start_byte,
                 body: String::new(),
             });
         }
@@ -951,7 +977,7 @@ pub fn run_doctests(opts: &DoctestOptions, color: ColorMode) -> Result<DoctestRe
         ..DoctestReport::default()
     };
 
-    let mut reference = crate::stdlib_docs::Reference::default();
+    let mut reference = Reference::default();
     let mut blocks = Vec::new();
     for file in &files {
         let mut markdown = fs::read_to_string(file).map_err(|source| DriverError::Io {
@@ -960,13 +986,10 @@ pub fn run_doctests(opts: &DoctestOptions, color: ColorMode) -> Result<DoctestRe
             source,
         })?;
 
-        reference.expand(file, &mut markdown, target)?;
-        for block in extract_markdown_doctests(file, &markdown) {
-            if opts
-                .filter
-                .as_ref()
-                .is_some_and(|filter| !block.display_label().contains(filter))
-            {
+        for block in chapter_doctests(&mut reference, file, &mut markdown, target)? {
+            if opts.filter.as_ref().is_some_and(|filter| {
+                !file.to_string_lossy().contains(filter) && !block.display_label().contains(filter)
+            }) {
                 report.ignored += 1;
             } else {
                 blocks.push(block);
@@ -1128,7 +1151,7 @@ fn compile_and_execute_doctest(program: LoweredProgram, runtime_lib: &Path) -> R
 }
 
 /// Checks an mdBook custom preprocessor `[context, book]` JSON payload and returns
-/// the verification [`DoctestReport`] alongside the unmodified serialized `book`
+/// the verification [`DoctestReport`] alongside the expanded serialized `book`
 /// JSON (suitable for writing to `stdout` when `report.all_passed()`).
 ///
 /// Supports both mdBook v0.5 (`book["items"]`) and mdBook v0.4 (`book["sections"]`),
@@ -1204,7 +1227,7 @@ pub fn check_mdbook_preprocessor_json(
         items,
         resolved_target,
         &mut report,
-        &mut crate::stdlib_docs::Reference::default(),
+        &mut Reference::default(),
         &mut blocks,
     )?;
     report.check(blocks, resolved_target, release, None, color)?;
@@ -1222,7 +1245,7 @@ fn collect_mdbook_items(
     items: &mut [JsonValue],
     target: SupportedTarget,
     report: &mut DoctestReport,
-    reference: &mut crate::stdlib_docs::Reference,
+    reference: &mut Reference,
     blocks: &mut Vec<DoctestBlock>,
 ) -> Result<(), DriverError> {
     for item in items {
@@ -1252,8 +1275,7 @@ fn collect_mdbook_items(
         let chapter_path = PathBuf::from(chapter_label);
 
         if let Some(JsonValue::String(content)) = chapter.get_mut("content") {
-            reference.expand(&chapter_path, content, target)?;
-            blocks.extend(extract_markdown_doctests(&chapter_path, content));
+            blocks.extend(chapter_doctests(reference, &chapter_path, content, target)?);
         }
 
         if let Some(sub_items) = chapter
@@ -1426,6 +1448,37 @@ pub func synopsisOnly() -> Void
         assert_eq!(blocks[2].start_line, 17);
         assert_eq!(blocks[2].index, 3);
         assert_eq!(blocks[2].mode, DoctestMode::Ignore);
+    }
+
+    #[test]
+    fn generated_diagnostics_name_the_source_fence_and_check_the_rendered_body() {
+        let chapter = Path::new("guide/src/api/fixture.md");
+        let source = Path::new("stdlib/fixture/example.finch");
+        let heading = "# Generated example\n\n";
+        let rendered = format!("{heading}```finch\nmissingFromExample()\n```\n");
+        let origins = Origins::from([(heading.len(), (source.to_owned(), 8))]);
+        let blocks = extract_fences(chapter, &rendered, &origins);
+        let mut report = DoctestReport::default();
+        report
+            .check(
+                blocks,
+                SupportedTarget::MacOsArm64,
+                false,
+                None,
+                ColorMode::Plain,
+            )
+            .unwrap();
+        assert_eq!(report.failed, 1);
+        let failure = &report.failures[0];
+        assert_eq!(failure.file, source);
+        assert_eq!(failure.start_line, 8);
+        assert!(
+            failure
+                .reason
+                .contains("stdlib/fixture/example.finch:8 (doctest #1)")
+        );
+        assert!(failure.reason.contains("missingFromExample"));
+        assert!(!report.render().contains("fixture.md"));
     }
 
     #[test]

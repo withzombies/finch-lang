@@ -10,13 +10,18 @@ mod source;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use finch_sema::SupportedTarget;
 
 use crate::DriverError;
 
 const MARKER: &str = "<!-- finch-api:";
+
+/// Rendered line start (byte offset) to the file and 1-based line that
+/// supplied it. Record original Markdown lines and generated opening fences
+/// only. The Markdown parser decides which fences actually become doctests.
+pub(crate) type Origins = BTreeMap<usize, (PathBuf, usize)>;
 
 #[derive(Default)]
 pub(crate) struct Reference {
@@ -128,9 +133,10 @@ impl Reference {
         path: &Path,
         markdown: &mut String,
         target: SupportedTarget,
-    ) -> Result<(), DriverError> {
+    ) -> Result<Origins, DriverError> {
+        let mut origins = Origins::new();
         if !markdown.contains(MARKER) {
-            return Ok(());
+            return Ok(origins);
         }
         let error = |message: String| DriverError::Io {
             action: "generate standard library reference for",
@@ -141,10 +147,10 @@ impl Reference {
             self.modules = Some(collect::load(target).map_err(error)?);
         }
         let Some(modules) = &self.modules else {
-            return Ok(());
+            return Ok(origins);
         };
         let mut out = String::new();
-        for line in markdown.lines() {
+        for (i, line) in markdown.lines().enumerate() {
             if let Some(key) = line.trim().strip_prefix(MARKER) {
                 let name = key
                     .strip_suffix(" -->")
@@ -152,16 +158,17 @@ impl Reference {
                 if name == "index" {
                     render::index(&mut out, modules);
                 } else if let Some(module) = modules.get(name) {
-                    render::module(&mut out, name, module);
+                    render::module(&mut out, name, module, &mut origins);
                 } else {
                     return Err(error(format!("unknown module `{name}`")));
                 }
             } else {
+                origins.insert(out.len(), (path.to_owned(), i + 1));
                 out.push_str(line);
                 out.push('\n');
             }
         }
         *markdown = out;
-        Ok(())
+        Ok(origins)
     }
 }

@@ -1,7 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
-use crate::doctest::{DoctestMode, check_mdbook_preprocessor_json, extract_markdown_doctests};
+use crate::doctest::{
+    DoctestMode, DoctestOptions, check_mdbook_preprocessor_json, extract_fences, run_doctests,
+};
 use finch_diagnostics::ColorMode;
 use finch_sema::module_loader::STDLIB_MODULES;
 use std::fs;
@@ -64,17 +66,20 @@ fn all_modules_have_linked_pages_examples_and_documentation() {
         let template = fs::read_to_string(&path).unwrap();
         let marker = format!("<!-- finch-api:{name} -->");
         assert_eq!(template.matches(&marker).count(), 1, "{name}");
-        let mut rendered = String::new();
-        render::module(&mut rendered, name, module);
-        let blocks = extract_markdown_doctests(&path, &template.replace(&marker, &rendered));
+        let mut origins = Origins::new();
+        let (before, after) = template.split_once(&marker).unwrap();
+        let mut rendered = before.to_owned();
+        render::module(&mut rendered, name, module, &mut origins);
+        rendered.push_str(after);
+        let blocks = extract_fences(&path, &rendered, &origins);
         assert!(!blocks.is_empty(), "{name} needs a working example");
         assert!(blocks.iter().all(|b| b.mode == DoctestMode::Check));
         for (source, example) in &module.examples {
             assert!(seen_files.insert(source.clone()));
             assert!(
-                blocks
-                    .iter()
-                    .any(|b| b.raw_source.trim() == example.code.trim()),
+                blocks.iter().any(|b| b.file == Path::new(source)
+                    && b.start_line == example.line
+                    && b.raw_source == example.code.strip_suffix('\n').unwrap()),
                 "{source}"
             );
         }
@@ -180,5 +185,103 @@ fn mdbook_checks_expanded_examples_and_preserves_diagnostic_order() {
     assert_eq!(report.ignored, 0);
     assert_eq!(report.failed, 2);
     assert_eq!(report.failures[0].file, Path::new("api/strings.md"));
+    assert_eq!(report.failures[0].start_line, 3);
+    assert!(
+        report.failures[0]
+            .reason
+            .contains("api/strings.md:3 (doctest #")
+    );
     assert_eq!(report.failures[1].file, Path::new("nested.md"));
+    assert_eq!(report.failures[1].start_line, 1);
+}
+
+#[test]
+fn identical_examples_keep_their_own_fences_in_rendered_order() {
+    let mut module = Module::default();
+    let code = "// ```finch\n//\n// # let n = 1\n// print(n)\n// ```";
+    for (file, header) in [
+        ("stdlib/demo/b.finch", "// Second file\n//\n"),
+        ("stdlib/demo/a.finch", "// First file\n"),
+    ] {
+        module.examples.insert(
+            file.into(),
+            source::example(file, &format!("{header}{code}")).unwrap(),
+        );
+    }
+    let mut reference = Reference {
+        modules: Some(BTreeMap::from([("demo".to_owned(), module)])),
+    };
+    let path = Path::new("api/mixed.md");
+    let mut markdown = "# 🐦
+```finch
+before()
+```
+<!-- finch-api:demo -->
+~~~finch,no_run
+between()
+~~~
+````markdown
+<!-- finch-api:demo -->
+````
+<!-- finch-api:demo -->
+```finch
+after()
+```"
+    .replace('\n', "\r\n");
+    let origins = reference
+        .expand(path, &mut markdown, SupportedTarget::MacOsArm64)
+        .unwrap();
+    let blocks = extract_fences(path, &markdown, &origins);
+    // The middle expansion is an illustration inside a larger fence.
+    // Only the two expansions outside it contribute runnable examples.
+    let labels: Vec<_> = blocks.iter().map(|b| b.display_label()).collect();
+    assert_eq!(
+        labels,
+        [
+            "api/mixed.md:2 (doctest #1)",
+            "stdlib/demo/a.finch:2 (doctest #2)",
+            "stdlib/demo/b.finch:3 (doctest #3)",
+            "api/mixed.md:6 (doctest #4)",
+            "stdlib/demo/a.finch:2 (doctest #5)",
+            "stdlib/demo/b.finch:3 (doctest #6)",
+            "api/mixed.md:13 (doctest #7)",
+        ]
+    );
+    assert_eq!(blocks[3].mode, DoctestMode::NoRun);
+    for index in [1, 2, 4, 5] {
+        assert_eq!(blocks[index].raw_source, "\n# let n = 1\nprint(n)");
+    }
+}
+
+#[test]
+fn generated_examples_can_be_filtered_by_chapter_or_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("byte-order.md");
+    fs::write(
+        &file,
+        "# Demo\n<!-- finch-api:endian -->\n\n```finch\nunknownAfterExpansion()\n```\n",
+    )
+    .unwrap();
+    let run = |filter: &str| {
+        run_doctests(
+            &DoctestOptions {
+                path: Some(file.clone()),
+                filter: Some(filter.into()),
+                ..DoctestOptions::default()
+            },
+            ColorMode::Plain,
+        )
+        .unwrap()
+    };
+    let chapter = run("byte-order.md");
+    assert!(chapter.passed > 0);
+    assert_eq!((chapter.failed, chapter.ignored), (1, 0));
+    assert_eq!(chapter.failures[0].file, file);
+    assert_eq!(chapter.failures[0].start_line, 4);
+    assert_eq!(chapter.failures[0].index, chapter.passed + 1);
+    let source = run("stdlib/endian/endian.finch");
+    assert_eq!(
+        (source.passed, source.failed, source.ignored),
+        (1, 0, chapter.passed)
+    );
 }
