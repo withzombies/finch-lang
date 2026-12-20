@@ -26,9 +26,9 @@ Finch is a compiled native application language with Go-style lightweight thread
 - **Batteries included.** The [standard library](guide/src/stdlib/intro.md) covers HTTP, DNS, databases, files, archives, processes, random sources and more. Build, format, lint and test a project with `finch`.
 - **Native output.** Compile ahead of time and import selected Rust APIs when needed. Runtime checks include bounded Kani proofs, Miri under both borrow models and register-preservation tests.
 
-Finch targets **macOS arm64**, **Linux arm64** and **Linux x86-64**. The Linux scheduler uses `io_uring`. The [installation guide](guide/src/getting-started.md) explains native and cross-target builds.
+Finch targets **macOS arm64**, **Linux arm64** and **Linux x64**. Linux uses `io_uring` when available. On restricted systems, sockets use `epoll` and file operations use a blocking pool. The [installation guide](guide/src/getting-started.md) explains native and cross-target builds.
 
-## Quickstart (macOS arm64)
+## Quickstart
 
 Build and run a project with `finch`, or run a standalone `.finch` file directly with `finchc`:
 
@@ -37,17 +37,25 @@ Build and run a project with `finch`, or run a standalone `.finch` file directly
 ./scripts/install-finch.sh
 
 # Create, check, test, format, and run a Finch project
-finch new hello_finch && cd hello_finch
-finch run
-finch test
-finch fmt --check
-finch lint
+finch new hello_finch
+(
+    cd hello_finch || exit 1
+    finch run
+    finch test
+    finch fmt --check
+    finch lint
+)
 
 # Or run standalone examples directly from the repository root
 cargo run -p finchc -- run examples/travel_quote.finch
 cargo run -p finchc -- build examples/hello_42.finch -o /tmp/hello_42 && /tmp/hello_42
 cargo test --workspace
 ```
+
+Browse the [runnable examples](examples/README.md) or the [toolchain guide](crates/README.md).
+The [`finch` command guide](crates/finch-pkg/README.md) covers packages and builds.
+See [`finch fmt`](crates/finch-fmt/README.md) for formatting and
+[`finch lint`](crates/finch-lint/README.md#all-rules) for every rule and available fix.
 
 ## From sequential to concurrent
 

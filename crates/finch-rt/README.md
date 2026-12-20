@@ -1,0 +1,39 @@
+# `finch-rt`
+
+The native runtime linked into a Finch executable. Cargo builds both a Rust
+library and `libfinch_rt.a`. The separate [`finch-runtime`](../finch-runtime/README.md)
+crate lets Rust adapters request services from this runtime.
+
+## Follow a task
+
+Start at [the scheduler](src/sched/). Finch schedules many green threads
+on worker threads. A task that cannot make progress can park until an
+event wakes it. [Scopes](src/scope/) coordinate children and cancellation.
+[Sync](src/sync/) tracks waiting and ownership. [I/O](src/io/) connects
+these mechanisms to the platform. See [green threads](../../guide/src/green-threads.md)
+for the programmer's view.
+
+For a lifetime problem, follow the [ARC operations](src/arc/),
+[copy-on-write collections](src/collections/) and
+[shared object layouts](../finch-abi/README.md). Native standard library
+entry points live in [batteries](src/batteries/) and
+[system adapters](src/batteries_sys/).
+
+## Build and check
+
+```sh
+cargo build --locked -p finch-rt
+cargo test --locked -p finch-rt
+./scripts/verify-unsafe.sh
+```
+
+Rebuild the archive whenever a native entry point changes. To try the
+local build with a matching compiler, pass
+`--runtime-lib target/debug/libfinch_rt.a` to `finchc run`.
+
+For any new unsafe operation, document the invariant with `// SAFETY:`,
+link it to a bounded harness with `// KANI: proof_…` and exercise the
+production operation using [Miri tests](tests/miri_and_model_check.rs)
+and [Kani harnesses](src/kani_proofs/). The [coverage test](tests/unsafe_kani_coverage.rs)
+checks those links. The [verification report](../../docs/verification-report.md)
+covers the scope of the checks.
