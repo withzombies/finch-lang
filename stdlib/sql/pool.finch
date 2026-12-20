@@ -11,6 +11,8 @@
 // sql.poolClose(pool) { _ in }
 // ```
 
+import sync
+
 /// `Send` green-thread connection pool: a `Semaphore` bounds concurrent checkouts,
 /// idle connections live in a `Mutex`, and broken connections are evicted.
 pub class SqlPool<C: Send> {
@@ -70,12 +72,9 @@ pub func poolWithConnection<C: Send, T>(
         guard let conn = picked else {
             return .err(.closed)
         }
-        let now = pool.inUse.add(1)
-        _ = pool.peakInUse.update { prev in if now > prev { now } else { prev } }
-        let result = scoped {
-            body(conn)
-        } onExit: {
-            _ = pool.inUse.add(-1)
+        let result = pool.inUse.withIncrement { now in
+            _ = pool.peakInUse.update { prev in if now > prev { now } else { prev } }
+            return body(conn)
         }
         var broken = false
         match result {

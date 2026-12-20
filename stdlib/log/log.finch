@@ -12,6 +12,7 @@
 // }
 // ```
 
+import sync
 import tasks
 
 /// Creates a `TextLogger` writing to stdout with default `minLevel: .info`.
@@ -239,17 +240,13 @@ impl<S: LogSink> Logger<S> {
         self.log(.error, msg, attrs: attrs)
     }
 
-    /// Runs `body` while tracking an active-operation counter via an `onExit`-safe atomic decrement,
+    /// Runs `body` while tracking an active-operation counter until it returns or is cancelled,
     /// then logs start/finish records outside `onExit` so cleanup never suspends on sink locks.
     pub func withLoggedOperation<T>(_ name: String, _ body: () -> T) -> T {
         self.info("op.start", attrs: [Attr.str("op", name)])
         let start = Instant.now()
-        let counts = self.counts
-        _ = counts.activeOps.add(1)
-        let outcome = scoped {
+        let outcome = self.counts.activeOps.withIncrement { _ in
             body()
-        } onExit: {
-            _ = counts.activeOps.add(-1)
         }
         let durMicros = Instant.now().elapsedMicros(since: start)
         self.info("op.finish", attrs: [Attr.str("op", name), Attr.int("elapsed_us", durMicros)])

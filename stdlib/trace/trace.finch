@@ -15,6 +15,7 @@
 // }
 // ```
 
+import sync
 import tasks
 
 /// Creates a `MemoryTracer` and its backing `InMemoryExporter`.
@@ -168,12 +169,8 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
             startInstant: start,
             buffer: Mutex(ActiveSpanBuffer(attrs: attrs, events: emptyEvents, status: .unset))
         )
-        let counts = self.counts
-        _ = counts.activeSpans.add(1)
-        let result = scoped {
+        let result = self.counts.activeSpans.withIncrement { _ in
             self.current.withValue(.some(ctx)) { body(active) }
-        } onExit: {
-            _ = counts.activeSpans.add(-1)
         }
         let durMicros = Instant.now().elapsedMicros(since: start)
         if sampled {
@@ -253,12 +250,8 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
             startInstant: start,
             buffer: Mutex(ActiveSpanBuffer(attrs: attrs, events: emptyEvents, status: .unset))
         )
-        let counts = self.counts
-        _ = counts.activeSpans.add(1)
-        let outcome = scoped {
+        let outcome = self.counts.activeSpans.withIncrement { _ in
             self.current.withValue(.some(ctx)) { body(active) }
-        } onExit: {
-            _ = counts.activeSpans.add(-1)
         }
         let durMicros = Instant.now().elapsedMicros(since: start)
         if sampled {

@@ -13,6 +13,23 @@
 // }
 // ```
 
+/// A counter that tracks how many operations are in progress.
+pub trait ActivityCounter {
+    /// Count one active operation while `body` runs. Pass it the count
+    /// after incrementing. Decrement on success, failure and cancellation.
+    func withIncrement<T>(_ body: (Int) -> T) -> T
+}
+
+impl ActivityCounter for Atomic<Int> {
+    func withIncrement<T>(_ body: (Int) -> T) -> T {
+        scoped(acquire: { self.add(1) }) { count in
+            body(count)
+        } onExit: { _ in
+            let _ = self.add(-1)
+        }
+    }
+}
+
 /// Lock-free one-shot latch guaranteeing at most one caller claims execution.
 pub class OnceFlag {
     let claims: Atomic<Int>

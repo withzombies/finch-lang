@@ -5954,11 +5954,13 @@ impl<'a> FnChecker<'a> {
             };
             if candidates.iter().any(visible) {
                 candidates.retain(visible);
-                if let [selected] = candidates.as_slice() {
-                    self.ctx
-                        .note_imported_type(self.module_id, selected.trait_def, span);
-                }
             }
+        }
+        // The import can supply the only matching trait on a prelude
+        // receiver. Removing it would make the previously valid call fail.
+        if let [selected] = candidates.as_slice() {
+            self.ctx
+                .note_imported_type(self.module_id, selected.trait_def, span);
         }
         if candidates.len() <= 1 {
             return Ok(candidates.pop());

@@ -145,19 +145,39 @@ Lock-free 64-bit atomic integer counter.
 - **Construction**: `Atomic(0)` or `sync.Atomic(0)`.
 - **`Send`**: Always `Send`.
 - **Overflow**: Checked—overflowing an atomic addition traps cleanly rather than silently wrapping.
-- **`onExit` safety**: All three methods are **audited exit-safe**.
+- `read`, `add` and `fetchAdd` can run in `onExit`. A callback passed to
+  `withIncrement` can suspend, so call it from ordinary code.
 
 | Method | Signature | Returns |
 | :--- | :--- | :--- |
 | `read` | `func read() -> Int` | Atomic snapshot of the current value. |
 | `add` | `func add(_ delta: Int) -> Int` | Performs one atomic addition and returns the **new** value (`old + delta`). |
 | `fetchAdd` | `func fetchAdd(_ delta: Int) -> Int` | Performs one atomic addition and returns the **previous** value (`old`). |
+| `withIncrement` | `func withIncrement<T>(_ body: (Int) -> T) -> T` | Count this operation until the block exits. Requires `import sync`. |
 
 ```finch
 let counter = Atomic(0)
 let prev = counter.fetchAdd(1)  // 0
 let curr = counter.add(4)       // 5
 assert(prev == 0 && curr == 5 && counter.read() == 5)
+```
+
+Use `withIncrement` to count operations in flight. The block receives the
+count just after this operation joined. Other tasks can change it while
+the block runs. The method subtracts one on return, error or cancellation.
+
+```finch
+import sync
+
+func main() {
+    let active = Atomic(0)
+    let status: Result<Int, String> = active.withIncrement { count in
+        precondition(count == 1)
+        return .err("server offline")
+    }
+    precondition(status == .err("server offline"))
+    precondition(active.read() == 0)
+}
 ```
 
 ---

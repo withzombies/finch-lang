@@ -86,11 +86,10 @@ impl RedisPool {
         )
     }
 
-    /// Checks out a connection for `body`. The permit is released by `onExit` on
-    /// every path; the link is returned to the idle list unless `body` failed with a
-    /// connection-fatal error.
+    /// Check out a connection for `body`. Release the permit on every path.
+    /// Return a healthy link to the idle list after the call.
     pub func withConnection<T>(_ body: (RedisConn) -> Result<T, RedisError>) -> Result<T, RedisError> {
-        return scoped(acquire: { self.permits.acquire() }) { _ in
+        return self.permits.withPermit {
             let link = self.checkout()?
             let conn = RedisConn(stream: link, options: self.options)
             let result = body(conn)
@@ -100,8 +99,6 @@ impl RedisPool {
             }
             self.checkin(link, healthy)
             return result
-        } onExit: { _ in
-            self.permits.release()
         }
     }
 

@@ -1005,6 +1005,8 @@ fn unused_imports_are_resolved_instead_of_matched_as_text() {
         "import strings\ntypealias E = strings.ParseIntError",
         "import strings\nfunc f() { let _ = strings.chr }",
         "import math\nfunc f() { let _ = gcd }",
+        "import sync\nfunc f() { let op = Atomic(0)\n print(op.withIncrement { n in n }) }",
+        "@Test import sync\n@Test func f() { let op = Atomic(0)\n #expect(op.withIncrement { n in n } == 1) }",
         "import time\nfunc f() { let _ = Duration.milliseconds(10) }",
         "import ranges\nfunc f() { let _ = [1, 2].view() }",
         "import ranges\nfunc f(_ items: Stream<Int?>) { let _ = items.compactMap { x in x } }",

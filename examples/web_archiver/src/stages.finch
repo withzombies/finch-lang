@@ -11,6 +11,7 @@ import http
 import io
 import log
 import streams
+import sync
 import trace
 import uri
 
@@ -258,14 +259,11 @@ impl<T: http.StreamingTransport & Send, S: log.LogSink, E: trace.SpanExporter> C
     ) -> Result<StageItem<FetchedPage>, String>? {
         // Drain active downloads, but skip jobs still waiting in the frontier.
         if self.stop.isCancelled() { return nil }
-        // Count this fetch even if it fails. onExit balances the increment
-        // on every exit. The mutex keeps comparing and updating the peak
-        // together so a slower worker cannot overwrite a higher peak.
-        let result: Result<StageItem<FetchedPage>, String> = scoped(acquire: { self.activeFetches.add(1) }) { active in
+        // Count the fetch only while it runs, even if cancelled. The mutex
+        // keeps a slower worker from overwriting a higher peak.
+        let result = self.activeFetches.withIncrement { active in
             let _ = self.peakInFlight.update { old in if active > old { active } else { old } }
             return self.fetchOnce(job, feeder: feeder)
-        } onExit: { _ in
-            let _ = self.activeFetches.add(-1)
         }
         return .some(result)
     }

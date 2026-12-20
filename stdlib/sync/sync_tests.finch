@@ -3,6 +3,29 @@
 @Test import sync
 @Test import tasks
 
+@Test
+func counterBalancesNestingFailureAndCancellation() {
+    let count = Atomic(0)
+    let failed: Result<Int, String> = count.withIncrement { first in
+        precondition(first == 1)
+        let nested = count.withIncrement { active in active }
+        precondition(nested == 2 && count.read() == 1)
+        return .err("unavailable")
+    }
+    #expect(failed == .err("unavailable"))
+    #expect(count.read() == 0)
+    let entered = Atomic(0)
+    let timed = tasks.withTimeout(milliseconds: 50) { () -> Result<Void, Never> in
+        return count.withIncrement { current in
+            _ = entered.add(current)
+            tasks.sleep(milliseconds: 3000)
+            return .ok(())
+        }
+    }
+    #expect(timed == .err(.expired))
+    #expect(entered.read() == 1 && count.read() == 0)
+}
+
 enum SyncServiceBootError: Equatable, Debug {
     case badConfig
 }
