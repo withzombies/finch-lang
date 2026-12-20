@@ -139,7 +139,9 @@ impl<W: io.ByteWriter> ZipWriter<W> {
 
 /// Store file contents unchanged or compress them with deflate.
 pub enum Compression: Equatable, Debug {
+    /// Store the bytes unchanged (ZIP method 0). Useful for already compressed data.
     case stored
+    /// Apply DEFLATE compression to the entry (ZIP method 8).
     case deflate
 }
 

@@ -129,24 +129,43 @@ impl Style {
 
 /// Terminal foreground or background color.
 pub enum Color: Equatable, Debug {
+    /// Leave this color at the terminal's default.
     case defaultColor
+    /// ANSI palette index 0 (foreground 30, background 40).
     case black
+    /// ANSI palette index 1 (foreground 31, background 41).
     case red
+    /// ANSI palette index 2 (foreground 32, background 42).
     case green
+    /// ANSI palette index 3 (foreground 33, background 43).
     case yellow
+    /// ANSI palette index 4 (foreground 34, background 44).
     case blue
+    /// ANSI palette index 5 (foreground 35, background 45).
     case magenta
+    /// ANSI palette index 6 (foreground 36, background 46).
     case cyan
+    /// ANSI palette index 7 (foreground 37, background 47).
     case white
+    /// ANSI palette index 8 (foreground 90, background 100).
     case brightBlack
+    /// ANSI palette index 9 (foreground 91, background 101).
     case brightRed
+    /// ANSI palette index 10 (foreground 92, background 102).
     case brightGreen
+    /// ANSI palette index 11 (foreground 93, background 103).
     case brightYellow
+    /// ANSI palette index 12 (foreground 94, background 104).
     case brightBlue
+    /// ANSI palette index 13 (foreground 95, background 105).
     case brightMagenta
+    /// ANSI palette index 14 (foreground 96, background 106).
     case brightCyan
+    /// ANSI palette index 15 (foreground 97, background 107).
     case brightWhite
+    /// Select a palette entry. Rendering clamps the index to 0 through 255.
     case ansi256(Int)
+    /// Red, green and blue in that order. Each component is clamped to 0 through 255.
     case rgb(Int, Int, Int)
 }
 

@@ -290,12 +290,19 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
 
 /// Errors returned while parsing W3C Trace Context identifiers or `traceparent` headers.
 pub enum TraceError: Equatable, Debug {
+    /// A trace ID needs 32 hexadecimal digits and a span ID needs 16.
     case invalidLength
+    /// An ID contains a character outside `0...9` and lowercase `a...f`.
     case invalidHex
+    /// The all-zero 128-bit trace ID is reserved.
     case zeroTraceId
+    /// The all-zero 64-bit span ID is reserved.
     case zeroSpanId
+    /// The `traceparent` header has a malformed version or the wrong field structure.
     case invalidFormat
+    /// The rejected `traceparent` version, currently the reserved value `"ff"`.
     case unsupportedVersion(String)
+    /// Trace flags must contain exactly two lowercase hexadecimal digits.
     case invalidFlags
 }
 

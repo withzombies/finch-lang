@@ -72,9 +72,13 @@ impl Uuid {
 /// An invalid text or byte representation, a timestamp outside the v7 range, or a
 /// failure to obtain random bytes.
 pub enum UuidError: Equatable, Debug {
+    /// Expected hexadecimal digits in five groups of 8, 4, 4, 4 and 12 separated by hyphens.
     case invalidText
+    /// The supplied byte count. A UUID occupies exactly 16 bytes.
     case invalidByteCount(Int)
+    /// Unix milliseconds must fit the unsigned 48-bit timestamp in UUIDv7.
     case timestampOutOfRange
+    /// The random source failed while generating a UUID. Carries the original error.
     case entropy(CryptoError)
 }
 

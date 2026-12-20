@@ -228,23 +228,32 @@ impl LineBuilder {
 
 /// Explicit output policy. Forced output uses truecolor for reproducible snapshots.
 pub enum ColorMode: Equatable, Debug {
+    /// Detect support for the selected destination each time the line is rendered.
     case auto
+    /// Return just the span text, omitting all styling codes.
     case never
+    /// Render with full RGB support even when output is redirected.
     case always
 }
 
 /// The output stream whose color support to detect or to which a line should be
 /// written.
 pub enum Destination: Equatable, Debug {
+    /// Standard output, typically used for the program's results.
     case stdout
+    /// Standard error, which can remain a terminal when standard output is piped.
     case stderr
 }
 
 /// A value that can be supplied to the pure renderer, including in tests.
 pub enum Capabilities: Equatable, Debug {
+    /// Emit text without ANSI styling.
     case plain
+    /// Approximate colors using the eight standard and eight bright ANSI colors.
     case basic
+    /// Map RGB colors to the nearest entry in a 256-color palette.
     case indexed
+    /// Keep the full red, green and blue components of each RGB color.
     case truecolor
 }
 

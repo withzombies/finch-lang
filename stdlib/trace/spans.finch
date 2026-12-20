@@ -68,10 +68,15 @@ impl ActiveSpan {
 
 /// Role of a span within a distributed trace.
 pub enum SpanKind: Equatable, Debug {
+    /// Local work within the application, such as a cache lookup.
     case internal
+    /// Handle a request received from another service.
     case server
+    /// Send a request to another service and wait for its reply.
     case client
+    /// Publish a message or enqueue work for a later consumer.
     case producer
+    /// Process a message or job that a producer handed off.
     case consumer
 }
 
@@ -90,16 +95,23 @@ impl SpanKind {
 
 /// Terminal outcome status recorded on a span.
 pub enum SpanStatus: Equatable, Debug {
+    /// The default when the operation has no explicit outcome.
     case unset
+    /// The operation explicitly reported success.
     case ok
+    /// The operation failed. The message accompanies the error in exported traces.
     case error(String)
 }
 
 /// Typed attribute value attached to spans and span events.
 pub enum TraceAttrValue: Equatable, Debug {
+    /// A string such as a route name. The JSON exporter handles escaping.
     case text(String)
+    /// A whole number such as a row count or HTTP status code.
     case int(Int)
+    /// A flag such as whether a lookup hit the cache.
     case bool(Bool)
+    /// A measurement such as a rate. JSON export writes nonfinite values as `null`.
     case float(Float64)
 }
 
