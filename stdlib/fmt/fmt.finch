@@ -1,5 +1,15 @@
 // Pad and truncate text, format quantities and assemble columns into a table. For
 // styled terminal output, see `terminalTable`.
+//
+// ```finch
+// import fmt
+//
+// func main() {
+//     let progress = fmt.percent(7, 8, decimals: 1)
+//     let line = fmt.column("Built", width: 8) + fmt.column(progress, width: 6, align: .right)
+//     precondition(line == "Built    87.5%")
+// }
+// ```
 
 import bignum
 import strings

@@ -1,5 +1,16 @@
 // `BigInt` keeps the sign separate from the magnitude. Zero has a single
 // representation.
+//
+// ```finch
+// import bignum
+//
+// func main() {
+//     let limit = bignum.BigInt.fromInt(Int.min)
+//     let smaller = limit.sub(bignum.BigInt.one())
+//     precondition(smaller.toInt() == nil)
+//     precondition(smaller.add(bignum.BigInt.one()).toInt() == .some(Int.min))
+// }
+// ```
 
 /// Arbitrary-precision signed integer using canonical sign-magnitude representation.
 /// Zero always has `sign == 0` and empty magnitude, so `-0 == 0` and hashes match.

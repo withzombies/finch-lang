@@ -1,6 +1,17 @@
 // Choose `BigUInt` for a magnitude, `BigInt` for signed arithmetic or `BigDecimal`
 // for a decimal scale and rounding policy. `NumericRing` lets one algorithm operate
 // on several number types.
+//
+// ```finch
+// import bignum
+//
+// func main() {
+//     let side = bignum.BigInt.fromInt(3)
+//     let volume = bignum.ringPow(side, exp: 3)
+//     precondition(volume == .ok(bignum.BigInt.fromInt(27)))
+//     precondition(bignum.ringPow(side, exp: -1) == .err(.negativeExponent(-1)))
+// }
+// ```
 
 /// Errors returned by arbitrary-precision parsing and arithmetic operations.
 pub enum BigNumError: Equatable, Debug {

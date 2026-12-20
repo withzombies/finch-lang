@@ -1,5 +1,17 @@
 // `BigDecimal` combines an integer coefficient and a decimal scale. See
 // rounding.finch for choosing a rounding mode.
+//
+// ```finch
+// import bignum
+//
+// func main() {
+//     let price = bignum.BigDecimal.parse("19.99")
+//     let total = price.map { amount in
+//         amount.mul(bignum.BigDecimal.fromInt(3)).toString()
+//     }
+//     precondition(total == .ok("59.97"))
+// }
+// ```
 
 /// Exact arbitrary-precision base-10 decimal representing `unscaled * 10^(-scale)`.
 ///

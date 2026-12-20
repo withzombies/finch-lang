@@ -1,5 +1,16 @@
 // `BigUInt` stores a nonnegative magnitude. The conversion helpers below keep zero
 // and leading bytes consistent across constructors.
+//
+// ```finch
+// import bignum
+//
+// func main() {
+//     let large = bignum.BigUInt.one().shl(80)
+//     precondition(large.bitLength() == 81)
+//     precondition(large.toUInt64() == nil)
+//     precondition(large.shr(80) == bignum.BigUInt.one())
+// }
+// ```
 
 /// Arbitrary-precision non-negative integer backed by Rust `num-bigint`
 /// (stored as canonical little-endian magnitude bytes).

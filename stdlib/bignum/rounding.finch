@@ -1,4 +1,14 @@
 // Choose how to round an inexact decimal result, including ties and negative numbers.
+//
+// ```finch
+// import bignum
+//
+// func main() {
+//     let tie = bignum.BigDecimal.parse("2.5").unwrapOr(bignum.BigDecimal.zero())
+//     precondition(tie.round(scale: 0, mode: .halfEven).toString() == "2")
+//     precondition(tie.round(scale: 0, mode: .halfUp).toString() == "3")
+// }
+// ```
 
 /// Rounding strategies for `BigDecimal.round(scale:mode:)` and `BigDecimal.div(by:scale:rounding:)`.
 pub enum RoundingMode: Equatable, Hashable, Debug {

@@ -1,5 +1,16 @@
 // Generate a random UUID with `v4` or use `v7` to include the current Unix time in
 // milliseconds. Use `Uuid` to convert between the text and 16-byte forms.
+//
+// ```finch
+// import uuid
+//
+// func main() {
+//     let text = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f"
+//     let id = uuid.Uuid.parse(text)
+//     precondition(id.map { value in value.version() } == .ok(7))
+//     precondition(uuid.Uuid.parse("bad-id") == .err(.invalidText))
+// }
+// ```
 
 import crypto
 import datetime

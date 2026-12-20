@@ -1,6 +1,20 @@
 // Use the top-level functions for occasional draws. For repeatable tests or
 // simulations, reuse `Rng.seeded` with a known seed. Implement `RandomSource.nextU64`
 // to supply your own generator and reuse the sampling methods.
+//
+// ```finch
+// import random
+//
+// func main() {
+//     // Replay the same die rolls by starting with the same seed.
+//     let game = random.Rng.seeded(42)
+//     let replay = random.Rng.seeded(42)
+//     for _ in 0..<4 {
+//         let roll = game.int(through: 1...6)
+//         precondition(roll.isOk && roll == replay.int(through: 1...6))
+//     }
+// }
+// ```
 
 import crypto
 import endian
