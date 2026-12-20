@@ -43,6 +43,29 @@ fn tuple_projections_attach_subscripts_and_calls() {
 }
 
 #[test]
+fn separated_tuple_indices_cannot_be_merged_into_a_float() {
+    let src = "\
+let a = rows . 0 . 1
+let b = rows.0.1
+let c = matrix.0.1.0
+let d = 0 . abs()
+let e = [1. 2, 3]
+let f = 1.2
+";
+    assert_eq!(
+        fmt_default(src),
+        "\
+let a = rows.0 .1
+let b = rows.0.1
+let c = matrix.0.1.0
+let d = 0.abs()
+let e = [1 .2, 3]
+let f = 1.2
+"
+    );
+}
+
+#[test]
 fn contextual_actor_and_move_preserve_calls_and_argument_labels() {
     let src = "\
 pub  actor queue < T >{

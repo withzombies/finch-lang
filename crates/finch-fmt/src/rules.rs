@@ -448,36 +448,26 @@ fn split_into_lines<'src>(items: &[ClassifiedItem<'src>]) -> Vec<Vec<ClassifiedI
 }
 
 fn render_line_items(line: &[ClassifiedItem<'_>], out: &mut String) {
-    let mut prev: Option<ClassifiedItem<'_>> = None;
-
-    for &ci in line {
-        if let Some(p) = prev
-            && needs_space_between(p, ci)
-        {
-            out.push(' ');
-        }
-
-        match ci.item.kind {
-            ItemKind::LineComment | ItemKind::DocComment => {
-                out.push_str(ci.item.text.trim_end_matches([' ', '\t']));
-            }
-            _ => {
-                out.push_str(ci.item.text);
-            }
-        }
-        prev = Some(ci);
-    }
+    emit_line(line, |part| out.push_str(part));
 }
 
 fn rendered_line_width(line: &[ClassifiedItem<'_>]) -> usize {
     let mut width: usize = 0;
-    let mut prev: Option<ClassifiedItem<'_>> = None;
+    emit_line(line, |part| {
+        width = width.saturating_add(part.chars().count())
+    });
+    width
+}
 
-    for &ci in line {
+// Width and rendering must make the same spacing decisions, including when
+// a third token determines whether two neighbors can touch.
+fn emit_line(line: &[ClassifiedItem<'_>], mut emit: impl FnMut(&str)) {
+    let mut prev = None;
+    for (i, &ci) in line.iter().enumerate() {
         if let Some(p) = prev
-            && needs_space_between(p, ci)
+            && needs_space_between(p, ci, line.get(i + 1).map(|after| after.item.kind))
         {
-            width = width.saturating_add(1);
+            emit(" ");
         }
         let text = match ci.item.kind {
             ItemKind::LineComment | ItemKind::DocComment => {
@@ -485,11 +475,9 @@ fn rendered_line_width(line: &[ClassifiedItem<'_>]) -> usize {
             }
             _ => ci.item.text,
         };
-        width = width.saturating_add(text.chars().count());
+        emit(text);
         prev = Some(ci);
     }
-
-    width
 }
 
 fn try_expand_line<'src>(
@@ -1432,7 +1420,11 @@ fn classify_signs(
     }
 }
 
-fn needs_space_between(prev: ClassifiedItem<'_>, next: ClassifiedItem<'_>) -> bool {
+fn needs_space_between(
+    prev: ClassifiedItem<'_>,
+    next: ClassifiedItem<'_>,
+    after: Option<ItemKind>,
+) -> bool {
     // 1. Comments
     if matches!(next.item.kind, ItemKind::LineComment | ItemKind::DocComment) {
         return true;
@@ -1445,7 +1437,7 @@ fn needs_space_between(prev: ClassifiedItem<'_>, next: ClassifiedItem<'_>) -> bo
     }
 
     // 2. Token-merging safety guard: never glue two tokens if lexing would merge them.
-    if would_merge_if_adjacent(prev.item, next.item) {
+    if would_merge_if_adjacent(prev.item, next.item, after) {
         return true;
     }
 
@@ -1626,7 +1618,7 @@ fn is_word_like(kind: ItemKind) -> bool {
     matches!(kind, ItemKind::Ident | ItemKind::Kw(_) | ItemKind::Number)
 }
 
-fn would_merge_if_adjacent(prev: Item<'_>, next: Item<'_>) -> bool {
+fn would_merge_if_adjacent(prev: Item<'_>, next: Item<'_>, after: Option<ItemKind>) -> bool {
     if is_word_like(prev.kind) && is_word_like(next.kind) {
         return true;
     }
@@ -1711,9 +1703,10 @@ fn would_merge_if_adjacent(prev: Item<'_>, next: Item<'_>) -> bool {
             ItemKind::Punct(PunctKind::Pipe | PunctKind::PipePipe),
         ) => true,
         (ItemKind::Number, ItemKind::Punct(PunctKind::Dot)) => {
-            // Avoid merging `0 . 1` if it was separated; `0.abs()` is fine when not followed by digit,
-            // and `0.1` is already a single `Number` item.
-            false
+            // `pair.0 .1` has two integer tokens. Joining them would create
+            // a float token. Already contiguous `0.1` scans as one item.
+            after == Some(ItemKind::Number)
+                && prev.text.bytes().all(|b| b.is_ascii_digit() || b == b'_')
         }
         _ => false,
     }
