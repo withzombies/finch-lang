@@ -9,18 +9,18 @@
 //     func connect(_ endpoint: String) -> Result<sql.WireStream, io.IOError> { .ok(self.stream) }
 // }
 // func main() -> Result<Void, sql.SqlError> {
-//     let pair = sql.WireStream.memoryPair()
+//     let (client, server) = sql.WireStream.memoryPair()
 //     // A mock server sends AuthenticationOk and ReadyForQuery with idle status.
 //     let ready = "R\0\0\0\u{08}\0\0\0\0Z\0\0\0\u{05}I".utf8.toArray()
-//     precondition(pair.1.writeAll(ready).isOk)
-//     let dialer = sql.WireDialer.custom(Startup(stream: pair.0))
+//     precondition(server.writeAll(ready).isOk)
+//     let dialer = sql.WireDialer.custom(Startup(stream: client))
 //     let db = postgres.PostgresConfig.connect(
 //         host: "local", port: 5432, user: "reader", password: "", database: "birds"
 //     )
 //     let session = postgres.PostgresConn.connect(db.withDialer(dialer))?
 //     precondition(session.transactionStatus() == "I")
 //     session.close()
-//     pair.1.close()
+//     server.close()
 //     return .ok(())
 // }
 // ```

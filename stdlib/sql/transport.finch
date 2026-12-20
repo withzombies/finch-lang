@@ -2,12 +2,12 @@
 // and writes.
 // ```finch
 // import sql
-// let pair = sql.WireStream.memoryPair()
-// precondition(pair.0.writeText("READY\r\nbody").isOk)
-// precondition(pair.1.readLine() == .ok("READY"))
-// precondition(pair.1.readExact(4) == .ok("body".utf8.toArray()))
-// pair.0.close()
-// pair.1.close()
+// let (server, client) = sql.WireStream.memoryPair()
+// precondition(server.writeText("READY\r\nbody").isOk)
+// precondition(client.readLine() == .ok("READY"))
+// precondition(client.readExact(4) == .ok("body".utf8.toArray()))
+// server.close()
+// client.close()
 // ```
 
 import tasks

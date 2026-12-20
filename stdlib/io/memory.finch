@@ -2,13 +2,13 @@
 // the bytes it transfers.
 // ```finch
 // import io
-// let pair = io.MemoryDuplexTransport.pair()
-// let client = io.recording(pair.0)
+// let (clientTransport, server) = io.MemoryDuplexTransport.pair()
+// let client = io.recording(clientTransport)
 // precondition(client.writeAll("ping\r\n".utf8.toArray()).isOk)
-// precondition(pair.1.readLine() == .ok("ping"))
+// precondition(server.readLine() == .ok("ping"))
 // precondition(client.allBytesWritten() == "ping\r\n".utf8.toArray())
 // client.close()
-// pair.1.close()
+// server.close()
 // ```
 
 /// One end of an in-memory duplex byte pipe. Create connected ends with

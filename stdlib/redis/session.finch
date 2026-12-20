@@ -3,15 +3,15 @@
 // order.
 // ```finch
 // import redis
-// let pair = redis.memoryStreamPair()
+// let (client, server) = redis.memoryStreamPair()
 // // Script the server's acknowledgement of SELECT 2.
-// precondition(pair.1.writeAll("+OK\r\n".utf8.toArray()).isOk)
+// precondition(server.writeAll("+OK\r\n".utf8.toArray()).isOk)
 // let options = redis.RedisOptions.resp2().withDatabase(2)
-// precondition(redis.redisHandshake(pair.0, options: options).isOk)
+// precondition(redis.redisHandshake(client, options: options).isOk)
 // let select = redis.encodeCommand(["SELECT", "2"])
-// precondition(pair.1.readExact(select.count) == .ok(select))
-// pair.0.close()
-// pair.1.close()
+// precondition(server.readExact(select.count) == .ok(select))
+// client.close()
+// server.close()
 // ```
 
 /// Runs the connection handshake (`HELLO 3`, `AUTH`, `SELECT`) on a fresh stream.

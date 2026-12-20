@@ -2,12 +2,12 @@
 // an in-memory pair when both ends live in the same process.
 // ```finch
 // import redis
-// let streams = redis.memoryStreamPair()
-// precondition(streams.0.writeAll(":4".utf8.toArray()).isOk)
-// precondition(streams.0.writeAll("2\r\n".utf8.toArray()).isOk)
-// precondition(streams.1.readValue() == .ok(.integer(42)))
-// streams.0.close()
-// streams.1.close()
+// let (server, client) = redis.memoryStreamPair()
+// precondition(server.writeAll(":4".utf8.toArray()).isOk)
+// precondition(server.writeAll("2\r\n".utf8.toArray()).isOk)
+// precondition(client.readValue() == .ok(.integer(42)))
+// server.close()
+// client.close()
 // ```
 
 import tasks

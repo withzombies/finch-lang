@@ -2,13 +2,13 @@
 // same engine.
 // ```finch
 // import redis
-// let pair = redis.memoryStreamPair()
+// let (client, server) = redis.memoryStreamPair()
 // let engine = redis.KvEngine.create()
 // withScope { scope in
-//     scope.spawn { redis.serveRedisSession(pair.1, engine: engine, password: nil) }
-//     precondition(pair.0.writeAll(redis.encodeCommand(["PING"])).isOk)
-//     precondition(pair.0.readValue() == .ok(.simpleString("PONG")))
-//     pair.0.close()
+//     scope.spawn { redis.serveRedisSession(server, engine: engine, password: nil) }
+//     precondition(client.writeAll(redis.encodeCommand(["PING"])).isOk)
+//     precondition(client.readValue() == .ok(.simpleString("PONG")))
+//     client.close()
 // }
 // ```
 
