@@ -202,3 +202,44 @@ fn catalog_lists_all_rules_and_their_fix_status() {
         );
     }
 }
+#[test]
+fn published_lint_tables_cover_each_rule_exactly_once() {
+    let catalog = finch_lint::LintRule::all();
+    let expected = catalog
+        .iter()
+        .map(|rule| {
+            let group = if rule.code.extended_only() {
+                "Extended"
+            } else {
+                "Default"
+            };
+            let fix = if rule.code.fixable() { "Yes" } else { "No" };
+            format!(
+                "| `{}` | `{}` | {group} | {fix} | {} |",
+                rule.code, rule.name, rule.summary
+            )
+        })
+        .collect::<Vec<_>>();
+    let readme = include_str!("../README.md");
+    let rows = readme
+        .lines()
+        .filter(|line| line.starts_with("| `L0"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows, expected,
+        "update the rule table in finch-lint/README.md"
+    );
+
+    let guide = include_str!("../../../guide/src/testing-formatting-and-editors.md");
+    let guide_rows = guide
+        .lines()
+        .filter(|line| line.starts_with("| `L0"))
+        .collect::<Vec<_>>();
+    assert_eq!(guide_rows.len(), catalog.len());
+    for (row, rule) in guide_rows.iter().zip(catalog) {
+        assert!(
+            row.starts_with(&format!("| `{}` | `{}` |", rule.code, rule.name)),
+            "{row}"
+        );
+    }
+}
