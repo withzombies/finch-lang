@@ -55,9 +55,8 @@ impl Server {
     pub func serve<H: HttpHandler>(_ handler: H, until stop: tasks.Cancellation) -> Result<Void, HttpError> {
         if self.started.fetchAdd(1) != 0 { return .err(.transport("server already started")) }
         let run = ServerRun()
-        let listener = self.listener
         _ = run.workers.add(self.maxInFlight)
-        return scoped {
+        return self.listener.use { listener in
             withScope { scope in
                 var i = 0
                 while i < self.maxInFlight {
@@ -89,8 +88,6 @@ impl Server {
             }
             if let error = run.error.read() { return .err(error) }
             return .ok(())
-        } onExit: {
-            listener.close()
         }
     }
 
@@ -109,12 +106,10 @@ impl Server {
                     return
                 }
                 case let .ok(socket) => {
-                    scoped {
+                    socket.use { connection in
                         if !stop.isCancelled() && !run.stopping.isCancelled() {
-                            self.exchange(socket, handler)
+                            self.exchange(connection, handler)
                         }
-                    } onExit: {
-                        socket.close()
                     }
                 }
             }

@@ -1,6 +1,19 @@
 // Exercise body limits with different transports and HTTP/1.1 framing.
 
 @Test
+func responseUseClosesTheReaderEvenOnAnEarlyReturn() {
+    let head = ResponseHead(status: 200, headers: Headers.empty())
+    let stream = ResponseStream.from(head, reader: MockChunks(chunks: [[42, 43]]))
+    let prefix = stream.use { reply, body in
+        precondition(reply.status == 200)
+        return body.read(1)
+    }
+    #expect(prefix == .ok([42]))
+    #expect(stream.body.read(1) == .err(.closed))
+    stream.close()
+}
+
+@Test
 func responseLimitChecksNativeFlagsCustomTransportsAndExactFits() {
     let req = Request.get("https://bird.test/p").withResponseLimit(3)
     #expect(req.encodeNativeWire()[1] == UInt8(3))

@@ -801,7 +801,7 @@ impl<'a> Checker<'a> {
                     .with_primary_label(span, "the client closes the body when the callback ends")
                     .with_secondary_label(origin, "response reader borrowed here")
                     .with_help(
-                        "read inside withResponseBody and return the bytes or a computed result",
+                        "read inside the response block and return the bytes or a computed result",
                     ),
             );
             return;
@@ -1337,7 +1337,7 @@ impl<'a> Checker<'a> {
                             ),
                     );
                 }
-                if lends_response_body(self.ctx, *def_id) {
+                if response_body_callback(self.ctx, *def_id).is_some() {
                     self.emit(
                         expr.span,
                         "E0444",
@@ -1346,7 +1346,7 @@ impl<'a> Checker<'a> {
                         )
                         .with_primary_label(
                             expr.span,
-                            "call withResponseBody directly so the callback can be checked",
+                            "call the response method directly so the callback can be checked",
                         ),
                     );
                 }
@@ -1774,7 +1774,7 @@ impl<'a> Checker<'a> {
         let summary = def.and_then(|d| self.summary(d));
         let imported = def.and_then(|d| self.ctx.callback_summaries.get(&d));
         let with_cursor = def == Some(WellKnown::IterableWithCursorMethod.def_id());
-        let with_body = def.is_some_and(|d| lends_response_body(self.ctx, d));
+        let body_callback = def.and_then(|d| response_body_callback(self.ctx, d));
         let opens_cursor = matches!(target, CallTarget::GenericTrait { trait_def, .. }
                 | CallTarget::TraitConformance { trait_def, .. } if *trait_def == WellKnown::Iterable.def_id())
             && !with_cursor;
@@ -1932,7 +1932,8 @@ impl<'a> Checker<'a> {
             let param = sig.and_then(|s| s.params.get(i));
             let cb = imported.and_then(|s| s.get(i));
             let moved = matches!(arg.kind, HirExprKind::Move { .. });
-            if with_cursor || (with_body && i == 1) {
+            let with_body = body_callback == Some(i);
+            if with_cursor || with_body {
                 let loan = usize::from(with_body);
                 self.callback = if with_cursor {
                     CallbackUse::WithCursor
@@ -1948,7 +1949,7 @@ impl<'a> Checker<'a> {
                     _ => false,
                 };
                 if !safe && with_body {
-                    self.emit(arg.span, "E0444", Diagnostic::error("cannot prove this callback keeps the borrowed HTTP response body inside withResponseBody")
+                    self.emit(arg.span, "E0444", Diagnostic::error("cannot prove this callback keeps the borrowed HTTP response body inside the block")
                         .with_primary_label(arg.span, "the callback may return or retain its reader")
                         .with_help("use an inline callback that reads without saving the body"));
                 } else if !safe {
@@ -2171,19 +2172,24 @@ fn is_response_body(ctx: &SemaContext, ty: &Ty) -> bool {
     })
 }
 
-fn lends_response_body(ctx: &SemaContext, def: DefId) -> bool {
-    let Some(sig) = ctx.funcs.get(&def) else {
-        return false;
+// Both public entry points lend the reader as the callback's second
+// argument. Client.withResponseBody takes a request before the callback,
+// while ResponseStream.use already has the response.
+fn response_body_callback(ctx: &SemaContext, def: DefId) -> Option<usize> {
+    let sig = ctx.funcs.get(&def)?;
+    let index = match sig.name.as_str() {
+        "withResponseBody" => 1,
+        "use" => 0,
+        _ => return None,
     };
-    sig.name == "withResponseBody"
-        && ctx
-            .modules
-            .get(&sig.module_id)
-            .is_some_and(|m| m.trusted_toolchain.as_slice() == [ModuleId::STD_HTTP])
-        && sig.params.get(1).is_some_and(|p| {
-            matches!(&p.ty, Ty::Fn { params, .. }
-            if params.get(1).is_some_and(|t| is_response_body(ctx, t)))
-        })
+    let module = ctx.modules.get(&sig.module_id)?;
+    if module.trusted_toolchain.as_slice() != [ModuleId::STD_HTTP] {
+        return None;
+    }
+    let Ty::Fn { params, .. } = &sig.params.get(index)?.ty else {
+        return None;
+    };
+    is_response_body(ctx, params.get(1)?).then_some(index)
 }
 
 fn may_hold_borrow(

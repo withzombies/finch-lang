@@ -440,39 +440,37 @@ func runMicroserviceShowcase() -> Result<Void, IOError> {
     let server = Server.bind("127.0.0.1:0", maxInFlight: 4)
         .mapError { e in IOError.other(e.description()) }?
     let stop = tasks.Cancellation()
-    return scoped {
-        let port = server.localPort()
-        assert(port > 0)
-        par let serving = server.serve(router, until: stop)
-        let clients = runAllClients(port: port)
-        stop.cancel()
-        serving.mapError { e in IOError.other(e.description()) }?
-        let report = clients?
-        let handled = store.totalRequests.read()
-        let stats = report.stats
-        let criticalQuery = report.critical
-        let prodQuery = report.prod
-        precondition(handled == 18)
-        assert(stats.accepted == 12 && stats.rejected == 3 && stats.okEvents == 9)
-        assert(stats.totalLatencyMs == 450 && stats.uniqueTags == 4)
-        assert(stats.servicesSummary == "auth=4,billing=4,search=4")
-        assert(criticalQuery.tag == "critical" && criticalQuery.matchCount == 3)
-        assert(criticalQuery.idsCsv == "101,105,109" && criticalQuery.avgLatencyMs == 35)
-        assert(prodQuery.tag == "prod" && prodQuery.matchCount == 9)
-        assert(prodQuery.idsCsv == "100,101,102,104,105,106,108,109,110" && prodQuery.avgLatencyMs == 35)
+    // serve owns the listener. Signal it even if a client failed, then
+    // wait for its handlers to finish before inspecting the store.
+    let port = server.localPort()
+    assert(port > 0)
+    par let serving = server.serve(router, until: stop)
+    let clients = runAllClients(port: port)
+    stop.cancel()
+    serving.mapError { e in IOError.other(e.description()) }?
+    let report = clients?
+    let handled = store.totalRequests.read()
+    let stats = report.stats
+    let criticalQuery = report.critical
+    let prodQuery = report.prod
+    precondition(handled == 18)
+    assert(stats.accepted == 12 && stats.rejected == 3 && stats.okEvents == 9)
+    assert(stats.totalLatencyMs == 450 && stats.uniqueTags == 4)
+    assert(stats.servicesSummary == "auth=4,billing=4,search=4")
+    assert(criticalQuery.tag == "critical" && criticalQuery.matchCount == 3)
+    assert(criticalQuery.idsCsv == "101,105,109" && criticalQuery.avgLatencyMs == 35)
+    assert(prodQuery.tag == "prod" && prodQuery.matchCount == 9)
+    assert(prodQuery.idsCsv == "100,101,102,104,105,106,108,109,110" && prodQuery.avgLatencyMs == 35)
 
-        verifyRichCodecsAndSql(store)
+    verifyRichCodecsAndSql(store)
 
-        print("http_server_bound=true")
-        print("http_connections=\(handled) requests=\(store.totalRequests.read())")
-        print("stats_accepted=\(stats.accepted) rejected=\(stats.rejected) ok=\(stats.okEvents) latency=\(stats.totalLatencyMs)")
-        print("stats_tags=\(stats.uniqueTags) services=\(stats.servicesSummary)")
-        print("query_critical=count:\(criticalQuery.matchCount) ids:\(criticalQuery.idsCsv) avg:\(criticalQuery.avgLatencyMs)")
-        print("query_prod=count:\(prodQuery.matchCount) ids:\(prodQuery.idsCsv) avg:\(prodQuery.avgLatencyMs)")
-        return .ok(())
-    } onExit: {
-        server.close()
-    }
+    print("http_server_bound=true")
+    print("http_connections=\(handled) requests=\(store.totalRequests.read())")
+    print("stats_accepted=\(stats.accepted) rejected=\(stats.rejected) ok=\(stats.okEvents) latency=\(stats.totalLatencyMs)")
+    print("stats_tags=\(stats.uniqueTags) services=\(stats.servicesSummary)")
+    print("query_critical=count:\(criticalQuery.matchCount) ids:\(criticalQuery.idsCsv) avg:\(criticalQuery.avgLatencyMs)")
+    print("query_prod=count:\(prodQuery.matchCount) ids:\(prodQuery.idsCsv) avg:\(prodQuery.avgLatencyMs)")
+    return .ok(())
 }
 
 func main() -> Result<Void, String> {

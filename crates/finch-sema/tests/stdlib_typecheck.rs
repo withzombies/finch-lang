@@ -1278,6 +1278,21 @@ func main() {{
 }}"#,
         )
     };
+    let stream = |result: &str, body: &str| {
+        format!(
+            r#"import http
+import io
+class Slot {{ var value: BodyReader? = nil }}
+func remember(_ input: BodyReader, _ slot: Slot) {{ slot.value = .some(input) }}
+func read(_ stream: ResponseStream) -> Result<{result}, IOError> {{
+    let slot = Slot()
+    var saved: BodyReader? = nil
+    return stream.use {{ response, reader in
+        {body}
+    }}
+}}"#,
+        )
+    };
     for (output, body) in [
         ("BodyReader", "return .ok(reader)"),
         (
@@ -1293,7 +1308,10 @@ func main() {{
         ),
     ] {
         assert_reject(&program(output, body), "borrowed HTTP response body");
+        assert_reject(&stream(output, body), "borrowed HTTP response body");
     }
+    assert_ok(&stream("ResponseHead", "return .ok(response)"));
+    assert_ok(&stream("[UInt8]", "return reader.read(1024)"));
     assert_ok(&program("ResponseHead", "return .ok(response)"));
     assert_ok(&program("[UInt8]", "return reader.read(1024)"));
     assert_reject(

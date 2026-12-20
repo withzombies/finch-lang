@@ -296,8 +296,30 @@ It handles fixed lengths, chunked framing and bodies delimited by
 connection close. It decodes gzip incrementally, so a byte limit counts
 the decoded payload. A slow sink delays the next network read.
 `writeHttp1Body(socket, head: head, body: source)` streams an
-`io.ByteReader` to an HTTP/1.1 peer using chunked framing. The caller
-closes the socket.
+`io.ByteReader` to an HTTP/1.1 peer using chunked framing. It borrows
+the socket. Use `socket.use` around the exchange if that reply ends
+the connection.
+
+When you already have a `ResponseStream` from a transport, call
+`response.use`. As with `withResponseBody`, Finch closes the reader
+when the block returns, even if you only needed the first byte.
+
+```finch
+import http
+import io
+
+func main() -> Result<Void, http.HttpError> {
+    let mock = http.MockHttpTransport.create()
+    mock.onGet("/file", respond: http.Response.ok("abc"))
+    let response = mock.openResponse(http.Request.get("https://example.test/file"))?
+    let first = response.use { head, body in
+        precondition(head.status == 200)
+        return body.read(1)
+    }
+    precondition(first == .ok([97]))
+    return .ok(())
+}
+```
 
 Use `T: http.StreamingTransport` for a generic client that needs this
 operation. Header, bearer-token and retry middleware preserve the
@@ -309,7 +331,7 @@ and `.consumer(E)` for errors returned by the callback. A retry may
 happen before the callback starts. Once it starts, it runs at most
 once. Returning early, failing or cancelling closes the response.
 
-**Reject** returning a reader or saving it in a field, outer binding or
+**Reject** returning a reader from either block or saving it in a field, outer binding or
 escaping closure. The connection belongs to this callback. Return the
 head, bytes or a computed result.
 

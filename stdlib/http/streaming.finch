@@ -39,16 +39,16 @@ pub enum BodyError<E> {
     case consumer(E)
 }
 
-/// A task-local loan for one withResponseBody call. Only an empty
-/// successful read is EOF. The client closes the loan on every exit.
+/// A task-local reader for one response block. Only a successful empty
+/// read indicates EOF. Leaving the block closes this reader.
 pub class BodyReader {
     let pull: (Int) -> Result<[UInt8], IOError>
     var open: Bool = true
     var remaining: Int = Int.max
 }
 
-/// A transport returns the response without draining it. Only the
-/// client's callback has access to its reader.
+/// A transport returns the response without draining it. Use `use` to
+/// read the body and close the stream when the block exits.
 pub class ResponseStream {
     /// Status, version and headers available without consuming the body.
     pub let head: ResponseHead
@@ -61,6 +61,17 @@ impl ResponseStream {
     pub static func from<R: io.ByteReader>(_ head: ResponseHead, reader: R) -> ResponseStream {
         let body = BodyReader(pull: { size in reader.read(size) })
         return ResponseStream(head: head, body: body, socket: nil)
+    }
+
+    /// Read any part of this response, then discard unread bytes and close
+    /// the socket. Return a value or bytes, never the borrowed reader.
+    pub func use<T>(_ body: (ResponseHead, BodyReader) -> T) -> T {
+        self.consume(body)
+    }
+
+    // The public entry points both enforce a non-escaping reader.
+    func consume<T>(_ body: (ResponseHead, BodyReader) -> T) -> T {
+        scoped { body(self.head, self.body) } onExit: { self.close() }
     }
 
     /// Stop reading the response and close its socket, if it has one. Any remaining

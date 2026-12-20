@@ -148,10 +148,10 @@ impl<T: StreamingTransport> Client<T> {
         let limit = request.maxResponseBytes ?? Int.max
         if limit < 0 { return .err(.request(.protocolError("negative response limit"))) }
         let response = self.transport.openResponse(request).mapError { e in BodyError<E>.request(e) }?
-        return scoped {
-            response.body.remaining = limit
-            consume(response.head, response.body).mapError { e in BodyError<E>.consumer(e) }
-        } onExit: { response.close() }
+        return response.consume { head, reader in
+            reader.remaining = limit
+            return consume(head, reader).mapError { e in BodyError<E>.consumer(e) }
+        }
     }
 }
 
