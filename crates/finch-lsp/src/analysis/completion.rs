@@ -757,9 +757,9 @@ fn resolve_receiver_ty(
     simple_ident: Option<&str>,
     prefix: &str,
 ) -> Option<Ty> {
-    let probe_pos = BytePos::new(dot_offset.saturating_sub(1) as u32);
+    let probe_pos = super::receiver_end(dctx.text, dot_offset);
 
-    // Strategy A: Current snapshot HIR at `dot_offset - 1`.
+    // Strategy A: Current snapshot HIR at the receiver's end.
     if let Some(fid) = dctx.file_id
         && let Some(ty) = hir_ty_at_offset(dctx.snap, fid, probe_pos)
     {

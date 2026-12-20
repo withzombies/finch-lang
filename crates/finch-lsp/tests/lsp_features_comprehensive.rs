@@ -3107,6 +3107,30 @@ func main() {
                 .contains(call.split('(').next().unwrap())
         );
     }
+    let pos = find_pos_after(source, "truncated(to: 3).");
+    let methods = h.completion(&uri, pos).items;
+    assert!(methods.iter().any(|item| item.label == "plain()"));
+    let pos = find_pos_after(source, "truncated(to: 3).plain(");
+    let help = h.signature_help(&uri, pos).unwrap();
+    assert!(help.signatures[0].label.contains("plain()"));
+}
+
+#[test]
+fn variadic_pack_preserves_both_the_call_and_individual_argument_targets() {
+    let src = r#"import path
+func main() {
+    let filename = "finch.toml"
+    print(path.join("project", filename))
+}
+"#;
+    let (_dir, mut h, uri) = make_single_file_session(src);
+    let call = find_pos(src, "join(");
+    let joined = h.definition(&uri, call).unwrap();
+    assert!(joined.uri.ends_with("/path/path.finch"));
+    let arg = find_pos(src, "filename))");
+    let local = h.definition(&uri, arg).unwrap();
+    assert_eq!(local.uri, uri);
+    assert_eq!(local.range.start, find_pos(src, "filename ="));
 }
 
 #[test]

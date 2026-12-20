@@ -336,7 +336,7 @@ fn resolve_receiver_ty_inner(
     dot_offset: usize,
     simple_ident: Option<&str>,
 ) -> Option<Ty> {
-    let probe_pos = BytePos::new(dot_offset.saturating_sub(1) as u32);
+    let probe_pos = super::receiver_end(args.text, dot_offset);
     if let Some(fid) = args.file_id
         && let Some(func) = find_enclosing_function(args.snap, fid, probe_pos)
         && let Some((expr, _)) = find_innermost_expr(func, fid, probe_pos)

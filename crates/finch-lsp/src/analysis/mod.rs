@@ -682,6 +682,16 @@ pub fn find_enclosing_function(
     best
 }
 
+/// Probe the position just after a receiver. Expression lookups include
+/// their end position, so probing the closing parenthesis of `f(x).` would
+/// select `x` when its span ends at that parenthesis.
+fn receiver_end(text: &str, dot_offset: usize) -> BytePos {
+    let end = text
+        .get(..dot_offset)
+        .map_or(dot_offset, |s| s.trim_end().len());
+    BytePos::new(end as u32)
+}
+
 /// Finds the narrowest [`HirExpr`] containing `offset` inside `block`, along with
 /// all locals active in scope at `offset` (including enclosing closure params/locals).
 pub fn find_innermost_expr(
@@ -812,6 +822,19 @@ fn visit_expr_for_pos<'a>(
     if on_move || (expr.span.file == file_id && span_contains_inclusive(expr.span, offset)) {
         let replace = match best {
             None => true,
+            // A generated default or variadic pack borrows the function
+            // call's span. Keep the selector, still visiting actual arguments.
+            // Enum cases such as the implicit .some in a?.b are transparent.
+            Some((prev, _)) if expr.span == prev.span => !matches!(
+                prev.kind,
+                HirExprKind::Call {
+                    target: CallTarget::Direct { .. }
+                        | CallTarget::TraitConformance { .. }
+                        | CallTarget::GenericTrait { .. }
+                        | CallTarget::ExistentialWitness { .. },
+                    ..
+                }
+            ),
             Some((prev, _)) => expr.span.len() <= prev.span.len(),
         };
         if replace {
