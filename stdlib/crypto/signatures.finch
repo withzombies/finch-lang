@@ -1,6 +1,18 @@
 // Sign bytes with an Ed25519 signing key. Pass its verifying key to the code that
 // checks the signature.
 
+// ```finch
+// import crypto
+// func main() -> Result<Void, crypto.CryptoError> {
+//     let signer = crypto.Ed25519SigningKey.generate()?
+//     let manifest = "version=1".utf8.toArray()
+//     let signature = crypto.signWith(manifest, using: signer)?
+//     let verifier = signer.publicKey()
+//     precondition(crypto.verifyWith(message: manifest, signature: signature, using: verifier))
+//     return .ok(())
+// }
+// ```
+
 /// Composable digital signature generator contract.
 pub trait DigitalSigner: Send {
     /// Signs `message`, returning raw signature bytes.

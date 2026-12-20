@@ -1,6 +1,20 @@
 // The `AeadCipher` interface offers both a combined message and separate nonce and
 // ciphertext arguments.
 
+// ```finch
+// import crypto
+// func main() -> Result<Void, crypto.CryptoError> {
+//     let key = crypto.SymmetricKey.generate()?
+//     let cipher = crypto.Aes256Gcm.new()
+//     let header = "note-v1".utf8.toArray()
+//     let note = "morning".utf8.toArray()
+//     let sealed = crypto.sealWith(key: key, plaintext: note, aad: header, using: cipher)?
+//     let opened = crypto.openWith(key: key, sealed: sealed, aad: header, using: cipher)?
+//     precondition(opened == note)
+//     return .ok(())
+// }
+// ```
+
 /// Polymorphic AEAD seal using any `AeadCipher` implementation.
 pub func sealWith<C: AeadCipher>(
     key: SymmetricKey,

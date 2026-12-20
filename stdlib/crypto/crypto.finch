@@ -2,6 +2,18 @@
 // aead.finch to select a specific cipher, and random.finch to draw bytes from the
 // operating system.
 
+// ```finch
+// import crypto
+// func main() -> Result<Void, crypto.CryptoError> {
+//     let key = crypto.SymmetricKey.generate()?
+//     let message = "draft".utf8.toArray()
+//     let sealed = crypto.encrypt(key: key, plaintext: message)?
+//     let opened = crypto.decrypt(key: key, sealed: sealed)?
+//     precondition(String.fromUtf8(opened) == .some("draft"))
+//     return .ok(())
+// }
+// ```
+
 import strings
 import mem
 

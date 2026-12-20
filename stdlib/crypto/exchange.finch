@@ -1,6 +1,19 @@
 // X25519 key agreement and HKDF-SHA256 key derivation. The session-key helpers take a
 // peer’s public key and the local secret key.
 
+// ```finch
+// import crypto
+// func main() -> Result<Void, crypto.CryptoError> {
+//     let alice = crypto.X25519SecretKey.generate()?
+//     let bob = crypto.X25519SecretKey.generate()?
+//     let context = "example-v1".utf8.toArray()
+//     let first = crypto.deriveSharedSessionKey(mySecret: alice, peerPublic: bob.publicKey(), contextInfo: context)?
+//     let second = crypto.deriveSharedSessionKey(mySecret: bob, peerPublic: alice.publicKey(), contextInfo: context)?
+//     precondition(first.constantTimeEquals(second))
+//     return .ok(())
+// }
+// ```
+
 /// 32-byte X25519 public key for Curve25519 Diffie-Hellman key agreement.
 pub struct X25519PublicKey: Equatable, Debug {
     let raw: [UInt8]

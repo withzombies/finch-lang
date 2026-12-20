@@ -1,6 +1,15 @@
 // Compute CRC32, FNV-1a or xxHash64 from bytes. Use `crc32Update` to process more
 // than one chunk.
 
+// ```finch
+// import hash
+// func main() {
+//     let first = hash.crc32("1234".utf8.toArray())
+//     let whole = hash.crc32Update(first, with: "56789".utf8.toArray())
+//     precondition(whole == hash.crc32("123456789".utf8.toArray()))
+// }
+// ```
+
 import endian
 
 /// Computes the IEEE 802.3 CRC-32 checksum of `data` (`"123456789"` -> `0xCBF43926`).

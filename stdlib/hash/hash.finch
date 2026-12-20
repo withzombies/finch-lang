@@ -1,6 +1,17 @@
 // For a digest, choose a function returning bytes or one ending in `Hex` for text.
 // See fast.finch for checksums and fast hashes, and mac.finch for keyed operations.
 
+// ```finch
+// import hash
+// import encoding
+// func main() {
+//     let data = "finch".utf8.toArray()
+//     let raw = hash.sha256(data)
+//     precondition(raw.count == 32)
+//     precondition(hash.sha256Hex(data) == encoding.encodeHex(raw))
+// }
+// ```
+
 import io
 import encoding
 

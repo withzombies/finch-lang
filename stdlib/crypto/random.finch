@@ -1,6 +1,17 @@
 // Request random bytes, integers or hex text from the operating system. Use
 // `RandomIntBounds` to describe an integer interval.
 
+// ```finch
+// import crypto
+// func main() -> Result<Void, crypto.CryptoError> {
+//     let label = crypto.randomHex(16)?
+//     precondition(label.utf8.count == 32)
+//     let roll = crypto.randomInt(min: 1, maxExclusive: 7)?
+//     precondition(roll >= 1 && roll <= 6)
+//     return .ok(())
+// }
+// ```
+
 import encoding
 import endian
 

@@ -1,6 +1,18 @@
 // The keyed hash functions have matching verification calls. `MacAlgorithm` lets a
 // caller supply an implementation to a generic helper.
 
+// ```finch
+// import hash
+// import crypto
+// func main() -> Result<Void, crypto.CryptoError> {
+//     let key = crypto.randomBytes(32)?
+//     let body = "order received".utf8.toArray()
+//     let tag = hash.hmacSha256(key: key, data: body)
+//     precondition(hash.verifyHmacSha256(key: key, data: body, expectedTag: tag))
+//     return .ok(())
+// }
+// ```
+
 import mem
 import strings
 
