@@ -30,7 +30,10 @@ print(42)
 pub func assert(_ condition: Bool)
 ```
 
-Verifies an internal invariant. Traps if `condition` is `false`.
+Checks an internal invariant. Finch evaluates the condition once in
+every build. A false condition traps only when debug assertions are
+enabled. In a release build, the condition still runs, including any
+side effects. Use `precondition` if a failure must always stop the program.
 
 - **`onExit` safety**: **Audited exit-safe** (allowed in `onExit` and `Drop.drop()`).
 
