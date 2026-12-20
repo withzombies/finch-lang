@@ -384,7 +384,6 @@ If any public item in the Rust crate cannot cross the C ABI boundary (for exampl
 
 For complete `json`, `codec`, `Field<T>`, `Encode`, `Decode`, and round-trip/patch helper signatures, see [Codecs (`json` & `codec`)](stdlib/codecs.md).
 
-You are ready for the final chapter covering tests, formatting, the language server, and editor setup: [Testing, Formatting, and Editor Setup](testing-formatting-and-editors.md).
 ### Values that cross the boundary
 
 Call a Rust function with the same Finch values you use elsewhere. For
@@ -415,7 +414,7 @@ object goes away. Empty text and `nil` remain distinct.
 
 | Rust declaration | Finch value | What happens during a call |
 | --- | --- | --- |
-| `&str` or `&[u8]` parameter | `String` or `[UInt8]` | Borrow a read-only pointer and byte count until the wrapper returns. Embedded zero bytes count as data. |
+| `&str` or `&[u8]` parameter | `String` or `[UInt8]` | Borrow the bytes for the entire call, including any waits in Rust. Embedded zero bytes count as data. |
 | `String` or `Vec<u8>` parameter | `String` or `[UInt8]` | Give Rust its own copy. The caller keeps its original value. |
 | String or byte slice returned by value or by reference | `String` or `[UInt8]` | Copy into Finch storage and release the temporary Rust buffer once. |
 | `Option<T>` | `T?` | Translate a presence flag. Pass `nil` or `.some(value)` as usual. |
@@ -471,9 +470,10 @@ at once. Two shared `&Label` borrows are fine.
 
 Start with the smallest list of operations you need. If a name or a label
 is the only awkward part, let the manifest handle it. For example, a Rust
-method `Screen::prompt(&mut self) -> Option<String>` can be called as
-`screen.readLine()`. A two-argument method can use a label to explain its
-second argument.
+method `pub async fn prompt(&mut self) -> Option<String>` on `Screen`
+can be called as `screen.readLine()`. Finch handles the wait for input
+[between Rust polls](rust-futures.md#what-wakes-the-caller). A two-argument
+method can use a label to explain its second argument.
 
 ```toml
 [rust.native]
@@ -496,8 +496,9 @@ conversions, so these changes need no forwarding methods.
 Use a Finch package when the caller needs a different operation. In
 `examples/finch_agent/console`, a private screen reads lines. The public
 `Terminal.nextInput()` handles help locally and returns a typed command,
-an ordinary prompt or `nil` for the end of input. A caller can handle
-these cases without knowing which terminal library drew the screen.
+an ordinary prompt or `nil` for the end of input. A background worker can
+request a refresh without taking over the keyboard. Here a small client
+shows a status message when that happens.
 
 ```finch,ignore
 import console
@@ -506,6 +507,7 @@ func run(_ terminal: console.Terminal) {
     while let input = terminal.nextInput() {
         match input {
             case .clear => terminal.show("Finch", "Ready for a new conversation.")
+            case .refresh => terminal.status("Background update")
             case let .ask(text) => terminal.show("You", text)
         }
     }
@@ -548,9 +550,9 @@ There are two independent decisions here.
 - `send_types` lets an instance cross a thread boundary. Rust checks
   `Send + Sync`. Because the selected `request` and `respond` methods
   take `&mut self`, Finch requires one owner at a time.
-- `blocking` puts particular calls on the runtime’s bounded pool.
+- `blocking` puts selected synchronous calls on the runtime’s bounded pool.
   Finch parks the calling task until the operation finishes. Other
-  calls run on the current worker’s native stack. A blocking call
+  synchronous calls run on the current worker’s native stack. A blocking call
   borrows its inputs through the join, so cancellation can stay pending
   until Rust returns. Use a timeout or a way to close the operation
   when a worker could wait forever.
@@ -608,3 +610,8 @@ finch run --manifest-path stress/rust_callbacks/feeds/finch.toml
 Bindgen rejects raw callback parameters such as `fn(i64) -> i64`.
 There is no guarantee a third-party library will call back on the current
 task or finish before the original Finch call returns.
+
+If a Rust library already supplies a future, select a safe `pub async fn`.
+The next chapter, [Calling Rust async functions from Finch](rust-futures.md),
+shows how a wake resumes a task, what a timeout can cancel and when to
+enable Tokio.

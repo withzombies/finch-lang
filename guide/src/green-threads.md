@@ -19,6 +19,12 @@ func loadProfile(_ id: Int) -> Result<Profile, StoreError> {
 
 When a green thread waits on a socket, timer, mutex, or child task, it parks cooperatively and lets other ready green threads run on the same worker thread.
 
+An [imported Rust `async fn`](rust-futures.md) works the same way for the
+Finch caller. When Rust returns `Pending`, Finch can park just that task.
+A synchronous Rust call that waits for a file or a device can tie up
+the worker. [Choose where to run it](rust-futures.md#where-should-a-slow-operation-run)
+when you write the binding.
+
 ## Choosing a concurrency construct
 
 Finch gives you four composable tiers of structured concurrency, from fixed fan-out to dynamic multi-stage pipelines:

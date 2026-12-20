@@ -67,14 +67,13 @@ for parallel workloads and operating-system interactions.
 
 ## Move or share a Rust callback handle
 
-These are two packages because each builds a Rust crate alongside its
-Finch program. They run separately from the single-file workloads.
+Each package builds a Rust crate alongside its Finch program.
+They run separately from the single-file workloads.
 Use `-- --heavy` for 1,000 sessions per example, or omit it for one.
 
 ```sh
 finch run --release --manifest-path stress/rust_callbacks/tickets/finch.toml -- --heavy
 finch run --release --manifest-path stress/rust_callbacks/feeds/finch.toml -- --heavy
-cargo test --locked -p finch-pkg --test rust_callbacks -- --include-ignored
 cargo test --locked -p finch-rt --test sched_and_io joined_foreign_calls
 ```
 
@@ -97,11 +96,58 @@ check that it runs and drops there, and that Rust rejects a `send_types`
 entry for it. Wrapping a task-local handle in a Finch class still prevents
 passing it to a child or returning it from one.
 
-Both profiles run under `leaks --atExit` on macOS and must report zero
-leaked bytes. The runtime test uses one scheduler worker, one pool thread
+The joined-call runtime test uses one scheduler worker, one pool thread
 and one queue slot.
 It cancels three calls while running, queued and waiting for capacity.
 Each must finish once before the task can read the result.
+
+## Drive Rust futures from a Finch task
+
+Run these from the repository root. Change into each package so the SDK
+test can read its own `finch.toml`. The first two accept `-- --heavy` for
+1,000 rounds. The Tokio example needs the Tokio 1.x dependencies in
+Cargo's cache when running offline.
+
+```sh
+(cd stress/rust_callbacks/futures && finch run --release -- --heavy)
+(cd stress/rust_callbacks/sdk && finch run --release -- --heavy)
+(cd stress/rust_callbacks/tokio_driver && finch run --release)
+```
+
+- [Futures](rust_callbacks/futures/src/main.finch) checks borrowed text
+  and bytes during cancellation, drops a consumed handle on its original
+  worker, and sends two late wakes after the call has ended.
+- [The SDK](rust_callbacks/sdk/src/main.finch) runs two groups of 72 timers
+  per round and cancels a pending timer. A separate check lets a running
+  pool job finish after the caller leaves, then counts one output drop.
+- [The Tokio driver](rust_callbacks/tokio_driver/src/main.finch) checks
+  the runtime context during polling and cancellation. The program prints
+  `42` after using the driver again.
+
+The [single-worker tests](../crates/finch-rt/tests/rust_futures.rs) park 48
+calls at once and check that a self-waking future lets a peer run. The
+[package tests](../crates/finch-pkg/tests/rust_callbacks/async_cases.rs)
+also check diagnostics and timeouts. Including ignored tests runs the Tokio
+example and 1,000 rounds each of tickets, feeds, futures and SDK in both
+profiles. On macOS those four workloads must pass `leaks --atExit`.
+
+```sh
+cargo test --locked -p finch-rt --test rust_futures
+cargo test --locked -p finch-pkg --test rust_callbacks -- --include-ignored
+```
+
+To exercise Finch Agent's real input adapter without a provider key, build
+the [terminal fixture](rust_callbacks/terminal/src/main.finch) and drive it
+in a private pseudo-terminal. The script times out an idle read, supplies a
+new prompt, checks that queued or pasted keys cannot approve a command,
+then checks that the terminal was restored.
+
+```sh
+(cd stress/rust_callbacks/terminal && finch build --release && python3 exercise.py --release)
+```
+
+See [Calling Rust async functions from Finch](../guide/src/rust-futures.md)
+for the polling and cancellation rules.
 
 ## Run larger inputs and check for leaks
 
