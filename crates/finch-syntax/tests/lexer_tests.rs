@@ -17,12 +17,29 @@ fn lex_kinds(src: &str) -> Vec<TokenKind> {
     lex_ok(src).into_iter().map(|t| t.kind).collect()
 }
 
+const RESERVED_WORDS: &str = "import pub func static init struct class enum case trait impl for \
+                              associatedtype typealias where let var weak return if else guard \
+                              while in match break continue par self Self any true false nil _";
+
+#[test]
+fn guide_lists_each_reserved_word_once() {
+    let mut expected: Vec<_> = RESERVED_WORDS.split_whitespace().collect();
+    let mut documented: Vec<_> = include_str!("../../../guide/src/keywords.md")
+        .lines()
+        .skip_while(|line| *line != "## Reserved words")
+        .skip(1)
+        .take_while(|line| !line.starts_with("## "))
+        .filter_map(|line| line.strip_prefix("| `")?.split_once("` |"))
+        .map(|(word, _)| word)
+        .collect();
+    expected.sort_unstable();
+    documented.sort_unstable();
+    assert_eq!(documented, expected);
+}
+
 #[test]
 fn lex_all_reserved_keywords() {
-    let src = "import pub func static init struct class enum case trait impl for \
-               associatedtype typealias where let var weak return if else guard \
-               while in match break continue par self Self any true false nil _";
-    let kinds = lex_kinds(src);
+    let kinds = lex_kinds(RESERVED_WORDS);
     assert_eq!(
         kinds,
         vec![
