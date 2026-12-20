@@ -52,7 +52,9 @@ pub trait ArchiveReader {
 
 /// The two entry kinds accepted by the archive readers and writers.
 pub enum Kind: Equatable, Debug {
+    /// A regular file with a body of the declared size.
     case file
+    /// A directory entry with no body.
     case directory
 }
 
@@ -88,15 +90,27 @@ pub struct Limits: Equatable, Debug {
 /// The reason an entry could not be read, written or extracted. `ArchiveError` also
 /// identifies the affected entry.
 pub enum Issue: Equatable, Debug {
+    /// The entry name is unsafe as a relative path, for example an absolute path or a `..`
+    /// component.
     case invalidName
+    /// The path repeats an entry or a file conflicts with a required directory.
     case duplicate
+    /// The input ended before all required bytes arrived.
     case truncated
+    /// The checksum computed from the data differs from the stored checksum.
     case checksum
+    /// The archive violates a format rule. The string describes the problem.
     case malformed(String)
+    /// The string names a format feature this reader or writer cannot handle.
     case unsupported(String)
+    /// The string identifies the exceeded limit, such as directory depth or total expanded
+    /// bytes.
     case limit(String)
+    /// Reading or writing the archive byte stream failed.
     case io
+    /// A filesystem operation failed during extraction. Carries the original `FsError`.
     case file(FsError)
+    /// An operation was attempted after the archive closed.
     case closed
 }
 

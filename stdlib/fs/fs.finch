@@ -213,16 +213,24 @@ pub enum FsError: Equatable, Debug {
     case invalidInput(String)
     /// General I/O or OS error with a descriptive message.
     case io(String)
+    /// The move would cross filesystem boundaries and copying was disabled.
     case crossDevice(String)
+    /// The filesystem or platform cannot perform the requested operation.
     case unsupported(String)
+    /// The destination is in place, but source removal failed. Carries the source path,
+    /// destination path and error detail.
     case sourceCleanupFailed(String, String, String)
 }
 
 /// Classification of a filesystem directory entry.
 pub enum EntryKind: Equatable, Hashable, Debug {
+    /// A regular file.
     case file
+    /// A directory that can contain other entries.
     case directory
+    /// A symbolic link. This describes the link itself.
     case symlink
+    /// Another entry type, such as a socket or a device.
     case other
 }
 

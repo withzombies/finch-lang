@@ -31,7 +31,11 @@ pub struct ResponseHead: Equatable, Debug {
 
 /// A failure before the callback starts or the callback's own error.
 pub enum BodyError<E> {
+    /// The request failed before the consumer could read the response, or the request timed
+    /// out.
     case request(HttpError)
+    /// The response callback returned its own error, including any body read error it
+    /// propagated.
     case consumer(E)
 }
 

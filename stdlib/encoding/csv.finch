@@ -35,13 +35,23 @@ pub func formatCsv(_ rows: [[String]]) -> Result<String, EncodingError> {
 
 /// Record and field numbers in EncodingError.csv start at one.
 pub enum CsvErrorReason: Equatable, Debug {
+    /// The input ended inside a quoted field.
     case unclosedQuote
+    /// A double quote appeared inside an unquoted field.
     case unexpectedQuote
+    /// A closing quote was followed by an invalid character. Expect a comma or the end of the
+    /// record.
     case afterQuote
+    /// A carriage return outside a quoted field lacked a following line feed.
     case bareCarriageReturn
+    /// The field contains invalid UTF-8 bytes.
     case invalidUtf8
+    /// A row supplied to `formatCsv` had no fields. Use `[""]` for one empty field.
     case emptyRecord
+    /// The field count differs from the first row. Carries the expected count and the actual
+    /// count, in order.
     case wrongWidth(Int, Int)
+    /// The parser already finished or stopped on an earlier error.
     case closed
 }
 

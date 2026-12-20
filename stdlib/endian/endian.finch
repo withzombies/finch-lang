@@ -16,7 +16,9 @@
 
 /// Byte order for an explicitly sized integer, floating value or text code unit.
 pub enum Endian: Equatable, Debug {
+    /// Store or read the most significant byte first.
     case big
+    /// Store or read the least significant byte first.
     case little
 }
 

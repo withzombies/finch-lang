@@ -17,8 +17,11 @@ import term
 
 /// Horizontal text alignment inside a fixed-width cell.
 pub enum Alignment: Equatable, Debug {
+    /// Align text to the left edge and pad on the right.
     case left
+    /// Align text to the right edge and pad on the left.
     case right
+    /// Split padding between both sides, placing an odd extra space on the right.
     case center
 }
 

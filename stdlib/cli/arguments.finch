@@ -35,7 +35,9 @@ impl Flag {
 
 /// Value kind carried by an `OptSpec`.
 pub enum OptKind: Equatable, Debug {
+    /// Keep the option value as text, including leading zeros.
     case stringKind
+    /// Parse the value as an `Int` and apply the option’s `nonNegative` constraint.
     case intKind
 }
 

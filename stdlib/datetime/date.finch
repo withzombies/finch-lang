@@ -241,12 +241,19 @@ impl CivilDate {
 
 /// Day of the week in ISO 8601 order (`Monday = 1` through `Sunday = 7`).
 pub enum Weekday: Equatable, Debug {
+    /// Monday, weekday 1 in ISO 8601.
     case monday
+    /// Tuesday, weekday 2 in ISO 8601.
     case tuesday
+    /// Wednesday, weekday 3 in ISO 8601.
     case wednesday
+    /// Thursday, weekday 4 in ISO 8601.
     case thursday
+    /// Friday, weekday 5 in ISO 8601.
     case friday
+    /// Saturday, weekday 6 in ISO 8601.
     case saturday
+    /// Sunday, weekday 7 in ISO 8601.
     case sunday
 }
 

@@ -58,24 +58,39 @@ impl DnsClient {
 
 /// Select the kind of record to request from a DNS server.
 pub enum RecordType: Equatable, Debug {
+    /// Request the IPv4 addresses for a name.
     case a
+    /// Request the IPv6 addresses for a name.
     case aaaa
+    /// Request the name pointed to by a record, commonly for a reverse lookup.
     case ptr
+    /// Request the canonical name behind an alias.
     case cname
+    /// Request the mail servers for a domain and their preference values.
     case mx
+    /// Request the servers and ports for a named service.
     case srv
+    /// Request the byte strings stored in TXT records.
     case txt
 }
 
 /// TXT contains the original character strings. A DNS character string
 /// is arbitrary bytes and need not be valid UTF-8.
 pub enum RecordData: Equatable, Debug {
+    /// The IPv4 address associated with the record’s name.
     case a(IpAddress)
+    /// The IPv6 address associated with the record’s name.
     case aaaa(IpAddress)
+    /// The target name of a pointer record.
     case ptr(String)
+    /// The canonical name that the alias points to.
     case cname(String)
+    /// Mail exchanger preference followed by the server name. Lower preference values come
+    /// first.
     case mx(UInt16, String)
+    /// Service priority, weight, port and target host, in that order.
     case srv(UInt16, UInt16, UInt16, String)
+    /// The original byte strings in one TXT record. Each inner array preserves one string.
     case txt([[UInt8]])
 }
 
@@ -100,15 +115,26 @@ pub struct DnsAnswer: Equatable, Debug {
 /// Failures distinguish the system name service from an explicit DNS server.
 /// Cancellation unwinds the caller through the ordinary task mechanism.
 pub enum ResolveError: Equatable, Debug {
+    /// The supplied host name, numeric address or DNS server endpoint is invalid.
     case invalidHost(String)
+    /// The name contains non-ASCII characters. Supply its ASCII form.
     case internationalName(String)
+    /// The system resolver could not find the supplied name.
     case notFound(String)
+    /// The system resolver returned no usable addresses for this host.
     case noAddresses(String)
+    /// The lookup exhausted its time budget.
     case timedOut
+    /// A retry may succeed. The integer is the resolver or DNS response code.
     case temporaryFailure(Int)
+    /// A lookup failed with the supplied system or DNS error code.
     case resolverFailure(Int)
+    /// The resolver refused the request. The integer gives the reason code.
     case refused(Int)
+    /// The response was malformed or did not match the query.
     case protocolError
+    /// The DNS server reported that the named domain does not exist. A successful answer can be
+    /// empty.
     case nxDomain(String)
 }
 

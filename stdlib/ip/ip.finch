@@ -190,19 +190,29 @@ impl SocketAddress {
 /// Numeric network addresses. Parsing, formatting and prefix checks never
 /// consult a resolver. Bytes enter and leave in network order.
 pub enum AddressError: Equatable, Debug {
+    /// The supplied text is not a valid IPv4 or IPv6 address.
     case invalidAddress(String)
+    /// The byte count must be 4 for IPv4 or 16 for IPv6. Carries the actual count.
     case invalidByteCount(Int)
+    /// The CIDR text lacks a slash or a valid decimal prefix length.
     case invalidPrefix(String)
+    /// The length falls outside `0...32` for IPv4 or `0...128` for IPv6.
     case invalidPrefixLength(Int)
+    /// The address has nonzero bits after the prefix. Use `IpPrefix.containing` to clear them.
     case hostBitsSet(String)
+    /// The address and port could not be parsed. Enclose an IPv6 address in brackets.
     case invalidEndpoint(String)
+    /// The supplied port is outside `0...65535`.
     case invalidPort(Int)
+    /// The scope identifier is invalid or was supplied for an IPv4 address.
     case invalidZone(String)
 }
 
 /// The address width, either IPv4 (32 bits) or IPv6 (128 bits).
 pub enum IpFamily: Equatable, Hashable, Debug {
+    /// A 32-bit address represented by four bytes.
     case ipv4
+    /// A 128-bit address represented by sixteen bytes.
     case ipv6
 }
 

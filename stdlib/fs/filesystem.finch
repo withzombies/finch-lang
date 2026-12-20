@@ -24,7 +24,9 @@ pub struct CopyStats: Equatable, Debug {
 /// Choose whether a move across file systems should fail or copy the tree before
 /// removing the source. A cleanup failure can leave both names present.
 pub enum AcrossVolumes: Equatable, Debug {
+    /// Return `FsError.crossDevice` when a move would cross volumes. This is the default.
     case fail
+    /// Allow a cross-volume move to copy to the destination before removing the source.
     case copyThenRemove
 }
 
