@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use finch_diagnostics::Span;
-use finch_sema::{DefId, IntKind, Ty, TypeFacts, TypeParamId, WellKnown};
+use finch_sema::{DefId, HirField, IntKind, Ty, TypeFacts, TypeParamId, WellKnown};
 
 use crate::ir::{
     ClassId, ClassKind, EnumId, EnumVariantDef, FieldDef, MirConst, MirType, OpaqueId, Operand,
@@ -513,6 +513,41 @@ impl<'pkg> LowerCtx<'pkg> {
         self.specialize_enum(WellKnown::Result.def_id(), vec![ok.clone(), err.clone()])
     }
 
+    // The source annotation can be small while concrete arguments make
+    // its expansion enormous. Check before materializing that substitution.
+    fn lower_field_ty(
+        &mut self,
+        field: &Ty,
+        owner: &Ty,
+        subst: &HashMap<TypeParamId, Ty>,
+        span: Span,
+    ) -> MirType {
+        if !field.fits_expansion(Some(subst), Some(owner)) {
+            self.diagnostics.emit(finch_sema::ty::expansion_error(span));
+            return MirType::Void;
+        }
+        let concrete = self.resolve_ty(field, subst, Some(owner));
+        self.lower_ty(&concrete)
+    }
+
+    fn lower_fields(&mut self, fields: &[HirField], owner: &Ty) -> Vec<FieldDef> {
+        let subst = self.build_owner_subst(owner);
+        fields
+            .iter()
+            .map(|field| {
+                let ty = self.lower_field_ty(&field.ty, owner, &subst, field.span);
+                if field.is_weak {
+                    FieldDef::weak(field.name.clone(), ty)
+                } else if field.is_var {
+                    FieldDef::mutable(field.name.clone(), ty)
+                } else {
+                    FieldDef::immutable(field.name.clone(), ty)
+                }
+                .with_span(field.span)
+            })
+            .collect()
+    }
+
     /// Ensures a monomorphized user `struct` definition.
     pub fn ensure_struct(&mut self, def: DefId, args: &[Ty]) -> StructId {
         let key = (def, args.to_vec());
@@ -525,10 +560,11 @@ impl<'pkg> LowerCtx<'pkg> {
             .get(&def)
             .cloned()
             .unwrap_or_default();
-        let display_name = self.package.display_ty(&Ty::Struct {
+        let owner = Ty::Struct {
             def,
             args: args.to_vec(),
-        });
+        };
+        let display_name = self.package.display_ty(&owner);
         let span = self.structs.get(&def).map_or(Span::DUMMY, |s| s.span);
 
         // Phase 1: insert placeholder to break recursive type cycles.
@@ -544,26 +580,7 @@ impl<'pkg> LowerCtx<'pkg> {
 
         // Phase 2: populate concrete fields.
         if let Some(hs) = self.structs.get(&def).copied() {
-            let mut subst = HashMap::new();
-            for (gp, arg) in hs.generics.iter().zip(args.iter()) {
-                subst.insert(gp.id, arg.clone());
-            }
-            let self_ty = Ty::Struct {
-                def,
-                args: args.to_vec(),
-            };
-            let mut fields = Vec::with_capacity(hs.fields.len());
-            for f in &hs.fields {
-                let resolved_fty = self.resolve_ty(&f.ty, &subst, Some(&self_ty));
-                let mty = self.lower_ty(&resolved_fty);
-                let fd = if f.is_var {
-                    FieldDef::mutable(f.name.clone(), mty)
-                } else {
-                    FieldDef::immutable(f.name.clone(), mty)
-                }
-                .with_span(f.span);
-                fields.push(fd);
-            }
+            let fields = self.lower_fields(&hs.fields, &owner);
             let cond_send = self.compute_concrete_send(&facts, args, &fields);
             let reaches_cycle =
                 facts.reaches_cycle || fields.iter().any(|f| f.ty.reaches_cycle(&self.module));
@@ -634,10 +651,7 @@ impl<'pkg> LowerCtx<'pkg> {
                 let fields = case
                     .payload
                     .iter()
-                    .map(|field| {
-                        let resolved = self.resolve_ty(field, &subst, Some(&ty));
-                        self.lower_ty(&resolved)
-                    })
+                    .map(|field| self.lower_field_ty(field, &ty, &subst, case.span))
                     .collect();
                 EnumVariantDef {
                     tag: case.tag,
@@ -748,28 +762,21 @@ impl<'pkg> LowerCtx<'pkg> {
         );
         self.class_cache.insert(key, cid);
 
-        // Phase 2: populate concrete fields & weak flags.
-        if let Some(hc) = self.classes.get(&def).copied() {
-            let mut subst = HashMap::new();
-            for (gp, arg) in hc.generics.iter().zip(args.iter()) {
-                subst.insert(gp.id, arg.clone());
-            }
-            let mut fields = Vec::with_capacity(hc.fields.len());
-            for f in &hc.fields {
-                let resolved_fty = self.resolve_ty(&f.ty, &subst, Some(&self_ty));
-                let mty = self.lower_ty(&resolved_fty);
-                let fd = if f.is_weak {
-                    FieldDef::weak(f.name.clone(), mty)
-                } else if f.is_var {
-                    FieldDef::mutable(f.name.clone(), mty)
-                } else {
-                    FieldDef::immutable(f.name.clone(), mty)
+        // The outermost class drains the stack. Nested requests need only
+        // the already registered ID and Send / cycle / Drop flags.
+        if let Some(work) = &mut self.pending_classes {
+            work.push((cid, self_ty.clone()));
+        } else {
+            self.pending_classes = Some(vec![(cid, self_ty.clone())]);
+            while let Some((id, owner)) = self.pending_classes.as_mut().and_then(Vec::pop) {
+                if let Ty::Class { def, .. } = &owner
+                    && let Some(class) = self.classes.get(def).copied()
+                {
+                    let fields = self.lower_fields(&class.fields, &owner);
+                    self.module.classes[id.index()].fields = fields;
                 }
-                .with_span(f.span);
-                fields.push(fd);
             }
-            let cdef = &mut self.module.classes[cid.index()];
-            cdef.fields = fields;
+            self.pending_classes = None;
         }
 
         // Phase 3: enqueue `Drop.drop` method if this class implements `Drop`.

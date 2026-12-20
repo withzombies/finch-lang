@@ -332,6 +332,48 @@ Finch currently requires the alias argument there. The original
 **Reject** `OneDecision<Int>(first: 1, second: 7)`. Only the second
 field takes an `Int`. The first still requires `FirstDecisionType`.
 
+## Recursion in generic code
+
+Finch compiles a concrete version of a generic function for each set
+of type arguments. A recursive call can reuse the same version. Here
+`times` changes with every call and `T` stays `String` throughout.
+
+```finch
+func repeatValue<T>(_ value: T, times: Int) -> [T] {
+    if times <= 0 { return [] }
+    return repeatValue(value, times: times - 1).appending(value)
+}
+
+func main() {
+    precondition(repeatValue("finch", times: 2) == ["finch", "finch"])
+}
+```
+
+**Reject** the call to `nest([value], ...)` below. The compiler would
+need `nest<Int>`, `nest<[Int]>`, `nest<[[Int]]>` and so on. The test
+on `times` runs after compilation and cannot bound the number of
+versions the compiler must prepare.
+
+```finch,compile_fail
+func nest<T>(_ value: T, times: Int) {
+    if times > 0 { nest([value], times: times - 1) }
+}
+
+func main() { nest(42, times: 2) }
+```
+
+The same rule permits `Node<T>` to hold a reference to another
+`Node<T>`. A field of type `Node<[T]>?` would require an unbounded
+family of layouts. Finch reports `E0378` at a call or field that
+grows its own type arguments.
+
+A finite type can also get too large. Replacing `value` with
+`(value, value)` at each step doubles the number of copies of its type.
+Finch limits one expanded type to 128 levels and 4,096 components.
+If you see `E0377`, use a named struct for repeated fields or an array
+for a variable number of values. The limit counts the element type of
+an array once, regardless of how many elements the array holds.
+
 ## Dynamic dispatch with `any Trait`
 
 Generic functions (`func twice<T: Scored>(_ item: T)`) specialize for a single concrete type per call. When you need to store different implementing types in the same variable or array, use an explicit existential type written `any Trait`:

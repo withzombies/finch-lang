@@ -2445,6 +2445,15 @@ impl<'a> FnChecker<'a> {
     }
 
     fn check_expr(&mut self, expr: &Expr, expected: Option<&Ty>) -> HirExpr {
+        let result = self.infer_expression(expr, expected);
+        if !result.ty.fits_expansion(None, None) {
+            self.bag.emit(crate::ty::expansion_error(expr.span));
+            return HirExpr::error(expr.span);
+        }
+        result
+    }
+
+    fn infer_expression(&mut self, expr: &Expr, expected: Option<&Ty>) -> HirExpr {
         let span = expr.span;
         let literal = self.literal_hint(expr, expected);
         let expected = literal.as_ref().or(expected);

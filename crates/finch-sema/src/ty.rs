@@ -140,6 +140,21 @@ pub struct TupleFieldTy {
     pub ty: Ty,
 }
 
+// Syntax depth alone cannot bound types assembled from several declarations
+// or inferred from successive bindings like `let pair = (previous, previous)`.
+const MAX_TYPE_DEPTH: usize = 128;
+const MAX_TYPE_COMPONENTS: usize = 4096;
+
+/// Report the same expansion limit during inference and specialization.
+pub fn expansion_error(span: crate::Span) -> crate::Diagnostic {
+    crate::Diagnostic::error("expanded type is too complex")
+        .with_code("E0377")
+        .with_primary_label(span, format!(
+            "a type can have at most {MAX_TYPE_DEPTH} levels and {MAX_TYPE_COMPONENTS} components"
+        ))
+        .with_help("give repeated parts a named struct or enum instead of expanding them inline")
+}
+
 /// Canonical semantic type in Finch HIR.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Ty {
@@ -335,7 +350,11 @@ impl Ty {
     }
 
     fn search(&self, matches: &mut impl FnMut(&Ty) -> bool) -> Option<&Ty> {
-        if matches(self) {
+        self.search_at(1, &mut |ty, _| matches(ty))
+    }
+
+    fn search_at(&self, depth: usize, matches: &mut impl FnMut(&Ty, usize) -> bool) -> Option<&Ty> {
+        if matches(self, depth) {
             return Some(self);
         }
         match self {
@@ -351,21 +370,54 @@ impl Ty {
             | Self::Error
             | Self::Existential { .. } => None,
             Self::Array(t) | Self::Set(t) | Self::Optional(t) | Self::AssocProj { base: t, .. } => {
-                t.search(matches)
+                t.search_at(depth + 1, matches)
             }
-            Self::Dict(k, v) | Self::Result { ok: k, err: v } => {
-                k.search(matches).or_else(|| v.search(matches))
-            }
-            Self::Tuple(fields) => fields.iter().find_map(|f| f.ty.search(matches)),
+            Self::Dict(k, v) | Self::Result { ok: k, err: v } => k
+                .search_at(depth + 1, matches)
+                .or_else(|| v.search_at(depth + 1, matches)),
+            Self::Tuple(fields) => fields
+                .iter()
+                .find_map(|f| f.ty.search_at(depth + 1, matches)),
             Self::Struct { args, .. }
             | Self::Class { args, .. }
             | Self::Enum { args, .. }
-            | Self::Opaque { args, .. } => args.iter().find_map(|arg| arg.search(matches)),
+            | Self::Opaque { args, .. } => args
+                .iter()
+                .find_map(|arg| arg.search_at(depth + 1, matches)),
             Self::Fn { params, ret, .. } => params
                 .iter()
                 .chain([ret.as_ref()])
-                .find_map(|t| t.search(matches)),
+                .find_map(|t| t.search_at(depth + 1, matches)),
         }
+    }
+
+    /// Count the expanded type before copying arguments into an alias or
+    /// specialization. A parameter is replaced once, even for `f<T>(x: T)`
+    /// calling itself with the very same `T`. Count each occurrence separately.
+    pub fn fits_expansion(
+        &self,
+        subst: Option<&HashMap<TypeParamId, Ty>>,
+        self_ty: Option<&Ty>,
+    ) -> bool {
+        let mut count = 0;
+        self.search_at(1, &mut |ty, depth| {
+            let argument = match ty {
+                Self::Param { id, .. } => subst.and_then(|s| s.get(id)),
+                Self::SelfTy => self_ty,
+                _ => None,
+            };
+            if let Some(replacement) = argument {
+                return replacement
+                    .search_at(depth, &mut |_, n| {
+                        count += 1;
+                        count > MAX_TYPE_COMPONENTS || n > MAX_TYPE_DEPTH
+                    })
+                    .is_some();
+            }
+            count += 1;
+            count > MAX_TYPE_COMPONENTS || depth > MAX_TYPE_DEPTH
+        })
+        .is_none()
     }
 
     /// Returns `true` if this type contains an error anywhere inside.

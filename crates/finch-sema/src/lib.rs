@@ -9,6 +9,7 @@ pub mod derive;
 pub mod exhaustiveness;
 pub mod exit_check;
 mod formatting;
+mod generic_recursion;
 mod graph;
 pub mod hir;
 pub mod ids;
@@ -258,6 +259,11 @@ fn analyze(loaded: &module_loader::LoadedPackage, bag: &mut DiagnosticBag) -> Pa
     drop(bodies);
     for module in modules.values() {
         type_bounds::check_declarations(&ctx, module, bag);
+    }
+    // Only complete calls and layouts have reliable parameter mappings.
+    // In particular, an infinite inline layout already has a diagnostic.
+    if !bag.has_errors() {
+        generic_recursion::check(&ctx, &modules, bag);
     }
     isolation::derive_type_facts_and_check_module_state(&mut ctx, &modules, bag);
     closures::analyze_closures_and_callbacks(&mut ctx, &mut modules, bag);

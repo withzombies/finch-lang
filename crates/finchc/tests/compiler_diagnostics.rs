@@ -4,6 +4,7 @@
 #[allow(dead_code)]
 mod common;
 
+use std::fmt::Write;
 use std::process::Command;
 use std::time::Duration;
 
@@ -100,7 +101,6 @@ fn alias_and_supertrait_cycles_report_the_declarations() {
 
 #[test]
 fn aliases_expand_before_use_independent_of_declaration_order() {
-    use std::fmt::Write;
     let mut program = String::new();
     for i in 0..512 {
         writeln!(program, "typealias T{i} = T{}", i + 1).expect("append");
@@ -168,4 +168,93 @@ fn long_calls_and_operator_chains_reach_codegen() {
         ),
         None,
     );
+}
+
+#[test]
+fn growing_type_arguments_fail_at_the_call_or_field() {
+    for source in [
+        "func f<T>(_ x:T){ f([x]) }\nfunc main(){ f(1) }",
+        "func f<T>(_ x:T){ g((x,x)) }\nfunc g<U>(_ y:U){ f(y) }\nfunc main(){ f(1) }",
+        "class Node<T> { let next: Node<[T]>? = nil }\nfunc main(){ let _ = Node<Int>() }",
+        "struct A<T> { let b: B<T>? }\nclass B<U> { let a: A<[U]>? }\nfunc main(){}",
+        "struct Box<T>{let value:T}\nimpl<T> Box<T>{func again(){Box(value:[self.value]).again()}}\nfunc main(){Box(value:1).again()}",
+        "struct Box<T>{let value:T}\nimpl<T> Box<T>{static func again(_ x:T){ Box<[T]>.again([x]) }}\nfunc main(){ Box<Int>.again(1) }",
+        "trait Grow {func again()}\nstruct Box<T>{let value:T}\nimpl<T> Grow for Box<T>{func again(){Box(value:[self.value]).again()}}\nfunc main(){Box(value:1).again()}",
+    ] {
+        verify(source, Some(("E0378", "recursive specialization")));
+    }
+}
+
+#[test]
+fn recursive_specialization_can_reuse_reorder_or_reset_parameters() {
+    verify(
+        r#"
+class Node<T> { let next: Node<T>? = nil }
+struct Box<T> { let value: T }
+impl<T> Box<T> {
+    func start() { Box(value: [self.value]).finish() }
+    func finish() {}
+}
+func swap<A, B>(_ a: A, _ b: B, _ n: Int) {
+    if n > 1 { swap(b, a, n - 1) }
+}
+func reset<T, U>(_ x: T, _ y: U, _ n: Int) {
+    if n > 1 { reset([y], 1, n - 1) }
+}
+func main() {
+    Box(value: 1).start()
+    swap(1, true, 4)
+    reset(1, 2, 4)
+    let _ = Node<Int>()
+}
+"#,
+        None,
+    );
+}
+
+#[test]
+fn limit_expansion_before_allocating_the_result() {
+    let failure = Some(("E0377", "expanded type is too complex"));
+    let mut aliases = String::from("typealias T0 = Int\n");
+    let mut bindings = String::from("func main(){ let x0 = 1\n");
+    let mut calls = String::from("func main(){ f0(1) }\n");
+    for i in 0..24 {
+        writeln!(aliases, "typealias T{} = (T{i}, T{i})", i + 1).expect("alias");
+        writeln!(bindings, "let x{} = (x{i}, x{i})", i + 1).expect("pair");
+        writeln!(calls, "func f{i}<T>(_ x:T){{ f{}((x,x)) }}", i + 1).expect("call");
+    }
+    verify(&(aliases + "func main(){}"), failure);
+    verify(&(bindings + "}"), failure);
+    verify(&(calls + "func f24<T>(_ x:T){}"), failure);
+    verify(
+        &format!(
+            "typealias Pair<T> = (T,T)\nfunc f(_ x:{}Int{}){{}}\nfunc main(){{}}",
+            "Pair<".repeat(24),
+            ">".repeat(24)
+        ),
+        failure,
+    );
+    // A trait bound hides the back edge until concrete method lookup.
+    verify(
+        r#"
+trait Grow { func again() }
+struct Box<T> { let value: T }
+func apply<T: Grow>(_ x: T) { x.again() }
+impl<T> Grow for Box<T> {
+    func again() { apply(Box(value: [self.value])) }
+}
+func main() { apply(Box(value: 1)) }
+"#,
+        failure,
+    );
+}
+
+#[test]
+fn long_reference_chains_use_a_worklist_for_class_layouts() {
+    let mut classes = String::new();
+    for i in 0..1250 {
+        writeln!(classes, "class C{i} {{ let next:C{}? = nil }}", i + 1).expect("class");
+    }
+    classes.push_str("class C1250 { let x:Int }\nfunc main(){ let _ = C0() }");
+    verify(&classes, None);
 }

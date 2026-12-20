@@ -490,6 +490,34 @@ impl<'pkg> LowerCtx<'pkg> {
             return fid;
         }
 
+        // Trait selection can introduce a recursive call that has no direct
+        // edge in generic HIR. Also bound nonrecursive chains that double an
+        // argument at each call. Never queue or mangle an oversized instance.
+        if let Some(hf) = self.functions.get(&def_id).copied()
+            && (!type_args.is_empty() || owner_ty.is_some())
+        {
+            let owner = owner_ty.as_ref();
+            let subst = self.build_fn_subst(hf, owner, &type_args);
+            if owner
+                .into_iter()
+                .chain(&type_args)
+                .any(|t| !t.fits_expansion(None, None))
+                || hf
+                    .params
+                    .iter()
+                    .map(|p| &p.ty)
+                    .chain([&hf.ret_ty])
+                    .chain(hf.locals.iter().map(|l| &l.ty))
+                    .any(|t| !t.fits_expansion(Some(&subst), owner))
+            {
+                self.diagnostics
+                    .emit(finch_sema::ty::expansion_error(hf.span));
+                // Reserve an ID for the current caller. The diagnostic stops
+                // this module before verification or object emission.
+                return self.reserve_func("oversized", Vec::new(), MirType::Void, hf.span);
+            }
+        }
+
         let symbol = explicit_symbol.unwrap_or_else(|| {
             let base = self.package.def_name(def_id);
             let mut parts = vec![base];

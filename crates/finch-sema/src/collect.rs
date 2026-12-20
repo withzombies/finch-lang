@@ -1633,6 +1633,10 @@ pub fn resolve_type_expr(
         }
         TypeKind::Error => (Ty::Error, false),
     };
+    if !resolved.0.fits_expansion(None, None) {
+        bag.emit(crate::ty::expansion_error(te.span));
+        return (Ty::Error, false);
+    }
     if let Some(payload) = crate::noncopyable::noncopyable_payload(&resolved.0) {
         bag.emit(crate::noncopyable::storage_error(
             ctx,
@@ -2094,6 +2098,10 @@ pub fn instantiate_nominal(
                 let mut subst = HashMap::new();
                 for (gp, arg) in ta.generics.iter().zip(args) {
                     subst.insert(gp.id, arg);
+                }
+                if !subst.is_empty() && !ta.target.fits_expansion(Some(&subst), None) {
+                    bag.emit(crate::ty::expansion_error(span));
+                    return Ty::Error;
                 }
                 ta.target.substitute(&subst, None)
             } else {

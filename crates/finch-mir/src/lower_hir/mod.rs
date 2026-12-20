@@ -93,6 +93,9 @@ pub(crate) struct LowerCtx<'pkg> {
     pub struct_cache: HashMap<(DefId, Vec<Ty>), StructId>,
     pub enum_cache: HashMap<(DefId, Vec<Ty>), EnumId>,
     pub class_cache: HashMap<(DefId, Vec<Ty>), ClassId>,
+    // A reference has a fixed layout. Fill its target after the current
+    // class, keeping long linked chains off the native call stack.
+    pending_classes: Option<Vec<(ClassId, Ty)>>,
     pub opaque_cache: HashMap<(DefId, Vec<Ty>), OpaqueId>,
     pub range_struct_cache: HashMap<(bool, MirType), StructId>,
     pub string_view_struct: Option<StructId>,
@@ -192,6 +195,7 @@ impl<'pkg> LowerCtx<'pkg> {
             struct_cache: HashMap::new(),
             enum_cache: HashMap::new(),
             class_cache: HashMap::new(),
+            pending_classes: None,
             opaque_cache: HashMap::new(),
             range_struct_cache: HashMap::new(),
             string_view_struct: None,

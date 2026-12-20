@@ -2,34 +2,35 @@
 //! Cleanup and isolation use cycles and reverse edges to propagate facts.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
 use crate::ids::DefId;
 
-pub(crate) struct Dependencies {
-    users: HashMap<DefId, Vec<DefId>>,
+pub(crate) struct Dependencies<N = DefId> {
+    users: HashMap<N, Vec<N>>,
     /// Strongly connected components with a cycle, including self-edges.
-    pub(crate) cycles: Vec<Vec<DefId>>,
+    pub(crate) cycles: Vec<Vec<N>>,
 }
 
-impl Dependencies {
+impl<N: Copy + Ord + Hash> Dependencies<N> {
     /// Kosaraju's two walks use explicit stacks so source-level nesting does
     /// not determine the depth of the compiler's native stack. A dependency
     /// outside the package (e.g. a prelude function) can be a leaf.
-    pub(crate) fn build<I: IntoIterator<Item = DefId>>(
-        roots: impl IntoIterator<Item = DefId>,
-        dependencies: impl Fn(DefId) -> I,
+    pub(crate) fn build<I: IntoIterator<Item = N>>(
+        roots: impl IntoIterator<Item = N>,
+        dependencies: impl Fn(N) -> I,
     ) -> Self {
         Self::in_order(roots, dependencies).0
     }
 
     /// The second result is a postorder, with dependencies before users
     /// except for edges inside one cycle.
-    pub(crate) fn in_order<I: IntoIterator<Item = DefId>>(
-        roots: impl IntoIterator<Item = DefId>,
-        dependencies: impl Fn(DefId) -> I,
-    ) -> (Self, Vec<DefId>) {
+    pub(crate) fn in_order<I: IntoIterator<Item = N>>(
+        roots: impl IntoIterator<Item = N>,
+        dependencies: impl Fn(N) -> I,
+    ) -> (Self, Vec<N>) {
         // Record finish order while transposing the graph.
-        let mut users: HashMap<DefId, Vec<DefId>> = HashMap::new();
+        let mut users: HashMap<N, Vec<N>> = HashMap::new();
         let mut visited = HashSet::new();
         let mut finished = Vec::new();
         let mut stack = Vec::new();
@@ -78,7 +79,7 @@ impl Dependencies {
         (Self { users, cycles }, finished)
     }
 
-    pub(crate) fn users(&self, node: DefId) -> &[DefId] {
+    pub(crate) fn users(&self, node: N) -> &[N] {
         self.users.get(&node).map_or(&[], Vec::as_slice)
     }
 }
