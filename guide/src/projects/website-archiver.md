@@ -973,7 +973,14 @@ uncompressed bytes on disk.
 
 ## 10. Companion Script: DNS-over-HTTPS Racer (`par let`)
 
-If you want a compact single-file script showcasing `par let` racing and a concurrent cache without a `finch.toml` package, explore `examples/doh_dns_racer.finch`. It races Cloudflare (`https://cloudflare-dns.com/dns-query`) against Google (`https://dns.google/resolve`) concurrently for each hostname, caches winning answers in a `sync.ConcurrentMap`, and prints a leaderboard:
+`examples/doh_dns_racer.finch` sends the same A question to Cloudflare
+and Google with [`DnsClient.https`](../stdlib/ip-and-dns.md#dns-over-https).
+The two `par let` calls run together. The leaderboard waits for both
+latencies and caches the faster successful answer in a `sync.ConcurrentMap`.
+The shortest TTL in the chain of aliases and addresses sets the lifetime
+of that entry. A TTL of zero skips the cache.
+
+Run the tests with local replies or send public names to both resolvers.
 
 ```sh
 finchc test examples/doh_dns_racer.finch

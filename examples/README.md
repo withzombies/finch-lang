@@ -41,7 +41,7 @@ examples start their own servers on loopback.
 | [http_json_microservice](http_json_microservice.finch) | HTTP clients submit JSON, query statistics and test invalid requests. |
 
 [The DNS racer](doh_dns_racer.finch) contacts public resolvers on a normal
-run. Its three tests use local responses. You can inspect the options
+run. Its tests use binary responses from a local mock and a controlled clock. You can inspect the options
 and exercise the tests offline.
 
 ```sh
