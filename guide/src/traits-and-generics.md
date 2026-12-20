@@ -253,6 +253,52 @@ pub typealias ScoreTable = Dictionary<String, Int>
 
 The standard library uses `pub typealias Map<K, V> = Dictionary<K, V>` in exactly this way.
 
+### Fixing one type argument
+
+Suppose the first decision always grants or denies permission. The
+second decision might be a seat number or a route. Give the pair a
+shorter name that leaves just the second type open.
+
+```finch
+enum FirstDecisionType {
+    case allow
+    case deny
+}
+
+struct TwoDecisions<A, B> {
+    let first: A
+    let second: B
+}
+
+typealias OneDecision<T> = TwoDecisions<FirstDecisionType, T>
+
+func selected<T>(_ pair: OneDecision<T>) -> T {
+    pair.second
+}
+
+func main() {
+    let seat = OneDecision<Int>(first: .allow, second: 7)
+    let full: TwoDecisions<FirstDecisionType, Int> = seat
+    precondition(selected(full) == 7)
+
+    let route = TwoDecisions(first: FirstDecisionType.allow, second: "Paris")
+    let short: OneDecision<String> = route
+    precondition(selected(short) == "Paris")
+}
+```
+
+`OneDecision<Int>` and `TwoDecisions<FirstDecisionType, Int>` are the
+same type. Assignment works in both directions without a conversion.
+The alias fixes a **type**. Each value still supplies both decisions,
+so the first field can hold either `.allow` or `.deny`.
+
+When constructing through the alias, write `OneDecision<Int>(…)`.
+Finch currently requires the alias argument there. The original
+`TwoDecisions(…)` constructor can infer both types from its arguments.
+
+**Reject** `OneDecision<Int>(first: 1, second: 7)`. Only the second
+field takes an `Int`. The first still requires `FirstDecisionType`.
+
 ## Dynamic dispatch with `any Trait`
 
 Generic functions (`func twice<T: Scored>(_ item: T)`) specialize for a single concrete type per call. When you need to store different implementing types in the same variable or array, use an explicit existential type written `any Trait`:

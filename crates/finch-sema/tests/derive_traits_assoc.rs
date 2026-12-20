@@ -475,6 +475,33 @@ func main() { print(call(1)) }
 }
 
 #[test]
+fn a_partial_alias_fixes_one_parameter_and_preserves_the_other() {
+    let program = r#"
+enum Decision { case allow; case deny }
+struct Pair<A, B> { let first: A; let second: B }
+typealias Choice<T> = Pair<Decision, T>
+typealias Pending<T> = Pair<Decision, T>?
+func second<T>(_ pair: Choice<T>) -> T { pair.second }
+func main() {
+    let full: Pair<Decision, Int> = Choice<Int>(first: .allow, second: 7)
+    let short: Choice<String> = Pair(first: Decision.deny, second: "closed")
+    let pending: Pending<String> = .some(short)
+    let id: Int = second(full)
+    let message: String = second(short)
+}
+"#;
+    assert_ok(program);
+    assert_reject(
+        &program.replace("first: .allow", "first: 7"),
+        "expected `Decision`",
+    );
+    assert_reject(
+        &program.replace("second: 7", "second: false"),
+        "expected `Int`",
+    );
+}
+
+#[test]
 fn aliases_preserve_owner_arguments_and_bounds_at_static_calls() {
     let program = r#"
 trait Mark { func number() -> Int }

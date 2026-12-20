@@ -62,6 +62,7 @@ parameters and fields need types. Finch infers most local bindings.
 | Unit | `Void`, written `()` as a value | No information to return |
 | Trait value | `any Reader & Send` | A value implementing both traits |
 | Alias | `typealias Row = [Seat]` | Another name for an existing type |
+| [Generic alias](traits-and-generics.md#fixing-one-type-argument) | `typealias Table<T> = Dictionary<String, T>` | Fix the key type and leave the value type open |
 
 ```finch
 func main() {
