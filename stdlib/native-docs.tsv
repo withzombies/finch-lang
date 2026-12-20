@@ -1,0 +1,288 @@
+Array.allSatisfy	Tests every element until the predicate fails. An empty array succeeds.
+Array.appending	Returns a new array with one value or the contents of another array added at the end.
+Array.buffer	Streams the elements in order, making the producer wait when the buffer fills.
+Array.compactMap	Transforms each element in order and keeps only the non-`nil` results.
+Array.contains	Checks for an equal value or any element that satisfies the predicate.
+Array.cursor	Opens a cursor over the array in index order within the supplied scope.
+Array.dropFirst	Skips the requested number of leading elements, or one by default. Stops at the end.
+Array.dropLast	Omits the requested number of trailing elements, or one by default. Stops at the start.
+Array.enumerated	Pairs each element with its zero-based index in the original array.
+Array.filter	Keeps the elements that satisfy the predicate in their original order.
+Array.first	Returns the first element satisfying the predicate, or `nil` if none qualifies.
+Array.firstIndex	Returns the original index of the first match. A miss or invalid search range gives `nil`.
+Array.flatMap	Transforms each element into an array and concatenates the results in input order.
+Array.forEach	Calls the body once per element in index order on the current task.
+Array.get	Returns the element at a zero-based index, or `nil` for an out-of-bounds index.
+Array.hasPrefix	Checks whether the array starts with the given sequence of elements.
+Array.hasSuffix	Checks whether the array ends with the given sequence of elements.
+Array.inserting	Returns an array with a value inserted before the given index. Use `count` to append.
+Array.join	Combines strings with the separator between neighbors. An empty array gives `""`.
+Array.last	Returns the last element satisfying the predicate, or `nil` if none qualifies.
+Array.lastIndex	Returns the original index of the last match. A miss or invalid search range gives `nil`.
+Array.latest	Streams snapshots to a consumer, replacing any unread snapshot with the newest one.
+Array.map	Transforms each element on the current task and collects the results in index order.
+Array.parEach	Runs the body concurrently for each element and waits for all workers to finish.
+Array.parMap	Runs transforms concurrently and collects results in completion order.
+Array.parMapOrdered	Runs transforms concurrently and places each result at its original input index.
+Array.parReduce	Folds partitions concurrently from separate initial values and merges the partial results.
+Array.prefix	Keeps up to the requested number of leading elements. A negative count gives an empty array.
+Array.reduce	Combines the initial value with each element in index order. Empty input returns the initial value.
+Array.removing	Returns the array without the element at the specified index.
+Array.removingFirst	Omits the first element. An empty array stays empty.
+Array.removingLast	Omits the final element. An empty array stays empty.
+Array.replacing	Returns an array with the element at the given index replaced.
+Array.reversed	Returns the elements in reverse index order.
+Array.slice	Copies the elements in a half-open range, excluding its upper bound.
+Array.sorted	Sorts by natural order or a supplied comparison, keeping equivalent elements in their original order.
+Array.splitLast	Returns the arrays before and after the last separator, or `nil` if absent.
+Array.splitOnce	Returns the arrays before and after the first separator, or `nil` if absent.
+Array.stream	Visits this array lazily in index order without starting a producer task.
+Array.suffix	Keeps up to the requested number of trailing elements. A negative count gives an empty array.
+Atomic	A shared integer counter. Each read or addition is one indivisible operation.
+Atomic.add	Adds the amount atomically and returns the new value.
+Atomic.fetchAdd	Adds the amount atomically and returns the value from before the addition.
+Atomic.read	Takes a snapshot of the counter. Another task may change it immediately afterward.
+Cancellation	A shared request to stop work inside one or more cancellation boundaries.
+Cancellation.cancel	Requests cancellation for every boundary using this handle. Repeated requests are harmless.
+Cancellation.isCancelled	Reports whether anyone has requested cancellation through this handle.
+CancellationError	Distinguishes a cancellation request from an error returned by the operation.
+ClosedRange	An interval that includes both endpoints. A reversed interval is empty.
+ClosedRange.contains	Checks whether a value falls between the bounds, including both endpoints.
+ClosedRange.exactCount	Counts the integers including both bounds. Returns `nil` if the count cannot fit in `Int`.
+ClosedRange.stream	Yields integers in order through the upper bound without allocating an array.
+Comparable	Defines an ordering for comparisons and sorting.
+Comparable.compare	Reports whether this value comes before, equals or comes after the other value.
+Cursor	A task-local iteration position. Aliases advance together, including after an early loop exit.
+Cursor.next	Advances one item. Returns `nil` at exhaustion and on every later call.
+Debug	Provides a representation intended for diagnostics and debugging.
+Debug.debugDescription	Returns diagnostic text that can include details omitted from normal display.
+Decode	Constructs a value from a format-independent decoder.
+Decode.decode	Reads one value of the requested type and reports malformed or missing data.
+DecodeError	Describes a missing, unknown or duplicate key, or a value the decoder cannot accept.
+Decoder	Reads typed values and named records from an input format.
+Decoder.boolean	Reads one Boolean. A decoder that uses the default implementation reports `.invalidValue("Bool")`.
+Decoder.integer	Reads an integer representable as a Finch `Int`.
+Decoder.optional	Decodes an explicit null as `nil` and a non-null value as the requested type.
+Decoder.record	Opens a named record for field-by-field decoding.
+Decoder.string	Reads a text value from the input.
+Default	Supplies a type's conventional initial value for generic code.
+Default.defaultValue	Constructs the type's default, such as zero for an integer or an empty array.
+Dict.containsKey	Checks whether the key exists, even when its stored value is `nil`.
+Dict.filter	Keeps entries whose key and value satisfy the predicate.
+Dict.get	Returns the stored value, using the fallback only when the key is absent.
+Dict.inserting	Returns a dictionary with this key added or its previous value replaced.
+Dict.keys	Collects the keys in an array with no guaranteed order.
+Dict.mapValues	Transforms each value while preserving the original keys.
+Dict.merging	Combines both dictionaries. Values from the argument win when a key appears in both.
+Dict.removing	Returns a dictionary without this key. An absent key leaves the contents unchanged.
+Dict.values	Collects the values in an array with no guaranteed order. Repeated values are preserved.
+Display	Supplies the human-readable text used by ordinary printing and interpolation.
+Display.description	Returns the text to show when displaying this value.
+Drop	Defines final cleanup for a class that cannot participate in a strong reference cycle.
+Drop.drop	Runs once on final release. Only the runtime invokes this bounded, non-suspending hook.
+Encode	Writes a value through a format-independent encoder.
+Encode.encode	Writes this value to the supplied encoder and reports any encoding failure.
+EncodeError	Reports a writer failure, an ambiguous null or a name the encoder cannot represent.
+Encoder	Writes typed values and named records to an output format.
+Encoder.beginRecord	Starts a named record. Write its fields before calling `endRecord()`.
+Encoder.boolean	Writes one Boolean value.
+Encoder.endRecord	Finishes the current record after its fields have been written.
+Encoder.field	Encodes a value under the given field name in the current record.
+Encoder.integer	Writes a Finch `Int` using the output format's integer representation.
+Encoder.null	Writes an explicit null value.
+Encoder.string	Writes one string, leaving any required escaping to the encoder.
+Equatable	Defines the value comparison used by `==` and `!=`.
+Equatable.equals	Tests whether two values of this type are equal.
+Feeder	Lets a worklist worker schedule additional items discovered during processing.
+Feeder.close	Stops accepting new items and lets queued and active work drain.
+Feeder.push	Returns `true` if the worklist accepts the item. A closed list or duplicate key gives `false`.
+Feeder.pushAll	Offers items in array order, skipping any the worklist rejects.
+Field	Distinguishes a missing record field from a present value, including an explicit null.
+File	A task-local open file. Aliases share the file position and the same close operation.
+File.close	Closes the file for all aliases. Repeated closes are harmless.
+File.open	Opens an existing file. If write access is denied or the filesystem is read-only, retries with read access alone.
+File.openReadOnly	Opens an existing file for reading without requesting write access.
+File.readAll	Reads the remaining file contents as UTF-8 text from the shared position.
+File.readLine	Reads a line without its LF. A blank line and end of file can both return `.ok("")`.
+File.reader	Creates a reader at byte zero with a position independent of the file and other readers.
+File.writeAll	Writes every UTF-8 byte of the text at the shared file position.
+File.writeBytes	Writes the entire array of bytes at the shared file position.
+Float64.isFinite	Returns `true` for finite values, including signed zeros and subnormal numbers.
+Float64.isInfinite	Checks for positive or negative infinity.
+Float64.isNaN	Tests for a NaN, which compares unequal even to itself.
+Float64.isSignNegative	Tests the sign bit, including on negative zero and NaNs.
+Float64.toBits	Returns the raw IEEE 754 binary64 bits, preserving signed zero and NaN payloads.
+Hashable	Defines how a value contributes to a hash. Equal values must hash alike.
+Hashable.hash	Feeds this value's equality-relevant parts into the supplied hasher.
+Hasher	A task-local accumulator for combining hashable values.
+Hasher.combine	Mixes one hashable value into the running hash.
+Hasher.finish	Returns the accumulated hash as an `Int`.
+IOError	Reports a closed handle, missing file, unsupported operation, exceeded limit or other I/O failure.
+Int.abs	Returns the magnitude. The most negative signed value traps because its positive magnitude cannot fit.
+Int.checkedAdd	Returns the sum, or `nil` if it falls outside this integer type's range.
+Int.checkedDivide	Divides toward zero. Returns `nil` for a zero divisor or an unrepresentable quotient.
+Int.checkedMultiply	Returns the product, or `nil` if it falls outside this integer type's range.
+Int.checkedSubtract	Returns the difference, or `nil` if it falls outside this integer type's range.
+Int.clamped	Keeps an in-range value or returns the nearest endpoint of the closed range.
+Int.max	Returns the larger of the two integers.
+Int.min	Returns the smaller of the two integers.
+Int.saturatingAbs	Returns the magnitude, mapping the most negative signed value to the largest positive value.
+Int.saturatingAdd	Adds and clamps the sum to the limits of this integer type.
+Int.saturatingDivide	Divides toward zero, clamping overflow to the maximum. A zero divisor still traps.
+Int.saturatingMultiply	Multiplies and clamps the product to the limits of this integer type.
+Int.saturatingNegate	Reverses the sign, mapping the most negative signed value to the largest positive value.
+Int.saturatingPow	Raises the value to an unsigned exponent and clamps overflow. Exponent zero gives one.
+Int.saturatingSubtract	Subtracts and clamps the difference to the limits of this integer type.
+Iterable	A source a `for` loop can traverse, including streams that need a scope for their producers.
+Iterable.cursor	Opens a cursor in the supplied scope. Any producers belong to that scope.
+Iterable.withCursor	Opens a cursor for the body and drains its producers before returning the body's result.
+JsonError	Reports invalid syntax, field or value errors, or a null that would lose information.
+Listener	A shareable TCP listener. Accepted connections have their own sockets.
+Listener.accept	Waits for one incoming connection and returns its socket.
+Listener.bind	Starts listening at an address. Port zero asks the system to choose a free port.
+Listener.close	Stops accepting connections for every alias of this listener. Repeated closes are harmless.
+Listener.connections	Produces a lazy stream of accepted sockets.
+Listener.localPort	Returns the actual TCP port, including the one chosen when binding to port zero.
+Map	An alias for `Dictionary<K, V>`, also written `[K: V]`.
+Mutex	Protects a value with a lock. Use `withLock` to update it and compute a reply in one operation.
+Mutex.read	Locks briefly to copy a snapshot of the protected value.
+Mutex.unlock	Releases a held lock. Scoped helpers such as `withLock` perform this step automatically.
+Mutex.update	Stores the result of transforming the protected value and returns the previous value.
+Mutex.withLock	Runs the body under the lock, stores the first tuple element and returns the second as the reply.
+Never	A type with no possible values. Use it as the error type for an operation that cannot fail.
+NormalizationForm	Selects canonical or compatibility normalization with composition or decomposition.
+Optional	Holds a value as `.some(value)` or represents absence with `nil`.
+Optional.andThen	Applies an optional-returning transform to a present value without adding another optional layer.
+Optional.map	Transforms the wrapped value when present and preserves `nil`.
+Optional.unwrapOr	Returns the wrapped value when present, otherwise the supplied fallback.
+Ordering	The outcome of comparing two values, expressed as `.less`, `.equal` or `.greater`.
+PermitAttempt	Reports whether an immediate permit request succeeded (`.granted`) or would have to wait (`.busy`).
+Pool	A shared limit on concurrent workers across nested tasks and pipeline stages.
+Pool.limit	Returns the configured worker limit. A nonpositive limit allows unbounded concurrency.
+Range	A half-open interval from its lower bound up to, but excluding, its upper bound.
+Range.contains	Tests whether the value is at least the lower bound and below the upper bound.
+Range.exactCount	Counts the integers before the upper bound. Returns `nil` if the count cannot fit in `Int`.
+Range.stream	Yields integers in order up to but excluding the upper bound.
+Reader	A task-local file reader whose byte offset advances independently of the original file.
+Reader.readBytes	Reads up to the byte limit and advances this reader's position. An empty array signals end of file for a positive limit.
+Reader.readLine	Reads a line at this reader's position. A blank line and end of file can both return `.ok("")`.
+RecordDecoder	Reads named fields while keeping a missing key distinct from an explicit null.
+RecordDecoder.field	Returns `.missing` for an absent key or `.present(value)` after decoding a present field.
+RecordDecoder.required	Decodes a named field, reporting a missing-key error when absent even if the value type is optional.
+Result	Carries either a successful value in `.ok` or a typed failure in `.err`.
+Result.andThen	Calls a fallible transform on success and passes through any earlier error unchanged.
+Result.err	Returns the error payload as an optional, or `nil` on success.
+Result.map	Transforms the success value and leaves an error unchanged.
+Result.mapError	Transforms the error payload and leaves a success unchanged.
+Result.ok	Returns the success payload as an optional, or `nil` on failure.
+Result.unwrapOr	Returns the success value or uses the supplied fallback on failure.
+ScalarView	A view of a string's Unicode scalar values. A single grapheme can contain several scalars.
+ScalarView.toArray	Collects the Unicode scalars in text order.
+Scope	Owns a group of child tasks and waits for them to finish before leaving the scope.
+Scope.serve	Starts an owner task for a service and waits for its state factory to succeed or fail.
+Scope.spawn	Starts a child in this scope. The scope waits for it even if the parent returns early.
+Semaphore	Limits concurrent access with a shared count of available permits.
+Semaphore.acquire	Waits for one permit. The caller must release it after use.
+Semaphore.release	Returns one permit and lets a waiting task proceed when possible.
+Semaphore.tryAcquire	Takes a permit immediately if available and reports `.busy` otherwise.
+Semaphore.tryWithPermit	Runs the body only if a permit is immediately available, then releases it. Returns `nil` when busy.
+Semaphore.withPermit	Waits for a permit, runs the body and releases the permit on every exit.
+Send	Marks types that Finch can safely share across task boundaries.
+SendError	Distinguishes a closed destination from one that is temporarily full.
+Sequence	A source that can supply a cursor without a scope for producer tasks.
+Sequence.iter	Opens an iteration position. A collection starts fresh and an existing cursor keeps its current position.
+Service	A shareable handle for sending work to the task that owns the service's state.
+Service.call	Runs the closure on the owner task and waits for a shareable reply or a service error.
+ServiceError	Reports an unavailable or closed service, or a request whose outcome is unknown.
+Set.contains	Tests membership using the element's hash and equality.
+Set.inserting	Returns a set containing the element, keeping a single copy if already present.
+Set.intersection	Keeps only members found in both sets.
+Set.isDisjoint	Tests whether the sets have no members in common.
+Set.isSubset	Tests whether every member of this set occurs in the other set.
+Set.isSuperset	Tests whether this set contains every member of the other set.
+Set.removing	Returns a set without this element. An absent element leaves membership unchanged.
+Set.stream	Visits each member lazily in an unspecified order.
+Set.subtracting	Keeps members of this set that are absent from the other set.
+Set.symmetricDifference	Keeps members present in exactly one of the two sets.
+Set.toArray	Collects the members in an array with no guaranteed order.
+Set.union	Combines both sets, including each distinct member once.
+Socket	A shareable TCP connection. A read and a write can proceed concurrently.
+Socket.close	Closes the connection for all aliases. Repeated closes are harmless.
+Socket.connect	Opens a TCP connection. The timed host overload shares its deadline across lookup and connection attempts.
+Socket.peerEndpoint	Returns the connected peer's numeric address and port as text.
+Socket.read	Reads up to the byte limit. With a positive limit, an empty array signals end of stream.
+Socket.readByte	Returns one byte as an integer from 0 through 255, or `.err(.closed)` at end of stream.
+Socket.readLine	Removes the LF or CRLF terminator. Returns any final unterminated line, then `.err(.closed)`.
+Socket.writeAll	Writes all UTF-8 bytes, waiting for socket capacity as needed.
+Socket.writeBytes	Writes the entire byte array, waiting for socket capacity as needed.
+StartupError	Distinguishes failure to start a service from an error returned by its state factory.
+Stream	A sequence of items pulled on demand. Concurrent producers belong to the traversal scope.
+Stream.batched	Groups items up to the requested size. A positive timeout in milliseconds or end of input flushes a partial batch.
+Stream.buffer	Queues up to the specified capacity and pauses the producer when the queue fills.
+Stream.filter	Tests items on demand and yields those that pass, preserving source order.
+Stream.latest	Keeps only the newest pending item when the consumer falls behind.
+Stream.map	Transforms each item on demand on the consumer's task.
+Stream.parEach	Processes items concurrently and drains the workers before returning.
+Stream.parMap	Transforms items concurrently and yields results in completion order. Use `maxInFlight` to bound outstanding work.
+Stream.parMapOrdered	Transforms items concurrently and yields results in source order. An early slow item can delay later results.
+Stream.parReduce	Folds items into independent accumulators and merges their partial results.
+Stream.stream	Returns the same stream without starting a new traversal.
+Stream.toArray	Consumes the entire stream and collects items in delivery order.
+Stream.tryMap	Transforms success values on demand and forwards upstream errors unchanged.
+Stream.tryParMap	Transforms successes concurrently and delivers results in completion order, forwarding upstream errors.
+Stream.tryParMapOrdered	Transforms successes concurrently, keeping both results and upstream errors in source order.
+String.byteOffset	Returns the first matching UTF-8 byte offset in the original string, or `nil` for a miss or invalid range.
+String.contains	Checks for an exact UTF-8 substring without normalizing either string.
+String.dropFirst	Removes up to the requested number of leading grapheme clusters, or one by default.
+String.dropLast	Removes up to the requested number of trailing grapheme clusters, or one by default.
+String.filter	Keeps matching grapheme clusters in order and returns a string.
+String.first	Returns the first grapheme cluster satisfying the predicate, or `nil` on a miss.
+String.hasPrefix	Checks for an exact UTF-8 match at the start of the string.
+String.hasSuffix	Checks for an exact UTF-8 match at the end of the string.
+String.last	Returns the last grapheme cluster satisfying the predicate, or `nil` on a miss.
+String.lastByteOffset	Returns the last matching UTF-8 byte offset, including overlapping matches. A miss or invalid range gives `nil`.
+String.lines	Splits at LF or CRLF, dropping the terminators. A final newline adds no extra line.
+String.lowercased	Applies Unicode lowercase mappings, which can change the length.
+String.map	Transforms each grapheme cluster and collects the results in an array.
+String.normalized	Returns text in the requested Unicode normalization form. Use the same form on both sides before comparing.
+String.prefix	Keeps up to the requested number of leading grapheme clusters.
+String.repeating	Concatenates the requested number of copies. A nonpositive count gives `""`.
+String.replacing	Replaces non-overlapping matches of the target throughout the string.
+String.slice	Reads a half-open UTF-8 byte range. Returns `nil` for invalid bounds or a cut through a Unicode scalar.
+String.sorted	Returns grapheme clusters in a sorted array using natural order or the supplied comparison.
+String.split	Splits at exact separators and preserves empty fields. An empty separator splits into grapheme clusters.
+String.suffix	Keeps up to the requested number of trailing grapheme clusters.
+String.trimmed	Removes leading and trailing Unicode whitespace and keeps interior whitespace.
+String.uppercased	Applies Unicode uppercase mappings, which can change the length.
+TimeoutError	Distinguishes an expired deadline from an error returned by the operation.
+UnicodeScalar	A Unicode code point outside the surrogate range. One grapheme can contain several scalars.
+UnicodeScalar.fromInt	Returns `nil` for negative values, surrogates or values above `0x10FFFF`.
+UnicodeScalar.value	Returns the scalar's numeric Unicode code point as an `Int`.
+Utf16View	A string's UTF-16 code units. Scalars above `0xFFFF` occupy a surrogate pair.
+Utf16View.toArray	Collects UTF-16 code units in text order as `UInt16` values.
+Utf32View	A string's UTF-32 code units, one per Unicode scalar.
+Utf32View.toArray	Collects Unicode scalar values in text order as `UInt32` values.
+Utf8View	A read-only view of the bytes in a string's UTF-8 encoding.
+Utf8View.firstIndex	Returns the first matching byte index, or `nil` on a miss. A match may fall inside a scalar.
+Utf8View.lastIndex	Returns the last matching byte index, or `nil` on a miss. A match may fall inside a scalar.
+Utf8View.toArray	Copies the UTF-8 bytes into a `[UInt8]` array.
+json.decode	Decodes one JSON value. Unknown fields are rejected by default and duplicate keys always fail.
+json.decodeInt	Decodes a single JSON integer that fits in `Int`.
+json.encode	Encodes a value as JSON text or returns a typed encoding error.
+json.quote	Escapes a string for JSON and includes the surrounding double quotes.
+prelude.assert	Evaluates the condition once in every build. A false condition traps only when debug assertions are enabled.
+prelude.precondition	Checks a required condition and traps on failure in every build mode.
+prelude.print	Writes the value's display text and a newline to standard output.
+prelude.scoped	Runs a body with guaranteed exit cleanup. When acquiring a resource, every normal acquisition return arms cleanup.
+prelude.withScope	Runs a body with a child task scope and drains its children before returning.
+streams.chain	Pulls all items from the first source and then the second on the consumer's task.
+streams.merge	Reads sources concurrently and yields ready items, keeping at most one pending read or item per source.
+streams.worklist	Starts with seed items and lets workers enqueue discoveries. An optional key function suppresses duplicates.
+streams.zip	Pairs successive items from two sources and stops when either source ends.
+sync.withLocks	Locks two to ten distinct mutexes in a stable order, passing values and accepting replacements in argument order.
+tasks.parRace	Returns the first result after cancelling the other task and waiting for its cleanup.
+tasks.sleep	Parks the current green task for the requested milliseconds so the worker can run other tasks.
+tasks.withCancellation	Runs an operation under a cancellation handle and distinguishes cancellation from an operation error.
+tasks.withPool	Runs a body under a new or existing worker quota shared by nested parallel work.
+tasks.withTimeout	Runs an operation with a deadline in milliseconds and drains cancelled work before reporting expiry.
+tasks.yieldNow	Gives other ready tasks a chance to run without promising which task will run next.
