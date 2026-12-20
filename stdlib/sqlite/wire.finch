@@ -1,5 +1,18 @@
 // Translate between Finch SQL values and the runtime’s byte representation for
 // statements and result rows.
+// ```finch
+// import sqlite
+// import sql
+// func main() -> Result<Void, sql.SqlError> {
+//     let db = sqlite.inMemory()?
+//     let bytes: [UInt8] = [0x00, 0xFF, 0x41]
+//     let reply = db.runQuery("SELECT ? AS payload", params: [.blob(bytes)])
+//     db.close()
+//     let table = reply?
+//     precondition(table.rows[0].blob("payload") == .ok(bytes))
+//     return .ok(())
+// }
+// ```
 
 import bytes
 

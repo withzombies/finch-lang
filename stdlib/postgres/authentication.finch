@@ -1,5 +1,14 @@
 // Helpers for the PostgreSQL login exchange. The connection in `postgres.finch`
 // drives each step.
+// ```finch
+// import postgres
+// import encoding
+// // One iteration is for this known-answer test only.
+// let key = postgres.pbkdf2HmacSha256(
+//     password: "password".utf8.toArray(), salt: "salt".utf8.toArray(), iterations: 1
+// )
+// precondition(encoding.encodeHex(key) == "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b")
+// ```
 
 import encoding
 import hash

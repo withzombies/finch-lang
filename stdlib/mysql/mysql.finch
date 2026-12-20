@@ -1,5 +1,16 @@
 // Use `MySqlConn` to run SQL on a single connection. See config.finch for connection
 // parameters and pool.finch for concurrent checkouts.
+// ```finch
+// import mysql
+// import sql
+// let network = sql.MemoryNetwork.create()
+// let config = mysql.MySqlConfig.connect(
+//     host: "local", port: 3306, user: "reader", password: "", database: "birds"
+// )
+// // No server is listening on this private network.
+// let connection = mysql.MySqlConn.connect(config.withDialer(sql.WireDialer.memory(network)))
+// precondition(connection.isErr)
+// ```
 
 import bytes
 import sql

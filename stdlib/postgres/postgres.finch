@@ -1,5 +1,13 @@
 // Configure a PostgreSQL connection and use it from one task. For concurrent
 // requests, borrow a connection from `PostgresPool`.
+// ```finch
+// import postgres
+// let db = postgres.PostgresConfig.connect(
+//     host: "::1", port: 5432, user: "reader", password: "", database: "birds"
+// )
+// precondition(db.endpoint() == "[::1]:5432")
+// precondition(db.database == "birds")
+// ```
 
 import bytes
 import io

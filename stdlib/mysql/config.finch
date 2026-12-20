@@ -1,4 +1,11 @@
 // Configure the endpoint, user, database and transport before connecting to MySQL.
+// ```finch
+// import mysql
+// let db = mysql.MySqlConfig.connect(
+//     host: "::1", port: 3306, user: "reader", password: "", database: "birds"
+// )
+// precondition(db.endpoint() == "[::1]:3306")
+// ```
 
 import io
 

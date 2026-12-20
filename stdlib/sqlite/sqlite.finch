@@ -1,6 +1,17 @@
 // Use `sqlite.open` for a database file or `sqlite.inMemory` for a fresh private
 // database. One `SqliteDb` represents a single connection. For concurrent use see
 // `openPool`.
+// ```finch
+// import sqlite
+// import sql
+// func main() -> Result<Void, sql.SqlError> {
+//     let db = sqlite.inMemory()?
+//     let total = sql.queryOne(db, "SELECT 6 * 7 AS total") { row in row.int("total") }
+//     db.close()
+//     precondition(total == .ok(42))
+//     return .ok(())
+// }
+// ```
 
 import sql
 

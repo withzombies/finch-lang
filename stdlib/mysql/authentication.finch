@@ -1,5 +1,13 @@
 // The startup exchange selects a response format using the authentication plugin
 // named by the server.
+// ```finch
+// import mysql
+// // In this protocol fixture the server supplies a 20-byte challenge.
+// let nonce = "0123456789abcdefghij".utf8.toArray()
+// let response = mysql.cachingSha2Scramble(password: "fixture", nonce: nonce)
+// precondition(response.count == 32)
+// precondition(mysql.cachingSha2Scramble(password: "", nonce: nonce).isEmpty)
+// ```
 
 import endian
 import hash

@@ -1,5 +1,16 @@
 // Reuse connections across tasks through a bounded `MySqlPool`. Keep each checkout
 // inside its borrowing closure.
+// ```finch
+// import mysql
+// import sql
+// let db = mysql.MySqlConfig.connect(
+//     host: "localhost", port: 3306, user: "reader", password: "", database: "birds"
+// )
+// let pool = mysql.MySqlPool.create(db, maxConnections: 3)
+// precondition(pool.openedCount() == 0)
+// pool.close()
+// precondition(sql.exec(pool, "SELECT 1") == .err(.closed))
+// ```
 
 /// Concurrent green-thread MySQL connection pool (`Send`, implementing
 /// `sql.SqlExecutor` and pinning one connection across `sql.withTransaction`).

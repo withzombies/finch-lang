@@ -1,5 +1,24 @@
 // Read and write packets, column metadata, rows and prepared statement arguments.
 // Keep the protocol constants beside the packet codecs.
+// ```finch
+// import mysql
+// import sql
+// import io
+// struct Greeting { let stream: sql.WireStream }
+// impl sql.WireConnector for Greeting {
+//     func connect(_ endpoint: String) -> Result<sql.WireStream, io.IOError> { .ok(self.stream) }
+// }
+// let pair = sql.WireStream.memoryPair()
+// // Header for one payload byte, followed by an unsupported protocol version.
+// precondition(pair.1.writeAll([1, 0, 0, 0, 9]).isOk)
+// let config = mysql.MySqlConfig.connect(
+//     host: "local", port: 3306, user: "guest", password: "", database: ""
+// )
+// let dialer = sql.WireDialer.custom(Greeting(stream: pair.0))
+// let result = mysql.MySqlConn.connect(config.withDialer(dialer))
+// precondition(result.isErr)
+// pair.1.close()
+// ```
 
 import strings
 

@@ -1,5 +1,18 @@
 // Check out a SQLite connection for a block of work. The pool bounds how many
 // connections can be in use at once.
+// ```finch
+// import sqlite
+// import sql
+// func main() -> Result<Void, sql.SqlError> {
+//     // One connection keeps both statements in the same in-memory database.
+//     let pool = sqlite.openPool(":memory:", maxConnections: 1)?
+//     precondition(pool.execBatch("CREATE TABLE birds (name TEXT)").isOk)
+//     let added = sql.exec(pool, "INSERT INTO birds VALUES (?)", params: [.text("Pip")])
+//     precondition(added.isOk && pool.idleCount() == 1)
+//     pool.close()
+//     return .ok(())
+// }
+// ```
 
 /// Concurrent green-thread SQLite3 connection pool (`Send`, implementing
 /// `sql.SqlExecutor` and pinning one connection across `sql.withTransaction`).

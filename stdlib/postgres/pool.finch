@@ -1,5 +1,17 @@
 // Share a pool across tasks and keep a checked-out connection inside the borrowing
 // closure.
+// ```finch
+// import postgres
+// import sql
+// let db = postgres.PostgresConfig.connect(
+//     host: "local", port: 5432, user: "reader", password: "", database: "birds"
+// )
+// let local = db.withDialer(sql.WireDialer.memory(sql.MemoryNetwork.create()))
+// let pool = postgres.PostgresPool.create(local, maxConnections: 2)
+// precondition(pool.openedCount() == 0)
+// pool.close()
+// precondition(sql.exec(pool, "SELECT 1") == .err(.closed))
+// ```
 
 /// Concurrent green-thread PostgreSQL connection pool (`Send`, implementing
 /// `sql.SqlExecutor` and pinning one connection across `sql.withTransaction`).
