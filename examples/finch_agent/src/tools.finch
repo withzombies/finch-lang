@@ -2,6 +2,8 @@
 // those arguments against a small, closed set of operations. The response
 // body decoder tolerates new API fields. Tool arguments deliberately do not.
 
+import path
+
 class Project {
     let root: Root
     var snapshots: [String: String] = [:]

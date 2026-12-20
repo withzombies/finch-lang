@@ -1,6 +1,8 @@
 // A dialer selects a TCP or memory endpoint and opens each proxy hop in order. The
 // Redis handshake runs over the resulting stream.
 
+import io
+
 /// One proxy hop of a `RedisDialer`, in the order the client reaches them.
 pub enum ProxyHop: Equatable, Debug {
     /// RFC 1928 SOCKS5 proxy (no authentication), by `host:port`.

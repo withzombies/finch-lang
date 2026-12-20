@@ -1,6 +1,8 @@
 // Translate between Finch SQL values and the runtime’s byte representation for
 // statements and result rows.
 
+import bytes
+
 let SQL_TAG_NULL: UInt8 = 0
 
 let SQL_TAG_INT: UInt8 = 1

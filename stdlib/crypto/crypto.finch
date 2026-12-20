@@ -2,9 +2,7 @@
 // aead.finch to select a specific cipher, and random.finch to draw bytes from the
 // operating system.
 
-import endian
 import strings
-import encoding
 import mem
 
 /// Sensible default encryption (ChaCha20-Poly1305 with auto-generated 12-byte CSPRNG nonce).

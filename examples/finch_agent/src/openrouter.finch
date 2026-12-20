@@ -3,6 +3,8 @@
 // runs against MockHttpTransport in the tests, including the second request
 // that carries a tool result back to the model.
 
+import json
+
 let endpoint: String = "https://openrouter.ai/api/v1/chat/completions"
 
 struct OpenRouter<T: HttpTransport> {

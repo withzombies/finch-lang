@@ -1,6 +1,11 @@
 // Build requests with a method, URL, headers and body. Each builder returns a new
 // request. Keep the returned value when chaining changes.
 
+import bytes
+import compress
+import encoding
+import json
+
 /// Immutable HTTP request specification with fluent value builders.
 pub struct Request: Equatable, Debug {
     /// HTTP method.

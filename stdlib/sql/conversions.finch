@@ -1,5 +1,8 @@
 // Shared driver conversions for text columns, numbers, bytes and endpoint addresses.
 
+import encoding
+import strings
+
 /// Lowercase hexadecimal encoding of `bytes`.
 pub func hexLower(_ bytes: [UInt8]) -> String {
     encoding.encodeHex(bytes)

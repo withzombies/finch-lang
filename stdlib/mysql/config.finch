@@ -1,5 +1,7 @@
 // Configure the endpoint, user, database and transport before connecting to MySQL.
 
+import io
+
 /// Connection settings for `MySqlConn` and `MySqlPool`.
 pub struct MySqlConfig {
     pub let host: String

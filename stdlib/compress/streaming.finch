@@ -1,6 +1,8 @@
 // Compress into a byte writer or decompress from a byte reader. A successful write
 // can still be followed by an error while finishing the stream.
 
+import io
+
 /// Wrap a sink in a gzip encoder. Call `finish()` to write the final bytes and check
 /// for errors.
 pub func gzipWriter<W: io.ByteWriter>(_ sink: W) -> GzipWriter<W> {

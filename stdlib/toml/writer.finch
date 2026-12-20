@@ -1,6 +1,8 @@
 // Emit plain entries before nested sections. A table header changes the scope of
 // every following key.
 
+import ranges
+
 func formatTomlString(_ value: String) -> String {
     let bytes = value.utf8.toArray()
     var parts: [String] = ["\""]

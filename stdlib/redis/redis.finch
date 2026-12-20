@@ -1,13 +1,6 @@
 // Open a `RedisConn` for a single task or share a bounded `RedisPool`. Both implement
 // `KvStore`, so the same application code can use the in-memory store in tests.
 
-import endian
-import io
-import ip
-import strings
-import sync
-import tasks
-
 /// A single Redis connection owned by one task.
 pub class RedisConn {
     let stream: RedisStream

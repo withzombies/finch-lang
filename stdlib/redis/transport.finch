@@ -1,6 +1,8 @@
 // A `RedisStream` buffers a byte transport so reads may split or combine frames. Use
 // an in-memory pair when both ends live in the same process.
 
+import tasks
+
 /// A byte transport a `RedisStream` reads from and writes to. Implementations
 /// that are `Send` structs can be pooled and shared across green threads.
 pub trait RedisTransport {

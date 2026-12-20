@@ -1,8 +1,6 @@
 // Split, trim and search text here. See text_encoding.finch for byte and code unit
 // conversions, and integers.finch for parsing and formatting numbers.
 
-import endian
-
 /// Removes a leading `prefix` from `text` if present; otherwise returns `text` unchanged.
 pub func trimPrefix(_ text: String, prefix: String) -> String {
     if prefix.isEmpty || !text.hasPrefix(prefix) {

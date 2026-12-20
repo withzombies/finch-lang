@@ -1,6 +1,9 @@
 // The keyed hash functions have matching verification calls. `MacAlgorithm` lets a
 // caller supply an implementation to a generic helper.
 
+import mem
+import strings
+
 /// Computes the 32-byte RFC 2104 HMAC-SHA256 tag over `data` using `key` (any key length).
 pub func hmacSha256(key: [UInt8], data: [UInt8]) -> [UInt8] {
     match HmacSha256().computeMac(key: key, data: data) {

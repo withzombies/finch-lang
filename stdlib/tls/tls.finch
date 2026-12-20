@@ -2,7 +2,6 @@
 // text, `upgradeTransportClient` and `acceptTransportServer` start the handshake on
 // an existing transport.
 
-import endian
 import io
 
 /// Connects over TCP to `host:port` using Mozilla `webpki-roots` and completes a TLS handshake for `host`.

@@ -1,6 +1,9 @@
 // The startup exchange selects a response format using the authentication plugin
 // named by the server.
 
+import endian
+import hash
+
 /// Computes the MySQL 8.0 `caching_sha2_password` scramble:
 /// `SHA256(password) XOR SHA256(SHA256(SHA256(password)) || nonce)`.
 pub func cachingSha2Scramble(password: String, nonce: [UInt8]) -> [UInt8] {

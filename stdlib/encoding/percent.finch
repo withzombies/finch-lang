@@ -1,6 +1,8 @@
 // Escape a single path segment or encode an entire form query. Split form fields
 // before decoding their escapes so an escaped delimiter stays in its value.
 
+import strings
+
 /// Percent-encodes raw `bytes` using RFC 3986 unreserved characters (`A-Za-z0-9-._~`).
 pub func percentEncodeBytes(_ bytes: [UInt8]) -> String {
     PercentCodec.rfc3986().encode(bytes)

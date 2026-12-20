@@ -1,6 +1,8 @@
 // Bind and connect in memory. Listener identity keeps pending connections associated
 // with the listener that accepted them.
 
+import io
+
 /// A pending in-memory connection waiting to be accepted.
 pub struct MemoryPendingConnection {
     pub let endpoint: String

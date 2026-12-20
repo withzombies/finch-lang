@@ -1,8 +1,6 @@
 // Use a named codec directly or accept `ByteEncoding` to let a caller choose the
 // encoding. Text helpers distinguish invalid UTF-8 from malformed encoded input.
 
-import strings
-
 /// Conversion errors for binary-to-text encodings, percent escapes and CSV.
 pub enum EncodingError: Equatable, Debug {
     /// Encountered an unexpected character at the given byte index.

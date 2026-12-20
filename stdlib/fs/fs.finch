@@ -2,10 +2,6 @@
 // in memory, accept a `FileSystem` and pass `MemFs`. Use `openRoot` to work below one
 // directory.
 
-import bytes
-import path
-import sync
-
 /// Reads the entire file at `path` as raw bytes from the OS filesystem.
 pub func readBytes(_ path: String) -> Result<[UInt8], FsError> {
     OsFs().readBytes(path)

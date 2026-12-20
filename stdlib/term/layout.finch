@@ -1,6 +1,8 @@
 // String helpers for individual styles, padding and progress bars. Use the spans in
 // term.finch to compose a line that can also render as plain text.
 
+import strings
+
 /// Renders `text` in bold when `enabled`.
 pub func bold(_ text: String, enabled: Bool = true) -> String {
     Style.new().bold().paint(text, enabled: enabled)

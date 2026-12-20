@@ -1,6 +1,8 @@
 // Check directory offsets and entry metadata against the local headers before handing
 // entries to the reader.
 
+import endian
+
 struct Directory {
     let count: Int
     let offset: Int

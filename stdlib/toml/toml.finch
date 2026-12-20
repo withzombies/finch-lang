@@ -1,8 +1,6 @@
 // Use `parse` and `stringify` to work with a TOML value tree. Use `decode` and
 // `encode` when your application already has a Finch record type.
 
-import ranges
-
 /// Parses a TOML v1.0 document string into a `TomlValue.table(_)`.
 pub func parse(_ source: String) -> Result<TomlValue, TomlError> {
     let parser = TomlParser(

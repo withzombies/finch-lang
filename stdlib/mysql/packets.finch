@@ -1,6 +1,8 @@
 // Read and write packets, column metadata, rows and prepared statement arguments.
 // Keep the protocol constants beside the packet codecs.
 
+import strings
+
 func writeU24LE(_ w: bytes.ByteWriter, _ v: Int) {
     w.writeU8(UInt8(v & 255))
     w.writeU8(UInt8((v >> 8) & 255))

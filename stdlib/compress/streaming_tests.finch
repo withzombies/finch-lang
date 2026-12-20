@@ -1,5 +1,7 @@
 // Codec selection, short reads and write failures.
 
+import bytes
+
 @Test
 func polymorphicCompressionCodecSwap() {
     let payload = "Composable CompressionCodec trait swap! ".repeating(32).utf8.toArray()

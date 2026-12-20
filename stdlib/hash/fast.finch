@@ -1,6 +1,8 @@
 // Compute CRC32, FNV-1a or xxHash64 from bytes. Use `crc32Update` to process more
 // than one chunk.
 
+import endian
+
 /// Computes the IEEE 802.3 CRC-32 checksum of `data` (`"123456789"` -> `0xCBF43926`).
 pub func crc32(_ data: [UInt8]) -> UInt32 {
     crc32Update(0, with: data)

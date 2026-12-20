@@ -1,5 +1,8 @@
 // Relay a negotiated SOCKS5 or HTTP CONNECT session between two streams.
 
+import endian
+import ip
+
 /// Copies bytes from `source` to `sink` until end of stream, then closes `sink`.
 pub func pumpWire(from source: WireStream, to sink: WireStream) {
     var running = true

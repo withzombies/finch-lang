@@ -1,6 +1,8 @@
 // Build each tag, length and payload before combining constructed values. DER sets
 // need a canonical ordering of their encoded members.
 
+import strings
+
 func isPrintableByte(_ b: Int) -> Bool {
     if b >= 65 && b <= 90 {
         return true

@@ -1,6 +1,9 @@
 // Request random bytes, integers or hex text from the operating system. Use
 // `RandomIntBounds` to describe an integer interval.
 
+import encoding
+import endian
+
 /// Generates `count` cryptographically secure random bytes from the OS CSPRNG (`0 <= count <= 64 MiB`).
 pub func randomBytes(_ count: Int) -> Result<[UInt8], CryptoError> {
     if count < 0 {

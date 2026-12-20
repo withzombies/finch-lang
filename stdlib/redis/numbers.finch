@@ -1,6 +1,8 @@
 // RESP uses decimal text for numeric values. These conversions also handle special
 // floating-point spellings and validate UTF-8 replies.
 
+import strings
+
 /// Formats a double the way RESP3 expects: `1.5`, `3`, `-0.25`, `1.25e20`, `inf`, `-inf`, `nan`.
 pub func formatDouble(_ value: Float64) -> String {
     if value == 0.0 { return "0" }

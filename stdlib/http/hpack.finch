@@ -1,6 +1,8 @@
 // Reuse an `HpackDecoder` across header blocks on a connection so dynamic table
 // references resolve in the order received.
 
+import strings
+
 /// Encodes header fields using the HPACK static table (no dynamic indexing, no Huffman).
 pub func hpackEncode(_ fields: [HeaderField]) -> [UInt8] {
     var out: [UInt8] = []

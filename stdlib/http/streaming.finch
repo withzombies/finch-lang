@@ -1,6 +1,8 @@
 // A streaming response exposes its head before the body has arrived. Returning early
 // from the consumer closes the body and ends the read.
 
+import tls
+
 /// The status and headers arrive before the first body read.
 pub struct ResponseHead: Equatable, Debug {
     pub let status: Int

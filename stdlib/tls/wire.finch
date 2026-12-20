@@ -1,5 +1,7 @@
 // Internal framing between the Finch session and the runtime’s TLS implementation.
 
+import endian
+
 func tlsAppendU16BE(_ buf: [UInt8], _ val: Int) -> [UInt8] {
     endian.appendU16(UInt16(val), to: buf, order: .big)
 }

@@ -1,5 +1,8 @@
 // Exercise SOCKS5 proxy negotiation on a loopback connection.
 
+import endian
+import ip
+
 func pumpStream(_ src: RedisStream, _ dst: RedisStream) {
     while true {
         match src.readAvailable(4096) {

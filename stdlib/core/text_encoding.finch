@@ -1,6 +1,8 @@
 // Start with `decode` to report malformed input or `decodeLossy` to replace it. Use
 // `TextDecoder` when a character may straddle two input chunks.
 
+import endian
+
 /// Strict conversion with the first malformed byte range on failure.
 pub func decode(_ data: [UInt8], as encoding: TextEncoding) -> Result<String, TextError> {
     let result = rt_text_decode(data, encodingCode(encoding), false, true)

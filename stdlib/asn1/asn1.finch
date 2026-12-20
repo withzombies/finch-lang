@@ -2,7 +2,6 @@
 // forms. Use `encodeRecordDer` and `decodeRecordDer` for typed records.
 
 import encoding
-import strings
 
 /// Encodes an `Asn1Value` into canonical DER bytes.
 pub func encodeDer(_ value: Asn1Value) -> Result<[UInt8], Asn1Error> {

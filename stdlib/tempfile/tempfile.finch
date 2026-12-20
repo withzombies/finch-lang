@@ -3,7 +3,6 @@
 
 import fs
 import path
-import sync
 
 /// Creates a `TempFile` with default prefix `"finch-"` and suffix `".tmp"`, runs `body`,
 /// and deterministically deletes the file on every normal or error exit unless persisted.

@@ -1,14 +1,6 @@
 // Call `exec` for statements and `queryOne`, `queryOptional` or `queryAll` for rows.
 // Work against `SqlExecutor` to share code across drivers and mocks.
 
-import encoding
-import endian
-import io
-import ip
-import strings
-import sync
-import tasks
-
 /// Anything that can run SQL: a single connection, a pool, or a mock.
 pub trait SqlExecutor {
     /// Dialect used for placeholder and identifier conventions.

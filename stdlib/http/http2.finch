@@ -1,6 +1,8 @@
 // Encode and decode HTTP/2 frames. The frame header determines how many bytes belong
 // to the payload. Header compression lives in `hpack.finch`.
 
+import endian
+
 /// Returns the 24-byte HTTP/2 client connection preface (`PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n`).
 pub func h2ConnectionPreface() -> [UInt8] {
     return "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".utf8.toArray()

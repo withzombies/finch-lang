@@ -1,6 +1,9 @@
 // Helpers for the PostgreSQL login exchange. The connection in `postgres.finch`
 // drives each step.
 
+import encoding
+import hash
+
 /// Computes PBKDF2-HMAC-SHA256 (32-byte DK) as specified by RFC 7677 SCRAM-SHA-256.
 pub func pbkdf2HmacSha256(password: [UInt8], salt: [UInt8], iterations: Int) -> [UInt8] {
     var salt1 = salt

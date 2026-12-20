@@ -1,6 +1,9 @@
 // Parse a URL into its components once. The transport uses the authority to connect
 // and the path and query to build the request target.
 
+import io
+import uri
+
 /// Parsed HTTP or HTTPS URL.
 pub struct Url: Equatable, Debug {
     /// Lowercased scheme (`"http"` or `"https"`).

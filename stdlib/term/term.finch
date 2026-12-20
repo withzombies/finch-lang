@@ -3,7 +3,6 @@
 // destination.
 
 import math
-import strings
 
 /// Literal text with one style. Control characters are printable escapes.
 pub struct Span: Equatable, Debug {

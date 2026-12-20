@@ -2,13 +2,7 @@
 // parameters and pool.finch for concurrent checkouts.
 
 import bytes
-import endian
-import hash
-import io
 import sql
-import strings
-import sync
-import tasks
 
 /// A MySQL 4.1+/8.0 connection (`Send`, implementing `sql.SqlExecutor`).
 pub class MySqlConn {

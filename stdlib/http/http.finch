@@ -2,17 +2,7 @@
 // URL, transport, or retry policy. See `routing.finch` and `server.finch` for
 // handling incoming requests.
 
-import endian
-import bytes
-import compress
-import encoding
-import io
-import json
-import strings
-import sync
 import tasks
-import tls
-import uri
 
 /// Sends a one-off `Request` using the default native transport.
 pub func send(_ request: Request) -> Result<Response, HttpError> {

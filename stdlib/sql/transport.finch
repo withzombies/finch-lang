@@ -1,6 +1,8 @@
 // Wrap a TCP or memory transport in a `WireStream` to buffer partial protocol reads
 // and writes.
 
+import tasks
+
 /// A duplex byte transport. Implementations must be `Send` structs so pooled
 /// connections can move between green threads.
 pub trait WireTransport {

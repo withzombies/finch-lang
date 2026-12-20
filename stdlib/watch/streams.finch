@@ -1,6 +1,8 @@
 // Choose `batches` to observe polling failures as results or `eventStream` to consume
 // individual events.
 
+import streams
+
 /// A fresh native registration per traversal. The cursor owns it until exit.
 pub func batches(
     _ paths: [String], pollIntervalMs: Int = 50, capacity: Int = 1024

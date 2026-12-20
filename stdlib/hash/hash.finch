@@ -1,11 +1,8 @@
 // For a digest, choose a function returning bytes or one ending in `Hex` for text.
 // See fast.finch for checksums and fast hashes, and mac.finch for keyed operations.
 
-import endian
 import io
-import strings
 import encoding
-import mem
 
 /// Computes the 32-byte SHA-256 digest of `data`.
 pub func sha256(_ data: [UInt8]) -> [UInt8] {

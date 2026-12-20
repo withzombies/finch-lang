@@ -2,13 +2,8 @@
 // requests, borrow a connection from `PostgresPool`.
 
 import bytes
-import encoding
-import hash
 import io
 import sql
-import strings
-import sync
-import tasks
 
 /// Connection settings for `PostgresConn` and `PostgresPool`.
 pub struct PostgresConfig {

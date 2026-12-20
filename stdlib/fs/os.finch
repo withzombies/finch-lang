@@ -1,6 +1,9 @@
 // `OsFs` adapts OS results to Finch values and `FsError`. The decoders below unpack
 // file metadata and directory entries.
 
+import bytes
+import path
+
 /// Native operating system `FileSystem` implementation backed by `finch-rt`.
 pub struct OsFs: Equatable, Debug {
     let _marker: Int = 0

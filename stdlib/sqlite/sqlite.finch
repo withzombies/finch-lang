@@ -2,10 +2,7 @@
 // database. One `SqliteDb` represents a single connection. For concurrent use see
 // `openPool`.
 
-import bytes
 import sql
-import sync
-import tasks
 
 /// Opens (or creates) a SQLite3 database file at `path`.
 pub func open(_ path: String) -> Result<SqliteDb, sql.SqlError> {

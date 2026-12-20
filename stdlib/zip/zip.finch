@@ -4,10 +4,8 @@
 
 import archive
 import bytes
-import endian
 import hash
 import io
-@Test import fs
 
 /// Open a ZIP reader with the default archive limits. Invalid directory metadata
 /// fails the open operation.

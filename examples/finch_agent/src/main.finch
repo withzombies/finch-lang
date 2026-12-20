@@ -4,10 +4,7 @@
 import console
 import fs
 import http
-import json
-import path
 import process
-import strings
 
 func main() -> Result<Void, String> {
     let args = process.args()

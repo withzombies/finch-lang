@@ -4,9 +4,6 @@
 
 import bytes
 import fs
-import streams
-import sync
-@Test import tempfile
 
 /// Performs a single native watch poll on `path` for up to `timeoutMs` milliseconds.
 pub func watchOnce(_ path: String, timeoutMs: Int) -> Result<[WatchEvent], fs.FsError> {
