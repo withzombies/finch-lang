@@ -57,7 +57,9 @@ pub fn check_match_exhaustiveness(
     let mut matrix: Vec<Vec<Pat>> = Vec::new();
 
     for arm in arms {
-        let pat = lower_pat(&arm.pattern, subject_ty, ctx);
+        let Some(pat) = lower_pat(&arm.pattern, subject_ty, ctx) else {
+            return;
+        };
         let row = vec![pat.clone()];
 
         // Check if this arm is reachable given previous unguarded arms.
@@ -97,58 +99,59 @@ pub fn check_match_exhaustiveness(
     }
 }
 
-fn lower_pat(p: &HirPattern, ty: &Ty, ctx: &SemaContext) -> Pat {
-    match &p.kind {
-        HirPatternKind::Wildcard | HirPatternKind::Binding(_) | HirPatternKind::Error => Pat::Wild,
-        HirPatternKind::Or(alts) => Pat::Or(alts.iter().map(|a| lower_pat(a, ty, ctx)).collect()),
-        HirPatternKind::Tuple(elems) => {
-            let elem_tys: Vec<Ty> = match ty {
-                Ty::Tuple(fields) => fields.iter().map(|f| f.ty.clone()).collect(),
-                _ => vec![Ty::Error; elems.len()],
-            };
-            let subs = elems
+/// Patterns with arity errors still have HIR so the arm body can be
+/// checked. They cannot be compared for coverage: specializing a row must
+/// produce exactly one type for every subpattern, including nested ones.
+fn lower_pat(p: &HirPattern, ty: &Ty, ctx: &SemaContext) -> Option<Pat> {
+    let (ctor, args) = match &p.kind {
+        HirPatternKind::Wildcard | HirPatternKind::Binding(_) => return Some(Pat::Wild),
+        HirPatternKind::Error => return None,
+        HirPatternKind::Or(alts) => {
+            let alts = alts
                 .iter()
-                .enumerate()
-                .map(|(i, e)| lower_pat(e, elem_tys.get(i).unwrap_or(&Ty::Error), ctx))
-                .collect();
-            Pat::Ctor(Ctor::Tuple(elems.len()), subs)
+                .map(|a| lower_pat(a, ty, ctx))
+                .collect::<Option<_>>()?;
+            return Some(Pat::Or(alts));
         }
-        HirPatternKind::Literal(lit) => match lit {
-            HirPatLiteral::Bool(b) => Pat::Ctor(Ctor::Bool(*b), vec![]),
-            HirPatLiteral::Nil => Pat::Ctor(
-                Ctor::EnumCase {
+        HirPatternKind::Tuple(elems) => (Ctor::Tuple(elems.len()), elems),
+        HirPatternKind::Literal(lit) => {
+            let ctor = match lit {
+                HirPatLiteral::Bool(b) => Ctor::Bool(*b),
+                HirPatLiteral::Nil => Ctor::EnumCase {
                     enum_def: WellKnown::Optional.def_id(),
                     tag: 0,
-                    name: "none".to_string(),
+                    name: "none".to_owned(),
                     arity: 0,
                 },
-                vec![],
-            ),
-            other => Pat::Ctor(Ctor::Literal(other.clone()), vec![]),
-        },
+                other => Ctor::Literal(other.clone()),
+            };
+            return Some(Pat::Ctor(ctor, vec![]));
+        }
         HirPatternKind::EnumCase {
             enum_def,
             tag,
             case_name,
             args,
-        } => {
-            let payload_tys = enum_case_payload_tys(ctx, ty, *enum_def, *tag);
-            let subs = args
-                .iter()
-                .enumerate()
-                .map(|(i, a)| lower_pat(a, payload_tys.get(i).unwrap_or(&Ty::Error), ctx))
-                .collect();
-            Pat::Ctor(
-                Ctor::EnumCase {
-                    enum_def: *enum_def,
-                    tag: *tag,
-                    name: case_name.clone(),
-                    arity: args.len(),
-                },
-                subs,
-            )
-        }
+        } => (
+            Ctor::EnumCase {
+                enum_def: *enum_def,
+                tag: *tag,
+                name: case_name.clone(),
+                arity: args.len(),
+            },
+            args,
+        ),
+    };
+    let fields = ctor_sub_tys(ctx, ty, &ctor);
+    if args.len() != fields.len() {
+        return None;
     }
+    let children = args
+        .iter()
+        .zip(&fields)
+        .map(|(arg, field)| lower_pat(arg, field, ctx))
+        .collect::<Option<_>>()?;
+    Some(Pat::Ctor(ctor, children))
 }
 
 fn push_expanded_rows(matrix: &mut Vec<Vec<Pat>>, row: Vec<Pat>) {
@@ -399,10 +402,8 @@ fn find_witness(
         };
     }
 
-    let first = &row[0];
-    let rest = &row[1..];
-    let head_ty = &tys[0];
-    let rest_tys = &tys[1..];
+    let (first, rest) = row.split_first()?;
+    let (head_ty, rest_tys) = tys.split_first()?;
 
     match first {
         Pat::Or(alts) => {

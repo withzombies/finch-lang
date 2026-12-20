@@ -2322,18 +2322,8 @@ impl<'a> FnChecker<'a> {
                     if let Some(path) = path {
                         self.check_pattern_qualifier(path, &norm_ty);
                     }
-                    if payload_tys.len() != args.len() {
-                        self.bag.emit(
-                            Diagnostic::error(format!(
-                                "enum case `.{}` expects {} payload argument(s), found {}",
-                                case_name.name,
-                                payload_tys.len(),
-                                args.len()
-                            ))
-                            .with_code("E0345")
-                            .with_primary_label(pat.span, "wrong number of payload patterns"),
-                        );
-                    }
+                    let payload_tys =
+                        self.pattern_payload_types(&case_name.name, pat.span, args, payload_tys);
                     let hargs = args
                         .iter()
                         .enumerate()
@@ -3067,8 +3057,10 @@ impl<'a> FnChecker<'a> {
                     });
                 }
 
-                // Run Maranget exhaustiveness & reachability checker!
-                check_match_exhaustiveness(self.ctx, &hsubj.ty, &harms, span, self.bag);
+                // Use the same concrete subject as check_subpattern. A where
+                // clause can identify an associated type with a payload enum.
+                let subject_ty = self.where_env.normalize(self.ctx, &hsubj.ty);
+                check_match_exhaustiveness(self.ctx, &subject_ty, &harms, span, self.bag);
 
                 let final_ty = if hsubj.ty.is_never()
                     || (!harms.is_empty() && harms.iter().all(|arm| arm.body.ty.is_never()))
