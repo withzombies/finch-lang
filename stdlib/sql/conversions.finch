@@ -1,4 +1,11 @@
 // Shared driver conversions for text columns, numbers, bytes and endpoint addresses.
+// ```finch
+// import sql
+// let price = 0.29999999999999993
+// let column = sql.formatFloat64(price)
+// precondition(sql.parseFloat64(column) == .some(price))
+// precondition(sql.parseFloat64("12kg").isNone)
+// ```
 
 import encoding
 import strings

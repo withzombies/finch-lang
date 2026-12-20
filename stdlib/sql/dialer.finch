@@ -1,5 +1,21 @@
 // Compose a connector with proxy hops and an optional wire upgrade. Drivers use the
 // same interface for local and TCP connections.
+// ```finch
+// import sql
+// import io
+// func main() -> Result<Void, io.IOError> {
+//     let network = sql.MemoryNetwork.create()
+//     let listener = network.listen("local")
+//     let client = sql.WireDialer.memory(network).dial("local")?
+//     let server = listener.accept()?
+//     server.writeText("ready\n")?
+//     precondition(client.readLine() == .ok("ready"))
+//     client.close()
+//     server.close()
+//     listener.close()
+//     return .ok(())
+// }
+// ```
 
 /// Opens a `WireStream` to an endpoint. Implementations must be `Send` structs.
 pub trait WireConnector {

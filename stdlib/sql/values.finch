@@ -1,5 +1,14 @@
 // Represent parameters and result cells with `SqlValue`. Implement `ToSqlValue` to
 // bind a domain type.
+// ```finch
+// import sql
+// struct BirdId { let number: Int }
+// impl sql.ToSqlValue for BirdId {
+//     func toSqlValue() -> sql.SqlValue { .int(self.number) }
+// }
+// let id = BirdId(number: 42)
+// precondition(sql.sqlValue(id) == .int(42))
+// ```
 
 /// A dynamically typed SQL parameter or result cell.
 pub enum SqlValue: Equatable, Debug {

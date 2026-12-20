@@ -1,5 +1,16 @@
 // Decode a single row or ask a query helper to decode each result. The private
 // decoder translates SQL columns into Finch record fields.
+// ```finch
+// import sql
+// struct Bird: Decode, Equatable {
+//     let id: Int
+//     let name: String
+// }
+// let db = sql.MockSqlDb.create()
+// db.expectQuery("FROM birds", columns: ["id", "name"], rows: [[.int(7), .text("Pip")]])
+// let bird: Result<Bird, sql.SqlError> = sql.queryOneDecoded(db, "SELECT id, name FROM birds")
+// precondition(bird == .ok(Bird(id: 7, name: "Pip")))
+// ```
 
 /// Decodes `row` into a `Decode` type using exact column match first, then `camelCase` -> `snake_case`.
 pub func decodeRow<T: Decode>(_ row: SqlRow) -> Result<T, SqlError> {

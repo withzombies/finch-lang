@@ -1,5 +1,14 @@
 // Call `exec` for statements and `queryOne`, `queryOptional` or `queryAll` for rows.
 // Work against `SqlExecutor` to share code across drivers and mocks.
+// ```finch
+// import sql
+// let db = sql.MockSqlDb.create()
+// db.expectQuery("FROM birds", columns: ["name"], rows: [[.text("finch")]])
+// let found = sql.queryOne(db, "SELECT name FROM birds WHERE id = $1", params: [.int(7)]) { row in
+//     row.text("name")
+// }
+// precondition(found == .ok("finch"))
+// ```
 
 /// Anything that can run SQL: a single connection, a pool, or a mock.
 pub trait SqlExecutor {

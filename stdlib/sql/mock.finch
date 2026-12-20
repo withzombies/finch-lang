@@ -1,5 +1,13 @@
 // Arrange expected calls and replies on `MockSqlDb`, then inspect the recorded calls
 // after running application code.
+// ```finch
+// import sql
+// let db = sql.MockSqlDb.create()
+// db.expectExec("DELETE", rowsAffected: 1, lastInsertId: nil)
+// let removed = sql.exec(db, "DELETE FROM birds WHERE id = $1", params: [.int(7)])
+// precondition(removed.isOk && db.pendingExpectations() == 0)
+// precondition(db.calls()[0].params == [.int(7)])
+// ```
 
 /// Scripted reply consumed by `MockSqlDb`.
 pub enum MockSqlReply: Equatable, Debug {

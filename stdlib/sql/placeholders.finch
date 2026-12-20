@@ -1,5 +1,11 @@
 // Rewrite placeholders for the target dialect without treating punctuation inside
 // quoted literals as a parameter.
+// ```finch
+// import sql
+// let query = "SELECT '?' AS label, ? AS value"
+// let rewritten = sql.rewritePlaceholders(query, to: .postgres)
+// precondition(rewritten == .ok(("SELECT '?' AS label, $1 AS value", [0])))
+// ```
 
 /// SQL dialect conventions for placeholders, identifier quoting, and transactions.
 pub enum SqlDialect: Equatable, Hashable, Debug {

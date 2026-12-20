@@ -1,5 +1,15 @@
 // Borrow a connection for the duration of a closure. The pool limits concurrent
 // checkouts and tracks connections it has to evict.
+// ```finch
+// import sql
+// let pool: sql.SqlPool<Int> = sql.makeSqlPool(maxConnections: 1)
+// let id: Result<Int, sql.SqlError> = sql.poolWithConnection(
+//     pool, open: { .ok(42) }, discard: { _ in }, body: { id in .ok(id) }
+// )
+// precondition(id == .ok(42))
+// precondition(sql.poolIdleCount(pool) == 1)
+// sql.poolClose(pool) { _ in }
+// ```
 
 /// `Send` green-thread connection pool: a `Semaphore` bounds concurrent checkouts,
 /// idle connections live in a `Mutex`, and broken connections are evicted.

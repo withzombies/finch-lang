@@ -1,5 +1,13 @@
 // A row keeps column metadata alongside values. Use the typed accessors for
 // individual columns or see `decoding.finch` to read a whole record.
+// ```finch
+// import sql
+// let result = sql.QueryResult.fromRows(columns: ["name", "age"], rows: [[.text("Pip"), .nullValue]])
+// precondition(result.count() == 1)
+// let bird = result.rows[0]
+// precondition(bird.text("name") == .ok("Pip"))
+// precondition(bird.optionalInt("age") == .ok(nil))
+// ```
 
 /// Name and zero-based position of a result column.
 pub struct SqlColumn: Equatable, Debug {

@@ -1,5 +1,14 @@
 // Bind and connect in memory. Listener identity keeps pending connections associated
 // with the listener that accepted them.
+// ```finch
+// import sql
+// let network = sql.MemoryNetwork.create()
+// let listener = network.listen("test-db")
+// precondition(network.connect("test-db").isOk)
+// precondition(listener.accept().isOk)
+// listener.close()
+// precondition(network.connect("test-db").isErr)
+// ```
 
 import io
 

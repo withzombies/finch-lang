@@ -1,4 +1,14 @@
 // Relay a negotiated SOCKS5 or HTTP CONNECT session between two streams.
+// ```finch
+// import sql
+// let source = sql.WireStream.memoryPair()
+// let target = sql.WireStream.memoryPair()
+// precondition(source.0.writeText("hello\n").isOk)
+// source.0.close()
+// sql.pumpWire(from: source.1, to: target.0)
+// precondition(target.1.readLine() == .ok("hello"))
+// target.1.close()
+// ```
 
 import endian
 import ip
