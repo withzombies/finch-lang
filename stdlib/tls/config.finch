@@ -1,5 +1,13 @@
 // Configure the client’s trust roots and the server’s identity before starting a
 // handshake. Both sides can advertise application protocols with ALPN.
+// ```finch
+// import tls
+// let defaults = tls.TlsClientConfig.defaultWebpki()
+// let web = defaults.withAlpn(["h2", "http/1.1"])
+// precondition(web.alpnProtocols == ["h2", "http/1.1"])
+// precondition(defaults.alpnProtocols.isEmpty)
+// precondition(web.useWebpkiRoots && !web.dangerAcceptInvalidCerts)
+// ```
 
 /// Immutable TLS client configuration (root CAs, ALPN, optional mTLS client identity).
 pub struct TlsClientConfig: Equatable, Debug {

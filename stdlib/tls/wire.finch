@@ -1,4 +1,12 @@
 // Internal framing between the Finch session and the runtime’s TLS implementation.
+// ```finch
+// import tls
+// import endian
+// let cfg = tls.TlsClientConfig.defaultWebpki().withAlpn(["h2", "http/1.1"])
+// let wire = cfg.encodeWire()
+// // One flag byte precedes the two-byte protocol count.
+// precondition(endian.readU16(wire, at: 1, order: .big) == .some(UInt16(2)))
+// ```
 
 import endian
 

@@ -1,5 +1,18 @@
 // Drive a TLS session directly when you supply the I/O loop. Each step returns the
 // bytes to send and any plaintext received from the peer.
+// ```finch
+// import tls
+// func main() -> Result<Void, tls.TlsError> {
+//     let cfg = tls.TlsClientConfig.defaultWebpki()
+//     let start = tls.TlsSession.client(serverName: "example.org", config: cfg)?
+//     let session = start.0
+//     let clientHello = start.1
+//     precondition(!clientHello.isEmpty && session.negotiatedVersion() == .unknown)
+//     session.close()
+//     precondition(session.isClosed())
+//     return .ok(())
+// }
+// ```
 
 /// Low-level sans-IO `rustls` state machine. Drives TLS handshakes and record
 /// encryption/decryption purely via byte slices with zero I/O assumptions.

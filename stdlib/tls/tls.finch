@@ -1,6 +1,17 @@
 // Call `tls.connect` to open a TLS connection. For protocols that begin in clear
 // text, `upgradeTransportClient` and `acceptTransportServer` start the handshake on
 // an existing transport.
+// ```finch
+// import tls
+// func main() -> Result<Void, tls.TlsError> {
+//     let local = tls.SelfSignedIdentity.generate(["localhost"])?
+//     let server = tls.TlsAcceptor.fromIdentity(local)
+//     let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots()
+//     let client = tls.TlsConnector(config: trust.withRootCaPem(local.certPem))
+//     precondition(client.config.rootCaPem == server.config.certPem)
+//     return .ok(())
+// }
+// ```
 
 import io
 
