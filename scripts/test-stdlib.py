@@ -204,6 +204,30 @@ def floats(rng, samples):
         )
 
 
+def formats(rng, samples):
+    # Give both programs identical bits. Include exact ties, negative zero,
+    # the change of exponent notation and the largest finite binary64.
+    examples = [0.0, -0.0, 0.125, -1.125, 0.875, 9.99995, 99999.5, 0.0000999995,
+                sys.float_info.max, sys.float_info.min, math.ulp(0.0), math.inf, -math.inf, math.nan]
+    wires = itertools.chain((struct.pack(">d", n) for n in examples),
+                            (rng.randbytes(8) for _ in range(samples)))
+    for wire in wires:
+        x = struct.unpack(">d", wire)[0]
+        n = int.from_bytes(wire, "big", signed=True)
+        u = int.from_bytes(wire, "big")
+        # Finch rounds a percentage once. Python float formatting multiplies
+        # by 100 first, so use the exact decimal expansion for this field.
+        if math.isfinite(x):
+            with decimal.localcontext() as ctx:
+                ctx.prec = 1100
+                percent = format(decimal.Decimal.from_float(x) * 100, ".2f") + "%"
+        else:
+            percent = format(x, ".2%")
+        yield "format," + wire.hex(), fields(
+            f"{n:+024,d}", f"{u:#022_x}", f"{x:,.3f}", f"{x:+.4E}", f"{x:.5g}", percent
+        )
+
+
 def comparisons(rng, samples):
     # Use the wire representation so NaNs and signed zero reach the operators
     # unchanged. Decimal parsing and binary32 narrowing have a separate suite.
@@ -404,7 +428,8 @@ def matches(rng, samples):
 
 
 SUITES = (
-    dates, addresses, arithmetic, encodings, words, packets, varints, floats, comparisons, decimals, steps,
+    dates, addresses, arithmetic, encodings, words, packets, varints, floats, formats,
+    comparisons, decimals, steps,
     paths, arguments, records, lines, links, compressed, json_text, matches,
 )
 

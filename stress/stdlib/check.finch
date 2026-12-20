@@ -147,6 +147,14 @@ func floating(_ decimal: String) -> String {
     return f"{wide.toBits()} {narrow.toBits()} {narrow.toFloat64().toBits()}"
 }
 
+func formats(_ hex: String) -> String {
+    guard let data = encoding.decodeHex(hex).ok(),
+    let n = endian.readI64(data, at: 0, order: .big),
+    let u = endian.readU64(data, at: 0, order: .big),
+    let x = endian.readF64(data, at: 0, order: .big) else { return "error" }
+    return f"{n:+024,d} {u:#022_x} {x:,.3f} {x:+.4E} {x:.5g} {x:.2%}"
+}
+
 func comparisons(_ hex: String) -> String {
     guard let data = encoding.decodeHex(hex).ok(),
     let a = endian.readF64(data, at: 0, order: .big),
@@ -313,6 +321,7 @@ func main() {
         else if kind == "packet" { print(packet(fields[1].dropFirst(1), fields[2].dropFirst(1))) }
         else if kind == "varint" { print(varint(fields[1].dropFirst(1))) }
         else if kind == "float" { print(floating(fields[1])) }
+        else if kind == "format" { print(formats(fields[1])) }
         else if kind == "compare" { print(comparisons(fields[1])) }
         else if kind == "decimal" { print(decimalCalculation(fields)) }
         else if kind == "step" { print(steps(fields[1], fields[2], fields[3])) }
