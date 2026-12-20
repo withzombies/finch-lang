@@ -66,6 +66,57 @@ fn version_and_help_flags_succeed() {
 }
 
 #[test]
+fn finch_platform_names_select_the_same_branches_as_toolchain_triples() {
+    let tmp = TempDir::new().expect("tempdir");
+    let file = tmp.path().join("platform.finch");
+    for (name, triple, condition) in [
+        (
+            "macos-arm64",
+            "aarch64-apple-darwin",
+            "os(macOS) && arch(arm64)",
+        ),
+        (
+            "linux-arm64",
+            "aarch64-unknown-linux-gnu",
+            "os(Linux) && arch(arm64)",
+        ),
+        (
+            "linux-x64",
+            "x86_64-unknown-linux-gnu",
+            "os(Linux) && arch(x64) && arch(x86_64)",
+        ),
+    ] {
+        let code = format!(
+            "func main() {{\n#if {condition}\nprint(42)\n#else\nwrongPlatform()\n#endif\n}}\n"
+        );
+        fs::write(&file, code).expect("platform fixture");
+        for target in [name, triple] {
+            let output = run_finchc(
+                &["check", "platform.finch", "--target", target],
+                Some(tmp.path()),
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stderr.contains(&format!("({name})")),
+                "{stderr}"
+            );
+        }
+    }
+
+    fs::write(
+        file,
+        "func main() {\n#if arch(riscv64)\nprint(42)\n#endif\n}",
+    )
+    .unwrap();
+    let output = run_finchc(&["check", "platform.finch"], Some(tmp.path()));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    for expected in ["E0013", "arch", "riscv64", "`arm64` and `x64`"] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+}
+
+#[test]
 fn scaffold_new_and_init_projects_pass_finchc_check() {
     let tmp = TempDir::new().expect("tempdir");
     let app_dir = tmp.path().join("demo_app");
@@ -615,7 +666,7 @@ fn dump_mir_and_dump_clif_wire_through_sema_and_mir_lowering_cleanly() {
     let file = tmp.path().join("hello.finch");
     fs::write(&file, "func main() {\n    print(42)\n}\n").unwrap();
 
-    // A native-only x86-64 compiler has no Apple ARM64 backend.
+    // A native-only x64 compiler has no Apple arm64 backend.
     let args = DumpMirArgs {
         path: file,
         release: false,
@@ -633,7 +684,7 @@ fn dump_mir_and_dump_clif_wire_through_sema_and_mir_lowering_cleanly() {
             target: Some("x86_64-unknown-linux-gnu".to_string()),
             ..args
         };
-        let ir = dump_clif(&linux).expect("x86-64 Linux CLIF");
+        let ir = dump_clif(&linux).expect("Linux x64 CLIF");
         assert!(ir.contains("system_v"), "{ir}");
     }
 }

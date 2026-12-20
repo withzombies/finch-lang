@@ -218,7 +218,7 @@ mod tests {
     #[test]
     fn changing_linux_linker_invalidates_a_warm_binary() {
         let first =
-            LinkOptions::new(SupportedTarget::LinuxX86_64, "output").with_driver("toolchain-a/cc");
+            LinkOptions::new(SupportedTarget::LinuxX64, "output").with_driver("toolchain-a/cc");
         let second = first.clone().with_driver("toolchain-b/cc");
         assert_ne!(
             binary("fixture", &first).expect("initial link"),

@@ -58,6 +58,29 @@ fn assert_ok(out: &Output, label: &str) {
 }
 
 #[test]
+fn package_target_names_work_in_the_manifest_and_command_line() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("finch.toml"),
+        "[package]\nname = \"plat\"\nversion = \"0.1.0\"\ntarget = \"linux-x64\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.finch"),
+        "func main() {\n#if arch(x64)\nprint(42)\n#else\nwrongPlatform()\n#endif\n}",
+    )
+    .unwrap();
+    assert_ok(&run_finch(root, &["check"]), "manifest target");
+    for flag in ["linux-x64", "x86_64-unknown-linux-gnu"] {
+        assert_ok(&run_finch(root, &["check", "--target", flag]), "CLI target");
+    }
+    let help = run_finch(root, &["build", "--help"]);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("linux-x64"));
+}
+
+#[test]
 fn scaffold_new_bin_lib_and_init_work_end_to_end() {
     let tmp = TempDir::new().expect("tempdir");
 

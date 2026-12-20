@@ -1001,14 +1001,14 @@ impl ExtractContext {
                 "target_os" => {
                     let expected = match self.target {
                         SupportedTarget::MacOsArm64 => "macos",
-                        SupportedTarget::LinuxArm64 | SupportedTarget::LinuxX86_64 => "linux",
+                        SupportedTarget::LinuxArm64 | SupportedTarget::LinuxX64 => "linux",
                     };
                     return val == expected;
                 }
                 "target_arch" => {
                     let expected = match self.target {
                         SupportedTarget::MacOsArm64 | SupportedTarget::LinuxArm64 => "aarch64",
-                        SupportedTarget::LinuxX86_64 => "x86_64",
+                        SupportedTarget::LinuxX64 => "x86_64",
                     };
                     return val == expected;
                 }

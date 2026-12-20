@@ -25,7 +25,7 @@ fn target_validation_accepts_three_supported_and_rejects_others_before_isa() {
     );
     assert_eq!(
         validate_target_triple("x86_64-unknown-linux-gnu").unwrap(),
-        SupportedTarget::LinuxX86_64
+        SupportedTarget::LinuxX64
     );
     assert_eq!(
         validate_os_arch("macOS", "arm64").unwrap(),
@@ -73,14 +73,14 @@ fn builds_cranelift_isa_and_emits_objects_for_all_three_targets() {
     let targets: &[SupportedTarget] = &[
         SupportedTarget::MacOsArm64,
         SupportedTarget::LinuxArm64,
-        SupportedTarget::LinuxX86_64,
+        SupportedTarget::LinuxX64,
     ];
     #[cfg(not(feature = "cross-compile"))]
     let targets: &[SupportedTarget] = match SupportedTarget::host().unwrap() {
         SupportedTarget::MacOsArm64 | SupportedTarget::LinuxArm64 => {
             &[SupportedTarget::MacOsArm64, SupportedTarget::LinuxArm64]
         }
-        SupportedTarget::LinuxX86_64 => &[SupportedTarget::LinuxX86_64],
+        SupportedTarget::LinuxX64 => &[SupportedTarget::LinuxX64],
     };
 
     for &target in targets {
@@ -89,7 +89,7 @@ fn builds_cranelift_isa_and_emits_objects_for_all_three_targets() {
             isa.triple().architecture.to_string(),
             match target {
                 SupportedTarget::MacOsArm64 | SupportedTarget::LinuxArm64 => "aarch64",
-                SupportedTarget::LinuxX86_64 => "x86_64",
+                SupportedTarget::LinuxX64 => "x86_64",
             }
         );
 
@@ -102,7 +102,7 @@ fn builds_cranelift_isa_and_emits_objects_for_all_three_targets() {
             SupportedTarget::MacOsArm64 => {
                 assert_eq!(&obj.object_bytes[..4], &[0xCF, 0xFA, 0xED, 0xFE]);
             }
-            SupportedTarget::LinuxArm64 | SupportedTarget::LinuxX86_64 => {
+            SupportedTarget::LinuxArm64 | SupportedTarget::LinuxX64 => {
                 assert_eq!(&obj.object_bytes[..4], b"\x7FELF");
             }
         }

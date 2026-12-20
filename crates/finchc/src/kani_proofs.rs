@@ -265,7 +265,7 @@ pub fn proof_cache_invalidation_sensitive_to_target_triple() {
     let other_target = if any_bool() {
         SupportedTarget::LinuxArm64
     } else {
-        SupportedTarget::LinuxX86_64
+        SupportedTarget::LinuxX64
     };
     let prev = make_summary(COMPILER_VERSION, SupportedTarget::MacOsArm64, dep_fp);
     let curr = make_summary(COMPILER_VERSION, other_target, dep_fp);

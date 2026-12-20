@@ -41,23 +41,26 @@ pub(super) fn check(path: &Path, target: Option<SupportedTarget>) -> Result<(), 
     if let Some(missing) = required_symbols().find(|name| !exports.contains(name.as_bytes())) {
         return Err(format!("missing runtime symbol `{missing}`"));
     }
-    let (expected, triple) = match target {
-        Some(t @ SupportedTarget::LinuxX86_64) => (elf::EM_X86_64, t.canonical_triple()),
-        Some(t @ SupportedTarget::LinuxArm64) => (elf::EM_AARCH64, t.canonical_triple()),
+    let (expected, target) = match target {
+        Some(t @ SupportedTarget::LinuxX64) => (elf::EM_X86_64, t),
+        Some(t @ SupportedTarget::LinuxArm64) => (elf::EM_AARCH64, t),
         _ => return Ok(()),
     };
+    let triple = target.canonical_triple();
     // Use the object defining the entry point. The first archive member
     // may instead be metadata, another index or a compiler support file.
     let offset = entry_object.ok_or_else(|| format!("no `{RT_RUNTIME_MAIN}` object"))?;
     let member = file.member(offset).map_err(|e| e.to_string())?;
     let (start, len) = member.file_range();
     let header = elf::FileHeader64::<LittleEndian>::parse(data.range(start, len))
-        .map_err(|e| format!("expected a 64-bit ELF object for `{triple}`: {e}"))?;
+        .map_err(|e| format!("expected a 64-bit ELF object for `{target}` (`{triple}`): {e}"))?;
     if !header.is_little_endian()
         || header.e_type(LittleEndian) != elf::ET_REL
         || header.e_machine(LittleEndian) != expected
     {
-        return Err(format!("runtime object does not match target `{triple}`"));
+        return Err(format!(
+            "runtime object does not match target `{target}` (`{triple}`)"
+        ));
     }
     Ok(())
 }

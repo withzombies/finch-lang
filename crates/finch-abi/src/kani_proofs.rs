@@ -399,6 +399,7 @@ pub fn proof_supported_target_triple_roundtrip() {
     match target {
         SupportedTarget::MacOsArm64 => {
             assert_eq!(target.canonical_triple(), "aarch64-apple-darwin");
+            assert_eq!(target.finch_name(), "macos-arm64");
             assert_eq!(target.finch_os(), "macOS");
             assert_eq!(target.finch_arch(), "arm64");
             assert_eq!(target.object_format(), ObjectFormat::MachO);
@@ -408,6 +409,7 @@ pub fn proof_supported_target_triple_roundtrip() {
         }
         SupportedTarget::LinuxArm64 => {
             assert_eq!(target.canonical_triple(), "aarch64-unknown-linux-gnu");
+            assert_eq!(target.finch_name(), "linux-arm64");
             assert_eq!(target.finch_os(), "Linux");
             assert_eq!(target.finch_arch(), "arm64");
             assert_eq!(target.object_format(), ObjectFormat::Elf);
@@ -415,10 +417,11 @@ pub fn proof_supported_target_triple_roundtrip() {
             assert_eq!(target.c_symbol_prefix(), "");
             assert_eq!(target.default_page_size(), 4 * 1024);
         }
-        SupportedTarget::LinuxX86_64 => {
+        SupportedTarget::LinuxX64 => {
             assert_eq!(target.canonical_triple(), "x86_64-unknown-linux-gnu");
+            assert_eq!(target.finch_name(), "linux-x64");
             assert_eq!(target.finch_os(), "Linux");
-            assert_eq!(target.finch_arch(), "x86_64");
+            assert_eq!(target.finch_arch(), "x64");
             assert_eq!(target.object_format(), ObjectFormat::Elf);
             assert_eq!(target.poller_kind(), PollerKind::Epoll);
             assert_eq!(target.c_symbol_prefix(), "");

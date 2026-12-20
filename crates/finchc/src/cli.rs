@@ -11,31 +11,31 @@ use std::path::PathBuf;
 /// Top-level parsed `finchc` command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// `finchc build [<path>] [-o <out>] [--release] [--keep-obj] [--runtime-lib <path>] [--target <triple>]`
+    /// `finchc build [<path>] [-o <out>] [--release] [--keep-obj] [--runtime-lib <path>] [--target <name>]`
     Build(BuildArgs),
-    /// `finchc run [<path>] [--release] [--runtime-lib <path>] [--target <triple>] [-- <app-args...>]`
+    /// `finchc run [<path>] [--release] [--runtime-lib <path>] [--target <name>] [-- <app-args...>]`
     Run(RunArgs),
     /// Execute the checked MIR in the interpreter.
     Interpret(crate::interpret::InterpretArgs),
-    /// `finchc check [<path>] [--target <triple>]`
+    /// `finchc check [<path>] [--target <name>]`
     Check(CheckArgs),
     /// `finchc lint [--deny-warnings | -D warnings] [--allow <code_or_name>] [<path>]`
     Lint(LintArgs),
-    /// `finchc test [<path>] [--release] [--runtime-lib <path>] [--target <triple>]`
+    /// `finchc test [<path>] [--release] [--runtime-lib <path>] [--target <name>]`
     Test(TestArgs),
-    /// `finchc doctest [<path>] [--run] [--release] [--runtime-lib <path>] [--target <triple>] [--filter <substr>]`
+    /// `finchc doctest [<path>] [--run] [--release] [--runtime-lib <path>] [--target <name>] [--filter <substr>]`
     Doctest(DoctestArgs),
     /// `finchc new <dir> [--name <pkg>]`
     New(NewArgs),
     /// `finchc init [<dir>] [--name <pkg>]`
     Init(InitArgs),
-    /// `finchc dump-ast <path> [--target <triple>]`
+    /// `finchc dump-ast <path> [--target <name>]`
     DumpAst(DumpArgs),
-    /// `finchc dump-hir <path> [--target <triple>]`
+    /// `finchc dump-hir <path> [--target <name>]`
     DumpHir(DumpArgs),
-    /// `finchc dump-mir <path> [--release] [--target <triple>]`
+    /// `finchc dump-mir <path> [--release] [--target <name>]`
     DumpMir(DumpMirArgs),
-    /// `finchc dump-clif <path> [--release] [--target <triple>]`
+    /// `finchc dump-clif <path> [--release] [--target <name>]`
     DumpClif(DumpMirArgs),
     /// `finchc --version` / `-V`
     Version,
@@ -634,7 +634,7 @@ fn parse_dump(
     }
     let path = path.ok_or_else(|| {
         CliError::new(format!("missing required `<path>` for `finchc {cmd}`"))
-            .with_hint(format!("usage: finchc {cmd} <path> [--target <triple>]"))
+            .with_hint(format!("usage: finchc {cmd} <path> [--target <name>]"))
     })?;
     Ok(wrap(DumpArgs { path, target }))
 }
@@ -677,7 +677,7 @@ fn parse_dump_mir(
     }
     let path = path.ok_or_else(|| {
         CliError::new(format!("missing required `<path>` for `finchc {cmd}`")).with_hint(format!(
-            "usage: finchc {cmd} <path> [--release] [--target <triple>]"
+            "usage: finchc {cmd} <path> [--release] [--target <name>]"
         ))
     })?;
     Ok(wrap(DumpMirArgs {
@@ -694,9 +694,38 @@ fn take_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, Cl
         .ok_or_else(|| CliError::new(format!("option `{flag}` requires a value")))
 }
 
+/// Both drivers accept the same platform names on target-aware commands.
+pub fn with_target_help(topic: Option<&str>, usage: String) -> String {
+    if matches!(
+        topic,
+        None | Some(
+            "check"
+                | "build"
+                | "run"
+                | "test"
+                | "lint"
+                | "doctest"
+                | "dump-ast"
+                | "dump-hir"
+                | "dump-mir"
+                | "dump-clif"
+        )
+    ) {
+        let names = finch_abi::SupportedTarget::ALL
+            .map(|target| target.finch_name())
+            .join(", ");
+        format!(
+            "{}\n\nUse --target with {names} or a toolchain triple.",
+            usage.trim_end()
+        )
+    } else {
+        usage
+    }
+}
+
 /// Renders top-level or per-subcommand usage text.
 pub fn render_help(topic: Option<&str>) -> String {
-    match topic {
+    let help = match topic {
         Some("build") => "\
 Usage: finchc build [<path>] [options]
 
@@ -707,7 +736,7 @@ Options:
   --release                 Enable optimizations and disable `assert` checks
   --keep-obj                Keep the emitted `.o` object file alongside the binary
   --runtime-lib <path>      Explicit path to `libfinch_rt.a`
-  --target <triple>         Target triple (aarch64-apple-darwin, aarch64-unknown-linux-gnu, x86_64-unknown-linux-gnu)
+  --target <name>           Select the target platform
   --no-cache                Disable `.finch-cache/` reuse
   -h, --help                Show this help"
             .to_string(),
@@ -719,7 +748,7 @@ Build and run a `.finch` file or `finch.toml` package.
 Options:
   --release                 Build in release mode
   --runtime-lib <path>      Explicit path to `libfinch_rt.a`
-  --target <triple>         Target triple
+  --target <name>           Select the target platform
   --no-cache                Disable `.finch-cache/` reuse
   -h, --help                Show this help"
             .to_string(),
@@ -729,7 +758,7 @@ Usage: finchc check [<path>] [options]
 Type-check and verify a `.finch` file or `finch.toml` package without emitting or linking.
 
 Options:
-  --target <triple>         Target triple
+  --target <name>           Select the target platform
   --no-cache                Disable `.finch-cache/` reuse
   -h, --help                Show this help"
             .to_string(),
@@ -741,7 +770,7 @@ Type-check and run static lint rules (`L0001..=L0015`) on a `.finch` file or pac
 Options:
   --deny-warnings, -D warnings  Exit with status 1 if any lint warnings are emitted
   --allow <code_or_name>        Suppress a lint rule (e.g. `L0001` or `never-mutated-var`)
-  --target <triple>             Target triple
+  --target <name>               Select the target platform
   -h, --help                    Show this help"
             .to_string(),
         Some("test") => "\
@@ -755,7 +784,7 @@ Options:
   --serial                  Run the suite in one shared process (default)
   --release                 Build test binary in release mode
   --runtime-lib <path>      Explicit path to `libfinch_rt.a`
-  --target <triple>         Target triple
+  --target <name>           Select the target platform
   --no-cache                Disable `.finch-cache/` reuse
   -h, --help                Show this help"
             .to_string(),
@@ -768,7 +797,7 @@ Options:
   --run                     Compile and execute runnable `finch` blocks (assert exit code 0)
   --release                 Build executed doctests in release mode
   --runtime-lib <path>      Explicit path to `libfinch_rt.a`
-  --target <triple>         Target triple
+  --target <name>           Select the target platform
   --filter <substr>         Run only doctests whose `<file>:<line> (doctest #<n>)` matches
   --mdbook-preprocessor     Run as an mdBook custom preprocessor (supports `[supports <renderer>]`)
   -h, --help                Show this help"
@@ -785,10 +814,10 @@ Initialize a Finch package inside an existing directory (defaults to `.`)."
             .to_string(),
         Some("interpret") => crate::interpret::help("finchc"),
         Some(cmd @ ("dump-ast" | "dump-hir")) => format!(
-            "Usage: finchc {cmd} <path> [--target <triple>]\n\nPrint compiler IR for `<path>`."
+            "Usage: finchc {cmd} <path> [--target <name>]\n\nPrint compiler IR for `<path>`."
         ),
         Some(cmd @ ("dump-mir" | "dump-clif")) => format!(
-            "Usage: finchc {cmd} <path> [--release] [--target <triple>]\n\nPrint verified compiler IR for `<path>`."
+            "Usage: finchc {cmd} <path> [--release] [--target <name>]\n\nPrint verified compiler IR for `<path>`."
         ),
         _ => format!(
             "\
@@ -818,7 +847,8 @@ Global options:
   -h, --help           Print help information",
             crate::version_string()
         ),
-    }
+    };
+    with_target_help(topic, help)
 }
 
 #[cfg(test)]

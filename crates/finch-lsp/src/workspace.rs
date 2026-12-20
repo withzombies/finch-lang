@@ -1894,15 +1894,7 @@ fn collect_doc_comments_from_ast(sf: &ast::SourceFile, out: &mut HashMap<Span, S
 }
 
 fn host_supported_target() -> SupportedTarget {
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        SupportedTarget::MacOsArm64
-    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-        SupportedTarget::LinuxArm64
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        SupportedTarget::LinuxX86_64
-    } else {
-        SupportedTarget::MacOsArm64
-    }
+    SupportedTarget::host().unwrap_or(SupportedTarget::MacOsArm64)
 }
 
 // ---------------------------------------------------------------------------

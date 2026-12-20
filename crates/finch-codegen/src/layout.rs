@@ -32,7 +32,7 @@ pub const fn checked_align_up(offset: usize, align: usize) -> Option<usize> {
     }
 }
 
-/// Pointer width in bytes on all supported Finch targets (macOS arm64, Linux arm64, Linux x86-64).
+/// Pointer width in bytes on all supported Finch targets (macOS arm64, Linux arm64, Linux x64).
 pub const PTR_SIZE: usize = 8;
 /// Pointer alignment in bytes on all supported Finch targets.
 pub const PTR_ALIGN: usize = 8;

@@ -430,7 +430,7 @@ mod tests {
     fn linux_archives_must_match_the_requested_machine_even_with_all_exports() {
         use object::Architecture::{Aarch64, X86_64};
         for (target, matching, other) in [
-            (SupportedTarget::LinuxX86_64, X86_64, Aarch64),
+            (SupportedTarget::LinuxX64, X86_64, Aarch64),
             (SupportedTarget::LinuxArm64, Aarch64, X86_64),
         ] {
             let tmp = TempDir::new().expect("tempdir");
@@ -463,8 +463,8 @@ mod tests {
     fn linux_cross_builds_use_target_archives_only() {
         use object::Architecture::{Aarch64, X86_64};
         let (target, matching, other) = match SupportedTarget::host() {
-            Ok(SupportedTarget::LinuxX86_64) => (SupportedTarget::LinuxArm64, Aarch64, X86_64),
-            _ => (SupportedTarget::LinuxX86_64, X86_64, Aarch64),
+            Ok(SupportedTarget::LinuxX64) => (SupportedTarget::LinuxArm64, Aarch64, X86_64),
+            _ => (SupportedTarget::LinuxX64, X86_64, Aarch64),
         };
         let triple = target.canonical_triple();
         let tmp = TempDir::new().expect("tempdir");

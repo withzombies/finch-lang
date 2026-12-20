@@ -49,11 +49,7 @@ fn dispatch(cmd: Command, color: ColorMode) -> Result<u8, DriverError> {
         Command::Check(args) => {
             let outcome = check(&args)?;
             finchc::driver::report_warnings(&outcome.sema, color);
-            eprintln!(
-                "checked `{}` ({})",
-                outcome.package_name,
-                outcome.target.canonical_triple()
-            );
+            eprintln!("checked `{}` ({})", outcome.package_name, outcome.target);
             Ok(0)
         }
         Command::Lint(args) => {
@@ -81,7 +77,7 @@ fn dispatch(cmd: Command, color: ColorMode) -> Result<u8, DriverError> {
             eprintln!(
                 "built `{}` ({})",
                 outcome.linked.output_path.display(),
-                outcome.target.canonical_triple()
+                outcome.target
             );
             Ok(0)
         }

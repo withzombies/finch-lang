@@ -3,7 +3,7 @@
 //! Finch supports exactly three platforms in bring-up order (historical design archive: `book/plan.md`):
 //! 1. macOS arm64 (`aarch64-apple-darwin`, Mach-O, `kqueue`)
 //! 2. Linux arm64 (`aarch64-unknown-linux-gnu`, ELF, `epoll`)
-//! 3. Linux x86-64 (`x86_64-unknown-linux-gnu`, ELF, `epoll`)
+//! 3. Linux x64 (`x86_64-unknown-linux-gnu`, ELF, `epoll`)
 //!
 //! Unsupported OS/architecture pairs are rejected upfront before ISA selection
 //! or Rust wrapper loading.
@@ -33,16 +33,16 @@ pub enum PollerKind {
 pub enum SupportedTarget {
     /// macOS on Apple Silicon (`aarch64-apple-darwin`).
     MacOsArm64,
-    /// Linux on 64-bit ARM (`aarch64-unknown-linux-gnu`).
+    /// Linux on arm64 (`aarch64-unknown-linux-gnu`).
     LinuxArm64,
-    /// Linux on x86-64 (`x86_64-unknown-linux-gnu`).
-    LinuxX86_64,
+    /// Linux on x64 (`x86_64-unknown-linux-gnu`).
+    LinuxX64,
 }
 
-/// Error produced when validating a host platform or target triple.
+/// Error produced when validating a host platform, Finch target or toolchain triple.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetError {
-    /// The supplied target triple is malformed or names an unsupported OS/arch pair.
+    /// The supplied target is malformed or names an unsupported OS/arch pair.
     UnsupportedTarget {
         /// The raw triple or OS/arch pair that was rejected.
         triple: String,
@@ -63,11 +63,11 @@ impl fmt::Display for TargetError {
         match self {
             Self::UnsupportedTarget { triple, reason } => write!(
                 f,
-                "unsupported Finch target `{triple}`: {reason} (supported: aarch64-apple-darwin, aarch64-unknown-linux-gnu, x86_64-unknown-linux-gnu)"
+                "unsupported Finch target `{triple}`: {reason} (supported: macos-arm64, linux-arm64, linux-x64)"
             ),
             Self::UnsupportedHost { os, arch } => write!(
                 f,
-                "unsupported Finch host platform `{arch}` on `{os}` (supported: macOS arm64, Linux arm64, Linux x86-64)"
+                "unsupported Finch host platform `{arch}` on `{os}` (supported: macOS arm64, Linux arm64, Linux x64)"
             ),
         }
     }
@@ -77,7 +77,7 @@ impl std::error::Error for TargetError {}
 
 impl SupportedTarget {
     /// All supported targets in canonical bring-up order.
-    pub const ALL: [Self; 3] = [Self::MacOsArm64, Self::LinuxArm64, Self::LinuxX86_64];
+    pub const ALL: [Self; 3] = [Self::MacOsArm64, Self::LinuxArm64, Self::LinuxX64];
 
     /// Detects and validates the current host platform.
     pub const fn host() -> Result<Self, TargetError> {
@@ -86,7 +86,7 @@ impl SupportedTarget {
         } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
             Ok(Self::LinuxArm64)
         } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            Ok(Self::LinuxX86_64)
+            Ok(Self::LinuxX64)
         } else {
             Err(TargetError::UnsupportedHost {
                 os: std::env::consts::OS,
@@ -95,82 +95,61 @@ impl SupportedTarget {
         }
     }
 
-    /// Validates a target triple string (e.g. `aarch64-apple-darwin`,
-    /// `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`).
+    /// Accepts a Finch platform name such as `linux-x64` or a toolchain
+    /// triple such as `x86_64-unknown-linux-gnu`.
     pub fn parse_triple(triple: &str) -> Result<Self, TargetError> {
-        let trimmed = triple.trim();
-        if trimmed.is_empty() {
-            return Err(TargetError::UnsupportedTarget {
-                triple: triple.to_string(),
-                reason: "empty target triple",
-            });
+        let input = triple.trim();
+        let reject = |reason| TargetError::UnsupportedTarget {
+            triple: input.to_owned(),
+            reason,
+        };
+        if input.is_empty() {
+            return Err(reject("empty target name"));
         }
-
-        let parts: Vec<&str> = trimmed.split('-').collect();
-        if parts.len() < 3 {
-            return Err(TargetError::UnsupportedTarget {
-                triple: trimmed.to_string(),
-                reason: "expected `<arch>-<vendor>-<os>[-<env>]` triple",
-            });
-        }
-
-        let arch = parts[0].to_ascii_lowercase();
-        let os_part = parts[2].to_ascii_lowercase();
-
-        let is_arm64 = matches!(arch.as_str(), "aarch64" | "arm64");
-        let is_x86_64 = matches!(arch.as_str(), "x86_64" | "amd64");
-
-        if os_part == "darwin" || os_part.starts_with("darwin") || os_part == "macos" {
-            if is_arm64 {
-                return Ok(Self::MacOsArm64);
+        let mut parts = input.split('-');
+        let (Some(first), Some(second), third) = (parts.next(), parts.next(), parts.next()) else {
+            return Err(reject("expected a Finch platform name or a target triple"));
+        };
+        // Finch names put the OS first. Toolchain triples put the CPU first
+        // and can include a Darwin version or a trailing environment.
+        match third {
+            None => Self::platform(first, second),
+            Some(os) if os.to_ascii_lowercase().starts_with("darwin") => {
+                Self::platform("darwin", first)
             }
-            return Err(TargetError::UnsupportedTarget {
-                triple: trimmed.to_string(),
-                reason: "macOS is only supported on arm64/aarch64",
-            });
+            Some(os) => Self::platform(os, first),
         }
+        .map_err(reject)
+    }
 
-        if os_part == "linux" {
-            if is_arm64 {
-                return Ok(Self::LinuxArm64);
-            }
-            if is_x86_64 {
-                return Ok(Self::LinuxX86_64);
-            }
-            return Err(TargetError::UnsupportedTarget {
-                triple: trimmed.to_string(),
-                reason: "Linux is only supported on arm64/aarch64 and x86_64",
-            });
-        }
-
-        Err(TargetError::UnsupportedTarget {
-            triple: trimmed.to_string(),
-            reason: "only macOS and Linux operating systems are supported",
+    /// Accepts Finch `#if` names (`macOS`/`Linux`, `arm64`/`x64`) and
+    /// Rust `std::env::consts` names.
+    pub fn from_os_arch(os: &str, arch: &str) -> Result<Self, TargetError> {
+        Self::platform(os, arch).map_err(|reason| TargetError::UnsupportedTarget {
+            triple: format!("{os}-{arch}"),
+            reason,
         })
     }
 
-    /// Validates an OS and architecture pair using either Finch `#if` names
-    /// (`macOS`/`Linux`, `arm64`/`x86_64`) or Rust `std::env::consts` names.
-    pub fn from_os_arch(os: &str, arch: &str) -> Result<Self, TargetError> {
-        let os_norm = os.trim().to_ascii_lowercase();
-        let arch_norm = arch.trim().to_ascii_lowercase();
-
-        match (os_norm.as_str(), arch_norm.as_str()) {
+    fn platform(os: &str, arch: &str) -> Result<Self, &'static str> {
+        let os = os.trim().to_ascii_lowercase();
+        let arch = arch.trim().to_ascii_lowercase();
+        match (os.as_str(), arch.as_str()) {
             ("macos" | "darwin", "arm64" | "aarch64") => Ok(Self::MacOsArm64),
             ("linux", "arm64" | "aarch64") => Ok(Self::LinuxArm64),
-            ("linux", "x86_64" | "x86-64" | "amd64") => Ok(Self::LinuxX86_64),
-            ("macos" | "darwin", _) => Err(TargetError::UnsupportedTarget {
-                triple: format!("{arch}-{os}"),
-                reason: "macOS is only supported on arm64/aarch64",
-            }),
-            ("linux", _) => Err(TargetError::UnsupportedTarget {
-                triple: format!("{arch}-{os}"),
-                reason: "Linux is only supported on arm64/aarch64 and x86_64",
-            }),
-            _ => Err(TargetError::UnsupportedTarget {
-                triple: format!("{arch}-{os}"),
-                reason: "only macOS and Linux operating systems are supported",
-            }),
+            ("linux", "x64" | "x86_64" | "x86-64" | "amd64") => Ok(Self::LinuxX64),
+            ("macos" | "darwin", _) => Err("macOS is only supported on arm64"),
+            ("linux", _) => Err("Linux is only supported on arm64 and x64"),
+            _ => Err("only macOS and Linux operating systems are supported"),
+        }
+    }
+
+    /// Platform name shown by Finch commands and accepted by `--target`.
+    pub const fn finch_name(self) -> &'static str {
+        match self {
+            Self::MacOsArm64 => "macos-arm64",
+            Self::LinuxArm64 => "linux-arm64",
+            Self::LinuxX64 => "linux-x64",
         }
     }
 
@@ -179,7 +158,7 @@ impl SupportedTarget {
         match self {
             Self::MacOsArm64 => "aarch64-apple-darwin",
             Self::LinuxArm64 => "aarch64-unknown-linux-gnu",
-            Self::LinuxX86_64 => "x86_64-unknown-linux-gnu",
+            Self::LinuxX64 => "x86_64-unknown-linux-gnu",
         }
     }
 
@@ -187,7 +166,7 @@ impl SupportedTarget {
     pub const fn finch_os(self) -> &'static str {
         match self {
             Self::MacOsArm64 => "macOS",
-            Self::LinuxArm64 | Self::LinuxX86_64 => "Linux",
+            Self::LinuxArm64 | Self::LinuxX64 => "Linux",
         }
     }
 
@@ -195,7 +174,7 @@ impl SupportedTarget {
     pub const fn finch_arch(self) -> &'static str {
         match self {
             Self::MacOsArm64 | Self::LinuxArm64 => "arm64",
-            Self::LinuxX86_64 => "x86_64",
+            Self::LinuxX64 => "x64",
         }
     }
 
@@ -203,7 +182,7 @@ impl SupportedTarget {
     pub const fn object_format(self) -> ObjectFormat {
         match self {
             Self::MacOsArm64 => ObjectFormat::MachO,
-            Self::LinuxArm64 | Self::LinuxX86_64 => ObjectFormat::Elf,
+            Self::LinuxArm64 | Self::LinuxX64 => ObjectFormat::Elf,
         }
     }
 
@@ -211,7 +190,7 @@ impl SupportedTarget {
     pub const fn poller_kind(self) -> PollerKind {
         match self {
             Self::MacOsArm64 => PollerKind::Kqueue,
-            Self::LinuxArm64 | Self::LinuxX86_64 => PollerKind::Epoll,
+            Self::LinuxArm64 | Self::LinuxX64 => PollerKind::Epoll,
         }
     }
 
@@ -224,7 +203,7 @@ impl SupportedTarget {
     pub const fn default_page_size(self) -> usize {
         match self {
             Self::MacOsArm64 => 16 * 1024,
-            Self::LinuxArm64 | Self::LinuxX86_64 => 4 * 1024,
+            Self::LinuxArm64 | Self::LinuxX64 => 4 * 1024,
         }
     }
 
@@ -232,20 +211,53 @@ impl SupportedTarget {
     pub const fn c_symbol_prefix(self) -> &'static str {
         match self {
             Self::MacOsArm64 => "_",
-            Self::LinuxArm64 | Self::LinuxX86_64 => "",
+            Self::LinuxArm64 | Self::LinuxX64 => "",
         }
     }
 }
 
 impl fmt::Display for SupportedTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.canonical_triple())
+        f.write_str(self.finch_name())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finch_names_and_toolchain_triples_select_the_same_target() {
+        for target in SupportedTarget::ALL {
+            let name = format!(
+                "{}-{}",
+                target.finch_os().to_ascii_lowercase(),
+                target.finch_arch()
+            );
+            assert_eq!(target.to_string(), name);
+            assert_eq!(SupportedTarget::parse_triple(&name), Ok(target));
+            assert_eq!(
+                SupportedTarget::parse_triple(target.canonical_triple()),
+                Ok(target)
+            );
+            assert_eq!(
+                SupportedTarget::from_os_arch(target.finch_os(), target.finch_arch()),
+                Ok(target)
+            );
+        }
+        for name in [
+            "linux-x86_64",
+            "x64-unknown-linux-gnu",
+            "x86_64-unknown-linux-gnu",
+        ] {
+            assert_eq!(
+                SupportedTarget::parse_triple(name),
+                Ok(SupportedTarget::LinuxX64)
+            );
+        }
+        let err = SupportedTarget::parse_triple("macos-x64").expect_err("unsupported CPU");
+        assert!(err.to_string().contains("macOS is only supported on arm64"));
+    }
 
     #[test]
     fn parse_valid_triples() {
@@ -267,11 +279,11 @@ mod tests {
         );
         assert_eq!(
             SupportedTarget::parse_triple("x86_64-unknown-linux-gnu"),
-            Ok(SupportedTarget::LinuxX86_64)
+            Ok(SupportedTarget::LinuxX64)
         );
         assert_eq!(
             SupportedTarget::parse_triple("x86_64-unknown-linux-musl"),
-            Ok(SupportedTarget::LinuxX86_64)
+            Ok(SupportedTarget::LinuxX64)
         );
     }
 
@@ -311,11 +323,11 @@ mod tests {
         );
         assert_eq!(
             SupportedTarget::from_os_arch("Linux", "x86_64"),
-            Ok(SupportedTarget::LinuxX86_64)
+            Ok(SupportedTarget::LinuxX64)
         );
         assert_eq!(
             SupportedTarget::from_os_arch("linux", "x86-64"),
-            Ok(SupportedTarget::LinuxX86_64)
+            Ok(SupportedTarget::LinuxX64)
         );
         assert!(SupportedTarget::from_os_arch("macOS", "x86_64").is_err());
         assert!(SupportedTarget::from_os_arch("windows", "x86_64").is_err());
@@ -328,7 +340,7 @@ mod tests {
             [
                 SupportedTarget::MacOsArm64,
                 SupportedTarget::LinuxArm64,
-                SupportedTarget::LinuxX86_64,
+                SupportedTarget::LinuxX64,
             ]
         );
 
@@ -353,15 +365,9 @@ mod tests {
         assert_eq!(SupportedTarget::LinuxArm64.c_symbol_prefix(), "");
         assert_eq!(SupportedTarget::LinuxArm64.default_page_size(), 4 * 1024);
 
-        assert_eq!(
-            SupportedTarget::LinuxX86_64.object_format(),
-            ObjectFormat::Elf
-        );
-        assert_eq!(
-            SupportedTarget::LinuxX86_64.poller_kind(),
-            PollerKind::Epoll
-        );
-        assert_eq!(SupportedTarget::LinuxX86_64.finch_arch(), "x86_64");
+        assert_eq!(SupportedTarget::LinuxX64.object_format(), ObjectFormat::Elf);
+        assert_eq!(SupportedTarget::LinuxX64.poller_kind(), PollerKind::Epoll);
+        assert_eq!(SupportedTarget::LinuxX64.finch_arch(), "x64");
     }
 
     #[test]

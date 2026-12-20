@@ -230,18 +230,5 @@ pub fn analyze_loaded_package(
 
 /// Conditional compilation environment shared by parsing and test selection.
 pub fn target_env_for(target: SupportedTarget) -> TargetEnv<'static> {
-    match target {
-        SupportedTarget::MacOsArm64 => TargetEnv {
-            os: "macOS",
-            arch: "arm64",
-        },
-        SupportedTarget::LinuxArm64 => TargetEnv {
-            os: "Linux",
-            arch: "arm64",
-        },
-        SupportedTarget::LinuxX86_64 => TargetEnv {
-            os: "Linux",
-            arch: "x86_64",
-        },
-    }
+    TargetEnv::new(target.finch_os(), target.finch_arch())
 }

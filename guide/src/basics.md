@@ -245,23 +245,42 @@ func square(_ n: Int) -> Int {
 
 ## Conditional compilation with `#if`
 
-When you need platform-specific code, use compile-time `#if`, `#elseif`, `#else`, and `#endif` directives with `os(...)` and `arch(...)` predicates combined via `&&`, `||`, and `!`:
+Use `#if` to choose code for the platform you are building for. The
+compiler checks only the selected branch. You can combine `os(...)` and
+`arch(...)` with `&&`, `||`, and `!`.
 
 ```finch
 func platformTag() -> String {
-    #if os(macOS) && arch(arm64)
+    #if os(macOS)
         return "macos-arm64"
     #elseif os(Linux) && arch(arm64)
         return "linux-arm64"
-    #elseif os(Linux) && arch(x86_64)
-        return "linux-x86_64"
+    #elseif os(Linux) && arch(x64)
+        return "linux-x64"
     #else
         return "other"
     #endif
 }
+
+func main() {
+    print(platformTag())
+}
 ```
 
-Supported predicates are `os(macOS)`, `os(Linux)`, `arch(arm64)`, and `arch(x86_64)`. Inactive branches are skipped during type checking, while `finch fmt` preserves all branches verbatim.
+For example, `finch build --target linux-x64` selects the third branch,
+even if you compile on an arm64 Mac. The program prints `linux-x64` when
+you run it. Finch also accepts the older spelling `arch(x86_64)`.
+`finch fmt` preserves all branches.
+
+**Reject** `arch(riscv64)` because Finch supports only `arm64` and `x64`.
+
+```finch,compile_fail
+func main() {
+    #if arch(riscv64)
+        print("unsupported")
+    #endif
+}
+```
 
 For the full list of primitive operations, ranges, and math helpers, see [Primitives & Math](stdlib/primitives-and-math.md) in the Standard Library Reference.
 

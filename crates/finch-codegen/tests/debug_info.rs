@@ -57,7 +57,7 @@ fn emits_dwarf_for_both_linux_targets_and_apple_arm64() -> Result<(), Box<dyn st
     for target in [
         SupportedTarget::MacOsArm64,
         SupportedTarget::LinuxArm64,
-        SupportedTarget::LinuxX86_64,
+        SupportedTarget::LinuxX64,
     ] {
         check_object(target)?;
     }

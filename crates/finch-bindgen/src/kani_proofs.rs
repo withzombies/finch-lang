@@ -63,7 +63,7 @@ fn target_from_u8(v: u8) -> SupportedTarget {
     match v % 3 {
         0 => SupportedTarget::MacOsArm64,
         1 => SupportedTarget::LinuxArm64,
-        _ => SupportedTarget::LinuxX86_64,
+        _ => SupportedTarget::LinuxX64,
     }
 }
 

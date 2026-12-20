@@ -1,7 +1,7 @@
 //! Compile-time conditional compilation (`#if`, `#elseif`, `#else`, `#endif`).
 //!
 //! Evaluates target conditions over [`TargetEnv`] supporting `os(macOS)`,
-//! `os(Linux)`, `arch(arm64)`, `arch(x86_64)`, boolean `!`, `&&`, `||`, and
+//! `os(Linux)`, `arch(arm64)`, `arch(x64)`, boolean `!`, `&&`, `||`, and
 //! parenthesized grouping, emitting diagnostics on unknown predicates, unknown
 //! target values, malformed conditions, or unclosed `#if` blocks.
 
@@ -34,7 +34,7 @@ impl<'a> TargetEnv<'a> {
         let arch = if cfg!(target_arch = "aarch64") {
             "arm64"
         } else if cfg!(target_arch = "x86_64") {
-            "x86_64"
+            "x64"
         } else {
             "unknown"
         };
@@ -394,7 +394,7 @@ impl<'a> CondParser<'a> {
                     Diagnostic::error(format!("unknown compilation condition `{name}`"))
                         .with_code("E0013")
                         .with_primary_label(full_span, "unknown `#if` predicate")
-                        .with_help("supported conditions are `os(macOS)`, `os(Linux)`, `arch(arm64)`, and `arch(x86_64)`"),
+                        .with_help("supported conditions are `os(macOS)`, `os(Linux)`, `arch(arm64)`, and `arch(x64)`"),
                 );
                 return false;
             }
@@ -466,7 +466,9 @@ impl<'a> CondParser<'a> {
                 }
             },
             Predicate::Arch => match arg_name {
-                "arm64" | "x86_64" => self.env.arch == arg_name,
+                "arm64" => self.env.arch == "arm64",
+                // Accept the old spelling in both source and editor environments.
+                "x64" | "x86_64" => matches!(self.env.arch, "x64" | "x86_64"),
                 _ => {
                     bag.emit(
                         Diagnostic::error(format!(
@@ -474,7 +476,7 @@ impl<'a> CondParser<'a> {
                         ))
                         .with_code("E0013")
                         .with_primary_label(full_span, "unsupported architecture condition")
-                        .with_help("supported architecture values are `arm64` and `x86_64`"),
+                        .with_help("supported architecture values are `arm64` and `x64`"),
                     );
                     false
                 }
@@ -521,7 +523,7 @@ let active = 3
                 .any(|t| matches!(t.kind, TokenKind::IntLit { value: 3, .. }))
         );
 
-        let linux = preprocess(tokens, TargetEnv::new("Linux", "x86_64"), &mut bag);
+        let linux = preprocess(tokens, TargetEnv::new("Linux", "x64"), &mut bag);
         assert!(!bag.has_errors());
         assert!(
             linux

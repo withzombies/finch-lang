@@ -42,7 +42,7 @@ pub struct InitArgs {
     pub name: Option<String>,
 }
 
-/// `finch check [-p <pkg>] [--workspace] [--release] [--target <triple>] [--manifest-path <path>]`
+/// `finch check [-p <pkg>] [--workspace] [--release] [--target <name>] [--manifest-path <path>]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CheckArgs {
     pub package: Option<String>,
@@ -53,7 +53,7 @@ pub struct CheckArgs {
     pub verbose: bool,
 }
 
-/// `finch build [-p <pkg>] [--workspace] [--bin <name>] [--bins] [--lib] [--release] [--target <triple>] [--manifest-path <path>] [-v|--verbose]`
+/// `finch build [-p <pkg>] [--workspace] [--bin <name>] [--bins] [--lib] [--release] [--target <name>] [--manifest-path <path>] [-v|--verbose]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BuildArgs {
     pub package: Option<String>,
@@ -68,7 +68,7 @@ pub struct BuildArgs {
     pub verbose: bool,
 }
 
-/// `finch run [-p <pkg>] [--bin <name>] [--release] [--target <triple>] [--manifest-path <path>] [-- <args...>]`
+/// `finch run [-p <pkg>] [--bin <name>] [--release] [--target <name>] [--manifest-path <path>] [-- <args...>]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunArgs {
     pub package: Option<String>,
@@ -81,7 +81,7 @@ pub struct RunArgs {
     pub app_args: Vec<String>,
 }
 
-/// `finch test [-p <pkg>] [--workspace] [--lib] [--test <name>] [--serial | --jobs <count>] [--release] [--target <triple>] [--manifest-path <path>] [filter]`
+/// `finch test [-p <pkg>] [--workspace] [--lib] [--test <name>] [--serial | --jobs <count>] [--release] [--target <name>] [--manifest-path <path>] [filter]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TestArgs {
     pub workers: Option<usize>,
@@ -97,7 +97,7 @@ pub struct TestArgs {
     pub filter: Option<String>,
 }
 
-/// `finch doctest [<path>] [--run] [--release] [--target <triple>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]`
+/// `finch doctest [<path>] [--run] [--release] [--target <name>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DoctestArgs {
     pub path: Option<PathBuf>,
@@ -265,17 +265,17 @@ where
 
 /// Renders help text for `finch` or an individual subcommand.
 pub fn render_help(topic: Option<&str>) -> String {
-    match topic {
+    let help = match topic {
         Some("new") => "Usage: finch new <path> [--bin | --lib] [--name <name>]\n\nCreate a new Finch package in a new directory.\n".to_string(),
         Some("init") => "Usage: finch init [path] [--bin | --lib] [--name <name>]\n\nInitialize a Finch package in an existing directory.\n".to_string(),
-        Some("check") => "Usage: finch check [-p <pkg>] [--workspace] [--release] [--target <triple>] [--manifest-path <path>]\n\nType-check Finch packages and workspace members without linking.\n".to_string(),
-        Some("build") => "Usage: finch build [-p <pkg>] [--workspace] [--bin <name>] [--bins] [--lib] [--release] [--target <triple>] [--manifest-path <path>] [-v|--verbose]\n\nCompile shared Finch libraries (`deps/lib<pkg>.a` + `.meta`) and executables (`target/{debug,release}/<bin>`).\n".to_string(),
-        Some("run") => "Usage: finch run [-p <pkg>] [--bin <name>] [--release] [--target <triple>] [--manifest-path <path>] [-- <args...>]\n\nBuild and execute a Finch binary target.\n".to_string(),
-        Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--lib] [--test <name>] [--serial | --jobs <count>] [--release] [--manifest-path <path>] [filter]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Filter by function or indexed case name. The default is serial in one process. Use --jobs to isolate cases.\n".to_string(),
+        Some("check") => "Usage: finch check [-p <pkg>] [--workspace] [--release] [--target <name>] [--manifest-path <path>]\n\nType-check Finch packages and workspace members without linking.\n".to_string(),
+        Some("build") => "Usage: finch build [-p <pkg>] [--workspace] [--bin <name>] [--bins] [--lib] [--release] [--target <name>] [--manifest-path <path>] [-v|--verbose]\n\nCompile shared Finch libraries (`deps/lib<pkg>.a` + `.meta`) and executables (`target/{debug,release}/<bin>`).\n".to_string(),
+        Some("run") => "Usage: finch run [-p <pkg>] [--bin <name>] [--release] [--target <name>] [--manifest-path <path>] [-- <args...>]\n\nBuild and execute a Finch binary target.\n".to_string(),
+        Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--target <name>] [--lib] [--test <name>] [--serial | --jobs <count>] [--release] [--manifest-path <path>] [filter]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Filter by function or indexed case name. The default is serial in one process. Use --jobs to isolate cases.\n".to_string(),
         Some("interpret") => finchc::interpret::help("finch"),
-        Some("doctest") => "Usage: finch doctest [<path>] [--run] [--release] [--target <triple>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]\n\nExtract and verify Markdown ` ```finch ` doctests (optionally executing them with `--run`, or running as an mdBook custom preprocessor with `--mdbook-preprocessor`).\n".to_string(),
+        Some("doctest") => "Usage: finch doctest [<path>] [--run] [--release] [--target <name>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]\n\nExtract and verify Markdown ` ```finch ` doctests (optionally executing them with `--run`, or running as an mdBook custom preprocessor with `--mdbook-preprocessor`).\n".to_string(),
         Some("fmt") => "Usage: finch fmt [--check] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]\n\nFormat Finch source files (or check formatting with `--check`).\n".to_string(),
-        Some("lint") => "Usage: finch lint [--manifest-path <path>] [-p <pkg>] [--workspace] [--deny-warnings | -D warnings] [--allow <code_or_name>] [target_path]\n\nRun Clippy-style static lint checks (`L0001..=L0015`) after parsing and type-checking.\n".to_string(),
+        Some("lint") => "Usage: finch lint [--manifest-path <path>] [-p <pkg>] [--workspace] [--target <name>] [--deny-warnings | -D warnings] [--allow <code_or_name>] [target_path]\n\nRun Clippy-style static lint checks (`L0001..=L0015`) after parsing and type-checking.\n".to_string(),
         Some("metadata") => "Usage: finch metadata [--format json] [--release] [--manifest-path <path>]\n\nPrint versioned JSON with workspace members, sources, dependencies and executable paths without building anything.\n".to_string(),
         Some("tree") => "Usage: finch tree [-p <pkg>] [--manifest-path <path>]\n\nDisplay the ASCII package dependency graph, marking shared diamond crates with `(*)`.\n".to_string(),
         Some("clean") => "Usage: finch clean [--manifest-path <path>]\n\nRemove `target/` and `.finch-cache/` for the workspace or package.\n".to_string(),
@@ -304,7 +304,8 @@ pub fn render_help(topic: Option<&str>) -> String {
             "  -h, --help       Print help information\n",
         )
         .to_string(),
-    }
+    };
+    finchc::cli::with_target_help(topic, help)
 }
 
 fn parse_new(args: &[String]) -> Result<Command, CliError> {

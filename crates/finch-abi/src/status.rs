@@ -22,7 +22,7 @@ pub const SERVICE_FACTORY_ERROR: u8 = 0;
 pub const REGISTER_PAYLOAD_MAX_BYTES: usize = 16;
 
 /// Required stack pointer alignment at native call boundaries on all supported
-/// 64-bit targets (AArch64 and x86-64 System V).
+/// 64-bit targets (arm64 and x64 System V).
 pub const STACK_ALIGNMENT_BYTES: usize = 16;
 
 /// Default fixed green-thread stack size (64 KiB, `guide/src/green-threads.md`).
@@ -31,7 +31,7 @@ pub const DEFAULT_TASK_STACK_BYTES: usize = 64 * 1024;
 /// Default guard-page size on macOS arm64 (Apple Silicon 16 KiB hardware page).
 pub const GUARD_PAGE_BYTES_MACOS_ARM64: usize = 16 * 1024;
 
-/// Default guard-page size on Linux arm64 and x86-64 (4 KiB page).
+/// Default guard-page size on Linux arm64 and x64 (4 KiB page).
 pub const GUARD_PAGE_BYTES_LINUX: usize = 4 * 1024;
 
 /// Three-way return status for cancellable Finch functions.

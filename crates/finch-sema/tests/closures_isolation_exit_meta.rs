@@ -1411,7 +1411,7 @@ pub func compute(_ p: Point) -> Int {
     // Mismatched target must be rejected!
     assert!(
         parsed
-            .verify_compatibility(SupportedTarget::LinuxX86_64)
+            .verify_compatibility(SupportedTarget::LinuxX64)
             .is_err()
     );
 

@@ -136,7 +136,7 @@ in the parent is an error. The declaration of `finish` needs only `Document`.
   check conditions. `@Test import json` makes a module available to tests.
 * [`#if`, `#elseif`, `#else` and `#endif`](basics.md#conditional-compilation-with-if)
   select code for a target. Use `os(macOS)`, `os(Linux)`, `arch(arm64)`
-  and `arch(x86_64)` in the conditions.
+  and `arch(x64)` in the conditions.
 * The `f` in [`f"{count:04d}"`](strings-and-collections.md#formatting-with-f-strings)
   starts a formatted string only when it touches the opening quote.
 * [`scoped` and `withScope`](stdlib/prelude.md) are functions. `onExit:`

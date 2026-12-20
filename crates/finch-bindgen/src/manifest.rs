@@ -546,7 +546,7 @@ blocking = ["slow_query"]
         assert!(matches!(err, BindgenError::UnsupportedTarget(_)));
 
         let intel_mac = FinchManifest::parse_str(SAMPLE_MANIFEST, Some("x86_64-apple-darwin"))
-            .expect_err("macOS x86_64 must be rejected upfront");
+            .expect_err("macOS x64 must be rejected upfront");
         assert!(matches!(intel_mac, BindgenError::UnsupportedTarget(_)));
     }
 

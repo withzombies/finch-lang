@@ -37,17 +37,17 @@ common
         vec!["macos_only", "common"]
     );
     assert_eq!(
-        preprocess_idents(src, TargetEnv::new("Linux", "x86_64")),
+        preprocess_idents(src, TargetEnv::new("Linux", "x64")),
         vec!["linux_only", "common"]
     );
 }
 
 #[test]
-fn cond_compile_arch_arm64_and_x86_64() {
+fn cond_compile_arch_arm64_and_x64() {
     let src = "\
 #if arch(arm64)
 neon_path
-#elseif arch(x86_64)
+#elseif arch(x64)
 sse_path
 #endif
 ";
@@ -56,8 +56,23 @@ sse_path
         vec!["neon_path"]
     );
     assert_eq!(
-        preprocess_idents(src, TargetEnv::new("Linux", "x86_64")),
+        preprocess_idents(src, TargetEnv::new("Linux", "x64")),
         vec!["sse_path"]
+    );
+}
+
+#[test]
+fn x64_and_legacy_spelling_agree_in_source_and_target_environments() {
+    let src = "#if arch(x64) && arch(x86_64)\nwide\n#else\nother\n#endif";
+    for arch in ["x64", "x86_64"] {
+        assert_eq!(
+            preprocess_idents(src, TargetEnv::new("Linux", arch)),
+            vec!["wide"]
+        );
+    }
+    assert_eq!(
+        preprocess_idents(src, TargetEnv::new("Linux", "arm64")),
+        vec!["other"]
     );
 }
 
@@ -67,10 +82,10 @@ fn cond_compile_boolean_logic_not_and_or_parens() {
 #if os(macOS) && arch(arm64)
 apple_silicon
 #endif
-#if !os(macOS) || arch(x86_64)
+#if !os(macOS) || arch(x64)
 non_apple
 #endif
-#if !(os(Linux) && arch(x86_64))
+#if !(os(Linux) && arch(x64))
 not_linux_x64
 #endif
 ";
@@ -79,7 +94,7 @@ not_linux_x64
         vec!["apple_silicon", "not_linux_x64"]
     );
     assert_eq!(
-        preprocess_idents(src, TargetEnv::new("Linux", "x86_64")),
+        preprocess_idents(src, TargetEnv::new("Linux", "x64")),
         vec!["non_apple"]
     );
     assert_eq!(
@@ -108,7 +123,7 @@ fn cond_compile_nested_blocks() {
         vec!["linux_arm"]
     );
     assert_eq!(
-        preprocess_idents(src, TargetEnv::new("Linux", "x86_64")),
+        preprocess_idents(src, TargetEnv::new("Linux", "x64")),
         vec!["linux_other"]
     );
     assert_eq!(
@@ -178,7 +193,7 @@ func poller() -> String { "epoll" }
     let linux_ast = parse_with_target(
         FileId::new(1),
         src,
-        TargetEnv::new("Linux", "x86_64"),
+        TargetEnv::new("Linux", "x64"),
         &mut bag2,
     );
     assert!(!bag2.has_errors(), "{:?}", bag2.diagnostics());

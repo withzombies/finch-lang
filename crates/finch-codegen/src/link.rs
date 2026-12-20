@@ -266,7 +266,7 @@ pub fn link_objects(
                 // The Darwin C driver already adds libSystem.
                 cmd.arg("-lsqlite3").arg("-lcurl").arg("-lz");
             }
-            SupportedTarget::LinuxArm64 | SupportedTarget::LinuxX86_64 => {
+            SupportedTarget::LinuxArm64 | SupportedTarget::LinuxX64 => {
                 cmd.arg("-Wl,--as-needed")
                     .arg("-lsqlite3")
                     .arg("-lcurl")
@@ -342,15 +342,15 @@ mod tests {
             (3, "host-cc"),
             (5, "cc"),
         ] {
-            assert_eq!(driver(SupportedTarget::LinuxX86_64, start), expected);
+            assert_eq!(driver(SupportedTarget::LinuxX64, start), expected);
         }
         assert_eq!(driver(SupportedTarget::LinuxArm64, 0), "arm-cc");
         assert_eq!(driver(SupportedTarget::MacOsArm64, 0), "host-cc");
         assert_eq!(
-            environment_driver(SupportedTarget::LinuxX86_64, |_| Some("  ".to_owned())),
+            environment_driver(SupportedTarget::LinuxX64, |_| Some("  ".to_owned())),
             "cc"
         );
-        let forced = LinkOptions::new(SupportedTarget::LinuxX86_64, "out").with_driver("override");
+        let forced = LinkOptions::new(SupportedTarget::LinuxX64, "out").with_driver("override");
         assert_eq!(forced.resolved_driver(), "override");
     }
 }

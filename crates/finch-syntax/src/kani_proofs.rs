@@ -231,7 +231,7 @@ fn check_lex_span_invariants(src: &str, tokens: &[Token], require_monotonic: boo
 
 fn make_target(os_idx: usize, arch_idx: usize) -> TargetEnv<'static> {
     let os = if os_idx == 0 { "macOS" } else { "Linux" };
-    let arch = if arch_idx == 0 { "arm64" } else { "x86_64" };
+    let arch = if arch_idx == 0 { "arm64" } else { "x64" };
     TargetEnv::new(os, arch)
 }
 
@@ -1699,10 +1699,12 @@ fn proof_cond_compile_os_arch_truth_table() {
     let (is_mac, ok1) = eval_cond_active("os(macOS)", env);
     let (is_lin, ok2) = eval_cond_active("os(Linux)", env);
     let (is_arm, ok3) = eval_cond_active("arch(arm64)", env);
-    let (is_x64, ok4) = eval_cond_active("arch(x86_64)", env);
+    let (is_x64, ok4) = eval_cond_active("arch(x64)", env);
+    let (is_legacy_x64, ok5) = eval_cond_active("arch(x86_64)", env);
+    kani_assert(is_legacy_x64 == is_x64, "x64 aliases agree");
 
     kani_assert(
-        ok1 && ok2 && ok3 && ok4,
+        ok1 && ok2 && ok3 && ok4 && ok5,
         "valid predicates must evaluate without errors",
     );
     kani_assert(is_mac == (os_idx == 0), "os(macOS) must match macOS env");
@@ -1711,17 +1713,14 @@ fn proof_cond_compile_os_arch_truth_table() {
         is_arm == (arch_idx == 0),
         "arch(arm64) must match arm64 env",
     );
-    kani_assert(
-        is_x64 == (arch_idx == 1),
-        "arch(x86_64) must match x86_64 env",
-    );
+    kani_assert(is_x64 == (arch_idx == 1), "arch(x64) must match x64 env");
     kani_assert(
         is_mac ^ is_lin,
         "macOS and Linux must partition supported OS targets",
     );
     kani_assert(
         is_arm ^ is_x64,
-        "arm64 and x86_64 must partition supported arch targets",
+        "arm64 and x64 must partition supported arch targets",
     );
 }
 

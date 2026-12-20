@@ -24,8 +24,8 @@ func apple() {}
 #if os(Linux) && arch(arm64)
 func linuxArm() {}
 #endif
-#if arch(x86_64)
-func linuxIntel() {}
+#if arch(x64)
+func linuxX64() {}
 #endif
 "#,
     );
@@ -41,7 +41,7 @@ func linuxIntel() {}
     for (target, expected) in [
         (SupportedTarget::MacOsArm64, "apple"),
         (SupportedTarget::LinuxArm64, "linuxArm"),
-        (SupportedTarget::LinuxX86_64, "linuxIntel"),
+        (SupportedTarget::LinuxX64, "linuxX64"),
     ] {
         let config = SemaConfig { target };
         let batch = check_package(&input, config);

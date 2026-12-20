@@ -210,7 +210,7 @@ pub fn compute_indirect_sig(
 }
 
 /// Match the C compiler's extension of narrow arguments on the way into
-/// Rust. On Linux x86-64 a comparison can write only the low byte of a
+/// Rust. On Linux x64 a comparison can write only the low byte of a
 /// register, while the callee uses the full 32 bits (for example, to pick
 /// the length of "true" or "false"). Internal Finch calls use their own ABI.
 pub(crate) fn c_parameter(ty: types::Type, signed: bool) -> AbiParam {

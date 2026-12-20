@@ -4,7 +4,7 @@
 //! upfront before Cranelift ISA selection:
 //! 1. macOS arm64 (`aarch64-apple-darwin`, Mach-O)
 //! 2. Linux arm64 (`aarch64-unknown-linux-gnu`, ELF)
-//! 3. Linux x86-64 (`x86_64-unknown-linux-gnu`, ELF)
+//! 3. Linux x64 (`x86_64-unknown-linux-gnu`, ELF)
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -71,7 +71,7 @@ pub fn target_triple(target: SupportedTarget) -> Result<Triple, CodegenError> {
 pub fn default_call_conv(target: SupportedTarget) -> CallConv {
     match target {
         SupportedTarget::MacOsArm64 => CallConv::AppleAarch64,
-        SupportedTarget::LinuxArm64 | SupportedTarget::LinuxX86_64 => CallConv::SystemV,
+        SupportedTarget::LinuxArm64 | SupportedTarget::LinuxX64 => CallConv::SystemV,
     }
 }
 
