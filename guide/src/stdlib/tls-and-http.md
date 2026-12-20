@@ -396,6 +396,20 @@ func invalid(_ file: io.File) {
 }
 ```
 
+### Serving a fixed number of requests
+
+For a loopback test, use `serveOnce` for one connection, `serveN` for a
+sequence or `serveConcurrent` for clients that need to make progress
+together. You own the listener. Each helper closes the connections it
+accepts. A count of zero returns immediately.
+
+`serveConcurrent` stops accepting when it reaches the requested count or
+the listener fails. It waits for all accepted connections to finish
+before returning. A failed accept, incomplete request or failed response
+write returns an error. If several connections fail, you get the first
+error the server recorded. For a long-running service, bound the number
+of active connections with `Server.bind` instead.
+
 ### Serving until cancellation
 
 A server owns its listener. A worker reserves capacity before accepting

@@ -58,19 +58,8 @@ impl Server {
         _ = run.workers.add(self.maxInFlight)
         return self.listener.use { listener in
             withScope { scope in
-                var i = 0
-                while i < self.maxInFlight {
-                    scope.spawn {
-                        scoped {
-                            let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(run.force) {
-                                self.worker(handler, run, stop)
-                                return .ok(())
-                            }
-                        } onExit: {
-                            if run.workers.add(-1) == 0 { run.drained.cancel() }
-                        }
-                    }
-                    i += 1
+                for _ in 0..<self.maxInFlight {
+                    scope.spawn { self.runWorker(handler, run, stop) }
                 }
                 let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(stop) {
                     httpWaitForSignal(run.failed)
@@ -91,25 +80,31 @@ impl Server {
         }
     }
 
+    func runWorker<H: HttpHandler>(_ handler: H, _ run: ServerRun, _ stop: tasks.Cancellation) {
+        // The last worker wakes the server even when force cancels a blocked read.
+        scoped {
+            let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(run.force) {
+                self.worker(handler, run, stop)
+                return .ok(())
+            }
+        } onExit: {
+            if run.workers.add(-1) == 0 { run.drained.cancel() }
+        }
+    }
+
     func worker<H: HttpHandler>(_ handler: H, _ run: ServerRun, _ stop: tasks.Cancellation) {
         while !stop.isCancelled() && !run.stopping.isCancelled() {
-            match self.listener.accept() {
+            match httpAcceptSocket(self.listener) {
                 case let .err(error) => {
-                    if !stop.isCancelled() && !run.stopping.isCancelled() {
-                        let failure = HttpError.transport(io.errorMessage(error))
-                        _ = run.error.withLock { previous in
-                            if previous.isSome { return (previous, false) }
-                            return (.some(failure), true)
-                        }
-                        run.failed.cancel()
-                    }
+                    if stop.isCancelled() || run.stopping.isCancelled() { return }
+                    recordServerError(run.error, error)
+                    run.failed.cancel()
                     return
                 }
                 case let .ok(socket) => {
                     socket.use { connection in
-                        if !stop.isCancelled() && !run.stopping.isCancelled() {
-                            self.exchange(connection, handler)
-                        }
+                        if stop.isCancelled() || run.stopping.isCancelled() { return }
+                        self.exchange(connection, handler)
                     }
                 }
             }
@@ -191,20 +186,8 @@ pub func writeHttp1Body<R: io.ByteReader>(
 
 /// Accepts one connection on `listener`, invokes `handler`, writes the HTTP/1.1 response, and closes.
 pub func serveOnce(_ listener: Listener, handler: (Request) -> Response) -> Result<Void, HttpError> {
-    let sock = httpAcceptSocket(listener)?
-    var out: Result<Void, HttpError> = .ok(())
-    match readHttp1Request(sock) {
-        case let .ok(req) => {
-            let resp = handler(req)
-            out = http1WriteReply(sock, method: req.method, response: resp)
-        }
-        case let .err(e) => {
-            let _ = writeHttp1Response(sock, Response.text(400, e.description()))
-            out = .err(e)
-        }
-    }
-    sock.close()
-    return out
+    let socket = httpAcceptSocket(listener)?
+    return serveAccepted(socket, handler)
 }
 
 /// Accepts up to `maxRequests` connections on `listener` and serves each through `handler`.
@@ -221,43 +204,58 @@ pub func serveN(
     return .ok(served)
 }
 
-/// Accepts `maxRequests` connections on `listener` and handles every connection in its own
-/// concurrent green thread inside `withScope`, returning the total number of served requests.
+/// Handle up to `maxRequests` connections concurrently. A listener failure
+/// ends acceptance. After all accepted connections close, return the first
+/// observed accept, request or response error, or the number served.
 pub func serveConcurrent<H: HttpHandler>(
     _ listener: Listener,
     maxRequests: Int,
     handler: H
 ) -> Result<Int, HttpError> {
-    let served = Atomic(0)
+    if maxRequests <= 0 { return .ok(0) }
+    let failure: Mutex<HttpError?> = Mutex(noServerError())
     withScope { scope in
-        var i = 0
-        while i < maxRequests {
-            match listener.accept() {
-                case let .ok(sock) => {
-                    let h = handler
-                    scope.spawn {
-                        match readHttp1Request(sock) {
-                            case let .ok(req) => {
-                                let resp = h.handle(req)
-                                let _ = http1WriteReply(sock, method: req.method, response: resp)
-                                let _ = served.add(1)
-                            }
-                            case .err(_) => {
-                                let _ = writeHttp1Response(sock, Response.text(400, "bad request"))
-                            }
-                        }
-                        sock.close()
-                    }
+        for _ in 0..<maxRequests {
+            match httpAcceptSocket(listener) {
+                case let .ok(socket) => {
+                    scope.spawn { serveWorker(socket, handler, failure) }
                 }
-                case .err(_) => {}
+                case let .err(error) => {
+                    recordServerError(failure, error)
+                    break
+                }
             }
-            i += 1
         }
     }
-    return .ok(served.read())
+    if let error = failure.read() { return .err(error) }
+    return .ok(maxRequests)
 }
 
 // Private helpers
+
+func serveAccepted(_ socket: Socket, _ handler: (Request) -> Response) -> Result<Void, HttpError> {
+    socket.use { connection in
+        let request = readHttp1Request(connection)
+        if case let .err(error) = request {
+            _ = writeHttp1Response(connection, Response.text(400, error.description()))
+            return .err(error)
+        }
+        let parsed = request?
+        return http1WriteReply(connection, method: parsed.method, response: handler(parsed))
+    }
+}
+
+func serveWorker<H: HttpHandler>(_ socket: Socket, _ handler: H, _ failure: Mutex<HttpError?>) {
+    let result = serveAccepted(socket) { request in handler.handle(request) }
+    if case let .err(error) = result { recordServerError(failure, error) }
+}
+
+func recordServerError(_ first: Mutex<HttpError?>, _ error: HttpError) {
+    _ = first.withLock { previous in
+        if previous.isSome { return (previous, false) }
+        return (.some(error), true)
+    }
+}
 
 func noServerError() -> HttpError? { nil }
 

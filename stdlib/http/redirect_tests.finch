@@ -1,5 +1,5 @@
-// Check the whole redirect policy without opening a connection. The socket
-// tests in server_tests.finch exercise each transport with real requests.
+// Check the request built for each hop, then exercise all three client
+// paths against loopback servers on two different ports.
 
 @Test
 func redirectStatusDeterminesTheNextMethod() {
@@ -156,4 +156,103 @@ func redirectsKeepRelativePathsAndDeclineUnsafeReplays() {
     #expect(next.map { request in request.headers.contains("content-type") } == .ok(false))
     let head = Request.head(start.url).redirected(from: origin, status: 303, to: "/target")
     #expect(head.ok()?.method == .some(.head))
+}
+
+// Live loopback tests
+
+func loopbackMove(_ request: Request) -> Response {
+    if request.url == "/old" { return Response.statusOnly(302).withHeader("Location", "/new") }
+    return Response.ok("arrived-at-new")
+}
+
+@Test
+func httpGreenHttp1FollowsRedirectsAndRespectsOptOut() {
+    let res: Result<(Int, String, Int), IOError> = io.withListener("127.0.0.1:0", body: { listener in
+        let base = "http://127.0.0.1:\(listener.localPort())"
+        let out: Result<(Int, String, Int), IOError> = withScope { scope in
+            scope.spawn {
+                let served = serveN(listener, maxRequests: 3, handler: loopbackMove)
+                #expect(served == .ok(3))
+            }
+            let t = GreenHttp1Transport.direct()
+            let followed = t.send(Request.get("\(base)/old"))
+            let noFollow = t.send(Request.get("\(base)/old").followingRedirects(false))
+            let s1 = match followed {
+                case let .ok(r) => r.status
+                case .err(_) => 0
+            }
+            let b1 = match followed {
+                case let .ok(r) => r.text().unwrapOr("")
+                case .err(_) => ""
+            }
+            let s2 = match noFollow {
+                case let .ok(r) => r.status
+                case .err(_) => 0
+            }
+            return .ok((s1, b1, s2))
+        }
+        return out
+    })
+    #expect(res == .ok((200, "arrived-at-new", 302)))
+}
+
+func redirectStatus(_ correct: Bool) -> Response {
+    Response.statusOnly(if correct { 200 } else { 400 })
+}
+
+func checkRedirectPolicy(_ origin: Listener, _ other: Listener) -> Result<Void, IOError> {
+    let base = "http://127.0.0.1:\(origin.localPort())"
+    let destination = "http://127.0.0.1:\(other.localPort())/end"
+    return withScope { scope in
+        scope.spawn {
+            _ = serveN(origin, maxRequests: 9, handler: { req in
+                if req.url == "/end" {
+                    let retained = req.headers.get("authorization") == .some("sample") &&
+                        req.headers.get("cookie") == .some("theme=blue")
+                    let clean = req.body.isEmpty && !req.headers.contains("content-language")
+                    return redirectStatus(retained && clean && req.method == .get)
+                }
+                let location = if req.url == "/dir/same" {
+                    "../end"
+                } else {
+                    destination
+                }
+                return Response.statusOnly(303).withHeader("Location", location)
+            })
+        }
+        scope.spawn {
+            _ = serveN(other, maxRequests: 3, handler: { req in
+                let clean = !req.headers.contains("authorization") && !req.headers.contains("cookie") &&
+                    !req.headers.contains("content-language")
+                return redirectStatus(clean && req.method == .get)
+            })
+        }
+        let client = clientWithTransport(GreenHttp1Transport.direct())
+        for path in ["/dir/same", "/other"] {
+            let request = Request.post(base + path).withText("abc")
+                .withHeader("Content-Length", "3")
+                .withHeader("Content-Language", "en")
+                .withHeader("Authorization", "sample")
+                .withHeader("Cookie", "theme=blue")
+            #expect(defaultClient().send(request).ok()?.status == .some(200))
+            #expect(client.send(request).ok()?.status == .some(200))
+            let status: Result<Int, BodyError<IOError>> = client.withResponseBody(request) { head, _ in
+                return .ok(head.status)
+            }
+            #expect(status.ok() == .some(200))
+        }
+        return .ok(())
+    }
+}
+
+@Test
+func redirectsApplyTheSameHeaderPolicyOnBothTransports() {
+    let result: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 4000) {
+        io.withListener("127.0.0.1:0") { origin in
+            io.withListener("127.0.0.1:0") { other in
+                checkRedirectPolicy(origin, other)
+            }
+        }
+    }
+    #expect(result.isOk)
 }

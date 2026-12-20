@@ -143,12 +143,10 @@ func httpStreamingLimitCountsDecodedGzipBytes() {
                 #expect(target.toBytes() == plain.slice(0..<limit))
                 if limit == plain.count {
                     #expect(result.ok() == .some(limit))
+                } else if case .err(.consumer(.limitExceeded)) = result {
+                    continue
                 } else {
-                    let tooLong = match result {
-                        case .err(.consumer(.limitExceeded)) => true
-                        case _ => false
-                    }
-                    #expect(tooLong)
+                    #expect(false)
                 }
             }
             return .ok(())
@@ -159,12 +157,12 @@ func httpStreamingLimitCountsDecodedGzipBytes() {
 
 func httpTestObserveClose(_ listener: Listener) -> Result<Bool, IOError> {
     let socket = listener.accept()?
-    return scoped {
-        _ = readHttp1Request(socket)
-        socket.writeAll("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")?
-        let data = socket.read(maxBytes: 1)?
+    return socket.use { connection in
+        _ = readHttp1Request(connection)
+        connection.writeAll("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")?
+        let data = connection.read(maxBytes: 1)?
         return .ok(data.isEmpty)
-    } onExit: { socket.close() }
+    }
 }
 
 @Test
@@ -195,23 +193,23 @@ func httpStreamingEarlyReturnAndTimeoutCloseWithoutDraining() {
     #expect(done.isOk)
 }
 
+func loopbackEcho(_ request: Request, greeting: String) -> Response {
+    if request.method == .get {
+        return Response.ok(greeting + request.url).withHeader("X-Server", "finch-green")
+    }
+    return Response.bytes(201, request.body, contentType: "application/json")
+}
+
 @Test
 func httpGreenHttp1LiveLoopbackGetAndJsonPost() {
     let res: Result<(String, HttpTestItem), IOError> = io.withListener("127.0.0.1:0", body: { listener in
         let base = "http://127.0.0.1:\(listener.localPort())"
         let out: Result<(String, HttpTestItem), IOError> = withScope { scope in
             scope.spawn {
-                let _ = serveN(listener, maxRequests: 2, handler: { req in
-                    if req.method == .get {
-                        return Response.ok("hello:\(req.url)")
-                    }
-                    return Response(
-                        status: 201,
-                        version: .http1_1,
-                        headers: Headers.empty().set("Content-Type", "application/json"),
-                        body: req.body
-                    )
-                })
+                let served = serveN(listener, maxRequests: 2) { req in
+                    loopbackEcho(req, greeting: "hello:")
+                }
+                #expect(served == .ok(2))
             }
             let client = clientWithTransport(GreenHttp1Transport.direct())
             let gRes = client.get("\(base)/greet?who=finch")
@@ -259,102 +257,6 @@ func httpGreenHttp1ChunkedTransferEncodingLiveLoopback() {
 }
 
 @Test
-func httpGreenHttp1FollowsRedirectsAndRespectsOptOut() {
-    let res: Result<(Int, String, Int), IOError> = io.withListener("127.0.0.1:0", body: { listener in
-        let base = "http://127.0.0.1:\(listener.localPort())"
-        let out: Result<(Int, String, Int), IOError> = withScope { scope in
-            scope.spawn {
-                let _ = serveN(listener, maxRequests: 3, handler: { req in
-                    if req.url == "/old" {
-                        return Response.statusOnly(302).withHeader("Location", "/new")
-                    }
-                    return Response.ok("arrived-at-new")
-                })
-            }
-            let t = GreenHttp1Transport.direct()
-            let followed = t.send(Request.get("\(base)/old"))
-            let noFollow = t.send(Request.get("\(base)/old").followingRedirects(false))
-            let s1 = match followed {
-                case let .ok(r) => r.status
-                case .err(_) => 0
-            }
-            let b1 = match followed {
-                case let .ok(r) => r.text().unwrapOr("")
-                case .err(_) => ""
-            }
-            let s2 = match noFollow {
-                case let .ok(r) => r.status
-                case .err(_) => 0
-            }
-            return .ok((s1, b1, s2))
-        }
-        return out
-    })
-    #expect(res == .ok((200, "arrived-at-new", 302)))
-}
-
-@Test
-func redirectsApplyTheSameHeaderPolicyOnBothTransports() {
-    let result: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 4000) {
-        io.withListener("127.0.0.1:0") { origin in
-            io.withListener("127.0.0.1:0") { other in
-                let base = "http://127.0.0.1:\(origin.localPort())"
-                let destination = "http://127.0.0.1:\(other.localPort())/end"
-                return withScope { scope in
-                    scope.spawn {
-                        _ = serveN(origin, maxRequests: 9, handler: { req in
-                            if req.url == "/end" {
-                                let retained = req.headers.get("authorization") == .some("sample") &&
-                                    req.headers.get("cookie") == .some("theme=blue")
-                                let clean = req.body.isEmpty && !req.headers.contains("content-language")
-                                return Response.statusOnly(if retained && clean && req.method == .get {
-                                    200
-                                } else {
-                                    400
-                                })
-                            }
-                            let location = if req.url == "/dir/same" {
-                                "../end"
-                            } else {
-                                destination
-                            }
-                            return Response.statusOnly(303).withHeader("Location", location)
-                        })
-                    }
-                    scope.spawn {
-                        _ = serveN(other, maxRequests: 3, handler: { req in
-                            let clean = !req.headers.contains("authorization") && !req.headers.contains("cookie") &&
-                                !req.headers.contains("content-language")
-                            return Response.statusOnly(if clean && req.method == .get {
-                                200
-                            } else {
-                                400
-                            })
-                        })
-                    }
-                    let client = clientWithTransport(GreenHttp1Transport.direct())
-                    for path in ["/dir/same", "/other"] {
-                        let request = Request.post(base + path).withText("abc")
-                            .withHeader("Content-Length", "3")
-                            .withHeader("Content-Language", "en")
-                            .withHeader("Authorization", "sample")
-                            .withHeader("Cookie", "theme=blue")
-                        #expect(defaultClient().send(request).ok()?.status == .some(200))
-                        #expect(client.send(request).ok()?.status == .some(200))
-                        let status: Result<Int, BodyError<IOError>> = client.withResponseBody(request) { head, _ in
-                            return .ok(head.status)
-                        }
-                        #expect(status.ok() == .some(200))
-                    }
-                    return .ok(())
-                }
-            }
-        }
-    }
-    #expect(result.isOk)
-}
-
-@Test
 func httpGreenHttp1AutoDecompressesGzipResponse() {
     let plain = "Finch HTTP gzip payload repeated repeated repeated 1234567890"
     let gzRes = compress.gzip(plain.utf8.toArray())
@@ -390,18 +292,10 @@ func httpNativeLibcurlTransportLiveLoopbackGetAndJsonPost() {
         let base = "http://127.0.0.1:\(listener.localPort())"
         let out: Result<(Int, String, HttpTestItem), IOError> = withScope { scope in
             scope.spawn {
-                let _ = serveN(listener, maxRequests: 2, handler: { req in
-                    if req.method == .get {
-                        return Response.ok("curl-saw:\(req.url)")
-                            .withHeader("X-Server", "finch-green")
-                    }
-                    return Response(
-                        status: 201,
-                        version: .http1_1,
-                        headers: Headers.empty().set("Content-Type", "application/json"),
-                        body: req.body
-                    )
-                })
+                let served = serveN(listener, maxRequests: 2) { req in
+                    loopbackEcho(req, greeting: "curl-saw:")
+                }
+                #expect(served == .ok(2))
             }
             // Real libcurl exchange via top-level `http.get` & `http.postJson`
             let gRes = get("\(base)/native-check")
@@ -426,38 +320,104 @@ func httpNativeLibcurlTransportLiveLoopbackGetAndJsonPost() {
 }
 
 @Test
-func httpConcurrentGreenThreadServerHandlesParallelClients() {
-    let res: Result<(Int, Int), IOError> = io.withListener("127.0.0.1:0", body: { listener in
-        let base = "http://127.0.0.1:\(listener.localPort())"
+func fixedCountServersReportClosedListeners() {
+    let result: Result<Void, IOError> = io.withListener("127.0.0.1:0") { listener in
         let handler = HttpEchoHandler(counter: Atomic(0))
-        let okCount = Atomic(0)
-        let out: Result<(Int, Int), IOError> = withScope { scope in
-            scope.spawn {
-                let _ = serveConcurrent(listener, maxRequests: 6, handler: handler)
+        listener.close()
+        #expect(serveN(listener, maxRequests: 0, handler: { _ in Response.ok("") }) == .ok(0))
+        #expect(serveConcurrent(listener, maxRequests: 0, handler: handler) == .ok(0))
+        #expect(serveOnce(listener, handler: { _ in Response.ok("") }).isErr)
+        #expect(serveN(listener, maxRequests: 1, handler: { _ in Response.ok("") }).isErr)
+        #expect(serveConcurrent(listener, maxRequests: 2, handler: handler).isErr)
+        #expect(handler.counter.read() == 0)
+        return .ok(())
+    }
+    #expect(result.isOk)
+}
+
+@Test
+func serverReportsAWriteFailureAfterHandlingTheRequest() {
+    let result: Result<Void, IOError> = io.withListener("127.0.0.1:0") { listener in
+        let client = io.Socket.connect("127.0.0.1:\(listener.localPort())")?
+        return client.use { peer in
+            peer.writeBytes("GET / HTTP/1.1\r\nHost: test\r\n\r\n".utf8.toArray())?
+            let connection = listener.accept()?
+            var handled = false
+            let reply = serveAccepted(connection) { _ in
+                handled = true
+                connection.close()
+                return Response.ok("not written")
             }
-            var c = 0
-            while c < 6 {
-                let id = c
-                scope.spawn {
-                    let req = Request.get("\(base)/job/\(id)").withHeader("X-Client-Id", "c\(id)")
-                    match GreenHttp1Transport.direct().send(req) {
-                        case let .ok(r) => {
-                            let txt = r.text().unwrapOr("")
-                            if r.status == 200 && txt.contains("tag=c\(id)") && txt.contains("path=/job/\(id)") {
-                                let _ = okCount.add(1)
-                            }
-                        }
-                        case .err(_) => {}
-                    }
-                }
-                c += 1
-            }
-            return .ok((0, 0))
+            #expect(handled && reply.isErr)
+            #expect(connection.read(maxBytes: 1).err() == .some(.closed))
+            return .ok(())
         }
-        let _ = out
-        return .ok((okCount.read(), handler.counter.read()))
-    })
-    #expect(res == .ok((6, 6)))
+    }
+    #expect(result.isOk)
+}
+
+func readUntilClosed(_ connection: Socket) -> Result<String, IOError> {
+    connection.use { socket in
+        var bytes: [UInt8] = []
+        while true {
+            let chunk = socket.read(maxBytes: 64)?
+            if chunk.isEmpty { break }
+            bytes = bytes.appending(contentsOf: chunk)
+        }
+        return .ok(String.fromUtf8(bytes) ?? "")
+    }
+}
+
+@Test
+func concurrentServerReportsIncompleteRequestsAndDrainsOtherWorkers() {
+    let result: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 5000) {
+        io.withListener("127.0.0.1:0") { listener in
+            let address = "127.0.0.1:\(listener.localPort())"
+            let handler = HttpEchoHandler(counter: Atomic(0))
+            par let served = serveConcurrent(listener, maxRequests: 2, handler: handler)
+            let first = io.Socket.connect(address)?
+            first.writeBytes("GET /first HTTP/1.1\r\nHost: test\r\n\r\n".utf8.toArray())?
+            let second = io.Socket.connect(address)?
+            second.close()
+            #expect(served.isErr)
+            #expect(handler.counter.read() == 1)
+            let body = readUntilClosed(first)?
+            #expect(body.hasSuffix("path=/first"))
+            return .ok(())
+        }
+    }
+    #expect(result.isOk)
+}
+
+func checkParallelClient(_ base: String, _ id: Int) {
+    let req = Request.get("\(base)/job/\(id)").withHeader("X-Client-Id", "c\(id)")
+    let response = GreenHttp1Transport.direct().send(req)
+    #expect(response.ok()?.status == .some(200))
+    let text = response.andThen { reply in reply.text() }.unwrapOr("")
+    #expect(text.contains("tag=c\(id)") && text.contains("path=/job/\(id)"))
+}
+
+func runParallelClients(_ base: String, count: Int) {
+    withScope { scope in
+        for id in 0..<count {
+            scope.spawn { checkParallelClient(base, id) }
+        }
+    }
+}
+
+@Test
+func httpConcurrentGreenThreadServerHandlesParallelClients() {
+    let result: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 5000) {
+        io.withListener("127.0.0.1:0") { listener in
+            let base = "http://127.0.0.1:\(listener.localPort())"
+            let handler = HttpEchoHandler(counter: Atomic(0))
+            par let served = serveConcurrent(listener, maxRequests: 6, handler: handler)
+            runParallelClients(base, count: 6)
+            #expect(served == .ok(6) && handler.counter.read() == 6)
+            return .ok(())
+        }
+    }
+    #expect(result.isOk)
 }
 
 class CallbackExchangeState {

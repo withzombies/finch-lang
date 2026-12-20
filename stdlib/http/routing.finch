@@ -127,19 +127,17 @@ impl HttpHandler for Router {
         var parameters: [(String, String)] = []
         var allowed: [String] = []
         for route in self.routes {
-            if let captures = route.matchParameters(parts) {
-                if allowed.isEmpty || preferRoute(route.segments, best) {
-                    allowed = []
-                    selected = nil
-                    best = route.segments
-                }
-                if sameShape(best, route.segments) {
-                    allowed = allowed.appending(route.spec.method.asString())
-                    if route.spec.method == request.method {
-                        selected = .some(route.spec.action)
-                        parameters = captures
-                    }
-                }
+            guard let captures = route.matchParameters(parts) else { continue }
+            if allowed.isEmpty || preferRoute(route.segments, best) {
+                allowed = []
+                selected = nil
+                best = route.segments
+            }
+            if !sameShape(best, route.segments) { continue }
+            allowed = allowed.appending(route.spec.method.asString())
+            if route.spec.method == request.method {
+                selected = .some(route.spec.action)
+                parameters = captures
             }
         }
         if allowed.isEmpty { return Response.statusOnly(404) }
@@ -234,8 +232,7 @@ func compilePattern(_ pattern: String) -> [PathSegment]? {
 
 func sameShape(_ a: [PathSegment], _ b: [PathSegment]) -> Bool {
     if a.count != b.count { return false }
-    var i = 0
-    while i < a.count {
+    for i in 0..<a.count {
         match a[i] {
             case let .literal(x) => {
                 guard case let .literal(y) = b[i] else { return false }
@@ -245,15 +242,13 @@ func sameShape(_ a: [PathSegment], _ b: [PathSegment]) -> Bool {
                 guard case .parameter(_) = b[i] else { return false }
             }
         }
-        i += 1
     }
     return true
 }
 
 /// Among matching shapes, a literal wins at the first differing position.
 func preferRoute(_ candidate: [PathSegment], _ current: [PathSegment]) -> Bool {
-    var i = 0
-    while i < candidate.count {
+    for i in 0..<candidate.count {
         match candidate[i] {
             case .literal(_) => {
                 if case .parameter(_) = current[i] { return true }
@@ -262,7 +257,6 @@ func preferRoute(_ candidate: [PathSegment], _ current: [PathSegment]) -> Bool {
                 if case .literal(_) = current[i] { return false }
             }
         }
-        i += 1
     }
     return false
 }
@@ -289,8 +283,7 @@ impl Route {
     func matchParameters(_ path: [String]) -> [(String, String)]? {
         if path.count != self.segments.count { return nil }
         var params: [(String, String)] = []
-        var i = 0
-        while i < path.count {
+        for i in 0..<path.count {
             let part = path[i]
             match self.segments[i] {
                 case let .literal(expected) => {
@@ -301,7 +294,6 @@ impl Route {
                     params = params.appending((name, part))
                 }
             }
-            i += 1
         }
         return .some(params)
     }
