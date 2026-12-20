@@ -39,12 +39,19 @@ pub func parseReference(_ raw: String) -> Result<Uri, UriError> {
 
 /// Parsed RFC 3986 URI with normalized scheme and host casing.
 pub struct Uri: Equatable, Hashable, Debug, Encode, Decode {
+    /// Lowercase scheme without the colon. Relative references use an empty string.
     pub let scheme: String
+    /// Encoded authority text before `@`, or `nil` when there is no user information.
     pub let userinfo: String?
+    /// Host without the port. IPv6 literals retain their brackets. An absent host is `""`.
     pub let host: String
+    /// Explicit port in `0...65535`, or `nil`. Use `effectivePort()` to include scheme defaults.
     pub let port: Int?
+    /// Encoded path without the query or fragment. An empty path is distinct from `/`.
     pub let path: String
+    /// Encoded text between `?` and any `#`. A bare `?` gives `.some("")` and no query gives `nil`.
     pub let query: String?
+    /// Text after `#`. A trailing `#` gives `.some("")` and no fragment gives `nil`.
     pub let fragment: String?
 }
 

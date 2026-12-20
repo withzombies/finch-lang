@@ -9,6 +9,7 @@ pub trait HttpHandler: Send {
 
 /// The original request and the decoded parameters of one matched route.
 pub struct RoutedRequest {
+    /// Original request before route parameter decoding. Use `pathParam` to read decoded captures.
     pub let request: Request
     let parameters: [(String, String)]
 }

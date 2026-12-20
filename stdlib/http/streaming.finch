@@ -5,8 +5,11 @@ import tls
 
 /// The status and headers arrive before the first body read.
 pub struct ResponseHead: Equatable, Debug {
+    /// Numeric response code, available before the first body read.
     pub let status: Int
+    /// Protocol version reported by the transport. Defaults to HTTP/1.1.
     pub let version: HttpVersion = .http1_1
+    /// Response fields received before the body. Use `getAll` for repeated names.
     pub let headers: Headers
 }
 
@@ -26,6 +29,7 @@ pub class BodyReader {
 /// A transport returns the response without draining it. Only the
 /// client's callback has access to its reader.
 pub class ResponseStream {
+    /// Status, version and headers available without consuming the body.
     pub let head: ResponseHead
     let body: BodyReader
     let socket: Socket?

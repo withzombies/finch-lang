@@ -73,14 +73,18 @@ pub enum RecordData: Equatable, Debug {
 /// One resource record with its owner name, time to live in seconds and typed
 /// payload.
 pub struct DnsRecord: Equatable, Debug {
+    /// Owner of this record, which may differ from the queried name after an alias.
     pub let name: String
+    /// Time to live in seconds supplied by the DNS server. The client does not cache replies.
     pub let ttl: UInt32
+    /// Typed answer payload. TXT records preserve each original byte string.
     pub let data: RecordData
 }
 
 /// Records returned by one query, including any applicable aliases. A successful
 /// answer can be empty.
 pub struct DnsAnswer: Equatable, Debug {
+    /// Requested records plus applicable CNAMEs. A successful query can return an empty list.
     pub let records: [DnsRecord]
 }
 

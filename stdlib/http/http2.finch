@@ -10,22 +10,31 @@ pub func h2ConnectionPreface() -> [UInt8] {
 
 /// An HTTP/2 frame (RFC 9113 §4.1).
 pub struct H2Frame: Equatable, Debug {
+    /// One-byte frame code that determines how to interpret `flags` and `payload`.
     pub let frameType: Int
+    /// Frame-specific bit mask carried in one byte.
     pub let flags: Int
+    /// Low 31 bits identify the stream. Zero denotes a connection-wide frame.
     pub let streamId: Int
+    /// Bytes following the nine-byte header. The encoder writes their count as a 24-bit length.
     pub let payload: [UInt8]
 }
 
 /// A single identifier/value pair carried inside an HTTP/2 or HTTP/3 SETTINGS frame.
 pub struct H2Setting: Equatable, Debug {
+    /// Setting identifier encoded in 16 bits for HTTP/2 and as a variable-length integer for HTTP/3.
     pub let id: Int
+    /// Setting-specific number encoded in 32 bits for HTTP/2 and as a variable-length integer for HTTP/3.
     pub let value: Int
 }
 
 /// Decoded contents of an HTTP/2 GOAWAY frame (RFC 9113 §6.8).
 pub struct H2Goaway: Equatable, Debug {
+    /// Highest peer-initiated stream the sender might have processed, or zero for none.
     pub let lastStreamId: Int
+    /// 32-bit reason for closing the connection. Zero means no error.
     pub let errorCode: Int
+    /// Optional diagnostic bytes after the error code. They may contain arbitrary binary data.
     pub let debug: [UInt8]
 }
 

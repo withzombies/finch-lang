@@ -3,7 +3,9 @@
 
 /// An HTTP/3 frame (RFC 9114 §7.1).
 pub struct H3Frame: Equatable, Debug {
+    /// Frame code encoded as a QUIC variable-length integer.
     pub let frameType: Int
+    /// Bytes after the type and length. A HEADERS payload contains a QPACK field section.
     pub let payload: [UInt8]
 }
 
