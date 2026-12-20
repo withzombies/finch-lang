@@ -1,0 +1,4 @@
+func main() {
+    let x = 42
+    print(f"☕ {x:08x}")
+}

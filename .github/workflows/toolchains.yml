@@ -70,6 +70,16 @@ jobs:
         run: cargo build --release --locked -p finch-pkg -p finchc -p finch-lsp -p finch-rt
       - name: Verify register preservation and machine code
         run: ./scripts/verify-asm.sh
+      - name: Check diagnostics and code generation for incomplete editor input
+        if: matrix.platform == 'linux-x64'
+        run: python3 -I scripts/test-compiler.py
+      - name: Keep compiler failures for local replay
+        if: failure() && matrix.platform == 'linux-x64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compiler-edits
+          path: target/compiler-edits/
+          if-no-files-found: ignore
       - name: Package and test a clean installation
         run: |
           ./scripts/package-finch.sh

@@ -1,0 +1,10 @@
+import json
+
+struct Data: Encode, Decode {
+    let text: String? = nil
+}
+
+func main() {
+    let data: Result<Data, JsonError> = json.decode("{}")
+    precondition(data.isOk)
+}

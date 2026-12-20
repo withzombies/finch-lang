@@ -1,0 +1,8 @@
+func first(_ x: Int?) -> Int {
+    guard let x else { return 12 }
+    return x
+}
+
+func main() {
+    precondition(first(.some(4)) == 4)
+}

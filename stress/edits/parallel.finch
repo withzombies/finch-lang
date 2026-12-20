@@ -1,0 +1,7 @@
+func twice(_ n: Int) -> Int { n * 2 }
+
+func main() {
+    par let x = twice(4)
+    par let y = twice(5)
+    precondition(x + y == 18)
+}

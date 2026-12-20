@@ -1,0 +1,11 @@
+enum Missing { case empty }
+
+func first(_ items: [Int]) -> Result<Int, Missing> {
+    guard let n = items.first else { return .err(.empty) }
+    return .ok(n)
+}
+
+func main() -> Result<Void, Missing> {
+    print(first([1])?)
+    return .ok(())
+}

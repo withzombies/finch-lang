@@ -26,7 +26,7 @@ alone cannot tell us whether the language and library are ready.
 
 | Area | Evidence to review for this commit |
 | --- | --- |
-| Front end and diagnostics | Located rejection tests, incomplete editor inputs, forward references, nested expressions, overloads and generic constraints |
+| Front end and diagnostics | [Located rejection tests](../crates/finchc/tests/compiler_diagnostics.rs), [incomplete editor inputs](../stress/README.md#incomplete-editor-input), forward references, nested expressions and generic specialization |
 | Code generation | [Native stress suites](../stress/README.md), verified MIR, comparison of debug and optimized programs, Rust callbacks |
 | Runtime | Native assembly checks, Miri under both borrow models, Kani proofs, cancellation and final-release tests |
 | Standard library | Every module's tests on three native hosts, [resource audit](../guide/src/stdlib/resource-lifetimes.md), independent expected results and integration tests |

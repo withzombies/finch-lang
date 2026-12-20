@@ -1,0 +1,12 @@
+trait Value { func id() -> Int }
+
+struct Bird { let n: Int }
+
+impl Value for Bird {
+    func id() -> Int { self.n }
+}
+
+func main() {
+    let v: any Value = Bird(n: 1)
+    print(v.id())
+}

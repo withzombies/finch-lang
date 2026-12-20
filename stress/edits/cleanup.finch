@@ -1,0 +1,9 @@
+func main() {
+    var open = true
+    let result = scoped {
+        return 9
+    } onExit: {
+        open = false
+    }
+    precondition(!open && result == 9)
+}

@@ -1,0 +1,9 @@
+class Link {
+    weak var next: Link? = nil
+}
+
+func main() {
+    let link = Link()
+    link.next = .some(link)
+    precondition(link.next.isSome)
+}

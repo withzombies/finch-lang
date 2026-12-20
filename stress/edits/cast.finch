@@ -1,0 +1,5 @@
+func main() {
+    let small: UInt8 = 0xFF
+    let shifted = UInt64(small) << 2
+    print(Int(shifted))
+}

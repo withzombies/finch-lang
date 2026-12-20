@@ -1,0 +1,7 @@
+func main() {
+#if os(Linux)
+    print("linux")
+#else
+    print("mac")
+#endif
+}

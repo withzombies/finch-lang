@@ -1,0 +1,12 @@
+class Parcel { var n: Int }
+
+func update(_ item: Parcel) -> Int {
+    item.n += 1
+    return item.n
+}
+
+func main() {
+    let parcel = Parcel(n: 1)
+    par let result = update(move parcel)
+    precondition(result == 2)
+}

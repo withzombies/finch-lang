@@ -1,0 +1,9 @@
+struct Bird {
+    let id: Int
+    let tag: String = "β"
+}
+
+func main() {
+    let bird = Bird(id: 3)
+    precondition(bird.copy(tag: "λ").id == 3)
+}

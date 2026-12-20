@@ -24,6 +24,35 @@ survive optimization. A timeout catches hangs. Timing does not decide whether
 a program passes. Compilation has a 120-second limit per build. Each normal
 run and leak scan has 30 seconds. Each heavy run has 120 seconds.
 
+## Incomplete editor input
+
+The [edit suite](../scripts/test-compiler.py) starts with [small, valid
+programs](edits/). For each program it cuts the text at each token,
+deletes or replaces one token, and copies short snippets to a different
+position. Each edit goes through a fresh `finchc dump-clif` process
+with a timeout. An edit must either produce a diagnostic with a file,
+line and column, or reach native code generation in both normal and
+optimized modes. The runner never executes edited programs.
+
+```sh
+cargo build --release --locked -p finchc
+python3 -I scripts/test-compiler.py
+python3 -I scripts/test-compiler.py --case iterator --seed second --pastes 1000
+```
+
+The first run is the Linux x64 CI check. The second explores a different
+set of edits to one program. Set `--compiler target/debug/finchc` to
+exercise a debug build of the compiler. The runner prints the seed,
+counts distinct inputs once per run and preserves failing source files
+and logs under `target/compiler-edits/`. CI uploads those files as
+`compiler-edits`. Replay a failure with `finchc dump-clif FILE` and add
+`--release` for optimized lowering.
+
+Reduce a failure to a permanent case in
+[compiler diagnostics](../crates/finchc/tests/compiler_diagnostics.rs)
+or the closest feature suite. Cover the valid program next to the
+rejection so the fix cannot pass by rejecting both.
+
 ## Replay one case
 
 Use the file name without `.finch`, or `call_shapes` for the generated case.

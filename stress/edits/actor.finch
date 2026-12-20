@@ -1,0 +1,16 @@
+actor Counter {
+    var n: Int
+}
+
+impl Counter {
+    func step() -> Int {
+        self.n += 1
+        return self.n
+    }
+}
+
+func main() {
+    let value = Counter(n: 0)
+    par let result = value.step()
+    print(result)
+}

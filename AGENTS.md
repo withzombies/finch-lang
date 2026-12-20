@@ -228,6 +228,11 @@ mdbook build
 mdbook build guide
 ```
 
+For compiler changes run `python3 -I scripts/test-compiler.py` with the
+rebuilt release compiler. The [edit suite](stress/README.md#incomplete-editor-input)
+preserves failing inputs for replay. Keep a small regression test for
+every fix, including an accepted case when adding a diagnostic.
+
 Before landing, run the workspace gates. Record what passed, any failures
 and what remains unverified.
 
@@ -238,3 +243,8 @@ cargo test --workspace --locked
 cargo clippy --workspace --locked --all-targets -- -D warnings
 ./scripts/verify-unsafe.sh
 ```
+
+For a release candidate, review the [1.0 checks](docs/release-readiness.md)
+and follow [the packaging and tagging guide](docs/releasing.md). A stable
+tag push publishes all three tested toolchains with their checksums once
+every native and safety job passes. Rehearse locally without pushing a tag.

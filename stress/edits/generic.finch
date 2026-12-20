@@ -1,0 +1,8 @@
+struct Box<T> { let value: T }
+
+func id<T>(_ x: T) -> T { x }
+
+func main() {
+    let box = id(Box(value: 5))
+    print(box.value)
+}

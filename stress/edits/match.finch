@@ -1,0 +1,15 @@
+enum Answer {
+    case yes(Int)
+    case no
+}
+
+func score(_ answer: Answer) -> Int {
+    match answer {
+        case let .yes(n) => n
+        case .no => 0
+    }
+}
+
+func main() {
+    print(score(.yes(4)))
+}

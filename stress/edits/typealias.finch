@@ -1,0 +1,7 @@
+typealias Choice<T> = Result<Int, T>
+
+func answer() -> Choice<String> { .ok(42) }
+
+func main() {
+    precondition(answer().ok() == .some(42))
+}

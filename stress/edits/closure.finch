@@ -1,0 +1,7 @@
+func apply(_ x: Int, f: (Int) -> Int) -> Int { f(x) }
+
+func main() {
+    let x = 2
+    let total = apply(3) { y in x + y }
+    precondition(total == 5)
+}

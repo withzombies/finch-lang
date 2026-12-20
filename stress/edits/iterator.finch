@@ -1,0 +1,7 @@
+func main() {
+    var total = 0
+    for i in [1, 2].iter() {
+        for j in 0..<i { total += j }
+    }
+    precondition(total == 1)
+}
