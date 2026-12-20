@@ -1564,7 +1564,7 @@ impl CrateSourceCollector {
     ) -> Result<(), BindgenError> {
         let mut active_cfg = true;
 
-        while *idx < tokens.len() {
+        'items: while *idx < tokens.len() {
             if stop_at_rbrace.is_some() && is_punct(&tokens[*idx], '}') {
                 *idx += 1;
                 return Ok(());
@@ -1629,10 +1629,11 @@ impl CrateSourceCollector {
                         if matches!(tokens.get(*idx).map(|t| &t.kind), Some(TokKind::Literal(_))) {
                             *idx += 1;
                         }
-                        // Handle `extern "C" { ... }` blocks cleanly by skipping them.
+                        // A foreign block is a complete item. Restart at the
+                        // next item's attributes and visibility (or module end).
                         if *idx < tokens.len() && is_punct(&tokens[*idx], '{') {
                             skip_balanced(tokens, idx, '{', '}');
-                            break;
+                            continue 'items;
                         }
                     }
                     _ => break,
@@ -3079,6 +3080,30 @@ fn private_add(a: i64, b: i64) -> i64 {
     a + b
 }
 "#;
+
+    #[test]
+    fn foreign_blocks_do_not_consume_the_following_items_modifiers() {
+        let ctx = ExtractContext::new(SupportedTarget::MacOsArm64, []);
+        let source = r#"
+            unsafe extern "C" { fn strlen(s: *const i8) -> usize; }
+            pub fn byte_count(s: &str) -> usize { s.len() }
+
+            pub mod inner {
+                unsafe extern "C" { fn close(fd: i32) -> i32; }
+                pub async fn read() -> usize { 42 }
+                unsafe extern "C" { fn getpid() -> i32; }
+            }
+            pub extern "C" fn answer() -> i32 { 42 }
+        "#;
+        let inv = parse_rust_source("adapter", source, &ctx).expect("parse adapter");
+        for name in ["byte_count", "inner::read", "answer"] {
+            let function = &inv.functions[name];
+            assert!(function.is_pub, "{name} lost its visibility");
+            assert!(!function.is_unsafe, "{name} inherited unsafe");
+        }
+        assert!(inv.functions["inner::read"].is_async);
+        assert_eq!(inv.functions.len(), 3, "foreign declarations stay private");
+    }
 
     #[test]
     fn parses_reexports_methods_and_generics() {
