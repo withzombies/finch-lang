@@ -1,6 +1,7 @@
 // Each argument is one independent example. scripts/test-stdlib.py supplies
 // compact ASCII inputs and compares each output line with a reference result.
 import bignum
+import bytes
 import compress
 import datetime
 import encoding
@@ -79,6 +80,65 @@ func words(_ hex: String) -> String {
     precondition(endian.readU64(data, at: 2, order: .little).isNone)
     precondition(endian.readU64(data, at: Int.max, order: .big).isNone)
     return f"{a} {b} {c} {d}"
+}
+
+func packetField(_ value: bytes.PackValue) -> String {
+    match value {
+        case let .i8(n) => f"{n}"
+        case let .u8(n) => f"{n}"
+        case let .bool(b) => f"{b}"
+        case let .i16(n) => f"{n}"
+        case let .u16(n) => f"{n}"
+        case let .i32(n) => f"{n}"
+        case let .u32(n) => f"{n}"
+        case let .i64(n) => f"{n}"
+        case let .u64(n) => f"{n}"
+        case let .f64(n) => f"d{n.toBits()}"
+        case let .bytes(data) => "x" + encoding.encodeHex(data)
+    }
+}
+
+func packet(_ format: String, _ hex: String) -> String {
+    guard let wire = encoding.decodeHex(hex).ok(),
+    let size = bytes.calcSize(format).ok() else { return "format error" }
+    let decoded = bytes.unpack(format, wire)
+    if size != wire.count {
+        guard case let .err(.bufferSizeMismatch(expected, actual)) = decoded else {
+            return "expected a size error"
+        }
+        return f"size {expected} {actual}"
+    }
+    guard let values = decoded.ok(),
+    let encoded = bytes.pack(format, values).ok() else { return "packet error" }
+    var output = [f"{size}", "x" + encoding.encodeHex(encoded)]
+    for value in values {
+        output = output.appending(packetField(value))
+    }
+    return output.join(" ")
+}
+
+func varint(_ hex: String) -> String {
+    guard let wire = encoding.decodeHex(hex).ok() else { return "invalid hex" }
+    // Read at a nonzero offset so resetting to zero on error cannot pass.
+    let reader = bytes.ByteReader.fromBytes([UInt8(42)].appending(contentsOf: wire))
+    precondition(reader.skip(1).isOk)
+    let unsigned = reader.readUleb128()
+    let end = reader.position()
+    precondition(reader.seek(1).isOk)
+    let signed = reader.readZigZagVarint()
+    precondition(end == reader.position())
+    guard let raw = unsigned.ok(), let number = signed.ok() else {
+        precondition(end == 1 && unsigned.err() == signed.err())
+        if unsigned.err() == .some(.unexpectedEof(1, 0)) { return "eof" }
+        if unsigned.err() == .some(.invalidVarint) { return "overflow" }
+        return "unexpected error"
+    }
+    let first = bytes.ByteWriter.empty()
+    let second = bytes.ByteWriter.empty()
+    first.writeUleb128(raw)
+    second.writeZigZagVarint(number)
+    precondition(first.toBytes() == second.toBytes())
+    return f"{end - 1} {raw} {number} {encoding.encodeHex(first.toBytes())}"
 }
 
 func floating(_ decimal: String) -> String {
@@ -250,6 +310,8 @@ func main() {
         else if kind == "math" { print(integer(fields[1], fields[2])) }
         else if kind == "codes" { print(codes(fields[1].dropFirst(1))) }
         else if kind == "words" { print(words(fields[1])) }
+        else if kind == "packet" { print(packet(fields[1].dropFirst(1), fields[2].dropFirst(1))) }
+        else if kind == "varint" { print(varint(fields[1].dropFirst(1))) }
         else if kind == "float" { print(floating(fields[1])) }
         else if kind == "compare" { print(comparisons(fields[1])) }
         else if kind == "decimal" { print(decimalCalculation(fields)) }

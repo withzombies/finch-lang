@@ -111,6 +111,77 @@ def words(rng, samples):
         )
 
 
+def packets(rng, samples):
+    # Decode arbitrary wire bytes first. A pack/unpack round trip alone
+    # misses two implementations that agree on the wrong field offsets.
+    def field(value):
+        if isinstance(value, bytes):
+            return "x" + value.hex()
+        if isinstance(value, float):
+            return "d" + str(struct.unpack(">Q", struct.pack(">d", value))[0])
+        return fields(value)
+
+    def formats():
+        fixtures = ["", ">", "!0s0B", "=0I3x2?0s", "2s0s1s", "@BHi", "<2h 3H 2Q"]
+        for prefix in "<>!":
+            fixtures.extend((prefix + "bB?hHiIqQd", prefix + "xq5sI0x3d"))
+        for fmt in fixtures:
+            for fill in (b"\0", b"\xff"):
+                yield fmt, fill, True
+        for index in range(samples):
+            fmt = rng.choice(("", "@", "=", "<", ">", "!")) + "".join(
+                rng.choice(("", "0", "1", "2", "3", "12")) + rng.choice("bB?hHiIqQdxs")
+                for _ in range(rng.randint(1, 7))
+            )
+            yield fmt, None, index % 16 == 0
+
+    for fmt, fill, test_size in formats():
+        # Finch always packs fields consecutively. Even @ has no alignment
+        # padding, and all supported hosts use little endian.
+        spec = fmt if fmt.startswith(("<", ">", "!", "=")) else "<" + fmt.lstrip("@")
+        size = struct.calcsize(spec)
+        wire = rng.randbytes(size) if fill is None else fill * size
+        values = struct.unpack(spec, wire)
+        canonical = struct.pack(spec, *values)
+        prefix = f"packet,f{fmt},x"
+        yield prefix + wire.hex(), fields(size, "x" + canonical.hex(), *(field(v) for v in values))
+        if test_size:
+            for other in (wire + b"\0", wire[:-1]):
+                if len(other) != size:
+                    yield prefix + other.hex(), fields("size", size, len(other))
+
+
+def varints(rng, samples):
+    # Produce unsigned base-128 digits with division. The low bit alternates
+    # between the positive and negative sides of the signed number line.
+    def encode(value):
+        buf = bytearray()
+        while value >= 128:
+            value, digit = divmod(value, 128)
+            buf.append(digit + 128)
+        buf.append(value)
+        return bytes(buf)
+
+    def valid(value, width):
+        signed = value // 2 if value % 2 == 0 else -(value // 2) - 1
+        return fields(width, value, signed, encode(value).hex())
+
+    edges = {0, 1, 2**64 - 1}
+    for bit in range(7, 64, 7):
+        edges.update(range(2**bit - 2, 2**bit + 2))
+    for value in itertools.chain(sorted(edges), (rng.getrandbits(64) for _ in range(samples))):
+        wire = encode(value)
+        yield "varint,x" + wire.hex() + "42", valid(value, len(wire))
+
+    for width in range(10):
+        prefix = b"\x80" * width
+        yield "varint,x" + prefix.hex(), "eof"
+        yield "varint,x" + prefix.hex() + "00", valid(0, width + 1)
+    # At byte ten only bit 63 remains. An eleventh byte must not help.
+    for last in range(2, 256):
+        yield "varint,x" + "ff" * 9 + f"{last:02x}00", "overflow"
+
+
 def floats(rng, samples):
     literals = [
         "0", "-0", "+0.0", "1e-6000", "-1e-6000", "3e-324", "1.5e-45",
@@ -333,7 +404,7 @@ def matches(rng, samples):
 
 
 SUITES = (
-    dates, addresses, arithmetic, encodings, words, floats, comparisons, decimals, steps,
+    dates, addresses, arithmetic, encodings, words, packets, varints, floats, comparisons, decimals, steps,
     paths, arguments, records, lines, links, compressed, json_text, matches,
 )
 
