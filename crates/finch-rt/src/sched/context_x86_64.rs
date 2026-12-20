@@ -257,6 +257,12 @@ mod tests {
             control: u16,
         }
 
+        #[repr(C)]
+        struct Callback {
+            entry_sp: usize,
+            reply: i32,
+        }
+
         core::arch::global_asm!(
             r#"
             .text
@@ -264,7 +270,10 @@ mod tests {
             .globl finch_test_amd64_turn
             .type finch_test_amd64_turn, @function
         finch_test_amd64_turn:
+            endbr64
             mov [rdi + {entry_sp}], rsp
+            stmxcsr [rdi + {mxcsr}]
+            fnstcw [rdi + {control}]
             sub rsp, 24
             mov [rsp], rdi
             mov dword ptr [rsp + 8], 0x3f80
@@ -293,7 +302,20 @@ mod tests {
             call finch_context_switch
             ud2
             .size finch_test_amd64_turn, .-finch_test_amd64_turn
+
+            .globl finch_test_amd64_callback
+            .type finch_test_amd64_callback, @function
+        finch_test_amd64_callback:
+            endbr64
+            mov [rdi + {callback_sp}], rsp
+            mov eax, [rdi + {reply}]
+            mov [rsp - 128], eax
+            mov eax, [rsp - 128]
+            ret
+            .size finch_test_amd64_callback, .-finch_test_amd64_callback
             "#,
+            callback_sp = const offset_of!(Callback, entry_sp),
+            reply = const offset_of!(Callback, reply),
             entry_sp = const offset_of!(Frames, entry_sp),
             child = const offset_of!(Frames, child),
             restored = const offset_of!(Frames, restored),
@@ -301,10 +323,31 @@ mod tests {
             control = const offset_of!(Frames, control),
         );
 
-        // SAFETY: The test entry above accepts a pointer to Frames and
-        // switches back twice without crossing a Rust unwinding boundary.
+        // SAFETY: Both test entries match the SysV pointer ABI and never
+        // unwind. The raw stack gate matches the production declaration.
         unsafe extern "C" {
             fn finch_test_amd64_turn(arg: *mut c_void) -> !;
+            fn finch_test_amd64_callback(arg: *mut c_void) -> i32;
+            fn finch_call_on_stack(top: *mut u8, thunk: NativeThunkFn, arg: *mut c_void) -> i32;
+        }
+
+        fn floating_point_controls() -> (u32, u16) {
+            let mut mxcsr = 0u32;
+            let mut control = 0u16;
+            // SAFETY: Each instruction writes the matching local's exact
+            // width. Neither changes the floating-point environment.
+            unsafe {
+                core::arch::asm!(
+                    "stmxcsr [{mxcsr}]",
+                    "fnstcw [{control}]",
+                    mxcsr = in(reg) &raw mut mxcsr,
+                    control = in(reg) &raw mut control,
+                    options(nostack, preserves_flags),
+                );
+            }
+            // Ignore accrued SSE exception status bits. Only the controls
+            // are callee-saved under the SysV ABI.
+            (mxcsr & !0x3f, control)
         }
 
         #[test]
@@ -312,12 +355,15 @@ mod tests {
             let stack = GuardedStack::allocate_default().unwrap();
             let frames = UnsafeCell::new(Frames::default());
             let state = frames.get();
+            let caller_controls = floating_point_controls();
             // SAFETY: Only this thread runs either context. Both stacks,
             // contexts and the argument stay live across both handoffs.
             unsafe {
                 (*state).child =
                     CpuContext::init_for_task(&stack, finch_test_amd64_turn, state.cast());
                 context_switch(&raw mut (*state).caller, &raw const (*state).child);
+                assert_eq!(floating_point_controls(), caller_controls);
+                assert_eq!(((*state).mxcsr, (*state).control), (0x1f80, 0x037f));
                 assert_eq!((*state).entry_sp + 8, stack.initial_sp().addr());
                 // Trampoline return slot, 24 local bytes, switch return slot.
                 assert_eq!(
@@ -326,9 +372,31 @@ mod tests {
                 );
                 assert_eq!((*state).child.rsp & 15, 8);
                 context_switch(&raw mut (*state).caller, &raw const (*state).child);
+                assert_eq!(floating_point_controls(), caller_controls);
                 assert_eq!((*state).restored, [101, 102, 103, 104, 105, 106]);
                 assert_eq!((*state).mxcsr, 0x3f80);
                 assert_eq!((*state).control, 0x077f);
+            }
+        }
+
+        #[test]
+        fn native_gate_aligns_every_incoming_stack_and_returns_the_signed_reply() {
+            let stack = GuardedStack::allocate_native_call_stack().unwrap();
+            for offset in 0..STACK_ALIGNMENT_BYTES {
+                let top = stack.initial_sp().wrapping_sub(offset);
+                let mut arg = Callback {
+                    entry_sp: 0,
+                    reply: i32::MIN + offset as i32,
+                };
+                // SAFETY: Each top is inside the same unused guarded stack,
+                // with room for alignment, the return slot and red zone. The
+                // callback uses the live argument only during this call.
+                let result = unsafe {
+                    finch_call_on_stack(top, finch_test_amd64_callback, (&raw mut arg).cast())
+                };
+                assert_eq!(arg.entry_sp + 8, top.addr() & !(STACK_ALIGNMENT_BYTES - 1));
+                assert!(stack.contains_sp(arg.entry_sp - 128));
+                assert_eq!(result, arg.reply);
             }
         }
 
