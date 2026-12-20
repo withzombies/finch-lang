@@ -74,6 +74,12 @@ impl UdpSocket {
         return .ok(Datagram(bytes: bytes, source: udpAddress(endpoint)?))
     }
 
+    /// Use a bound or connected socket until `body` finishes. Close all
+    /// aliases on success, error or cancellation.
+    pub func use<T>(_ body: (UdpSocket) -> T) -> T {
+        scoped { body(self) } onExit: { self.close() }
+    }
+
     /// Close all aliases, waking pending receivers. Repeated closes are safe.
     pub func close() {
         rt_finch_udp_close(self)
@@ -86,11 +92,7 @@ pub func withUdpSocket<T>(
     body: (UdpSocket) -> Result<T, IOError>
 ) -> Result<T, IOError> {
     let socket = UdpSocket.bind(local)?
-    return scoped {
-        body(socket)
-    } onExit: {
-        socket.close()
-    }
+    return socket.use(body)
 }
 
 func udpAddress(_ text: String) -> Result<SocketAddress, IOError> {

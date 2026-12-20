@@ -1,6 +1,6 @@
 /// Loopback TCP ping-pong sharing one `Socket` across concurrent reader
-/// and writer green threads, plus `scoped` cleanup and `File` / independent `file.reader()`
-/// positional reads (`guide/src/files-and-networking.md`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`).
+/// and writer green threads. Then compare a shared file offset with two
+/// independent readers. See `guide/src/files-and-networking.md`.
 
 import io
 
@@ -14,20 +14,14 @@ func ping(_ socket: Socket) -> Result<Int, IOError> {
 }
 
 func handleServerSocket(_ server: Socket) -> Result<String, IOError> {
-    var received = ""
-    let res: Result<Void, IOError> = scoped {
-        let pingLine = server.readLine()?
-        // ASCII 42 is '*'.
-        server.writeAll("*")?
-        let msg = server.readLine()?
-        received = msg.trimmed()
-        server.writeAll("pong:\(pingLine.trimmed())\n")?
-        return .ok(())
-    } onExit: {
-        server.close()
+    // Close the accepted socket as soon as the reply goes out.
+    return server.use { peer in
+        let pingLine = peer.readLine()?
+        peer.writeAll("*")?  // ASCII 42
+        let msg = peer.readLine()?
+        peer.writeAll("pong:\(pingLine.trimmed())\n")?
+        return .ok(msg.trimmed())
     }
-    res?
-    return .ok(received)
 }
 
 func runServerSession(_ listener: Listener) -> Result<String, IOError> {
@@ -40,25 +34,16 @@ func runServerSession(_ listener: Listener) -> Result<String, IOError> {
 }
 
 func runClientSession(_ port: Int) -> Result<(Int, String), IOError> {
-    let client = io.Socket.connect("127.0.0.1:\(port)")?
-    var replyByte = 0
-    var pongLine = ""
-    let res: Result<Void, IOError> = scoped {
-        replyByte = ping(client)?
+    io.withConnection("127.0.0.1:\(port)") { client in
+        let replyByte = ping(client)?
         client.writeAll("hello finch\n")?
         let pong = client.readLine()?
-        pongLine = pong.trimmed()
-        return .ok(())
-    } onExit: {
-        client.close()
+        return .ok((replyByte, pong.trimmed()))
     }
-    res?
-    return .ok((replyByte, pongLine))
 }
 
 func runTcpPingPong() -> Result<Void, IOError> {
-    let listener = io.Listener.bind("127.0.0.1:0")?
-    let res: Result<Void, IOError> = scoped {
+    io.withListener("127.0.0.1:0") { listener in
         let port = listener.localPort()
         print("port_ok=\(port > 0)")
 
@@ -70,48 +55,42 @@ func runTcpPingPong() -> Result<Void, IOError> {
         print("client_read=\(pongLine)")
         print("server_read=\(serverRead)")
         return .ok(())
-    } onExit: {
-        listener.close()
     }
-    return res
 }
 
 func openSampleFile() -> Result<File, IOError> {
-    if let local = io.File.open("finch_io_demo.tmp").ok() {
+    if let local = io.File.openReadOnly("finch_io_demo.tmp").ok() {
         return .ok(local)
     }
-    return io.File.open("/etc/hosts")
+    return io.File.openReadOnly("/etc/hosts")
 }
 
 func runFilePositionalDemo() -> Result<Void, IOError> {
     let file = openSampleFile()?
-    let res: Result<Void, IOError> = scoped {
-        // Independent positional readers (`guide/src/files-and-networking.md#independent-positional-readers`).
-        let a = file.reader()?
-        let alias = a
-        let b = file.reader()?
+    // No handle escapes this function. Finch releases the file and both
+    // readers on return, including an early return from `?`.
+    // Independent positional readers (`guide/src/files-and-networking.md#independent-positional-readers`).
+    let a = file.reader()?
+    let alias = a
+    let b = file.reader()?
 
-        let firstA = a.readLine()?
-        let secondAlias = alias.readLine()?
-        let firstB = b.readLine()?
-        let bBytes = b.readBytes(maxBytes: 4)?
+    let firstA = a.readLine()?
+    let secondAlias = alias.readLine()?
+    let firstB = b.readLine()?
+    let bBytes = b.readBytes(maxBytes: 4)?
 
-        // Shared stream-offset aliases on `File`.
-        let fileAlias = file
-        let shared1 = fileAlias.readLine()?
-        let shared2 = file.readLine()?
+    // Shared stream-offset aliases on `File`.
+    let fileAlias = file
+    let shared1 = fileAlias.readLine()?
+    let shared2 = file.readLine()?
 
-        let independentOk = firstA == firstB && !firstA.isEmpty
-        let sharedOk = shared1 == firstA && shared2 == secondAlias
-        let bytesOk = !bBytes.isEmpty
-        print("reader_independent=\(independentOk)")
-        print("file_shared_alias=\(sharedOk)")
-        print("reader_bytes_ok=\(bytesOk)")
-        return .ok(())
-    } onExit: {
-        file.close()
-    }
-    return res
+    let independentOk = firstA == firstB && !firstA.isEmpty
+    let sharedOk = shared1 == firstA && shared2 == secondAlias
+    let bytesOk = !bBytes.isEmpty
+    print("reader_independent=\(independentOk)")
+    print("file_shared_alias=\(sharedOk)")
+    print("reader_bytes_ok=\(bytesOk)")
+    return .ok(())
 }
 
 // Keep the operation and its cause in the error shown by the shell.

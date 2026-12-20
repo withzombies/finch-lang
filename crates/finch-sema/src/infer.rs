@@ -6856,7 +6856,13 @@ impl<'a> FnChecker<'a> {
         span: Span,
     ) -> HirExpr {
         let sig = self.ctx.funcs[&fdef].clone();
-        if hrec.is_none() && sig.module_id != self.module_id {
+        // An inherent extension may come from an import even when the
+        // receiver itself is always available (for example Socket.use).
+        let receiver_module = hrec
+            .as_ref()
+            .and_then(|r| r.ty.nominal_def())
+            .and_then(|def| self.ctx.def_module(def));
+        if sig.module_id != self.module_id && receiver_module != Some(sig.module_id) {
             self.ctx.note_import(self.module_id, sig.module_id, span);
         }
         let mut subst: HashMap<TypeParamId, Ty> = HashMap::new();

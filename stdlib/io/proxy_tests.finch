@@ -191,8 +191,8 @@ func transportChainedSocks5OverHttpConnectOverMemory() {
 
 @Test
 func transportLiveSocks5ProxyTunnelsToUpstreamEcho() {
-    let res: Result<(String, String), IOError> = tpWithListener("127.0.0.1:0", body: { upstream in
-        tpWithListener("127.0.0.1:0", body: { proxy in
+    let res: Result<(String, String), IOError> = withListener("127.0.0.1:0", body: { upstream in
+        withListener("127.0.0.1:0", body: { proxy in
             let upstreamAddr = "127.0.0.1:\(upstream.localPort())"
             let proxyAddr = "127.0.0.1:\(proxy.localPort())"
             let seen = Mutex("")
@@ -251,8 +251,8 @@ func transportLiveSocks5ProxyTunnelsToUpstreamEcho() {
 
 @Test
 func transportLiveHttpConnectProxyTunnelsToUpstreamEcho() {
-    let res: Result<(String, String?), IOError> = tpWithListener("127.0.0.1:0", body: { upstream in
-        tpWithListener("127.0.0.1:0", body: { proxy in
+    let res: Result<(String, String?), IOError> = withListener("127.0.0.1:0", body: { upstream in
+        withListener("127.0.0.1:0", body: { proxy in
             let upstreamAddr = "127.0.0.1:\(upstream.localPort())"
             let proxyAddr = "127.0.0.1:\(proxy.localPort())"
             let noAuth: String? = nil

@@ -95,11 +95,9 @@ impl Question {
     func viaDatagram(_ server: SocketAddress) -> Result<DnsAnswer, ResolveError> {
         if server.port() == 0 || server.port() == 853 { return .err(.invalidHost(server.description())) }
         let socket = io.UdpSocket.connect(address: server).mapError(transportError)?
-        let packet: Result<Datagram, IOError> = scoped {
-            socket.send(self.bytes)?
-            return socket.receive()
-        } onExit: {
-            socket.close()
+        let packet: Result<Datagram, IOError> = socket.use { peer in
+            peer.send(self.bytes)?
+            return peer.receive()
         }
         let received = packet.mapError(transportError)?
         let reply = self.parse(received.bytes)?
@@ -112,25 +110,19 @@ impl Question {
     func viaTcp(_ server: SocketAddress) -> Result<DnsAnswer, ResolveError> {
         if server.port() == 0 || server.port() == 853 { return .err(.invalidHost(server.description())) }
         let socket = io.Socket.connect(address: server).mapError(transportError)?
-        return scoped {
-            self.framed(io.SocketTransport.wrap(socket))
-        } onExit: {
-            socket.close()
-        }
+        return self.framed(io.SocketTransport.wrap(socket))
     }
 
     func viaTls(
         _ server: SocketAddress, _ host: String, _ config: tls.TlsClientConfig
     ) -> Result<DnsAnswer, ResolveError> {
         let socket = io.Socket.connect(address: server).mapError(transportError)?
-        return scoped {
-            let secure = tls.TlsStream.upgradeClient(socket, serverName: host, config: config)
+        return socket.use { connection in
+            let secure = tls.TlsStream.upgradeClient(connection, serverName: host, config: config)
                 .mapError { error in ResolveError.tlsTransport(error) }?
             let result = self.framed(secure)
             secure.close()
             return result
-        } onExit: {
-            socket.close()
         }
     }
 

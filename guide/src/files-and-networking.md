@@ -101,6 +101,37 @@ the end of the block, `withFile` calls `close()`. Every alias and
 reader then returns `.err(.closed)` on its next read, even if it still
 has buffered bytes. Calling `close()` again is harmless.
 
+If you **already have a file** and own the decision to close it, call
+`file.use`. The return value is whatever the block returns. For example,
+this function closes the file even if reading the heading fails.
+
+```finch
+import io
+# import fs
+# import path
+# import tempfile
+
+func readHeadingAndClose(_ file: File) -> Result<String, IOError> {
+    file.use { input in input.readLine() }
+}
+# func main() -> Result<Void, fs.FsError> {
+#     return tempfile.withTempDir { dir in
+#         let sample = path.join(dir.path(), "sample.txt")
+#         fs.writeString(sample, "robin\nfinch\n")?
+#         guard case let .ok(file) = io.File.openReadOnly(sample) else {
+#             precondition(false)
+#             return .ok(())
+#         }
+#         precondition(readHeadingAndClose(file) == .ok("robin"))
+#         precondition(file.readLine() == .err(.closed))
+#         return .ok(())
+#     }
+# }
+```
+
+A helper that only borrows the file should just call `file.readLine()`.
+Closing a borrowed file would also close it for the caller.
+
 ### Independent positional readers
 
 A call to `file.reader()` creates a new position starting at byte zero.
@@ -171,8 +202,8 @@ func openReader(_ path: String) -> Result<Reader, IOError> {
 ```finch,no_run
 import io
 
-func handleConnection(_ socket: Socket, handled: Atomic<Int>) {
-    let _ = scoped {
+func handleConnection(_ connection: Socket, handled: Atomic<Int>) {
+    connection.use { socket in
         while true {
             guard case let .ok(text) = socket.readLine() else {
                 break
@@ -184,10 +215,8 @@ func handleConnection(_ socket: Socket, handled: Atomic<Int>) {
             }
             let _ = socket.writeAll("ECHO: \(line)\n")
         }
-        _ = handled.add(1)
-    } onExit: {
-        socket.close()
     }
+    _ = handled.add(1)
 }
 
 func serveEcho(maxClients: Int) -> Result<Int, IOError> {
@@ -216,7 +245,7 @@ func serveEcho(maxClients: Int) -> Result<Int, IOError> {
 The listener owns the accept loop. Each handler owns an accepted socket.
 
 - Every accepted client runs on its own green thread without blocking other clients.
-- Each connection's `scoped ... onExit: { socket.close() }` guarantees no socket descriptor leaks on EOF, errors, or cancellation.
+- `connection.use` closes the accepted socket when the handler finishes or is cancelled. A saved alias cannot keep it open.
 - `withScope` drains all active client handlers before `io.withListener` closes the listener.
 
 ### Bounded connection concurrency
@@ -224,13 +253,11 @@ The listener owns the accept loop. Each handler owns an accepted socket.
 For long-running servers where you want an upper bound on simultaneous connections without writing a manual accept loop, stream accepted sockets directly with `listener.connections().parEach(limit:)`:
 
 ```finch
+import io
+
 func serveBounded(_ listener: Listener) {
     listener.connections().parEach(limit: 128) { socket in
-        let _ = scoped {
-            let _ = socket.writeAll("ok\n")
-        } onExit: {
-            socket.close()
-        }
+        let _ = socket.use { peer in peer.writeAll("ok\n") }
     }
 }
 ```
@@ -270,6 +297,7 @@ Common `Socket` methods:
 | `socket.readLine()` | Returns the next line without LF or CRLF, then `.err(.closed)` at EOF |
 | `socket.readByte()` | Reads a single byte as an `Int` |
 | `socket.read(maxBytes: Int)` | Reads up to `maxBytes` bytes |
+| `socket.use { peer in … }` | Run the block and close the connection, even if the block returns early. |
 | `socket.close()` | Idempotent, non-blocking close (safe inside `onExit:`) |
 
 For the full `io` API—including `IOError`, `File`, `Reader`, `HostPort`, POSIX path helpers, and scoped resource helpers (`withFile`, `withListener`, `withConnection`)—see [Non-Blocking I/O & Paths (`io`)](stdlib/io.md).
@@ -293,15 +321,11 @@ func echo() -> Result<[UInt8], IOError> {
     io.withUdpSocket("127.0.0.1:0") { server in
         let address = server.localAddress()?
         let client = io.UdpSocket.connect(address: address)?
-        return scoped {
-            client.send("ping".utf8.toArray())?
-            let packet = server.receive(maxBytes: 4)?
-            server.send(packet.bytes, to: packet.source)?
-            let reply = client.receive(maxBytes: 4)?
-            return .ok(reply.bytes)
-        } onExit: {
-            client.close()
-        }
+        client.send("ping".utf8.toArray())?
+        let packet = server.receive(maxBytes: 4)?
+        server.send(packet.bytes, to: packet.source)?
+        let reply = client.receive(maxBytes: 4)?
+        return .ok(reply.bytes)
     }
 }
 

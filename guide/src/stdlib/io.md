@@ -58,6 +58,7 @@ Choose the API by how long the file should stay open.
 | The whole file in one value | [`fs.readString` or `fs.readBytes`](fs-and-process.md) | The library manages the handle. |
 | One read-only cursor for a block | `io.withReader(path) { input in … }` | When the block finishes, including on error or cancellation. |
 | A file and possibly several cursors for a block | `io.withFile(path) { file in … }` | When the block finishes, even if a reader escapes. |
+| An open file you own and want to close now | `file.use { input in … }` | At block exit, including on error or cancellation. |
 | A file or reader to keep or return | `io.File.openReadOnly(path)?` or `io.File.open(path)?` | At the last release of the file and all its readers, or earlier if you call `file.close()`. |
 
 `File` and `Reader` are task-local. An alias shares its original cursor.
@@ -76,6 +77,7 @@ one with buffered data. See [when a file closes](../files-and-networking.md#when
 | `writeAll` | `func writeAll(_ text: String) -> Result<Void, IOError>` | No (parks) | Writes all UTF-8 bytes of `text`. |
 | `writeBytes` | `func writeBytes(_ bytes: [UInt8]) -> Result<Void, IOError>` | No (parks) | Writes the entire byte array at the shared file position. |
 | `reader` | `func reader() -> Result<Reader, IOError>` | No (parks) | Creates an independent positional `Reader` starting at offset `0`. |
+| `use` | `func use<T>(_ body: (File) -> T) -> T` | No | Closes the file and all readers when the block ends. |
 | `close` | `func close() -> Void` | **Yes** | Closes the underlying file descriptor immediately (idempotent). |
 
 ### `io.Reader`
@@ -219,6 +221,7 @@ each child open its own file.
 | `accept` | `func accept() -> Result<Socket, IOError>` | No (parks) | Suspends until an incoming connection arrives and returns its `Socket`. |
 | `localPort` | `func localPort() -> Int` | **Yes** | Returns the bound local TCP port (useful after binding port `0`). |
 | `connections` | `func connections() -> Stream<Socket>` | Yes | Returns a lazy `Stream<Socket>` of accepted connections (composable with `.parEach(limit:)`). |
+| `use` | `func use<T>(_ body: (Listener) -> T) -> T` | No | Stops accepting new connections after the block. Existing clients stay connected. |
 | `close` | `func close() -> Void` | **Yes** | Closes the listening socket (idempotent). |
 
 ### `io.Socket`
@@ -235,6 +238,7 @@ each child open its own file.
 | `readLine` | `func readLine() -> Result<String, IOError>` | No (parks) | Reads UTF-8 text without the LF or CRLF terminator. Returns a final unterminated line if present, then `.err(.closed)`. |
 | `writeAll` | `func writeAll(_ text: String) -> Result<Void, IOError>` | No (parks) | Writes all UTF-8 bytes of `text`, suspending as needed on socket backpressure. |
 | `writeBytes` | `func writeBytes(_ bytes: [UInt8]) -> Result<Void, IOError>` | No (parks) | Writes the entire byte array, waiting for the socket to accept more bytes as needed. |
+| `use` | `func use<T>(_ body: (Socket) -> T) -> T` | No | Closes the connection for every alias at block exit. |
 | `close` | `func close() -> Void` | **Yes** | Closes the socket descriptor immediately (idempotent). |
 
 See [IP addresses and DNS](ip-and-dns.md) for endpoint validation, address
@@ -353,13 +357,36 @@ func main() {
 A read and a write can proceed at the same time. Two readers take
 turns, each receiving its own packet. Cancelling a waiting reader lets
 another reader proceed. `withUdpSocket` closes the socket when its
-block exits, including on error or cancellation. See the
+block exits, including on error or cancellation. If you already have a
+bound or connected socket, `socket.use { peer in … }` does the same. See the
 [UDP echo example](../files-and-networking.md#sending-a-udp-datagram)
 for a client and a server.
 
 ## Scoped Resource Helpers
 
-The `io` module provides reusable `scoped`-backed resource helpers so callers never forget `.close()`:
+When you have a path or an address, a single call can open, use and
+close the resource. If you already have the handle, call `use` on a
+`File`, `Listener`, `Socket` or `UdpSocket`. It returns the block's value,
+including a `Result` with your own error type, and closes the handle on
+return, error or cancellation.
+
+```finch
+import io
+
+func main() -> Result<Void, IOError> {
+    let server = io.Listener.bind("127.0.0.1:0")?
+    let port = server.use { listener in listener.localPort() }
+    precondition(port > 0)
+    guard case .err(.closed) = server.accept() else {
+        return .err(.other("listener still open"))
+    }
+    return .ok(())
+}
+```
+
+Use this form only when you're done with **all aliases**. A function
+that borrows a socket to write one message can simply call `writeAll`
+and let the owner decide when to close the connection.
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |

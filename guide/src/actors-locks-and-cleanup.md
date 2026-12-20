@@ -4,17 +4,41 @@ Real concurrent applications need four reliable building blocks: guaranteed prom
 
 ## Scoped cleanup with `scoped` / `onExit:`
 
-Do not rely on object deallocation timing when a resource must be closed or released promptly (such as closing a socket, unlocking a resource, or recording a completion metric). Use `scoped` from the prelude:
+For a local file, the last file or reader reference releases the
+descriptor. When you need a particular end point, first look for a
+library method. A mutex has `withLock`, a semaphore has `withPermit`,
+and [I/O handles](stdlib/io.md#scoped-resource-helpers) have `use`.
 
 ```finch
-func handleClient(_ socket: Socket) -> Result<String, IOError> {
-    return scoped {
+import io
+
+func handleClient(_ connection: Socket) -> Result<String, IOError> {
+    connection.use { socket in
         let line = socket.readLine()?
         socket.writeAll("ok\n")?
         return .ok(line.trimmed())
-    } onExit: {
-        socket.close()
     }
+}
+```
+
+Reach for `scoped` when you define your own cleanup rule. Suppose a
+server counts all attempts, including cancelled requests. Put the
+counter update in one helper so each handler can focus on its reply.
+
+```finch
+func countAttempt<T>(_ finished: Atomic<Int>, _ body: () -> T) -> T {
+    scoped {
+        body()
+    } onExit: {
+        _ = finished.add(1)
+    }
+}
+
+func main() {
+    let finished = Atomic(0)
+    let response: Result<Int, String> = countAttempt(finished) { .err("offline") }
+    precondition(response == .err("offline"))
+    precondition(finished.read() == 1)
 }
 ```
 

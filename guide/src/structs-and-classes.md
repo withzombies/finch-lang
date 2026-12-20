@@ -339,7 +339,12 @@ Keep three safety rules in mind when implementing `Drop`:
 
 1. **Acyclic classes only.** The compiler only allows `impl Drop` for classes proven not to reach strong reference cycles, ensuring `drop()` runs deterministically on final strong release (after weak references are zeroed and before fields are torn down).
 2. **Non-blocking, infallible cleanup.** `drop()` obeys the same static checks as `scoped`'s `onExit` block: it must perform bounded, infallible work without suspending, blocking, or spawning tasks, and it cannot resurrect `self`.
-3. **Prefer `scoped` for prompt release.** Use `Drop` as a last-resort safety net for object lifetime. When you need deterministic, prompt cleanup (like closing a socket or releasing a lock at a specific point), use [`scoped { ... } onExit: { ... }`](actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit).
+3. **Choose who owns cleanup.** A file closes when the last file or
+   reader reference goes away. Use [`file.use`](files-and-networking.md#when-does-the-file-close)
+   or `io.withFile` to close it at a specific point. Prefer `withLock` and
+   `withPermit` for synchronization. When designing a resource with its
+   own cleanup rule, implement that rule once in a method using
+   [`scoped`](actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit).
 
 ### Cleanup for a particular type argument
 

@@ -271,37 +271,22 @@ func transportSplitHostPortAndIpv4() {
     #expect(splitHostPort("h:70000").isErr)
 }
 
-func tpWithListener<T>(_ address: String, body: (io.Listener) -> Result<T, IOError>) -> Result<T, IOError> {
-    let listener = io.Listener.bind(address)?
-    return scoped {
-        body(listener)
-    } onExit: {
-        listener.close()
-    }
-}
-
 @Test
 func transportSocketTransportComposesReadLineAndReadExact() {
-    let res: Result<(String, [UInt8], String), IOError> = tpWithListener("127.0.0.1:0", body: { listener in
+    let res: Result<(String, [UInt8], String), IOError> = withListener("127.0.0.1:0", body: { listener in
         let (server, client) = tpLoopbackPair(listener)?
-        let out: Result<(String, [UInt8], String), IOError> = scoped {
-            client.writeAll(tpBytes("HEAD\r\n0123456789tail line\n"))?
-            let head = server.readLine()?
-            let fixed = server.readExact(10)?
-            let tail = server.readLine()?
-            return .ok((head, fixed, tail))
-        } onExit: {
-            client.close()
-            server.close()
-        }
-        return out
+        client.writeAll(tpBytes("HEAD\r\n0123456789tail line\n"))?
+        let head = server.readLine()?
+        let fixed = server.readExact(10)?
+        let tail = server.readLine()?
+        return .ok((head, fixed, tail))
     })
     #expect(res == .ok(("HEAD", tpBytes("0123456789"), "tail line")))
 }
 
 @Test
 func transportTcpConnectorBinaryEchoAcrossTasks() {
-    let res: Result<[UInt8], IOError> = tpWithListener("127.0.0.1:0", body: { listener in
+    let res: Result<[UInt8], IOError> = withListener("127.0.0.1:0", body: { listener in
         let addr = "127.0.0.1:\(listener.localPort())"
         var payload: [UInt8] = []
         var v = 0

@@ -106,6 +106,48 @@ func scopedFilesCloseAliasesOnErrorAndCancellation() {
 }
 
 @Test
+func fileUseReturnsPlainValuesAndCustomErrorsButClosesAllAliases() {
+    guard case let .ok(file) = File.openReadOnly("stdlib/finch.toml") else {
+        #expect(false)
+        return
+    }
+    let alias = file
+    let value = file.use { handle in handle.readLine() == .ok("[package]") }
+    #expect(value)
+    #expect(alias.readAll() == .err(.closed))
+
+    guard case let .ok(other) = File.openReadOnly("stdlib/finch.toml") else {
+        #expect(false)
+        return
+    }
+    let failed: Result<Int, String> = other.use { handle in
+        let _ = handle.readLine().mapError { e in errorMessage(e) }?
+        return .err("bad heading")
+    }
+    #expect(failed == .err("bad heading"))
+    #expect(other.readLine() == .err(.closed))
+}
+
+@Test
+func listenerUseKeepsAcceptedSocketsLiveUntilTheirOwnBlockEnds() {
+    let response = tasks.withTimeout(milliseconds: 3000) { () -> Result<String, IOError> in
+        let bound = Listener.bind("127.0.0.1:0")?
+        let pair: Result<(Socket, Socket), IOError> = bound.use { listener in
+            let address = "127.0.0.1:\(listener.localPort())"
+            let client = Socket.connect(address)?
+            return .ok((client, listener.accept()?))
+        }
+        let (client, server) = pair?
+        guard case .err(.closed) = bound.accept() else { return .err(.other("still listening")) }
+        let write = server.use { peer in peer.writeAll("done\n") }
+        write?
+        precondition(server.peerAddress() == .err(.closed))
+        return client.readLine()
+    }
+    #expect(response == .ok("done"))
+}
+
+@Test
 func ioFileIndependentPositionalReaders() {
     let res: Result<(String, String, Int), IOError> = withFile("stdlib/finch.toml", body: { file in
         let r1 = file.reader()?
@@ -150,15 +192,10 @@ func ioLoopbackAcceptConnectReadLineAndWriteAll() {
             return .ok((accepted, connected))
         }
         let (server, client) = pair?
-        return scoped {
-            client.writeAll("hello-finch\n")?
-            let received = server.readLine()?
-            server.writeAll("ack:\(received)\n")?
-            return client.readLine()
-        } onExit: {
-            client.close()
-            server.close()
-        }
+        client.writeAll("hello-finch\n")?
+        let received = server.readLine()?
+        server.writeAll("ack:\(received)\n")?
+        return client.readLine()
     })
     match exchange {
         case let .ok(reply) => #expect(reply == "ack:hello-finch")
@@ -174,15 +211,13 @@ func ioLoopbackSendAndReceiveLineWithConnectionWrapper() {
             scope.spawn {
                 match listener.accept() {
                     case let .ok(server) => {
-                        scoped {
-                            match server.readLine() {
+                        server.use { peer in
+                            match peer.readLine() {
                                 case let .ok(req) => {
-                                    let _ = server.writeAll("echo:\(req)\n")
+                                    let _ = peer.writeAll("echo:\(req)\n")
                                 }
                                 case .err(_) => {}
                             }
-                        } onExit: {
-                            server.close()
                         }
                     }
                     case .err(_) => {}
@@ -210,21 +245,16 @@ func ioLoopbackReadByteAndBoundedReadChunk() {
             return .ok((accepted, connected))
         }
         let (server, client) = pair?
-        return scoped {
-            client.writeAll("A12345")?
-            let firstByte = server.readByte()?
-            let rest = server.read(maxBytes: 5)?
-            return .ok((firstByte, rest.count))
-        } onExit: {
-            client.close()
-            server.close()
-        }
+        client.writeAll("A12345")?
+        let firstByte = server.readByte()?
+        let rest = server.read(maxBytes: 5)?
+        return .ok((firstByte, rest.count))
     })
     match outcome {
         case let .ok(pair) => {
-            // 'A' is ASCII 65
-            #expect(pair.0 == 65)
-            #expect(pair.1 >= 1 && pair.1 <= 5)
+            let (first, count) = pair
+            #expect(first == 65) // ASCII A
+            #expect(count >= 1 && count <= 5)
         }
         case .err(_) => #expect(false)
     }
@@ -240,19 +270,14 @@ func ioLoopbackFullDuplexParLetOverSharedSocket() {
             return .ok((accepted, connected))
         }
         let (server, client) = pair?
-        return scoped {
-            let clientReader = client
-            par let gotByte = clientReader.readByte()?
-            client.writeAll("duplex\n")?
+        let clientReader = client
+        par let gotByte = clientReader.readByte()?
+        client.writeAll("duplex\n")?
 
-            let gotLine = server.readLine()?
-            #expect(gotLine == "duplex")
-            server.writeAll("*")?
-            return .ok(gotByte)
-        } onExit: {
-            client.close()
-            server.close()
-        }
+        let gotLine = server.readLine()?
+        #expect(gotLine == "duplex")
+        server.writeAll("*")?
+        return .ok(gotByte)
     })
     match replyByteRes {
         case let .ok(b) => #expect(b == 42)
@@ -275,16 +300,14 @@ func ioLoopbackMultiClientConcurrentExchange() {
                         match listener.accept() {
                             case let .ok(sock) => {
                                 connScope.spawn {
-                                    scoped {
-                                        match sock.readLine() {
+                                    sock.use { peer in
+                                        match peer.readLine() {
                                             case let .ok(msg) => {
-                                                let _ = sock.writeAll("ok:\(msg)\n")
+                                                let _ = peer.writeAll("ok:\(msg)\n")
                                                 _ = served.add(1)
                                             }
                                             case .err(_) => {}
                                         }
-                                    } onExit: {
-                                        sock.close()
                                     }
                                 }
                             }

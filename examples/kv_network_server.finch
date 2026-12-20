@@ -152,45 +152,28 @@ impl KvActor {
     }
 }
 
-func handleConnection(_ socket: Socket, actor: KvActor, handledConns: Atomic<Int>) -> Result<Void, IOError> {
-    let res: Result<Void, IOError> = scoped {
-        var keepGoing = true
-        while keepGoing {
-            var line = ""
+func handleConnection(_ connection: Socket, actor: KvActor) -> Result<Void, IOError> {
+    connection.use { socket in
+        while true {
+            let line: String
             match socket.readLine() {
-                case let .ok(text) => {
-                    line = text
-                }
-                case .err(.closed) => {
-                    keepGoing = false
-                }
-                case let .err(e) => {
-                    return .err(e)
-                }
+                case let .ok(text) => { line = text }
+                case .err(.closed) => { return .ok(()) }
+                case let .err(e) => { return .err(e) }
             }
-            if !keepGoing {
-                break
-            }
-            let outcome = actor.execute(line)
-            match outcome {
+            match actor.execute(line) {
                 case let .ok((reply, shouldQuit)) => {
                     socket.writeAll("\(reply)\n")?
-                    if shouldQuit {
-                        keepGoing = false
-                    }
+                    if shouldQuit { break }
                 }
                 case .err(_) => {
                     socket.writeAll("ERR service\n")?
-                    keepGoing = false
+                    break
                 }
             }
         }
         return .ok(())
-    } onExit: {
-        socket.close()
-        _ = handledConns.add(1)
     }
-    return res
 }
 
 func runServerAcceptor(
@@ -199,13 +182,12 @@ func runServerAcceptor(
     actor: KvActor,
     connErrors: Atomic<Int>
 ) -> Result<Int, IOError> {
-    let handledConns = Atomic(0)
+    var accepted = 0
     withScope { connScope in
-        var accepted = 0
         for clientSocket in listener.connections() {
             accepted += 1
             connScope.spawn {
-                match handleConnection(clientSocket, actor: actor, handledConns: handledConns) {
+                match handleConnection(clientSocket, actor: actor) {
                     case .ok(_) => {}
                     case .err(_) => { _ = connErrors.add(1) }
                 }
@@ -215,7 +197,8 @@ func runServerAcceptor(
             }
         }
     }
-    return .ok(handledConns.read())
+    // The scope has waited for every accepted connection to finish.
+    return .ok(accepted)
 }
 
 func sendAndExpect(_ socket: Socket, command: String, expected: String) -> Result<Void, IOError> {
@@ -226,8 +209,7 @@ func sendAndExpect(_ socket: Socket, command: String, expected: String) -> Resul
 }
 
 func runWorkerClient(port: Int, clientId: Int) -> Result<Void, IOError> {
-    let socket = io.Socket.connect("127.0.0.1:\(port)")?
-    let res: Result<Void, IOError> = scoped {
+    io.withConnection("127.0.0.1:\(port)") { socket in
         if clientId % 3 == 0 {
             tasks.yieldNow()
         }
@@ -240,10 +222,7 @@ func runWorkerClient(port: Int, clientId: Int) -> Result<Void, IOError> {
         sendAndExpect(socket, command: "GET tmp-\(clientId)", expected: "MISSING")?
         sendAndExpect(socket, command: "QUIT", expected: "BYE")?
         return .ok(())
-    } onExit: {
-        socket.close()
     }
-    return res
 }
 
 /// Full-duplex `par let` pipelined client sharing one `Socket` across concurrent
@@ -255,9 +234,7 @@ func readPipelinedResponses(_ reader: Socket, count: Int) -> Result<[String], IO
 }
 
 func runPipelinedDuplexClient(port: Int) -> Result<String, IOError> {
-    let socket = io.Socket.connect("127.0.0.1:\(port)")?
-    var summary = ""
-    let res: Result<Void, IOError> = scoped {
+    io.withConnection("127.0.0.1:\(port)") { socket in
         let reader = socket
         par let replies = readPipelinedResponses(reader, count: 6)?
 
@@ -272,19 +249,13 @@ func runPipelinedDuplexClient(port: Int) -> Result<String, IOError> {
         assert(replies[3] == "OK")
         assert(replies[4] == "VAL alpha")
         assert(replies[5] == "BYE")
-        summary = replies.join("|")
-        return .ok(())
-    } onExit: {
-        socket.close()
+        return .ok(replies.join("|"))
     }
-    res?
-    return .ok(summary)
 }
 
 func runVerifierClient(port: Int) -> Result<[String], IOError> {
-    let socket = io.Socket.connect("127.0.0.1:\(port)")?
-    var report: [String] = []
-    let res: Result<Void, IOError> = scoped {
+    io.withConnection("127.0.0.1:\(port)") { socket in
+        var report: [String] = []
         socket.writeAll("GET item-7\n")?
         let r1 = socket.readLine()?
         assert(r1 == "VAL val-7")
@@ -318,12 +289,8 @@ func runVerifierClient(port: Int) -> Result<[String], IOError> {
         socket.writeAll("QUIT\n")?
         let r7 = socket.readLine()?
         assert(r7 == "BYE")
-        return .ok(())
-    } onExit: {
-        socket.close()
+        return .ok(report)
     }
-    res?
-    return .ok(report)
 }
 
 struct ClientSummary {
@@ -402,8 +369,7 @@ func runServerAndClients(
 }
 
 func runKvServerShowcase() -> Result<Void, IOError> {
-    let listener = io.Listener.bind("127.0.0.1:0")?
-    return scoped {
+    io.withListener("127.0.0.1:0") { listener in
         let port = listener.localPort()
         assert(port > 0)
 
@@ -416,8 +382,6 @@ func runKvServerShowcase() -> Result<Void, IOError> {
             case let .ok(inner) => inner
             case .err(.service(_)) => .err(.other("actor startup failed"))
         }
-    } onExit: {
-        listener.close()
     }
 }
 

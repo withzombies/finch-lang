@@ -16,11 +16,7 @@ pub func withFile<T>(
     body: (File) -> Result<T, IOError>
 ) -> Result<T, IOError> {
     let file = io.File.open(path)?
-    return scoped {
-        body(file)
-    } onExit: {
-        file.close()
-    }
+    return file.use(body)
 }
 
 /// Binds a TCP listener on `address`, executes `body`, and deterministically closes the listener on exit.
@@ -29,11 +25,7 @@ pub func withListener<T>(
     body: (Listener) -> Result<T, IOError>
 ) -> Result<T, IOError> {
     let listener = io.Listener.bind(address)?
-    return scoped {
-        body(listener)
-    } onExit: {
-        listener.close()
-    }
+    return listener.use(body)
 }
 
 /// Connects a TCP socket to `address`, executes `body`, and deterministically closes the socket on exit.
@@ -42,11 +34,7 @@ pub func withConnection<T>(
     body: (Socket) -> Result<T, IOError>
 ) -> Result<T, IOError> {
     let socket = io.Socket.connect(address)?
-    return scoped {
-        body(socket)
-    } onExit: {
-        socket.close()
-    }
+    return socket.use(body)
 }
 
 /// Writes `line` (appending `"\n"` if needed) to `socket` and reads a single `"\n"`-delimited reply line.
@@ -54,4 +42,28 @@ pub func sendAndReceiveLine(_ socket: Socket, line: String) -> Result<String, IO
     let payload = if line.hasSuffix("\n") { line } else { line + "\n" }
     socket.writeAll(payload)?
     return socket.readLine()
+}
+
+impl File {
+    /// Run `body` and close the file and all of its readers.
+    /// Cleanup runs on success, error and cancellation, and affects every alias.
+    pub func use<T>(_ body: (File) -> T) -> T {
+        scoped { body(self) } onExit: { self.close() }
+    }
+}
+
+impl Listener {
+    /// Run `body` and close the listener, leaving already accepted connections alone.
+    /// Cleanup runs on success, error and cancellation, and affects every alias.
+    pub func use<T>(_ body: (Listener) -> T) -> T {
+        scoped { body(self) } onExit: { self.close() }
+    }
+}
+
+impl Socket {
+    /// Run `body` and close the connection, waking any pending reads or writes.
+    /// Cleanup runs on success, error and cancellation, and affects every alias.
+    pub func use<T>(_ body: (Socket) -> T) -> T {
+        scoped { body(self) } onExit: { self.close() }
+    }
 }

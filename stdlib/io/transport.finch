@@ -36,12 +36,7 @@ pub func withReader<T>(
     body: (Reader) -> Result<T, IOError>
 ) -> Result<T, IOError> {
     let file = File.openReadOnly(path)?
-    return scoped {
-        let input = file.reader()?
-        return body(input)
-    } onExit: {
-        file.close()
-    }
+    return file.use { opened in body(opened.reader()?) }
 }
 
 /// Choose how `withWriter` opens the destination. The modes come from `fs.WriteMode`.

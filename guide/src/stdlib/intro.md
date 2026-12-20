@@ -73,6 +73,11 @@ Finch guarantees memory safety and data-race freedom in safe code through compil
 
 ## Exit-Action (`onExit` and `Drop`) Safety Contracts
 
+Use the operation that manages the resource when one is available.
+For example, `io.withReader` closes a file, `socket.use` closes an
+accepted connection, and `semaphore.withPermit` releases the permit.
+[See the choices for file and network handles](io.md#scoped-resource-helpers).
+
 Cleanup code inside [`scoped { ... } onExit: { ... }`](prelude.md#scoped) and [`Drop.drop()`](prelude.md#drop) is statically checked by the compiler to be **bounded, infallible, and non-suspending** (see [Scoped cleanup, actors, mutexes, and streams](../actors-locks-and-cleanup.md) for guided examples):
 
 - **Allowed inside `onExit` / `Drop.drop()`**: local value computation, `assert`, `precondition`, checked/saturating/clamping integer operations, `.stream()`, `Pool.limit()`, `Atomic` (`read`, `add`, `fetchAdd`), `Cancellation` (`cancel`, `isCancelled`), `Mutex.unlock()`, `Semaphore.release()`, `Socket.close()`, `Listener.close()`, `Listener.localPort()`, `File.close()`, and user functions whose transitive call graph is proven exit-safe.

@@ -47,6 +47,20 @@ func udpLimitNeverReturnsAPrefixOrConsumesTheNextPacket() {
 }
 
 @Test
+func udpUseClosesAConnectedSocketEvenIfItsReadIsCancelled() {
+    let result: Result<Void, IOError> = withUdpSocket("127.0.0.1:0") { server in
+        let client = UdpSocket.connect(address: server.localAddress()?)?
+        let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Datagram, IOError> in
+            return client.use { connection in connection.receive() }
+        }
+        precondition(timed == .err(.expired))
+        precondition(client.localAddress() == .err(.closed))
+        return .ok(())
+    }
+    #expect(result.isOk)
+}
+
+@Test
 func udpCancelledReadLeavesSocketUsableAndScopedExitClosesAliases() {
     guard case let .ok(local) = SocketAddress.parse("127.0.0.1:0") else {
         #expect(false)

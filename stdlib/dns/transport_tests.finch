@@ -20,8 +20,8 @@ func replyOverTls(_ stream: tls.TlsStream) -> Result<Void, IOError> {
 }
 
 func checkTlsResolver(_ identity: tls.SelfSignedIdentity, _ name: String, _ ca: String?) -> Result<DnsAnswer, ResolveError> {
-    let listener = io.Listener.bind("127.0.0.1:0").mapError(transportError)?
-    return scoped {
+    let serverSocket = io.Listener.bind("127.0.0.1:0").mapError(transportError)?
+    return serverSocket.use { listener in
         let local = "127.0.0.1:\(listener.localPort())"
         guard case let .ok(address) = SocketAddress.parse(local) else { return .err(.invalidHost(local)) }
         let client = DnsClient.tls(address, serverName: name, rootCaPem: ca)?
@@ -38,8 +38,6 @@ func checkTlsResolver(_ identity: tls.SelfSignedIdentity, _ name: String, _ ca: 
             return client.query("birds.test.", type: .a, timeoutMs: 2000)
         }
         return result
-    } onExit: {
-        listener.close()
     }
 }
 
