@@ -7,7 +7,7 @@ import csv
 from datetime import date, timedelta
 import decimal
 import gzip
-from io import StringIO
+from io import BytesIO, StringIO
 import ipaddress
 import itertools
 import json
@@ -251,6 +251,31 @@ def records(rng, samples):
             yield "csv," + encoded(text), expected
 
 
+def lines(rng, samples):
+    # Binary iteration stops at LF only. Remove one CR only as part of CRLF.
+    # Check the original wire bytes too, even for a line that failed to decode.
+    packets = [
+        b"", b"\n\n", b"\r", b"\r\n\r\r\nend\r", b"\xff\nok\n", b"\xc2\n\x80\n",
+        b"a" * 4095 + b"\r\nnext\n", b"a" * 4096 + b"\n",
+        b"b" * 4094 + "🪶\n".encode(),
+    ]
+    fragments = [
+        b"\n", b"\r\n", b"\r", b"\x00", b"x", "桃".encode(), "🪶".encode(),
+        "e\u0301".encode(), "\u2028".encode(), b"\xff", b"\xe2\x82", b"\xac",
+    ]
+    packets.extend(b"".join(rng.choices(fragments, k=rng.randrange(32))) for _ in range(samples))
+    for data in packets:
+        expected = []
+        for raw in BytesIO(data):
+            payload = raw[:-2] if raw.endswith(b"\r\n") else raw.removesuffix(b"\n")
+            try:
+                result = encoded(payload.decode("utf-8"))
+            except UnicodeDecodeError:
+                result = "invalid"
+            expected.append(result + "/" + raw.hex())
+        yield "lines,x" + data.hex(), fields(*expected)
+
+
 def links(rng, samples):
     # Compare only the common hierarchical subset. Finch preserves empty
     # path segments and empty query delimiters that urljoin can discard.
@@ -309,7 +334,7 @@ def matches(rng, samples):
 
 SUITES = (
     dates, addresses, arithmetic, encodings, words, floats, comparisons, decimals, steps,
-    paths, arguments, records, links, compressed, json_text, matches,
+    paths, arguments, records, lines, links, compressed, json_text, matches,
 )
 
 

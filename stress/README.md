@@ -69,6 +69,7 @@ These suites adapt testing ideas with original Finch programs and inputs.
 | `compressed` | Read gzip files with multiple members, zlib and raw deflate at each compression level. Check total output limits and truncated final members | [Python gzip](https://docs.python.org/3/library/gzip.html#gzip.decompress) and [RFC 1952](https://www.rfc-editor.org/rfc/rfc1952#section-2.2) |
 | `json_text` | Decode Unicode scalars written literally and as escapes, including paired surrogate escapes, and check the Finch round trip | [CPython JSON strings](https://github.com/python/cpython/blob/3.14/Lib/test/test_json/test_unicode.py) |
 | `matches` | Compare match positions in bytes, including empty matches between multibyte Unicode scalars | [Rust regex empty matches](https://github.com/rust-lang/regex/blob/master/testdata/empty.toml) and Python `re` |
+| `lines` | Compare decoded lines and exact byte transcripts across CRLF, split UTF-8, decoding errors and short reads at EOF | Python `io.BytesIO` in binary mode and strict UTF-8 decoding |
 
 Only compare behavior the libraries share. For example, Finch collapses
 all repeated leading slashes in filesystem paths, preserves empty segments

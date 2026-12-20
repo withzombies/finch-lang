@@ -5,6 +5,7 @@ import compress
 import datetime
 import encoding
 import endian
+import io
 import ip
 import json
 import math
@@ -146,6 +147,44 @@ func csv(_ text: String) -> String {
     }.join(" ")
 }
 
+// A failed exact read must leave the short prefix available. Alternate that
+// path with reading directly from a stream, including across 4 KiB boundaries.
+func lineReads(_ hex: String) -> String {
+    guard let data = encoding.decodeHex(hex).ok() else { return "invalid input" }
+    let (writer, stream) = io.MemoryDuplexTransport.pair()
+    let reader = io.recording(stream)
+    precondition(writer.writeAll(data).isOk)
+    writer.close()
+    if data.count % 2 == 1 {
+        precondition(reader.readExact(data.count + 1) == .err(.closed))
+        precondition(reader.readTranscript().isEmpty)
+    }
+    var results: [String] = []
+    while true {
+        let line = reader.readLine()
+        if case .err(.closed) = line { break }
+        let item = match line {
+            case let .ok(value) => encoded(value)
+            case .err(_) => "invalid"
+        }
+        results = results.appending(item)
+        precondition(results.count <= data.count)
+    }
+    reader.close()
+    if let text = String.fromUtf8(data) {
+        let expected = text.lines().map { line in encoded(line) }
+        precondition(results == expected)
+    }
+    precondition(reader.allBytesRead() == data)
+    let raw = reader.readTranscript()
+    precondition(raw.count == results.count)
+    var entries: [String] = []
+    for i in 0..<results.count {
+        entries = entries.appending(results[i] + "/" + encoding.encodeHex(raw[i]))
+    }
+    return entries.join(" ")
+}
+
 func link(_ base: String, _ relative: String) -> String {
     guard let origin = uri.parse(base).ok(),
     let resolved = origin.resolve(relative).ok() else { return "error" }
@@ -218,6 +257,7 @@ func main() {
         else if kind == "path" { print(pathNames(textValue(fields[1]))) }
         else if kind == "args" { print(arguments(textValue(fields[1]))) }
         else if kind == "csv" { print(csv(textValue(fields[1]))) }
+        else if kind == "lines" { print(lineReads(fields[1].dropFirst(1))) }
         else if kind == "link" { print(link(textValue(fields[1]), textValue(fields[2]))) }
         else if kind == "unpack" { print(decompressed(fields[1], fields[2], fields[3])) }
         else if kind == "json" { print(jsonString(textValue(fields[1]))) }
