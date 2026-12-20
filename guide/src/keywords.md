@@ -28,13 +28,13 @@ local name. A few can serve as [argument labels](#argument-labels).
 | `for` | `for item in items`, `impl Reader for FileReader` | Iterate over a source or name the type implementing a trait. |
 | `func` | `func size(_ text: String) -> Int` | Declare a function, method or trait requirement. |
 | `guard` | `guard let item else { return }` | Continue only when the conditions hold. |
-| `if` | `if ready { start() }` | Choose a branch. With an `else`, the branches can supply a value. |
+| `if` | `if ready { start() }`, `case let n if n > 0 => n` | Choose a branch or test a [match guard](enums-and-matching.md#match-guards). |
 | `impl` | `impl Document`, `impl Reader for Document` | Define methods or implement a trait. |
 | `import` | `import strings` | Bring a [module](modules-and-workspaces.md) into scope. |
 | `in` | `for x in xs`, `{ x in x * 2 }` | Introduce a loop's source or separate closure parameters from the body. |
 | `init` | `init(_ text: String)` inside `impl` | Define how to construct a value or object. |
 | `let` | `let size = 4`, `if let item` | Bind a name once or unwrap an optional in a condition. |
-| `match` | `match state { case .ready => true }` | Select a branch by pattern. Every possible value needs a branch. |
+| `match` | `match n { case 0 => "none" case _ => "some" }` | Select the first matching [pattern and guard](enums-and-matching.md#match-guards). Cover every input. |
 | `nil` | `let note: String? = nil` | The absent case of an optional. |
 | `par` | `par let page = fetch(url)` | Start a [scoped child task](green-threads.md) and bind its result. |
 | `pub` | `pub struct Point`, `pub let x: Int` | Make a declaration visible outside the module. |

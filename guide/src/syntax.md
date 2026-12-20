@@ -137,24 +137,29 @@ enum Status {
 func owner(_ status: Status) -> String? {
     match status {
         case .open | .held(_) => nil
-        case let .sold(name) => .some(name)
+        case let Status.sold(name) if !name.isEmpty => .some(name)
+        case .sold(_) => nil
     }
 }
 
 func badge(_ status: Status) -> String {
     guard let name = owner(status) else { return "Guest" }
-    return if name.isEmpty { "Guest" } else { name }
+    return name
 }
 
 func main() {
     precondition(badge(.held("C07")) == "Guest")
+    precondition(badge(.sold(to: "")) == "Guest")
     precondition(badge(.sold(to: "Ada")) == "Ada")
 }
 ```
 
-* `.sold(to: "Ada")` constructs a case. The pattern `case let .sold(name)`
-  binds its payload by position. `_` ignores a value and `|` groups alternatives.
-  [`match`](enums-and-matching.md) must cover every possible input.
+* `.sold(to: "Ada")` constructs a case. `case let Status.sold(name)`
+  binds its payload by position. `.sold` is shorthand for `Status.sold`.
+  `_` ignores a value and `|` groups alternatives.
+* A [match guard](enums-and-matching.md#match-guards) uses `if` before
+  `=>`. If the name is empty, Finch tries the next arm. Use `case _`
+  to handle any remaining inputs.
 * `if` chooses a branch. `if let name = owner(status)` binds a present
   value inside that branch. `guard let` keeps it for the rest of the
   scope and requires the `else` branch to leave.

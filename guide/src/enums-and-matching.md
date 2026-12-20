@@ -1,6 +1,9 @@
 # Enums, Optionals, and Pattern Matching
 
-Finch uses algebraic `enum` types, explicit optionals (`T?`), and exhaustive `match` expressions to make every branch and edge case visible to the compiler.
+A `match` expression chooses a value. You can match an exact number,
+[check a range with a guard](#match-guards), [unpack an enum](#qualifying-a-case-and-testing-its-payload)
+or [handle several cases together](#or-patterns-wildcards-and-multi-statement-arms).
+Finch checks that you handled every possible input.
 
 ## Enums with payloads
 
@@ -76,9 +79,130 @@ func describe(_ status: JobStatus) -> String {
 }
 ```
 
-Every `match` must be **exhaustive**: if you add a new `case` to `JobStatus`, the compiler points to every `match` expression that needs to handle it.
+Every `match` must be **exhaustive**. If you add a case to `JobStatus`,
+the compiler points to each `match` that still needs to handle it.
 
-### Or-patterns, wildcards, and multi-statement arms
+## Match guards
+
+Use a **pattern** to pick out a value, then add `if` to test a condition.
+That condition is the **match guard**. For example, suppose you want
+one answer for 0 through 5, another for exactly 6 and a third for every
+other integer.
+
+```finch
+enum MyEnum: Equatable {
+    case first
+    case second
+    case third
+}
+
+func classify(_ myVar: Int) -> MyEnum {
+    let good: MyEnum = match myVar {
+        case let n if (0...5).contains(n) => .first
+        case 6 => .second
+        case _ => .third
+    }
+    return good
+}
+
+func main() {
+    precondition(classify(-1) == .third)
+    precondition(classify(0) == .first)
+    precondition(classify(5) == .first)
+    precondition(classify(6) == .second)
+    precondition(classify(7) == .third)
+}
+```
+
+Finch evaluates `myVar` once and tries the arms from top to bottom.
+The first arm whose pattern matches and whose guard is true supplies
+the result. Follow the value `6` through that code.
+
+1. `case let n` binds `n` to `6`. The range test is false, so Finch
+   continues to the next arm.
+2. `case 6` matches the literal. The expression `.second` supplies the
+   value of `good`.
+3. Finch skips `case _`. This wildcard is the fallback for anything
+   that reaches it, including negative numbers.
+
+A guard can be any `Bool` expression. `n >= 0 && n <= 5` works here
+too. A [closed range](stdlib/ranges.md) like `0...5` includes 5.
+`0..<5` stops before 5. Finch accepts ranges as expressions in guards.
+Direct range patterns such as `case 0..5` and `case 0...5` are invalid.
+Use `case _ =>` for the fallback. Every arm starts with `case`.
+
+A match guard is different from a [`guard let` statement](#1-guard-let-with-shadowing).
+A false match guard tries the next arm. A failed `guard let` enters an
+`else` block that must leave the current scope.
+
+### Qualifying a case and testing its payload
+
+A **qualified case** spells out the enum name, as in `Job.running`.
+A **guard** asks a further question, such as whether a running job
+belongs to this worker. You can use either or both.
+
+```finch
+enum Job {
+    case waiting
+    case running(Int)
+    case finished
+}
+
+func status(_ job: Job, on worker: Int) -> String {
+    match job {
+        case Job.waiting => "queued"
+        case let Job.running(id) if id == worker => "running here"
+        case let .running(id) => {
+            let location = "worker \(id)"
+            "running on \(location)"
+        }
+        case .finished => "done"
+    }
+}
+
+func main() {
+    precondition(status(.waiting, on: 2) == "queued")
+    precondition(status(.running(2), on: 2) == "running here")
+    precondition(status(.running(3), on: 2) == "running on worker 3")
+    precondition(status(.finished, on: 2) == "done")
+}
+```
+
+`Job.running` and `.running` select the same case. The subject `job`
+already tells Finch which enum to use. If you spell out the name,
+it must identify that enum. `OtherJob.running` cannot match a `Job`
+even if both enums have a case called `running`.
+
+Finch evaluates `id == worker` only after it has matched `.running`
+and bound `id`. The next arm handles a different worker. Its block
+uses the **last expression** as the value of the arm. A `return`
+inside that block would leave `status` immediately. In the earlier
+`classify` example, `return .first` would exit `classify` before
+assigning `good`.
+
+### Why a guard still needs a fallback
+
+A guarded arm can fail. When Finch checks that a `match` covers all
+inputs, it counts only the unguarded arms. Keep a general pattern
+after a more specific guard. Covering the remaining cases explicitly
+lets the compiler tell you if you later add a case to the enum.
+
+**Reject** this function because a present value such as `-1` falls
+through both arms. Add `case .some(_) => false` after the guarded arm.
+
+```finch,compile_fail
+func isPositive(_ value: Int?) -> Bool {
+    match value {
+        case let .some(n) if n > 0 => true
+        case .none => false
+    }
+}
+```
+
+Putting `case .some(_)` first would make the guarded arm unreachable.
+Finch reports that ordering mistake too.
+
+## Or-patterns, wildcards, and multi-statement arms
 
 Combine multiple cases that share one branch with `|`, ignore values with `_`, and use `{ ... }` when an arm needs multiple statements:
 
