@@ -142,8 +142,10 @@
     }
 
     // Descriptive tables stack on small screens, keeping a label per cell.
-    if (/\/stdlib\//.test(location.pathname)) {
-        main.classList.add("library-guide");
+    const library = /\/stdlib\//.test(location.pathname);
+    if (library) main.classList.add("library-guide");
+    if (library || /\/projects\//.test(location.pathname) || one(main, ".turns")) {
+        main.classList.add("guide-tables");
         for (const table of all(main, "table")) {
             const labels = all(table, "thead th").map(cell => cell.textContent.trim());
             if (labels.length < 3 || labels.some(label => !label)) continue;

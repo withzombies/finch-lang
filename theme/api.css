@@ -144,12 +144,13 @@ main {
     box-shadow: -.45rem 0 var(--links);
     padding: .7rem 1rem;
 }
-.library-guide table {
+.guide-tables table {
     width: 100%;
+    overflow-wrap: anywhere;
     border-collapse: collapse;
     font-size: 1.5rem;
 }
-.library-guide :is(th,td) {
+.guide-tables :is(th,td) {
     padding: 1.15rem 1rem;
     text-align: left;
     vertical-align: top;
@@ -157,13 +158,13 @@ main {
     border: 0;
     border-bottom: 1px solid var(--api-rule);
 }
-.library-guide :is(th,td) code { background: transparent; padding: 0; white-space: normal; }
-.library-guide td:first-child { font-weight: 600; }
-.library-guide .library-table th:first-child { min-width: 10ch; }
-.library-guide .library-table th:last-child { min-width: 17ch; }
-.library-guide table tbody tr:nth-child(even) { background: none; }
-.library-guide table tbody tr:hover { background: var(--api-tint); }
-.library-guide .table-wrapper { margin: 1.5rem 0 2rem; }
+.guide-tables :is(th,td) code { background: transparent; padding: 0; white-space: normal; }
+.guide-tables td:first-child { font-weight: 600; }
+.guide-tables .library-table th:first-child { min-width: 10ch; }
+.guide-tables .library-table th:last-child { min-width: 17ch; }
+.guide-tables table tbody tr:nth-child(even) { background: none; }
+.guide-tables table tbody tr:hover { background: var(--api-tint); }
+.guide-tables .table-wrapper { margin: 1.5rem 0 2rem; }
 @media screen and (max-width: 650px) {
     .api-decl { flex-direction: column; align-items: stretch; gap: 0; }
     .api-entry .api-member { margin-left: .75rem; }
@@ -171,18 +172,18 @@ main {
     .api-links a { padding: .35rem 0; }
     .api-jump { gap: .6rem 1.4rem; }
     .library-index > ul a { min-width: 0; }
-    .library-guide .library-table thead {
+    .guide-tables .library-table thead {
         position: absolute;
         width: 1px;
         height: 1px;
         overflow: hidden;
         clip-path: inset(50%);
     }
-    .library-guide .library-table :is(tbody,tr,td) { display: block; }
-    .library-guide .library-table tr { padding-block: 1.3rem; border-top: 1px solid var(--api-rule); }
-    .library-guide .library-table td { border: 0; padding: .35rem .1rem; }
-    .library-guide .library-table td:first-child { font-size: 1.8rem; }
-    .library-guide .library-table td:not(:first-child)::before {
+    .guide-tables .library-table :is(tbody,tr,td) { display: block; }
+    .guide-tables .library-table tr { padding-block: 1.3rem; border-top: 1px solid var(--api-rule); }
+    .guide-tables .library-table td { border: 0; padding: .35rem .1rem; }
+    .guide-tables .library-table td:first-child { font-size: 1.8rem; }
+    .guide-tables .library-table td:not(:first-child)::before {
         content: attr(data-label);
         display: block;
         color: var(--api-mute);

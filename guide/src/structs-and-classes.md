@@ -1,4 +1,4 @@
-# Structs, Synthesized `copy`, and Classes
+# Structs, classes and actors
 
 Choose a record type by deciding who owns the state and which operations may overlap.
 
@@ -221,6 +221,49 @@ The loggers have separate settings and share a sequence.
 Every struct must be copyable, and the counter has one owner. A class
 or actor can own [a mutex or atomic](stdlib/sync.md#owning-and-borrowing-synchronization-storage)
 in a fixed `let` field.
+
+## Actors keep a decision in one turn
+
+Suppose two tasks each want a ticket number from the same counter.
+Calling `increment()` and then `value()` leaves a gap. The second task
+could increment the counter before the first task reads it. Both could
+receive number 2.
+
+Give the actor a method that updates the counter **and returns the
+assigned number**. The whole method runs before another caller gets a
+turn. The helper `issue` takes a plain `Counter`, just as it would for
+a class with the same method.
+
+```finch
+actor Counter {
+    var total: Int = 0
+}
+
+impl Counter {
+    func next() -> Int {
+        self.total += 1
+        return self.total
+    }
+}
+
+func issue(_ counter: Counter) -> Int {
+    counter.next()
+}
+
+func main() {
+    let counter = Counter()
+    par let first = issue(counter)
+    par let second = issue(counter)
+    precondition(first != second)
+    precondition(first + second == 3)
+}
+```
+
+For this single integer a [shared class with an atomic](choosing-a-type.md#when-an-atomic-is-enough)
+can implement `next()` with one call to `add(1)`. An actor is useful
+when an operation has several steps that must stay together, such as
+checking a price, selling a seat and changing the next price.
+Keep slow work that can overlap [outside the turn](choosing-a-type.md#a-class-can-own-an-actor).
 
 ## Breaking reference cycles with `weak var`
 
