@@ -255,6 +255,11 @@ assert("b🐦a".sorted() == ["a", "b", "🐦"])
 
 ```finch
 import strings
+
+func main() {
+    precondition(strings.parseFloat64("3.5e2") == .some(350.0))
+    precondition(strings.parseFloat64("350ms").isNone)
+}
 ```
 
 The `strings` module extends `String` with checked integer parsing/formatting, padding, prefix/suffix stripping, and text utilities.

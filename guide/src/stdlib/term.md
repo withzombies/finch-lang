@@ -4,6 +4,12 @@
 
 ```finch
 import term
+
+func main() {
+    let status = term.Span.text("OK", style: Style.new().fg(.green))
+    let line = term.Line.from([status, term.Span.text(" · 3 files")])
+    precondition(line.render(mode: .never) == "OK · 3 files")
+}
 ```
 
 Build a line from literal spans, lay it out in terminal cells and choose

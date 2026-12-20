@@ -194,7 +194,6 @@ func main() {
 Finch does not perform implicit error conversions on `?`. When a function calls subsystems with different error enums (for example, `IOError` and `JsonError`), wrap them in a domain error enum and map explicitly with `.mapError`:
 
 ```finch
-import io
 import json
 
 pub enum LoadError {

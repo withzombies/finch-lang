@@ -2,10 +2,20 @@
 
 Finch's `io` module combines straightforward synchronous-looking code with non-blocking OS event multiplexing (`kqueue` on macOS, `io_uring` on Linux). When a green thread calls `listener.connections()`, `listener.accept()`, `socket.readLine()`, or `socket.writeAll(...)`, only that green thread parks — the underlying OS threads keep serving other connections.
 
-Import `io` to work with files, positional readers, TCP listeners, and TCP sockets:
+Import `io` for files, positional readers, TCP listeners and sockets.
+Start with a pair of connected transports in memory. The server reads
+the line the client writes, with the newline removed.
 
 ```finch
 import io
+
+func main() {
+    let (client, server) = io.MemoryDuplexTransport.pair()
+    precondition(client.writeAll("hello\n".utf8.toArray()).isOk)
+    precondition(server.readLine() == .ok("hello"))
+    client.close()
+    server.close()
+}
 ```
 
 All fallible I/O operations return `Result<T, IOError>`, where `IOError` has four cases:
@@ -127,8 +137,6 @@ Look at what `withScope` + `scoped` give this server automatically:
 For long-running servers where you want an upper bound on simultaneous connections without writing a manual accept loop, stream accepted sockets directly with `listener.connections().parEach(limit:)`:
 
 ```finch
-import io
-
 func serveBounded(_ listener: Listener) {
     listener.connections().parEach(limit: 128) { socket in
         let _ = scoped {

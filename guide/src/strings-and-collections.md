@@ -186,8 +186,6 @@ before evaluating the right-hand side. It then replaces just that cell, so
 changes the right-hand side made to other cells survive.
 
 ```finch
-import sync
-
 func main() {
     var sheet = [[10, 20]]
     let saved = sheet

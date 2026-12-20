@@ -4,6 +4,13 @@
 
 ```finch
 import sync
+
+func main() {
+    let seen: sync.ConcurrentSet<String> = sync.ConcurrentSet.from(["/"])
+    precondition(seen.insert("/about"))
+    precondition(!seen.insert("/about"))
+    precondition(seen.count() == 2)
+}
 ```
 
 The `sync` module provides `Atomic<Int>`, `Mutex<T>`, deadlock-free multi-lock acquisition via `sync.withLocks`, `Semaphore`, `Service<State>`, 32-shard lock-striped `ConcurrentSet<T>` and `ConcurrentMap<K, V>`, and higher-level concurrency utilities including `OnceFlag`, `TokenBucket`, `BoundedQueue`, and `ActorCell`.
@@ -28,8 +35,6 @@ until you read its result or leave the block. A child started by
 `scope.spawn` can borrow until that scope drains.
 
 ```finch
-import sync
-
 class Totals {
     let count: Atomic<Int>
 }

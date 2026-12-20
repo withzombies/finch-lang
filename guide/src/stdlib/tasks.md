@@ -4,6 +4,15 @@
 
 ```finch
 import tasks
+
+func main() {
+    let request = tasks.Scoped<String>(default: "idle")
+    request.withValue("GET /birds") {
+        par let child = request.value()
+        precondition(child == "GET /birds")
+    }
+    precondition(request.value() == "idle")
+}
 ```
 
 Finch schedules green threads across an M:N pool of OS threads. Ordinary functions can suspend transparently on I/O, timers, locks, and service calls—there is no `async` or `await` syntax, and no detached background tasks. Every concurrent child belongs to a structured scope and is drained before that scope exits.
@@ -270,7 +279,6 @@ pool of at least three slots, or start the writer independently.
 | `tasks.withPool(_:)` | `pub func withPool<R>(_ pool: Pool, _ body: () -> R) -> R` | No (spawns) | Runs `body` scoped to an existing `Pool` handle so multiple regions share one quota. |
 
 ```finch
-import streams
 import tasks
 
 func main() {

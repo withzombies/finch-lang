@@ -420,6 +420,11 @@ Marker trait indicating that a value can safely cross task boundaries without in
 
 ```finch
 import collections
+
+func main() {
+    precondition(collections.isSorted([2, 3, 3, 5]))
+    precondition(!collections.isSorted([2, 5, 3]))
+}
 ```
 
 In addition to the prelude traits, the `collections` module provides generic trait-based helpers for defaults, formatting, equality, ordering, hashing, and iteration:

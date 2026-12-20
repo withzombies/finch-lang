@@ -303,8 +303,6 @@ lifetime should follow its clients.
 This cache keeps its data on a single owner task.
 
 ```finch
-import sync
-
 pub struct Profile: Equatable, Debug {
     pub let id: Int
     pub let name: String
@@ -371,11 +369,12 @@ Notice how clean the lifecycle is:
 
 ## Value-owning mutexes and `sync.withLocks`
 
-When you want fast, synchronous shared access to a value without a dedicated owner task, use `Mutex<T>` from `import sync`. In Finch, a `Mutex<T>` **owns its data** — you can never read or write the value without holding the lock:
+Use `Mutex<T>` when several tasks need short turns with a shared value.
+The mutex owns the value. Each operation takes the lock before it reads
+or changes that value. `Mutex` is in the prelude, so this example needs
+no imports. Import `sync` for operations such as `sync.withLocks`.
 
 ```finch
-import sync
-
 let count = Mutex(10)
 
 let snapshot = count.read()                        // 10
@@ -394,8 +393,6 @@ Use:
 ### Borrow a mutex or give it an owner
 
 ```finch
-import sync
-
 class Inventory {
     let seats: Mutex<Int>
 }
@@ -473,8 +470,6 @@ func main() {
 Use `Semaphore(permits)` to cap concurrent access to a scarce resource (such as outbound connections or disk writers):
 
 ```finch
-import sync
-
 # func runBoundedQuery() -> Int { 42 }
 # func runOptionalWork() -> Int { 7 }
 # func demo() {

@@ -57,7 +57,7 @@ parameters and fields need types. Finch infers most local bindings.
 | Optional | `Seat?` | A seat or `nil` |
 | Array | `[Int]` | A sequence of integer values |
 | Dictionary | `[String: Int]` | A mapping from strings to integers |
-| Tuple | `(String, Int)` | Two values in order |
+| [Tuple](basics.md#tuples) | `(String, Int)` | Bind both values with `let (name, count) = pair` |
 | Function | `(String, Int) -> Bool` | A callable value with two inputs |
 | Unit | `Void`, written `()` as a value | No information to return |
 | Trait value | `any Reader & Send` | A value implementing both traits |

@@ -133,7 +133,9 @@ Integer types also support bitwise operators: `&` (AND), `|` (OR), `^` (XOR), `~
 
 ## Tuples
 
-Tuples group a small, fixed sequence of values without declaring a named `struct`. Access elements by positional index (`.0`, `.1`, …) or destructure them with `let`:
+A tuple groups a few values in order. To use several of them, write a
+pattern on the left of `=`. Finch evaluates the right side once and
+binds each name to the value in the same position.
 
 ```finch
 func divideWithRemainder(_ dividend: Int, by divisor: Int) -> (Int, Int) {
@@ -141,15 +143,71 @@ func divideWithRemainder(_ dividend: Int, by divisor: Int) -> (Int, Int) {
 }
 
 func main() {
-    let result = divideWithRemainder(17, by: 5)
-    print("quotient=\(result.0), remainder=\(result.1)")
+    let (quotient, remainder) = divideWithRemainder(17, by: 5)
+    precondition(quotient == 3 && remainder == 2)
+    precondition(quotient * 5 + remainder == 17)
 
-    let (quotient, remainder) = result
-    print("\(quotient) * 5 + \(remainder) == 17")
+    let (_, seconds) = divideWithRemainder(125, by: 60)
+    precondition(seconds == 5)
 }
 ```
 
-Tuples work well for local, short-lived pairings. When a data shape appears in a public API or carries domain meaning, prefer a named `struct` (see [Structs, Synthesized `copy`, and Classes](structs-and-classes.md)).
+Use `_` to discard an element. You can also read a single position
+directly, as in `pair.0`. If you keep reaching for both `pair.0` and
+`pair.1`, [the linter](testing-formatting-and-editors.md#naming-tuple-elements)
+suggests naming the elements at the binding.
+
+Use `var` for names you plan to reassign. A tuple assignment to existing
+variables reads all the values on the right before changing either variable.
+
+```finch
+func main() {
+    var (left, right) = (1, 2)
+    (left, right) = (right, left)
+    precondition(left == 2 && right == 1)
+}
+```
+
+A function can return a pair inside a [`Result`](error-handling.md).
+Postfix `?` propagates a failure before the tuple pattern runs. If you
+handle the error here instead, `.ok((x, y))` matches one payload that
+is itself a pair.
+
+```finch
+func coordinates() -> Result<(Int, Int), String> {
+    .ok((3, 4))
+}
+
+func sum(_ value: Result<(Int, Int), String>) -> Int {
+    match value {
+        case let .ok((x, y)) => x + y
+        case .err(_) => 0
+    }
+}
+
+func main() -> Result<Void, String> {
+    let (x, y) = coordinates()?
+    precondition(x * x + y * y == 25)
+    precondition(sum(coordinates()) == 7)
+    precondition(sum(.err("missing")) == 0)
+    return .ok(())
+}
+```
+
+**Reject** `.ok(x, y)`. It asks for two payloads, but `.ok` holds a
+single tuple. Keep both pairs of parentheses in the pattern.
+
+```finch,compile_fail
+func sum(_ value: Result<(Int, Int), String>) -> Int {
+    match value {
+        case let .ok(x, y) => x + y
+        case .err(_) => 0
+    }
+}
+```
+
+For a public data type whose fields carry domain meaning, prefer a
+[named struct](structs-and-classes.md).
 
 ## Ranges
 

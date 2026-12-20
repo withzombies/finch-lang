@@ -4,6 +4,11 @@
 
 ```finch
 import streams
+
+func main() {
+    let squares = [1, 2, 3, 4].stream().map { n in n * n }
+    precondition(streams.takeStream(squares, count: 2) == [1, 4])
+}
 ```
 
 Finch models iteration and streaming uniformly around **pull-based `Iterable` / `Cursor`** traversal. There are no public manual channels in the standard library: pipelines compose lazily by default, add explicit buffering only where requested, avoid head-of-line blocking across independent sources, and drain producer tasks deterministically when a consumer exits early.
@@ -163,7 +168,6 @@ func main() {
 ### Ordered vs. Unordered `parMap`, `parReduce`, and `batched`
 
 ```finch
-import streams
 import tasks
 
 func main() {
@@ -203,8 +207,6 @@ func main() {
 When a stream already yields `Result<T, E>`, `.tryMap`, `.tryParMap`, and `.tryParMapOrdered` unwrap `.ok` values before invoking your closure and forward `.err` values straight downstream without boilerplate `let item = res?`:
 
 ```finch
-import streams
-
 func main() {
     let inputs: [Result<Int, String>] = [.ok(2), .err("bad"), .ok(5), .ok(0)]
 

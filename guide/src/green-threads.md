@@ -111,10 +111,19 @@ func fanOut(_ jobs: [Job]) -> Int {
 
 ## Cancellation boundaries with `tasks.Cancellation`
 
-Import `tasks` when you want explicit cancellation tokens, timeouts, races, or sleep/yield helpers:
+Import `tasks` for cancellation tokens, timeouts, races and timers.
+Two names for a token observe the same cancellation request.
 
 ```finch
 import tasks
+
+func main() {
+    let stop = tasks.Cancellation()
+    let observer = stop
+    precondition(!observer.isCancelled())
+    stop.cancel()
+    precondition(observer.isCancelled())
+}
 ```
 
 Create a cancellation handle with `tasks.Cancellation()` and attach work to it with `tasks.withCancellation`:

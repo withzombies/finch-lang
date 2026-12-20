@@ -103,7 +103,6 @@ func loadUserName(_ id: Int) -> Result<String, AppError> {
 - Map domain and service errors explicitly before propagating:
 
 ```finch
-# import sync
 # class Store { let name: String }
 # impl Store { func lookup(_ id: Int) -> String { self.name } }
 # enum AppError { case service(ServiceError) }
@@ -143,6 +142,14 @@ func extractInfallible<T>(_ result: Result<T, Never>) -> T {
 
 ```finch
 import collections
+
+func main() {
+    let host: String? = .some("localhost")
+    let port: Int? = .some(8080)
+    let missing: Int? = nil
+    precondition(collections.zipOptions(host, port).isSome)
+    precondition(collections.zipOptions(host, missing).isNone)
+}
 ```
 
 The `collections` module adds reusable generic product/sum types and batch combinators for `Optional` and `Result`.
@@ -198,7 +205,7 @@ Two-branch disjoint sum type (`Send` when `L: Send` and `R: Send`).
 import collections
 
 let batch: [Result<Int, String>] = [.ok(1), .err("bad"), .ok(3), .err("eof")]
-let split = partitionResults(batch)
-assert(split.0 == [1, 3])
-assert(split.1 == ["bad", "eof"])
+let (values, errors) = partitionResults(batch)
+assert(values == [1, 3])
+assert(errors == ["bad", "eof"])
 ```

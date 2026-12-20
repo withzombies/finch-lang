@@ -153,8 +153,8 @@ func propagateHeader(_ header: String) -> Result<String, trace.TraceError> {
 }
 
 func recordSampleSpan() -> Int {
-    let pair = trace.inMemoryTracer(serviceName: "api")
-    pair.0.withSpan(name: "health") { _ in }
-    return pair.1.count()
+    let (tracer, spans) = trace.inMemoryTracer(serviceName: "api")
+    tracer.withSpan(name: "health") { _ in }
+    return spans.count()
 }
 ```

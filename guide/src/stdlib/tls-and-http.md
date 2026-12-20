@@ -2,10 +2,39 @@
 
 [API reference](../api/index.md) · [`tls`](../api/tls.md) · [`http`](../api/http.md)
 
+You can test the first step of an HTTPS request without a network. Use
+the URL’s host to start TLS. The session keeps the handshake state and
+`clientHello` contains the bytes to send. This example sends those bytes
+through an in-memory connection and stops before the server replies.
+
 ```finch
+import http
 import io
 import tls
-import http
+
+enum SetupError {
+    case url(http.HttpError)
+    case handshake(tls.TlsError)
+}
+
+func main() -> Result<Void, SetupError> {
+    let request = http.Request.get("https://example.org/birds")
+    let url = http.Url.parse(request.url).mapError { e in SetupError.url(e) }?
+    let (session, clientHello) = tls.TlsSession.client(
+        serverName: url.host,
+        config: tls.TlsClientConfig.defaultWebpki()
+    ).mapError { e in SetupError.handshake(e) }?
+
+    let (client, server) = io.MemoryDuplexTransport.pair()
+    precondition(!clientHello.isEmpty)
+    precondition(client.writeAll(clientHello).isOk)
+    precondition(server.readExact(clientHello.count) == .ok(clientHello))
+    precondition(session.negotiatedVersion() == .unknown)
+    client.close()
+    server.close()
+    session.close()
+    return .ok(())
+}
 ```
 
 Finch separates **byte-stream transports** (`io.ByteTransport`, `io.StreamConnector`), **sans-IO TLS 1.3/1.2 encryption** (`tls`), and **composable HTTP/1.1, HTTP/2, and HTTP/3 clients and servers** (`http`), allowing transparent proxy chaining (SOCKS5, HTTP `CONNECT`) and mid-stream STARTTLS upgrades across any green-thread socket or in-memory test pipe.
@@ -96,11 +125,18 @@ func buildRequest() -> http.Request {
         .withHeader("Accept", "application/json")
 }
 
-func buildClients() -> (http.ResilientClient, http.AuthenticatedClient, http.MockClient) {
-    let resilient = http.resilientClient(userAgent: "my-app/1.0")
-    let authed = http.bearerClient(token: "tok_123")
-    let mock = http.mockClient([("/health", http.Response.ok("ok"))])
-    return (resilient, authed, mock)
+struct Clients {
+    let resilient: http.ResilientClient
+    let authenticated: http.AuthenticatedClient
+    let mock: http.MockClient
+}
+
+func buildClients(token: String) -> Clients {
+    Clients(
+        resilient: http.resilientClient(userAgent: "my-app/1.0"),
+        authenticated: http.bearerClient(token: token),
+        mock: http.mockClient([("/health", http.Response.ok("ok"))])
+    )
 }
 ```
 

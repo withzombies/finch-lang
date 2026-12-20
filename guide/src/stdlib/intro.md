@@ -7,7 +7,10 @@ Each module page links to the source and to examples that compile with this book
 
 Every Finch source file has the [prelude](prelude.md). It provides `print`, `assert`,
 `precondition`, `scoped` and `withScope`, along with types such as `String`,
-`Array` and `Result`. Import the other modules you use.
+`Array` and `Result`. Some types, including `Mutex`, `Stream` and
+`IOError`, are also available by their short names. Import the module
+when you qualify a name (`sync.Mutex`) or use its other functions
+(`sync.withLocks`).
 
 ```finch
 import strings

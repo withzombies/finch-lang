@@ -183,22 +183,38 @@ In a multi-package workspace, each package's `@Test` functions run strictly insi
 
 ### Verifying Markdown examples with `finch doctest`
 
-Like Rust's `rustdoc` / `mdbook test`, Finch can extract and type-check every ` ```finch ` code block inside your Markdown documentation:
+Run `finch doctest` on a Markdown file or a directory. It checks the
+Finch code in each fenced example, runs the same [lint rules](#static-linting-with-finch-lint)
+as `finch lint` and verifies the compiler’s intermediate code. For
+[generated API pages](api/index.md), edit the example in its original
+`stdlib/*.finch` source. The diagnostic points there.
 
 ```sh
-# Check every finch block under guide/src (parse + sema + MIR verification)
+# Check every example and show warnings.
 finch doctest guide/src
 
-# Check and natively execute runnable examples (asserting exit code 0)
-finch doctest guide/src --run
+# Run the examples and fail if any example produces a lint warning.
+finch doctest guide/src --run --deny-warnings
 
-# Check a single Markdown file directly with finchc
+# Check just one file with either driver.
 finchc doctest README.md
 ```
 
-Fenced blocks support Rust-book-style modifiers (`finch`, `finch,no_run`, `finch,compile_fail`, `finch,ignore`) and `# `-prefixed hidden setup lines that are compiled during `finch doctest` while staying hidden in rendered mdBook pages (without affecting Finch `#if` or `#expect` directives).
+| Fence | What happens |
+| --- | --- |
+| `finch` | Check and lint the example. With `--run`, run it and require a successful exit. |
+| `finch,no_run` | Check and lint the example, even when execution would require an external service. |
+| `finch,compile_fail` | Require a compiler error. A lint warning cannot make a rejection example pass. |
+| `finch,ignore` | Skip this example. |
 
-Both `book.toml` and `guide/book.toml` also wire `[preprocessor.finch-doctest]` (`finchc doctest --mdbook-preprocessor`), so every `mdbook build` and `mdbook serve` automatically parses, type-checks, and MIR-verifies every ` ```finch ` code block and aborts the build on any compiler diagnostic.
+Prefix a setup line with `# ` to compile it without displaying it in the
+book. Finch directives such as `#if` and `#expect` remain visible.
+
+`mdbook build` and `mdbook serve` check the examples and report warnings.
+Warnings are advisory by default. Use `--deny-warnings` with `finch doctest`
+or `finchc doctest` to treat them as failures. The workspace test for
+this guide enables that policy and runs the executable examples on each
+supported platform.
 
 ## Checking execution with `finch interpret`
 
@@ -323,6 +339,18 @@ finchc lint --deny-warnings src/main.finch
 | `L0013` | `redundant-test-import` | Remove `@Test import` when the same module already has an ordinary import of that dependency. |
 | `L0014` | `file-too-long` | A source file exceeds 500 lines, including comments, blank lines and tests. |
 | `L0015` | `unused-import` | Remove an unused `import` or `@Test import`. Move it when a sibling file still relies on it. |
+| `L0016` | `prefer-tuple-destructuring` | Name the elements of a local tuple when you read several positions and never use the tuple as a whole. |
+
+### Naming tuple elements
+
+**Reject with `--deny-warnings`** a binding such as `let start = connect()?`
+followed by `let session = start.0` and `let clientHello = start.1`.
+The call already returns both values. [Destructure](basics.md#tuples)
+them in one line with `let (session, clientHello) = connect()?`.
+
+`L0016` reports one warning per immutable local. Reading only `pair.0`,
+even several times, is fine. So is passing the whole pair to another
+function. The rule leaves mutable bindings and named tuple fields alone.
 
 ### Checking imports
 

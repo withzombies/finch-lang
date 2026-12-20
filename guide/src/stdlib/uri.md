@@ -4,6 +4,13 @@
 
 ```finch
 import uri
+
+func main() {
+    let name = "cedar waxwing"
+    let path = "/birds/" + uri.percentEncode(name)
+    precondition(path == "/birds/cedar%20waxwing")
+    precondition(uri.percentDecode(uri.fileName(path)) == .ok(name))
+}
 ```
 
 The `uri` module provides RFC 3986 URI and URI-reference parsing, component inspection, relative resolution (§5.2), percent-encoding/decoding, query parsing, and slash-separated path helpers.

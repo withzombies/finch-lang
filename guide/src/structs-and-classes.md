@@ -347,8 +347,6 @@ An implementation for `Ticket<Int>` runs only for that type. Here each
 call to `retire` returns with no remaining owner of its ticket.
 
 ```finch
-import sync
-
 let released = Atomic(0)
 class Ticket<T> { let value: T }
 
