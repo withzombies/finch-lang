@@ -1,6 +1,15 @@
 // Work with path text without accessing the filesystem. Join and split components,
 // inspect a file name with `parse` or compute a relative path.
 
+// ```finch
+// import path
+// func main() {
+//     let file = path.parse(path.join("docs", "birds", "finch.jpg"))
+//     precondition(file.stem == "finch" && file.ext == ".jpg")
+//     precondition(path.join(file.dir, file.stem + ".png") == "docs/birds/finch.png")
+// }
+// ```
+
 /// An absolute name starts at the POSIX root.
 pub func isAbsolute(_ value: String) -> Bool {
     value.hasPrefix("/")

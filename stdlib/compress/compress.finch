@@ -2,6 +2,16 @@
 // inflate. Choose an output limit when decompressing. For incremental I/O see
 // streaming.finch.
 
+// ```finch
+// import compress
+// func main() -> Result<Void, compress.CompressError> {
+//     let data = compress.gzipString("hello")?
+//     precondition(compress.gunzipString(data, maxOutputBytes: 5) == .ok("hello"))
+//     precondition(compress.gunzipString(data, maxOutputBytes: 4).isErr)
+//     return .ok(())
+// }
+// ```
+
 import strings
 
 /// Compresses `input` in RFC 1952 gzip format at the default compression level (`6`).

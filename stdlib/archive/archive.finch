@@ -1,6 +1,15 @@
 // Call `archive.extract` with a tar or ZIP reader to unpack a new directory. For
 // selective reads, advance an `ArchiveReader` one entry at a time.
 
+// ```finch
+// import archive
+// func main() {
+//     let index = archive.Index.new(archive.Limits(maxEntryBytes: 1024))
+//     precondition(index.accept("docs/readme", kind: .file, size: 512).isOk)
+//     precondition(index.accept("docs/video", kind: .file, size: 1025).isErr)
+// }
+// ```
+
 import fs
 import io
 

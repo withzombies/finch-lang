@@ -1,6 +1,22 @@
 // Check directory offsets and entry metadata against the local headers before handing
 // entries to the reader.
 
+// ```finch
+// import zip
+// import archive
+// import bytes
+// func main() -> Result<Void, archive.ArchiveError> {
+//     let buffer = bytes.ByteWriter.empty()
+//     let writer = zip.writer(buffer)
+//     writer.addFile("photo", data: [1, 2, 3])?
+//     writer.finish()?
+//     let data = bytes.ByteReader.fromBytes(buffer.toBytes())
+//     let limits = archive.Limits(maxEntryBytes: 2)
+//     precondition(zip.reader(data, limits: limits).isErr)
+//     return .ok(())
+// }
+// ```
+
 import endian
 
 struct Directory {

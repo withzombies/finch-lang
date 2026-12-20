@@ -1,6 +1,17 @@
 // Split fixed command text into arguments or join arguments for a round trip through
 // `split`. This module performs no I/O, variable expansion or command execution.
 
+// ```finch
+// import shlex
+// func main() -> Result<Void, shlex.SplitError> {
+//     let words = ["search", "red finch", "a;b", ""]
+//     let line = shlex.join(words)?
+//     precondition(shlex.split(line) == .ok(words))
+//     precondition(shlex.split("search birds && sort").isErr)
+//     return .ok(())
+// }
+// ```
+
 /// Split spaces and tabs outside quotes. Quotes may join fragments of one
 /// argument. An empty quoted fragment starts a word even when it adds no bytes.
 pub func split(_ line: String) -> Result<[String], SplitError> {

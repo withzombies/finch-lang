@@ -1,6 +1,17 @@
 // Inspect the full match and any capture groups, including optional groups that did
 // not participate.
 
+// ```finch
+// import regex
+// func main() -> Result<Void, regex.RegexError> {
+//     let pattern = regex.Regex.compile("(?P<bird>[a-z]+)(?:-(?P<count>[0-9]+))?")?
+//     let bird = pattern.captures("finch-3")
+//     precondition(bird?.namedText("count") == .some("3"))
+//     precondition(pattern.captures("finch")?.namedText("count") == nil)
+//     return .ok(())
+// }
+// ```
+
 /// A single non-overlapping match span inside the searched UTF-8 string.
 pub struct Match: Equatable, Debug {
     /// Inclusive UTF-8 byte start offset in the searched string.

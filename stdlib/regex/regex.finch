@@ -1,6 +1,16 @@
 // Compile a pattern once with `Regex.compile`, then reuse it for searches. Use
 // `regex.escape` to include literal text in a pattern.
 
+// ```finch
+// import regex
+// func main() -> Result<Void, regex.RegexError> {
+//     let pattern = regex.Regex.compile(regex.escape("bird.png"))?
+//     let hits = pattern.findAll("bird.png birdXpng")
+//     precondition(hits.count == 1 && hits[0].text == "bird.png")
+//     return .ok(())
+// }
+// ```
+
 import bytes
 
 /// Compiled linear-time regular expression backed by the Rust `regex` engine.

@@ -1,6 +1,24 @@
 // Process tar entries sequentially. A reader advances with `next()` and a writer ends
 // the archive with `finish()`. See `archive.extract` for unpacking to a directory.
 
+// ```finch
+// import tar
+// import archive
+// import bytes
+// func main() -> Result<Void, archive.ArchiveError> {
+//     let buffer = bytes.ByteWriter.empty()
+//     let writer = tar.writer(buffer)
+//     writer.addFile("notes.txt", data: "hi".utf8.toArray())?
+//     writer.finish()?
+//     let reader = tar.reader(bytes.ByteReader.fromBytes(buffer.toBytes()))
+//     let file = reader.next()?
+//     precondition(file?.name == .some("notes.txt"))
+//     precondition(reader.read(2) == .ok([104, 105]))
+//     precondition(reader.next() == .ok(nil))
+//     return .ok(())
+// }
+// ```
+
 import archive
 import bytes
 import io

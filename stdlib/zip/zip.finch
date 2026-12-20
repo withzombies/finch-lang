@@ -2,6 +2,24 @@
 // `zip.writer` for sequential output, then call `finish()` to write the central
 // directory. Writer methods live in writer.finch.
 
+// ```finch
+// import zip
+// import archive
+// import bytes
+// func main() -> Result<Void, archive.ArchiveError> {
+//     let buffer = bytes.ByteWriter.empty()
+//     let writer = zip.writer(buffer)
+//     writer.addFile("sample", data: [7, 8])?
+//     writer.finish()?
+//     let reader = zip.reader(bytes.ByteReader.fromBytes(buffer.toBytes()))?
+//     let entry = reader.next()?
+//     precondition(entry?.size == .some(2))
+//     precondition(reader.read(8) == .ok([7, 8]))
+//     precondition(reader.read(8) == .ok([]))
+//     return .ok(())
+// }
+// ```
+
 import archive
 import bytes
 import hash

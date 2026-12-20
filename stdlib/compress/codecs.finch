@@ -1,6 +1,17 @@
 // Accept a `CompressionCodec` to let a caller select gzip, zlib or raw deflate
 // without changing the rest of a pipeline.
 
+// ```finch
+// import compress
+// func main() -> Result<Void, compress.CompressError> {
+//     let codec = compress.ZlibCodec.withLevel(3)
+//     let data = "finch".utf8.toArray()
+//     let packed = compress.compressWith(data, using: codec)?
+//     precondition(compress.decompressWith(packed, maxOutputBytes: data.count, using: codec) == .ok(data))
+//     return .ok(())
+// }
+// ```
+
 /// Composable compression and bounded decompression contract.
 pub trait CompressionCodec: Send {
     /// Compresses `input` bytes using this codec's format and level.

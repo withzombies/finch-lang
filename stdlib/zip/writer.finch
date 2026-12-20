@@ -1,6 +1,22 @@
 // Add files and directories to a ZIP archive. Choose stored or compressed data for
 // each file, then finish the archive once.
 
+// ```finch
+// import zip
+// import archive
+// import bytes
+// func main() -> Result<Void, archive.ArchiveError> {
+//     let buffer = bytes.ByteWriter.empty()
+//     let writer = zip.writer(buffer)
+//     writer.addDirectory("notes")?
+//     writer.addFile("notes/song.txt", data: "chirp".utf8.toArray(), compression: .deflate)?
+//     writer.finish()?
+//     let reader = zip.reader(bytes.ByteReader.fromBytes(buffer.toBytes()))?
+//     precondition(reader.entries().map { entry in entry.name } == ["notes", "notes/song.txt"])
+//     return .ok(())
+// }
+// ```
+
 /// A sequential ZIP writer that retains entry metadata until `finish()` writes the
 /// directory.
 pub class ZipWriter<W: io.ByteWriter> {

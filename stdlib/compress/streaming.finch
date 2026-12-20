@@ -1,6 +1,21 @@
 // Compress into a byte writer or decompress from a byte reader. A successful write
 // can still be followed by an error while finishing the stream.
 
+// ```finch
+// import compress
+// import bytes
+// import io
+// func main() -> Result<Void, io.IOError> {
+//     let buffer = bytes.ByteWriter.empty()
+//     let writer = compress.gzipWriter(buffer)
+//     writer.writeAll("red ".utf8.toArray())?
+//     writer.writeAll("finch".utf8.toArray())?
+//     writer.finish()?
+//     precondition(compress.gunzipString(buffer.toBytes()) == .ok("red finch"))
+//     return .ok(())
+// }
+// ```
+
 import io
 
 /// Wrap a sink in a gzip encoder. Call `finish()` to write the final bytes and check
