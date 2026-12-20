@@ -1,8 +1,8 @@
-# Files and Non-Blocking TCP Networking
+# Files, TCP and UDP
 
 Finch's `io` module combines straightforward synchronous-looking code with non-blocking OS event multiplexing (`kqueue` on macOS, `io_uring` or `epoll` on Linux). When a green thread calls `listener.connections()`, `listener.accept()`, `socket.readLine()`, or `socket.writeAll(...)`, only that green thread parks — the underlying OS threads keep serving other connections.
 
-Import `io` for files, positional readers, TCP listeners and sockets.
+Import `io` for files, positional readers, TCP streams and UDP datagrams.
 Start with a pair of connected transports in memory. The server reads
 the line the client writes, with the newline removed.
 
@@ -18,7 +18,7 @@ func main() {
 }
 ```
 
-All fallible I/O operations return `Result<T, IOError>`, where `IOError` has four cases:
+All fallible I/O operations return `Result<T, IOError>`, where `IOError` has five cases.
 
 - `.closed` — the file, socket, or listener was already closed.
 - `.notFound` — the requested file path does not exist.
@@ -189,5 +189,59 @@ Common `Socket` methods:
 | `socket.close()` | Idempotent, non-blocking close (safe inside `onExit:`) |
 
 For the full `io` API—including `IOError`, `File`, `Reader`, `HostPort`, POSIX path helpers, and scoped resource helpers (`withFile`, `withListener`, `withConnection`)—see [Non-Blocking I/O & Paths (`io`)](stdlib/io.md).
+
+## Sending a UDP datagram
+
+TCP gives you a stream of bytes. UDP keeps message boundaries. If a
+client sends two packets, a server needs two calls to `receive` to read
+both. Either packet can arrive first, and either can be lost. Use a
+timeout when you need a reply.
+
+In this example the operating system picks a free local port. The client
+sets that address as its only peer. The server can receive from many
+clients, so each message carries its own return address.
+
+```finch
+import io
+import tasks
+
+func echo() -> Result<[UInt8], IOError> {
+    io.withUdpSocket("127.0.0.1:0") { server in
+        let address = server.localAddress()?
+        let client = io.UdpSocket.connect(address: address)?
+        return scoped {
+            client.send("ping".utf8.toArray())?
+            let packet = server.receive(maxBytes: 4)?
+            server.send(packet.bytes, to: packet.source)?
+            let reply = client.receive(maxBytes: 4)?
+            return .ok(reply.bytes)
+        } onExit: {
+            client.close()
+        }
+    }
+}
+
+func main() {
+    let reply = tasks.withTimeout(milliseconds: 2000) { echo() }
+    precondition(reply == .ok("ping".utf8.toArray()))
+}
+```
+
+`connect` sets a peer filter without exchanging messages. A successful
+`send` means the OS accepted the packet. Only a reply tells this client
+that the echo server received it. The timeout covers the entire exchange.
+
+**Reject** `client.send("ping")` because `send` takes bytes. Choose an
+encoding such as UTF-8 before sending text.
+
+```finch,compile_fail
+import io
+func greet(_ client: io.UdpSocket) -> Result<Void, IOError> {
+    client.send("ping")
+}
+```
+
+See [UDP packet limits and cleanup](stdlib/io.md#udp-datagrams) for
+empty packets, size limits and cancellation.
 
 Next, [encode and decode JSON](json-and-rust-interop.md).

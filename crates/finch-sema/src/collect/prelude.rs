@@ -1184,7 +1184,7 @@ impl SemaContext {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn seed_opaque(
+    pub(super) fn seed_opaque(
         &mut self,
         wk: WellKnown,
         module_id: ModuleId,

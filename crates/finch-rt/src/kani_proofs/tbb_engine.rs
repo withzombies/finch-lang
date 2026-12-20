@@ -23,7 +23,7 @@ use finch_abi::{
 
 use crate::arc::header::{alloc_obj_local, rt_rc_dec};
 use crate::arc::rt_handle::{
-    HANDLE_OBJ_SIZE, OwnedHandle, destroy_boxed, handle_desc, handle_ref, new_handle,
+    HANDLE_OBJ_SIZE, OwnedHandle, borrow_from_slot, destroy_boxed, handle_desc, new_handle,
     read_payload_word, write_payload_word,
 };
 use crate::collections::array::{ElemOps, rt_array_get, rt_array_len};
@@ -353,9 +353,12 @@ pub(super) fn proof_rt_handle_payload_roundtrip() {
     unsafe {
         assert!((*obj).is_shared(Ordering::Acquire));
         assert_eq!((*obj).strong_count(Ordering::Acquire), 1);
-        assert!(handle_ref::<Probe>(obj, &TBB_PROBE_DESC).is_some_and(|p| p.0 == value));
-        assert!(handle_ref::<u64>(obj, &TBB_OTHER_DESC).is_none());
-        assert!(handle_ref::<Probe>(core::ptr::null(), &TBB_PROBE_DESC).is_none());
+        assert!(
+            borrow_from_slot::<Probe>(&obj.cast_const(), &TBB_PROBE_DESC)
+                .is_some_and(|p| p.0 == value)
+        );
+        assert!(borrow_from_slot::<u64>(&obj.cast_const(), &TBB_OTHER_DESC).is_none());
+        assert!(borrow_from_slot::<Probe>(&core::ptr::null(), &TBB_PROBE_DESC).is_none());
         assert!(OwnedHandle::retain(core::ptr::null_mut()).is_none());
     }
     // SAFETY: `obj` is live.

@@ -1628,6 +1628,13 @@ fn lower_specialized_runtime_call(
 
         "rt_finch_listener_bind"
         | "rt_finch_listener_accept"
+        | "rt_finch_udp_bind"
+        | "rt_finch_udp_connect"
+        | "rt_finch_udp_local"
+        | "rt_finch_udp_peer"
+        | "rt_finch_udp_send"
+        | "rt_finch_udp_send_to"
+        | "rt_finch_udp_receive"
         | "rt_finch_socket_connect"
         | "rt_finch_socket_connect_host"
         | "rt_finch_socket_peer_endpoint"
@@ -1645,7 +1652,14 @@ fn lower_specialized_runtime_call(
         | "rt_finch_file_reader"
         | "rt_finch_reader_read_line"
         | "rt_finch_reader_read_bytes" => {
-            let (_, out_ok_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
+            // A datagram returns an owned byte buffer and sender string in
+            // the same operation. Other I/O results fit in one machine word.
+            let ok_capacity = if name == "rt_finch_udp_receive" {
+                16
+            } else {
+                8
+            };
+            let (_, out_ok_addr) = FuncLowering::alloc_temp_slot(fb, ok_capacity, 8);
             let (_, out_err_msg_addr) = FuncLowering::alloc_temp_slot(fb, 8, 8);
             let zero64 = fb.ins().iconst(types::I64, 0);
             fb.ins()
@@ -1714,17 +1728,21 @@ fn lower_specialized_runtime_call(
                     tmp_dest,
                     out_el.tag_offset as i32,
                 );
-                let ok_has_payload = out_el
+                let ok_size = out_el
                     .variants
                     .first()
                     .and_then(|v| v.fields.first())
-                    .is_some_and(|f| f.size > 0);
-                if ok_has_payload {
-                    let ok_val = fb
-                        .ins()
-                        .load(types::I64, MemFlagsData::trusted(), out_ok_addr, 0);
+                    .map_or(0, |field| field.size);
+                if ok_size > ok_capacity || (ok_capacity == 16 && ok_size != 16) {
+                    return Err(CodegenError::InvalidMir {
+                        function: fl.mir_fn.symbol.clone(),
+                        message: format!("invalid I/O result size {ok_size} for {name}"),
+                        span,
+                    });
+                }
+                if ok_size > 0 {
                     let ok_dst = fb.ins().iadd_imm_s(tmp_dest, out_el.payload_offset as i64);
-                    fb.ins().store(MemFlagsData::trusted(), ok_val, ok_dst, 0);
+                    emit_memcpy(fb, ok_dst, out_ok_addr, ok_size, 8);
                 }
                 fb.ins().jump(bb_write, &[]);
 

@@ -508,6 +508,36 @@ pub(super) fn proof_finch_io_c_abi_null_and_zero_len_guards() {
     assert_eq!(io_error_status_code(IoError::Closed), IOERR_CLOSED);
 }
 
+/// A receive reserves a sentinel byte and atomically prepares the two-word
+/// result slot. The shared ARC proof checks the input handle.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_udp_adapter() {
+    use crate::batteries::input::prepare_slot;
+    use crate::io::socket::udp::{MAX_DATAGRAM, receive_capacity};
+
+    let limit: usize = kani::any();
+    let capacity = receive_capacity(limit);
+    assert!(capacity > 0 && capacity <= MAX_DATAGRAM);
+    if limit < MAX_DATAGRAM {
+        assert_eq!(capacity - 1, limit);
+    } else {
+        assert_eq!(capacity, MAX_DATAGRAM);
+    }
+
+    let mut pair = [core::ptr::dangling_mut::<BufferHeader>(); 2];
+    let present: bool = kani::any();
+    let mut slot = if present {
+        &raw mut pair
+    } else {
+        core::ptr::null_mut()
+    };
+    // SAFETY: The output has two aligned, disjoint writable words or is null.
+    let initialized = unsafe { prepare_slot(&mut slot) };
+    assert_eq!(initialized.is_some(), present);
+    assert_eq!(pair[0].is_null(), present);
+    assert_eq!(pair[1].is_null(), present);
+}
+
 /// Runs every Kani proof harness in this module as a concrete smoke test under `kani-check`.
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
@@ -520,6 +550,7 @@ pub(super) fn run_smoke_proofs() {
     proof_file_single_close_and_c_abi_handle_lifecycle();
     proof_socket_sockaddr_in_and_errno_roundtrip();
     proof_socket_c_abi_handle_and_slice_guards();
+    proof_udp_adapter();
     proof_finch_io_string_and_error_encoding();
     proof_finch_io_c_abi_null_and_zero_len_guards();
 }

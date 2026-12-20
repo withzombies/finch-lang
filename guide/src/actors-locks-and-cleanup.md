@@ -566,4 +566,4 @@ Breaking early out of any `for ... in` loop over a stream cancels and drains ups
 
 For full API signatures and higher-level helpers (including `ConcurrentSet`, `ConcurrentMap`, `OnceFlag`, `TokenBucket`, `BoundedQueue`, `ActorCell`, `worklist`, and stream reducers), see [Synchronization & Services (`sync`)](stdlib/sync.md) and [Streams & Pull Iteration (`streams`)](stdlib/streams.md).
 
-Next, put green threads, `scoped`, and `Service` together for real disk and network programming in [Files and Non-Blocking TCP Networking](files-and-networking.md).
+Next, put green threads, `scoped`, and `Service` together for real disk and network programming in [Files, TCP and UDP](files-and-networking.md).

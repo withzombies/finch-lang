@@ -7,6 +7,78 @@ use super::{
 };
 
 impl SemaContext {
+    /// The trusted io module defines the public surface in Finch. Only its
+    /// own source can see the primitive operations and the raw endpoint pair.
+    pub(super) fn seed_udp_operations(&mut self, module: ModuleId) {
+        use WellKnown::{
+            UdpBind, UdpClose, UdpConnect, UdpLocal, UdpPeer, UdpReceive, UdpSend, UdpSendTo,
+            UdpSocket,
+        };
+        self.seed_opaque(UdpSocket, module, "UdpSocket", 0, true, vec![], true);
+        let socket = || Ty::well_known_opaque(UdpSocket, vec![]);
+        let receiver = || arg("socket", socket());
+        let bytes = || Ty::array(Ty::u8());
+        let data = || arg("bytes", bytes());
+        let endpoint = || arg("endpoint", Ty::String);
+        let packet = Ty::Tuple(vec![
+            TupleFieldTy {
+                label: None,
+                ty: bytes(),
+            },
+            TupleFieldTy {
+                label: None,
+                ty: Ty::String,
+            },
+        ]);
+        for (id, name, params, ok) in [
+            (UdpBind, "rt_finch_udp_bind", vec![endpoint()], socket()),
+            (
+                UdpConnect,
+                "rt_finch_udp_connect",
+                vec![endpoint()],
+                socket(),
+            ),
+            (UdpLocal, "rt_finch_udp_local", vec![receiver()], Ty::String),
+            (UdpPeer, "rt_finch_udp_peer", vec![receiver()], Ty::String),
+            (
+                UdpSend,
+                "rt_finch_udp_send",
+                vec![receiver(), data()],
+                Ty::Void,
+            ),
+            (
+                UdpSendTo,
+                "rt_finch_udp_send_to",
+                vec![receiver(), data(), endpoint()],
+                Ty::Void,
+            ),
+            (
+                UdpReceive,
+                "rt_finch_udp_receive",
+                vec![receiver(), arg("limit", Ty::int())],
+                packet,
+            ),
+        ] {
+            let result = Ty::result(ok, Ty::well_known_enum(WellKnown::IOError, vec![]));
+            self.register_builtin(
+                Owner::Private(module),
+                signature(id, name, params, result).effects(ExitEffectSummary {
+                    can_park: true,
+                    reasons: vec![ExitViolationReason {
+                        kind: ExitViolationKind::Parks,
+                        detail: "UDP I/O is not permitted during cleanup".to_owned(),
+                        call_chain: vec![name.to_owned()],
+                    }],
+                    ..ExitEffectSummary::default()
+                }),
+            );
+        }
+        self.register_builtin(
+            Owner::Private(module),
+            signature(UdpClose, "rt_finch_udp_close", vec![receiver()], Ty::Void).exit_safe(),
+        );
+    }
+
     /// A scoped task key has exactly one payload type. The trusted tasks
     /// implementation never exposes these key-based operations to callers.
     pub(super) fn seed_scoped_slots(&mut self, module: ModuleId) {

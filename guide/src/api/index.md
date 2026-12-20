@@ -46,7 +46,7 @@ walk through complete tasks and explain how to choose between modules.
 
 ## Network and web
 
-- [`io`](io.md) — Read and write through files, TCP sockets and custom transports.
+- [`io`](io.md) — Read and write through files, TCP and UDP sockets, and custom transports.
 - [`ip`](ip.md) — Parse addresses, inspect networks and check prefix membership.
 - [`dns`](dns.md) — Resolve host names and inspect DNS records.
 - [`uri`](uri.md) — Parse links, resolve relative references and read query parameters.

@@ -480,6 +480,15 @@ well_known! {
     SocketConnectMethod = 320,
     SocketConnectHostMethod = 440,
     SocketPeerEndpointMethod = 441,
+    UdpSocket = 447,
+    UdpBind = 448,
+    UdpConnect = 449,
+    UdpLocal = 450,
+    UdpPeer = 451,
+    UdpSend = 452,
+    UdpSendTo = 453,
+    UdpReceive = 454,
+    UdpClose = 455,
     ListenerBindMethod = 321,
     ListenerAcceptMethod = 322,
     ListenerLocalPortMethod = 323,
@@ -641,6 +650,7 @@ impl WellKnown {
                 | Self::IntMaxMethod
                 | Self::IntClampedToMethod
                 | Self::SocketCloseMethod
+                | Self::UdpClose
                 | Self::FileCloseMethod
                 | Self::ListenerLocalPortMethod
                 | Self::ListenerCloseMethod
@@ -707,6 +717,13 @@ impl WellKnown {
                 | Self::FileWriteBytesMethod
                 | Self::ReaderReadLineMethod
                 | Self::ReaderReadBytesMethod
+                | Self::UdpBind
+                | Self::UdpConnect
+                | Self::UdpLocal
+                | Self::UdpPeer
+                | Self::UdpSend
+                | Self::UdpSendTo
+                | Self::UdpReceive
                 | Self::SocketConnectMethod
                 | Self::SocketConnectHostMethod
                 | Self::SocketPeerEndpointMethod

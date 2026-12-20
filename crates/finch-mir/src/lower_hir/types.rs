@@ -817,7 +817,9 @@ impl<'pkg> LowerCtx<'pkg> {
                 let elem_send = args.first().is_none_or(|t| self.is_ty_send(t));
                 (true, elem_send, false)
             }
-            Some(WellKnown::Socket | WellKnown::Listener) => (true, true, true),
+            Some(WellKnown::Socket | WellKnown::Listener | WellKnown::UdpSocket) => {
+                (true, true, true)
+            }
             Some(WellKnown::File | WellKnown::Reader) => (true, false, true),
             Some(WellKnown::Hasher) => (false, false, false),
             _ => (false, facts.is_send, facts.has_drop),

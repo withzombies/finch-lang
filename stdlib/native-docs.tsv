@@ -303,6 +303,7 @@ String.uppercased	Applies Unicode uppercase mappings, which can change the lengt
 TimeoutError	Distinguishes an expired deadline from an error returned by the operation.
 TimeoutError.case.expired	The time budget elapsed.
 TimeoutError.case.operation	The operation returned its own error.
+UdpSocket	A shareable UDP endpoint. Each receive returns one complete datagram and its source address.
 UnicodeScalar	A Unicode code point outside the surrogate range. One grapheme can contain several scalars.
 UnicodeScalar.fromInt	Returns `nil` for negative values, surrogates or values above `0x10FFFF`.
 UnicodeScalar.value	Returns the scalar's numeric Unicode code point as an `Int`.

@@ -1,0 +1,96 @@
+// A datagram has one sender and one complete payload. A packet may carry no bytes.
+// ```finch
+// import io
+// let echo: Result<[UInt8], IOError> = io.withUdpSocket("127.0.0.1:0") { server in
+//     let client = io.UdpSocket.connect(address: server.localAddress()?)?
+//     client.send([0, 255])?
+//     let packet = server.receive(maxBytes: 2)?
+//     server.send(packet.bytes, to: packet.source)?
+//     return .ok((client.receive()?).bytes)
+// }
+// precondition(echo == .ok([0, 255]))
+// ```
+
+import ip
+
+/// One UDP message. Reply to `source` using the socket that received it.
+pub struct Datagram: Equatable, Debug {
+    pub let bytes: [UInt8]
+    pub let source: SocketAddress
+}
+
+impl UdpSocket {
+    /// Listen for datagrams on a numeric endpoint such as `"127.0.0.1:0"`.
+    /// Port zero lets the operating system choose a free port.
+    pub static func bind(_ local: String) -> Result<UdpSocket, IOError> {
+        rt_finch_udp_bind(local)
+    }
+
+    /// Bind to an IPv4 or IPv6 address and port.
+    pub static func bind(address: SocketAddress) -> Result<UdpSocket, IOError> {
+        UdpSocket.bind(address.description())
+    }
+
+    /// Fix a numeric peer, filtering incoming packets to this sender.
+    /// No handshake takes place and the destination port must be nonzero.
+    pub static func connect(_ peer: String) -> Result<UdpSocket, IOError> {
+        rt_finch_udp_connect(peer)
+    }
+
+    /// Open a UDP socket for a single peer with an ephemeral local port.
+    pub static func connect(address: SocketAddress) -> Result<UdpSocket, IOError> {
+        UdpSocket.connect(address.description())
+    }
+
+    /// Return the bound address, including the port chosen by the OS.
+    pub func localAddress() -> Result<SocketAddress, IOError> {
+        udpAddress(rt_finch_udp_local(self)?)
+    }
+
+    /// Return the fixed peer. A socket created with `bind` has no peer.
+    pub func peerAddress() -> Result<SocketAddress, IOError> {
+        udpAddress(rt_finch_udp_peer(self)?)
+    }
+
+    /// Send a single message to the fixed peer of a connected socket.
+    /// Success means the operating system accepted the message for delivery.
+    pub func send(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        rt_finch_udp_send(self, bytes)
+    }
+
+    /// Send a message to a specific endpoint from a bound socket.
+    /// Connected sockets must use `send(_:)`.
+    pub func send(_ bytes: [UInt8], to destination: SocketAddress) -> Result<Void, IOError> {
+        rt_finch_udp_send_to(self, bytes, destination.description())
+    }
+
+    /// Wait for a complete datagram, including an empty one. A packet larger
+    /// than `maxBytes` is consumed and reported as `.err(.limitExceeded)`.
+    /// A negative limit fails before consuming a packet.
+    pub func receive(maxBytes: Int = 65535) -> Result<Datagram, IOError> {
+        let (bytes, endpoint) = rt_finch_udp_receive(self, maxBytes)?
+        return .ok(Datagram(bytes: bytes, source: udpAddress(endpoint)?))
+    }
+
+    /// Close all aliases, waking pending receivers. Repeated closes are safe.
+    pub func close() {
+        rt_finch_udp_close(self)
+    }
+}
+
+/// Bind a socket for the duration of the block. Close it on success, error or cancellation.
+pub func withUdpSocket<T>(
+    _ local: String,
+    body: (UdpSocket) -> Result<T, IOError>
+) -> Result<T, IOError> {
+    let socket = UdpSocket.bind(local)?
+    return scoped {
+        body(socket)
+    } onExit: {
+        socket.close()
+    }
+}
+
+func udpAddress(_ text: String) -> Result<SocketAddress, IOError> {
+    SocketAddress.parse(text).mapError { _ in IOError.other("invalid UDP address") }
+}

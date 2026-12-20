@@ -162,6 +162,22 @@ pub(crate) unsafe fn handle_ref<'a, T>(
     Some(unsafe { &*boxed })
 }
 
+/// Tie a borrowed opaque input to one stack argument, like `Input::from_slot`.
+///
+/// # Safety
+/// The slot holds null or a live claim throughout the call. The descriptor
+/// must identify exactly the boxed type `T`.
+// SAFETY: Only ABI adapters holding the caller's claim may construct this borrow.
+// KANI: proof_rt_handle_payload_roundtrip
+pub(crate) unsafe fn borrow_from_slot<'a, T>(
+    slot: &'a *const ObjHeader,
+    desc: &'static TypeDesc,
+) -> Option<&'a T> {
+    // SAFETY: The caller holds the claim through the slot's lifetime.
+    // KANI: proof_rt_handle_payload_roundtrip
+    unsafe { handle_ref(*slot, desc) }
+}
+
 /// RAII strong reference to a runtime handle (released with `rt_rc_dec`).
 pub(crate) struct OwnedHandle(*mut ObjHeader);
 

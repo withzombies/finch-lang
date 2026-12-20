@@ -656,6 +656,10 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         // High-level Finch I/O wrappers (`finch-rt/src/io/finch_io.rs`)
         "rt_finch_listener_bind"
         | "rt_finch_listener_accept"
+        | "rt_finch_udp_bind"
+        | "rt_finch_udp_connect"
+        | "rt_finch_udp_local"
+        | "rt_finch_udp_peer"
         | "rt_finch_socket_connect"
         | "rt_finch_socket_peer_endpoint"
         | "rt_finch_socket_read_byte"
@@ -679,11 +683,13 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
             ],
             &[types::I32],
         ),
-        "rt_finch_socket_read" | "rt_finch_reader_read_bytes" => make(
+        "rt_finch_socket_read" | "rt_finch_udp_receive" | "rt_finch_reader_read_bytes" => make(
             &[PTR_CLIF_TYPE, types::I64, PTR_CLIF_TYPE, PTR_CLIF_TYPE],
             &[types::I32],
         ),
-        "rt_finch_socket_write_all"
+        "rt_finch_udp_send_to" => make(&[PTR_CLIF_TYPE; 5], &[types::I32]),
+        "rt_finch_udp_send"
+        | "rt_finch_socket_write_all"
         | "rt_finch_socket_write_bytes"
         | "rt_finch_file_write_all"
         | "rt_finch_file_write_bytes" => make(
@@ -691,9 +697,10 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
             &[types::I32],
         ),
         "rt_finch_listener_local_port" => make(&[PTR_CLIF_TYPE], &[types::I64]),
-        "rt_finch_listener_close" | "rt_finch_socket_close" | "rt_finch_file_close" => {
-            make(&[PTR_CLIF_TYPE], &[])
-        }
+        "rt_finch_listener_close"
+        | "rt_finch_udp_close"
+        | "rt_finch_socket_close"
+        | "rt_finch_file_close" => make(&[PTR_CLIF_TYPE], &[]),
 
         // Runtime Json & Tiny codecs (`finch-rt/src/codec.rs`)
         "rt_codec_json_quote" | "rt_codec_enc_finish" => make(&[PTR_CLIF_TYPE], &[PTR_CLIF_TYPE]),

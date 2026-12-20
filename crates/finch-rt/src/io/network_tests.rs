@@ -363,3 +363,137 @@ fn shutdown_releases_all_pending_admissions() {
     assert_eq!(queued.wait_blocking(), Some(23));
     runtime.shutdown();
 }
+#[test]
+fn udp_preserves_boundaries_and_filters_peers_in_both_families() {
+    use super::{IoError, UdpSocket};
+    let runtime = one_worker();
+    let task = runtime
+        .spawn(|| {
+            for bind in ["127.0.0.1:0", "[::1]:0"] {
+                let local = dial::bind_target(bind).unwrap();
+                assert!(UdpSocket::connect(local).is_err());
+                let server = UdpSocket::bind(local).unwrap();
+                let address = server.local_addr().unwrap();
+                let client = UdpSocket::connect(address).unwrap();
+                assert_eq!(client.peer_addr(), Ok(address));
+                let client_addr = client.local_addr().unwrap();
+                let outsider = UdpSocket::bind(local).unwrap();
+                let deadline = Some(Deadline::new(2000).unwrap());
+                outsider.send_to(&[42], client_addr).unwrap();
+                server.send_to(&[1, 2], client_addr).unwrap();
+                assert_eq!(client.receive_until(2, deadline), Ok((vec![1, 2], address)));
+                assert_eq!(client.send_to(&[], address), Err(IoError::InvalidInput));
+                assert_eq!(server.send(&[]), Err(IoError::InvalidInput));
+                assert_eq!(server.send_to(&[], local), Err(IoError::InvalidInput));
+                assert_eq!(
+                    client.send(&vec![0; 65536]),
+                    Err(IoError::Os(libc::EMSGSIZE))
+                );
+                for bytes in [&[0, 255, 1][..], &[], &[3], &[4]] {
+                    client.send(bytes).unwrap();
+                }
+                assert_eq!(
+                    server.receive_until(2, deadline),
+                    Err(IoError::Os(libc::EMSGSIZE))
+                );
+                assert_eq!(server.receive_until(0, deadline), Ok((vec![], client_addr)));
+                assert_eq!(
+                    server.receive_until(0, deadline),
+                    Err(IoError::Os(libc::EMSGSIZE))
+                );
+                assert_eq!(
+                    server.receive_until(usize::MAX, deadline),
+                    Ok((vec![4], client_addr))
+                );
+                let short = Some(Deadline::new(5).unwrap());
+                assert_eq!(server.receive_until(1, short), Err(IoError::TimedOut));
+                client.send(&[0]).unwrap();
+                assert_eq!(
+                    server.receive_until(1, deadline),
+                    Ok((vec![0], client_addr))
+                );
+                client.clone().close();
+                client.close();
+                assert_eq!(client.send(&[]), Err(IoError::Closed));
+                assert_eq!(client.local_addr(), Err(IoError::Closed));
+                assert_eq!(client.peer_addr(), Err(IoError::Closed));
+                assert_eq!(client.receive(1), Err(IoError::Closed));
+            }
+        })
+        .unwrap();
+    assert_eq!(task.join_blocking(), TaskTerminal::Completed);
+    runtime.shutdown();
+}
+
+#[test]
+fn udp_single_worker_cancellation_passes_the_turn_and_close_wakes_all_aliases() {
+    use super::{IoError, UdpSocket};
+    let runtime = one_worker();
+    let (opened, endpoint) = mpsc::channel();
+    let owner = runtime
+        .spawn(move || {
+            let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+            opened.send(socket).unwrap();
+        })
+        .unwrap();
+    assert_eq!(owner.join_blocking(), TaskTerminal::Completed);
+    let delay = Duration::from_secs(3);
+    let socket = endpoint.recv_timeout(delay).unwrap();
+    let address = socket.local_addr().unwrap();
+    let (done, results) = mpsc::channel();
+    let start = |id| {
+        let (start, running) = mpsc::channel();
+        let done = done.clone();
+        let receiver = socket.clone();
+        let task = runtime
+            .spawn(move || {
+                start.send(()).unwrap();
+                let packet = receiver.receive_until(1, Some(Deadline::new(2000).unwrap()));
+                done.send((id, packet.map(|(data, _)| data))).unwrap();
+            })
+            .unwrap();
+        // On one worker, the next receiver only runs once this one yields.
+        running.recv_timeout(delay).unwrap();
+        task
+    };
+    let first = start(1);
+    let second = start(2);
+    let third = start(3);
+    runtime.cancel(&second, 20);
+    assert_eq!(
+        results.recv_timeout(delay).unwrap(),
+        (2, Err(IoError::Cancelled))
+    );
+    runtime.cancel(&first, 21);
+    assert_eq!(
+        results.recv_timeout(delay).unwrap(),
+        (1, Err(IoError::Cancelled))
+    );
+    let sender = runtime
+        .spawn(move || {
+            UdpSocket::connect(address).unwrap().send(&[9]).unwrap();
+        })
+        .unwrap();
+    assert_eq!(results.recv_timeout(delay).unwrap(), (3, Ok(vec![9])));
+    let fourth = start(4);
+    let fifth = start(5);
+    let alias = socket.clone();
+    let closer = runtime
+        .spawn(move || {
+            alias.close();
+            alias.close();
+        })
+        .unwrap();
+    let mut ids = vec![];
+    for _ in 0..2 {
+        let (id, result) = results.recv_timeout(delay).unwrap();
+        assert_eq!(result, Err(IoError::Closed));
+        ids.push(id);
+    }
+    ids.sort();
+    assert_eq!(ids, [4, 5]);
+    for task in [first, second, third, sender, fourth, fifth, closer] {
+        assert_eq!(task.join_blocking(), TaskTerminal::Completed);
+    }
+    runtime.shutdown();
+}

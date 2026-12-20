@@ -38,7 +38,8 @@ macro_rules! buffer_export {
         $(#[$doc])*
         ///
         /// # Safety
-        /// Inputs are null or live immutable Finch buffers for this call.
+        /// Inputs are null or live Finch buffers or opaque handles of the
+        /// declared type. Buffers must remain immutable through this call.
         /// Non-null outputs are exclusive, aligned, writable and disjoint
         /// from one another and the inputs. The caller owns each result.
         // SAFETY: The compiler generates one typed slot per payload field.
@@ -62,9 +63,9 @@ macro_rules! buffer_export {
         $(#[$doc])*
         ///
         /// # Safety
-        /// Each pointer must be null or a live Finch string or an array of
-        /// the declared unpadded integer or Unicode scalar element type.
-        /// The caller must keep its storage alive and immutable until return.
+        /// Each pointer must be null or a live Finch string, opaque handle,
+        /// or array of the declared unpadded integer or Unicode scalar type.
+        /// The caller keeps all objects alive and buffers immutable until return.
         // SAFETY: Each invocation defines one unique C entry point. Its caller
         // maintains the live immutable buffer contract documented above.
         #[unsafe(no_mangle)]
@@ -80,6 +81,14 @@ macro_rules! buffer_export {
     (@raw i64) => { i64 };
     (@raw f64) => { f64 };
     (@raw $kind:ident) => { *const finch_abi::ObjHeader };
+    (@get udp $arg:ident) => {{
+        // SAFETY: The caller holds a live socket claim through this call.
+        // The reference borrows the stack slot and cannot escape.
+        // KANI: proof_rt_handle_payload_roundtrip
+        unsafe { $crate::arc::rt_handle::borrow_from_slot::<$crate::io::UdpSocket>(
+            &$arg, &$crate::io::udp_bridge::UDP,
+        ) }
+    }};
     (@get u8 $arg:ident) => { $arg };
     (@get u64 $arg:ident) => { $arg };
     (@get i64 $arg:ident) => { $arg };
@@ -118,6 +127,29 @@ mod tests {
     };
     use crate::collections::string::string_from_str;
     use finch_abi::ObjHeader;
+
+    #[test]
+    fn miri_udp_receive_checks_handles_and_initializes_both_return_words() {
+        use crate::io::finch_io::{IOERR_CLOSED, IOERR_OTHER};
+        use crate::io::{rt_finch_udp_close, rt_finch_udp_receive};
+        let other = string_from_str("wrong handle").cast::<ObjHeader>();
+        // SAFETY: Each input is null or an owned live ARC object. The
+        // checked descriptor rejects the string before payload access.
+        // Both output words and the error pointer have disjoint storage.
+        unsafe {
+            for socket in [core::ptr::null(), other.cast_const()] {
+                let mut pair = [core::ptr::dangling_mut(); 2];
+                let mut err = core::ptr::dangling_mut();
+                let status = rt_finch_udp_receive(socket, 1, &mut pair, &mut err);
+                assert_eq!(status, IOERR_CLOSED);
+                assert!(pair[0].is_null() && pair[1].is_null() && err.is_null());
+                let status = rt_finch_udp_receive(socket, 1, &mut pair, core::ptr::null_mut());
+                assert_eq!(status, IOERR_OTHER);
+                rt_finch_udp_close(socket);
+            }
+            rt_rc_dec(other);
+        }
+    }
 
     #[test]
     fn miri_input_borrows_and_owned_copies() {

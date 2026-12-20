@@ -1,0 +1,128 @@
+//! Typed UDP calls for the Finch `io` module. A receive returns both
+//! owned buffers together. Neither buffer escapes on failure.
+
+use super::finch_io::{IOERR_OTHER, STATUS_OK, alloc_finch_u8_array, io_error_status_code};
+use super::{IoError, UdpSocket, dial};
+use crate::arc::rt_handle::{destroy_boxed, handle_desc, new_handle};
+use crate::batteries::input::buffer_export;
+use crate::collections::string::string_from_str;
+use finch_abi::{BufferHeader, ObjHeader, TypeDesc};
+use std::net::SocketAddr;
+
+pub(crate) static UDP: TypeDesc = handle_desc(0x4649_4E43_494F_0005, destroy_boxed::<UdpSocket>);
+const IOERR_LIMIT_EXCEEDED: i32 = 4;
+
+type Text<'a> = Result<&'a str, std::str::Utf8Error>;
+type Buffer = *mut BufferHeader;
+type Packet = [Buffer; 2];
+
+fn finish<T>(result: Result<T, IoError>, ok: &mut T, err: &mut Buffer) -> i32 {
+    match result {
+        Ok(value) => {
+            *ok = value;
+            STATUS_OK
+        }
+        Err(IoError::Os(libc::EMSGSIZE)) => IOERR_LIMIT_EXCEEDED,
+        Err(error) => {
+            let code = io_error_status_code(error);
+            if code == IOERR_OTHER {
+                *err = string_from_str(&format!("{error:?}"));
+            }
+            code
+        }
+    }
+}
+
+fn endpoint(text: Text<'_>) -> Result<SocketAddr, IoError> {
+    dial::bind_target(text.map_err(|_| IoError::InvalidInput)?)
+}
+
+fn bind(text: Text<'_>, ok: &mut *mut ObjHeader, err: &mut Buffer) -> i32 {
+    let socket = endpoint(text).and_then(UdpSocket::bind);
+    finish(socket.map(|s| new_handle(&UDP, s)), ok, err)
+}
+
+fn connect(text: Text<'_>, ok: &mut *mut ObjHeader, err: &mut Buffer) -> i32 {
+    let socket = endpoint(text).and_then(UdpSocket::connect);
+    finish(socket.map(|s| new_handle(&UDP, s)), ok, err)
+}
+
+fn local(socket: Option<&UdpSocket>, ok: &mut Buffer, err: &mut Buffer) -> i32 {
+    let address = socket
+        .ok_or(IoError::Closed)
+        .and_then(UdpSocket::local_addr);
+    finish(address.map(|a| string_from_str(&a.to_string())), ok, err)
+}
+
+fn peer(socket: Option<&UdpSocket>, ok: &mut Buffer, err: &mut Buffer) -> i32 {
+    let address = socket.ok_or(IoError::Closed).and_then(UdpSocket::peer_addr);
+    finish(address.map(|a| string_from_str(&a.to_string())), ok, err)
+}
+
+fn send(socket: Option<&UdpSocket>, bytes: &[u8], ok: &mut u64, err: &mut Buffer) -> i32 {
+    let sent = socket.ok_or(IoError::Closed).and_then(|s| s.send(bytes));
+    finish(sent.map(|()| 0), ok, err)
+}
+
+fn send_to(
+    socket: Option<&UdpSocket>,
+    bytes: &[u8],
+    to: Text<'_>,
+    ok: &mut u64,
+    err: &mut Buffer,
+) -> i32 {
+    let sent = socket
+        .ok_or(IoError::Closed)
+        .and_then(|s| s.send_to(bytes, endpoint(to)?));
+    finish(sent.map(|()| 0), ok, err)
+}
+
+fn receive(socket: Option<&UdpSocket>, limit: i64, ok: &mut Packet, err: &mut Buffer) -> i32 {
+    let packet = socket.ok_or(IoError::Closed).and_then(|s| {
+        let max = usize::try_from(limit).map_err(|_| IoError::InvalidInput)?;
+        s.receive(max)
+    });
+    finish(
+        packet.map(|(bytes, peer)| {
+            [
+                alloc_finch_u8_array(&bytes),
+                string_from_str(&peer.to_string()),
+            ]
+        }),
+        ok,
+        err,
+    )
+}
+
+fn close(socket: Option<&UdpSocket>) {
+    if let Some(socket) = socket {
+        socket.close();
+    }
+}
+
+buffer_export! {
+    fn rt_finch_udp_bind(local: text) out(ok: *mut ObjHeader, err: Buffer) -> i32 => bind, IOERR_OTHER;
+}
+buffer_export! {
+    fn rt_finch_udp_connect(peer: text) out(ok: *mut ObjHeader, err: Buffer) -> i32 => connect, IOERR_OTHER;
+}
+buffer_export! {
+    fn rt_finch_udp_local(socket: udp) out(ok: Buffer, err: Buffer) -> i32 => local, IOERR_OTHER;
+}
+buffer_export! {
+    fn rt_finch_udp_peer(socket: udp) out(ok: Buffer, err: Buffer) -> i32 => peer, IOERR_OTHER;
+}
+buffer_export! {
+    fn rt_finch_udp_send(socket: udp, data: bytes) out(ok: u64, err: Buffer) -> i32 => send, IOERR_OTHER;
+}
+buffer_export! {
+    fn rt_finch_udp_send_to(socket: udp, data: bytes, to: text)
+        out(ok: u64, err: Buffer) -> i32 => send_to, IOERR_OTHER;
+}
+buffer_export! {
+    fn rt_finch_udp_receive(socket: udp, limit: i64)
+        out(ok: Packet, err: Buffer) -> i32 => receive, IOERR_OTHER;
+}
+buffer_export! {
+    fn rt_finch_udp_close(socket: udp) -> () => close;
+}

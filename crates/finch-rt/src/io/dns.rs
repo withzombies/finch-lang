@@ -3,8 +3,9 @@
 //! retry with the identical query and remaining budget. Neither route uses
 //! system lookup, modifies its policy, or caches answers.
 
+use super::UdpSocket;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::net::SocketAddr;
 use std::os::fd::{AsRawFd, RawFd};
 
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
@@ -38,24 +39,10 @@ fn attempt<T>(
 }
 
 fn udp(server: SocketAddr, bytes: &[u8], deadline: Deadline) -> Answer<Vec<u8>> {
-    let local = if server.is_ipv4() {
-        SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
-    } else {
-        SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
-    };
-    let socket = UdpSocket::bind(local).map_err(dial::io_error)?;
-    socket.set_nonblocking(true).map_err(dial::io_error)?;
-    socket.connect(server).map_err(dial::io_error)?;
-    let fd = socket.as_raw_fd();
-    let sent = attempt(fd, PollDirection::Write, deadline, || socket.send(bytes))?;
-    if sent != bytes.len() {
-        return Err(ProtocolError);
-    }
-    let mut response = vec![0; 65_535];
-    let count = attempt(fd, PollDirection::Read, deadline, || {
-        socket.recv(&mut response)
-    })?;
-    response.truncate(count);
+    deadline.remaining()?;
+    let socket = UdpSocket::connect(server)?;
+    socket.send_until(bytes, None, Some(deadline))?;
+    let (response, _) = socket.receive_until(u16::MAX.into(), Some(deadline))?;
     Ok(response)
 }
 

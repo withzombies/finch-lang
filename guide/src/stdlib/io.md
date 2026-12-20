@@ -16,9 +16,9 @@ func main() -> Result<Void, io.AddrParseError> {
 }
 ```
 
-Finch separates **task-local file handles** (`File`, `Reader`) from **thread-safe non-blocking network handles** (`Listener`, `Socket`). Socket waits use `kqueue` on macOS and `io_uring` on Linux, freeing the worker to run another task. When Linux cannot create a ring because the system call is unavailable or blocked, the runtime uses `epoll` for sockets and can send file work to a blocking pool. All fallible I/O operations return `Result<T, IOError>`, and `.close()` is audited exit-safe for deterministic cleanup inside `scoped { ... } onExit: { ... }`.
+Finch separates **task-local file handles** (`File`, `Reader`) from **thread-safe non-blocking network handles** (`Listener`, `Socket`, `UdpSocket`). Socket waits use `kqueue` on macOS and `io_uring` on Linux, freeing the worker to run another task. When Linux cannot create a ring because the system call is unavailable or blocked, the runtime uses `epoll` for sockets and can send file work to a blocking pool. All fallible I/O operations return `Result<T, IOError>`, and `.close()` is audited exit-safe for deterministic cleanup inside `scoped { ... } onExit: { ... }`.
 
-> **Guide:** See [Files and Non-Blocking TCP Networking](../files-and-networking.md) for a walkthrough of TCP servers, clients, and file reading.
+> **Guide:** See [Files, TCP and UDP](../files-and-networking.md) for a walkthrough of files, TCP streams and UDP datagrams.
 
 ---
 
@@ -306,6 +306,57 @@ func echoServer() -> Result<String, IOError> {
 
 ---
 
+## UDP datagrams
+
+`io.UdpSocket` is a shareable, nonblocking datagram socket. Use a
+numeric [`SocketAddress`](ip-and-dns.md#numeric-addresses-and-networks)
+or a string such as `"127.0.0.1:9000"` or `"[::1]:9000"`. To choose
+an address for a hostname, resolve it with `dns.lookup` first.
+
+| Operation | What it does |
+| --- | --- |
+| `UdpSocket.bind(_:)` or `bind(address:)` | Receive from any peer. A local port of zero requests a free port. |
+| `UdpSocket.connect(_:)` or `connect(address:)` | Select a fixed peer on a nonzero port. The kernel filters packets from other sources. |
+| `localAddress()` | Read the bound endpoint, including the actual port. |
+| `peerAddress()` | Read the fixed peer of a connected socket. A bound socket returns an error. |
+| `send(_:to:)` | Send one packet from a bound socket to a numeric address. |
+| `send(_:)` | Send one packet on a connected socket. You cannot override the peer with `to:`. |
+| `receive(maxBytes:)` | Wait for one `Datagram` with `bytes: [UInt8]` and `source: SocketAddress`. The default limit is 65,535 bytes. |
+| `close()` | Close all aliases. Pending receivers wake with `.closed`. Repeated calls are harmless. |
+
+An empty packet is a message. There is no end-of-stream marker. If the
+payload exceeds the limit, Finch consumes that packet and returns
+`.err(.limitExceeded)`. The next read starts at the next packet. A
+negative limit fails before reading anything. The network or operating
+system may impose a smaller limit on a send.
+
+```finch
+import io
+import tasks
+
+func main() {
+    let result = tasks.withTimeout(milliseconds: 2000) { () -> Result<Bool, IOError> in
+        return io.withUdpSocket("127.0.0.1:0") { socket in
+            let here = socket.localAddress()?
+            socket.send([1, 2, 3], to: here)?
+            let oversized = socket.receive(maxBytes: 2)
+            precondition(oversized == .err(.limitExceeded))
+            socket.send([], to: here)?
+            let packet = socket.receive(maxBytes: 0)?
+            return .ok(packet.bytes.isEmpty && packet.source == here)
+        }
+    }
+    precondition(result == .ok(true))
+}
+```
+
+A read and a write can proceed at the same time. Two readers take
+turns, each receiving its own packet. Cancelling a waiting reader lets
+another reader proceed. `withUdpSocket` closes the socket when its
+block exits, including on error or cancellation. See the
+[UDP echo example](../files-and-networking.md#sending-a-udp-datagram)
+for a client and a server.
+
 ## Scoped Resource Helpers
 
 The `io` module provides reusable `scoped`-backed resource helpers so callers never forget `.close()`:
@@ -315,6 +366,7 @@ The `io` module provides reusable `scoped`-backed resource helpers so callers ne
 | `withFile` | `pub func withFile<T>(_ path: String, body: (File) -> Result<T, IOError>) -> Result<T, IOError>` | Opens `path`, runs `body(file)`, and always closes `file` on exit. |
 | `withListener` | `pub func withListener<T>(_ address: String, body: (Listener) -> Result<T, IOError>) -> Result<T, IOError>` | Binds `address`, runs `body(listener)`, and always closes `listener` on exit. |
 | `withConnection` | `pub func withConnection<T>(_ address: String, body: (Socket) -> Result<T, IOError>) -> Result<T, IOError>` | Connects to `address`, runs `body(socket)`, and always closes `socket` on exit. |
+| `withUdpSocket` | `pub func withUdpSocket<T>(_ local: String, body: (UdpSocket) -> Result<T, IOError>) -> Result<T, IOError>` | Binds a local UDP address and closes the socket on exit. |
 | `sendAndReceiveLine` | `pub func sendAndReceiveLine(_ socket: Socket, line: String) -> Result<String, IOError>` | Writes `line` to `socket` and reads a single reply line. |
 
 ---

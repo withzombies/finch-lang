@@ -56,6 +56,8 @@ standard_modules! {
         "io/path_and_addr",
         "io/transport",
         "io/socket",
+        "io/udp",
+        "io/udp_tests",
         "io/memory",
         "io/socks",
         "io/http_connect",

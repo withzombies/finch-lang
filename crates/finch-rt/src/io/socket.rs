@@ -1,4 +1,4 @@
-//! Non-blocking TCP `Socket` & `Listener` built on macOS `kqueue` with independent
+//! Non-blocking TCP and UDP sockets share the platform poller with independent
 //! read and write direction queues (`guide/src/files-and-networking.md#connecting-a-client-and-full-duplex-socket-sharing`,
 //! `guide/src/files-and-networking.md`).
 //!
@@ -16,9 +16,7 @@ use core::ffi::c_void;
 use std::collections::VecDeque;
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-#[cfg(not(target_os = "linux"))]
-use std::os::fd::AsRawFd;
-use std::os::fd::{BorrowedFd, IntoRawFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Duration;
@@ -482,9 +480,13 @@ fn finish_cancelled_turn_wait<'a>(
     Err(IoError::Cancelled)
 }
 
-/// Shared internal state for a non-blocking `Socket`.
-struct SocketInner {
-    fd: RwLock<Option<RawFd>>,
+pub(crate) mod udp;
+pub use udp::UdpSocket;
+
+/// Hold the native descriptor only during a nonblocking operation and while
+/// registering interest. UDP keeps its typed owner for safe send_to/recv_from.
+struct SocketInner<F: AsRawFd + IntoRawFd = RawFd> {
+    fd: RwLock<Option<F>>,
     closed: AtomicBool,
     native_closes: AtomicUsize,
     poller: Option<(Arc<KqueuePoller>, PollToken, EnqueueCallback)>,
@@ -492,10 +494,10 @@ struct SocketInner {
     write_dir: Mutex<DirectionQueue>,
 }
 
-impl SocketInner {
-    fn from_configured_fd(fd: RawFd) -> Arc<Self> {
+impl<F: AsRawFd + IntoRawFd> SocketInner<F> {
+    fn from_configured_fd(fd: F) -> Arc<Self> {
         let poller = active_runtime_inner().map(|rt| {
-            let token = rt.poller.register_fd(fd);
+            let token = rt.poller.register_fd(fd.as_raw_fd());
             let cb = rt.enqueue_callback();
             (Arc::clone(&rt.poller), token, cb)
         });
@@ -544,7 +546,8 @@ impl SocketInner {
             poller.close_token(*token);
         }
 
-        if let Some(fd) = raw_fd {
+        if let Some(owner) = raw_fd {
+            let fd = owner.into_raw_fd();
             // SAFETY: `fd` was owned exclusively by this `SocketInner`, all in-flight syscalls
             // and `arm_waiter` calls have completed, and it is closed once here.
             // KANI: proof_socket_c_abi_handle_and_slice_guards
@@ -555,11 +558,12 @@ impl SocketInner {
         }
     }
 
-    fn wait_for_readiness(
+    fn wait_for_readiness<T>(
         &self,
         direction: PollDirection,
-        mut try_op: impl FnMut(RawFd) -> Result<usize, IoError>,
-    ) -> Result<usize, IoError> {
+        deadline: Option<super::deadline::Deadline>,
+        mut try_op: impl FnMut(&F) -> Result<T, IoError>,
+    ) -> Result<T, IoError> {
         loop {
             if self.closed.load(Ordering::Acquire) {
                 return Err(IoError::Closed);
@@ -570,10 +574,13 @@ impl SocketInner {
                 return Err(IoError::Cancelled);
             }
 
+            if let Some(limit) = deadline {
+                limit.remaining()?;
+            }
             // Hold read guard on `fd` ONLY across the brief non-blocking syscall!
             let attempt = {
                 let fd_guard = self.fd.read().unwrap_or_else(|e| e.into_inner());
-                let Some(raw_fd) = *fd_guard else {
+                let Some(raw_fd) = fd_guard.as_ref() else {
                     return Err(IoError::Closed);
                 };
                 try_op(raw_fd)
@@ -592,7 +599,7 @@ impl SocketInner {
                         // cannot recycle the OS FD while `kevent(EV_ADD)` is in flight.
                         let pre_park_result = {
                             let fd_guard = self.fd.read().unwrap_or_else(|e| e.into_inner());
-                            let Some(raw_fd) = *fd_guard else {
+                            let Some(raw_fd) = fd_guard.as_ref() else {
                                 let _ = task.park.abort_wait_before_switch(wait_gen);
                                 return Err(IoError::Closed);
                             };
@@ -641,7 +648,35 @@ impl SocketInner {
                             }
                         }
 
+                        // A DNS exchange can have a shorter budget than the
+                        // enclosing task. Arm one timer for this same wait,
+                        // so a stale expiry cannot wake a later operation.
+                        let timer = if let Some(limit) = deadline {
+                            let alarm = limit.remaining().and_then(|remaining| {
+                                poller
+                                    .schedule_timer(
+                                        remaining,
+                                        task.clone(),
+                                        wait_gen,
+                                        Arc::clone(on_enqueue),
+                                    )
+                                    .map_err(|_| IoError::Closed)
+                            });
+                            match alarm {
+                                Ok(timer) => Some(timer),
+                                Err(err) => {
+                                    poller.disarm_waiter(*token, direction, wait_gen);
+                                    let _ = task.park.abort_wait_before_switch(wait_gen);
+                                    return Err(err);
+                                }
+                            }
+                        } else {
+                            None
+                        };
                         let outcome = park_current_task(wait_gen);
+                        if let Some(timer) = timer {
+                            poller.cancel_timer(timer);
+                        }
                         poller.disarm_waiter(*token, direction, wait_gen);
 
                         if outcome.reasons.contains(WakeReasons::CLOSED)
@@ -657,10 +692,10 @@ impl SocketInner {
                         // External OS-thread fallback: poll briefly with `libc::poll`.
                         let raw_fd = {
                             let fd_guard = self.fd.read().unwrap_or_else(|e| e.into_inner());
-                            let Some(raw_fd) = *fd_guard else {
+                            let Some(raw_fd) = fd_guard.as_ref() else {
                                 return Err(IoError::Closed);
                             };
-                            raw_fd
+                            raw_fd.as_raw_fd()
                         };
                         let events = match direction {
                             PollDirection::Read => libc::POLLIN,
@@ -671,9 +706,13 @@ impl SocketInner {
                             events,
                             revents: 0,
                         };
+                        let pause = match deadline {
+                            Some(limit) => limit.remaining()?.as_millis().clamp(1, 20) as i32,
+                            None => 20,
+                        };
                         // SAFETY: `pfd` is a valid 1-element `pollfd` array.
                         // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-                        let _ = unsafe { libc::poll(&mut pfd, 1, 20) };
+                        let _ = unsafe { libc::poll(&mut pfd, 1, pause) };
                         continue;
                     }
                 }
@@ -683,7 +722,7 @@ impl SocketInner {
     }
 }
 
-impl Drop for SocketInner {
+impl<F: AsRawFd + IntoRawFd> Drop for SocketInner<F> {
     fn drop(&mut self) {
         self.close_once();
     }
@@ -806,52 +845,53 @@ impl Socket {
         }
 
         // Wait for `EVFILT_WRITE` indicating non-blocking connect completion, then check SO_ERROR.
-        sock.inner.wait_for_readiness(PollDirection::Write, |raw| {
-            let mut so_err: libc::c_int = 0;
-            let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-            // SAFETY: Checking `SO_ERROR` on an open socket descriptor.
-            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-            let grc = unsafe {
-                libc::getsockopt(
-                    raw,
-                    libc::SOL_SOCKET,
-                    libc::SO_ERROR,
-                    (&mut so_err as *mut libc::c_int).cast::<c_void>(),
-                    &mut len,
-                )
-            };
-            if grc < 0 {
-                return Err(IoError::from_errno(last_errno()));
-            }
-            if so_err == libc::EINPROGRESS {
-                return Err(IoError::WouldBlock);
-            }
-            if so_err != 0 {
-                return Err(IoError::from_errno(so_err));
-            }
-            // Check peer connection via `getpeername` to distinguish still-connecting from ready.
-            // SAFETY: Zero-initializing C POD `libc::sockaddr_in` is valid.
-            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-            let mut peer: libc::sockaddr_in = unsafe { std::mem::zeroed() };
-            let mut plen = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
-            // SAFETY: `peer` is zero-initialized `sockaddr_in` and `plen` holds its exact size.
-            // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
-            let prc = unsafe {
-                libc::getpeername(
-                    raw,
-                    (&mut peer as *mut libc::sockaddr_in).cast::<libc::sockaddr>(),
-                    &mut plen,
-                )
-            };
-            if prc < 0 {
-                let pe = last_errno();
-                if pe == libc::ENOTCONN {
+        sock.inner
+            .wait_for_readiness(PollDirection::Write, None, |&raw| {
+                let mut so_err: libc::c_int = 0;
+                let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+                // SAFETY: Checking `SO_ERROR` on an open socket descriptor.
+                // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
+                let grc = unsafe {
+                    libc::getsockopt(
+                        raw,
+                        libc::SOL_SOCKET,
+                        libc::SO_ERROR,
+                        (&mut so_err as *mut libc::c_int).cast::<c_void>(),
+                        &mut len,
+                    )
+                };
+                if grc < 0 {
+                    return Err(IoError::from_errno(last_errno()));
+                }
+                if so_err == libc::EINPROGRESS {
                     return Err(IoError::WouldBlock);
                 }
-                return Err(IoError::from_errno(pe));
-            }
-            Ok(0)
-        })?;
+                if so_err != 0 {
+                    return Err(IoError::from_errno(so_err));
+                }
+                // Check peer connection via `getpeername` to distinguish still-connecting from ready.
+                // SAFETY: Zero-initializing C POD `libc::sockaddr_in` is valid.
+                // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
+                let mut peer: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+                let mut plen = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+                // SAFETY: `peer` is zero-initialized `sockaddr_in` and `plen` holds its exact size.
+                // KANI: proof_socket_sockaddr_in_and_errno_roundtrip
+                let prc = unsafe {
+                    libc::getpeername(
+                        raw,
+                        (&mut peer as *mut libc::sockaddr_in).cast::<libc::sockaddr>(),
+                        &mut plen,
+                    )
+                };
+                if prc < 0 {
+                    let pe = last_errno();
+                    if pe == libc::ENOTCONN {
+                        return Err(IoError::WouldBlock);
+                    }
+                    return Err(IoError::from_errno(pe));
+                }
+                Ok(0)
+            })?;
 
         Ok(sock)
     }
@@ -899,7 +939,7 @@ impl Socket {
         let _turn = acquire_direction_turn(&self.inner.read_dir, cb)?;
 
         self.inner
-            .wait_for_readiness(PollDirection::Read, |raw_fd| {
+            .wait_for_readiness(PollDirection::Read, None, |&raw_fd| {
                 loop {
                     // SAFETY: `raw_fd` is guarded live by `fd.read()` and `buf` is a valid writable slice.
                     // KANI: proof_socket_c_abi_handle_and_slice_guards
@@ -941,7 +981,7 @@ impl Socket {
         let _turn = acquire_direction_turn(&self.inner.write_dir, cb)?;
 
         self.inner
-            .wait_for_readiness(PollDirection::Write, |raw_fd| {
+            .wait_for_readiness(PollDirection::Write, None, |&raw_fd| {
                 loop {
                     // SAFETY: `raw_fd` is guarded live by `fd.read()` and `buf` is a valid readable slice.
                     // KANI: proof_socket_c_abi_handle_and_slice_guards
@@ -975,7 +1015,7 @@ impl Socket {
             let slice = &buf[offset..];
             let written = self
                 .inner
-                .wait_for_readiness(PollDirection::Write, |raw_fd| {
+                .wait_for_readiness(PollDirection::Write, None, |&raw_fd| {
                     loop {
                         // SAFETY: `raw_fd` is guarded live and `slice` is a valid readable byte slice.
                         // KANI: proof_socket_c_abi_handle_and_slice_guards

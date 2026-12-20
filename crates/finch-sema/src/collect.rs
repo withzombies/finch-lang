@@ -595,6 +595,9 @@ impl SemaContext {
                 }
             }
 
+            if lm.trusted_toolchain.as_slice() == [ModuleId::STD_IO] {
+                ctx.seed_udp_operations(mid);
+            }
             if lm.trusted_toolchain.contains(&ModuleId::STD_PROCESS) {
                 let wk = WellKnown::SignalRegister;
                 ctx.register_builtin(
@@ -2855,7 +2858,7 @@ fn collect_impl<'src>(
         && let Some(nom_def) = target_nominal
         && let Some(owner_mod) = ctx.def_module(nom_def)
         && owner_mod != mid
-        // The four I/O handles are seeded in the prelude for name lookup.
+        // The I/O handles are seeded in the prelude for name lookup.
         // Only their canonical standard-library source owns inherent APIs.
         && !(matches!(WellKnown::from_def_id(nom_def), Some(
                 WellKnown::Socket | WellKnown::Listener | WellKnown::File | WellKnown::Reader))

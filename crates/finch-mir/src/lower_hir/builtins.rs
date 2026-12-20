@@ -1444,6 +1444,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             | WellKnown::FileCloseMethod
             | WellKnown::ReaderReadLineMethod
             | WellKnown::ReaderReadBytesMethod
+            | WellKnown::UdpBind
+            | WellKnown::UdpConnect
+            | WellKnown::UdpLocal
+            | WellKnown::UdpPeer
+            | WellKnown::UdpSend
+            | WellKnown::UdpSendTo
+            | WellKnown::UdpReceive
+            | WellKnown::UdpClose
             | WellKnown::SocketConnectMethod
             | WellKnown::SocketConnectHostMethod
             | WellKnown::SocketPeerEndpointMethod
@@ -6735,6 +6743,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             WellKnown::ListenerAcceptMethod => ("rt_finch_listener_accept", true),
             WellKnown::ListenerLocalPortMethod => ("rt_finch_listener_local_port", false),
             WellKnown::ListenerCloseMethod => ("rt_finch_listener_close", false),
+            WellKnown::UdpBind => ("rt_finch_udp_bind", true),
+            WellKnown::UdpConnect => ("rt_finch_udp_connect", true),
+            WellKnown::UdpLocal => ("rt_finch_udp_local", true),
+            WellKnown::UdpPeer => ("rt_finch_udp_peer", true),
+            WellKnown::UdpSend => ("rt_finch_udp_send", true),
+            WellKnown::UdpSendTo => ("rt_finch_udp_send_to", true),
+            WellKnown::UdpReceive => ("rt_finch_udp_receive", true),
+            WellKnown::UdpClose => ("rt_finch_udp_close", false),
             WellKnown::SocketConnectMethod => ("rt_finch_socket_connect", true),
             WellKnown::SocketConnectHostMethod => ("rt_finch_socket_connect_host", true),
             WellKnown::SocketPeerEndpointMethod => ("rt_finch_socket_peer_endpoint", true),

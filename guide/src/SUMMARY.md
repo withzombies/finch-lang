@@ -32,7 +32,7 @@
 
 # Part V: I/O, Serialization & Tooling
 
-- [Files and Non-Blocking TCP Networking](files-and-networking.md)
+- [Files, TCP and UDP](files-and-networking.md)
 - [JSON codecs](json-and-rust-interop.md)
 - [Testing, Formatting, and Editor Setup](testing-formatting-and-editors.md)
 
