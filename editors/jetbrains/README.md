@@ -36,7 +36,9 @@ specified via `FINCH_JETBRAINS_IDE_LIB=/path/to/IDE/lib`.
 3. Put the caret on a call and use **Navigate → Declaration or Usages**
    (⌘B on macOS, Ctrl+B on Linux). Try **Find Usages** (⌥F7 or Alt+F7) on
    a declaration. The platform LSP client also requests completion, hover,
-   parameter information and symbols from the server. Availability depends
+   parameter information, type inlay hints and symbols from the server.
+   For `let count = score(19, 23)`, look for `: Int` beside `count`.
+   Configure visibility in **Editor → Inlay Hints**. Availability depends
    on the IDE's Platform LSP module and edition.
 
 The plugin looks for binaries in `~/.cargo/bin`, `~/.local/bin` and the

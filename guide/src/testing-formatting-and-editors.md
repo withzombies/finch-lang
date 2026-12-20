@@ -504,6 +504,7 @@ It speaks Language Server Protocol (LSP) 3.17.
 - Rich hover documentation (ordered-label signatures, `///` doc comments, synthesized `init`/`copy`, `Send`/`Drop` facts)
 - Go to definitions across files and packages, find references across workspace members, and highlight occurrences in a document
 - Document and workspace symbols
+- Inferred types beside unannotated names, including `par let` and tuple bindings
 - Context-aware dot-member, leading-dot `.case`, module, and keyword completions
 - Parameter signature help with active parameter tracking
 
@@ -511,6 +512,31 @@ For example, try `var answer = 42` inside a function and read `answer`
 without changing it. Place the cursor on the warning and choose the
 quick fix to replace `var` with `let`. The edit uses the current editor
 buffer. You can undo it or save it as usual.
+
+### See what type Finch inferred
+
+Open a Finch file in an editor with inlay hints enabled. In this example
+you should see `: String` beside `name` and `: Int` beside `count`.
+
+```finch
+func main() {
+    let (name, count) = ("wren", 3)
+    print(f"{name} {count}")
+}
+```
+
+The hints are part of the editor display. They never change the file.
+Try changing `3` to `3.5` without saving. The second hint changes to
+`: Float64`. If you write the type yourself, Finch leaves that binding
+alone. You can also see what type a closure parameter receives or what
+`guard let` unwraps.
+
+VS Code uses **Editor → Inlay Hints**. RustRover and IntelliJ IDEA
+use the platform LSP client and **Editor → Inlay Hints**. If hints are
+missing after an upgrade, restart the language server so the editor
+can discover its new capabilities.
+
+### Extended lints
 
 Editors that pass server initialization options can opt into API design
 warnings with the following setting. `L0027` asks you to choose an enum

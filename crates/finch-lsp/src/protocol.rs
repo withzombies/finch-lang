@@ -254,6 +254,7 @@ pub struct ServerInfo {
 pub struct ServerCapabilities {
     pub text_document_sync: TextDocumentSyncOptions,
     pub hover_provider: bool,
+    pub inlay_hint_provider: bool,
     pub code_action_provider: bool,
     pub definition_provider: bool,
     pub references_provider: bool,
@@ -274,6 +275,7 @@ impl ServerCapabilities {
                 save: Some(SaveOptions { include_text: true }),
             },
             hover_provider: true,
+            inlay_hint_provider: true,
             code_action_provider: true,
             definition_provider: true,
             references_provider: true,
@@ -410,6 +412,29 @@ pub struct PublishDiagnosticsParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<i32>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+// ---------------------------------------------------------------------------
+// Type inlay hints
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InlayHintParams {
+    pub text_document: TextDocumentIdentifier,
+    pub range: Range,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InlayHint {
+    pub position: Position,
+    pub label: String,
+    pub kind: u8,
+}
+
+impl InlayHint {
+    /// LSP 3.17 `InlayHintKind.Type`.
+    pub const TYPE: u8 = 1;
 }
 
 // ---------------------------------------------------------------------------

@@ -415,6 +415,9 @@ class FinchExtensionController {
             client.didOpen(doc.uri.toString(), doc.languageId, doc.version, doc.getText());
           }
         }
+        if (client.serverCapabilities.inlayHintProvider) {
+          this._registerTypeHints(client);
+        }
       } catch (err) {
         if (this.client === client) {
           this.client = null;
@@ -642,6 +645,33 @@ class FinchExtensionController {
         }
       })
     );
+  }
+
+  // Register after synchronization so an already open editor can request
+  // hints immediately. Restarting the server replaces the provider too.
+  _registerTypeHints(client) {
+    const provider = vscode.languages.registerInlayHintsProvider(DOCUMENT_SELECTOR, {
+      provideInlayHints: async (document, range, token) => {
+        if (client !== this.client || !client.isRunning() || token.isCancellationRequested) {
+          return [];
+        }
+        const version = document.version;
+        try {
+          const hints = await client.inlayHints(
+            document.uri.toString(), toLspRange(range), { cancellationToken: token }
+          );
+          if (token.isCancellationRequested || client !== this.client || document.version !== version) {
+            return [];
+          }
+          return (hints || []).map((hint) => new vscode.InlayHint(
+            toVsCodePosition(hint.position), hint.label, vscode.InlayHintKind.Type
+          ));
+        } catch {
+          return [];
+        }
+      }
+    });
+    client.once("exit", () => provider.dispose());
   }
 
   _registerLanguageProviders() {

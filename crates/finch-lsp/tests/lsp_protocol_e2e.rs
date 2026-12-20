@@ -13,6 +13,8 @@ use finch_lsp::{ExitStatus, Server};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+#[path = "lsp_protocol_e2e/inlay_hints.rs"]
+mod inlay_hints;
 #[path = "lsp_protocol_e2e/workspace_references.rs"]
 mod workspace_references;
 

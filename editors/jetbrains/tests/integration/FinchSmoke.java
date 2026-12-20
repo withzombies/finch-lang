@@ -26,7 +26,10 @@ import java.util.function.BooleanSupplier;
 import kotlin.coroutines.EmptyCoroutineContext;
 import kotlinx.coroutines.BuildersKt;
 import org.eclipse.lsp4j.DefinitionParams;
+import org.eclipse.lsp4j.InlayHintKind;
+import org.eclipse.lsp4j.InlayHintParams;
 import org.eclipse.lsp4j.Position;
+import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.ReferenceContext;
 import org.eclipse.lsp4j.ReferenceParams;
 import org.jdom.Element;
@@ -128,6 +131,15 @@ public final class FinchSmoke implements ApplicationStarter {
         check(locations != null && locations.isLeft() && locations.getLeft().stream()
                 .anyMatch(l -> l.getUri().endsWith("/counter.finch") && l.getRange().getStart().getLine() == 0),
                 "go to definition");
+        var range = new Range(new Position(0, 0), new Position(4, 0));
+        var params = new InlayHintParams(server.getDocumentIdentifier(source), range);
+        var hints = server.sendRequestSync(5000, peer -> peer.getTextDocumentService().inlayHint(params));
+        check(hints != null && hints.size() == 1
+                && hints.get(0).getPosition().equals(new Position(1, 13))
+                && hints.get(0).getKind() == InlayHintKind.Type
+                && ": Int".equals(hints.get(0).getLabel().getLeft()),
+                "type hint for count inferred from score in counter.finch");
+        System.out.println("Finch platform LSP inferred count from a cross-file call");
         var usage = new ReferenceParams(server.getDocumentIdentifier(counter), new Position(0, 6),
                 new ReferenceContext(true));
         var uses = server.sendRequestSync(5000, peer -> peer.getTextDocumentService().references(usage));

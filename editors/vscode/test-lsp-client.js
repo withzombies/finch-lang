@@ -353,6 +353,7 @@ async function testRealFinchLspEndToEnd() {
 
     assert.strictEqual(init.serverInfo.name, "finch-lsp");
     assert.strictEqual(init.capabilities.hoverProvider, true);
+    assert.strictEqual(init.capabilities.inlayHintProvider, true);
     assert.strictEqual(init.capabilities.definitionProvider, true);
     assert.strictEqual(init.capabilities.referencesProvider, true);
     assert.strictEqual(init.capabilities.documentSymbolProvider, true);
@@ -397,6 +398,14 @@ async function testRealFinchLspEndToEnd() {
     // 3. Hover on `greet` call on line 6, col 24 ("    let msg: String = greet(...")
     const hover = await client.hover(fileUri, { line: 6, character: 24 });
     assert.ok(hover && hover.contents && hover.contents.value.includes("greet"), `Unexpected hover: ${JSON.stringify(hover)}`);
+
+    // Only badge is inferred. The parameter and msg have explicit types.
+    const hints = await client.inlayHints(fileUri, {
+      start: { line: 0, character: 0 }, end: { line: 9, character: 0 }
+    });
+    assert.deepStrictEqual(hints, [{
+      kind: 1, label: ": String", position: { line: 1, character: 13 }
+    }]);
 
     // 4. Go to Definition on `greet` call -> jumps to line 0
     const def = await client.definition(fileUri, { line: 6, character: 24 });

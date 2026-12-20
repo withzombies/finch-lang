@@ -18,12 +18,12 @@ use std::path::PathBuf;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::analysis::{actions, completion, diagnostics, goto, hover, signature, symbols};
+use crate::analysis::{actions, completion, diagnostics, goto, hover, inlay, signature, symbols};
 use crate::position::file_uri_to_path;
 use crate::protocol::{
     CodeActionParams, CompletionParams, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
     DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentSymbolParams, IncomingMessage,
-    InitializeParams, InitializeResult, NotificationMessage, OutgoingNotification,
+    InitializeParams, InitializeResult, InlayHintParams, NotificationMessage, OutgoingNotification,
     PublishDiagnosticsParams, ReferenceParams, RequestMessage, ResponseMessage, ServerCapabilities,
     ServerInfo, SignatureHelpParams, TextDocumentPositionParams, WorkspaceSymbolParams,
     error_codes,
@@ -199,6 +199,21 @@ impl Server {
                 let actions =
                     actions::quick_fixes(&mut self.workspace, &params, self.document_changes);
                 serialize_ok(id, &actions)
+            }
+            "textDocument/inlayHint" => {
+                let params: InlayHintParams = match parse_params(req.params) {
+                    Ok(p) => p,
+                    Err(msg) => {
+                        return ResponseMessage::err(Some(id), error_codes::INVALID_PARAMS, msg);
+                    }
+                };
+                let uri = &params.text_document.uri;
+                let hints = self
+                    .workspace
+                    .snapshot_for_uri(uri)
+                    .map(|snap| inlay::type_hints(&snap, uri, params.range))
+                    .unwrap_or_default();
+                serialize_ok(id, &hints)
             }
             "textDocument/hover" => {
                 let params: TextDocumentPositionParams = match parse_params(req.params) {

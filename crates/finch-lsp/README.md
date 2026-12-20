@@ -13,6 +13,11 @@ Hover over a call for its signature and documentation. Jump to its
 definition, find references, or request completions after a module name
 and a dot. Document and workspace symbols are available for navigation.
 
+With inlay hints enabled, `let names = ["wren", "finch"]` shows `: [String]`
+beside `names`. The `textDocument/inlayHint` handler matches source names
+to checked types in the current buffer. It returns type hints in the
+requested UTF-16 range and skips explicit annotations and unresolved types.
+
 In a function, declare `var count = 1` and read it without changing it.
 The `finch-lint` warning offers a quick fix to replace `var` with `let`.
 The edit applies to the unsaved buffer. When the client supports

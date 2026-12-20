@@ -356,6 +356,7 @@ function defaultClientCapabilities() {
         dynamicRegistration: false,
         contentFormat: ["markdown", "plaintext"]
       },
+      inlayHint: { dynamicRegistration: false },
       signatureHelp: {
         dynamicRegistration: false,
         signatureInformation: {
@@ -790,6 +791,14 @@ class FinchLspClient extends EventEmitter {
     return this.sendRequest(
       "textDocument/hover",
       { textDocument: { uri }, position },
+      options
+    );
+  }
+
+  inlayHints(uri, range, options) {
+    return this.sendRequest(
+      "textDocument/inlayHint",
+      { textDocument: { uri }, range },
       options
     );
   }

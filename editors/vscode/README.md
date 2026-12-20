@@ -11,6 +11,7 @@ Syntax highlighting, Markdown fenced code block highlighting, official Finch bir
 - **Zero-dependency `finch-lsp` client (`extension.js` + `lsp-client.js`)** — talks directly to `finch-lsp` over JSON-RPC 2.0 `Content-Length` stdio framing without requiring `npm install` or `node_modules`:
   - Live diagnostics (with severity, error codes, source, and related locations)
   - Hover documentation
+  - Inferred types beside names without annotations, including tuple bindings and closure parameters
   - Go to Definition
   - Find References & Document Highlights
   - Document Outline & Workspace Symbols
@@ -19,6 +20,12 @@ Syntax highlighting, Markdown fenced code block highlighting, official Finch bir
   - Status bar indicator (`Finch LSP`), `Finch Language Server` output channel, and automatic crash recovery
 
 ## Installation
+
+Use **Editor → Inlay Hints** to control type hints. For example,
+`let count = 3` shows `: Int` next to `count`. Replacing `3` with `3.5`
+changes the hint to `: Float64` without saving. Run **Finch: Restart
+Language Server** after updating `finch-lsp`. Older servers still provide
+their existing features.
 
 ### One-command installer (`install.sh`)
 
