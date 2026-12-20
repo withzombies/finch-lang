@@ -765,7 +765,7 @@ Options:
         Some("lint") => "\
 Usage: finchc lint [<path>] [options]
 
-Type-check and run static lint rules (`L0001..=L0015`) on a `.finch` file or package directory.
+Type-check and run static lint rules (`L0001..=L0016`) on a `.finch` file or package directory.
 
 Options:
   --deny-warnings, -D warnings  Exit with status 1 if any lint warnings are emitted

@@ -23,7 +23,7 @@ use finch_syntax::{ast, parse_with_target};
 use crate::rules::LintContext;
 use crate::suppression::SuppressionMap;
 
-/// Stable diagnostic code identifying a single `finch-lint` rule (`L0001..=L0015`).
+/// Stable diagnostic code identifying a single `finch-lint` rule (`L0001..=L0016`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LintCode {
     /// `never-mutated-var`: `var` local binding never reassigned or mutated.
@@ -56,11 +56,13 @@ pub enum LintCode {
     L0014,
     /// `unused-import`: this file has no resolved use of the import.
     L0015,
+    /// `prefer-tuple-destructuring`: read several tuple elements by name.
+    L0016,
 }
 
 impl LintCode {
     /// Ordered list of every lint code registered in `finch-lint`.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::L0001,
         Self::L0002,
         Self::L0003,
@@ -76,6 +78,7 @@ impl LintCode {
         Self::L0013,
         Self::L0014,
         Self::L0015,
+        Self::L0016,
     ];
 
     /// Stable code string (e.g. `"L0001"`).
@@ -96,6 +99,7 @@ impl LintCode {
             Self::L0013 => "L0013",
             Self::L0014 => "L0014",
             Self::L0015 => "L0015",
+            Self::L0016 => "L0016",
         }
     }
 
@@ -117,6 +121,7 @@ impl LintCode {
             Self::L0013 => "redundant-test-import",
             Self::L0014 => "file-too-long",
             Self::L0015 => "unused-import",
+            Self::L0016 => "prefer-tuple-destructuring",
         }
     }
 
@@ -158,6 +163,7 @@ impl LintCode {
             Self::L0013 => "`@Test import` duplicates an ordinary import in the same module",
             Self::L0014 => "source file exceeds 500 lines including comments and blank lines",
             Self::L0015 => "ordinary or test-only import has no use in its declaring file",
+            Self::L0016 => "multiple positions of an immutable tuple are read separately",
         }
     }
 
@@ -230,6 +236,7 @@ impl LintRule {
             LintCode::L0013.rule(),
             LintCode::L0014.rule(),
             LintCode::L0015.rule(),
+            LintCode::L0016.rule(),
         ]
     }
 }
@@ -432,6 +439,7 @@ pub fn lint_checked_package(
 
     // Typed HIR passes
     rules::mutability::check_package(package, &mut ctx);
+    rules::tuples::check_package(package, &mut ctx);
     rules::matches::check_package(package, &mut ctx);
     rules::booleans::check_package(package, &mut ctx);
     rules::control_flow::check_package(package, &mut ctx);

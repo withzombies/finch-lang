@@ -10,6 +10,7 @@ pub mod mutability;
 pub mod nesting;
 pub mod perf_and_concurrency;
 pub mod signatures;
+pub mod tuples;
 
 use std::collections::BTreeSet;
 
