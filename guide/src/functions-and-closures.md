@@ -22,6 +22,10 @@ By default, every parameter's name is also its **caller-side argument label**. Y
 
 ## Custom external labels and `_`
 
+In a declaration, `_` removes a caller label. In `let _ = work()` it
+discards the result. **Reject** `double(_)` at the underscore. There is
+no value to pass. Write `double(21)` or use a named variable.
+
 Sometimes a call reads more naturally with a preposition at the call site and a noun inside the function body. Write `<externalLabel> <internalName>: Type`:
 
 ```finch
@@ -111,6 +115,16 @@ print(add(19, 23))   // 42
 ```
 
 When a closure is passed to a function that already specifies the expected parameter types, you do not need to annotate the closure's parameter or return types — the compiler infers them from context.
+
+**Reject** the next binding at `n`. The closure has no expected
+function type, so Finch cannot infer the parameter type. Use the
+`(Int) -> Int` annotation from `double` above.
+
+```finch,compile_fail
+func main() {
+    let double = { n in n * 2 }
+}
+```
 
 A closure with a result follows the same rule as a named function. Every
 path that finishes normally must supply a value. You can mix early

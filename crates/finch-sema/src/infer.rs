@@ -3118,10 +3118,23 @@ impl<'a> FnChecker<'a> {
                     span,
                 }
             }
-            ExprKind::TypeApply { .. }
-            | ExprKind::SelfType
-            | ExprKind::Wildcard
-            | ExprKind::Error => HirExpr::error(span),
+            ExprKind::Wildcard => {
+                self.bag.emit(
+                    Diagnostic::error("`_` discards a value and cannot be read")
+                        .with_code("E0107")
+                        .with_primary_label(span, "supply a value here"),
+                );
+                HirExpr::error(span)
+            }
+            ExprKind::SelfType | ExprKind::TypeApply { .. } => {
+                self.bag.emit(
+                    Diagnostic::error("expected a value, found a type")
+                        .with_code("E0359")
+                        .with_primary_label(span, "call a constructor or select a member"),
+                );
+                HirExpr::error(span)
+            }
+            ExprKind::Error => HirExpr::error(span),
         }
     }
 
@@ -3652,6 +3665,17 @@ impl<'a> FnChecker<'a> {
             {
                 t.clone()
             } else {
+                self.bag.emit(
+                    Diagnostic::error(format!(
+                        "cannot infer the type of closure parameter `{}`",
+                        cp.name.name
+                    ))
+                    .with_code("E0367")
+                    .with_primary_label(
+                        cp.span,
+                        "add a parameter type or give the closure a function type",
+                    ),
+                );
                 Ty::Error
             };
             let loc = self.alloc_local(
@@ -5618,17 +5642,7 @@ impl<'a> FnChecker<'a> {
         found: usize,
         span: Span,
     ) -> bool {
-        if found == 0 || found == expected {
-            return true;
-        }
-        self.bag.emit(
-            Diagnostic::error(format!(
-                "wrong number of generic arguments for `{type_name}`: expected {expected}, found {found}"
-            ))
-            .with_code("E0367")
-            .with_primary_label(span, format!("expected {expected} generic argument(s)")),
-        );
-        false
+        found == 0 || crate::collect::check_type_arity(type_name, expected, found, span, self.bag)
     }
 
     /// The receiver can determine type arguments introduced by an

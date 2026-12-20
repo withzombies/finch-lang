@@ -1,5 +1,5 @@
-//! Dependencies between Finch definitions. Both cleanup and isolation need
-//! cycle membership and the reverse edges for propagating facts to users.
+//! Dependencies between Finch definitions. Alias expansion uses finish order.
+//! Cleanup and isolation use cycles and reverse edges to propagate facts.
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,6 +19,15 @@ impl Dependencies {
         roots: impl IntoIterator<Item = DefId>,
         dependencies: impl Fn(DefId) -> I,
     ) -> Self {
+        Self::in_order(roots, dependencies).0
+    }
+
+    /// The second result is a postorder, with dependencies before users
+    /// except for edges inside one cycle.
+    pub(crate) fn in_order<I: IntoIterator<Item = DefId>>(
+        roots: impl IntoIterator<Item = DefId>,
+        dependencies: impl Fn(DefId) -> I,
+    ) -> (Self, Vec<DefId>) {
         // Record finish order while transposing the graph.
         let mut users: HashMap<DefId, Vec<DefId>> = HashMap::new();
         let mut visited = HashSet::new();
@@ -49,7 +58,7 @@ impl Dependencies {
         let mut pending = Vec::new();
         let mut component = Vec::new();
         let mut cycles = Vec::new();
-        for root in finished.into_iter().rev() {
+        for &root in finished.iter().rev() {
             if !visited.remove(&root) {
                 continue;
             }
@@ -66,7 +75,7 @@ impl Dependencies {
                 component.clear();
             }
         }
-        Self { users, cycles }
+        (Self { users, cycles }, finished)
     }
 
     pub(crate) fn users(&self, node: DefId) -> &[DefId] {

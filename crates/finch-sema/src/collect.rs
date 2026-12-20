@@ -21,6 +21,7 @@ use crate::ids::{CallableKey, DefId, DefIdGen, ModuleId, PackageId, TypeParamId,
 use crate::module_loader::{ExternalModuleSummary, ExternalUnselectedHint, LoadedPackage};
 use crate::ty::{IntKind, TupleFieldTy, Ty};
 
+mod aliases;
 mod builtin;
 mod handles;
 mod prelude;
@@ -410,6 +411,8 @@ pub struct SemaContext {
     pub opaques: HashMap<DefId, OpaqueInfo>,
     pub traits: HashMap<DefId, TraitInfo>,
     pub type_aliases: HashMap<DefId, TypeAliasInfo>,
+    // Available before field collection, including references to later declarations.
+    type_arities: HashMap<DefId, usize>,
     pub funcs: HashMap<DefId, FuncSig>,
     pub impls: BTreeMap<DefId, ImplInfo>,
     pub module_lets: HashMap<DefId, ModuleLetInfo>,
@@ -512,6 +515,7 @@ impl SemaContext {
             opaques: HashMap::new(),
             traits: HashMap::new(),
             type_aliases: HashMap::new(),
+            type_arities: HashMap::new(),
             funcs: HashMap::new(),
             impls: BTreeMap::new(),
             module_lets: HashMap::new(),
@@ -1161,77 +1165,43 @@ pub fn collect_package<'src>(
         };
         for file in &lm.files {
             for decl in &file.decls {
-                match &decl.kind {
-                    DeclKind::Struct(s) => register_type_stub(
-                        ctx,
-                        mid,
-                        lm.package_id,
-                        &s.name,
-                        to_vis(s.vis),
-                        DefKind::Struct,
-                        s.span,
-                        bag,
-                    ),
-                    DeclKind::Class(c) => register_type_stub(
-                        ctx,
-                        mid,
-                        lm.package_id,
-                        &c.name,
-                        to_vis(c.vis),
-                        DefKind::Class,
-                        c.span,
-                        bag,
-                    ),
-                    DeclKind::Enum(e) => register_type_stub(
-                        ctx,
-                        mid,
-                        lm.package_id,
-                        &e.name,
-                        to_vis(e.vis),
-                        DefKind::Enum,
-                        e.span,
-                        bag,
-                    ),
-                    DeclKind::Trait(t) => register_type_stub(
-                        ctx,
-                        mid,
-                        lm.package_id,
-                        &t.name,
-                        to_vis(t.vis),
-                        DefKind::Trait,
-                        t.span,
-                        bag,
-                    ),
-                    DeclKind::TypeAlias(ta) => register_type_stub(
-                        ctx,
-                        mid,
-                        lm.package_id,
-                        &ta.name,
-                        to_vis(ta.vis),
-                        DefKind::TypeAlias,
-                        ta.span,
-                        bag,
-                    ),
-                    _ => {}
-                }
+                let (name, vis, kind, arity) = match &decl.kind {
+                    DeclKind::Struct(s) => (&s.name, s.vis, DefKind::Struct, s.generics.len()),
+                    DeclKind::Class(c) => (&c.name, c.vis, DefKind::Class, c.generics.len()),
+                    DeclKind::Enum(e) => (&e.name, e.vis, DefKind::Enum, e.generics.len()),
+                    DeclKind::Trait(t) => (&t.name, t.vis, DefKind::Trait, t.generics.len()),
+                    DeclKind::TypeAlias(t) => {
+                        (&t.name, t.vis, DefKind::TypeAlias, t.generics.len())
+                    }
+                    _ => continue,
+                };
+                register_type_stub(
+                    ctx,
+                    mid,
+                    lm.package_id,
+                    name,
+                    to_vis(vis),
+                    kind,
+                    arity,
+                    decl.span,
+                    bag,
+                );
             }
         }
     }
 
-    // Pass 2: Resolve type aliases (with cycle detection) before resolving fields and signatures.
+    // Pass 2: Expand aliases in dependency order, including forward references.
     for &mid in &order {
-        let Some(lm) = loaded.modules.get(&mid) else {
-            continue;
-        };
-        for file in &lm.files {
-            for decl in &file.decls {
-                if let DeclKind::TypeAlias(ta) = &decl.kind {
-                    collect_type_alias(ctx, mid, lm.package_id, ta, bag);
-                }
-            }
+        if let Some(lm) = loaded.modules.get(&mid) {
+            aliases::collect(
+                ctx,
+                mid,
+                lm.package_id,
+                lm.files.iter().flat_map(|f| &f.decls),
+                bag,
+            );
         }
     }
-    check_type_alias_cycles(ctx, bag);
 
     // Pass 3: Collect struct/class/enum/trait members & signatures.
     for &mid in &order {
@@ -1266,6 +1236,8 @@ pub fn collect_package<'src>(
             }
         }
     }
+
+    check_supertrait_cycles(ctx, bag);
 
     // Pass 4: Collect free functions, module lets, and impl blocks.
     for &mid in &order {
@@ -1347,6 +1319,7 @@ fn register_type_stub(
     ident: &ast::Ident,
     vis: Vis,
     kind: DefKind,
+    arity: usize,
     span: Span,
     bag: &mut DiagnosticBag,
 ) {
@@ -1364,6 +1337,7 @@ fn register_type_stub(
         return;
     }
     let id = ctx.def_gen.next_id();
+    ctx.type_arities.insert(id, arity);
     ctx.register_def(id, mid, pkg_id, &ident.name, vis, kind, span);
     if let Some(m) = ctx.modules.get_mut(&mid) {
         m.types.insert(ident.name.clone(), id);
@@ -1670,6 +1644,35 @@ pub fn resolve_type_expr(
     resolved
 }
 
+fn builtin_arity(name: &str) -> Option<usize> {
+    match name {
+        "Void" | "Never" | "Bool" | "Float64" | "String" | "Self" => Some(0),
+        "Array" | "Set" | "Optional" => Some(1),
+        "Dictionary" | "Map" | "Result" => Some(2),
+        other => IntKind::from_name(other).map(|_| 0),
+    }
+}
+
+pub(crate) fn check_type_arity(
+    name: &str,
+    expected: usize,
+    found: usize,
+    span: Span,
+    bag: &mut DiagnosticBag,
+) -> bool {
+    if found == expected {
+        return true;
+    }
+    bag.emit(
+        Diagnostic::error(format!(
+            "wrong number of generic arguments for `{name}`: expected {expected}, found {found}"
+        ))
+        .with_code("E0367")
+        .with_primary_label(span, format!("expected {expected} generic argument(s)")),
+    );
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resolve_type_path(
     ctx: &mut SemaContext,
@@ -1689,96 +1692,39 @@ fn resolve_type_path(
     let first = &segments[0];
     let first_name = first.name.name.as_str();
 
-    // 1. Check built-in primitive / container types on single-segment paths.
-    if segments.len() == 1 {
-        match first_name {
-            "Void" => return Ty::Void,
-            "Never" => return Ty::Never,
-            "Bool" => return Ty::Bool,
-            "Float64" => return Ty::Float64,
-            "String" => return Ty::String,
-            "Self" => return self_ty.cloned().unwrap_or(Ty::SelfTy),
-            "Array" => {
-                let elem = first
-                    .args
-                    .first()
-                    .map(|a| {
-                        resolve_type_expr(ctx, mid, a, tp_scope, tp_bounds, self_ty, in_trait, bag)
-                            .0
-                    })
-                    .unwrap_or(Ty::Error);
-                return Ty::array(elem);
-            }
-            "Dictionary" | "Map" => {
-                let k = first
-                    .args
-                    .first()
-                    .map(|a| {
-                        resolve_type_expr(ctx, mid, a, tp_scope, tp_bounds, self_ty, in_trait, bag)
-                            .0
-                    })
-                    .unwrap_or(Ty::Error);
-                let v = first
-                    .args
-                    .get(1)
-                    .map(|a| {
-                        resolve_type_expr(ctx, mid, a, tp_scope, tp_bounds, self_ty, in_trait, bag)
-                            .0
-                    })
-                    .unwrap_or(Ty::Error);
-                return Ty::dict(k, v);
-            }
-            "Set" => {
-                let elem = first
-                    .args
-                    .first()
-                    .map(|a| {
-                        resolve_type_expr(ctx, mid, a, tp_scope, tp_bounds, self_ty, in_trait, bag)
-                            .0
-                    })
-                    .unwrap_or(Ty::Error);
-                return Ty::set(elem);
-            }
-            "Optional" => {
-                let inner = first
-                    .args
-                    .first()
-                    .map(|a| {
-                        resolve_type_expr(ctx, mid, a, tp_scope, tp_bounds, self_ty, in_trait, bag)
-                            .0
-                    })
-                    .unwrap_or(Ty::Error);
-                return Ty::optional(inner);
-            }
-            "Result" => {
-                let ok = first
-                    .args
-                    .first()
-                    .map(|a| {
-                        resolve_type_expr(ctx, mid, a, tp_scope, tp_bounds, self_ty, in_trait, bag)
-                            .0
-                    })
-                    .unwrap_or(Ty::Error);
-                let err = first
-                    .args
-                    .get(1)
-                    .map(|a| {
-                        resolve_type_expr(ctx, mid, a, tp_scope, tp_bounds, self_ty, in_trait, bag)
-                            .0
-                    })
-                    .unwrap_or(Ty::Error);
-                return Ty::result(ok, err);
-            }
-            other => {
-                if let Some(ik) = IntKind::from_name(other) {
-                    return Ty::Int(ik);
-                }
-            }
+    // A type annotation, unlike a constructor call, cannot infer missing
+    // arguments. Check arity before substitution, even inside an alias.
+    if segments.len() == 1
+        && let Some(arity) = builtin_arity(first_name)
+    {
+        if !check_type_arity(first_name, arity, first.args.len(), span, bag) {
+            return Ty::Error;
         }
+        let mut args = first.args.iter().map(|arg| {
+            resolve_type_expr(ctx, mid, arg, tp_scope, tp_bounds, self_ty, in_trait, bag).0
+        });
+        let mut arg = || args.next().unwrap_or(Ty::Error);
+        return match first_name {
+            "Void" => Ty::Void,
+            "Never" => Ty::Never,
+            "Bool" => Ty::Bool,
+            "Float64" => Ty::Float64,
+            "String" => Ty::String,
+            "Self" => self_ty.cloned().unwrap_or(Ty::SelfTy),
+            "Array" => Ty::array(arg()),
+            "Dictionary" | "Map" => Ty::dict(arg(), arg()),
+            "Set" => Ty::set(arg()),
+            "Optional" => Ty::optional(arg()),
+            "Result" => Ty::result(arg(), arg()),
+            other => IntKind::from_name(other).map_or(Ty::Error, Ty::Int),
+        };
     }
 
     // 2. Check if first segment is `Self` or a generic type parameter -> possibly projected (`C.Item`, `A.Iter.Item`).
     if first_name == "Self" || tp_scope.contains_key(first_name) {
+        if !check_type_arity(first_name, 0, first.args.len(), first.span, bag) {
+            return Ty::Error;
+        }
         let mut base = if first_name == "Self" {
             self_ty.cloned().unwrap_or(Ty::SelfTy)
         } else {
@@ -1905,7 +1851,25 @@ fn resolve_type_path(
         return Ty::Error;
     };
 
-    let type_args: Vec<Ty> = segments[consumed - 1]
+    let nominal = &segments[consumed - 1];
+    let arity = ctx
+        .type_arities
+        .get(&def_id)
+        .copied()
+        .or_else(|| ctx.opaques.get(&def_id).map(|t| t.generics.len()))
+        .or_else(|| ctx.type_aliases.get(&def_id).map(|t| t.generics.len()));
+    if let Some(count) = arity
+        && !check_type_arity(
+            &nominal.name.name,
+            count,
+            nominal.args.len(),
+            nominal.span,
+            bag,
+        )
+    {
+        return Ty::Error;
+    }
+    let type_args: Vec<Ty> = nominal
         .args
         .iter()
         .map(|a| resolve_type_expr(ctx, mid, a, tp_scope, tp_bounds, self_ty, in_trait, bag).0)
@@ -2057,14 +2021,41 @@ fn collect_traits_with_assoc(
     assoc_name: &str,
     out: &mut Vec<DefId>,
 ) {
-    if let Some(tinfo) = ctx.traits.get(&trait_def) {
-        if (trait_def == WellKnown::Iterable.def_id() && assoc_name == "Item")
-            || tinfo.assoc_types.iter().any(|a| a.name == assoc_name)
+    // Walk each bound once, including when recovering from an invalid cycle.
+    for id in crate::traits::erased_bounds(ctx, &[trait_def]) {
+        if (id == WellKnown::Iterable.def_id() && assoc_name == "Item")
+            || ctx
+                .traits
+                .get(&id)
+                .is_some_and(|info| info.assoc_types.iter().any(|a| a.name == assoc_name))
         {
-            out.push(trait_def);
+            out.push(id);
         }
-        for &sup in &tinfo.supertraits {
-            collect_traits_with_assoc(ctx, sup, assoc_name, out);
+    }
+}
+
+fn check_supertrait_cycles(ctx: &SemaContext, bag: &mut DiagnosticBag) {
+    let mut roots: Vec<_> = ctx.traits.keys().copied().collect();
+    roots.sort_unstable();
+    let graph = crate::graph::Dependencies::build(roots, |id| {
+        ctx.traits
+            .get(&id)
+            .into_iter()
+            .flat_map(|info| info.supertraits.iter().copied())
+    });
+    for cycle in graph.cycles {
+        if let Some(info) = cycle.first().and_then(|id| ctx.traits.get(id)) {
+            let mut diagnostic =
+                Diagnostic::error(format!("cycle in supertraits of `{}`", info.name))
+                    .with_code("E0376")
+                    .with_primary_label(info.span, "this trait requires itself");
+            for id in cycle.iter().skip(1) {
+                if let Some(other) = ctx.traits.get(id) {
+                    diagnostic =
+                        diagnostic.with_secondary_label(other.span, "also part of this cycle");
+                }
+            }
+            bag.emit(diagnostic);
         }
     }
 }
@@ -2162,10 +2153,6 @@ fn collect_type_alias(
             span: ta.span,
         },
     );
-}
-
-fn check_type_alias_cycles(_ctx: &SemaContext, _bag: &mut DiagnosticBag) {
-    // Aliases are expanded eagerly on resolution; recursive aliases resolve to Error or self-reference.
 }
 
 /// Type arguments for a declaration's own generic parameters, e.g. Box<T>.

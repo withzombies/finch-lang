@@ -46,6 +46,16 @@ impl Scored for Medal {
 
 Here `Bonus` inherits `label()` from `Scored` (`"21 points"`), while `Medal` overrides `label()` to return `self.name`.
 
+A trait may require another trait. Following those requirements must
+eventually stop. **Reject** the cycle below. A type could only meet
+either requirement by already meeting the other. Finch points to both
+declarations.
+
+```finch,compile_fail
+trait Readable: Seekable {}
+trait Seekable: Readable {}
+```
+
 ### Static trait methods
 
 Traits can also declare `static func` methods that return `Self` — used by `Default` (`static func defaultValue() -> Self`) and `Decode` (`static func decode<D: Decoder>(from decoder: D) -> Result<Self, DecodeError>`):
@@ -252,6 +262,29 @@ pub typealias ScoreTable = Dictionary<String, Int>
 ```
 
 The standard library uses `pub typealias Map<K, V> = Dictionary<K, V>` in exactly this way.
+
+Aliases can refer to later declarations in the module. Every alias
+must expand to a complete type. For example, both names below expand
+to `Result<Int, String>`.
+
+```finch
+typealias Count = Reply<Int>
+typealias Reply<T> = Result<T, String>
+
+func main() {
+    let n: Count = .ok(42)
+    precondition(n.ok() == .some(42))
+}
+```
+
+**Reject** `Reply<>` in a type annotation. `Reply` still needs one
+type argument. **Reject** the reference to `Path` inside `Step` below
+because it sends alias expansion back to `Path`.
+
+```finch,compile_fail
+typealias Path = [Step]
+typealias Step = Path?
+```
 
 ### Fixing one type argument
 
