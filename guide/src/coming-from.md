@@ -44,7 +44,7 @@ Swift developers usually feel at home in Finch within minutes. Finch shares Swif
 
 ### Swift vs. Finch
 
-**Swift:**
+<div class="listing-label"><strong>Swift</strong></div>
 
 ```swift
 struct Profile: Codable, Equatable {
@@ -65,7 +65,7 @@ func loadSummary(id: Int) async throws -> String {
 }
 ```
 
-**Finch:**
+<div class="listing-label"><strong>Finch</strong></div>
 
 ```finch
 import json
@@ -127,7 +127,7 @@ Go developers appreciate how easy it is to spin up concurrent network services a
 
 ### Go vs. Finch
 
-**Go:**
+<div class="listing-label"><strong>Go</strong></div>
 
 ```go
 func fetchBoth(ctx context.Context, id int) (Report, error) {
@@ -152,7 +152,7 @@ func fetchBoth(ctx context.Context, id int) (Report, error) {
 }
 ```
 
-**Finch:**
+<div class="listing-label"><strong>Finch</strong></div>
 
 ```finch
 import streams
@@ -212,7 +212,7 @@ Ruby developers love code that reads cleanly from left to right—expressive blo
 
 ### Ruby vs. Finch
 
-**Ruby:**
+<div class="listing-label"><strong>Ruby</strong></div>
 
 ```ruby
 require "uri"
@@ -228,7 +228,7 @@ def format_active_hosts(raw_urls)
 end
 ```
 
-**Finch:**
+<div class="listing-label"><strong>Finch</strong></div>
 
 ```finch
 import cli
@@ -277,7 +277,7 @@ Python developers value clear, readable code with minimal syntax noise, convenie
 
 ### Python vs. Finch
 
-**Python:**
+<div class="listing-label"><strong>Python</strong></div>
 
 ```python
 import asyncio
@@ -294,7 +294,7 @@ async def check_endpoints(urls: list[str]) -> list[int]:
     return [t.result() for t in tasks]
 ```
 
-**Finch:**
+<div class="listing-label"><strong>Finch</strong></div>
 
 ```finch
 import json

@@ -9,6 +9,28 @@
     const main = one(document, "main");
     if (!main) return;
 
+    // A chapter may already supply a filename and instructions. Add a
+    // language to the remaining listings, skipping inline API declarations.
+    const languages = {
+        finch: "Finch", rust: "Rust", python: "Python", go: "Go", swift: "Swift",
+        ruby: "Ruby", lua: "Lua", vim: "Vimscript", sh: "Shell", bash: "Bash",
+        toml: "TOML", json: "JSON", javascript: "JavaScript", sql: "SQL",
+    };
+    for (const code of all(main, 'pre:not(.api-signature) > code[class*="language-"]')) {
+        const pre = code.parentElement;
+        if (pre.previousElementSibling?.matches(".listing-label")) continue;
+        const lang = code.className.match(/\blanguage-([\w+-]+)/)?.[1];
+        if (!lang) continue;
+        const label = document.createElement("div");
+        label.className = "listing-label";
+        const title = document.createElement("strong");
+        title.textContent = lang === "text"
+            ? (code.textContent.includes("├──") ? "Project layout" : "Output")
+            : languages[lang] || lang;
+        label.append(title);
+        pre.before(label);
+    }
+
     function installFinder(box, data) {
         const input = one(box, "input");
         const status = one(box, "[role=status]");
@@ -143,7 +165,7 @@
 
     // Keep the source tables and their headers available to screen readers.
     // In the guide, give long signatures their own line alongside cleanup rules.
-    const library = /\/stdlib\//.test(location.pathname);
+    const library = /\/stdlib\/|\/coming-from\.html$/.test(location.pathname);
     if (library) main.classList.add("library-guide");
     if (library || /\/projects\/|\/rust-[^/]+\.html$/.test(location.pathname) || one(main, ".turns")) {
         main.classList.add("guide-tables");

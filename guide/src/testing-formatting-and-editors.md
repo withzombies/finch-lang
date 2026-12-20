@@ -516,6 +516,8 @@ Editors that pass server initialization options can opt into API design
 warnings with the following setting. `L0027` asks you to choose an enum
 and has no automatic edit.
 
+<div class="listing-label"><strong>JSON</strong></div>
+
 ```json
 {
   "initializationOptions": {
@@ -677,13 +679,13 @@ ln -s /path/to/finch-lang/editors/vim ~/.vim/pack/finch/start/finch
 
 ### Plugin managers
 
-With `vim-plug`:
+<div class="listing-label"><strong>Vimscript</strong> <code>vim-plug</code></div>
 
 ```vim
 Plug '/path/to/finch-lang', { 'rtp': 'editors/vim' }
 ```
 
-With `lazy.nvim` (Neovim):
+<div class="listing-label"><strong>Lua</strong> <code>lazy.nvim</code> <span>Neovim</span></div>
 
 ```lua
 { dir = "/path/to/finch-lang/editors/vim" }
