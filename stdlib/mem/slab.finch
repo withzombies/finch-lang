@@ -1,5 +1,19 @@
 // Insert a value to receive a `SlabKey`. The generation in the key stops a stale
 // lookup from reading a slot’s next occupant.
+//
+// ```finch
+// import mem
+//
+// func main() {
+//     let names: mem.Slab<String> = mem.makeSlab()
+//     let old = mem.slabInsert(names, "Riley")
+//     precondition(mem.slabRemove(names, old) == .some("Riley"))
+//     let current = mem.slabInsert(names, "Jo")
+//     precondition(old.index == current.index)
+//     precondition(mem.slabGet(names, old) == nil)
+//     precondition(mem.slabGet(names, current) == .some("Jo"))
+// }
+// ```
 
 /// Generational handle referencing a slot inside a `Slab<T>`.
 ///

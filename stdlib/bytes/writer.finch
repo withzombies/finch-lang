@@ -1,5 +1,15 @@
 // Append fields in wire order. Choose the byte order for multibyte numbers and
 // retrieve the accumulated buffer when the record is complete.
+//
+// ```finch
+// import bytes
+//
+// func main() {
+//     let frame = bytes.ByteWriter.empty()
+//     frame.writeLengthPrefixedU32BE("Hi".utf8.toArray())
+//     precondition(frame.toBytes() == [0, 0, 0, 2, 0x48, 0x69])
+// }
+// ```
 
 /// Mutable binary encoder writing integers, IEEE-754 floats, varints, C-strings,
 /// length-prefixed blobs, and alignment padding into a byte buffer.

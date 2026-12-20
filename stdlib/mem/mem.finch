@@ -1,6 +1,18 @@
 // Wrap bytes in `SecretBytes` for redacted display and cleanup on final release. See
 // pool.finch for reusable buffers and ring.finch and slab.finch for storage with
 // stable capacity or keys.
+//
+// ```finch
+// import mem
+//
+// func main() {
+//     let sample = mem.SecretBytes.fromBytes([1, 2, 3])
+//     precondition(!sample.isWiped())
+//     sample.wipe()
+//     precondition(sample.isWiped())
+//     precondition(sample.expose() == [0, 0, 0])
+// }
+// ```
 
 /// Reference-counted secret byte buffer that redacts itself in `Display`/`Debug`,
 /// supports constant-time equality, and automatically clears/zeroes its bytes on

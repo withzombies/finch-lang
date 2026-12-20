@@ -1,6 +1,36 @@
 // Use `ByteWriter` and `ByteReader` for a sequence of fields, or `pack` and `unpack`
 // for a fixed format. Implement `BinaryPackable` to keep a record's byte layout with
 // its type.
+//
+// ```finch
+// import bytes
+//
+// struct Port: Equatable {
+//     let number: UInt16
+// }
+//
+// impl bytes.BinaryPackable for Port {
+//     func packInto(_ writer: bytes.ByteWriter, endian: bytes.Endian) {
+//         writer.writeU16(self.number, endian: endian)
+//     }
+//
+//     static func unpackFrom(
+//         _ reader: bytes.ByteReader,
+//         endian: bytes.Endian
+//     ) -> Result<Port, bytes.PackError> {
+//         let number = reader.readU16(endian: endian)?
+//         return .ok(Port(number: number))
+//     }
+// }
+//
+// func main() {
+//     let port = Port(number: 8080)
+//     let data = bytes.packBinary(port, endian: .big)
+//     precondition(data == [0x1F, 0x90])
+//     let reader = bytes.ByteReader.fromBytes(data)
+//     precondition(Port.unpackFrom(reader, endian: .big) == .ok(port))
+// }
+// ```
 
 import endian
 

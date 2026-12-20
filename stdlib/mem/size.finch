@@ -1,5 +1,17 @@
 // Represent memory sizes in bytes. Use `ByteSize` to choose units, align a size and
 // format it for display.
+//
+// ```finch
+// import mem
+//
+// func main() {
+//     let page = mem.ByteSize.kib(4)
+//     let request = mem.ByteSize.bytes(5000)
+//     let reserved = request.alignUp(to: page.asBytes())
+//     precondition(reserved == mem.ByteSize.kib(8))
+//     precondition(reserved.saturatingSub(request).asBytes() == 3192)
+// }
+// ```
 
 /// Value-semantic non-negative byte size with binary-prefix constructors (`.bytes`,
 /// `.kib`, `.mib`, `.gib`), alignment helpers (`alignUp`, `alignDown`, `isAligned`),

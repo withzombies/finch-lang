@@ -1,5 +1,18 @@
 // A ring buffer supports operations at both ends. Choose whether a push on a full
 // buffer should fail or overwrite the oldest value.
+//
+// ```finch
+// import mem
+//
+// func main() {
+//     let recent: mem.RingBuffer<Int> = mem.makeRingBuffer(capacity: 2)
+//     precondition(mem.ringPushBack(recent, 10))
+//     precondition(mem.ringPushBack(recent, 20))
+//     precondition(!mem.ringPushBack(recent, 30))
+//     precondition(mem.ringPushOverwriting(recent, 30) == .some(10))
+//     precondition(mem.ringToArray(recent) == [20, 30])
+// }
+// ```
 
 /// Fixed-capacity power-of-two circular ring buffer supporting O(1) index masking,
 /// double-ended push/pop/peek, overwriting push, and `Iterable` traversal.

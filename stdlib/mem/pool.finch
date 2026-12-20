@@ -1,5 +1,22 @@
 // Use `withPooledBuffer` to borrow a buffer for one operation and return it to the
 // pool on exit.
+//
+// ```finch
+// import mem
+//
+// func main() {
+//     let pool = mem.BytePool.create(maxPooled: 1)
+//     let written = mem.withPooledBuffer(pool, minCapacity: 8) { buffer in
+//         let updated = buffer.replacing(at: 0, with: 42)
+//         return (updated, updated[0])
+//     }
+//     precondition(written == 42)
+//     let first = mem.withPooledBuffer(pool, minCapacity: 8) { buffer in
+//         return (buffer, buffer[0])
+//     }
+//     precondition(pool.poolHits() == 1 && first == 0)
+// }
+// ```
 
 /// Composable pool interface for reusing zeroed byte buffers.
 pub trait BufferPool {

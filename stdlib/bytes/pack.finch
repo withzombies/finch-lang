@@ -1,5 +1,17 @@
 // Calculate the size of a format string, pack typed fields into bytes, or unpack
 // bytes using the same format.
+//
+// ```finch
+// import bytes
+//
+// func main() {
+//     // A one-byte version followed by a big-endian 16-bit length.
+//     let header: [bytes.PackValue] = [.u8(1), .u16(512)]
+//     let data: [UInt8] = [0x01, 0x02, 0x00]
+//     precondition(bytes.pack(">BH", header) == .ok(data))
+//     precondition(bytes.unpack(">BH", data) == .ok(header))
+// }
+// ```
 
 /// Computes the exact byte size described by a Python `struct`-style format string `fmt`.
 pub func calcSize(_ fmt: String) -> Result<Int, PackError> {

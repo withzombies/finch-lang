@@ -1,3 +1,14 @@
+// Count enabled flags in an unsigned word.
+//
+// ```finch
+// import bits
+//
+// func main() {
+//     let enabled = UInt(0b1010_0001)
+//     precondition(bits.countOnes(enabled) == 3)
+// }
+// ```
+
 /// Return the number of set bits in a 64-bit unsigned value.
 /// Each step clears the least significant set bit.
 pub func countOnes(_ value: UInt) -> Int {

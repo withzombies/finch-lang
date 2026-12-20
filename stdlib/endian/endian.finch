@@ -1,6 +1,18 @@
 // Choose `.big` or `.little` for each value. Reads and writes use byte offsets. An
 // encode starts a new array, an append grows a copy and a write replaces bytes only
 // if the whole value fits.
+//
+// ```finch
+// import endian
+//
+// func main() {
+//     // A single header byte precedes the four-byte field.
+//     let data: [UInt8] = [0xEE, 0x01, 0x02, 0x03, 0x04]
+//     precondition(endian.readU32(data, at: 1, order: .big) == .some(0x0102_0304))
+//     precondition(endian.readU32(data, at: 1, order: .little) == .some(0x0403_0201))
+//     precondition(endian.readU32(data, at: 2, order: .big) == nil)
+// }
+// ```
 
 /// Byte order for an explicitly sized integer, floating value or text code unit.
 pub enum Endian: Equatable, Debug {
