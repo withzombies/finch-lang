@@ -395,6 +395,7 @@ impl NativeLibraries {
             None => self
                 .runtime
                 .insert(locate_runtime_lib(&RuntimeSearchConfig {
+                    target: Some(ws.target),
                     explicit_path: config.runtime_lib.clone(),
                     env_override: None,
                     exe_path_override: None,

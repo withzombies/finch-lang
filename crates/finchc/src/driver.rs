@@ -340,6 +340,7 @@ fn build_filtered(
 
     // Locate `libfinch_rt.a`.
     let runtime_lib = locate_runtime_lib(&RuntimeSearchConfig {
+        target: Some(project.target),
         explicit_path: args.runtime_lib.clone(),
         env_override: None,
         exe_path_override: None,

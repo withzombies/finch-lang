@@ -1,4 +1,4 @@
-//! Mach-O / ELF object emission and host platform C compiler linker driver (`cc`/`clang`).
+//! Mach-O / ELF object emission and target platform C compiler linker driver (`cc`/`clang`).
 //!
 //! Guarantees atomic output installation (historical design archive: `book/cranelift.md` lines 21–24) and
 //! clean diagnostics when `libfinch_rt.a`, wrapper archives, or symbols are missing
@@ -82,11 +82,38 @@ impl LinkOptions {
         self
     }
 
+    /// The package cache and the link step must agree on the C driver.
+    /// Prefer a configured Linux target linker over the host's `CC`.
+    pub fn resolved_driver(&self) -> String {
+        self.driver
+            .clone()
+            .unwrap_or_else(|| environment_driver(self.target, |name| std::env::var(name).ok()))
+    }
+
     /// Enables or disables default platform system library flags (`-lSystem`, etc.).
     pub const fn with_system_libs(mut self, enabled: bool) -> Self {
         self.link_system_libs = enabled;
         self
     }
+}
+
+fn environment_driver(
+    target: SupportedTarget,
+    mut read: impl FnMut(&str) -> Option<String>,
+) -> String {
+    let mut get = |name: &str| read(name).filter(|s| !s.trim().is_empty());
+    if target != SupportedTarget::MacOsArm64 {
+        let triple = target.canonical_triple();
+        let underscored = triple.replace('-', "_");
+        let linker = format!("CARGO_TARGET_{}_LINKER", underscored.to_ascii_uppercase());
+        if let Some(driver) = get(&linker)
+            .or_else(|| get(&format!("CC_{triple}")))
+            .or_else(|| get(&format!("CC_{underscored}")))
+        {
+            return driver;
+        }
+    }
+    get("CC").unwrap_or_else(|| "cc".to_owned())
 }
 
 /// Summary returned after successfully linking a native executable.
@@ -206,12 +233,8 @@ pub fn link_objects(
         StagedFileGuard(dest_parent.join(format!(".finch-out-{}-{seq}.tmp", std::process::id())));
     let staged_path = staged_guard.0.as_path();
 
-    // 4. Construct and invoke host C compiler driver (`cc` / `clang`).
-    let driver = options
-        .driver
-        .clone()
-        .or_else(|| std::env::var("CC").ok().filter(|v| !v.trim().is_empty()))
-        .unwrap_or_else(|| "cc".to_owned());
+    // 4. Construct and invoke the target C compiler driver.
+    let driver = options.resolved_driver();
 
     let mut cmd = Command::new(&driver);
     if options.target == SupportedTarget::MacOsArm64 {
@@ -287,4 +310,47 @@ pub fn link_objects(
         kept_object_path,
         driver,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_linker_priority_uses_the_selected_target() {
+        let env = [
+            (
+                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+                "/path with spaces/x86-gcc",
+            ),
+            ("CC_x86_64-unknown-linux-gnu", "x86-cc"),
+            ("CC_x86_64_unknown_linux_gnu", "x86-cc-fallback"),
+            ("CC_aarch64_unknown_linux_gnu", "arm-cc"),
+            ("CC", "host-cc"),
+        ];
+        let driver = |target, start| {
+            environment_driver(target, |name| {
+                env.iter()
+                    .skip(start)
+                    .find_map(|&(key, value)| (name == key).then(|| value.to_owned()))
+            })
+        };
+        for (start, expected) in [
+            (0, "/path with spaces/x86-gcc"),
+            (1, "x86-cc"),
+            (2, "x86-cc-fallback"),
+            (3, "host-cc"),
+            (5, "cc"),
+        ] {
+            assert_eq!(driver(SupportedTarget::LinuxX86_64, start), expected);
+        }
+        assert_eq!(driver(SupportedTarget::LinuxArm64, 0), "arm-cc");
+        assert_eq!(driver(SupportedTarget::MacOsArm64, 0), "host-cc");
+        assert_eq!(
+            environment_driver(SupportedTarget::LinuxX86_64, |_| Some("  ".to_owned())),
+            "cc"
+        );
+        let forced = LinkOptions::new(SupportedTarget::LinuxX86_64, "out").with_driver("override");
+        assert_eq!(forced.resolved_driver(), "override");
+    }
 }

@@ -615,31 +615,26 @@ fn dump_mir_and_dump_clif_wire_through_sema_and_mir_lowering_cleanly() {
     let file = tmp.path().join("hello.finch");
     fs::write(&file, "func main() {\n    print(42)\n}\n").unwrap();
 
-    // On Wave 2B parallel branch before `mir-lower` merges, `lower_typed_package` returns
-    // a clean `MirLowering` diagnostic; once `mir-lower` lands, these succeed with MIR/CLIF text.
-    // Either way, they must NEVER panic and must produce structured output or diagnostics.
-    match dump_mir(&DumpMirArgs {
-        path: file.clone(),
-        release: false,
-        target: Some("aarch64-apple-darwin".to_string()),
-    }) {
-        Ok(mir_text) => assert!(!mir_text.is_empty()),
-        Err(DriverError::MirLowering { diagnostics, .. }) => {
-            assert!(diagnostics.has_errors());
-        }
-        Err(other) => panic!("unexpected dump-mir error: {other:?}"),
-    }
-
-    match dump_clif(&DumpMirArgs {
+    // A native-only x86-64 compiler has no Apple ARM64 backend.
+    let args = DumpMirArgs {
         path: file,
         release: false,
-        target: Some("aarch64-apple-darwin".to_string()),
-    }) {
-        Ok(clif_text) => assert!(!clif_text.is_empty()),
-        Err(DriverError::MirLowering { diagnostics, .. }) => {
-            assert!(diagnostics.has_errors());
-        }
-        Err(other) => panic!("unexpected dump-clif error: {other:?}"),
+        target: None,
+    };
+    assert!(dump_mir(&args).expect("host MIR").contains("finch_main"));
+    assert!(dump_clif(&args).expect("host CLIF").contains("finch_main"));
+
+    #[cfg(any(
+        feature = "cross-compile",
+        all(target_os = "linux", target_arch = "x86_64")
+    ))]
+    {
+        let linux = DumpMirArgs {
+            target: Some("x86_64-unknown-linux-gnu".to_string()),
+            ..args
+        };
+        let ir = dump_clif(&linux).expect("x86-64 Linux CLIF");
+        assert!(ir.contains("system_v"), "{ir}");
     }
 }
 

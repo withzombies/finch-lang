@@ -7,6 +7,7 @@ rust-version.workspace = true
 description = "Cargo-style Finch project manager, workspace & shared crate linker, test runner, and CLI (`finch`)."
 
 [features]
+cross-compile = ["finchc/cross-compile"]
 kani-check = []
 
 [lib]

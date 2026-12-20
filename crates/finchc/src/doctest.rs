@@ -934,6 +934,7 @@ pub fn run_doctests(opts: &DoctestOptions, color: ColorMode) -> Result<DoctestRe
 
     let runtime_lib = if opts.run {
         Some(locate_runtime_lib(&RuntimeSearchConfig {
+            target: Some(target),
             explicit_path: opts.runtime_lib.clone(),
             env_override: None,
             exe_path_override: None,

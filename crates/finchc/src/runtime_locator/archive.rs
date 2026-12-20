@@ -1,10 +1,11 @@
 //! Cargo installs executables separately from static libraries. An archive
 //! left from a previous build can exist and still lack new runtime helpers.
-//! Read only the ar index, once per candidate, without running nm or loading
-//! the object code into memory.
+//! Read the ar index and, for Linux targets, one ELF header. No need to
+//! run nm or load the entire static library into memory.
 
-use finch_abi::{ALL_RUNTIME_SYMBOLS, builtins};
+use finch_abi::{ALL_RUNTIME_SYMBOLS, SupportedTarget, builtins, symbols::RT_RUNTIME_MAIN};
 use object::read::{ReadCache, archive::ArchiveFile};
+use object::{LittleEndian, elf, read::elf::FileHeader};
 use std::{collections::HashSet, fs::File, path::Path};
 
 fn required_symbols() -> impl Iterator<Item = &'static str> {
@@ -16,7 +17,7 @@ fn required_symbols() -> impl Iterator<Item = &'static str> {
     )
 }
 
-pub(super) fn check(path: &Path) -> Result<(), String> {
+pub(super) fn check(path: &Path, target: Option<SupportedTarget>) -> Result<(), String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     let data = ReadCache::new(file);
     let file = ArchiveFile::parse(&data).map_err(|e| e.to_string())?;
@@ -24,17 +25,39 @@ pub(super) fn check(path: &Path) -> Result<(), String> {
         .symbols()
         .map_err(|e| e.to_string())?
         .ok_or("missing archive symbol index")?;
+    let mut entry_object = None;
     let mut exports = HashSet::new();
     for entry in symbols {
         let symbol = entry.map_err(|e| e.to_string())?;
         // Mach-O adds one leading underscore to C names.
         let name = symbol.name().strip_prefix(b"_").unwrap_or(symbol.name());
+        if name == RT_RUNTIME_MAIN.as_bytes() {
+            entry_object = Some(symbol.offset());
+        }
         if name.starts_with(b"rt_") {
             exports.insert(name);
         }
     }
     if let Some(missing) = required_symbols().find(|name| !exports.contains(name.as_bytes())) {
         return Err(format!("missing runtime symbol `{missing}`"));
+    }
+    let (expected, triple) = match target {
+        Some(t @ SupportedTarget::LinuxX86_64) => (elf::EM_X86_64, t.canonical_triple()),
+        Some(t @ SupportedTarget::LinuxArm64) => (elf::EM_AARCH64, t.canonical_triple()),
+        _ => return Ok(()),
+    };
+    // Use the object defining the entry point. The first archive member
+    // may instead be metadata, another index or a compiler support file.
+    let offset = entry_object.ok_or_else(|| format!("no `{RT_RUNTIME_MAIN}` object"))?;
+    let member = file.member(offset).map_err(|e| e.to_string())?;
+    let (start, len) = member.file_range();
+    let header = elf::FileHeader64::<LittleEndian>::parse(data.range(start, len))
+        .map_err(|e| format!("expected a 64-bit ELF object for `{triple}`: {e}"))?;
+    if !header.is_little_endian()
+        || header.e_type(LittleEndian) != elf::ET_REL
+        || header.e_machine(LittleEndian) != expected
+    {
+        return Err(format!("runtime object does not match target `{triple}`"));
     }
     Ok(())
 }
@@ -51,16 +74,38 @@ fn inline_builtins_are_not_linker_requirements() {
 
 #[cfg(test)]
 pub(super) fn test_archive(prefix: &str, omit: &str) -> Vec<u8> {
-    // A minimal GNU ar index. No object members are needed to test lookup.
+    test_archive_with_member(prefix, omit, &[])
+}
+
+#[cfg(test)]
+pub(super) fn test_elf_archive(arch: object::Architecture) -> Vec<u8> {
+    let elf =
+        object::write::Object::new(object::BinaryFormat::Elf, arch, object::Endianness::Little)
+            .write()
+            .expect("test object");
+    test_archive_with_member("", "", &elf)
+}
+
+#[cfg(test)]
+fn test_archive_with_member(prefix: &str, omit: &str, member: &[u8]) -> Vec<u8> {
+    // GNU ar indexes store a big-endian offset to the member header
+    // for each symbol. All of our test symbols share one ELF object.
     let names: Vec<_> = required_symbols().filter(|&name| name != omit).collect();
     let mut index = (names.len() as u32).to_be_bytes().to_vec();
     index.resize(4 + 4 * names.len(), 0);
-    for name in names {
+    for name in &names {
         index.extend_from_slice(prefix.as_bytes());
         index.extend_from_slice(name.as_bytes());
         index.push(0);
     }
+    let offset = 8 + 60 + index.len().next_multiple_of(2);
+    for slot in index[4..4 + 4 * names.len()].chunks_exact_mut(4) {
+        slot.copy_from_slice(&(offset as u32).to_be_bytes());
+    }
     let mut data = format!("!<arch>\n{:<48}{:<10}`\n", "/", index.len()).into_bytes();
     data.extend_from_slice(&index);
+    data.resize(offset, b'\n');
+    data.extend_from_slice(format!("{:<48}{:<10}`\n", "runtime.o/", member.len()).as_bytes());
+    data.extend_from_slice(member);
     data
 }

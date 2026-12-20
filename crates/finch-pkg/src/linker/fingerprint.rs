@@ -79,6 +79,11 @@ pub(super) fn compute(
 /// type checking. A warm build must match all native inputs in link order.
 pub(super) fn binary(source_key: &str, options: &LinkOptions) -> Result<String, BuildError> {
     let mut hash = Fingerprint::default();
+    // A different Linux sysroot or target toolchain can use the very
+    // same object inputs. Re-link a warm package when its driver changes.
+    if options.target != SupportedTarget::MacOsArm64 {
+        hash.update_str(&options.resolved_driver());
+    }
     if let Some(runtime) = &options.runtime_lib {
         hash.update_bytes(runtime.as_os_str().as_encoded_bytes());
         hash.runtime(runtime).map_err(|source| BuildError::Io {
@@ -208,6 +213,17 @@ mod tests {
             &BTreeMap::new(),
             &[],
         )
+    }
+
+    #[test]
+    fn changing_linux_linker_invalidates_a_warm_binary() {
+        let first =
+            LinkOptions::new(SupportedTarget::LinuxX86_64, "output").with_driver("toolchain-a/cc");
+        let second = first.clone().with_driver("toolchain-b/cc");
+        assert_ne!(
+            binary("fixture", &first).expect("initial link"),
+            binary("fixture", &second).expect("changed linker"),
+        );
     }
 
     #[test]

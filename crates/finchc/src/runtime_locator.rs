@@ -5,13 +5,16 @@
 //!    if missing; never panics or silently falls back; historical design archive: `book/plan.md`).
 //! 2. `FINCH_RT_LIB` environment variable (fails cleanly if set but missing).
 //! 3. Sibling `libfinch_rt.a` next to the `finchc` executable (or `../lib/` /
-//!    `../<profile>/`).
+//!    `../<profile>/`). For a Linux cross build, search the target-specific
+//!    `../lib/<triple>/` or `../<triple>/<profile>/` instead.
 //! 4. Inside a Finch compiler Cargo workspace (`crates/finch-rt/Cargo.toml`):
 //!    reuses `target/<profile>/libfinch_rt.a` or builds it via `cargo build -p finch-rt`.
+//!    Linux cross builds add `--target <triple>` and search `target/<triple>/<profile>/`.
 
 mod archive;
 
 use core::fmt;
+use finch_abi::SupportedTarget;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -24,6 +27,9 @@ pub const RUNTIME_LIB_NAME: &str = "libfinch_rt.a";
 /// Configuration for locating `libfinch_rt.a`.
 #[derive(Debug, Clone, Default)]
 pub struct RuntimeSearchConfig {
+    /// Target selected by the compiler. Standalone lookups can leave this
+    /// unspecified to search the host paths and check the export table only.
+    pub target: Option<SupportedTarget>,
     /// Explicit path passed via `--runtime-lib <path>`.
     pub explicit_path: Option<PathBuf>,
     /// Override for `FINCH_RT_LIB` (when `None`, reads process env).
@@ -108,8 +114,8 @@ impl fmt::Display for RuntimeLocateError {
 
 impl std::error::Error for RuntimeLocateError {}
 
-fn checked(path: &Path) -> Result<PathBuf, RuntimeLocateError> {
-    archive::check(path).map_err(|reason| RuntimeLocateError::Incompatible {
+fn checked(path: &Path, target: Option<SupportedTarget>) -> Result<PathBuf, RuntimeLocateError> {
+    archive::check(path, target).map_err(|reason| RuntimeLocateError::Incompatible {
         path: path.to_owned(),
         reason,
     })?;
@@ -118,6 +124,7 @@ fn checked(path: &Path) -> Result<PathBuf, RuntimeLocateError> {
 
 /// Locates `libfinch_rt.a` using the given [`RuntimeSearchConfig`].
 pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, RuntimeLocateError> {
+    let checked = |path: &Path| checked(path, config.target);
     // 1. Explicit `--runtime-lib <path>` takes absolute priority and NEVER silently falls back.
     if let Some(explicit) = &config.explicit_path {
         if explicit.is_file() {
@@ -159,6 +166,15 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
     let profile = if config.release { "release" } else { "debug" };
     let fallback_profile = if config.release { "debug" } else { "release" };
 
+    // Host and target archives export identical C names. A Linux cross
+    // build must never borrow an adjacent native archive or build one.
+    let cross = config
+        .target
+        .filter(|&target| {
+            target != SupportedTarget::MacOsArm64 && SupportedTarget::host().ok() != Some(target)
+        })
+        .map(SupportedTarget::canonical_triple);
+
     // 3. Sibling `libfinch_rt.a` next to `finchc` executable.
     let exe_path = config
         .exe_path_override
@@ -167,14 +183,34 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
     if let Some(exe) = &exe_path
         && let Some(exe_dir) = exe.parent()
     {
-        let mut sibling_candidates = vec![exe_dir.join(RUNTIME_LIB_NAME)];
-        if let Some(parent) = exe_dir.parent() {
-            // Handles `target/debug/deps/finchc-*` -> `target/debug/libfinch_rt.a`,
-            // `prefix/bin/finchc` -> `prefix/lib/libfinch_rt.a`, and profile siblings.
-            sibling_candidates.push(parent.join(RUNTIME_LIB_NAME));
-            sibling_candidates.push(parent.join("lib").join(RUNTIME_LIB_NAME));
-            sibling_candidates.push(parent.join(profile).join(RUNTIME_LIB_NAME));
-            sibling_candidates.push(parent.join(fallback_profile).join(RUNTIME_LIB_NAME));
+        let mut sibling_candidates = Vec::new();
+        if let Some(triple) = cross {
+            // Cargo builds under target/<triple>/<profile>. Installed
+            // toolchains keep each target under prefix/lib/<triple>.
+            let profile_dir = if exe_dir.ends_with("deps") {
+                exe_dir.parent().unwrap_or(exe_dir)
+            } else {
+                exe_dir
+            };
+            if let Some(root) = profile_dir.parent() {
+                sibling_candidates.push(root.join("lib").join(triple).join(RUNTIME_LIB_NAME));
+                sibling_candidates.push(root.join(triple).join(profile).join(RUNTIME_LIB_NAME));
+                sibling_candidates.push(
+                    root.join(triple)
+                        .join(fallback_profile)
+                        .join(RUNTIME_LIB_NAME),
+                );
+            }
+        } else {
+            sibling_candidates.push(exe_dir.join(RUNTIME_LIB_NAME));
+            if let Some(parent) = exe_dir.parent() {
+                // Handles `target/debug/deps/finchc-*` -> `target/debug/libfinch_rt.a`,
+                // `prefix/bin/finchc` -> `prefix/lib/libfinch_rt.a`, and profile siblings.
+                sibling_candidates.push(parent.join(RUNTIME_LIB_NAME));
+                sibling_candidates.push(parent.join("lib").join(RUNTIME_LIB_NAME));
+                sibling_candidates.push(parent.join(profile).join(RUNTIME_LIB_NAME));
+                sibling_candidates.push(parent.join(fallback_profile).join(RUNTIME_LIB_NAME));
+            }
         }
         for candidate in sibling_candidates {
             if usable(&candidate) {
@@ -206,16 +242,17 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
         });
 
     if let Some(root) = ws_root {
-        let primary = root.join("target").join(profile).join(RUNTIME_LIB_NAME);
+        let mut target_dir = root.join("target");
+        if let Some(triple) = cross {
+            target_dir.push(triple);
+        }
+        let primary = target_dir.join(profile).join(RUNTIME_LIB_NAME);
         if usable(&primary) {
             return Ok(primary);
         }
         searched.push(primary.clone());
 
-        let secondary = root
-            .join("target")
-            .join(fallback_profile)
-            .join(RUNTIME_LIB_NAME);
+        let secondary = target_dir.join(fallback_profile).join(RUNTIME_LIB_NAME);
         if !config.release && usable(&secondary) {
             return Ok(secondary);
         }
@@ -228,6 +265,9 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
                 .arg("--target-dir")
                 .arg(root.join("target"))
                 .current_dir(&root);
+            if let Some(triple) = cross {
+                cmd.arg("--target").arg(triple);
+            }
             if config.release {
                 cmd.arg("--release");
             }
@@ -295,6 +335,7 @@ mod tests {
         fs::write(sibling_dir.join(RUNTIME_LIB_NAME), b"fake archive").unwrap();
 
         let err = locate_runtime_lib(&RuntimeSearchConfig {
+            target: None,
             explicit_path: Some(missing.clone()),
             env_override: Some(None),
             exe_path_override: Some(sibling_dir.join("finchc")),
@@ -352,6 +393,7 @@ mod tests {
         fs::write(&lib_rt, archive::test_archive("", "")).unwrap();
 
         let found_sibling = locate_runtime_lib(&RuntimeSearchConfig {
+            target: None,
             explicit_path: None,
             env_override: Some(None),
             exe_path_override: Some(bin_dir.join("finchc")),
@@ -367,6 +409,7 @@ mod tests {
     fn returns_not_found_with_searched_paths_when_unavailable() {
         let tmp = TempDir::new().expect("tempdir");
         let err = locate_runtime_lib(&RuntimeSearchConfig {
+            target: None,
             explicit_path: None,
             env_override: Some(None),
             exe_path_override: Some(tmp.path().join("bin/finchc")),
@@ -381,6 +424,91 @@ mod tests {
             }
             other => panic!("expected NotFound, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn linux_archives_must_match_the_requested_machine_even_with_all_exports() {
+        use object::Architecture::{Aarch64, X86_64};
+        for (target, matching, other) in [
+            (SupportedTarget::LinuxX86_64, X86_64, Aarch64),
+            (SupportedTarget::LinuxArm64, Aarch64, X86_64),
+        ] {
+            let tmp = TempDir::new().expect("tempdir");
+            let correct = tmp.path().join("correct.a");
+            let wrong = tmp.path().join("wrong.a");
+            fs::write(&correct, archive::test_elf_archive(matching)).expect("target archive");
+            fs::write(&wrong, archive::test_elf_archive(other)).expect("wrong archive");
+            let mut config = RuntimeSearchConfig {
+                target: Some(target),
+                explicit_path: Some(wrong.clone()),
+                env_override: Some(Some(correct.clone())),
+                ..Default::default()
+            };
+            let error = locate_runtime_lib(&config).expect_err("invalid explicit override");
+            assert!(
+                matches!(&error, RuntimeLocateError::Incompatible { path, .. } if *path == wrong)
+            );
+            assert!(error.to_string().contains(target.canonical_triple()));
+            config.explicit_path = None;
+            assert_eq!(
+                locate_runtime_lib(&config).expect("correct environment override"),
+                correct
+            );
+            config.env_override = Some(Some(wrong));
+            assert_eq!(locate_runtime_lib(&config), Err(error));
+        }
+    }
+
+    #[test]
+    fn linux_cross_builds_use_target_archives_only() {
+        use object::Architecture::{Aarch64, X86_64};
+        let (target, matching, other) = match SupportedTarget::host() {
+            Ok(SupportedTarget::LinuxX86_64) => (SupportedTarget::LinuxArm64, Aarch64, X86_64),
+            _ => (SupportedTarget::LinuxX86_64, X86_64, Aarch64),
+        };
+        let triple = target.canonical_triple();
+        let tmp = TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        let install = |dir: PathBuf, arch| {
+            fs::create_dir_all(&dir).expect("runtime directory");
+            let path = dir.join(RUNTIME_LIB_NAME);
+            fs::write(&path, archive::test_elf_archive(arch)).expect("archive");
+            path
+        };
+        // Even a valid library in a host location must not be picked up.
+        install(root.join("target/debug"), matching);
+        let mut config = RuntimeSearchConfig {
+            target: Some(target),
+            env_override: Some(None),
+            exe_path_override: Some(root.join("target/debug/finchc")),
+            workspace_search_start: Some(root.to_owned()),
+            ..Default::default()
+        };
+        let err = locate_runtime_lib(&config).expect_err("host library");
+        assert!(matches!(err, RuntimeLocateError::NotFound { .. }));
+        assert!(err.to_string().contains(triple));
+
+        let dir = root.join("target").join(triple);
+        install(dir.join("debug"), other);
+        let release = install(dir.join("release"), matching);
+        assert_eq!(
+            locate_runtime_lib(&config).expect("profile fallback"),
+            release
+        );
+
+        config.exe_path_override = Some(root.join("install/bin/finch"));
+        fs::create_dir_all(root.join("crates/finch-rt")).expect("workspace");
+        fs::write(root.join("Cargo.toml"), "").expect("workspace manifest");
+        fs::write(root.join("crates/finch-rt/Cargo.toml"), "").expect("runtime manifest");
+        assert_eq!(
+            locate_runtime_lib(&config).expect("workspace fallback"),
+            release
+        );
+        let installed = install(root.join("install/lib").join(triple), matching);
+        assert_eq!(
+            locate_runtime_lib(&config).expect("installed archive"),
+            installed
+        );
     }
 
     #[test]
