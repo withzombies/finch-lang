@@ -1,5 +1,16 @@
 // Split, trim and search text here. See text_encoding.finch for byte and code unit
 // conversions, and integers.finch for parsing and formatting numbers.
+//
+// ```finch
+// import strings
+// func main() {
+//     let record = strings.trimPrefix("seat=C07", prefix: "seat=")
+//     precondition(record == "C07")
+//     precondition(strings.ord("C") == .some(67))
+//     precondition(strings.chr(67) == .some("C"))
+//     precondition(strings.ord(record).isNone)
+// }
+// ```
 
 /// Removes a leading `prefix` from `text` if present; otherwise returns `text` unchanged.
 pub func trimPrefix(_ text: String, prefix: String) -> String {

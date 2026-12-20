@@ -1,5 +1,15 @@
 // Convert numbers to and from text. Integer parsing distinguishes malformed
 // digits from overflow. Floating-point conversion rounds to the nearest binary64.
+//
+// ```finch
+// import strings
+// func main() {
+//     precondition(strings.parseInt("ff", radix: 16) == .ok(255))
+//     precondition(strings.formatInt(255, radix: 16) == "ff")
+//     precondition(strings.parseInt("2", radix: 2) == .err(.invalidDigit("2")))
+//     precondition(strings.parseFloat64("1.25e2") == .some(125.0))
+// }
+// ```
 
 /// Parse a finite decimal with an optional sign, point and decimal exponent.
 /// Reject whitespace, underscores, malformed exponents, NaN and overflow.

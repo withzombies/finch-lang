@@ -1,5 +1,16 @@
 // Choose an operation by the traits its inputs implement. These functions work across
 // types with the same comparison, display, hashing or iteration behavior.
+//
+// ```finch
+// import collections
+// func main() {
+//     let stops = ["Central", "East", "West"]
+//     let shortest = collections.minByKey(stops, key: { name in name.count })
+//     precondition(shortest == .some("East"))
+//     precondition(collections.isSorted(stops))
+//     precondition(collections.sumIntIterable(1...4) == 10)
+// }
+// ```
 
 /// Returns `optionalValue` if present, otherwise `T.defaultValue()`.
 pub func defaultOrValue<T: Default>(_ optionalValue: T?) -> T {

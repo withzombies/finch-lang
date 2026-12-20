@@ -1,6 +1,17 @@
 // Integer arithmetic, comparisons and reductions. For arithmetic with a fixed
 // positive modulus see modulus.finch. For floating-point operations see
 // floating.finch.
+//
+// ```finch
+// import math
+// func main() {
+//     // One minute before the origin is minute 59 of hour -1.
+//     precondition(math.divFloor(-1, by: 60) == .ok(-1))
+//     precondition(math.modFloor(-1, by: 60) == .ok(59))
+//     precondition(math.checkedPow(2, exp: 10) == .ok(1024))
+//     precondition(math.checkedPow(Int.max, exp: 2) == .err(.overflow))
+// }
+// ```
 
 /// Returns the absolute value of `value`. The magnitude of `Int.min` overflows.
 pub func abs(_ value: Int) -> Int {

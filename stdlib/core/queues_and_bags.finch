@@ -1,5 +1,17 @@
 // Choose a queue for first-in, first-out traversal or a stack for last-in, first-out.
 // A counter stores counts per key and a multimap keeps several values per key.
+//
+// ```finch
+// import collections
+// func main() {
+//     let waiting = collections.queueFrom(["Ada", "Lin"])
+//     let more = collections.queueEnqueue(waiting, "Ray")
+//     let (rest, first) = collections.queueDequeue(more)
+//     precondition(first == .some("Ada"))
+//     precondition(collections.queueToArray(rest) == ["Lin", "Ray"])
+//     precondition(collections.queuePeek(waiting) == .some("Ada"))
+// }
+// ```
 
 /// An immutable, value-semantic FIFO queue backed by two arrays (amortized O(1) enqueue/dequeue).
 ///

@@ -1,5 +1,15 @@
 // Create a `Modulus` once and reuse it for counters or clock arithmetic. Every result
 // lies between zero and the modulus, excluding the upper bound.
+//
+// ```finch
+// import math
+// func main() {
+//     let clock = math.Modulus.of(24)
+//     precondition(clock?.add(23, 2) == .some(1))
+//     precondition(clock?.subtract(1, 2) == .some(23))
+//     precondition(math.Modulus.of(0).isNone)
+// }
+// ```
 
 /// A positive modulus. All results lie in the half-open interval from zero
 /// to the modulus. Arithmetic is intended for ordinary clocks and counters.

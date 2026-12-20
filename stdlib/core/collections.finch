@@ -1,5 +1,17 @@
 // Count, partition, group and search collections. See queues_and_bags.finch for
 // additional containers and traits.finch for algorithms over generic values.
+//
+// ```finch
+// import collections
+// func main() {
+//     let arrivals = ["Zoe", "Ana", "Zoe", "Li"]
+//     let visits = collections.frequencies(arrivals)
+//     precondition(visits["Zoe"] == .some(2))
+//     let guests = collections.deduped(arrivals)
+//     precondition(guests == ["Zoe", "Ana", "Li"])
+//     precondition(collections.chunked(guests, size: 2) == [["Zoe", "Ana"], ["Li"]])
+// }
+// ```
 
 /// Count matching items in a single traversal without storing the matches.
 pub func count<S: Iterable>(_ items: S, where matches: (S.Item) -> Bool) -> Int {

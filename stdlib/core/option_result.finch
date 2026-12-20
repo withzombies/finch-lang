@@ -1,6 +1,16 @@
 // Combine values with `Pair` or represent a choice with `Either`. When handling an
 // array of results, choose between stopping at the first error and collecting all
 // successes and errors.
+//
+// ```finch
+// import collections
+// func main() {
+//     let readings: [Result<Int, String>] = [.ok(12), .err("offline"), .ok(15)]
+//     precondition(collections.collectResults(readings) == .err("offline"))
+//     let (values, errors) = collections.partitionResults(readings)
+//     precondition(values == [12, 15] && errors == ["offline"])
+// }
+// ```
 
 /// An ordered, immutable pair of two values of potentially distinct types.
 pub struct Pair<A, B> {

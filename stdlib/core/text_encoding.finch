@@ -1,5 +1,17 @@
 // Start with `decode` to report malformed input or `decodeLossy` to replace it. Use
 // `TextDecoder` when a character may straddle two input chunks.
+//
+// ```finch
+// import strings
+// func main() {
+//     // Split the UTF-8 bytes of "A🐦" partway through the bird.
+//     let text = strings.TextDecoder.new(.utf8)
+//     precondition(text.push([0x41, 0xF0, 0x9F]) == .ok("A"))
+//     precondition(text.push([0x90, 0xA6]) == .ok("🐦"))
+//     precondition(text.finish() == .ok(""))
+//     precondition(strings.encode("🐦", as: .ascii).isErr)
+// }
+// ```
 
 import endian
 

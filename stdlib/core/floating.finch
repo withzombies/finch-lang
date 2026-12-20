@@ -1,5 +1,15 @@
 // Work with floating-point values, compare with a tolerance or choose a rounding
 // operation.
+//
+// ```finch
+// import math
+// func main() {
+//     let side = math.sqrt(2.0)
+//     let area = side * side
+//     precondition(math.approxEqual(area, 2.0, epsilon: 1e-12))
+//     precondition(math.ceil(side) == 2.0)
+// }
+// ```
 
 /// Clear the sign bit, preserving the other bits even for a NaN payload.
 /// Both signed zeros become positive zero.
