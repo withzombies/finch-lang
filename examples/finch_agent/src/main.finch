@@ -60,9 +60,9 @@ impl<T: HttpTransport, V: console.Console> Session<T, V> {
             self.ask(prompt, in: scope)
             return
         }
-        let split = strings.splitOnce(prompt, separator: " ") ?? (prompt, "")
-        let text = split.1.trimmed()
-        match self.local(split.0, text, in: scope) {
+        let (command, arguments) = strings.splitOnce(prompt, separator: " ") ?? (prompt, "")
+        let text = arguments.trimmed()
+        match self.local(command, text, in: scope) {
             case let .ok(reply) => self.view.show("Jobs", reply)
             case let .err(reason) => self.view.show("Stopped", reason)
         }
