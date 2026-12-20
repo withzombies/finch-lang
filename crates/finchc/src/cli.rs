@@ -77,6 +77,9 @@ pub struct CheckArgs {
 /// Arguments for `finchc lint`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LintArgs {
+    pub list: bool,
+    pub fix: bool,
+    pub dry_run: bool,
     pub path: Option<PathBuf>,
     pub deny_warnings: bool,
     pub allow: Vec<String>,
@@ -363,6 +366,9 @@ fn parse_lint(args: &[String]) -> Result<Command, CliError> {
         let arg = args[i].as_str();
         match arg {
             "-h" | "--help" => return Ok(Command::Help(Some("lint".to_string()))),
+            "--fix" => out.fix = true,
+            "--dry-run" => out.dry_run = true,
+            "--list" => out.list = true,
             "--deny-warnings" => out.deny_warnings = true,
             "-D" => {
                 let val = take_value(args, &mut i, arg)?;
@@ -767,9 +773,12 @@ Options:
         Some("lint") => "\
 Usage: finchc lint [<path>] [options]
 
-Type-check and run static lint rules (`L0001..=L0016`) on a `.finch` file or package directory.
+Type-check and run static lint rules (`L0001..=L0026`) on a `.finch` file or package directory.
 
 Options:
+  --list                        Show the rule catalog and available fixes
+  --fix                         Apply checked edits, then report remaining warnings
+  --dry-run                     Preview edits without writing (also with --fix)
   --deny-warnings, -D warnings  Exit with status 1 if any lint warnings are emitted
   --allow <code_or_name>        Suppress a lint rule (e.g. `L0001` or `never-mutated-var`)
   --target <name>               Select the target platform

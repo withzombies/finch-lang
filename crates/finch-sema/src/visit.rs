@@ -11,6 +11,9 @@ macro_rules! traversal {
         };
 
         pub trait Visitor {
+            /// Inspect adjacent statements before descending into a block.
+            fn enter_block(&mut self, _block: &$($access)? HirBlock) {}
+
             fn statement(&mut self, _statement: &$($access)? HirStmt) {}
 
             /// Return false to skip a nested loop body. Its conditions or iterable
@@ -33,6 +36,7 @@ macro_rules! traversal {
         }
 
         pub fn visit_block(block: &$($access)? HirBlock, visitor: &mut impl Visitor) {
+            visitor.enter_block(block);
             for stmt in &$($access)? block.stmts {
                 visit_stmt(stmt, visitor);
             }

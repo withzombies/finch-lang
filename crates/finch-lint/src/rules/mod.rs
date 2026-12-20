@@ -10,7 +10,9 @@ pub mod mutability;
 pub mod nesting;
 pub mod perf_and_concurrency;
 pub mod signatures;
+pub mod statements;
 pub mod tuples;
+mod values;
 
 use std::collections::BTreeSet;
 
@@ -20,7 +22,7 @@ use finch_sema::{FuncKind, HirBlock, HirExpr, HirFunction, TypedPackage};
 use finch_syntax::ast::{self, Expr, ExprKind, IfCondition, Stmt, StmtKind};
 
 use crate::suppression::SuppressionMap;
-use crate::{LintCode, LintConfig};
+use crate::{LintCode, LintConfig, LintFix};
 
 /// Shared context threaded through every lint pass.
 pub struct LintContext<'a> {
@@ -29,6 +31,7 @@ pub struct LintContext<'a> {
     pub suppressions: &'a SuppressionMap,
     pub only_files: Option<&'a BTreeSet<FileId>>,
     pub diagnostics: DiagnosticBag,
+    pub(crate) fixes: Vec<LintFix>,
 }
 
 impl<'a> LintContext<'a> {
@@ -44,6 +47,7 @@ impl<'a> LintContext<'a> {
             suppressions,
             only_files,
             diagnostics: DiagnosticBag::new(),
+            fixes: Vec::new(),
         }
     }
 
@@ -94,8 +98,8 @@ impl<'a> LintContext<'a> {
         message: impl Into<String>,
         label: impl Into<String>,
         help: impl Into<String>,
-    ) {
-        self.emit_warning_with_candidates(code, span, &[span], message, label, help, None);
+    ) -> bool {
+        self.emit_warning_with_candidates(code, span, &[span], message, label, help, None)
     }
 
     /// Emits a warning diagnostic checking suppression against all `suppression_spans`,
@@ -110,18 +114,18 @@ impl<'a> LintContext<'a> {
         label: impl Into<String>,
         help: impl Into<String>,
         secondary: Option<(Span, String)>,
-    ) {
+    ) -> bool {
         if !self.should_lint_file(primary_span.file) {
-            return;
+            return false;
         }
         if self.config.is_allowed(code) {
-            return;
+            return false;
         }
         if self
             .suppressions
             .is_suppressed_any(self.source_map, suppression_spans, code)
         {
-            return;
+            return false;
         }
         let mut diag = Diagnostic::warning(format!("{} [{}]", message.into(), code.name()))
             .with_code(code.code())
@@ -133,6 +137,20 @@ impl<'a> LintContext<'a> {
             diag = diag.with_secondary_label(sec_span, sec_msg);
         }
         self.diagnostics.emit(diag);
+        true
+    }
+
+    /// Attach an edit only to a warning that survived file and suppression checks.
+    pub(crate) fn fix(
+        &mut self,
+        code: LintCode,
+        primary: Span,
+        span: Span,
+        text: impl Into<String>,
+    ) {
+        if let Some(fix) = LintFix::new(self.source_map, code, primary, span, text.into()) {
+            self.fixes.push(fix);
+        }
     }
 
     /// Returns a trimmed source snippet for `span`, or `fallback` if unavailable.

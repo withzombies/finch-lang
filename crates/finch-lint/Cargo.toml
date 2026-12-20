@@ -14,8 +14,6 @@ finch-abi.workspace = true
 finch-diagnostics.workspace = true
 finch-sema.workspace = true
 finch-syntax.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
 
 [lints]

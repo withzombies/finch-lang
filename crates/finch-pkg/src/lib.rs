@@ -318,8 +318,14 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
                 Ok(0)
             }
         }
+        Command::Lint(args) if args.list => {
+            print!("{}", finch_lint::format_catalog());
+            Ok(0)
+        }
         Command::Lint(args) => {
             let opts = LintOptions {
+                fix: args.fix,
+                dry_run: args.dry_run,
                 deny_warnings: args.deny_warnings,
                 allow: args.allow,
                 package: args.package,

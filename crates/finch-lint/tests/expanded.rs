@@ -1,0 +1,204 @@
+//! Positive cases and near misses for the second set of typed rules.
+
+use finch_lint::{ColorMode, LintCode, LintConfig, lint_source};
+
+fn codes(text: &str) -> Vec<String> {
+    let report = lint_source("program.finch", text, &LintConfig::new());
+    assert!(!report.has_errors(), "{}", report.render(ColorMode::Plain));
+    report
+        .diagnostics
+        .diagnostics()
+        .iter()
+        .filter_map(|d| d.code)
+        .filter(|c| c.as_str() >= "L0017")
+        .map(|c| c.as_str().to_owned())
+        .collect()
+}
+
+#[test]
+fn count_checks_require_a_real_collection() {
+    assert_eq!(
+        codes(
+            r#"
+func test(_ text: String, _ xs: [String], _ lookup: [Int: String], _ set: Set<Int>) {
+    print(xs.count == 0)
+    print(0 < text.count)
+    print(lookup.count != 0)
+    print(set.count > 0)
+    print(text.utf8.count == 0)
+}"#
+        ),
+        ["L0017"; 5]
+    );
+
+    assert!(
+        codes(
+            r#"
+struct Meter { let count: Int }
+func test(_ meter: Meter, _ xs: [Int]) {
+    print(meter.count == 0)
+    print(xs.count == 2)
+    print(xs.count < 0)
+    print(xs.isEmpty)
+}"#
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn discarded_results_and_copies_are_not_statement_calls() {
+    assert_eq!(
+        codes(
+            r#"
+struct Point { let x: Int }
+func fetch() -> Result<Int, String> { .ok(1) }
+func test(_ p: Point) -> Result<Void, String> {
+    fetch()
+    p.copy(x: 3)
+    let _ = fetch()
+    let next = p.copy(x: 7)
+    print(next.x)
+    let _ = fetch()?
+    return .ok(())
+}
+func forward() -> Result<Int, String> { fetch() }
+"#
+        ),
+        ["L0018", "L0023"]
+    );
+    assert!(
+        codes(
+            r#"
+struct Document { let pages: Int }
+func duplicate(_ d: Document) -> Document { d.copy(pages: 5) }
+func use(_ d: Document) { let _ = d.copy(pages: 5) }
+"#
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn swaps_need_three_adjacent_statements_and_one_read() {
+    let src = r#"
+func test() {
+    var left = 1
+    var right = 2
+    let tmp = left
+    left = right
+    right = tmp
+    print(left + right)
+}"#;
+    assert_eq!(codes(src), ["L0019"]);
+    assert!(codes(&src.replace("print(left", "print(tmp + left")).is_empty());
+    assert!(codes(&src.replace("left = right", "print(left)\n    left = right")).is_empty());
+    assert!(codes(&src.replace("right = tmp", "right += tmp")).is_empty());
+}
+
+#[test]
+fn identity_checks_exclude_float_nan_and_effectful_reads() {
+    assert_eq!(
+        codes(
+            r#"
+func test(_ n: Int, _ text: String) {
+    var x = n
+    x = x
+    print(text != text)
+    print(x < x)
+    print(n == n)
+}"#
+        ),
+        ["L0020", "L0021", "L0021", "L0021"]
+    );
+
+    assert!(
+        codes(
+            r#"
+class Counter { var value: Int }
+func sample() -> Int { 42 }
+func test(_ n: Float64, _ c: Counter) {
+    print(n != n)
+    print(sample() == sample())
+    c.value = c.value
+    print(c.value > c.value)
+}"#
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn short_circuit_and_coalescing_need_the_right_operands() {
+    assert_eq!(
+        codes(
+            r#"
+func test(_ flag: Bool, _ x: Int?) {
+    print(flag && true)
+    print(false || flag)
+    print(flag || flag)
+    print(false && flag)
+    let y = if let n = x { n } else { 0 }
+    print(y)
+}"#
+        ),
+        ["L0022", "L0022", "L0022", "L0022", "L0024"]
+    );
+    assert!(
+        codes(
+            r#"
+func check() -> Bool { true }
+func test(_ x: Int?) {
+    print(check() && false)
+    print(check() || true)
+    print(check() && check())
+    let y = if let n = x { n + 1 } else { 0 }
+    print(y)
+}"#
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn repeated_tests_and_impossible_loops() {
+    assert_eq!(
+        codes(
+            r#"
+func test(_ active: Bool, _ n: Int) {
+    if active { print(1) } else if active { print(2) }
+    if n == 12 { print(n) } else if n == 12 { print(0) }
+    for i in 4..<4 { print(i) }
+    for i in 9...2 { print(i) }
+}"#
+        ),
+        ["L0025", "L0025", "L0026", "L0026"]
+    );
+    assert!(
+        codes(
+            r#"
+func poll() -> Bool { true }
+func test(_ n: Int) {
+    if poll() { print(1) } else if poll() { print(2) }
+    if n == 1 { print(n) } else if n == 2 { print(0) }
+    for i in 4...4 { print(i) }
+    for i in 0..<n { print(i) }
+}"#
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn catalog_lists_all_rules_and_their_fix_status() {
+    let catalog = finch_lint::format_catalog();
+    assert_eq!(catalog.lines().count(), 1 + LintCode::ALL.len());
+    for code in LintCode::ALL {
+        let prefix = format!("{code}  {}", if code.fixable() { "yes" } else { "-" });
+        assert!(
+            catalog
+                .lines()
+                .any(|l| l.starts_with(&prefix) && l.contains(code.name()))
+        );
+    }
+}

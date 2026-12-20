@@ -32,10 +32,16 @@ struct TupleUses {
 
 struct Binding {
     name: Span,
-    initializer: Span,
+    declaration: Span,
+    read_count: usize,
     width: usize,
     reads: BTreeMap<u32, Span>,
-    aliases: BTreeMap<u32, Span>,
+    aliases: BTreeMap<u32, Alias>,
+}
+
+struct Alias {
+    name: Span,
+    statement: Span,
 }
 
 fn projection(expr: &HirExpr) -> Option<(LocalId, u32)> {
@@ -62,7 +68,10 @@ impl Visitor for TupleUses {
         if let Some((source, index)) = projection(init)
             && let Some(binding) = self.locals.get_mut(&source)
         {
-            binding.aliases.entry(index).or_insert(pattern.span);
+            binding.aliases.entry(index).or_insert(Alias {
+                name: pattern.span,
+                statement: stmt.span,
+            });
         }
         if let Ty::Tuple(fields) = &pattern.ty
             && fields.len() >= 2
@@ -73,7 +82,8 @@ impl Visitor for TupleUses {
                 id,
                 Binding {
                     name: pattern.span,
-                    initializer: init.span,
+                    declaration: stmt.span,
+                    read_count: 0,
                     width: fields.len(),
                     reads: BTreeMap::new(),
                     aliases: BTreeMap::new(),
@@ -85,12 +95,13 @@ impl Visitor for TupleUses {
     fn expression(&mut self, expr: &HirExpr) -> bool {
         if let Some((id, index)) = projection(expr) {
             if let Some(binding) = self.locals.get_mut(&id) {
+                binding.read_count += 1;
                 binding.reads.entry(index).or_insert(expr.span);
             }
             // The receiver is part of this projection, not a whole-tuple use.
             return false;
         }
-        if let HirExprKind::Local(id) = expr.kind {
+        if let HirExprKind::Local(id) | HirExprKind::Move { local: id, .. } = expr.kind {
             // A consumer still needs the tuple intact. Splitting its binding
             // would require reconstructing it or changing its lifetime.
             self.locals.remove(&id);
@@ -108,7 +119,8 @@ impl Binding {
         let mut spans = vec![self.name];
         spans.extend(self.reads.values().copied());
         let help = self.help(ctx);
-        ctx.emit_warning_with_candidates(
+        let edit = self.edit(ctx);
+        if ctx.emit_warning_with_candidates(
             LintCode::L0016,
             self.name,
             &spans,
@@ -119,7 +131,20 @@ impl Binding {
                 .values()
                 .next()
                 .map(|&span| (span, "positional access".into())),
-        );
+        ) && let Some((range, text)) = edit
+        {
+            ctx.fix(LintCode::L0016, self.name, range, text);
+        }
+    }
+
+    fn suffix<'a>(&self, ctx: &'a LintContext<'_>) -> Option<&'a str> {
+        let decl = ctx.source_map.snippet(self.declaration)?;
+        decl.get(
+            self.name
+                .end
+                .to_usize()
+                .checked_sub(self.declaration.start.to_usize())?..,
+        )
     }
 
     fn help(&self, ctx: &LintContext<'_>) -> String {
@@ -127,25 +152,81 @@ impl Binding {
         if self.width > defaults.len() {
             return "use a tuple pattern in the `let` binding, with `_` for unused elements".into();
         }
-        // Present the declared names in tuple order, even for reversed reads.
-        let names: Vec<_> = defaults[..self.width]
+        let mut names = Vec::new();
+        for (i, default) in defaults.iter().take(self.width).enumerate() {
+            let index = i as u32;
+            names.push(match self.aliases.get(&index) {
+                Some(alias) => ctx.snippet_or(alias.name, default),
+                None if self.reads.contains_key(&index) => *default,
+                None => "_",
+            });
+        }
+        // Two branches can use the same alias for different elements.
+        if names
             .iter()
             .enumerate()
-            .map(|(i, default)| {
-                let index = i as u32;
-                match self.aliases.get(&index) {
-                    Some(&span) => ctx.snippet_or(span, default),
-                    None if self.reads.contains_key(&index) => *default,
-                    None => "_",
+            .any(|(i, name)| *name != "_" && names[..i].contains(name))
+        {
+            for (i, name) in names.iter_mut().enumerate() {
+                if *name != "_" {
+                    *name = defaults[i];
                 }
-            })
-            .collect();
-        let init = ctx.snippet_or(self.initializer, "…");
-        let rhs = if init.len() <= 90 && !init.contains('\n') {
-            init
-        } else {
-            "…"
-        };
-        format!("try `let ({}) = {rhs}`", names.join(", "))
+            }
+        }
+        let suffix = self
+            .suffix(ctx)
+            .filter(|s| s.len() <= 96 && !s.contains('\n'))
+            .unwrap_or(" = …");
+        format!("try `let ({}){suffix}`", names.join(", "))
+    }
+
+    /// Fix only a complete run of consecutive, unannotated aliases. Do
+    /// not invent names, move uses out of a branch, or delete comments.
+    fn edit(&self, ctx: &LintContext<'_>) -> Option<(Span, String)> {
+        if self.read_count != self.width || self.aliases.len() != self.width {
+            return None;
+        }
+        let map = ctx.source_map;
+        let tuple = map.snippet(self.name)?;
+        let mut names = Vec::new();
+        for (&i, alias) in &self.aliases {
+            let name = map.snippet(alias.name)?;
+            let source = map.snippet(alias.statement)?;
+            let expected = format!("let{name}={tuple}.{i}");
+            if names.contains(&name)
+                || name == tuple
+                || source.split_whitespace().collect::<String>() != expected
+            {
+                return None;
+            }
+            names.push(name);
+        }
+        let mut statements: Vec<_> = self.aliases.values().map(|a| a.statement).collect();
+        statements.sort_by_key(|s| s.start);
+        let file = map.get(self.name.file)?.source();
+        let mut end = self.declaration.end;
+        for stmt in statements {
+            if stmt.file != self.name.file
+                || !file
+                    .get(end.to_usize()..stmt.start.to_usize())?
+                    .trim()
+                    .is_empty()
+            {
+                return None;
+            }
+            end = stmt.end;
+        }
+        if file
+            .get(end.to_usize()..)?
+            .lines()
+            .next()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            return None;
+        }
+        Some((
+            Span { end, ..self.name },
+            format!("({}){}", names.join(", "), self.suffix(ctx)?),
+        ))
     }
 }

@@ -64,21 +64,37 @@ fn check_body(root_locals: &[HirLocal], body: &HirBlock, ctx: &mut LintContext<'
         } else {
             "binding"
         };
-        if decl.locals.len() == 1 {
-            ctx.emit_warning(
-                LintCode::L0001,
-                decl.stmt_span,
+        let (message, help) = if decl.locals.len() == 1 {
+            (
                 format!("variable `{label_name}` does not need to be mutable"),
-                "never reassigned or mutated",
                 format!("replace `var {label_name}` with `let {label_name}`"),
-            );
+            )
         } else {
-            ctx.emit_warning(
+            (
+                "mutable `var` binding is never reassigned or mutated".into(),
+                "replace `var` with `let`".into(),
+            )
+        };
+        let span = decl.stmt_span;
+        if ctx.emit_warning(
+            LintCode::L0001,
+            span,
+            message,
+            "never reassigned or mutated",
+            help,
+        ) && ctx
+            .source_map
+            .snippet(span)
+            .is_some_and(|s| s.starts_with("var"))
+        {
+            ctx.fix(
                 LintCode::L0001,
-                decl.stmt_span,
-                "mutable `var` binding is never reassigned or mutated",
-                "never reassigned or mutated",
-                "replace `var` with `let`",
+                span,
+                Span {
+                    end: span.start.saturating_add(3),
+                    ..span
+                },
+                "let",
             );
         }
     }

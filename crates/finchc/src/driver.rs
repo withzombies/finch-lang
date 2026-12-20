@@ -53,6 +53,7 @@ pub struct CheckOutcome {
 /// Result of running `finchc lint`.
 #[derive(Debug)]
 pub struct LintOutcome {
+    pub edits: String,
     pub target: SupportedTarget,
     pub package_name: String,
     pub source_map: SourceMap,
@@ -101,6 +102,7 @@ pub enum DriverError {
     Scaffold(ScaffoldError),
     Cache(CacheError),
     UnknownLintRule(String),
+    LintFix(String),
     Io {
         action: &'static str,
         path: PathBuf,
@@ -193,6 +195,7 @@ impl DriverError {
             Self::Runtime(err) => format!("error: {err}\n"),
             Self::Scaffold(err) => format!("error: {err}\n"),
             Self::Cache(err) => format!("error: {err}\n"),
+            Self::LintFix(message) => format!("error: {message}\n"),
             Self::UnknownLintRule(rule) => {
                 format!("error: unknown lint rule `{rule}` passed to `--allow`\n")
             }
@@ -228,7 +231,7 @@ pub fn check(args: &CheckArgs) -> Result<CheckOutcome, DriverError> {
 
 /// Runs front-end parsing and semantic checking followed by `finch-lint` passes (`finchc lint`).
 pub fn lint(args: &LintArgs) -> Result<LintOutcome, DriverError> {
-    let project = load_project_for(
+    let mut project = load_project_for(
         args.path.as_deref(),
         args.target.as_deref(),
         ImportGraph::Tests,
@@ -252,8 +255,27 @@ pub fn lint(args: &LintArgs) -> Result<LintOutcome, DriverError> {
         .package_input
         .modules
         .iter()
+        .filter(|m| {
+            m.package_name
+                .as_ref()
+                .is_none_or(|name| *name == project.package_input.package_name)
+        })
         .flat_map(|m| m.files.iter().map(|(name, _)| name.clone()))
         .collect();
+    let edits = if args.fix || args.dry_run {
+        let plan =
+            finch_lint::fixes::FixPlan::prepare([(&project.package_input, &user_files)], &config)
+                .map_err(DriverError::LintFix)?;
+        if args.dry_run {
+            plan.preview()
+        } else {
+            let report = plan.write().map_err(DriverError::LintFix)?;
+            plan.overlay(&mut project.package_input);
+            report
+        }
+    } else {
+        String::new()
+    };
     let checked = check_loaded_project(&project, false, ImportGraph::Tests)?;
     let files_linted = user_files.len();
     let mut diagnostics = checked.sema.diagnostics;
@@ -268,6 +290,7 @@ pub fn lint(args: &LintArgs) -> Result<LintOutcome, DriverError> {
     let warning_count = diagnostics.warning_count();
 
     Ok(LintOutcome {
+        edits,
         target: checked.target,
         package_name: checked.package_name,
         source_map: checked.sema.source_map,

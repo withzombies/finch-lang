@@ -51,8 +51,13 @@ fn dispatch(cmd: Command, color: ColorMode) -> Result<u8, DriverError> {
             eprintln!("checked `{}` ({})", outcome.package_name, outcome.target);
             Ok(0)
         }
+        Command::Lint(args) if args.list => {
+            print!("{}", finch_lint::format_catalog());
+            Ok(0)
+        }
         Command::Lint(args) => {
             let outcome = lint(&args)?;
+            eprint!("{}", outcome.edits);
             if !outcome.diagnostics.is_empty() {
                 let rendered = DiagnosticEmitter::new(&outcome.source_map, color)
                     .render_bag(&outcome.diagnostics);

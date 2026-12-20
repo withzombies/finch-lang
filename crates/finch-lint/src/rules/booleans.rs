@@ -4,9 +4,10 @@
 //! - `expr == true` / `expr == false` (and `true == expr` / `false == expr`)
 //!   on `Bool` operands.
 
+use super::values::simple;
 use finch_sema::hir::HirCondition;
 use finch_sema::{HirBlock, HirExpr, HirExprKind, HirStmtKind, Ty, TypedPackage};
-use finch_syntax::ast::BinaryOp;
+use finch_syntax::ast::{BinaryOp, UnaryOp};
 
 use crate::LintCode;
 use crate::rules::{LintContext, walk_hir_block};
@@ -49,17 +50,25 @@ fn check_expr(expr: &HirExpr, ctx: &mut LintContext<'_>) {
                     negate_text(cond, cond_text)
                 };
                 let prefix = if then_ret { "return " } else { "" };
-                ctx.emit_warning(
+                if ctx.emit_warning(
                     LintCode::L0006,
                     expr.span,
                     "redundant boolean `if`/`else` expression",
                     "branches just return boolean literals",
                     format!("replace with `{prefix}{replacement}`"),
-                );
+                ) && simple(cond)
+                {
+                    ctx.fix(
+                        LintCode::L0006,
+                        expr.span,
+                        expr.span,
+                        format!("{prefix}{replacement}"),
+                    );
+                }
             }
         }
         HirExprKind::Binary {
-            op: BinaryOp::Eq,
+            op: op @ (BinaryOp::Eq | BinaryOp::Ne),
             lhs,
             rhs,
         } if lhs.ty == Ty::Bool && rhs.ty == Ty::Bool => {
@@ -69,18 +78,50 @@ fn check_expr(expr: &HirExpr, ctx: &mut LintContext<'_>) {
                 _ => return,
             };
             let other_text = ctx.snippet_or(other.span, "expr");
-            let replacement = if lit {
-                other_text.to_string()
+            let replacement = if lit == (*op == BinaryOp::Eq) {
+                if simple(other) {
+                    other_text.to_owned()
+                } else {
+                    format!("({other_text})")
+                }
             } else {
                 negate_text(other, other_text)
             };
-            ctx.emit_warning(
+            if ctx.emit_warning(
                 LintCode::L0006,
                 expr.span,
-                format!("redundant equality comparison with `{lit}`"),
+                format!("redundant comparison with `{lit}`"),
                 "boolean literal comparison is unnecessary",
                 format!("replace with `{replacement}`"),
-            );
+            ) {
+                ctx.fix(LintCode::L0006, expr.span, expr.span, replacement);
+            }
+        }
+        HirExprKind::Unary {
+            op: UnaryOp::Not,
+            operand,
+        } => {
+            if let HirExprKind::Unary {
+                op: UnaryOp::Not,
+                operand: inner,
+            } = &operand.kind
+                && let Some(text) = ctx.source_map.snippet(inner.span)
+            {
+                let replacement = if simple(inner) {
+                    text.to_owned()
+                } else {
+                    format!("({text})")
+                };
+                if ctx.emit_warning(
+                    LintCode::L0006,
+                    expr.span,
+                    "double negation of a boolean",
+                    "two negations cancel",
+                    format!("replace with `{replacement}`"),
+                ) {
+                    ctx.fix(LintCode::L0006, expr.span, expr.span, replacement);
+                }
+            }
         }
         _ => {}
     }
@@ -111,7 +152,7 @@ fn as_bool_block(block: &HirBlock) -> Option<(bool, bool)> {
 }
 
 fn negate_text(expr: &HirExpr, text: &str) -> String {
-    if matches!(expr.kind, HirExprKind::Binary { .. }) {
+    if !simple(expr) {
         format!("!({text})")
     } else {
         format!("!{text}")

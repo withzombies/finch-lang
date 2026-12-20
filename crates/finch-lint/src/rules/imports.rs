@@ -46,7 +46,7 @@ pub fn check_package(
             if imp.is_test
                 && let Some(&original) = ordinary.get(&name)
             {
-                ctx.emit_warning_with_candidates(
+                if ctx.emit_warning_with_candidates(
                     LintCode::L0013,
                     span,
                     &[span],
@@ -54,7 +54,9 @@ pub fn check_package(
                     "redundant test-only import",
                     format!("remove `@Test import {name}`"),
                     Some((original, "this import also applies to tests".to_owned())),
-                );
+                ) {
+                    remove_line(ctx, LintCode::L0013, span, &format!("@Test import {name}"));
+                }
                 continue;
             }
             // Production-only checks never load test-only dependencies.
@@ -92,13 +94,15 @@ pub fn check_package(
 
 fn unused(ctx: &mut LintContext<'_>, span: Span, declaration: &str, uses: &[Span]) {
     let Some(&site) = uses.first() else {
-        ctx.emit_warning(
+        if ctx.emit_warning(
             LintCode::L0015,
             span,
             format!("unused import `{declaration}`"),
             "no references in this module",
             format!("remove `{declaration}`"),
-        );
+        ) {
+            remove_line(ctx, LintCode::L0015, span, declaration);
+        }
         return;
     };
     let sibling = ctx
@@ -124,4 +128,26 @@ fn unused(ctx: &mut LintContext<'_>, span: Span, declaration: &str, uses: &[Span
         help,
         Some((site, "this file relies on the import".to_owned())),
     );
+}
+
+/// Only a complete, unadorned import on its own line is machine-removable.
+/// A sibling reference gets a move suggestion, never a deletion.
+fn remove_line(ctx: &mut LintContext<'_>, code: LintCode, span: Span, declaration: &str) {
+    let Some(file) = ctx.source_map.get(span.file) else {
+        return;
+    };
+    let source = file.source();
+    let Some(prefix) = source.get(..span.start.to_usize()) else {
+        return;
+    };
+    let start = prefix.rfind('\n').map_or(0, |i| i + 1);
+    let Some(line) = source[start..].split_inclusive('\n').next() else {
+        return;
+    };
+    if line.trim() != declaration {
+        return;
+    }
+    if let (Ok(start), Ok(end)) = (u32::try_from(start), u32::try_from(start + line.len())) {
+        ctx.fix(code, span, Span::from_offsets(span.file, start, end), "");
+    }
 }

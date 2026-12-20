@@ -64,7 +64,7 @@ func compareCursors(_ path: String) -> Result<Bool, IOError> {
         let firstB = readerB.readLine()?
         let chunk = readerB.readBytes(maxBytes: 64)?
 
-        return .ok(firstA == firstB && chunk.count > 0)
+        return .ok(firstA == firstB && !chunk.isEmpty)
     } onExit: {
         file.close()
     }

@@ -2,13 +2,15 @@
 //! and type-checked `finch-sema` HIR, emitting rich source-spanned warnings via
 //! `finch-diagnostics`.
 
+mod catalog;
+pub mod fixes;
+pub use fixes::LintFix;
 pub mod rules;
 pub mod suppression;
 
 #[cfg(any(kani, feature = "kani-check"))]
 mod kani_proofs;
 
-use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -23,223 +25,7 @@ use finch_syntax::{ast, parse_with_target};
 use crate::rules::LintContext;
 use crate::suppression::SuppressionMap;
 
-/// Stable diagnostic code identifying a single `finch-lint` rule (`L0001..=L0016`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum LintCode {
-    /// `never-mutated-var`: `var` local binding never reassigned or mutated.
-    L0001,
-    /// `c-style-index-loop`: `var i = 0/1` followed by `while i < seq.count { ...; i += 1 }`.
-    L0002,
-    /// `collapsible-match`: 2-arm `match` on `Result`/`Optional` replaceable by combinators.
-    L0003,
-    /// `anonymous-wide-tuple`: function/method return type containing a tuple with `>= 3` elements.
-    L0004,
-    /// `too-many-parameters`: function/method/initializer taking `> 6` parameters.
-    L0005,
-    /// `redundant-bool-expr`: `if cond { return true } else { return false }` or `expr == true/false`.
-    L0006,
-    /// `repeated-compile-in-loop`: `Regex.compile(...)` called inside a `for` or `while` loop.
-    L0007,
-    /// `sequential-work-in-loop`: blocking/network/compression call inside a sequential loop.
-    L0008,
-    /// `manual-middleware-stack`: manual 3-layer nested HTTP transport stack.
-    L0009,
-    /// `deep-nesting`: control-flow or closure block nesting depth exceeds 4.
-    L0010,
-    /// `prefer-guard-early-return`: trailing loop `if` or nested `if let` flattenable with `guard`.
-    L0011,
-    /// `single-line-if-else-statement`: statement-level `if ... else` compressed onto a single line.
-    L0012,
-    /// `redundant-test-import`: the module already has an ordinary import.
-    L0013,
-    /// `file-too-long`: a source file exceeds the recommended reading length.
-    L0014,
-    /// `unused-import`: this file has no resolved use of the import.
-    L0015,
-    /// `prefer-tuple-destructuring`: read several tuple elements by name.
-    L0016,
-}
-
-impl LintCode {
-    /// Ordered list of every lint code registered in `finch-lint`.
-    pub const ALL: [Self; 16] = [
-        Self::L0001,
-        Self::L0002,
-        Self::L0003,
-        Self::L0004,
-        Self::L0005,
-        Self::L0006,
-        Self::L0007,
-        Self::L0008,
-        Self::L0009,
-        Self::L0010,
-        Self::L0011,
-        Self::L0012,
-        Self::L0013,
-        Self::L0014,
-        Self::L0015,
-        Self::L0016,
-    ];
-
-    /// Stable code string (e.g. `"L0001"`).
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::L0001 => "L0001",
-            Self::L0002 => "L0002",
-            Self::L0003 => "L0003",
-            Self::L0004 => "L0004",
-            Self::L0005 => "L0005",
-            Self::L0006 => "L0006",
-            Self::L0007 => "L0007",
-            Self::L0008 => "L0008",
-            Self::L0009 => "L0009",
-            Self::L0010 => "L0010",
-            Self::L0011 => "L0011",
-            Self::L0012 => "L0012",
-            Self::L0013 => "L0013",
-            Self::L0014 => "L0014",
-            Self::L0015 => "L0015",
-            Self::L0016 => "L0016",
-        }
-    }
-
-    /// Canonical kebab-case rule name (e.g. `"never-mutated-var"`).
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::L0001 => "never-mutated-var",
-            Self::L0002 => "c-style-index-loop",
-            Self::L0003 => "collapsible-match",
-            Self::L0004 => "anonymous-wide-tuple",
-            Self::L0005 => "too-many-parameters",
-            Self::L0006 => "redundant-bool-expr",
-            Self::L0007 => "repeated-compile-in-loop",
-            Self::L0008 => "sequential-work-in-loop",
-            Self::L0009 => "manual-middleware-stack",
-            Self::L0010 => "deep-nesting",
-            Self::L0011 => "prefer-guard-early-return",
-            Self::L0012 => "single-line-if-else-statement",
-            Self::L0013 => "redundant-test-import",
-            Self::L0014 => "file-too-long",
-            Self::L0015 => "unused-import",
-            Self::L0016 => "prefer-tuple-destructuring",
-        }
-    }
-
-    /// Short human-readable summary of what this rule checks.
-    pub const fn summary(self) -> &'static str {
-        match self {
-            Self::L0001 => "`var` local binding is never reassigned or mutated; prefer `let`",
-            Self::L0002 => {
-                "C-style index loop over `.count`; prefer `for item in seq` or `.slice(...)`"
-            }
-            Self::L0003 => {
-                "2-arm `match` replaceable by `.unwrapOr`, `??`, `.mapError`, `.isOk()`, `.isErr()`, or `!= nil`"
-            }
-            Self::L0004 => {
-                "function/method return type contains a tuple with 3 or more elements; prefer a named `struct`"
-            }
-            Self::L0005 => {
-                "function/method takes more than 6 parameters; consider grouping into a `struct`"
-            }
-            Self::L0006 => "redundant boolean `if`/`else` or `== true`/`== false` comparison",
-            Self::L0007 => {
-                "`Regex.compile(...)` called inside a loop; hoist compilation outside the loop"
-            }
-            Self::L0008 => {
-                "blocking/network/compression call inside a sequential loop; consider `withScope` or `streams.parMap`"
-            }
-            Self::L0009 => {
-                "manual 3-layer nested `RetryingTransport`/`DefaultHeadersTransport`/`NativeHttpTransport` stack"
-            }
-            Self::L0010 => {
-                "control-flow or closure nesting depth exceeds 4; flatten with `guard let`, `?`, or helper functions"
-            }
-            Self::L0011 => {
-                "trailing `if` in a loop body or nested `if let` pyramid; prefer `guard ... else { continue }` or `guard let`"
-            }
-            Self::L0012 => {
-                "statement-level `if`/`else` written on a single line; format across multiple lines or bind with `let x = if ...`"
-            }
-            Self::L0013 => "`@Test import` duplicates an ordinary import in the same module",
-            Self::L0014 => "source file exceeds 500 lines including comments and blank lines",
-            Self::L0015 => "ordinary or test-only import has no use in its declaring file",
-            Self::L0016 => "multiple positions of an immutable tuple are read separately",
-        }
-    }
-
-    /// Returns the full [`LintRule`] descriptor for this code.
-    pub const fn rule(self) -> LintRule {
-        LintRule {
-            code: self,
-            name: self.name(),
-            summary: self.summary(),
-        }
-    }
-
-    /// Parses a lint code (`L0001`, case-insensitive) or rule name
-    /// (`never-mutated-var` or `never_mutated_var`, case-insensitive).
-    pub fn parse(token: &str) -> Option<Self> {
-        let trimmed = token.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        for code in Self::ALL {
-            if trimmed.eq_ignore_ascii_case(code.code()) {
-                return Some(code);
-            }
-            if trimmed.eq_ignore_ascii_case(code.name()) {
-                return Some(code);
-            }
-            if trimmed.len() == code.name().len()
-                && trimmed
-                    .bytes()
-                    .zip(code.name().bytes())
-                    .all(|(a, b)| a.to_ascii_lowercase() == b || (a == b'_' && b == b'-'))
-            {
-                return Some(code);
-            }
-        }
-        None
-    }
-}
-
-impl fmt::Display for LintCode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.code())
-    }
-}
-
-/// Metadata describing a single lint rule in the catalog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct LintRule {
-    pub code: LintCode,
-    pub name: &'static str,
-    pub summary: &'static str,
-}
-
-impl LintRule {
-    /// Returns the complete catalog of built-in `finch-lint` rules.
-    pub const fn all() -> [Self; LintCode::ALL.len()] {
-        [
-            LintCode::L0001.rule(),
-            LintCode::L0002.rule(),
-            LintCode::L0003.rule(),
-            LintCode::L0004.rule(),
-            LintCode::L0005.rule(),
-            LintCode::L0006.rule(),
-            LintCode::L0007.rule(),
-            LintCode::L0008.rule(),
-            LintCode::L0009.rule(),
-            LintCode::L0010.rule(),
-            LintCode::L0011.rule(),
-            LintCode::L0012.rule(),
-            LintCode::L0013.rule(),
-            LintCode::L0014.rule(),
-            LintCode::L0015.rule(),
-            LintCode::L0016.rule(),
-        ]
-    }
-}
+pub use catalog::{LintCode, LintRule, format_catalog};
 
 /// Configuration controlling which lint rules are active and how warnings are treated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -410,6 +196,23 @@ pub fn lint_checked_package(
     config: &LintConfig,
     only_file_names: Option<&BTreeSet<String>>,
 ) -> DiagnosticBag {
+    analyze_checked_package(package, source_map, config, only_file_names).diagnostics
+}
+
+/// Diagnostics and conservative, source-based edits from the same analysis.
+/// An advisory lint can have no edit when it would require a design decision.
+pub struct LintAnalysis {
+    pub diagnostics: DiagnosticBag,
+    pub fixes: Vec<LintFix>,
+}
+
+/// Collect diagnostics and byte-range fixes from the same checked program.
+pub fn analyze_checked_package(
+    package: &TypedPackage,
+    source_map: &SourceMap,
+    config: &LintConfig,
+    only_file_names: Option<&BTreeSet<String>>,
+) -> LintAnalysis {
     let target_env = target_env_for(config.target);
 
     let only_ids: Option<BTreeSet<FileId>> = only_file_names.map(|names| {
@@ -440,6 +243,7 @@ pub fn lint_checked_package(
     // Typed HIR passes
     rules::mutability::check_package(package, &mut ctx);
     rules::tuples::check_package(package, &mut ctx);
+    rules::statements::check_package(package, &mut ctx);
     rules::matches::check_package(package, &mut ctx);
     rules::booleans::check_package(package, &mut ctx);
     rules::control_flow::check_package(package, &mut ctx);
@@ -455,8 +259,29 @@ pub fn lint_checked_package(
         rules::perf_and_concurrency::check_file(ast_file, &mut ctx);
     }
 
+    // A mutation, reference or import use can be hidden in an inactive
+    // target branch. A warning is still useful for the selected target,
+    // but edits in such a module need a human review.
+    if !ctx.fixes.is_empty() {
+        let candidates: BTreeSet<_> = ctx.fixes.iter().map(|edit| edit.span.file).collect();
+        for module in package.modules.values() {
+            if module.files.iter().any(|id| candidates.contains(id))
+                && module
+                    .files
+                    .iter()
+                    .filter_map(|id| source_map.get(*id))
+                    .any(|file| file.source().contains("#if"))
+            {
+                ctx.fixes
+                    .retain(|edit| !module.files.contains(&edit.span.file));
+            }
+        }
+    }
     ctx.diagnostics.sort_deterministic();
-    ctx.diagnostics
+    LintAnalysis {
+        diagnostics: ctx.diagnostics,
+        fixes: ctx.fixes,
+    }
 }
 
 /// Formats the canonical summary line (e.g. `finch lint: 3 warnings emitted`).
