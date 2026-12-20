@@ -39,6 +39,16 @@ pub(super) fn check(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn inline_builtins_are_not_linker_requirements() {
+    // The compiler lowers countOnes to a machine instruction. Looking for
+    // that name in the archive prevented even a hello-world program linking.
+    let required: HashSet<_> = required_symbols().collect();
+    assert!(required.contains("rt_endian_read_u32"));
+    assert!(!required.contains("countOnes"));
+    assert!(required.iter().all(|symbol| symbol.starts_with("rt_")));
+}
+
 #[cfg(test)]
 pub(super) fn test_archive(prefix: &str, omit: &str) -> Vec<u8> {
     // A minimal GNU ar index. No object members are needed to test lookup.

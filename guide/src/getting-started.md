@@ -15,8 +15,14 @@ Finch's toolchain is written in Rust. On macOS arm64, ensure you have a recent R
 
 The installer places the tools in `~/.cargo/bin` and the matching native
 runtime in `~/.cargo/lib` by default. Pass a prefix such as `"$HOME/.local"`
-to install into another `bin` and `lib` pair. Repeat after updating Finch.
-`cargo install` alone copies executables and leaves the runtime behind.
+to install into another `bin` and `lib` pair. Before reporting success,
+it compiles and runs `hello_42.finch` both as a single file and as a fresh
+package outside the repository.
+
+**After updating Finch**, rerun `./scripts/install-finch.sh`. The compiler
+embeds the standard library. An older binary can miss a new function even
+when you can see it in the source. `cargo install` alone copies executables
+and leaves the runtime behind.
 
 When a compiler requires a new runtime symbol, it skips outdated archives
 during automatic lookup. Inside the compiler repository it can rebuild a
@@ -27,6 +33,7 @@ and a missing symbol so you can replace the file or unset the override.
 Verify that `finch` is on your `PATH`:
 
 ```sh
+command -v finch finchc
 finch --version
 finch help
 ```
@@ -188,8 +195,12 @@ finchc build examples/travel_quote.finch -o /tmp/travel_quote
 finchc check examples/travel_quote.finch
 
 # Run @Test functions in a single file
-finchc test my_test.finch
+finchc test examples/collections_and_traits.finch
 ```
+
+The first program prints `42`. The pipeline deliberately catches a failed
+stage to show how to check every command. The [examples directory](https://github.com/withzombies/finch-lang/tree/main/examples)
+lists the inputs and expected results for the other programs.
 
 ## A terminal app with a Rust dependency
 
