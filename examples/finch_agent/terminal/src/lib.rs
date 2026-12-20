@@ -1,6 +1,7 @@
 //! Only this type crosses the generated bridge. Finch owns the conversation,
 //! policy, file tools and HTTP calls. This side owns one interactive terminal.
 
+mod keyboard;
 mod notice;
 mod review;
 use review::{Answer, Review};
@@ -43,7 +44,7 @@ impl Notifier {
 /// Opaque to Finch. Releasing the last reference also restores the terminal.
 pub struct Screen {
     terminal: Option<DefaultTerminal>,
-    events: Option<EventStream>,
+    events: Option<keyboard::Keyboard<EventStream>>,
     view: View,
     notifier: Notifier,
 }
@@ -232,6 +233,7 @@ impl Screen {
                 .map(|e| e.map(Input::Key)),
             None => notice::read_or_refresh(&self.notifier.signal, &mut events).await,
         };
+        events.unregister();
         self.view.confirmation = preview;
         if let Some(Ok(event)) = result {
             self.events = Some(events);

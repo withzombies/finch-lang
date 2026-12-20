@@ -67,7 +67,7 @@ impl Terminal {
                     "/clear   Cancel all and forget history",
                     "/quit   Close the terminal",
                     "While Finch is busy, typing a new prompt replaces the queued one.",
-                    "PgUp / PgDn scroll, Esc clears input. Only Y approves a tool."
+                    "PgUp / PgDn scroll, Esc clears input. Type y then Enter to approve."
                 ]
                 self.screen.append("Commands", text: commands.join("\n"))
                 continue
