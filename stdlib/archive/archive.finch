@@ -49,20 +49,30 @@ pub enum Kind: Equatable, Debug {
 
 /// A UTF-8 path relative to the extraction root and the expanded size in bytes.
 pub struct Entry: Equatable, Debug {
+    /// Slash-separated path relative to the extraction root. A validated directory omits its final slash.
     pub let name: String
+    /// Distinguishes a directory from a regular file, even when both have size zero.
     pub let kind: Kind
+    /// Expanded payload length in bytes, always zero for a directory.
     pub let size: Int
 }
 
 /// Bound the entry count, stored and expanded data, UTF-8 name bytes and path depth.
 /// Each limit applies independently.
 pub struct Limits: Equatable, Debug {
+    /// Maximum number of entries, counting both files and directories.
     pub let maxEntries: Int = 10000
+    /// Maximum bytes one entry may occupy after expansion.
     pub let maxEntryBytes: Int = 67108864
+    /// Maximum combined expanded payload size in bytes across all entries.
     pub let maxTotalBytes: Int = 268435456
+    /// Maximum stored payload bytes for one ZIP entry before decompression.
     pub let maxStoredBytes: Int = 68157440
+    /// Maximum UTF-8 bytes in a single path, including any trailing slash.
     pub let maxNameBytes: Int = 4096
+    /// Maximum combined UTF-8 length in bytes of all entry names.
     pub let maxTotalNameBytes: Int = 4194304
+    /// Maximum number of path components, including the final file or directory name.
     pub let maxDepth: Int = 64
 }
 
@@ -83,7 +93,9 @@ pub enum Issue: Equatable, Debug {
 
 /// The name is a header or stream label until a valid entry name is available.
 pub struct ArchiveError: Equatable, Debug {
+    /// Affected path, or a header or stream label when a path is unavailable.
     pub let entry: String
+    /// Failure category, including the specific budget exceeded for a `.limit` error.
     pub let issue: Issue
 }
 

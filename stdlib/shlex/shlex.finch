@@ -105,7 +105,9 @@ pub enum SplitReason: Equatable, Debug {
 
 /// A parsing failure and its zero-based UTF-8 byte offset in the input.
 pub struct SplitError: Equatable, Debug {
+    /// Zero-based UTF-8 byte offset. For an unclosed quote this points to its opening delimiter.
     pub let offset: Int
+    /// Distinguishes malformed quoting, shell syntax, NUL and a missing executable name.
     pub let reason: SplitReason
 }
 

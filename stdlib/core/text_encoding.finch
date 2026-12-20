@@ -135,8 +135,11 @@ pub enum TextLocation: Equatable, Debug {
 /// The encoding, reason and input range of a conversion failure. Use `location` to
 /// identify which units its offsets count.
 pub struct TextError: Equatable, Debug {
+    /// Encoding being read or written, including the byte order for UTF-16 and UTF-32.
     pub let encoding: TextEncoding
+    /// The conversion problem, such as a bad continuation byte or an incomplete final sequence.
     pub let reason: TextErrorReason
+    /// Zero-based start and length in input bytes or code units, absolute across decoder chunks.
     pub let location: TextLocation
 }
 

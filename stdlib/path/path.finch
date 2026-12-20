@@ -91,11 +91,17 @@ pub func relative(from base: String, to target: String) -> String? {
 
 /// The last component and its parent. The extension includes the dot.
 pub struct Parts: Equatable, Debug {
+    /// `"/"` for an absolute path and `""` for a relative path.
     pub let root: String
+    /// Parent with repeated separators collapsed. Literal `.` and `..` components remain.
     pub let dir: String
+    /// Last nonempty component, or `""` for an empty path or the root.
     pub let name: String
+    /// Name before the final extension. Leading dots stay in the stem.
     pub let stem: String
+    /// Extension including its dot, or `""` when absent. For `a.` this is `"."`.
     pub let ext: String
+    /// Whether the input ended in `/`, including a root path.
     pub let hasTrailingSlash: Bool
 }
 

@@ -7,12 +7,19 @@ import strings
 
 /// Declarative CLI command definition with fluent builders and parser.
 pub struct Command: Equatable, Debug {
+    /// Program name shown in the help heading and usage line.
     pub let name: String
+    /// Version shown after the program name, or `""` to omit it.
     pub let versionText: String
+    /// Description below the heading, omitted when empty.
     pub let aboutText: String
+    /// Boolean switches in help order. The built-in help switch is added separately.
     pub let flags: [FlagSpec]
+    /// Value-taking options in the order they appear after flags in help text.
     pub let options: [OptSpec]
+    /// Positional arguments in declaration order. Each required argument reserves one value.
     pub let args: [ArgSpec]
+    /// Collect extra positional values in `Matches.rest` instead of rejecting them.
     pub let acceptsRest: Bool
 }
 
@@ -284,7 +291,9 @@ impl Command {
 
 /// Parsed command-line results returned by `Command.parseArgs` / `Command.parseProcess`.
 pub struct Matches: Equatable, Debug {
+    /// A recognized `-h` or `--help` lets parsing finish even when required arguments are missing.
     pub let helpRequested: Bool
+    /// Extra positional values in input order, empty unless the command allows extras.
     pub let rest: [String]
     let flags: [String: Bool]
     let stringValues: [String: String]

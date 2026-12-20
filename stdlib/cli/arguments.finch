@@ -3,8 +3,11 @@
 
 /// Specification for a boolean flag (`--verbose`, `-v`).
 pub struct FlagSpec: Equatable, Debug {
+    /// Name without `--`. Use this key with `Matches.bool` for either spelling.
     pub let long: String
+    /// One grapheme without the leading dash, or `""` for a long-only flag.
     pub let short: String
+    /// Description printed next to the flag in the `OPTIONS` section.
     pub let help: String
 }
 
@@ -26,13 +29,21 @@ pub enum OptKind: Equatable, Debug {
 
 /// Specification for a valued option (`--output FILE`, `--limit=10`, `-n 5`).
 pub struct OptSpec: Equatable, Debug {
+    /// Name without `--` or `=`. The same key retrieves a value supplied through either spelling.
     pub let long: String
+    /// One grapheme without the leading dash, or `""` for a long-only option.
     pub let short: String
+    /// Selects string handling or integer parsing and the corresponding default.
     pub let kind: OptKind
+    /// Value returned by `Matches.string` when this string option is omitted.
     pub let defaultString: String
+    /// Value returned by `Matches.int` when this integer option is omitted.
     pub let defaultInt: Int
+    /// Require both the default and any supplied integer value to be zero or greater.
     pub let nonNegative: Bool
+    /// Placeholder in help text, such as `FILE` in `--output <FILE>`.
     pub let valueName: String
+    /// Description printed next to the option in the `OPTIONS` section.
     pub let help: String
 }
 
@@ -84,9 +95,13 @@ impl Opt {
 
 /// Specification for a positional argument.
 pub struct ArgSpec: Equatable, Debug {
+    /// Label used in the usage line and as the key for `Matches.arg`.
     pub let name: String
+    /// Reserve a value for this argument before filling optional positions.
     pub let required: Bool
+    /// Value used when the caller omits this optional positional argument.
     pub let defaultValue: String
+    /// Description printed alongside the argument in the `ARGS` section.
     pub let help: String
 }
 
