@@ -332,13 +332,43 @@ let _ = UInt8(2).saturatingNegate()
 | `clampFloat` | `pub func clampFloat(_ value: Float64, min low: Float64, max high: Float64) -> Float64` | Clamps `value` to `[low, high]`. |
 | `approxEqual` | `pub func approxEqual(_ lhs: Float64, _ rhs: Float64, epsilon: Float64) -> Bool` | Returns `true` when `absFloat(lhs - rhs) <= epsilon`. |
 
+#### Comparing floating-point values
+
+Use `==` for exact numeric equality. A calculation can round at each
+step, so use `math.approxEqual` when a small difference is acceptable.
+Choose `epsilon` in the same units as the values. For example, if you
+measure lengths in meters, `0.001` allows a difference of one millimeter.
+That limit includes the endpoints and stays fixed as the lengths grow.
+
 ```finch
 import math
 
 func main() {
-    let error = math.absFloat(0.1 + 0.2 - 0.3)
-    precondition(error < 1e-12)
-    precondition(math.approxEqual(0.1 + 0.2, 0.3, epsilon: 1e-12))
-    precondition(math.absFloat(-0.0).toBits() == 0)
+    let sum = 0.1 + 0.2
+    precondition(sum != 0.3)
+    precondition(math.approxEqual(sum, 0.3, epsilon: 1e-12))
+    precondition(math.approxEqual(2.0, 2.125, epsilon: 0.125))
+    precondition(!math.approxEqual(2.0, 2.25, epsilon: 0.125))
+}
+```
+
+Use `isNaN` to detect a NaN. It compares unequal even to itself.
+Use `==` to compare infinities. Subtracting two equal infinities produces
+NaN, so `approxEqual` returns `false` for that pair.
+
+Positive and negative zero compare equal. When the sign of zero or the
+payload of a NaN matters, compare `toBits()` instead. The
+[`Float32` wrapper](binary-and-bignum.md#floating-point-fields) compares
+its stored bits by default. Call `toFloat64()` for a numeric comparison.
+
+```finch
+import endian
+
+func main() {
+    let minus = Float32.fromBits(0x8000_0000)
+    let plus = Float32.fromBits(0)
+    precondition(minus != plus)
+    precondition(minus.toFloat64() == plus.toFloat64())
+    precondition(minus.toFloat64().toBits() != plus.toFloat64().toBits())
 }
 ```
