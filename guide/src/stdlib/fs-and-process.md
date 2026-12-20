@@ -2,11 +2,20 @@
 
 [API reference](../api/index.md) · [`fs`](../api/fs.md) · [`tempfile`](../api/tempfile.md) · [`watch`](../api/watch.md)
 
+Try renaming a file in memory. The contents follow the new name and the
+original path disappears.
+
 ```finch
 import fs
-import tempfile
-import watch
-import process
+
+func main() -> Result<Void, fs.FsError> {
+    let files = fs.MemFs.empty()
+    files.writeString("draft.txt", "Ready")?
+    files.move(from: "draft.txt", to: "report.txt")?
+    precondition(!files.exists("draft.txt"))
+    precondition(files.readString("report.txt")? == "Ready")
+    return .ok(())
+}
 ```
 
 Finch models host OS interaction through **injectable `Send` traits** (`FileSystem`, `FileWatcher`, `ProcessRunner`) paired with real OS backends (`OsFs`, `KqueueWatcher`, `OsProcessRunner`) and deterministic in-memory test doubles (`MemFs`, `MockWatcher`, `MockProcessRunner`).

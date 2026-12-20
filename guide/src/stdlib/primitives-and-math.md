@@ -172,8 +172,16 @@ assert(sum == 15)
 
 ## Checked Math & Numeric Utilities (`import math`)
 
+If a buffer needs a power-of-two capacity, round up to fit the requested
+number of items. An exact fit stays unchanged.
+
 ```finch
 import math
+
+func main() {
+    precondition(math.nextPowerOfTwo(17) == 32)
+    precondition(math.nextPowerOfTwo(32) == 32)
+}
 ```
 
 The `math` module provides checked integer, Euclidean, power-of-two, aggregation, and floating-point helpers.

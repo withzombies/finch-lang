@@ -228,8 +228,18 @@ Unordered copy-on-write hash set of unique `Hashable` elements.
 
 ## Sequence Algorithms & Additional Containers (`import collections`)
 
+Use `deduped` to list birds in the order you first saw them. Use
+`frequencies` to count all sightings of each species.
+
 ```finch
 import collections
+
+func main() {
+    let birds = ["wren", "finch", "wren"]
+    precondition(collections.deduped(birds) == ["wren", "finch"])
+    let counts = collections.frequencies(birds)
+    precondition(counts["wren"] == .some(2))
+}
 ```
 
 ### Collection Algorithms

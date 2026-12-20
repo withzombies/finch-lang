@@ -2,12 +2,19 @@
 
 [API reference](../api/index.md) · [`sql`](../api/sql.md) · [`sqlite`](../api/sqlite.md) · [`postgres`](../api/postgres.md) · [`mysql`](../api/mysql.md) · [`redis`](../api/redis.md)
 
+Try a Redis counter without starting a server. The in-memory store treats a
+missing counter as zero and returns the new total after each update.
+
 ```finch
-import sql
-import sqlite
-import postgres
-import mysql
 import redis
+
+func main() -> Result<Void, redis.RedisError> {
+    let store = redis.InMemoryKvStore.create()
+    let first = store.incrBy("visits", by: 2)?
+    let next = store.incrBy("visits", by: 1)?
+    precondition(first == 2 && next == 3)
+    return .ok(())
+}
 ```
 
 Finch provides one **database-agnostic `SqlExecutor` trait** (`sql`) implemented identically by **`sqlite`** (native `libsqlite3`), **`postgres`** (pure-Finch PostgreSQL v3.0 wire protocol with SCRAM-SHA-256 & STARTTLS), **`mysql`** (pure-Finch MySQL v10 prepared binary protocol with `caching_sha2_password` & `CLIENT_SSL` STARTTLS), and **`MockSqlDb`**—alongside a pure-Finch RESP2/RESP3 **`redis`** client and `KvStore` trait. Every client supports concurrent green-thread connection pooling and pluggable transports (TCP, SOCKS5, HTTP `CONNECT`, and in-memory test hubs).

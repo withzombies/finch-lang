@@ -2,8 +2,18 @@
 
 [API reference](../api/index.md) · [`io`](../api/io.md) · [`prelude`](../api/prelude.md)
 
+A network address can be checked before opening a socket. IPv6 addresses
+need brackets when you add a port.
+
 ```finch
 import io
+
+func main() -> Result<Void, io.AddrParseError> {
+    let local = io.HostPort.of("::1", port: 8080)?
+    precondition(local.format() == "[::1]:8080")
+    precondition(io.HostPort.parse("[::1]:70000").isErr)
+    return .ok(())
+}
 ```
 
 Finch separates **task-local file handles** (`File`, `Reader`) from **thread-safe non-blocking network handles** (`Listener`, `Socket`). Socket waits use `kqueue` on macOS and `io_uring` on Linux, freeing the worker to run another task. All fallible I/O operations return `Result<T, IOError>`, and `.close()` is audited exit-safe for deterministic cleanup inside `scoped { ... } onExit: { ... }`.

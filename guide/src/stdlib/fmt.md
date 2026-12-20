@@ -2,8 +2,16 @@
 
 [API reference](../api/index.md) · [`fmt`](../api/fmt.md)
 
+The flag in this label is one grapheme. Padding it to three graphemes adds
+two dots.
+
 ```finch
 import fmt
+
+func main() {
+    let label = fmt.padRight("🇮🇪", width: 3, fill: ".")
+    precondition(label == "🇮🇪..")
+}
 ```
 
 The `fmt` module provides grapheme-cluster-aware padding, truncation, fixed-width columns, human-readable quantity formatting (byte sizes, durations, ratios, percentages, comma-grouped integers), mapped string joining, and auto-sized table rendering.

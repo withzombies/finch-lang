@@ -2,8 +2,20 @@
 
 [API reference](../api/index.md) · [`cli`](../api/cli.md)
 
+Test a flag by passing arguments directly to `parseArgs`. The command name
+stays out of the argument list.
+
 ```finch
 import cli
+
+func main() -> Result<Void, cli.CliError> {
+    let command = cli.Command.new("scan").flag(cli.Flag.bool("verbose", short: "v"))
+    let quiet = command.parseArgs([])?
+    let verbose = command.parseArgs(["-v"])?
+    precondition(!quiet.bool("verbose"))
+    precondition(verbose.bool("verbose"))
+    return .ok(())
+}
 ```
 
 The `cli` module provides a declarative, `clap`-style command-line parser with zero manual index loops. It supports boolean flags (`--verbose`, `-v`), string and integer options (`--out FILE`, `--out=FILE`, `-o FILE`), optional non-negative integer validation, required and optional positional arguments, `--` end-of-options handling, trailing `rest` arguments, built-in `-h`/`--help` handling, and aligned help text generation.

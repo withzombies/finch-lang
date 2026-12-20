@@ -2,12 +2,21 @@
 
 [API reference](../api/index.md) · [`json`](../api/json.md) · [`codec`](../api/codec.md) · [`toml`](../api/toml.md) · [`encoding`](../api/encoding.md) · [`asn1`](../api/asn1.md) · [`prelude`](../api/prelude.md)
 
+Ask Finch to generate both sides of a JSON conversion, then check that
+decoding restores the original value.
+
 ```finch
-import json
-import toml
-import asn1
-import encoding
 import codec
+
+struct Reading: Encode, Decode, Equatable {
+    let station: String
+    let degrees: Int
+}
+
+func main() {
+    let reading = Reading(station: "North", degrees: -3)
+    precondition(codec.roundTripJson(reading) == .ok(reading))
+}
 ```
 
 Finch separates **format-independent serialization traits** (`Encode`, `Decode`, `Encoder`, `Decoder`, `RecordDecoder`) from **concrete format libraries** (`json`, or user-defined formats implementing `Encoder` and `Decoder`). Structs and enums opt into compiler synthesis with `: Encode, Decode, Debug`—without macros, annotations, or runtime reflection.
@@ -218,8 +227,18 @@ All three error enums are derived `Send`.
 
 ## `json` Module
 
+The result type tells `json.decode` what to read. A quoted number is a
+string, so decoding it as an `Int` fails.
+
 ```finch
 import json
+
+func main() {
+    let counts: Result<[Int], JsonError> = json.decode("[4, 8]")
+    let mixed: Result<[Int], JsonError> = json.decode(#"[4, "8"]"#)
+    precondition(counts == .ok([4, 8]))
+    precondition(mixed.isErr)
+}
 ```
 
 | Function | Signature | Description |
@@ -310,8 +329,17 @@ impl Decode for ValidPort {
 
 ## Round-Trip & Patch Helpers (`import codec`)
 
+An omitted field keeps the old value. Sending an explicit `nil` clears an
+optional field.
+
 ```finch
 import codec
+
+func main() {
+    let nickname: String? = .some("Pip")
+    precondition(codec.applyField(nickname, .missing) == nickname)
+    precondition(codec.applyField(nickname, .present(nil)).isNone)
+}
 ```
 
 The `codec` module provides round-trip helpers, patch application, error predicates, and two example writers. `CodecValue` represents the values in the module's in-memory reader tests.

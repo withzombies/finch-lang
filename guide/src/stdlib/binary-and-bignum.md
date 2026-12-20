@@ -2,13 +2,19 @@
 
 [API reference](../api/index.md) · [`iter`](../api/iter.md) · [`bignum`](../api/bignum.md) · [`bits`](../api/bits.md) · [`bytes`](../api/bytes.md) · [`endian`](../api/endian.md) · [`mem`](../api/mem.md)
 
+A two-byte length in network byte order puts the high byte first.
+
 ```finch
 import bytes
-import endian
-import mem
-import bits
-import bignum
-import iter
+
+func main() {
+    let writer = bytes.ByteWriter.empty()
+    writer.writeU16BE(UInt16(258))
+    let wire = writer.toBytes()
+    precondition(wire == [0x01, 0x02])
+    let reader = bytes.ByteReader.fromBytes(wire)
+    precondition(reader.readU16BE() == .ok(UInt16(258)))
+}
 ```
 
 These modules provide low-level binary serialization, secure constant-time memory utilities and pooling, Rust `num-bigint`-backed arbitrary-precision arithmetic, and composable functional sequence algorithms.

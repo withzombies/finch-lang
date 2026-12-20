@@ -2,11 +2,18 @@
 
 [API reference](../api/index.md) · [`regex`](../api/regex.md) · [`hash`](../api/hash.md) · [`crypto`](../api/crypto.md) · [`compress`](../api/compress.md)
 
+Treat a run of commas or spaces as one separator when reading a list of
+tags.
+
 ```finch
-import hash
-import crypto
-import compress
 import regex
+
+func main() -> Result<Void, regex.RegexError> {
+    let separator = regex.Regex.compile("[, ]+")?
+    let tags = separator.split("swift,  finch wren")
+    precondition(tags == ["swift", "finch", "wren"])
+    return .ok(())
+}
 ```
 
 These modules pair misuse-resistant Finch trait APIs with battle-tested Rust cryptographic, compression, and finite-automaton regex engines linked via `finch-rt`.
