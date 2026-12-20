@@ -4,6 +4,7 @@
 /// Handle passed to span closures for adding attributes, events, status updates, and
 /// reading `.context` to propagate into child spans (including across `par let` tasks).
 pub class ActiveSpan {
+    /// Pass this to a child or call `toTraceparent()` to propagate it to another service.
     pub let context: SpanContext
     let startInstant: Instant
     let buffer: Mutex<ActiveSpanBuffer>
@@ -91,7 +92,9 @@ pub enum TraceAttrValue: Equatable, Debug {
 
 /// A named key-value attribute attached to a span or event.
 pub struct TraceAttr: Equatable, Debug {
+    /// Field name. JSON export keeps the last value when a key repeats.
     pub let key: String
+    /// Typed string, integer, boolean or float attached to a span or event.
     pub let value: TraceAttrValue
 }
 
@@ -119,24 +122,33 @@ impl TraceAttr {
 
 /// A timestamped annotation recorded during an active span's execution.
 pub struct SpanEvent: Equatable, Debug {
+    /// Label for a point in the operation, such as `"headers received"`.
     pub let name: String
     /// Microseconds since the span began.
     pub let offsetMicros: Int
+    /// Fields recorded for this event alone.
     pub let attrs: [TraceAttr]
 }
 
 /// An immutable finished span delivered to a `SpanExporter`.
 pub struct CompletedSpan: Equatable, Debug {
+    /// Operation label supplied when the span started.
     pub let name: String
+    /// Trace ID, this span's ID and the inherited or local sampling decision.
     pub let context: SpanContext
+    /// ID of the immediate parent, or `nil` for the root span.
     pub let parentSpanId: SpanId?
+    /// Role of the operation, such as `.client` for an outgoing request.
     pub let kind: SpanKind
     /// Process-relative clock reading when this span began.
     pub let startMicros: Int
     /// Time in the span body, including time spent waiting.
     pub let durationMicros: Int
+    /// Final outcome. An ordinary span starts `.unset` and a fallible span records errors automatically.
     pub let status: SpanStatus
+    /// Initial span attributes followed by fields added while the operation ran.
     pub let attrs: [TraceAttr]
+    /// Events in the order recorded. Each offset is relative to this span's start.
     pub let events: [SpanEvent]
 }
 

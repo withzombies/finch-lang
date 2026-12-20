@@ -71,10 +71,15 @@ pub func makeLogger<S: LogSink>(sink: S, target: String, minLevel: Level) -> Log
 /// `.withMinLevel(...)` is cheap, shares the underlying sink and sequence counter,
 /// and never mutates parent loggers.
 pub struct Logger<S: LogSink> {
+    /// Destination for records that pass this logger's severity check.
     pub let sink: S
+    /// Lowest severity that creates a record. Lower levels consume no sequence numbers.
     pub let minLevel: Level
+    /// Component label copied into each record, such as `"crawler.fetch"`.
     pub let target: String
+    /// Fields attached first, before scoped and per-event attributes.
     pub let baseAttrs: [Attr]
+    /// Monotonic starting point shared by derived loggers for computing `elapsedMicros`.
     pub let clockOrigin: Instant
     let counts: LoggerCounts
     let context: tasks.Scoped<[Attr]>? = nil

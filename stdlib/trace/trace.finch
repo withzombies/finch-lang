@@ -46,8 +46,11 @@ pub func makeTracer<E: SpanExporter>(
 
 /// Thread-safe distributed tracer parameterized by a `SpanExporter` and `Sampler`.
 pub struct Tracer<E: SpanExporter, S: Sampler> {
+    /// Service label supplied when constructing the tracer.
     pub let serviceName: String
+    /// Receives each completed span selected for sampling.
     pub let exporter: E
+    /// Chooses whether to keep a root trace. Children inherit their parent's decision.
     pub let sampler: S
     let current: tasks.Scoped<SpanContext?>
     let counts: TracerCounts

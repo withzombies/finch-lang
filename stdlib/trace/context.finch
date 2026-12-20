@@ -5,8 +5,11 @@ import random
 
 /// Immutable W3C Trace Context v1 propagation token (`trace-id`, `span-id`, `sampled`).
 pub struct SpanContext: Equatable, Hashable, Debug {
+    /// Identifier shared by all spans in this trace, including spans in other services.
     pub let traceId: TraceId
+    /// Identifies this span and becomes the parent ID for its children.
     pub let spanId: SpanId
+    /// Sampling decision propagated to child spans in the low bit of the trace flags.
     pub let sampled: Bool
 }
 
@@ -64,7 +67,9 @@ impl SpanContext {
 
 /// A 128-bit W3C Trace Context identifier (32 lowercase hexadecimal characters).
 pub struct TraceId: Equatable, Hashable, Debug {
+    /// Most significant 64 bits, written as the first 16 hexadecimal digits.
     pub let high: UInt64
+    /// Least significant 64 bits. A valid ID has at least one set bit across the two halves.
     pub let low: UInt64
 }
 
@@ -107,6 +112,7 @@ impl TraceId {
 
 /// A 64-bit W3C Trace Context span/parent identifier (16 lowercase hexadecimal characters).
 pub struct SpanId: Equatable, Hashable, Debug {
+    /// Nonzero 64-bit identifier written as 16 lowercase hexadecimal digits.
     pub let value: UInt64
 }
 

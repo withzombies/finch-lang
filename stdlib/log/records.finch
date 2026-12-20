@@ -3,9 +3,13 @@
 
 /// An immutable structured log event emitted by a `Logger`.
 pub struct LogRecord: Equatable, Debug {
+    /// Severity used by sink filters and rendered in each output line.
     pub let level: Level
+    /// Component label inherited from the logger that emitted this event.
     pub let target: String
+    /// Human-readable text. Redacting sinks only inspect structured attributes.
     pub let message: String
+    /// Logger, scope and event attributes in that order, including repeated keys.
     pub let attrs: [Attr]
     /// Order assigned by the logger, including when two records share a clock reading.
     pub let sequence: Int

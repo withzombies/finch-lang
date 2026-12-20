@@ -10,6 +10,7 @@ pub trait LogSink: Send {
 
 /// Prints formatted log records to standard output using any `LogFormatter`.
 pub struct ConsoleSink<F: LogFormatter> {
+    /// Converts each accepted record to one string for standard output.
     pub let formatter: F
 }
 
@@ -75,13 +76,17 @@ impl MemorySink {
 
 /// Composable sink decorator that forwards only records at or above `minLevel`.
 pub struct LevelFilterSink<S: LogSink> {
+    /// Destination for records that meet the severity threshold.
     pub let inner: S
+    /// Lowest severity forwarded to `inner`, inclusive.
     pub let minLevel: Level
 }
 
 /// Composable sink that tees every record to two independent sinks simultaneously.
 pub struct FanoutSink<A: LogSink, B: LogSink> {
+    /// Receives each record before `second`.
     pub let first: A
+    /// Receives the same record after the first sink returns.
     pub let second: B
 }
 
@@ -92,8 +97,11 @@ pub func defaultSensitiveKeys() -> [String] {
 
 /// Composable sink decorator that replaces values of sensitive attribute keys with `"[REDACTED]"`.
 pub struct RedactingSink<S: LogSink> {
+    /// Receives the record after sensitive attribute values have been replaced.
     pub let inner: S
+    /// Whole attribute names compared after lowercasing. Message text passes through unchanged.
     pub let sensitiveKeys: [String]
+    /// Text substituted for each matching value, regardless of the original type.
     pub let replacement: String
 }
 

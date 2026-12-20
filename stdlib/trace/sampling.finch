@@ -33,6 +33,7 @@ impl AlwaysOffSampler {
 
 /// Deterministic trace-ID ratio sampler (`0.0` drops all, `1.0` keeps all).
 pub struct RatioSampler: Equatable, Debug {
+    /// Fraction of trace ID buckets to keep. `0.0` drops all traces and `1.0` keeps all.
     pub let ratio: Float64
 }
 

@@ -11,6 +11,7 @@ pub trait LogFormatter: Send {
 
 /// Human-readable structured text formatter (`"INFO [http.server] listening port=8080 tls=true"`).
 pub struct TextFormatter: Equatable, Debug {
+    /// Prefix each line with the record number and elapsed microseconds. Off by default.
     pub let includeMetadata: Bool = false
 }
 
@@ -30,6 +31,7 @@ impl TextFormatter {
 /// JSON has no representation for infinities or NaN, so those become `null`.
 /// Each attribute key appears once, at its first position with its last value.
 pub struct JsonLogFormatter: Equatable, Debug {
+    /// Add `seq` and `elapsed_us` to each JSON object. Off by default.
     pub let includeMetadata: Bool = false
 }
 

@@ -71,6 +71,7 @@ impl InMemoryExporter {
 /// Exports OpenTelemetry-style JSON span lines into a `Mutex<[String]>` buffer (and optionally stdout).
 pub class JsonLinesExporter {
     let buffer: Mutex<[String]>
+    /// Also print each exported JSON line while retaining it in the in-memory buffer.
     pub let printToStdout: Bool
 }
 

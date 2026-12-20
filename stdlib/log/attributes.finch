@@ -5,7 +5,9 @@ import json
 
 /// A named key-value structured attribute attached to a `LogRecord`.
 pub struct Attr: Equatable, Debug {
+    /// Structured field name. The JSON formatter keeps the last value for a repeated key.
     pub let key: String
+    /// Typed data so a formatter can preserve booleans, numbers, lists and nulls.
     pub let value: AttrValue
 }
 
