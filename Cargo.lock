@@ -674,6 +674,7 @@ version = "0.1.0"
 dependencies = [
  "finch-abi",
  "finch-mir",
+ "finch-text",
  "siphasher",
  "unicode-normalization",
  "unicode-segmentation",
@@ -745,6 +746,7 @@ dependencies = [
  "ed25519-dalek",
  "finch-abi",
  "finch-runtime",
+ "finch-text",
  "flate2",
  "getrandom 0.4.4",
  "hkdf",
@@ -792,6 +794,14 @@ name = "finch-syntax"
 version = "0.1.0"
 dependencies = [
  "finch-diagnostics",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "finch-text"
+version = "0.1.0"
+dependencies = [
+ "finch-abi",
  "unicode-segmentation",
 ]
 

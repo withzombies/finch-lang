@@ -74,6 +74,7 @@ if cargo "+$toolchain" miri --version >/dev/null 2>&1; then
         else
             "${miri[@]}" -p finch-syntax --lib --ignore-rust-version
         fi
+        "${miri[@]}" -p finch-text --lib --ignore-rust-version
         if has_kani_check "finch-fmt"; then
             "${miri[@]}" -p finch-fmt --features kani-check --lib --ignore-rust-version
         else

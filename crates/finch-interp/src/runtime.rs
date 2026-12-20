@@ -2,8 +2,9 @@
 //! Unknown calls are never dispatched to the host, including on failure.
 mod endian;
 
-use finch_abi::{builtins::BuiltinId, formatting::FormatFlags, symbols::*};
+use finch_abi::{builtins::BuiltinId, symbols::*};
 use finch_mir::MirType;
+use finch_text::Field;
 use std::collections::BTreeMap;
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
@@ -83,13 +84,27 @@ impl<'a> Runtime<'a> {
                 self.line(heap.string(s)?, *stderr)?;
                 Ok(Value::Bool(true))
             }
-            (BuiltinId::rt_format_text, [text, flags, _, width, precision]) => {
-                let flags = FormatFlags::decode(flags.integer()? as i64);
-                if width.integer()? != 0 || precision.integer()? != -1 {
-                    return Err(unsupported("formatting with a width or precision"));
-                }
-                let rendered = diagnostic_text(heap.string(text)?, flags)?;
-                heap.text(rendered)
+            (
+                BuiltinId::rt_format_int | BuiltinId::rt_format_float | BuiltinId::rt_format_text,
+                [value, flags, fill, width, precision],
+            ) => {
+                // Read only interpreted values. The native ABI wrappers take
+                // buffer pointers and must never run inside the interpreter.
+                let field = Field::new(
+                    flags.signed_word()?,
+                    heap.string(fill)?,
+                    width.signed_word()?,
+                    precision.signed_word()?,
+                )
+                .ok_or_else(|| trap("invalid format dimensions"))?
+                .with_byte_limit(MAX_BYTES);
+                let rendered = match (id, value) {
+                    (BuiltinId::rt_format_int, n) => field.integer(n.signed_word()?),
+                    (BuiltinId::rt_format_float, Value::Float(n)) => field.float(*n),
+                    (BuiltinId::rt_format_text, text) => field.text(heap.string(text)?),
+                    _ => return Err(invalid("invalid format operand")),
+                };
+                heap.text(rendered.ok_or_else(|| limit("formatted field is too large"))?)
             }
             (BuiltinId::rt_process_args, []) => {
                 let bytes = argument_wire(self.argv)?;
@@ -458,42 +473,4 @@ fn argument_wire(argv: &[String]) -> Eval<Vec<u8>> {
         wire.extend_from_slice(arg.as_bytes());
     }
     Ok(wire)
-}
-/// #expect shortens each rendered operand to 256 UTF-8 bytes. Truncate only
-/// at a scalar boundary, even when a single grapheme is longer than that.
-fn diagnostic_text(text: &str, flags: FormatFlags) -> Eval<String> {
-    use std::fmt::Write;
-    const LIMIT: usize = 256;
-    if flags.diagnostic && text.len() > LIMIT {
-        // The Miri toolchain predates str::floor_char_boundary.
-        let mut end = LIMIT - '…'.len_utf8();
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        return Ok(format!("{}…", &text[..end]));
-    }
-    if !flags.quote {
-        return Ok(text.to_owned());
-    }
-    let mut out = String::from("\"");
-    for ch in text.chars() {
-        if out.len() > MAX_BYTES {
-            return Err(limit("quoted text is too long"));
-        }
-        match ch {
-            '\0' => out.push_str("\\0"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            '\n' => out.push_str("\\n"),
-            '"' | '\\' => {
-                out.push('\\');
-                out.push(ch);
-            }
-            c if c.is_control() => write!(out, "\\u{{{:x}}}", u32::from(c))
-                .map_err(|_| limit("quoted text is too long"))?,
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    Ok(out)
 }

@@ -20,6 +20,10 @@ using [frames](src/frame.rs) and a [simulated heap](src/heap.rs). A Finch
 reference identifies an allocation. The interpreter can therefore report
 invalid accesses without dereferencing a host pointer.
 
+The interpreter renders integer, float and text f-string fields using
+[`finch-text`](../finch-text/README.md). A field that exceeds the interpreter's
+byte budget stops execution at the field's source location.
+
 The supported subset is single-task. Unsupported operations stop at the
 relevant instruction. Use native tests for scheduling, system calls and
 foreign code. Agreement between two interpreter runs only checks the

@@ -46,6 +46,49 @@ fn both_backends(name: &str, source: &str, expected: &str) {
 }
 
 #[test]
+fn formatted_fields_use_the_same_rules_in_mir_and_native_programs() {
+    let source = r#"
+func mark(_ n: Int) -> Int {
+    print(n)
+    return n
+}
+func main() {
+    let title = "e\u{301}🐦!"
+    let file = "a\tb"
+    print(f"|{title:.^5.2s}| {file=}")
+    print(f"{Int8.min} {UInt64.max:,d} {-42:#08x} {UInt8.max:08b}")
+    print(f"{0.125:.2f} {0.875:>7.1%} {1234.5:,.2f} {0.00125:.2e}")
+    print(f"{mark(1):0{mark(4)}d} {1.125:{mark(6)}.{mark(2)}f}")
+}
+"#;
+    both_backends(
+        "formatted_fields",
+        source,
+        concat!(
+            "|.e\u{301}🐦..| file=\"a\\tb\"\n",
+            "-128 18,446,744,073,709,551,615 -0x0002a 11111111\n",
+            "0.12   87.5% 1,234.50 1.25e-03\n",
+            "1\n4\n6\n2\n0001   1.12\n"
+        ),
+    );
+}
+
+#[test]
+fn interpreted_dimensions_are_bounded_before_allocating() {
+    for field in ["{1:{n}d}", "{1.5:.{n}f}", "{title:🐦>{n}s}"] {
+        let source =
+            format!("func main() {{ let n = Int.max; let title = \"ok\"; print(f\"{field}\") }}");
+        let out = interpret(&source, &[]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            message.contains("formatted field is too large") && message.contains("sample.finch:"),
+            "{source}\n{message}"
+        );
+    }
+}
+
+#[test]
 fn forward_constant_references_preserve_the_value_at_every_use() {
     let source = r#"
 let total = sum + sum

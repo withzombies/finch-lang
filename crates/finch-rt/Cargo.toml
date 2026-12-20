@@ -11,6 +11,7 @@ crate-type = ["rlib", "staticlib"]
 
 [dependencies]
 finch-abi.workspace = true
+finch-text.workspace = true
 libc.workspace = true
 rustix = { workspace = true, features = ["process"] }
 nix = { workspace = true, features = ["signal", "poll", "event", "inotify"] }

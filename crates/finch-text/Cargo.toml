@@ -1,0 +1,14 @@
+[package]
+name = "finch-text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Render Finch format fields independently of native or interpreted object storage."
+
+[dependencies]
+finch-abi.workspace = true
+unicode-segmentation.workspace = true
+
+[lints]
+workspace = true

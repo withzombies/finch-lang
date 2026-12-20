@@ -28,7 +28,8 @@ The [`hello_42` example](../examples/hello_42.finch) is a small input for
 
 [`finch-diagnostics`](finch-diagnostics/README.md) tracks locations and
 renders errors throughout these stages. [`finch-abi`](finch-abi/README.md)
-defines the shared binary contracts.
+defines the shared binary contracts. [`finch-text`](finch-text/README.md)
+renders f-string fields for both the interpreter and native runtime.
 
 ## Calling Rust
 

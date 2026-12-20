@@ -3,8 +3,8 @@
 #[cfg(all(feature = "kani-check", not(kani)))]
 use super::kani;
 
-use crate::batteries::format_rt::{grouped_len, magnitude, unsigned_decimal};
 use finch_abi::formatting::FormatFlags;
+use finch_text::{grouped_len, magnitude, unsigned_decimal};
 
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_format_field_limits() {

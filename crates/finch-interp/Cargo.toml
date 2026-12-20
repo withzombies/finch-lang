@@ -8,6 +8,7 @@ description = "Checked, single-task execution of elaborated Finch MIR."
 
 [dependencies]
 finch-abi.workspace = true
+finch-text.workspace = true
 finch-mir.workspace = true
 siphasher.workspace = true
 unicode-segmentation.workspace = true
