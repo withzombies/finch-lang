@@ -28,6 +28,23 @@ impl<'src> Parser<'src> {
         lbrace_span: Span,
         bag: &mut DiagnosticBag,
     ) -> Block {
+        let Some(parent) = self.enter(bag) else {
+            return Block {
+                id: self.next_id(),
+                stmts: Vec::new(),
+                span: self.cur_span(),
+            };
+        };
+        let result = self.parse_block_body_after_lbrace_inner(lbrace_span, bag);
+        self.leave(parent);
+        result
+    }
+
+    fn parse_block_body_after_lbrace_inner(
+        &mut self,
+        lbrace_span: Span,
+        bag: &mut DiagnosticBag,
+    ) -> Block {
         let prev_depth = self.grouping_depth;
         let prev_allow = self.allow_trailing_closure;
         self.grouping_depth = 0;

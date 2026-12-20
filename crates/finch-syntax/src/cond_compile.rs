@@ -251,6 +251,7 @@ fn match_directive(tokens: &[Token], idx: usize) -> Option<Directive> {
 }
 
 struct CondParser<'a> {
+    depth: usize,
     tokens: &'a [Token],
     pos: usize,
     dir_span: Span,
@@ -273,6 +274,7 @@ fn eval_condition_line(
     }
 
     let mut parser = CondParser {
+        depth: 0,
         tokens,
         pos: 0,
         dir_span,
@@ -324,6 +326,20 @@ impl<'a> CondParser<'a> {
     }
 
     fn parse_unary(&mut self, bag: &mut DiagnosticBag) -> bool {
+        if self.depth >= crate::MAX_NESTING {
+            bag.emit(crate::too_deep(
+                self.peek().map_or(self.dir_span, |t| t.span),
+            ));
+            self.pos = self.tokens.len();
+            return false;
+        }
+        self.depth += 1;
+        let value = self.parse_unary_inner(bag);
+        self.depth -= 1;
+        value
+    }
+
+    fn parse_unary_inner(&mut self, bag: &mut DiagnosticBag) -> bool {
         if self.peek().is_some_and(|t| t.kind == TokenKind::Bang) {
             self.bump();
             return !self.parse_unary(bag);

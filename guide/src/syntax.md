@@ -4,6 +4,11 @@ Each example stands on its own. To try a program, save the block as
 `main.finch` and run `finchc run main.finch`. For a particular word,
 see the [keyword index](keywords.md).
 
+If generated source hits `E0126`, split a deeply nested expression into
+intermediate values or smaller functions. The compiler bounds both
+recursive parsing and the depth of the tree it builds. A long list of
+independent statements or array elements does not accumulate nesting.
+
 ## Declarations and names
 
 ```finch

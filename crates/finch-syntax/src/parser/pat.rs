@@ -93,6 +93,19 @@ impl<'src> Parser<'src> {
     }
 
     fn parse_single_pattern(&mut self, in_let: bool, bag: &mut DiagnosticBag) -> Pattern {
+        let Some(parent) = self.enter(bag) else {
+            return Pattern {
+                id: self.next_id(),
+                kind: PatternKind::Error,
+                span: self.cur_span(),
+            };
+        };
+        let result = self.parse_single_pattern_inner(in_let, bag);
+        self.leave(parent);
+        result
+    }
+
+    fn parse_single_pattern_inner(&mut self, in_let: bool, bag: &mut DiagnosticBag) -> Pattern {
         self.skip_stray_doc_comments();
         let start = self.cur_span();
 

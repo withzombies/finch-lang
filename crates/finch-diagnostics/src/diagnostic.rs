@@ -274,6 +274,11 @@ impl DiagnosticBag {
         }
     }
 
+    /// Roll back diagnostics produced after a saved checkpoint.
+    pub fn truncate(&mut self, len: usize) {
+        self.diagnostics.truncate(len);
+    }
+
     /// Appends a diagnostic to the bag.
     pub fn emit(&mut self, diagnostic: Diagnostic) {
         self.diagnostics.push(diagnostic);

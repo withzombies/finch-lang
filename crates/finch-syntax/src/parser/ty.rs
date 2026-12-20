@@ -14,6 +14,19 @@ impl<'src> Parser<'src> {
     /// Parses a full [`TypeExpr`], including `any Trait & Send`,
     /// `(A, B) -> C`, tuples, `[T]`, `[K: V]`, `T?`, and associated projections `T.Iter.Item`.
     pub fn parse_type(&mut self, bag: &mut DiagnosticBag) -> TypeExpr {
+        let Some(parent) = self.enter(bag) else {
+            return TypeExpr {
+                id: self.next_id(),
+                kind: TypeKind::Error,
+                span: self.cur_span(),
+            };
+        };
+        let result = self.parse_type_inner(bag);
+        self.leave(parent);
+        result
+    }
+
+    fn parse_type_inner(&mut self, bag: &mut DiagnosticBag) -> TypeExpr {
         self.skip_stray_doc_comments();
         let start = self.cur_span();
 
@@ -61,19 +74,24 @@ impl<'src> Parser<'src> {
                 kind: TypeKind::Existential(bounds),
                 span: start.merge_or_self(end_span),
             };
-            return self.parse_optional_type_suffixes(ty);
+            return self.parse_optional_type_suffixes(ty, bag);
         }
 
         // Parse primary type (tuple/func, array/dict, or named/projected path)
         let ty = self.parse_primary_type(bag);
 
         // Postfix `?` / `??` optional shorthand (supports `T?`, `String??`, `String???`, etc.)
-        self.parse_optional_type_suffixes(ty)
+        self.parse_optional_type_suffixes(ty, bag)
     }
 
-    fn parse_optional_type_suffixes(&mut self, mut ty: TypeExpr) -> TypeExpr {
+    fn parse_optional_type_suffixes(
+        &mut self,
+        mut ty: TypeExpr,
+        bag: &mut DiagnosticBag,
+    ) -> TypeExpr {
         loop {
             if let Some(q_span) = self.eat(&TokenKind::Question) {
+                self.wrap_node(q_span, bag);
                 let span = ty.span.merge_or_self(q_span);
                 ty = TypeExpr {
                     id: self.next_id(),
@@ -81,6 +99,8 @@ impl<'src> Parser<'src> {
                     span,
                 };
             } else if let Some(qq_span) = self.eat(&TokenKind::QuestionQuestion) {
+                self.wrap_node(qq_span, bag);
+                self.wrap_node(qq_span, bag);
                 // Longest-match lexes `??` as QuestionQuestion; in type position
                 // `String??` means `Optional<Optional<String>>`.
                 let mid = BytePos(qq_span.start.0 + 1);

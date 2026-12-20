@@ -32,6 +32,9 @@ pub struct Parser<'src> {
     allow_trailing_closure: bool,
     ids: NodeIdGen,
     eof_token: Token,
+    nesting: Nesting,
+    // Number of diagnostics to keep when unwinding a truncated declaration.
+    overflow: Option<usize>,
 }
 
 /// Snapshot of parser position used for bounded speculative lookahead (e.g. generic call `<T>(...)`
@@ -44,6 +47,16 @@ pub(crate) struct ParserCheckpoint {
     allow_trailing_closure: bool,
     ids: NodeIdGen,
     diag_len: usize,
+    nesting: Nesting,
+}
+
+/// Count both active recursive calls and the height of the result. A long
+/// left-associative sum or postfix chain uses a loop in the parser but is
+/// recursive when later passes visit, clone or drop the tree.
+#[derive(Clone, Copy, Debug, Default)]
+struct Nesting {
+    depth: usize,
+    height: usize,
 }
 
 impl<'src> Parser<'src> {
@@ -62,6 +75,8 @@ impl<'src> Parser<'src> {
             allow_trailing_closure: true,
             ids: NodeIdGen::new(),
             eof_token,
+            nesting: Nesting::default(),
+            overflow: None,
         }
     }
 
@@ -77,6 +92,12 @@ impl<'src> Parser<'src> {
             }
             let before = self.pos;
             let decl = self.parse_decl(bag);
+            if let Some(retain) = self.overflow {
+                // A skipped suffix would otherwise produce one missing
+                // delimiter diagnostic per enclosing expression.
+                bag.truncate(retain);
+                break;
+            }
             decls.push(decl);
             // Guarantee forward progress on error recovery
             if self.pos == before && !self.at_eof() {
@@ -89,6 +110,7 @@ impl<'src> Parser<'src> {
             file: self.file_id,
             decls,
             span: start_span.merge_or_self(end_span),
+            tree_height: self.nesting.height,
         }
     }
 
@@ -112,22 +134,51 @@ impl<'src> Parser<'src> {
             allow_trailing_closure: self.allow_trailing_closure,
             ids: self.ids.clone(),
             diag_len: bag.len(),
+            nesting: self.nesting,
         }
     }
 
     pub(crate) fn restore(&mut self, cp: ParserCheckpoint, bag: &mut DiagnosticBag) {
+        if self.overflow.is_some() {
+            return;
+        }
+        self.nesting = cp.nesting;
         self.pos = cp.pos;
         self.pending_gt = cp.pending_gt;
         self.grouping_depth = cp.grouping_depth;
         self.allow_trailing_closure = cp.allow_trailing_closure;
         self.ids = cp.ids;
-        if bag.len() > cp.diag_len {
-            let mut v = std::mem::take(bag).into_vec();
-            v.truncate(cp.diag_len);
-            for d in v {
-                bag.emit(d);
-            }
+        bag.truncate(cp.diag_len);
+    }
+
+    fn enter(&mut self, bag: &mut DiagnosticBag) -> Option<usize> {
+        if self.nesting.depth >= crate::MAX_NESTING || self.overflow.is_some() {
+            self.stop_at_limit(self.cur_span(), bag);
+            return None;
         }
+        self.nesting.depth += 1;
+        Some(std::mem::replace(&mut self.nesting.height, 1))
+    }
+
+    fn leave(&mut self, parent: usize) {
+        self.nesting.depth -= 1;
+        self.nesting.height = parent.max(self.nesting.height + 1);
+    }
+
+    fn wrap_node(&mut self, span: Span, bag: &mut DiagnosticBag) {
+        self.nesting.height += 1;
+        if self.nesting.depth + self.nesting.height > crate::MAX_TREE_HEIGHT {
+            self.stop_at_limit(span, bag);
+        }
+    }
+
+    fn stop_at_limit(&mut self, span: Span, bag: &mut DiagnosticBag) {
+        if self.overflow.is_none() {
+            bag.emit(crate::too_deep(span));
+            self.overflow = Some(bag.len());
+        }
+        self.pos = self.tokens.len();
+        self.pending_gt = None;
     }
 
     pub(crate) fn cur(&self) -> &Token {

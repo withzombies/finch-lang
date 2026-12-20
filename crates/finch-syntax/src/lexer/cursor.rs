@@ -8,6 +8,7 @@ pub struct Cursor<'a> {
     file_id: FileId,
     src: &'a str,
     pos: usize,
+    pub(super) nesting: usize,
 }
 
 impl<'a> Cursor<'a> {
@@ -17,6 +18,7 @@ impl<'a> Cursor<'a> {
             file_id,
             src,
             pos: 0,
+            nesting: 0,
         }
     }
 

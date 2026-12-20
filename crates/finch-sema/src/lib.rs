@@ -208,6 +208,43 @@ pub fn analyze_loaded_package(
     loaded: &module_loader::LoadedPackage,
     bag: &mut DiagnosticBag,
 ) -> PackageAnalysis {
+    // The largest recursive frames belong to expression inference. In
+    // debug builds each call can occupy tens of KiB. The parser bounds
+    // the tree, but a permitted chain can still exceed a host thread's
+    // stack, especially in an editor or test worker.
+    let inline_limit = if cfg!(debug_assertions) { 20 } else { 128 };
+    let deep = loaded
+        .modules
+        .values()
+        .flat_map(|m| &m.files)
+        .find(|file| file.tree_height > inline_limit);
+    let Some(file) = deep else {
+        return analyze(loaded, bag);
+    };
+    let result = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("finch-sema".into())
+            .stack_size(32 * 1024 * 1024)
+            .spawn_scoped(scope, || analyze(loaded, bag))
+            .map(|worker| worker.join())
+    });
+    match result {
+        Ok(Ok(analysis)) => analysis,
+        Ok(Err(payload)) => std::panic::resume_unwind(payload),
+        Err(err) => {
+            bag.emit(
+                finch_diagnostics::Diagnostic::error(format!("cannot start type checker: {err}"))
+                    .with_primary_label(file.span, "this file needs a larger compiler stack"),
+            );
+            PackageAnalysis {
+                ctx: collect::SemaContext::new(loaded),
+                modules: BTreeMap::new(),
+            }
+        }
+    }
+}
+
+fn analyze(loaded: &module_loader::LoadedPackage, bag: &mut DiagnosticBag) -> PackageAnalysis {
     let mut ctx = collect::SemaContext::new(loaded);
     let bodies = collect::collect_package(&mut ctx, loaded, bag);
     value_layout::check(&ctx, bag);

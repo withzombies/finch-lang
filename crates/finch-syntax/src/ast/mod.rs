@@ -118,6 +118,9 @@ pub struct SourceFile {
     pub file: FileId,
     pub decls: Vec<Decl>,
     pub span: Span,
+    /// High-water mark for recursive visitors, including nodes built by
+    /// iterative parsing of operator and receiver chains.
+    pub tree_height: usize,
 }
 
 #[cfg(test)]

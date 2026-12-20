@@ -29,3 +29,15 @@ pub fn parse_with_target(
 pub fn parse_source(file_id: FileId, source: &str, bag: &mut DiagnosticBag) -> ast::SourceFile {
     parse_with_target(file_id, source, TargetEnv::host(), bag)
 }
+
+// Keep recursive work bounded even in an unoptimized compiler. The parser
+// also limits trees assembled iteratively, such as a long chain of calls.
+const MAX_NESTING: usize = 64;
+const MAX_TREE_HEIGHT: usize = 320;
+
+fn too_deep(span: Span) -> Diagnostic {
+    Diagnostic::error("source construct is nested too deeply")
+        .with_code("E0126")
+        .with_primary_label(span, "the compiler reached its nesting limit here")
+        .with_help("split the expression into local bindings or extract a helper")
+}

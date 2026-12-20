@@ -45,6 +45,24 @@ fn lex_loop(
     bag: &mut DiagnosticBag,
     mode: Mode,
 ) -> Span {
+    if cursor.nesting >= crate::MAX_NESTING {
+        let span = cursor.span_from(cursor.pos());
+        bag.emit(crate::too_deep(span));
+        cursor.eat_while(|_| true);
+        return span;
+    }
+    cursor.nesting += 1;
+    let result = lex_tokens(cursor, out, bag, mode);
+    cursor.nesting -= 1;
+    result
+}
+
+fn lex_tokens(
+    cursor: &mut Cursor<'_>,
+    out: &mut Vec<Token>,
+    bag: &mut DiagnosticBag,
+    mode: Mode,
+) -> Span {
     let mut depth: usize = 0;
 
     loop {

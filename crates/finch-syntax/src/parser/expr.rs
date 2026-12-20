@@ -28,6 +28,19 @@ impl<'src> Parser<'src> {
 
     /// Core Pratt precedence-climbing expression parser.
     pub(crate) fn parse_expr_bp(&mut self, min_bp: u8, bag: &mut DiagnosticBag) -> Expr {
+        let Some(parent) = self.enter(bag) else {
+            return Expr {
+                id: self.next_id(),
+                kind: ExprKind::Error,
+                span: self.cur_span(),
+            };
+        };
+        let result = self.parse_expr_bp_inner(min_bp, bag);
+        self.leave(parent);
+        result
+    }
+
+    fn parse_expr_bp_inner(&mut self, min_bp: u8, bag: &mut DiagnosticBag) -> Expr {
         self.skip_stray_doc_comments();
         let mut lhs = self.parse_prefix(bag);
 
@@ -51,8 +64,9 @@ impl<'src> Parser<'src> {
                 break;
             }
 
-            self.bump(); // consume operator
+            let operator = self.bump().span;
             let rhs = self.parse_expr_bp(r_bp, bag);
+            self.wrap_node(operator, bag);
             let span = lhs.span.merge_or_self(rhs.span);
             lhs = Expr {
                 id: self.next_id(),
@@ -459,7 +473,12 @@ impl<'src> Parser<'src> {
     /// Parses postfix chains: `.field`, `.0`, `?.field`, `<T>(args)`, `(args)`,
     /// selectors `(for:)`, `[index]`, `{ ... } label: { ... }`, `?`, `!`.
     fn parse_postfix(&mut self, mut expr: Expr, bag: &mut DiagnosticBag) -> Expr {
+        let mut suffix = None;
         loop {
+            if let Some(previous) = suffix {
+                self.wrap_node(previous, bag);
+            }
+            suffix = Some(self.cur_span());
             let before_docs = self.pos;
             self.skip_stray_doc_comments();
 
@@ -888,6 +907,19 @@ impl<'src> Parser<'src> {
 
     /// Parses `if <conditions> { ... } [else if ... | else { ... }]`.
     pub(crate) fn parse_if_expr(&mut self, bag: &mut DiagnosticBag) -> Expr {
+        let Some(parent) = self.enter(bag) else {
+            return Expr {
+                id: self.next_id(),
+                kind: ExprKind::Error,
+                span: self.cur_span(),
+            };
+        };
+        let result = self.parse_if_expr_inner(bag);
+        self.leave(parent);
+        result
+    }
+
+    fn parse_if_expr_inner(&mut self, bag: &mut DiagnosticBag) -> Expr {
         let start = self.bump().span; // 'if'
         let conditions = self.parse_condition_list(bag);
         let then_branch = self.parse_control_flow_block("if", bag);

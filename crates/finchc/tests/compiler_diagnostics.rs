@@ -112,3 +112,60 @@ fn aliases_expand_before_use_independent_of_declaration_order() {
         None,
     );
 }
+#[test]
+fn nested_input_stops_at_a_source_location_instead_of_overflowing() {
+    let n = 2_400;
+    for (left, leaf, right) in [
+        ("(", "1", ")"),
+        ("!", "true", ""),
+        ("1+", "1", ""),
+        ("[", "1", "]"),
+        ("id(", "1", ")"),
+        ("", "a", "[0]"),
+        ("", "a", ".count"),
+        ("if true {", "return", "}"),
+        (r#""\("#, "1", r#")""#),
+    ] {
+        let statement = format!("{}{}{}", left.repeat(n), leaf, right.repeat(n));
+        verify(
+            &format!(
+                "func id(_ n: Int) -> Int {{ n }}\nfunc main() {{ let a = [0]\nlet _ = {statement} }}"
+            ),
+            Some(("E0126", "nested too deeply")),
+        );
+    }
+    for source in [
+        format!("typealias X = {}Int{}", "[".repeat(n), "]".repeat(n)),
+        format!("typealias X = Int{}", "?".repeat(n)),
+        format!("func f() {{ let {}x{} = 1 }}", "(".repeat(n), ")".repeat(n)),
+        format!("#if {}os(linux)\nfunc f() {{}}\n#endif", "!".repeat(n)),
+    ] {
+        verify(&source, Some(("E0126", "nested too deeply")));
+    }
+}
+
+#[test]
+fn broad_inputs_and_independent_expressions_do_not_spend_a_shared_budget() {
+    let many = vec!["1"; 1_000].join(", ");
+    let sum = vec!["1"; 96].join(" + ");
+    let statements = format!("let _ = {sum}\n").repeat(10);
+    let parens = format!("{}42{}", "(".repeat(48), ")".repeat(48));
+    verify(
+        &format!("func main() {{let a = [{many}]\n{statements}print({parens})}}"),
+        None,
+    );
+}
+#[test]
+fn long_calls_and_operator_chains_reach_codegen() {
+    let methods = ".next()".repeat(154);
+    let sum = vec!["1"; 256].join("+");
+    verify(
+        &format!(
+            "struct Step {{ let value: Int }}\n\
+        impl Step {{ func next() -> Step {{ self }} }}\n\
+        func main() {{ let first = Step(value: 0)\n\
+        precondition(first{methods}.value == 0)\nprecondition({sum} == 256) }}"
+        ),
+        None,
+    );
+}
