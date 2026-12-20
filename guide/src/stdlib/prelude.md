@@ -17,6 +17,8 @@ pub func print<T: Display>(_ value: T)
 ```
 
 Writes the `Display` representation of `value` followed by a newline to standard output.
+See [Using `print` and f-strings](../printing-and-formatting.md)
+for examples of combining values, aligning columns and inspecting strings.
 
 - **Suspension**: Can park on output I/O.
 - **`onExit` safety**: **Not allowed** inside `onExit` or `Drop.drop()`.

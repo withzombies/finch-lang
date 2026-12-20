@@ -9,6 +9,7 @@
 # Part II: Language Fundamentals
 
 - [Variables, Types, and Control Flow](basics.md)
+- [Using `print` and f-strings](printing-and-formatting.md)
 - [Finch keywords](keywords.md)
 - [Finch syntax at a glance](syntax.md)
 - [Functions, Argument Labels, and Closures](functions-and-closures.md)

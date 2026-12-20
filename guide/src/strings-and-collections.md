@@ -25,6 +25,9 @@ let banner = """
 
 ### Formatting with f-strings
 
+For a first example with the terminal output alongside the program,
+start with [`print` and f-strings](printing-and-formatting.md).
+
 Place `f` immediately before a single-line or multiline string to put
 Finch expressions in braces. Double a literal brace as `{{` or `}}`. You
 can still use escapes such as `\n` and `\u{301}`. Keep `\(value)` for

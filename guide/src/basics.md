@@ -18,6 +18,10 @@ func main() {
 }
 ```
 
+The last line prints `billing: attempt 1 of 3`. The next chapter covers
+[`print` and f-strings](printing-and-formatting.md), including how to pad
+numbers and inspect the values of variables.
+
 Trying to reassign a `let` binding is a compile-time error. Finch separates statements by newlines (semicolons `;` are optional for putting two short statements on one line), and automatically continues expressions across lines inside `(...)`, `[...]`, after binary operators, commas, `:`, `->`, `=>`, or before leading `.` / `?.` method chains.
 
 Use `_` to discard a value intentionally:

@@ -162,6 +162,7 @@
 
 .content main :is(h1, h2, h3) {
     letter-spacing: -0.025em;
+    text-wrap: balance;
 }
 
 .content main :is(p, ul, ol) {

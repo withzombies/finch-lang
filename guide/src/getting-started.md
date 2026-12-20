@@ -167,6 +167,9 @@ finch run
 Hello, Finch!
 ```
 
+To put variables and numbers in that greeting, see
+[Using `print` and f-strings](printing-and-formatting.md).
+
 `finch run` compiles your package into `target/debug/hello_finch` and executes the resulting native binary. To forward command-line arguments to your program, place them after `--`:
 
 ```sh
