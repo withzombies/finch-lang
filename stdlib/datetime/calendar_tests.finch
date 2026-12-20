@@ -129,6 +129,29 @@ func civilDateHowardHinnantEpochDaysRoundtrip() {
 }
 
 @Test
+func gregorianWeekCycleCrossesYearZero() {
+    // December 28 always falls in the last ISO week. In 400 years there
+    // are 146097 days, or 20871 weeks, so 71 years need a 53rd week.
+    var longYears = 0
+    for year in -200..<200 {
+        guard let last = CivilDate.of(year: year, month: 12, day: 28).ok(),
+        let later = last.addingYears(400).ok() else {
+            #expect(false)
+            return
+        }
+        let (weekYear, week) = last.isoWeek()
+        let (laterYear, laterWeek) = later.isoWeek()
+        #expect(weekYear == year && laterYear == year + 400)
+        #expect(week == laterWeek && (week == 52 || week == 53))
+        #expect(last.weekday() == later.weekday())
+        #expect(last.daysUntil(later) == 146097)
+        #expect(CivilDate.parseIso(last.formatIso()) == .ok(last))
+        if week == 53 { longYears += 1 }
+    }
+    #expect(longYears == 71)
+}
+
+@Test
 func civilDateIsoWeekEdgeCases() {
     // 2020-12-31 is ISO week 53 of 2020
     match CivilDate.of(year: 2020, month: 12, day: 31) {

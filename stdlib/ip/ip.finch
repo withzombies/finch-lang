@@ -299,6 +299,32 @@ func ipNetworkAndMappedAddresses() {
 }
 
 @Test
+func prefixOverlapIsSymmetricAcrossNetworkBoundaries() {
+    // Each pair shares a parent or lies on opposite sides of one bit.
+    // Crossing 64 bits tests the boundary between the two IPv6 words.
+    let pairs = [
+        ("0.0.0.0/0", "255.255.255.255/32", true),
+        ("10.42.0.0/23", "10.42.1.254/31", true),
+        ("10.42.0.0/23", "10.42.2.0/32", false),
+        ("2001:db8::/63", "2001:db8:0:1:ffff::/80", true),
+        ("2001:db8::/64", "2001:db8:0:1::/64", false),
+        ("2001:db8::/65", "2001:db8:0:0:8000::/65", false),
+        ("2001:db8::2/127", "2001:db8::3/128", true),
+        ("::/0", "0.0.0.0/0", false),
+        ("::ffff:192.0.2.0/120", "192.0.2.0/24", false)
+    ]
+    for (left, right, overlap) in pairs {
+        guard let a = IpPrefix.parse(left).ok(), let b = IpPrefix.parse(right).ok() else {
+            #expect(false)
+            return
+        }
+        #expect(a.overlaps(a))
+        #expect(a.overlaps(b) == overlap)
+        #expect(b.overlaps(a) == overlap)
+    }
+}
+
+@Test
 func ipEndpointZonesAndPorts() {
     guard case let .ok(peer) = SocketAddress.parse("[fe80::1%en0]:443") else {
         #expect(false)

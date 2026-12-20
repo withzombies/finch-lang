@@ -332,6 +332,25 @@ func integers(_ lower: Int, _ upper: Int, _ closed: Bool, _ backward: Bool, _ st
 // Tests
 
 @Test
+func stepResumesAfterAnEarlyBreakAtTheIntegerLimits() {
+    let source = closedView(Int.min...Int.max).stepBy(Int.max)
+    let it = source.iter()
+    for value in it {
+        #expect(value == Int.min)
+        break
+    }
+    #expect(it.next() == .some(-1))
+    #expect(it.next() == .some(Int.max - 1))
+    #expect(it.next().isNone)
+    #expect(it.next().isNone)
+    // A new traversal of the view starts over, even after exhaustion.
+    #expect(toArray(take(source, 1)) == [Int.min])
+    let reverse = reverseClosed(Int.min...Int.max).stepBy(Int.max)
+    #expect(toArray(reverse) == [Int.max, 0, -Int.max])
+    #expect(toArray(reverseHalfOpen(Int.min..<Int.min).stepBy(Int.max)).isEmpty)
+}
+
+@Test
 func resumeAfterTakeMatchesEveryEightItemPredicate() {
     for bits in 0..<256 {
         for limit in 0...8 {

@@ -58,6 +58,27 @@ func csvFailure(_ result: Result<[[String]], EncodingError>) -> EncodingError? {
 }
 
 @Test
+func csvFailurePositionDoesNotDependOnChunkBoundaries() {
+    // The first record spans two physical lines and the next contains
+    // a multibyte field. A failure always names a logical record and field.
+    let prefix = "\"red\r\nfinch\",blue\r\n🐦,"
+    let cases: [(String, Int, CsvErrorReason)] = [
+        ("\"no end", 2, .unclosedQuote),
+        ("\"end\"x", 2, .afterQuote),
+        ("open\"", 2, .unexpectedQuote),
+        ("tail\r", 2, .bareCarriageReturn),
+        ("tail,extra\n", 3, .wrongWidth(2, 3))
+    ]
+    for (tail, field, reason) in cases {
+        let bytes = (prefix + tail).utf8.toArray()
+        for split in 0...bytes.count {
+            let error = csvFailure(csvReadSplit(bytes, split: split))
+            #expect(error == .some(.csv(2, field, reason)))
+        }
+    }
+}
+
+@Test
 func csvFailuresNameFirstBadRecordAndFieldAcrossPushes() {
     #expect(csvFailure(parseCsv("a,\"unfinished")) == .some(.csv(1, 2, .unclosedQuote)))
     #expect(csvFailure(parseCsv("a,b\nc")) == .some(.csv(2, 2, .wrongWidth(2, 1))))
