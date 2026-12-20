@@ -211,6 +211,30 @@ a duplicate key or malformed JSON still fails, even if the duplicate or
 syntax error occurs inside an unused field. Use strict decoding for inputs
 such as a configuration file where a misspelled key should be reported.
 
+The parser keeps track of open arrays and objects in a list. A deeply
+nested field can use more memory, but each level does not require another
+function call. The parser still checks the whole document before `Decode`
+reads your fields. Your own recursive decoding code can have its own limits.
+
+```finch
+import json
+
+struct Ticket: Decode, Equatable {
+    let id: Int
+}
+
+func main() {
+    let valid = #"{"extra":[[null]],"id":7}"#
+    let ticket: Result<Ticket, JsonError> = json.decode(valid, ignoringUnknownKeys: true)
+    precondition(ticket == .ok(Ticket(id: 7)))
+
+    // A Unicode escape requires four hexadecimal digits, even inside extra.
+    let broken = #"{"extra":["\u+041"],"id":7}"#
+    let rejected: Result<Ticket, JsonError> = json.decode(broken, ignoringUnknownKeys: true)
+    precondition(rejected.isErr)
+}
+```
+
 ## Validated wrappers
 
 To guarantee that decoded values always satisfy your domain invariants, omit `Decode` from the struct header and delegate to your validating factory in a handwritten `impl Decode`:

@@ -22,6 +22,31 @@ use crate::ffi::{read_finch_string, write_out_slot};
 #[cfg(all(feature = "kani-check", not(kani)))]
 use super::kani;
 
+/// Check all four-byte inputs against the escape grammar, independently
+/// of the integer parser. Surrogate pairing happens after this step.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_codec_unicode_escape_digits() {
+    let digits: [u8; 4] = kani::any();
+    let parsed = core::str::from_utf8(&digits)
+        .ok()
+        .and_then(crate::codec::parser::string::hex_quad);
+    let mut value = 0_u16;
+    for digit in digits {
+        let n = match digit {
+            b'0'..=b'9' => digit - b'0',
+            b'a'..=b'f' => digit - b'a' + 10,
+            b'A'..=b'F' => digit - b'A' + 10,
+            _ => {
+                assert!(parsed.is_none());
+                return;
+            }
+        };
+        value = (value << 4) | u16::from(n);
+    }
+    assert_eq!(parsed, Some(value));
+}
+
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_test_case_selector() {
     let count = kani::any::<i64>();
@@ -365,6 +390,7 @@ pub(super) fn proof_codec_integer_slot_preserves_range() {
 
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
+    proof_codec_unicode_escape_digits();
     proof_codec_integer_slot_preserves_range();
     proof_test_case_selector();
     proof_core_io_decode_diag_str_null_and_bounds();

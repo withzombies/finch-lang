@@ -33,3 +33,36 @@ func distinguishNullArrayFromNullElement() {
     #expect(array == .ok([nil, .some(7), nil]))
     #expect(required.isErr)
 }
+
+// An unknown value still has to be well formed. Exercise the public entry
+// point on both a truncated document and a full descent back to the root.
+struct DeepEnvelope: Decode, Equatable {
+    let id: Int
+}
+
+func isSyntaxError<T>(_ result: Result<T, JsonError>) -> Bool {
+    return match result {
+        case .err(.invalidSyntax(_)) => true
+        case _ => false
+    }
+}
+
+@Test
+func validateDeepSkippedFieldsWithoutUsingTheCallStack() {
+    let start = "{\"extra\":" + "[".repeating(100_000)
+    let missing: Result<DeepEnvelope, JsonError> = json.decode(start, ignoringUnknownKeys: true)
+    #expect(isSyntaxError(missing))
+    let text = start + "null" + "]".repeating(100_000) + ",\"id\":7}"
+    let decoded: Result<DeepEnvelope, JsonError> = json.decode(text, ignoringUnknownKeys: true)
+    #expect(decoded == .ok(DeepEnvelope(id: 7)))
+}
+
+@Test
+func escapesNeedFourHexDigitsInKeysAndValues() {
+    let decoded: Result<String, JsonError> = json.decode(#""\u+041""#)
+    #expect(isSyntaxError(decoded))
+    let escaped: Result<DeepEnvelope, JsonError> = json.decode(#"{"\u0069d":7}"#)
+    #expect(escaped == .ok(DeepEnvelope(id: 7)))
+    let invalid: Result<DeepEnvelope, JsonError> = json.decode(#"{"\u+069d":7}"#)
+    #expect(isSyntaxError(invalid))
+}
