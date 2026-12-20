@@ -1,5 +1,12 @@
 // Use `encodeCommand` for a list of command arguments. Use `encodeResp` to serialize
 // a structured reply. The incremental reader is in `parser.finch`.
+// ```finch
+// import redis
+// let modern = redis.encodeResp(.boolean(true), protocolVersion: 3)
+// let legacy = redis.encodeResp(.boolean(true), protocolVersion: 2)
+// precondition(modern == .ok("#t\r\n".utf8.toArray()))
+// precondition(legacy == .ok(":1\r\n".utf8.toArray()))
+// ```
 
 /// One RESP2 or RESP3 value.
 pub enum RespValue: Equatable, Debug {

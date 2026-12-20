@@ -1,5 +1,12 @@
 // Keep the unread bytes between calls. An incomplete RESP value can be retried with
 // more input. A malformed value fails the parse.
+// ```finch
+// import redis
+// let partial = "+PO".utf8.toArray()
+// precondition(redis.parseResp(partial, from: 0) == .incomplete)
+// let frame = partial.appending(contentsOf: "NG\r\n".utf8.toArray())
+// precondition(redis.parseResp(frame, from: 0) == .complete(.simpleString("PONG"), frame.count))
+// ```
 
 /// Outcome of parsing one RESP value from a byte buffer.
 pub enum RespParse: Equatable, Debug {

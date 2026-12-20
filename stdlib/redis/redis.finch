@@ -1,5 +1,12 @@
 // Open a `RedisConn` for a single task or share a bounded `RedisPool`. Both implement
 // `KvStore`, so the same application code can use the in-memory store in tests.
+// ```finch
+// import redis
+// let defaults = redis.RedisOptions.resp2()
+// let options = defaults.withProtocolVersion(3).withDatabase(2)
+// precondition(options.database == 2 && options.protocolVersion == 3)
+// precondition(defaults.database == 0 && defaults.protocolVersion == 2)
+// ```
 
 /// A single Redis connection owned by one task.
 pub class RedisConn {

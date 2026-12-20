@@ -1,5 +1,12 @@
 // RESP uses decimal text for numeric values. These conversions also handle special
 // floating-point spellings and validate UTF-8 replies.
+// ```finch
+// import redis
+// let rate = 1.0000000000000002
+// precondition(redis.parseDouble(redis.formatDouble(rate)) == .some(rate))
+// precondition(redis.parseDouble("1e").isNone)
+// precondition(redis.parseDecimal("42") == .some(42))
+// ```
 
 import strings
 

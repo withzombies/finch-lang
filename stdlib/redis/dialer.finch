@@ -1,5 +1,11 @@
 // A dialer selects a TCP or memory endpoint and opens each proxy hop in order. The
 // Redis handshake runs over the resulting stream.
+// ```finch
+// import redis
+// let first = redis.RedisDialer.httpConnect(proxyAddr: "localhost:3128", inner: redis.RedisDialer.tcp())
+// let route = redis.RedisDialer.socks5(proxyAddr: "cache.local:1080", inner: first)
+// precondition(route.proxyHops() == [.httpConnect("localhost:3128"), .socks5("cache.local:1080")])
+// ```
 
 import io
 

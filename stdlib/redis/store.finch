@@ -1,5 +1,13 @@
 // Write generic key-value operations against `KvStore`. Use `InMemoryKvStore` to try
 // the same commands without a network connection.
+// ```finch
+// import redis
+// let cache = redis.InMemoryKvStore.create()
+// precondition(cache.setEx("forecast", value: "sunny", seconds: 60).isOk)
+// precondition(cache.get("forecast") == .ok(.some("sunny")))
+// cache.advanceClock(seconds: 60)
+// precondition(cache.get("forecast") == .ok(nil))
+// ```
 
 /// String-based key/value operations shared by `InMemoryKvStore`, `RedisConn` and
 /// `RedisPool`. Implementors supply `command`; every other method has a default

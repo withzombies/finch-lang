@@ -1,5 +1,13 @@
 // The engine owns the key space. In-memory clients and the RESP server both use the
 // command implementation below.
+// ```finch
+// import redis
+// let engine = redis.KvEngine.create()
+// let update = engine.execute(["INCRBY", "visits", "3"], database: 0, protocolVersion: 3)
+// precondition(update == .integer(3))
+// let other = engine.execute(["GET", "visits"], database: 1, protocolVersion: 3)
+// precondition(other.isNull())
+// ```
 
 /// Mutex-backed Redis command engine with a logical clock for expirations. `Send`;
 /// shared by `InMemoryKvStore` and `serveRedisSession`.
