@@ -895,8 +895,8 @@ func main() {}
         "unknown module `Tiny`",
     );
 
-    // 2. All 21 new stdlib modules import cleanly with IDs < FIRST_USER. Wave 1 and
-    //    Wave 2 modules expose real APIs; any remaining slots are still placeholders.
+    // 2. Exercise public APIs together and check every registered standard
+    //    module ID stays below FIRST_USER.
     let all_new_imports = r#"
 import toml
 import asn1

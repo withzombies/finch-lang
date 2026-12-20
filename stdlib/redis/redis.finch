@@ -264,11 +264,6 @@ pub func isConnectionFatal(_ error: RedisError) -> Bool {
     }
 }
 
-/// Kept for the stdlib slot test; always `true`.
-pub func _placeholder() -> Bool {
-    return true
-}
-
 impl KvStore for RedisConn {
     func command(_ args: [String]) -> Result<RespValue, RedisError> {
         runCommand(self.stream, args)
