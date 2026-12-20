@@ -1,5 +1,7 @@
 // Validate numbers and date or time literals before placing them in the value tree.
 
+import datetime
+
 func parseTomlInt(_ raw: String, _ line: Int, _ col: Int) -> Result<TomlValue, TomlError> {
     let bytes = raw.utf8.toArray()
     if bytes.isEmpty {
@@ -233,35 +235,10 @@ func parseTomlFloat(_ raw: String, _ line: Int, _ col: Int) -> Result<TomlValue,
 
 func isLikelyDatetime(_ raw: String) -> Bool {
     let bytes = raw.utf8.toArray()
-    // Date: `YYYY-MM-DD...`
-    if bytes.count >= 10 &&
-        isDigit(Int(bytes[0])) &&
-        isDigit(Int(bytes[1])) &&
-        isDigit(Int(bytes[2])) &&
-        isDigit(Int(bytes[3])) &&
-        Int(bytes[4]) == 45 &&
-        isDigit(Int(bytes[5])) &&
-        isDigit(Int(bytes[6])) &&
-        Int(bytes[7]) == 45 &&
-        isDigit(Int(bytes[8])) &&
-        isDigit(Int(bytes[9]))
-    {
-        return true
-    }
-    // Local time: `HH:MM:SS...`
-    if bytes.count >= 8 &&
-        isDigit(Int(bytes[0])) &&
-        isDigit(Int(bytes[1])) &&
-        Int(bytes[2]) == 58 &&
-        isDigit(Int(bytes[3])) &&
-        isDigit(Int(bytes[4])) &&
-        Int(bytes[5]) == 58 &&
-        isDigit(Int(bytes[6])) &&
-        isDigit(Int(bytes[7]))
-    {
-        return true
-    }
-    return false
+    // The separators distinguish these from integers and floats. Validate
+    // every digit in the date and time parsers below.
+    return (bytes.count >= 10 && Int(bytes[4]) == 45 && Int(bytes[7]) == 45) ||
+        (bytes.count >= 8 && Int(bytes[2]) == 58)
 }
 
 func parseTwoDigits(_ bytes: [UInt8], _ offset: Int) -> Int {
@@ -313,11 +290,13 @@ func validateAndMakeDatetime(_ raw: String, _ line: Int, _ col: Int) -> Result<T
         }
         return .ok(.datetime(raw))
     }
-    // Date or datetime
-    let month = parseTwoDigits(bytes, 5)
-    let day = parseTwoDigits(bytes, 8)
-    if month < 1 || month > 12 || day < 1 || day > 31 {
-        return .err(.syntax(line, col, "date component out of range"))
+    // Only the date portion uses the civil calendar. Keep TOML's time
+    // spelling, including fractional seconds and the original offset.
+    guard let date = raw.slice(utf8: 0..<10) else {
+        return .err(.syntax(line, col, "expected YYYY-MM-DD"))
+    }
+    if CivilDate.parseIso(date).isErr {
+        return .err(.syntax(line, col, "invalid calendar date"))
     }
     if bytes.count == 10 {
         return .ok(.datetime(raw))

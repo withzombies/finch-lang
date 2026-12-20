@@ -90,6 +90,7 @@ standard_modules! {
         "toml/tables",
         "toml/literals",
         "toml/writer",
+        "toml/literals_tests",
         "toml/toml_tests",
     ],
     "asn1" => STD_ASN1 [
