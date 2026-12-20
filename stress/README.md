@@ -40,6 +40,7 @@ This catches a wrong result even when both Finch builds agree.
 cargo build --release --locked -p finchc -p finch-rt
 python3 -I scripts/test-stdlib.py
 python3 -I scripts/test-stdlib.py --suite steps --seed second --samples 4096
+python3 -I scripts/test-timezones.py
 python3 -I scripts/test-archives.py
 ```
 
@@ -49,6 +50,16 @@ the profile, the input argument and both results. Rerun the same suite
 with the same seed and sample count. To inspect a single argument, run
 `finchc run stress/stdlib/check.finch -- 'step,-7,6,3'`. The driver reads values
 from its argument list. Shell text, paths and URLs are data only.
+
+The [time-zone check](../scripts/test-timezones.py) reads the same system
+files as [Finch](stdlib/zones.finch) with Python's `zoneinfo`. It checks
+both sides of each recorded transition in 12 zones and samples dates
+outside the recorded range. It also tests local times inside skipped and
+repeated intervals, including the first and last second. Use `--all`
+to include every zone available to both runtimes. To replay one case,
+run `finchc run stress/stdlib/zones.finch -- America/New_York 2026-03-08T02:30:00`.
+Supply epoch seconds instead of a local timestamp to check the reverse
+conversion.
 
 These suites adapt testing ideas with original Finch programs and inputs.
 

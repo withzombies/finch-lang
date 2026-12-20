@@ -89,6 +89,7 @@ jobs:
       - name: Compare debug and optimized library results with independent reference values
         run: |
           python3 -I scripts/test-stdlib.py
+          python3 -I scripts/test-timezones.py
           python3 -I scripts/test-archives.py
       - name: Check reference tests and run optimized standard library clients
         run: |

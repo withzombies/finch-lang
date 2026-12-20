@@ -1,0 +1,45 @@
+// Compare UTC instants and local clock readings with Python's zoneinfo.
+// Use a separate process per zone so each program loads the rules only once.
+import datetime
+import process
+import strings
+
+func main() -> Result<Void, DateTimeError> {
+    let args = process.args()
+    precondition(args.count >= 3)
+    let zone = TimeZone.iana(args[1])?
+    for sample in args.dropFirst(2) {
+        if sample.contains("T") {
+            let civil = CivilDateTime.parseIso(sample)?
+            print(resolve(civil, inZone: zone)?)
+        } else {
+            guard let seconds = strings.parseInt(sample).ok() else {
+                return .err(.invalidFormat(sample))
+            }
+            let instant = Instant.fromEpochSeconds(seconds)
+            let local = instant.checkedInZone(zone)?
+            let offset = local.offset.totalSeconds
+            let name = zone.abbreviationAt(instant)
+            let daylight = zone.isDstAt(instant)
+            let wall = local.civil.formatIso()
+            let choices = resolve(local.civil, inZone: zone)?
+            print(f"{offset}|{name}|{daylight}|{wall}|{choices}")
+        }
+    }
+    return .ok(())
+}
+
+// Instants alone cannot reach a skipped local time. Exercise all four
+// policies directly on local input as well as on projected instants.
+func resolve(_ civil: CivilDateTime, inZone zone: TimeZone) -> Result<String, DateTimeError> {
+    let first = civil.inZone(zone, disambiguation: .earlier)?
+    let last = civil.inZone(zone, disambiguation: .later)?
+    let usual = civil.inZone(zone)?
+    let kind = match civil.inZone(zone, disambiguation: .reject) {
+        case .ok(_) => "unique"
+        case .err(.skippedLocalTime(_)) => "gap"
+        case .err(.ambiguousLocalTime(_)) => "fold"
+        case let .err(error) => { return .err(error) }
+    }
+    return .ok(f"{first.instant.epochSeconds}|{last.instant.epochSeconds}|{usual.instant.epochSeconds}|{kind}")
+}
