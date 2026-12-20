@@ -107,16 +107,32 @@ impl Arg {
 
 // Private helpers
 
+// Reserve the delimiters handled by parseArgs and handleLongToken.
+func validateOptionNames(_ long: String, short: String) -> Result<Void, CliError> {
+    if long.isEmpty {
+        return .err(.validation("a long option needs a name because '--' ends option parsing"))
+    }
+    if long.contains("=") {
+        return .err(.validation("option '--\(long)' contains '=' which separates a name from its value"))
+    }
+    if short.hasPrefix("-") || short.count > 1 {
+        return .err(.validation("the short name for '--\(long)' must be one character other than '-'"))
+    }
+    return .ok(())
+}
+
 impl Command {
     // Validate the completed specification once per parse. Flags and options
     // share spellings, while positional arguments use a separate name table.
     func validateSpecs() -> Result<Void, CliError> {
         var spellings: [String] = []
         for flag in self.flags {
+            validateOptionNames(flag.long, short: flag.short)?
             spellings = spellings.appending("--" + flag.long)
             if !flag.short.isEmpty { spellings = spellings.appending("-" + flag.short) }
         }
         for opt in self.options {
+            validateOptionNames(opt.long, short: opt.short)?
             if opt.kind == .intKind && opt.nonNegative && opt.defaultInt < 0 {
                 return .err(.validation("default for '--\(opt.long)' must be non-negative"))
             }

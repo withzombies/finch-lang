@@ -64,12 +64,39 @@ func main() -> Result<Void, cli.CliError> {
 }
 ```
 
-**Reject** duplicate flag or option spellings, including the built-in
-`-h` and `--help`. For example, assigning `-o` to both `--overwrite` and
-`--output` makes `-o` ambiguous. Both parse methods return
-`.err(.validation(message))` before consuming arguments. Positional names
-must also be unique, and a `nonNegative: true` option needs a non-negative
-default.
+### Choosing option names
+
+Declare the names without their command-line dashes. For example,
+`cli.Opt.string("output", short: "o")` accepts both `--output` and `-o`.
+Omit `short:` to offer only the long form.
+
+Both parse methods check the command before consuming arguments. They
+return `.err(.validation(message))` if the command breaks any of these rules.
+
+- Give each flag and option a nonempty long name without `=`. A bare `--`
+  ends option parsing, and the first `=` starts the value.
+- A short name is one grapheme cluster and cannot start with `-`.
+- Keep spellings unique across flags and options. The built-in `-h` and
+  `--help` are reserved. Positional names must be unique among positionals.
+- Use a non-negative default when `nonNegative: true`.
+
+**Reject** a name like `"output=file"`. Put the value in the argument list
+or supply it as the option's default.
+
+```finch
+import cli
+
+func main() -> Result<Void, cli.CliError> {
+    let export = cli.Command.new("export")
+    let invalid = export.option(cli.Opt.string("output=file"))
+    precondition(invalid.parseArgs([]).isErr)
+
+    let command = export.option(cli.Opt.string("output", short: "o"))
+    let args = command.parseArgs(["--output=report=1.txt"])?
+    precondition(args.string("output") == "report=1.txt")
+    return .ok(())
+}
+```
 
 ---
 

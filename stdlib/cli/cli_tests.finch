@@ -137,12 +137,36 @@ func rejectAmbiguousOrUnusableCommandSpecs() {
         cmd.arg(Arg.required("path")).arg(Arg.optional("path")),
         cmd.option(Opt.int("limit", default: -1, nonNegative: true))
     ]
-    for invalid in collisions {
-        match invalid.parseArgs([]) {
-            case let .err(.validation(message)) => #expect(!message.isEmpty)
-            case _ => #expect(false)
-        }
-    }
+    for invalid in collisions { expectInvalidSpec(invalid) }
     #expect(cmd.option(Opt.int("offset", default: -1)).parseArgs([]).ok()?.int("offset") == .some(-1))
     #expect(output.flag(Flag.bool("overwrite")).parseArgs(["-o", "report"]).isOk)
+}
+
+@Test
+func rejectUnreachableOptionNamesBeforeParsing() {
+    let cmd = Command.new("export")
+    for name in ["", "name=value", "=value", "name="] {
+        expectInvalidSpec(cmd.flag(Flag.bool(name)))
+        expectInvalidSpec(cmd.option(Opt.string(name)))
+    }
+    for alias in ["-", "-v", "vv", "-\u{301}"] {
+        expectInvalidSpec(cmd.flag(Flag.bool("verbose", short: alias)))
+        expectInvalidSpec(cmd.option(Opt.int("limit", short: alias)))
+    }
+    // Short names count graphemes. Long options split on the first '=' only.
+    let valid = cmd.flag(Flag.bool("verbose", short: "e\u{301}"))
+        .option(Opt.string("file-name"))
+    guard let args = valid.parseArgs(["-e\u{301}", "--file-name=bird=1"]).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(args.bool("verbose"))
+    #expect(args.string("file-name") == "bird=1")
+}
+
+func expectInvalidSpec(_ command: Command) {
+    match command.parseArgs([]) {
+        case let .err(.validation(message)) => #expect(!message.isEmpty)
+        case _ => #expect(false)
+    }
 }
