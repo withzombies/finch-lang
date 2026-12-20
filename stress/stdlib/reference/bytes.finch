@@ -17,7 +17,7 @@ func unsignedVarintsAtEverySevenBitBoundary() {
     }
 }
 
-// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_struct.py#L449
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_struct.py#L96
 @Test
 func paddingCountsTowardTheWireSizeButNotTheFieldCount() {
     let fields: [bytes.PackValue] = [.u8(9), .i16(-3), .bytes([255, 0, 5])]
@@ -27,7 +27,7 @@ func paddingCountsTowardTheWireSizeButNotTheFieldCount() {
     #expect(bytes.unpack("<B2xh3s", wire.dropFirst(1)).isErr)
 }
 
-// https://github.com/tokio-rs/bytes/blob/67edc2b999d669eb4f471aff576e213dbcb58871/tests/test_buf.rs#L151
+// https://github.com/tokio-rs/bytes/blob/67edc2b999d669eb4f471aff576e213dbcb58871/src/buf/buf_impl.rs#L1158
 @Test
 func failedReadsLeaveTheLastPartialFieldAvailable() {
     let reader = bytes.ByteReader.fromBytes([8, 9, 10, 0x81])

@@ -1,0 +1,149 @@
+# Standard library tests from other projects
+
+The 52 importable modules and the prelude each have three test groups
+inspired by three different projects. The 159 groups draw on 63 upstream
+repositories. The tables follow the [API index](../../../guide/src/api/index.md).
+Open a module to see its Finch assertions and the exact upstream test
+file, revision and line above each `@Test`. The projects in a row appear
+in test order.
+
+We chose active, unarchived projects with tests for the same operation.
+The Finch tests use original programs and inputs. Where the contracts
+differ, the assertion follows Finch. For example, the .NET tar tests
+exercise overwrite options. Finch requires a new destination, so
+[the corresponding test](archive.finch) checks that extraction leaves
+an existing directory unchanged.
+
+## Run the tests
+
+From the repository root, use the workspace test to check coverage, compile
+the standalone clients and run the in-module tests.
+
+```sh
+cargo test --locked -p finchc --test stdlib_native_exec
+```
+
+To try a single module, build a matching compiler and runtime first.
+Here are the commands for [math](math.finch)
+and [PostgreSQL](../../../stdlib/postgres/reference_tests.finch).
+
+```sh
+cargo build --release --locked -p finchc -p finch-rt
+target/release/finchc test stress/stdlib/reference/math.finch --release --no-cache \
+  --runtime-lib "$PWD/target/release/libfinch_rt.a"
+target/release/finchc test stdlib/postgres --release --no-cache \
+  --runtime-lib "$PWD/target/release/libfinch_rt.a"
+```
+
+Most cases import public APIs as a single-file client. MySQL, PostgreSQL,
+TLS and WebSocket tests live beside their protocol helpers under `stdlib/`.
+WebSocket tests use a local loopback listener.
+The reference tests do not need credentials, an external service or a
+download of the upstream suites. The [differential tests](../../README.md#standard-library-reference-checks)
+also compare generated inputs against independent implementations.
+
+## Adding a module
+
+1. Add `<module>.finch` here. If a test needs a private protocol helper,
+   use `stdlib/<module>/reference_tests.finch` and register it in
+   [the source manifest](../../../crates/finch-sema/src/module_loader/standard_sources.rs).
+2. Choose three maintained projects that exercise related behavior.
+   Give each case its own `@Test` function. Put its GitHub permalink
+   in a `//` comment directly above the test, with the full commit ID
+   and `#L` line number. Explain any difference in the expected result.
+3. Add a row below and run the workspace test. The coverage check uses the
+   compiler's import registry. It also checks the native `json` module
+   and adds the prelude explicitly.
+
+## Language basics
+
+| Finch tests | Upstream projects | What the tests cover |
+| --- | --- | --- |
+| [`prelude`](prelude.finch) | Rust, Swift, .NET | Optional short-circuiting, result transforms, narrowing |
+| [`strings`](strings.finch) | Go, CPython, Rust | Cuts at the ends, exact matching, incomplete UTF-8 |
+| [`fmt`](fmt.finch) | CPython, Rust, Go | Unicode fill, odd center padding, truncation |
+| [`regex`](regex.finch) | Rust regex, CPython, Go | UTF-8 offsets, absent captures, limited splits |
+| [`collections`](collections.finch) | CPython, Go, Swift Algorithms | Search boundaries, chunk snapshots, stable grouping |
+| [`iter`](iter.finch) | CPython, Rust, Swift Algorithms | Combination order, zip consumption, lazy chaining |
+| [`ranges`](ranges.finch) | Swift Algorithms, range-v3, Rust | Whole windows, partial chunks, stepping a live iterator |
+
+## Numbers and time
+
+| Finch tests | Upstream projects | What the tests cover |
+| --- | --- | --- |
+| [`math`](math.finch) | CPython, Go, .NET | Absolute tolerance, unordered NaNs, signed zeros |
+| [`bignum`](bignum.finch) | Go, num-bigint, CPython | Remainder signs, exact multiples, equivalent decimal keys |
+| [`bits`](bits.finch) | Go, CPython, .NET | Runs of bits, powers of two, complementary masks |
+| [`random`](random.finch) | Go, CPython, rand | Shuffle state, sampling by position, uneven populations |
+| [`uuid`](uuid.finch) | Swift Foundation, uuid-rs, CPython | Case normalization, version bits, network byte order |
+| [`time`](time.finch) | Go, Rust, .NET | Integer precision, clamping, carrying units |
+| [`datetime`](datetime.finch) | CPython, Chrono, Go | ISO week years, leap centuries, times before the epoch |
+
+## Concurrency and observability
+
+| Finch tests | Upstream projects | What the tests cover |
+| --- | --- | --- |
+| [`tasks`](tasks.finch) | CPython, Tokio, Kotlin coroutines | Nested failures, task context, retry limits |
+| [`sync`](sync.finch) | Go, CPython, Tokio | Snapshot isolation, full queues, reentrant one-time calls |
+| [`streams`](streams.finch) | Tokio, Kotlin coroutines, RxJava | Empty inputs, unequal zip lengths, early termination |
+| [`log`](log.finch) | Go, CPython, zap | Sibling attributes, log levels, independent sinks |
+| [`trace`](trace.finch) | OpenTelemetry Go, OpenTelemetry Python, tracing | Flags and IDs, event snapshots, restoring parent spans |
+
+## Files and processes
+
+| Finch tests | Upstream projects | What the tests cover |
+| --- | --- | --- |
+| [`path`](path.finch) | Go, CPython, Rust | Root boundaries, relative paths, file extensions |
+| [`fs`](fs.finch) | Go, CPython, .NET | Replacement, recursive copies, file and directory conflicts |
+| [`tempfile`](tempfile.finch) | Go, CPython, tempfile | Unique names, repeated cleanup, persistence |
+| [`watch`](watch.finch) | fsnotify, notify, watchdog | Closed subscriptions, rename flags, pending events |
+| [`process`](process.finch) | Go, CPython, Rust | Binary stdin, stderr and exit status, embedded NULs |
+| [`shlex`](shlex.finch) | CPython, Ruby, mvdan/sh | Empty words, quote error offsets, literal arguments |
+| [`cli`](cli.finch) | Go, CPython, clap | End of options, negative values, explicit empty arguments |
+| [`term`](term.finch) | Ratatui, Rich, Node.js | Span widths, wide characters, stripping color codes |
+
+## Network and web
+
+| Finch tests | Upstream projects | What the tests cover |
+| --- | --- | --- |
+| [`io`](io.finch) | Go, CPython, Tokio | Exact limits, draining a closed writer, split line endings |
+| [`ip`](ip.finch) | CPython, Go, Rust | Mapped IPv6, partial-byte prefixes, zero compression |
+| [`dns`](dns.finch) | miekg/dns, dnspython, Hickory DNS | Compressed names, record boundaries, absolute names |
+| [`uri`](uri.finch) | CPython, Go, rust-url | Blank query fields, encoded slashes, query inheritance |
+| [`tls`](../../../stdlib/tls/reference_tests.finch) | CPython, rustls, Go | Protocol preference, split records, final data before shutdown |
+| [`http`](http.finch) | Go, HTTPX, OkHttp | Header replacement, separate cookies, empty field values |
+| [`websocket`](../../../stdlib/websocket/reference_tests.finch) | websockets, ws, OkHttp | Split UTF-8, frame size budgets, interleaved control frames |
+
+## Data formats and memory
+
+| Finch tests | Upstream projects | What the tests cover |
+| --- | --- | --- |
+| [`json`](json.finch) | CPython, serde_json, Go | ASCII digits, incomplete numbers, null arrays and elements |
+| [`codec`](codec.finch) | Serde, Go, Swift Foundation | Missing fields, explicit empty values, nested array order |
+| [`toml`](toml.finch) | CPython, go-toml, toml-rs | Numeric syntax, multiline quotes, literal dotted keys |
+| [`encoding`](encoding.finch) | Go, CPython, rust-base64 | Invalid Base64 digits, empty CSV cells, padding |
+| [`asn1`](asn1.finch) | Go, pyasn1, RustCrypto DER | DER booleans, length boundaries, integer signs |
+| [`bytes`](bytes.finch) | Go, CPython, Rust bytes | Varint boundaries, padding, short reads |
+| [`endian`](endian.finch) | Go, CPython, .NET | In-place writes, unaligned floats, single-bit byte swaps |
+| [`mem`](mem.finch) | CPython, Rust, .NET | Bounded history, wrapped deques, buffer reuse |
+| [`hash`](hash.finch) | CPython, Go, .NET | Chunked SHA-256, empty CRC updates, xxHash stripe boundaries |
+| [`crypto`](crypto.finch) | Go, cryptography, Node.js | Public key import, empty associated data, binary metadata |
+
+## Archives and compression
+
+| Finch tests | Upstream projects | What the tests cover |
+| --- | --- | --- |
+| [`archive`](archive.finch) | CPython, tar-rs, .NET | Tree extraction, duplicate entries, existing destinations |
+| [`tar`](tar.finch) | Go, tar-rs, CPython | USTAR field limits, skipped padding, empty archives |
+| [`zip`](zip.finch) | Go, zip2, CPython | Compressed directories, distinct UTF-8 names, per-file compression |
+| [`compress`](compress.finch) | CPython, Go, flate2 | Empty gzip members, trailer validation, resumed reads |
+
+## Databases
+
+| Finch tests | Upstream projects | What the tests cover |
+| --- | --- | --- |
+| [`sql`](sql.finch) | Go, CPython, rusqlite | Nullable blobs, repeated labels, wide rows |
+| [`sqlite`](sqlite.finch) | CPython, SQLx, better-sqlite3 | Rollback snapshots, empty blobs, partial rollback |
+| [`postgres`](../../../stdlib/postgres/reference_tests.finch) | pgx, node-postgres, Psycopg | Bind lengths, empty result metadata, both `bytea` formats |
+| [`mysql`](../../../stdlib/mysql/reference_tests.finch) | go-sql-driver/mysql, mysql2, PyMySQL | Length prefixes, generated IDs, buffered rows |
+| [`redis`](redis.finch) | go-redis, redis-rs, redis-py | Consecutive bulk strings, partial nested replies, expiration |

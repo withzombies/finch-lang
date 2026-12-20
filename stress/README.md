@@ -26,6 +26,11 @@ run and leak scan has 30 seconds. Each heavy run has 120 seconds.
 
 ## Standard library reference checks
 
+Start with the [module test index](stdlib/reference/README.md) to find
+the cases and three upstream projects behind each module. Run
+`cargo test --locked -p finchc --test stdlib_native_exec` to verify
+coverage and run the cases as native programs.
+
 The [Finch program](stdlib/check.finch) and [Python runner](../scripts/test-stdlib.py)
 calculate the same results independently. Every native CI runner compiles
 the program twice and checks both executables against the same inputs.

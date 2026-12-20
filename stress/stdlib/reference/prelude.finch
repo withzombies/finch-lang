@@ -38,9 +38,11 @@ func resultTransformsOnlyTheActivePayload() {
     #expect(visited == "fs")
 }
 
-// https://github.com/dotnet/runtime/blob/4a7150fa426e7839b4441e1890ad4bd9ec826718/src/libraries/System.Runtime/tests/System.Runtime.Tests/System/ByteTests.cs#L29
+// https://github.com/dotnet/runtime/blob/4a7150fa426e7839b4441e1890ad4bd9ec826718/src/libraries/System.Runtime/tests/System.Runtime.Extensions.Tests/System/Convert.ToByte.cs#L63
 @Test
 func narrowingPreservesEveryByteAndRejectsItsNeighbors() {
+    #expect(UInt8(exactly: Int.min).isNone)
+    #expect(UInt8(exactly: Int.max).isNone)
     #expect(UInt8(exactly: -1).isNone)
     #expect(UInt8(exactly: 256).isNone)
     for n in 0...255 {

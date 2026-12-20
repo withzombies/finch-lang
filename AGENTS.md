@@ -232,6 +232,10 @@ For library changes run `python3 -I scripts/test-stdlib.py` with a rebuilt
 release compiler and runtime. Compare against an independent implementation
 where the contracts agree. Use [the reference suites](stress/README.md#standard-library-reference-checks)
 for examples and keep Finch-specific behavior in the module tests.
+For each new module, adapt cases from three maintained projects and
+add the sources to the [module test index](stress/stdlib/reference/README.md).
+Run `cargo test --locked -p finchc --test stdlib_native_exec` to check
+the permalink format and execute the suites.
 For archive changes also run `python3 -I scripts/test-archives.py` to
 exchange ZIP and tar files with independent readers and writers.
 

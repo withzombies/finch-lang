@@ -83,6 +83,12 @@ Keep helpers private and put test-only imports behind `@Test import`.
 The source registry test checks that every file belongs to one module. The
 native suite checks that every declared test runs.
 
+Each import and the prelude also have
+[tests drawn from three maintained projects](../stress/stdlib/reference/README.md).
+Put public client tests there. Keep tests that use private
+protocol peers in the module itself. Include a permalink to the upstream
+case and make the expected Finch behavior explicit.
+
 ```sh
 cargo test -p finch-sema --test stdlib_typecheck
 cargo test -p finchc --test stdlib_native_exec

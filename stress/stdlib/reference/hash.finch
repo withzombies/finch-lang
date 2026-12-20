@@ -17,7 +17,7 @@ func chunkedSha256HasTheSameDigestAcrossBlockBoundaries() {
 }
 
 // Check each possible split against Python zlib.crc32.
-// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/hash/crc32/crc32_test.go#L77
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/hash/crc32/crc32_test.go#L321
 @Test
 func crcSurvivesAZeroLengthUpdateAtEveryOffset() {
     let data = "v".repeating(65).utf8.toArray()

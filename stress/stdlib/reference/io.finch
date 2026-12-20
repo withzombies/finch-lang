@@ -1,6 +1,6 @@
 @Test import io
 
-// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/io/io_test.go#L53
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/io/io_test.go#L215
 // Finch probes once past the limit to distinguish a complete file from a prefix.
 @Test
 func limitedCopyWithholdsTheProbeByte() {
@@ -15,6 +15,13 @@ func limitedCopyWithholdsTheProbeByte() {
     #expect(peer.read(1) == .ok([]))
     #expect(prefix.read(1) == .err(.limitExceeded))
     #expect(source.readExact(2) == .ok([5, 6]))
+    let (last, exact) = io.MemoryDuplexTransport.pair()
+    #expect(last.writeAll([0, 1, 2, 3]).isOk)
+    last.close()
+    let whole = io.limitReader(exact, maxBytes: 4)
+    #expect(whole.read(8) == .ok([0, 1, 2, 3]))
+    #expect(whole.read(1) == .ok([]))
+    #expect(whole.read(1) == .ok([]))
 }
 
 // https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_io/test_memoryio.py#L166
