@@ -165,7 +165,7 @@ func fsCopyTreeRefusesLinksAndCleansStaging() {
         let alias = path.join(base, "alias")
         precondition(files.createDirAll(path.join(src, "a")).isOk)
         precondition(files.writeString(path.join(src, "a/exe"), "x").isOk)
-        precondition(files.setPermissions(path.join(src, "a/exe"), mode: 511).isOk)
+        precondition(files.setPermissions(path.join(src, "a/exe"), mode: 0o777).isOk)
         precondition(files.symlink(target: src, link: alias).isOk)
         precondition(files.symlink(target: "missing", link: path.join(src, "z-link")).isOk)
         precondition(copyTree(from: alias, to: dst).isErr)
@@ -177,7 +177,7 @@ func fsCopyTreeRefusesLinksAndCleansStaging() {
             precondition(false)
             return
         }
-        precondition((mode.permissions & 511) == 448)
+        precondition((mode.permissions & 0o777) == 0o700)
         let dangling = path.join(base, "dangling")
         precondition(files.symlink(target: "absent", link: dangling).isOk)
         precondition(move(from: dst, to: dangling).isErr)

@@ -251,7 +251,7 @@ impl Metadata {
 
     /// Returns `true` when the path exists and has no POSIX write bits (`0o222`) set.
     pub func isReadonly() -> Bool {
-        self.exists && (self.permissions & 146) == 0
+        self.exists && (self.permissions & 0o222) == 0
     }
 }
 

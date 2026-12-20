@@ -33,12 +33,12 @@ func fsMemWithFilesAndPermissions() {
         case let .ok(mfs) => {
             #expect(mfs.readString("/etc/app.conf").unwrapOr("") == "port=8080")
             #expect(mfs.isDir("/var/log"))
-            #expect(mfs.setPermissions("/etc/app.conf", mode: 292).isOk) // 0o444
+            #expect(mfs.setPermissions("/etc/app.conf", mode: 0o444).isOk)
             match mfs.metadata("/etc/app.conf") {
                 case let .ok(m) => #expect(m.isReadonly())
                 case .err(_) => #expect(false)
             }
-            #expect(mfs.setPermissions("/etc/app.conf", mode: 420).isOk) // 0o644
+            #expect(mfs.setPermissions("/etc/app.conf", mode: 0o644).isOk)
             match mfs.metadata("/etc/app.conf") {
                 case let .ok(m) => #expect(!m.isReadonly())
                 case .err(_) => #expect(false)
@@ -93,17 +93,15 @@ func fsOsSetPermissionsAndReadonlyFlag() {
     withOsTestDir("finch-fs-perm-") { osfs, dir in
         let f = path.join(dir, "secret.txt")
         #expect(osfs.writeString(f, "data").isOk)
-        // 0o444 == 292 (readonly)
-        #expect(osfs.setPermissions(f, mode: 292).isOk)
+        #expect(osfs.setPermissions(f, mode: 0o444).isOk)
         match osfs.metadata(f) {
             case let .ok(m) => {
                 #expect(m.isReadonly())
-                #expect((m.permissions & 511) == 292)
+                #expect((m.permissions & 0o777) == 0o444)
             }
             case .err(_) => #expect(false)
         }
-        // Restore 0o644 == 420 so cleanup succeeds cleanly
-        #expect(osfs.setPermissions(f, mode: 420).isOk)
+        #expect(osfs.setPermissions(f, mode: 0o644).isOk)
         match osfs.metadata(f) {
             case let .ok(m) => #expect(!m.isReadonly())
             case .err(_) => #expect(false)
