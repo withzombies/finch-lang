@@ -1,12 +1,10 @@
-/// Concurrent loopback HTTP/1.1 + strict `json` telemetry microservice showcase.
-///
-/// - One immutable HTTP router for JSON ingestion, aggregate stats and tag queries.
-/// - A bounded server on an ephemeral loopback port. The stop token ends
-///   admission once the clients return and drains active exchanges.
-/// - Strict `json.decode` / `json.encode` on synthesized `: Encode, Decode, Debug, Equatable`
-///   structs, including `[T]`, `[String: V]`, and `Float64` snapshot payloads.
-/// - 32-shard lock-striped `sync.ConcurrentMap` indexed state plus in-memory SQLite
-///   verification using `sql.execBatch`, `sql.queryAllDecoded`, and `sql.queryOneDecoded`.
+// Run `finchc run examples/http_json_microservice.finch` from the repository root.
+// The server picks a free loopback port. Its own clients send 15 telemetry
+// events and 3 queries. Check the summary for 12 accepted and 3 rejected events.
+// After the clients finish, the server drains active requests and exits.
+//
+// Follow telemetryRoutes for strict JSON decoding and the concurrent indexes.
+// verifyRichCodecsAndSql checks the same events in an in-memory SQLite database.
 
 import fmt
 import http
@@ -81,11 +79,6 @@ struct ClientReport {
     let prod: QueryResponse
 }
 
-struct HttpResponse {
-    let statusCode: Int
-    let body: String
-}
-
 class TelemetryStore {
     let events: sync.ConcurrentMap<Int, TelemetryEvent>
     let tagIndex: sync.ConcurrentMap<String, Set<Int>>
@@ -123,12 +116,15 @@ func jsonErrorCode(_ err: JsonError) -> String {
     }
 }
 
-func sendHttpRequest(
+// The caller supplies the expected reply type. Even a deliberate rejection
+// has a JSON body that we want to check before counting the client as done.
+func sendHttpRequest<T: Decode>(
     port: Int,
     method: String,
     target: String,
-    jsonBody: String
-) -> Result<HttpResponse, IOError> {
+    jsonBody: String = "",
+    expectedStatus: Int = 200
+) -> Result<T, IOError> {
     let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
     let url = "http://127.0.0.1:\(port)\(target)"
     let request = if method == "POST" {
@@ -139,8 +135,11 @@ func sendHttpRequest(
         Request.get(url)
     }
     let response = client.send(request).mapError { e in IOError.other(e.description()) }?
-    let body = response.text().mapError { e in IOError.other(e.description()) }?
-    return .ok(HttpResponse(statusCode: response.status, body: body))
+    guard response.status == expectedStatus else {
+        return .err(.other("\(method) \(target) returned \(response.status), expected \(expectedStatus)"))
+    }
+    let decoded: Result<T, JsonError> = response.decodeJson()
+    return decoded.mapError { e in IOError.other("\(method) \(target) returned \(jsonErrorCode(e))") }
 }
 
 func errorReply(_ code: String, detail: String, status: Int = 400) -> JsonReply {
@@ -309,14 +308,12 @@ func buildEventForClient(_ cid: Int) -> TelemetryEvent {
 }
 
 func assertBadIngest(port: Int, body: String, expectedError: String) -> Result<Void, IOError> {
-    let badResp = sendHttpRequest(port: port, method: "POST", target: "/ingest", jsonBody: body)?
-    assert(badResp.statusCode == 400)
-    let errRes: Result<ErrorResponse, JsonError> = json.decode(badResp.body)
-    guard let er = errRes.ok() else {
-        assert(false)
-        return .ok(())
+    let reply: ErrorResponse = sendHttpRequest(
+        port: port, method: "POST", target: "/ingest", jsonBody: body, expectedStatus: 400
+    )?
+    guard reply.error == expectedError else {
+        return .err(.other("expected \(expectedError), received \(reply.error)"))
     }
-    assert(er.error == expectedError)
     return .ok(())
 }
 
@@ -325,16 +322,10 @@ func runHttpClient(port: Int, cid: Int) -> Result<Void, IOError> {
         tasks.yieldNow()
     }
     let event = buildEventForClient(cid)
-    let encoded = json.encode(event).ok() ?? "{}"
+    let encoded = json.encode(event).mapError { e in IOError.other(jsonErrorCode(e)) }?
     // A deliberately multiline JSON request exercises byte-counted framing.
     let body = if cid == 0 { "{\n" + encoded.dropFirst(1) + "\n" } else { encoded }
-    let resp = sendHttpRequest(port: port, method: "POST", target: "/ingest", jsonBody: body)?
-    assert(resp.statusCode == 200)
-    let ackRes: Result<IngestAck, JsonError> = json.decode(resp.body)
-    guard let ack = ackRes.ok() else {
-        assert(false)
-        return .ok(())
-    }
+    let ack: IngestAck = sendHttpRequest(port: port, method: "POST", target: "/ingest", jsonBody: body)?
     assert(ack.status == "accepted" && ack.id == 100 + cid && ack.tagCount == 2)
 
     // Clients 0, 1, 2 also send strict-JSON error probes concurrently to verify 400 rejection.
@@ -361,39 +352,22 @@ func runHttpClient(port: Int, cid: Int) -> Result<Void, IOError> {
 }
 
 func runAllClients(port: Int) -> Result<ClientReport, IOError> {
-    let clientErrors = Atomic(0)
+    // Let all writers finish before reading the indexes. Keep a concrete error
+    // so a failed request reaches the shell even with assertions disabled.
+    let firstError = Mutex<IOError?>(nil)
     withScope { clientScope in
         for cid in 0..<12 {
             clientScope.spawn {
-                match runHttpClient(port: port, cid: cid) {
-                    case .ok(_) => {}
-                    case .err(_) => { _ = clientErrors.add(1) }
-                }
+                guard let error = runHttpClient(port: port, cid: cid).err() else { return }
+                _ = firstError.update { prior in .some(prior ?? error) }
             }
         }
     }
-    assert(clientErrors.read() == 0)
+    if let error = firstError.read() { return .err(error) }
 
-    let statsHttp = sendHttpRequest(port: port, method: "GET", target: "/stats", jsonBody: "")?
-    assert(statsHttp.statusCode == 200)
-    let statsRes: Result<StatsResponse, JsonError> = json.decode(statsHttp.body)
-    guard let stats = statsRes.ok() else {
-        return .err(.other("failed to decode StatsResponse"))
-    }
-
-    let criticalHttp = sendHttpRequest(port: port, method: "GET", target: "/query?tag=critical", jsonBody: "")?
-    assert(criticalHttp.statusCode == 200)
-    let criticalRes: Result<QueryResponse, JsonError> = json.decode(criticalHttp.body)
-    guard let critical = criticalRes.ok() else {
-        return .err(.other("failed to decode critical QueryResponse"))
-    }
-
-    let prodHttp = sendHttpRequest(port: port, method: "GET", target: "/query?tag=prod", jsonBody: "")?
-    assert(prodHttp.statusCode == 200)
-    let prodRes: Result<QueryResponse, JsonError> = json.decode(prodHttp.body)
-    guard let prod = prodRes.ok() else {
-        return .err(.other("failed to decode prod QueryResponse"))
-    }
+    let stats: StatsResponse = sendHttpRequest(port: port, method: "GET", target: "/stats")?
+    let critical: QueryResponse = sendHttpRequest(port: port, method: "GET", target: "/query?tag=critical")?
+    let prod: QueryResponse = sendHttpRequest(port: port, method: "GET", target: "/query?tag=prod")?
 
     return .ok(ClientReport(stats: stats, critical: critical, prod: prod))
 }
@@ -466,7 +440,7 @@ func runMicroserviceShowcase() -> Result<Void, IOError> {
     let server = Server.bind("127.0.0.1:0", maxInFlight: 4)
         .mapError { e in IOError.other(e.description()) }?
     let stop = tasks.Cancellation()
-    let res: Result<Void, IOError> = scoped {
+    return scoped {
         let port = server.localPort()
         assert(port > 0)
         par let serving = server.serve(router, until: stop)
@@ -499,31 +473,8 @@ func runMicroserviceShowcase() -> Result<Void, IOError> {
     } onExit: {
         server.close()
     }
-    return res
 }
 
-func main() {
-    match runMicroserviceShowcase() {
-        case .ok(_) => {}
-        case .err(.closed) => {
-            print("http_error=closed")
-            assert(false)
-        }
-        case .err(.unsupported) => {
-            print("http_error=unsupported")
-            assert(false)
-        }
-        case .err(.limitExceeded) => {
-            print("http_error=limitExceeded")
-            assert(false)
-        }
-        case .err(.notFound) => {
-            print("http_error=notFound")
-            assert(false)
-        }
-        case let .err(.other(msg)) => {
-            print("http_error=other:\(msg)")
-            assert(false)
-        }
-    }
+func main() -> Result<Void, String> {
+    runMicroserviceShowcase().mapError { error in "http_error=\(io.errorMessage(error))" }
 }

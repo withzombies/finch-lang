@@ -1,15 +1,14 @@
-/// Multi-client `kqueue` TCP key-value and tag store server showcase.
-///
-/// Architecture:
-/// - `io.Listener.bind("127.0.0.1:0")` accepted via `listener.connections()` and wrapped
-///   in `scoped { ... } onExit: { listener.close() }`.
-/// - `Service<KvStore>` actor (`scope.serve`) owning `[String: String]` values,
-///   `[String: Set<String>]` tag sets, and `[String]` audit log, paired with a lock-striped
-///   `sync.ConcurrentMap<String, String>` read cache and `sync.ConcurrentSet<String>` key tracker.
-/// - Dedicated per-connection green threads spawned by the acceptor for 16 concurrent
-///   clients (15 multi-command sessions + 1 full-duplex `par let` pipelined session sharing
-///   one `Socket` across concurrent reader/writer tasks) plus 1 final verifier session.
-/// - Line-framed TCP protocol: `SET k v`, `GET k`, `TAG k t`, `TAGS k`, `DEL k`, `STATS`, `QUIT`.
+// Run `finchc run examples/kv_network_server.finch` from the repository root.
+// The TCP server picks a free loopback port and starts its own clients.
+// Look for 17 connections and 133 commands before it closes the listener and exits.
+//
+// A Service<KvStore> owns the values, tags and audit log. Each connection
+// has its own green thread. Fifteen clients send one command at a time.
+// The sixteenth uses par let to read and write the same socket concurrently.
+// A final client verifies the store after all sixteen have finished.
+//
+// Each line carries one command. Try following SET k v, GET k, TAG k t,
+// TAGS k, DEL k, STATS or QUIT from the client to the store.
 
 import io
 import sync
@@ -357,7 +356,10 @@ func runClients(port: Int) -> Result<ClientSummary, IOError> {
         }
     }
 
-    assert(clientErrors.read() == 0)
+    let failed = clientErrors.read()
+    if failed > 0 {
+        return .err(.other("\(failed) loopback clients failed"))
+    }
     let report = runVerifierClient(port: port)?
     return .ok(ClientSummary(
         concurrentClients: workerDone.read(),
@@ -381,8 +383,9 @@ func runServerAndClients(
     )?
     par let summary = runClients(port: port)?
 
-    assert(serverHandled == 17)
-    assert(connErrors.read() == 0)
+    guard serverHandled == 17 && connErrors.read() == 0 else {
+        return .err(.other("handled \(serverHandled) of 17 connections with \(connErrors.read()) errors"))
+    }
     assert(summary.concurrentClients == 16)
     assert(actor.commandCounter.read() == 133)
     assert(actor.readCache.count() == 17)
@@ -400,7 +403,7 @@ func runServerAndClients(
 
 func runKvServerShowcase() -> Result<Void, IOError> {
     let listener = io.Listener.bind("127.0.0.1:0")?
-    let res: Result<Void, IOError> = scoped {
+    return scoped {
         let port = listener.localPort()
         assert(port > 0)
 
@@ -416,31 +419,8 @@ func runKvServerShowcase() -> Result<Void, IOError> {
     } onExit: {
         listener.close()
     }
-    return res
 }
 
-func main() {
-    match runKvServerShowcase() {
-        case .ok(_) => {}
-        case .err(.closed) => {
-            print("kv_error=closed")
-            assert(false)
-        }
-        case .err(.unsupported) => {
-            print("kv_error=unsupported")
-            assert(false)
-        }
-        case .err(.limitExceeded) => {
-            print("kv_error=limitExceeded")
-            assert(false)
-        }
-        case .err(.notFound) => {
-            print("kv_error=notFound")
-            assert(false)
-        }
-        case let .err(.other(msg)) => {
-            print("kv_error=other:\(msg)")
-            assert(false)
-        }
-    }
+func main() -> Result<Void, String> {
+    runKvServerShowcase().mapError { error in "kv_error=\(io.errorMessage(error))" }
 }
