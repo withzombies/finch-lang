@@ -1,0 +1,336 @@
+// Follow one job from fetchStage through prepareStage to writeStage.
+// Text passes through all three. Binary files stream directly to storage
+// in fetchStage, then carry a completed manifest entry through the rest.
+import bytes
+import compress
+import datetime
+import fmt
+import fs
+import hash
+import http
+import io
+import log
+import streams
+import trace
+import uri
+
+enum ResourceKind: Equatable {
+    case html
+    case css
+    case tocJs
+    case binary
+}
+
+// Keep text until its links have been rewritten. A binary download
+// leaves this callback as a receipt and never enters the text stages.
+struct Download {
+    let response: http.Response
+    let saved: SavedBytes?
+}
+
+func receiveDownload(
+    _ head: http.ResponseHead, _ body: http.BodyReader,
+    job: PlannedFetch, output: fs.Root, gzip: Bool
+) -> Result<Download, String> {
+    let empty = http.Response(status: head.status, version: head.version, headers: head.headers, body: [])
+    if !empty.isSuccess() || job.localPath.isEmpty {
+        return .ok(Download(response: empty, saved: nil))
+    }
+    let contentType = head.headers.contentType() ?? "application/octet-stream"
+    let input = io.limitReader(body, maxBytes: 50_000_000)
+    if classifyKind(job.item, contentType: contentType) == .binary {
+        let saved = saveBinary(input, output: output, name: job.localPath, gzip: gzip)?
+        return .ok(Download(response: empty, saved: .some(saved)))
+    }
+    let text = bytes.ByteWriter.empty()
+    _ = io.pumpBytes(from: input, to: text).mapError { e in "cannot read '\(job.localPath)': \(io.errorMessage(e))" }?
+    return .ok(Download(response: empty.copy(body: text.toBytes()), saved: nil))
+}
+
+/// Stage 1 -> Stage 2 payload for a valid 2xx text response.
+struct FetchedPage {
+    let item: FrontierItem
+    let base: uri.Uri
+    let response: http.Response
+    let proto: String
+    let contentType: String
+    let bodyText: String
+    let kind: ResourceKind
+    let localPath: String
+    let urlToLocal: [String: String]
+    let netMs: Int
+    let startMs: Int
+    let archivedAt: String
+    let spanContext: trace.SpanContext
+}
+
+/// Stage 2 -> Stage 3 payload after link rewriting, hashing, and optional gzip compression.
+struct PreparedPage {
+    let bytes: [UInt8]
+    let gzBytes: [UInt8]?
+    let sha256: String
+    let cpuMs: Int
+    let fetched: FetchedPage
+}
+
+/// Completed binary downloads and failed requests bypass the text stages.
+enum StageItem<T> {
+    case ready(T)
+    case finished(ArchivedEntry)
+}
+
+func formatHttpVersion(_ version: http.HttpVersion) -> String {
+    match version {
+        case .http1_1 => "HTTP/1.1"
+        case .http2 => "HTTP/2"
+        case .http3 => "HTTP/3"
+        case .auto => "HTTP/auto"
+    }
+}
+
+func isHtmlContentType(_ contentType: String) -> Bool {
+    let lower = contentType.lowercased()
+    return lower.contains("text/html") || lower.contains("application/xhtml+xml")
+}
+
+func classifyKind(_ item: FrontierItem, contentType: String) -> ResourceKind {
+    let pathLower = stripQueryAndFragment(item.url).lowercased()
+    let isHtml = if item.isAsset {
+        false
+    } else if isHtmlContentType(contentType) {
+        true
+    } else {
+        contentType == "application/octet-stream" && !pathLower.hasSuffix(".css") && !pathLower.hasSuffix(".js") && !pathLower.hasSuffix(".png") && !pathLower.hasSuffix(".svg") && !pathLower.hasSuffix(".ico")
+    }
+    if isHtml { return .html }
+    if contentType.lowercased().contains("text/css") || pathLower.hasSuffix(".css") { return .css }
+    if pathLower.contains("toc") && pathLower.hasSuffix(".js") { return .tocJs }
+    return .binary
+}
+
+func isHtmlEntry(_ entry: ArchivedEntry) -> Bool {
+    isHtmlContentType(entry.contentType) || (entry.contentType == "application/octet-stream" && entry.localPath.hasSuffix(".html"))
+}
+
+func shortSpanLabel(_ urlStr: String) -> String {
+    guard let u = uri.parse(urlStr).ok() else { return urlStr }
+    return if u.path.isEmpty { "/" } else { u.path }
+}
+
+func compressPayload(_ bytes: [UInt8], localPath: String, enabled: Bool) -> Result<[UInt8]?, String> {
+    if !enabled { return .ok(nil) }
+    let gz = compress.gzip(bytes).mapError { e in "gzip failed for '\(localPath)': \(e)" }?
+    return .ok(.some(gz))
+}
+
+impl<T: http.StreamingTransport & Send, S: log.LogSink, E: trace.SpanExporter> CrawlContext<T, S, E> {
+    func finishSpan(
+        item: FrontierItem,
+        context: trace.SpanContext,
+        startMs: Int,
+        extraAttrs: [trace.TraceAttr],
+        status: trace.SpanStatus
+    ) {
+        if !context.sampled { return }
+        let durMs = elapsedSince(startMs)
+        let attrs = [
+            trace.TraceAttr.str("http.url", item.url),
+            trace.TraceAttr.int("crawl.depth", item.depth),
+            trace.TraceAttr.str("traceparent", context.toTraceparent()),
+            trace.TraceAttr.int("start_ms", startMs),
+            trace.TraceAttr.int("duration_ms", durMs),
+        ].appending(contentsOf: extraAttrs)
+        self.tracer.exporter.exportSpan(trace.CompletedSpan(
+            name: "get \(shortSpanLabel(item.url))",
+            context: context,
+            parentSpanId: self.tracer.currentContext()?.spanId,
+            kind: .client,
+            startMicros: startMs * 1000,
+            durationMicros: durMs * 1000,
+            status: status,
+            attrs: attrs,
+            events: []
+        ))
+    }
+
+    func logEntry(_ level: log.Level, label: String, entry: ArchivedEntry) {
+        self.logger.log(level, "saved \(label)", attrs: [
+            log.Attr.int("status", entry.status),
+            log.Attr.str("proto", entry.httpVersion),
+            log.Attr.str("bytes", fmt.bytes(entry.bytes)),
+            log.Attr.str("net", "\(entry.netMs)ms"),
+            log.Attr.str("cpu", "\(entry.cpuMs)ms"),
+            log.Attr.str("disk", "\(entry.diskMs)ms"),
+        ])
+    }
+
+    func fetchOnce(_ job: PlannedFetch, feeder: streams.Feeder<PlannedFetch>) -> Result<StageItem<FetchedPage>, String> {
+        let item = job.item
+        let startMs = nowEpochMillis()
+        // All requests in this crawl share the root trace ID. Each gets
+        // its own span ID so we can time overlapping downloads separately.
+        // The traceparent header lets a server continue the same trace.
+        let parent = self.tracer.currentContext()
+        let spanCtx = trace.SpanContext(
+            traceId: parent?.traceId ?? self.tracer.nextTraceId(),
+            spanId: self.tracer.nextSpanId(),
+            sampled: parent?.sampled ?? true
+        )
+        let req = http.Request.get(item.url)
+            .withHeader("traceparent", spanCtx.toTraceparent())
+            .withTimeoutMs(10000)
+        let result: Result<Download, http.BodyError<String>> = self.client.withResponseBody(req) { head, body in
+            receiveDownload(head, body, job: job, output: self.output, gzip: self.config.gzip)
+        }
+        let netMs = elapsedSince(startMs)
+        let archivedAt = datetime.Instant.now().toRfc3339()
+
+        // If the body reader or writer fails, propagate the error up the
+        // pipeline. A request failure still gives us something to report.
+        // Record a failed entry and keep crawling the other URLs.
+        match result {
+            case let .err(.consumer(message)) => {
+                self.finishSpan(item: item, context: spanCtx, startMs: startMs, extraAttrs: [], status: .error(message))
+                return .err(message)
+            }
+            case let .err(.request(err)) => {
+                let msg = "\(err)"
+                self.logger.error("fetch failed \(shortSpanLabel(item.url))", attrs: [
+                    log.Attr.int("depth", item.depth), log.Attr.str("error", msg), log.Attr.str("net", "\(netMs)ms"),
+                ])
+                self.finishSpan(item: item, context: spanCtx, startMs: startMs, extraAttrs: [], status: .error(msg))
+                return .ok(.finished(ArchivedEntry(
+                    url: item.url, localPath: "", status: 0, httpVersion: "ERROR", contentType: "",
+                    depth: item.depth, bytes: 0, sha256: "", latencyMs: netMs, netMs: netMs,
+                    archivedAt: archivedAt, gzipped: false, ok: false
+                )))
+            }
+            case let .ok(download) => {
+                let resp = download.response
+                let proto = formatHttpVersion(resp.version)
+                let contentType = resp.headers.contentType() ?? "application/octet-stream"
+                let kind = classifyKind(item, contentType: contentType)
+                let lp = job.localPath
+                if !resp.isSuccess() || lp.isEmpty {
+                    let entry = ArchivedEntry(
+                        url: item.url, localPath: lp, status: resp.status, httpVersion: proto, contentType: contentType,
+                        depth: item.depth, bytes: resp.body.count, sha256: "", latencyMs: elapsedSince(startMs), netMs: netMs,
+                        archivedAt: archivedAt, gzipped: false, ok: false
+                    )
+                    self.logEntry(.warn, label: shortSpanLabel(item.url), entry: entry)
+                    let attrs = [trace.TraceAttr.int("http.status_code", resp.status), trace.TraceAttr.str("http.protocol", proto)]
+                    self.finishSpan(item: item, context: spanCtx, startMs: startMs, extraAttrs: attrs, status: .error("HTTP \(resp.status)"))
+                    return .ok(.finished(entry))
+                }
+                if let saved = download.saved {
+                    let elapsed = if netMs > saved.diskMs { netMs - saved.diskMs } else { 0 }
+                    let entry = ArchivedEntry(
+                        url: item.url, localPath: lp, status: resp.status, httpVersion: proto,
+                        contentType: contentType, depth: item.depth, bytes: saved.count, sha256: saved.digest,
+                        latencyMs: elapsedSince(startMs), netMs: elapsed, diskMs: saved.diskMs,
+                        archivedAt: archivedAt, gzipped: saved.gzipDigest.isSome, ok: true
+                    )
+                    self.logEntry(.info, label: lp, entry: entry)
+                    let attrs = [trace.TraceAttr.int("http.status_code", resp.status), trace.TraceAttr.str("http.protocol", proto)]
+                    self.finishSpan(item: item, context: spanCtx, startMs: startMs, extraAttrs: attrs, status: .ok)
+                    return .ok(.finished(entry))
+                }
+                let bodyText = resp.text().unwrapOr("")
+                let base = uri.parse(item.url).unwrapOr(self.seedUri)
+                let plan = self.plan(bodyText, base: base, depth: item.depth, kind: kind)
+                // The plan has two audiences. Feed new jobs back into the
+                // worklist now. Carry the path map forward so the next stage
+                // can rewrite this page before those downloads finish.
+                if !self.stop.isCancelled() && !plan.toFetch.isEmpty { feeder.pushAll(plan.toFetch) }
+                return .ok(.ready(FetchedPage(
+                    item: item, base: base, response: resp, proto: proto, contentType: contentType,
+                    bodyText: bodyText, kind: kind, localPath: lp, urlToLocal: plan.urlToLocal,
+                    netMs: netMs, startMs: startMs, archivedAt: archivedAt, spanContext: spanCtx
+                )))
+            }
+        }
+    }
+
+    /// Stage 1 fetches a response and schedules its new links.
+    func fetchStage(
+        _ job: PlannedFetch,
+        feeder: streams.Feeder<PlannedFetch>
+    ) -> Result<StageItem<FetchedPage>, String>? {
+        // Drain active downloads, but skip jobs still waiting in the frontier.
+        if self.stop.isCancelled() { return nil }
+        // Count this fetch even if it fails. onExit balances the increment
+        // on every exit. The mutex keeps comparing and updating the peak
+        // together so a slower worker cannot overwrite a higher peak.
+        let result: Result<StageItem<FetchedPage>, String> = scoped(acquire: { self.activeFetches.add(1) }) { active in
+            let _ = self.peakInFlight.update { old in if active > old { active } else { old } }
+            return self.fetchOnce(job, feeder: feeder)
+        } onExit: { _ in
+            let _ = self.activeFetches.add(-1)
+        }
+        return .some(result)
+    }
+
+    /// Stage 2 — CPU Transform: link rewrite, plus parallel SHA-256 hashing and gzip compression.
+    func prepareStage(_ stage: StageItem<FetchedPage>) -> Result<StageItem<PreparedPage>, String> {
+        return match stage {
+            case let .finished(entry) => .ok(.finished(entry))
+            case let .ready(page) => self.preparePage(page)
+        }
+    }
+
+    func preparePage(_ page: FetchedPage) -> Result<StageItem<PreparedPage>, String> {
+        let cpuStart = nowEpochMillis()
+        let bytes = match page.kind {
+            case .html => rewriteHtmlLinks(page.bodyText, base: page.base, currentLocalPath: page.localPath, urlToLocal: page.urlToLocal, rx: self.rx).utf8.toArray()
+            case .css => rewriteCssUrls(page.bodyText, base: page.base, currentLocalPath: page.localPath, urlToLocal: page.urlToLocal, rx: self.rx).utf8.toArray()
+            case .tocJs => page.response.body
+            case .binary => page.response.body
+        }
+        // Hash the rewritten bytes a reader will open. The optional gzip
+        // copy is independent, so both tasks can read those bytes at once.
+        par let digest = hash.sha256Hex(bytes)
+        par let gz = compressPayload(bytes, localPath: page.localPath, enabled: self.config.gzip)
+        match gz {
+            case let .err(msg) => {
+                self.finishSpan(item: page.item, context: page.spanContext, startMs: page.startMs, extraAttrs: [], status: .error(msg))
+                return .err(msg)
+            }
+            case let .ok(gzBytes) => {
+                return .ok(.ready(PreparedPage(
+                    bytes: bytes, gzBytes: gzBytes, sha256: digest, cpuMs: elapsedSince(cpuStart), fetched: page
+                )))
+            }
+        }
+    }
+
+    /// Write raw and compressed files outside the frontier turn.
+    func writeStage(_ stage: StageItem<PreparedPage>) -> Result<ArchivedEntry, String> {
+        let current = stage
+        match current {
+            case let .finished(entry) => {
+                return .ok(entry)
+            }
+            case let .ready(page) => {
+                let f = page.fetched
+                let attrs = [trace.TraceAttr.int("http.status_code", f.response.status), trace.TraceAttr.str("http.protocol", f.proto)]
+                match writeFiles(self.output, name: f.localPath, bytes: page.bytes, digest: page.sha256, gzBytes: page.gzBytes) {
+                    case let .err(msg) => {
+                        self.finishSpan(item: f.item, context: f.spanContext, startMs: f.startMs, extraAttrs: attrs, status: .error(msg))
+                        return .err(msg)
+                    }
+                    case let .ok(diskMs) => {
+                        let entry = ArchivedEntry(
+                            url: f.item.url, localPath: f.localPath, status: f.response.status, httpVersion: f.proto,
+                            contentType: f.contentType, depth: f.item.depth, bytes: page.bytes.count, sha256: page.sha256,
+                            latencyMs: elapsedSince(f.startMs), netMs: f.netMs, cpuMs: page.cpuMs, diskMs: diskMs,
+                            archivedAt: f.archivedAt, gzipped: page.gzBytes != nil, ok: true
+                        )
+                        self.logEntry(.info, label: f.localPath, entry: entry)
+                        self.finishSpan(item: f.item, context: f.spanContext, startMs: f.startMs, extraAttrs: attrs, status: .ok)
+                        return .ok(entry)
+                    }
+                }
+            }
+        }
+    }
+}

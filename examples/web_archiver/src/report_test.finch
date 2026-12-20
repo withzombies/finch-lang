@@ -1,0 +1,200 @@
+// Verify what a reader sees in logs, the SQL manifest and the trace report.
+
+@Test
+func testArchiverLogFormatterAndRedaction() {
+    let fmt = ArchiverLogFormatter(
+        useColor: false,
+        showTimestamp: true,
+        fixedTimestamp: .some("2026-12-17T00:00:00Z")
+    )
+    let rawSink = log.MemorySink.create()
+    let auditSink = log.MemorySink.create()
+    let redacted = log.makeRedactingSink(auditSink)
+    let fanout = log.FanoutSink(first: rawSink, second: redacted)
+    let logger = log.makeLogger(sink: fanout, target: "archiver")
+
+    logger.info("fetched /", attrs: [
+        log.Attr.int("depth", 0),
+        log.Attr.int("status", 200),
+        log.Attr.str("proto", "HTTP/2"),
+        log.Attr.int("bytes", 512),
+        log.Attr.str("sha256", "abcdef123456"),
+        log.Attr.int("ms", 18),
+        log.Attr.str("authorization", "Bearer secret-token"),
+    ])
+
+    let auditLine = auditSink.formatAll(using: fmt)[0]
+    assert(auditLine.contains("[● INFO ]"))
+    assert(auditLine.contains("depth=0"))
+    assert(auditLine.contains("status=200"))
+    assert(auditLine.contains("proto=HTTP/2"))
+    assert(auditLine.contains("bytes=512"))
+    assert(auditLine.contains("sha256=abcdef123456"))
+    assert(auditLine.contains("ms=18"))
+    assert(!auditLine.contains("secret-token"))
+    assert(auditLine.contains("[REDACTED]"))
+}
+
+@Test
+func testManifestStoreMockSqlDb() {
+    let mock = sql.MockSqlDb.create()
+    mock.expectExec("CREATE TABLE IF NOT EXISTS archived_entries", rowsAffected: 0, lastInsertId: nil)
+    mock.expectExec("INSERT INTO archived_entries", rowsAffected: 1, lastInsertId: .some(1))
+    mock.expectExec("INSERT INTO archived_entries", rowsAffected: 1, lastInsertId: .some(2))
+    mock.expectExec("INSERT INTO archived_entries", rowsAffected: 1, lastInsertId: .some(3))
+    mock.expectQuery(
+        "SELECT COUNT(*)",
+        columns: [
+            "total_entries",
+            "ok_count",
+            "http2_count",
+            "total_bytes",
+            "unique_digests",
+            "avg_latency_ms",
+            "min_latency_ms",
+            "max_latency_ms",
+        ],
+        rows: [[.int(3), .int(3), .int(2), .int(768), .int(2), .int(12), .int(10), .int(14)]]
+    )
+    mock.expectQuery(
+        "SELECT url, local_path",
+        columns: [
+            "url",
+            "local_path",
+            "status",
+            "http_version",
+            "content_type",
+            "depth",
+            "bytes",
+            "sha256",
+            "latency_ms",
+            "net_ms",
+            "cpu_ms",
+            "disk_ms",
+            "archived_at",
+            "gzipped",
+            "ok",
+        ],
+        rows: [[
+            .text("https://example.com/"),
+            .text("index.html"),
+            .int(200),
+            .text("HTTP/2"),
+            .text("text/html"),
+            .int(0),
+            .int(256),
+            .text("abc"),
+            .int(12),
+            .int(5),
+            .int(4),
+            .int(3),
+            .text("2026-12-17T00:00:00Z"),
+            .int(1),
+            .int(1),
+        ]]
+    )
+
+    let store = ManifestStore(db: mock)
+    assert(store.initSchema() == .ok(()))
+    let entry = ArchivedEntry(
+        url: "https://example.com/",
+        localPath: "index.html",
+        status: 200,
+        httpVersion: "HTTP/2",
+        contentType: "text/html",
+        depth: 0,
+        bytes: 256,
+        sha256: "abc",
+        latencyMs: 12,
+        netMs: 5,
+        cpuMs: 4,
+        diskMs: 3,
+        archivedAt: "2026-12-17T00:00:00Z",
+        gzipped: true,
+        ok: true
+    )
+    assert(store.insert(entry) == .ok(()))
+    let emptyEntries: [ArchivedEntry] = []
+    assert(store.insertBatch(emptyEntries) == .ok(0))
+    assert(store.insertBatch([entry, entry]) == .ok(2))
+    match store.summary() {
+        case let .ok(s) => {
+            assert(s.totalEntries == 3)
+            assert(s.okCount == 3)
+            assert(s.http2Count == 2)
+            assert(s.totalBytes == 768)
+            assert(s.uniqueDigests == 2)
+            assert(s.avgLatencyMs == 12)
+            assert(s.minLatencyMs == 10)
+            assert(s.maxLatencyMs == 14)
+        }
+        case .err(_) => assert(false)
+    }
+    match store.all() {
+        case let .ok(rows) => {
+            assert(rows.count == 1)
+            assert(rows[0] == entry)
+        }
+        case .err(_) => assert(false)
+    }
+    assert(mock.pendingExpectations() == 0)
+}
+
+@Test
+func testRenderSpanWaterfallSpeedup() {
+    guard let tid = trace.TraceId.fromU64Pair(high: 1, low: 9).ok() else {
+        assert(false)
+        return
+    }
+    guard let rId = trace.SpanId.fromU64(1).ok() else {
+        assert(false)
+        return
+    }
+    guard let aId = trace.SpanId.fromU64(2).ok() else {
+        assert(false)
+        return
+    }
+    guard let bId = trace.SpanId.fromU64(3).ok() else {
+        assert(false)
+        return
+    }
+    let emptyEvents: [trace.SpanEvent] = []
+    let root = trace.CompletedSpan(
+        name: "archive.crawl",
+        context: trace.SpanContext(traceId: tid, spanId: rId, sampled: true),
+        parentSpanId: nil,
+        kind: .internal,
+        startMicros: 1,
+        durationMicros: 10,
+        status: .ok,
+        attrs: [trace.TraceAttr.int("start_ms", 100), trace.TraceAttr.int("duration_ms", 100)],
+        events: emptyEvents
+    )
+    let c1 = trace.CompletedSpan(
+        name: "get /",
+        context: trace.SpanContext(traceId: tid, spanId: aId, sampled: true),
+        parentSpanId: .some(rId),
+        kind: .client,
+        startMicros: 2,
+        durationMicros: 5,
+        status: .ok,
+        attrs: [trace.TraceAttr.int("start_ms", 100), trace.TraceAttr.int("duration_ms", 80)],
+        events: emptyEvents
+    )
+    let c2 = trace.CompletedSpan(
+        name: "get /about",
+        context: trace.SpanContext(traceId: tid, spanId: bId, sampled: true),
+        parentSpanId: .some(rId),
+        kind: .client,
+        startMicros: 3,
+        durationMicros: 5,
+        status: .ok,
+        attrs: [trace.TraceAttr.int("start_ms", 110), trace.TraceAttr.int("duration_ms", 90)],
+        events: emptyEvents
+    )
+    let chart = renderSpanWaterfall([c2, root, c1], width: 20, useUnicode: false)
+    assert(chart.contains("wall=100ms"))
+    assert(chart.contains("sum(child)=170ms"))
+    assert(chart.contains("speedup=1.70x"))
+    assert(chart.contains("spans=3"))
+}

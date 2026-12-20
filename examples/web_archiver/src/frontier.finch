@@ -1,0 +1,112 @@
+// Workers decide which links qualify in parallel. Only the final check
+// and reservation need a common order. Frontier.admit makes both decisions
+// in one turn, then returns a value the worker can use on its own.
+import http
+import log
+import trace
+import uri
+
+struct FrontierItem {
+    let url: String
+    let depth: Int
+    let isAsset: Bool
+}
+
+/// A nil path permits a lookup only. An existing link can still be rewritten.
+struct Candidate {
+    let item: FrontierItem
+    let path: String?
+}
+
+/// The writer and every referring document use this same path.
+struct PlannedFetch {
+    let item: FrontierItem
+    let localPath: String
+}
+
+struct Discovery {
+    let toFetch: [PlannedFetch]
+    let urlToLocal: [String: String]
+}
+
+// Two pages can discover /about at the same time. This actor gives
+// one caller at a time a turn to check the budget and reserve a path.
+// The second caller gets the same path for its link without scheduling
+// a second download. Workers do all network and file I/O outside admit.
+actor Frontier {
+    let maxPages: Int
+    var pages: Int = 1 // The seed uses the first slot.
+    var paths: [String: String]
+}
+
+impl Frontier {
+    init(seed: String, path: String, maxPages: Int) {
+        self.maxPages = maxPages
+        self.paths = [urlDedupKey(seed): path]
+    }
+
+    func admit(_ candidates: [Candidate], rewrite: Bool) -> Discovery {
+        var toFetch: [PlannedFetch] = []
+        var urlToLocal: [String: String] = [:]
+
+        for candidate in candidates {
+            let item = candidate.item
+            let key = urlDedupKey(item.url)
+            if let known = self.paths[key] {
+                if rewrite { urlToLocal[item.url] = known }
+                continue
+            }
+
+            // Even a page at the depth limit can link back to the seed.
+            // That's why we checked known paths before unwrapping this optional.
+            guard let path = candidate.path else { continue }
+            if !item.isAsset {
+                if self.maxPages > 0 && self.pages >= self.maxPages { continue }
+                self.pages += 1
+            }
+            self.paths[key] = path
+            toFetch = toFetch.appending(PlannedFetch(item: item, localPath: path))
+            if rewrite { urlToLocal[item.url] = path }
+        }
+        return Discovery(toFetch: toFetch, urlToLocal: urlToLocal)
+    }
+}
+
+impl<T: http.StreamingTransport & Send, S: log.LogSink, E: trace.SpanExporter> CrawlContext<T, S, E> {
+    func candidate(_ link: ExtractedLink, depth: Int) -> Candidate {
+        let item = FrontierItem(url: link.resolved, depth: depth, isAsset: link.isAsset)
+        let lookup = Candidate(item: item, path: nil)
+        guard let url = uri.parse(item.url).ok() else { return lookup }
+        guard self.seedUri.isSameOrigin(url) else { return lookup }
+        // A page under /docs/ can depend on /css/site.css. Keep the
+        // origin check for every link, but apply the directory and
+        // depth limits only when following a link to another page.
+        if !item.isAsset {
+            guard depth <= self.config.maxDepth else { return lookup }
+            guard isWithinWebRoot(webRoot: self.webRoot, candidate: url) else { return lookup }
+        }
+        let path = localPathForUrl(url, webRoot: self.webRoot, isHtml: !item.isAsset)
+        return Candidate(item: item, path: .some(path))
+    }
+
+    func htmlLinks(_ body: String, base: uri.Uri) -> [ExtractedLink] {
+        let rx = self.rx
+        // Both searches read the same HTML. Each par let starts a child
+        // task. Joining their results here waits for both searches.
+        par let links = extractLinks(body, base: base, rx: rx)
+        par let index = extractSearchIndexLinks(body, base: base, rx: rx)
+        return links.appending(contentsOf: index)
+    }
+
+    func plan(_ body: String, base: uri.Uri, depth: Int, kind: ResourceKind) -> Discovery {
+        let links = match kind {
+            case .html => self.htmlLinks(body, base: base)
+            case .css => extractCssUrls(body, base: base, rx: self.rx)
+            case .tocJs => extractTocJsLinks(body, base: base, rx: self.rx)
+            case .binary => []
+        }
+        if self.stop.isCancelled() || links.isEmpty { return Discovery(toFetch: [], urlToLocal: [:]) }
+        let candidates = links.map { link in self.candidate(link, depth: depth + 1) }
+        return self.frontier.admit(candidates, rewrite: kind == .html || kind == .css)
+    }
+}

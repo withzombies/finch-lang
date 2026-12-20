@@ -1,0 +1,209 @@
+// Simulate cancellation, write failures and competing writers. Check the
+// output directory after each run, including failures before the SQL commit.
+import bytes
+import fs
+import http
+import io
+import tasks
+@Test import tempfile
+
+@Test
+func testPageAndSidecarStayInTheOpenArchive() {
+    let result: Result<Void, fs.FsError> = tempfile.withTempDir { temp in
+        let out = path.join(temp.path(), "out")
+        let outside = path.join(temp.path(), "original")
+        fs.createDir(out)?
+        fs.writeString(outside, "keep")?
+        fs.symlink(target: temp.path(), link: path.join(out, "link"))?
+        let root = fs.openRoot(out)?
+        let bytes = "page".utf8.toArray()
+        let gz = "gzip".utf8.toArray()
+        for name in [outside, "../original", "link/original", "a/../original"] {
+            precondition(writeFiles(root, name: name, bytes: bytes, digest: hash.sha256Hex(bytes), gzBytes: .some(gz)).isErr)
+        }
+        precondition(fs.readString(outside).unwrapOr("") == "keep")
+        precondition(!fs.exists("\(outside).gz"))
+        precondition(writeFiles(root, name: "a/b/index", bytes: bytes, digest: hash.sha256Hex(bytes), gzBytes: .some(gz)).isOk)
+        precondition(root.readString("a/b/index").unwrapOr("") == "page")
+        precondition(root.readString("a/b/index.gz").unwrapOr("") == "gzip")
+        return .ok(())
+    }
+    #expect(result.isOk)
+}
+
+struct StopAfterOpening {
+    let mock: http.MockHttpTransport
+    let stop: tasks.Cancellation
+}
+
+impl http.HttpTransport for StopAfterOpening {
+    func send(_ request: http.Request) -> Result<http.Response, http.HttpError> {
+        self.stop.cancel()
+        return self.mock.send(request)
+    }
+}
+
+impl http.StreamingTransport for StopAfterOpening {
+    func openResponse(_ request: http.Request) -> Result<http.ResponseStream, http.HttpError> {
+        self.stop.cancel()
+        return self.mock.openResponse(request)
+    }
+}
+
+@Test
+func gracefulShutdownDrainsTheActivePageAndPropagatesFinalSqlFailure() {
+    for failWrite in [false, true] {
+        guard let db = sqlite.inMemory().ok() else {
+            assert(false)
+            return
+        }
+        let store = ManifestStore(db: db)
+        assert(store.initSchema().isOk)
+        if failWrite {
+            assert(db.execBatch("CREATE TRIGGER reject_entry BEFORE INSERT ON archived_entries BEGIN SELECT RAISE(FAIL, 'write failed'); END;").isOk)
+        }
+        let mock = http.MockHttpTransport.create()
+        let start = "https://example.test/"
+        mock.onGet(start, respond: http.Response(
+            status: 200, version: .http1_1,
+            headers: http.Headers.empty().set("Content-Type", "text/html"),
+            body: "<a href='/unused'>no new requests</a>".utf8.toArray()
+        ))
+        let stop = tasks.Cancellation()
+        let transport = StopAfterOpening(mock: mock, stop: stop)
+        let (logger, _) = log.memoryLogger(target: "drain")
+        let (tracer, _) = trace.inMemoryTracer(serviceName: "drain")
+        let config = ArchiveConfig(
+            seedUrl: start, outDir: "/drain", maxPages: 5, maxDepth: 2,
+            concurrency: 2, gzip: false, showHelp: false
+        )
+        let filesystem = fs.MemFs.empty()
+        let result = runArchiver(
+            client: http.clientWithTransport(transport), filesystem: filesystem,
+            store: store, options: ArchiveRunOptions(config: config, manifestDbPath: ":memory:"),
+            telemetry: ArchiveTelemetry(logger: logger, tracer: tracer), until: .some(stop)
+        )
+        assert(stop.isCancelled())
+        assert(mock.requestCount() == 1)
+        if failWrite {
+            assert(!filesystem.exists("/drain/index.html"))
+            assert(filesystem.readDir("/drain").unwrapOr([]).isEmpty)
+            match result {
+                case .ok(_) => assert(false)
+                case let .err(message) => assert(message.contains("failed to insert manifest rows"))
+            }
+        } else {
+            assert(result.isOk)
+            assert(store.all().unwrapOr([]).count == 1)
+        }
+    }
+}
+
+@Test
+func archiveRollsBackOnlyOwnFilesAndRecoversInterruptedPublications() {
+    let mem = fs.MemFs.empty()
+    guard let root = mem.openRoot("/").ok() else {
+        precondition(false)
+        return
+    }
+    guard let db = sqlite.inMemory().ok() else {
+        precondition(false)
+        return
+    }
+    let store = ManifestStore(db: db)
+    precondition(store.initSchema().isOk)
+    let bytes = "binary".utf8.toArray()
+    let gz = "compressed".utf8.toArray()
+    let digest = hash.sha256Hex(bytes)
+    let receipt = SavedBytes(count: bytes.count, digest: digest, gzipDigest: .some(hash.sha256Hex(gz)))
+    let failed = saveArchiveFiles(root, name: "partial", gzip: true) { raw, _ in
+        precondition(raw.pending.write(bytes).isOk)
+        return .err("sink failed after the first write")
+    }
+    #expect(failed.isErr)
+    #expect(root.readDir(".").unwrapOr([]).isEmpty)
+    for winner in ["image", "image.gz"] {
+        let losing = saveArchiveFiles(root, name: "image", gzip: true) { raw, compressed in
+            precondition(raw.pending.write(bytes).isOk)
+            guard let compressed else { return .err("expected a gzip sink") }
+            precondition(compressed.pending.write(gz).isOk)
+            precondition(root.createNewBytes(winner, bytes).isOk)
+            return .ok(receipt)
+        }
+        #expect(losing.isErr)
+        #expect(root.readBytes(winner).ok() == .some(bytes))
+        #expect(root.readDir(".").unwrapOr([]).count == 1)
+        precondition(root.removeFile(winner).isOk)
+    }
+
+    precondition(writeFiles(root, name: "lost", bytes: bytes, digest: digest, gzBytes: .some(gz)).isOk)
+    precondition(writeFiles(root, name: "replaced", bytes: bytes, digest: digest, gzBytes: .some(gz)).isOk)
+    precondition(root.atomicWriteBytes("replaced", bytes).isOk)
+    precondition(writeFiles(root, name: "committed", bytes: bytes, digest: digest, gzBytes: .some(gz)).isOk)
+    let entry = ArchivedEntry(
+        url: "https://example.test/committed", localPath: "committed", status: 200,
+        httpVersion: "HTTP/1.1", contentType: "application/octet-stream",
+        depth: 1, bytes: bytes.count, sha256: digest, latencyMs: 1, archivedAt: "", gzipped: true, ok: true
+    )
+    precondition(store.insert(entry).isOk)
+    precondition(recoverPublications(root, store: store).isOk)
+    #expect(root.readBytes("lost").isErr)
+    #expect(root.readBytes("lost.gz").isErr)
+    #expect(root.readBytes("replaced").ok() == .some(bytes))
+    #expect(root.readBytes("replaced.gz").isErr)
+    #expect(root.readBytes("committed").ok() == .some(bytes))
+    #expect(root.readBytes("committed.gz").ok() == .some(gz))
+    #expect(root.readDir(".").unwrapOr([]).count == 3)
+}
+
+class InterruptedDownload {
+    let stall: Bool
+    var chunks: Int = 0
+}
+
+impl io.ByteReader for InterruptedDownload {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        if self.chunks == 0 {
+            self.chunks += 1
+            return .ok("a".repeating(maxBytes).utf8.toArray())
+        }
+        if self.stall { tasks.sleep(milliseconds: 2000) }
+        return .err(.closed)
+    }
+}
+
+func checkInterruptedDownloads(_ output: fs.Root) {
+    let input = bytes.ByteReader.fromBytes([1, 2, 3, 4, 5, 6])
+    let limited = io.limitReader(input, maxBytes: 5)
+    precondition(saveBinary(limited, output: output, name: "too-large", gzip: true).isErr)
+    precondition(output.readDir(".").map { entries in entries.count } == .ok(0))
+
+    let disconnected = InterruptedDownload(stall: false)
+    precondition(saveBinary(disconnected, output: output, name: "partial", gzip: true).isErr)
+    precondition(disconnected.chunks == 1)
+    precondition(output.readDir(".").map { entries in entries.count } == .ok(0))
+
+    let stalled = InterruptedDownload(stall: true)
+    let stopped = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, String> in
+        let saved = saveBinary(stalled, output: output, name: "cancelled", gzip: true)?
+        return .ok(saved.count)
+    }
+    precondition(stopped == .err(.expired))
+    precondition(stalled.chunks == 1)
+    precondition(output.readDir(".").map { entries in entries.count } == .ok(0))
+}
+
+@Test
+func archiveDropsStagedFilesOnLimitDisconnectAndCancellation() {
+    let mem = fs.MemFs.empty()
+    guard case let .ok(root) = mem.openRoot("/") else {
+        precondition(false)
+        return
+    }
+    checkInterruptedDownloads(root)
+    let result: Result<Void, fs.FsError> = tempfile.withTempDir { temp in
+        checkInterruptedDownloads(fs.openRoot(temp.path())?)
+        return .ok(())
+    }
+    #expect(result.isOk)
+}

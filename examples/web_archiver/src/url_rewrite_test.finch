@@ -1,0 +1,249 @@
+// CLI input, site boundaries and the paths that readers will open offline.
+import uri
+
+func parseTestUri(_ raw: String) -> uri.Uri {
+    let parsed = uri.parse(raw)
+    assert(parsed.isOk)
+    return parsed.unwrapOr(uri.Uri(scheme: "https", userinfo: nil, host: "invalid", port: nil, path: "/", query: nil, fragment: nil))
+}
+
+@Test
+func testCliParsingDefaultsAndFlags() {
+    let empty: [String] = []
+    match parseCliArgs(empty) {
+        case let .ok(cfg) => {
+            assert(cfg.seedUrl == "https://www.iana.org/domains/reserved")
+            assert(cfg.maxPages == 1000)
+            assert(cfg.maxDepth == 64)
+            assert(cfg.concurrency == 0)
+            assert(!cfg.gzip)
+            assert(!cfg.showHelp)
+        }
+        case .err(_) => assert(false)
+    }
+
+    let custom = [
+        "https://example.com",
+        "--out",
+        "/tmp/snap",
+        "--max-pages",
+        "12",
+        "--max-depth",
+        "2",
+        "--concurrency",
+        "6",
+        "--gzip",
+    ]
+    match parseCliArgs(custom) {
+        case let .ok(cfg) => {
+            assert(cfg.seedUrl == "https://example.com")
+            assert(cfg.outDir == "/tmp/snap")
+            assert(cfg.maxPages == 12)
+            assert(cfg.maxDepth == 2)
+            assert(cfg.concurrency == 6)
+            assert(cfg.gzip)
+        }
+        case .err(_) => assert(false)
+    }
+
+    match parseCliArgs(["--help"]) {
+        case let .ok(cfg) => assert(cfg.showHelp)
+        case .err(_) => assert(false)
+    }
+
+    match parseCliArgs(["--max-pages", "0", "--concurrency", "0"]) {
+        case let .ok(cfg) => {
+            assert(cfg.maxPages == 0)
+            assert(cfg.concurrency == 0)
+        }
+        case .err(_) => assert(false)
+    }
+}
+
+@Test
+func testCliParsingErrors() {
+    assert(parseCliArgs(["--bogus"]) == .err(.unknownFlag("--bogus")))
+    assert(parseCliArgs(["--out"]) == .err(.missingValue("--out")))
+    assert(parseCliArgs(["--max-pages", "-1"]) == .err(.invalidNumber("--max-pages", "-1")))
+    assert(parseCliArgs(["--concurrency", "-1"]) == .err(.invalidNumber("--concurrency", "-1")))
+    assert(parseCliArgs(["--concurrency", "abc"]) == .err(.invalidNumber("--concurrency", "abc")))
+    assert(parseCliArgs(["not-a-url"]) == .err(.invalidUrl("not-a-url")))
+}
+
+@Test
+func testUrlResolutionAndLocalPaths() {
+    let base = parseTestUri("https://example.com/domains/reserved")
+    assert(resolveUrl("/static/site.css", base: base) == .some("https://example.com/static/site.css"))
+    assert(resolveUrl("about#top", base: base) == .some("https://example.com/domains/about"))
+    assert(resolveUrl("../root", base: base) == .some("https://example.com/root"))
+    assert(resolveUrl("#section", base: base) == nil)
+    assert(resolveUrl("mailto:hi@example.com", base: base) == nil)
+    assert(resolveUrl("javascript:void(0)", base: base) == nil)
+
+    assert(localPathForUrl(base, webRoot: "/", isHtml: true) == "domains/reserved/index.html")
+    assert(localPathForUrl(base, webRoot: "/domains/", isHtml: true) == "reserved/index.html")
+    let rootUrl = parseTestUri("https://example.com/")
+    assert(localPathForUrl(rootUrl, webRoot: "/", isHtml: true) == "index.html")
+    let cssUrl = parseTestUri("https://example.com/static/css/site.css")
+    assert(localPathForUrl(cssUrl, webRoot: "/", isHtml: false) == "static/css/site.css")
+    assert(localPathForUrl(cssUrl, webRoot: "/domains/", isHtml: false) == "_root/static/css/site.css")
+    assert(relativePath(from: "domains/reserved/index.html", to: "static/css/site.css") == "../../static/css/site.css")
+    assert(relativePath(from: "reserved/index.html", to: "_root/static/css/site.css") == "../_root/static/css/site.css")
+    assert(relativePath(from: "index.html", to: "domains/index.html") == "domains/index.html")
+}
+
+@Test
+func testQuerySuffixOnlyChangesTheLastExtension() {
+    let target = "v1.2/assets/app.min_q_269fc203.js"
+    #expect(appendQueryHash("v1.2/assets/app.min.js", query: .some("v=2")) == target)
+    #expect(appendQueryHash("docs/archive.tar.gz", query: .some("v=2")) == "docs/archive.tar_q_269fc203.gz")
+    #expect(appendQueryHash("icons/.env", query: .some("v=2")) == "icons/.env_q_269fc203")
+    #expect(appendQueryHash("style.css", query: .some("")) == "style.css")
+    #expect(appendQueryHash("docs/.env", query: nil) == "docs/.env")
+    guard let rx = CrawlRegexes.compile().ok() else {
+        precondition(false)
+        return
+    }
+    let url = "https://site.test/v1.2/assets/app.min.js?v=2"
+    let source = "<script src=\"/v1.2/assets/app.min.js?v=2\"></script>"
+    let html = rewriteHtmlLinks(
+        source, base: parseTestUri("https://site.test/docs/"),
+        currentLocalPath: "docs/index.html", urlToLocal: [url: target], rx: rx
+    )
+    #expect(html == "<script src=\"../v1.2/assets/app.min_q_269fc203.js\"></script>")
+}
+
+@Test
+func testExtractAndRewriteHtmlLinks() {
+    guard let rx = CrawlRegexes.compile().ok() else {
+        assert(false)
+        return
+    }
+    let base = parseTestUri("https://site.test/docs/guide")
+    let html = "<html><head><link rel=\"stylesheet\" href=\"/css/app.css\"><script src=\"/js/app.js\"></script></head><body><img src=\"../img/logo.png\"><a href=\"/about#team\">About</a><a href=\"https://other.test/ext\">Ext</a></body></html>"
+    let links = extractLinks(html, base: base, rx: rx)
+    assert(links.count == 4)
+    assert(links[0].resolved == "https://site.test/css/app.css")
+    assert(links[0].isAsset)
+    assert(links[1].resolved == "https://site.test/js/app.js")
+    assert(links[2].resolved == "https://site.test/img/logo.png")
+    assert(links[3].resolved == "https://site.test/about")
+    assert(!links[3].isAsset)
+
+    let map: [String: String] = [
+        "https://site.test/css/app.css": "css/app.css",
+        "https://site.test/js/app.js": "js/app.js",
+        "https://site.test/img/logo.png": "img/logo.png",
+        "https://site.test/about": "about/index.html",
+    ]
+    let rewritten = rewriteHtmlLinks(html, base: base, currentLocalPath: "docs/guide/index.html", urlToLocal: map, rx: rx)
+    assert(rewritten.contains("href=\"../../css/app.css\""))
+    assert(rewritten.contains("src=\"../../js/app.js\""))
+    assert(rewritten.contains("src=\"../../img/logo.png\""))
+    assert(rewritten.contains("href=\"../../about/index.html\""))
+    assert(rewritten.contains("https://other.test/ext"))
+}
+
+@Test
+func testWebRootPrefixAndBoundaryScoping() {
+    let uSlash = parseTestUri("https://withzombies.github.io/finch-lang/")
+    let uNoSlash = parseTestUri("https://withzombies.github.io/finch-lang")
+    let uFile = parseTestUri("https://withzombies.github.io/finch-lang/stdlib/intro.html")
+    let uIana = parseTestUri("https://www.iana.org/domains/reserved")
+    let uRoot1 = parseTestUri("https://example.com")
+    let uRoot2 = parseTestUri("https://example.com/")
+
+    assert(webRootPrefix(uSlash) == "/finch-lang/")
+    assert(webRootPrefix(uNoSlash) == "/finch-lang/")
+    assert(webRootPrefix(uFile) == "/finch-lang/stdlib/")
+    assert(webRootPrefix(uIana) == "/domains/")
+    assert(webRootPrefix(uRoot1) == "/")
+    assert(webRootPrefix(uRoot2) == "/")
+
+    let inChild = parseTestUri("https://withzombies.github.io/finch-lang/basics.html")
+    let inNested = parseTestUri("https://withzombies.github.io/finch-lang/stdlib/intro.html")
+    let outSibling = parseTestUri("https://withzombies.github.io/other-project/page.html")
+    let outPrefix = parseTestUri("https://withzombies.github.io/finch-lang-extra/page.html")
+    let outIana = parseTestUri("https://www.iana.org/about")
+
+    assert(isWithinWebRoot(webRoot: "/finch-lang/", candidate: uSlash))
+    assert(isWithinWebRoot(webRoot: "/finch-lang/", candidate: uNoSlash))
+    assert(isWithinWebRoot(webRoot: "/finch-lang/", candidate: inChild))
+    assert(isWithinWebRoot(webRoot: "/finch-lang/", candidate: inNested))
+    assert(!isWithinWebRoot(webRoot: "/finch-lang/", candidate: outSibling))
+    assert(!isWithinWebRoot(webRoot: "/finch-lang/", candidate: outPrefix))
+    assert(isWithinWebRoot(webRoot: "/domains/", candidate: uIana))
+    assert(!isWithinWebRoot(webRoot: "/domains/", candidate: outIana))
+
+    assert(localPathForUrl(uSlash, webRoot: "/finch-lang/", isHtml: true) == "index.html")
+    assert(localPathForUrl(inChild, webRoot: "/finch-lang/", isHtml: true) == "basics.html")
+    assert(localPathForUrl(inNested, webRoot: "/finch-lang/", isHtml: true) == "stdlib/intro.html")
+    assert(urlDedupKey("https://withzombies.github.io/finch-lang/index.html") == "https://withzombies.github.io/finch-lang/")
+    assert(urlDedupKey("https://withzombies.github.io/finch-lang/") == "https://withzombies.github.io/finch-lang/")
+}
+
+@Test
+func testCanonicalLinkSafetyIframeCssAndTocExtraction() {
+    guard let rx = CrawlRegexes.compile().ok() else {
+        assert(false)
+        return
+    }
+    let base = parseTestUri("https://withzombies.github.io/finch-lang/")
+    let html = [
+        "<html><head>",
+        "<link rel=\"canonical\" href=\"https://withzombies.github.io/finch-lang/\">",
+        "<link rel=\"alternate\" href=\"feed.xml\">",
+        "<link rel=\"preconnect\" href=\"https://withzombies.github.io\">",
+        "<link rel=\"dns-prefetch\" href=\"//withzombies.github.io\">",
+        "<link rel=\"edit\" href=\"edit.html\">",
+        "<link rel=\"stylesheet\" href=\"css/general.css\">",
+        "<link rel=\"shortcut icon\" href=\"favicon.png\">",
+        "<script>window.path_to_searchindex_js = \"searchindex-abc.js\";</script>",
+        "<script src=\"toc-123.js\"></script>",
+        "</head><body>",
+        "<iframe class=\"sidebar\" src=\"toc.html\"></iframe>",
+        "<a href=\"index.html\">Home</a>",
+        "</body></html>",
+    ].join("")
+
+    let links = extractLinks(html, base: base, rx: rx)
+    assert(links.count == 5)
+    assert(links[0].resolved == "https://withzombies.github.io/finch-lang/css/general.css")
+    assert(links[0].isAsset)
+    assert(links[1].resolved == "https://withzombies.github.io/finch-lang/favicon.png")
+    assert(links[1].isAsset)
+    assert(links[2].resolved == "https://withzombies.github.io/finch-lang/toc-123.js")
+    assert(links[2].isAsset)
+    assert(links[3].resolved == "https://withzombies.github.io/finch-lang/toc.html")
+    assert(!links[3].isAsset)
+    assert(links[4].resolved == "https://withzombies.github.io/finch-lang/index.html")
+    assert(!links[4].isAsset)
+
+    let searchLinks = extractSearchIndexLinks(html, base: base, rx: rx)
+    assert(searchLinks.count == 1)
+    assert(searchLinks[0].resolved == "https://withzombies.github.io/finch-lang/searchindex-abc.js")
+    assert(searchLinks[0].isAsset)
+
+    let cssBase = parseTestUri("https://withzombies.github.io/finch-lang/fonts/fonts.css")
+    let css = "@font-face { src: url('../fonts/open-sans.woff2') format('woff2'); background: url(\"data:image/svg+xml,abc\"); }"
+    let cssLinks = extractCssUrls(css, base: cssBase, rx: rx)
+    assert(cssLinks.count == 1)
+    assert(cssLinks[0].resolved == "https://withzombies.github.io/finch-lang/fonts/open-sans.woff2")
+    assert(cssLinks[0].isAsset)
+
+    let cssMap: [String: String] = [
+        "https://withzombies.github.io/finch-lang/fonts/open-sans.woff2": "fonts/open-sans.woff2",
+    ]
+    let rewrittenCss = rewriteCssUrls(css, base: cssBase, currentLocalPath: "fonts/fonts.css", urlToLocal: cssMap, rx: rx)
+    assert(rewrittenCss.contains("url('open-sans.woff2')"))
+    assert(rewrittenCss.contains("data:image/svg+xml,abc"))
+
+    let tocBase = parseTestUri("https://withzombies.github.io/finch-lang/toc-123.js")
+    let tocJs = "this.innerHTML = '<ol><li><a href=\"intro.html\">Intro</a></li><li><a href=\"stdlib/io.html\">IO</a></li></ol>';"
+    let tocLinks = extractTocJsLinks(tocJs, base: tocBase, rx: rx)
+    assert(tocLinks.count == 2)
+    assert(tocLinks[0].resolved == "https://withzombies.github.io/finch-lang/intro.html")
+    assert(!tocLinks[0].isAsset)
+    assert(tocLinks[1].resolved == "https://withzombies.github.io/finch-lang/stdlib/io.html")
+    assert(!tocLinks[1].isAsset)
+}
