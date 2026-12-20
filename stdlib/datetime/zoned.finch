@@ -135,7 +135,8 @@ impl Zoned {
     }
 
     /// Parses an RFC 9557 IXDTF timestamp (e.g. `"2026-12-17T10:16:47-05:00[America/New_York]"`),
-    /// verifying that the explicit numeric offset matches the annotated time zone at that instant.
+    /// checking any local offset against the zone. `Z` and `-00:00` give only the instant.
+    /// Valid elective extensions are ignored. Unsupported critical extensions fail.
     pub static func parseRfc9557(_ text: String) -> Result<Zoned, DateTimeError> {
         let raw = text.utf8
         guard let bracketStart = text.byteOffset(of: "[") else {
@@ -148,7 +149,7 @@ impl Zoned {
             return .err(.invalidFormat("invalid UTF-8 prefix in RFC 9557 string"))
         }
         var tzStart = bracketStart + 1
-        if Int(raw[tzStart]) == 33 { // optional RFC 9557 critical flag '!'
+        if raw[tzStart] == "!".utf8[0] {
             tzStart += 1
         }
         if tzStart >= bracketEnd {
@@ -157,51 +158,25 @@ impl Zoned {
         guard let tzName = text.slice(utf8: tzStart..<bracketEnd) else {
             return .err(.invalidFormat("invalid UTF-8 time zone annotation"))
         }
-        // Validate any trailing RFC 9557 `[key=value]` suffix brackets
-        var tail = bracketEnd + 1
-        while tail < raw.count {
-            if Int(raw[tail]) != 91 {
-                return .err(.invalidFormat("unexpected trailing characters in RFC 9557 string '\(text)'"))
-            }
-            var nextEnd = tail + 1
-            while nextEnd < raw.count && Int(raw[nextEnd]) != 93 {
-                nextEnd += 1
-            }
-            if nextEnd >= raw.count || nextEnd == tail + 1 {
-                return .err(.invalidFormat("malformed trailing RFC 9557 bracket annotation"))
-            }
-            if Int(raw[tail + 1]) == 33 {
-                return .err(.invalidFormat("unsupported critical RFC 9557 extension annotation"))
-            }
-            tail = nextEnd + 1
-        }
-
-        let (parsedCivil, parsedOffset) = parseRfc3339Parts(rfc3339Part)?
-        let localSecs = civilPartsToLocalEpochSeconds(parsedCivil)
-        guard let utcSecs = localSecs.checkedSubtract(parsedOffset.totalSeconds) else {
-            return .err(.outOfRange("RFC 9557 timestamp epoch overflow"))
-        }
-        let inst = Instant(epochSeconds: utcSecs, nanosecond: parsedCivil.time.nanosecond)
-
-        let tzRaw = tzName.utf8.toArray()
-        let firstTzByte = Int(tzRaw[0])
+        validateRfc9557Suffixes(text, from: bracketEnd + 1)?
+        let (inst, assertedOffset) = parseRfc3339Parts(rfc3339Part)?
         let tz: TimeZone = if tzName == "UTC" || tzName == "Z" {
             TimeZone.utc()
-        } else if firstTzByte == 43 || firstTzByte == 45 {
+        } else if tzName.hasPrefix("+") || tzName.hasPrefix("-") {
             TimeZone.fixed(UtcOffset.parse(tzName)?)
         } else {
             TimeZone.iana(tzName)?
         }
 
         let actualOffset = tz.offsetAt(inst)
-        if actualOffset != parsedOffset {
+        if let parsedOffset = assertedOffset, actualOffset != parsedOffset {
             return .err(
                 .invalidFormat(
                     "offset \(parsedOffset.formatIso()) does not match \(tz.name()) offset \(actualOffset.formatIso()) at \(inst.description())"
                 )
             )
         }
-        return .ok(Zoned(instant: inst, zone: tz, civil: parsedCivil, offset: actualOffset))
+        return inst.project(into: tz, offset: actualOffset)
     }
 
     init(instant: Instant, zone: TimeZone, civil: CivilDateTime, offset: UtcOffset) {
@@ -238,4 +213,61 @@ impl Decode for Zoned {
             case .err(_) => .err(.invalidValue("Zoned"))
         }
     }
+}
+
+// RFC 9557 section 4.1 allows one zone, followed only by [key=value] tags.
+// Check the entire grammar even when we have no use for an elective tag.
+func validateRfc9557Suffixes(_ text: String, from start: Int) -> Result<Void, DateTimeError> {
+    let raw = text.utf8
+    var i = start
+    while i < raw.count {
+        guard raw[i] == "[".utf8[0] else {
+            return .err(.invalidFormat("unexpected trailing characters in RFC 9557 string"))
+        }
+        i += 1
+        if i < raw.count && raw[i] == "!".utf8[0] {
+            return .err(.invalidFormat("unsupported critical RFC 9557 extension annotation"))
+        }
+        guard i < raw.count && isSuffixKeyInitial(raw[i]) else {
+            return .err(.invalidFormat("invalid RFC 9557 extension key"))
+        }
+        i += 1
+        while i < raw.count && (isSuffixKeyInitial(raw[i]) || isSuffixDigit(raw[i]) || raw[i] == "-".utf8[0]) {
+            i += 1
+        }
+        guard i < raw.count && raw[i] == "=".utf8[0] else {
+            return .err(.invalidFormat("expected '=' after RFC 9557 extension key"))
+        }
+        // Each dash separates two nonempty ASCII alphanumeric components.
+        var hasValue = false
+        i += 1
+        while i < raw.count && raw[i] != "]".utf8[0] {
+            let byte = raw[i]
+            if isSuffixLowercase(byte) || isSuffixDigit(byte) || (byte >= "A".utf8[0] && byte <= "Z".utf8[0]) {
+                hasValue = true
+            } else if byte == "-".utf8[0] && hasValue {
+                hasValue = false
+            } else {
+                return .err(.invalidFormat("invalid RFC 9557 extension value"))
+            }
+            i += 1
+        }
+        guard hasValue && i < raw.count else {
+            return .err(.invalidFormat("incomplete RFC 9557 extension value"))
+        }
+        i += 1
+    }
+    return .ok(())
+}
+
+func isSuffixKeyInitial(_ byte: UInt8) -> Bool {
+    isSuffixLowercase(byte) || byte == "_".utf8[0]
+}
+
+func isSuffixLowercase(_ byte: UInt8) -> Bool {
+    byte >= "a".utf8[0] && byte <= "z".utf8[0]
+}
+
+func isSuffixDigit(_ byte: UInt8) -> Bool {
+    byte >= "0".utf8[0] && byte <= "9".utf8[0]
 }

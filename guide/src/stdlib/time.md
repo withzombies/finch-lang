@@ -159,6 +159,30 @@ it. The same limit applies when reading a timestamp written by
 `Zoned.toRfc3339()` or `Zoned.toRfc9557()`. To preserve a wider fixed
 offset, save its `totalSeconds` alongside the instant.
 
+### Reading a timestamp with a zone
+
+In [RFC 9557](https://www.rfc-editor.org/rfc/rfc9557.html#section-3.4),
+`Z` and `-00:00` give a UTC instant and leave the local offset open.
+`Zoned.parseRfc9557` uses the bracketed zone to find the local clock
+reading. An explicit local offset, including `+00:00`, must agree with
+that zone. For example, New York was four hours behind UTC in July.
+
+```finch
+import datetime
+
+func main() -> Result<Void, DateTimeError> {
+    let local = Zoned.parseRfc9557("2026-07-15T02:30:00Z[America/New_York]")?
+    precondition(local.toRfc3339() == "2026-07-14T22:30:00-04:00")
+    precondition(Zoned.parseRfc9557("2026-07-15T02:30:00+00:00[America/New_York]").isErr)
+    return .ok(())
+}
+```
+
+Finch requires one zone. After it, the parser checks the syntax of
+elective tags such as `[u-ca=iso8601]` and discards them. A second
+zone, a malformed tag, or a critical extension Finch cannot interpret
+returns an error. Decoding a `Zoned` value from JSON follows the same rules.
+
 ### Constructing a local meeting
 
 Use `CivilDate.of` and `CivilTime.of` to validate the fields. For example,

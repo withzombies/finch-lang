@@ -178,12 +178,8 @@ impl Instant {
 
     /// Parses an RFC 3339 timestamp with `Z` or numeric `±HH:MM` offset into a UTC `Instant`.
     pub static func parseRfc3339(_ text: String) -> Result<Instant, DateTimeError> {
-        let parts = parseRfc3339Parts(text)?
-        let localSecs = civilPartsToLocalEpochSeconds(parts.0)
-        guard let utcSecs = localSecs.checkedSubtract(parts.1.totalSeconds) else {
-            return .err(.outOfRange("RFC 3339 timestamp epoch overflow"))
-        }
-        return .ok(Instant(epochSeconds: utcSecs, nanosecond: parts.0.time.nanosecond))
+        let (instant, _) = parseRfc3339Parts(text)?
+        return .ok(instant)
     }
 
     /// Projects a known date such as `Instant.now().inZone(tz)`. Traps if the
@@ -293,7 +289,10 @@ func dateTimeSeparator(_ text: String) -> Int? {
     text.utf8.firstIndex(where: { byte in byte == 84 || byte == 116 || byte == 32 })
 }
 
-func parseRfc3339Parts(_ text: String) -> Result<(CivilDateTime, UtcOffset), DateTimeError> {
+// Keep the optional local-offset assertion separate from the instant.
+// RFC 9557 section 3.4 lets Z and -00:00 describe a UTC instant in any zone.
+// +00:00 makes the stronger claim that the local offset is zero.
+func parseRfc3339Parts(_ text: String) -> Result<(Instant, UtcOffset?), DateTimeError> {
     let raw = text.utf8
     if raw.count < 20 {
         return .err(.invalidFormat("RFC 3339 timestamp too short: '\(text)'"))
@@ -323,7 +322,15 @@ func parseRfc3339Parts(_ text: String) -> Result<(CivilDateTime, UtcOffset), Dat
     }
     let time = CivilTime.parseIso(timeStr)?
     let off = UtcOffset.parse(offStr)?
-    return .ok((CivilDateTime(date: date, time: time), off))
+    let localSecs = civilPartsToLocalEpochSeconds(CivilDateTime(date: date, time: time))
+    guard let utcSecs = localSecs.checkedSubtract(off.totalSeconds) else {
+        return .err(.outOfRange("RFC 3339 timestamp epoch overflow"))
+    }
+    let instant = Instant(epochSeconds: utcSecs, nanosecond: time.nanosecond)
+    if off.totalSeconds == 0 && !offStr.hasPrefix("+") {
+        return .ok((instant, nil))
+    }
+    return .ok((instant, .some(off)))
 }
 
 let NANOS_PER_SEC: Int = 1_000_000_000

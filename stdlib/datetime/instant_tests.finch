@@ -396,3 +396,11 @@ func calendarArithmeticBeforeEpochAndJanuary() {
         case .err(_) => #expect(false)
     }
 }
+
+@Test
+func zonedJsonHonorsTheZoneAndRejectsTrailingGarbage() {
+    let utc: Result<Zoned, JsonError> = json.decode("\"2026-07-15T12:00:00Z[+05:30]\"")
+    #expect(utc.map { z in z.toRfc3339() } == .ok("2026-07-15T17:30:00+05:30"))
+    let extra: Result<Zoned, JsonError> = json.decode("\"2026-07-15T12:00:00Z[UTC][+05:30]\"")
+    #expect(extra.isErr)
+}

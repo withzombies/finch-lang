@@ -307,3 +307,40 @@ func zonedAddingSpanPreservesFallBackFoldPosition() {
         case .err(_) => #expect(false)
     }
 }
+
+// RFC 9557 sections 3.4 and 4.1. Z fixes the instant and lets the zone
+// determine the wall time. A numeric local offset must agree with the zone.
+@Test
+func zonedUtcInstantsConvertToTheAnnotatedZone() {
+    let expected = "2026-07-14T22:30:00.123456789-04:00[America/New_York]"
+    for offset in ["Z", "z", "-00:00"] {
+        let input = "2026-07-15T02:30:00.123456789" + offset + "[!America/New_York]"
+        #expect(Zoned.parseRfc9557(input).map { z in z.toRfc9557() } == .ok(expected))
+    }
+    #expect(Zoned.parseRfc9557("2026-07-15T02:30:00+00:00[America/New_York]").isErr)
+    #expect(Zoned.parseRfc9557("2026-07-15T02:30:00-00:01[America/New_York]").isErr)
+    #expect(Zoned.parseRfc9557("9999-12-31T23:59:59Z[+01:00]").isErr)
+
+    let first = Zoned.parseRfc9557("2026-11-01T05:30:00Z[America/New_York]")
+    let second = Zoned.parseRfc9557("2026-11-01T06:30:00Z[America/New_York]")
+    #expect(first.map { z in z.toRfc3339() } == .ok("2026-11-01T01:30:00-04:00"))
+    #expect(second.map { z in z.toRfc3339() } == .ok("2026-11-01T01:30:00-05:00"))
+}
+
+@Test
+func zonedRequiresWellFormedElectiveExtensions() {
+    let base = "2026-12-17T15:16:47Z[UTC]"
+    let bare = Zoned.parseRfc9557(base)
+    #expect(bare.isOk)
+    for tag in ["[u-ca=iso8601]", "[_1=0][x-2=ABC-123-xy]", "[a=b][z=9]"] {
+        #expect(Zoned.parseRfc9557(base + tag) == bare)
+    }
+    for tag in [
+        "[UTC]", "[America/New_York]", "[+02:00]", "[a=b][UTC]", "[!x=abc]",
+        "[foo]", "[u-ca=]", "[=a]", "[1a=b]", "[-abc=c]", "[A=b]", "[a=B=2]",
+        "[x=a_b]", "[a=-b]", "[a=b-]", "[a=b--c]", "[x=☃]", "[a=b c]",
+        "[", "[x", "[x=", "[x=y", "[x=y][", "[x=y]]", "[[x=y]]",
+    ] {
+        #expect(Zoned.parseRfc9557(base + tag).isErr)
+    }
+}
