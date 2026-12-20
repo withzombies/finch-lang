@@ -394,6 +394,41 @@ fn json_integer_widths_round_trip_without_truncation_or_floats() {
 }
 
 #[test]
+fn float_constants_preserve_signed_zero_but_use_numeric_equality() {
+    let source = r#"
+let negative = -0.0
+let same = 0.0 == negative
+let distinct = (0.0, 1.0) != (negative, 1.0)
+let smallest = -5e-324
+let largest = 1.7976931348623157e308
+func zero(_ value: Float64 = -1e-999) -> Float64 { value }
+func isZero(_ n: Float64) -> Bool {
+    match n {
+        case -0.0 if n.toBits() == 0 => true
+        case 0.0 => true
+        case _ => false
+    }
+}
+func main() {
+    precondition(same && !distinct)
+    precondition(negative.toBits() == 0x8000_0000_0000_0000)
+    precondition(zero().toBits() == negative.toBits())
+    precondition(smallest.toBits() == 0x8000_0000_0000_0001)
+    precondition(largest.toBits() == 0x7FEF_FFFF_FFFF_FFFF)
+    precondition(isZero(0e999) && isZero(negative) && !isZero(smallest))
+}
+"#;
+    for release in [false, true] {
+        let (dir, bin) = common::build_finch_profile("float_literals", source, release);
+        let output = common::run_bounded(
+            Command::new(bin).current_dir(dir.path()),
+            Duration::from_secs(10),
+        );
+        assert!(output.status.success(), "release={release}: {output:?}");
+    }
+}
+
+#[test]
 fn overflow_cannot_turn_a_json_number_into_infinity() {
     let source = r#"
 import json

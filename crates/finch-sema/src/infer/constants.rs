@@ -237,6 +237,9 @@ pub fn eval_const_expr(
                     }
                     Ok(ConstValue::Int { kind, value: neg })
                 }
+                (UnaryOp::Neg, ConstValue::FloatBits(bits)) => {
+                    Ok(ConstValue::FloatBits((-f64::from_bits(bits)).to_bits()))
+                }
                 (UnaryOp::Not, ConstValue::Bool(b)) => Ok(ConstValue::Bool(!b)),
                 _ => Err("unsupported unary operator in constant expression".to_string()),
             }

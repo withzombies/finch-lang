@@ -60,6 +60,10 @@ pub fn lex_number(cursor: &mut Cursor<'_>, bag: &mut DiagnosticBag) -> TokenKind
                     .with_code("E0002")
                     .with_primary_label(span, "missing exponent digits"),
             );
+            // Keep the token for editor recovery without diagnosing it twice.
+            return TokenKind::FloatLit {
+                raw: cursor.slice_from(start).to_owned(),
+            };
         }
     }
 
@@ -68,12 +72,18 @@ pub fn lex_number(cursor: &mut Cursor<'_>, bag: &mut DiagnosticBag) -> TokenKind
 
     if is_float {
         let cleaned: String = raw.chars().filter(|&c| c != '_').collect();
-        if cleaned.parse::<f64>().is_err() {
-            bag.emit(
+        match cleaned.parse::<f64>() {
+            Ok(n) if n.is_finite() => {}
+            Ok(_) => bag.emit(
+                Diagnostic::error("floating-point literal overflows `Float64`")
+                    .with_code("E0002")
+                    .with_primary_label(span, "this number rounds to infinity"),
+            ),
+            Err(_) => bag.emit(
                 Diagnostic::error("invalid floating-point literal")
                     .with_code("E0002")
                     .with_primary_label(span, "malformed float literal"),
-            );
+            ),
         }
         TokenKind::FloatLit { raw }
     } else {

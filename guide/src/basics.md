@@ -142,6 +142,33 @@ func main() {
 }
 ```
 
+### Floating-point literals
+
+Finch rounds decimal literals to the nearest `Float64`. A tiny magnitude
+can round to zero. The sign survives that rounding, even in a default
+argument. Both zeros compare equal.
+
+```finch
+let tiny = 5e-324
+func reading(_ value: Float64 = -1e-999) -> Float64 { value }
+
+func main() {
+    precondition(tiny.toBits() == 1)
+    precondition(reading() == 0.0)
+    precondition(reading().toBits() == 0x8000_0000_0000_0000)
+}
+```
+
+**Reject** a literal that would round to infinity. Finch reports `E0002`
+at the number, including in patterns and default arguments. Arithmetic can
+still produce infinity, for example `1.0 / 0.0`.
+
+```finch,compile_fail
+func main() {
+    print(1e500)
+}
+```
+
 `Float64` supports `+`, `-`, `*` and `/`. **Reject** the following program
 because the remainder operator accepts only integers.
 
@@ -152,7 +179,10 @@ func main() {
 }
 ```
 
-When you genuinely want modular two's-complement arithmetic — such as in hash functions, checksums, or ring-buffer indices — use the explicit wrapping operators `&+`, `&-`, and `&*`:
+### Wrapping arithmetic and bitwise operators
+
+Use `&+`, `&-` and `&*` when an integer should wrap at the limit of
+its type. This is useful for checksums and ring-buffer indices.
 
 ```finch
 func mixHash(_ state: UInt64, _ word: UInt64) -> UInt64 {

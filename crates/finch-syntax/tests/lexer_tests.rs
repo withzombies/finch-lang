@@ -284,7 +284,7 @@ fn lex_floats_and_distinguish_ranges_and_methods() {
 
 #[test]
 fn reject_malformed_numbers() {
-    for bad in ["0x", "0b102", "0o78", "1.0e", "1.0e+"] {
+    for bad in ["0x", "0b102", "0o78", "1.0e", "1.0e+", "1e500", "2e3_08"] {
         let mut bag = DiagnosticBag::new();
         let _ = lex(FileId::new(0), bad, &mut bag);
         assert!(

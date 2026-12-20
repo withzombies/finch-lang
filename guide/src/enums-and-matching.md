@@ -284,6 +284,40 @@ func isPositive(_ value: Int?) -> Bool {
 Putting `case .some(_)` first would make the guarded arm unreachable.
 Finch reports that ordering mistake too.
 
+### Matching signed zeros
+
+Floating-point patterns use the same equality as `==`. A single
+`case 0.0` matches both signs. To distinguish them, guard the first
+arm with a check of the sign bit.
+
+```finch
+func signOfZero(_ value: Float64) -> String {
+    match value {
+        case 0.0 if value.toBits() == 0x8000_0000_0000_0000 => "negative"
+        case 0.0 => "positive"
+        case _ => "nonzero"
+    }
+}
+
+func main() {
+    precondition(signOfZero(-0.0) == "negative")
+    precondition(signOfZero(0.0) == "positive")
+}
+```
+
+**Reject** the second arm below. Finch reports `E0310` at `case -0.0`
+because the first arm already covers it.
+
+```finch,compile_fail
+func signOfZero(_ value: Float64) -> String {
+    match value {
+        case 0.0 => "positive"
+        case -0.0 => "negative"
+        case _ => "nonzero"
+    }
+}
+```
+
 ## Or-patterns, wildcards, and multi-statement arms
 
 Combine multiple cases that share one branch with `|`, ignore values with `_`, and use `{ ... }` when an arm needs multiple statements:

@@ -39,6 +39,25 @@ fn verify(source: &str, rejection: Option<(&str, &str)>) {
 }
 
 #[test]
+fn float_literals_and_patterns_use_the_same_representable_values() {
+    for source in [
+        "func huge() -> Float64 { 1.7976931348623159e308 }",
+        "let huge = -1.0e500",
+        "func f(_ huge: Float64 = 1e9_99) {}",
+        "func f(_ x: Float64) -> Int { match x { case -1e500 => 1\n case _ => 2 } }",
+    ] {
+        verify(source, Some(("E0002", "rounds to infinity")));
+    }
+    for (first, second) in [("0.0", "-0.0"), ("-0e100", "0.0"), ("-1e-500", "0.0")] {
+        let source = format!(
+            "func f(_ x: Float64) -> Int {{ match x {{\n\
+             case {first} => 1\ncase {second} => 2\ncase _ => 3\n}} }}"
+        );
+        verify(&source, Some(("E0310", "unreachable match arm")));
+    }
+}
+
+#[test]
 fn invalid_literals_are_diagnosed_instead_of_wrapping_or_panicking() {
     for source in [
         "func value() -> Int { 340282366920938463463374607431768211455 }",

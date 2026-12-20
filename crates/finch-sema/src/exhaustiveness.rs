@@ -117,6 +117,11 @@ fn lower_pat(p: &HirPattern, ty: &Ty, ctx: &SemaContext) -> Option<Pat> {
         HirPatternKind::Literal(lit) => {
             let ctor = match lit {
                 HirPatLiteral::Bool(b) => Ctor::Bool(*b),
+                // Match uses IEEE equality. Both zeros cover the same inputs,
+                // even though the sign bit remains observable on the value.
+                HirPatLiteral::FloatBits(bits) if f64::from_bits(*bits) == 0.0 => {
+                    Ctor::Literal(HirPatLiteral::FloatBits(0))
+                }
                 HirPatLiteral::Nil => Ctor::EnumCase {
                     enum_def: WellKnown::Optional.def_id(),
                     tag: 0,
