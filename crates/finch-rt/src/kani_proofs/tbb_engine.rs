@@ -835,12 +835,29 @@ impl Source for CountdownSource {
     }
 }
 
-/// Proves `rt_stream_cursor_next` / `rt_stream_cursor_close` are total on
-/// null and foreign (non-cursor) handles, report end-of-stream with
-/// `has_item == 0`, and that stream handles round-trip their source. Opened
-/// cursors (`Scope` + `Mutex`) — exact item delivery, `Eof`/`Cancel`,
-/// at-most-once close, and `rt_stream_to_array` — run as a Miri lifecycle
-/// check (`lifecycle_stream_cursor`).
+// Neither null nor a handle with the wrong descriptor can reach a cursor's
+// mutex or virtual dispatch. Assert that boundary instead of asking CBMC to
+// unfold every possible stream implementation behind the vtable. The real
+// entry points, handle checks, return status and writes all remain in scope.
+#[cfg(kani)]
+fn reject_cursor_pull(_: &crate::stream::CursorData) -> Pull {
+    assert!(false, "invalid handle reached cursor pull");
+    Pull::Eof
+}
+
+#[cfg(kani)]
+fn reject_cursor_close(_: &crate::stream::CursorData) {
+    assert!(false, "invalid handle reached cursor close");
+}
+
+/// Null and foreign handles act like exhausted cursors and must never
+/// dispatch to a live cursor. Miri exercises real opened cursors, including
+/// item delivery, cancellation and close, in `lifecycle_stream_cursor`.
+#[cfg_attr(kani, kani::stub(crate::stream::CursorData::pull, reject_cursor_pull))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::stream::CursorData::close, reject_cursor_close)
+)]
 #[cfg_attr(
     kani,
     kani::stub(
@@ -861,7 +878,7 @@ impl Source for CountdownSource {
 pub(super) fn proof_stream_cursor_lifecycle() {
     // Null and foreign handles behave as exhausted cursors.
     let mut has: u8 = 9;
-    let mut out: i64 = 0;
+    let mut out: i64 = 42;
     let out_ptr = (&raw mut out).cast::<u8>();
     // SAFETY: Null handle; `has`/`out` are writable locals.
     unsafe {
@@ -870,6 +887,7 @@ pub(super) fn proof_stream_cursor_lifecycle() {
             CallStatus::Ok.as_u8()
         );
         assert_eq!(has, 0);
+        assert_eq!(out, 42);
         rt_stream_cursor_close(core::ptr::null_mut());
         assert_eq!(
             rt_stream_cursor_next(
@@ -890,6 +908,7 @@ pub(super) fn proof_stream_cursor_lifecycle() {
             CallStatus::Ok.as_u8()
         );
         assert_eq!(has, 0);
+        assert_eq!(out, 42);
         rt_stream_cursor_close(foreign);
         rt_rc_dec(foreign);
     }

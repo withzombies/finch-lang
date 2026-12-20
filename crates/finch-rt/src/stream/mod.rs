@@ -95,7 +95,15 @@ pub(crate) struct CursorData {
 }
 
 impl CursorData {
-    fn close(&self) {
+    pub(crate) fn pull(&self) -> Pull {
+        let mut slot = self.cur.lock().unwrap_or_else(|e| e.into_inner());
+        match slot.as_mut() {
+            Some(cursor) => cursor.next(),
+            None => Pull::Eof,
+        }
+    }
+
+    pub(crate) fn close(&self) {
         let taken = self.cur.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(mut c) = taken {
             c.close();
@@ -163,17 +171,6 @@ pub unsafe extern "C" fn rt_stream_open_cursor(
     open_cursor_handle(&src, &scope_arc)
 }
 
-fn with_cursor<R>(
-    cursor: *const ObjHeader,
-    f: impl FnOnce(&mut Option<Box<dyn Cursor>>) -> R,
-) -> Option<R> {
-    // SAFETY: Callers pass null or a live cursor handle they hold a claim on.
-    // KANI: proof_stream_cursor_lifecycle
-    let data = unsafe { handle_ref::<CursorData>(cursor, &CURSOR_DESC) }?;
-    let mut g = data.cur.lock().unwrap_or_else(|e| e.into_inner());
-    Some(f(&mut g))
-}
-
 /// Pulls the next element: returns `CallStatus::Ok` with `*out_has_item = 1`
 /// and a `+1` owned element written to `out_elem`, `Ok` with
 /// `*out_has_item = 0` at end-of-stream, or `CallStatus::Cancel` when the
@@ -190,11 +187,10 @@ pub unsafe extern "C" fn rt_stream_cursor_next(
     out_has_item: *mut u8,
     out_elem: *mut u8,
 ) -> u8 {
-    let pulled = with_cursor(cursor, |slot| match slot.as_mut() {
-        Some(c) => c.next(),
-        None => Pull::Eof,
-    })
-    .unwrap_or(Pull::Eof);
+    // SAFETY: The caller holds a claim on a live handle or passes null.
+    // KANI: proof_stream_cursor_lifecycle
+    let pulled = unsafe { handle_ref::<CursorData>(cursor, &CURSOR_DESC) }
+        .map_or(Pull::Eof, CursorData::pull);
     let set_has = |v: u8| {
         if !out_has_item.is_null() {
             // SAFETY: Caller guarantees `out_has_item` is writable.
