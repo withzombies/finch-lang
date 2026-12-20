@@ -9,6 +9,8 @@
 # Part II: Language Fundamentals
 
 - [Variables, Types, and Control Flow](basics.md)
+- [Finch keywords](keywords.md)
+- [Finch syntax at a glance](syntax.md)
 - [Functions, Argument Labels, and Closures](functions-and-closures.md)
 - [Structs, Synthesized `copy`, and Classes](structs-and-classes.md)
 - [Enums, Optionals, and Pattern Matching](enums-and-matching.md)
