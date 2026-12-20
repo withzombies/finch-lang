@@ -1,15 +1,14 @@
-/// Multi-file Finch package importing a local Rust crate selectively via `finch.toml`
-/// (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
-///
-/// The compiled Mach-O binary links the generated C-ABI static wrapper archive and runs
-/// completely standalone without `cargo` or `finchc` on `PATH`.
-
+// Run `finch run` from the folder containing finch.toml. Its [rust.stats]
+// section selects which names this module can use from rust_stats.
 import stats
 
 func main() {
+    // Rust's weighted_sum computes 10 + 2 * 4 + 3 * 8.
     let weighted = stats.weightedSum(10, 4, 8)
     print(weighted)
 
+    // Rust owns the running total. Each push changes the same object,
+    // so we can keep the Finch handle in a let binding.
     let acc = stats.Accumulator.new(10)
     let afterFirst = acc.push(12)
     let afterSecond = acc.push(20)
@@ -17,4 +16,21 @@ func main() {
     print("push1=\(afterFirst)")
     print("push2=\(afterSecond)")
     print("total=\(finalTotal)")
+}
+
+@Test
+func weightedSumKeepsTheRustArgumentOrder() {
+    #expect(stats.weightedSum(10, 4, 8) == 42)
+    #expect(stats.weightedSum(10, 8, 4) == 38)
+}
+
+@Test
+func eachHandleKeepsItsOwnRunningTotal() {
+    let first = stats.Accumulator.new(10)
+    let second = stats.Accumulator.new(1)
+    #expect(first.push(12) == 22)
+    #expect(second.push(2) == 3)
+    #expect(first.push(20) == 42)
+    #expect(first.total() == 42)
+    #expect(second.total() == 3)
 }
