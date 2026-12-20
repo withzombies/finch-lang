@@ -130,3 +130,58 @@ fn only_keys_after_the_first_pending_reach_the_review() {
         Poll::Ready(None)
     ));
 }
+#[test]
+fn notification_latches_coalesces_and_never_consumes_a_key() {
+    use std::future::Future;
+    use std::task::{Context, Waker};
+    let signal = Notifier::default();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut keys = Keys([Some(Event::Paste("partial".into()))].into());
+    signal.notify();
+    signal.notify();
+    assert!(matches!(
+        std::pin::pin!(notice::read_or_refresh(&signal.signal, &mut keys)).poll(&mut cx),
+        Poll::Ready(Some(Ok(Input::Refresh)))
+    ));
+    assert!(matches!(
+        std::pin::pin!(notice::read_or_refresh(&signal.signal, &mut keys)).poll(&mut cx),
+        Poll::Ready(Some(Ok(Input::Key(Event::Paste(text))))) if text == "partial"
+    ));
+}
+
+#[test]
+fn notices_wake_the_current_reader_and_release_cancelled_wakers() {
+    use std::future::Future;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Wake, Waker};
+
+    #[derive(Default)]
+    struct Counter(AtomicUsize);
+    impl Wake for Counter {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let counter = Arc::new(Counter::default());
+    let waker = Waker::from(counter.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut keys = Keys([None, None].into());
+    let signal = Notifier::default();
+    {
+        let mut cancelled = std::pin::pin!(notice::read_or_refresh(&signal.signal, &mut keys));
+        assert!(cancelled.as_mut().poll(&mut cx).is_pending());
+    }
+    assert_eq!(Arc::strong_count(&counter), 2);
+    let mut read = std::pin::pin!(notice::read_or_refresh(&signal.signal, &mut keys));
+    assert!(read.as_mut().poll(&mut cx).is_pending());
+    std::thread::scope(|s| {
+        s.spawn(|| signal.notify());
+    });
+    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+    assert!(matches!(
+        read.as_mut().poll(&mut cx),
+        Poll::Ready(Some(Ok(Input::Refresh)))
+    ));
+}

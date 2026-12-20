@@ -18,6 +18,17 @@ pub trait Console {
 pub enum Input {
     case ask(String)
     case clear
+    case refresh
+}
+
+/// A worker can only request a redraw. It never reads a key or approves work.
+pub struct Notifier {
+    let signal: native.Notifier
+}
+
+impl Notifier {
+    /// Wake a pending prompt after putting a result in the session inbox.
+    pub func notify() { self.signal.notify() }
 }
 
 /// Open one interactive screen. Setup errors reach the caller before the
@@ -36,10 +47,14 @@ pub class Terminal {
 }
 
 impl Terminal {
+    /// Return a shareable wake-up handle for green threads.
+    pub func notifier() -> Notifier { Notifier(signal: self.screen.notifier()) }
+
     /// Read a prompt or a request to reset the conversation. Return nil on
     /// exit. Commands handled entirely here never consume a model turn.
     pub func nextInput() -> Input? {
         while let line = self.screen.readLine() {
+            if line.isEmpty { return .some(.refresh) }
             let text = line.trimmed()
             if text == "/quit" { return nil }
             if text == "/help" {

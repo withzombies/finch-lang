@@ -1,7 +1,10 @@
 //! Only this type crosses the generated bridge. Finch owns the conversation,
 //! policy, file tools and HTTP calls. This side owns one interactive terminal.
 
+mod notice;
 mod view;
+
+use notice::Input;
 
 #[cfg(test)]
 mod tests;
@@ -22,11 +25,25 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use view::{Entry, View, literal};
 
+/// Cloneable notification handle. Worker tasks cannot access the terminal.
+#[derive(Clone, Default)]
+pub struct Notifier {
+    signal: notice::Shared,
+}
+
+impl Notifier {
+    /// Interrupt an idle prompt after publishing work to the Finch inbox.
+    pub fn notify(&self) {
+        notice::notify(&self.signal);
+    }
+}
+
 /// Opaque to Finch. Releasing the last reference also restores the terminal.
 pub struct Screen {
     terminal: Option<DefaultTerminal>,
     events: Option<EventStream>,
     view: View,
+    notifier: Notifier,
 }
 
 impl Screen {
@@ -35,6 +52,7 @@ impl Screen {
         let mut screen = Self {
             terminal: None,
             events: None,
+            notifier: Notifier::default(),
             view: View {
                 model: literal(model),
                 true_color,
@@ -56,6 +74,11 @@ impl Screen {
         } else {
             Err("Finch Agent needs an interactive terminal for input and output.".into())
         }
+    }
+
+    /// Hand off only the ability to wake this screen, never the screen itself.
+    pub fn notifier(&self) -> Notifier {
+        self.notifier.clone()
     }
 
     pub fn ready(&self) -> bool {
@@ -82,13 +105,14 @@ impl Screen {
         self.draw();
     }
 
-    /// An empty result closes the session. Whitespace alone never submits.
+    /// None closes the session. An empty string means a worker has news.
+    /// Preserve partial input and scroll position across a refresh.
     pub async fn prompt(&mut self) -> Option<String> {
         self.view.status.clear();
-        self.view.input.clear();
-        self.view.input_rejected = false;
-        self.view.scroll = 0;
-        while let Some(event) = self.next_event(false).await {
+        while let Some(input) = self.next_event(None).await {
+            let Input::Key(event) = input else {
+                return Some(String::new());
+            };
             match event {
                 Event::Paste(text) => self.view.insert(&text),
                 Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
@@ -103,6 +127,7 @@ impl Screen {
                         self.view.input_rejected = false;
                     }
                     KeyCode::Enter if self.view.page > 0 && !self.view.input.trim().is_empty() => {
+                        self.view.scroll = 0;
                         return Some(std::mem::take(&mut self.view.input));
                     }
                     KeyCode::Esc => self.view.input.clear(),
@@ -143,7 +168,7 @@ impl Screen {
         // After drawing the preview, discard input that was already queued.
         // Only events received after the first Pending can authorize a tool.
         let mut fresh = true;
-        while let Some(event) = self.next_event(fresh).await {
+        while let Some(Input::Key(event)) = self.next_event(Some(fresh)).await {
             fresh = false;
             match review_command(&event, self.view.page > 0) {
                 Review::Approve => {
@@ -187,7 +212,7 @@ impl Screen {
         true
     }
 
-    async fn next_event(&mut self, discard_queued: bool) -> Option<Event> {
+    async fn next_event(&mut self, review: Option<bool>) -> Option<Input> {
         if !self.draw() {
             return None;
         }
@@ -196,7 +221,14 @@ impl Screen {
         // A cancelled review must not leave the preview on the next screen.
         let preview = self.view.confirmation.take();
         let mut events = self.events.take().unwrap_or_default();
-        let result = read_next(&mut events, discard_queued).await;
+        // A job cannot interrupt or answer an approval dialog. Its notice
+        // stays latched until the next ordinary prompt.
+        let result = match review {
+            Some(discard) => read_next(&mut events, discard)
+                .await
+                .map(|e| e.map(Input::Key)),
+            None => notice::read_or_refresh(&self.notifier.signal, &mut events).await,
+        };
         self.view.confirmation = preview;
         if let Some(Ok(event)) = result {
             self.events = Some(events);

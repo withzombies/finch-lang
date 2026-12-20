@@ -14,7 +14,12 @@ exports = ["style::available_color_count"]
 [rust.native]
 crate = "agent_terminal"
 path = "../terminal"
+# This handle has shared methods only. Rust checks Send + Sync. The mutable
+# screen, by contrast, stays on the one task reading the keyboard.
+send_types = ["Notifier"]
 exports = [
+    "Notifier::notify",
+    "Screen::notifier",
     "Screen::open",
     "Screen::ready",
     "Screen::append",

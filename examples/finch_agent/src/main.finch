@@ -33,6 +33,7 @@ func chat(_ view: console.Terminal, _ root: Root, _ model: String, _ key: String
     view.show("Finch", "What would you like to work on? I’ll ask before sharing files or applying changes.")
     while let input = view.nextInput() {
         match input {
+            case .refresh => { continue }
             case .clear => {
                 conversation.clear()
                 view.show("Finch", "New conversation. Changes already on disk are preserved.")
