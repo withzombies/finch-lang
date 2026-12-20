@@ -35,7 +35,7 @@ func get() -> Result<Void, String> {
     assert!(out.contains(
         "let (session, status): (String, Int) = open(\n        host: \"https://finch.example\"\n    )?"
     ));
-    assert!(preview.contains("+     let (session, status)"));
+    assert!(preview.contains("+    let (session, status)"));
     assert!(preview.contains("No files written"));
     assert_eq!(fixed(&out, &LintConfig::new()).2, 0);
 }
@@ -87,6 +87,15 @@ func test(_ flag: Bool, _ list: [String], _ x: Int?) {
     ] {
         assert!(out.contains(expected), "{expected}\n{out}\n{preview}");
     }
+    assert_eq!(preview.matches("--- a/").count(), 1);
+    assert!(
+        preview.contains(r#"+    print("\(flag) \(list.isEmpty)")"#),
+        "{preview}"
+    );
+    assert!(
+        !preview.contains("+    print((!list.isEmpty) == true)"),
+        "{preview}"
+    );
     assert!(!out.contains("import json"));
     assert_eq!(fixed(&out, &LintConfig::new()).2, 0);
 }

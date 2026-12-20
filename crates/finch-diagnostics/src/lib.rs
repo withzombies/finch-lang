@@ -2,6 +2,7 @@
 //! plain-text / ANSI renderers for Finch.
 
 pub mod diagnostic;
+pub mod diff;
 pub mod emitter;
 #[cfg(any(kani, feature = "kani-check"))]
 pub mod kani_proofs;

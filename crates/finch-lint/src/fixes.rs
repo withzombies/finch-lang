@@ -79,7 +79,6 @@ fn has_comment(span: Span, text: &str) -> bool {
 pub struct FixPlan {
     files: BTreeMap<String, Change>,
     count: usize,
-    preview: String,
 }
 
 struct Change {
@@ -179,41 +178,14 @@ impl FixPlan {
             if range.start < end {
                 continue;
             }
-            let Some(previous) = source.get(range.clone()) else {
+            if source.get(range.clone()).is_none() {
                 return Err(format!("Invalid lint span in {name}. No fixes written."));
-            };
+            }
             let prefix = &source[end..range.start];
             text.push_str(prefix);
             text.push_str(&edit.replacement);
             end = range.end;
             self.count += 1;
-            let line = source[..range.start]
-                .bytes()
-                .filter(|&c| c == b'\n')
-                .count()
-                + 1;
-            let _ = writeln!(
-                self.preview,
-                "{name}:{line}  {} ({})",
-                edit.code,
-                edit.code.name()
-            );
-            let before = source[..range.start]
-                .rsplit_once('\n')
-                .map_or(&source[..range.start], |(_, s)| s);
-            let after = if previous.ends_with('\n') {
-                ""
-            } else {
-                source[range.end..].split('\n').next().unwrap_or("")
-            };
-            let old = format!("{before}{previous}{after}");
-            let new = format!("{before}{}{after}", edit.replacement);
-            for line in old.lines() {
-                let _ = writeln!(self.preview, "- {line}");
-            }
-            for line in new.lines() {
-                let _ = writeln!(self.preview, "+ {line}");
-            }
         }
         text.push_str(&source[end..]);
         self.files
@@ -248,12 +220,19 @@ impl FixPlan {
         format!("{count} {edits} across {files} {paths}")
     }
 
+    /// Diff the final rechecked text once per file. Several fixes may affect
+    /// a single line or become possible only after an earlier pass.
     pub fn preview(&self) -> String {
-        format!(
-            "{}Would apply {}. No files written.\n",
-            self.preview,
-            self.summary()
-        )
+        let mut text = String::new();
+        for (path, change) in &self.files {
+            if let Some(diff) =
+                finch_diagnostics::diff::unified_diff(path, &change.original, &change.edited)
+            {
+                text.push_str(&diff);
+            }
+        }
+        let _ = writeln!(text, "Would apply {}. No files written.", self.summary());
+        text
     }
 
     /// Stage the full batch in the source directories, preserving file modes.

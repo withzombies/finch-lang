@@ -37,7 +37,7 @@ fn lint_list_preview_and_fix_in_a_folder_with_spaces() {
     assert!(String::from_utf8_lossy(&catalog.stdout).contains("prefer-tuple-destructuring"));
     assert!(success(&lint(root, &["test.finch"])).contains("L0001"));
     let preview = success(&lint(root, &["--dry-run", "--fix", "test.finch"]));
-    assert!(preview.contains("+     let (x, y) = (1, 2)"), "{preview}");
+    assert!(preview.contains("+    let (x, y) = (1, 2)"), "{preview}");
     assert_eq!(fs::read_to_string(&path).unwrap(), src);
     let out = lint(root, &["--fix", "--deny-warnings", "test.finch"]);
     assert!(success(&out).contains("Applied 2 fixes across 1 file"));

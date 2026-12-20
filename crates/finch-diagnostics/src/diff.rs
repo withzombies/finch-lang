@@ -1,4 +1,4 @@
-//! Standard unified diff generator for formatting changes.
+//! Shared unified diff generator for formatting and lint previews.
 
 use std::fmt::Write as _;
 
