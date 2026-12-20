@@ -1,0 +1,35 @@
+@Test import json
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_json/test_decode.py#L20
+@Test
+func jsonNumberDigitsAreAsciiOnly() {
+    for raw in ["२", "-٤", "1.５", "1e٣", "2E+৯"] {
+        let number: Result<Float64, JsonError> = json.decode(raw)
+        #expect(number.isErr)
+        let text: Result<String, JsonError> = json.decode("\"" + raw + "\"")
+        #expect(text == .ok(raw))
+    }
+}
+
+// https://github.com/serde-rs/json/blob/fb0e0849a5f39efdf2847519d762fd130ec9f290/tests/test.rs#L759
+@Test
+func requireACompleteNumberBeforeASeparator() {
+    for token in ["-", "01", "2.", "+12", "2e", "1E-", ".5", "1e+2e-1"] {
+        let decoded: Result<[Float64], JsonError> = json.decode("[4," + token + ",5]")
+        #expect(decoded.isErr)
+    }
+    let values: Result<[Float64], JsonError> = json.decode("[4,-0.5E+2,5]")
+    #expect(values == .ok([4.0, -50.0, 5.0]))
+}
+
+// Finch only accepts null at an optional position.
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/encoding/json/decode_test.go#L2202
+@Test
+func distinguishNullArrayFromNullElement() {
+    let empty: Result<[Int]?, JsonError> = json.decode("null")
+    let array: Result<[Int?], JsonError> = json.decode("[null,7,null]")
+    let required: Result<[Int], JsonError> = json.decode("[null,7,null]")
+    #expect(empty == .ok(nil))
+    #expect(array == .ok([nil, .some(7), nil]))
+    #expect(required.isErr)
+}

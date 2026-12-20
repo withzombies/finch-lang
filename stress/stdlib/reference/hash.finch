@@ -1,0 +1,45 @@
+@Test import hash
+
+// Expected digest from Python hashlib.sha256 for 65 copies of ASCII v.
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_hashlib.py#L512
+@Test
+func chunkedSha256HasTheSameDigestAcrossBlockBoundaries() {
+    let data = "v".repeating(65).utf8.toArray()
+    let expected = "0e50f229ffa7efab8568a324b6b7a511a22da1062d7813b4688cb4826027019e"
+    #expect(hash.sha256Hex(data) == expected)
+    for cut in [0, 1, 31, 32, 63, 64, 65] {
+        let writer = hash.Sha256.streaming()
+        #expect(writer.writeAll(data.slice(0..<cut)).isOk)
+        #expect(writer.writeAll([]).isOk)
+        #expect(writer.writeAll(data.slice(cut..<65)).isOk)
+        #expect(writer.finalizeHex() == expected)
+    }
+}
+
+// Check each possible split against Python zlib.crc32.
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/hash/crc32/crc32_test.go#L77
+@Test
+func crcSurvivesAZeroLengthUpdateAtEveryOffset() {
+    let data = "v".repeating(65).utf8.toArray()
+    for cut in 0...65 {
+        let start = hash.crc32(data.slice(0..<cut))
+        let resumed = hash.crc32Update(start, with: [])
+        #expect(start == resumed)
+        #expect(hash.crc32Update(resumed, with: data.slice(cut..<65)) == 0x8DA7_A65A)
+    }
+}
+
+// Expected words from libxxhash 0.8.4 with seed 101.
+// https://github.com/dotnet/runtime/blob/4a7150fa426e7839b4441e1890ad4bd9ec826718/src/libraries/System.IO.Hashing/tests/XxHash64Tests.cs#L162
+@Test
+func seededXxHashOnEitherSideOfAStripe() {
+    let lengths = [31, 32, 33, 63, 64, 65]
+    let expected: [UInt64] = [
+        0x68E5_B4D8_7325_B526, 0x1890_3AAD_7EFD_EAF0, 0x48A7_37B9_DE6E_4670,
+        0x96B5_F0E3_9DF7_233B, 0x75E2_EA23_83CA_445A, 0xAFEB_1C5E_6373_CE13
+    ]
+    for i in 0..<lengths.count {
+        let data = "v".repeating(lengths[i]).utf8.toArray()
+        #expect(hash.xxhash64(data, seed: 101) == expected[i])
+    }
+}

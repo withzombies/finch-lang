@@ -1,0 +1,38 @@
+@Test import toml
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_tomllib/test_misc.py#L42
+@Test
+func exponentsAndUnderscoresDoNotTurnFloatsIntoIntegers() {
+    let parsed = toml.parse("low = +1_2.5e-1\nhigh = -5E+2\n")
+    #expect(parsed.ok()?.getFloat("low") == .some(1.25))
+    #expect(parsed.ok()?.getFloat("high") == .some(-500.0))
+    #expect(parsed.ok()?.getInt("high").isNone)
+    #expect(toml.parse("bad = 1_.0\n").isErr)
+}
+
+// https://github.com/pelletier/go-toml/blob/686c980c47581bf19b6119b60e9a59f2aed04170/compliance_corners_test.go#L83
+@Test
+func oneOrTwoQuotesCanPrecedeTheClosingTriple() {
+    for mark in ["\"", "'"] {
+        let begin = "text = " + mark.repeating(3) + "\nfinch"
+        for n in 0...2 {
+            let document = toml.parse(begin + mark.repeating(n + 3) + "\n")
+            #expect(document.ok()?.getString("text") == .some("finch" + mark.repeating(n)))
+        }
+        #expect(toml.parse(begin + mark.repeating(6) + "\n").isErr)
+    }
+}
+
+// https://github.com/toml-rs/toml/blob/4e78d0dd506df435fd16f08224f5d4d746c79b25/crates/toml/tests/serde/de_key.rs#L48
+@Test
+func quotedDottedKeyIsLiteralInInlineAndStandardTables() {
+    for text in ["web = { 'a.b' = 9 }", "[web]\n'a.b' = 9"] {
+        let result = toml.parse(text)
+        guard case let .ok(doc) = result, let section = doc.get("web") else {
+            #expect(false)
+            return
+        }
+        #expect(section.getInt("a.b") == .some(9))
+        #expect(!section.containsKey("a"))
+    }
+}

@@ -1,0 +1,41 @@
+@Test import codec
+@Test import json
+
+struct BirdCount: Encode, Decode, Equatable {
+    let nest: String
+    let count: Int = 0
+    let tag: String? = .some("pending")
+}
+
+// https://github.com/serde-rs/serde/blob/0233d417233589e5429d6235cacdb93d738d543a/test_suite/tests/test_annotations.rs#L118
+@Test
+func defaultIsOnlyUsedForAnAbsentField() {
+    let first: Result<BirdCount, JsonError> = json.decode(#"{"nest":"oak"}"#)
+    let second: Result<BirdCount, JsonError> = json.decode(#"{"nest":"oak","tag":null}"#)
+    let missing: Result<BirdCount, JsonError> = json.decode("{}")
+    #expect(first == .ok(BirdCount(nest: "oak", count: 0, tag: .some("pending"))))
+    #expect(second == .ok(BirdCount(nest: "oak", count: 0, tag: nil)))
+    guard case let .err(error) = missing else {
+        #expect(false)
+        return
+    }
+    #expect(codec.isMissingKeyError(error) && !codec.isUnknownKeyError(error))
+}
+
+// Finch emits stored zero and absent optional values as explicit fields.
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/encoding/json/encode_test.go#L53
+@Test
+func roundTripDoesNotReplaceExplicitEmptyValuesWithDefaults() {
+    let row = BirdCount(nest: "", count: 0, tag: nil)
+    let body = json.encode(row).unwrapOr("")
+    #expect(body.contains(#""tag":null"#) && body.contains(#""count":0"#))
+    #expect(codec.roundTripJson(row) == .ok(row))
+}
+
+// https://github.com/swiftlang/swift-foundation/blob/d113ddb6afeda3ca33ee8ad4a113ecd2b9c51371/Tests/FoundationEssentialsTests/JSONEncoderTests.swift#L408
+@Test
+func nestedArraysKeepEmptyRowsAndColumnOrder() {
+    let rows: [[Int?]] = [[], [.some(1), nil], [nil], [.some(-1)]]
+    #expect(codec.roundTripJson(rows) == .ok(rows))
+    #expect(codec.roundTripJson([rows, []]) == .ok([rows, []]))
+}

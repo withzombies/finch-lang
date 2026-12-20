@@ -1,0 +1,51 @@
+@Test import crypto
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/crypto/ed25519/ed25519_test.go#L102
+@Test
+func aReimportedPublicKeyVerifiesBinaryMessages() {
+    guard case let .ok(signer) = crypto.Ed25519SigningKey.generate(),
+    case let .ok(key) = crypto.Ed25519VerifyingKey.fromBytes(signer.publicKey().toBytes()) else {
+        #expect(false)
+        return
+    }
+    let inputs: [[UInt8]] = [[], [0], [0, 128, 255], "🪶".utf8.toArray()]
+    for data in inputs {
+        let signature = crypto.signWith(data, using: signer).unwrapOr([])
+        #expect(signature.count == 64)
+        #expect(crypto.verifyWith(message: data, signature: signature, using: key))
+    }
+}
+
+// https://github.com/pyca/cryptography/blob/a2f420de1d8a0e056d2bee070f724c261f608b26/tests/hazmat/primitives/test_aead.py#L134
+@Test
+func omittedAndEmptyAssociatedDataInteroperate() {
+    guard case let .ok(key) = crypto.SymmetricKey.generate() else {
+        #expect(false)
+        return
+    }
+    let cipher = crypto.ChaCha20Poly1305.new()
+    let plain: [UInt8] = [0, 255, 0]
+    let first = cipher.seal(key: key, plaintext: plain, aad: [])
+    let second = cipher.seal(key: key, plaintext: plain)
+    #expect(first.andThen { box in cipher.open(key: key, sealed: box) } == .ok(plain))
+    #expect(second.andThen { box in cipher.open(key: key, sealed: box, aad: []) } == .ok(plain))
+}
+
+// https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/test/parallel/test-crypto-authenticated-stream.js#L27
+@Test
+func authenticatedMessagesKeepTheirBinaryMetadata() {
+    guard case let .ok(key) = crypto.SymmetricKey.generate() else {
+        #expect(false)
+        return
+    }
+    let cipher = crypto.Aes256Gcm.new()
+    let header: [UInt8] = [3, 0, 0, 0, 255]
+    for size in [0, 1, 15, 16, 17, 257] {
+        let body = "b".repeating(size).utf8.toArray()
+        let packet = crypto.sealWith(key: key, plaintext: body, aad: header, using: cipher)
+        let opened = packet.andThen { box in
+            crypto.openWith(key: key, sealed: box, aad: header, using: cipher)
+        }
+        #expect(opened == .ok(body))
+    }
+}

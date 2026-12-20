@@ -1,0 +1,39 @@
+@Test import bytes
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/encoding/binary/varint_test.go#L112
+@Test
+func unsignedVarintsAtEverySevenBitBoundary() {
+    for width in 1...9 {
+        let edge = UInt64(1) << UInt64(width * 7)
+        let writer = bytes.ByteWriter.empty()
+        writer.writeUleb128(edge - 1)
+        #expect(writer.count() == width)
+        writer.writeUleb128(edge)
+        #expect(writer.count() == width * 2 + 1)
+        let input = bytes.ByteReader.fromBytes(writer.toBytes())
+        #expect(input.readUleb128() == .ok(edge - 1))
+        #expect(input.readUleb128() == .ok(edge))
+        #expect(input.isAtEnd())
+    }
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_struct.py#L449
+@Test
+func paddingCountsTowardTheWireSizeButNotTheFieldCount() {
+    let fields: [bytes.PackValue] = [.u8(9), .i16(-3), .bytes([255, 0, 5])]
+    let wire: [UInt8] = [9, 0, 0, 253, 255, 255, 0, 5]
+    #expect(bytes.pack("<B2xh3s", fields) == .ok(wire))
+    #expect(bytes.unpack("<B2xh3s", wire) == .ok(fields))
+    #expect(bytes.unpack("<B2xh3s", wire.dropFirst(1)).isErr)
+}
+
+// https://github.com/tokio-rs/bytes/blob/67edc2b999d669eb4f471aff576e213dbcb58871/tests/test_buf.rs#L151
+@Test
+func failedReadsLeaveTheLastPartialFieldAvailable() {
+    let reader = bytes.ByteReader.fromBytes([8, 9, 10, 0x81])
+    #expect(reader.readExact(3) == .ok([8, 9, 10]))
+    #expect(reader.readExact(2).isErr && reader.position() == 3)
+    #expect(reader.readUleb128().isErr && reader.position() == 3)
+    #expect(reader.readExact(1) == .ok([0x81]))
+    #expect(reader.readExact(0) == .ok([]) && reader.isAtEnd())
+}

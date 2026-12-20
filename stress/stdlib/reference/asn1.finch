@@ -1,0 +1,33 @@
+@Test import asn1
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/encoding/asn1/asn1_test.go#L35
+@Test
+func canonicalBooleanEncodingsHaveOneContentByte() {
+    #expect(asn1.encodeDer(.boolean(false)) == .ok([1, 1, 0]))
+    #expect(asn1.encodeDer(.boolean(true)) == .ok([1, 1, 255]))
+    #expect(asn1.parseDer([1, 0]).isErr)
+    #expect(asn1.parseDer([1, 1, 1]).isErr)
+    #expect(asn1.parseDer([1, 2, 0, 0]).isErr)
+}
+
+// https://github.com/pyasn1/pyasn1/blob/e24fa719428229db5efeb8aee74ce6d03329df5d/tests/codec/der/test_encoder.py#L26
+@Test
+func definiteLengthsSwitchAt128And256() {
+    let lengths: [[UInt8]] = [[127], [129, 128], [129, 255], [130, 1, 0]]
+    let counts = [127, 128, 255, 256]
+    for i in 0..<counts.count {
+        let bytes = "q".repeating(counts[i]).utf8.toArray()
+        let wire = [UInt8(4)].appending(contentsOf: lengths[i]).appending(contentsOf: bytes)
+        #expect(asn1.encodeDer(.octetString(bytes)) == .ok(wire))
+        #expect(asn1.parseDer(wire) == .ok(.octetString(bytes)))
+    }
+}
+
+// https://github.com/RustCrypto/formats/blob/5c1cd0e4565d18f5dec08143a086a9011a97f390/der/src/asn1/integer/int.rs#L493
+@Test
+func integerSignNeedsExactlyOneLeadingByteAtTheBoundary() {
+    #expect(asn1.encodeDer(asn1.Asn1Value.fromInt(32_768)) == .ok([2, 3, 0, 128, 0]))
+    #expect(asn1.encodeDer(asn1.Asn1Value.fromInt(-32_769)) == .ok([2, 3, 255, 127, 255]))
+    #expect(asn1.parseDer([2, 3, 255, 128, 0]) == .err(.nonMinimalInteger))
+    #expect(asn1.parseDer([2, 3, 0, 127, 255]) == .err(.nonMinimalInteger))
+}

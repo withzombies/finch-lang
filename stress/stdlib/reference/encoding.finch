@@ -1,0 +1,35 @@
+@Test import encoding
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/encoding/base64/base64_test.go#L273
+@Test
+func aBadDigitAnywhereFailsTheWholeBase64Value() {
+    let encoded = "AAECAwQF"
+    #expect(encoding.decodeBase64(encoded) == .ok([0, 1, 2, 3, 4, 5]))
+    for i in 0..<encoded.count {
+        let broken = encoded.prefix(i) + "!" + encoded.dropFirst(i + 1)
+        #expect(encoding.decodeBase64(broken).isErr)
+    }
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_csv.py#L336
+@Test
+func aSingleEmptyCellStillOccupiesARecord() {
+    let rows = [[""], ["a,b"], [""], ["b"]]
+    let wire = "\"\"\r\n\"a,b\"\r\n\"\"\r\nb"
+    #expect(encoding.formatCsv(rows) == .ok(wire))
+    #expect(encoding.parseCsv(wire) == .ok(rows))
+    #expect(encoding.formatCsv([["", ""], ["a", ""]]) == .ok(",\r\na,"))
+    #expect(encoding.formatCsv([[""], ["", ""]]).isErr)
+    #expect(encoding.parseCsv("").unwrapOr(rows).isEmpty)
+}
+
+// https://github.com/marshallpierce/rust-base64/blob/0695a61d83f568f4892ac3036001925a9b5c375b/src/engine/tests.rs#L911
+@Test
+func stopPaddingAtTheFinalQuantum() {
+    for raw in ["=QAA", "Z=AA", "Zg=A", "Zg==AAAA", "Zg===AAA", "Zm8=Zg=="] {
+        #expect(encoding.decodeBase64(raw).isErr)
+        #expect(encoding.decodeBase64Url(raw).isErr)
+    }
+    #expect(encoding.decodeBase64("Zg==") == .ok([102]))
+    #expect(encoding.decodeBase64NoPad("Zg") == .ok([102]))
+}

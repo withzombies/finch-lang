@@ -1,0 +1,40 @@
+@Test import endian
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/encoding/binary/binary_test.go#L592
+@Test
+func writeInPlaceKeepsTheSurroundingBytesAndTheSource() {
+    let initial: [UInt8] = [255, 9, 8, 7, 6, 5, 4, 255]
+    let changed = endian.writeU32(0x81FF_7E00, into: initial, at: 3, order: .little)
+    #expect(changed == .some([255, 9, 8, 0, 126, 255, 129, 255]))
+    #expect(endian.readU32(initial, at: 3, order: .little) == .some(0x0405_0607))
+    for bad in [Int.min, -1, 5, Int.max] {
+        #expect(endian.writeU32(1, into: initial, at: bad, order: .big).isNone)
+    }
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_struct.py#L449
+@Test
+func unalignedDoubleReadsKeepSignedZeroAndNanBits() {
+    let words: [UInt64] = [0x8000_0000_0000_0000, 0x7FF8_0000_0000_8176, 1]
+    for word in words {
+        var wire = endian.encodeU64(word, order: .big)
+        for offset in 0...8 {
+            let result = endian.readF64(wire, at: offset, order: .big)
+            #expect(result.map { value in value.toBits() } == .some(word))
+            #expect(endian.readF64(wire, at: offset + 1, order: .big).isNone)
+            wire = [UInt8(255)].appending(contentsOf: wire)
+        }
+    }
+}
+
+// https://github.com/dotnet/runtime/blob/4a7150fa426e7839b4441e1890ad4bd9ec826718/src/libraries/System.Memory/tests/Binary/ReverseEndiannessUnitTests.cs#L42
+@Test
+func byteReversalMovesEachSingleBitToItsOppositeLane() {
+    for bit in 0..<32 {
+        let word = UInt32(1) << UInt32(bit)
+        let expected = UInt32(1) << UInt32((3 - bit / 8) * 8 + bit % 8)
+        let encoded = endian.encodeU32(word, order: .little)
+        #expect(endian.readU32(encoded, at: 0, order: .big) == .some(expected))
+        #expect(endian.encodeU32(expected, order: .big) == encoded)
+    }
+}
