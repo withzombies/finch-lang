@@ -368,6 +368,44 @@ func main() {
 }
 
 #[test]
+fn bad_generic_arguments_do_not_hide_or_duplicate_the_primary_diagnostic() {
+    for expr in ["p.2", "p.4294967296", "missing()"] {
+        let src = format!("func main() {{ let p = (1, 2)\n print({expr}) }}");
+        let out = check_source("test.finch", &src);
+        let errors = out.diagnostics.diagnostics();
+        assert_eq!(out.diagnostics.error_count(), 1, "{expr}: {errors:?}");
+        assert!(
+            errors
+                .iter()
+                .all(|d| !d.message.contains("cannot infer generic"))
+        );
+    }
+
+    // E has no connection to the invalid argument. It still needs a type.
+    let out = check_source(
+        "test.finch",
+        "func build<T, E>(_ input: T) -> E? { nil }\nfunc main() { let _ = build(missing()) }",
+    );
+    let errors = out.diagnostics.diagnostics();
+    assert!(
+        errors.iter().any(|d| d.message.contains("missing")),
+        "{errors:?}"
+    );
+    assert!(
+        errors.iter().any(|d| d
+            .message
+            .contains("cannot infer generic type parameter `E`")),
+        "{errors:?}"
+    );
+    assert!(
+        !errors.iter().any(|d| d
+            .message
+            .contains("cannot infer generic type parameter `T`")),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn optional_chaining_flattening_and_strict_result_separation() {
     assert_reject(
         "func bad(_ n: Int?) { let unused = n?.0 }",

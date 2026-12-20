@@ -7109,6 +7109,17 @@ impl<'a> FnChecker<'a> {
                 .take()
                 .unwrap_or_else(|| HirExpr::error(args.get(ai).map_or(span, |a| a.span)));
             let raw_pty = &sig.params[pi].ty;
+            // Inference has seen all arguments. A diagnosed argument such as
+            // `print(pair.99)` cannot determine T. Keep the original error
+            // without blaming the caller for omitting a type annotation.
+            if ha.ty.is_error()
+                && let Ty::Param { id, .. } = raw_pty
+                && self.bag.diagnostics().iter().any(|d| {
+                    d.is_error() && d.primary_span().is_some_and(|s| ha.span.contains_span(s))
+                })
+            {
+                subst.entry(*id).or_insert(Ty::Error);
+            }
             let final_pty = self
                 .where_env
                 .normalize(self.ctx, &raw_pty.substitute(&subst, self_ty));
