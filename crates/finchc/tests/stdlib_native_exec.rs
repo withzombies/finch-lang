@@ -4,6 +4,7 @@
 //! 1. Compiling and natively executing `add(19, 23)` -> `42` as a standalone
 //!    Mach-O / ELF binary linked against `libfinch_rt.a`.
 //! 2. Compiling and executing each logical `stdlib/` module with `finchc test`.
+//! 3. Checking separately compiled library clients and their upstream test references.
 
 #![allow(
     clippy::unwrap_used,
@@ -12,13 +13,17 @@
     clippy::unreachable
 )]
 
+use std::collections::BTreeSet;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use tempfile::TempDir;
 
 pub mod common;
-use common::{runtime_lib, workspace_root};
+use common::{passed_count, run_bounded, runtime_lib, workspace_root};
+use finch_sema::module_loader::{STDLIB_MODULES, embedded_stdlib_sources};
 
 #[test]
 fn build_and_execute_standalone_add_42() {
@@ -73,9 +78,9 @@ func main() {
     assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "42");
 }
 
-/// Count registrations from source independently of the test runner.
-/// One table-based declaration registers one call for each input row.
-fn expected_tests(text: &str) -> usize {
+/// Report the attribute byte offset and number of registered calls for each
+/// test declaration. A table registers one call for each input row.
+fn test_declarations(text: &str) -> impl Iterator<Item = (usize, usize)> {
     use finch_diagnostics::{DiagnosticBag, FileId};
     use finch_syntax::ast::DeclKind;
     let mut bag = DiagnosticBag::new();
@@ -84,13 +89,19 @@ fn expected_tests(text: &str) -> usize {
         !bag.has_errors(),
         "invalid standard library source: {bag:?}"
     );
-    ast.decls
-        .iter()
-        .filter_map(|decl| match &decl.kind {
-            DeclKind::Func(f) if f.test_attr_span.is_some() => Some(f.test_cases.len().max(1)),
-            _ => None,
-        })
-        .sum()
+    ast.decls.into_iter().filter_map(|decl| {
+        let DeclKind::Func(f) = decl.kind else {
+            return None;
+        };
+        Some((
+            f.test_attr_span?.start.to_usize(),
+            f.test_cases.len().max(1),
+        ))
+    })
+}
+
+fn expected_tests(text: &str) -> usize {
+    test_declarations(text).map(|(_, calls)| calls).sum()
 }
 
 #[test]
@@ -104,17 +115,38 @@ fn test_rows_count_individually_without_counting_imports_or_comments() {
 @Test(arguments: [(1, 2), (2, 3)])
 func next(_ n: Int, _ expected: Int) { #expect(n + 1 == expected) }
 "#;
+    assert_eq!(test_declarations(source).count(), 2);
     assert_eq!(expected_tests(source), 3);
+}
+
+fn run_native_suite(file: &Path, expected: usize) {
+    let out = run_bounded(
+        Command::new(env!("CARGO_BIN_EXE_finchc"))
+            .arg("test")
+            .arg(file)
+            .arg("--runtime-lib")
+            .arg(runtime_lib())
+            .arg("--no-cache")
+            .current_dir(workspace_root()),
+        Duration::from_secs(300),
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && passed_count(&stdout) == Some(expected),
+        "expected {expected} tests to pass for {} ({:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        file.display(),
+        out.status
+    );
 }
 
 #[test]
 fn all_stdlib_finch_suites_execute_natively_and_pass() {
-    let rt_lib = runtime_lib();
     let root = workspace_root();
     // Type-check coverage verifies the manifest includes each source exactly
     // once. One entry loads all its siblings, including every test fixture.
-    for &(_, owner) in finch_sema::module_loader::STDLIB_MODULES {
-        let Some((_, files)) = finch_sema::module_loader::embedded_stdlib_sources(owner) else {
+    for &(_, owner) in STDLIB_MODULES {
+        let Some((_, files)) = embedded_stdlib_sources(owner) else {
             continue;
         };
         let file = root.join(files.first().expect("module entry").0);
@@ -122,33 +154,94 @@ fn all_stdlib_finch_suites_execute_natively_and_pass() {
             .iter()
             .map(|(_, text)| expected_tests(text))
             .sum::<usize>();
-        let out = Command::new(env!("CARGO_BIN_EXE_finchc"))
-            .args([
-                "test",
-                file.to_str().unwrap(),
-                "--runtime-lib",
-                rt_lib.to_str().unwrap(),
-                "--no-cache",
-            ])
-            .current_dir(&root)
-            .output()
-            .expect("run finchc test");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        run_native_suite(&file, expected);
+    }
+}
+
+// Count projects, not links. Three cases in one upstream file give one
+// independent source. A moving branch would make a future review ambiguous.
+fn pinned_project(line: &str) -> Option<&str> {
+    let url = line.strip_prefix("// https://github.com/")?;
+    let (project, blob) = url.split_once("/blob/")?;
+    let (commit, location) = blob.split_once('/')?;
+    let (path, line_number) = location.rsplit_once("#L")?;
+    let (owner, repo) = project.split_once('/')?;
+    (!owner.is_empty()
+        && !repo.is_empty()
+        && !repo.contains('/')
+        && commit.len() == 40
+        && commit.bytes().all(|b| b.is_ascii_hexdigit())
+        && !path.is_empty()
+        && line_number.parse::<usize>().ok()? > 0)
+        .then_some(project)
+}
+
+fn check_references(name: &str, text: &str) {
+    let mut projects = BTreeSet::new();
+    for (offset, _) in test_declarations(text) {
+        let prefix = text[..offset].trim_end();
+        let project = prefix
+            .lines()
+            .rev()
+            .take_while(|line| line.starts_with("//"))
+            .find_map(pinned_project)
+            .unwrap_or_else(|| panic!("{name} test at byte {offset} needs an upstream permalink"));
+        projects.insert(project.to_ascii_lowercase());
+    }
+    assert!(
+        projects.len() >= 3,
+        "{name} needs three tests from distinct projects with pinned source lines, found {projects:?}"
+    );
+}
+
+fn reference_clients() -> Vec<PathBuf> {
+    let dir = workspace_root().join("stress/stdlib/reference");
+    let mut paths: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "finch"))
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[test]
+fn reference_suites_cover_every_module_and_the_prelude() {
+    // The registry includes native JSON. Some modules share a directory,
+    // so a filesystem count would miss gaps in coverage.
+    let mut missing = BTreeSet::from(["prelude".to_owned()]);
+    for &(name, id) in STDLIB_MODULES {
+        missing.insert(name.to_owned());
+        // Protocol tests reuse private in-memory peers in their own modules.
+        // Only count a suite if the compiler actually embeds it there.
+        if let Some((_, files)) = embedded_stdlib_sources(id) {
+            for &(path, text) in files {
+                if path.ends_with("/reference_tests.finch") {
+                    assert!(missing.remove(name), "duplicate reference suite for {name}");
+                    check_references(name, text);
+                }
+            }
+        }
+    }
+    for file in reference_clients() {
+        let name = file.file_stem().unwrap().to_str().unwrap();
         assert!(
-            out.status.success(),
-            "native `finchc test {}` failed ({:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
-            file.display(),
-            out.status
+            missing.remove(name),
+            "unknown or duplicate reference suite for {name}"
         );
-        assert!(
-            stdout
-                .split_once("tests passed:")
-                .and_then(|(_, count)| count.trim().parse::<usize>().ok())
-                == Some(expected),
-            "expected {expected} tests to pass for {}:\nstdout:\n{stdout}\nstderr:\n{stderr}",
-            file.display()
-        );
+        check_references(name, &fs::read_to_string(&file).unwrap());
+    }
+    assert!(
+        missing.is_empty(),
+        "missing reference suites for {missing:?}"
+    );
+}
+
+#[test]
+fn public_reference_suites_run_as_independent_clients() {
+    for file in reference_clients() {
+        let source = fs::read_to_string(&file).unwrap();
+        run_native_suite(&file, expected_tests(&source));
     }
 }
 

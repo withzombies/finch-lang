@@ -88,6 +88,18 @@ jobs:
         run: |
           python3 -I scripts/test-stdlib.py
           python3 -I scripts/test-archives.py
+      - name: Check reference tests and run optimized standard library clients
+        run: |
+          target/release/finch fmt --check stress/stdlib/reference stdlib/*/reference_tests.finch
+          for file in stress/stdlib/reference/*.finch stdlib/*/reference_tests.finch; do
+            target/release/finchc lint "$file" --extended --deny-warnings
+          done
+          for file in stress/stdlib/reference/*.finch; do
+            echo "::group::$file"
+            target/release/finchc test "$file" --release --no-cache \
+              --runtime-lib "$PWD/target/release/libfinch_rt.a"
+            echo "::endgroup::"
+          done
       - name: Run optimized Finch tests for every standard library directory
         run: |
           for module in stdlib/*/; do
