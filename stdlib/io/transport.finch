@@ -124,7 +124,7 @@ pub trait ByteTransport: ByteReader & ByteWriter {
     func readLine() -> Result<String, IOError>
     /// Flushes buffered output (a no-op for unbuffered transports).
     func flush() -> Result<Void, IOError>
-    /// Closes the transport. Never suspends.
+    /// Closes the transport. A protocol such as TLS may first write a final alert.
     func close()
 }
 

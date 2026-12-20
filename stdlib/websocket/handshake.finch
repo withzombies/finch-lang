@@ -1,0 +1,146 @@
+// Use wss:// for an authenticated connection. A client can offer several
+// application protocols. The server may pick one of those names or none.
+// ```finch
+// import websocket
+// func openFeed(_ address: String) -> Result<websocket.Connection, websocket.WebSocketError> {
+//     let options = websocket.Options(protocols: ["updates.v2", "updates.v1"], timeoutMs: 5000)
+//     return websocket.connect(address, options: options)
+// }
+// ```
+
+import crypto
+import encoding
+import tasks
+
+/// Connect using the standard trust roots, a 30-second opening timeout
+/// and an 8 MiB message limit. Use `connection.use` for the conversation.
+pub func connect(_ address: String) -> Result<Connection, WebSocketError> {
+    connect(address, options: Options())
+}
+
+/// Establish TCP, authenticate TLS for wss and verify the HTTP upgrade.
+/// Never redirect an opening request or fall back from TLS to plaintext.
+pub func connect(_ address: String, options: Options) -> Result<Connection, WebSocketError> {
+    let url = endpoint(address)?
+    let request = offer(url, options)?
+    let result = tasks.withTimeout(milliseconds: options.timeoutMs) { () -> Result<Connection, WebSocketError> in
+        let socket = io.Socket.connect(url.authority()).mapError(connectionFailure)?
+        let opening = negotiate(socket, url, request, options)
+        if opening.isErr { socket.close() }
+        return opening
+    }
+    return match result {
+        case let .ok(peer) => .ok(peer)
+        case let .err(.operation(error)) => .err(error)
+        case .err(.expired) => .err(.timeout)
+    }
+}
+
+func connectionFailure(_ error: IOError) -> WebSocketError {
+    .transport(error)
+}
+
+func endpoint(_ address: String) -> Result<http.Url, WebSocketError> {
+    guard let separator = address.byteOffset(of: "://"), !address.contains("#") else {
+        return .err(.invalidRequest("expected a ws or wss URL without a fragment"))
+    }
+    let scheme = (address.slice(utf8: 0..<separator) ?? "").lowercased()
+    if scheme != "ws" && scheme != "wss" {
+        return .err(.invalidRequest("expected ws:// or wss://"))
+    }
+    let suffix = address.slice(utf8: separator..<address.utf8.count) ?? ""
+    let prefix = if scheme == "wss" { "https" } else { "http" }
+    return http.Url.parse(prefix + suffix).mapError { e in WebSocketError.invalidRequest(e.description()) }
+}
+
+struct Offer {
+    let request: http.Request
+    let expected: String
+}
+
+func acceptKey(_ key: String) -> String {
+    encoding.encodeBase64(rt_websocket_accept(key.utf8.toArray()))
+}
+
+func offer(_ url: http.Url, _ options: Options) -> Result<Offer, WebSocketError> {
+    if options.timeoutMs <= 0 || options.maxMessageBytes < 0 {
+        return .err(.invalidRequest("expected a positive opening timeout and nonnegative message limit"))
+    }
+    if !url.isTls() && options.tlsConfig.isSome {
+        return .err(.invalidRequest("TLS settings require wss://"))
+    }
+    var offered: [String] = []
+    for name in options.protocols {
+        if !http.isToken(name) || offered.contains(name) {
+            return .err(.invalidRequest("expected distinct subprotocol tokens"))
+        }
+        offered = offered.appending(name)
+    }
+    var headers = options.headers ?? http.Headers.empty()
+    headers.validate().mapError { e in WebSocketError.invalidRequest(e.description()) }?
+    let reserved = ["host", "connection", "upgrade", "content-length", "transfer-encoding",
+        "trailer", "expect", "accept-encoding"]
+    for field in headers.entries {
+        let name = field.name.lowercased()
+        if reserved.contains(name) || name.hasPrefix("sec-websocket-") {
+            return .err(.invalidRequest("reserved or invalid handshake header"))
+        }
+    }
+    let nonce = crypto.randomBytes(16).mapError { _ in WebSocketError.randomSource }?
+    let key = encoding.encodeBase64(nonce)
+    headers = headers.set("Upgrade", "websocket").set("Connection", "Upgrade")
+        .set("Sec-WebSocket-Version", "13").set("Sec-WebSocket-Key", key)
+        .set("Accept-Encoding", "identity")
+    if !offered.isEmpty {
+        headers = headers.set("Sec-WebSocket-Protocol", offered.join(", "))
+    }
+    let request = http.Request.get(url.toString()).copy(headers: headers)
+    return .ok(Offer(request: request, expected: acceptKey(key)))
+}
+
+func negotiate(
+    _ socket: io.Socket, _ url: http.Url, _ offer: Offer, _ options: Options
+) -> Result<Connection, WebSocketError> {
+    if url.isTls() {
+        let name = url.host.split(separator: "%").first ?? url.host
+        let trust = options.tlsConfig ?? tls.TlsClientConfig.defaultWebpki()
+        let stream = tls.TlsStream.upgradeClient(socket, serverName: name,
+            config: trust.withAlpn(["http/1.1"])).mapError { e in WebSocketError.tls(e.description()) }?
+        let result = openOver(stream, socket, .some(stream), offer, options)
+        if result.isErr { stream.abort() }
+        return result
+    }
+    return openOver(io.SocketTransport.wrap(socket), socket, nil, offer, options)
+}
+
+func openOver<T: io.ByteTransport>(
+    _ stream: T, _ socket: io.Socket, _ secure: tls.TlsStream?, _ offer: Offer, _ options: Options
+) -> Result<Connection, WebSocketError> {
+    let reply = http.upgrade(stream, request: offer.request)
+        .mapError { e in WebSocketError.handshake(e.description()) }?
+    let selected = checkUpgrade(reply.head.headers, offer.expected, options.protocols)?
+    let input = FrameInput(wire: stream, pending: reply.pending)
+    return .ok(Connection(input: input, socket: socket, secure: secure, selected: selected,
+        limit: options.maxMessageBytes))
+}
+
+func checkUpgrade(
+    _ headers: http.Headers, _ expected: String, _ offered: [String]
+) -> Result<String?, WebSocketError> {
+    let upgrades = headers.getAll("upgrade")
+    guard upgrades.count == 1, upgrades[0].lowercased() == "websocket" else {
+        return .err(.handshake("missing WebSocket upgrade"))
+    }
+    if headers.getAll("sec-websocket-accept") != [expected] {
+        return .err(.handshake("unexpected Sec-WebSocket-Accept"))
+    }
+    if headers.contains("sec-websocket-extensions") {
+        return .err(.handshake("unsolicited WebSocket extensions"))
+    }
+    let names = headers.getAll("sec-websocket-protocol")
+    if names.isEmpty { return .ok(nil) }
+    if names.count != 1 || !offered.contains(names[0]) {
+        return .err(.handshake("server selected an unoffered or ambiguous subprotocol"))
+    }
+    return .ok(.some(names[0]))
+}

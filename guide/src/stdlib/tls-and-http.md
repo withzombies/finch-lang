@@ -92,7 +92,9 @@ including a returned error. Call `shutdown()` in the block if you need
 to check the result of sending that notification. Cancellation skips
 network writes, releases the session and closes a directly wrapped
 socket. Custom transport callbacks can suspend, so they run only on
-ordinary exit. Give their backing resource its own lifetime.
+ordinary exit. Give their backing resource its own lifetime. To discard a
+failed stream immediately, `stream.abort()` performs the same cleanup
+as cancellation, including closing a directly wrapped socket.
 
 ```finch
 import tls
@@ -132,6 +134,11 @@ func buildClientConfig() -> tls.TlsClientConfig {
 ---
 
 ## HTTP/1.1, HTTP/2 & HTTP/3 (`import http`)
+
+For a long-lived conversation with messages in both directions, see
+[WebSockets](websocket.md). For a custom HTTP/1.1 protocol switch,
+`http.upgrade` returns the 101 response and any bytes already read from
+the next protocol. Consume `pending` before reading from the transport.
 
 For a small request, use `http.get` or `http.send`. For a file, use
 [an upload or download](#sending-and-receiving-files). Build a client

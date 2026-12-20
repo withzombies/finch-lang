@@ -1,0 +1,61 @@
+// Protocols that switch away from HTTP must retain any bytes read alongside
+// the 101 reply. A WebSocket user can leave this work to websocket.connect.
+// ```finch
+// import http
+// import io
+// func main() -> Result<Void, IOError> {
+//     let (client, server) = io.MemoryDuplexTransport.pair()
+//     let head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: birds\r\nConnection: Upgrade\r\n\r\n"
+//     server.writeAll((head + "hi").utf8.toArray())?
+//     let request = http.Request.get("http://example.test/")
+//         .withHeader("Connection", "Upgrade").withHeader("Upgrade", "birds")
+//     let result = client.use { socket in http.upgrade(socket, request: request) }
+//     precondition(result.ok()?.pending == .some("hi".utf8.toArray()))
+//     return .ok(())
+// }
+// ```
+
+/// Response headers and the first bytes of an upgraded protocol. Consume
+/// `pending` before reading more bytes from the borrowed transport.
+pub struct UpgradeResponse {
+    /// The validated HTTP/1.1 101 response.
+    pub let head: ResponseHead
+    /// Data received in the same read as the upgrade response.
+    pub let pending: [UInt8]
+}
+
+/// Send a bodyless HTTP/1.1 GET on an already connected transport. The
+/// caller owns the stream, deadline and protocol-specific negotiation.
+/// Use `websocket.connect` for WebSockets.
+pub func upgrade<T: io.ByteTransport>(
+    _ transport: T, request: Request
+) -> Result<UpgradeResponse, HttpError> {
+    let url = Url.parse(request.url)?
+    validateBufferedRequest(request)?
+    guard request.method == .get, request.body.isEmpty,
+        hasUpgrade(request.headers),
+        request.version == .auto || request.version == .http1_1 else {
+        return .err(.protocolError("expected an HTTP/1.1 Upgrade request"))
+    }
+    transport.writeAll(http1SerializeRequest(request, url))
+        .mapError { e in HttpError.transport(io.errorMessage(e)) }?
+    transport.flush().mapError { e in HttpError.transport(io.errorMessage(e)) }?
+    let reader = HttpBufReader.create({ n in transport.read(n) })
+    let head = http1ReadHead(reader, allowUpgrade: true)?
+    if head.status != 101 { return .err(.statusError(head.status, "upgrade declined")) }
+    guard hasUpgrade(head.headers) else { return .err(.protocolError("missing protocol upgrade")) }
+    if head.headers.contains("content-length") || head.headers.contains("transfer-encoding") {
+        return .err(.protocolError("unexpected body framing in an upgrade"))
+    }
+    return .ok(UpgradeResponse(head: head, pending: reader.buf))
+}
+
+func hasUpgrade(_ headers: Headers) -> Bool {
+    guard let name = headers.get("upgrade"), !name.trimmed().isEmpty else { return false }
+    for field in headers.getAll("connection") {
+        for token in field.split(separator: ",") {
+            if token.trimmed().lowercased() == "upgrade" { return true }
+        }
+    }
+    return false
+}

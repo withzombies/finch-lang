@@ -1,0 +1,154 @@
+// The size limit covers every fragment of one message together, in bytes.
+// ```finch
+// import websocket
+// func main() {
+//     let options = websocket.Options(maxMessageBytes: 64 * 1024)
+//     precondition(options.maxMessageBytes == 65536)
+// }
+// ```
+
+import endian
+
+enum Opcode: Equatable {
+    case continuation
+    case text
+    case binary
+    case close
+    case ping
+    case pong
+}
+
+impl Opcode {
+    static func decode(_ bits: UInt8) -> Result<Opcode, WebSocketError> {
+        match Int(bits) {
+            case 0 => .ok(.continuation)
+            case 1 => .ok(.text)
+            case 2 => .ok(.binary)
+            case 8 => .ok(.close)
+            case 9 => .ok(.ping)
+            case 10 => .ok(.pong)
+            case _ => .err(.protocolError("unknown opcode"))
+        }
+    }
+
+    func bits() -> UInt8 {
+        match self {
+            case .continuation => 0
+            case .text => 1
+            case .binary => 2
+            case .close => 8
+            case .ping => 9
+            case .pong => 10
+        }
+    }
+
+    func control() -> Bool { self.bits() >= 8 }
+}
+
+struct Frame {
+    let kind: Opcode
+    let complete: Bool
+    let data: [UInt8]
+}
+
+class FrameInput {
+    let wire: any io.ByteTransport
+    var pending: [UInt8]
+}
+
+impl FrameInput {
+    // http.upgrade can read past the end of the header. Never lose this prefix.
+    func take(_ count: Int) -> Result<[UInt8], WebSocketError> {
+        if count == 0 { return .ok([]) }
+        if self.pending.isEmpty { return self.wire.readExact(count).mapError(connectionFailure) }
+        let bytes = self.pending
+        if count <= bytes.count {
+            self.pending = bytes.slice(count..<bytes.count)
+            return .ok(bytes.slice(0..<count))
+        }
+        self.pending = []
+        let more = self.wire.readExact(count - bytes.count).mapError(connectionFailure)?
+        return .ok(bytes.appending(contentsOf: more))
+    }
+
+    func size(_ short: UInt8) -> Result<UInt64, WebSocketError> {
+        if short < 126 { return .ok(UInt64(short)) }
+        if short == 126 {
+            let bytes = self.take(2)?
+            guard let n = endian.readU16(bytes, at: 0, order: .big), n >= 126 else {
+                return .err(.protocolError("invalid 16-bit length"))
+            }
+            return .ok(UInt64(n))
+        }
+        let bytes = self.take(8)?
+        guard let n = endian.readU64(bytes, at: 0, order: .big), n > 65535,
+            n <= 0x7FFF_FFFF_FFFF_FFFF else {
+            return .err(.protocolError("invalid 64-bit length"))
+        }
+        return .ok(n)
+    }
+
+    func next(_ remaining: Int, fragmented: Bool) -> Result<Frame, WebSocketError> {
+        let head = self.take(2)?
+        if (head[0] & 0x70) != 0 { return .err(.protocolError("unexpected extension bits")) }
+        if (head[1] & 0x80) != 0 { return .err(.protocolError("masked frame from server")) }
+        let kind = Opcode.decode(head[0] & 0x0F)?
+        let complete = (head[0] & 0x80) != 0
+        if kind.control() {
+            if !complete || head[1] > 125 { return .err(.protocolError("invalid control frame")) }
+        } else if (kind == .continuation) != fragmented {
+            return .err(.protocolError("invalid continuation sequence"))
+        }
+        let count = self.size(head[1])?
+        if !kind.control() && count > UInt64(remaining) { return .err(.tooLarge) }
+        let data = self.take(Int(count))?
+        return .ok(Frame(kind: kind, complete: complete, data: data))
+    }
+}
+
+// Each client frame, even an empty pong, needs a fresh masking key.
+func clientFrame(_ kind: Opcode, _ payload: [UInt8]) -> Result<[UInt8], WebSocketError> {
+    if kind.control() && payload.count > 125 { return .err(.tooLarge) }
+    let mask = crypto.randomBytes(4).mapError { _ in WebSocketError.randomSource }?
+    return .ok(encodeFrame(kind, payload, mask))
+}
+
+func encodeFrame(_ kind: Opcode, _ payload: [UInt8], _ mask: [UInt8]) -> [UInt8] {
+    var data: [UInt8] = [0x80 | kind.bits()]
+    let count = payload.count
+    if count < 126 {
+        data = data.appending(0x80 | UInt8(count))
+    } else if count <= 65535 {
+        data = endian.appendU16(UInt16(count), to: data.appending(0xFE), order: .big)
+    } else {
+        data = endian.appendU64(UInt64(count), to: data.appending(0xFF), order: .big)
+    }
+    data = data.appending(contentsOf: mask)
+    var masked = payload
+    for i in 0..<count {
+        masked[i] = payload[i] ^ mask[i % 4]
+    }
+    return data.appending(contentsOf: masked)
+}
+
+func validStatus(_ code: Int) -> Bool {
+    (code >= 1000 && code <= 1014 && code != 1004 && code != 1005 && code != 1006) ||
+        (code >= 3000 && code <= 4999)
+}
+
+func closeMessage(_ bytes: [UInt8]) -> Result<Message, WebSocketError> {
+    if bytes.isEmpty { return .ok(.closed(nil, "")) }
+    // 1010 is a client reporting a missing extension. Servers reject the upgrade instead.
+    guard let code = endian.readU16(bytes, at: 0, order: .big), code != 1010, validStatus(Int(code)) else {
+        return .err(.protocolError("invalid closing status"))
+    }
+    guard let reason = String.fromUtf8(bytes.slice(2..<bytes.count)) else { return .err(.invalidUtf8) }
+    return .ok(.closed(.some(Int(code)), reason))
+}
+
+func closePayload(_ code: Int, _ reason: String) -> Result<[UInt8], WebSocketError> {
+    if !validStatus(code) || reason.utf8.count > 123 {
+        return .err(.invalidRequest("expected a valid close code and at most 123 UTF-8 bytes"))
+    }
+    return .ok(endian.encodeU16(UInt16(code), order: .big).appending(contentsOf: reason.utf8.toArray()))
+}

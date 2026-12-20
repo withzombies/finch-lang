@@ -183,6 +183,7 @@ impl ModuleId {
     pub const STD_ARCHIVE: Self = Self(56);
     pub const STD_TAR: Self = Self(57);
     pub const STD_ZIP: Self = Self(58);
+    pub const STD_WEBSOCKET: Self = Self(59);
     /// First module ID allocated to user/imported modules.
     pub const FIRST_USER: u32 = 64;
 }

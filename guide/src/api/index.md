@@ -52,6 +52,7 @@ walk through complete tasks and explain how to choose between modules.
 - [`uri`](uri.md) — Parse links, resolve relative references and read query parameters.
 - [`tls`](tls.md) — Configure a secure transport and start a TLS session.
 - [`http`](http.md) — Build requests, serve responses and stream HTTP bodies.
+- [`websocket`](websocket.md) — Exchange text and binary messages over WebSockets.
 
 ## Data formats and memory
 

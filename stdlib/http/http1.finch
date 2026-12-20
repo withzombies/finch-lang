@@ -151,7 +151,7 @@ func http1ReadHeaders(_ reader: HttpBufReader) -> Result<Headers, HttpError> {
         }
         let name = line.slice(utf8: 0..<colon) ?? ""
         let value = line.slice(utf8: (colon + 1)..<line.utf8.count) ?? ""
-        if !httpFieldName(name) || !httpFieldValue(value) {
+        if !isToken(name) || !httpFieldValue(value) {
             return .err(.protocolError("invalid HTTP header name or value"))
         }
         fields = fields.appending(HeaderField(name: name, value: value.trimmed()))
@@ -241,7 +241,7 @@ impl io.ByteReader for HttpBodyState {
     }
 }
 
-func http1ReadHead(_ reader: HttpBufReader) -> Result<ResponseHead, HttpError> {
+func http1ReadHead(_ reader: HttpBufReader, allowUpgrade: Bool = false) -> Result<ResponseHead, HttpError> {
     while true {
         let line = reader.readHeaderLine()?
         let parts = line.split(separator: " ")
@@ -251,11 +251,14 @@ func http1ReadHead(_ reader: HttpBufReader) -> Result<ResponseHead, HttpError> {
         guard let status = httpParseNonNegInt(parts[1]) else {
             return .err(.protocolError("invalid HTTP status code"))
         }
-        if status < 100 || status > 599 || parts[1].utf8.count != 3 || status == 101 {
+        if status == 101 && (!allowUpgrade || parts[0] != "HTTP/1.1") {
+            return .err(.protocolError("unexpected HTTP protocol switch"))
+        }
+        if status < 100 || status > 599 || parts[1].utf8.count != 3 {
             return .err(.protocolError("invalid or unsupported HTTP status"))
         }
         let headers = http1ReadHeaders(reader)?
-        if status >= 200 { return .ok(ResponseHead(status: status, version: .http1_1, headers: headers)) }
+        if status == 101 || status >= 200 { return .ok(ResponseHead(status: status, version: .http1_1, headers: headers)) }
     }
     return .err(.protocolError("missing final HTTP response"))
 }

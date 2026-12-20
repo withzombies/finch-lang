@@ -60,6 +60,8 @@ func tlsUseOnCancellationClosesDirectSocketAndSession() {
                 }
                 precondition(timed == .err(.expired))
                 precondition(client.peerAddress() == .err(.closed))
+                stream.abort()
+                stream.abort()
                 precondition(stream.read(1) == .err(.closed))
                 return .ok(rt_tls_session_info(stream.session.sessionId)[0] == 0)
             }

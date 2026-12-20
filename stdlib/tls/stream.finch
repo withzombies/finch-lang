@@ -180,10 +180,18 @@ impl TlsStream {
             self.close()
             return result
         } onExit: {
-            self.closed = true
-            self.session.dispose()
-            if let socket = self.directSocket { socket.close() }
+            self.abort()
         }
+    }
+
+    /// Discard a failed or cancelled stream without any network writes.
+    /// Release the session and close a directly wrapped socket. For a
+    /// custom transport the caller remains responsible for its resources.
+    /// Repeated calls are harmless. Use `use` for a normal closing exchange.
+    pub func abort() {
+        self.closed = true
+        self.session.dispose()
+        if let socket = self.directSocket { socket.close() }
     }
 
     /// Returns the negotiated TLS protocol version.

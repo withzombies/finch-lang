@@ -1,0 +1,234 @@
+// The loopback peer reads a real upgrade request and checks each masked
+// message independently of the client's frame codec.
+enum Exchange: Equatable {
+    case messages
+    case badText
+    case tooLong
+    case badFrame
+    case partial
+    case closeFirst
+    case noCloseReply
+    case unexpectedEof
+    case declined
+    case bodyError
+    case unknownRoot
+}
+
+func readOffer<T: io.ByteTransport>(_ peer: T) -> Result<String, IOError> {
+    let first = peer.readLine()?
+    if first != "GET /feed?k=1 HTTP/1.1" { return .err(.other(first)) }
+    var key = ""
+    var protocols = false
+    var origin = false
+    var version = false
+    while true {
+        let line = peer.readLine()?
+        if line.isEmpty { break }
+        if line == "Sec-WebSocket-Protocol: chat, updates" { protocols = true }
+        if line == "Origin: https://bird.test" { origin = true }
+        if line == "Sec-WebSocket-Version: 13" { version = true }
+        if line.hasPrefix("Sec-WebSocket-Key: ") {
+            key = line.split(separator: " ").last ?? ""
+        }
+    }
+    if !protocols || !origin || !version || key.utf8.count != 24 {
+        return .err(.other("invalid opening request"))
+    }
+    return .ok(acceptKey(key))
+}
+
+func expectMasked<T: io.ByteTransport>(_ peer: T, _ tag: UInt8, _ payload: [UInt8]) -> Result<Void, IOError> {
+    let header = peer.readExact(2)?
+    if header[0] != tag || Int(header[1]) != 128 + payload.count {
+        return .err(.other("wrong opcode, mask bit or length"))
+    }
+    let mask = peer.readExact(4)?
+    let data = peer.readExact(payload.count)?
+    for i in 0..<payload.count {
+        if (data[i] ^ mask[i % 4]) != payload[i] { return .err(.other("wrong masked data")) }
+    }
+    return .ok(())
+}
+
+func peerFrames(_ what: Exchange) -> [UInt8] {
+    match what {
+        // A split UTF-8 sequence, an interleaved ping, a pong, binary, close.
+        case .messages => [0x01, 1, 0xc3, 0x89, 1, 42, 0x80, 1, 0xa9,
+            0x8a, 1, 9, 0x82, 2, 0, 255, 0x88, 2, 3, 232]
+        case .badText => [0x81, 2, 0xc3, 0x28]
+        case .tooLong => [0x02, 1, 1, 0x80, 2, 2, 3]
+        case .badFrame => [0x80, 0]
+        case .partial => [0x82, 2, 42]
+        case _ => []
+    }
+}
+
+func speak<T: io.ByteTransport>(_ peer: T, _ what: Exchange) -> Result<Void, IOError> {
+    let answer = readOffer(peer)?
+    if what == .declined {
+        let declined = "HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n"
+        return peer.writeAll(declined.utf8.toArray())
+    }
+    let head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: WebSocket\r\nConnection: Upgrade\r\n" +
+        "Sec-WebSocket-Accept: \(answer)\r\nSec-WebSocket-Protocol: chat\r\n\r\n"
+    // Coalesce with the upgrade so losing a prefetched prefix breaks the test.
+    peer.writeAll(head.utf8.toArray().appending(contentsOf: peerFrames(what)))?
+    match what {
+        case .messages => {
+            expectMasked(peer, 0x81, [72, 105])?
+            expectMasked(peer, 0x82, [0, 255])?
+            expectMasked(peer, 0x89, [9])?
+            expectMasked(peer, 0x8a, [42])?
+            return expectMasked(peer, 0x88, [3, 232])
+        }
+        case .badText => { return expectMasked(peer, 0x88, [3, 239]) }
+        case .tooLong => { return expectMasked(peer, 0x88, [3, 241]) }
+        case .badFrame => { return expectMasked(peer, 0x88, [3, 234]) }
+        case .unexpectedEof => { return .ok(()) }
+        case .partial | .noCloseReply => {
+            if what == .noCloseReply { expectMasked(peer, 0x88, [3, 232])? }
+            let end = peer.read(1)?
+            if !end.isEmpty { return .err(.other("cancelled connection stayed open")) }
+            return .ok(())
+        }
+        case .closeFirst => { expectMasked(peer, 0x88, [3, 232, 98, 121, 101])? }
+        case .bodyError => { expectMasked(peer, 0x88, [3, 232])? }
+        case _ => { return .err(.other("unexpected acceptance")) }
+    }
+    return peer.writeAll([0x88, 0])
+}
+
+func serveOne(
+    _ listener: io.Listener, _ acceptor: tls.TlsAcceptor?, _ what: Exchange
+) -> Result<Void, IOError> {
+    let socket = listener.accept()?
+    if let server = acceptor {
+        guard case let .ok(stream) = server.accept(socket) else {
+            socket.close()
+            if what == .unknownRoot { return .ok(()) }
+            return .err(.other("TLS handshake failed"))
+        }
+        return stream.use { peer in speak(peer, what) }
+    }
+    return io.SocketTransport.wrap(socket).use { peer in speak(peer, what) }
+}
+
+func exchangeMessages(_ channel: Connection) -> Result<Bool, WebSocketError> {
+    if channel.negotiatedProtocol() != .some("chat") { return .ok(false) }
+    if channel.send("abc") != .err(.tooLarge) || channel.close(code: 1005).isOk { return .ok(false) }
+    channel.send("Hi")?
+    channel.send(bytes: [0, 255])?
+    channel.ping([9])?
+    let text = channel.receive()?
+    let bytes = channel.receive()?
+    let end = channel.receive()?
+    return .ok(text == .text("é") && bytes == .binary([0, 255]) &&
+        end == .closed(.some(1000), "") && channel.receive() == .err(.closed))
+}
+
+func checkClient(_ address: String, _ config: tls.TlsClientConfig?, _ what: Exchange) -> Bool {
+    let headers = http.Headers.empty().set("Origin", "https://bird.test")
+    let options = Options(protocols: ["chat", "updates"], headers: .some(headers),
+        tlsConfig: config, timeoutMs: 2000, maxMessageBytes: 2)
+    let result = connect(address, options: options)
+    if case .err(.tls(_)) = result { return what == .unknownRoot }
+    if case .err(.handshake(_)) = result { return what == .declined }
+    guard case let .ok(peer) = result else { return false }
+    let outcome: Result<Bool, WebSocketError> = peer.use { channel in
+        match what {
+            case .messages => { return exchangeMessages(channel) }
+            case .closeFirst => { return .ok(channel.close(reason: "bye").isOk) }
+            case .noCloseReply => { return .ok(channel.close() == .err(.timeout)) }
+            case .unexpectedEof => { return .ok(channel.receive() == .err(.transport(.closed))) }
+            case .bodyError => { return .err(.invalidRequest("body")) }
+            case .badText => { return .ok(channel.receive() == .err(.invalidUtf8)) }
+            case .tooLong => { return .ok(channel.receive() == .err(.tooLarge)) }
+            case .badFrame => {
+                guard case .err(.protocolError(_)) = channel.receive() else { return .ok(false) }
+                return .ok(true)
+            }
+            case .partial => {
+                let read = tasks.withTimeout(milliseconds: 100) { channel.receive() }
+                return .ok(read == .err(.expired) && channel.isClosed())
+            }
+            case _ => { return .ok(false) }
+        }
+    }
+    if !peer.isClosed() || peer.ping().isOk || peer.close().isErr { return false }
+    if what == .bodyError { return outcome == .err(.invalidRequest("body")) }
+    return outcome == .ok(true)
+}
+
+func runExchange(_ what: Exchange, _ identity: tls.SelfSignedIdentity? = nil) -> Bool {
+    let run = tasks.withTimeout(milliseconds: 5000) { () -> Result<Bool, IOError> in
+        io.withListener("127.0.0.1:0") { listener in
+            let host = "127.0.0.1:\(listener.localPort())/feed?k=1"
+            if let id = identity {
+                let server = tls.TlsAcceptor.fromIdentity(id)
+                let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots()
+                let config = if what == .unknownRoot { trust } else { trust.withRootCaPem(id.certPem) }
+                par let served = serveOne(listener, .some(server), what)
+                let success = checkClient("wss://" + host, .some(config), what)
+                return .ok(served.isOk && success)
+            }
+            par let served = serveOne(listener, nil, what)
+            let success = checkClient("ws://" + host, nil, what)
+            return .ok(served.isOk && success)
+        }
+    }
+    return run == .ok(true)
+}
+
+@Test
+func plainConversationNegotiatesAndAnswersControlFrames() {
+    #expect(runExchange(.messages))
+    #expect(runExchange(.declined))
+}
+
+@Test
+func secureConversationValidatesThePeer() {
+    guard case let .ok(id) = tls.SelfSignedIdentity.generate(["localhost", "127.0.0.1"]) else {
+        #expect(false)
+        return
+    }
+    #expect(runExchange(.messages, .some(id)))
+    #expect(runExchange(.unknownRoot, .some(id)))
+}
+
+@Test
+func failedMessagesReportTheReasonAndEndTheConversation() {
+    #expect(runExchange(.badText))
+    #expect(runExchange(.tooLong))
+    #expect(runExchange(.badFrame))
+}
+
+@Test
+func closeAndCancellationRespectAliases() {
+    #expect(runExchange(.closeFirst))
+    #expect(runExchange(.bodyError))
+    #expect(runExchange(.partial))
+    #expect(runExchange(.noCloseReply))
+    #expect(runExchange(.unexpectedEof))
+}
+
+@Test
+func openingDeadlineClosesAnUnresponsivePeer() {
+    let result = tasks.withTimeout(milliseconds: 3000) { () -> Result<Bool, IOError> in
+        io.withListener("127.0.0.1:0") { listener in
+            let address = "ws://127.0.0.1:\(listener.localPort())/"
+            let attempt = connect(address, options: Options(timeoutMs: 100))
+            guard case .err(.timeout) = attempt else { return .ok(false) }
+            let socket = listener.accept()?
+            return socket.use(drainOpening)
+        }
+    }
+    #expect(result == .ok(true))
+}
+
+func drainOpening(_ stream: io.Socket) -> Result<Bool, IOError> {
+    while true {
+        let bytes = stream.read(maxBytes: 8192)?
+        if bytes.isEmpty { return .ok(true) }
+    }
+    return .ok(false)
+}

@@ -19,6 +19,7 @@ use finch_rt::batteries::{
     rt_crypto_ed25519_verify, rt_crypto_hkdf_sha256, rt_crypto_random_bytes, rt_crypto_x25519_dh,
     rt_crypto_x25519_pubkey, rt_decompress, rt_hash_digest, rt_hash_hmac, rt_regex_captures,
     rt_regex_find_all, rt_regex_is_match, rt_regex_replace, rt_regex_split, rt_regex_validate,
+    rt_websocket_accept,
 };
 use finch_rt::collections::array::{
     array_elem_ops_copy, rt_array_data_ptr, rt_array_len, rt_array_push,
@@ -122,6 +123,17 @@ fn hex_decode(hex: &str) -> Vec<u8> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
         .collect()
+}
+
+#[test]
+fn websocket_handshake_matches_rfc6455_section_1_3() {
+    let key = OwnedHandle::from_u8_slice(b"dGhlIHNhbXBsZSBub25jZQ==");
+    // SAFETY: key owns a live immutable Finch byte buffer through the call.
+    let reply = OwnedHandle::from_raw(unsafe { rt_websocket_accept(key.as_ptr()) });
+    assert_eq!(
+        hex_encode(&reply.as_u8_vec()),
+        "b37a4f2cc0624f1690f64606cf385945b2bec4ea"
+    );
 }
 
 #[test]

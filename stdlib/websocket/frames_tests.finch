@@ -1,0 +1,135 @@
+// Independent wire examples from RFC 6455 sections 1.3 and 5.7.
+@Test
+func publishedHandshakeAndMaskExamples() {
+    #expect(acceptKey("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    let hello = "Hello".utf8.toArray()
+    let key: [UInt8] = [0x37, 0xfa, 0x21, 0x3d]
+    let expected: [UInt8] = [0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58]
+    #expect(encodeFrame(.text, hello, key) == expected)
+    #expect(hello == "Hello".utf8.toArray())
+    #expect(encodeFrame(.ping, [], key) == [0x89, 0x80, 0x37, 0xfa, 0x21, 0x3d])
+}
+
+func readFrame(
+    _ prefix: [UInt8], _ rest: [UInt8] = [], limit: Int = 1024, fragmented: Bool = false
+) -> Result<Frame, WebSocketError> {
+    let (client, peer) = io.MemoryDuplexTransport.pair()
+    peer.writeAll(rest).mapError(connectionFailure)?
+    peer.close()
+    return client.use { stream in
+        FrameInput(wire: stream, pending: prefix).next(limit, fragmented: fragmented)
+    }
+}
+
+func fixture(_ count: Int) -> [UInt8] {
+    var result: [UInt8] = [0x2a]
+    while result.count < count {
+        result = result.appending(contentsOf: result)
+    }
+    return result.slice(0..<count)
+}
+
+func checkLength(_ count: Int, _ head: [UInt8], _ masked: [UInt8]) -> Bool {
+    let payload = fixture(count)
+    let bytes = head.appending(contentsOf: payload)
+    let wire = encodeFrame(.binary, payload, [1, 2, 3, 4])
+    if wire.count != count + head.count + 4 || wire.slice(0..<head.count) != masked {
+        return false
+    }
+    guard case let .ok(frame) = readFrame(bytes, limit: count) else { return false }
+    return frame.complete && frame.kind == .binary && frame.data == payload
+}
+
+@Test
+func lengthCutoversAndBudget() {
+    #expect(checkLength(0, [0x82, 0], [0x82, 128]))
+    #expect(checkLength(125, [0x82, 125], [0x82, 253]))
+    #expect(checkLength(126, [0x82, 126, 0, 126], [0x82, 254, 0, 126]))
+    #expect(checkLength(65535, [0x82, 126, 255, 255], [0x82, 254, 255, 255]))
+    #expect(checkLength(65536, [0x82, 127, 0, 0, 0, 0, 0, 1, 0, 0], [0x82, 255, 0, 0, 0, 0, 0, 1, 0, 0]))
+    // The peer sends no payload. The receiver must fail before trying to read it.
+    #expect(readFrame([0x82, 127, 127, 255, 255, 255, 255, 255, 255, 255]).err() == .some(.tooLarge))
+    #expect(readFrame([0x80, 2], limit: 1, fragmented: true).err() == .some(.tooLarge))
+    #expect(readFrame([0x89, 1, 42], limit: 0, fragmented: true).ok()?.data == .some([42]))
+    #expect(clientFrame(.ping, fixture(126)).err() == .some(.tooLarge))
+}
+
+@Test
+func headerAndBodyMaySpanTheUpgradeRead() {
+    let message: [UInt8] = [0x81, 4, 70, 105, 110, 99]
+    for split in 0..<7 {
+        let result = readFrame(message.slice(0..<split), message.slice(split..<6))
+        #expect(result.ok()?.data == .some([70, 105, 110, 99]))
+    }
+    #expect(readFrame([0x81, 3, 70, 105]).err() == .some(.transport(.closed)))
+    #expect(readFrame([0x82, 126, 0]).err() == .some(.transport(.closed)))
+}
+
+@Test
+func rejectReservedOpcodesNoncanonicalLengthsAndBadContinuations() {
+    let malformed: [[UInt8]] = [
+        [0xc1, 0], [0x81, 0x80], [0x83, 0], [0x8b, 0], [0x09, 0], [0x88, 126],
+        [0x80, 0], [0x82, 126, 0, 125], [0x82, 127, 0, 0, 0, 0, 0, 0, 255, 255],
+        [0x82, 127, 128, 0, 0, 0, 0, 0, 0, 0],
+    ]
+    for bytes in malformed {
+        guard case .err(.protocolError(_)) = readFrame(bytes) else {
+            #expect(false)
+            return
+        }
+    }
+    #expect(readFrame([0x01, 0]).ok()?.complete == .some(false))
+    #expect(readFrame([0x82, 0], fragmented: true).isErr)
+    #expect(readFrame([0x80, 0], fragmented: true).ok()?.complete == .some(true))
+}
+
+@Test
+func closeMessagesHaveAnOptionalCodeAndAByteLimitedReason() {
+    #expect(closeMessage([]) == .ok(.closed(nil, "")))
+    #expect(closeMessage([3]).isErr)
+    #expect(closeMessage([3, 232, 0xc3, 0xa9]) == .ok(.closed(.some(1000), "é")))
+    #expect(closeMessage([3, 232, 255]) == .err(.invalidUtf8))
+    #expect(closeMessage([3, 237]).isErr)
+    #expect(closeMessage([3, 242]).isErr)
+    for code in [999, 1004, 1005, 1006, 1015, 2999, 5000] {
+        #expect(closePayload(code, "").isErr)
+    }
+    for code in [1000, 1010, 1014, 3000, 4999] {
+        #expect(closePayload(code, "").isOk)
+    }
+    let text = String.fromUtf8(fixture(121)) ?? ""
+    #expect(closePayload(1000, text + "é").ok()?.count == .some(125))
+    #expect(closePayload(1000, text + "€").isErr)
+}
+
+@Test
+func validateOpeningAndSelection() {
+    for address in ["https://bird.test", "ws://", "wss://user@host/", "ws://bird.test/a#b"] {
+        #expect(endpoint(address).isErr)
+    }
+    guard case let .ok(url) = endpoint("WS://bird.test/a?b=c") else {
+        #expect(false)
+        return
+    }
+    #expect(offer(url, Options(protocols: ["chat", "chat"])).isErr)
+    #expect(offer(url, Options(protocols: ["chat,quiz"])).isErr)
+    #expect(offer(url, Options(timeoutMs: 0)).isErr)
+    #expect(offer(url, Options(maxMessageBytes: -1)).isErr)
+    #expect(offer(url, Options(tlsConfig: .some(tls.TlsClientConfig.defaultWebpki()))).isErr)
+    for name in ["Host", "CONNECTION", "upgrade", "Sec-WebSocket-Key", "Content-Length", "X?Y"] {
+        let headers = http.Headers.empty().set(name, "tag")
+        #expect(offer(url, Options(headers: .some(headers))).isErr)
+    }
+    let bad = http.Headers.empty().set("Origin", "a\r\nBad: y")
+    #expect(offer(url, Options(headers: .some(bad))).isErr)
+    let valid = http.Headers.empty().set("Upgrade", "WebSocket")
+        .set("Connection", "keep-alive, Upgrade").set("Sec-WebSocket-Accept", "key")
+    #expect(checkUpgrade(valid, "key", []) == .ok(nil))
+    #expect(checkUpgrade(valid, "other", []).isErr)
+    #expect(checkUpgrade(valid.append("Sec-WebSocket-Accept", "key"), "key", []).isErr)
+    #expect(checkUpgrade(valid.set("Sec-WebSocket-Extensions", "deflate"), "key", []).isErr)
+    let selected = valid.set("Sec-WebSocket-Protocol", "chat")
+    #expect(checkUpgrade(selected, "key", ["chat", "quiz"]) == .ok(.some("chat")))
+    #expect(checkUpgrade(selected, "key", ["CHAT"]).isErr)
+    #expect(checkUpgrade(selected.append("Sec-WebSocket-Protocol", "quiz"), "key", ["chat", "quiz"]).isErr)
+}

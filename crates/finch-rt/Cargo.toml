@@ -33,6 +33,7 @@ getrandom = { workspace = true, optional = true }
 num-bigint = { workspace = true, optional = true }
 num-integer = { workspace = true, optional = true }
 num-traits = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 rustls-pki-types = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
@@ -59,6 +60,7 @@ batteries = [
     "dep:num-bigint",
     "dep:num-integer",
     "dep:num-traits",
+    "dep:ring",
     "dep:rustls",
     "dep:rustls-pki-types",
     "dep:webpki-roots",

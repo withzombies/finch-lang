@@ -114,6 +114,6 @@ func validateUpload(_ request: Request, _ body: UploadBody) -> Result<Url, HttpE
         headers.contains("host") || headers.contains("trailer") {
         return .err(.protocolError("conflicting upload headers or body"))
     }
-    validateHttpHeaders(headers)?
+    headers.validate()?
     return .ok(url)
 }

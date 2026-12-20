@@ -179,8 +179,8 @@ func safeFormParameter(_ text: String) -> Bool {
 
 func validateMediaType(_ media: String) -> Result<Void, HttpError> {
     guard let base = media.split(separator: ";").first, let slash = base.byteOffset(of: "/"),
-        httpFieldName(base.slice(utf8: 0..<slash) ?? ""),
-        httpFieldName(base.slice(utf8: (slash + 1)..<base.utf8.count) ?? ""),
+        isToken(base.slice(utf8: 0..<slash) ?? ""),
+        isToken(base.slice(utf8: (slash + 1)..<base.utf8.count) ?? ""),
         media.utf8.count <= 1024 else {
         return .err(.protocolError("invalid upload content type"))
     }

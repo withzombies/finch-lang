@@ -93,6 +93,7 @@ getrandom = "0.4"
 num-bigint = "0.5"
 num-integer = "0.1"
 num-traits = "0.2"
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1.16"
 webpki-roots = "1"

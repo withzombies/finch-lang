@@ -30,6 +30,21 @@ use crate::batteries::wire::{
 type HmacSha256 = Hmac<Sha256>;
 type HmacSha512 = Hmac<Sha512>;
 
+buffer_export! {
+    /// RFC 6455 section 4.2.2. The input is the ASCII Sec-WebSocket-Key.
+    /// The Finch caller base64-encodes the returned bytes for the response.
+    fn rt_websocket_accept(key: bytes) -> *mut ObjHeader => websocket_accept;
+}
+
+fn websocket_accept(key: &[u8]) -> *mut ObjHeader {
+    // SHA-1 is fixed by the HTTP upgrade protocol. Keep this operation
+    // private to WebSocket negotiation, including the protocol's GUID.
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);
+    digest.update(key);
+    digest.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    alloc_u8_array(digest.finish().as_ref())
+}
+
 /// Generates `count` cryptographically secure random bytes using the OS CSPRNG.
 ///
 /// Wire response (`[UInt8]`): `[1, ..random_bytes]` or `[0, err_code, ..utf8_msg]`.

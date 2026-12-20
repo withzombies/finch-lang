@@ -1,0 +1,67 @@
+// A WebSocket delivers a complete message even when its bytes arrive in several frames.
+// Use a match to distinguish text, binary data and the peer's closing message.
+// ```finch
+// import websocket
+// func describe(_ message: websocket.Message) -> String {
+//     match message {
+//         case let .text(value) => value
+//         case let .binary(data) => f"{data.count} bytes"
+//         case let .closed(_, reason) => reason
+//     }
+// }
+// func main() {
+//     precondition(describe(.text("hi")) == "hi")
+//     precondition(describe(.binary([0, 255])) == "2 bytes")
+// }
+// ```
+
+import tls
+import http
+
+/// One complete incoming message. An empty close frame has no status code.
+pub enum Message: Equatable, Debug {
+    /// A complete, valid UTF-8 text message.
+    case text(String)
+    /// An uninterpreted sequence of bytes, possibly empty.
+    case binary([UInt8])
+    /// The peer's close status, if supplied, and UTF-8 reason.
+    case closed(Int?, String)
+}
+
+/// Opening and message limits apply before allocating the advertised payload.
+pub struct Options {
+    /// Requested subprotocols in preference order. A peer may select at most one.
+    pub let protocols: [String] = []
+    /// Extra request headers, for example Authorization or Origin.
+    pub let headers: http.Headers? = nil
+    /// Override the default trusted roots for wss connections.
+    pub let tlsConfig: tls.TlsClientConfig? = nil
+    /// Total time for TCP, TLS and the HTTP upgrade. Must be positive.
+    pub let timeoutMs: Int = 30_000
+    /// Maximum bytes in one incoming or outgoing message, including all fragments.
+    pub let maxMessageBytes: Int = 8_388_608
+}
+
+/// Reasons a connection could not start or a message could not be delivered.
+pub enum WebSocketError: Equatable {
+    /// The URL, options or close argument is invalid.
+    case invalidRequest(String)
+    /// The server declined or failed the HTTP upgrade.
+    case handshake(String)
+    /// The socket failed or reached EOF before a close frame.
+    case transport(IOError)
+    /// The TLS handshake or certificate check failed.
+    case tls(String)
+    /// The opening or closing handshake exceeded its deadline.
+    case timeout
+    /// The peer sent an invalid frame or an out-of-order fragment.
+    case protocolError(String)
+    /// Text or a close reason was not valid UTF-8.
+    case invalidUtf8
+    /// A message exceeded its byte budget or a control frame exceeded 125 bytes.
+    case tooLarge
+    /// The connection has already ended.
+    case closed
+    /// The OS could not provide a nonce or masking key.
+    case randomSource
+}

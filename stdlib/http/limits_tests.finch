@@ -155,3 +155,41 @@ func retryAfterIsAMinimumAndInvalidAdviceStopsReplay() {
     #expect(client.get("https://test/later").ok()?.status == .some(503))
     #expect(mock.requestCount() == 3)
 }
+
+@Test
+func upgradeRetainsBytesAndOrdinaryRequestsDeclineSwitches() {
+    let response = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: chat\r\n\r\n"
+    let body: [UInt8] = [0x81, 2, 79, 75]
+    #expect(boundedHttpReply(response, 1024).isErr)
+    let (client, server) = io.MemoryDuplexTransport.pair()
+    let sent = server.writeAll(response.utf8.toArray().appending(contentsOf: body))
+    #expect(sent.isOk)
+    let request = Request.get("http://example.test/events")
+        .withHeader("Connection", "Upgrade").withHeader("Upgrade", "chat")
+    let upgradeResult = upgrade(client, request: request)
+    #expect(upgradeResult.ok()?.pending == .some(body))
+    client.close()
+    server.close()
+}
+
+@Test
+func upgradeRequiresBothSidesToRequestAnUnframedSwitch() {
+    let valid = Request.get("http://example.test/events")
+        .withHeader("Connection", "keep-alive, Upgrade").withHeader("Upgrade", "chat")
+    let (unused, peer) = io.MemoryDuplexTransport.pair()
+    #expect(upgrade(unused, request: valid.withHeader("Connection", "no-upgrade")).isErr)
+    #expect(unused.totalBytesWritten() == 0)
+    unused.close()
+    peer.close()
+    let both = "Connection: Upgrade\r\nUpgrade: chat\r\n"
+    for fields in ["Upgrade: chat\r\n", "Connection: Upgrade\r\n",
+        both + "Content-Length: 0\r\n", both + "Transfer-Encoding: chunked\r\n"] {
+        let (client, server) = io.MemoryDuplexTransport.pair()
+        let head = "HTTP/1.1 101 Switching Protocols\r\n" + fields + "\r\n"
+        let sent = server.writeAll(head.utf8.toArray())
+        #expect(sent.isOk)
+        #expect(upgrade(client, request: valid).isErr)
+        client.close()
+        server.close()
+    }
+}

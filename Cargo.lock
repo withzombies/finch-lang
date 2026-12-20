@@ -757,6 +757,7 @@ dependencies = [
  "num-traits",
  "rcgen",
  "regex",
+ "ring",
  "rustix",
  "rustls",
  "rustls-pki-types",

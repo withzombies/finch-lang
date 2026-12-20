@@ -11,6 +11,7 @@ to see edge cases and failure paths.
 | --- | --- | --- |
 | Managing an owned resource | [Lifetime and cleanup audit](../guide/src/stdlib/resource-lifetimes.md) | [Handle blocks](io/io.finch), [staged writes](fs/output.finch), [cancellation cases](io/io_tests.finch) |
 | Making an HTTP request | [Convenience calls and clients](http/http.finch) | [Request options](http/request.finch), [test transport](http/mock.finch), [client tests](http/client_tests.finch) |
+| Exchanging WebSocket messages | [Client and limits](websocket/websocket.finch) | [Handshake](websocket/handshake.finch), [connection](websocket/connection.finch), [wire format](websocket/frames.finch) |
 | Serving a route | [Routing](http/routing.finch) | [Middleware](http/middleware.finch), [server](http/server.finch) |
 | Keeping operations under a directory | [Filesystem calls](fs/fs.finch) | [Root](fs/root.finch), [tests](fs/root_tests.finch) |
 | Starting a child process | [Commands](process/command.finch) | [Pipelines](process/pipeline_tests.finch), [explicit shell use](process/shell.finch) |

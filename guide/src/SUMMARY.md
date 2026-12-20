@@ -67,6 +67,7 @@
   - [IP addresses and DNS](stdlib/ip-and-dns.md)
   - [URIs and links](stdlib/uri.md)
   - [TLS and HTTP](stdlib/tls-and-http.md)
+  - [WebSockets](stdlib/websocket.md)
   - [Codecs and data formats](stdlib/codecs.md)
   - [Binary data and big numbers](stdlib/binary-and-bignum.md)
   - [Randomness and IDs](stdlib/random-and-identifiers.md)
@@ -129,6 +130,7 @@
   - [uri](api/uri.md)
   - [uuid](api/uuid.md)
   - [watch](api/watch.md)
+  - [websocket](api/websocket.md)
   - [zip](api/zip.md)
 
 # Part VIII: Project Walkthroughs

@@ -252,6 +252,7 @@ standard_modules! {
         "http/routing",
         "http/server",
         "http/http1",
+        "http/upgrade",
         "http/http2",
         "http/hpack",
         "http/http3",
@@ -344,6 +345,14 @@ standard_modules! {
     "term" => STD_TERM ["term/term", "term/style", "term/layout", "term/term_tests"],
     "bits" => STD_BITS ["bits/bits"],
     "ip" => STD_IP ["ip/ip"],
+    "websocket" => STD_WEBSOCKET [
+        "websocket/websocket",
+        "websocket/handshake",
+        "websocket/connection",
+        "websocket/frames",
+        "websocket/frames_tests",
+        "websocket/connection_tests",
+    ],
     "dns" => STD_DNS [
         "dns/dns",
         "dns/wire",
