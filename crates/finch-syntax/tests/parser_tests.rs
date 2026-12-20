@@ -1131,6 +1131,67 @@ fn reject_invalid_weak_usages() {
 // Error recovery, Visitor, and full realistic Finch programs
 // =========================================================================
 
+fn recover_missing_case(src: &str) -> Vec<MatchArm> {
+    let mut bag = DiagnosticBag::new();
+    let ast = parse_source(FileId::new(0), src, &mut bag);
+    let errors = bag.diagnostics();
+    assert_eq!(errors.len(), 1, "{src}\n{errors:#?}");
+    assert!(errors[0].message.contains("expected case"));
+    assert_eq!(&src[errors[0].primary_span().unwrap().range()], "x");
+
+    let DeclKind::Func(f) = &ast.decls[0].kind else {
+        panic!("expected function")
+    };
+    let statements = &f.body.as_ref().unwrap().stmts;
+    assert_eq!(statements.len(), 1, "{src}");
+    let StmtKind::Expr { expr, .. } = &statements[0].kind else {
+        panic!("expected expression in {src}")
+    };
+    let ExprKind::Match { arms, .. } = &expr.kind else {
+        panic!("expected match in {src}")
+    };
+    arms.clone()
+}
+
+#[test]
+fn missing_case_recovers_the_next_arm_at_the_same_depth() {
+    for invalid in [
+        "\n x => 1\n",
+        "x => 1, ",
+        "x => 1; ",
+        "\n x => if\n",
+        "\n x => match nested { case 1 => 9 case _ => 3 }\n",
+        "\n x => if case .some(_) = nested { 1 } else { 0 }\n",
+        "\n x => { match nested { case _ => 1 } }\n",
+    ] {
+        let src = format!("func f() {{ match input {{{invalid}case _ => 2 }} }}");
+        let arms = recover_missing_case(&src);
+        assert_eq!(arms.len(), 1, "{src}");
+        assert_eq!(&src[arms[0].span.range()], "case _ => 2");
+    }
+}
+
+#[test]
+fn nested_match_recovers_before_the_outer_arm() {
+    let src = "func f() {
+        match first {
+            case 0 => match second {
+                x => 1
+                case _ => 2
+            }
+            case _ => 3
+        }
+    }";
+    let outer = recover_missing_case(src);
+    assert_eq!(outer.len(), 2);
+    let ExprKind::Match { arms, .. } = &outer[0].body.kind else {
+        panic!("expected nested match")
+    };
+    assert_eq!(arms.len(), 1);
+    assert_eq!(&src[arms[0].span.range()], "case _ => 2");
+    assert_eq!(&src[outer[1].span.range()], "case _ => 3");
+}
+
 #[test]
 fn error_recovery_across_declarations_and_statements() {
     let src = r#"

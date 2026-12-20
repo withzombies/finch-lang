@@ -1014,7 +1014,7 @@ impl<'src> Parser<'src> {
 
             let arm_start = self.cur_span();
             if self.expect_kw(Keyword::Case, bag).is_none() {
-                self.sync_to_next_stmt();
+                self.skip_invalid_match_arm();
                 continue;
             }
 
@@ -1062,6 +1062,30 @@ impl<'src> Parser<'src> {
                 arms,
             },
             span: start.merge_or_self(end),
+        }
+    }
+
+    /// A missing `case` can occur at the first token on a line. Statement
+    /// recovery would stop there without consuming anything. Skip the bad arm
+    /// up to the next peer `case` or this match's closing brace.
+    fn skip_invalid_match_arm(&mut self) {
+        let mut braces = 0usize;
+        while !self.at_eof() {
+            match self.cur_kind() {
+                TokenKind::Kw(Keyword::Case) | TokenKind::RBrace if braces == 0 => break,
+                TokenKind::LBrace => braces += 1,
+                TokenKind::RBrace => braces -= 1,
+                // A conditional pattern belongs to the discarded expression.
+                TokenKind::Kw(Keyword::If | Keyword::Guard | Keyword::While) => {
+                    self.bump();
+                    if !self.cur_has_leading_newline() {
+                        self.eat_kw(Keyword::Case);
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            self.bump();
         }
     }
 
