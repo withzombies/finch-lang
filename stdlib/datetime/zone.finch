@@ -1,5 +1,20 @@
 // A local time can occur twice or be skipped at an offset transition. Choose a
 // disambiguation policy when resolving those times.
+//
+// ```finch
+// import datetime
+//
+// func main() {
+//     guard case let .ok(offset) = datetime.UtcOffset.parse("+01:00") else {
+//         precondition(false)
+//         return
+//     }
+//     let zone = datetime.TimeZone.fixed(offset)
+//     let local = datetime.CivilDateTime.parseIso("1970-01-01T01:00:00")
+//     let meeting = local.andThen { value in value.inZone(zone) }
+//     precondition(meeting.map { date in date.instant } == .ok(datetime.Instant.unixEpoch()))
+// }
+// ```
 
 /// An IANA, system, or fixed-offset time zone capable of projecting `Instant`s to wall-clock
 /// times and resolving local `CivilDateTime`s across DST transitions.

@@ -1,5 +1,16 @@
 // A `Span` preserves calendar units such as months and days. Their elapsed length
 // depends on the starting date and time zone.
+//
+// ```finch
+// import datetime
+//
+// func main() {
+//     let start = datetime.CivilDateTime.parseIso("2024-02-28T23:30:00")
+//     let delay = datetime.Span.days(1).withMinutes(45)
+//     let end = start.andThen { local in local.addingSpan(delay) }
+//     precondition(end.map { local in local.formatIso() } == .ok("2024-03-01T00:15:00"))
+// }
+// ```
 
 /// A calendar + clock duration carrying separate signed calendar units (`years`, `months`, `days`)
 /// and clock units (`hours`, `minutes`, `seconds`, `nanoseconds`).

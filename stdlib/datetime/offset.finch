@@ -1,5 +1,16 @@
 // Use `UtcOffset` when you know a fixed displacement from UTC. A region's changing
 // offset comes from `TimeZone`.
+//
+// ```finch
+// import datetime
+//
+// func main() {
+//     // Both components carry the sign for an offset west of UTC.
+//     let west = datetime.UtcOffset.fromHoursMinutes(hours: -3, minutes: -30)
+//     precondition(west.map { offset in offset.formatIso() } == .ok("-03:30"))
+//     precondition(datetime.UtcOffset.fromHoursMinutes(hours: -3, minutes: 30).isErr)
+// }
+// ```
 
 /// Fixed signed offset from UTC in whole seconds (positive east of UTC, negative west of UTC).
 pub struct UtcOffset: Equatable, Hashable, Debug {

@@ -1,5 +1,16 @@
 // `CivilTime` and `CivilDateTime` hold clock fields without a time zone. Keep them
 // local until you know where the event occurs.
+//
+// ```finch
+// import datetime
+//
+// func main() {
+//     let alarm = datetime.CivilTime.parseIso("07:30:00")
+//     let seconds = alarm.map { time in time.secondsSinceMidnight() }
+//     precondition(seconds == .ok(7 * 3600 + 30 * 60))
+//     precondition(datetime.CivilTime.parseIso("25:00:00").isErr)
+// }
+// ```
 
 /// A validated zoneless wall-clock time of day (`00:00:00.000000000` through `23:59:59.999999999`).
 pub struct CivilTime: Equatable, Debug {

@@ -1,5 +1,17 @@
 // Construct a checked civil date, inspect its weekday and choose how arithmetic
 // handles an invalid day at the end of a month.
+//
+// ```finch
+// import datetime
+//
+// func main() {
+//     let january = datetime.CivilDate.parseIso("2024-01-31")
+//     let last = january.andThen { day in day.addingMonths(1, overflow: .constrain) }
+//     precondition(last == datetime.CivilDate.parseIso("2024-02-29"))
+//     let strict = january.andThen { day in day.addingMonths(1, overflow: .reject) }
+//     precondition(strict == .err(.invalidCalendarDate(2024, 2, 31)))
+// }
+// ```
 
 /// A validated zoneless proleptic Gregorian calendar date (`year`, `month: 1..=12`, `day: 1..=daysInMonth`).
 ///

@@ -1,5 +1,17 @@
 // Represent a nonnegative interval in milliseconds. Use a `Duration` factory to check
 // a value before converting it to the stored unit.
+//
+// ```finch
+// import time
+//
+// func main() {
+//     let budget = time.Duration.seconds(2)
+//     let elapsed = time.Duration.milliseconds(1250)
+//     let remaining = budget.subtractingClamped(elapsed)
+//     precondition(remaining.asMilliseconds() == 750)
+//     precondition(remaining.subtractingClamped(elapsed).isZero())
+// }
+// ```
 
 @Test import json
 

@@ -1,5 +1,22 @@
 // A `Zoned` value keeps the instant and the zone together. Adding a calendar day can
 // cross an offset change.
+//
+// ```finch
+// import datetime
+//
+// func main() {
+//     let start = datetime.Instant.unixEpoch().inZone(datetime.TimeZone.utc())
+//     guard case let .ok(offset) = datetime.UtcOffset.parse("+01:00") else {
+//         precondition(false)
+//         return
+//     }
+//     let east = datetime.TimeZone.fixed(offset)
+//     let sameInstant = start.withZoneSameInstant(east)
+//     precondition(sameInstant.toRfc3339() == "1970-01-01T01:00:00+01:00")
+//     let sameClock = start.withZoneSameCivil(east)
+//     precondition(sameClock.map { t in t.toRfc3339() } == .ok("1970-01-01T00:00:00+01:00"))
+// }
+// ```
 
 /// A timezone-aware instant pairing a physical `Instant` with its `TimeZone`, resolved
 /// local `CivilDateTime`, and active `UtcOffset`.

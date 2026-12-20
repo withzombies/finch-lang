@@ -1,5 +1,28 @@
 // Read the transition table from the time zone file and evaluate its POSIX footer for
 // dates beyond the last explicit transition.
+//
+// ```finch
+// import bytes
+// import datetime
+//
+// func main() {
+//     // Build a TZif v1 file with one fixed offset and no transitions.
+//     let file = bytes.ByteWriter.empty()
+//     file.writeBytes("TZif".utf8.toArray())
+//     file.padTo(20) // Version byte and reserved bytes.
+//     for _ in 0..<4 { file.writeU32BE(0) }
+//     file.writeU32BE(1) // One local time type.
+//     file.writeU32BE(4) // Three letters and a trailing zero.
+//     file.writeI32BE(3600)
+//     file.writeU8(0) // Standard time.
+//     file.writeU8(0) // Abbreviation starts at offset zero.
+//     precondition(file.writeCString("ONE").isOk)
+//     let zone = datetime.TimeZone.fromTzifBytes(file.toBytes(), name: "Demo/One")
+//     let epoch = datetime.Instant.unixEpoch()
+//     precondition(zone.map { tz in tz.abbreviationAt(epoch) } == .ok("ONE"))
+//     precondition(zone.map { tz in tz.offsetAt(epoch).totalSeconds } == .ok(3600))
+// }
+// ```
 
 struct TzInfo: Equatable, Debug {
     let utOffset: Int

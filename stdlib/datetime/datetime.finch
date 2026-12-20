@@ -1,6 +1,16 @@
 // An `Instant` identifies a point on the UTC timeline. Use `CivilDateTime` for a
 // local calendar reading, then choose a `TimeZone` to resolve it to a `Zoned`
 // timestamp.
+//
+// ```finch
+// import datetime
+//
+// func main() {
+//     let instant = datetime.Instant.parseRfc3339("1970-01-01T05:30:00+05:30")
+//     precondition(instant == .ok(datetime.Instant.unixEpoch()))
+//     precondition(instant.map { t in t.toRfc3339() } == .ok("1970-01-01T00:00:00Z"))
+// }
+// ```
 
 import bytes
 import math

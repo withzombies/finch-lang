@@ -1,5 +1,20 @@
 // Accept a `Clock` parameter when calculating a value relative to now. A fixed clock
 // makes boundary cases repeatable in tests.
+//
+// ```finch
+// import datetime
+//
+// func day<C: datetime.Clock>(using clock: C) -> String {
+//     datetime.nowZoned(using: clock).civil.date.formatIso()
+// }
+//
+// func main() {
+//     let clock = datetime.FixedClock.utc(datetime.Instant.fromEpochSeconds(86_399))
+//     let next = clock.advancing(seconds: 1)
+//     precondition(day(using: clock) == "1970-01-01")
+//     precondition(next.map { later in day(using: later) } == .ok("1970-01-02"))
+// }
+// ```
 
 /// Injectable `Send`-safe clock abstraction decoupling time-dependent logic from the OS clock.
 pub trait Clock: Send {
