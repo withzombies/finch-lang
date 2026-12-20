@@ -24,6 +24,7 @@ use tempfile::TempDir;
 pub mod common;
 use common::{passed_count, run_bounded, runtime_lib, workspace_root};
 use finch_sema::module_loader::{STDLIB_MODULES, embedded_stdlib_sources};
+use finch_syntax::ast::{DeclKind, SourceFile};
 
 #[test]
 fn build_and_execute_standalone_add_42() {
@@ -78,19 +79,22 @@ func main() {
     assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "42");
 }
 
-/// Report the attribute byte offset and number of registered calls for each
-/// test declaration. A table registers one call for each input row.
-fn test_declarations(text: &str) -> impl Iterator<Item = (usize, usize)> {
+fn parse_suite(text: &str) -> SourceFile {
     use finch_diagnostics::{DiagnosticBag, FileId};
-    use finch_syntax::ast::DeclKind;
     let mut bag = DiagnosticBag::new();
     let ast = finch_syntax::parse_source(FileId::new(0), text, &mut bag);
     assert!(
         !bag.has_errors(),
         "invalid standard library source: {bag:?}"
     );
-    ast.decls.into_iter().filter_map(|decl| {
-        let DeclKind::Func(f) = decl.kind else {
+    ast
+}
+
+/// Report the attribute byte offset and number of registered calls for each
+/// test declaration. A table registers one call for each input row.
+fn test_declarations(ast: &SourceFile) -> impl Iterator<Item = (usize, usize)> {
+    ast.decls.iter().filter_map(|decl| {
+        let DeclKind::Func(f) = &decl.kind else {
             return None;
         };
         Some((
@@ -101,7 +105,9 @@ fn test_declarations(text: &str) -> impl Iterator<Item = (usize, usize)> {
 }
 
 fn expected_tests(text: &str) -> usize {
-    test_declarations(text).map(|(_, calls)| calls).sum()
+    test_declarations(&parse_suite(text))
+        .map(|(_, calls)| calls)
+        .sum()
 }
 
 #[test]
@@ -115,7 +121,7 @@ fn test_rows_count_individually_without_counting_imports_or_comments() {
 @Test(arguments: [(1, 2), (2, 3)])
 func next(_ n: Int, _ expected: Int) { #expect(n + 1 == expected) }
 "#;
-    assert_eq!(test_declarations(source).count(), 2);
+    assert_eq!(test_declarations(&parse_suite(source)).count(), 2);
     assert_eq!(expected_tests(source), 3);
 }
 
@@ -176,9 +182,9 @@ fn pinned_project(line: &str) -> Option<&str> {
         .then_some(project)
 }
 
-fn check_references(name: &str, text: &str) {
+fn check_references(name: &str, text: &str, ast: &SourceFile) {
     let mut projects = BTreeSet::new();
-    for (offset, _) in test_declarations(text) {
+    for (offset, _) in test_declarations(ast) {
         let prefix = text[..offset].trim_end();
         let project = prefix
             .lines()
@@ -218,7 +224,7 @@ fn reference_suites_cover_every_module_and_the_prelude() {
             for &(path, text) in files {
                 if path.ends_with("/reference_tests.finch") {
                     assert!(missing.remove(name), "duplicate reference suite for {name}");
-                    check_references(name, text);
+                    check_references(name, text, &parse_suite(text));
                 }
             }
         }
@@ -229,7 +235,17 @@ fn reference_suites_cover_every_module_and_the_prelude() {
             missing.remove(name),
             "unknown or duplicate reference suite for {name}"
         );
-        check_references(name, &fs::read_to_string(&file).unwrap());
+        let text = fs::read_to_string(&file).unwrap();
+        let ast = parse_suite(&text);
+        let imports_module = ast.decls.iter().any(|decl| {
+            matches!(&decl.kind, DeclKind::Import(import) if import.path.as_single() == Some(name))
+        });
+        assert!(
+            name == "prelude" || imports_module,
+            "{} must import {name}",
+            file.display()
+        );
+        check_references(name, &text, &ast);
     }
     assert!(
         missing.is_empty(),
