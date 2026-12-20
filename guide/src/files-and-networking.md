@@ -13,8 +13,6 @@ func main() {
     let (client, server) = io.MemoryDuplexTransport.pair()
     precondition(client.writeAll("hello\n".utf8.toArray()).isOk)
     precondition(server.readLine() == .ok("hello"))
-    client.close()
-    server.close()
 }
 ```
 

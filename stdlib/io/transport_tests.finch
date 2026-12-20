@@ -192,6 +192,33 @@ func transportMemoryDuplexReadLineKeepsPrefetchedBytes() {
     #expect(ends.1.readExact(4) == .ok(tpBytes("TAIL")))
 }
 
+func memoryEndWithAbandonedPeer() -> MemoryDuplexTransport {
+    let (input, output) = MemoryDuplexTransport.pair()
+    precondition(output.writeAll([42]).isOk)
+    return input
+}
+
+@Test
+func memoryPeerSeesFinalReleaseAndCancellationAsEof() {
+    let receiver = memoryEndWithAbandonedPeer()
+    #expect(receiver.isClosed())
+    #expect(receiver.read(1) == .ok([42]))
+    #expect(receiver.read(1) == .ok([]))
+
+    let (client, server) = MemoryDuplexTransport.pair()
+    let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, IOError> in
+        return client.use { transport in
+            transport.writeAll([1])?
+            tasks.sleep(milliseconds: 5000)
+            return .ok(1)
+        }
+    }
+    #expect(timed == .err(.expired))
+    #expect(client.isClosed() && server.isClosed())
+    #expect(server.read(1) == .ok([1]))
+    #expect(server.read(1) == .ok([]))
+}
+
 @Test
 func transportMemoryDuplexCloseEndsPeerAfterDrain() {
     let ends = MemoryDuplexTransport.pair()

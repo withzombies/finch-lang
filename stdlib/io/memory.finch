@@ -18,7 +18,8 @@ import tasks
 ///
 /// Both ends are `Send`, so client and server tasks in `par let` or `scope.spawn` can
 /// speak arbitrary binary protocols with no OS sockets. `close()` on either end ends the
-/// stream for the peer once queued bytes are drained.
+/// stream for the peer once queued bytes are drained. The last reference
+/// to an end going away has the same effect.
 pub class MemoryDuplexTransport {
     let inbox: PipeDirection
     let outbox: PipeDirection
@@ -39,6 +40,12 @@ impl MemoryDuplexTransport {
             inbox: aToB, outbox: bToA, pending: Mutex(empty), bytesSent: Atomic(0)
         )
         return (a, b)
+    }
+
+    /// Use this end of a pipe and close it on every exit. The peer can
+    /// drain bytes already sent and then observes end of stream.
+    pub func use<T>(_ body: (MemoryDuplexTransport) -> T) -> T {
+        scoped { body(self) } onExit: { self.close() }
     }
 
     /// Returns `true` once either end has been closed.
@@ -71,6 +78,14 @@ impl MemoryDuplexTransport {
             spins += 1
         }
         return .err(.closed)
+    }
+}
+
+// The endpoints share directions, never a reference to the other
+// endpoint. The last writer leaving must wake a reader waiting for EOF.
+impl Drop for MemoryDuplexTransport {
+    func drop() {
+        if self.outbox.closed.read() == 0 { _ = self.outbox.closed.add(1) }
     }
 }
 
@@ -169,7 +184,7 @@ impl ByteTransport for MemoryDuplexTransport {
     }
 
     func close() {
-        let _ = self.outbox.closed.add(1)
+        if self.outbox.closed.read() == 0 { _ = self.outbox.closed.add(1) }
     }
 }
 

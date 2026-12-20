@@ -311,15 +311,18 @@ func transportLiveHttpConnectProxyTunnelsToUpstreamEcho() {
 
 @Test
 func transportGenericHelperRunsOverAnyTransport() {
-    let ends = MemoryDuplexTransport.pair()
+    let (sender, input) = MemoryDuplexTransport.pair()
+    let (sink, receiver) = MemoryDuplexTransport.pair()
     let res: Result<Int, IOError> = withScope { _ in
-        par let copied = pumpBytes(from: ends.1, to: recording(MemoryDuplexTransport.pair().0))?
-        ends.0.writeAll(tpBytes("abc"))?
-        ends.0.writeAll(tpBytes("defg"))?
-        ends.0.close()
+        par let copied = pumpBytes(from: input, to: recording(sink))?
+        sender.use { output in
+            output.writeAll(tpBytes("abc"))?
+            return output.writeAll(tpBytes("defg"))
+        }?
         return .ok(copied)
     }
     #expect(res == .ok(7))
+    #expect(receiver.readExact(7) == .ok(tpBytes("abcdefg")))
 }
 
 @Test

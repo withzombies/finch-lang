@@ -269,7 +269,6 @@ func main() -> Result<Void, IOError> {
         precondition(server.read(maxBytes: 4) == .ok([]))
         precondition(server.readByte() == .err(.closed))
         precondition(server.readLine() == .err(.closed))
-        server.close()
         return .ok(())
     }
 }
