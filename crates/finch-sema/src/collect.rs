@@ -1871,6 +1871,14 @@ fn resolve_type_path(
             bag,
         )
     {
+        // Retain the receiver identity for completions while the user
+        // types `Atomic` or `Mutex`. An error argument cannot reach MIR.
+        if ctx.opaques.contains_key(&def_id) && consumed == segments.len() {
+            return Ty::Opaque {
+                def: def_id,
+                args: vec![Ty::Error; count],
+            };
+        }
         return Ty::Error;
     }
     let type_args: Vec<Ty> = nominal
@@ -2092,7 +2100,10 @@ pub fn instantiate_nominal(
                 Ty::Enum { def: def_id, args }
             }
         }
-        DefKind::Opaque => Ty::Opaque { def: def_id, args },
+        DefKind::Opaque => {
+            check_atomic_argument(def_id, &args, span, bag);
+            Ty::Opaque { def: def_id, args }
+        }
         DefKind::TypeAlias => {
             if let Some(ta) = ctx.type_aliases.get(&def_id) {
                 let mut subst = HashMap::new();
@@ -2127,6 +2138,30 @@ pub fn instantiate_nominal(
         }
         _ => Ty::Error,
     }
+}
+
+/// The constructor and the annotation must agree on the one payload
+/// supported by the atomic load, store and arithmetic operations.
+pub(crate) fn check_atomic_argument(
+    def: DefId,
+    args: &[Ty],
+    span: Span,
+    bag: &mut DiagnosticBag,
+) -> bool {
+    if def == WellKnown::Atomic.def_id()
+        && let [ty] = args
+        && !ty.contains_error()
+        && *ty != Ty::int()
+    {
+        bag.emit(
+            Diagnostic::error("`Atomic` only supports `Int`")
+                .with_code("E0371")
+                .with_primary_label(span, "expected `Atomic<Int>`")
+                .with_help("use a Mutex for other shareable payload types"),
+        );
+        return false;
+    }
+    true
 }
 
 fn collect_type_alias(

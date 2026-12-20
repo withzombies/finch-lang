@@ -4784,8 +4784,9 @@ impl<'a> FnChecker<'a> {
         }
 
         if targs.is_empty()
-            && let Some(Ty::Struct { def, args } | Ty::Class { def, args }) =
-                self.concrete_hint(expected)
+            && let Some(
+                Ty::Struct { def, args } | Ty::Class { def, args } | Ty::Opaque { def, args },
+            ) = self.concrete_hint(expected)
             && *def == tdef
             && !args.iter().any(Ty::contains_infer)
         {
@@ -5218,6 +5219,24 @@ impl<'a> FnChecker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> HirExpr {
+        // Most handles infer their payload from the initial value. A
+        // service has no such argument and needs a type or an outer hint.
+        if let Some(handle) = self.ctx.opaques.get(&wk.def_id())
+            && (!type_args.is_empty() || wk == WellKnown::Service)
+            && !crate::collect::check_type_arity(
+                &handle.name,
+                handle.generics.len(),
+                type_args.len(),
+                span,
+                self.bag,
+            )
+        {
+            return HirExpr::error(span);
+        }
+        if !crate::collect::check_atomic_argument(wk.def_id(), type_args, span, self.bag) {
+            return HirExpr::error(span);
+        }
+
         // Type-check the argument at the boundary. Lowering must never guess an
         // initial value or silently discard extra arguments and their effects.
         let mut inputs = Vec::new();

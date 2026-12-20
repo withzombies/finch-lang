@@ -57,6 +57,18 @@ The two children receive `1` and `2` in either order. Reading both results
 ends their borrows. The initializer takes ownership of that same counter.
 Both references to `Totals` now reach it.
 
+`Atomic(0)` infers `Atomic<Int>`. Write the full type in a parameter
+or field declaration. **Reject** `Atomic<String>(4)` even though the
+initial value is an integer. The runtime implements integer operations
+only. To protect other shareable values, use `Mutex`.
+
+```finch,compile_fail
+func main() {
+    let tag = Atomic<String>(4)
+    print(tag.read())
+}
+```
+
 **Reject** moving `count` before both children finish. A child could still
 be using the counter. Reading `count` after the move also fails because
 the initializer took ownership.

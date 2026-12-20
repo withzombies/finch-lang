@@ -243,3 +243,36 @@ fn field_defaults_own_distinct_storage() {
     );
     accept("class Shared { let counter: Atomic<Int> = Atomic(0) }");
 }
+
+#[test]
+fn runtime_handle_annotations_and_constructors_agree_on_the_payload() {
+    for src in [
+        "func f(_ x: Atomic<String>) { print(x.read()) }",
+        "func f() { let x = Atomic<String>(4) }",
+        "typealias Wrong = Atomic<Bool>",
+    ] {
+        reject(src, "E0371");
+    }
+    for src in [
+        "func f(_ x: Atomic) { print(x.read()) }",
+        "func f() { let x = Atomic<Int, Int>(4) }",
+        "func f() { let x = Mutex<Int, String>(4) }",
+        "func f() { let x = Semaphore<Int>(4) }",
+        "func f() { let x = Service() }",
+        "func f() { let x = Service<Int, String>() }",
+    ] {
+        reject(src, "E0367");
+    }
+    accept(
+        r#"
+typealias Count = Int
+func f() {
+    let a: Atomic<Count> = Atomic(4)
+    let b = Atomic<Int>(5)
+    let c: Mutex<Int?> = Mutex(nil)
+    let d: Service<String> = Service()
+    print(a.read() + b.read())
+}
+"#,
+    );
+}
