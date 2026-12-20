@@ -1,5 +1,7 @@
 # Structured Logging & Distributed Tracing (`log`, `trace`)
 
+[API reference](../api/index.md) · [`log`](../api/log.md) · [`trace`](../api/trace.md)
+
 Use `log` to record individual events and `trace` to measure a sequence
 of operations. A logger sends records to a sink. A tracer sends completed
 spans to an exporter. Both can keep results in memory during tests.

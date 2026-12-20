@@ -1,5 +1,7 @@
 # Working with paths (`import path`)
 
+[API reference](../api/index.md) · [`path`](../api/path.md)
+
 A path is a `String`. Use `path` to inspect or change its spelling. These
 functions never open a file or read the working directory. Use
 [`fs`](fs-and-process.md) when you need to know what exists and

@@ -1,5 +1,7 @@
 # Codecs & Data Formats (`json`, `toml`, `asn1`, `encoding` & `codec`)
 
+[API reference](../api/index.md) · [`json`](../api/json.md) · [`codec`](../api/codec.md) · [`toml`](../api/toml.md) · [`encoding`](../api/encoding.md) · [`asn1`](../api/asn1.md) · [`prelude`](../api/prelude.md)
+
 ```finch
 import json
 import toml

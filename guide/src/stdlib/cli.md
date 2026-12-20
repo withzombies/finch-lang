@@ -1,5 +1,7 @@
 # Command-Line Parsing (`cli`)
 
+[API reference](../api/index.md) · [`cli`](../api/cli.md)
+
 ```finch
 import cli
 ```

@@ -1,5 +1,7 @@
 # Optional, Result & Algebraic Helpers
 
+[API reference](../api/index.md) · [`prelude`](../api/prelude.md)
+
 Finch models absence with `Optional<T>` (`T?`), recoverable failure with `Result<T, E>`, and impossible outcomes with `Never`. There is no `null` pointer for ordinary values and no `try` / `catch` / `throws` exception mechanism.
 
 > **Guide:** See [Enums, Optionals, and Pattern Matching](../enums-and-matching.md) and [Typed Errors with `Result` and `?`](../error-handling.md) for guided examples.

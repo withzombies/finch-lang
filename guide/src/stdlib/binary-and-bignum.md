@@ -1,5 +1,7 @@
 # Binary Data, Memory, Iterators & Big Numbers (`bytes`, `endian`, `mem`, `bits`, `bignum`, `iter`)
 
+[API reference](../api/index.md) · [`iter`](../api/iter.md) · [`bignum`](../api/bignum.md) · [`bits`](../api/bits.md) · [`bytes`](../api/bytes.md) · [`endian`](../api/endian.md) · [`mem`](../api/mem.md)
+
 ```finch
 import bytes
 import endian

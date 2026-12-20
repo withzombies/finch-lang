@@ -1,78 +1,62 @@
-# Standard Library Overview
+# Standard library guides
 
-Welcome to Part VI of **The Finch Programming Language**: the API reference for the **Finch Standard Library**. This reference documents every prelude function, core type, trait, and standard module included with Finch. If you are new to the language, start with [Welcome to Finch](../intro.md) in Part I.
+Start with a task below. For an exact signature, [search the API reference](../api/index.md).
+Each module page links to the source and to examples that compile with this book.
 
 ## How the Standard Library Is Organized
 
-Finch organizes its standard library into two parts so everyday code stays concise while concurrency, I/O, math, text utilities, collections, and serialization boundaries remain explicit:
+Every Finch source file has the [prelude](prelude.md). It provides `print`, `assert`,
+`precondition`, `scoped` and `withScope`, along with types such as `String`,
+`Array` and `Result`. Import the other modules you use.
 
-| Part | Availability | Modules / Contents |
-| :--- | :--- | :--- |
-| **Prelude** | Always in scope (no `import` needed) | Five functions (`print`, `assert`, `precondition`, `scoped`, `withScope`), core traits (`Equatable`, `Hashable`, `Comparable`, `Display`, `Debug`, `Default`, `Iterable`, `Cursor`, `Drop`, `Send`, `Encode`, `Decode`, `Encoder`, `Decoder`, `RecordDecoder`), primitives, `String`, `Array`, `Dictionary`/`Map`, `Set`, `Optional`, `Result`, `Never`, `Field`, `Ordering`, `NormalizationForm`, `Range`/`ClosedRange`, and core handle/error types. |
-| **Standard Library Modules** | Explicit `import <module>` | [`tasks`](tasks.md), [`sync`](sync.md), [`streams`](streams.md), [`io`](io.md), [`time`](time.md), [`math`](primitives-and-math.md#checked-math--numeric-utilities-import-math), [`strings`](strings.md#integer-parsing-formatting--text-utilities-import-strings), [`collections`](collections.md#sequence-algorithms--additional-containers-import-collections), [`json`](codecs.md#json-module), [`codec`](codecs.md#round-trip--patch-helpers-import-codec), [`uri`](uri.md), [`cli`](cli.md), [`fmt`](fmt.md), [`term`](term.md), plus the full domain modules listed below. |
+```finch
+import strings
 
-### Reading the source
+func main() {
+    let price = strings.parseFloat64("12.50")
+    precondition(price == .some(12.5))
+}
+```
 
-In a Finch checkout, open `stdlib/README.md` for a map of the source.
-For example, `stdlib/http/http.finch` introduces the client,
-`request.finch` documents request options and `client_tests.finch` shows
-how a client behaves on success and failure. All three belong to `http`.
-The `///` comments above public declarations also appear in editor hovers.
-The `math`, `strings` and `collections` modules each have their own files in
-`stdlib/core/`.
+In this example, `String` and `precondition` come from the prelude.
+[`parseFloat64`](../api/strings.md#api-strings-parseFloat64) belongs to `strings`.
 
 ### Standard Library Modules at a Glance
 
-```finch
-import tasks
-import sync
-import streams
-import io
-import time
-import math
-import strings
-import collections
-import json
-import codec
-```
+| I want to… | Start here |
+| --- | --- |
+| Pick a data type | [Numbers](primitives-and-math.md), [collections](collections.md), [optionals and errors](option-and-result.md) |
+| Work with text | [Unicode](strings.md), [formatting](fmt.md), [terminal output](term.md) |
+| Process a sequence | [Ranges](ranges.md), [iterators](binary-and-bignum.md#composable-sequence-algorithms-import-iter), [streams](streams.md) |
+| Share work safely | [Choosing a struct, class or actor](../choosing-a-type.md), [tasks](tasks.md), [locks](sync.md) |
+| Work with the operating system | [Paths](path.md), [files](fs-and-process.md), [processes](process.md), [CLI arguments](cli.md) |
+| Build a network client | [Sockets](io.md), [IP and DNS](ip-and-dns.md), [URIs](uri.md), [TLS and HTTP](tls-and-http.md) |
+| Store or exchange data | [Codecs](codecs.md), [binary formats](binary-and-bignum.md), [archives](archives.md), [databases](sql-and-redis.md) |
+| Measure and observe a program | [Time](time.md), [logging and tracing](observability.md) |
+| Generate an ID or digest | [Randomness and UUIDs](random-and-identifiers.md), [hashing and cryptography](security-and-text.md) |
 
-| Module | Key APIs | Reference Chapter |
-| :--- | :--- | :--- |
-| `import tasks` | `Scope`, `par let`, `withScope`, `Pool`, `withPool`, `Combinable`, `Cancellation`, `CancellationError`, `withTimeout`, `TimeoutError`, `withCancellation`, `parRace`, `sleep`, `yieldNow`, `RetryPolicy`, `retry`, `retryWithPolicy`, `parMapFallible`, `parFilter` | [Structured Concurrency (`tasks`)](tasks.md) |
-| `import sync` | `Atomic<Int>`, `Mutex<T>`, `sync.withLocks` (2–10 locks), `Semaphore`, `Service<State>`, `StartupError`, `ServiceError`, `ConcurrentSet<T>`, `ConcurrentMap<K, V>`, `OnceFlag`, `TokenBucket`, `BoundedQueue`, `ActorCell` | [Synchronization & Services (`sync`)](sync.md) |
-| `import streams` | `Stream<T>`, `Feeder<T>`, `.stream()`, `streams.worklist`, `streams.chain`, `streams.zip`, `streams.merge`, `.buffer(capacity:)`, `.latest()`, `.parMap(limit:maxInFlight:)`, `.parMapOrdered(limit:maxInFlight:)`, `.tryMap`, `.tryParMap`, `.tryParMapOrdered`, `.parReduce(...)`, `.parEach(limit:)`, `.batched(size:flushAfterMs:)`, `takeStream`, `dropStream`, `foldStream`, `countStream`, `anyStream`, `allStream`, `collectFallibleStream` | [Streams & Pull Iteration (`streams`)](streams.md) |
-| `import ranges` | Lazy views over an iterable, including mapping, filtering and taking a prefix | [Ranges and lazy views](ranges.md) |
-| `import ip`, `dns` | Numeric addresses, networks, endpoints and name resolution | [IP addresses and DNS](ip-and-dns.md) |
-| `import path` | Inspect and rebuild POSIX names with `parse`, `join`, `split`, `isAbsolute`, `normalize` and `relative` | [Paths](path.md) |
-| `import io` | Non-blocking `Listener`, `Socket`, task-local `File`, `Reader`, `IOError`, `withFile`, `withListener`, `withConnection`, `sendAndReceiveLine`, `HostPort`, `AddrParseError`, and POSIX path helpers | [Non-Blocking I/O & Paths (`io`)](io.md) |
-| `import time`, `import datetime` | `Duration` plus Jiff-inspired misuse-proof `Instant`, `CivilDate`, `CivilTime`, `CivilDateTime`, `Span`, `TimeZone` (IANA TZif), `Zoned` (RFC 9557), `Clock` | [Time, Duration & Calendar](time.md) |
-| `import math` | `MathError`, `abs`, `signum`, `min`, `max`, `clamp`, `checkedClamp`, `gcd`, `lcm`, `checkedPow`, `divEuclid`, `remEuclid`, `isEven`, `isOdd`, `isPowerOfTwo`, `nextPowerOfTwo`, `midpoint`, `sumInts`, `productInts`, and native libm transcendentals | [Primitives & Math](primitives-and-math.md#checked-math--numeric-utilities-import-math) |
-| `import strings` | `ParseIntError`, `parseInt`, `formatInt`, `padLeft`, `padRight`, `trimPrefix`, `trimSuffix`, `splitOnce`, `lines`, `words`, `repeatString`, `commonPrefix`, `isAscii`, `isAsciiDigits`, `countOccurrences`, `reverseClusters` | [UTF-8 Strings & Text](strings.md#integer-parsing-formatting--text-utilities-import-strings) |
-| `import collections` | `Pair`, `Either`, `Queue`, `Stack`, `Counter`, `MultiMap`, `count(_:where:)`, `chunked`, `windowed`, `partitioned`, `deduped`, `zipArrays`, `binarySearch`, `groupBy`, `invertMap`, `frequencies`, `zipOptions`, `zipResults`, `collectResults`, `partitionResults`, `flattenOption`, `minByKey`, `maxByKey`, `isSorted`, `hashCombine` | [Collections & Containers](collections.md#sequence-algorithms--additional-containers-import-collections), [Optional, Result & Algebraic Helpers](option-and-result.md#algebraic-types--batch-combinators-import-collections), [Prelude & Core Traits](prelude.md#comparison-hashing--trait-utilities-import-collections) |
-| `import json`, `toml`, `asn1`, `encoding`, `codec` | Strict `json.encode`/`decode`, TOML v1.0 (`toml`), ASN.1 DER & PEM (`asn1`), Hex/Base64/Base32/URL/CSV (`encoding`), and `codec` helpers | [Codecs & Data Formats](codecs.md) |
-| `import bytes`, `endian`, `mem`, `bits`, `bignum`, `iter` | `ByteWriter`/`ByteReader`/`pack`/`unpack`, constant-time `mem.constantTimeEq`/`SecretBytes`/`Slab`/`BytePool`, `bits.countOnes`, `num-bigint`-backed `BigUInt`/`BigInt`/`BigDecimal`, functional `iter` | [Binary Data, Memory, Iterators & Big Numbers](binary-and-bignum.md) |
-| `import fs`, `tempfile`, `watch` | `FileSystem`, `MemFs`, directory roots, scoped temporary files and persistent file watches | [Files and watching](fs-and-process.md) |
-| `import process`, `shlex` | Command text, argument lists, native pipelines, streaming output, scoped children and signal subscriptions | [Programs, pipes and command text](process.md) |
-| `import random`, `uuid` | Seeded sampling, shuffling and OS-backed UUIDv4 and UUIDv7 values | [Sampling and identifiers](random-and-identifiers.md) |
-| `import archive`, `tar`, `zip` | Sequential tar and seekable ZIP readers, streaming writers, `Limits`, `archive.extract` into a new directory under an open root | [Tar and ZIP Archives](archives.md) |
-| `import hash`, `crypto`, `compress`, `regex` | SHA-256/384/512, BLAKE3, HMAC, CRC32/xxHash64, CSPRNG, ChaCha20-Poly1305/AES-GCM, Ed25519, X25519, HKDF, Argon2id, gzip/zlib/deflate, linear-time `Regex` | [Hashing, Cryptography, Compression & Regex](security-and-text.md) |
-| `import io`, `tls`, `http` | `ByteTransport`/`StreamConnector` (TCP, SOCKS5, HTTP `CONNECT`), sans-IO `rustls` TLS 1.3/1.2 & STARTTLS, `http` Client/Server/Middleware + H2/HPACK & H3/QPACK codecs | [Pluggable Transports, TLS & HTTP](tls-and-http.md) |
-| `import sql`, `sqlite`, `postgres`, `mysql`, `redis` | Database-agnostic `SqlExecutor` across `SqlitePool`, `PostgresPool` (SCRAM-SHA-256 + STARTTLS), and `MySqlPool` (binary prepared statements), `execBatch`, synthesized `Decode` (`queryOneDecoded`/`queryAllDecoded`), plus RESP2/RESP3 `RedisPool` & `KvStore` | [Composable SQL & Redis](sql-and-redis.md) |
-| `import log`, `trace` | Structured `Logger` + pluggable `LogSink`, W3C `traceparent` distributed tracing (`Tracer`, `SpanContext`, `MemorySpanExporter`) | [Structured Logging & Distributed Tracing](observability.md) |
-| `import uri` | RFC 3986 `Uri`, `parse`, `parseReference`, `resolve`, `resolveHttp`, `isSameOrigin`, `queryPairs`/`queryParam`, `percentEncode`/`percentDecode`, `encodeQuery`, `normalizePath`, `parentPath`, `fileName`, `fileExtension`, `relativePath` | [URIs, Resolution & Paths (`uri`)](uri.md) |
-| `import cli` | Declarative `Command`, `Flag`, `Opt`, `Arg`, `Matches`, `CliError`, `parseArgs`, `parseProcess`, `helpText` | [Command-Line Parsing (`cli`)](cli.md) |
-| `import fmt` | `Alignment`, `padLeft`/`padRight`/`padCenter`, `truncate`, `column`, `bytes`, `durationMs`, `ratio`, `percent`, `intWithCommas`, `joinMapped`, `renderTable`, `terminalTable` | [Text Formatting & Tables (`fmt`)](fmt.md) |
-| `import term` | `Color`, `Style`, `Span`, `Line`, `LineBuilder`, `Capabilities`, shorthand colors/weights, `badge`, `stripAnsi`, `visibleWidth`, `padVisibleRight`/`padVisibleLeft`, `rule`, `bar`, `progressBar` | [Terminal Styling & TUI Primitives (`term`)](term.md) |
+### Reading the source
+
+The `Source` link on a declaration opens the defining line. A module can
+span several files. For instance, [`http`](../api/http.md) puts request
+options in `request.finch` and the client in `http.finch`. Each file starts
+with a runnable example. The `///` comments also appear in editor hovers.
+
+The compiler supplies some types and methods directly, including `String`
+and `json.decode`. Their signatures come from the same compiler that
+checks your program. A Rust implementation still has a Finch signature.
 
 ## Value vs. Reference Semantics
 
-Every type in the Finch Standard Library has clear, predictable ownership and aliasing semantics:
+Use a **`struct`** for a value, a **`class`** for identity and an **`actor`**
+for decisions that must run one at a time. A shared class can handle
+overlapping requests if its stored state is safe to share. The [last-seat
+example](../choosing-a-type.md) shows how to keep slow calls outside a
+lock or actor turn.
 
-- **Value types (`struct`, `enum`, tuples, primitives, `String`, `Array<T>`, `Dictionary<K, V>`, `Set<T>`)** behave like independent copies on assignment and parameter passing. Receivers on struct and collection methods are immutable: transformations return a replacement value (for example, `items.appending(x)` or `config.copy(retries: 5)`).
-- **Copy-on-write (CoW) buffers** back `String`, `Array<T>`, `Dictionary<K, V>`, and `Set<T>`. Copying a collection increments a reference count in O(1); mutation copies the backing buffer only when it is shared (or pinned by a foreign borrow). When a buffer is uniquely owned on the current task, updates mutate in place and lazily demote from atomic to non-atomic reference counts when safe.
-- **Reference types (`class` and runtime handles)** have identity and are managed by automatic reference counting (ARC). An `actor` is shareable. A `class` derives `Send` when its fields are fixed and shareable. Runtime handles fall into two explicit groups:
-  - **Task-local handles** (`Scope`, `Hasher`, `File`, `Reader`, and all `Cursor` implementations) cannot cross task boundaries.
-  - **Thread-safe `Send` handles** (`Atomic<Int>`, `Mutex<T>` where `T: Send`, `Semaphore`, `Service<State>`, `Pool`, `Feeder<T>` where `T: Send`, `Cancellation`, `Socket`, `Listener`) are safe to share across green threads.
+- A copy of a value preserves references stored inside it. Two copies of a struct can refer to the same class.
+- `String`, `Array`, `Dictionary` and `Set` use copy-on-write buffers. Copying the collection initially shares the buffer. Mutation can reuse it when exclusive or copy it when another value still needs it. The runtime can switch an exclusive buffer to local reference counting and promote it again before sharing.
+- Handles such as `Scope` and `Reader` stay in one task. Shareable handles include `Atomic<Int>`, `Mutex<T>` when `T: Send`, `Semaphore`, `Service<State>`, `Pool`, `Cancellation`, `Socket` and `Listener`.
 
 ## `Send` and Isolation Contracts
 

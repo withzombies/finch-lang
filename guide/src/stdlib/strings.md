@@ -1,5 +1,7 @@
 # UTF-8 Strings & Text
 
+[API reference](../api/index.md) · [`strings`](../api/strings.md) · [`prelude`](../api/prelude.md)
+
 Finch `String` values are **immutable, copy-on-write, valid UTF-8 byte buffers** with value semantics and explicit Unicode units. There is no implicit integer indexing (`s[0]` is a compile-time error) and no hidden normalization on equality or hashing.
 
 > **Guide:** See [UTF-8 Strings and Copy-on-Write Collections](../strings-and-collections.md) for an introduction to Finch text handling and grapheme iteration.

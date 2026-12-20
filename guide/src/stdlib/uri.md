@@ -1,5 +1,7 @@
 # URIs, Resolution & Paths (`uri`)
 
+[API reference](../api/index.md) · [`uri`](../api/uri.md)
+
 ```finch
 import uri
 ```

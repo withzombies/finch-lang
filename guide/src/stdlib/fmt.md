@@ -1,5 +1,7 @@
 # Text Formatting & Tables (`fmt`)
 
+[API reference](../api/index.md) · [`fmt`](../api/fmt.md)
+
 ```finch
 import fmt
 ```

@@ -1,5 +1,7 @@
 # Time, Duration & Calendar (`time` & `datetime`)
 
+[API reference](../api/index.md) · [`time`](../api/time.md) · [`datetime`](../api/datetime.md)
+
 Use `time.Duration` for elapsed time, such as a retry delay. Use
 `datetime.Instant` to record when an event happened. For a recurring
 meeting at the same local hour, choose a calendar date, a time and a

@@ -1,5 +1,7 @@
 # Structured Concurrency (`tasks`)
 
+[API reference](../api/index.md) · [`tasks`](../api/tasks.md) · [`prelude`](../api/prelude.md)
+
 ```finch
 import tasks
 ```

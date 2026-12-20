@@ -1,5 +1,7 @@
 # Hashing, Cryptography, Compression & Regex (`hash`, `crypto`, `compress`, `regex`)
 
+[API reference](../api/index.md) · [`regex`](../api/regex.md) · [`hash`](../api/hash.md) · [`crypto`](../api/crypto.md) · [`compress`](../api/compress.md)
+
 ```finch
 import hash
 import crypto

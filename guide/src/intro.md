@@ -68,7 +68,7 @@ Start with a small program and follow it through the language, libraries and too
 - **Part III: Structuring Programs** explores UTF-8 strings, copy-on-write collections, traits, generics, existentials, modules, packages, and multi-crate workspaces.
 - **Part IV: Concurrency, State & Cleanup** teaches green threads, `par let`, `withScope`, task isolation, `move` arguments, `scoped` cleanup, actors and scoped services, value-owning `Mutex`es, `sync.withLocks`, and streams.
 - **Part V: I/O, Serialization & Tooling** puts everything together with files, non-blocking TCP networking, strict JSON codecs, Rust crate imports, testing, `finch fmt`, `finch lint` and editor setup.
-- **Part VI: [Standard Library Reference](stdlib/intro.md)** documents every prelude function, core type, trait, and the standard library modules (`tasks`, `sync`, `streams`, `io`, `http`, `tls`, `sql`, `uri`, `cli`, `fmt`, `term`, `time`, `math`, `strings`, `collections`, `json`, `codec`, and more) with full signatures, `Send` / `onExit` contracts, and examples.
+- **Part VI: Standard Library** has [guides by topic](stdlib/intro.md) and a [searchable API reference](api/index.md) with signatures, examples and links to source.
 - **Part VII, Project Walkthroughs** follows a [Concurrent Website Archiver](projects/website-archiver.md) from its first request through the final manifest.
 
 Ready to write your first Finch program? Continue to [Installing & Your First Finch Project](getting-started.md), compare idioms in [Coming from Swift, Go, Ruby, or Python](coming-from.md), or jump straight to the [Standard Library Overview](stdlib/intro.md) if you are looking up an API.

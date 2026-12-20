@@ -1,5 +1,7 @@
 # Streams & Pull Iteration (`streams`)
 
+[API reference](../api/index.md) · [`streams`](../api/streams.md) · [`prelude`](../api/prelude.md)
+
 ```finch
 import streams
 ```

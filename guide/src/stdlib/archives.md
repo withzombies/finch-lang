@@ -1,5 +1,7 @@
 # Tar and ZIP archives
 
+[API reference](../api/index.md) · [`archive`](../api/archive.md) · [`tar`](../api/tar.md) · [`zip`](../api/zip.md)
+
 Import `archive` for entry metadata, limits and extraction. Import `tar`
 or `zip` for the format. Both writers accept any
 [byte writer](io.md). Call `finish()` once to write the archive terminator.

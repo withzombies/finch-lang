@@ -1,5 +1,7 @@
 # Filesystem, Tempfiles, Watching & Processes (`fs`, `tempfile`, `watch`, `process`)
 
+[API reference](../api/index.md) · [`fs`](../api/fs.md) · [`tempfile`](../api/tempfile.md) · [`watch`](../api/watch.md)
+
 ```finch
 import fs
 import tempfile

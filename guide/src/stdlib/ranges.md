@@ -1,5 +1,7 @@
 # Ranges and lazy views
 
+[API reference](../api/index.md) · [`ranges`](../api/ranges.md)
+
 Import `ranges` to compute a result one element at a time. An ordinary
 array `map` or `filter` still creates an array. Start with `view()` when
 you want to stop partway through a source or combine several stages.

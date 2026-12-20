@@ -1,5 +1,7 @@
 # Pluggable Transports, TLS & HTTP (`io`, `tls`, `http`)
 
+[API reference](../api/index.md) · [`tls`](../api/tls.md) · [`http`](../api/http.md)
+
 ```finch
 import io
 import tls

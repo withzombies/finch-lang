@@ -83,7 +83,7 @@ from the first request to the [saved offline page](guide/src/projects/website-ar
 
 Finch ships one unified developer book plus the archived historical design record:
 
-- **[The Finch Programming Language](guide/src/intro.md)** covers the language and standard library. Learn [when to choose a struct, class or actor](guide/src/choosing-a-type.md).
+- **[The Finch Programming Language](guide/src/intro.md)** includes [library guides](guide/src/stdlib/intro.md) and a [searchable API reference](guide/src/api/index.md) generated when you build the book. Learn [when to choose a struct, class or actor](guide/src/choosing-a-type.md).
 - **[Runtime verification](docs/verification-report.md)** describes the original checks and bugs they exposed. [RFC regression tests](docs/kani-regressions.md) explain what the newer proofs and native tests cover.
 - **[Stress testing Finch](stress/README.md)** shows how to replay a native workload. The [compiler review](docs/compiler-review.md) connects each fix to a test and explains the performance measurements.
 - **[Designing Finch](book/intro.md)** (`book/`, **deprecated**) — Preserved historical language-design and compiler-planning archive (including `book/gemini.md` and `archive/gemini.txt`).

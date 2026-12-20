@@ -1,5 +1,7 @@
 # IP addresses and DNS (`ip`, `dns`)
 
+[API reference](../api/index.md) · [`ip`](../api/ip.md) · [`dns`](../api/dns.md)
+
 A numeric address is a value. Parsing or formatting it needs no network
 access. A host name can refer to several addresses. Use `io.Socket.connect`
 to open a connection, `dns.lookup` to inspect the operating system’s

@@ -1,5 +1,7 @@
 # Primitives & Math
 
+[API reference](../api/index.md) · [`math`](../api/math.md) · [`prelude`](../api/prelude.md)
+
 Finch's primitive types are stack-allocated value types that conform to `Send`. Arithmetic is checked by default, numeric conversions are always explicit, and `import math` supplies checked integer and floating-point math utilities.
 
 > **Guide:** See [Variables, Types, and Control Flow](../basics.md) for an introduction to Finch primitives, literals, and operators.

@@ -1,5 +1,7 @@
 # Non-Blocking I/O & Paths (`io`)
 
+[API reference](../api/index.md) · [`io`](../api/io.md) · [`prelude`](../api/prelude.md)
+
 ```finch
 import io
 ```

@@ -1,5 +1,7 @@
 # Sampling and identifiers (`random`, `uuid`)
 
+[API reference](../api/index.md) · [`random`](../api/random.md) · [`uuid`](../api/uuid.md)
+
 Use `random` for a game, simulation or repeatable test. Keep keys, tokens
 and nonces on the [OS-backed path in `crypto`](security-and-text.md#misuse-resistant-cryptography-import-crypto).
 Seeded generators produce predictable sequences.

@@ -1,5 +1,7 @@
 # Programs, pipes and command text (`process`, `shlex`)
 
+[API reference](../api/index.md) · [`process`](../api/process.md) · [`shlex`](../api/shlex.md)
+
 Use `process.runText` when you expect a successful exit and UTF-8 output.
 It keeps the final newline. For a fixed command you can put the program
 and its arguments in one string. For data, pass an array.

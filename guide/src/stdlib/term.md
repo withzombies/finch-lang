@@ -1,5 +1,7 @@
 # Terminal Styling & TUI Primitives (`term`)
 
+[API reference](../api/index.md) · [`term`](../api/term.md)
+
 ```finch
 import term
 ```

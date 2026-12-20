@@ -1,5 +1,7 @@
 # Synchronization & Services (`sync`)
 
+[API reference](../api/index.md) · [`sync`](../api/sync.md) · [`prelude`](../api/prelude.md)
+
 ```finch
 import sync
 ```

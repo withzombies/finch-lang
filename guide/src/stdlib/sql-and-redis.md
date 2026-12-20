@@ -1,5 +1,7 @@
 # Composable SQL & Redis (`sql`, `sqlite`, `postgres`, `mysql`, `redis`)
 
+[API reference](../api/index.md) · [`sql`](../api/sql.md) · [`sqlite`](../api/sqlite.md) · [`postgres`](../api/postgres.md) · [`mysql`](../api/mysql.md) · [`redis`](../api/redis.md)
+
 ```finch
 import sql
 import sqlite

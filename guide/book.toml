@@ -7,11 +7,16 @@ src = "src"
 [build]
 build-dir = "../target/guide"
 create-missing = false
+extra-watch-dirs = ["../stdlib", "../crates/finchc/src/stdlib_docs", "../crates/finch-sema/src/module_loader"]
 
 [preprocessor.finch-doctest]
 command = "../scripts/mdbook-finch-doctest.sh"
 
 [output.html]
 theme = "../theme"
-additional-css = ["../assets/finch/palette/finch.css", "../theme/finch.css"]
-additional-js = ["../theme/finch-highlight.js"]
+additional-css = ["../assets/finch/palette/finch.css", "../theme/finch.css", "../theme/api.css"]
+additional-js = ["../theme/finch-highlight.js", "../theme/api.js"]
+
+[output.html.fold]
+enable = true
+level = 0

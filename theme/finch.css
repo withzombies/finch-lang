@@ -183,3 +183,28 @@
     border-radius: 0.6rem;
     line-height: 1.5;
 }
+/* Keep navigation in one row even when both GitHub links are present.
+   The complete title remains available to assistive technology. */
+@media screen and (max-width: 650px) {
+    #mdbook-menu-bar {
+        flex-wrap: nowrap;
+        align-items: center;
+    }
+    #mdbook-menu-bar :is(.left-buttons, .right-buttons) {
+        flex: 1 0 auto;
+        white-space: nowrap;
+    }
+    #mdbook-menu-bar .menu-title {
+        flex: 1 1 auto;
+        min-width: 0;
+        font-size: 0;
+    }
+    #mdbook-menu-bar .menu-title::after {
+        content: "Finch";
+        font-size: 1.8rem;
+    }
+    #mdbook-menu-bar .menu-title::before {
+        margin-inline-end: .6rem;
+        vertical-align: -.6rem;
+    }
+}
