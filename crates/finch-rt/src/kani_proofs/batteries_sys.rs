@@ -534,6 +534,21 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
         2
     );
     assert_eq!(body_acc.bytes, b"ok");
+    let cap: u8 = kani::any();
+    body_acc.max_bytes = Some(usize::from(cap));
+    // SAFETY: The payload still has two readable bytes. The call borrows
+    // the accumulator exclusively and cannot retain the slice.
+    let written = unsafe {
+        body_write_cb(
+            payload.as_ptr(),
+            1,
+            2,
+            core::ptr::addr_of_mut!(body_acc).cast(),
+        )
+    };
+    assert_eq!(written, if cap < 4 { 0 } else { 2 });
+    assert_eq!(body_acc.overflowed, cap < 4);
+    assert_eq!(body_acc.bytes.len(), 2 + written);
 
     let mut hdr_acc = HeaderAccumulator::default();
     // SAFETY: Null pointer returns 0 before any dereference.

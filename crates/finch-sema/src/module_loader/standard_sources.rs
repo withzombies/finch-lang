@@ -253,6 +253,7 @@ standard_modules! {
         "http/http3",
         "http/qpack",
         "http/client_tests",
+        "http/limits_tests",
         "http/server_tests",
         "http/http2_tests",
         "http/http3_tests",

@@ -44,6 +44,7 @@ pub enum BodyError<E> {
 pub class BodyReader {
     let pull: (Int) -> Result<[UInt8], IOError>
     var open: Bool = true
+    var remaining: Int = Int.max
 }
 
 /// A transport returns the response without draining it. Only the
@@ -82,8 +83,18 @@ impl io.ByteReader for BodyReader {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         guard self.open else { return .err(.closed) }
         guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        guard self.remaining >= 0 else { return .err(.limitExceeded) }
         let pull = self.pull
-        return pull(maxBytes)
+        // Probe at most one byte beyond the limit so exact fits still
+        // report EOF. Discard a failed read and keep that failure sticky.
+        let count = if self.remaining < maxBytes { self.remaining + 1 } else { maxBytes }
+        let bytes = pull(count)?
+        if bytes.count > self.remaining {
+            self.remaining = -1
+            return .err(.limitExceeded)
+        }
+        self.remaining -= bytes.count
+        return .ok(bytes)
     }
 }
 

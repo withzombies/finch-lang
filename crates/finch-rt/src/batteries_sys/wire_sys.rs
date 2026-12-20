@@ -583,6 +583,7 @@ pub struct HttpRequestSpec {
     pub version_pref: u8,
     pub follow_redirects: bool,
     pub timeout_ms: i64,
+    pub max_response_bytes: Option<usize>,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
@@ -650,7 +651,8 @@ pub fn validate_http_header_pair(name: &str, value: &str) -> Result<(), &'static
 }
 
 /// Parses `req_wire`:
-/// `version_pref_u8 (0=auto, 1=h1.1, 2=h2, 3=h3)` + `follow_redirects_u8` + `timeout_ms_i64_be`
+/// `version_pref_u8 (0=auto, 1=h1.1, 2=h2, 3=h3)` + `flags_u8` + `timeout_ms_i64_be`
+/// + optional `max_response_bytes_i64_be` (flag 2, independent of redirect flag 1)
 /// + `header_count_u32_be` + `(k_len_u32_be, k, v_len_u32_be, v)*` + `body_len_u32_be` + `body_bytes`.
 pub fn parse_http_request_wire(wire: &[u8]) -> Result<HttpRequestSpec, &'static str> {
     let mut r = WireReader::new(wire);
@@ -658,12 +660,20 @@ pub fn parse_http_request_wire(wire: &[u8]) -> Result<HttpRequestSpec, &'static 
     if version_pref > HTTP_VER_3 {
         return Err("invalid HTTP version preference");
     }
-    let follow_raw = r.read_u8()?;
-    let follow_redirects = follow_raw != 0;
+    let flags = r.read_u8()?;
+    if flags & !3 != 0 {
+        return Err("invalid HTTP request flags");
+    }
+    let follow_redirects = flags & 1 != 0;
     let timeout_ms = r.read_i64_be()?;
     if timeout_ms < 0 {
         return Err("negative HTTP timeout_ms");
     }
+    let max_response_bytes = if flags & 2 != 0 {
+        Some(usize::try_from(r.read_i64_be()?).map_err(|_| "negative HTTP response limit")?)
+    } else {
+        None
+    };
     let header_count = r.read_u32_be()? as usize;
     if header_count > MAX_WIRE_ITEMS {
         return Err("HTTP header count exceeds maximum");
@@ -683,6 +693,7 @@ pub fn parse_http_request_wire(wire: &[u8]) -> Result<HttpRequestSpec, &'static 
         version_pref,
         follow_redirects,
         timeout_ms,
+        max_response_bytes,
         headers,
         body,
     })

@@ -295,6 +295,28 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
 }
 
 #[test]
+fn response_limit_flags_are_independent_and_checked() {
+    use batteries_sys::wire_sys::parse_http_request_wire;
+    let mut wire = build_http_req_wire(HTTP_VER_1_1, false, 800, &[], b"");
+    assert_eq!(
+        parse_http_request_wire(&wire).unwrap().max_response_bytes,
+        None
+    );
+    wire[1] = 4;
+    assert!(parse_http_request_wire(&wire).is_err());
+    wire[1] = 3;
+    assert!(parse_http_request_wire(&wire).is_err());
+    wire.splice(10..10, (-1_i64).to_be_bytes());
+    assert!(parse_http_request_wire(&wire).is_err());
+    wire[10..18].copy_from_slice(&0_i64.to_be_bytes());
+    let empty = parse_http_request_wire(&wire).unwrap();
+    assert!(empty.follow_redirects);
+    assert_eq!(empty.max_response_bytes, Some(0));
+    wire[1] = 2;
+    assert!(!parse_http_request_wire(&wire).unwrap().follow_redirects);
+}
+
+#[test]
 fn miri_real_unsafe_http_and_sqlite_kernels() {
     // Directly exercise the real production `unsafe` libcurl callbacks under Miri & native.
     let mut body_acc = BodyAccumulator::default();
@@ -360,6 +382,26 @@ fn miri_real_unsafe_http_and_sqlite_kernels() {
         0
     );
     assert!(body_acc.overflowed);
+
+    let mut limited = BodyAccumulator {
+        max_bytes: Some(3),
+        ..BodyAccumulator::default()
+    };
+    for (bytes, expected) in [(&b"abc"[..], 3), (&b"d"[..], 0)] {
+        // SAFETY: The callback borrows valid bytes and the accumulator
+        // exclusively for this invocation.
+        let written = unsafe {
+            body_write_cb(
+                bytes.as_ptr(),
+                1,
+                bytes.len(),
+                core::ptr::addr_of_mut!(limited).cast(),
+            )
+        };
+        assert_eq!(written, expected);
+    }
+    assert!(limited.overflowed);
+    assert_eq!(limited.bytes, b"abc");
 
     let mut hdr_acc = HeaderAccumulator::default();
     assert_eq!(
@@ -958,9 +1000,9 @@ fn native_http_exchange_real_libcurl_local_server() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
 
-    // Serve 5 sequential HTTP/1.1 requests: GET, POST, 302 no-follow, 302 follow -> /final, HEAD.
+    // Also send two responses with a caller-specified body limit.
     let server = thread::spawn(move || {
-        for _ in 0..6 {
+        for _ in 0..8 {
             let Ok((mut stream, _)) = listener.accept() else {
                 break;
             };
@@ -1026,6 +1068,24 @@ fn native_http_exchange_real_libcurl_local_server() {
     })
     .to_bytes();
     assert_eq!(res1[0], WIRE_OK);
+    for (limit, tag) in [(16_i64, WIRE_OK), (15, WIRE_ERR)] {
+        let mut wire = build_http_req_wire(
+            HTTP_VER_1_1,
+            false,
+            5_000,
+            &[("X-Finch-Client", "wave1c")],
+            b"",
+        );
+        wire[1] = 2;
+        wire.splice(10..10, limit.to_be_bytes());
+        let bounded = OwnedHandle::from_bytes(&wire);
+        // SAFETY: Owned method, URL and request buffers remain live and
+        // immutable. The response transfers one claim to OwnedHandle.
+        let result = OwnedHandle::take(unsafe {
+            rt_http_exchange(get.as_const(), url1.as_const(), bounded.as_const())
+        });
+        assert_eq!(result.to_bytes()[0], tag);
+    }
     let mut r1 = WireReader::new(&res1[1..]);
     let status1 = u16::from_be_bytes(r1.read_exact(2).unwrap().try_into().unwrap());
     let ver1 = r1.read_u8().unwrap();

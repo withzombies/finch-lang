@@ -134,7 +134,7 @@ pub func http1ExchangeOverCallbacks(
         }
     }
     let reader = HttpBufReader.create(readFn)
-    let respRes = http1ReadResponse(reader, isHead: request.method == .head)
+    let respRes = http1ReadResponse(reader, isHead: request.method == .head, limit: request.maxResponseBytes)
     closeFn()
     return respRes
 }

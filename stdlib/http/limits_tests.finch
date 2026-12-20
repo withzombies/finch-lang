@@ -1,0 +1,46 @@
+// Exercise body limits with different transports and HTTP/1.1 framing.
+
+@Test
+func responseLimitChecksNativeFlagsCustomTransportsAndExactFits() {
+    let req = Request.get("https://bird.test/p").withResponseLimit(3)
+    #expect(req.encodeNativeWire()[1] == UInt8(3))
+    #expect(req.followingRedirects(false).encodeNativeWire()[1] == UInt8(2))
+    let mock = MockHttpTransport.create()
+    mock.onGet("/p", respond: Response.ok("abc"))
+    let client = clientWithTransport(mock)
+    #expect(client.send(req).isOk)
+    #expect(client.send(req.withResponseLimit(2)).isErr)
+    #expect(client.send(req.withResponseLimit(-1)).isErr)
+    #expect(mock.recordedRequests().count == 2)
+    let exact: Result<Bool, BodyError<IOError>> = client.withResponseBody(req) { _, body in
+        let all = body.read(3)?
+        let end = body.read(1)?
+        return .ok(all == "abc".utf8.toArray() && end.isEmpty)
+    }
+    #expect(exact.ok() == .some(true))
+    let exceeded: Result<Bool, BodyError<IOError>> = client.withResponseBody(req.withResponseLimit(2)) { _, body in
+        let first = body.read(2)?
+        return .ok(first.count == 2 && body.read(1) == .err(.limitExceeded) && body.read(1) == .err(.limitExceeded))
+    }
+    #expect(exceeded.ok() == .some(true))
+}
+
+func boundedHttpReply(_ raw: String, _ limit: Int) -> Result<Response, HttpError> {
+    let input = MockChunks(chunks: [raw.utf8.toArray()])
+    let reader = HttpBufReader.create({ size in input.read(size) })
+    return http1ReadResponse(reader, isHead: false, limit: .some(limit))
+}
+
+@Test
+func responseLimitAppliesToFixedChunkedAndEofDelimitedBodies() {
+    let start = "HTTP/1.1 200 OK\r\n"
+    let fixed = start + "Content-Length: 3\r\n\r\nabc"
+    let chunks = start + "Transfer-Encoding: chunked\r\n\r\n1\r\na\r\n2\r\nbc\r\n0\r\n\r\n"
+    let eof = start + "Connection: close\r\n\r\nabc"
+    for reply in [fixed, chunks, eof] {
+        #expect(boundedHttpReply(reply, 3).map { value in value.body } == .ok("abc".utf8.toArray()))
+        #expect(boundedHttpReply(reply, 2).isErr)
+        #expect(boundedHttpReply(reply, 0).isErr)
+    }
+    #expect(boundedHttpReply(start + "\r\n", 0).isOk)
+}

@@ -83,8 +83,18 @@ pub const MAX_RESP_HEADERS: usize = 4096;
 pub struct BodyAccumulator {
     /// Buffered response bytes.
     pub bytes: Vec<u8>,
-    /// Set to `true` when an incoming chunk would exceed [`MAX_RESP_BODY_BYTES`].
+    /// An optional per-request cap, bounded by [`MAX_RESP_BODY_BYTES`].
+    pub max_bytes: Option<usize>,
+    /// Set when an incoming chunk would exceed either cap.
     pub overflowed: bool,
+}
+
+impl BodyAccumulator {
+    fn limit(&self) -> usize {
+        self.max_bytes
+            .unwrap_or(MAX_RESP_BODY_BYTES)
+            .min(MAX_RESP_BODY_BYTES)
+    }
 }
 
 /// Accumulates HTTP response header pairs delivered by libcurl's header callback.
@@ -119,7 +129,7 @@ pub unsafe extern "C" fn body_write_cb(
     // SAFETY: Caller guarantees `userdata` is a valid `&mut BodyAccumulator`.
     // KANI: proof_batt_sys_http_wire_and_headers
     let acc = unsafe { &mut *userdata.cast::<BodyAccumulator>() };
-    if acc.bytes.len().saturating_add(total) > MAX_RESP_BODY_BYTES {
+    if acc.bytes.len().saturating_add(total) > acc.limit() {
         acc.overflowed = true;
         return 0;
     }
@@ -388,8 +398,8 @@ mod os_impl {
         }
 
         let mut body_acc = BodyAccumulator {
-            bytes: Vec::new(),
-            overflowed: false,
+            max_bytes: spec.max_response_bytes,
+            ..BodyAccumulator::default()
         };
         let mut header_acc = HeaderAccumulator {
             headers: Vec::new(),
@@ -475,7 +485,7 @@ mod os_impl {
                 if body_acc.overflowed {
                     return Err((
                         FS_ERR_OTHER,
-                        "HTTP response body exceeded 64 MiB limit".to_owned(),
+                        format!("HTTP response body exceeded {} bytes", body_acc.limit()),
                     ));
                 }
                 return Err((curl_rc_to_u8(perf_rc), curl_error_message(perf_rc)));

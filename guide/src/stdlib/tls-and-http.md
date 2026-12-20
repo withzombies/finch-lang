@@ -140,6 +140,36 @@ func buildClients(token: String) -> Clients {
 }
 ```
 
+### Limit the response before reading it
+
+Use `withTimeoutMs` to bound the wait and `withResponseLimit` to bound
+the body. A limit of zero permits an empty reply. An exact fit succeeds.
+Check the status before decoding the payload.
+
+```finch
+import http
+
+func main() -> Result<Void, http.HttpError> {
+    let client = http.mockClient([("/health", http.Response.ok("ready"))])
+    let request = http.Request.get("https://api.example/health")
+        .withTimeoutMs(1500)
+        .withResponseLimit(5)
+    let response = client.send(request)?
+    let checked = response.errorForStatus()?
+    precondition(checked.text() == .ok("ready"))
+    precondition(client.send(request.withResponseLimit(4)).isErr)
+    return .ok(())
+}
+```
+
+The native client stops accepting bytes at the limit. Buffered responses
+have a default ceiling of 64 MiB. Finch's HTTP/1.1 client checks declared
+lengths, chunked replies and bodies that end when the connection closes.
+It also limits the result of gzip decoding. A custom transport should
+check the limit as it reads. `Client.send` checks the returned body too.
+With [streaming](#reading-a-response-in-chunks), a read that crosses the
+limit fails with `IOError.limitExceeded`. You can still stop reading early.
+
 ### Routing without opening a socket
 
 Build the route table once. A `RoutedRequest` exposes both the original

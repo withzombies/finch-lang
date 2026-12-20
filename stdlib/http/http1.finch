@@ -209,13 +209,15 @@ impl HttpBodyState {
         } else {
             maxBytes
         }
-        let data = self.reader.readSome(size)?
+        let allowed = if self.limit < size { self.limit + 1 } else { size }
+        let data = self.reader.readSome(allowed)?
+        if data.count > self.limit { return .err(.protocolError("body limit exceeded")) }
+        self.limit -= data.count
         if data.isEmpty {
             if self.remaining > 0 { return .err(.protocolError("unexpected EOF in HTTP body")) }
             self.done = true
         } else if self.remaining > 0 {
             self.remaining -= data.count
-            self.limit -= data.count
             self.needsSeparator = self.chunked && self.remaining == 0
         }
         return .ok(data)
@@ -261,11 +263,12 @@ func http1ReadHead(_ reader: HttpBufReader) -> Result<ResponseHead, HttpError> {
     return .err(.protocolError("missing final HTTP response"))
 }
 
-func http1Body(_ reader: HttpBufReader, _ head: ResponseHead, isHead: Bool) -> Result<HttpBodyState, HttpError> {
+func http1Body(_ reader: HttpBufReader, _ head: ResponseHead, isHead: Bool, limit: Int = Int.max) -> Result<HttpBodyState, HttpError> {
     let framing = http1Framing(head.headers)?
     let empty = isHead || head.status == 204 || head.status == 304
     let remaining = if empty || framing.0 { 0 } else { framing.1 ?? -1 }
-    return .ok(HttpBodyState(reader: reader, chunked: !empty && framing.0, remaining: remaining, limit: Int.max))
+    if limit < 0 || remaining > limit { return .err(.protocolError("body limit exceeded")) }
+    return .ok(HttpBodyState(reader: reader, chunked: !empty && framing.0, remaining: remaining, limit: limit))
 }
 
 func http1SerializeRequest(_ request: Request, _ url: Url) -> [UInt8] {
@@ -333,15 +336,20 @@ func http1SerializeResponse(_ response: Response, chunked: Bool, isHead: Bool = 
     return out
 }
 
-func http1ReadResponse(_ reader: HttpBufReader, isHead: Bool) -> Result<Response, HttpError> {
+func http1ReadResponse(_ reader: HttpBufReader, isHead: Bool, limit: Int? = nil) -> Result<Response, HttpError> {
     let head = http1ReadHead(reader)?
     let status = head.status
     let headers = head.headers
-    let source = http1Body(reader, head, isHead: isHead)?
+    let source = http1Body(reader, head, isHead: isHead, limit: limit ?? 67_108_864)?
     var body = source.collectBytes()?
     let isGzip = headers.get("content-encoding").map { v in v.lowercased().contains("gzip") }.unwrapOr(false)
     if isGzip && !body.isEmpty {
-        match compress.gunzip(body) {
+        let decoded = if let cap = limit {
+            compress.gunzip(body, maxOutputBytes: cap)
+        } else {
+            compress.gunzip(body)
+        }
+        match decoded {
             case let .ok(plain) => {
                 body = plain
             }

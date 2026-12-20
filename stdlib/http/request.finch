@@ -32,6 +32,8 @@ pub struct Request: Equatable, Debug {
     pub let timeoutMs: Int
     /// Whether transports should automatically follow 3xx redirects.
     pub let followRedirects: Bool
+    /// Optional response body limit in bytes. Transports can impose tighter limits.
+    pub let maxResponseBytes: Int? = nil
 }
 
 impl Request {
@@ -168,6 +170,12 @@ impl Request {
         self.copy(followRedirects: follow)
     }
 
+    /// Limit a buffered response or the number of bytes a streaming consumer
+    /// can read. Zero permits only an empty body. Negative limits are rejected.
+    pub func withResponseLimit(_ maxBytes: Int) -> Request {
+        self.copy(maxResponseBytes: .some(maxBytes))
+    }
+
     /// Decodes the request body as strict UTF-8 text.
     pub func bodyText() -> Result<String, HttpError> {
         guard let text = String.fromUtf8(self.body) else {
@@ -180,8 +188,11 @@ impl Request {
     pub func encodeNativeWire() -> [UInt8] {
         let w = bytes.ByteWriter.empty()
         w.writeU8(UInt8(self.version.wireCode()))
-        w.writeU8(UInt8(if self.followRedirects { 1 } else { 0 }))
+        let redirects = if self.followRedirects { 1 } else { 0 }
+        let limitFlag = if self.maxResponseBytes.isSome { 2 } else { 0 }
+        w.writeU8(UInt8(redirects + limitFlag))
         w.writeI64BE(Int64(self.timeoutMs))
+        if let limit = self.maxResponseBytes { w.writeI64BE(Int64(limit)) }
         w.writeU32BE(UInt32(self.headers.entries.count))
         for field in self.headers.entries {
             w.writeLengthPrefixedU32BE(field.name.utf8.toArray())

@@ -145,8 +145,11 @@ impl<T: StreamingTransport> Client<T> {
     func consumeResponse<V, E>(
         _ request: Request, _ consume: (ResponseHead, BodyReader) -> Result<V, E>
     ) -> Result<V, BodyError<E>> {
+        let limit = request.maxResponseBytes ?? Int.max
+        if limit < 0 { return .err(.request(.protocolError("negative response limit"))) }
         let response = self.transport.openResponse(request).mapError { e in BodyError<E>.request(e) }?
         return scoped {
+            response.body.remaining = limit
             consume(response.head, response.body).mapError { e in BodyError<E>.consumer(e) }
         } onExit: { response.close() }
     }
@@ -194,7 +197,11 @@ impl<T: HttpTransport> Client<T> {
     /// Sends `request` through this client's transport, prepending `baseUrl` if `request.url` is relative.
     pub func send(_ request: Request) -> Result<Response, HttpError> {
         let next = request.copy(url: httpJoinBaseUrl(self.baseUrl, request.url))
-        return self.transport.send(next)
+        let limit = next.maxResponseBytes ?? Int.max
+        if limit < 0 { return .err(.protocolError("negative response limit")) }
+        let response = self.transport.send(next)?
+        if response.body.count > limit { return .err(.protocolError("response body limit exceeded")) }
+        return .ok(response)
     }
 
     /// Sends a `GET` request to `url`.
