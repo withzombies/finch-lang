@@ -1,11 +1,11 @@
 //! Pratt operator-precedence expression parser, calls, method selectors,
 //! optional chaining vs grouped propagation, `if`, `match`, and `#expect`.
 
-use finch_diagnostics::{BytePos, Diagnostic, DiagnosticBag, Span};
+use finch_diagnostics::{BytePos, Diagnostic, DiagnosticBag, Span, Suggestion};
 
 use crate::ast::{
-    BinaryOp, CallArg, Expr, ExprKind, Ident, IfCondition, MatchArm, OptionalMember, SelectorLabel,
-    StringPart, TupleElem, TypeExpr, UnaryOp,
+    BinaryOp, CallArg, Expr, ExprKind, Ident, IfCondition, MatchArm, OptionalMember, Pattern,
+    PatternKind, SelectorLabel, StringPart, TupleElem, TypeExpr, UnaryOp,
 };
 use crate::lexer::token::{Keyword, TokenKind};
 
@@ -1013,12 +1013,37 @@ impl<'src> Parser<'src> {
             }
 
             let arm_start = self.cur_span();
-            if self.expect_kw(Keyword::Case, bag).is_none() {
-                self.skip_invalid_match_arm();
-                continue;
-            }
-
-            let pattern = self.parse_pattern(bag);
+            let misplaced_else = self.at_match_else();
+            let pattern = if misplaced_else {
+                let span = self.bump().span;
+                bag.emit(
+                    Diagnostic::error("a match fallback must start with `case _`")
+                        .with_code("E0100")
+                        .with_primary_label(span, "`else` cannot start a match arm")
+                        .with_suggestion(Suggestion::replace(
+                            span,
+                            "case _",
+                            "use `case _ =>` to match all remaining values",
+                        )),
+                );
+                Pattern {
+                    id: self.next_id(),
+                    kind: PatternKind::Error,
+                    span,
+                }
+            } else {
+                if self.expect_kw(Keyword::Case, bag).is_none() {
+                    self.skip_invalid_match_arm();
+                    continue;
+                }
+                let pattern = self.parse_pattern(bag);
+                if let Some(error) = self.match_range_error(&pattern) {
+                    bag.emit(error);
+                    self.skip_invalid_match_arm();
+                    continue;
+                }
+                pattern
+            };
             let guard = if self.eat_kw(Keyword::If).is_some() {
                 Some(self.parse_expr(bag))
             } else {
@@ -1029,6 +1054,15 @@ impl<'src> Parser<'src> {
             let body = self.parse_expr(bag);
             let arm_span = arm_start.merge_or_self(body.span);
 
+            // Optional `,` or `;` between arms.
+            self.eat(&TokenKind::Comma);
+            self.eat_separators();
+            // Exhaustiveness treats an error pattern as a wildcard. Keep a
+            // final fallback to avoid a spurious missing-case error, but
+            // never let a misplaced `else` hide subsequent valid arms.
+            if misplaced_else && !self.at(&TokenKind::RBrace) {
+                continue;
+            }
             arms.push(MatchArm {
                 id: self.next_id(),
                 pattern,
@@ -1036,10 +1070,6 @@ impl<'src> Parser<'src> {
                 body,
                 span: arm_span,
             });
-
-            // Optional `,` or `;` between arms
-            self.eat(&TokenKind::Comma);
-            self.eat_separators();
         }
 
         let end = self
@@ -1065,14 +1095,19 @@ impl<'src> Parser<'src> {
         }
     }
 
+    fn at_match_else(&self) -> bool {
+        self.at_kw(Keyword::Else) && self.peek_nth(1).kind == TokenKind::FatArrow
+    }
+
     /// A missing `case` can occur at the first token on a line. Statement
     /// recovery would stop there without consuming anything. Skip the bad arm
-    /// up to the next peer `case` or this match's closing brace.
+    /// up to the next peer `case`, a mistaken `else =>`, or this match's closing brace.
     fn skip_invalid_match_arm(&mut self) {
         let mut braces = 0usize;
         while !self.at_eof() {
             match self.cur_kind() {
                 TokenKind::Kw(Keyword::Case) | TokenKind::RBrace if braces == 0 => break,
+                TokenKind::Kw(Keyword::Else) if braces == 0 && self.at_match_else() => break,
                 TokenKind::LBrace => braces += 1,
                 TokenKind::RBrace => braces -= 1,
                 // A conditional pattern belongs to the discarded expression.

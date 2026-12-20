@@ -1131,14 +1131,9 @@ fn reject_invalid_weak_usages() {
 // Error recovery, Visitor, and full realistic Finch programs
 // =========================================================================
 
-fn recover_missing_case(src: &str) -> Vec<MatchArm> {
+fn recover_match(src: &str) -> (Vec<MatchArm>, DiagnosticBag) {
     let mut bag = DiagnosticBag::new();
     let ast = parse_source(FileId::new(0), src, &mut bag);
-    let errors = bag.diagnostics();
-    assert_eq!(errors.len(), 1, "{src}\n{errors:#?}");
-    assert!(errors[0].message.contains("expected case"));
-    assert_eq!(&src[errors[0].primary_span().unwrap().range()], "x");
-
     let DeclKind::Func(f) = &ast.decls[0].kind else {
         panic!("expected function")
     };
@@ -1150,7 +1145,86 @@ fn recover_missing_case(src: &str) -> Vec<MatchArm> {
     let ExprKind::Match { arms, .. } = &expr.kind else {
         panic!("expected match in {src}")
     };
-    arms.clone()
+    (arms.clone(), bag)
+}
+
+fn recover_missing_case(src: &str) -> Vec<MatchArm> {
+    let (arms, bag) = recover_match(src);
+    let errors = bag.diagnostics();
+    assert_eq!(errors.len(), 1, "{src}\n{errors:#?}");
+    assert!(errors[0].message.contains("expected case"));
+    assert_eq!(&src[errors[0].primary_span().unwrap().range()], "x");
+    arms
+}
+
+#[test]
+fn ambiguous_match_range_and_else_each_get_one_actionable_error() {
+    let src = "func f() { match myVar { case 0..5 => .first case 6 => .second else => .third } }";
+    let (arms, bag) = recover_match(src);
+    let errors = bag.diagnostics();
+    assert_eq!(errors.len(), 2, "{errors:#?}");
+    assert_eq!(&src[errors[0].primary_span().unwrap().range()], "..");
+    let help = &errors[0].suggestions;
+    assert_eq!(help.len(), 2);
+    assert!(
+        help[0]
+            .message
+            .contains("case let n if (0...5).contains(n) =>")
+    );
+    assert!(
+        help[1]
+            .message
+            .contains("case let n if (0..<5).contains(n) =>")
+    );
+    assert_eq!(&src[errors[1].primary_span().unwrap().range()], "else");
+    let fix = &errors[1].suggestions[0];
+    assert!(fix.message.contains("case _ =>"));
+    assert_eq!(fix.replacement.as_deref(), Some("case _"));
+    assert_eq!(&src[fix.span.unwrap().range()], "else");
+    assert_eq!(arms.len(), 2);
+    assert_eq!(&src[arms[0].span.range()], "case 6 => .second");
+    assert!(matches!(arms[1].pattern.kind, PatternKind::Error));
+    assert_eq!(&src[arms[1].body.span.range()], ".third");
+}
+
+#[test]
+fn range_guard_help_preserves_the_written_bounds_and_inclusivity() {
+    for (range, operator) in [
+        ("0...5", "..."),
+        ("0..<6", "..<"),
+        ("-4...-1", "..."),
+        ("0x10..<0x20", "..<"),
+    ] {
+        let src = format!("func f() {{ match n {{ case {range} => 1\n case _ => 2 }} }}");
+        let (arms, bag) = recover_match(&src);
+        let errors = bag.diagnostics();
+        assert_eq!(errors.len(), 1, "{src}\n{errors:#?}");
+        assert_eq!(&src[errors[0].primary_span().unwrap().range()], operator);
+        let guard = format!("case let n if ({range}).contains(n) =>");
+        assert_eq!(errors[0].suggestions.len(), 1);
+        assert!(errors[0].suggestions[0].message.contains(&guard));
+        assert_eq!(arms.len(), 1);
+        assert_eq!(&src[arms[0].span.range()], "case _ => 2");
+        parse_ok(&src.replace(&format!("case {range} =>"), &guard));
+    }
+}
+
+#[test]
+fn match_recovery_reports_neighboring_fallback_and_skips_nested_cases() {
+    let src = "func f() {
+        match input {
+            case 0... => match inner { case 1 => 42 case _ => 0 }
+            else => if ready { 2 } else { 3 }
+            case _ => 4
+        }
+    }";
+    let (arms, bag) = recover_match(src);
+    let errors = bag.diagnostics();
+    assert_eq!(errors.len(), 2, "{errors:#?}");
+    assert_eq!(&src[errors[0].primary_span().unwrap().range()], "...");
+    assert_eq!(&src[errors[1].primary_span().unwrap().range()], "else");
+    assert_eq!(arms.len(), 1);
+    assert_eq!(&src[arms[0].span.range()], "case _ => 4");
 }
 
 #[test]

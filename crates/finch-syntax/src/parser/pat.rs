@@ -13,6 +13,61 @@ impl<'src> Parser<'src> {
         self.parse_pattern_with_let(false, bag)
     }
 
+    /// Recognize a range only where a match arm would otherwise expect
+    /// `if` or `=>`. An ordinary range expression inside a guard is valid.
+    pub(super) fn match_range_error(&self, pattern: &Pattern) -> Option<Diagnostic> {
+        let (operator, next) = match self.cur_kind() {
+            TokenKind::DotDotDot | TokenKind::DotDotLt => (self.cur_span(), 1),
+            // Finch lexes the ambiguous `..` spelling as two dots.
+            TokenKind::Dot if self.peek_nth(1).kind == TokenKind::Dot => {
+                (self.cur_span().merge_or_self(self.peek_nth(1).span), 2)
+            }
+            _ => return None,
+        };
+
+        // Keep literal bounds in the example. Avoid guessing where a more
+        // complicated expression ends or which names it references.
+        let minus = self.peek_nth(next).kind == TokenKind::Minus;
+        let upper = next + usize::from(minus);
+        let (lo, hi) = match (
+            &pattern.kind,
+            &self.peek_nth(upper).kind,
+            &self.peek_nth(upper + 1).kind,
+        ) {
+            (
+                PatternKind::Literal(PatLiteral::Int {
+                    raw: lo, negated, ..
+                }),
+                TokenKind::IntLit { raw: hi, .. },
+                TokenKind::FatArrow,
+            ) => {
+                let signed = |digits: &str, negative| {
+                    if negative {
+                        format!("-{digits}")
+                    } else {
+                        digits.to_owned()
+                    }
+                };
+                (signed(lo, *negated), signed(hi, minus))
+            }
+            _ => ("lower".to_owned(), "upper".to_owned()),
+        };
+        let mut error = Diagnostic::error("a range cannot be used as a match pattern")
+            .with_code("E0104")
+            .with_primary_label(operator, "test the range in an `if` guard");
+        if !self.at(&TokenKind::DotDotLt) {
+            error = error.with_help(format!(
+                "include the upper bound with `case let n if ({lo}...{hi}).contains(n) =>`"
+            ));
+        }
+        if !self.at(&TokenKind::DotDotDot) {
+            error = error.with_help(format!(
+                "exclude the upper bound with `case let n if ({lo}..<{hi}).contains(n) =>`"
+            ));
+        }
+        Some(error)
+    }
+
     /// Parses a pattern where `in_let` propagates a leading `case let` into nested bindings.
     pub(crate) fn parse_pattern_with_let(
         &mut self,
