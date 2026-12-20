@@ -5,6 +5,7 @@ import base64
 from collections import Counter
 import csv
 from datetime import date, timedelta
+import decimal
 import gzip
 from io import StringIO
 import ipaddress
@@ -132,6 +133,40 @@ def floats(rng, samples):
         )
 
 
+def decimals(rng, samples):
+    # Round once after division. Precision covers the entire coefficient
+    # of each input and enough digits to distinguish a tie from either side.
+    modes = (decimal.ROUND_HALF_EVEN, decimal.ROUND_HALF_UP, decimal.ROUND_DOWN,
+             decimal.ROUND_FLOOR, decimal.ROUND_CEILING)
+    trials = [
+        ("0.00", "0", 2), ("-0.10", "0.1", 3), ("1.20", "1.2", 1),
+        ("2.5", "2", 0), ("-3.5", "-2", 0), ("-1.245", "1", 2),
+        ("15", "-3", -1), ("-25", "2.5", -1), ("5", "2", 0),
+        ("3e14", "-7.09e-14", 9), ("999999.9995", "8", 3),
+        ("2.49999999999999999999", "1", 0), ("2.50000000000000000001", "1", 0),
+    ]
+
+    def value():
+        return f"{rng.randint(-10**20, 10**20)}e{rng.randint(-18, 18)}"
+
+    def plain(n):
+        # Finch has a single zero sign. Preserve the requested scale.
+        return format(n.copy_abs() if n.is_zero() else n, "f")
+
+    fixed = len(trials)
+    trials.extend((value(), value(), rng.randint(-10, 12)) for _ in range(samples))
+    with decimal.localcontext() as ctx:
+        ctx.prec = 160
+        for i, (a, b, scale) in enumerate(trials):
+            x, y = decimal.Decimal(a), decimal.Decimal(b)
+            unit = decimal.Decimal(1).scaleb(-scale)
+            exact = [plain(z.normalize()) for z in (x + y, x - y, x * y)]
+            for k in range(len(modes)) if i < fixed else (rng.randrange(len(modes)),):
+                rounded = plain(x.quantize(unit, rounding=modes[k]))
+                ratio = "error" if y.is_zero() else plain((x / y).quantize(unit, rounding=modes[k]))
+                yield f"decimal,{a},{b},{scale},{k}", fields(x < y, x == y, *exact, rounded, ratio)
+
+
 def steps(rng, samples):
     # Limit pulls, not interval width. Even MAX - MIN does not fit in a Finch Int.
     def prefix(start, stop, step):
@@ -247,7 +282,7 @@ def matches(rng, samples):
 
 
 SUITES = (
-    dates, addresses, arithmetic, encodings, words, floats, steps,
+    dates, addresses, arithmetic, encodings, words, floats, decimals, steps,
     paths, arguments, records, links, compressed, json_text, matches,
 )
 
