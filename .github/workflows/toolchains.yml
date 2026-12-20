@@ -89,7 +89,11 @@ jobs:
           finch test --release --workspace --manifest-path examples/workspace_demo/finch.toml
 
   safety:
-    name: Linux x64 assembly, Miri and Kani
+    name: Linux x64 / ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [native-miri, runtime, scheduler, compiler]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -102,14 +106,29 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libsqlite3-dev libcurl4-openssl-dev zlib1g-dev
-      - name: Install the verifier toolchains
+      - name: Select Rust and report available resources
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component clippy
           rustup default 1.95.0
+          df -h .
+          free -h
+      - name: Install Miri
+        if: matrix.check == 'native-miri'
+        run: |
           rustup toolchain install "$FINCH_MIRI_TOOLCHAIN" --profile minimal --component miri,rust-src
           cargo "+$FINCH_MIRI_TOOLCHAIN" miri setup
+          cargo "+$FINCH_MIRI_TOOLCHAIN" miri --version
+      - name: Verify native assembly and both Miri borrow models
+        if: matrix.check == 'native-miri'
+        run: ./scripts/verify-unsafe.sh --native-miri
+      - name: Install Kani
+        if: matrix.check != 'native-miri'
+        run: |
           cargo install --locked kani-verifier --version 0.68.0
           cargo kani setup
           cargo kani --version
-      - name: Check native code, both Miri borrow models and bounded proofs
-        run: ./scripts/verify-unsafe.sh
+      - name: Check bounded proofs
+        if: matrix.check != 'native-miri'
+        env:
+          PROOF_GROUP: ${{ matrix.check }}
+        run: /usr/bin/time -v ./scripts/verify-kani.sh "$PROOF_GROUP"
