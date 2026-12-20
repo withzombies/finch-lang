@@ -19,6 +19,7 @@ pub mod module_loader;
 mod noncopyable;
 mod ownership;
 pub use ownership::OwnershipSummary;
+pub mod presentation;
 mod process_text;
 pub mod ranges;
 pub mod resolve;
