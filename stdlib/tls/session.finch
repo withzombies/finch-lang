@@ -1,13 +1,15 @@
-// Drive a TLS session directly when you supply the I/O loop. Each step returns the
-// bytes to send and any plaintext received from the peer.
+// Start a session without opening a socket. Send `clientHello` to the server,
+// then pass its reply to `session.feedCiphertext(_:)`. This example stops
+// before the first exchange, so the protocol version is still unknown.
 // ```finch
 // import tls
 // func main() -> Result<Void, tls.TlsError> {
-//     let cfg = tls.TlsClientConfig.defaultWebpki()
-//     let start = tls.TlsSession.client(serverName: "example.org", config: cfg)?
-//     let session = start.0
-//     let clientHello = start.1
-//     precondition(!clientHello.isEmpty && session.negotiatedVersion() == .unknown)
+//     let (session, clientHello) = tls.TlsSession.client(
+//         serverName: "example.org",
+//         config: tls.TlsClientConfig.defaultWebpki()
+//     )?
+//     precondition(!clientHello.isEmpty)
+//     precondition(session.negotiatedVersion() == .unknown)
 //     session.close()
 //     precondition(session.isClosed())
 //     return .ok(())
@@ -33,9 +35,9 @@ impl TlsSession {
         }
         let wire = rt_tls_client_new(serverName, config.encodeWire())
         let payload = tlsCheckWireOk(wire)?
-        let idPair = tlsReadI64BE(payload, 0)?
-        let initialOut = payload.slice(idPair.1..<payload.count)
-        return .ok((TlsSession(sessionId: idPair.0, freed: false), initialOut))
+        let (sessionId, helloStart) = tlsReadI64BE(payload, 0)?
+        let clientHello = payload.slice(helloStart..<payload.count)
+        return .ok((TlsSession(sessionId: sessionId, freed: false), clientHello))
     }
 
     /// Creates a new TLS server state machine using `config`.
@@ -45,8 +47,8 @@ impl TlsSession {
         }
         let wire = rt_tls_server_new(config.certPem, config.keyPem, config.encodeAlpnWire())
         let payload = tlsCheckWireOk(wire)?
-        let idPair = tlsReadI64BE(payload, 0)?
-        return .ok(TlsSession(sessionId: idPair.0, freed: false))
+        let (sessionId, _) = tlsReadI64BE(payload, 0)?
+        return .ok(TlsSession(sessionId: sessionId, freed: false))
     }
 
     /// Returns `true` once `close()` has freed the underlying runtime session.
@@ -66,9 +68,9 @@ impl TlsSession {
             return .err(.protocolError("missing state byte in TLS step response"))
         }
         let state = Int(payload[0])
-        let outCipher = tlsReadLenU32Bytes(payload, 1)?
-        let plain = tlsReadLenU32Bytes(payload, outCipher.1)?
-        return .ok(TlsStepResult(state: state, outboundCiphertext: outCipher.0, plaintext: plain.0))
+        let (outbound, plaintextOffset) = tlsReadLenU32Bytes(payload, 1)?
+        let (plaintext, _) = tlsReadLenU32Bytes(payload, plaintextOffset)?
+        return .ok(TlsStepResult(state: state, outboundCiphertext: outbound, plaintext: plaintext))
     }
 
     /// Encrypts application `plaintext` into outbound TLS record ciphertext.
@@ -106,8 +108,8 @@ impl TlsSession {
         }
         let state = Int(payload[0])
         let version = tlsVersionFromCode(Int(payload[1]))
-        let alpnPair = tlsReadLenU16Bytes(payload, 2)?
-        return .ok(tlsSessionInfo(state, version, alpnPair.0))
+        let (alpn, _) = tlsReadLenU16Bytes(payload, 2)?
+        return .ok(tlsSessionInfo(state, version, alpn))
     }
 
     /// Returns the negotiated TLS version, or `.unknown` if not yet established.

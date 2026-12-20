@@ -118,10 +118,9 @@ func tlsTestInMemoryExchange() -> Result<(TlsVersion, String, String, Bool), Tls
         .withoutWebpkiRoots()
         .withRootCaPem(id.certPem)
     let serverCfg = TlsServerConfig.fromIdentity(id)
-    let started = TlsSession.client(serverName: "localhost", config: clientCfg)?
-    let client = started.0
+    let (client, clientHello) = TlsSession.client(serverName: "localhost", config: clientCfg)?
     let server = TlsSession.server(config: serverCfg)?
-    tlsPumpHandshakeInMemory(client, started.1, server)?
+    tlsPumpHandshakeInMemory(client, clientHello, server)?
     let ver = client.negotiatedVersion()
 
     let c2sCipher = client.writePlaintext("hello from client".utf8.toArray())?
@@ -149,12 +148,12 @@ func tlsTestInMemoryAlpn(
         .withRootCaPem(id.certPem)
         .withAlpn(clientAlpn)
     let serverCfg = TlsServerConfig.fromIdentity(id).withAlpn(serverAlpn)
-    let started = TlsSession.client(serverName: "localhost", config: clientCfg)?
+    let (client, clientHello) = TlsSession.client(serverName: "localhost", config: clientCfg)?
     let server = TlsSession.server(config: serverCfg)?
-    tlsPumpHandshakeInMemory(started.0, started.1, server)?
-    let cAlpn = started.0.negotiatedAlpn()
+    tlsPumpHandshakeInMemory(client, clientHello, server)?
+    let cAlpn = client.negotiatedAlpn()
     let sAlpn = server.negotiatedAlpn()
-    started.0.close()
+    client.close()
     server.close()
     return .ok((cAlpn, sAlpn))
 }
@@ -164,11 +163,11 @@ func tlsTestHandshakeOutcome(
     clientCfg: TlsClientConfig,
     serverCfg: TlsServerConfig
 ) -> Result<TlsVersion, TlsError> {
-    let started = TlsSession.client(serverName: serverName, config: clientCfg)?
+    let (client, clientHello) = TlsSession.client(serverName: serverName, config: clientCfg)?
     let server = TlsSession.server(config: serverCfg)?
-    let hs = tlsPumpHandshakeInMemory(started.0, started.1, server)
-    let ver = started.0.negotiatedVersion()
-    started.0.close()
+    let hs = tlsPumpHandshakeInMemory(client, clientHello, server)
+    let ver = client.negotiatedVersion()
+    client.close()
     server.close()
     hs?
     return .ok(ver)
@@ -363,11 +362,11 @@ func tlsTestLoopbackLargePayload() -> Result<Bool, TlsError> {
 @Test
 func tlsInMemorySansIoHandshakeAndBidirectionalExchange() {
     match tlsTestInMemoryExchange() {
-        case let .ok(quad) => {
-            #expect(quad.0 == .tls1_3 || quad.0 == .tls1_2)
-            #expect(quad.1 == "hello from client")
-            #expect(quad.2 == "reply from server")
-            #expect(quad.3)
+        case let .ok((version, serverReceived, clientReceived, peerClosed)) => {
+            #expect(version == .tls1_3 || version == .tls1_2)
+            #expect(serverReceived == "hello from client")
+            #expect(clientReceived == "reply from server")
+            #expect(peerClosed)
         }
         case .err(_) => #expect(false)
     }
@@ -437,10 +436,10 @@ func tlsInsecureSkipVerifyAcceptsSelfSignedCert() {
 @Test
 func tlsLoopbackSocketConnectAndEncryptedEcho() {
     match tlsTestLoopbackConnect() {
-        case let .ok(triple) => {
-            #expect(triple.0 == "tls:secret-ping")
-            #expect(triple.1 == .some("h2"))
-            #expect(triple.2 == .tls1_3 || triple.2 == .tls1_2)
+        case let .ok((reply, alpn, version)) => {
+            #expect(reply == "tls:secret-ping")
+            #expect(alpn == .some("h2"))
+            #expect(version == .tls1_3 || version == .tls1_2)
         }
         case .err(_) => #expect(false)
     }

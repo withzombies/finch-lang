@@ -3,12 +3,12 @@
 // ```finch
 // import tls
 // import io
-// let pair = io.MemoryDuplexTransport.pair()
-// pair.1.close()
+// let (client, server) = io.MemoryDuplexTransport.pair()
+// server.close()
 // let cfg = tls.TlsClientConfig.defaultWebpki()
-// let stream = tls.upgradeTransportClient(pair.0, serverName: "localhost", config: cfg)
+// let stream = tls.upgradeTransportClient(client, serverName: "localhost", config: cfg)
 // precondition(stream.isErr)
-// pair.0.close()
+// client.close()
 // ```
 
 /// An encrypted TLS 1.2/1.3 duplex byte stream over an `io.Socket` or arbitrary
@@ -109,10 +109,8 @@ impl TlsStream {
         writeFn: ([UInt8]) -> Result<Void, IOError>,
         closeFn: () -> Void
     ) -> Result<TlsStream, TlsError> {
-        let started = TlsSession.client(serverName: serverName, config: config)?
-        let session = started.0
-        let initialOut = started.1
-        match tlsWriteTransport(writeFn, initialOut) {
+        let (session, clientHello) = TlsSession.client(serverName: serverName, config: config)?
+        match tlsWriteTransport(writeFn, clientHello) {
             case .ok(_) => {}
             case let .err(e) => {
                 session.close()

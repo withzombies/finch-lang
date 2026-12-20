@@ -54,9 +54,7 @@ func tlsReadI64BE(_ data: [UInt8], _ offset: Int) -> Result<(Int, Int), TlsError
 }
 
 func tlsReadLenU32Bytes(_ data: [UInt8], _ offset: Int) -> Result<([UInt8], Int), TlsError> {
-    let hdr = tlsReadU32BE(data, offset)?
-    let len = hdr.0
-    let start = hdr.1
+    let (len, start) = tlsReadU32BE(data, offset)?
     if len < 0 || len > data.count - start {
         return .err(.protocolError("truncated length-prefixed slice in TLS wire response"))
     }
@@ -64,9 +62,7 @@ func tlsReadLenU32Bytes(_ data: [UInt8], _ offset: Int) -> Result<([UInt8], Int)
 }
 
 func tlsReadLenU16Bytes(_ data: [UInt8], _ offset: Int) -> Result<([UInt8], Int), TlsError> {
-    let hdr = tlsReadU16BE(data, offset)?
-    let len = hdr.0
-    let start = hdr.1
+    let (len, start) = tlsReadU16BE(data, offset)?
     if len < 0 || len > data.count - start {
         return .err(.protocolError("truncated u16 length-prefixed slice in TLS wire response"))
     }

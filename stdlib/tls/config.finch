@@ -139,14 +139,12 @@ impl SelfSignedIdentity {
         }
         let wire = rt_tls_self_signed_cert(trimmed)
         let payload = tlsCheckWireOk(wire)?
-        var pos = 0
-        let certBytes = tlsReadLenU32Bytes(payload, pos)?
-        pos = certBytes.1
-        let keyBytes = tlsReadLenU32Bytes(payload, pos)?
-        guard let certPem = String.fromUtf8(certBytes.0) else {
+        let (certBytes, keyOffset) = tlsReadLenU32Bytes(payload, 0)?
+        let (keyBytes, _) = tlsReadLenU32Bytes(payload, keyOffset)?
+        guard let certPem = String.fromUtf8(certBytes) else {
             return .err(.protocolError("self-signed cert PEM is not valid UTF-8"))
         }
-        guard let keyPem = String.fromUtf8(keyBytes.0) else {
+        guard let keyPem = String.fromUtf8(keyBytes) else {
             return .err(.protocolError("self-signed key PEM is not valid UTF-8"))
         }
         return .ok(SelfSignedIdentity(certPem: certPem, keyPem: keyPem))
