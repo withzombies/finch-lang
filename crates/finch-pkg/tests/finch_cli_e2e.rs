@@ -1207,3 +1207,49 @@ fn lint_tests_identifies_misplaced_import_and_respects_allow() {
     );
     assert_ok(&allowed, "allow unused-import");
 }
+
+#[test]
+fn doctest_lint_warnings_respect_filters_and_strict_mode() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("guide.md"),
+        r#"# An example
+
+```finch,no_run
+var number = 42
+print(number)
+```
+
+```finch
+# // finch-lint: allow(never-mutated-var)
+var intentional = 42
+precondition(intentional == 42)
+```
+"#,
+    )
+    .unwrap();
+
+    let normal = run_finch(root, &["doctest", "guide.md"]);
+    assert_ok(&normal, "warnings are advisory by default");
+    let warnings = String::from_utf8(normal.stderr).unwrap();
+    assert!(warnings.contains("guide.md:4:1"), "{warnings}");
+    assert_eq!(warnings.matches("warning[L0001]").count(), 1);
+    let strict = run_finch(root, &["doctest", "--deny-warnings", "guide.md"]);
+    assert_eq!(strict.status.code(), Some(1));
+    assert_eq!(String::from_utf8(strict.stderr).unwrap(), warnings);
+    assert!(String::from_utf8_lossy(&strict.stdout).contains("1 passed; 1 failed"));
+    let filtered = run_finch(
+        root,
+        &[
+            "doctest",
+            "guide.md",
+            "--filter",
+            "doctest #2",
+            "--deny-warnings",
+        ],
+    );
+    assert_ok(&filtered, "filtered intentional example");
+    assert!(filtered.stderr.is_empty());
+    assert!(String::from_utf8_lossy(&filtered.stdout).contains("1 passed; 0 failed; 1 ignored"));
+}

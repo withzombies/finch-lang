@@ -284,30 +284,23 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             Ok(finchc::interpret::execute(&args, color)?)
         }
         Command::Doctest(args) => {
-            if args.mdbook_preprocessor {
-                if args.mdbook_supports_renderer.is_some() {
-                    return Ok(0);
-                }
-                let code =
-                    finchc::run_mdbook_preprocessor(args.target.as_deref(), args.release, color)?;
-                return Ok(i32::from(code));
+            if args.mdbook_supports_renderer.is_some() {
+                return Ok(0);
             }
-            let resolved_path = args
-                .path
-                .map(|p| if p.is_absolute() { p } else { cwd.join(p) });
-            let report = finchc::run_doctests(
+            let code = finchc::doctest::execute(
                 &finchc::DoctestOptions {
-                    path: resolved_path,
+                    path: args.path.map(|path| cwd.join(path)),
                     run: args.run,
+                    deny_warnings: args.deny_warnings,
                     release: args.release,
                     runtime_lib: args.runtime_lib,
                     target: args.target,
                     filter: args.filter,
                 },
+                args.mdbook_preprocessor,
                 color,
             )?;
-            print!("{}", report.render());
-            if report.all_passed() { Ok(0) } else { Ok(1) }
+            Ok(i32::from(code))
         }
         Command::Fmt(args) => {
             let opts = FmtOptions {

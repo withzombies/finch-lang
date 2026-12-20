@@ -97,11 +97,12 @@ pub struct TestArgs {
     pub filter: Option<String>,
 }
 
-/// `finch doctest [<path>] [--run] [--release] [--target <name>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]`
+/// `finch doctest [<path>] [--run] [--deny-warnings] [--release] [--target <name>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DoctestArgs {
     pub path: Option<PathBuf>,
     pub run: bool,
+    pub deny_warnings: bool,
     pub release: bool,
     pub target: Option<String>,
     pub runtime_lib: Option<PathBuf>,
@@ -273,7 +274,7 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("run") => "Usage: finch run [-p <pkg>] [--bin <name>] [--release] [--target <name>] [--manifest-path <path>] [-- <args...>]\n\nBuild and execute a Finch binary target.\n".to_string(),
         Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--target <name>] [--lib] [--test <name>] [--serial | --jobs <count>] [--release] [--manifest-path <path>] [filter]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Filter by function or indexed case name. The default is serial in one process. Use --jobs to isolate cases.\n".to_string(),
         Some("interpret") => finchc::interpret::help("finch"),
-        Some("doctest") => "Usage: finch doctest [<path>] [--run] [--release] [--target <name>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]\n\nExtract and verify Markdown ` ```finch ` doctests (optionally executing them with `--run`, or running as an mdBook custom preprocessor with `--mdbook-preprocessor`).\n".to_string(),
+        Some("doctest") => "Usage: finch doctest [<path>] [--run] [--deny-warnings] [--release] [--target <name>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]\n\nExtract, lint and verify Markdown ` ```finch ` doctests (optionally executing them with `--run`, or running as an mdBook custom preprocessor with `--mdbook-preprocessor`). Use `--deny-warnings` to fail doctests with lint warnings.\n".to_string(),
         Some("fmt") => "Usage: finch fmt [--check] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]\n\nFormat Finch source files (or check formatting with `--check`).\n".to_string(),
         Some("lint") => "Usage: finch lint [--manifest-path <path>] [-p <pkg>] [--workspace] [--target <name>] [--deny-warnings | -D warnings] [--allow <code_or_name>] [target_path]\n\nRun Clippy-style static lint checks (`L0001..=L0016`) after parsing and type-checking.\n".to_string(),
         Some("metadata") => "Usage: finch metadata [--format json] [--release] [--manifest-path <path>]\n\nPrint versioned JSON with workspace members, sources, dependencies and executable paths without building anything.\n".to_string(),
@@ -719,6 +720,7 @@ fn parse_doctest(args: &[String]) -> Result<Command, CliError> {
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help(Some("doctest".to_string()))),
             "--run" => out.run = true,
+            "--deny-warnings" => out.deny_warnings = true,
             "--release" => out.release = true,
             "--mdbook-preprocessor" => out.mdbook_preprocessor = true,
             "supports" if out.mdbook_preprocessor => {

@@ -4,8 +4,9 @@
 //! setup lines (without touching `#if`, `#elseif`, `#else`, `#endif`, `#expect`, or
 //! raw strings `#"..."#`), hoists top-level `import` and declaration items while
 //! auto-wrapping bare statements inside `func main()`, and checks every block through
-//! the full `finch-sema` + `finch-mir` pipeline (optionally compiling and running
-//! executable snippets under `--run`).
+//! the full `finch-sema` + `finch-mir` pipeline. Ordinary and `no_run` examples
+//! also run `finch-lint` on that same typed package. Use `--run` to execute
+//! runnable snippets and `--deny-warnings` to fail on lint warnings.
 
 use core::fmt::Write as _;
 use std::fs;
@@ -19,6 +20,7 @@ use finch_abi::SupportedTarget;
 use finch_bindgen::validate_target;
 use finch_codegen::{LinkOptions, compile_verified, link_executable};
 use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, FileId};
+use finch_lint::LintConfig;
 use finch_sema::{PackageInput, SemaConfig, check_package};
 use finch_syntax::lexer::lex;
 use finch_syntax::lexer::newlines::insert_virtual_semicolons;
@@ -28,6 +30,8 @@ use serde_json::Value as JsonValue;
 use crate::driver::DriverError;
 use crate::runtime_locator::{RuntimeSearchConfig, locate_runtime_lib};
 use crate::stdlib_docs::{Origins, Reference};
+
+mod lint;
 
 static DOCTEST_RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -103,6 +107,8 @@ pub struct DoctestOptions {
     pub path: Option<PathBuf>,
     /// When `true`, compile and execute runnable `Check` doctests and assert exit code 0.
     pub run: bool,
+    /// Treat each block with unsuppressed lint warnings as one failed doctest.
+    pub deny_warnings: bool,
     /// Build executed doctests in release mode.
     pub release: bool,
     /// Explicit path to `libfinch_rt.a` (used when `--run` is enabled).
@@ -153,6 +159,8 @@ pub struct DoctestReport {
     pub ignored: usize,
     /// Detailed failure entries in deterministic execution order.
     pub failures: Vec<DoctestFailure>,
+    /// Rendered lint diagnostics in chapter and original source order.
+    pub warnings: Vec<String>,
 }
 
 impl DoctestReport {
@@ -163,6 +171,18 @@ impl DoctestReport {
 
     /// Formats a human-readable summary and any failure diagnostics.
     pub fn render(&self) -> String {
+        self.render_warnings() + &self.render_results()
+    }
+
+    fn render_warnings(&self) -> String {
+        if self.warnings.is_empty() {
+            return String::new();
+        }
+        let summary = finch_lint::format_summary("doctest", self.warnings.len());
+        format!("{}{}\n", self.warnings.join("\n"), summary)
+    }
+
+    fn render_results(&self) -> String {
         let mut out = String::new();
         for failure in &self.failures {
             let _ = writeln!(
@@ -396,6 +416,7 @@ enum ChunkKind {
 #[derive(Debug, Clone)]
 struct SourceChunk {
     kind: ChunkKind,
+    start: usize,
     text: String,
 }
 
@@ -406,6 +427,10 @@ struct SourceChunk {
 ///    declarations while wrapping bare statements inside `func main()` (or
 ///    `func __doctest_main()` if `func main` is already declared).
 pub fn prepare_doctest_source(raw: &str) -> PreparedDoctest {
+    prepare(raw, &mut lint::Projection::default())
+}
+
+fn prepare(raw: &str, projection: &mut lint::Projection) -> PreparedDoctest {
     let unwrapped = unwrap_hidden_lines(raw);
     if unwrapped.trim().is_empty() {
         return PreparedDoctest {
@@ -467,43 +492,27 @@ pub fn prepare_doctest_source(raw: &str) -> PreparedDoctest {
 
     for chunk in chunks {
         match chunk.kind {
-            ChunkKind::Import => imports.push(chunk.text),
-            ChunkKind::Decl => decls.push(chunk.text),
-            ChunkKind::LetBinding { .. } | ChunkKind::Statement => stmts.push(chunk.text),
+            ChunkKind::Import => imports.push(chunk),
+            ChunkKind::Decl => decls.push(chunk),
+            ChunkKind::LetBinding { .. } | ChunkKind::Statement => stmts.push(chunk),
         }
     }
 
     let mut out = String::with_capacity(unwrapped.len() + 64);
-    for imp in &imports {
-        out.push_str(imp);
-        if !imp.ends_with('\n') {
+    projection.begin(&unwrapped, &mut out);
+    for group in [&imports, &decls] {
+        for item in group {
+            projection.write(item, &mut out, "");
+        }
+        if !group.is_empty() {
             out.push('\n');
         }
-    }
-    if !imports.is_empty() && (!decls.is_empty() || !stmts.is_empty()) {
-        out.push('\n');
-    }
-
-    for decl in &decls {
-        out.push_str(decl);
-        if !decl.ends_with('\n') {
-            out.push('\n');
-        }
-    }
-    if !decls.is_empty() && !stmts.is_empty() {
-        out.push('\n');
     }
 
     let wrapper_name = if has_main { "__doctest_main" } else { "main" };
     let _ = writeln!(out, "func {wrapper_name}() {{");
     for stmt in &stmts {
-        for line in stmt.split('\n') {
-            if !line.trim().is_empty() {
-                out.push_str("    ");
-                out.push_str(line);
-            }
-            out.push('\n');
-        }
+        projection.write(stmt, &mut out, "    ");
     }
     out.push_str("}\n");
 
@@ -558,28 +567,9 @@ fn classify_top_level_chunks(
             break;
         }
 
-        let kind = classify_item_head(tokens, i);
-        match kind {
-            ItemHead::Import(index) => {
-                let end_idx = consume_until_stmt_end(tokens, index);
-                if let Some(text) = slice_source(source, start_byte, token_end(tokens, end_idx)) {
-                    chunks.push(SourceChunk {
-                        kind: ChunkKind::Import,
-                        text,
-                    });
-                }
-                i = end_idx + 1;
-            }
-            ItemHead::CondDirective => {
-                let end_idx = consume_cond_block(tokens, i);
-                if let Some(text) = slice_source(source, start_byte, token_end(tokens, end_idx)) {
-                    chunks.push(SourceChunk {
-                        kind: ChunkKind::Statement,
-                        text,
-                    });
-                }
-                i = end_idx + 1;
-            }
+        let (kind, end_idx) = match classify_item_head(tokens, i) {
+            ItemHead::Import(index) => (ChunkKind::Import, consume_until_stmt_end(tokens, index)),
+            ItemHead::CondDirective => (ChunkKind::Statement, consume_cond_block(tokens, i)),
             ItemHead::BlockDecl {
                 is_func,
                 is_main,
@@ -590,48 +580,26 @@ fn classify_top_level_chunks(
                 has_main |= is_main;
                 has_test |= is_test;
                 has_pub_or_type |= is_pub_or_type;
-
-                let end_idx = consume_block_decl(tokens, i);
-                if let Some(text) = slice_source(source, start_byte, token_end(tokens, end_idx)) {
-                    chunks.push(SourceChunk {
-                        kind: ChunkKind::Decl,
-                        text,
-                    });
-                }
-                i = end_idx + 1;
+                (ChunkKind::Decl, consume_block_decl(tokens, i))
             }
             ItemHead::LineDecl { is_pub_or_type } => {
                 has_pub_or_type |= is_pub_or_type;
-                let end_idx = consume_until_stmt_end(tokens, i);
-                if let Some(text) = slice_source(source, start_byte, token_end(tokens, end_idx)) {
-                    chunks.push(SourceChunk {
-                        kind: ChunkKind::Decl,
-                        text,
-                    });
-                }
-                i = end_idx + 1;
+                (ChunkKind::Decl, consume_until_stmt_end(tokens, i))
             }
-            ItemHead::LetBinding { is_discard } => {
-                let end_idx = consume_until_stmt_end(tokens, i);
-                if let Some(text) = slice_source(source, start_byte, token_end(tokens, end_idx)) {
-                    chunks.push(SourceChunk {
-                        kind: ChunkKind::LetBinding { is_discard },
-                        text,
-                    });
-                }
-                i = end_idx + 1;
-            }
-            ItemHead::Statement => {
-                let end_idx = consume_until_stmt_end(tokens, i);
-                if let Some(text) = slice_source(source, start_byte, token_end(tokens, end_idx)) {
-                    chunks.push(SourceChunk {
-                        kind: ChunkKind::Statement,
-                        text,
-                    });
-                }
-                i = end_idx + 1;
-            }
+            ItemHead::LetBinding { is_discard } => (
+                ChunkKind::LetBinding { is_discard },
+                consume_until_stmt_end(tokens, i),
+            ),
+            ItemHead::Statement => (ChunkKind::Statement, consume_until_stmt_end(tokens, i)),
+        };
+        if let Some(text) = slice_source(source, start_byte, token_end(tokens, end_idx)) {
+            chunks.push(SourceChunk {
+                kind,
+                start: start_byte,
+                text,
+            });
         }
+        i = end_idx + 1;
     }
 
     (chunks, has_main, has_test, has_func, has_pub_or_type)
@@ -996,7 +964,7 @@ pub fn run_doctests(opts: &DoctestOptions, color: ColorMode) -> Result<DoctestRe
             }
         }
     }
-    report.check(blocks, target, opts.release, runtime_lib.as_deref(), color)?;
+    report.check(blocks, target, opts, runtime_lib.as_deref(), color)?;
     Ok(report)
 }
 
@@ -1008,7 +976,7 @@ impl DoctestReport {
         &mut self,
         mut blocks: Vec<DoctestBlock>,
         target: SupportedTarget,
-        release: bool,
+        opts: &DoctestOptions,
         runtime: Option<&Path>,
         color: ColorMode,
     ) -> Result<(), DriverError> {
@@ -1024,20 +992,33 @@ impl DoctestReport {
                 .min(blocks.len())
         };
         let next = AtomicUsize::new(0);
+        let config = LintConfig {
+            target,
+            deny_warnings: opts.deny_warnings,
+            ..LintConfig::default()
+        };
         let check = || {
-            let mut errors = Vec::new();
+            let mut findings = Vec::new();
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(block) = blocks.get(i) else { break };
-                if let Err(reason) =
-                    check_single_doctest(block, target, runtime.is_some(), release, runtime, color)
-                {
-                    errors.push((i, reason));
+                let mut warnings = Vec::new();
+                let error = check_single_doctest(
+                    block,
+                    &config,
+                    opts.release,
+                    runtime,
+                    color,
+                    &mut warnings,
+                )
+                .err();
+                if error.is_some() || !warnings.is_empty() {
+                    findings.push((i, warnings, error));
                 }
             }
-            errors
+            findings
         };
-        let mut errors = std::thread::scope(|scope| {
+        let mut findings = std::thread::scope(|scope| {
             let mut handles = Vec::new();
             for _ in 1..workers {
                 // A build on a resource-constrained host can keep going with
@@ -1047,44 +1028,50 @@ impl DoctestReport {
                     handles.push(handle);
                 }
             }
-            let mut errors = check();
+            let mut findings = check();
             for handle in handles {
-                errors.extend(handle.join().map_err(|_| DriverError::Io {
+                findings.extend(handle.join().map_err(|_| DriverError::Io {
                     action: "check Finch examples in",
                     path: PathBuf::from("<book>"),
                     source: std::io::Error::other("a doctest worker terminated unexpectedly"),
                 })?);
             }
-            Ok::<_, DriverError>(errors)
+            Ok::<_, DriverError>(findings)
         })?;
         // Publish diagnostics in chapter and source order, regardless of
         // which blocks finished first.
-        errors.sort_unstable_by_key(|(i, _)| *i);
-        self.passed += blocks.len() - errors.len();
-        self.failed += errors.len();
-        self.failures.extend(errors.into_iter().map(|(i, reason)| {
-            let block = &blocks[i];
-            DoctestFailure {
-                file: block.file.clone(),
-                start_line: block.start_line,
-                index: block.index,
-                mode: block.mode,
-                reason,
+        findings.sort_unstable_by_key(|(i, ..)| *i);
+        self.passed += blocks.len();
+        for (i, warnings, error) in findings {
+            self.warnings.extend(warnings);
+            if let Some(reason) = error {
+                self.passed -= 1;
+                self.failed += 1;
+                let block = &blocks[i];
+                self.failures.push(DoctestFailure {
+                    file: block.file.clone(),
+                    start_line: block.start_line,
+                    index: block.index,
+                    mode: block.mode,
+                    reason,
+                });
             }
-        }));
+        }
         Ok(())
     }
 }
 
 fn check_single_doctest(
     block: &DoctestBlock,
-    target: SupportedTarget,
-    run_executables: bool,
+    config: &LintConfig,
     release: bool,
     runtime_lib: Option<&Path>,
     color: ColorMode,
+    warnings: &mut Vec<String>,
 ) -> Result<(), String> {
-    let prepared = prepare_doctest_source(&block.raw_source);
+    let target = config.target;
+    let mut projection = lint::Projection::default();
+    let prepared = prepare(&block.raw_source, &mut projection);
     let virtual_name = block.display_label();
     let pkg_input = PackageInput::single_file(virtual_name, prepared.source);
     let sema = check_package(&pkg_input, SemaConfig { target });
@@ -1096,6 +1083,9 @@ fn check_single_doctest(
         return Err(DiagnosticEmitter::new(&sema.source_map, color).render_bag(&sema.diagnostics));
     }
 
+    if !expect_failure {
+        *warnings = projection.warnings(block, &sema, config, color);
+    }
     let product = if prepared.has_test && !prepared.has_main {
         Product::Tests
     } else {
@@ -1111,8 +1101,10 @@ fn check_single_doctest(
         Ok(program) => program,
     };
 
-    if run_executables
-        && block.mode == DoctestMode::Check
+    if config.deny_warnings && !warnings.is_empty() {
+        return Err("lint warnings denied by --deny-warnings".to_string());
+    }
+    if block.mode == DoctestMode::Check
         && (prepared.has_main || prepared.has_test)
         && let Some(rt_lib) = runtime_lib
     {
@@ -1163,7 +1155,23 @@ pub fn check_mdbook_preprocessor_json(
     release: bool,
     color: ColorMode,
 ) -> Result<(DoctestReport, String), DriverError> {
-    let resolved_target = validate_target(target)?;
+    check_mdbook(
+        input_json,
+        &DoctestOptions {
+            target: target.map(str::to_owned),
+            release,
+            ..DoctestOptions::default()
+        },
+        color,
+    )
+}
+
+fn check_mdbook(
+    input_json: &str,
+    opts: &DoctestOptions,
+    color: ColorMode,
+) -> Result<(DoctestReport, String), DriverError> {
+    let resolved_target = validate_target(opts.target.as_deref())?;
     let mut root: JsonValue = serde_json::from_str(input_json).map_err(|err| DriverError::Io {
         action: "parse mdBook preprocessor JSON from",
         path: PathBuf::from("<stdin>"),
@@ -1230,7 +1238,7 @@ pub fn check_mdbook_preprocessor_json(
         &mut Reference::default(),
         &mut blocks,
     )?;
-    report.check(blocks, resolved_target, release, None, color)?;
+    report.check(blocks, resolved_target, opts, None, color)?;
 
     let book_json = serde_json::to_string(book).map_err(|err| DriverError::Io {
         action: "serialize mdBook book JSON to",
@@ -1292,7 +1300,7 @@ fn collect_mdbook_items(
 ///
 /// Reads `[context, book]` JSON from `stdin`, checks every ` ```finch ` block in
 /// every chapter through `finch-syntax` + `finch-sema` + `finch-mir`, and:
-/// - On success: writes a concise summary line to `stderr`, emits the
+/// - On success: writes warnings and a concise summary to `stderr`, emits the
 ///   book with standard library markers expanded to `stdout`, and returns `Ok(0)`.
 /// - On failure: writes all rendered diagnostics to `stderr` (leaving `stdout`
 ///   empty) and returns `Ok(1)` so `mdbook build` / `mdbook serve` aborts.
@@ -1301,6 +1309,32 @@ pub fn run_mdbook_preprocessor(
     release: bool,
     color: ColorMode,
 ) -> Result<u8, DriverError> {
+    run_preprocessor(
+        &DoctestOptions {
+            target: target.map(str::to_owned),
+            release,
+            ..DoctestOptions::default()
+        },
+        color,
+    )
+}
+
+/// Both CLI drivers use the same warning policy and keep mdBook stdout JSON-only.
+pub fn execute(
+    opts: &DoctestOptions,
+    mdbook_preprocessor: bool,
+    color: ColorMode,
+) -> Result<u8, DriverError> {
+    if mdbook_preprocessor {
+        return run_preprocessor(opts, color);
+    }
+    let report = run_doctests(opts, color)?;
+    eprint!("{}", report.render_warnings());
+    print!("{}", report.render_results());
+    Ok(u8::from(!report.all_passed()))
+}
+
+fn run_preprocessor(opts: &DoctestOptions, color: ColorMode) -> Result<u8, DriverError> {
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)
@@ -1310,7 +1344,8 @@ pub fn run_mdbook_preprocessor(
             source,
         })?;
 
-    let (report, book_json) = check_mdbook_preprocessor_json(&input, target, release, color)?;
+    let (report, book_json) = check_mdbook(&input, opts, color)?;
+    eprint!("{}", report.render_warnings());
 
     if report.all_passed() {
         if report.ignored > 0 {
@@ -1339,7 +1374,7 @@ pub fn run_mdbook_preprocessor(
             "[finch-doctest] {} Finch code block(s) failed across {} chapters:\n{}",
             report.failed,
             report.files_scanned,
-            report.render()
+            report.render_results()
         );
         Ok(1)
     }
@@ -1463,7 +1498,7 @@ pub func synopsisOnly() -> Void
             .check(
                 blocks,
                 SupportedTarget::MacOsArm64,
-                false,
+                &DoctestOptions::default(),
                 None,
                 ColorMode::Plain,
             )
@@ -1479,6 +1514,93 @@ pub func synopsisOnly() -> Void
         );
         assert!(failure.reason.contains("missingFromExample"));
         assert!(!report.render().contains("fixture.md"));
+    }
+
+    #[test]
+    fn doctest_lint_keeps_source_order_and_statement_scope_after_hoisting() {
+        let markdown = r#"# Chapter
+
+```finch
+# // finch-lint: allow(L0001)
+var allowed = 1
+# let tag = "🐦"; var visible = 2
+import sync // finch-lint: allow(unused-import)
+import json
+var inline = 3 // finch-lint: allow(never-mutated-var)
+print(allowed + visible + inline)
+```
+
+```finch,no_run
+# // finch-lint: allow(L0001)
+#
+var first = 1
+var second = 2
+print(first + second)
+```
+
+```finch,ignore
+var ignored = 1
+```
+
+```finch,compile_fail
+var illegal = 1
+print(missing)
+```
+"#;
+        let blocks = extract_markdown_doctests(Path::new("guide/chapter.md"), markdown);
+        let mut report = DoctestReport::default();
+        let opts = DoctestOptions {
+            deny_warnings: true,
+            ..DoctestOptions::default()
+        };
+        report
+            .check(
+                blocks,
+                SupportedTarget::MacOsArm64,
+                &opts,
+                None,
+                ColorMode::Plain,
+            )
+            .unwrap();
+        assert_eq!(
+            (report.passed, report.failed, report.ignored),
+            (2, 1, 1),
+            "{}",
+            report.render()
+        );
+        assert_eq!(report.warnings.len(), 2, "{}", report.render());
+        // The second statement has moved into main. The source column still
+        // includes the hidden prefix and counts the bird as one character.
+        assert!(report.warnings[0].contains("guide/chapter.md:6:18"));
+        assert!(report.warnings[0].contains("var visible = 2"));
+        assert!(report.warnings[1].contains("guide/chapter.md:8:1"));
+        assert!(report.warnings[1].contains("import json"));
+    }
+
+    #[test]
+    fn doctest_lint_uses_the_original_stdlib_line_even_with_identical_examples() {
+        let rendered = "```finch\nfunc main() {\n    var count = 42\n    print(count)\n}\n```\n";
+        let origins = Origins::from([
+            (0, (PathBuf::from("stdlib/a/one.finch"), 3)),
+            (rendered.len(), (PathBuf::from("stdlib/b/two.finch"), 12)),
+        ]);
+        let blocks = extract_fences(Path::new("reference.md"), &rendered.repeat(2), &origins);
+        let mut report = DoctestReport::default();
+        report
+            .check(
+                blocks,
+                SupportedTarget::MacOsArm64,
+                &DoctestOptions::default(),
+                None,
+                ColorMode::Plain,
+            )
+            .unwrap();
+        assert_eq!(report.passed, 2, "{}", report.render());
+        assert_eq!(report.warnings.len(), 2);
+        assert!(report.warnings[0].contains("stdlib/a/one.finch:5:8"));
+        assert!(report.warnings[1].contains("stdlib/b/two.finch:14:8"));
+        assert!(report.warnings[1].contains("//     var count = 42"));
+        assert!(!report.render().contains("reference.md"));
     }
 
     #[test]

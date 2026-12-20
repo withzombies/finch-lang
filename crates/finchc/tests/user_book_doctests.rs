@@ -35,6 +35,7 @@ fn user_book_doctests_check_and_run_all_guide_chapters() {
             path: Some(guide_src),
             run: true,
             release: false,
+            deny_warnings: true,
             runtime_lib: Some(rt_lib),
             target: None,
             filter: None,
@@ -76,6 +77,7 @@ fn coming_from_chapter_compiles_every_finch_example() {
             path: Some(chapter),
             run: true,
             release: false,
+            deny_warnings: false,
             runtime_lib: Some(rt_lib),
             target: None,
             filter: None,
@@ -190,4 +192,42 @@ fn mdbook_build_fails_on_invalid_finch_block_and_succeeds_on_valid_book() {
         fail_stderr.contains("Int") && fail_stderr.contains("String"),
         "expected Finch type-mismatch diagnostic (Int vs String) in stderr, got:\n{fail_stderr}"
     );
+}
+
+#[test]
+fn doctest_lint_keeps_mdbook_stdout_json_only_and_can_deny_warnings() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let chapter = serde_json::json!({"items": [{"Chapter": {
+        "source_path": "chapter.md",
+        "content": "# Title\n\n```finch\n# var number = 1\nprint(number)\n```\n"
+    }}]});
+    let input = serde_json::to_vec(&serde_json::json!([{}, chapter])).unwrap();
+    for strict in [false, true] {
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_finchc"));
+        cli.args(["doctest", "--mdbook-preprocessor"]);
+        if strict {
+            cli.arg("--deny-warnings");
+        }
+        let mut child = cli
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&input).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let warnings = String::from_utf8(out.stderr).unwrap();
+        assert!(warnings.contains("chapter.md:4:3"), "{warnings}");
+        assert_eq!(warnings.matches("warning[L0001]").count(), 1, "{warnings}");
+        if strict {
+            assert_eq!(out.status.code(), Some(1));
+            assert!(out.stdout.is_empty());
+        } else {
+            assert!(out.status.success(), "{warnings}");
+            let book = serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap();
+            assert_eq!(book, chapter);
+        }
+    }
 }

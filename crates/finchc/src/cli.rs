@@ -23,7 +23,7 @@ pub enum Command {
     Lint(LintArgs),
     /// `finchc test [<path>] [--release] [--runtime-lib <path>] [--target <name>]`
     Test(TestArgs),
-    /// `finchc doctest [<path>] [--run] [--release] [--runtime-lib <path>] [--target <name>] [--filter <substr>]`
+    /// `finchc doctest [<path>] [--run] [--deny-warnings] [--release] [--runtime-lib <path>] [--target <name>] [--filter <substr>]`
     Doctest(DoctestArgs),
     /// `finchc new <dir> [--name <pkg>]`
     New(NewArgs),
@@ -100,6 +100,7 @@ pub struct TestArgs {
 pub struct DoctestArgs {
     pub path: Option<PathBuf>,
     pub run: bool,
+    pub deny_warnings: bool,
     pub release: bool,
     pub runtime_lib: Option<PathBuf>,
     pub target: Option<String>,
@@ -481,6 +482,7 @@ fn parse_doctest(args: &[String]) -> Result<Command, CliError> {
         match arg {
             "-h" | "--help" => return Ok(Command::Help(Some("doctest".to_string()))),
             "--run" => out.run = true,
+            "--deny-warnings" => out.deny_warnings = true,
             "--release" => out.release = true,
             "--mdbook-preprocessor" => out.mdbook_preprocessor = true,
             "supports" if out.mdbook_preprocessor => {
@@ -791,9 +793,10 @@ Options:
         Some("doctest") => "\
 Usage: finchc doctest [<path>] [options]
 
-Extract and type-check/MIR-verify ` ```finch ` code blocks inside Markdown files.
+Extract, lint, type-check and verify ` ```finch ` code blocks inside Markdown files.
 
 Options:
+  --deny-warnings           Fail doctests with lint warnings (including in mdBook)
   --run                     Compile and execute runnable `finch` blocks (assert exit code 0)
   --release                 Build executed doctests in release mode
   --runtime-lib <path>      Explicit path to `libfinch_rt.a`
