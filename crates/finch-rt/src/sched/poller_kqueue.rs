@@ -98,6 +98,10 @@ pub(crate) struct DescriptorSlot {
     pub(crate) closing: bool,
     pub(crate) read_waiter: Option<RegisteredWaiter>,
     pub(crate) write_waiter: Option<RegisteredWaiter>,
+    /// Linux's epoll fallback updates the installed mask under the same
+    /// lock as the waiters. A recycled descriptor starts unregistered.
+    #[cfg(target_os = "linux")]
+    pub(crate) epoll_mask: u32,
     /// Used by `FakePoller` to model pre-registration level readiness.
     fake_read_ready: bool,
     fake_write_ready: bool,
@@ -123,6 +127,10 @@ impl SlotTable {
             slot.fd = fd;
             slot.open_gen = next_gen;
             slot.closing = false;
+            #[cfg(target_os = "linux")]
+            {
+                slot.epoll_mask = 0;
+            }
             slot.read_waiter = None;
             slot.write_waiter = None;
             slot.fake_read_ready = false;
@@ -140,6 +148,8 @@ impl SlotTable {
                 fd,
                 open_gen: 1,
                 closing: false,
+                #[cfg(target_os = "linux")]
+                epoll_mask: 0,
                 read_waiter: None,
                 write_waiter: None,
                 fake_read_ready: false,

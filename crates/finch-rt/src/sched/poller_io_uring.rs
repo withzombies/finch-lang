@@ -268,6 +268,29 @@ pub(crate) const fn epoll_mask_flags(
     r | w
 }
 
+/// One nonblocking epoll_ctl operation, chosen while the descriptor's
+/// waiters and its installed interest are protected by the same lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EpollUpdate {
+    Unchanged,
+    Add,
+    Modify,
+    Remove,
+}
+
+#[inline]
+pub(crate) const fn epoll_update(installed: u32, desired: u32) -> EpollUpdate {
+    if installed == desired {
+        EpollUpdate::Unchanged
+    } else if desired == 0 {
+        EpollUpdate::Remove
+    } else if installed == 0 {
+        EpollUpdate::Add
+    } else {
+        EpollUpdate::Modify
+    }
+}
+
 /// Computes the `epoll_wait` millisecond timeout from optional timer and poll deadlines.
 ///
 /// Returns `-1` for infinite wait, `0` for immediate poll, or `1..=i32::MAX` milliseconds
@@ -317,16 +340,16 @@ mod linux_impl {
     use io_uring::{IoUring, opcode};
 
     use super::{
-        CqeAction, InFlightPhase, PAYLOAD_MASK, UringTag, WaiterAction, clamp_io_len,
+        CqeAction, EpollUpdate, InFlightPhase, PAYLOAD_MASK, UringTag, WaiterAction, clamp_io_len,
         cqe_result_to_errno, deadline_to_epoll_timeout_ms, duration_to_poll_timespec_parts,
-        duration_to_timer_timespec_parts, epoll_mask_flags, is_uring_unavailable_errno,
-        pack_user_data, transition_inflight_on_cqe, transition_inflight_on_waiter_resume,
-        unpack_user_data,
+        duration_to_timer_timespec_parts, epoll_mask_flags, epoll_update,
+        is_uring_unavailable_errno, pack_user_data, transition_inflight_on_cqe,
+        transition_inflight_on_waiter_resume, unpack_user_data,
     };
     use crate::sched::park::WakeReason;
     use crate::sched::poller_kqueue::{
-        EnqueueCallback, PollDirection, PollError, PollToken, RegisteredWaiter, SlotTable,
-        TimerAction, TimerToken,
+        DescriptorSlot, EnqueueCallback, PollDirection, PollError, PollToken, RegisteredWaiter,
+        SlotTable, TimerAction, TimerToken,
     };
     use crate::sched::task::Task;
     use crate::sched::worker::{active_runtime_inner, current_task, park_current_task};
@@ -787,7 +810,6 @@ mod linux_impl {
         epfd: RawFd,
         wake_fd: RawFd,
         wake_pending: AtomicBool,
-        registered_fds: Mutex<HashMap<RawFd, u32>>,
         deadlines: Mutex<HashMap<u64, Instant>>,
     }
 
@@ -823,7 +845,6 @@ mod linux_impl {
                 epfd,
                 wake_fd,
                 wake_pending: AtomicBool::new(false),
-                registered_fds: Mutex::new(HashMap::new()),
                 deadlines: Mutex::new(HashMap::new()),
             })
         }
@@ -834,86 +855,60 @@ mod linux_impl {
             }
         }
 
-        fn update_fd(
-            &self,
-            fd: RawFd,
-            token: PollToken,
-            has_read: bool,
-            has_write: bool,
-        ) -> io::Result<()> {
+        // Borrow the live slot for the entire update. In particular, a read
+        // can succeed on the worker's pre-park retry while this thread is
+        // consuming readiness. A detached snapshot could issue DEL after
+        // that worker had already armed its next read.
+        fn sync_interest(&self, token: PollToken, slot: &mut DescriptorSlot) -> io::Result<()> {
             let mask = epoll_mask_flags(
-                has_read,
-                has_write,
+                slot.read_waiter.is_some(),
+                slot.write_waiter.is_some(),
                 libc::EPOLLIN as u32,
                 libc::EPOLLOUT as u32,
             );
-            let mut reg = self
-                .registered_fds
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let prev = reg.get(&fd).copied();
-            if mask == 0 {
-                if prev.is_some() {
-                    reg.remove(&fd);
-                    // SAFETY: `epfd` is valid; removing `fd` with null event pointer is permitted on Linux >= 2.6.9.
-                    // KANI: proof_uring_epoll_mask_and_deadline_bounds
-                    unsafe {
-                        let _ = libc::epoll_ctl(
-                            self.epfd,
-                            libc::EPOLL_CTL_DEL,
-                            fd,
-                            std::ptr::null_mut(),
-                        );
-                    }
-                }
-                return Ok(());
-            }
-            if prev == Some(mask) {
-                return Ok(());
-            }
-            let op = if prev.is_some() {
-                libc::EPOLL_CTL_MOD
-            } else {
-                libc::EPOLL_CTL_ADD
+            self.set_interest(token, slot, mask)
+        }
+
+        fn set_interest(
+            &self,
+            token: PollToken,
+            slot: &mut DescriptorSlot,
+            mask: u32,
+        ) -> io::Result<()> {
+            let op = match epoll_update(slot.epoll_mask, mask) {
+                EpollUpdate::Unchanged => return Ok(()),
+                EpollUpdate::Add => libc::EPOLL_CTL_ADD,
+                EpollUpdate::Modify => libc::EPOLL_CTL_MOD,
+                EpollUpdate::Remove => libc::EPOLL_CTL_DEL,
             };
             let mut ev = libc::epoll_event {
                 events: mask,
                 u64: token.to_u64(),
             };
-            // SAFETY: `epfd` is valid and `&mut ev` is initialized.
-            // KANI: proof_uring_epoll_mask_and_deadline_bounds
-            let rc = unsafe { libc::epoll_ctl(self.epfd, op, fd, &mut ev) };
+            // SAFETY: The slot and epoll descriptors are live during this call.
+            // `ev` is initialized and remains valid for all ops, including DEL.
+            // KANI: proof_epoll_interest_transitions
+            let rc = unsafe { libc::epoll_ctl(self.epfd, op, slot.fd, &mut ev) };
             if rc < 0 {
                 let err = io::Error::last_os_error();
-                if op == libc::EPOLL_CTL_MOD && err.raw_os_error() == Some(libc::ENOENT) {
-                    // SAFETY: Retry as `EPOLL_CTL_ADD` when descriptor was closed/reopened.
-                    // KANI: proof_uring_epoll_mask_and_deadline_bounds
-                    let rc2 =
-                        unsafe { libc::epoll_ctl(self.epfd, libc::EPOLL_CTL_ADD, fd, &mut ev) };
-                    if rc2 < 0 {
-                        return Err(io::Error::last_os_error());
+                match (op, err.raw_os_error()) {
+                    (libc::EPOLL_CTL_DEL, Some(libc::ENOENT)) => {}
+                    (libc::EPOLL_CTL_MOD, Some(libc::ENOENT)) => {
+                        // SAFETY: The same live descriptors and event are still
+                        // protected by the slot lock during the retry.
+                        // KANI: proof_epoll_interest_transitions
+                        let rc = unsafe {
+                            libc::epoll_ctl(self.epfd, libc::EPOLL_CTL_ADD, slot.fd, &mut ev)
+                        };
+                        if rc < 0 {
+                            return Err(io::Error::last_os_error());
+                        }
                     }
-                } else {
-                    return Err(err);
+                    _ => return Err(err),
                 }
             }
-            reg.insert(fd, mask);
+            slot.epoll_mask = mask;
             Ok(())
-        }
-
-        fn remove_fd(&self, fd: RawFd) {
-            let mut reg = self
-                .registered_fds
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if reg.remove(&fd).is_some() {
-                // SAFETY: Best-effort removal from `epfd` before closing `fd`.
-                // KANI: proof_uring_epoll_mask_and_deadline_bounds
-                unsafe {
-                    let _ =
-                        libc::epoll_ctl(self.epfd, libc::EPOLL_CTL_DEL, fd, std::ptr::null_mut());
-                }
-            }
         }
     }
 
@@ -954,7 +949,11 @@ mod linux_impl {
                 }
                 Err(err) => return Err(err),
             };
-            Ok(Self {
+            Ok(Self::with_backend(backend))
+        }
+
+        fn with_backend(backend: Backend) -> Self {
+            Self {
                 backend,
                 slots: Mutex::new(SlotTable::new()),
                 timers: Mutex::new(HashMap::new()),
@@ -962,7 +961,7 @@ mod linux_impl {
                 closed: AtomicBool::new(false),
                 ignored_stale_events: AtomicUsize::new(0),
                 delivered_events: AtomicUsize::new(0),
-            })
+            }
         }
 
         /// Returns `true` when backed by a live Linux `io_uring` ring (and `false` on `epoll` fallback).
@@ -987,7 +986,7 @@ mod linux_impl {
             wait_gen: u64,
             on_enqueue: EnqueueCallback,
         ) -> Result<(), PollError> {
-            let (fd, has_read, has_write) = {
+            let (fd, uring) = {
                 let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
                 let slot = table.slot_mut(token).ok_or(PollError::Closed)?;
                 let waiter = RegisteredWaiter {
@@ -995,91 +994,45 @@ mod linux_impl {
                     wait_gen,
                     on_enqueue,
                 };
-                match direction {
-                    PollDirection::Read => slot.read_waiter = Some(waiter),
-                    PollDirection::Write => slot.write_waiter = Some(waiter),
+                let previous = match direction {
+                    PollDirection::Read => slot.read_waiter.replace(waiter),
+                    PollDirection::Write => slot.write_waiter.replace(waiter),
+                };
+                match &self.backend {
+                    Backend::IoUring(uring) => (slot.fd, uring),
+                    Backend::Epoll(epoll) => {
+                        if let Err(err) = epoll.sync_interest(token, slot) {
+                            match direction {
+                                PollDirection::Read => slot.read_waiter = previous,
+                                PollDirection::Write => slot.write_waiter = previous,
+                            }
+                            return Err(PollError::Os(err));
+                        }
+                        return Ok(());
+                    }
                 }
-                (
-                    slot.fd,
-                    slot.read_waiter.is_some(),
-                    slot.write_waiter.is_some(),
-                )
             };
-
-            match &self.backend {
-                Backend::IoUring(uring) => {
-                    let op_id = uring.alloc_op_id();
-                    let (tag, events) = match direction {
-                        PollDirection::Read => (UringTag::PollRead, libc::POLLIN as u32),
-                        PollDirection::Write => (UringTag::PollWrite, libc::POLLOUT as u32),
-                    };
-                    let old_op_id = uring
-                        .poll_registry
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(op_id, token, direction, wait_gen);
-                    if let Some(prev) = old_op_id {
-                        uring.enqueue_sqe(PendingSqe::PollRemove {
-                            target_ud: pack_user_data(tag, prev),
-                        });
-                    }
-                    uring.enqueue_sqe(PendingSqe::PollAdd {
-                        fd,
-                        events,
-                        user_data: pack_user_data(tag, op_id),
-                    });
-                    Ok(())
-                }
-                Backend::Epoll(epoll) => {
-                    if let Err(err) = epoll.update_fd(fd, token, has_read, has_write) {
-                        self.clear_matching_slot_waiter(token, direction, wait_gen);
-                        return Err(PollError::Os(err));
-                    }
-                    Ok(())
-                }
+            let op_id = uring.alloc_op_id();
+            let (tag, events) = match direction {
+                PollDirection::Read => (UringTag::PollRead, libc::POLLIN as u32),
+                PollDirection::Write => (UringTag::PollWrite, libc::POLLOUT as u32),
+            };
+            let old_op_id = uring
+                .poll_registry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(op_id, token, direction, wait_gen);
+            if let Some(prev) = old_op_id {
+                uring.enqueue_sqe(PendingSqe::PollRemove {
+                    target_ud: pack_user_data(tag, prev),
+                });
             }
-        }
-
-        fn clear_matching_slot_waiter(
-            &self,
-            token: PollToken,
-            direction: PollDirection,
-            expected_wait_gen: u64,
-        ) -> Option<(RawFd, bool, bool)> {
-            let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-            let slot = table.slot_mut(token)?;
-            let mut removed = false;
-            match direction {
-                PollDirection::Read => {
-                    if slot
-                        .read_waiter
-                        .as_ref()
-                        .is_some_and(|w| w.wait_gen == expected_wait_gen)
-                    {
-                        slot.read_waiter = None;
-                        removed = true;
-                    }
-                }
-                PollDirection::Write => {
-                    if slot
-                        .write_waiter
-                        .as_ref()
-                        .is_some_and(|w| w.wait_gen == expected_wait_gen)
-                    {
-                        slot.write_waiter = None;
-                        removed = true;
-                    }
-                }
-            }
-            if removed {
-                Some((
-                    slot.fd,
-                    slot.read_waiter.is_some(),
-                    slot.write_waiter.is_some(),
-                ))
-            } else {
-                None
-            }
+            uring.enqueue_sqe(PendingSqe::PollAdd {
+                fd,
+                events,
+                user_data: pack_user_data(tag, op_id),
+            });
+            Ok(())
         }
 
         /// Disarms an active waiter if it still matches `expected_wait_gen`.
@@ -1089,28 +1042,38 @@ mod linux_impl {
             direction: PollDirection,
             expected_wait_gen: u64,
         ) {
-            let cleared = self.clear_matching_slot_waiter(token, direction, expected_wait_gen);
-            match &self.backend {
-                Backend::IoUring(uring) => {
-                    let removed_id = uring
-                        .poll_registry
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove_matching_slot(token, direction, expected_wait_gen);
-                    if let Some(op_id) = removed_id {
-                        let tag = match direction {
-                            PollDirection::Read => UringTag::PollRead,
-                            PollDirection::Write => UringTag::PollWrite,
-                        };
-                        uring.enqueue_sqe(PendingSqe::PollRemove {
-                            target_ud: pack_user_data(tag, op_id),
-                        });
+            {
+                let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(slot) = table.slot_mut(token) {
+                    let waiter = match direction {
+                        PollDirection::Read => &mut slot.read_waiter,
+                        PollDirection::Write => &mut slot.write_waiter,
+                    };
+                    if waiter
+                        .as_ref()
+                        .is_some_and(|w| w.wait_gen == expected_wait_gen)
+                    {
+                        *waiter = None;
+                        if let Backend::Epoll(epoll) = &self.backend {
+                            let _ = epoll.sync_interest(token, slot);
+                        }
                     }
                 }
-                Backend::Epoll(epoll) => {
-                    if let Some((fd, has_read, has_write)) = cleared {
-                        let _ = epoll.update_fd(fd, token, has_read, has_write);
-                    }
+            }
+            if let Backend::IoUring(uring) = &self.backend {
+                let removed_id = uring
+                    .poll_registry
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove_matching_slot(token, direction, expected_wait_gen);
+                if let Some(op_id) = removed_id {
+                    let tag = match direction {
+                        PollDirection::Read => UringTag::PollRead,
+                        PollDirection::Write => UringTag::PollWrite,
+                    };
+                    uring.enqueue_sqe(PendingSqe::PollRemove {
+                        target_ud: pack_user_data(tag, op_id),
+                    });
                 }
             }
         }
@@ -1118,41 +1081,41 @@ mod linux_impl {
         /// Closes a descriptor token, cancelling pending readiness waits and waking any
         /// parked read/write waiters with `WakeReason::Closed`.
         pub fn close_token(&self, token: PollToken) {
-            let closed_info = self
-                .slots
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .close(token);
+            let closed = {
+                let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+                if let Backend::Epoll(epoll) = &self.backend
+                    && let Some(slot) = table.slot_mut(token)
+                {
+                    let _ = epoll.set_interest(token, slot, 0);
+                }
+                table.close(token)
+            };
+            let Some((_, read_w, write_w)) = closed else {
+                return;
+            };
 
-            if let Some((fd, read_w, write_w)) = closed_info {
-                match &self.backend {
-                    Backend::IoUring(uring) => {
-                        let removed = uring
-                            .poll_registry
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove_slot(token);
-                        if let Some(op_id) = removed[0] {
-                            uring.enqueue_sqe(PendingSqe::PollRemove {
-                                target_ud: pack_user_data(UringTag::PollRead, op_id),
-                            });
-                        }
-                        if let Some(op_id) = removed[1] {
-                            uring.enqueue_sqe(PendingSqe::PollRemove {
-                                target_ud: pack_user_data(UringTag::PollWrite, op_id),
-                            });
-                        }
-                    }
-                    Backend::Epoll(epoll) => {
-                        epoll.remove_fd(fd);
-                    }
+            if let Backend::IoUring(uring) = &self.backend {
+                let removed = uring
+                    .poll_registry
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove_slot(token);
+                if let Some(op_id) = removed[0] {
+                    uring.enqueue_sqe(PendingSqe::PollRemove {
+                        target_ud: pack_user_data(UringTag::PollRead, op_id),
+                    });
                 }
-                if let Some(w) = read_w {
-                    w.deliver(WakeReason::Closed);
+                if let Some(op_id) = removed[1] {
+                    uring.enqueue_sqe(PendingSqe::PollRemove {
+                        target_ud: pack_user_data(UringTag::PollWrite, op_id),
+                    });
                 }
-                if let Some(w) = write_w {
-                    w.deliver(WakeReason::Closed);
-                }
+            }
+            if let Some(w) = read_w {
+                w.deliver(WakeReason::Closed);
+            }
+            if let Some(w) = write_w {
+                w.deliver(WakeReason::Closed);
             }
         }
 
@@ -1462,6 +1425,33 @@ mod linux_impl {
             Ok(dispatched)
         }
 
+        // Publish the replacement interest before releasing the table.
+        // Wake callbacks can re-enter the poller, so run them after unlocking.
+        fn take_epoll_ready(
+            &self,
+            epoll: &EpollBackend,
+            token: PollToken,
+            ready_in: bool,
+            ready_out: bool,
+        ) -> (Option<RegisteredWaiter>, Option<RegisteredWaiter>) {
+            let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(slot) = table.slot_mut(token) else {
+                return (None, None);
+            };
+            let read = if ready_in {
+                slot.read_waiter.take()
+            } else {
+                None
+            };
+            let write = if ready_out {
+                slot.write_waiter.take()
+            } else {
+                None
+            };
+            let _ = epoll.sync_interest(token, slot);
+            (read, write)
+        }
+
         fn poll_once_epoll(
             &self,
             epoll: &EpollBackend,
@@ -1508,32 +1498,7 @@ mod linux_impl {
                     (ev.events & ((libc::EPOLLIN | libc::EPOLLERR | libc::EPOLLHUP) as u32)) != 0;
                 let ready_out =
                     (ev.events & ((libc::EPOLLOUT | libc::EPOLLERR | libc::EPOLLHUP) as u32)) != 0;
-                let (read_w, write_w, update) = {
-                    let mut table = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(slot) = table.slot_mut(token) {
-                        let rw = if ready_in {
-                            slot.read_waiter.take()
-                        } else {
-                            None
-                        };
-                        let ww = if ready_out {
-                            slot.write_waiter.take()
-                        } else {
-                            None
-                        };
-                        let upd = Some((
-                            slot.fd,
-                            slot.read_waiter.is_some(),
-                            slot.write_waiter.is_some(),
-                        ));
-                        (rw, ww, upd)
-                    } else {
-                        (None, None, None)
-                    }
-                };
-                if let Some((fd, hr, hw)) = update {
-                    let _ = epoll.update_fd(fd, token, hr, hw);
-                }
+                let (read_w, write_w) = self.take_epoll_ready(epoll, token, ready_in, ready_out);
                 let mut any = false;
                 if let Some(w) = read_w {
                     self.delivered_events.fetch_add(1, Ordering::Relaxed);
@@ -1811,6 +1776,9 @@ mod linux_impl {
             }
         }
     }
+
+    #[cfg(all(test, not(miri)))]
+    mod epoll_tests;
 
     #[cfg(all(test, not(miri)))]
     mod tests {

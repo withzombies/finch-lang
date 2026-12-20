@@ -69,6 +69,8 @@ inputs | "${runner[@]}" --network none -e CARGO_NET_OFFLINE=true "$image" bash -
         if [[ "$1" == source ]]; then
             rustc -vV | grep "^host: x86_64-unknown-linux-gnu$"
             cargo build --locked --release -p finch-pkg -p finchc -p finch-rt -p finch-lsp
+            # Exercise registration and rearming even if this guest allows io_uring.
+            cargo test --locked -p finch-rt --lib epoll_tests::
             ./scripts/verify-asm.sh
             release=/build/release
         else

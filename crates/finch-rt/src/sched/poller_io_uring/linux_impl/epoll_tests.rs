@@ -1,0 +1,210 @@
+//! Readiness and registration order on the real Linux epoll fallback.
+
+use super::*;
+use crate::sched::park::{ParkCommit, WakeDecision, WakeReasons};
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+
+// Force the fallback even on CI hosts where io_uring is available.
+fn epoll_poller() -> io::Result<Arc<IoUringPoller>> {
+    Ok(Arc::new(IoUringPoller::with_backend(Backend::Epoll(
+        EpollBackend::new()?,
+    ))))
+}
+
+fn running_task() -> io::Result<Arc<Task>> {
+    extern "C" fn never_entered(_: *mut std::ffi::c_void) -> ! {
+        std::process::abort()
+    }
+    let task = Task::new(Box::new(|| {}), never_entered)?;
+    assert_eq!(task.park.claim_runnable(), Ok(()));
+    Ok(task)
+}
+
+fn arm(
+    poller: &Arc<IoUringPoller>,
+    token: PollToken,
+    direction: PollDirection,
+    task: &Arc<Task>,
+) -> Result<u64, PollError> {
+    let gen_id = task.park.prepare_wait();
+    let weak = Arc::downgrade(poller);
+    let enqueue = Arc::new(move |_: Arc<Task>| {
+        // A resumed task can immediately register another wait.
+        assert!(
+            weak.upgrade()
+                .is_some_and(|poller| poller.slots.try_lock().is_ok())
+        );
+    });
+    poller.arm_waiter(token, direction, Arc::clone(task), gen_id, enqueue)?;
+    Ok(gen_id)
+}
+
+#[track_caller]
+fn assert_ready(poller: &IoUringPoller, task: &Task, wait: u64) {
+    assert_eq!(
+        poller.poll_once(Some(Duration::from_millis(250))).ok(),
+        Some(1)
+    );
+    assert_eq!(task.park.claim_runnable(), Ok(()));
+    assert_eq!(
+        task.park.retire_after_resume(wait).reasons,
+        WakeReasons::READY
+    );
+}
+
+#[test]
+fn epoll_retry_then_rearm_before_old_wake_keeps_the_new_read() {
+    let poller = epoll_poller().unwrap();
+    let Backend::Epoll(epoll) = &poller.backend else {
+        panic!("expected epoll")
+    };
+    let (mut reader, mut peer) = UnixStream::pair().unwrap();
+    reader.set_nonblocking(true).unwrap();
+    let token = poller.register_fd(reader.as_raw_fd());
+    let task = running_task().unwrap();
+    let first = arm(&poller, token, PollDirection::Read, &task).unwrap();
+    peer.write_all(b"a").unwrap();
+
+    // Pause between taking readiness and delivering the wake. The
+    // pre-park retry can consume the byte and start another read here.
+    let (old, _) = poller.take_epoll_ready(epoll, token, true, false);
+    assert_eq!(
+        poller
+            .slots
+            .lock()
+            .unwrap()
+            .slot_mut(token)
+            .unwrap()
+            .epoll_mask,
+        0
+    );
+    let mut byte = [0];
+    reader.read_exact(&mut byte).unwrap();
+    assert_eq!(&byte, b"a");
+    poller.disarm_waiter(token, PollDirection::Read, first);
+    task.park.abort_wait_before_switch(first);
+
+    let next = arm(&poller, token, PollDirection::Read, &task).unwrap();
+    poller.disarm_waiter(token, PollDirection::Read, first);
+    assert_eq!(
+        old.unwrap().deliver(WakeReason::Ready),
+        WakeDecision::IgnoredStale
+    );
+    assert_eq!(task.park.commit_park_after_switch(next), ParkCommit::Parked);
+    peer.write_all(b"hello finch\n").unwrap();
+    assert_ready(&poller, &task, next);
+    let mut data = [0; 12];
+    reader.read_exact(&mut data).unwrap();
+    assert_eq!(&data, b"hello finch\n");
+    assert_eq!(poller.poll_once(Some(Duration::ZERO)).unwrap(), 0);
+    poller.close_token(token);
+}
+
+#[test]
+fn epoll_disarm_preserves_the_other_direction_and_close_recycles_cleanly() {
+    let poller = epoll_poller().unwrap();
+    let (socket, mut peer) = UnixStream::pair().unwrap();
+    let token = poller.register_fd(socket.as_raw_fd());
+    let reader = running_task().unwrap();
+    let writer = running_task().unwrap();
+    let read = arm(&poller, token, PollDirection::Read, &reader).unwrap();
+    let write = arm(&poller, token, PollDirection::Write, &writer).unwrap();
+    poller.disarm_waiter(token, PollDirection::Write, write);
+    writer.park.abort_wait_before_switch(write);
+    assert_eq!(poller.poll_once(Some(Duration::ZERO)).unwrap(), 0);
+    assert_eq!(
+        reader.park.commit_park_after_switch(read),
+        ParkCommit::Parked
+    );
+    peer.write_all(b"a").unwrap();
+    assert_ready(&poller, &reader, read);
+
+    // Close while armed. A stale close or readiness event must not
+    // disturb the same file descriptor registered under a new token.
+    let old = arm(&poller, token, PollDirection::Read, &reader).unwrap();
+    assert_eq!(
+        reader.park.commit_park_after_switch(old),
+        ParkCommit::Parked
+    );
+    poller.close_token(token);
+    reader.park.claim_runnable().unwrap();
+    assert_eq!(
+        reader.park.retire_after_resume(old).reasons,
+        WakeReasons::CLOSED
+    );
+    let replacement = poller.register_fd(socket.as_raw_fd());
+    assert_eq!(replacement.slot_index, token.slot_index);
+    assert_ne!(replacement.open_gen, token.open_gen);
+    let new = arm(&poller, replacement, PollDirection::Read, &reader).unwrap();
+    let Backend::Epoll(epoll) = &poller.backend else {
+        panic!("expected epoll")
+    };
+    poller.close_token(token);
+    assert!(
+        poller
+            .take_epoll_ready(epoll, token, true, true)
+            .0
+            .is_none()
+    );
+    assert_eq!(
+        reader.park.commit_park_after_switch(new),
+        ParkCommit::Parked
+    );
+    assert_ready(&poller, &reader, new);
+    poller.close_token(replacement);
+}
+
+#[test]
+fn epoll_consuming_readiness_keeps_the_other_waiter_armed() {
+    let poller = epoll_poller().unwrap();
+    let (socket, mut peer) = UnixStream::pair().unwrap();
+    let token = poller.register_fd(socket.as_raw_fd());
+    let reader = running_task().unwrap();
+    let writer = running_task().unwrap();
+    let read = arm(&poller, token, PollDirection::Read, &reader).unwrap();
+    let write = arm(&poller, token, PollDirection::Write, &writer).unwrap();
+    assert_eq!(
+        reader.park.commit_park_after_switch(read),
+        ParkCommit::Parked
+    );
+    assert_eq!(
+        writer.park.commit_park_after_switch(write),
+        ParkCommit::Parked
+    );
+
+    // Only the writer is ready. A MOD must leave the read interest active.
+    assert_ready(&poller, &writer, write);
+    peer.write_all(b"x").unwrap();
+    assert_ready(&poller, &reader, read);
+    poller.close_token(token);
+}
+
+#[test]
+fn epoll_failed_add_rolls_back_the_waiter() {
+    let poller = epoll_poller().unwrap();
+    // Linux rejects epoll registrations on /dev/null with EPERM.
+    let file = std::fs::File::open("/dev/null").unwrap();
+    let token = poller.register_fd(file.as_raw_fd());
+    let task = running_task().unwrap();
+    let wait = task.park.prepare_wait();
+    let result = poller.arm_waiter(
+        token,
+        PollDirection::Read,
+        Arc::clone(&task),
+        wait,
+        Arc::new(|_| {}),
+    );
+    assert!(
+        matches!(result, Err(PollError::Os(ref err)) if err.raw_os_error() == Some(libc::EPERM))
+    );
+    {
+        let mut table = poller.slots.lock().unwrap();
+        let slot = table.slot_mut(token).unwrap();
+        assert!(slot.read_waiter.is_none());
+        assert_eq!(slot.epoll_mask, 0);
+    }
+    task.park.abort_wait_before_switch(wait);
+    poller.close_token(token);
+}

@@ -33,6 +33,37 @@ the x64 package checks with Docker, run [the x64 script](../scripts/test-linux-x
 It builds with `--platform linux/amd64`, checks the release archive and
 exercises it offline. The hosted x64 runner also tests on native hardware.
 
+### The second socket read could sleep forever
+
+The TCP example sends `ping`, waits for a reply, then sends `hello finch`
+and a newline. On Linux with the `epoll` fallback, the server could sleep
+with all 12 bytes of that second message already waiting in its socket.
+
+1. The poller took the first read request off its list. It planned to
+   remove the socket from `epoll` and released the lock.
+2. Before going to sleep, the worker retried the read. It got the first
+   message and registered the next read. The socket still appeared to be
+   registered, so the worker had no reason to ask Linux to watch it again.
+3. The poller applied the earlier removal. Linux no longer knew to wake
+   the second reader.
+
+[The poller](../crates/finch-rt/src/sched/poller_io_uring.rs) now updates
+the waiting tasks and the kernel registration under the same lock. It
+releases the lock before waking a task, since the task can immediately
+request another read.
+
+[The Linux tests](../crates/finch-rt/src/sched/poller_io_uring/linux_impl/epoll_tests.rs)
+force `epoll` even when `io_uring` is available. They exercise the late
+wake, independent reader and writer, failed registration and reuse of a
+descriptor. [Kani](../crates/finch-rt/src/kani_proofs/uring.rs) checks
+which operation to request for each combination of old and new interests.
+Miri exercises all 16 combinations. The Linux tests cover the actual
+kernel calls.
+
+```sh
+cargo test --locked -p finch-rt --lib epoll_tests::
+```
+
 ## First verification campaign
 
 > This report records the first verification campaign. Its counts describe

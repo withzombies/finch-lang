@@ -13,10 +13,10 @@ use super::kani;
 use std::time::Duration;
 
 use crate::sched::poller_io_uring::{
-    CqeAction, InFlightPhase, LinkedReadOutcome, PAYLOAD_MASK, UringTag, WaiterAction,
+    CqeAction, EpollUpdate, InFlightPhase, LinkedReadOutcome, PAYLOAD_MASK, UringTag, WaiterAction,
     clamp_io_len, classify_linked_read_outcome, cqe_result_to_errno, deadline_to_epoll_timeout_ms,
     duration_to_poll_timespec_parts, duration_to_timer_timespec_parts, epoll_mask_flags,
-    is_uring_unavailable_errno, pack_user_data, transition_inflight_on_cqe,
+    epoll_update, is_uring_unavailable_errno, pack_user_data, transition_inflight_on_cqe,
     transition_inflight_on_waiter_resume, unpack_user_data,
 };
 
@@ -222,6 +222,53 @@ fn unreachable_check(cond: bool) {
     assert!(cond);
 }
 
+/// Given any installed read/write interests and any new pair of waiters,
+/// the selected operation leaves exactly those waiters registered on success.
+/// The slot lock serializes the operations. The syscall itself needs Linux tests.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_epoll_interest_transitions() {
+    let installed = epoll_mask_flags(kani::any(), kani::any(), 1, 4);
+    check_epoll_update(installed, kani::any(), kani::any());
+}
+
+fn check_epoll_update(installed: u32, read: bool, write: bool) {
+    const IN: u32 = 0x001;
+    const OUT: u32 = 0x004;
+    let desired = epoll_mask_flags(read, write, IN, OUT);
+    let result = match epoll_update(installed, desired) {
+        EpollUpdate::Unchanged => installed,
+        EpollUpdate::Add => {
+            assert!(installed == 0 && desired != 0);
+            desired
+        }
+        EpollUpdate::Modify => {
+            assert!(installed != 0 && desired != 0 && installed != desired);
+            desired
+        }
+        EpollUpdate::Remove => {
+            assert!(installed != 0);
+            0
+        }
+    };
+    assert_eq!(result & IN != 0, read);
+    assert_eq!(result & OUT != 0, write);
+    assert_eq!(epoll_update(result, desired), EpollUpdate::Unchanged);
+
+    // Consuming the old read leaves a concurrent writer installed.
+    // Registering the next read must always submit a fresh ADD or MOD.
+    let after_read = epoll_mask_flags(false, write, IN, OUT);
+    let rearmed = epoll_mask_flags(true, write, IN, OUT);
+    let update = epoll_update(after_read, rearmed);
+    assert_eq!(
+        update,
+        if write {
+            EpollUpdate::Modify
+        } else {
+            EpollUpdate::Add
+        }
+    );
+}
+
 /// Proves `epoll_mask_flags` and `deadline_to_epoll_timeout_ms` stay within `epoll_wait`'s
 /// `[-1, i32::MAX]` contract without busy-spinning on sub-millisecond positive durations.
 #[cfg_attr(kani, kani::proof)]
@@ -273,4 +320,14 @@ pub(super) fn run_smoke_proofs() {
     proof_uring_timespec_and_errno_conversion();
     proof_uring_linked_read_timeout_classification();
     proof_uring_epoll_mask_and_deadline_bounds();
+    proof_epoll_interest_transitions();
+    // The smoke version of kani::any() returns only default values. Exercise
+    // all 16 installed / desired mask pairs under both Miri borrow models.
+    for installed in [0, 1, 4, 5] {
+        for read in [false, true] {
+            for write in [false, true] {
+                check_epoll_update(installed, read, write);
+            }
+        }
+    }
 }
