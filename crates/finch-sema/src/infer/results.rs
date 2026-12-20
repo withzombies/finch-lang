@@ -226,17 +226,26 @@ impl FnChecker<'_> {
         explicit: Option<Ty>,
         expected: Option<&Ty>,
     ) -> (HirBlock, Ty) {
-        // A nested closure contributes no returns to its caller.
-        let hint = explicit.as_ref().or(expected);
-        let outer = std::mem::replace(&mut self.ret_ty, hint.cloned().unwrap_or(Ty::Void));
+        // A nested closure contributes no returns to its caller. Give
+        // unannotated closures the same inference as generic callbacks.
+        // A block ending in `return` diverges, but the closure returns Void.
+        let fresh;
+        let hint = match explicit.as_ref().or(expected) {
+            Some(ty) => ty,
+            None => {
+                fresh = self.fresh_infer();
+                &fresh
+            }
+        };
+        let outer = std::mem::replace(&mut self.ret_ty, hint.clone());
         let outer_pending = std::mem::take(&mut self.pending_returns);
-        let mut body = self.check_block(body, hint);
+        let mut body = self.check_block(body, Some(hint));
         let returned = std::mem::replace(&mut self.ret_ty, outer);
         let pending = std::mem::replace(&mut self.pending_returns, outer_pending);
 
         // Check a fallthrough value against an explicit return annotation
         // or the type learned from an earlier return on another path.
-        if (explicit.is_some() && returned != Ty::Void || hint.is_some_and(Ty::contains_infer))
+        if (explicit.is_some() && returned != Ty::Void || hint.contains_infer())
             && !returned.contains_infer()
             && let Some(tail) = &body.tail_expr
             && !tail.ty.is_never()
@@ -251,7 +260,7 @@ impl FnChecker<'_> {
             && !tail.ty.is_never()
         {
             tail.ty.clone()
-        } else if hint.is_some() && !matches!(returned, Ty::Infer(_)) {
+        } else if !matches!(returned, Ty::Infer(_)) {
             returned
         } else {
             body.ty.clone()

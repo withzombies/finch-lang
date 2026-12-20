@@ -1549,6 +1549,20 @@ impl<'a> FnChecker<'a> {
                     .as_ref()
                     .map(|e| self.check_expr(e, expected.as_ref()));
                 match (&hir_expr, &self.ret_ty) {
+                    // A bare return constrains a fresh result exactly as
+                    // `return ()` does. A known wrapper such as Result<T, E>
+                    // still needs a value, even while its payload is unknown.
+                    (None, Ty::Infer(_)) => self.ret_ty = Ty::Void,
+                    (None, ty) if ty.contains_infer() => {
+                        self.bag.emit(
+                            Diagnostic::error("missing return value in closure")
+                                .with_code("E0332")
+                                .with_primary_label(
+                                    stmt.span,
+                                    "a bare return requires a `Void` result",
+                                ),
+                        );
+                    }
                     (None, ty) if *ty != Ty::Void && !ty.is_error() && !ty.is_never() => {
                         self.bag.emit(
                             Diagnostic::error(format!(
@@ -2480,7 +2494,9 @@ impl<'a> FnChecker<'a> {
                 span,
             },
             ExprKind::NilLit => {
-                let ty = match expected {
+                // A fresh closure result alone gives no context for a
+                // literal. The diagnostic should ask for an annotation.
+                let ty = match expected.filter(|ty| self.has_hint(ty)) {
                     Some(t @ Ty::Optional(_)) => t.clone(),
                     Some(Ty::Error) => Ty::Error,
                     Some(other) => {
@@ -2664,7 +2680,7 @@ impl<'a> FnChecker<'a> {
             }
             ExprKind::ImplicitMember(member) => {
                 // Contextual unit enum case (e.g. `.none`, `.absent`, `.nfc`, `.granted`)!
-                let Some(exp) = expected else {
+                let Some(exp) = expected.filter(|ty| self.has_hint(ty)) else {
                     self.bag.emit(
                         Diagnostic::error(format!(
                             "cannot infer enum type for `.{}` without contextual type",
@@ -4582,7 +4598,7 @@ impl<'a> FnChecker<'a> {
         expected: Option<&Ty>,
         span: Span,
     ) -> HirExpr {
-        let Some(exp) = expected else {
+        let Some(exp) = expected.filter(|ty| self.has_hint(ty)) else {
             self.bag.emit(
                 Diagnostic::error(format!(
                     "cannot infer enum type for `.{}(...)` without a contextual type",

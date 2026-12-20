@@ -39,6 +39,103 @@ func choose(_ flag: Bool) -> Int {
 }
 
 #[test]
+fn a_bare_return_infers_void_inside_a_generic_callback() {
+    accepts(
+        r#"
+func relay<T>(_ body: () -> T) -> T { body() }
+func work(_ count: Int?) {
+    withScope { scope in
+        for n in 0..<3 {
+            if n == 1 {
+                guard let count else { return }
+                precondition(count == 2)
+            }
+        }
+        print(1)
+    }
+    let done = relay { return }
+    let unit: Void = done
+    let answer = relay {
+        relay { return () }
+        return 42
+    }
+    precondition(answer == 42)
+}
+"#,
+    );
+}
+
+#[test]
+fn unannotated_closures_distinguish_returning_from_diverging() {
+    accepts(
+        r#"
+func choose(_ flag: Bool) {
+    let finish = { return }
+    let noop: () -> Void = finish
+    let value = { if flag { return 42 }; 7 }
+    let answer: () -> Int = value
+    let loop = { while true {} }
+    let spin: () -> Never = loop
+}
+"#,
+    );
+}
+
+#[test]
+fn a_bare_return_must_agree_with_every_other_result() {
+    for (context, body, code, span) in [
+        ("T", "if flag { return }; return 42", "E0332", "42"),
+        ("T", "if flag { return }; 42", "E0371", "42"),
+        ("T", "if flag { return 42 }; return", "E0332", "return"),
+        ("T?", "if flag { return }; .some(1)", "E0332", "return"),
+        (
+            "Result<T, String>",
+            "if flag { return }; .ok(1)",
+            "E0332",
+            "return",
+        ),
+    ] {
+        let source = format!(
+            "func relay<T>(_ body: () -> {context}) -> {context} {{ body() }}\n\
+             func work(_ flag: Bool) {{ let value = relay {{ {body} }} }}"
+        );
+        let output = check_source("returns.finch", &source);
+        let diagnostics = output.diagnostics.diagnostics();
+        assert_eq!(
+            output.diagnostics.error_count(),
+            1,
+            "{source}\n{diagnostics:?}"
+        );
+        let diag = &diagnostics[0];
+        assert!(diag.code.is_some_and(|c| c.as_str() == code), "{diag:?}");
+        assert_eq!(
+            diag.primary_span().and_then(|s| source.get(s.range())),
+            Some(span)
+        );
+        let rendered = finch_diagnostics::render_plain(&output.source_map, diag);
+        assert!(!rendered.contains("?T"), "{rendered}");
+    }
+}
+
+#[test]
+fn an_unknown_return_type_is_not_a_literal_hint() {
+    for literal in ["nil", ".none", ".some(42)"] {
+        for form in ["return ", ""] {
+            let source = format!("func work() {{ let f = {{ {form}{literal} }} }}");
+            let output = check_source("returns.finch", source);
+            let [diagnostic] = output.diagnostics.diagnostics() else {
+                panic!("{:?}", output.diagnostics.diagnostics());
+            };
+            let text = finch_diagnostics::render_plain(&output.source_map, diagnostic);
+            assert!(
+                text.contains("cannot infer") && !text.contains("?T"),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
 fn partial_return_with_explicit_or_contextual_result() {
     rejects_at(
         r#"
