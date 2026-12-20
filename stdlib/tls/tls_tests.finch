@@ -70,6 +70,7 @@ func tlsClientConfigWireEncodingAlpnCaMtlsAndInsecure() {
         .withAlpn(["h2", "http/1.1"])
         .withRootCaPem("CA")
         .withClientIdentity(certPem: "CERT", keyPem: "KEY")
+    #expect(cfg.rootCaPem == "CA" && cfg.clientCertPem == "CERT" && cfg.clientKeyPem == "KEY")
     let wire = cfg.encodeWire()
     // flags=2 (danger only, no webpki)
     #expect(wire[0] == UInt8(2))
@@ -83,6 +84,7 @@ func tlsClientConfigWireEncodingAlpnCaMtlsAndInsecure() {
 @Test
 func tlsServerConfigAlpnWireEncoding() {
     let cfg = TlsServerConfig.fromPem(certPem: "C", keyPem: "K").withAlpn(["h2"])
+    #expect(cfg.certPem == "C" && cfg.keyPem == "K")
     let wire = cfg.encodeAlpnWire()
     #expect(wire == [UInt8(0), UInt8(1), UInt8(0), UInt8(2), UInt8(104), UInt8(50)])
 }

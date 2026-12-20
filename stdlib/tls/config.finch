@@ -28,11 +28,10 @@ pub struct TlsClientConfig: Equatable, Debug {
 impl TlsClientConfig {
     /// Returns the default client configuration trusting Mozilla `webpki-roots`.
     pub static func defaultWebpki() -> TlsClientConfig {
-        let emptyAlpn: [String] = []
-        return TlsClientConfig(
+        TlsClientConfig(
             useWebpkiRoots: true,
             dangerAcceptInvalidCerts: false,
-            alpnProtocols: emptyAlpn,
+            alpnProtocols: [],
             rootCaPem: "",
             clientCertPem: "",
             clientKeyPem: ""
@@ -41,62 +40,27 @@ impl TlsClientConfig {
 
     /// Returns a copy that trusts the PEM-encoded root CA certificate(s) in `pem`.
     pub func withRootCaPem(_ pem: String) -> TlsClientConfig {
-        TlsClientConfig(
-            useWebpkiRoots: self.useWebpkiRoots,
-            dangerAcceptInvalidCerts: self.dangerAcceptInvalidCerts,
-            alpnProtocols: self.alpnProtocols,
-            rootCaPem: pem,
-            clientCertPem: self.clientCertPem,
-            clientKeyPem: self.clientKeyPem
-        )
+        self.copy(rootCaPem: pem)
     }
 
     /// Returns a copy that disables Mozilla `webpki-roots` (trusting only `rootCaPem`).
     pub func withoutWebpkiRoots() -> TlsClientConfig {
-        TlsClientConfig(
-            useWebpkiRoots: false,
-            dangerAcceptInvalidCerts: self.dangerAcceptInvalidCerts,
-            alpnProtocols: self.alpnProtocols,
-            rootCaPem: self.rootCaPem,
-            clientCertPem: self.clientCertPem,
-            clientKeyPem: self.clientKeyPem
-        )
+        self.copy(useWebpkiRoots: false)
     }
 
     /// Returns a copy offering `protocols` for ALPN negotiation.
     pub func withAlpn(_ protocols: [String]) -> TlsClientConfig {
-        TlsClientConfig(
-            useWebpkiRoots: self.useWebpkiRoots,
-            dangerAcceptInvalidCerts: self.dangerAcceptInvalidCerts,
-            alpnProtocols: protocols,
-            rootCaPem: self.rootCaPem,
-            clientCertPem: self.clientCertPem,
-            clientKeyPem: self.clientKeyPem
-        )
+        self.copy(alpnProtocols: protocols)
     }
 
     /// Returns a copy configured with a client certificate and private key for mutual TLS.
     pub func withClientIdentity(certPem: String, keyPem: String) -> TlsClientConfig {
-        TlsClientConfig(
-            useWebpkiRoots: self.useWebpkiRoots,
-            dangerAcceptInvalidCerts: self.dangerAcceptInvalidCerts,
-            alpnProtocols: self.alpnProtocols,
-            rootCaPem: self.rootCaPem,
-            clientCertPem: certPem,
-            clientKeyPem: keyPem
-        )
+        self.copy(clientCertPem: certPem, clientKeyPem: keyPem)
     }
 
     /// Returns a copy that skips server certificate verification. Use only for local testing.
     pub func insecureSkipVerify() -> TlsClientConfig {
-        TlsClientConfig(
-            useWebpkiRoots: self.useWebpkiRoots,
-            dangerAcceptInvalidCerts: true,
-            alpnProtocols: self.alpnProtocols,
-            rootCaPem: self.rootCaPem,
-            clientCertPem: self.clientCertPem,
-            clientKeyPem: self.clientKeyPem
-        )
+        self.copy(dangerAcceptInvalidCerts: true)
     }
 
     /// Encodes this configuration into the binary wire format expected by `rt_tls_client_new`.
@@ -130,8 +94,7 @@ pub struct TlsServerConfig: Equatable, Debug {
 impl TlsServerConfig {
     /// Builds a server configuration from PEM-encoded certificate and private key strings.
     pub static func fromPem(certPem: String, keyPem: String) -> TlsServerConfig {
-        let emptyAlpn: [String] = []
-        return TlsServerConfig(certPem: certPem, keyPem: keyPem, alpnProtocols: emptyAlpn)
+        TlsServerConfig(certPem: certPem, keyPem: keyPem, alpnProtocols: [])
     }
 
     /// Builds a server configuration from a generated `SelfSignedIdentity`.
@@ -141,7 +104,7 @@ impl TlsServerConfig {
 
     /// Returns a copy supporting `protocols` for ALPN negotiation.
     pub func withAlpn(_ protocols: [String]) -> TlsServerConfig {
-        TlsServerConfig(certPem: self.certPem, keyPem: self.keyPem, alpnProtocols: protocols)
+        self.copy(alpnProtocols: protocols)
     }
 
     /// Encodes the ALPN list into the binary wire format expected by `rt_tls_server_new`.
