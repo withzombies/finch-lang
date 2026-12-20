@@ -374,6 +374,9 @@ pub struct ModuleScope {
     /// Retained even when no dependency is loaded, so a production use can
     /// point back to the declaration that restricted the name.
     pub test_import_spans: BTreeMap<String, Span>,
+    /// One resolved use per importing file, independent of the file that
+    /// declared the import. A module can share a binding across its files.
+    import_uses: BTreeMap<ModuleId, BTreeMap<finch_diagnostics::FileId, Span>>,
     /// Type/trait/alias definitions in this module by simple name.
     pub types: HashMap<String, DefId>,
     /// Module-level `let` bindings by name.
@@ -437,7 +440,51 @@ pub struct SemaContext {
     pub metrics: SemaMetrics,
 }
 
+impl ModuleScope {
+    pub(crate) fn import_references(&self) -> BTreeMap<String, Vec<Span>> {
+        self.imported_names
+            .iter()
+            .chain(&self.test_imported_names)
+            .map(|(name, target)| {
+                let uses = self
+                    .import_uses
+                    .get(target)
+                    .map(|files| files.values().copied().collect())
+                    .unwrap_or_default();
+                (name.clone(), uses)
+            })
+            .collect()
+    }
+}
+
 impl SemaContext {
+    /// Credit an import only after name resolution has selected its module.
+    /// Keep the earliest location, even when body checking runs out of order.
+    pub(crate) fn note_import(&mut self, from: ModuleId, target: ModuleId, span: Span) {
+        if target == ModuleId::PRELUDE || span.is_dummy() {
+            return;
+        }
+        if let Some(scope) = self.modules.get_mut(&from)
+            && scope.imports.contains(&target)
+        {
+            let first = scope
+                .import_uses
+                .entry(target)
+                .or_default()
+                .entry(span.file)
+                .or_insert(span);
+            if span.start < first.start {
+                *first = span;
+            }
+        }
+    }
+
+    pub(crate) fn note_imported_type(&mut self, from: ModuleId, def: DefId, span: Span) {
+        if let Some(target) = self.def_module(def) {
+            self.note_import(from, target, span);
+        }
+    }
+
     /// Creates a new [`SemaContext`] seeded with the Finch prelude and standard library.
     pub fn new(loaded: &LoadedPackage) -> Self {
         let mut ctx = Self {
@@ -1394,7 +1441,10 @@ pub fn resolve_type_path_def(
             return Some(id);
         }
         match ctx.lookup_imported_std_type(mid, name) {
-            Ok(Some(id)) => return Some(id),
+            Ok(Some(id)) => {
+                ctx.note_imported_type(mid, id, path.span);
+                return Some(id);
+            }
             Err(matches) => {
                 let quals: Vec<String> = matches
                     .iter()
@@ -1473,6 +1523,7 @@ pub fn resolve_type_path_def(
         return None;
     };
 
+    ctx.note_import(mid, target_mid, path.span);
     let Some(&def_id) = ctx
         .modules
         .get(&target_mid)
@@ -1777,6 +1828,7 @@ fn resolve_type_path(
             }
             match ctx.lookup_imported_std_type(mid, n) {
                 Ok(Some(id)) => {
+                    ctx.note_imported_type(mid, id, span);
                     resolved_def = Some((id, 1));
                     break;
                 }
@@ -1824,6 +1876,7 @@ fn resolve_type_path(
                     );
                     return Ty::Error;
                 }
+                ctx.note_import(mid, tmid, span);
                 resolved_def = Some((id, split));
                 break;
             }

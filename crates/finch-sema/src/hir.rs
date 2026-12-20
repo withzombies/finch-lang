@@ -377,6 +377,9 @@ pub struct HirModule {
     pub imports: Vec<ModuleId>,
     /// Extra dependencies used only while checking inline tests.
     pub test_imports: Vec<ModuleId>,
+    /// Each loaded import name maps to its first resolved use per source file.
+    /// An empty list distinguishes an unused import from an unchecked test graph.
+    pub import_uses: BTreeMap<String, Vec<Span>>,
     pub structs: Vec<HirStruct>,
     pub classes: Vec<HirClass>,
     pub enums: Vec<HirEnum>,

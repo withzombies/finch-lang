@@ -102,6 +102,11 @@ func aggregatesPublicSamples() {
 
 Use `@Test import` when only the inline tests need a module. All `@Test`
 functions in the same directory can use that import, even in another file.
+Keep it in a file that uses it. If only `decimal_tests.finch` calls
+`json.decode`, put `@Test import json` there. An ordinary helper outside
+an `@Test` function still needs a regular import, even in a file named
+`*_tests.finch`.
+
 For example, the following test encodes a duration as JSON and checks that
 decoding it gives back the same duration.
 
@@ -317,6 +322,19 @@ finchc lint --deny-warnings src/main.finch
 | `L0012` | `single-line-if-else-statement` | Statement-level `if`/`else` written on a single line; format across multiple lines or bind a value with `let x = if ...`. |
 | `L0013` | `redundant-test-import` | Remove `@Test import` when the same module already has an ordinary import of that dependency. |
 | `L0014` | `file-too-long` | A source file exceeds 500 lines, including comments, blank lines and tests. |
+| `L0015` | `unused-import` | Remove an unused `import` or `@Test import`. Move it when a sibling file still relies on it. |
+
+### Checking imports
+
+`finch lint` follows the compiler's name resolution. A call to the
+unqualified `parseInt("42")` counts as a use of `import strings`. A
+comment that mentions `strings`, a string literal and a local variable
+named `strings` do not count. If another file needs the import, the warning
+points at a use in that file. One declaration still covers the module.
+
+**Reject with `--deny-warnings`** a file containing just `@Test import json`
+in a module whose tests never use JSON. Remove the import or add a test
+that exercises the dependency.
 
 ### Keeping a file easy to read
 

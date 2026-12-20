@@ -30,7 +30,10 @@ fn one_warning_at_the_first_excess_line_in_each_requested_file() {
     );
     input.modules[0].files.extend([
         ("second.finch".into(), comments(810).replace('\n', "\r\n")),
-        ("third.finch".into(), "import http\n".into()),
+        (
+            "third.finch".into(),
+            "import http\nfunc status(_ r: http.Response) -> Bool { r.isSuccess() }\n".into(),
+        ),
     ]);
     let report = lint_package(&input, &LintConfig::new());
     let rendered = report.render(ColorMode::Plain);

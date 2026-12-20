@@ -61,13 +61,14 @@ Even in these few lines, several Finch idioms stand out:
 
 ## How to use this book
 
-This book is organized into six parts that build from your first project to real networked services, followed by the complete standard library reference:
+Start with a small program and follow it through the language, libraries and tools. The last part walks through projects that use them together.
 
 - **Part I: Getting Started** walks through installing the toolchain, creating a project with `finch new`, running your first program, and mapping mental models if you are [Coming from Swift, Go, Ruby, or Python](coming-from.md).
 - **Part II: Language Fundamentals** covers variables, types, control flow, functions, argument labels, closures, structs, classes, enums, optionals, pattern matching, and `Result` error handling.
 - **Part III: Structuring Programs** explores UTF-8 strings, copy-on-write collections, traits, generics, existentials, modules, packages, and multi-crate workspaces.
 - **Part IV: Concurrency, State & Cleanup** teaches green threads, `par let`, `withScope`, task isolation, `move` arguments, `scoped` cleanup, actors and scoped services, value-owning `Mutex`es, `sync.withLocks`, and streams.
-- **Part V: I/O, Serialization & Tooling** puts everything together with files, non-blocking TCP networking, strict JSON codecs, Rust crate imports, testing, `finch fmt`, 13-rule `finch lint`, editor setup, and the end-to-end [Concurrent Website Archiver](projects/website-archiver.md) walkthrough.
+- **Part V: I/O, Serialization & Tooling** puts everything together with files, non-blocking TCP networking, strict JSON codecs, Rust crate imports, testing, `finch fmt`, `finch lint` and editor setup.
 - **Part VI: [Standard Library Reference](stdlib/intro.md)** documents every prelude function, core type, trait, and the standard library modules (`tasks`, `sync`, `streams`, `io`, `http`, `tls`, `sql`, `uri`, `cli`, `fmt`, `term`, `time`, `math`, `strings`, `collections`, `json`, `codec`, and more) with full signatures, `Send` / `onExit` contracts, and examples.
+- **Part VII, Project Walkthroughs** follows a [Concurrent Website Archiver](projects/website-archiver.md) from its first request through the final manifest.
 
 Ready to write your first Finch program? Continue to [Installing & Your First Finch Project](getting-started.md), compare idioms in [Coming from Swift, Go, Ruby, or Python](coming-from.md), or jump straight to the [Standard Library Overview](stdlib/intro.md) if you are looking up an API.

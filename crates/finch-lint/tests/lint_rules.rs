@@ -36,11 +36,15 @@ fn catalog_has_one_entry_per_registered_rule() {
 #[test]
 fn l0013_test_imports_are_redundant_only_in_the_same_module() {
     use finch_sema::{ModuleInput, PackageInput};
-    let mut input = PackageInput::single_file("imports.finch", "@Test import json");
+    let mut input = PackageInput::single_file(
+        "imports.finch",
+        "@Test import json\n@Test func testQuote() { let _ = json.quote(\"x\") }",
+    );
+    let ordinary = "import json\nfunc useJson() { let _ = json.quote(\"x\") }";
     input.modules.push(ModuleInput {
         name: "other".to_owned(),
         package_name: None,
-        files: vec![("other.finch".to_owned(), "import json".to_owned())],
+        files: vec![("other.finch".to_owned(), ordinary.to_owned())],
     });
     let report = finch_lint::lint_package(&input, &LintConfig::new());
     assert!(
@@ -50,7 +54,7 @@ fn l0013_test_imports_are_redundant_only_in_the_same_module() {
     );
     input.modules[0]
         .files
-        .push(("lib.finch".to_owned(), "import json".to_owned()));
+        .push(("lib.finch".to_owned(), ordinary.to_owned()));
     let report = finch_lint::lint_package(&input, &LintConfig::new());
     assert_eq!(report.diagnostics.warning_count(), 1);
     let rendered = report.render(ColorMode::Plain);
@@ -62,10 +66,15 @@ fn l0013_test_imports_are_redundant_only_in_the_same_module() {
     ] {
         assert!(rendered.contains(needle), "{rendered}");
     }
-    assert_eq!(warning_codes("import json\n@Test import json"), ["L0013"]);
+    assert_eq!(
+        warning_codes(&format!("{ordinary}\n@Test import json")),
+        ["L0013"]
+    );
     assert!(
-        warning_codes("import json\n@Test import json // finch-lint: allow(redundant-test-import)")
-            .is_empty()
+        warning_codes(&format!(
+            "{ordinary}\n@Test import json // finch-lint: allow(redundant-test-import)"
+        ))
+        .is_empty()
     );
 }
 
@@ -955,4 +964,70 @@ func f(_ ok: Bool) {
 }
 "#;
     assert_eq!(warning_codes(suppressed_code), Vec::<String>::new());
+}
+
+#[test]
+fn unused_imports_are_resolved_instead_of_matched_as_text() {
+    for source in [
+        "import json",
+        "@Test import json",
+        "import json\n// json.quote\nfunc f() { print(\"json.decode\") }",
+        "import json\nfunc f(_ json: Int) { print(json) }",
+        "import math\nfunc gcd(_ a: Int, _ b: Int) -> Int { a }\nfunc f() { print(gcd(2, 4)) }",
+    ] {
+        assert_eq!(warning_codes(source), ["L0015"], "{source}");
+    }
+    for source in [
+        "import json // finch-lint: allow(unused-import)",
+        "import json\nfunc f() { print(json.quote(\"x\")) }",
+        "@Test import json\n@Test func f() { #expect(json.decodeInt(\"9\").isOk) }",
+        "import strings\nfunc f() { print(parseInt(\"0\").isOk) }",
+        "import strings\nfunc f(_ e: ParseIntError) { let _ = e }",
+        "import strings\ntypealias E = strings.ParseIntError",
+        "import strings\nfunc f() { let _ = strings.chr }",
+        "import math\nfunc f() { let _ = gcd }",
+        "import time\nfunc f() { let _ = Duration.milliseconds(10) }",
+        "import ranges\nfunc f() { let _ = [1, 2].view() }",
+        "import ranges\nfunc f(_ items: Stream<Int?>) { let _ = items.compactMap { x in x } }",
+    ] {
+        assert!(warning_codes(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn sibling_import_points_to_the_file_that_needs_it() {
+    use finch_sema::PackageInput;
+    for prefix in ["", "@Test "] {
+        let declaration = format!("{prefix}import json");
+        let mut input = PackageInput::single_file("bignum.finch", declaration.clone());
+        let body = "@Test func decimal() { #expect(json.decodeInt(\"42\").isOk) }";
+        input.modules[0]
+            .files
+            .push(("decimal_tests.finch".into(), body.into()));
+        let report = finch_lint::lint_package(&input, &LintConfig::new());
+        let rendered = report.render(ColorMode::Plain);
+        assert!(!report.has_errors(), "{rendered}");
+        assert_eq!(report.warning_count, 1, "{rendered}");
+        assert!(rendered.contains("L0015"), "{rendered}");
+        assert!(
+            rendered.contains(&format!("move `{declaration}` to `decimal_tests.finch`")),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("remove"), "{rendered}");
+
+        input.modules[0].files[1].1 = format!("{declaration}\n{body}");
+        let duplicate = finch_lint::lint_package(&input, &LintConfig::new());
+        let rendered = duplicate.render(ColorMode::Plain);
+        assert_eq!(duplicate.warning_count, 1, "{rendered}");
+        assert!(rendered.contains("remove"), "{rendered}");
+        assert!(!rendered.contains("help: move"), "{rendered}");
+
+        input.modules[0].files[0].1.clear();
+        let fixed = finch_lint::lint_package(&input, &LintConfig::new());
+        assert!(
+            fixed.diagnostics.is_empty(),
+            "{}",
+            fixed.render(ColorMode::Plain)
+        );
+    }
 }

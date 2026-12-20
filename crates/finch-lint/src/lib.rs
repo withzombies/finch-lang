@@ -23,7 +23,7 @@ use finch_syntax::{ast, parse_with_target};
 use crate::rules::LintContext;
 use crate::suppression::SuppressionMap;
 
-/// Stable diagnostic code identifying a single `finch-lint` rule (`L0001..=L0014`).
+/// Stable diagnostic code identifying a single `finch-lint` rule (`L0001..=L0015`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LintCode {
     /// `never-mutated-var`: `var` local binding never reassigned or mutated.
@@ -54,11 +54,13 @@ pub enum LintCode {
     L0013,
     /// `file-too-long`: a source file exceeds the recommended reading length.
     L0014,
+    /// `unused-import`: this file has no resolved use of the import.
+    L0015,
 }
 
 impl LintCode {
     /// Ordered list of every lint code registered in `finch-lint`.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::L0001,
         Self::L0002,
         Self::L0003,
@@ -73,6 +75,7 @@ impl LintCode {
         Self::L0012,
         Self::L0013,
         Self::L0014,
+        Self::L0015,
     ];
 
     /// Stable code string (e.g. `"L0001"`).
@@ -92,6 +95,7 @@ impl LintCode {
             Self::L0012 => "L0012",
             Self::L0013 => "L0013",
             Self::L0014 => "L0014",
+            Self::L0015 => "L0015",
         }
     }
 
@@ -112,6 +116,7 @@ impl LintCode {
             Self::L0012 => "single-line-if-else-statement",
             Self::L0013 => "redundant-test-import",
             Self::L0014 => "file-too-long",
+            Self::L0015 => "unused-import",
         }
     }
 
@@ -152,6 +157,7 @@ impl LintCode {
             }
             Self::L0013 => "`@Test import` duplicates an ordinary import in the same module",
             Self::L0014 => "source file exceeds 500 lines including comments and blank lines",
+            Self::L0015 => "ordinary or test-only import has no use in its declaring file",
         }
     }
 
@@ -223,6 +229,7 @@ impl LintRule {
             LintCode::L0012.rule(),
             LintCode::L0013.rule(),
             LintCode::L0014.rule(),
+            LintCode::L0015.rule(),
         ]
     }
 }

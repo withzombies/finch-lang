@@ -1128,3 +1128,35 @@ fn native_debugger_steps_between_finch_sources_and_inspects_live_locals() {
         assert!(log.contains(message), "missing {message}: {log}");
     }
 }
+#[test]
+fn lint_tests_identifies_misplaced_import_and_respects_allow() {
+    let root = TempDir::new().expect("lint project");
+    let project = root.path();
+    fs::create_dir(project.join("src")).expect("mkdir");
+    fs::write(
+        project.join("finch.toml"),
+        "[package]\nname = \"prices\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("manifest");
+    fs::write(project.join("src/lib.finch"), "@Test import json\n").expect("import");
+    fs::write(
+        project.join("src/prices_tests.finch"),
+        "@Test func price() { #expect(json.decodeInt(\"5\").isOk) }\n",
+    )
+    .expect("test");
+    let out = run_finch(project, &["lint", "--deny-warnings"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    for expected in [
+        "L0015",
+        "lib.finch",
+        "move `@Test import json` to `prices_tests.finch`",
+    ] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    let allowed = run_finch(
+        project,
+        &["lint", "--deny-warnings", "--allow", "unused-import"],
+    );
+    assert_ok(&allowed, "allow unused-import");
+}

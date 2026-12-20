@@ -96,7 +96,9 @@ test_fixtures = { path = "../test_fixtures" }
 Packages listed under `[dev-dependencies]` are linked **only** during `finch test`, keeping production binaries lean.
 
 An inline test can use `@Test import test_fixtures` anywhere in the
-package's module. An integration suite in `tests/` has its own imports.
+package's module. Put the declaration beside one of its uses so
+[`finch lint`](testing-formatting-and-editors.md#checking-imports)
+can identify both unused and misplaced imports. An integration suite in `tests/` has its own imports.
 `finch check`, `finch build` and `finch run` skip development dependencies.
 Testing a package never loads its dependencies’ private test suites.
 

@@ -355,6 +355,7 @@ pub fn check_all_bodies(
                 name: scope.name,
                 imports: scope.imports,
                 test_imports: scope.test_imports,
+                import_uses: ctx.modules[&mid].import_references(),
                 structs,
                 classes,
                 enums,
@@ -3278,7 +3279,7 @@ impl<'a> FnChecker<'a> {
         };
         let (requested, visible) = match &base.kind {
             ExprKind::Ident(name) if self.lookup_local(&name.name).is_none() => {
-                (self.lookup_type_def_unqualified(&name.name)?, true)
+                (self.lookup_type_def_unqualified(name)?, true)
             }
             ExprKind::FieldAccess { receiver, field } => {
                 let ExprKind::Ident(name) = &receiver.kind else {
@@ -3287,12 +3288,7 @@ impl<'a> FnChecker<'a> {
                 if self.lookup_local(&name.name).is_some() {
                     return None;
                 }
-                let module = *self
-                    .ctx
-                    .modules
-                    .get(&self.module_id)?
-                    .imported_names
-                    .get(&name.name)?;
+                let module = self.imported_module(name)?;
                 let id = *self.ctx.modules.get(&module)?.types.get(&field.name)?;
                 (
                     id,
@@ -3391,11 +3387,7 @@ impl<'a> FnChecker<'a> {
         // Check if receiver is a module qualifier (`scores.value`, `math.abs`) or enum qualifier (`Lookup.absent`)!
         if let ExprKind::Ident(ident) = &receiver.kind
             && self.lookup_local(&ident.name).is_none()
-            && let Some(tmid) = self
-                .ctx
-                .modules
-                .get(&self.module_id)
-                .and_then(|m| m.imported_names.get(&ident.name).copied())
+            && let Some(tmid) = self.imported_module(ident)
         {
             // Module-qualified module `let`
             if let Some(&ml_id) = self
@@ -3711,6 +3703,9 @@ impl<'a> FnChecker<'a> {
         span: Span,
     ) -> HirExpr {
         let sig = self.ctx.funcs[&def_id].clone();
+        if receiver.is_none() && sig.module_id != self.module_id {
+            self.ctx.note_import(self.module_id, sig.module_id, span);
+        }
         let mut subst = HashMap::new();
         let self_ty = receiver.as_ref().map(|(_, ty, _)| ty);
         if let Some((_, ty, name_span)) = &receiver {
@@ -3944,11 +3939,7 @@ impl<'a> FnChecker<'a> {
             // C1. Module-qualified call: `scores.readScore(for: 7)`, `geometry.Point(x: 3, y: 4)`, `json.encode(p)`!
             if let ExprKind::Ident(mod_ident) = &receiver.kind
                 && self.lookup_local(&mod_ident.name).is_none()
-                && let Some(target_mid) = self
-                    .ctx
-                    .modules
-                    .get(&self.module_id)
-                    .and_then(|m| m.imported_names.get(&mod_ident.name).copied())
+                && let Some(target_mid) = self.imported_module(mod_ident)
             {
                 // Check if `mod.Type(...)` constructor call!
                 if let Some(&tdef) = self
@@ -4013,11 +4004,7 @@ impl<'a> FnChecker<'a> {
             } = &receiver.kind
                 && let ExprKind::Ident(mod_ident) = &mod_rec.kind
                 && self.lookup_local(&mod_ident.name).is_none()
-                && let Some(target_mid) = self
-                    .ctx
-                    .modules
-                    .get(&self.module_id)
-                    .and_then(|m| m.imported_names.get(&mod_ident.name).copied())
+                && let Some(target_mid) = self.imported_module(mod_ident)
                 && let Some(&tdef) = self
                     .ctx
                     .modules
@@ -4054,11 +4041,7 @@ impl<'a> FnChecker<'a> {
                 } = &target.kind
                 && let ExprKind::Ident(mod_ident) = &mod_rec.kind
                 && self.lookup_local(&mod_ident.name).is_none()
-                && let Some(target_mid) = self
-                    .ctx
-                    .modules
-                    .get(&self.module_id)
-                    .and_then(|m| m.imported_names.get(&mod_ident.name).copied())
+                && let Some(target_mid) = self.imported_module(mod_ident)
                 && let Some(&tdef) = self
                     .ctx
                     .modules
@@ -4182,7 +4165,7 @@ impl<'a> FnChecker<'a> {
             // C4. Static method or enum constructor on nominal type `Port.parse(443)`, `Job.pending(buf)`, `File.open(p)`!
             if let ExprKind::Ident(ty_ident) = &receiver.kind
                 && self.lookup_local(&ty_ident.name).is_none()
-                && let Some(tdef) = self.lookup_type_def_unqualified(&ty_ident.name)
+                && let Some(tdef) = self.lookup_type_def_unqualified(ty_ident)
             {
                 return self.check_static_or_enum_call(
                     tdef,
@@ -4199,7 +4182,7 @@ impl<'a> FnChecker<'a> {
             if let ExprKind::TypeApply { target, type_args } = &receiver.kind
                 && let ExprKind::Ident(ty_ident) = &target.kind
                 && self.lookup_local(&ty_ident.name).is_none()
-                && let Some(tdef) = self.lookup_type_def_unqualified(&ty_ident.name)
+                && let Some(tdef) = self.lookup_type_def_unqualified(ty_ident)
             {
                 let recv_targs: Vec<Ty> = type_args
                     .iter()
@@ -4331,7 +4314,7 @@ impl<'a> FnChecker<'a> {
                 );
                 return HirExpr::error(span);
             }
-            if let Some(tdef) = self.lookup_type_def_unqualified(&ident.name) {
+            if let Some(tdef) = self.lookup_type_def_unqualified(ident) {
                 return self.check_type_construction(
                     tdef,
                     &explicit_type_args,
@@ -4391,11 +4374,7 @@ impl<'a> FnChecker<'a> {
             } = &target.kind
                 && let ExprKind::Ident(mod_ident) = &mod_rec.kind
                 && self.lookup_local(&mod_ident.name).is_none()
-                && let Some(target_mid) = self
-                    .ctx
-                    .modules
-                    .get(&self.module_id)
-                    .and_then(|m| m.imported_names.get(&mod_ident.name).copied())
+                && let Some(target_mid) = self.imported_module(mod_ident)
                 && let Some(&tdef) = self
                     .ctx
                     .modules
@@ -4443,7 +4422,7 @@ impl<'a> FnChecker<'a> {
                         span,
                     };
                 }
-                if let Some(tdef) = self.lookup_type_def_unqualified(&ident.name) {
+                if let Some(tdef) = self.lookup_type_def_unqualified(ident) {
                     return self.check_type_construction(
                         tdef,
                         &targs,
@@ -4461,7 +4440,20 @@ impl<'a> FnChecker<'a> {
         self.check_indirect_call(fn_expr, explicit_type_args.len(), args, &arg_labels, span)
     }
 
-    fn lookup_type_def_unqualified(&mut self, name: &str) -> Option<DefId> {
+    /// Callers have already ruled out a shadowing local binding.
+    fn imported_module(&mut self, ident: &ast::Ident) -> Option<ModuleId> {
+        let target = *self
+            .ctx
+            .modules
+            .get(&self.module_id)?
+            .imported_names
+            .get(&ident.name)?;
+        self.ctx.note_import(self.module_id, target, ident.span);
+        Some(target)
+    }
+
+    fn lookup_type_def_unqualified(&mut self, ident: &ast::Ident) -> Option<DefId> {
+        let name = ident.name.as_str();
         if let Some(&id) = self
             .ctx
             .modules
@@ -4482,6 +4474,7 @@ impl<'a> FnChecker<'a> {
             return Some(id);
         }
         if let Ok(Some(id)) = self.ctx.lookup_imported_std_type(self.module_id, name) {
+            self.ctx.note_imported_type(self.module_id, id, ident.span);
             return Some(id);
         }
         None
@@ -5918,6 +5911,10 @@ impl<'a> FnChecker<'a> {
             };
             if candidates.iter().any(visible) {
                 candidates.retain(visible);
+                if let [selected] = candidates.as_slice() {
+                    self.ctx
+                        .note_imported_type(self.module_id, selected.trait_def, span);
+                }
             }
         }
         if candidates.len() <= 1 {
@@ -6352,6 +6349,10 @@ impl<'a> FnChecker<'a> {
         ) && let Some(mut sig) = self.ctx.funcs.get(&def_id).cloned()
             && !sig.params.is_empty()
         {
+            // `ranges` enables extension syntax even for stream adapters
+            // whose underlying free function lives in `iter`.
+            self.ctx
+                .note_import(self.module_id, ModuleId::STD_RANGES, method.span);
             // The checked receiver is the free function's first argument. Keep
             // it once, in source evaluation order, even if it creates a cursor.
             let source = sig.params.remove(0);
@@ -6810,6 +6811,9 @@ impl<'a> FnChecker<'a> {
         span: Span,
     ) -> HirExpr {
         let sig = self.ctx.funcs[&fdef].clone();
+        if hrec.is_none() && sig.module_id != self.module_id {
+            self.ctx.note_import(self.module_id, sig.module_id, span);
+        }
         let mut subst: HashMap<TypeParamId, Ty> = HashMap::new();
         let rec_ty = hrec
             .as_ref()
