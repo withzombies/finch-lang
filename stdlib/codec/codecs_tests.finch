@@ -303,6 +303,22 @@ func codecsJsonNestedRecordsNumbersBooleansAndDecodeInt() {
 }
 
 @Test
+func jsonDecodesPairsAndRejectsUnpairedSurrogates() {
+    let paired: Result<String, JsonError> = json.decode(#""\ud800\udc00\ud83d\udc26\udbff\udfff""#)
+    #expect(paired == .ok("\u{10000}🐦\u{10FFFF}"))
+    // JSON escapes represent UTF-16 code units. An isolated surrogate
+    // cannot be represented in a Finch string.
+    let invalid = [
+        #""\ud800""#, #""\udfff""#, #""\ud800x""#, #""\ud800\u0041""#,
+        #""\ud800\ud800""#, #""\udc00\ud800""#, #""\ud800\udc0""#
+    ]
+    for wire in invalid {
+        let rejected: Result<String, JsonError> = json.decode(wire)
+        #expect(rejected.isErr)
+    }
+}
+
+@Test
 func codecsJsonUtf8AndEscapedStringRoundTrip() {
     let sample = CodecPayload(
         title: "caf\u{E9} \"quoted\"\nline2\t\\slash 👩🏽‍💻",

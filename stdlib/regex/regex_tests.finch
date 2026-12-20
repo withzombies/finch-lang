@@ -306,6 +306,19 @@ func emptyPatternAndZeroLengthMatches() {
 }
 
 @Test
+func emptyMatchesAdvanceByScalarAndReportByteOffsets() {
+    let re = mustCompile("")
+    let text = "é🐦e\u{301}"
+    // The last grapheme contains two scalars. Neither may be split inside
+    // a UTF-8 sequence, but the boundary between them is a valid match.
+    let offsets = re.findAll(text).map { found in found.start }
+    #expect(offsets == [0, 2, 6, 7, 9])
+    #expect(re.split(text) == ["", "é", "🐦", "e", "\u{301}", ""])
+    #expect(re.replaceAll(text, with: "|") == "|é|🐦|e|\u{301}|")
+    #expect(re.findAll(text, maxMatches: 3).map { found in found.end } == [0, 2, 6])
+}
+
+@Test
 func captureGroupByteLengthAndIndexMetadata() {
     let re = mustCompile("(?P<word>[a-z]+)")
     match re.captures("123 hello 456") {

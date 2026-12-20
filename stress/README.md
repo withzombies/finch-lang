@@ -58,6 +58,9 @@ These suites adapt testing ideas with original Finch programs and inputs.
 | `arguments` | Split independently quoted arguments, including empty words and adjoining fragments, then join and split again | [CPython shlex](https://github.com/python/cpython/blob/3.14/Lib/test/test_shlex.py) |
 | `records` | Parse CSV from another writer, including quotes, embedded line breaks and empty final fields, then round-trip through Finch | [Go CSV reader](https://go.dev/src/encoding/csv/reader_test.go) and [CPython CSV](https://github.com/python/cpython/blob/3.14/Lib/test/test_csv.py) |
 | `links` | Resolve relative paths without rewriting query or fragment data | [Go URL](https://go.dev/src/net/url/url_test.go) and [RFC 3986 section 5.4](https://www.rfc-editor.org/rfc/rfc3986#section-5.4) |
+| `compressed` | Read gzip files with multiple members, zlib and raw deflate at each compression level. Check total output limits and truncated final members | [Python gzip](https://docs.python.org/3/library/gzip.html#gzip.decompress) and [RFC 1952](https://www.rfc-editor.org/rfc/rfc1952#section-2.2) |
+| `json_text` | Decode Unicode scalars written literally and as escapes, including paired surrogate escapes, and check the Finch round trip | [CPython JSON strings](https://github.com/python/cpython/blob/3.14/Lib/test/test_json/test_unicode.py) |
+| `matches` | Compare match positions in bytes, including empty matches between multibyte Unicode scalars | [Rust regex empty matches](https://github.com/rust-lang/regex/blob/master/testdata/empty.toml) and Python `re` |
 
 Only compare behavior the libraries share. For example, Finch collapses
 all repeated leading slashes in filesystem paths, preserves empty segments

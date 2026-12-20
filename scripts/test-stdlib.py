@@ -5,19 +5,23 @@ import base64
 from collections import Counter
 import csv
 from datetime import date, timedelta
+import gzip
 from io import StringIO
 import ipaddress
 import itertools
+import json
 import math
 from pathlib import Path
 import posixpath
 import random
+import re
 import shlex
 import struct
 import subprocess
 import sys
 import tempfile
 from urllib.parse import quote_from_bytes, urljoin
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "stress/stdlib/check.finch"
@@ -197,7 +201,55 @@ def links(rng, samples):
         yield f"link,{encoded(base)},{encoded(ref)}", urljoin(base, ref)
 
 
-SUITES = (dates, addresses, arithmetic, encodings, words, floats, steps, paths, arguments, records, links)
+def compressed(rng, samples):
+    payloads = [b"", b"\0", b"wing", b"owl" * 1000, bytes(range(256))]
+    payloads.extend(rng.randbytes(rng.randrange(150)) for _ in range(samples))
+    for i, data in enumerate(payloads):
+        level = i % 10
+        mid = len(data) // 2
+        # Compress the halves independently. Even an empty final member
+        # has a header and trailer which the reader must consume and check.
+        members = [gzip.compress(part, compresslevel=level, mtime=0) for part in (data[:mid], data[mid:])]
+        raw = zlib.compressobj(level, wbits=-15)
+        streams = {
+            "gzip": b"".join(members),
+            "deflate": raw.compress(data) + raw.flush(),
+            "zlib": zlib.compress(data, level),
+        }
+        for kind, wire in streams.items():
+            yield f"unpack,{kind},{wire.hex()},{len(data)}", "x" + data.hex()
+            if data:
+                yield f"unpack,{kind},{wire.hex()},{len(data) - 1}", "limit"
+        yield f"unpack,gzip,{streams['gzip'][:-1].hex()},{len(data)}", "error"
+
+
+def json_text(rng, samples):
+    scalars = ['"', "\\", "\0", "\r", "\n", "\t", "🐦", "\U0010ffff", "é", "\u0301", "\u2028"]
+    strings = ["", "".join(chr(i) for i in range(32)), "".join(scalars)]
+    strings.extend("".join(rng.choices(scalars, k=rng.randrange(32))) for _ in range(samples))
+    for text in strings:
+        for escape in (True, False):
+            wire = json.dumps(text, ensure_ascii=escape)
+            yield "json," + encoded(wire), encoded(text)
+
+
+def matches(rng, samples):
+    # Python indexes Unicode code points. Finch reports UTF-8 byte offsets.
+    patterns = ["", ".", "[abc]+", "[^x]+", "a|🐦", "x{1,3}"]
+    pieces = ["a", "b", "c", "x", "é", "e\u0301", "🐦", "\n", "\0", "👩🏽‍💻"]
+    texts = ["", "".join(pieces)]
+    texts.extend("".join(rng.choices(pieces, k=rng.randrange(16))) for _ in range(samples))
+    for i, text in enumerate(texts):
+        offsets = [0, *itertools.accumulate(len(c.encode()) for c in text)]
+        for pattern in patterns if i < 2 else (rng.choice(patterns),):
+            spans = (f"{offsets[m.start()]}-{offsets[m.end()]}" for m in re.finditer(pattern, text))
+            yield f"regex,{encoded(pattern)},{encoded(text)}", " ".join(spans)
+
+
+SUITES = (
+    dates, addresses, arithmetic, encodings, words, floats, steps,
+    paths, arguments, records, links, compressed, json_text, matches,
+)
 
 
 def check_batch(exe, batch):
