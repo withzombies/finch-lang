@@ -362,6 +362,8 @@ pub struct ModuleScope {
     pub id: ModuleId,
     /// Canonical module identity supplied by the loader for toolchain sources.
     pub trusted_toolchain: Vec<ModuleId>,
+    /// For diagnostics only. Never seed declarations from an incomplete manifest.
+    pub(crate) unlisted_source: Option<(finch_diagnostics::FileId, HashSet<&'static str>)>,
     pub files: Vec<finch_diagnostics::FileId>,
     pub package_id: PackageId,
     pub name: String,
@@ -580,6 +582,10 @@ impl SemaContext {
 
             if let Some(scope) = ctx.modules.get_mut(&mid) {
                 scope.trusted_toolchain.clone_from(&lm.trusted_toolchain);
+                if mid == loaded.root_module {
+                    scope.unlisted_source =
+                        crate::module_loader::unlisted_toolchain_source(lm, &loaded.source_map);
+                }
                 scope.files = lm.files.iter().map(|file| file.file).collect();
                 scope.test_imports = lm.resolved_test_imports.clone();
                 for (name, span) in &lm.raw_test_imports {

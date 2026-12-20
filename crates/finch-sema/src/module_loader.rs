@@ -285,6 +285,43 @@ pub fn toolchain_manifest_member(path: &Path) -> Option<(ModuleId, &'static str)
     Some((owner, contents))
 }
 
+/// Diagnose a directory with a new sibling that this compiler doesn't list.
+/// This is deliberately separate from granting access to private declarations.
+/// Only registered siblings tell us which modules might have lost their builtins.
+pub(crate) fn unlisted_toolchain_source(
+    module: &LoadedModule,
+    sources: &SourceMap,
+) -> Option<(FileId, HashSet<&'static str>)> {
+    if !module.trusted_toolchain.is_empty() || module.files.len() < 2 {
+        return None;
+    }
+    let first = sources.get(module.files.first()?.file)?;
+    let directory = Path::new(first.name()).parent()?;
+    let parent = directory.canonicalize().ok()?;
+    if parent.parent()?
+        != Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../stdlib")
+            .canonicalize()
+            .ok()?
+    {
+        return None;
+    }
+    let mut owners = HashSet::new();
+    let mut extra = None;
+    for file in &module.files {
+        let path = Path::new(sources.get(file.file)?.name());
+        if path.parent()? != directory {
+            return None;
+        }
+        if let Some((id, _)) = toolchain_manifest_member(path) {
+            owners.insert(embedded_stdlib_sources(id)?.0);
+        } else {
+            extra.get_or_insert(file.file);
+        }
+    }
+    Some((extra?, owners))
+}
+
 fn toolchain_entry(file: &Path) -> Option<(ModuleId, &'static str, &'static str)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")

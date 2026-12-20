@@ -423,6 +423,31 @@ pub fn resolve_unqualified_call(
         bag.emit(diag);
         return FreeCallResolution::Error;
     }
+    // Point at the one file that disabled the directory's private builtins.
+    // Ordinary spelling mistakes and other modules' symbols still get E0233.
+    if let Some((file, owners)) = ctx
+        .modules
+        .get(&mid)
+        .and_then(|m| m.unlisted_source.as_ref())
+        && let Some(decl) = finch_abi::builtins::lookup_symbol(base_name)
+        && decl.modules.iter().any(|m| owners.contains(m))
+    {
+        if !bag
+            .diagnostics()
+            .iter()
+            .any(|d| d.code.is_some_and(|c| c.0 == "E0205"))
+        {
+            bag.emit(
+                Diagnostic::error("this compiler does not list the file in its standard library manifest")
+                    .with_code("E0205")
+                    .with_primary_label(Span::from_offsets(*file, 0, 0), "unlisted standard library source")
+                    .with_secondary_label(call_span, format!("private function `{base_name}` is unavailable"))
+                    .with_note("An unlisted file prevents the directory from using private runtime declarations.")
+                    .with_help("Check crates/finch-sema/src/module_loader/standard_sources.rs, then rebuild with `cargo build --release -p finchc -p finch-rt` and run `target/release/finchc`."),
+            );
+        }
+        return FreeCallResolution::Error;
+    }
     if let Some((mod_name, qual)) = stdlib_import_suggestion(base_name) {
         bag.emit(
             Diagnostic::error(format!("cannot find function `{base_name}` in this scope"))

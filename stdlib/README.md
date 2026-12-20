@@ -79,6 +79,11 @@ target/release/finchc test stdlib/regex/ --release --no-cache --runtime-lib targ
 
 When adding a file, register its path once under the correct import in
 [standard_sources.rs](../crates/finch-sema/src/module_loader/standard_sources.rs).
+Rebuild the compiler and runtime together after changing this list. If a
+directory contains an unlisted file, Finch withholds private runtime
+declarations from the entire directory. An E0205 diagnostic points to
+the extra file. Check its registration and run the freshly built compiler
+from `target/release` as shown above.
 Keep helpers private and put test-only imports behind `@Test import`.
 The source registry test checks that every file belongs to one module. The
 native suite checks that every declared test runs.

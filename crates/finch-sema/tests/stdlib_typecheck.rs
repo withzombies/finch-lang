@@ -1085,7 +1085,61 @@ fn combined_core_sources_keep_each_owner_and_reject_an_untrusted_sibling() {
         "other.finch".into(),
         "func forged() -> Float64 { rt_math_sqrt(4.0) }".into(),
     ));
-    assert!(!finch_sema::check_package(&input, SemaConfig::default()).is_ok());
+    let unrelated = finch_sema::check_package(&input, SemaConfig::default());
+    assert!(!unrelated.is_ok());
+    assert!(
+        !unrelated
+            .diagnostics
+            .diagnostics()
+            .iter()
+            .any(|d| d.code.is_some_and(|c| c.0 == "E0205"))
+    );
+
+    // Simulate checking a new local sibling with yesterday's compiler.
+    // No changes to the real library directory are needed.
+    let new_path = root.join("new-test.finch").display().to_string();
+    input.modules[0].files[2] = (
+        new_path.clone(),
+        r#"
+func failed() -> Int { missingUserFunction() }
+func typo() -> Int { rt_math_sqr_typo(4) }
+func foreign() -> Int { rt_tls_session_info(1) }
+func forged() -> Float64 { rt_math_sqrt(4.0) }
+"#
+        .into(),
+    );
+    for _ in 0..2 {
+        input.modules[0].files.reverse();
+        let stale = finch_sema::check_package(&input, SemaConfig::default());
+        let errors = stale.diagnostics.diagnostics();
+        let mut missing = errors
+            .iter()
+            .filter(|d| d.code.is_some_and(|c| c.0 == "E0205"));
+        let span = missing
+            .next()
+            .expect("one manifest diagnostic")
+            .primary_span()
+            .unwrap();
+        assert_eq!(stale.source_map.get(span.file).unwrap().name(), new_path);
+        assert!(missing.next().is_none());
+        assert!(!stale.is_ok());
+        for name in [
+            "missingUserFunction",
+            "rt_math_sqr_typo",
+            "rt_tls_session_info",
+        ] {
+            assert!(
+                errors.iter().any(|d| d.message.contains(name)),
+                "{errors:?}"
+            );
+        }
+        for name in ["rt_math_sqrt", "rt_text_count_occurrences"] {
+            assert!(
+                !errors.iter().any(|d| d.message.contains(name)),
+                "{errors:?}"
+            );
+        }
+    }
 }
 
 #[test]
