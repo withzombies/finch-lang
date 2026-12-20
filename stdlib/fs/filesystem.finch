@@ -1,10 +1,13 @@
 // Implement `FileSystem` to supply storage to generic code. `OsFs` and `MemFs` offer
 // the same core operations.
 
-/// Logical bytes and regular files copied. Directories exclude the source root.
+/// Totals for a successful `copyTree`. Ignored entries do not contribute.
 pub struct CopyStats: Equatable, Debug {
+    /// Number of regular files copied, including empty files.
     pub let files: Int
+    /// Number of subdirectories copied, excluding the source root.
     pub let directories: Int
+    /// Sum of file lengths in bytes, independent of disk space occupied.
     pub let bytes: Int
 }
 

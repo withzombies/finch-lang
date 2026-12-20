@@ -174,8 +174,11 @@ pub func listDir(_ path: String) -> Result<[DirEntry], FsError> {
 
 /// Byte counts for the volume containing an existing path.
 pub struct DiskUsage: Equatable, Debug {
+    /// Total capacity of the volume in bytes.
     pub let totalBytes: Int
+    /// Unused bytes, including space reserved for privileged users.
     pub let freeBytes: Int
+    /// Estimated bytes this caller can use after volume reservations.
     pub let availableBytes: Int
 }
 

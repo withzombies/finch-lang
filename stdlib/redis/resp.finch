@@ -33,7 +33,9 @@ pub enum RespValue: Equatable, Debug {
 
 /// One key/value pair of a RESP3 map.
 pub struct RespEntry: Equatable, Debug {
+    /// The key as sent on the wire. RESP3 permits non-string keys.
     pub let key: RespValue
+    /// The reply immediately following this key, including a possible `.nullValue`.
     pub let value: RespValue
 }
 
