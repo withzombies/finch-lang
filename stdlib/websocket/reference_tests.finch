@@ -30,7 +30,7 @@ func receiveServerFrames(_ frames: [UInt8], expected: Message, budget: Int) -> B
     return run == .ok(true)
 }
 
-// https://github.com/python-websockets/websockets/blob/52b100c233e58fd063a744d3eb0ad642ed2c10cc/tests/test_frames.py#L84
+// https://github.com/python-websockets/websockets/blob/52b100c233e58fd063a744d3eb0ad642ed2c10cc/tests/asyncio/test_messages.py#L110
 @Test
 func fourByteScalarMaySpanFourFrames() {
     let frames: [UInt8] = [0x01, 1, 0xF0, 0, 1, 0x9F, 0, 1, 0x90, 0x80, 1, 0xA6]
