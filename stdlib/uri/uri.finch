@@ -117,7 +117,8 @@ impl Uri {
     }
 
     /// Replace the whole path. With an authority, a nonempty path starts
-    /// with a slash. Use `resolve` to follow a directory-relative link.
+    /// with a slash. Pass an encoded path, using `percentEncode` on each
+    /// dynamic segment. Use `resolve` to follow a directory-relative link.
     pub func withPath(_ path: String) -> Uri {
         self.copy(path: if self.hasAuthority() { authorityPath(path) } else { path })
     }
@@ -206,34 +207,14 @@ impl Uri {
         ))
     }
 
-    /// Convenience resolver for HTML/CSS links: trims whitespace, drops `#fragment`,
-    /// rejects empty, fragment-only, and non-HTTP(S) references, and returns the
-    /// normalized resolved HTTP(S) URI or `nil`.
+    /// Resolve a web link and drop its fragment. Skip empty and fragment-only
+    /// references. The resolved URI must use HTTP or HTTPS and have a host.
     pub func resolveHttp(_ reference: String) -> Uri? {
         let trimmed = reference.trimmed()
-        if trimmed.isEmpty || trimmed.hasPrefix("#") {
-            return nil
-        }
-        let withoutFrag = match strings.splitOnce(trimmed, separator: "#") {
-            case let .some(pair) => pair.0
-            case nil => trimmed
-        }
-        if withoutFrag.isEmpty {
-            return nil
-        }
-        let lower = withoutFrag.lowercased()
-        if lower.hasPrefix("mailto:") ||
-            lower.hasPrefix("javascript:") ||
-            lower.hasPrefix("data:") ||
-            lower.hasPrefix("tel:") ||
-            lower.hasPrefix("blob:")
-        {
-            return nil
-        }
-        return match self.resolve(withoutFrag) {
-            case let .ok(resolved) => if resolved.isHttp() { .some(resolved) } else { nil }
-            case .err(_) => nil
-        }
+        if trimmed.isEmpty || trimmed.hasPrefix("#") { return nil }
+        guard let resolved = self.resolve(trimmed).ok() else { return nil }
+        if !resolved.isHttp() || resolved.host.isEmpty { return nil }
+        return .some(resolved.withoutFragment())
     }
 
     /// Parses `query` into percent-decoded `(key, value)` pairs (`+` decoded as space).

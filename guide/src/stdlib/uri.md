@@ -66,11 +66,11 @@ Call `err.message()` (or interpolate `"\(err)"`) for a human-readable diagnostic
 | `isHttp` | `pub func isHttp() -> Bool` | `true` for `http` and `https` URIs. |
 | `withoutFragment` | `pub func withoutFragment() -> Uri` | Returns a copy with `fragment` set to `nil`. |
 | `withoutQueryAndFragment` | `pub func withoutQueryAndFragment() -> Uri` | Returns a copy with both `query` and `fragment` set to `nil`. |
-| `withPath` | `pub func withPath(_ path: String) -> Uri` | Replaces the entire path, adding a leading slash for a nonempty path after an authority. |
+| `withPath` | `pub func withPath(_ path: String) -> Uri` | Replaces the entire encoded path, adding a leading slash for a nonempty path after an authority. |
 | `withQuery` | `pub func withQuery(_ query: String?) -> Uri` | Returns a copy with `query` replaced. |
 | `toString` | `pub func toString() -> String` | Serializes the URI back to RFC 3986 text. |
 | `resolve` | `pub func resolve(_ reference: String) -> Result<Uri, UriError>` | Resolves `reference` against `self` per RFC 3986 §5.2 (normalizing dot-segments). |
-| `resolveHttp` | `pub func resolveHttp(_ reference: String) -> Uri?` | Trims whitespace, strips `#fragment`, rejects empty, fragment-only, and non-HTTP(S) links (`mailto:`, `javascript:`, `data:`, `tel:`, `blob:`, `ftp:`, etc.), and returns the resolved HTTP(S) `Uri` or `nil`. |
+| `resolveHttp` | `pub func resolveHttp(_ reference: String) -> Uri?` | Trims whitespace, skips empty and fragment-only links and removes the fragment. Returns `nil` unless the resolved URI uses HTTP or HTTPS and has a host. |
 | `queryPairs` | `pub func queryPairs() -> [(String, String)]` | Parses `query` into percent-decoded `(key, value)` pairs (`+` decoded as space). |
 | `queryParam` | `pub func queryParam(_ key: String) -> String?` | Returns the first decoded value for `key`, or `nil`. |
 
@@ -101,6 +101,9 @@ func main() {
 
             assert(base.resolveHttp("mailto:hi@example.com") == nil)
             assert(base.resolveHttp("  #section ") == nil)
+            // Generic references can omit the host. A web link needs one.
+            precondition(base.resolve("http:about").isOk)
+            precondition(base.resolveHttp("http:about") == nil)
             if let link = base.resolveHttp("  ../page.html#intro ") {
                 assert(link.path == "/docs/page.html")
                 assert(link.fragment == nil)
@@ -125,6 +128,31 @@ func main() {
 | `percentEncode` | `pub func percentEncode(_ text: String) -> String` | Preserves RFC 3986 unreserved bytes (`A-Za-z0-9-._~`) and encodes all other UTF-8 bytes as uppercase `%XX`. |
 | `percentDecode` | `pub func percentDecode(_ raw: String) -> Result<String, UriError>` | Decodes `%XX` escapes into UTF-8, returning `.err(.invalidPercentEncoding(_))` on malformed input. |
 | `encodeQuery` | `pub func encodeQuery(_ pairs: [(String, String)]) -> String` | Encodes `(key, value)` pairs as `key=value&...` using `percentEncode`. |
+
+### Putting a name in a path
+
+`withPath` takes an already encoded path. When a name comes from your
+program's data, encode that segment before joining it to the path.
+Leave the slashes between segments in place. This keeps a slash in a name
+from creating another directory, and keeps `?` and `#` inside the name.
+
+```finch
+import uri
+
+func birdPage(_ base: uri.Uri, name: String) -> uri.Uri {
+    base.withPath("/birds/" + uri.percentEncode(name))
+}
+
+func main() -> Result<Void, uri.UriError> {
+    let base = uri.parse("https://example.com/?lang=en#photo")?
+    let link = birdPage(base, name: "finch/siskin? #2")
+    precondition(link.path == "/birds/finch%2Fsiskin%3F%20%232")
+    let parsed = uri.parse(link.toString())?
+    precondition(parsed.query == .some("lang=en") && parsed.fragment == .some("photo"))
+    precondition(parsed == link)
+    return .ok(())
+}
+```
 
 ---
 

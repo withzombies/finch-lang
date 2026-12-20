@@ -138,6 +138,22 @@ func uriResolveAndResolveHttp() {
 }
 
 @Test
+func httpLinksRequireAHostAfterResolution() {
+    guard let base = parse("https://example.com/docs/page").ok() else {
+        #expect(false)
+        return
+    }
+    for ref in ["https:", "http:about", "http:/page", "https:///", "//", "///other", "//:8080/page"] {
+        // The generic resolver still accepts a URI with an empty host.
+        #expect(base.resolve(ref).map { u in u.host } == .ok(""))
+        #expect(base.resolveHttp(ref) == nil)
+    }
+    #expect(base.resolve("http:about").map { u in u.path } == .ok("about"))
+    #expect(base.resolveHttp("  ../bird#nest ")?.toString() == .some("https://example.com/bird"))
+    #expect(base.resolveHttp("//cdn.example.com/wing")?.host == .some("cdn.example.com"))
+}
+
+@Test
 func uriPercentEncodingAndPathHelpers() {
     let encoded = percentEncode("hello world/caf\u{E9}")
     #expect(encoded == "hello%20world%2Fcaf%C3%A9")
