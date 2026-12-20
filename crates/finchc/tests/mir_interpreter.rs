@@ -257,6 +257,25 @@ func main() {
 }
 
 #[test]
+fn entry_releases_an_owned_non_status_result_once() {
+    let source = r#"
+class Ticket { let number: Int }
+impl Drop for Ticket {
+    func drop() { let _ = self.number }
+}
+func main() -> Ticket {
+    print(42)
+    return Ticket(number: 1)
+}
+"#;
+    both_backends("entry_drop", source, "42\n");
+    let output = interpret(source, &["--compare", "--stats"]);
+    succeeds(&output, "42\n");
+    let stats = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stats.matches("drops=1").count(), 2, "{stats}");
+}
+
+#[test]
 fn runs_selected_finch_tests_and_explains_a_failed_expectation() {
     let src = r#"
 @Test

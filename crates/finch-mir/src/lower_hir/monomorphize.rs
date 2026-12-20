@@ -113,9 +113,15 @@ impl<'pkg> LowerCtx<'pkg> {
 
         if let Some(function) = self.package.entry_point() {
             let mdef = function.def_id;
-            if let Ty::Result { err, .. } = &function.ret_ty {
-                self.lower_result_main(mdef, err, function.span);
-                return;
+            // The native entry stub handles unit and 32/64-bit exit codes.
+            // Keep all other return values inside Finch for normal cleanup.
+            match &function.ret_ty {
+                Ty::Void | Ty::Never => {}
+                Ty::Int(kind) if kind.bits() >= 32 => {}
+                Ty::Result { err, .. } => {
+                    return self.lower_main_adapter(mdef, Some(err), function.span);
+                }
+                _ => return self.lower_main_adapter(mdef, None, function.span),
             }
             let main_fid = self.request_function_with_symbol(
                 mdef,
@@ -150,11 +156,10 @@ impl<'pkg> LowerCtx<'pkg> {
         }
     }
 
-    /// Keep the user's function callable with its declared Result type.
-    /// Only the executable entry point converts the value to a process status.
-    /// Inspect the enum in MIR so the usual ARC pass drops both payloads,
-    /// including errors with their own Display implementation or Drop hook.
-    fn lower_result_main(&mut self, def: DefId, error_ty: &Ty, span: Span) {
+    /// Keep ordinary calls to `main` at their declared type. Only the process
+    /// entry converts the return value into a status. In either case the ARC
+    /// pass sees the owned local, including any Result payload with a Drop hook.
+    fn lower_main_adapter(&mut self, def: DefId, error_ty: Option<&Ty>, span: Span) {
         let main = self.request_function(def, None, Vec::new());
         let result_ty = self.module.functions[main.index()].return_ty.clone();
         let entry = self.reserve_func("finch_main", Vec::new(), MirType::i64(), span);
@@ -164,9 +169,6 @@ impl<'pkg> LowerCtx<'pkg> {
         let result = b.new_temp(result_ty, Some("result".into()), span);
         let inspect = b.new_block();
         let cancelled = b.new_block();
-        let success = b.new_block();
-        let failure = b.new_block();
-        let reported = b.new_block();
         b.call(
             MirCallee::Direct(main),
             Vec::new(),
@@ -181,6 +183,19 @@ impl<'pkg> LowerCtx<'pkg> {
         b.propagate_cancel(span);
 
         b.switch_to_block(inspect);
+        let Some(error_ty) = error_ty else {
+            b.assign(
+                LocalId::RETURN_PLACE,
+                Rvalue::Use(Operand::const_i64(0)),
+                span,
+            );
+            b.ret(span);
+            self.module.functions[entry.index()] = b.finish();
+            return;
+        };
+        let success = b.new_block();
+        let failure = b.new_block();
+        let reported = b.new_block();
         let tag = b.new_temp(MirType::i64(), None, span);
         b.assign(tag, Rvalue::Discriminant(Place::local(result)), span);
         b.switch_int(

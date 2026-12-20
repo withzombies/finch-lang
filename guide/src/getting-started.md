@@ -165,6 +165,13 @@ argument. Read command-line arguments with [`process.args()`](api/process.md).
 For a command that can fail, see [returning an error from
 `main`](error-handling.md#returning-an-error-from-main).
 
+An ordinary `func main()` exits with status zero. Return an `Int` to
+choose a status explicitly. Finch also accepts other 32-bit and 64-bit
+integer types as status codes. Apart from these integers and `Result`,
+the runtime discards the value returned by `main()` and exits with
+status zero. The value gets the same cleanup as any other discarded
+return value.
+
 **Reject** a program whose only candidate is `func main(_ n: Int)`.
 The runtime has no value to supply for `n`. An imported module's
 `main` cannot stand in for the program's own entry point.
