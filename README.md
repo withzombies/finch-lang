@@ -73,26 +73,17 @@ func quote(for trip: Trip) -> Result<Int, CostError> {
 
 If `hotel(trip)` fails while `flight(trip)` is still waiting, `?` immediately requests cancellation of the sibling task and drains both children before `quote(for:)` returns the error.
 
-For multi-stage workloads, compose a self-feeding `streams.worklist` and fallible `.tryParMap` stages inside one shared `tasks.withPool`:
-
-```swift
-tasks.withPool(limit: config.concurrency) {
-    streams.worklist(seeds: [seed], dedupBy: { u in u }) { url, feeder in
-        fetchPage(url, feeder: feeder)
-    }
-        .tryParMap { page in preparePage(page) }
-        .tryParMap { page in writePage(page) }
-        .batched(size: 50, flushAfterMs: 100)
-}
-```
-
-See the full walkthrough in [Project: Building a Concurrent Website Archiver](guide/src/projects/website-archiver.md).
+The [website archiver](examples/web_archiver/README.md) puts this to work.
+Workers share a `CrawlContext` class so their downloads can overlap.
+When two workers discover the same link, the `Frontier` actor gives both
+the same local path. Only one worker queues the download. Follow a link
+from the first request to the [saved offline page](guide/src/projects/website-archiver.md).
 
 ## Read the book
 
 Finch ships one unified developer book plus the archived historical design record:
 
-- **[The Finch Programming Language](guide/src/intro.md)** covers the language and standard library. The [website archiver](guide/src/projects/website-archiver.md) combines a shared actor with parallel downloads, compression and persistent storage.
+- **[The Finch Programming Language](guide/src/intro.md)** covers the language and standard library. Learn [when to choose a struct, class or actor](guide/src/choosing-a-type.md).
 - **[Runtime verification](docs/verification-report.md)** describes the original checks and bugs they exposed. [RFC regression tests](docs/kani-regressions.md) explain what the newer proofs and native tests cover.
 - **[Stress testing Finch](stress/README.md)** shows how to replay a native workload. The [compiler review](docs/compiler-review.md) connects each fix to a test and explains the performance measurements.
 - **[Designing Finch](book/intro.md)** (`book/`, **deprecated**) — Preserved historical language-design and compiler-planning archive (including `book/gemini.md` and `archive/gemini.txt`).
