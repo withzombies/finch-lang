@@ -22,7 +22,7 @@ use finch_abi::{
     OUTCOME_SCOPE_ID_OFFSET, OUTCOME_STATUS_OFFSET, OutcomeHeader, STACK_ALIGNMENT_BYTES,
 };
 
-use crate::sched::context_aarch64::CpuContext;
+use crate::sched::context_arm64::CpuContext;
 
 // ---------------------------------------------------------------------------
 // Panic-free symbolic & smoke-test primitives

@@ -341,7 +341,7 @@ unsafe extern "C" {
 #[cfg(any(miri, kani))]
 pub(crate) fn finch_task_trampoline() {}
 
-/// Miri/Kani stub for `finch_context_switch` (inline/global assembly is verified via `asm_verify`).
+/// Miri/Kani stub for `finch_context_switch` (inline/global assembly is verified via `asm_verify_arm64`).
 ///
 /// # Safety
 /// Must never be invoked under Miri/Kani; aborts immediately if called.

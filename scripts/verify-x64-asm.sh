@@ -8,7 +8,7 @@ if [[ $# != 1 ]]; then
 fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 export LC_ALL=C
-exec python3 - "$root/crates/finch-rt/src/sched/asm_verify_x86_64/bytes.rs" "$1" <<'PY'
+exec python3 - "$root/crates/finch-rt/src/sched/asm_verify_x64.rs" "$1" <<'PY'
 import os
 from pathlib import Path
 import re
@@ -42,7 +42,7 @@ def proof_bytes(path):
 def verify(path, expected):
     formats = re.findall(r"file format\s+(\S+)", run(tool("objdump"), "-f", path))
     if not formats or set(formats) != {"elf64-x86-64"}:
-        raise ValueError("expected x86-64 ELF, found " + ", ".join(sorted(set(formats))))
+        raise ValueError("expected Linux x64 ELF, found " + ", ".join(sorted(set(formats))))
     index = run(tool("nm"), "-g", "-S", "-P", "--defined-only", path)
     symbols = [line.split() for line in index.splitlines() if line.startswith("finch_")]
     for name, body in expected.items():
@@ -88,7 +88,7 @@ def self_test(expected):
             ("truncated", "finch_task_trampoline: symbol size"),
             ("extra instruction", "finch_call_on_stack: symbol size"),
             ("missing", "finch_context_switch: expected exactly one"),
-            ("wrong machine", "expected x86-64 ELF"),
+            ("wrong machine", "expected Linux x64 ELF"),
         ]:
             parts = expected.copy()
             if case == "changed byte":
@@ -125,9 +125,9 @@ try:
         self_test(expected)
     else:
         verify(Path(sys.argv[2]).resolve(), expected)
-        print("verified x86-64 ELF: " + ", ".join(f"{k} ({len(v)} bytes)" for k, v in expected.items()))
+        print("verified Linux x64 ELF: " + ", ".join(f"{k} ({len(v)} bytes)" for k, v in expected.items()))
 except subprocess.CalledProcessError as err:
     sys.exit(f"{err}\n{err.stderr.strip()}")
 except (OSError, ValueError) as err:
-    sys.exit(f"x86-64 assembly check failed: {err}")
+    sys.exit(f"x64 assembly check failed: {err}")
 PY

@@ -1,4 +1,4 @@
-//! Cooperative System V AMD64 switches at ordinary call boundaries on Linux.
+//! Cooperative System V x64 switches at ordinary call boundaries on Linux.
 //!
 //! An existing task resumes at the return instruction, with its original
 //! return address still on its own stack. A new task jumps to a trampoline
@@ -60,10 +60,10 @@ mod platform {
     use core::ffi::c_void;
 
     /// Executes the task and switches back to the scheduler. Must never unwind.
-    // KANI: proof_x86_64_context_layout_and_bootstrap
+    // KANI: proof_x64_task_entry_and_return_trap
     pub type TaskEntryFn = unsafe extern "C" fn(*mut c_void) -> !;
     /// Synchronous native call. Must return normally on the same OS thread.
-    // KANI: proof_x86_64_context_layout_and_bootstrap
+    // KANI: proof_x64_call_on_stack_frame_and_reply
     pub type NativeThunkFn = unsafe extern "C" fn(*mut c_void) -> i32;
 
     impl CpuContext {
@@ -159,7 +159,7 @@ mod platform {
 
     // SAFETY: These are the three SysV routines defined immediately above.
     // Each Rust declaration uses the same pointer, argument and result slots.
-    // KANI: proof_x86_64_context_layout_and_bootstrap
+    // KANI: proof_x64_context_switch_roundtrip
     #[cfg(not(any(miri, kani)))]
     unsafe extern "C" {
         fn finch_task_trampoline();
@@ -176,12 +176,12 @@ mod platform {
     /// The current worker owns `from` exclusively. The saved context in `to`
     /// has a live, inactive stack. Neither rustc borrows nor scheduler locks
     /// may alias state transferred across the switch.
-    // KANI: proof_x86_64_context_layout_and_bootstrap
+    // KANI: proof_x64_context_switch_roundtrip
     #[inline]
     pub unsafe fn context_switch(from: *mut CpuContext, to: *const CpuContext) {
         #[cfg(not(any(miri, kani)))]
         // SAFETY: The caller guarantees exclusive contexts and live stacks.
-        // KANI: proof_x86_64_context_layout_and_bootstrap
+        // KANI: proof_x64_context_switch_roundtrip
         unsafe {
             finch_context_switch(from, to)
         }
@@ -195,7 +195,7 @@ mod platform {
     /// # Safety
     /// The stack must be unused and live until return. The caller provides
     /// a valid argument to a non-unwinding C ABI thunk.
-    // KANI: proof_x86_64_context_layout_and_bootstrap
+    // KANI: proof_x64_call_on_stack_frame_and_reply
     #[inline]
     pub unsafe fn call_on_native_stack(
         stack: &GuardedStack,
@@ -205,7 +205,7 @@ mod platform {
         #[cfg(not(any(miri, kani)))]
         // SAFETY: Owned guarded storage is aligned, with room for the call
         // and the red zone. The caller upholds the callback's ABI contract.
-        // KANI: proof_x86_64_context_layout_and_bootstrap
+        // KANI: proof_x64_call_on_stack_frame_and_reply
         unsafe {
             finch_call_on_stack(stack.initial_sp(), thunk, arg)
         }
@@ -213,7 +213,7 @@ mod platform {
         {
             let _ = stack;
             // SAFETY: Under the interpreters call directly on the host stack.
-            // KANI: proof_x86_64_context_layout_and_bootstrap
+            // KANI: proof_x64_call_on_stack_frame_and_reply
             unsafe { thunk(arg) }
         }
     }
@@ -267,9 +267,9 @@ mod tests {
             r#"
             .text
             .p2align 4
-            .globl finch_test_amd64_turn
-            .type finch_test_amd64_turn, @function
-        finch_test_amd64_turn:
+            .globl finch_test_x64_turn
+            .type finch_test_x64_turn, @function
+        finch_test_x64_turn:
             endbr64
             mov [rdi + {entry_sp}], rsp
             stmxcsr [rdi + {mxcsr}]
@@ -301,18 +301,18 @@ mod tests {
             lea rdi, [rsi + {child}]
             call finch_context_switch
             ud2
-            .size finch_test_amd64_turn, .-finch_test_amd64_turn
+            .size finch_test_x64_turn, .-finch_test_x64_turn
 
-            .globl finch_test_amd64_callback
-            .type finch_test_amd64_callback, @function
-        finch_test_amd64_callback:
+            .globl finch_test_x64_callback
+            .type finch_test_x64_callback, @function
+        finch_test_x64_callback:
             endbr64
             mov [rdi + {callback_sp}], rsp
             mov eax, [rdi + {reply}]
             mov [rsp - 128], eax
             mov eax, [rsp - 128]
             ret
-            .size finch_test_amd64_callback, .-finch_test_amd64_callback
+            .size finch_test_x64_callback, .-finch_test_x64_callback
             "#,
             callback_sp = const offset_of!(Callback, entry_sp),
             reply = const offset_of!(Callback, reply),
@@ -326,8 +326,8 @@ mod tests {
         // SAFETY: Both test entries match the SysV pointer ABI and never
         // unwind. The raw stack gate matches the production declaration.
         unsafe extern "C" {
-            fn finch_test_amd64_turn(arg: *mut c_void) -> !;
-            fn finch_test_amd64_callback(arg: *mut c_void) -> i32;
+            fn finch_test_x64_turn(arg: *mut c_void) -> !;
+            fn finch_test_x64_callback(arg: *mut c_void) -> i32;
             fn finch_call_on_stack(top: *mut u8, thunk: NativeThunkFn, arg: *mut c_void) -> i32;
         }
 
@@ -360,7 +360,7 @@ mod tests {
             // contexts and the argument stay live across both handoffs.
             unsafe {
                 (*state).child =
-                    CpuContext::init_for_task(&stack, finch_test_amd64_turn, state.cast());
+                    CpuContext::init_for_task(&stack, finch_test_x64_turn, state.cast());
                 context_switch(&raw mut (*state).caller, &raw const (*state).child);
                 assert_eq!(floating_point_controls(), caller_controls);
                 assert_eq!(((*state).mxcsr, (*state).control), (0x1f80, 0x037f));
@@ -392,7 +392,7 @@ mod tests {
                 // with room for alignment, the return slot and red zone. The
                 // callback uses the live argument only during this call.
                 let result = unsafe {
-                    finch_call_on_stack(top, finch_test_amd64_callback, (&raw mut arg).cast())
+                    finch_call_on_stack(top, finch_test_x64_callback, (&raw mut arg).cast())
                 };
                 assert_eq!(arg.entry_sp + 8, top.addr() & !(STACK_ALIGNMENT_BYTES - 1));
                 assert!(stack.contains_sp(arg.entry_sp - 128));

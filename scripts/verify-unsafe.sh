@@ -26,139 +26,71 @@ for pkg in "${KANI_CHECK_CRATES[@]}"; do
     cargo test -p "$pkg" --features kani-check --lib
 done
 
-echo "==> [2/5] AArch64 Assembly & Object Disassembly Verification"
-if [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
-    # Optimized register allocation can expose input overlap in the test itself.
-    cargo test --release -p finch-rt --lib \
-        sched::context_aarch64::tests::context_switch_preserves_all_callee_saved_gp_and_simd_registers_under_clobber \
-        -- --exact
-    cargo build -p finch-rt
-    LIB_RT="target/debug/libfinch_rt.a"
-    if [[ ! -f "$LIB_RT" ]]; then
-        echo "ERROR: expected ${LIB_RT} after cargo build -p finch-rt" >&2
-        exit 1
-    fi
+echo "==> [2/5] Native assembly, register preservation and object code"
+./scripts/verify-asm.sh
 
-    NM_OUT="$(nm -g "$LIB_RT" 2>/dev/null || true)"
-    for sym in _finch_context_switch _finch_task_trampoline _finch_call_on_stack; do
-        if ! grep -q " T ${sym}$" <<<"$NM_OUT"; then
-            echo "ERROR: expected global text symbol ${sym} in ${LIB_RT}" >&2
-            exit 1
+# A target argument asks Miri to model that target's OS and layout. It does
+# not enable inline assembly. The native tests above provide that coverage.
+toolchain="${FINCH_MIRI_TOOLCHAIN:-nightly}"
+if cargo "+$toolchain" miri --version >/dev/null 2>&1; then
+    miri=(cargo "+$toolchain" miri test --locked)
+    if [[ -n "${FINCH_MIRI_TARGET:-}" ]]; then
+        miri+=(--target "$FINCH_MIRI_TARGET")
+    fi
+    for model in stacked tree; do
+        export MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check -Zmiri-preemption-rate=0.05"
+        if [[ "$model" == tree ]]; then
+            echo "==> [4/5] Miri with Tree Borrows"
+            MIRIFLAGS+=" -Zmiri-tree-borrows"
+        else
+            echo "==> [3/5] Miri with Stacked Borrows"
         fi
+        "${miri[@]}" -p finch-abi --features kani-check --ignore-rust-version
+        "${miri[@]}" -p finch-interp --lib --test checked_execution --ignore-rust-version
+        "${miri[@]}" -p finch-rt --no-default-features --features kani-check --lib --ignore-rust-version -- --skip io::
+        "${miri[@]}" -p finch-rt --no-default-features --test miri_and_model_check --ignore-rust-version
+        "${miri[@]}" -p finch-rt --no-default-features --test memory_and_collections --ignore-rust-version
+        "${miri[@]}" -p finch-rt --no-default-features --test batteries_sys_test --ignore-rust-version
+        if grep -q 'cfg(miri)' crates/finch-rt/tests/sync_and_scopes.rs; then
+            "${miri[@]}" -p finch-rt --no-default-features --test sync_and_scopes --ignore-rust-version
+        fi
+        if [[ -f "crates/finch-rt/tests/mega_kani_smoke.rs" ]]; then
+            "${miri[@]}" -p finch-rt --no-default-features --test mega_kani_smoke --ignore-rust-version
+        fi
+
+        # Compiler & tooling Miri suites
+        if has_kani_check "finch-diagnostics"; then
+            "${miri[@]}" -p finch-diagnostics --features kani-check --ignore-rust-version
+        else
+            "${miri[@]}" -p finch-diagnostics --lib --ignore-rust-version
+        fi
+        if has_kani_check "finch-syntax"; then
+            "${miri[@]}" -p finch-syntax --features kani-check --lib --ignore-rust-version
+        else
+            "${miri[@]}" -p finch-syntax --lib --ignore-rust-version
+        fi
+        if has_kani_check "finch-fmt"; then
+            "${miri[@]}" -p finch-fmt --features kani-check --lib --ignore-rust-version
+        else
+            "${miri[@]}" -p finch-fmt --lib --ignore-rust-version
+        fi
+        if has_kani_check "finch-mir"; then
+            "${miri[@]}" -p finch-mir --features kani-check --lib --ignore-rust-version
+        fi
+        if has_kani_check "finch-lsp"; then
+            "${miri[@]}" -p finch-lsp --features kani-check --lib --ignore-rust-version
+        else
+            "${miri[@]}" -p finch-lsp --lib position --ignore-rust-version
+        fi
+        if [[ -f "crates/finch-bindgen/tests/miri_ffi_shims.rs" ]]; then
+            "${miri[@]}" -p finch-bindgen --test miri_ffi_shims --ignore-rust-version
+        fi
+        "${miri[@]}" -p finch-runtime --lib --ignore-rust-version
     done
-
-    DISASM_OUT="$(otool -tv "$LIB_RT" 2>/dev/null || true)"
-    python3 -c '
-import sys
-disasm = sys.stdin.read()
-
-def section_for(sym):
-    marker = f"{sym}:\n"
-    idx = disasm.find(marker)
-    if idx < 0:
-        sys.exit(f"missing disassembly section for {sym}")
-    rest = disasm[idx + len(marker):]
-    lines = []
-    for line in rest.splitlines():
-        if line and not line[0].isdigit() and not line.startswith("\t") and line.endswith(":"):
-            break
-        if line.strip():
-            lines.append(line.strip())
-    return "\n".join(lines)
-
-ctx = section_for("_finch_context_switch")
-for expected in ("mov\tx2, sp", "str\tx2, [x0]", "stp\tx19, x20, [x0, #0x8]", "stp\td14, d15, [x0, #0x98]", "ldr\tx2, [x1]", "mov\tsp, x2", "ldp\td14, d15, [x1, #0x98]", "ret"):
-    if expected not in ctx:
-        sys.exit(f"_finch_context_switch missing expected instruction: {expected}")
-
-tramp = section_for("_finch_task_trampoline")
-for expected in ("mov\tx0, x20", "blr\tx19", "brk\t#0x1"):
-    if expected not in tramp:
-        sys.exit(f"_finch_task_trampoline missing expected instruction: {expected}")
-
-call_stk = section_for("_finch_call_on_stack")
-for expected in ("stp\tx29, x30, [sp, #-0x20]!", "str\tx19, [sp, #0x10]", "and\tx0, x0, #0xfffffffffffffff0", "blr\tx1", "ldp\tx29, x30, [sp], #0x20", "ret"):
-    if expected not in call_stk:
-        sys.exit(f"_finch_call_on_stack missing expected instruction: {expected}")
-
-print("    -> otool -tv verified _finch_context_switch, _finch_task_trampoline, _finch_call_on_stack")
-' <<<"$DISASM_OUT"
-
-    cargo test -p finch-rt --lib sched::context_aarch64
-    if [[ -f "crates/finch-rt/src/sched/asm_verify.rs" ]]; then
-        cargo test -p finch-rt --lib sched::asm_verify
-    fi
+    unset MIRIFLAGS
 else
-    echo "    -> skipping macOS arm64 otool/hardware asm gate on $(uname -s)/$(uname -m)"
-fi
-
-if cargo +nightly miri --version >/dev/null 2>&1; then
-    STACKED_FLAGS="-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check -Zmiri-preemption-rate=0.05"
-    TREE_FLAGS="${STACKED_FLAGS} -Zmiri-tree-borrows"
-
-    echo "==> [3/5] Miri (Stacked Borrows + strict provenance + symbolic alignment + weak memory)"
-    MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-abi --features kani-check --ignore-rust-version
-    MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-interp --lib --test checked_execution --ignore-rust-version
-    MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --features kani-check --lib --ignore-rust-version -- --skip io::
-    MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test miri_and_model_check --ignore-rust-version
-    MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test memory_and_collections --ignore-rust-version
-    MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test batteries_sys_test --ignore-rust-version
-    if grep -q 'cfg(miri)' crates/finch-rt/tests/sync_and_scopes.rs; then
-        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test sync_and_scopes --ignore-rust-version
-    fi
-    if [[ -f "crates/finch-rt/tests/mega_kani_smoke.rs" ]]; then
-        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test mega_kani_smoke --ignore-rust-version
-    fi
-
-    # Compiler & tooling Miri suites
-    if has_kani_check "finch-diagnostics"; then
-        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-diagnostics --features kani-check --ignore-rust-version
-    else
-        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-diagnostics --lib --ignore-rust-version
-    fi
-    if has_kani_check "finch-syntax"; then
-        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-syntax --features kani-check --lib --ignore-rust-version
-    else
-        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-syntax --lib --ignore-rust-version
-    fi
-    if has_kani_check "finch-fmt"; then
-        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-fmt --features kani-check --lib --ignore-rust-version
-    else
-        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-fmt --lib --ignore-rust-version
-    fi
-    if has_kani_check "finch-mir"; then
-        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-mir --features kani-check --lib --ignore-rust-version
-    fi
-    if has_kani_check "finch-lsp"; then
-        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-lsp --features kani-check --lib --ignore-rust-version
-    else
-        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-lsp --lib position --ignore-rust-version
-    fi
-    if [[ -f "crates/finch-bindgen/tests/miri_ffi_shims.rs" ]]; then
-        MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-bindgen --test miri_ffi_shims --ignore-rust-version
-    fi
-    MIRIFLAGS="$STACKED_FLAGS" cargo +nightly miri test -p finch-runtime --lib --ignore-rust-version
-
-    echo "==> [4/5] Miri (Tree Borrows + strict provenance + symbolic alignment + weak memory)"
-    MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-abi --features kani-check --ignore-rust-version
-    MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-interp --lib --test checked_execution --ignore-rust-version
-    MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --features kani-check --lib --ignore-rust-version -- --skip io::
-    MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test miri_and_model_check --ignore-rust-version
-    MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test memory_and_collections --ignore-rust-version
-    MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test batteries_sys_test --ignore-rust-version
-    if grep -q 'cfg(miri)' crates/finch-rt/tests/sync_and_scopes.rs; then
-        MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test sync_and_scopes --ignore-rust-version
-    fi
-    if [[ -f "crates/finch-rt/tests/mega_kani_smoke.rs" ]]; then
-        MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-rt --no-default-features --test mega_kani_smoke --ignore-rust-version
-    fi
-    if [[ -f "crates/finch-bindgen/tests/miri_ffi_shims.rs" ]]; then
-        MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-bindgen --test miri_ffi_shims --ignore-rust-version
-    fi
-    MIRIFLAGS="$TREE_FLAGS" cargo +nightly miri test -p finch-runtime --lib --ignore-rust-version
-else
-    echo "ERROR: cargo +nightly miri is not installed." >&2
-    echo "Install with: rustup toolchain install nightly --component miri rust-src" >&2
+    echo "ERROR: cargo +$toolchain miri is not installed." >&2
+    echo "Install with: rustup toolchain install $toolchain --component miri rust-src" >&2
     if [[ "${ALLOW_NO_MIRI:-0}" != "1" ]]; then
         exit 1
     fi
@@ -183,6 +115,7 @@ if cargo kani --version >/dev/null 2>&1; then
         --harness proof_stream_merge_rotation \
         --harness proof_mutex_committed_grant_mutual_exclusion_and_once_unlock \
         --harness 'kani_proofs::sched::' \
+        --harness 'kani_proofs::sched_x64::' \
         --harness 'kani_proofs::scope_and_sync::' \
         --harness 'kani_proofs::uring::' \
         --output-format terse

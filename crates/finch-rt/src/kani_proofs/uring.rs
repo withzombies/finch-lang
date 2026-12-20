@@ -3,7 +3,7 @@
 //!
 //! Because `poller_io_uring`'s pure kernels are compiled on all targets (including macOS),
 //! these harnesses run identically under Kani CBMC and Miri (Stacked + Tree Borrows) on
-//! macOS arm64 and Linux arm64/x86-64.
+//! macOS arm64 and Linux arm64/x64.
 
 #![allow(dead_code)]
 

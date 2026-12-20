@@ -1,5 +1,5 @@
 //! Bounded Kani proofs covering every `unsafe` site in `crates/finch-rt/src/sched/**`
-//! (including Layer B symbolic ARMv8-A assembly verification over `sched::asm_verify`).
+//! using `sched::asm_verify_arm64` for arm64. The x64 assembly proofs are in `sched_x64`.
 
 #![allow(dead_code)]
 
@@ -16,13 +16,13 @@ use finch_abi::{
     CallStatus, GUARD_PAGE_BYTES_LINUX, GUARD_PAGE_BYTES_MACOS_ARM64, STACK_ALIGNMENT_BYTES,
 };
 
-use crate::sched::asm_verify::{
+use crate::sched::asm_verify_arm64::{
     Arm64CpuState, CANONICAL_CALL_ON_STACK_INSNS, CANONICAL_CONTEXT_SWITCH_INSNS,
     CANONICAL_TASK_TRAMPOLINE_INSNS, CheckedMemory, CheckedRegion, ExecExit, TwoRegionMemory,
     run_arm64_routine,
 };
 use crate::sched::cli_flags::{c_argv_entry, parse_runtime_args};
-use crate::sched::context_aarch64::{CpuContext, init_cpu_context_from_sp};
+use crate::sched::context_arm64::{CpuContext, init_cpu_context_from_sp};
 use crate::sched::park::{ParkInner, ParkState};
 #[cfg(target_os = "macos")]
 use crate::sched::poller_kqueue::{
@@ -36,50 +36,7 @@ use crate::sched::worker::{
 };
 
 // ---------------------------------------------------------------------------
-// AMD64 initial registers and the memory operands used by global_asm!
-// ---------------------------------------------------------------------------
-
-/// Check the production initializer for every stack alignment, entry address
-/// and argument. The native register-clobber test covers the assembly switch.
-#[cfg_attr(kani, kani::proof)]
-pub(super) fn proof_x86_64_context_layout_and_bootstrap() {
-    use crate::sched::context_x86_64::{CpuContext as Amd64, initial_context};
-    assert_eq!(core::mem::size_of::<Amd64>(), 80);
-    assert_eq!(core::mem::align_of::<Amd64>(), 16);
-    assert_eq!(offset_of!(Amd64, rsp), 0);
-    assert_eq!(offset_of!(Amd64, rbx), 8);
-    assert_eq!(offset_of!(Amd64, rbp), 16);
-    assert_eq!(offset_of!(Amd64, r12), 24);
-    assert_eq!(offset_of!(Amd64, r13), 32);
-    assert_eq!(offset_of!(Amd64, r14), 40);
-    assert_eq!(offset_of!(Amd64, r15), 48);
-    assert_eq!(offset_of!(Amd64, rip), 56);
-    assert_eq!(offset_of!(Amd64, mxcsr), 64);
-    assert_eq!(offset_of!(Amd64, control), 68);
-    let sp: usize = kani::any();
-    let entry: usize = kani::any();
-    let arg: usize = kani::any();
-    let trampoline: usize = kani::any();
-    match initial_context(sp, entry, arg, trampoline) {
-        Err(bad) => {
-            assert_eq!(sp, bad);
-            assert_ne!(sp & 15, 0);
-        }
-        Ok(cpu) => {
-            assert_eq!(sp & 15, 0);
-            assert_eq!(cpu.rsp, sp as u64);
-            assert_eq!(cpu.rip, trampoline as u64);
-            assert_eq!(cpu.r12, entry as u64);
-            assert_eq!(cpu.r13, arg as u64);
-            assert_eq!(cpu.rbx | cpu.rbp | cpu.r14 | cpu.r15, 0);
-            assert_eq!(cpu.control, 0x037f);
-            assert_eq!(cpu.mxcsr, 0x1f80);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Layer B: Symbolic ARMv8-A Assembly Verification Proofs (`sched/asm_verify.rs`)
+// Layer B: Symbolic ARMv8-A Assembly Verification Proofs (`sched/asm_verify_arm64.rs`)
 // ---------------------------------------------------------------------------
 
 /// Proves that for ANY symbolic 64-bit AAPCS64 callee-saved registers `(sp, x19..=x30, d8..=d15)`
@@ -854,7 +811,6 @@ pub(super) fn proof_worker_c_abi_entry_and_poll_guards() {
 /// Runs every Kani proof harness in this module as a concrete smoke test under `kani-check`.
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
-    proof_x86_64_context_layout_and_bootstrap();
     proof_asm_context_switch_roundtrip_and_aapcs64_preservation();
     proof_asm_context_switch_self_alias_safety();
     proof_asm_task_trampoline_entry_and_brk_trap();

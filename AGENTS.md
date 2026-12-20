@@ -204,7 +204,7 @@ established Finch rules.
 ## Implementation architecture
 
 - Use Rust for the compiler and runtime. Target only macOS arm64, Linux arm64,
-  and Linux x86-64, in that order.
+  and Linux x64, in that order.
 - Build [native executables](guide/src/getting-started.md#running-single-file-scripts-with-finchc) end to end:
   check a typed module (`finch-sema`), lower it to control-flow IR (`finch-mir`),
   emit a native object with Cranelift (`finch-codegen`), link `finch-rt`, and
@@ -240,10 +240,12 @@ instructions in sync with the implemented subset.
   pointer, tag, layout, and state-transition logic into small, OS-independent
   `pub(crate) unsafe fn` kernels so Kani and Miri verify the actual production
   `unsafe` functions directly rather than duplicated models.
-- Verify any assembly or context-switch changes via the ARMv8-A machine-code
-  decoder and symbolic proofs (`sched::asm_verify`), the 20-register hardware
-  callee-saved clobber test (`sched::context_aarch64`), and the `nm` +
-  `otool -tv` object disassembly gate in `./scripts/verify-unsafe.sh`.
+- Verify assembly or context-switch changes with both machine-code decoders
+  (`sched::asm_verify_arm64` and `sched::asm_verify_x64`) and their Kani proofs.
+  Run `./scripts/verify-unsafe.sh`. Its native assembly checks exercise the
+  20 saved arm64 registers and the macOS `nm` and `otool -tv` disassembly gate.
+  On Linux x64 they check all saved registers, floating-point controls and
+  stack handoffs, then compare the three ELF symbols with the decoded bytes.
 - Whenever adding or modifying anything involving `unsafe` code, pointer
   tagging, memory or ABI layout, ARC/collection/codec internals,
   scheduler/sync state machines, or FFI shims, you **MUST** run

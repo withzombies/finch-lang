@@ -1,18 +1,21 @@
-//! M:N scheduler with AArch64 and Linux AMD64 context switching,
+//! M:N scheduler with arm64 and Linux x64 context switching,
 //! kqueue and io_uring pollers, sysmon, blocking pool and startup flags.
 
-pub mod asm_verify;
+pub(crate) mod asm_memory;
+pub mod asm_verify_arm64;
+#[cfg(any(test, kani, feature = "kani-check"))]
+pub(crate) mod asm_verify_x64;
 pub mod blocking_pool;
 pub mod cli_flags;
-// The portable ABI smoke suite checks the AArch64 register layout on all
+// The portable ABI smoke suite checks the arm64 register layout on all
 // targets. The assembly and hardware tests are gated inside the module.
-pub mod context_aarch64;
+pub mod context_arm64;
 #[cfg(any(target_arch = "x86_64", test, kani, feature = "kani-check"))]
-pub mod context_x86_64;
+pub mod context_x64;
 #[cfg(target_arch = "aarch64")]
-pub use context_aarch64 as context;
+pub use context_arm64 as context;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-pub use context_x86_64 as context;
+pub use context_x64 as context;
 pub mod park;
 pub mod poller_io_uring;
 pub mod poller_kqueue;

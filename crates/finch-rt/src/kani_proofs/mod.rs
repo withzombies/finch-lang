@@ -30,6 +30,7 @@ pub mod mega_sync_protocols;
 pub mod mega_utf8_codec;
 pub mod network;
 pub mod sched;
+pub mod sched_x64;
 pub mod scope_and_sync;
 pub mod tbb_engine;
 pub mod text;
@@ -49,6 +50,7 @@ pub fn run_all_kani_smoke_proofs() {
     network::run_smoke_proofs();
     text::run_smoke_proofs();
     sched::run_smoke_proofs();
+    sched_x64::run_smoke_proofs();
     scope_and_sync::run_smoke_proofs();
     tbb_engine::run_smoke_proofs();
     uring::run_smoke_proofs();

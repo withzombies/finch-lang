@@ -30,7 +30,7 @@ Rather than relying on any single tool, Finch layers five orthogonal verificatio
      - `-Zmiri-symbolic-alignment-check` (catching alignment violations even when an allocator happens to return an over-aligned address),
      - `-Zmiri-preemption-rate=0.05` (randomizing thread interleavings to expose concurrency races),
      - leak detection, under **both** Stacked Borrows and `-Zmiri-tree-borrows`.
-5. **4-Layer AArch64 Assembly Verification (`crates/finch-rt/src/sched/asm_verify.rs`)**
+5. **4-Layer AArch64 Assembly Verification (`crates/finch-rt/src/sched/asm_verify_arm64.rs`)**
    - Because CBMC and Miri cannot step inside raw `global_asm!` blocks, we built a panic-free safe Rust **32-bit ARMv8-A machine-code decoder and checked operational-semantics interpreter** covering all 40 instructions across `_finch_context_switch` / `finch_context_switch` (25 insns), `_finch_task_trampoline` / `finch_task_trampoline` (3 insns), and `_finch_call_on_stack` / `finch_call_on_stack` (12 insns):
      - **Layer A (Live Machine-Code Extraction):** On both macOS arm64 (Mach-O) and Linux arm64 (ELF, `522989d`), reads the actual assembled `u32` words from the compiled function addresses in memory and asserts 1-to-1 equality with the canonical instruction sequences verified symbolically.
      - **Layer B (Symbolic CBMC + Miri Proofs):** 4 Kani harnesses (`2,893` CBMC checks, `0` failures) prove AAPCS64 callee-saved preservation (`x19..=x30`, `d8..=d15`, `sp % 16 == 0`), self-alias safety (`from == to`), trampoline entry and `brk #1` trap on unexpected return, and `finch_call_on_stack` 16-byte stack alignment + frame-record chaining for *arbitrary* unaligned `native_stack_top` pointers and full caller-saved register clobbering.
@@ -51,7 +51,7 @@ Running real CBMC (`cargo kani`) on a systems runtime is very different from ver
    - Loading a `fn` pointer back out of untyped heap metadata (`*dict_meta_ptr` / `*set_meta_ptr` / `*array_meta_ptr`) causes CBMC's points-to analysis to over-approximate it as *every* address-taken function in the crate—exploding state space by pulling SipHash and recursive ARC destructors into every probe iteration.
    - *Fix:* Extracted `array_get_with_meta`, `dict_insert_with_meta`, `dict_get_with_meta`, and `set_insert_with_meta` taking typed metadata arguments directly, letting CBMC verify all 24 Slice A production harnesses in under 2 minutes with zero ICEs.
 4. **Keeping `global_asm!` out of CBMC while still proving the real assembly.**
-   - *Fix:* Gated `global_asm!` blocks with `#[cfg(not(kani))]` (providing stubs for Kani/Miri) while `sched::asm_verify` decodes the real assembled `u32` words from memory on macOS arm64 (Mach-O) and Linux arm64 (ELF) and proves their exact operational semantics in CBMC.
+   - *Fix:* Gated `global_asm!` blocks with `#[cfg(not(kani))]` (providing stubs for Kani/Miri) while `sched::asm_verify_arm64` decodes the real assembled `u32` words from memory on macOS arm64 (Mach-O) and Linux arm64 (ELF) and proves their exact operational semantics in CBMC.
 
 ---
 
@@ -288,9 +288,9 @@ As Finch expanded from 11 to 35 standard library modules (crypto, TLS, bignum, c
 Wave 3 brought native Linux arm64 support with an `io_uring`-first scheduler reactor (`IoUringPoller`), thread-local `uring_fs` engine, and end-to-end verification inside Colima Docker (`finch-linux-arm64:dev`, Linux kernel `6.8.0-64-generic`, `aarch64`, `PAGESIZE=4096`).
 
 #### 24. Linux arm64 ELF AArch64 Assembly Verification (`522989d`)
-- **Where:** `crates/finch-rt/src/sched/{context_aarch64.rs,asm_verify.rs,stack.rs}`
+- **Where:** `crates/finch-rt/src/sched/{context_arm64.rs,asm_verify_arm64.rs,stack.rs}`
 - Added Linux ELF `global_asm!` definitions for `finch_context_switch` (25 insns), `finch_task_trampoline` (3 insns), and `finch_call_on_stack` (12 insns)—the exact same 40 AAPCS64 instructions as macOS Mach-O—annotated with `.type ..., %function`, `.size`, and `.section .note.GNU-stack` (marking stacks non-executable).
-- Enabled Layer A live opcode extraction (`asm_verify.rs`) and Layer C 20-register hardware callee-saved clobber tests (`context_aarch64.rs`) on Linux arm64 alongside macOS arm64; verified all 3 ELF symbols (40 insns) via `nm` + `objdump -d` on Colima Linux `6.8.0-64-generic`.
+- Enabled Layer A live opcode extraction (`asm_verify_arm64.rs`) and Layer C 20-register hardware callee-saved clobber tests (`context_arm64.rs`) on Linux arm64 alongside macOS arm64; verified all 3 ELF symbols (40 insns) via `nm` + `objdump -d` on Colima Linux `6.8.0-64-generic`.
 - Updated `stack.rs` to compute guard size via `page_size.max(GUARD_PAGE_BYTES_LINUX)` and verified `GuardedStack` hardware tests on Linux arm64's 4 KiB page size.
 
 #### 25. `io_uring` Completion & Cancellation Memory-Safety Proofs (`kani_proofs/uring.rs`, `522989d`, `9594844`)
@@ -364,7 +364,7 @@ Flags: `-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check -Zmiri-preempti
 | Crate | `#[cfg_attr(kani, kani::proof)]` Harnesses | Real CBMC (`cargo kani`) in Gate | Miri Stacked / Tree Borrows | Notes |
 | :--- | :---: | :---: | :---: | :--- |
 | `finch-abi` | **9** | **9 / 9 PASS** | Stacked + Tree PASS | 3-bit tags, `RcMode`, `BufferHeader`, `OutcomeHeader`, `ExistentialBox`, `WitnessTable` |
-| `finch-rt` | **224** (25 Slice A + 36 Slice B + 8 `batteries_crypto_regex` + 7 `batteries_sys` + 5 `uring` + 143 `mega_*`) | **81 / 81 PASS** (100% of `unsafe` sites) | Stacked + Tree PASS | 1,330/1,330 `unsafe` sites tagged; `batteries_sys_test` in Miri; 4-layer AArch64 `asm_verify` (macOS Mach-O & Linux ELF: 2,893 CBMC checks, 40/40 live opcodes, 20-reg clobber test); `uring` (590 CBMC checks); 149/149 Linux arm64 tests pass with live `io_uring` |
+| `finch-rt` | **224** (25 Slice A + 36 Slice B + 8 `batteries_crypto_regex` + 7 `batteries_sys` + 5 `uring` + 143 `mega_*`) | **81 / 81 PASS** (100% of `unsafe` sites) | Stacked + Tree PASS | 1,330/1,330 `unsafe` sites tagged; `batteries_sys_test` in Miri; 4-layer AArch64 `asm_verify_arm64` (macOS Mach-O & Linux ELF: 2,893 CBMC checks, 40/40 live opcodes, 20-reg clobber test); `uring` (590 CBMC checks); 149/149 Linux arm64 tests pass with live `io_uring` |
 | `finch-diagnostics` | **3** | **1 / 1 PASS** (pure span kernel) | Stacked PASS | Caught & fixed real `Span::merge` dummy commutativity bug |
 | `finch-syntax` | **57** | `kani-check` + Miri smoke | Stacked PASS | Caught & fixed multiline interpolated span overlap & multibyte `E0005` UTF-8 boundary |
 | `finch-fmt` | **40** | `kani-check` + Miri smoke | Stacked PASS | Scanner losslessness, formatter idempotence, token-stream equivalence |

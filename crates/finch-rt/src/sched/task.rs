@@ -73,7 +73,7 @@ pub struct Task {
     executing_workers: AtomicUsize,
     /// Terminal publication guard: must equal `1` upon completion.
     terminal_count: AtomicUsize,
-    /// Saved AArch64 CPU context (only mutated while exclusively owned by one worker).
+    /// Saved CPU context (only mutated while exclusively owned by one worker).
     context: UnsafeCell<CpuContext>,
     /// Owned guarded stack (taken and dropped ONLY on the scheduler stack on completion).
     stack: UnsafeCell<Option<GuardedStack>>,
