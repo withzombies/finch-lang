@@ -603,6 +603,99 @@ func main() {
 }
 
 #[test]
+fn qualified_patterns_resolve_the_declared_enum_and_its_aliases() {
+    let source = r#"
+enum State<T> { case busy(T); case done }
+enum Other { case busy(Int); case done }
+typealias Score = State<Int>
+typealias Message = State<String>
+func read(_ x: State<Int>) -> Int {
+    match x {
+        case let State.busy(n) if n > 0 => n
+        case Score.busy(_) => 0
+        case .done => -1
+    }
+}
+"#;
+    assert_ok(source);
+    for (qualifier, error) in [
+        ("Stale", "cannot find type `Stale`"),
+        (
+            "Other",
+            "pattern qualifier `Other` does not match `State<Int>`",
+        ),
+        (
+            "Message",
+            "pattern qualifier `Message` does not match `State<Int>`",
+        ),
+    ] {
+        assert_reject(
+            &source.replace("State.busy", &format!("{qualifier}.busy")),
+            error,
+        );
+    }
+}
+
+#[test]
+fn module_qualified_cases_need_a_visible_type() {
+    let source = r#"
+import endian
+func isBig(_ order: endian.Endian) -> Bool {
+    match order {
+        case endian.Endian.big => true
+        case .little => false
+    }
+}
+"#;
+    assert_ok(source);
+    assert_reject(
+        &source.replace("case endian.Endian", "case unknown.Endian"),
+        "cannot find module `unknown`",
+    );
+    assert_reject(
+        &source.replace("case endian.Endian", "case endian.Unknown"),
+        "module `endian` has no type `Unknown`",
+    );
+}
+
+#[test]
+fn qualified_builtin_cases_check_nested_types_and_partial_alias_bounds() {
+    let source = r#"
+typealias Status<T> = Result<T, String>
+typealias Code<T> = Result<Int, T>
+func read(_ value: Result<Int?, String>) -> Int {
+    match value {
+        case let Status.ok(Optional.some(n)) => n
+        case Result.ok(Optional.none) => 0
+        case Result.err(_) => -1
+    }
+}
+"#;
+    assert_ok(source);
+    assert_reject(
+        &source.replace("Status.ok", "Code.ok"),
+        "pattern qualifier `Code` does not match",
+    );
+    assert_reject(
+        &source.replace("Optional.none", "Result.none"),
+        "pattern qualifier `Result` does not match",
+    );
+    assert_reject(
+        r#"
+struct Record { let id: Int }
+typealias Checked<T: Equatable> = Result<T, String>
+func read(_ value: Result<Record, String>) -> Bool {
+    match value {
+        case Checked.ok(_) => true
+        case .err(_) => false
+    }
+}
+"#,
+        "required bound `Equatable`",
+    );
+}
+
+#[test]
 fn maranget_exhaustiveness_nested_enums_never_and_unreachable_arms() {
     // Complete nested `Result<Int?, DbError>` and empty `Never` match: ACCEPT
     assert_ok(

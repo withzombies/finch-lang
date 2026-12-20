@@ -36,6 +36,7 @@ use crate::traits::{
 };
 use crate::ty::{IntKind, TupleFieldTy, Ty};
 
+mod patterns;
 mod properties;
 mod results;
 
@@ -2316,11 +2317,17 @@ impl<'a> FnChecker<'a> {
                 HirPatternKind::Tuple(subs)
             }
             PatternKind::EnumCase {
-                case_name, args, ..
+                path,
+                case_name,
+                args,
+                ..
             } => {
                 if let Some((enum_def, tag, payload_tys)) =
                     self.resolve_enum_case(&norm_ty, &case_name.name)
                 {
+                    if let Some(path) = path {
+                        self.check_pattern_qualifier(path, &norm_ty);
+                    }
                     if payload_tys.len() != args.len() {
                         self.bag.emit(
                             Diagnostic::error(format!(
