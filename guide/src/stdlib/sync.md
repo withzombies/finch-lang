@@ -12,6 +12,11 @@ The `sync` module provides `Atomic<Int>`, `Mutex<T>`, deadlock-free multi-lock a
 
 ---
 
+For a worked example of a client that processes two requests at once,
+see [choosing a struct, class or actor](../choosing-a-type.md#a-shared-class-for-overlapping-requests).
+A shared class can hold a lock just long enough to assign an ID, then
+release it before making a slow call.
+
 ## Owning and borrowing synchronization storage
 
 A mutex or an atomic has one owner. Both implement `Send`, so several

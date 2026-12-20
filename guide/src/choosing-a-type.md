@@ -1,21 +1,22 @@
 # Choosing a struct, class or actor
 
-Two customers try to buy the last seat on a flight. A search result can
-go stale. The airline's inventory must never sell that seat twice. And
-while one customer waits for a payment provider, another should still
-be able to search.
+Two customers search for a flight with one seat left. Both can see a
+price. Only one can buy the seat. Should the second customer have to
+wait while the first customer looks up a fare?
 
-Those are three different jobs for a type.
+**Use a shared class when calls can overlap. Use an actor when each
+call must see the changes made by the previous call.** A struct is a
+good fit for the quote each customer takes away.
 
-| What the caller needs | Start with | What assignment gives you |
+| Start with | What assignment gives you | What happens in two tasks |
 | --- | --- | --- |
-| A fare, search result or receipt | `struct` | A value you can replace independently |
-| One client or resource whose requests can overlap | `class` | Another reference to the same instance |
-| One inventory that makes decisions in order | `actor` | Another reference to the same actor |
+| [`struct`](#a-struct-for-each-search-result) | An independent value | Each customer can change their own quote. |
+| [`class`](#a-shared-class-for-overlapping-requests) | The same instance | Both tasks can call a shareable client at once. |
+| [`actor`](#an-actor-for-the-last-seat) | The same actor | The inventory decides one sale at a time. |
 
-**Sharing alone doesn't require an actor.** Decide which operations must
-take turns. If two calls can safely run side by side, a shared class can
-keep that concurrency.
+The distinction between `class` and `actor` is **who takes turns and for
+how long**. Both can have identity and both can be shared. A class lets
+you protect just one step of an operation.
 
 ## A struct for each search result
 
@@ -111,11 +112,18 @@ func main() {
 }
 ```
 
-Both calls borrow the same client. Finch infers `Send` because its only
-field is a fixed, shareable mutex. `withLock` returns a pair from the
-closure. The first element replaces the protected value and the second
-becomes the result of the call. Here both happen to be the new ID.
-For this particular counter, `Atomic<Int>.add(1)` also does the job.
+Both calls use the same client. Finch infers `Send` because every field
+is a `let` and its type is safe to share. The mutex owns the integer.
+The closure returns a pair. The first element replaces the protected
+value and `withLock` returns the second to the caller. Here both are
+the new ID.
+
+Why use a class for this? A mutex has one owner. Putting it inside a
+copyable struct would make it unclear what to copy. Two references to a
+`FareClient` unambiguously reach the same counter. The lock protects only
+the read, increment and write. Reading a snapshot with `read()` and then
+writing the next value in a separate call would let both tasks issue
+the same ID.
 
 | While the first price request is waiting | Can the second call begin? |
 | --- | --- |
@@ -123,9 +131,46 @@ For this particular counter, `Atomic<Int>.add(1)` also does the job.
 | `quote` holds a mutex for the entire request | It can enter the method, then waits for the same lock. |
 | `quote` uses a mutex just to assign an ID | Yes. The two price requests can overlap. |
 
+In this possible schedule, A starts first. The ID updates take turns in
+both versions. Watch when B can begin to look up a price.
+
+```text
+                 Time moves to the right →
+One actor        A  id  look up price
+                 B                    id  look up price
+
+Shared class     A  id  look up price
+                 B      id  look up price
+```
+
 A parked green thread frees its worker to run other work. It **keeps**
 any actor turn or lock it holds. The example checks unique IDs and the
 final count. It makes no assumption about which call finishes first.
+
+### When an atomic is enough
+
+A request ID needs a single addition. `add(1)` increments the counter
+and returns the new value as one operation.
+Use a mutex when the update needs to inspect or replace several values together.
+
+```finch
+class FareClient {
+    let counter: Atomic<Int>
+}
+
+impl FareClient {
+    func nextRequest() -> Int { self.counter.add(1) }
+}
+
+func main() {
+    let fares = FareClient(counter: Atomic(0))
+    let sameClient = fares
+    par let first = fares.nextRequest()
+    par let second = sameClient.nextRequest()
+    precondition(first != second)
+    precondition(sameClient.counter.read() == 2)
+}
+```
 
 ## A class can own an actor
 
@@ -173,10 +218,25 @@ func main() {
 ```
 
 One seat is still available, but the first sale raised the price. The
-second decision sees both updated fields. The [website archiver](projects/website-archiver.md)
-uses this division of work to admit URLs while downloads run in parallel.
+second decision sees both updated fields. `BookingClient` only stores
+an actor reference, so a struct could also carry it. Copies would still
+reach the same inventory. Choose a class if the client itself needs
+identity or owns a counter, connection or lock.
 
-## When to keep a class private
+### The same choice in the website archiver
+
+In the [working archiver](projects/website-archiver.md), a
+`FrontierItem` struct describes one URL. Workers share a `CrawlContext`
+class that holds the HTTP client, cancellation token and active fetch
+counter. Its `Frontier` actor decides whether a URL is new and assigns
+its local path. Two pages can link to the same URL. The actor checks and
+records that decision in one turn, then the workers download different
+pages in parallel.
+
+Making the whole crawler an actor and downloading inside a turn would
+leave every other download waiting for the slowest site.
+
+## When to keep a class in one task
 
 A parser or draft order may have ordinary mutable fields. Keep it in a
 single task. To give it to another task exclusively, use
