@@ -15,7 +15,9 @@ import ip
 
 /// One UDP message. Reply to `source` using the socket that received it.
 pub struct Datagram: Equatable, Debug {
+    /// The complete payload of one packet. A zero-length packet has an empty array.
     pub let bytes: [UInt8]
+    /// The sender's numeric address and port. Pass it to `send(_:to:)` to reply.
     pub let source: SocketAddress
 }
 
