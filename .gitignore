@@ -3,5 +3,5 @@
 *.o
 .finch-cache/
 *.dSYM
-/.idea/
+.idea/
 .DS_Store
