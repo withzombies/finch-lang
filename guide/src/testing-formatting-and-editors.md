@@ -377,7 +377,7 @@ func main() {
 
 - Live compiler diagnostics (`publishDiagnostics`) with error codes and clearing on fix
 - Rich hover documentation (ordered-label signatures, `///` doc comments, synthesized `init`/`copy`, `Send`/`Drop` facts)
-- Go to definition, find references, and document highlights across files and packages
+- Go to definitions across files and packages, find references in the analyzed package, and highlight occurrences in a document
 - Document and workspace symbols
 - Context-aware dot-member, leading-dot `.case`, module, and keyword completions
 - Parameter signature help with active parameter tracking
@@ -406,25 +406,114 @@ The installer deploys into `~/.vscode/extensions/` (and Cursor / VS Code Insider
 
 ## Editor setup: RustRover and IntelliJ IDEA
 
-The repository includes full JetBrains IDE support under `editors/jetbrains/`:
+The native Finch plugin targets RustRover and IntelliJ IDEA 2026.3
+(build 263) with the Platform DAP module. It recognizes `.finch` files
+and `finch.toml` projects. Syntax highlighting, folding and bracket
+matching work locally. Navigation and live diagnostics also need the
+IDE's optional Platform LSP module and `finch-lsp`.
 
-- **TextMate bundle (`finch.tmbundle`):** Rich syntax highlighting for exact Finch keywords, prelude functions, ordered argument labels, leading-dot enum cases, `#if` directives, `@Test`/`#expect`, multiline/raw/interpolated strings, nested block comments, comment toggling (`Cmd+/` and `Cmd+Opt+/`), bracket matching, and auto-closing pairs.
-- **Official Finch bird file icons (`FinchFileIconProvider`):** Displays the Finch bird icon on `.finch` files in both light and dark IDE themes while preserving full TextMate highlighting.
-- **Platform LSP integration (`FinchLspServerSupportProvider`):** Connects `.finch` files automatically to `finch-lsp` in RustRover and IntelliJ IDEA Ultimate (resolving `FINCH_LSP_BIN` -> `~/.cargo/bin/finch-lsp` -> `~/.local/bin/finch-lsp` -> `PATH`) and shows the Finch icon in the LSP status bar widget.
+### Install and open a package
 
-Run the idempotent installer from the repository root:
+[Install the Finch tools](getting-started.md#building-and-installing-the-toolchain)
+first. From the repository root, build the plugin archive using Python
+3.9 or newer and the JDK in an installed IDE.
 
 ```sh
-./editors/jetbrains/install.sh
+./editors/jetbrains/build.py
 ```
 
-Then restart RustRover or IntelliJ IDEA. Verify that:
+In **Settings → Plugins → ⚙ → Install Plugin from Disk**, choose
+`target/jetbrains/finch-jetbrains.zip` and restart. To select a particular
+IDE when building, pass `--ide` and its installation path to `build.py`.
+For an older IDE, `./editors/jetbrains/install.sh --no-plugin --no-lsp`
+installs just the TextMate syntax bundle in local profiles.
 
-1. **Finch** is checked under **Settings / Preferences -> Editor -> TextMate Bundles**.
-2. **Finch** (with the Finch bird logo) is enabled under **Settings / Preferences -> Plugins -> Installed**.
-3. Opening any `.finch` file displays the Finch bird file icon, syntax highlighting, and live diagnostics/completions from `finch-lsp`.
+Choose **File → Open** and select a local `finch.toml` or its directory.
+For a workspace, open the outer manifest so the IDE can find every member.
+Try `examples/workspace_demo/finch.toml` in the Finch checkout. The Finch
+tool window looks for a manifest at the project root. Opening a single
+source file in LightEdit skips project setup.
 
-> **Tip:** Pass `--no-plugin` or `--no-lsp` if you only want TextMate highlighting, or `--filetype-xml` if you have disabled the bundled TextMate plugin. Set `FINCH_LSP_BIN=/path/to/finch-lsp` to point the IDE at a custom `finch-lsp` build.
+### Follow a call across files
+
+Open `apps/pulse_hub/src/main.finch` in the trusted workspace. The Finch
+entry in the language services widget indicates that the IDE has started
+`finch-lsp --stdio`.
+
+1. Place the caret on `aggregatePulse`. Use **Navigate → Declaration or
+   Usages** (⌘B on macOS or Ctrl+B on Linux) to open `src/lib.finch` in
+   the same package.
+2. On the declaration, use **Find Usages** (⌥F7 or Alt+F7) to find the
+   call in `main.finch`.
+3. Back in `main.finch`, follow `finch_wire.encodeFrame` to
+   `crates/finch_wire/src/lib.finch`. The language server can follow the
+   import into a dependency. A usage search started inside that dependency
+   can miss callers in other packages.
+
+If Finch tools are missing, check the environment that starts the IDE.
+The plugin searches `~/.cargo/bin`, `~/.local/bin` and the IDE's `PATH`.
+Set `FINCH_BIN` and `FINCH_LSP_BIN` to absolute executable paths to override
+discovery, then restart. With only `FINCH_BIN` set, the plugin first looks
+beside that executable for `finch-lsp`.
+
+### Build and run a target
+
+**Build → Build Finch Project** builds the whole package or workspace.
+For individual targets, open **View → Tool Windows → Finch**. The plugin
+reads `finch metadata`. Click **Reload targets** after changing a manifest
+or adding a binary.
+
+- Choose **Entire workspace** in a multi-package workspace to **Check**,
+  **Lint**, **Build** or **Test** all members. Choose a package to narrow
+  the command. Click a diagnostic location in the Run console to open it.
+- Select package `pulse_hub` and binary `pulse_probe`, then click **Run**.
+  Expect `pulse_probe: total=42 avg=14 ticks=3`. **Build** also uses the
+  selected binary.
+- The gutter icon at `func main` in `src/main.finch` or `src/bin/<name>.finch`
+  creates a run configuration for that entry point.
+
+Use **Run → Edit Configurations** to save a **Finch** configuration.
+Select `finch run` under **Command**. The **Manifest** path can be absolute
+or project-relative. Its parent directory is the working directory.
+Quote spaces in **Program arguments**. The plugin passes those arguments
+after `--` without shell expansion. For an interactive application such
+as Finch Agent, select **Emulate terminal in Run console**.
+
+### Step through a native executable
+
+Install `lldb-dap` on the IDE's `PATH` or set `FINCH_LLDB_DAP_BIN` to its
+absolute path. On macOS the plugin can also use `xcrun lldb-dap`. Try this
+small program in `src/main.finch` of a fresh `finch new robin` package.
+
+```finch
+func score(_ a: Int, _ b: Int) -> Int {
+    let sum = a + b
+    let value = sum * 2
+    return value
+}
+
+func main() {
+    let count = score(19, 23)
+    print(count)
+}
+```
+
+1. Click the gutter beside `let sum = a + b` to set a line breakpoint.
+2. Select `robin` in the Finch tool window and click **Debug**, or debug
+   its `finch run` configuration. The plugin saves edits, builds the debug
+   profile and starts the executable identified by `finch metadata`.
+   Program arguments carry over. Debug ignores release and terminal settings.
+3. Choose **Step Over**. At `let value = sum * 2`, inspect `sum` in the
+   Debug window. Expect `42`. **Resume** prints `84`.
+
+Stepping follows native threads. A Finch green task can park while its
+thread runs other work. Finch emits DWARF locations for named integer,
+`Bool` and `Float64` parameters and locals only where the compiler can
+locate them in a register or stack slot. For example, `a` and `b` may
+already show as unavailable when `sum` first becomes visible. LLDB has
+no Finch-specific display for strings, collections
+or actors. To inspect a collection, store its count in an integer that
+a later statement uses.
 
 ## Editor setup: Vim and Neovim
 
