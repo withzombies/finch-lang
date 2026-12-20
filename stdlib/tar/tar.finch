@@ -1,5 +1,5 @@
 // Process tar entries sequentially. A reader advances with `next()` and a writer ends
-// the archive with `finish()`. See `archive.extract` for unpacking to a directory.
+// the archive when `use` returns. See `archive.extract` for unpacking to a directory.
 
 // ```finch
 // import tar
@@ -7,9 +7,10 @@
 // import bytes
 // func main() -> Result<Void, archive.ArchiveError> {
 //     let buffer = bytes.ByteWriter.empty()
-//     let writer = tar.writer(buffer)
-//     writer.addFile("notes.txt", data: "hi".utf8.toArray())?
-//     writer.finish()?
+//     tar.writer(buffer).use { writer in
+//         writer.addFile("notes.txt", data: "hi".utf8.toArray())?
+//         return .ok(())
+//     }?
 //     let reader = tar.reader(bytes.ByteReader.fromBytes(buffer.toBytes()))
 //     let file = reader.next()?
 //     precondition(file?.name == .some("notes.txt"))
@@ -59,7 +60,7 @@ pub class TarReader<R: io.ByteReader> {
     var error: ArchiveError? = nil
 }
 
-/// Write a sequence of tar entries to a byte sink. Call `finish()` after the last
+/// Write tar entries to a sink. A successful `use` block finishes after the last
 /// entry.
 pub class TarWriter<W: io.ByteWriter> {
     let output: W
@@ -68,6 +69,20 @@ pub class TarWriter<W: io.ByteWriter> {
 }
 
 impl<W: io.ByteWriter> TarWriter<W> {
+    /// Write the two final zero blocks on success and report any final
+    /// write error. On error or cancellation, close the writer without
+    /// completing the archive. The underlying sink belongs to the caller.
+    pub func use<T>(_ body: (TarWriter<W>) -> Result<T, ArchiveError>) -> Result<T, ArchiveError> {
+        if self.closed { return .err(ArchiveError(entry: "tar", issue: .closed)) }
+        return scoped {
+            let value = body(self)?
+            self.finish()?
+            return .ok(value)
+        } onExit: {
+            self.closed = true
+        }
+    }
+
     /// Write a directory header with no body.
     pub func addDirectory(_ name: String) -> Result<Void, ArchiveError> {
         self.append(name, kind: .directory, size: 0, from: bytes.ByteReader.fromBytes([]))
@@ -312,15 +327,39 @@ impl io.ByteReader for ShortSource {
 
 func sample() -> Result<[UInt8], ArchiveError> {
     let buffer = bytes.ByteWriter.empty()
-    let out = writer(buffer)
-    out.addDirectory("docs/")?
-    out.addFile("docs/π", size: 9, from: ShortSource(data: "123456789!".utf8.toArray()))?
-    out.addFile("empty", data: [])?
-    out.finish()?
+    writer(buffer).use { out in
+        out.addDirectory("docs/")?
+        out.addFile("docs/π", size: 9, from: ShortSource(data: "123456789!".utf8.toArray()))?
+        out.addFile("empty", data: [])?
+        return .ok(())
+    }?
     return .ok(buffer.toBytes())
 }
 
 // Tests
+
+struct ClosedSink {}
+
+impl io.ByteWriter for ClosedSink {
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { .err(.closed) }
+}
+
+@Test
+func writerUseReportsAFailedFinalWrite() {
+    let output = writer(ClosedSink())
+    let result: Result<Int, ArchiveError> = output.use { _ in .ok(7) }
+    #expect(result.isErr && output.finish().isErr)
+}
+
+@Test
+func writerUseClosesOnBodyErrorWithoutWritingAnArchiveTerminator() {
+    let sink = bytes.ByteWriter.empty()
+    let output = writer(sink)
+    let cause = ArchiveError(entry: "birds", issue: .truncated)
+    let failed: Result<Int, ArchiveError> = output.use { _ in .err(cause) }
+    #expect(failed == .err(cause))
+    #expect(sink.toBytes().isEmpty && output.finish().isErr)
+}
 
 @Test
 func sequentialShortReadsCanSkipAnUnreadBody() {

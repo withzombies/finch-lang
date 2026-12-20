@@ -7,10 +7,11 @@
 // import bytes
 // func main() -> Result<Void, archive.ArchiveError> {
 //     let buffer = bytes.ByteWriter.empty()
-//     let writer = zip.writer(buffer)
-//     writer.addDirectory("notes")?
-//     writer.addFile("notes/song.txt", data: "chirp".utf8.toArray(), compression: .deflate)?
-//     writer.finish()?
+//     zip.writer(buffer).use { writer in
+//         writer.addDirectory("notes")?
+//         writer.addFile("notes/song.txt", data: "chirp".utf8.toArray(), compression: .deflate)?
+//         return .ok(())
+//     }?
 //     let reader = zip.reader(bytes.ByteReader.fromBytes(buffer.toBytes()))?
 //     precondition(reader.entries().map { entry in entry.name } == ["notes", "notes/song.txt"])
 //     return .ok(())
@@ -29,6 +30,20 @@ pub class ZipWriter<W: io.ByteWriter> {
 }
 
 impl<W: io.ByteWriter> ZipWriter<W> {
+    /// Write the central directory on success and report any final
+    /// write error. On error or cancellation, close the writer without
+    /// completing the archive. The underlying sink belongs to the caller.
+    pub func use<T>(_ body: (ZipWriter<W>) -> Result<T, ArchiveError>) -> Result<T, ArchiveError> {
+        if self.closed { return .err(ArchiveError(entry: "zip directory", issue: .closed)) }
+        return scoped {
+            let value = body(self)?
+            self.finish()?
+            return .ok(value)
+        } onExit: {
+            self.closed = true
+        }
+    }
+
     /// Add a directory entry with no payload.
     pub func addDirectory(_ name: String) -> Result<Void, ArchiveError> {
         self.append(name, .directory, 0, bytes.ByteReader.fromBytes([]), .stored)

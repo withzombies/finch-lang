@@ -95,11 +95,12 @@ func roundTripGzip(_ data: [UInt8]) -> Result<[UInt8], compress.CompressError> {
 the same digest in lowercase hexadecimal. Both methods can be repeated.
 Further writes return `.err(.closed)`.
 
-`compress.gzipWriter(sink)` is another byte writer. Call `finish()` to
-forward the remaining bytes and the gzip trailer. A full disk can still
-fail this last write. Cleanup releases the encoder without calling the
-sink. A successful `finish()` can be repeated without adding another
-trailer. A failed write closes the writer and must be reported.
+`compress.gzipWriter(sink)` is another byte writer. Its `use` block
+forwards the remaining bytes and the gzip trailer on success. A full
+disk can still fail that last write, so check the result of the whole
+block. A body error or cancellation releases the encoder without more
+writes. When the stream spans several calls, call `finish()` yourself
+after the last chunk. Repeating a successful `finish()` adds no bytes.
 
 ```finch
 import bytes
@@ -112,10 +113,10 @@ func main() -> Result<Void, IOError> {
     let raw = bytes.ByteWriter.empty()
     let packed = bytes.ByteWriter.empty()
     let sha = hash.Sha256.streaming()
-    let gzip = compress.gzipWriter(packed)
-    let sinks = io.teeWriter(raw, io.teeWriter(sha, gzip))
-    let n = io.pumpBytes(from: source, to: sinks)?
-    gzip.finish()?
+    let n = compress.gzipWriter(packed).use { gzip in
+        let sinks = io.teeWriter(raw, io.teeWriter(sha, gzip))
+        return io.pumpBytes(from: source, to: sinks)
+    }?
     assert(n == 3)
     assert(sha.finalizeHex() == hash.sha256Hex(raw.toBytes()))
 

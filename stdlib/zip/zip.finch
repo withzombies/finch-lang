@@ -1,5 +1,5 @@
 // Open a seekable source with `zip.reader` and advance through the entries. Use
-// `zip.writer` for sequential output, then call `finish()` to write the central
+// `zip.writer` for sequential output, using `use` to write the central
 // directory. Writer methods live in writer.finch.
 
 // ```finch
@@ -8,9 +8,10 @@
 // import bytes
 // func main() -> Result<Void, archive.ArchiveError> {
 //     let buffer = bytes.ByteWriter.empty()
-//     let writer = zip.writer(buffer)
-//     writer.addFile("sample", data: [7, 8])?
-//     writer.finish()?
+//     zip.writer(buffer).use { writer in
+//         writer.addFile("sample", data: [7, 8])?
+//         return .ok(())
+//     }?
 //     let reader = zip.reader(bytes.ByteReader.fromBytes(buffer.toBytes()))?
 //     let entry = reader.next()?
 //     precondition(entry?.size == .some(2))

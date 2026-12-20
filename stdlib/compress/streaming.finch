@@ -7,10 +7,11 @@
 // import io
 // func main() -> Result<Void, io.IOError> {
 //     let buffer = bytes.ByteWriter.empty()
-//     let writer = compress.gzipWriter(buffer)
-//     writer.writeAll("red ".utf8.toArray())?
-//     writer.writeAll("finch".utf8.toArray())?
-//     writer.finish()?
+//     compress.gzipWriter(buffer).use { writer in
+//         writer.writeAll("red ".utf8.toArray())?
+//         writer.writeAll("finch".utf8.toArray())?
+//         return .ok(())
+//     }?
 //     precondition(compress.gunzipString(buffer.toBytes()) == .ok("red finch"))
 //     return .ok(())
 // }
@@ -18,8 +19,8 @@
 
 import io
 
-/// Wrap a sink in a gzip encoder. Call `finish()` to write the final bytes and check
-/// for errors.
+/// Wrap a sink in a gzip encoder. A successful `use` block writes the final
+/// bytes and checks for errors.
 pub func gzipWriter<W: io.ByteWriter>(_ sink: W) -> GzipWriter<W> {
     GzipWriter(sink: sink, encoder: CodecHandle(id: rt_gzip_encoder()))
 }
@@ -30,7 +31,7 @@ pub func gzipReader<R: io.ByteReader>(_ source: R) -> GzipReader<R> {
 }
 
 /// Compresses chunks as written and forwards compressed bytes to a sink.
-/// Call finish() before reporting success so trailer errors are observable.
+/// Use `use` for a complete stream or call `finish()` after the last chunk.
 pub class GzipWriter<W: io.ByteWriter> {
     let sink: W
     let encoder: CodecHandle
@@ -38,6 +39,22 @@ pub class GzipWriter<W: io.ByteWriter> {
 }
 
 impl<W: io.ByteWriter> GzipWriter<W> {
+    /// Write the gzip trailer only if the block succeeds. Propagate a
+    /// failed final write. Cancellation releases the encoder without I/O.
+    pub func use<T>(_ body: (GzipWriter<W>) -> Result<T, IOError>) -> Result<T, IOError> {
+        guard self.status == .open else { return .err(.closed) }
+        return scoped {
+            let value = body(self)?
+            self.finish()?
+            return .ok(value)
+        } onExit: {
+            if self.status != .finished {
+                self.status = .failed
+                let _ = rt_codec_abandon(self.encoder.id)
+            }
+        }
+    }
+
     /// Write the final compressed bytes and trailer once. An upstream
     /// write failure leaves this writer closed, including across aliases.
     pub func finish() -> Result<Void, IOError> {
@@ -127,6 +144,7 @@ impl Drop for CodecHandle {
 enum CodecStatus: Equatable {
     case open
     case inProgress
+    case failed
     case finished
 }
 

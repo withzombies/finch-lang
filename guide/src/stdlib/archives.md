@@ -4,7 +4,10 @@
 
 Import `archive` for entry metadata, limits and extraction. Import `tar`
 or `zip` for the format. Both writers accept any
-[byte writer](io.md). Call `finish()` once to write the archive terminator.
+[byte writer](io.md). A `use` block completes the archive on success,
+including the final write. Return the error if any write fails.
+If the archive spans several calls, hold on to the writer and call
+`finish()` yourself once you have added every entry.
 A failed write leaves the writer closed. A sink may already contain a
 prefix, so stage the output file when writing to disk.
 
@@ -21,9 +24,10 @@ import tar
 
 func main() -> Result<Void, ArchiveError> {
     let data = bytes.ByteWriter.empty()
-    let writer = tar.writer(data)
-    writer.addFile("docs/note", data: "abc".utf8.toArray())?
-    writer.finish()?
+    tar.writer(data).use { writer in
+        writer.addFile("docs/note", data: "abc".utf8.toArray())?
+        return .ok(())
+    }?
 
     let input = tar.reader(bytes.ByteReader.fromBytes(data.toBytes()))
     let first = input.next()?
@@ -62,12 +66,13 @@ import zip
 
 func main() -> Result<Void, ArchiveError> {
     let output = bytes.ByteWriter.empty()
-    let writer = zip.writer(output)
-    writer.addDirectory("docs")?
-    let text = "hello".utf8.toArray()
-    let source = bytes.ByteReader.fromBytes(text)
-    writer.addFile("docs/note", size: text.count, from: source, compression: .deflate)?
-    writer.finish()?
+    zip.writer(output).use { writer in
+        writer.addDirectory("docs")?
+        let text = "hello".utf8.toArray()
+        let source = bytes.ByteReader.fromBytes(text)
+        writer.addFile("docs/note", size: text.count, from: source, compression: .deflate)?
+        return .ok(())
+    }?
 
     let limits = Limits(maxEntries: 2, maxEntryBytes: 5, maxTotalBytes: 5)
     let input = zip.reader(bytes.ByteReader.fromBytes(output.toBytes()), limits: limits)?

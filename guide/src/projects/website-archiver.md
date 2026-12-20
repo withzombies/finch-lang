@@ -744,7 +744,7 @@ The last stage publishes the prepared page.
 For a binary asset the worker only needs one pass. A successful read
 produces up to 16 KiB. The pump writes each chunk to the original file,
 the digest and the compressor before it asks for more. The digest in the
-manifest describes the original bytes. Calling `finish()` writes the gzip
+manifest describes the original bytes. A successful `use` block writes the gzip
 trailer and can still fail. For a small test, replace the two files with
 in-memory destinations.
 
@@ -774,12 +774,10 @@ func save<R: io.ByteReader, W: io.ByteWriter, G: io.ByteWriter>(
     guard head.status == 200 else { return .err(.status(head.status)) }
     let input = io.limitReader(body, maxBytes: 50_000_000)
     let digest = hash.Sha256.streaming()
-    let gzip = compress.gzipWriter(compressed)
-    let outputs = io.teeWriter(raw, io.teeWriter(digest, gzip))
-
-    let size = io.pumpBytes(from: input, to: outputs)
-        .mapError { e in SaveError.io(e) }?
-    gzip.finish().mapError { e in SaveError.io(e) }?
+    let size = compress.gzipWriter(compressed).use { gzip in
+        let outputs = io.teeWriter(raw, io.teeWriter(digest, gzip))
+        return io.pumpBytes(from: input, to: outputs)
+    }.mapError { e in SaveError.io(e) }?
     return .ok(Receipt(size: size, digest: digest.finalizeHex()))
 }
 

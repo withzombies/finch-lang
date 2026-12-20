@@ -7,9 +7,10 @@
 // import bytes
 // func main() -> Result<Void, archive.ArchiveError> {
 //     let buffer = bytes.ByteWriter.empty()
-//     let writer = zip.writer(buffer)
-//     writer.addFile("photo", data: [1, 2, 3])?
-//     writer.finish()?
+//     zip.writer(buffer).use { writer in
+//         writer.addFile("photo", data: [1, 2, 3])?
+//         return .ok(())
+//     }?
 //     let data = bytes.ByteReader.fromBytes(buffer.toBytes())
 //     let limits = archive.Limits(maxEntryBytes: 2)
 //     precondition(zip.reader(data, limits: limits).isErr)

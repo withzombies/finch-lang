@@ -205,9 +205,11 @@ func saveBinary<R: io.ByteReader>(
         if let sidecar {
             let checksum = hash.Sha256.streaming()
             let encoder = compress.gzipWriter(io.teeWriter(sidecar, checksum))
-            let sinks = io.teeWriter(original, encoder)
-            let count = io.pumpBytes(from: body, to: sinks).mapError { e in "cannot save '\(name)': \(io.errorMessage(e))" }?
-            encoder.finish().mapError { e in "cannot finish '\(name).gz': \(io.errorMessage(e))" }?
+            // The trailer is part of the checksum. Only read that digest
+            // after the writer has successfully finished.
+            let count = encoder.use { gzip in
+                io.pumpBytes(from: body, to: io.teeWriter(original, gzip))
+            }.mapError { e in "cannot save '\(name)' and its gzip copy: \(io.errorMessage(e))" }?
             return .ok(SavedBytes(
                 diskMs: raw.diskMs + sidecar.diskMs, count: count,
                 digest: digest.finalizeHex(), gzipDigest: .some(checksum.finalizeHex())

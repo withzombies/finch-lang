@@ -4,13 +4,37 @@
 
 func sample() -> Result<[UInt8], ArchiveError> {
     let buffer = bytes.ByteWriter.empty()
-    let out = writer(buffer)
-    out.addDirectory("docs")?
-    out.addFile("docs/raw", data: [1, 2, 3])?
-    out.addFile("docs/π", data: "0123456789".utf8.toArray(), compression: .deflate)?
-    out.addFile("empty", data: [], compression: .deflate)?
-    out.finish()?
+    writer(buffer).use { out in
+        out.addDirectory("docs")?
+        out.addFile("docs/raw", data: [1, 2, 3])?
+        out.addFile("docs/π", data: "0123456789".utf8.toArray(), compression: .deflate)?
+        out.addFile("empty", data: [], compression: .deflate)?
+        return .ok(())
+    }?
     return .ok(buffer.toBytes())
+}
+
+struct ClosedSink {}
+
+impl io.ByteWriter for ClosedSink {
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { .err(.closed) }
+}
+
+@Test
+func writerUseReportsAFailedFinalWrite() {
+    let output = writer(ClosedSink())
+    let result: Result<Int, ArchiveError> = output.use { _ in .ok(7) }
+    #expect(result.isErr && output.finish().isErr)
+}
+
+@Test
+func writerUseClosesOnBodyErrorWithoutWritingAnArchiveTerminator() {
+    let sink = bytes.ByteWriter.empty()
+    let output = writer(sink)
+    let cause = ArchiveError(entry: "birds", issue: .truncated)
+    let failed: Result<Int, ArchiveError> = output.use { _ in .err(cause) }
+    #expect(failed == .err(cause))
+    #expect(sink.toBytes().isEmpty && output.finish().isErr)
 }
 
 @Test

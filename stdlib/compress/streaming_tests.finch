@@ -116,6 +116,32 @@ impl io.ByteWriter for FailingOutput {
 }
 
 @Test
+func gzipUseFinishesAndReportsAFailedTrailer() {
+    let bytesOut = bytes.ByteWriter.empty()
+    let writer = gzipWriter(bytesOut)
+    let n: Result<Int, IOError> = writer.use { gzip in
+        gzip.writeAll([65])?
+        return .ok(1)
+    }
+    #expect(n == .ok(1) && gunzipString(bytesOut.toBytes()) == .ok("A"))
+    #expect(writer.writeAll([66]) == .err(.closed))
+    let output = FailingOutput()
+    let closing = gzipWriter(output)
+    let result: Result<Int, IOError> = closing.use { _ in
+        output.fail = true
+        return .ok(1)
+    }
+    #expect(result == .err(.closed))
+    #expect(output.calls == 1 && closing.finish().isErr)
+
+    let untouched = FailingOutput()
+    let aborted = gzipWriter(untouched)
+    let failed: Result<Int, IOError> = aborted.use { _ in .err(.other("body error")) }
+    #expect(failed == .err(.other("body error")))
+    #expect(untouched.calls == 0 && aborted.writeAll([65]).isErr)
+}
+
+@Test
 func gzipChunksRoundTripLargeBinaryAndEmptyBodies() {
     let payload = SmallRng.seeded(0x123456789ABCDEF)
         .bytes(150000)
