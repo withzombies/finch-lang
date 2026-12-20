@@ -598,35 +598,37 @@ fn check_module_level_state(
 }
 
 fn ty_contains_def(ctx: &SemaContext, ty: &Ty, target: DefId) -> bool {
-    match ty {
-        Ty::Opaque { def, args } => {
-            *def == target || args.iter().any(|a| ty_contains_def(ctx, a, target))
+    let mut pending = vec![ty];
+    let mut expanded = HashSet::new();
+    while let Some(ty) = pending.pop() {
+        match ty {
+            Ty::Opaque { def, args } | Ty::Struct { def, args } | Ty::Enum { def, args } => {
+                if *def == target {
+                    return true;
+                }
+                // Check every use, since Box<Int> and Box<Mutex<Int>> have
+                // different arguments. The declared fields and payloads are
+                // unchanged across uses and can lead back to this definition.
+                pending.extend(args);
+                if !expanded.insert(*def) {
+                    continue;
+                }
+                if let Some(s) = ctx.structs.get(def) {
+                    pending.extend(s.fields.iter().map(|field| &field.ty));
+                } else if let Some(e) = ctx.enums.get(def) {
+                    pending.extend(e.cases.iter().flat_map(|case| &case.payload));
+                }
+            }
+            Ty::Array(item) | Ty::Set(item) | Ty::Optional(item) => pending.push(item),
+            Ty::Dict(k, v) | Ty::Result { ok: k, err: v } => {
+                pending.push(k);
+                pending.push(v);
+            }
+            Ty::Tuple(fields) => pending.extend(fields.iter().map(|field| &field.ty)),
+            _ => {}
         }
-        Ty::Struct { def, args } => {
-            *def == target
-                || args.iter().any(|a| ty_contains_def(ctx, a, target))
-                || ctx
-                    .structs
-                    .get(def)
-                    .is_some_and(|s| s.fields.iter().any(|f| ty_contains_def(ctx, &f.ty, target)))
-        }
-        Ty::Enum { def, args } => {
-            *def == target
-                || args.iter().any(|a| ty_contains_def(ctx, a, target))
-                || ctx.enums.get(def).is_some_and(|e| {
-                    e.cases
-                        .iter()
-                        .any(|c| c.payload.iter().any(|p| ty_contains_def(ctx, p, target)))
-                })
-        }
-        Ty::Array(i) | Ty::Set(i) | Ty::Optional(i) => ty_contains_def(ctx, i, target),
-        Ty::Dict(k, v) => ty_contains_def(ctx, k, target) || ty_contains_def(ctx, v, target),
-        Ty::Result { ok, err } => {
-            ty_contains_def(ctx, ok, target) || ty_contains_def(ctx, err, target)
-        }
-        Ty::Tuple(fields) => fields.iter().any(|f| ty_contains_def(ctx, &f.ty, target)),
-        _ => false,
     }
+    false
 }
 
 pub use crate::ownership::check_region_isolation;

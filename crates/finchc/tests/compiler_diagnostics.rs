@@ -274,6 +274,40 @@ fn a_joined_child_result_can_move_once_but_never_be_shared_or_read_again() {
 }
 
 #[test]
+fn module_bindings_can_refer_to_recursive_type_graphs_during_recovery() {
+    let valid = include_str!("../../../stress/edits/recursive.finch");
+    verify(valid, None);
+    // A stray brace moves the next binding into module scope.
+    verify(
+        &valid.replace("let value = 1", "let value = }"),
+        Some(("E0106", "expected expression")),
+    );
+    for source in [
+        "enum Tree { case nodes([Tree]) }\nlet root: Tree = .nodes([])",
+        "struct Tree { let children: [Tree] }\nlet root = Tree(children: [])",
+        "enum Branch { case children([Node]) }\nstruct Node { let branch: Branch }\nlet root: Branch = .children([])",
+    ] {
+        verify(
+            &format!("{source}\nfunc main() {{}}"),
+            Some(("E0405", "must be a compile-time constant")),
+        );
+    }
+}
+
+#[test]
+fn a_revisited_definition_does_not_hide_a_mutex() {
+    for source in [
+        "enum State { case waiting([State])\ncase ready(Mutex<Int>) }\nlet root: State = .waiting([])",
+        "struct Box<T> { let value: T }\nlet pair = (Box(value: Mutex(1)), Box(value: 2))",
+    ] {
+        verify(
+            &format!("{source}\nfunc main() {{}}"),
+            Some(("E0404", "cannot store a `Mutex`")),
+        );
+    }
+}
+
+#[test]
 fn entry_point_selection_uses_the_full_root_signature() {
     let helper = "func main(_ n: Int) -> Int { n * 2 }";
     let entry = "func main() { print(main(21)) }";

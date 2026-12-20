@@ -1,0 +1,10 @@
+enum Tree {
+    case leaf(Int)
+    case nodes([Tree])
+}
+
+func main() {
+    let value = 1
+    let root: Tree = .nodes([.leaf(value)])
+    let _ = root
+}
