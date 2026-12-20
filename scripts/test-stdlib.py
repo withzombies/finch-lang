@@ -133,6 +133,32 @@ def floats(rng, samples):
         )
 
 
+def comparisons(rng, samples):
+    # Use the wire representation so NaNs and signed zero reach the operators
+    # unchanged. Decimal parsing and binary32 narrowing have a separate suite.
+    positive = (0.0, math.ulp(0.0), sys.float_info.min, 0.3, 0.1 + 0.2, 1.0,
+                math.nextafter(1.0, math.inf), sys.float_info.max, math.inf, math.nan)
+    edges = positive + tuple(-x for x in positive)
+    pairs = itertools.chain(
+        itertools.product(edges, repeat=2),
+        (struct.unpack(">dd", rng.randbytes(16)) for _ in range(samples)),
+    )
+    for a, b in pairs:
+        gap = abs(a - b)
+        # Try both sides of the inclusive boundary, even for subnormals.
+        epsilons = {0.0}
+        if math.isfinite(gap) and gap:
+            epsilons.update((math.nextafter(gap, 0.0), gap))
+        for epsilon in sorted(epsilons):
+            # isclose considers equal infinities close. Finch compares the
+            # absolute difference, which is NaN for that pair.
+            close = math.isfinite(a) and math.isfinite(b) and math.isclose(
+                a, b, rel_tol=0.0, abs_tol=epsilon
+            )
+            wire = struct.pack(">ddd", a, b, epsilon)
+            yield f"compare,{wire.hex()}", fields(a == b, a != b, a < b, a <= b, a > b, a >= b, close)
+
+
 def decimals(rng, samples):
     # Round once after division. Precision covers the entire coefficient
     # of each input and enough digits to distinguish a tie from either side.
@@ -282,7 +308,7 @@ def matches(rng, samples):
 
 
 SUITES = (
-    dates, addresses, arithmetic, encodings, words, floats, decimals, steps,
+    dates, addresses, arithmetic, encodings, words, floats, comparisons, decimals, steps,
     paths, arguments, records, links, compressed, json_text, matches,
 )
 

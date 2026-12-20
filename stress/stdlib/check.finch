@@ -86,6 +86,15 @@ func floating(_ decimal: String) -> String {
     return f"{wide.toBits()} {narrow.toBits()} {narrow.toFloat64().toBits()}"
 }
 
+func comparisons(_ hex: String) -> String {
+    guard let data = encoding.decodeHex(hex).ok(),
+    let a = endian.readF64(data, at: 0, order: .big),
+    let b = endian.readF64(data, at: 8, order: .big),
+    let epsilon = endian.readF64(data, at: 16, order: .big) else { return "error" }
+    let close = math.approxEqual(a, b, epsilon: epsilon)
+    return f"{a == b} {a != b} {a < b} {a <= b} {a > b} {a >= b} {close}"
+}
+
 func steps(_ low: String, _ high: String, _ stride: String) -> String {
     guard let a = strings.parseInt(low).ok(),
     let b = strings.parseInt(high).ok(),
@@ -203,6 +212,7 @@ func main() {
         else if kind == "codes" { print(codes(fields[1].dropFirst(1))) }
         else if kind == "words" { print(words(fields[1])) }
         else if kind == "float" { print(floating(fields[1])) }
+        else if kind == "compare" { print(comparisons(fields[1])) }
         else if kind == "decimal" { print(decimalCalculation(fields)) }
         else if kind == "step" { print(steps(fields[1], fields[2], fields[3])) }
         else if kind == "path" { print(pathNames(textValue(fields[1]))) }
