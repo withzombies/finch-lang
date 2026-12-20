@@ -44,9 +44,15 @@ func writeLenEncInt(_ w: bytes.ByteWriter, _ v: Int) {
 }
 
 func readLenEncInt(_ r: bytes.ByteReader) -> Result<Int, sql.SqlError> {
-    let first = Int(r.readU8().mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc int") }?)
+    let first = r.readU8().mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc int") }?
+    return readLenEncInt(r, first: first)
+}
+
+// A text cell can also start with 0xfb (NULL). Accept a prefix the row
+// decoder has already read so it never needs to rewind the reader.
+func readLenEncInt(_ r: bytes.ByteReader, first: UInt8) -> Result<Int, sql.SqlError> {
     if first < 251 {
-        return .ok(first)
+        return .ok(Int(first))
     }
     if first == 252 {
         let v = r.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc u16") }?
@@ -58,6 +64,7 @@ func readLenEncInt(_ r: bytes.ByteReader) -> Result<Int, sql.SqlError> {
     }
     if first == 254 {
         let v = r.readU64LE().mapError { _ in sql.SqlError.protocolError("truncated mysql len-enc u64") }?
+        if v > UInt64(Int.max) { return .err(.protocolError("mysql integer exceeds Int.max")) }
         return .ok(Int(v))
     }
     return .err(.protocolError("invalid mysql length-encoded integer prefix \(first)"))
@@ -248,7 +255,24 @@ func decodeTextCell(_ col: MySqlColDef, _ raw: [UInt8]) -> Result<sql.SqlValue, 
     return .ok(.text(text))
 }
 
-func decodeBinaryRow(_ body: [UInt8], cols: [MySqlColDef]) -> Result<sql.SqlRow, sql.SqlError> {
+func decodeTextRow(_ body: [UInt8], cols: [MySqlColDef]) -> Result<[sql.SqlValue], sql.SqlError> {
+    let r = bytes.ByteReader.fromBytes(body)
+    var values: [sql.SqlValue] = []
+    for column in cols {
+        let first = r.readU8().mapError { _ in sql.SqlError.protocolError("truncated mysql text row") }?
+        if first == 0xfb {
+            values = values.appending(.nullValue)
+            continue
+        }
+        let length = readLenEncInt(r, first: first)?
+        let raw = r.readExact(length).mapError { _ in sql.SqlError.protocolError("truncated mysql text cell") }?
+        values = values.appending(decodeTextCell(column, raw)?)
+    }
+    if !r.isAtEnd() { return .err(.protocolError("extra data after mysql text row")) }
+    return .ok(values)
+}
+
+func decodeBinaryRow(_ body: [UInt8], cols: [MySqlColDef]) -> Result<[sql.SqlValue], sql.SqlError> {
     let r = bytes.ByteReader.fromBytes(body)
     let header = r.readU8().mapError { _ in sql.SqlError.protocolError("empty mysql binary row") }?
     if header != 0 {
@@ -257,12 +281,9 @@ func decodeBinaryRow(_ body: [UInt8], cols: [MySqlColDef]) -> Result<sql.SqlRow,
     // MySQL binary protocol row NULL-bitmap has offset of 2 bits: (colCount + 7 + 2) / 8 bytes
     let bitmapLen = (cols.count + 9) / 8
     let bitmap = r.readExact(bitmapLen).mapError { _ in sql.SqlError.protocolError("truncated mysql binary row NULL bitmap") }?
-    var colNames: [String] = []
     var vals: [sql.SqlValue] = []
-    var i = 0
-    while i < cols.count {
+    for i in 0..<cols.count {
         let col = cols[i]
-        colNames = colNames.appending(col.name)
         let bitIndex = i + 2
         let bytePos = bitIndex / 8
         let bitPos = bitIndex % 8
@@ -281,9 +302,12 @@ func decodeBinaryRow(_ body: [UInt8], cols: [MySqlColDef]) -> Result<sql.SqlRow,
         } else if col.colType == MYSQL_TYPE_LONGLONG {
             let v = r.readI64LE().mapError { _ in sql.SqlError.protocolError("truncated mysql LONGLONG") }?
             vals = vals.appending(.int(Int(v)))
+        } else if col.colType == MYSQL_TYPE_FLOAT {
+            let value = r.readF32LE().mapError { _ in sql.SqlError.protocolError("truncated mysql FLOAT") }?
+            vals = vals.appending(.float(value.toFloat64()))
         } else if col.colType == MYSQL_TYPE_DOUBLE {
-            let bits = r.readU64LE().mapError { _ in sql.SqlError.protocolError("truncated mysql DOUBLE") }?
-            vals = vals.appending(.float(bytes.float64FromBits(bits)))
+            let value = r.readF64LE().mapError { _ in sql.SqlError.protocolError("truncated mysql DOUBLE") }?
+            vals = vals.appending(.float(value))
         } else if col.colType == MYSQL_TYPE_BLOB {
             let raw = readLenEncBytes(r)?
             vals = vals.appending(.blob(raw))
@@ -291,9 +315,9 @@ func decodeBinaryRow(_ body: [UInt8], cols: [MySqlColDef]) -> Result<sql.SqlRow,
             let raw = readLenEncBytes(r)?
             vals = vals.appending(.text(String.fromUtf8Lossy(raw)))
         }
-        i += 1
     }
-    return .ok(sql.SqlRow(columns: colNames, values: vals))
+    if !r.isAtEnd() { return .err(.protocolError("extra data after mysql binary row")) }
+    return .ok(vals)
 }
 
 func buildStmtExecutePayload(_ stmtId: Int, _ params: [sql.SqlValue]) -> [UInt8] {
@@ -303,61 +327,30 @@ func buildStmtExecutePayload(_ stmtId: Int, _ params: [sql.SqlValue]) -> [UInt8]
     w.writeU8(0) // flags: CURSOR_TYPE_NO_CURSOR
     w.writeU32LE(1) // iteration_count = 1
     if !params.isEmpty {
-        let bitmapLen = (params.count + 7) / 8
-        var bitmap: [UInt8] = []
-        var b = 0
-        while b < bitmapLen {
-            bitmap = bitmap.appending(0)
-            b += 1
-        }
-        var i = 0
-        while i < params.count {
+        // Parameter bitmaps start at bit zero, unlike binary row bitmaps.
+        // Flush each byte once, including any partial byte at the end.
+        var flags: UInt8 = 0
+        for i in 0..<params.count {
             if params[i].isNull() {
-                let idx = i / 8
-                let bit = UInt8(1 << (i % 8))
-                var next: [UInt8] = []
-                var k = 0
-                while k < bitmap.count {
-                    if k == idx {
-                        next = next.appending(bitmap[k] | bit)
-                    } else {
-                        next = next.appending(bitmap[k])
-                    }
-                    k += 1
-                }
-                bitmap = next
+                flags = flags | UInt8(1 << (i % 8))
             }
-            i += 1
+            if i % 8 == 7 || i + 1 == params.count {
+                w.writeU8(flags)
+                flags = 0
+            }
         }
-        w.writeBytes(bitmap)
         w.writeU8(1) // new_params_bound_flag = 1
         for p in params {
-            match p {
-                case .nullValue => {
-                    w.writeU8(MYSQL_TYPE_NULL)
-                    w.writeU8(0)
-                }
-                case .bool(_) => {
-                    w.writeU8(MYSQL_TYPE_TINY)
-                    w.writeU8(0)
-                }
-                case .int(_) => {
-                    w.writeU8(MYSQL_TYPE_LONGLONG)
-                    w.writeU8(0)
-                }
-                case .float(_) => {
-                    w.writeU8(MYSQL_TYPE_DOUBLE)
-                    w.writeU8(0)
-                }
-                case .text(_) => {
-                    w.writeU8(MYSQL_TYPE_VAR_STRING)
-                    w.writeU8(0)
-                }
-                case .blob(_) => {
-                    w.writeU8(MYSQL_TYPE_BLOB)
-                    w.writeU8(0)
-                }
+            let columnType = match p {
+                case .nullValue => MYSQL_TYPE_NULL
+                case .bool(_) => MYSQL_TYPE_TINY
+                case .int(_) => MYSQL_TYPE_LONGLONG
+                case .float(_) => MYSQL_TYPE_DOUBLE
+                case .text(_) => MYSQL_TYPE_VAR_STRING
+                case .blob(_) => MYSQL_TYPE_BLOB
             }
+            w.writeU8(columnType)
+            w.writeU8(0) // signed
         }
         for p in params {
             match p {
@@ -369,7 +362,7 @@ func buildStmtExecutePayload(_ stmtId: Int, _ params: [sql.SqlValue]) -> [UInt8]
                     w.writeI64LE(Int64(v))
                 }
                 case let .float(f) => {
-                    w.writeU64LE(bytes.float64ToBits(f))
+                    w.writeF64LE(f)
                 }
                 case let .text(s) => {
                     writeLenEncBytes(w, s.utf8.toArray())

@@ -238,69 +238,7 @@ impl MySqlConn {
         w.writeBytes(sqlText.utf8.toArray())
         writePacket(self.stream, seq: 0, payload: w.toBytes())?
 
-        let first = readPacket(self.stream)?
-        let body = first.1
-        if body.isEmpty {
-            return .err(.protocolError("empty COM_QUERY response"))
-        }
-        if body[0] == 255 {
-            return .err(parseErrPacket(body))
-        }
-        if body[0] == 0 {
-            let outcome = parseOkPacket(body)?
-            let emptyCols: [sql.SqlColumn] = []
-            let emptyRows: [sql.SqlRow] = []
-            return .ok(sql.QueryResult(columns: emptyCols, rows: emptyRows, rowsAffected: outcome.rowsAffected, lastInsertId: outcome.lastInsertId))
-        }
-        let r = bytes.ByteReader.fromBytes(body)
-        let colCount = readLenEncInt(r)?
-        var colDefs: [MySqlColDef] = []
-        var cols: [sql.SqlColumn] = []
-        var c = 0
-        while c < colCount {
-            let cp = readPacket(self.stream)?
-            let def = parseColumnDef41(cp.1)?
-            colDefs = colDefs.appending(def)
-            cols = cols.appending(sql.SqlColumn(name: def.name, index: c))
-            c += 1
-        }
-        if !self.deprecateEof {
-            let _ = readPacket(self.stream)?
-        }
-        var rows: [sql.SqlRow] = []
-        var reading = true
-        while reading {
-            let rp = readPacket(self.stream)?
-            if rp.1.isEmpty {
-                return .err(.protocolError("empty text row packet"))
-            }
-            if rp.1[0] == 255 {
-                return .err(parseErrPacket(rp.1))
-            }
-            if isEofPacket(rp.1) {
-                reading = false
-            } else {
-                let rr = bytes.ByteReader.fromBytes(rp.1)
-                var names: [String] = []
-                var vals: [sql.SqlValue] = []
-                var idx = 0
-                while idx < colDefs.count {
-                    names = names.appending(colDefs[idx].name)
-                    let peek = rr.readU8().mapError { _ in sql.SqlError.protocolError("truncated text row cell") }?
-                    if peek == 251 {
-                        vals = vals.appending(.nullValue)
-                    } else {
-                        let _ = rr.seek(rr.position() - 1)
-                        let raw = readLenEncBytes(rr)?
-                        let cell = decodeTextCell(colDefs[idx], raw)?
-                        vals = vals.appending(cell)
-                    }
-                    idx += 1
-                }
-                rows = rows.appending(sql.SqlRow(columns: names, values: vals))
-            }
-        }
-        return .ok(sql.QueryResult(columns: cols, rows: rows, rowsAffected: 0, lastInsertId: nil))
+        return self.readQueryResult(.text)
     }
 
     /// Runs a parameterized statement via `COM_STMT_PREPARE` / `COM_STMT_EXECUTE` /
@@ -336,24 +274,13 @@ impl MySqlConn {
         let numParams = Int(pr.readU16LE().mapError { _ in sql.SqlError.protocolError("truncated num_params") }?)
 
         // Drain param definitions + column definitions sent after PREPARE_OK
-        if numParams > 0 {
-            var p = 0
-            while p < numParams {
-                let _ = readPacket(self.stream)?
-                p += 1
+        for count in [numParams, numCols] {
+            if count == 0 { continue }
+            for _ in 0..<count {
+                _ = self.readResultPacket()?
             }
             if !self.deprecateEof {
-                let _ = readPacket(self.stream)?
-            }
-        }
-        if numCols > 0 {
-            var c = 0
-            while c < numCols {
-                let _ = readPacket(self.stream)?
-                c += 1
-            }
-            if !self.deprecateEof {
-                let _ = readPacket(self.stream)?
+                _ = self.readResultPacket()?
             }
         }
 
@@ -372,54 +299,58 @@ impl MySqlConn {
 
     func runPreparedExecute(_ execPayload: [UInt8]) -> Result<sql.QueryResult, sql.SqlError> {
         writePacket(self.stream, seq: 0, payload: execPayload)?
-        let first = readPacket(self.stream)?
-        let body = first.1
-        if body.isEmpty {
-            return .err(.protocolError("empty COM_STMT_EXECUTE reply"))
-        }
-        if body[0] == 255 {
-            return .err(parseErrPacket(body))
-        }
+        return self.readQueryResult(.binary)
+    }
+
+    // Both protocols start with an OK packet or a column count. They differ
+    // only in how the values inside each row are encoded.
+    func readQueryResult(_ format: MySqlRowFormat) -> Result<sql.QueryResult, sql.SqlError> {
+        let body = self.readResultPacket()?
         if body[0] == 0 {
             let outcome = parseOkPacket(body)?
-            let emptyCols: [sql.SqlColumn] = []
-            let emptyRows: [sql.SqlRow] = []
-            return .ok(sql.QueryResult(columns: emptyCols, rows: emptyRows, rowsAffected: outcome.rowsAffected, lastInsertId: outcome.lastInsertId))
+            return .ok(sql.QueryResult(
+                columns: [], rows: [], rowsAffected: outcome.rowsAffected, lastInsertId: outcome.lastInsertId
+            ))
         }
-        let r = bytes.ByteReader.fromBytes(body)
-        let colCount = readLenEncInt(r)?
-        var colDefs: [MySqlColDef] = []
-        var cols: [sql.SqlColumn] = []
-        var c = 0
-        while c < colCount {
-            let cp = readPacket(self.stream)?
-            let def = parseColumnDef41(cp.1)?
-            colDefs = colDefs.appending(def)
-            cols = cols.appending(sql.SqlColumn(name: def.name, index: c))
-            c += 1
+        let count = readLenEncInt(bytes.ByteReader.fromBytes(body))?
+        var definitions: [MySqlColDef] = []
+        var columns: [sql.SqlColumn] = []
+        var names: [String] = []
+        for index in 0..<count {
+            let column = parseColumnDef41(self.readResultPacket()?)?
+            definitions = definitions.appending(column)
+            columns = columns.appending(sql.SqlColumn(name: column.name, index: index))
+            names = names.appending(column.name)
         }
         if !self.deprecateEof {
-            let _ = readPacket(self.stream)?
+            _ = self.readResultPacket()?
         }
+
         var rows: [sql.SqlRow] = []
-        var reading = true
-        while reading {
-            let rp = readPacket(self.stream)?
-            if rp.1.isEmpty {
-                return .err(.protocolError("empty binary row packet"))
+        while true {
+            let packet = self.readResultPacket()?
+            if isEofPacket(packet) { break }
+            let values = match format {
+                case .text => decodeTextRow(packet, cols: definitions)?
+                case .binary => decodeBinaryRow(packet, cols: definitions)?
             }
-            if rp.1[0] == 255 {
-                return .err(parseErrPacket(rp.1))
-            }
-            if isEofPacket(rp.1) {
-                reading = false
-            } else {
-                let row = decodeBinaryRow(rp.1, cols: colDefs)?
-                rows = rows.appending(row)
-            }
+            rows = rows.appending(sql.SqlRow(columns: names, values: values))
         }
-        return .ok(sql.QueryResult(columns: cols, rows: rows, rowsAffected: 0, lastInsertId: nil))
+        return .ok(sql.QueryResult(columns: columns, rows: rows, rowsAffected: 0, lastInsertId: nil))
     }
+
+    func readResultPacket() -> Result<[UInt8], sql.SqlError> {
+        let packet = readPacket(self.stream)?
+        let body = packet.1
+        if body.isEmpty { return .err(.protocolError("empty mysql result packet")) }
+        if body[0] == 0xff { return .err(parseErrPacket(body)) }
+        return .ok(body)
+    }
+}
+
+enum MySqlRowFormat {
+    case text
+    case binary
 }
 
 impl sql.SqlExecutor for MySqlConn {

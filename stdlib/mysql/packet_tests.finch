@@ -165,3 +165,44 @@ func myBytesEqual(_ a: [UInt8], _ b: [UInt8]) -> Bool {
     }
     return true
 }
+
+@Test
+func mysqlBinaryFloatKeepsNextColumnAligned() {
+    let temp = MySqlColDef(name: "temp", colType: MYSQL_TYPE_FLOAT)
+    let count = MySqlColDef(name: "count", colType: MYSQL_TYPE_TINY)
+    // Header, empty NULL bitmap, little-endian binary32 1.5, TINY 7.
+    let payload: [UInt8] = [0, 0, 0, 0, 0xc0, 0x3f, 7]
+    guard let row = decodeBinaryRow(payload, cols: [temp, count]).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(row == [.float(1.5), .int(7)])
+    #expect(decodeBinaryRow([0, 0, 0, 0, 0xc0], cols: [temp]).isErr)
+}
+
+@Test
+func mysqlTextRowsKeepEmptyAndNullDistinct() {
+    let name = MySqlColDef(name: "name", colType: MYSQL_TYPE_VAR_STRING)
+    let row = decodeTextRow([0, 0xfb, 1, 65], cols: [name, name, name])
+    #expect(row == .ok([.text(""), .nullValue, .text("A")]))
+    #expect(decodeTextRow([1], cols: [name]).isErr)
+    #expect(decodeTextRow([0, 0], cols: [name]).isErr)
+    #expect(decodeBinaryRow([0, 0, 0, 0], cols: [name]).isErr)
+    let huge: [UInt8] = [0xfe, 0, 0, 0, 0, 0, 0, 0, 0x80]
+    #expect(readLenEncInt(bytes.ByteReader.fromBytes(huge)).isErr)
+}
+
+@Test
+func mysqlParameterBitmapCrossesTheByteBoundary() {
+    let params: [sql.SqlValue] = [
+        .nullValue, .int(1), .bool(true), .float(2.25), .int(4), .text("five"), .int(6), .nullValue,
+        .nullValue, .int(9), .nullValue
+    ]
+    // The ten-byte command header precedes the NULL bitmap and bound flag.
+    let payload = buildStmtExecutePayload(9, params)
+    #expect(payload.slice(10..<13) == [0x81, 0x05, 1])
+    #expect(myParseExecuteParams(payload, paramCount: params.count) == .ok(params))
+    let aligned = buildStmtExecutePayload(9, params.slice(0..<8))
+    #expect(aligned.slice(10..<12) == [0x81, 1])
+    #expect(buildStmtExecutePayload(9, []).count == 10)
+}
