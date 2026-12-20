@@ -16,6 +16,7 @@ type Owned = *mut ObjHeader;
 type BufferOut = *mut Owned;
 type IntOut = *mut i64;
 type WordOut = *mut u64;
+type FloatOut = *mut f64;
 type FlagOut = *mut u8;
 type Void = ();
 
@@ -92,6 +93,7 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     verify!((Borrow, Borrow) -> i64; rt_text_count_occurrences);
     verify!((Borrow, i64) -> Owned; rt_text_previous_cluster);
     verify!((Borrow) -> u8; rt_text_valid_utf8);
+    verify!((Borrow, FloatOut) -> u8; rt_text_parse_float64);
     verify!(() -> i64; rt_task_key, rt_task_remaining_ms);
     verify!((i64) -> u8; rt_signal_unregister, rt_task_pop, rt_text_valid_scalar);
     verify!((Borrow, i64, u8, u8, BufferOut, IntOut, IntOut, IntOut) -> Void; rt_text_decode);

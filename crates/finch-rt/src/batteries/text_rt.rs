@@ -461,6 +461,20 @@ fn previous_cluster(text: Text<'_>, end: i64) -> Handle {
         })
 }
 
+// Keep lexical policy (e.g. TOML underscores, RESP infinities) in Finch.
+// Rust's decimal conversion rounds the entire mantissa to binary64 once.
+fn parse_float64(text: Text<'_>, result: &mut f64) -> u8 {
+    let value = text
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| v.is_finite());
+    *result = value.unwrap_or_default();
+    u8::from(value.is_some())
+}
+
+buffer_export! {
+    fn rt_text_parse_float64(text: text) out(value: f64) -> u8 => parse_float64, 0;
+}
 buffer_export! {
     fn rt_text_find(text: text, needle: text, lower: i64, upper: i64, reverse: u8) -> i64 => find_offset;
 }

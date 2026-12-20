@@ -233,6 +233,7 @@ registry! {
     rt_term_prefix ["term"] (Text, Int, Bool) -> Int, Allocate;
     rt_term_nearest ["term"] (Int, Int, Int, Bool) -> Int, Pure;
     rt_term_basic ["term"] (Int) -> Int, Pure;
+    rt_text_parse_float64 ["strings"] (Text) -> Optional(&Float64), Pure;
     rt_text_find ["strings"] (Text, Text, Int, Int, Bool) -> Int, Allocate;
     rt_text_count_occurrences ["strings"] (Text, Text) -> Int, Allocate;
     rt_text_previous_cluster ["strings"] (Text, Int) -> Text, Allocate;

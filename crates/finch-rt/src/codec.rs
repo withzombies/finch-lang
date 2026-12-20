@@ -787,9 +787,13 @@ impl<'a> JsonParser<'a> {
         if !is_float && let Ok(i) = text.parse::<i128>() {
             return Ok(self.push_node(CodecNode::Int(i)));
         }
+        // Decimal overflow parses as infinity in Rust. Reject it here so
+        // a decoded JSON number can also pass through the finite encoder.
         let f = text
             .parse::<f64>()
-            .map_err(|_| ParseErr::Syntax(format!("number out of range: {text}")))?;
+            .ok()
+            .filter(|f| f.is_finite())
+            .ok_or_else(|| ParseErr::Syntax(format!("number out of range: {text}")))?;
         Ok(self.push_node(CodecNode::Float(f)))
     }
 

@@ -293,6 +293,7 @@ func main() {
 | :--- | :--- | :--- |
 | `ord` | `pub func ord(_ text: String) -> Int?` | Code point of exactly one Unicode scalar. |
 | `chr` | `pub func chr(_ code: Int) -> String?` | One scalar as text, or `nil` for a surrogate or an out-of-range number. |
+| `parseFloat64` | `pub func parseFloat64(_ text: String) -> Float64?` | Parses a finite decimal with optional sign, decimal point and exponent. Rejects whitespace, NaN, infinity and overflow. Underflow rounds to a subnormal or signed zero. |
 | `parseInt` | `pub func parseInt(_ text: String) -> Result<Int, ParseIntError>` | Parses a base-10 signed integer with overflow checking. |
 | `parseInt` | `pub func parseInt(_ text: String, radix: Int) -> Result<Int, ParseIntError>` | Parses a signed integer in base `radix` (`2...36`). Returns `.err(.invalidRadix(radix))` outside `2...36`. |
 | `formatInt` | `pub func formatInt(_ value: Int, radix: Int) -> String` | Formats `value` in base `radix` (`2...36`). |
@@ -315,6 +316,8 @@ func main() {
 import strings
 
 # func demo() -> Result<Int, ParseIntError> {
+precondition(strings.parseFloat64("-1.25e2") == .some(-125.0))
+precondition(strings.parseFloat64("1e500").isNone)
 let n = parseInt("ff", radix: 16)?       // 255
 let padded = padLeft("42", toLength: 5, with: "0")  // "00042"
 let stripped = trimPrefix("https://finch.dev", prefix: "https://")

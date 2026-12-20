@@ -266,3 +266,29 @@ fn json_integer_widths_round_trip_without_truncation_or_floats() {
         assert!(out.status.success(), "release={release}, {out:?}");
     }
 }
+
+#[test]
+fn overflow_cannot_turn_a_json_number_into_infinity() {
+    let source = r#"
+import json
+
+func main() {
+    for literal in ["1e500", "-1e999"] {
+        let value: Result<Float64, JsonError> = json.decode(literal)
+        precondition(value.isErr)
+    }
+    let max: Result<Float64, JsonError> = json.decode("1.7976931348623157e308")
+    precondition(max.unwrapOr(0.0).toBits() == 0x7FEF_FFFF_FFFF_FFFF)
+    let min: Result<Float64, JsonError> = json.decode("5e-324")
+    precondition(min.unwrapOr(0.0).toBits() == 1)
+}
+"#;
+    for release in [false, true] {
+        let (dir, bin) = common::build_finch_profile("json_overflow", source, release);
+        let out = common::run_bounded(
+            Command::new(bin).current_dir(dir.path()),
+            Duration::from_secs(15),
+        );
+        assert!(out.status.success(), "release={release}, {out:?}");
+    }
+}

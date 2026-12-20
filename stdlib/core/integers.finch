@@ -1,5 +1,12 @@
-// Convert between signed integers and text. The parsing overloads distinguish
-// malformed digits from overflow.
+// Convert numbers to and from text. Integer parsing distinguishes malformed
+// digits from overflow. Floating-point conversion rounds to the nearest binary64.
+
+/// Parse a finite decimal with an optional sign, point and decimal exponent.
+/// Reject whitespace, underscores, malformed exponents, NaN and overflow.
+/// Underflow rounds to a subnormal or signed zero.
+pub func parseFloat64(_ text: String) -> Float64? {
+    rt_text_parse_float64(text)
+}
 
 /// Parses a signed base-10 integer from `text`, rejecting whitespace and invalid digits.
 pub func parseInt(_ text: String) -> Result<Int, ParseIntError> {

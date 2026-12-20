@@ -484,3 +484,15 @@ func errorsAndLineEndingsPreserveOriginalText() {
     #expect(lines("one\r\ntwo\r") == ["one", "two\r"])
     #expect(lines("a\r\r\n") == ["a\r"])
 }
+
+@Test
+func finiteDecimalRoundsOnce() {
+    #expect(parseFloat64("5e-324")?.toBits() == .some(UInt64(1)))
+    #expect(parseFloat64("0e999") == .some(0.0))
+    #expect(parseFloat64("-1e-999")?.toBits() == .some((-0.0).toBits()))
+    #expect(parseFloat64("+.25e2") == .some(25.0))
+    #expect(parseFloat64("0.29999999999999993") == .some(0.29999999999999993))
+    for bad in ["", " 1", "1 ", "1_2", "1e+", "1e500", "-1e999", "NaN", "inf", "١"] {
+        #expect(parseFloat64(bad).isNone)
+    }
+}
