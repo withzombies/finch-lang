@@ -386,7 +386,7 @@ pub unsafe extern "C" fn rt_finch_socket_read_byte(
     }
 }
 
-/// Reads one `\n`-terminated UTF-8 line (excluding `\n`) from `sock`.
+/// Read a UTF-8 line without LF or CRLF. Keep a final lone CR at EOF.
 ///
 /// # Safety
 /// - `sock` must be null or a live handle returned by `rt_finch_socket_connect`/`accept`.
@@ -409,16 +409,18 @@ pub unsafe extern "C" fn rt_finch_socket_read_line(
     let mut bytes = Vec::new();
     loop {
         match sock_ref.read_byte() {
-            Ok(b'\n') => break,
+            Ok(b'\n') => {
+                if bytes.last() == Some(&b'\r') {
+                    bytes.pop();
+                }
+                break;
+            }
             Ok(b) => bytes.push(b),
             Err(IoError::Closed) if !bytes.is_empty() => break,
             // SAFETY: `out_err_msg` validity guaranteed by caller.
             // KANI: proof_finch_io_string_and_error_encoding
             Err(e) => return unsafe { encode_io_err(e, out_err_msg) },
         }
-    }
-    if bytes.last() == Some(&b'\r') {
-        bytes.pop();
     }
     match String::from_utf8(bytes) {
         Ok(line) => {

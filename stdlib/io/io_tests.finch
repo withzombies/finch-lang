@@ -204,6 +204,24 @@ func ioLoopbackAcceptConnectReadLineAndWriteAll() {
 }
 
 @Test
+func socketOnlyStripsCarriageReturnBeforeLineFeed() {
+    let response = tasks.withTimeout(milliseconds: 3000) { () -> Result<String, IOError> in
+        return withListener("127.0.0.1:0") { listener in
+            let client = Socket.connect("127.0.0.1:\(listener.localPort())")?
+            let server = listener.accept()?
+            let write = server.use { peer in peer.writeAll("\r\none\r\r\ntwo\r") }
+            write?
+            precondition(client.readLine() == .ok(""))
+            precondition(client.readLine() == .ok("one\r"))
+            let tail = client.readLine()?
+            precondition(client.readLine() == .err(.closed))
+            return .ok(tail)
+        }
+    }
+    #expect(response == .ok("two\r"))
+}
+
+@Test
 func ioLoopbackSendAndReceiveLineWithConnectionWrapper() {
     let reply: Result<String, IOError> = withListener("127.0.0.1:0", body: { listener in
         let addr = "127.0.0.1:\(listener.localPort())"
