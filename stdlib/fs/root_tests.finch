@@ -32,7 +32,7 @@ func checkRoot<F: FileSystem>(_ files: F, _ base: String) {
     let inputToken = root.fileToken("input").ok()
     var seen: [UInt8] = []
     let copied = root.readChunks("input", matching: inputToken) { chunk in
-        precondition(chunk.count > 0 && chunk.count <= 16384)
+        precondition(!chunk.isEmpty && chunk.count <= 16384)
         if seen.isEmpty { root.atomicWriteString("input", "replacement")? }
         seen = seen.appending(contentsOf: chunk)
         return .ok(())

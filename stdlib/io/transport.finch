@@ -17,7 +17,6 @@ import endian
 import fs
 import io
 import ip
-import sync
 import tasks
 
 /// A successful read returns at most `maxBytes`. Only an empty read signals EOF.

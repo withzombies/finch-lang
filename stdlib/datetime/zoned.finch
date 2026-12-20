@@ -176,9 +176,7 @@ impl Zoned {
             tail = nextEnd + 1
         }
 
-        let parts = parseRfc3339Parts(rfc3339Part)?
-        let parsedCivil = parts.0
-        let parsedOffset = parts.1
+        let (parsedCivil, parsedOffset) = parseRfc3339Parts(rfc3339Part)?
         let localSecs = civilPartsToLocalEpochSeconds(parsedCivil)
         guard let utcSecs = localSecs.checkedSubtract(parsedOffset.totalSeconds) else {
             return .err(.outOfRange("RFC 9557 timestamp epoch overflow"))

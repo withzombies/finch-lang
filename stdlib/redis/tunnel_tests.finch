@@ -178,9 +178,7 @@ func testMemoryHubDialerAndPool() {
 
 @Test
 func testStreamReadUntilAndChunkedSession() {
-    let pair = memoryStreamPair()
-    let w = pair.0
-    let r = pair.1
+    let (w, r) = memoryStreamPair()
     #expect(w.writeAll("HEAD\r\n\r\nTAIL".utf8.toArray()).isOk)
     match r.readUntil([13, 10, 13, 10], limit: 32) {
         case let .ok(head) => #expect(utf8String(head) == .some("HEAD\r\n\r\n"))

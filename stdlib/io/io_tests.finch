@@ -96,9 +96,7 @@ func ioLoopbackAcceptConnectReadLineAndWriteAll() {
             par let connected = io.Socket.connect(addr)?
             return .ok((accepted, connected))
         }
-        let sockets = pair?
-        let server = sockets.0
-        let client = sockets.1
+        let (server, client) = pair?
         return scoped {
             client.writeAll("hello-finch\n")?
             let received = server.readLine()?
@@ -158,9 +156,7 @@ func ioLoopbackReadByteAndBoundedReadChunk() {
             par let connected = io.Socket.connect(addr)?
             return .ok((accepted, connected))
         }
-        let sockets = pair?
-        let server = sockets.0
-        let client = sockets.1
+        let (server, client) = pair?
         return scoped {
             client.writeAll("A12345")?
             let firstByte = server.readByte()?
@@ -190,9 +186,7 @@ func ioLoopbackFullDuplexParLetOverSharedSocket() {
             par let connected = io.Socket.connect(addr)?
             return .ok((accepted, connected))
         }
-        let sockets = pair?
-        let server = sockets.0
-        let client = sockets.1
+        let (server, client) = pair?
         return scoped {
             let clientReader = client
             par let gotByte = clientReader.readByte()?

@@ -174,7 +174,7 @@ func register(_ paths: [String], capacity: Int) -> Result<Subscription, fs.FsErr
         return .err(.invalidInput("expected paths and a capacity from 1 through 65536"))
     }
     let wire = rt_watch_open(encodeWatchPathsWire(paths), capacity)
-    if wire.count > 0 && wire[0] == 0 { return .err(fs.decodeWireError(wire)) }
+    if !wire.isEmpty && wire[0] == 0 { return .err(fs.decodeWireError(wire)) }
     if wire.count != 9 || wire[0] != 1 { return .err(.io("invalid watch handle")) }
     let reader = bytes.ByteReader.fromBytes(wire)
     let _ = reader.skip(1)

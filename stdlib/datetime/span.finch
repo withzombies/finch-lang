@@ -159,9 +159,7 @@ func spanClockToSecondsAndNanos(_ span: Span) -> Result<(Int, Int), DateTimeErro
     guard let s2 = s1.checkedAdd(span.seconds) else {
         return .err(.outOfRange("span clock seconds overflow"))
     }
-    let nsCarryParts = splitUnits(span.nanoseconds, NANOS_PER_SEC)
-    let nsCarry = nsCarryParts.0
-    let nsRem = nsCarryParts.1
+    let (nsCarry, nsRem) = splitUnits(span.nanoseconds, NANOS_PER_SEC)
     guard let totalSecs = s2.checkedAdd(nsCarry) else {
         return .err(.outOfRange("span clock seconds overflow"))
     }

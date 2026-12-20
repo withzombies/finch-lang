@@ -429,9 +429,7 @@ func civilFromDays(_ daysSinceEpoch: Int) -> CivilDate {
 }
 
 func epochSecondsToCivilParts(_ epochSecs: Int, nanos: Int) -> Result<CivilDateTime, DateTimeError> {
-    let daysParts = splitUnits(epochSecs, SECONDS_PER_DAY)
-    let days = daysParts.0
-    let secsOfDay = daysParts.1
+    let (days, secsOfDay) = splitUnits(epochSecs, SECONDS_PER_DAY)
     let date = CivilDate.fromDaysSinceEpoch(days)?
     let hour = secsOfDay / SECONDS_PER_HOUR
     let minute = (secsOfDay % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE

@@ -301,9 +301,7 @@ impl PostgresConn {
         if self.isClosed() {
             return .err(.closed)
         }
-        let bound = sql.bindPlaceholders(sqlText, params: params, for: .postgres)?
-        let queryText = bound.0
-        let values = bound.1
+        let (queryText, values) = sql.bindPlaceholders(sqlText, params: params, for: .postgres)?
 
         let batch = bytes.ByteWriter.empty()
 
@@ -367,9 +365,7 @@ impl PostgresConn {
 
         var done = false
         while !done {
-            let msg = readBackendMessage(self.stream)?
-            let tag = msg.0
-            let payload = msg.1
+            let (tag, payload) = readBackendMessage(self.stream)?
             // Even a local decoding error must drain the rest of this query.
             // Otherwise the next borrower reads the previous ReadyForQuery.
             if firstError.isSome && tag != 90 { continue }

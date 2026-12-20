@@ -56,18 +56,14 @@ impl Instant {
     /// Constructs a normalized `Instant` from signed milliseconds since the Unix epoch
     /// (e.g., `-1500` becomes `epochSeconds = -2, nanosecond = 500_000_000`).
     pub static func fromEpochMillis(_ millis: Int) -> Instant {
-        let secsParts = splitUnits(millis, 1000)
-        let secs = secsParts.0
-        let remMillis = secsParts.1
+        let (secs, remMillis) = splitUnits(millis, 1000)
         return Instant(epochSeconds: secs, nanosecond: remMillis * NANOS_PER_MILLI)
     }
 
     /// Constructs a normalized `Instant` from signed `seconds` and `nanos`, carrying overflow
     /// nanoseconds into `epochSeconds` with checked arithmetic.
     pub static func fromEpochNanos(seconds: Int, nanos: Int) -> Result<Instant, DateTimeError> {
-        let carryParts = splitUnits(nanos, NANOS_PER_SEC)
-        let carry = carryParts.0
-        let remNanos = carryParts.1
+        let (carry, remNanos) = splitUnits(nanos, NANOS_PER_SEC)
         guard let normSecs = seconds.checkedAdd(carry) else {
             return .err(.outOfRange("epoch seconds overflow"))
         }

@@ -206,18 +206,14 @@ impl CivilDateTime {
         }
         let clockDelta = spanClockToSecondsAndNanos(span)?
         let totalNanosRaw = self.time.nanosecond + clockDelta.1
-        let nanoCarryParts = splitUnits(totalNanosRaw, NANOS_PER_SEC)
-        let nanoCarry = nanoCarryParts.0
-        let finalNanos = nanoCarryParts.1
+        let (nanoCarry, finalNanos) = splitUnits(totalNanosRaw, NANOS_PER_SEC)
         guard let secDeltaWithCarry = clockDelta.0.checkedAdd(nanoCarry) else {
             return .err(.outOfRange("clock span seconds overflow"))
         }
         guard let totalSecFromMidnight = self.time.secondsSinceMidnight().checkedAdd(secDeltaWithCarry) else {
             return .err(.outOfRange("clock span seconds overflow"))
         }
-        let dayCarryParts = splitUnits(totalSecFromMidnight, SECONDS_PER_DAY)
-        let dayCarry = dayCarryParts.0
-        let remSec = dayCarryParts.1
+        let (dayCarry, remSec) = splitUnits(totalSecFromMidnight, SECONDS_PER_DAY)
         let finalDate = curDate.addingDays(dayCarry)?
         let h = remSec / SECONDS_PER_HOUR
         let m = (remSec % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE

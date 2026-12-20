@@ -103,7 +103,7 @@ func runFilePositionalDemo() -> Result<Void, IOError> {
 
         let independentOk = firstA == firstB && !firstA.isEmpty
         let sharedOk = shared1 == firstA && shared2 == secondAlias
-        let bytesOk = bBytes.count > 0
+        let bytesOk = !bBytes.isEmpty
         print("reader_independent=\(independentOk)")
         print("file_shared_alias=\(sharedOk)")
         print("reader_bytes_ok=\(bytesOk)")

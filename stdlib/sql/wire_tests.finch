@@ -2,9 +2,7 @@
 
 @Test
 func sqlWireStreamMemoryPairBuffersAndEof() {
-    let pair = WireStream.memoryPair()
-    let client = pair.0
-    let server = pair.1
+    let (client, server) = WireStream.memoryPair()
     #expect(client.writeAll([1, 2, 3, 4, 5]).isOk)
     #expect(client.writeText("line one\r\nline two\n").isOk)
     #expect(server.readExact(2) == .ok([1, 2]))
@@ -21,9 +19,7 @@ func sqlWireStreamMemoryPairBuffersAndEof() {
 func sqlMemoryPipeDeliversLastWriteBeforeEof() {
     let drained = Atomic(0)
     for _ in 0..<64 {
-        let pair = WireStream.memoryPair()
-        let reader = pair.0
-        let writer = pair.1
+        let (reader, writer) = WireStream.memoryPair()
         withScope { scope in
             scope.spawn {
                 if reader.readExact(2) == .ok([1, 2]) &&
@@ -41,9 +37,7 @@ func sqlMemoryPipeDeliversLastWriteBeforeEof() {
 
 @Test
 func sqlWireStreamConcurrentReaderParksUntilData() {
-    let pair = WireStream.memoryPair()
-    let client = pair.0
-    let server = pair.1
+    let (client, server) = WireStream.memoryPair()
     let total = Atomic(0)
     withScope { scope in
         scope.spawn {
@@ -68,9 +62,7 @@ func sqlWireStreamConcurrentReaderParksUntilData() {
 
 @Test
 func sqlWireStreamReadAheadSpansProtocolChanges() {
-    let pair = WireStream.memoryPair()
-    let client = pair.0
-    let server = pair.1
+    let (client, server) = WireStream.memoryPair()
     // One read contains the greeting, a transformed packet and a plain trailer.
     let packet = xorBytes("abcde\r\n".utf8.toArray(), 0x5A)
     let frame = "hi".utf8.toArray()
@@ -90,9 +82,7 @@ func sqlWireStreamReadAheadSpansProtocolChanges() {
 
 @Test
 func sqlWireStreamUpgradeSwapsTransformMidStream() {
-    let pair = WireStream.memoryPair()
-    let client = pair.0
-    let server = pair.1
+    let (client, server) = WireStream.memoryPair()
     #expect(client.writeText("SSL?").isOk)
     #expect(server.readExact(4) == .ok("SSL?".utf8.toArray()))
     let upgrader: any WireUpgrader & Send = XorWireUpgrader(key: 0x5A)

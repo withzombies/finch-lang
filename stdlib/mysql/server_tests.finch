@@ -210,7 +210,7 @@ func myHandleStmtExecute(_ stream: sql.WireStream, _ q: String, _ params: [sql.S
         let _ = writePacket(stream, seq: 7, payload: myBuildColDef("n", colType: MYSQL_TYPE_VAR_STRING))
         let colTypes: [UInt8] = [MYSQL_TYPE_TINY, MYSQL_TYPE_LONGLONG, MYSQL_TYPE_DOUBLE, MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_BLOB, MYSQL_TYPE_VAR_STRING]
         let rowVals: [sql.SqlValue] = [
-            if params.count > 0 { params[0] } else { .nullValue },
+            if !params.isEmpty { params[0] } else { .nullValue },
             if params.count > 1 { params[1] } else { .nullValue },
             if params.count > 2 { params[2] } else { .nullValue },
             if params.count > 3 { params[3] } else { .nullValue },
@@ -222,7 +222,7 @@ func myHandleStmtExecute(_ stream: sql.WireStream, _ q: String, _ params: [sql.S
         return
     }
     if upper.hasPrefix("INSERT INTO ACCOUNTS") {
-        let owner = if params.count > 0 { myParamText(params[0]) } else { "" }
+        let owner = if !params.isEmpty { myParamText(params[0]) } else { "" }
         let bal = if params.count > 1 { myParamInt(params[1]) } else { 0 }
         var dup = false
         for a in state.accounts.read() {
@@ -241,7 +241,7 @@ func myHandleStmtExecute(_ stream: sql.WireStream, _ q: String, _ params: [sql.S
         return
     }
     if upper.hasPrefix("UPDATE ACCOUNTS SET BALANCE = BALANCE -") {
-        let amount = if params.count > 0 { myParamInt(params[0]) } else { 0 }
+        let amount = if !params.isEmpty { myParamInt(params[0]) } else { 0 }
         let fromId = if params.count > 1 { myParamInt(params[1]) } else { 0 }
         let minRequired = if params.count > 2 { myParamInt(params[2]) } else { amount }
         let changed: Int = state.accounts.withLock { items in
@@ -261,7 +261,7 @@ func myHandleStmtExecute(_ stream: sql.WireStream, _ q: String, _ params: [sql.S
         return
     }
     if upper.hasPrefix("UPDATE ACCOUNTS SET BALANCE = BALANCE +") {
-        let amount = if params.count > 0 { myParamInt(params[0]) } else { 0 }
+        let amount = if !params.isEmpty { myParamInt(params[0]) } else { 0 }
         let toId = if params.count > 1 { myParamInt(params[1]) } else { 0 }
         let changed: Int = state.accounts.withLock { items in
             var next: [MyMockAccount] = []

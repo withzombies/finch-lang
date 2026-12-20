@@ -156,9 +156,7 @@ func tpRelay(_ client: SocketTransport, _ upstream: SocketTransport) {
 
 @Test
 func transportMemoryDuplexRoundTripAcrossTasks() {
-    let ends = MemoryDuplexTransport.pair()
-    let client = ends.0
-    let server = ends.1
+    let (client, server) = MemoryDuplexTransport.pair()
     let res: Result<String, IOError> = withScope { _ in
         par let served = server.readLine()?
         client.writeAll(tpBytes("hello over memory\n"))?
@@ -211,9 +209,7 @@ func transportMemoryDuplexCloseEndsPeerAfterDrain() {
 func transportMemoryDuplexCloseRaceDrainsAcceptedWrites() {
     let empty: [UInt8] = []
     for _ in 0..<64 {
-        let ends = MemoryDuplexTransport.pair()
-        let sender = ends.0
-        let receiver = ends.1
+        let (sender, receiver) = MemoryDuplexTransport.pair()
         let delivered = Atomic(0)
         withScope { scope in
             scope.spawn {
@@ -287,9 +283,7 @@ func tpWithListener<T>(_ address: String, body: (io.Listener) -> Result<T, IOErr
 @Test
 func transportSocketTransportComposesReadLineAndReadExact() {
     let res: Result<(String, [UInt8], String), IOError> = tpWithListener("127.0.0.1:0", body: { listener in
-        let pair = tpLoopbackPair(listener)?
-        let server = pair.0
-        let client = pair.1
+        let (server, client) = tpLoopbackPair(listener)?
         let out: Result<(String, [UInt8], String), IOError> = scoped {
             client.writeAll(tpBytes("HEAD\r\n0123456789tail line\n"))?
             let head = server.readLine()?

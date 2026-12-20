@@ -74,9 +74,7 @@ impl Url {
         if authority.isEmpty {
             return .err(.invalidUrl("URL host must not be empty"))
         }
-        let hostPort = httpSplitUrlAuthority(authority)?
-        let host = hostPort.0
-        let port = hostPort.1
+        let (host, port) = httpSplitUrlAuthority(authority)?
 
         let rest = withoutFrag.slice(utf8: authEnd..<withoutFrag.utf8.count) ?? ""
         var path = "/"

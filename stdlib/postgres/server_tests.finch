@@ -243,7 +243,7 @@ func pgDispatchStatement(_ stream: sql.WireStream, _ query: String, _ params: [S
             ("raw", PG_OID_BYTEA),
             ("n", PG_OID_TEXT),
         ])
-        let c0 = if params.count > 0 { params[0] } else { nil }
+        let c0 = if !params.isEmpty { params[0] } else { nil }
         let c1 = if params.count > 1 { params[1] } else { nil }
         let c2 = if params.count > 2 { params[2] } else { nil }
         let c3 = if params.count > 3 { params[3] } else { nil }

@@ -119,8 +119,8 @@ func runKvStoreSuite<K: KvStore>(_ store: K, prefix: String) -> Result<Void, Red
     store.setEx(k2, value: "ephemeral", seconds: 60)?
     #expect(store.get(k2)? == .some("ephemeral"))
 
-    #expect(store.setNx(k1, value: "blocked")? == false)
-    #expect(store.setNx(k3, value: "created")? == true)
+    #expect(!store.setNx(k1, value: "blocked")?)
+    #expect(store.setNx(k3, value: "created")?)
     #expect(store.get(k3)? == .some("created"))
 
     #expect(store.exists([k1, k2, prefix + ":missing"])? == 2)
@@ -133,9 +133,9 @@ func runKvStoreSuite<K: KvStore>(_ store: K, prefix: String) -> Result<Void, Red
     #expect(store.get(counter)? == .some("3"))
 
     let hkey = prefix + ":hash"
-    #expect(store.hset(hkey, field: "name", value: "finch")? == true)
-    #expect(store.hset(hkey, field: "name", value: "finch2")? == false)
-    #expect(store.hset(hkey, field: "lang", value: "native")? == true)
+    #expect(store.hset(hkey, field: "name", value: "finch")?)
+    #expect(!store.hset(hkey, field: "name", value: "finch2")?)
+    #expect(store.hset(hkey, field: "lang", value: "native")?)
     #expect(store.hget(hkey, field: "name")? == .some("finch2"))
     #expect(store.hget(hkey, field: "missing")? == nil)
     let allFields = store.hgetall(hkey)?
@@ -174,9 +174,7 @@ func runKvStoreSuite<K: KvStore>(_ store: K, prefix: String) -> Result<Void, Red
 func testMemoryTransportDrainsFinalBytesBeforeClose() {
     let drained = Atomic(0)
     for _ in 0..<64 {
-        let pair = memoryTransportPair()
-        let reader = pair.0
-        let writer = pair.1
+        let (reader, writer) = memoryTransportPair()
         withScope { scope in
             scope.spawn {
                 if reader.readSome(2) == .ok([1, 2]) &&
@@ -200,9 +198,7 @@ func testMemoryTransportDrainsFinalBytesBeforeClose() {
 
 @Test
 func testMemoryTransportPairAndPushSkipping() {
-    let pair = memoryStreamPair()
-    let client = pair.0
-    let server = pair.1
+    let (client, server) = memoryStreamPair()
     withScope { scope in
         scope.spawn {
             let req = server.readValue()

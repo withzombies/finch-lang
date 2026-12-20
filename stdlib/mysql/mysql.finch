@@ -247,9 +247,7 @@ impl MySqlConn {
         if self.isClosed() {
             return .err(.closed)
         }
-        let bound = sql.bindPlaceholders(sqlText, params: params, for: .mysql)?
-        let nativeSql = bound.0
-        let boundParams = bound.1
+        let (nativeSql, boundParams) = sql.bindPlaceholders(sqlText, params: params, for: .mysql)?
 
         // 1. COM_STMT_PREPARE
         let prepW = bytes.ByteWriter.empty()
