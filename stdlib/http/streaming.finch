@@ -185,16 +185,12 @@ func http1OpenStream(
 ) -> Result<ResponseStream, HttpError> {
     let head = http1ReadHead(reader)?
     let source = http1Body(reader, head, isHead: isHead)?
-    let encodings = head.headers.getAll("content-encoding")
-    let empty = isHead || head.status == 204 || head.status == 304
-    if !empty && encodings.count > 1 { return .err(.codec("multiple content encodings")) }
-    let encoding = if encodings.isEmpty || empty { "identity" } else { encodings[0].lowercased() }
-    if encoding == "gzip" {
+    let coding = http1ContentCoding(head, isHead: isHead)?
+    if coding == .gzip {
         let decoded = compress.gzipReader(source)
         let body = BodyReader(pull: { n in decoded.read(n) })
         return .ok(ResponseStream(head: head, body: body, socket: .some(socket)))
     }
-    if encoding != "identity" { return .err(.codec("unsupported streamed content encoding \(encoding)")) }
     let body = BodyReader(pull: { n in source.read(n) })
     return .ok(ResponseStream(head: head, body: body, socket: .some(socket)))
 }

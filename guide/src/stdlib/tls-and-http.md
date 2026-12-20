@@ -206,7 +206,10 @@ func main() -> Result<Void, http.HttpError> {
 The native client stops accepting bytes at the limit. Buffered responses
 have a default ceiling of 64 MiB. Finch's HTTP/1.1 client checks declared
 lengths, chunked replies and bodies that end when the connection closes.
-It also limits the result of gzip decoding. A custom transport should
+It also limits the total decoded bytes across all gzip members. The
+green HTTP/1.1 transport accepts identity and gzip (including `x-gzip`).
+Both buffered and streaming reads reject unsupported or stacked content
+encodings. A custom transport should
 check the limit as it reads. `Client.send` checks the returned body too.
 With [streaming](#reading-a-response-in-chunks), a read that crosses the
 limit fails with `IOError.limitExceeded`. You can still stop reading early.

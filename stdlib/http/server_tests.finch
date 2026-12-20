@@ -119,7 +119,9 @@ func httpStreamingFramingReportsPrematureEofAndConflictingLengths() {
 @Test
 func httpStreamingLimitCountsDecodedGzipBytes() {
     let plain = "abc".repeating(23000).utf8.toArray()
-    let encoded = compress.gzip(plain).unwrapOr([])
+    let first = compress.gzip(plain.slice(0..<17003)).unwrapOr([])
+    let second = compress.gzip(plain.slice(17003..<plain.count)).unwrapOr([])
+    let encoded = first.appending(contentsOf: second)
     precondition(!encoded.isEmpty)
     let served: Result<Void, IOError> = io.withListener("127.0.0.1:0") { listener in
         let req = Request.get("http://127.0.0.1:\(listener.localPort())/asset")

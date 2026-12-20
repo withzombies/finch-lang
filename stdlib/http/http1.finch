@@ -263,6 +263,24 @@ func http1ReadHead(_ reader: HttpBufReader, allowUpgrade: Bool = false) -> Resul
     return .err(.protocolError("missing final HTTP response"))
 }
 
+enum ContentCoding: Equatable {
+    case identity
+    case gzip
+}
+
+// Buffered and streaming responses accept the same codings. A HEAD or
+// 304 can describe a coded representation without carrying any of it.
+func http1ContentCoding(_ head: ResponseHead, isHead: Bool) -> Result<ContentCoding, HttpError> {
+    if isHead || head.status == 204 || head.status == 304 { return .ok(.identity) }
+    let encodings = head.headers.getAll("content-encoding")
+    if encodings.isEmpty { return .ok(.identity) }
+    if encodings.count > 1 { return .err(.codec("multiple content encodings")) }
+    let coding = encodings[0].trimmed().lowercased()
+    if coding == "identity" { return .ok(.identity) }
+    if coding == "gzip" || coding == "x-gzip" { return .ok(.gzip) }
+    return .err(.codec("unsupported content encoding \(coding)"))
+}
+
 func http1Body(_ reader: HttpBufReader, _ head: ResponseHead, isHead: Bool, limit: Int = Int.max) -> Result<HttpBodyState, HttpError> {
     let (chunked, length) = http1Framing(head.headers)?
     let empty = isHead || head.status == 204 || head.status == 304
@@ -341,9 +359,9 @@ func http1ReadResponse(_ reader: HttpBufReader, isHead: Bool, limit: Int? = nil)
     let status = head.status
     let headers = head.headers
     let source = http1Body(reader, head, isHead: isHead, limit: limit ?? 67_108_864)?
+    let coding = http1ContentCoding(head, isHead: isHead)?
     var body = source.collectBytes()?
-    let isGzip = headers.get("content-encoding").map { v in v.lowercased().contains("gzip") }.unwrapOr(false)
-    if isGzip && !body.isEmpty {
+    if coding == .gzip {
         let decoded = if let cap = limit {
             compress.gunzip(body, maxOutputBytes: cap)
         } else {
