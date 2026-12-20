@@ -185,9 +185,19 @@ func main() -> Result<Void, uri.UriError> {
     let link = uri.relativePath(from: page.path, to: dir)
     precondition(link == "../index/")
     precondition((page.resolve(link)?).path == dir)
+    precondition(uri.normalizePath("../song") == "../song")
+    precondition((page.resolve("tag:../song")?).toString() == "tag:song")
+    precondition((page.resolve("tag:wing/../song")?).toString() == "tag:/song")
     return .ok(())
 }
 ```
+
+Keep `..` at the start of a relative path until you know its base.
+A reference with its own scheme already supplies that context.
+`resolve` applies the [RFC 3986 dot-segment rules](https://www.rfc-editor.org/rfc/rfc3986#section-5.2.4)
+even to a path without a leading slash. In `wing/../song`, removing
+`wing/..` leaves the slash before `song`. Query and fragment text
+stay unchanged.
 
 Adjacent slashes enclose an empty URI path segment.
 `uri.normalizePath("/a//../b")` gives `"/a/b"` because `..`
@@ -198,7 +208,7 @@ the empty authority explicitly, as in `file:///tmp/report`.
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |
-| `normalizePath` | `pub func normalizePath(_ path: String) -> String` | Resolves `.` and `..` dot-segments per RFC 3986 §5.2.4. |
+| `normalizePath` | `pub func normalizePath(_ path: String) -> String` | Removes dot segments while preserving unresolved parent steps in relative paths. |
 | `parentPath` | `pub func parentPath(_ path: String) -> String` | Returns the parent directory portion of `path` (`"/"` for top-level paths like `"/a"`, `""` if none). |
 | `fileName` | `pub func fileName(_ path: String) -> String` | Returns the final path segment (excluding any trailing slash). |
 | `fileExtension` | `pub func fileExtension(_ path: String) -> String?` | Returns the file extension (without `.`) of the final segment, or `nil`. |

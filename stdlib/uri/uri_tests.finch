@@ -210,6 +210,34 @@ func replacingAPathKeepsTheAuthority() {
 }
 
 @Test
+func resolutionKeepsEmptyDelimitersAndRemovesOnlyLiteralDotSegments() {
+    // RFC 3986 sections 5.2 and 5.4. An absent component and a present
+    // component with zero bytes have different inheritance rules.
+    guard let base = parse("https://bird.test/a/b?q=1#old").ok() else {
+        #expect(false)
+        return
+    }
+    let cases = [
+        ("", "https://bird.test/a/b?q=1"),
+        ("?", "https://bird.test/a/b?"),
+        ("#", "https://bird.test/a/b?q=1#"),
+        ("?#", "https://bird.test/a/b?#"),
+        ("../../../song", "https://bird.test/song"),
+        ("./%2E%2e/song", "https://bird.test/a/%2E%2e/song"),
+        ("wing/../song?x=../a#b/../c", "https://bird.test/a/song?x=../a#b/../c"),
+        ("tag:../song", "tag:song"),
+        ("tag:wing/../song", "tag:/song"),
+        ("tag:wing/..", "tag:/"),
+        ("tag:./../wing/./red", "tag:wing/red")
+    ]
+    for (reference, expected) in cases {
+        #expect(base.resolve(reference).map { u in u.toString() } == .ok(expected))
+    }
+    // A relative path by itself must remain usable with a future base.
+    #expect(normalizePath("../../song") == "../../song")
+}
+
+@Test
 func dotSegmentsCountEmptyPathSegments() {
     let paths = [
         ("/a//../b", "/a/b"),

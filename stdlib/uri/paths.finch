@@ -11,28 +11,10 @@
 // ```
 
 /// Remove literal dot segments. Repeated slashes delimit empty segments,
-/// which count when a following `..` removes its predecessor.
+/// which count when a following `..` removes its predecessor. Keep leading
+/// `..` components on a relative path until it has a base.
 pub func normalizePath(_ path: String) -> String {
-    let rooted = path.hasPrefix("/")
-    // The leading empty segment in an absolute path represents the root.
-    let floor = if rooted { 1 } else { 0 }
-    var stack: [String] = []
-    for segment in path.split(separator: "/") {
-        if segment == "." { continue }
-        if segment == ".." {
-            if stack.count > floor && stack[stack.count - 1] != ".." {
-                stack = stack.removingLast()
-            } else if !rooted {
-                stack = stack.appending("..")
-            }
-        } else {
-            stack = stack.appending(segment)
-        }
-    }
-    if path.hasSuffix("/.") || path.hasSuffix("/..") {
-        stack = stack.appending("")
-    }
-    return stack.join("/")
+    removeDotSegments(path, resolving: false)
 }
 
 /// Returns the parent directory portion of a slash-separated path.
@@ -104,6 +86,38 @@ pub func relativePath(from fromFile: String, to toFile: String) -> String {
 }
 
 // Private helpers
+
+func removeDotSegments(_ path: String, resolving: Bool) -> String {
+    let rooted = path.hasPrefix("/")
+    // The leading empty segment in an absolute path represents the root.
+    var floor = if rooted { 1 } else { 0 }
+    var stack: [String] = []
+    for segment in path.split(separator: "/") {
+        if segment == "." { continue }
+        if segment == ".." {
+            if stack.count > floor && stack[stack.count - 1] != ".." {
+                stack = stack.removingLast()
+                // RFC 3986 section 5.2.4, step C replaces "/.." with
+                // "/". Popping the last segment of "wing/../song"
+                // leaves "/song", even in a URI without an authority.
+                if resolving && stack.isEmpty {
+                    stack = [""]
+                    floor = 1
+                }
+            } else if !resolving && !rooted {
+                stack = stack.appending("..")
+            }
+        } else {
+            // Removing an initial "./" or "../" can expose a root.
+            if resolving && stack.isEmpty && segment.isEmpty { floor = 1 }
+            stack = stack.appending(segment)
+        }
+    }
+    if path.hasSuffix("/.") || path.hasSuffix("/..") {
+        stack = stack.appending("")
+    }
+    return stack.join("/")
+}
 
 func pathSegments(_ path: String) -> [String] {
     let text = strings.trimPrefix(normalizePath(path), prefix: "/")

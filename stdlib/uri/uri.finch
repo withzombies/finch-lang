@@ -176,7 +176,7 @@ impl Uri {
                 userinfo: ref.userinfo,
                 host: ref.host,
                 port: ref.port,
-                path: normalizePath(ref.path),
+                path: removeDotSegments(ref.path, resolving: true),
                 query: ref.query,
                 fragment: ref.fragment
             ))
@@ -192,7 +192,7 @@ impl Uri {
                 userinfo: ref.userinfo,
                 host: normHost,
                 port: ref.port,
-                path: normalizePath(ref.path),
+                path: removeDotSegments(ref.path, resolving: true),
                 query: ref.query,
                 fragment: ref.fragment
             ))
@@ -219,7 +219,7 @@ impl Uri {
             userinfo: self.userinfo,
             host: self.host,
             port: self.port,
-            path: normalizePath(merged),
+            path: removeDotSegments(merged, resolving: true),
             query: ref.query,
             fragment: ref.fragment
         ))
