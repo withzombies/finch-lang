@@ -1,0 +1,52 @@
+@Test import sql
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/database/sql/sql_test.go#L2223
+@Test
+func nullableBytesKeepEmptyAndMissingValuesDistinct() {
+    let result = sql.QueryResult.fromRows(columns: ["data"], rows: [
+        [.nullValue], [.blob([])], [.blob([0, 255])], [.int(0)],
+    ])
+    #expect(result.rows[0].optionalBlob("data") == .ok(nil))
+    #expect(result.rows[0].blobAt(0).isErr)
+    #expect(result.rows[1].optionalBlobAt(0) == .ok(.some([])))
+    #expect(result.rows[2].optionalBlob("data") == .ok(.some([0, 255])))
+    #expect(result.rows[3].optionalBlobAt(0).isErr)
+    #expect(result.rows[0].optionalBlob("absent") == .err(.columnNotFound("absent")))
+}
+
+// Names in Finch prefer the first exact match, then a case-insensitive match.
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_sqlite3/test_dbapi.py#L2121
+@Test
+func duplicateNamesDoNotHidePositionalAccess() {
+    let row = sql.SqlRow(columns: ["Id", "id", "Id"], values: [.int(8), .int(9), .int(10)])
+    #expect(row.int("Id") == .ok(8))
+    #expect(row.int("id") == .ok(9))
+    #expect(row.int("ID") == .ok(8))
+    #expect(row.intAt(2) == .ok(10))
+    #expect(row.intAt(-1).isErr)
+    #expect(row.intAt(row.count()).isErr)
+    #expect(row.int("unknown").isErr)
+}
+
+// https://github.com/rusqlite/rusqlite/blob/4bb1677afb1cbce971dc95cf396ace6c04bfd3b2/src/row.rs#L532
+@Test
+func gettersAndMetadataAgreeForAWideRow() {
+    var names: [String] = []
+    var cells: [sql.SqlValue] = []
+    for i in 0..<16 {
+        names = names.appending("field\(i)")
+        cells = cells.appending(.int(100 - i))
+    }
+    let result = sql.QueryResult.fromRows(columns: names, rows: [cells])
+    #expect(result.columnNames() == names)
+    guard let row = result.first() else {
+        #expect(false)
+        return
+    }
+    #expect(row.count() == 16)
+    for i in 0..<16 {
+        #expect(result.columns[i].index == i)
+        #expect(row.int(names[i]) == .ok(100 - i))
+        #expect(row.intAt(i) == row.int(names[i]))
+    }
+}

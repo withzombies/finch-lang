@@ -1,0 +1,68 @@
+@Test import sql
+@Test import sqlite
+
+// Finch materializes rows, so their values survive rollback.
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_sqlite3/test_transactions.py#L130
+@Test
+func aResultRetainsItsSnapshotAcrossRollback() {
+    guard case let .ok(db) = sqlite.inMemory() else {
+        #expect(false)
+        return
+    }
+    db.use { conn in
+        #expect(conn.execBatch("CREATE TABLE t (n INT); INSERT INTO t VALUES (1); BEGIN; INSERT INTO t VALUES (2)").isOk)
+        let before = conn.query("SELECT n FROM t ORDER BY n", params: [])
+        #expect(conn.execute("ROLLBACK", params: []).isOk)
+        let after = conn.query("SELECT n FROM t ORDER BY n", params: [])
+        #expect(before == .ok(sql.QueryResult.fromRows(columns: ["n"], rows: [[.int(1)], [.int(2)]])))
+        #expect(after == .ok(sql.QueryResult.fromRows(columns: ["n"], rows: [[.int(1)]])))
+    }
+}
+
+// https://github.com/transact-rs/sqlx/blob/b509740f5f65c31547f9565ffbb69809926abdda/tests/sqlite/types.rs#L41
+@Test
+func emptyAndZeroFilledBlobsPreserveTheirSqlType() {
+    guard case let .ok(db) = sqlite.inMemory() else {
+        #expect(false)
+        return
+    }
+    db.use { conn in
+        let samples: [[UInt8]] = [[], [0], [0, 0, 0, 255], [255, 0, 128]]
+        for value in samples {
+            let data = conn.query("SELECT typeof($1), length($1), $1, NULL", params: [.blob(value)])
+            guard case let .ok(result) = data, let row = result.first() else {
+                #expect(false)
+                return
+            }
+            #expect(row.textAt(0) == .ok("blob"))
+            #expect(row.intAt(1) == .ok(value.count))
+            #expect(row.getAt(2) == .ok(.blob(value)))
+            #expect(row.optionalBlobAt(3) == .ok(nil))
+        }
+    }
+}
+
+// https://github.com/WiseLibs/better-sqlite3/blob/e6f92bfec30f843d9b48f6e68dba9ab170361e7f/test/30.database.transaction.js#L112
+@Test
+func aFailedSavepointLeavesTheOuterTransactionUsable() {
+    guard case let .ok(db) = sqlite.inMemory() else {
+        #expect(false)
+        return
+    }
+    db.use { conn in
+        #expect(conn.execBatch("CREATE TABLE spots (n INTEGER UNIQUE)").isOk)
+        let saved: Result<Int, sql.SqlError> = sql.withTransaction(conn) { tx in
+            let _ = tx.execute("INSERT INTO spots VALUES (4)", params: [])?
+            let failed = tx.withSavepoint("part") { inner in
+                let _ = inner.execute("INSERT INTO spots VALUES (5)", params: [])?
+                return inner.execute("INSERT INTO spots VALUES (4)", params: [])
+            }
+            #expect(failed.isErr)
+            let _ = tx.execute("INSERT INTO spots VALUES (6)", params: [])?
+            return sql.queryOne(tx, "SELECT sum(n) AS total FROM spots") { row in row.int("total") }
+        }
+        #expect(saved == .ok(10))
+        #expect(conn.execute("INSERT INTO spots VALUES (5)", params: []).isOk)
+        #expect(conn.execute("INSERT INTO spots VALUES (6)", params: []).isErr)
+    }
+}

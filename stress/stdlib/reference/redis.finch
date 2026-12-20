@@ -1,0 +1,39 @@
+@Test import redis
+
+// https://github.com/redis/go-redis/blob/063cb4104046017d49c52fe95b1f404f4714581e/internal/proto/reader_test.go#L244
+@Test
+func backToBackBulkStringsAdvanceByWireBytes() {
+    let first = "$6\r\n🪶\r\n\r\n".utf8.toArray()
+    let second = "$0\r\n\r\n".utf8.toArray()
+    let wire = first.appending(contentsOf: second)
+    #expect(redis.parseResp(wire, from: 0) == .complete(.bulkString("🪶\r\n"), first.count))
+    #expect(redis.parseResp(wire, from: first.count) == .complete(.bulkString(""), wire.count))
+    #expect(redis.parseResp(wire, from: wire.count) == .incomplete)
+}
+
+// https://github.com/redis-rs/redis-rs/blob/a9746644ae2b175082763caf167c432bd729bd25/redis/tests/parser.rs#L174
+@Test
+func everySplitOfANestedReplyCanBeRetriedFromTheSameOffset() {
+    let header = "+OK\r\n".utf8.toArray()
+    let frame = "*3\r\n:1\r\n*2\r\n$-1\r\n$2\r\né\r\n#f\r\n".utf8.toArray()
+    let wire = header.appending(contentsOf: frame)
+    for cut in header.count..<wire.count {
+        #expect(redis.parseResp(wire.prefix(cut), from: header.count) == .incomplete)
+    }
+    let expected: redis.RespValue = .array([.integer(1), .array([.nullValue, .bulkString("é")]), .boolean(false)])
+    #expect(redis.parseResp(wire, from: header.count) == .complete(expected, wire.count))
+}
+
+// https://github.com/redis/redis-py/blob/b0d80eb7efeea031bbab7fab35c56176410a1a81/tests/test_commands.py#L3609
+@Test
+func aFailedConditionalSetPreservesTheOriginalExpiration() {
+    let db = redis.InMemoryKvStore.create()
+    #expect(db.setEx("key", value: "old", seconds: 5).isOk)
+    db.advanceClock(seconds: 4)
+    #expect(db.setNx("key", value: "early") == .ok(false))
+    #expect(db.get("key") == .ok(.some("old")))
+    db.advanceClock(seconds: 1)
+    #expect(db.setNx("key", value: "new") == .ok(true))
+    db.advanceClock(seconds: 6)
+    #expect(db.get("key") == .ok(.some("new")))
+}
