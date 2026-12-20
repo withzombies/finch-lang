@@ -53,6 +53,59 @@ func ioWithFileReadsManifestLinesAndAll() {
 }
 
 @Test
+func scopedFilesCloseEscapedHandlesEvenIfTheReaderBufferedMoreData() {
+    let escaped: Result<(File, Reader), IOError> = withFile("stdlib/finch.toml") { file in
+        let reader = file.reader()?
+        precondition(reader.readLine() == .ok("[package]"))
+        return .ok((file, reader))
+    }
+    guard case let .ok(pair) = escaped else {
+        #expect(false)
+        return
+    }
+    let (alias, buffered) = pair
+    #expect(alias.readLine() == .err(.closed))
+    #expect(buffered.readLine() == .err(.closed))
+    alias.close()
+    #expect(buffered.readBytes(maxBytes: 4) == .err(.closed))
+    let returned: Result<Reader, IOError> = withReader("stdlib/finch.toml") { input in .ok(input) }
+    guard case let .ok(input) = returned else {
+        #expect(false)
+        return
+    }
+    #expect(input.readLine() == .err(.closed))
+}
+
+@Test
+func scopedFilesCloseAliasesOnErrorAndCancellation() {
+    var saved: File? = nil
+    let failed: Result<String, IOError> = withFile("stdlib/finch.toml") { file in
+        saved = .some(file)
+        return .err(.other("early return"))
+    }
+    #expect(failed == .err(.other("early return")))
+    guard let alias = saved else {
+        #expect(false)
+        return
+    }
+    #expect(alias.readLine() == .err(.closed))
+    var retained: Reader? = nil
+    let timed = tasks.withTimeout(milliseconds: 150) { () -> Result<String, IOError> in
+        return withReader("stdlib/finch.toml") { input in
+            retained = .some(input)
+            tasks.sleep(milliseconds: 5000)
+            return input.readLine()
+        }
+    }
+    #expect(timed == .err(.expired))
+    guard let reader = retained else {
+        #expect(false)
+        return
+    }
+    #expect(reader.readLine() == .err(.closed))
+}
+
+@Test
 func ioFileIndependentPositionalReaders() {
     let res: Result<(String, String, Int), IOError> = withFile("stdlib/finch.toml", body: { file in
         let r1 = file.reader()?

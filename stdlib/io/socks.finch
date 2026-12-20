@@ -8,6 +8,8 @@
 // precondition(io.socks5ConnectRequest(host: "localhost", port: 0).isErr)
 // ```
 
+import endian
+
 /// SOCKS5 proxy connector dialing the proxy over plain TCP.
 pub typealias TcpSocks5Connector = Socks5Connector<TcpConnector>
 

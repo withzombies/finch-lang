@@ -26,56 +26,147 @@ All fallible I/O operations return `Result<T, IOError>`, where `IOError` has fiv
 - `.unsupported` — the operation is unsupported on this handle or platform.
 - `.other(String)` — an OS-level error message (such as connection refused or address in use).
 
-## Reading files and independent `Reader`s
+## Reading files and independent readers
 
-`io.File` is a **task-local class** representing an open file with a shared stream cursor. Always pair `io.File.open(path)` with `scoped { ... } onExit: { file.close() }` so the file descriptor is closed promptly on every exit path:
+To read an entire UTF-8 file, call [`fs.readString(path)`](stdlib/fs-and-process.md).
+For a few lines, open it read-only and read just what you need.
 
 ```finch
 import io
+# import fs
+# import path
+# import tempfile
 
 func readFirstTwoLines(_ path: String) -> Result<(String, String), IOError> {
-    let file = io.File.open(path)?
-    return scoped {
-        // `alias` and `file` share the same stream offset
+    let file = io.File.openReadOnly(path)?
+    let first = file.readLine()?
+    let second = file.readLine()?
+    return .ok((first, second))
+}
+# func main() -> Result<Void, fs.FsError> {
+#     return tempfile.withTempDir { dir in
+#         let sample = path.join(dir.path(), "sample.txt")
+#         fs.writeString(sample, "robin\nfinch\nwren\n")?
+#         precondition(readFirstTwoLines(sample) == .ok(("robin", "finch")))
+#         return .ok(())
+#     }
+# }
+```
+
+For a file containing `robin`, `finch` and `wren` on separate lines, the
+result is `.ok(("robin", "finch"))`. No manual cleanup is needed.
+The function returns two strings. Neither keeps the file open.
+`File.readLine()` returns an empty string for both a blank line and
+end of file. If the distinction matters, read [bytes](stdlib/io.md#ioreader)
+and check for an empty byte array.
+
+### When does the file close?
+
+`io.File` is a task-local class. Automatic reference counting (ARC)
+closes the underlying file when its last owner goes away. This works
+on an early return through `?` too. An alias, a stored closure that
+captures the file, or a reader can keep it open longer. Keeping many
+such references alive can exhaust the process's file descriptors.
+
+If the file should close **when a block finishes**, use `io.withFile`.
+The library handles cleanup on success, error and cancellation. For
+example, both bindings here read from the same position.
+
+```finch
+import io
+# import fs
+# import path
+# import tempfile
+
+func readShared(_ path: String) -> Result<(String, String), IOError> {
+    io.withFile(path) { file in
         let alias = file
         let first = alias.readLine()?
         let second = file.readLine()?
         return .ok((first, second))
-    } onExit: {
-        file.close()
     }
 }
+# func main() -> Result<Void, fs.FsError> {
+#     return tempfile.withTempDir { dir in
+#         let sample = path.join(dir.path(), "sample.txt")
+#         fs.writeString(sample, "robin\nfinch\nwren\n")?
+#         precondition(readShared(sample) == .ok(("robin", "finch")))
+#         return .ok(())
+#     }
+# }
 ```
 
-### Independent positional `Reader`s
+On the same file, `alias` reads `robin` and `file` reads `finch`. At
+the end of the block, `withFile` calls `close()`. Every alias and
+reader then returns `.err(.closed)` on its next read, even if it still
+has buffered bytes. Calling `close()` again is harmless.
 
-When you want two independent read positions over the same open file (for example, scanning headers with one cursor while reading body chunks with another), call `file.reader()?` to create a positional `Reader`:
+### Independent positional readers
+
+A call to `file.reader()` creates a new position starting at byte zero.
+Two readers can advance independently. Assigning a reader to a second
+variable shares that reader's position.
 
 ```finch
 import io
+# import fs
+# import path
+# import tempfile
 
-func compareCursors(_ path: String) -> Result<Bool, IOError> {
-    let file = io.File.open(path)?
-    return scoped {
-        let readerA = file.reader()?
-        let readerB = file.reader()?
-
-        let firstA = readerA.readLine()?
-        let firstB = readerB.readLine()?
-        let chunk = readerB.readBytes(maxBytes: 64)?
-
-        return .ok(firstA == firstB && !chunk.isEmpty)
-    } onExit: {
-        file.close()
-    }
+func readWithTwoCursors(_ path: String) -> Result<[String], IOError> {
+    let file = io.File.openReadOnly(path)?
+    let a = file.reader()?
+    let b = file.reader()?
+    let first = a.readLine()?
+    let second = a.readLine()?
+    let again = b.readLine()?
+    return .ok([first, second, again])
 }
+# func main() -> Result<Void, fs.FsError> {
+#     return tempfile.withTempDir { dir in
+#         let sample = path.join(dir.path(), "sample.txt")
+#         fs.writeString(sample, "robin\nfinch\nwren\n")?
+#         precondition(readWithTwoCursors(sample) == .ok(["robin", "finch", "robin"]))
+#         return .ok(())
+#     }
+# }
 ```
 
-Each `Reader` starts at offset `0` and tracks its own position independently; copying a `Reader` (`let alias = readerA`) aliases that reader's cursor, just like any other class reference.
+Now the result is `.ok(["robin", "finch", "robin"])`. Reader `b` still
+starts at the first line after `a` has read two.
+
+For one read-only cursor confined to a block, use
+[`io.withReader`](stdlib/io.md#opening-and-publishing-files). To return a
+**live** reader, open the file directly. The reader keeps the file alive
+after the local `file` binding goes away.
+
+```finch
+import io
+# import fs
+# import path
+# import tempfile
+
+func openReader(_ path: String) -> Result<Reader, IOError> {
+    let file = io.File.openReadOnly(path)?
+    return file.reader()
+}
+# func main() -> Result<Void, fs.FsError> {
+#     return tempfile.withTempDir { dir in
+#         let sample = path.join(dir.path(), "sample.txt")
+#         fs.writeString(sample, "robin\nfinch\n")?
+#         guard case let .ok(reader) = openReader(sample) else {
+#             precondition(false)
+#             return .ok(())
+#         }
+#         precondition(reader.readLine() == .ok("robin"))
+#         return .ok(())
+#     }
+# }
+```
 
 ## Building a multi-client TCP server
 
-Unlike `io.File`, `io.Listener` and `io.Socket` are `Send`, so you can accept connections in a loop and hand each accepted `Socket` to its own green thread with `scope.spawn` (or `listener.connections().parEach(limit:)`):
+`io.Listener` and `io.Socket` are `Send`. You can accept connections in a loop and hand each socket to its own green thread with `scope.spawn` or `listener.connections().parEach(limit:)`.
 
 ```finch,no_run
 import io
@@ -100,11 +191,9 @@ func handleConnection(_ socket: Socket, handled: Atomic<Int>) {
 }
 
 func serveEcho(maxClients: Int) -> Result<Int, IOError> {
-    // Bind port 0 to let the OS choose an available ephemeral port
-    let listener = io.Listener.bind("127.0.0.1:0")?
     let handled = Atomic(0)
-
-    return scoped {
+    // Port 0 lets the OS choose an available port.
+    return io.withListener("127.0.0.1:0") { listener in
         let port = listener.localPort()
         print("Echo server listening on 127.0.0.1:\(port)")
 
@@ -120,17 +209,15 @@ func serveEcho(maxClients: Int) -> Result<Int, IOError> {
         }
 
         return .ok(handled.read())
-    } onExit: {
-        listener.close()
     }
 }
 ```
 
-Look at what `withScope` + `scoped` give this server automatically:
+The listener owns the accept loop. Each handler owns an accepted socket.
 
 - Every accepted client runs on its own green thread without blocking other clients.
 - Each connection's `scoped ... onExit: { socket.close() }` guarantees no socket descriptor leaks on EOF, errors, or cancellation.
-- `withScope` drains all active client handlers before `serveEcho` closes the listener and returns.
+- `withScope` drains all active client handlers before `io.withListener` closes the listener.
 
 ### Bounded connection concurrency
 
@@ -165,14 +252,11 @@ func ping(_ socket: Socket) -> Result<Int, IOError> {
 }
 
 func runClient(port: Int) -> Result<String, IOError> {
-    let client = io.Socket.connect("127.0.0.1:\(port)")?
-    return scoped {
+    io.withConnection("127.0.0.1:\(port)") { client in
         let replyByte = ping(client)?
         client.writeAll("hello finch\n")?
         let response = client.readLine()?
-        return .ok("byte=\(replyByte), reply=\(response.trimmed())")
-    } onExit: {
-        client.close()
+        return .ok("byte=\(replyByte), reply=\(response)")
     }
 }
 ```
@@ -183,7 +267,7 @@ Common `Socket` methods:
 | --- | --- |
 | `io.Socket.connect(_ addr: String)` | Opens a non-blocking TCP connection to `"host:port"` |
 | `socket.writeAll(_ data: String)` | Writes all UTF-8 bytes, suspending if the kernel buffer is full |
-| `socket.readLine()` | Reads up to and including `\n` (or EOF) |
+| `socket.readLine()` | Returns the next line without LF or CRLF, then `.err(.closed)` at EOF |
 | `socket.readByte()` | Reads a single byte as an `Int` |
 | `socket.read(maxBytes: Int)` | Reads up to `maxBytes` bytes |
 | `socket.close()` | Idempotent, non-blocking close (safe inside `onExit:`) |

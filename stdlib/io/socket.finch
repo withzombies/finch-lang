@@ -7,6 +7,8 @@
 // precondition(io.splitHostPort("localhost:70000").isErr)
 // ```
 
+import encoding
+
 /// Buffered `ByteTransport` over a `kqueue`-backed green-thread `io.Socket`.
 ///
 /// Bytes prefetched by `readLine()` remain in an internal buffer so `read`, `readExact`,

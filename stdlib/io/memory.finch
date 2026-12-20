@@ -11,6 +11,8 @@
 // server.close()
 // ```
 
+import tasks
+
 /// One end of an in-memory duplex byte pipe. Create connected ends with
 /// `MemoryDuplexTransport.pair()`; bytes written on one end are read on the other.
 ///

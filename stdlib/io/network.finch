@@ -9,7 +9,6 @@
 // precondition(io.HostPort.of("127.0.0.1", port: 0).isErr)
 // ```
 
-import io
 import ip
 
 impl Socket {

@@ -69,13 +69,17 @@ pub func scoped<R, T>(
 - **Three-closure form (`scoped(acquire:_:onExit:)`)**: Runs `acquire()`. Every normal return from `acquire()`—including `nil` or `.err(...)`—arms `onExit(resource)` with the exact acquired value `R` before checking cancellation or entering `body(resource)`. Even if cancellation skips `body`, `onExit(resource)` runs exactly once.
 - **Capture & exit rules**: Neither `body` nor `onExit` escapes the call or crosses tasks. The compiler transitively checks `onExit` so it cannot park, block, spawn children, or call unaudited foreign functions.
 
+For everyday file reads, [`io.withFile` and `io.withReader`](io.md#iofile)
+already handle cleanup. Here is how a library can use `scoped` to give a
+caller that guarantee.
+
 ```finch
 import io
 
-func readFirstLine(_ path: String) -> Result<String, IOError> {
-    let file = io.File.open(path)?
+func withReadOnlyFile<T>(_ path: String, body: (File) -> Result<T, IOError>) -> Result<T, IOError> {
+    let file = io.File.openReadOnly(path)?
     return scoped {
-        file.readLine()
+        body(file)
     } onExit: {
         file.close()
     }

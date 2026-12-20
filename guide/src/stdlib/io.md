@@ -51,7 +51,19 @@ func main() {
 
 ## Files & Positional Readers (`File` & `Reader`)
 
-`File` and `Reader` are **task-local reference-counted resource handles** (not `Send`, backed by runtime `Drop` cleanup). Multiple bindings to the same `File` share its sequential cursor; calling `file.reader()` creates an independent positional `Reader` (using positional `pread` offsets) so separate readers advance independently on the same file.
+Choose the API by how long the file should stay open.
+
+| What you need | What to use | When the file closes |
+| --- | --- | --- |
+| The whole file in one value | [`fs.readString` or `fs.readBytes`](fs-and-process.md) | The library manages the handle. |
+| One read-only cursor for a block | `io.withReader(path) { input in … }` | When the block finishes, including on error or cancellation. |
+| A file and possibly several cursors for a block | `io.withFile(path) { file in … }` | When the block finishes, even if a reader escapes. |
+| A file or reader to keep or return | `io.File.openReadOnly(path)?` or `io.File.open(path)?` | At the last release of the file and all its readers, or earlier if you call `file.close()`. |
+
+`File` and `Reader` are task-local. An alias shares its original cursor.
+Each `file.reader()` gets an independent position at byte zero and retains
+the same open file. Closing the file also closes every reader, including
+one with buffered data. See [when a file closes](../files-and-networking.md#when-does-the-file-close).
 
 ### `io.File`
 
@@ -77,13 +89,8 @@ func main() {
 ```finch
 import io
 
-func loadText(_ path: String) -> Result<String, IOError> {
-    let file = io.File.open(path)?
-    return scoped {
-        file.readAll()
-    } onExit: {
-        file.close()
-    }
+func readHeader(_ path: String) -> Result<String, IOError> {
+    io.withReader(path) { input in input.readLine() }
 }
 ```
 
@@ -264,43 +271,36 @@ func main() -> Result<Void, IOError> {
 }
 ```
 
-### Full-Duplex Server & Client Example
+### A local echo server and client
 
-```finch,no_run
+```finch
 import io
 
 func acceptAndEcho(_ listener: Listener) -> Result<String, IOError> {
     let conn = listener.accept()?
-    return scoped {
-        let line = conn.readLine()?
-        conn.writeAll("echo: " + line)?
-        return .ok(line)
-    } onExit: {
-        conn.close()
-    }
+    let line = conn.readLine()?
+    conn.writeAll("echo: " + line + "\n")?
+    return .ok(line)
 }
 
 func sendHello(port: Int) -> Result<String, IOError> {
-    let client = io.Socket.connect("127.0.0.1:\(port)")?
-    return scoped {
-        client.writeAll("hello\n")?
-        return client.readLine()
-    } onExit: {
-        client.close()
+    io.withConnection("127.0.0.1:\(port)") { client in
+        io.sendAndReceiveLine(client, line: "hello")
     }
 }
 
 func echoServer() -> Result<String, IOError> {
-    let listener = io.Listener.bind("127.0.0.1:0")?
-    return scoped {
+    io.withListener("127.0.0.1:0") { listener in
         let port = listener.localPort()
         par let serverReply = acceptAndEcho(listener)
         par let clientReply = sendHello(port: port)
         let _ = serverReply?
         return clientReply
-    } onExit: {
-        listener.close()
     }
+}
+
+func main() {
+    precondition(echoServer() == .ok("echo: hello"))
 }
 ```
 
@@ -364,6 +364,7 @@ The `io` module provides reusable `scoped`-backed resource helpers so callers ne
 | Function | Signature | Description |
 | :--- | :--- | :--- |
 | `withFile` | `pub func withFile<T>(_ path: String, body: (File) -> Result<T, IOError>) -> Result<T, IOError>` | Opens `path`, runs `body(file)`, and always closes `file` on exit. |
+| `withReader` | `pub func withReader<T>(_ path: String, body: (Reader) -> Result<T, IOError>) -> Result<T, IOError>` | Opens one read-only cursor. The parent file closes when the block ends. |
 | `withListener` | `pub func withListener<T>(_ address: String, body: (Listener) -> Result<T, IOError>) -> Result<T, IOError>` | Binds `address`, runs `body(listener)`, and always closes `listener` on exit. |
 | `withConnection` | `pub func withConnection<T>(_ address: String, body: (Socket) -> Result<T, IOError>) -> Result<T, IOError>` | Connects to `address`, runs `body(socket)`, and always closes `socket` on exit. |
 | `withUdpSocket` | `pub func withUdpSocket<T>(_ local: String, body: (UdpSocket) -> Result<T, IOError>) -> Result<T, IOError>` | Binds a local UDP address and closes the socket on exit. |

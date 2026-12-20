@@ -8,7 +8,9 @@
 
 import io
 
-/// Opens the file at `path`, executes `body`, and deterministically closes the file on exit.
+/// Open `path` for this block and close it on return, error or cancellation.
+/// Any file alias or reader retained by the caller is then closed too.
+/// Use `File.openReadOnly` or `File.open` directly to return a live handle.
 pub func withFile<T>(
     _ path: String,
     body: (File) -> Result<T, IOError>

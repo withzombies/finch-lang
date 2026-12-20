@@ -21,6 +21,60 @@ fn check_both(name: &str, source: &str, expected: &str) {
 }
 
 #[test]
+fn unscoped_files_close_when_the_last_file_or_reader_is_released() {
+    // Each iteration opens several files without explicit close. Limit only
+    // the child, so leaking even one descriptor per loop makes this fail.
+    let source = r#"
+import io
+
+func openReader() -> Result<Reader, IOError> {
+    let file = io.File.openReadOnly("lines")?
+    return file.reader()
+}
+
+func readPair() -> Result<(String, String), IOError> {
+    let file = io.File.open("lines")?
+    let alias = file
+    let first = file.readLine()?
+    return .ok((first, alias.readLine()?))
+}
+
+func stopEarly() -> Result<String, IOError> {
+    let file = io.File.open("lines")?
+    let reader = file.reader()?
+    let _ = reader.readLine()?
+    let _ = io.File.open("missing")?
+    return file.readLine()
+}
+
+func main() -> Result<Void, IOError> {
+    for _ in 0..<256 {
+        precondition(readPair() == .ok(("one", "two")))
+        precondition(stopEarly() == .err(.notFound))
+        let reader = openReader()?
+        precondition(reader.readLine() == .ok("one"))
+        precondition(reader.readLine() == .ok("two"))
+    }
+    print("ok")
+    return .ok(())
+}
+"#;
+    for release in [false, true] {
+        let (dir, binary) = common::build_finch_profile("file_lifetime", source, release);
+        std::fs::write(dir.path().join("lines"), "one\ntwo\n").expect("write fixture");
+        let output = common::run_bounded(
+            Command::new("/bin/sh")
+                .args(["-c", r#"ulimit -n 64 && exec "$1""#, "file_lifetime"])
+                .arg(binary)
+                .current_dir(dir.path()),
+            Duration::from_secs(30),
+        );
+        assert!(output.status.success(), "release={release}: {output:?}");
+        assert_eq!(output.stdout, b"ok\n");
+    }
+}
+
+#[test]
 fn optional_projection_evaluates_only_the_present_member_once() {
     let src = r#"
 class Counter {

@@ -12,12 +12,7 @@
 // ```
 
 import bytes
-import encoding
-import endian
 import fs
-import io
-import ip
-import tasks
 
 /// A successful read returns at most `maxBytes`. Only an empty read signals EOF.
 pub trait ByteReader {
@@ -33,7 +28,9 @@ pub trait ByteWriter {
     func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError>
 }
 
-/// Close the parent file even if the callback retains or returns its reader.
+/// Open `path` read-only and give the block one reader at byte zero. Close
+/// the file on return, error or cancellation. To keep a live reader, call
+/// `File.openReadOnly(path)?` and then `file.reader()?` directly.
 pub func withReader<T>(
     _ path: String,
     body: (Reader) -> Result<T, IOError>
