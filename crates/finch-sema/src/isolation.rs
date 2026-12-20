@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use finch_diagnostics::{Diagnostic, DiagnosticBag};
 
 use crate::assoc::WhereEnv;
-use crate::collect::SemaContext;
+use crate::collect::{ConstantError, SemaContext};
 use crate::graph::Dependencies;
 use crate::hir::{HirModule, TypeFacts};
 use crate::ids::{DefId, ModuleId, WellKnown};
@@ -593,19 +593,20 @@ fn check_module_level_state(
                 continue;
             }
 
-            // Otherwise initializer is a runtime call / non-constant expression -> reject!
+            let reason = match &info.const_error {
+                Some(ConstantError::Reported) => continue,
+                Some(ConstantError::Rejected(message)) => message.as_str(),
+                None => {
+                    "runtime expressions, I/O, fallible setup, and task creation are not allowed in module initializers"
+                }
+            };
             bag.emit(
                 Diagnostic::error(format!(
                     "module-level `let {}` must be a compile-time constant, `Atomic(...)`, or `Service<State>()`",
                     ml.name
                 ))
                 .with_code("E0405")
-                .with_primary_label(
-                    ml.init.span,
-                    info.const_error.as_deref().unwrap_or(
-                        "runtime expressions, I/O, fallible setup, and task creation are not allowed in module initializers",
-                    ),
-                ),
+                .with_primary_label(ml.init.span, reason),
             );
         }
     }

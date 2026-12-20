@@ -294,6 +294,55 @@ func main() { apply(Box(value: 1)) }
 }
 
 #[test]
+fn constant_dependencies_are_evaluated_without_recursing_between_bindings() {
+    let mut declarations = (0..4096)
+        .map(|i| format!("let k{i} = k{} + 1\n", i + 1))
+        .collect::<Vec<_>>();
+    declarations.push("let k4096 = 1\n".to_owned());
+    for _ in 0..2 {
+        let mut source = declarations.concat();
+        source.push_str("func main() { precondition(k0 == 4097) }\n");
+        verify(&source, None);
+        declarations.reverse();
+    }
+}
+
+#[test]
+fn one_error_per_cyclic_or_overgrown_constant_group() {
+    let mut cycle = String::new();
+    for i in 0..256 {
+        writeln!(cycle, "let k{i} = k{} + 1", (i + 1) % 256).expect("generate dependency");
+    }
+    cycle.push_str("let downstream = k0\nfunc main() { print(downstream) }");
+    let mut pairs = String::from("let p0 = 0\n");
+    for i in 0..32 {
+        writeln!(pairs, "let p{} = (p{i}, p{i})", i + 1).expect("generate tuple");
+    }
+    pairs.push_str("func main() { print(p32) }");
+    for (source, code, message, site) in [
+        (&cycle, "E0302", "cyclic module binding", "k0"),
+        (
+            &pairs,
+            "E0377",
+            "expanded type is too complex",
+            "(p11, p11)",
+        ),
+    ] {
+        verify(source, Some((code, message)));
+        let out = finch_sema::check_source("constants.finch", source);
+        let errors = out.diagnostics.diagnostics();
+        assert_eq!(out.diagnostics.error_count(), 1, "{errors:?}");
+        assert!(
+            errors.iter().any(|d| {
+                d.code.is_some_and(|c| c.as_str() == code)
+                    && d.primary_span().and_then(|s| source.get(s.range())) == Some(site)
+            }),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
 fn long_reference_chains_use_a_worklist_for_class_layouts() {
     let mut classes = String::new();
     for i in 0..1250 {

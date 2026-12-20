@@ -538,6 +538,30 @@ Finch encourages passing dependencies explicitly. At module top level, you may d
 - `Atomic` counters, and
 - `Service<State>` handles.
 
+One module constant can refer to another declared later. Finch follows
+the dependencies before evaluating the expression.
+
+```finch
+let pageSize = recordSize * 32
+let recordSize = 128
+
+func main() {
+    precondition(pageSize == 4096)
+}
+```
+
+**Reject** a cycle. Finch reports `E0302` at the reference that completes
+the cycle and points back to the declaration whose value is still needed.
+
+```finch,compile_fail
+let width = height * 2
+let height = width / 2
+
+func main() {
+    print(width)
+}
+```
+
 A module atomic lives for the process. Borrow it in place, including
 from an `onExit` action. Moving it out of the module is an error. Finch
 rejects mutable globals and top-level mutexes. Pass a mutex as a borrowed

@@ -2,7 +2,7 @@
 //! checking, and HIR construction (`guide/src/basics.md`, `guide/src/enums-and-matching.md`, `guide/src/error-handling.md`,
 //! `guide/src/structs-and-classes.md`, `guide/src/stdlib/streams.md#the-pull-model-iterablecursorin`, `guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use finch_syntax::ast::{
@@ -27,8 +27,8 @@ use crate::ids::{
     CallableKey, ClosureId, DefId, LocalId, ModuleId, PackageId, TypeParamId, WellKnown,
 };
 use crate::resolve::{
-    FreeCallResolution, emit_label_mismatch, match_call_arguments, match_call_labels,
-    resolve_qualified_call, resolve_selector_in_list, resolve_unqualified_call,
+    FreeCallResolution, emit_label_mismatch, match_call_arguments, resolve_qualified_call,
+    resolve_selector_in_list, resolve_unqualified_call,
 };
 use crate::traits::{
     TraitMethod, builtin_iterable_item, check_existential_object_safety, find_conformance,
@@ -36,11 +36,14 @@ use crate::traits::{
 };
 use crate::ty::{IntKind, TupleFieldTy, Ty};
 
+mod constants;
 mod or_patterns;
 mod patterns;
 mod properties;
 mod results;
 
+pub use constants::eval_const_expr;
+use constants::{eval_all_module_lets_and_defaults, integer_literal};
 use results::CallContext;
 
 /// Evaluates all constant expressions (module `let` constants, field defaults, parameter defaults)
@@ -52,7 +55,7 @@ pub fn check_all_bodies(
     bag: &mut DiagnosticBag,
 ) -> BTreeMap<ModuleId, HirModule> {
     // Step 1: Evaluate constant expressions on module `let`s, struct/class field defaults, and param defaults.
-    eval_all_module_lets_and_defaults(ctx, bag);
+    let mut bindings = eval_all_module_lets_and_defaults(ctx, bag);
 
     // Step 2: Build typed HIR for each user module in topological order.
     let order = ctx.topo_order.clone();
@@ -65,16 +68,13 @@ pub fn check_all_bodies(
 
         // Check module lets
         let mut module_lets = Vec::new();
-        let ml_ids: Vec<DefId> = ctx
-            .module_lets
-            .values()
-            .filter(|m| m.module_id == mid)
-            .map(|m| m.def_id)
-            .collect();
-        for ml_id in ml_ids {
+        for ml_id in bindings.remove(&mid).unwrap_or_default() {
             let ml = ctx.module_lets[&ml_id].clone();
-            let init_hir =
-                check_standalone_expr(ctx, mid, &ml.ast_init, ml.annotated_ty.as_ref(), bag);
+            let init_hir = if ml.failed_dependency() {
+                HirExpr::error(ml.ast_init.span)
+            } else {
+                check_standalone_expr(ctx, mid, &ml.ast_init, ml.annotated_ty.as_ref(), bag)
+            };
             let final_ty = ml
                 .annotated_ty
                 .clone()
@@ -99,14 +99,8 @@ pub fn check_all_bodies(
                         }
                         if let ExprKind::Call { args, .. } = &initializer.kind
                             && let [input] = args.as_slice()
-                            && let Ok(ConstValue::Int { value, .. }) = eval_const_expr(
-                                ctx,
-                                mid,
-                                &input.value,
-                                Some(&Ty::int()),
-                                &mut HashSet::new(),
-                                bag,
-                            )
+                            && let Ok(ConstValue::Int { value, .. }) =
+                                eval_const_expr(ctx, mid, &input.value, Some(&Ty::int()))
                             && let Ok(init) = i64::try_from(value)
                         {
                             const_val = Some(ConstValue::ModuleAtomic { init });
@@ -374,192 +368,6 @@ pub fn check_all_bodies(
     hir_modules
 }
 
-// ============================================================================
-// Constant Expression Evaluator (`guide/src/basics.md`, `guide/src/actors-locks-and-cleanup.md#module-level-state-rules`)
-// ============================================================================
-
-fn eval_all_module_lets_and_defaults(ctx: &mut SemaContext, bag: &mut DiagnosticBag) {
-    // 1. Evaluate module `let` bindings (constant expressions or direct Atomic/Service constructors).
-    let ml_ids: Vec<DefId> = ctx.module_lets.keys().copied().collect();
-    let mut visiting = HashSet::new();
-    for ml_id in ml_ids {
-        eval_module_let_const(ctx, ml_id, &mut visiting, bag);
-    }
-
-    // 2. Evaluate default arguments on all Finch-sourced functions/methods/inits (must be constant expressions!).
-    let f_ids: Vec<DefId> = ctx
-        .funcs
-        .values()
-        .filter(|f| {
-            // The memberwise initializer reuses field expressions. They are
-            // checked in the declaring type and evaluated once per instance,
-            // including mutable collections such as an actor's empty mailbox.
-            f.def_id.raw() >= WellKnown::FIRST_USER_DEF
-                && !matches!(
-                    f.kind,
-                    FuncKind::SynthesizedCopy | FuncKind::SynthesizedInit
-                )
-        })
-        .map(|f| f.def_id)
-        .collect();
-    for f_id in f_ids {
-        let sig = ctx.funcs[&f_id].clone();
-        let mut new_consts = Vec::new();
-        for (idx, p) in sig.params.iter().enumerate() {
-            if let Some(expr) = &p.default_expr {
-                match eval_const_expr(
-                    ctx,
-                    sig.module_id,
-                    expr,
-                    Some(&p.ty),
-                    &mut HashSet::new(),
-                    bag,
-                ) {
-                    Ok(cv) => {
-                        // A constant can still have the wrong type. Check in the
-                        // declaring module, before a caller can shadow its names.
-                        check_standalone_expr(ctx, sig.module_id, expr, Some(&p.ty), bag);
-                        new_consts.push((idx, Some(cv)));
-                    }
-                    Err(msg) => {
-                        bag.emit(
-                            Diagnostic::error(format!(
-                                "default argument for parameter `{}` must be a compile-time constant: {msg}",
-                                p.int_name
-                            ))
-                            .with_code("E0301")
-                            .with_primary_label(expr.span, msg),
-                        );
-                        new_consts.push((idx, None));
-                    }
-                }
-            }
-        }
-        if let Some(fmut) = ctx.funcs.get_mut(&f_id) {
-            for (idx, cv) in new_consts {
-                fmut.params[idx].default_const = cv;
-            }
-        }
-    }
-
-    // 3. Evaluate field defaults on structs & classes.
-    let s_ids: Vec<DefId> = ctx.structs.keys().copied().collect();
-    for sid in s_ids {
-        let s = ctx.structs[&sid].clone();
-        let mut updates = Vec::new();
-        for (idx, f) in s.fields.iter().enumerate() {
-            if let Some(expr) = &f.default_expr {
-                match eval_const_expr(
-                    ctx,
-                    s.module_id,
-                    expr,
-                    Some(&f.ty),
-                    &mut HashSet::new(),
-                    bag,
-                ) {
-                    Ok(cv) => updates.push((idx, Some(cv))),
-                    Err(msg) => {
-                        bag.emit(
-                            Diagnostic::error(format!(
-                                "default value for field `{}` must be a compile-time constant: {msg}",
-                                f.name
-                            ))
-                            .with_code("E0301")
-                            .with_primary_label(expr.span, msg),
-                        );
-                    }
-                }
-            }
-        }
-        if let Some(smut) = ctx.structs.get_mut(&sid) {
-            for (idx, cv) in updates {
-                smut.fields[idx].default_const = cv;
-            }
-        }
-    }
-}
-
-fn eval_module_let_const(
-    ctx: &mut SemaContext,
-    ml_id: DefId,
-    visiting: &mut HashSet<DefId>,
-    bag: &mut DiagnosticBag,
-) -> Option<ConstValue> {
-    if let Some(existing) = ctx
-        .module_lets
-        .get(&ml_id)
-        .and_then(|m| m.const_val.clone())
-    {
-        return Some(existing);
-    }
-    if !visiting.insert(ml_id) {
-        let span = ctx.module_lets[&ml_id].span;
-        bag.emit(
-            Diagnostic::error("cyclic module binding initialization")
-                .with_code("E0302")
-                .with_primary_label(span, "depends on itself"),
-        );
-        return None;
-    }
-    let ml = ctx.module_lets[&ml_id].clone();
-    // Module `let` may be a compile-time constant OR `Atomic(const)` / `Service<State>()`
-    let result = eval_const_expr(
-        ctx,
-        ml.module_id,
-        &ml.ast_init,
-        ml.annotated_ty.as_ref(),
-        visiting,
-        bag,
-    );
-    visiting.remove(&ml_id);
-    let slot = ctx.module_lets.get_mut(&ml_id)?;
-    match result {
-        Ok(cv) => {
-            if slot.ty.is_error() {
-                slot.ty = const_val_ty(&cv);
-            }
-            slot.const_val = Some(cv.clone());
-            Some(cv)
-        }
-        Err(reason) => {
-            slot.const_error = Some(reason);
-            None
-        }
-    }
-}
-
-fn const_val_ty(cv: &ConstValue) -> Ty {
-    match cv {
-        ConstValue::Void => Ty::Void,
-        ConstValue::Bool(_) => Ty::Bool,
-        ConstValue::Int { kind, .. } => Ty::Int(*kind),
-        ConstValue::FloatBits(_) => Ty::Float64,
-        ConstValue::String(_) => Ty::String,
-        ConstValue::Tuple(elems) => Ty::Tuple(
-            elems
-                .iter()
-                .map(|e| TupleFieldTy {
-                    label: None,
-                    ty: const_val_ty(e),
-                })
-                .collect(),
-        ),
-        ConstValue::Nil => Ty::optional(Ty::Error),
-        ConstValue::OptionalSome(value) => Ty::optional(const_val_ty(value)),
-        ConstValue::EmptyArray => Ty::Array(Box::new(Ty::Error)),
-        ConstValue::EnumUnit { enum_def, .. } => Ty::Enum {
-            def: *enum_def,
-            args: vec![],
-        },
-        ConstValue::ModuleAtomic { .. } => {
-            Ty::well_known_opaque(WellKnown::Atomic, vec![Ty::int()])
-        }
-        ConstValue::ModuleService { state_ty } => {
-            Ty::well_known_opaque(WellKnown::Service, vec![state_ty.clone()])
-        }
-    }
-}
-
 /// Keep type-qualified integer bounds distinct from contextual integer literals.
 /// A local or module value called `Int` can still have an ordinary `max` field.
 fn integer_limit(
@@ -613,335 +421,6 @@ fn integer_limit(
         .find(|(name, _)| *name == field.name)?;
     Some((kind, value))
 }
-
-fn integer_literal(kind: IntKind, magnitude: u128, negative: bool) -> Result<i128, String> {
-    kind.literal_value(magnitude, negative).ok_or_else(|| {
-        let sign = if negative { "-" } else { "" };
-        format!("integer literal `{sign}{magnitude}` overflows `{kind}`")
-    })
-}
-
-/// Evaluates `expr` as a compile-time constant, diagnosing integer overflow or runtime calls.
-pub fn eval_const_expr(
-    ctx: &mut SemaContext,
-    mid: ModuleId,
-    expr: &Expr,
-    expected: Option<&Ty>,
-    visiting: &mut HashSet<DefId>,
-    bag: &mut DiagnosticBag,
-) -> Result<ConstValue, String> {
-    let target_int_kind = match expected {
-        Some(Ty::Int(k)) => *k,
-        _ => IntKind::Int,
-    };
-
-    match &expr.kind {
-        ExprKind::Grouped(inner) => eval_const_expr(ctx, mid, inner, expected, visiting, bag),
-        ExprKind::FieldAccess { receiver, field } => {
-            let (kind, value) = integer_limit(ctx, mid, receiver, field)
-                .ok_or_else(|| "expression is not a compile-time constant".to_string())?;
-            Ok(ConstValue::Int { kind, value })
-        }
-        ExprKind::IntLit { value, .. } => Ok(ConstValue::Int {
-            kind: target_int_kind,
-            value: integer_literal(target_int_kind, *value, false)?,
-        }),
-        ExprKind::FloatLit { raw } => {
-            let clean = raw.replace('_', "");
-            let val: f64 = clean
-                .parse()
-                .map_err(|_| format!("invalid float literal `{raw}`"))?;
-            Ok(ConstValue::FloatBits(val.to_bits()))
-        }
-        ExprKind::BoolLit(b) => Ok(ConstValue::Bool(*b)),
-        ExprKind::StringLit(s) => Ok(ConstValue::String(s.clone())),
-        ExprKind::ArrayLit(elements)
-            if elements.is_empty() && matches!(expected, Some(Ty::Array(_))) =>
-        {
-            Ok(ConstValue::EmptyArray)
-        }
-        ExprKind::NilLit => Ok(ConstValue::Nil),
-        ExprKind::Tuple(elems) => {
-            if elems.is_empty() {
-                return Ok(ConstValue::Void);
-            }
-            let mut vals = Vec::with_capacity(elems.len());
-            for (index, e) in elems.iter().enumerate() {
-                let elem_ty = match expected {
-                    Some(Ty::Tuple(fields)) => fields.get(index).map(|field| &field.ty),
-                    _ => None,
-                };
-                vals.push(eval_const_expr(ctx, mid, &e.value, elem_ty, visiting, bag)?);
-            }
-            Ok(ConstValue::Tuple(vals))
-        }
-        ExprKind::Ident(ident) => {
-            // Look up constant module `let` in current module.
-            if let Some(&ml_id) = ctx
-                .modules
-                .get(&mid)
-                .and_then(|m| m.values.get(&ident.name))
-            {
-                if ctx.module_lets[&ml_id].is_var {
-                    return Err(format!(
-                        "cannot reference mutable binding `{}` in a constant expression",
-                        ident.name
-                    ));
-                }
-                if let Some(cv) = eval_module_let_const(ctx, ml_id, visiting, bag) {
-                    return Ok(cv);
-                }
-                return Err(format!(
-                    "binding `{}` does not have a compile-time constant value",
-                    ident.name
-                ));
-            }
-            Err(format!("non-constant identifier `{}`", ident.name))
-        }
-        ExprKind::Unary { op, operand } => {
-            if *op == UnaryOp::Neg
-                && let ExprKind::IntLit { value, .. } = operand.kind
-            {
-                let value = integer_literal(target_int_kind, value, true)?;
-                return Ok(ConstValue::Int {
-                    kind: target_int_kind,
-                    value,
-                });
-            }
-            let v = eval_const_expr(ctx, mid, operand, expected, visiting, bag)?;
-            match (op, v) {
-                (UnaryOp::Neg, ConstValue::Int { kind, value }) => {
-                    let neg = value.checked_neg().ok_or("integer overflow in negation")?;
-                    if !kind.fits_i128(neg) {
-                        return Err(format!("negation overflows `{kind}`"));
-                    }
-                    Ok(ConstValue::Int { kind, value: neg })
-                }
-                (UnaryOp::Not, ConstValue::Bool(b)) => Ok(ConstValue::Bool(!b)),
-                _ => Err("unsupported unary operator in constant expression".to_string()),
-            }
-        }
-        ExprKind::Binary { op, lhs, rhs } => {
-            let lv = eval_const_expr(ctx, mid, lhs, expected, visiting, bag)?;
-            // Mirror check_binary and check_comparison. The result of a
-            // comparison is Bool, but its operands may be e.g. UInt8.
-            let lhs_ty = const_val_ty(&lv);
-            let rv = eval_const_expr(ctx, mid, rhs, Some(&lhs_ty), visiting, bag)?;
-            match (op, lv, rv) {
-                (
-                    BinaryOp::Add,
-                    ConstValue::Int { kind, value: a },
-                    ConstValue::Int { value: b, .. },
-                ) => {
-                    let sum = a.checked_add(b).ok_or("integer overflow in addition")?;
-                    if !kind.fits_i128(sum) {
-                        return Err(format!("constant addition overflows `{kind}`"));
-                    }
-                    Ok(ConstValue::Int { kind, value: sum })
-                }
-                (
-                    BinaryOp::Sub,
-                    ConstValue::Int { kind, value: a },
-                    ConstValue::Int { value: b, .. },
-                ) => {
-                    let diff = a.checked_sub(b).ok_or("integer overflow in subtraction")?;
-                    if !kind.fits_i128(diff) {
-                        return Err(format!("constant subtraction overflows `{kind}`"));
-                    }
-                    Ok(ConstValue::Int { kind, value: diff })
-                }
-                (
-                    BinaryOp::Mul,
-                    ConstValue::Int { kind, value: a },
-                    ConstValue::Int { value: b, .. },
-                ) => {
-                    let prod = a
-                        .checked_mul(b)
-                        .ok_or("integer overflow in multiplication")?;
-                    if !kind.fits_i128(prod) {
-                        return Err(format!("constant multiplication overflows `{kind}`"));
-                    }
-                    Ok(ConstValue::Int { kind, value: prod })
-                }
-                (
-                    BinaryOp::Div,
-                    ConstValue::Int { kind, value: a },
-                    ConstValue::Int { value: b, .. },
-                ) => {
-                    if b == 0 {
-                        return Err("division by zero in constant expression".to_string());
-                    }
-                    let q = a.checked_div(b).ok_or("integer overflow in division")?;
-                    if !kind.fits_i128(q) {
-                        return Err(format!("constant division overflows `{kind}`"));
-                    }
-                    Ok(ConstValue::Int { kind, value: q })
-                }
-                (
-                    BinaryOp::Rem,
-                    ConstValue::Int { kind, value: a },
-                    ConstValue::Int { value: b, .. },
-                ) => {
-                    if b == 0 {
-                        return Err("remainder by zero in constant expression".to_string());
-                    }
-                    // Finch checks the quotient for both / and %. It can
-                    // overflow the operand width even when a % b is zero.
-                    if kind.is_signed() && a == kind.min_i128() && b == -1 {
-                        return Err(format!("constant remainder overflows `{kind}`"));
-                    }
-                    let r = a.checked_rem(b).ok_or("integer overflow in remainder")?;
-                    Ok(ConstValue::Int { kind, value: r })
-                }
-                (
-                    BinaryOp::WrapAdd,
-                    ConstValue::Int { kind, value: a },
-                    ConstValue::Int { value: b, .. },
-                ) => Ok(ConstValue::Int {
-                    kind,
-                    value: kind.wrap_i128(a.wrapping_add(b)),
-                }),
-                (
-                    BinaryOp::WrapSub,
-                    ConstValue::Int { kind, value: a },
-                    ConstValue::Int { value: b, .. },
-                ) => Ok(ConstValue::Int {
-                    kind,
-                    value: kind.wrap_i128(a.wrapping_sub(b)),
-                }),
-                (
-                    BinaryOp::WrapMul,
-                    ConstValue::Int { kind, value: a },
-                    ConstValue::Int { value: b, .. },
-                ) => Ok(ConstValue::Int {
-                    kind,
-                    value: kind.wrap_i128(a.wrapping_mul(b)),
-                }),
-                (BinaryOp::And, ConstValue::Bool(a), ConstValue::Bool(b)) => {
-                    Ok(ConstValue::Bool(a && b))
-                }
-                (BinaryOp::Or, ConstValue::Bool(a), ConstValue::Bool(b)) => {
-                    Ok(ConstValue::Bool(a || b))
-                }
-                (BinaryOp::Eq, a, b) => Ok(ConstValue::Bool(a == b)),
-                (BinaryOp::Ne, a, b) => Ok(ConstValue::Bool(a != b)),
-                _ => Err("unsupported binary operation in constant expression".to_string()),
-            }
-        }
-        ExprKind::Call { callee, args, .. } => {
-            if let ExprKind::Ident(name) = &callee.kind
-                && let Some(kind) = IntKind::from_name(&name.name)
-                && let [arg] = args.as_slice()
-                && arg.label.is_none()
-                && arg.move_span.is_none()
-            {
-                // An explicit conversion checks the result of its argument.
-                // Its target must not narrow the arithmetic inside the call.
-                let ConstValue::Int { value, .. } =
-                    eval_const_expr(ctx, mid, &arg.value, None, visiting, bag)?
-                else {
-                    return Err("expected an integer constant".into());
-                };
-                if !kind.fits_i128(value) {
-                    return Err(format!("integer conversion overflows `{kind}`"));
-                }
-                return Ok(ConstValue::Int { kind, value });
-            }
-            if let ExprKind::FieldAccess { receiver, field } = &callee.kind {
-                let labels = args
-                    .iter()
-                    .map(|a| a.label.as_ref().map(|l| l.name.clone()))
-                    .collect::<Vec<_>>();
-                let op = ctx
-                    .builtin_methods
-                    .get("Int")
-                    .into_iter()
-                    .flatten()
-                    .find_map(|id| {
-                        let sig = ctx.funcs.get(id)?;
-                        if field.name != sig.name || match_call_labels(sig, &labels).is_none() {
-                            return None;
-                        }
-                        WellKnown::from_def_id(*id)
-                    })
-                    .ok_or("no matching constant integer method")?;
-                let ConstValue::Int { kind, value } =
-                    eval_const_expr(ctx, mid, receiver, None, visiting, bag)?
-                else {
-                    return Err("expected an integer receiver".into());
-                };
-                let argument = if let Some(arg) = args.first() {
-                    let arg_kind = if op == WellKnown::IntSatPowMethod {
-                        IntKind::UInt
-                    } else {
-                        kind
-                    };
-                    let ConstValue::Int {
-                        kind: actual,
-                        value,
-                    } = eval_const_expr(
-                        ctx,
-                        mid,
-                        &arg.value,
-                        Some(&Ty::Int(arg_kind)),
-                        visiting,
-                        bag,
-                    )?
-                    else {
-                        return Err("expected an integer argument".into());
-                    };
-                    if actual != arg_kind || arg.move_span.is_some() {
-                        return Err(format!("expected a constant `{arg_kind}` argument"));
-                    }
-                    value
-                } else {
-                    0
-                };
-                let value = crate::saturation::fold(op, kind, value, argument)?;
-                return Ok(ConstValue::Int { kind, value });
-            }
-            // Permit `.some(const)` in optional defaults (e.g. `let label: String? = .some("guest")`)!
-            if let ExprKind::ImplicitMember(m) = &callee.kind
-                && m.name == "some"
-                && args.len() == 1
-            {
-                let inner_exp = match expected {
-                    Some(Ty::Optional(inner)) => Some(inner.as_ref()),
-                    _ => None,
-                };
-                let value = eval_const_expr(ctx, mid, &args[0].value, inner_exp, visiting, bag)?;
-                return Ok(ConstValue::OptionalSome(Box::new(value)));
-            }
-            Err(
-                "runtime function calls are not allowed in compile-time constant expressions"
-                    .to_string(),
-            )
-        }
-        ExprKind::ImplicitMember(m) if matches!(expected, Some(Ty::Enum { .. })) => {
-            let Some(Ty::Enum { def, .. }) = expected else {
-                return Err("a case needs a declared enum type".into());
-            };
-            let case = ctx
-                .enums
-                .get(def)
-                .and_then(|info| info.cases.iter().find(|case| case.name == m.name))
-                .ok_or_else(|| format!("no case {0} in {1}", m.name, ctx.def_name(*def)))?;
-            if !case.payload.is_empty() {
-                return Err(format!("case {} needs a payload", m.name));
-            }
-            Ok(ConstValue::EnumUnit {
-                enum_def: *def,
-                tag: case.tag,
-            })
-        }
-        ExprKind::ImplicitMember(m) if m.name == "none" => Ok(ConstValue::Nil),
-        _ => Err("expression is not a compile-time constant".to_string()),
-    }
-}
-
-// ============================================================================
-// Function & Expression Type Checker
-// ============================================================================
 
 struct FnChecker<'a> {
     ctx: &'a mut SemaContext,
@@ -7127,9 +6606,11 @@ impl<'a> FnChecker<'a> {
             // without blaming the caller for omitting a type annotation.
             if ha.ty.is_error()
                 && let Ty::Param { id, .. } = raw_pty
-                && self.bag.diagnostics().iter().any(|d| {
-                    d.is_error() && d.primary_span().is_some_and(|s| ha.span.contains_span(s))
-                })
+                && (matches!(ha.kind, HirExprKind::ModuleLet(id)
+                    if self.ctx.module_lets.get(&id).is_some_and(|ml| ml.failed_dependency()))
+                    || self.bag.diagnostics().iter().any(|d| {
+                        d.is_error() && d.primary_span().is_some_and(|s| ha.span.contains_span(s))
+                    }))
             {
                 subst.entry(*id).or_insert(Ty::Error);
             }

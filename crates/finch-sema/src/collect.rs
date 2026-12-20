@@ -355,8 +355,21 @@ pub struct ModuleLetInfo {
     pub const_val: Option<ConstValue>,
     /// Keep the evaluator's reason until the initializer has been resolved.
     /// A direct Atomic or Service constructor may still be accepted.
-    pub(crate) const_error: Option<String>,
+    pub(crate) const_error: Option<ConstantError>,
     pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ConstantError {
+    Rejected(String),
+    /// A cycle, an expansion error, or a dependency on such a binding.
+    Reported,
+}
+
+impl ModuleLetInfo {
+    pub(crate) fn failed_dependency(&self) -> bool {
+        matches!(self.const_error, Some(ConstantError::Reported))
+    }
 }
 
 /// Per-module symbol tables.

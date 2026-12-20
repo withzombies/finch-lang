@@ -46,6 +46,26 @@ fn both_backends(name: &str, source: &str, expected: &str) {
 }
 
 #[test]
+fn forward_constant_references_preserve_the_value_at_every_use() {
+    let source = r#"
+let total = sum + sum
+let sum = first + second
+let first = base.saturatingAdd(1)
+let second = (base &+ 3)
+let base: UInt8 = 19
+let bounds: (UInt8, UInt8) = (first, second)
+func read(_ n: UInt8 = total) -> UInt8 { n }
+func main() {
+    let (low, high) = bounds
+    print(low)
+    print(high)
+    print(read())
+}
+"#;
+    both_backends("forward_constants", source, "20\n22\n84\n");
+}
+
+#[test]
 fn folded_numbers_match_runtime_expressions_and_defaults() {
     let source = r#"
 let byte = UInt8.max == 255
