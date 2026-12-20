@@ -620,7 +620,10 @@ impl<'a> ModuleCodegen<'a> {
             let layout = self.layouts.type_layout(self.mir, &arg_ty);
             match layout.repr {
                 StorageRepr::ZeroSized => {}
-                StorageRepr::Scalar(t) => sig.params.push(cranelift_codegen::ir::AbiParam::new(t)),
+                StorageRepr::Scalar(t) => {
+                    let signed = matches!(arg_ty, MirType::Int { signed: true, .. });
+                    sig.params.push(crate::abi::c_parameter(t, signed));
+                }
                 StorageRepr::Memory { .. } => {
                     sig.params
                         .push(cranelift_codegen::ir::AbiParam::new(PTR_CLIF_TYPE));

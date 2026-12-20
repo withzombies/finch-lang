@@ -209,6 +209,19 @@ pub fn compute_indirect_sig(
     (sig, has_sret)
 }
 
+/// Match the C compiler's extension of narrow arguments on the way into
+/// Rust. On Linux x86-64 a comparison can write only the low byte of a
+/// register, while the callee uses the full 32 bits (for example, to pick
+/// the length of "true" or "false"). Internal Finch calls use their own ABI.
+pub(crate) fn c_parameter(ty: types::Type, signed: bool) -> AbiParam {
+    let param = AbiParam::new(ty);
+    match ty {
+        types::I8 | types::I16 if signed => param.sext(),
+        types::I8 | types::I16 => param.uext(),
+        _ => param,
+    }
+}
+
 /// Returns the canonical C ABI [`Signature`] for well-known `finch-rt` runtime
 /// helper symbols (`finch_abi::symbols`), or `None` if the symbol is not in the
 /// built-in table (in which case callers synthesize a C signature from the MIR call site).
@@ -216,7 +229,8 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
     let make = |params: &[types::Type], rets: &[types::Type]| {
         let mut sig = Signature::new(call_conv);
         for &p in params {
-            sig.params.push(AbiParam::new(p));
+            // The runtime uses narrow slots only for booleans and unsigned bytes.
+            sig.params.push(c_parameter(p, false));
         }
         for &r in rets {
             sig.returns.push(AbiParam::new(r));
@@ -961,6 +975,31 @@ fn emit_c_main_wrapper(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn c_callers_extend_narrow_arguments_before_passing_them_to_rust() {
+        for target in SupportedTarget::ALL {
+            let conv = default_call_conv(target);
+            for (symbol, index) in [
+                (symbols::RT_STRING_FROM_BOOL, 0),
+                (symbols::RT_PRINT_BOOL, 0),
+                (symbols::RT_SCOPED_MASK_SET, 1),
+                ("rt_codec_enc_boolean", 1),
+            ] {
+                let sig = known_runtime_signature(symbol, conv).expect("known runtime import");
+                assert_eq!(
+                    sig.params[index],
+                    AbiParam::new(types::I8).uext(),
+                    "{symbol} on {target:?}"
+                );
+            }
+        }
+        for ty in [types::I8, types::I16] {
+            assert_eq!(c_parameter(ty, true), AbiParam::new(ty).sext());
+            assert_eq!(c_parameter(ty, false), AbiParam::new(ty).uext());
+        }
+        assert_eq!(c_parameter(types::I64, true), AbiParam::new(types::I64));
+    }
 
     #[test]
     fn every_private_runtime_signature_matches_its_declaration() {

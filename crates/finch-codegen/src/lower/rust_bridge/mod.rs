@@ -37,8 +37,8 @@ pub(super) fn lower(
     output.finish(fl, fb, returned, abi.free_buffer.as_deref())
 }
 
-/// Use the exact signature supplied by the generated binding. On Apple
-/// AArch64 the caller is responsible for extending narrow integers.
+/// Use the exact signature supplied by the generated binding, including
+/// the signedness of narrow C arguments.
 pub(super) fn declare(
     cg: &mut ModuleCodegen<'_>,
     name: &str,
@@ -68,16 +68,15 @@ pub(super) fn declare(
 
 fn parameter(slot: RustSlot) -> AbiParam {
     use RustSlot::*;
-    match slot {
-        I8 => AbiParam::new(types::I8).sext(),
-        I16 => AbiParam::new(types::I16).sext(),
-        U8 | Bool => AbiParam::new(types::I8).uext(),
-        U16 => AbiParam::new(types::I16).uext(),
-        I32 | U32 => AbiParam::new(types::I32),
-        I64 | U64 => AbiParam::new(types::I64),
-        F64 => AbiParam::new(types::F64),
-        Pointer => AbiParam::new(crate::layout::PTR_CLIF_TYPE),
-    }
+    let ty = match slot {
+        I8 | U8 | Bool => types::I8,
+        I16 | U16 => types::I16,
+        I32 | U32 => types::I32,
+        I64 | U64 => types::I64,
+        F64 => types::F64,
+        Pointer => crate::layout::PTR_CLIF_TYPE,
+    };
+    crate::abi::c_parameter(ty, matches!(slot, I8 | I16))
 }
 
 fn call(
