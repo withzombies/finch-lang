@@ -69,33 +69,13 @@ impl<Inner: HttpTransport> HttpTransport for RetryingTransport<Inner> {
 
 impl<Inner: HttpTransport> HttpTransport for BearerAuthTransport<Inner> {
     func send(_ request: Request) -> Result<Response, HttpError> {
-        let authed = if request.headers.contains("authorization") {
-            request
-        } else {
-            request.withBearerToken(self.token)
-        }
-        return self.inner.send(authed)
+        self.inner.send(request.withDefaultBearerToken(self.token))
     }
 }
 
 impl<Inner: HttpTransport> HttpTransport for DefaultHeadersTransport<Inner> {
     func send(_ request: Request) -> Result<Response, HttpError> {
-        var hdrs = request.headers
-        for field in self.defaults.entries {
-            if !hdrs.contains(field.name) {
-                hdrs = hdrs.append(field.name, field.value)
-            }
-        }
-        let next = Request(
-            method: request.method,
-            url: request.url,
-            headers: hdrs,
-            body: request.body,
-            version: request.version,
-            timeoutMs: request.timeoutMs,
-            followRedirects: request.followRedirects
-        )
-        return self.inner.send(next)
+        self.inner.send(request.withDefaultHeaders(self.defaults))
     }
 }
 
@@ -123,26 +103,34 @@ impl<Inner: StreamingTransport> StreamingTransport for RetryingTransport<Inner> 
 
 impl<Inner: StreamingTransport> StreamingTransport for BearerAuthTransport<Inner> {
     func openResponse(_ request: Request) -> Result<ResponseStream, HttpError> {
-        let next = if request.headers.contains("authorization") {
-            request
-        } else {
-            request.withBearerToken(self.token)
-        }
-        return self.inner.openResponse(next)
+        self.inner.openResponse(request.withDefaultBearerToken(self.token))
     }
 }
 
 impl<Inner: StreamingTransport> StreamingTransport for DefaultHeadersTransport<Inner> {
     func openResponse(_ request: Request) -> Result<ResponseStream, HttpError> {
-        var headers = request.headers
-        for field in self.defaults.entries {
-            if !headers.contains(field.name) { headers = headers.append(field.name, field.value) }
-        }
-        return self.inner.openResponse(request.copy(headers: headers))
+        self.inner.openResponse(request.withDefaultHeaders(self.defaults))
     }
 }
 
 // Private helpers
+
+impl Request {
+    func withDefaultBearerToken(_ token: String) -> Request {
+        if self.headers.contains("authorization") { return self }
+        return self.withBearerToken(token)
+    }
+
+    func withDefaultHeaders(_ defaults: Headers) -> Request {
+        var headers = self.headers
+        for field in defaults.entries {
+            if !headers.contains(field.name) {
+                headers = headers.append(field.name, field.value)
+            }
+        }
+        return self.copy(headers: headers)
+    }
+}
 
 func httpIsRetryableError(_ err: HttpError) -> Bool {
     match err {

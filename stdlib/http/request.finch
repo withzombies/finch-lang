@@ -37,14 +37,13 @@ pub struct Request: Equatable, Debug {
 impl Request {
     /// Creates a new `Request` with default settings (`version: .auto`, `timeoutMs: 30000`, `followRedirects: true`).
     pub static func new(_ method: Method, _ url: String) -> Request {
-        let emptyBody: [UInt8] = []
-        return Request(
+        Request(
             method: method,
             url: url,
             headers: Headers.empty(),
-            body: emptyBody,
+            body: [],
             version: .auto,
-            timeoutMs: 30000,
+            timeoutMs: 30_000,
             followRedirects: true
         )
     }
@@ -86,28 +85,12 @@ impl Request {
 
     /// Returns a copy with header `name` set to `value` (replacing any prior value).
     pub func withHeader(_ name: String, _ value: String) -> Request {
-        Request(
-            method: self.method,
-            url: self.url,
-            headers: self.headers.set(name, value),
-            body: self.body,
-            version: self.version,
-            timeoutMs: self.timeoutMs,
-            followRedirects: self.followRedirects
-        )
+        self.copy(headers: self.headers.set(name, value))
     }
 
     /// Returns a copy with header `name: value` appended.
     pub func addingHeader(_ name: String, _ value: String) -> Request {
-        Request(
-            method: self.method,
-            url: self.url,
-            headers: self.headers.append(name, value),
-            body: self.body,
-            version: self.version,
-            timeoutMs: self.timeoutMs,
-            followRedirects: self.followRedirects
-        )
+        self.copy(headers: self.headers.append(name, value))
     }
 
     /// Returns a copy with `Authorization: Bearer <token>`.
@@ -123,150 +106,66 @@ impl Request {
 
     /// Returns a copy with a percent-encoded query parameter appended to `url`.
     pub func withQueryParam(_ key: String, _ value: String) -> Request {
-        let pair = encoding.encodeFormQuery([(key, value)])
-        let nextUrl = match Url.parse(self.url) {
-            case let .ok(u) => u.withQueryParam(key, value).toString()
-            case .err(_) => if self.url.contains("?") {
-                "\(self.url)&\(pair)"
-            } else {
-                "\(self.url)?\(pair)"
-            }
+        if case let .ok(url) = Url.parse(self.url) {
+            return self.copy(url: url.withQueryParam(key, value).toString())
         }
-        return Request(
-            method: self.method,
-            url: nextUrl,
-            headers: self.headers,
-            body: self.body,
-            version: self.version,
-            timeoutMs: self.timeoutMs,
-            followRedirects: self.followRedirects
-        )
+        // Relative request targets can acquire a base URL later.
+        let separator = if self.url.contains("?") { "&" } else { "?" }
+        let pair = encoding.encodeFormQuery([(key, value)])
+        return self.copy(url: self.url + separator + pair)
     }
 
     /// Returns a copy carrying UTF-8 `text` as the body (setting `Content-Type: text/plain; charset=utf-8` if absent).
     pub func withText(_ text: String) -> Request {
-        let nextHeaders = if self.headers.contentType().isSome {
+        let headers = if self.headers.contentType().isSome {
             self.headers
         } else {
             self.headers.set("Content-Type", "text/plain; charset=utf-8")
         }
-        return Request(
-            method: self.method,
-            url: self.url,
-            headers: nextHeaders,
-            body: text.utf8.toArray(),
-            version: self.version,
-            timeoutMs: self.timeoutMs,
-            followRedirects: self.followRedirects
-        )
+        return self.copy(headers: headers, body: text.utf8.toArray())
     }
 
     /// Returns a copy carrying raw `bytes` as the request body.
     pub func withBytes(_ bytes: [UInt8]) -> Request {
-        Request(
-            method: self.method,
-            url: self.url,
-            headers: self.headers,
-            body: bytes,
-            version: self.version,
-            timeoutMs: self.timeoutMs,
-            followRedirects: self.followRedirects
-        )
+        self.copy(body: bytes)
     }
 
     /// Serializes `payload` as JSON and sets `Content-Type: application/json`.
     pub func withJson<T: Encode>(_ payload: T) -> Result<Request, HttpError> {
-        let encoded = match json.encode(payload) {
-            case let .ok(s) => s
-            case .err(_) => ""
-        }
-        if encoded.isEmpty {
+        guard case let .ok(encoded) = json.encode(payload), !encoded.isEmpty else {
             return .err(.codec("failed to encode JSON request body"))
         }
-        return .ok(
-            Request(
-                method: self.method,
-                url: self.url,
-                headers: self.headers.set("Content-Type", "application/json"),
-                body: encoded.utf8.toArray(),
-                version: self.version,
-                timeoutMs: self.timeoutMs,
-                followRedirects: self.followRedirects
-            )
-        )
+        let headers = self.headers.set("Content-Type", "application/json")
+        return .ok(self.copy(headers: headers, body: encoded.utf8.toArray()))
     }
 
     /// Encodes `fields` as `application/x-www-form-urlencoded` body.
     pub func withForm(_ fields: [(String, String)]) -> Request {
-        let encoded = encoding.encodeFormQuery(fields)
-        return Request(
-            method: self.method,
-            url: self.url,
-            headers: self.headers.set("Content-Type", "application/x-www-form-urlencoded"),
-            body: encoded.utf8.toArray(),
-            version: self.version,
-            timeoutMs: self.timeoutMs,
-            followRedirects: self.followRedirects
-        )
+        let headers = self.headers.set("Content-Type", "application/x-www-form-urlencoded")
+        let body = encoding.encodeFormQuery(fields).utf8.toArray()
+        return self.copy(headers: headers, body: body)
     }
 
     /// Gzip-compresses `rawBytes` via `compress.gzip` and sets `Content-Encoding: gzip`.
     pub func withGzipBody(_ rawBytes: [UInt8]) -> Result<Request, HttpError> {
-        let gzRes = compress.gzip(rawBytes)
-        return match gzRes {
-            case let .ok(gz) => .ok(
-                Request(
-                    method: self.method,
-                    url: self.url,
-                    headers: self.headers.set("Content-Encoding", "gzip"),
-                    body: gz,
-                    version: self.version,
-                    timeoutMs: self.timeoutMs,
-                    followRedirects: self.followRedirects
-                )
-            )
-            case let .err(e) => .err(.codec(e.description()))
-        }
+        let body = compress.gzip(rawBytes).mapError { error in HttpError.codec(error.description()) }?
+        let headers = self.headers.set("Content-Encoding", "gzip")
+        return .ok(self.copy(headers: headers, body: body))
     }
 
     /// Returns a copy requesting HTTP version `v`.
     pub func withVersion(_ v: HttpVersion) -> Request {
-        Request(
-            method: self.method,
-            url: self.url,
-            headers: self.headers,
-            body: self.body,
-            version: v,
-            timeoutMs: self.timeoutMs,
-            followRedirects: self.followRedirects
-        )
+        self.copy(version: v)
     }
 
     /// Returns a copy with request timeout `ms` milliseconds (`0` disables timeout).
     pub func withTimeoutMs(_ ms: Int) -> Request {
-        let clamped = if ms < 0 { 0 } else { ms }
-        return Request(
-            method: self.method,
-            url: self.url,
-            headers: self.headers,
-            body: self.body,
-            version: self.version,
-            timeoutMs: clamped,
-            followRedirects: self.followRedirects
-        )
+        self.copy(timeoutMs: if ms < 0 { 0 } else { ms })
     }
 
     /// Returns a copy controlling whether 3xx redirects are followed automatically.
     pub func followingRedirects(_ follow: Bool) -> Request {
-        Request(
-            method: self.method,
-            url: self.url,
-            headers: self.headers,
-            body: self.body,
-            version: self.version,
-            timeoutMs: self.timeoutMs,
-            followRedirects: follow
-        )
+        self.copy(followRedirects: follow)
     }
 
     /// Decodes the request body as strict UTF-8 text.

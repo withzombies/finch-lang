@@ -70,12 +70,12 @@ pub typealias MockClient = Client<MockHttpTransport>
 
 /// Creates the default HTTP client backed by `NativeHttpTransport` (`libcurl`).
 pub func defaultClient() -> Client<NativeHttpTransport> {
-    Client(transport: NativeHttpTransport(), baseUrl: "")
+    clientWithTransport(NativeHttpTransport())
 }
 
 /// Creates a `ResilientClient` with `User-Agent: finch-http/0.1`, 3 max attempts, and 150ms retry delay.
 pub func resilientClient() -> ResilientClient {
-    resilientClient(userAgent: "finch-http/0.1", maxAttempts: 3, delayMs: 150)
+    resilientClient(userAgent: "finch-http/0.1")
 }
 
 /// Creates a `ResilientClient` with a custom `User-Agent`, 3 max attempts, and 150ms retry delay.
@@ -85,33 +85,24 @@ pub func resilientClient(userAgent: String) -> ResilientClient {
 
 /// Creates a `ResilientClient` with a custom `User-Agent` and retry configuration.
 pub func resilientClient(userAgent: String, maxAttempts: Int, delayMs: Int) -> ResilientClient {
-    Client(
-        transport: RetryingTransport(
-            inner: DefaultHeadersTransport(
-                inner: NativeHttpTransport(userAgent: userAgent),
-                defaults: Headers.userAgent(userAgent)
-            ),
-            maxAttempts: maxAttempts,
-            delayMs: delayMs
-        ),
-        baseUrl: ""
-    )
+    clientWithTransport(NativeHttpTransport(userAgent: userAgent))
+        .withUserAgent(userAgent)
+        .withRetries(maxAttempts: maxAttempts, delayMs: delayMs)
 }
 
 /// Creates an `AuthenticatedClient` sending `Authorization: Bearer <token>` over a default `ResilientClient`.
 pub func bearerClient(token: String) -> AuthenticatedClient {
-    bearerClient(token: token, userAgent: "finch-http/0.1")
+    resilientClient().withBearerAuth(token)
 }
 
 /// Creates an `AuthenticatedClient` sending `Authorization: Bearer <token>` with a custom `User-Agent`.
 pub func bearerClient(token: String, userAgent: String) -> AuthenticatedClient {
-    let base = resilientClient(userAgent: userAgent)
-    return Client(transport: BearerAuthTransport(inner: base.transport, token: token), baseUrl: base.baseUrl)
+    resilientClient(userAgent: userAgent).withBearerAuth(token)
 }
 
 /// Creates an empty `MockClient` returning `404` for unmatched requests.
 pub func mockClient() -> MockClient {
-    Client(transport: MockHttpTransport.create(), baseUrl: "")
+    clientWithTransport(MockHttpTransport.create())
 }
 
 /// Creates a `MockClient` pre-populated with reusable `GET` `(pattern, response)` routes.
@@ -120,12 +111,12 @@ pub func mockClient(_ routes: [(String, Response)]) -> MockClient {
     for route in routes {
         mock.onGet(route.0, respond: route.1)
     }
-    return Client(transport: mock, baseUrl: "")
+    return clientWithTransport(mock)
 }
 
 /// Creates a `Client` wrapping any `HttpTransport`.
 pub func clientWithTransport<T: HttpTransport>(_ transport: T) -> Client<T> {
-    Client(transport: transport, baseUrl: "")
+    Client(transport: transport)
 }
 
 /// Creates a `Client` with a `baseUrl` prefix wrapping any `HttpTransport`.
@@ -164,7 +155,7 @@ impl<T: StreamingTransport> Client<T> {
 impl<T: HttpTransport> Client<T> {
     /// Returns a copy of this client with `baseUrl` prepended to relative request URLs.
     pub func withBaseUrl(_ baseUrl: String) -> Client<T> {
-        Client(transport: self.transport, baseUrl: baseUrl)
+        self.copy(baseUrl: baseUrl)
     }
 
     /// Wraps this client's transport with `DefaultHeadersTransport` applying `headers` when absent.
@@ -202,16 +193,7 @@ impl<T: HttpTransport> Client<T> {
 
     /// Sends `request` through this client's transport, prepending `baseUrl` if `request.url` is relative.
     pub func send(_ request: Request) -> Result<Response, HttpError> {
-        let resolvedUrl = httpJoinBaseUrl(self.baseUrl, request.url)
-        let next = Request(
-            method: request.method,
-            url: resolvedUrl,
-            headers: request.headers,
-            body: request.body,
-            version: request.version,
-            timeoutMs: request.timeoutMs,
-            followRedirects: request.followRedirects
-        )
+        let next = request.copy(url: httpJoinBaseUrl(self.baseUrl, request.url))
         return self.transport.send(next)
     }
 

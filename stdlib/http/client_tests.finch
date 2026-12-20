@@ -125,6 +125,27 @@ func httpRequestFluentBuildersAndWireEncode() {
 }
 
 @Test
+func requestBuildersKeepTheOriginalAndRespectExistingHeaders() {
+    let original = Request.post("/search?lang=en")
+        .withHeader("content-type", "text/csv")
+        .withHeader("X-Tag", "one")
+        .withVersion(.http2)
+        .followingRedirects(false)
+    let updated = original.withText("a,b")
+        .withQueryParam("name", "red & gold")
+        .addingHeader("X-Tag", "two")
+        .withTimeoutMs(-5)
+    #expect(original.url == "/search?lang=en" && original.body.isEmpty)
+    #expect(original.headers.getAll("X-Tag") == ["one"] && original.timeoutMs == 30_000)
+    #expect(updated.url == "/search?lang=en&name=red+%26+gold")
+    #expect(updated.headers.getAll("X-Tag") == ["one", "two"])
+    #expect(updated.headers.contentType() == .some("text/csv"))
+    #expect(updated.bodyText() == .ok("a,b"))
+    #expect(updated.method == .post && updated.version == .http2)
+    #expect(updated.timeoutMs == 0 && !updated.followRedirects)
+}
+
+@Test
 func httpResponsePredicatesStatusAndJsonDecode() {
     let ok = Response.ok("hello")
     #expect(ok.isSuccess() && !ok.isRedirect() && !ok.isClientError() && !ok.isServerError())
@@ -197,6 +218,30 @@ func httpMiddlewareBearerAuthAndDefaultHeaders() {
     #expect(recorded[0].headers.get("authorization") == .some("Bearer jwt-xyz"))
     #expect(recorded[0].headers.get("x-app") == .some("finch"))
     #expect(recorded[0].headers.get("x-region") == .some("eu-west"))
+}
+
+@Test
+func defaultHeadersAgreeForBufferedAndStreamingRequests() {
+    let mock = MockHttpTransport.create()
+    mock.onGet("/items", respond: Response.ok("ready"))
+    let client = clientWithTransport(mock)
+        .withBaseUrl("https://api.mock.local/")
+        .withBearerAuth("fallback")
+        .withDefaultHeaders(Headers.of([("X-App", "finch"), ("X-Region", "west")]))
+    let request = Request.get("/items")
+        .withHeader("authorization", "Bearer caller")
+        .withHeader("x-region", "east")
+    #expect(client.send(request).isOk)
+    let streamed: Result<Int, BodyError<HttpError>> = client.withResponseBody(request) { head, _ in
+        return .ok(head.status)
+    }
+    #expect(streamed.ok() == .some(200))
+    let sent = mock.recordedRequests()
+    #expect(sent.count == 2 && sent[0] == sent[1])
+    #expect(sent[0].url == "https://api.mock.local/items")
+    #expect(sent[0].headers.getAll("Authorization") == ["Bearer caller"])
+    #expect(sent[0].headers.getAll("X-Region") == ["east"])
+    #expect(sent[0].headers.getAll("X-App") == ["finch"])
 }
 
 @Test
@@ -322,15 +367,13 @@ func httpErgonomicTypealiasesFactoriesAndFluentBuilders() {
         case .err(_) => #expect(false)
     }
 
-    // Fluent builder methods (each step bound cleanly to a typed `let` to avoid the
-    // pre-existing compiler ARC/MIR quirk on deeply nested 6-layer generic `Client<T>` chains).
     let authMock: MockClient = mockClient([("/headers", Response.ok("ok"))])
-    let cBase: Client<MockHttpTransport> = authMock.withBaseUrl("https://api.example.com")
-    let cUa: Client<DefaultHeadersTransport<MockHttpTransport>> = cBase.withUserAgent("fluent/1.0")
-    let cHdr: Client<DefaultHeadersTransport<DefaultHeadersTransport<MockHttpTransport>>> = cUa.withDefaultHeader("X-Trace", "abc")
-    let cHdrs: Client<DefaultHeadersTransport<DefaultHeadersTransport<DefaultHeadersTransport<MockHttpTransport>>>> = cHdr.withDefaultHeaders(Headers.of([("X-Extra", "1")]))
-    let cAuth: Client<BearerAuthTransport<DefaultHeadersTransport<DefaultHeadersTransport<DefaultHeadersTransport<MockHttpTransport>>>>> = cHdrs.withBearerAuth("secret-token")
-    match cAuth.get("/headers") {
+    let authenticated = authMock.withBaseUrl("https://api.example.com")
+        .withUserAgent("fluent/1.0")
+        .withDefaultHeader("X-Trace", "abc")
+        .withDefaultHeaders(Headers.of([("X-Extra", "1")]))
+        .withBearerAuth("secret-token")
+    match authenticated.get("/headers") {
         case let .ok(resp) => {
             #expect(resp.status == 200)
             #expect(resp.text() == .ok("ok"))

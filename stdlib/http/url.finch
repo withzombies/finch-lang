@@ -140,17 +140,9 @@ impl Url {
     /// Returns a copy with `key=value` percent-encoded and appended to the query string.
     pub func withQueryParam(_ key: String, _ value: String) -> Url {
         let pair = encoding.encodeFormQuery([(key, value)])
-        let nextQuery: String = match self.query {
-            case let .some(existing) => if existing.isEmpty { pair } else { "\(existing)&\(pair)" }
-            case nil => pair
-        }
-        return Url(
-            scheme: self.scheme,
-            host: self.host,
-            port: self.port,
-            path: self.path,
-            query: .some(nextQuery)
-        )
+        let existing = self.query ?? ""
+        let query = if existing.isEmpty { pair } else { "\(existing)&\(pair)" }
+        return self.copy(query: .some(query))
     }
 
     /// Formats the URL back into canonical string form.

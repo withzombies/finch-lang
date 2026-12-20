@@ -174,21 +174,11 @@ impl HttpTransport for GreenHttp1Transport {
             if currentReq.followRedirects && resp.isRedirect() && redirects < self.maxRedirects {
                 if let loc = resp.headers.get("location") {
                     let nextUrl = httpResolveRedirect(parsed, loc)
-                    let nextMethod: Method = if resp.status == 303 {
-                        .get
+                    currentReq = if resp.status == 303 {
+                        currentReq.copy(method: .get, url: nextUrl, body: [])
                     } else {
-                        currentReq.method
+                        currentReq.copy(url: nextUrl)
                     }
-                    let nextBody: [UInt8] = if resp.status == 303 { [] } else { currentReq.body }
-                    currentReq = Request(
-                        method: nextMethod,
-                        url: nextUrl,
-                        headers: currentReq.headers,
-                        body: nextBody,
-                        version: currentReq.version,
-                        timeoutMs: currentReq.timeoutMs,
-                        followRedirects: currentReq.followRedirects
-                    )
                     redirects += 1
                     continue
                 }

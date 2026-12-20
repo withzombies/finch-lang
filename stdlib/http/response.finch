@@ -33,12 +33,7 @@ impl Response {
 
     /// Builds a plain-text response with status code `status`.
     pub static func text(_ status: Int, _ text: String) -> Response {
-        Response(
-            status: status,
-            version: .http1_1,
-            headers: Headers.empty().set("Content-Type", "text/plain; charset=utf-8"),
-            body: text.utf8.toArray()
-        )
+        Response.bytes(status, text.utf8.toArray(), contentType: "text/plain; charset=utf-8")
     }
 
     /// Builds a binary response with `status`, `body`, and `contentType`.
@@ -53,33 +48,20 @@ impl Response {
 
     /// Builds an empty-body response with status code `status`.
     pub static func statusOnly(_ status: Int) -> Response {
-        let emptyBody: [UInt8] = []
-        return Response(status: status, version: .http1_1, headers: Headers.empty(), body: emptyBody)
+        Response(status: status, version: .http1_1, headers: Headers.empty(), body: [])
     }
 
     /// Builds a JSON response by encoding `payload`.
     pub static func json<T: Encode>(_ status: Int, _ payload: T) -> Result<Response, HttpError> {
-        return match json.encode(payload) {
-            case let .ok(raw) => .ok(
-                Response(
-                    status: status,
-                    version: .http1_1,
-                    headers: Headers.empty().set("Content-Type", "application/json"),
-                    body: raw.utf8.toArray()
-                )
-            )
-            case .err(_) => .err(.codec("failed to encode JSON response body"))
+        guard case let .ok(raw) = json.encode(payload) else {
+            return .err(.codec("failed to encode JSON response body"))
         }
+        return .ok(Response.bytes(status, raw.utf8.toArray(), contentType: "application/json"))
     }
 
     /// Returns a copy with header `name` set to `value`.
     pub func withHeader(_ name: String, _ value: String) -> Response {
-        Response(
-            status: self.status,
-            version: self.version,
-            headers: self.headers.set(name, value),
-            body: self.body
-        )
+        self.copy(headers: self.headers.set(name, value))
     }
 
     /// Returns `true` when `status` is in `200...299`.
