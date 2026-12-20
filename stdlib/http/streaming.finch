@@ -1,6 +1,22 @@
 // A streaming response exposes its head before the body has arrived. Returning early
 // from the consumer closes the body and ends the read.
 
+// ```finch
+// import http
+// import io
+// func main() {
+//     let mock = http.MockHttpTransport.create()
+//     let head = http.ResponseHead(status: 200, headers: http.Headers.empty())
+//     mock.onGet("/data", head: head, chunks: [[65, 66], [67]])
+//     let client = http.clientWithTransport(mock)
+//     let req = http.Request.get("https://example.com/data")
+//     let first: Result<[UInt8], http.BodyError<io.IOError>> = client.withResponseBody(req) { _, body in
+//         body.read(1)
+//     }
+//     precondition(first.ok() == .some([65]))
+// }
+// ```
+
 import tls
 
 /// The status and headers arrive before the first body read.

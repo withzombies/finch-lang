@@ -1,6 +1,19 @@
 // HTTP/3 frame types and lengths use QUIC variable-length integers. Decode a HEADERS
 // payload with `qpackDecode`.
 
+// ```finch
+// import http
+// func main() -> Result<Void, http.HttpError> {
+//     let prefix = http.h3DataFrame([1, 2]).encode()
+//     let frames = prefix.appending(contentsOf: http.h3DataFrame([3]).encode())
+//     let (first, next) = http.h3DecodeFrame(frames, offset: 0)?
+//     let (second, end) = http.h3DecodeFrame(frames, offset: next)?
+//     precondition(first.payload == [1, 2] && second.payload == [3])
+//     precondition(end == frames.count)
+//     return .ok(())
+// }
+// ```
+
 /// An HTTP/3 frame (RFC 9114 §7.1).
 pub struct H3Frame: Equatable, Debug {
     /// Frame code encoded as a QUIC variable-length integer.

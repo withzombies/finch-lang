@@ -1,6 +1,16 @@
 // Encode and decode header blocks with the QPACK static table. A reference that needs
 // a dynamic table returns an error.
 
+// ```finch
+// import http
+// func main() {
+//     let fields = [http.HeaderField(name: ":status", value: "200"),
+//                   http.HeaderField(name: "x-count", value: "3")]
+//     let section = http.qpackEncode(fields)
+//     precondition(http.qpackDecode(section) == .ok(fields))
+// }
+// ```
+
 /// Encodes header fields into a QPACK field section using the static table only (RIC=0, Base=0).
 pub func qpackEncode(_ fields: [HeaderField]) -> [UInt8] {
     var out: [UInt8] = [UInt8(0), UInt8(0)]

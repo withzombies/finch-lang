@@ -1,6 +1,19 @@
 // Wrap a transport to add defaults, authentication or retries. The outer wrapper sees
 // each request first.
 
+// ```finch
+// import http
+// func main() -> Result<Void, http.HttpError> {
+//     let transport = http.MockHttpTransport.create()
+//     transport.enqueue(.get, "/jobs", outcome: .fail(.timeout))
+//     transport.onGet("/jobs", respond: http.Response.ok("done"))
+//     let client = http.clientWithTransport(transport).withRetries(maxAttempts: 2, delayMs: 0)
+//     let reply = client.get("https://example.com/jobs")?
+//     precondition(reply.isSuccess() && transport.requestCount() == 2)
+//     return .ok(())
+// }
+// ```
+
 /// Middleware transport that retries transient transport errors, timeouts, 429, and 5xx responses.
 pub struct RetryingTransport<Inner: HttpTransport> {
     /// Wrapped downstream transport.

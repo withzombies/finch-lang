@@ -1,6 +1,17 @@
 // Encode and decode HTTP/2 frames. The frame header determines how many bytes belong
 // to the payload. Header compression lives in `hpack.finch`.
 
+// ```finch
+// import http
+// func main() -> Result<Void, http.HttpError> {
+//     let frame = http.h2DataFrame(streamId: 1, payload: [65, 66], endStream: true)
+//     let bytes = frame.encode()
+//     let (copy, next) = http.h2DecodeFrame(bytes, offset: 0)?
+//     precondition(copy == frame && next == bytes.count)
+//     return .ok(())
+// }
+// ```
+
 import endian
 
 /// Returns the 24-byte HTTP/2 client connection preface (`PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n`).

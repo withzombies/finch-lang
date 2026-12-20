@@ -1,6 +1,16 @@
 // Header names compare without regard to ASCII case. Repeated fields retain their
 // individual values.
 
+// ```finch
+// import http
+// func main() {
+//     let names = http.Headers.empty().append("X-Tag", "birds").append("x-tag", "garden")
+//     precondition(names.getAll("X-TAG") == ["birds", "garden"])
+//     let updated = names.set("X-Tag", "forest")
+//     precondition(updated.getAll("x-tag") == ["forest"])
+// }
+// ```
+
 /// A single HTTP header name/value pair.
 pub struct HeaderField: Equatable, Debug {
     /// Header field name.

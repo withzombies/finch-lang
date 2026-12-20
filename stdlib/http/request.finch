@@ -1,6 +1,16 @@
 // Build requests with a method, URL, headers and body. Each builder returns a new
 // request. Keep the returned value when chaining changes.
 
+// ```finch
+// import http
+// func main() {
+//     let base = http.Request.get("https://example.com/search")
+//     let query = base.withQueryParam("q", "red & gold").withTimeoutMs(1500)
+//     precondition(query.url == "https://example.com/search?q=red+%26+gold")
+//     precondition(base.url == "https://example.com/search")
+// }
+// ```
+
 import bytes
 import compress
 import encoding

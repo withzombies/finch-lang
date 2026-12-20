@@ -1,6 +1,18 @@
 // Inspect status and headers before decoding a buffered body. For incremental reads,
 // see `streaming.finch`.
 
+// ```finch
+// import http
+// struct Count: Decode { let birds: Int }
+// func main() -> Result<Void, http.HttpError> {
+//     let response = http.Response.ok(#"{"birds":7}"#)
+//     let body: Count = response.json()?
+//     precondition(body.birds == 7)
+//     precondition(http.Response.statusOnly(404).errorForStatus().isErr)
+//     return .ok(())
+// }
+// ```
+
 /// Immutable HTTP response returned by transports and constructed by server handlers.
 pub struct Response: Equatable, Debug {
     /// Numeric HTTP status code (for example `200`, `404`, `503`).

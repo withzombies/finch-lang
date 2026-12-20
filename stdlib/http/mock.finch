@@ -1,6 +1,19 @@
 // Configure responses in a test, run the same client code, then inspect the requests
 // the client sent.
 
+// ```finch
+// import http
+// func main() -> Result<Void, http.HttpError> {
+//     let mock = http.MockHttpTransport.create()
+//     mock.on(.post, "/notes", respond: http.Response.statusOnly(201))
+//     let client = http.clientWithTransport(mock)
+//     let saved = client.postText("https://example.com/notes", body: "seen a finch")?
+//     precondition(saved.status == 201)
+//     precondition(mock.recordedRequests()[0].bodyText() == .ok("seen a finch"))
+//     return .ok(())
+// }
+// ```
+
 /// Canned outcome stored in `MockHttpTransport`.
 pub enum MockOutcome: Equatable, Debug {
     /// Return `Response`.

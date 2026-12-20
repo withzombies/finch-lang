@@ -1,6 +1,17 @@
 // Parse a URL into its components once. The transport uses the authority to connect
 // and the path and query to build the request target.
 
+// ```finch
+// import http
+// func main() -> Result<Void, http.HttpError> {
+//     let url = http.Url.parse("https://example.com/birds?limit=4")?
+//     let filtered = url.withQueryParam("name", "red finch")
+//     precondition(filtered.requestTarget() == "/birds?limit=4&name=red+finch")
+//     precondition(url.hostHeader() == "example.com" && url.effectivePort() == 443)
+//     return .ok(())
+// }
+// ```
+
 import io
 import uri
 

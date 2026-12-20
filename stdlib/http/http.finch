@@ -2,6 +2,17 @@
 // URL, transport, or retry policy. See `routing.finch` and `server.finch` for
 // handling incoming requests.
 
+// ```finch
+// import http
+// func main() -> Result<Void, http.HttpError> {
+//     let client = http.mockClient([("/health", http.Response.ok("ready"))])
+//         .withBaseUrl("https://api.example.com")
+//     let reply = client.get("/health")?
+//     precondition(reply.isSuccess() && reply.text() == .ok("ready"))
+//     return .ok(())
+// }
+// ```
+
 import tasks
 
 /// Sends a one-off `Request` using the default native transport.

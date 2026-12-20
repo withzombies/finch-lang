@@ -1,6 +1,17 @@
 // Bind a listener once. A server limits active handlers and gives them time to finish
 // when the caller requests a stop.
 
+// ```finch
+// import http
+// func main() -> Result<Void, http.HttpError> {
+//     let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4)?
+//     let port = server.localPort()
+//     server.close()
+//     precondition(port > 0)
+//     return .ok(())
+// }
+// ```
+
 /// A listener and a bounded set of workers. Each worker reserves its
 /// slot before accepting and keeps it until its connection closes.
 pub class Server {

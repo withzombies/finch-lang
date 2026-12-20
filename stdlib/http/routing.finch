@@ -1,6 +1,19 @@
 // Start with `Router.builder()`, add routes, then call `build()` to check the
 // patterns before serving requests.
 
+// ```finch
+// import http
+// func main() -> Result<Void, http.HttpError> {
+//     let router = http.Router.builder().get("/birds/{name}") { route in
+//         http.Response.ok(route.pathParam("name") ?? "")
+//     }.build()?
+//     let reply = router.handle(http.Request.get("/birds/red%20finch"))
+//     precondition(reply.text() == .ok("red finch"))
+//     precondition(router.handle(http.Request.delete("/birds/finch")).status == 405)
+//     return .ok(())
+// }
+// ```
+
 /// `Send`-safe request handler contract for concurrent green-thread HTTP/1.1 servers.
 pub trait HttpHandler: Send {
     /// Handles one parsed HTTP/1.1 `Request` and returns the `Response` to transmit.

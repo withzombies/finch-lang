@@ -1,6 +1,22 @@
 // Choose the native transport for HTTPS or a Finch HTTP/1.1 transport for plain
 // sockets. Wrap a transport with the policies in `middleware.finch`.
 
+// ```finch
+// import http
+// struct Echo {}
+// impl http.HttpTransport for Echo {
+//     func send(_ request: http.Request) -> Result<http.Response, http.HttpError> {
+//         .ok(http.Response.ok(request.url))
+//     }
+// }
+// func main() -> Result<Void, http.HttpError> {
+//     let client = http.clientWithBaseUrl("https://example.com", transport: Echo())
+//     let reply = client.get("/birds")?
+//     precondition(reply.text() == .ok("https://example.com/birds"))
+//     return .ok(())
+// }
+// ```
+
 /// Composable HTTP client transport contract (`Send`-safe for concurrent green threads).
 pub trait HttpTransport: Send {
     /// Executes `request` and returns the received `Response`.

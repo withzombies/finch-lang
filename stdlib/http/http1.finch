@@ -1,6 +1,23 @@
 // Both client and server use the same buffered reader. Bytes read past a header
 // boundary belong to the body or the next message.
 
+// ```finch
+// import http
+// func main() -> Result<Void, http.HttpError> {
+//     let req = http.Request.get("http://example.com/ping")
+//     let url = http.Url.parse(req.url)?
+//     let parts = ["HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npo", "ng"].iter()
+//     let response = http.http1ExchangeOverCallbacks(
+//         req, parsedUrl: url,
+//         readFn: { _ in .ok((parts.next() ?? "").utf8.toArray()) },
+//         writeFn: { _ in .ok(()) },
+//         closeFn: {}
+//     )?
+//     precondition(response.text() == .ok("pong"))
+//     return .ok(())
+// }
+// ```
+
 class HttpBufReader {
     let readFn: (Int) -> Result<[UInt8], IOError>
     var buf: [UInt8]
