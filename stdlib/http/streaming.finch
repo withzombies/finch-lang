@@ -104,27 +104,13 @@ impl StreamingTransport for GreenHttp1Transport {
             if case .err(_) = started { socket.close() }
             let stream = started?
             let status = stream.head.status
-            let redirect = status == 301 || status == 302 || status == 303 || status == 307 || status == 308
-            if next.followRedirects && redirects < self.maxRedirects && redirect {
-                if let location = stream.head.headers.get("location") {
-                    stream.close()
-                    let target = httpResolveRedirect(parsed, location)
-                    let destination = Url.parse(target)?
-                    var headers = next.headers.removing("host")
-                    if parsed.authority() != destination.authority() || parsed.scheme != destination.scheme {
-                        headers = headers.removing("authorization").removing("cookie")
-                    }
-                    if status == 303 {
-                        headers = headers.removing("content-length").removing("transfer-encoding")
-                        next = next.copy(method: .get, url: target, headers: headers, body: [])
-                    } else {
-                        next = next.copy(url: target, headers: headers)
-                    }
-                    redirects += 1
-                    continue
-                }
+            guard next.followRedirects, redirects < self.maxRedirects,
+                let location = httpRedirectLocation(status, stream.head.headers) else {
+                return .ok(stream)
             }
-            return .ok(stream)
+            stream.close()
+            next = next.redirected(from: parsed, status: status, to: location)?
+            redirects += 1
         }
         return .err(.protocolError("missing redirected HTTP response"))
     }

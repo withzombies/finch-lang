@@ -292,6 +292,51 @@ func httpGreenHttp1FollowsRedirectsAndRespectsOptOut() {
 }
 
 @Test
+func redirectsApplyTheSameHeaderPolicyOnBothTransports() {
+    let result: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 4000) {
+        io.withListener("127.0.0.1:0") { origin in
+            io.withListener("127.0.0.1:0") { other in
+                let base = "http://127.0.0.1:\(origin.localPort())"
+                let destination = "http://127.0.0.1:\(other.localPort())/end"
+                return withScope { scope in
+                    scope.spawn {
+                        _ = serveN(origin, maxRequests: 6, handler: { req in
+                            if req.url == "/end" {
+                                let retained = req.headers.get("authorization") == .some("sample") &&
+                                    req.headers.get("cookie") == .some("theme=blue")
+                                return Response.statusOnly(if retained && req.method == .get { 200 } else { 400 })
+                            }
+                            let location = if req.url == "/same" { "/end" } else { destination }
+                            return Response.statusOnly(303).withHeader("Location", location)
+                        })
+                    }
+                    scope.spawn {
+                        _ = serveN(other, maxRequests: 2, handler: { req in
+                            let clean = !req.headers.contains("authorization") && !req.headers.contains("cookie")
+                            return Response.statusOnly(if clean && req.method == .get { 200 } else { 400 })
+                        })
+                    }
+                    let client = clientWithTransport(GreenHttp1Transport.direct())
+                    for path in ["/same", "/other"] {
+                        let request = Request.post(base + path).withText("abc")
+                            .withHeader("Content-Length", "3")
+                            .withHeader("Authorization", "sample")
+                            .withHeader("Cookie", "theme=blue")
+                        #expect(client.send(request).ok()?.status == .some(200))
+                        let status: Result<Int, BodyError<IOError>> = client.withResponseBody(request) { head, _ in
+                            return .ok(head.status)
+                        }
+                        #expect(status.ok() == .some(200))
+                    }
+                    return .ok(())
+                }
+            }
+        }
+    }
+    #expect(result.isOk)
+}
+
+@Test
 func httpGreenHttp1AutoDecompressesGzipResponse() {
     let plain = "Finch HTTP gzip payload repeated repeated repeated 1234567890"
     let gzRes = compress.gzip(plain.utf8.toArray())

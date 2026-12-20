@@ -171,25 +171,44 @@ impl HttpTransport for GreenHttp1Transport {
                 closeFn: { sock.close() }
             )
             let resp = exchangeRes?
-            if currentReq.followRedirects && resp.isRedirect() && redirects < self.maxRedirects {
-                if let loc = resp.headers.get("location") {
-                    let nextUrl = httpResolveRedirect(parsed, loc)
-                    currentReq = if resp.status == 303 {
-                        currentReq.copy(method: .get, url: nextUrl, body: [])
-                    } else {
-                        currentReq.copy(url: nextUrl)
-                    }
-                    redirects += 1
-                    continue
-                }
+            guard currentReq.followRedirects, redirects < self.maxRedirects,
+                let location = httpRedirectLocation(resp.status, resp.headers) else {
+                return .ok(resp)
             }
-            return .ok(resp)
+            currentReq = currentReq.redirected(from: parsed, status: resp.status, to: location)?
+            redirects += 1
         }
         return .err(.protocolError("unreachable redirect loop"))
     }
 }
 
 // Private helpers
+
+func httpRedirectLocation(_ status: Int, _ headers: Headers) -> String? {
+    match status {
+        case 301 | 302 | 303 | 307 | 308 => headers.get("location")
+        case _ => nil
+    }
+}
+
+impl Request {
+    // Apply the same rules before the next buffered or streaming exchange.
+    func redirected(from source: Url, status: Int, to location: String) -> Result<Request, HttpError> {
+        let target = httpResolveRedirect(source, location)
+        let destination = Url.parse(target)?
+        // The serializer derives Host from the new URL. Credentials stay
+        // with the original scheme, host and effective port.
+        var headers = self.headers.removing("host")
+        if source.scheme != destination.scheme || source.authority() != destination.authority() {
+            headers = headers.removing("authorization").removing("cookie")
+        }
+        if status == 303 {
+            headers = headers.removing("content-length").removing("transfer-encoding")
+            return .ok(self.copy(method: .get, url: target, headers: headers, body: []))
+        }
+        return .ok(self.copy(url: target, headers: headers))
+    }
+}
 
 func httpConnectSocket(_ address: String) -> Result<Socket, HttpError> {
     match io.Socket.connect(address) {
