@@ -1,5 +1,14 @@
 // Use `HostPort` for an endpoint with a host name or IP literal. The path helpers
 // below work with strings, without opening a file.
+// ```finch
+// import io
+// func main() -> Result<Void, io.AddrParseError> {
+//     let endpoint = io.HostPort.of("::1", port: 8443)?
+//     precondition(endpoint.format() == "[::1]:8443")
+//     precondition(io.HostPort.parse(endpoint.format()) == .ok(endpoint))
+//     return .ok(())
+// }
+// ```
 
 import path
 @Test import json

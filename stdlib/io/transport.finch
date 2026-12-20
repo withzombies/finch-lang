@@ -1,5 +1,15 @@
 // Read and write through `ByteReader` and `ByteWriter`. Use the scoped helpers to tie
 // an open file to the lifetime of a callback.
+// ```finch
+// import io
+// import bytes
+// let input = bytes.ByteReader.fromBytes("Finch".utf8.toArray())
+// let first = bytes.ByteWriter.empty()
+// let second = bytes.ByteWriter.empty()
+// let copied = io.pumpBytes(from: input, to: io.teeWriter(first, second))
+// precondition(copied == .ok(5))
+// precondition(first.toBytes() == second.toBytes())
+// ```
 
 import bytes
 import encoding

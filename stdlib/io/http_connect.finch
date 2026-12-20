@@ -1,5 +1,16 @@
 // Open an HTTP CONNECT tunnel through another connector or reply to a tunnel request
 // on the server side.
+// ```finch
+// import io
+// let pair = io.MemoryDuplexTransport.pair()
+// let request = "CONNECT example.org:443 HTTP/1.1\r\nHost: example.org:443\r\n\r\n"
+// precondition(pair.0.writeAll(request.utf8.toArray()).isOk)
+// precondition(io.httpConnectAccept(pair.1) == .ok(("example.org:443", nil)))
+// precondition(io.httpConnectReply(pair.1, status: 200, reason: "OK").isOk)
+// precondition(pair.0.readLine() == .ok("HTTP/1.1 200 OK"))
+// pair.0.close()
+// pair.1.close()
+// ```
 
 /// HTTP `CONNECT` proxy connector dialing the proxy over plain TCP.
 pub typealias TcpHttpConnectConnector = HttpConnectConnector<TcpConnector>

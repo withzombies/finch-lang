@@ -1,5 +1,11 @@
 // Open a TCP stream with `TcpConnector` or adapt an existing socket. The buffered
 // read helpers preserve bytes beyond a requested line or chunk.
+// ```finch
+// import io
+// precondition(io.splitHostPort("localhost:8080") == .ok(("localhost", 8080)))
+// precondition(io.splitHostPort("[::1]:443") == .ok(("::1", 443)))
+// precondition(io.splitHostPort("localhost:70000").isErr)
+// ```
 
 /// Buffered `ByteTransport` over a `kqueue`-backed green-thread `io.Socket`.
 ///

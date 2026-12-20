@@ -1,5 +1,10 @@
 // Open files, listeners and connections for the duration of a block. See
 // network.finch for typed addresses and transport.finch for generic byte I/O.
+// ```finch
+// import io
+// let empty = io.withFile("/dev/null") { file in file.readAll() }
+// precondition(empty == .ok(""))
+// ```
 
 import io
 

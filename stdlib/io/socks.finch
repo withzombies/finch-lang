@@ -1,5 +1,12 @@
 // Build a SOCKS5 connector or accept a request from a client. The handshake runs on
 // the supplied transport.
+// ```finch
+// import io
+// let direct = io.socks5ConnectRequest(host: "127.0.0.1", port: 8080)
+// let expected: [UInt8] = [5, 1, 0, 1, 127, 0, 0, 1, 0x1F, 0x90]
+// precondition(direct == .ok(expected))
+// precondition(io.socks5ConnectRequest(host: "localhost", port: 0).isErr)
+// ```
 
 /// SOCKS5 proxy connector dialing the proxy over plain TCP.
 pub typealias TcpSocks5Connector = Socks5Connector<TcpConnector>

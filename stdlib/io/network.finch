@@ -1,5 +1,13 @@
 // Connect or listen using a numeric socket address. The operating system can choose
 // the port when binding a listener.
+// ```finch
+// import io
+// import ip
+// // Port zero asks a listener to choose a port. A destination needs a known port.
+// let local = ip.SocketAddress.parse("127.0.0.1:0")
+// precondition(local.isOk)
+// precondition(io.HostPort.of("127.0.0.1", port: 0).isErr)
+// ```
 
 import io
 import ip
