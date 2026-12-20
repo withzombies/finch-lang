@@ -1,0 +1,213 @@
+// Exercise the same upload writer against both recording and live transports.
+
+@Test import tempfile
+
+@Test
+func multipartPreservesOrderBytesAndFileNamesWithoutDirectories() {
+    let result: Result<Void, fs.FsError> = tempfile.withTempFile { file in
+        file.writeBytes([0, 255, 33])?
+        let mock = MockHttpTransport.create()
+        mock.on(.post, "/images", respond: Response.statusOnly(201))
+        let client = clientWithBaseUrl("https://birds.example", transport: mock)
+            .withDefaultHeader("X-Client", "finch")
+            .withBearerAuth("test")
+        let form = MultipartForm.empty()
+            .field("title", "Pinzón")
+            .file("photo", path: file.path())
+            .bytes("photo", [9, 10], filename: "wing.bin", contentType: "image/png")
+        let plan = Request.post("/images").withMultipart(form)
+        var reports: [UploadProgress] = []
+        let response = client.upload(plan) { report in reports = reports.appending(report) }
+        #expect(response.map { r in r.status } == .ok(201))
+        guard let sent = mock.recordedRequests().first,
+            let media = sent.headers.get("Content-Type"),
+            let boundary = media.split(separator: "=").last,
+            let leaf = io.fileName(file.path()) else {
+            #expect(false)
+            return .ok(())
+        }
+        #expect(media == "multipart/form-data; boundary=\(boundary)")
+        #expect(sent.url == "https://birds.example/images" && sent.method == .post)
+        #expect(sent.headers.get("X-Client") == .some("finch"))
+        #expect(sent.headers.get("Authorization") == .some("Bearer test"))
+        let disposition = "Content-Disposition: form-data; name="
+        let first = "--\(boundary)\r\n\(disposition)\"title\"\r\n\r\nPinzón\r\n"
+        let second = "--\(boundary)\r\n\(disposition)\"photo\"; filename=\"\(leaf)\"\r\n"
+        let third = "\r\n--\(boundary)\r\n\(disposition)\"photo\"; filename=\"wing.bin\"\r\n"
+        let part = first + second + "Content-Type: application/octet-stream\r\n\r\n"
+        let last = third + "Content-Type: image/png\r\n\r\n"
+        let expected = part.utf8.toArray()
+            .appending(contentsOf: [0, 255, 33])
+            .appending(contentsOf: last.utf8.toArray())
+            .appending(contentsOf: [9, 10])
+            .appending(contentsOf: "\r\n--\(boundary)--\r\n".utf8.toArray())
+        #expect(sent.body == expected && !sent.followRedirects)
+        #expect(sent.headers.getAll("content-length") == ["\(expected.count)"])
+        #expect(reports.first == .some(UploadProgress(sent: 0, total: expected.count)))
+        #expect(reports.last == .some(UploadProgress(sent: expected.count, total: expected.count)))
+        #expect(client.upload(plan).isOk)
+        #expect(mock.recordedRequests()[1].headers.get("content-type") != .some(media))
+        return .ok(())
+    }
+    #expect(result.isOk)
+}
+
+@Test
+func rawFileStreamsInBoundedChunksAndDoesNotReplay() {
+    let result: Result<Void, fs.FsError> = tempfile.withTempFile { file in
+        var payload: [UInt8] = [0, 1, 2, 255]
+        for _ in 0..<14 { payload = payload.appending(contentsOf: payload) }
+        let url = "https://example.test/raw"
+        let plan = Request.put(url).withFile(file.path(), contentType: "application/pdf")
+        // Read the file at send time.
+        file.writeBytes(payload)?
+        let mock = MockHttpTransport.create()
+        mock.on(.put, "/raw", respond: Response.statusOnly(503))
+        let client = clientWithTransport(mock).withRetries(maxAttempts: 4, delayMs: 0)
+        var last = -1
+        var steps = 0
+        let sent = client.upload(plan) { update in
+            #expect(update.total == payload.count)
+            #expect(update.sent > last && update.sent <= update.total)
+            if last >= 0 { #expect(update.sent - last <= 16384) }
+            last = update.sent
+            steps += 1
+        }
+        #expect(last == payload.count && steps >= 5)
+        #expect(sent.map { r in r.status } == .ok(503))
+        #expect(mock.recordedRequests().count == 1)
+        guard let actual = mock.recordedRequests().first else {
+            #expect(false)
+            return .ok(())
+        }
+        #expect(actual.method == .put && actual.body == payload)
+        #expect(actual.headers.get("Content-Type") == .some("application/pdf"))
+        #expect(actual.headers.contentLength() == .some(payload.count))
+        #expect(!actual.followRedirects)
+        file.writeBytes([])?
+        #expect(client.uploadFile(file.path(), to: url).isOk)
+        #expect(mock.recordedRequests()[1].headers.contentLength() == .some(0))
+        #expect(UploadProgress(sent: 0, total: 0).fraction() == 1.0)
+        return .ok(())
+    }
+    #expect(result.isOk)
+}
+
+@Test
+func uploadRejectsConflictingHeadersInvalidPartsAndMissingSources() {
+    let mock = MockHttpTransport.create()
+    let client = clientWithBaseUrl("https://example.test", transport: mock)
+    let form = MultipartForm.empty()
+    let valid = form.field("a", "ok")
+    let post = Request.post("/path")
+    for bad in [
+        form,
+        form.field("", "v"),
+        form.field("a\r\nb", "v"),
+        form.bytes("a", [], filename: "../b"),
+        form.bytes("a", [], filename: "dir\\file"),
+        form.bytes("a", [], filename: "a\"b"),
+        form.bytes("a", [], filename: "b", contentType: "x/y\nheader"),
+        form.bytes("a", [], filename: "b", contentType: "bad")
+    ] {
+        #expect(client.upload(post.withMultipart(bad)).isErr)
+    }
+    for bad in [
+        Request.get("/path"),
+        post.withBytes([1]),
+        post.withResponseLimit(-1),
+        post.withHeader("X\nBad", "name"),
+        post.withHeader("X-A", "value\r\ninjected"),
+        post.withHeader("content-TYPE", "x/y"),
+        post.withHeader("Content-Length", "4"),
+        post.withHeader("Transfer-Encoding", "chunked"),
+        post.withHeader("Host", "other.test"),
+        post.withHeader("Expect", "100-continue")
+    ] {
+        #expect(client.upload(bad.withMultipart(valid)).isErr)
+    }
+    #expect(client.uploadFile("/dev/null", to: "/path").isErr)
+    #expect(client.uploadFile("/dev/null/no-file", to: "/path").isErr)
+    #expect(mock.recordedRequests().isEmpty)
+}
+
+@Test
+func changedLengthsAndTimeoutsDoNotProduceACompletedUpload() {
+    let result: Result<Void, fs.FsError> = tempfile.withTempFile { file in
+        let mock = MockHttpTransport.create()
+        let client = clientWithTransport(mock)
+        let req = Request.post("https://example.test/path")
+        for replacement in ["a", "abcd"] {
+            file.writeString("abc")?
+            let changed = client.upload(req.withFile(file.path())) { update in
+                if update.sent == 0 { precondition(file.writeString(replacement).isOk) }
+            }
+            #expect(changed.isErr)
+        }
+        let cancelled = client.upload(req.withTimeoutMs(100).withFile(file.path())) { update in
+            if update.sent > 0 { tasks.sleep(milliseconds: 5000) }
+        }
+        #expect(cancelled.err() == .some(.timeout))
+        #expect(mock.recordedRequests().isEmpty)
+        #expect(client.upload(req.withFile(file.path())).isOk)
+        return .ok(())
+    }
+    #expect(result.isOk)
+}
+
+@Test
+func liveUploadSendsBinaryBodyAndReturnsRedirectWithoutFollowingIt() {
+    let result: Result<Void, fs.FsError> = tempfile.withTempFile { file in
+        let payload: [UInt8] = [0, 255, 13, 10, 127]
+        file.writeBytes(payload)?
+        let done: Result<Void, TimeoutError<IOError>> = tasks.withTimeout(milliseconds: 4000) {
+            uploadToRedirect(file.path(), payload: payload)
+        }
+        #expect(done.isOk)
+        return .ok(())
+    }
+    #expect(result.isOk)
+}
+
+func uploadToRedirect(_ path: String, payload: [UInt8]) -> Result<Void, IOError> {
+    io.withListener("127.0.0.1:0") { listener in
+        let url = "http://127.0.0.1:\(listener.localPort())/images"
+        return withScope { scope in
+            scope.spawn {
+                let _ = serveOnce(listener) { req in
+                    guard req.method == .put && req.body == payload &&
+                        req.headers.contentLength() == .some(payload.count) else {
+                        return Response.statusOnly(400)
+                    }
+                    return Response.statusOnly(307).withHeader("Location", "/other")
+                }
+            }
+            let response = uploadFile(path, to: url)
+            precondition(response.ok()?.status == .some(307))
+            return .ok(())
+        }
+    }
+}
+
+@Test
+func downloadsPublishOnlyACompleteSuccessfulResponse() {
+    let result: Result<Void, fs.FsError> = tempfile.withTempDir { dir in
+        let target = dir.childPath("image.bin")
+        fs.writeString(target, "old")?
+        let mock = MockHttpTransport.create()
+        mock.onGet("/bad", respond: Response.text(404, "not found"))
+        mock.onGet("/part", respond: Response.text(206, "partial"))
+        let head = ResponseHead(status: 200, headers: Headers.empty())
+        mock.onGet("/file", head: head, chunks: [[0, 1], [255], [127]])
+        let client = clientWithBaseUrl("https://example.test", transport: mock)
+        let req = Request.get("/file")
+        #expect(client.download(Request.get("/bad"), to: target).isErr)
+        #expect(client.download(Request.get("/part"), to: target).isErr)
+        #expect(client.download(req.withResponseLimit(3), to: target).isErr)
+        #expect(fs.readString(target) == .ok("old"))
+        #expect(client.download(req.withResponseLimit(4), to: target) == .ok(4))
+        #expect(fs.readBytes(target) == .ok([0, 1, 255, 127]))
+        return .ok(())
+    }
+    #expect(result.isOk)
+}

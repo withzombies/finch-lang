@@ -150,14 +150,11 @@ func http1ReadHeaders(_ reader: HttpBufReader) -> Result<Headers, HttpError> {
             return .err(.protocolError("malformed HTTP header line '\(line)'"))
         }
         let name = line.slice(utf8: 0..<colon) ?? ""
-        let val = (line.slice(utf8: (colon + 1)..<line.utf8.count) ?? "").trimmed()
-        if !httpFieldName(name) { return .err(.protocolError("invalid HTTP header name")) }
-        for byte in val.utf8 {
-            if (byte < 32 && byte != 9) || byte == 127 {
-                return .err(.protocolError("invalid HTTP header value"))
-            }
+        let value = line.slice(utf8: (colon + 1)..<line.utf8.count) ?? ""
+        if !httpFieldName(name) || !httpFieldValue(value) {
+            return .err(.protocolError("invalid HTTP header name or value"))
         }
-        fields = fields.appending(HeaderField(name: name, value: val))
+        fields = fields.appending(HeaderField(name: name, value: value.trimmed()))
     }
     return .ok(Headers(entries: fields))
 }
@@ -264,11 +261,11 @@ func http1ReadHead(_ reader: HttpBufReader) -> Result<ResponseHead, HttpError> {
 }
 
 func http1Body(_ reader: HttpBufReader, _ head: ResponseHead, isHead: Bool, limit: Int = Int.max) -> Result<HttpBodyState, HttpError> {
-    let framing = http1Framing(head.headers)?
+    let (chunked, length) = http1Framing(head.headers)?
     let empty = isHead || head.status == 204 || head.status == 304
-    let remaining = if empty || framing.0 { 0 } else { framing.1 ?? -1 }
+    let remaining = if empty || chunked { 0 } else { length ?? -1 }
     if limit < 0 || remaining > limit { return .err(.protocolError("body limit exceeded")) }
-    return .ok(HttpBodyState(reader: reader, chunked: !empty && framing.0, remaining: remaining, limit: limit))
+    return .ok(HttpBodyState(reader: reader, chunked: !empty && chunked, remaining: remaining, limit: limit))
 }
 
 func http1SerializeRequest(_ request: Request, _ url: Url) -> [UInt8] {
@@ -371,11 +368,11 @@ func http1ReadRequestFromReader(_ reader: HttpBufReader) -> Result<Request, Http
     let target = parts[1]
     let headers = http1ReadHeaders(reader)?
     var body: [UInt8] = []
-    let framing = http1Framing(headers)?
-    if framing.0 {
+    let (chunked, length) = http1Framing(headers)?
+    if chunked {
         let source = HttpBodyState(reader: reader, chunked: true, remaining: 0, limit: reader.maxBodyBytes)
         body = source.collectBytes()?
-    } else if let cl = framing.1 {
+    } else if let cl = length {
         if cl > reader.maxBodyBytes { return .err(.protocolError("body limit exceeded")) }
         body = reader.readExact(cl)?
     }

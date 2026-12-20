@@ -17,28 +17,28 @@ import tasks
 
 /// Sends a one-off `Request` using the default native transport.
 pub func send(_ request: Request) -> Result<Response, HttpError> {
-    NativeHttpTransport().send(request)
+    defaultClient().send(request)
 }
 
 /// Sends a one-off `GET` request to `url` using the default native transport.
 pub func get(_ url: String) -> Result<Response, HttpError> {
-    NativeHttpTransport().send(Request.get(url))
+    send(Request.get(url))
 }
 
 /// Sends a one-off `POST` request with UTF-8 `body` to `url`.
 pub func postText(_ url: String, body: String) -> Result<Response, HttpError> {
-    NativeHttpTransport().send(Request.post(url).withText(body))
+    send(Request.post(url).withText(body))
 }
 
 /// Sends a one-off `POST` request with raw `body` bytes to `url`.
 pub func postBytes(_ url: String, body: [UInt8]) -> Result<Response, HttpError> {
-    NativeHttpTransport().send(Request.post(url).withBytes(body))
+    send(Request.post(url).withBytes(body))
 }
 
 /// Sends a one-off `POST` request with a JSON-encoded `payload` to `url`.
 pub func postJson<Req: Encode>(_ url: String, _ payload: Req) -> Result<Response, HttpError> {
     let req = Request.post(url).withJson(payload)?
-    return NativeHttpTransport().send(req)
+    return send(req)
 }
 
 /// Sends a one-off `GET` request to `url`, checks for 2xx status, and decodes the JSON body.
@@ -145,8 +145,8 @@ impl<T: StreamingTransport> Client<T> {
     func consumeResponse<V, E>(
         _ request: Request, _ consume: (ResponseHead, BodyReader) -> Result<V, E>
     ) -> Result<V, BodyError<E>> {
+        validateBufferedRequest(request).mapError { e in BodyError<E>.request(e) }?
         let limit = request.maxResponseBytes ?? Int.max
-        if limit < 0 { return .err(.request(.protocolError("negative response limit"))) }
         let response = self.transport.openResponse(request).mapError { e in BodyError<E>.request(e) }?
         return response.consume { head, reader in
             reader.remaining = limit
@@ -181,12 +181,14 @@ impl<T: HttpTransport> Client<T> {
         Client(transport: BearerAuthTransport(inner: self.transport, token: token), baseUrl: self.baseUrl)
     }
 
-    /// Wraps this client's transport with `RetryingTransport` (`maxAttempts: 3, delayMs: 150`).
+    /// Retry idempotent buffered requests up to three attempts, 150 ms apart.
+    /// POST, PATCH and streaming uploads are always sent once.
     pub func withRetries() -> Client<RetryingTransport<T>> {
         self.withRetries(maxAttempts: 3, delayMs: 150)
     }
 
-    /// Wraps this client's transport with `RetryingTransport` using explicit retry settings.
+    /// Set a total attempt count and a delay. POST, PATCH and streaming
+    /// uploads are never retried. Streaming replies retry only before the consumer runs.
     pub func withRetries(maxAttempts: Int, delayMs: Int) -> Client<RetryingTransport<T>> {
         Client(
             transport: RetryingTransport(inner: self.transport, maxAttempts: maxAttempts, delayMs: delayMs),
@@ -197,11 +199,14 @@ impl<T: HttpTransport> Client<T> {
     /// Sends `request` through this client's transport, prepending `baseUrl` if `request.url` is relative.
     pub func send(_ request: Request) -> Result<Response, HttpError> {
         let next = request.copy(url: httpJoinBaseUrl(self.baseUrl, request.url))
-        let limit = next.maxResponseBytes ?? Int.max
-        if limit < 0 { return .err(.protocolError("negative response limit")) }
-        let response = self.transport.send(next)?
-        if response.body.count > limit { return .err(.protocolError("response body limit exceeded")) }
-        return .ok(response)
+        validateBufferedRequest(next)?
+        return httpWithDeadline(next.timeoutMs) {
+            let response = self.transport.send(next)?
+            if let cap = next.maxResponseBytes, response.body.count > cap {
+                return .err(.protocolError("response body limit exceeded"))
+            }
+            return .ok(response)
+        }
     }
 
     /// Sends a `GET` request to `url`.
@@ -290,4 +295,17 @@ func httpJoinBaseUrl(_ baseUrl: String, _ target: String) -> String {
         return "\(baseUrl)/\(target)"
     }
     return baseUrl + target
+}
+
+// One clock covers redirects and retry delays as well as each wire operation.
+func httpWithDeadline(
+    _ timeout: Int, _ body: () -> Result<Response, HttpError>
+) -> Result<Response, HttpError> {
+    if timeout <= 0 { return body() }
+    let result = tasks.withTimeout(milliseconds: timeout, body)
+    return match result {
+        case let .ok(response) => .ok(response)
+        case let .err(.operation(error)) => .err(error)
+        case .err(.expired) => .err(.timeout)
+    }
 }

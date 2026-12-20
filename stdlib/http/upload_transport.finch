@@ -1,0 +1,119 @@
+// All built-in upload clients send once. The mock records a small encoded body
+// for testing. Network uploads write each part directly to the TCP or TLS stream.
+// ```finch
+// import http
+// func sendReport(_ path: String, token: String) -> Result<http.Response, http.HttpError> {
+//     let client = http.defaultClient().withBearerAuth(token)
+//     let upload = http.Request.put("https://files.example/report")
+//         .withTimeoutMs(5000)
+//         .withFile(path, contentType: "text/csv")
+//     let response = client.upload(upload) { p in print(f"{p.fraction():.0%}") }?
+//     return response.errorForStatus()
+// }
+// ```
+
+impl UploadTransport for NativeHttpTransport {
+    func sendUpload(
+        _ request: Request, body: UploadBody, progress: (UploadProgress) -> Void
+    ) -> Result<Response, HttpError> {
+        // The same green-thread writer handles TLS and plain HTTP. No
+        // callback into Finch runs from a foreign libcurl stack.
+        let prepared = if self.userAgent.isEmpty || request.headers.contains("user-agent") {
+            request
+        } else {
+            request.withHeader("User-Agent", self.userAgent)
+        }
+        return GreenHttp1Transport.direct().sendUpload(prepared, body: body, progress: progress)
+    }
+}
+
+impl UploadTransport for GreenHttp1Transport {
+    func sendUpload(
+        _ request: Request, body: UploadBody, progress: (UploadProgress) -> Void
+    ) -> Result<Response, HttpError> {
+        let url = validateUpload(request, body)?
+        if request.version != .auto && request.version != .http1_1 {
+            return .err(.protocolError("streaming uploads require HTTP/1.1"))
+        }
+        let socket = self.dialAuthority(url.authority())?
+        return socket.use { connection in
+            if url.isTls() {
+                let secure = tls.TlsStream.upgradeClient(connection, serverName: url.serverIdentity())
+                    .mapError { e in HttpError.transport(e.description()) }?
+                return secure.use { stream in uploadOver(stream, url, request, body, progress) }
+            }
+            return uploadOver(io.SocketTransport.wrap(connection), url, request, body, progress)
+        }
+    }
+}
+
+impl UploadTransport for MockHttpTransport {
+    func sendUpload(
+        _ request: Request, body: UploadBody, progress: (UploadProgress) -> Void
+    ) -> Result<Response, HttpError> {
+        let _ = validateUpload(request, body)?
+        // Real connections stream. The mock materializes small bodies so
+        // tests can inspect the exact bytes and boundaries sent on the wire.
+        if body.byteCount > 16 * 1024 * 1024 {
+            return .err(.transport("mock upload exceeds the 16 MiB recording limit"))
+        }
+        let sink = bytes.ByteWriter.empty()
+        body.write(to: sink, progress: progress).mapError(uploadError)?
+        return self.send(request.withBytes(sink.toBytes()))
+    }
+}
+
+impl<Inner: UploadTransport> UploadTransport for DefaultHeadersTransport<Inner> {
+    func sendUpload(
+        _ request: Request, body: UploadBody, progress: (UploadProgress) -> Void
+    ) -> Result<Response, HttpError> {
+        self.inner.sendUpload(request.withDefaultHeaders(self.defaults), body: body, progress: progress)
+    }
+}
+
+impl<Inner: UploadTransport> UploadTransport for BearerAuthTransport<Inner> {
+    func sendUpload(
+        _ request: Request, body: UploadBody, progress: (UploadProgress) -> Void
+    ) -> Result<Response, HttpError> {
+        self.inner.sendUpload(request.withDefaultBearerToken(self.token), body: body, progress: progress)
+    }
+}
+
+impl<Inner: UploadTransport> UploadTransport for RetryingTransport<Inner> {
+    func sendUpload(
+        _ request: Request, body: UploadBody, progress: (UploadProgress) -> Void
+    ) -> Result<Response, HttpError> {
+        // A local file can change between attempts. Never replay an upload.
+        self.inner.sendUpload(request, body: body, progress: progress)
+    }
+}
+
+func uploadOver<T: io.ByteTransport>(
+    _ stream: T, _ url: Url, _ request: Request, _ body: UploadBody,
+    _ progress: (UploadProgress) -> Void
+) -> Result<Response, HttpError> {
+    let head = http1SerializeRequest(request.withHeader("Connection", "close"), url)
+    stream.writeAll(head).mapError(uploadError)?
+    body.write(to: stream, progress: progress).mapError(uploadError)?
+    stream.flush().mapError(uploadError)?
+    let reader = HttpBufReader.create({ n in stream.read(n) })
+    return http1ReadResponse(reader, isHead: false, limit: request.maxResponseBytes)
+}
+
+func uploadError(_ error: IOError) -> HttpError {
+    .transport(io.errorMessage(error))
+}
+
+func validateUpload(_ request: Request, _ body: UploadBody) -> Result<Url, HttpError> {
+    let url = Url.parse(request.url)?
+    let headers = request.headers
+    if !request.body.isEmpty || request.followRedirects ||
+        headers.getAll("content-length") != ["\(body.byteCount)"] ||
+        headers.getAll("content-type").count != 1 ||
+        headers.contains("transfer-encoding") || headers.contains("expect") ||
+        headers.contains("host") || headers.contains("trailer") {
+        return .err(.protocolError("conflicting upload headers or body"))
+    }
+    validateHttpHeaders(headers)?
+    return .ok(url)
+}

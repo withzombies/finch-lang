@@ -238,6 +238,10 @@ standard_modules! {
     "http" => STD_HTTP [
         "http/http",
         "http/request",
+        "http/upload",
+        "http/upload_body",
+        "http/upload_transport",
+        "http/download",
         "http/response",
         "http/headers",
         "http/url",
@@ -254,6 +258,7 @@ standard_modules! {
         "http/qpack",
         "http/client_tests",
         "http/limits_tests",
+        "http/upload_tests",
         "http/server_tests",
         "http/http2_tests",
         "http/http3_tests",

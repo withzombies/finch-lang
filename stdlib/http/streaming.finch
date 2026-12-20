@@ -111,7 +111,8 @@ impl io.ByteReader for BodyReader {
 
 impl StreamingTransport for MockHttpTransport {
     func openResponse(_ request: Request) -> Result<ResponseStream, HttpError> {
-        match self.nextOutcome(request) {
+        validateBufferedRequest(request)?
+        return match self.nextOutcome(request) {
             case let .respond(response) => .ok(mockStream(response))
             case let .chunks(head, chunks) => .ok(ResponseStream.from(head, reader: MockChunks(chunks: chunks)))
             case let .fail(error) => .err(error)
@@ -121,6 +122,10 @@ impl StreamingTransport for MockHttpTransport {
 
 impl StreamingTransport for GreenHttp1Transport {
     func openResponse(_ request: Request) -> Result<ResponseStream, HttpError> {
+        validateBufferedRequest(request)?
+        if request.version != .auto && request.version != .http1_1 {
+            return .err(.protocolError("GreenHttp1Transport requires HTTP/1.1"))
+        }
         var next = request
         var redirects = 0
         while true {
@@ -129,13 +134,14 @@ impl StreamingTransport for GreenHttp1Transport {
             let started = http1StartExchange(next, parsed, socket)
             if case .err(_) = started { socket.close() }
             let stream = started?
-            let status = stream.head.status
-            guard next.followRedirects, redirects < self.maxRedirects,
-                let location = httpRedirectLocation(status, stream.head.headers) else {
-                return .ok(stream)
-            }
+            let step = next.nextRedirect(
+                from: parsed, status: stream.head.status, headers: stream.head.headers,
+                remaining: self.maxRedirects - redirects
+            )
+            if case .ok(nil) = step { return .ok(stream) }
             stream.close()
-            next = next.redirected(from: parsed, status: status, to: location)?
+            guard let redirected = step? else { return .err(.protocolError("missing redirect target")) }
+            next = redirected
             redirects += 1
         }
         return .err(.protocolError("missing redirected HTTP response"))

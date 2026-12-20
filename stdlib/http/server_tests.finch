@@ -300,28 +300,29 @@ func redirectsApplyTheSameHeaderPolicyOnBothTransports() {
                 let destination = "http://127.0.0.1:\(other.localPort())/end"
                 return withScope { scope in
                     scope.spawn {
-                        _ = serveN(origin, maxRequests: 6, handler: { req in
+                        _ = serveN(origin, maxRequests: 9, handler: { req in
                             if req.url == "/end" {
                                 let retained = req.headers.get("authorization") == .some("sample") &&
                                     req.headers.get("cookie") == .some("theme=blue")
                                 return Response.statusOnly(if retained && req.method == .get { 200 } else { 400 })
                             }
-                            let location = if req.url == "/same" { "/end" } else { destination }
+                            let location = if req.url == "/dir/same" { "../end" } else { destination }
                             return Response.statusOnly(303).withHeader("Location", location)
                         })
                     }
                     scope.spawn {
-                        _ = serveN(other, maxRequests: 2, handler: { req in
+                        _ = serveN(other, maxRequests: 3, handler: { req in
                             let clean = !req.headers.contains("authorization") && !req.headers.contains("cookie")
                             return Response.statusOnly(if clean && req.method == .get { 200 } else { 400 })
                         })
                     }
                     let client = clientWithTransport(GreenHttp1Transport.direct())
-                    for path in ["/same", "/other"] {
+                    for path in ["/dir/same", "/other"] {
                         let request = Request.post(base + path).withText("abc")
                             .withHeader("Content-Length", "3")
                             .withHeader("Authorization", "sample")
                             .withHeader("Cookie", "theme=blue")
+                        #expect(defaultClient().send(request).ok()?.status == .some(200))
                         #expect(client.send(request).ok()?.status == .some(200))
                         let status: Result<Int, BodyError<IOError>> = client.withResponseBody(request) { head, _ in
                             return .ok(head.status)

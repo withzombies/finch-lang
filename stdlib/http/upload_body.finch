@@ -1,0 +1,191 @@
+// Custom upload transports receive an UploadBody. Call write(to:progress:) once,
+// after sending the headers. File segments pass through a bounded reader.
+// ```finch
+// import http
+// import bytes
+// import io
+// func capture(_ body: http.UploadBody) -> Result<[UInt8], io.IOError> {
+//     let sink = bytes.ByteWriter.empty()
+//     body.write(to: sink) { _ in }?
+//     return .ok(sink.toBytes())
+// }
+// ```
+
+import crypto
+import fs
+
+/// A streaming request payload with a known size. File parts retain their paths,
+/// never their contents. Keep the source files unchanged until the call returns.
+pub struct UploadBody {
+    /// Exact number of HTTP body bytes including multipart framing.
+    pub let byteCount: Int
+    let segments: [UploadSegment]
+}
+
+impl UploadBody {
+    /// Write bounded chunks to a byte sink. A changed file length fails the
+    /// upload. Bytes already written cannot be taken back.
+    pub func write<W: io.ByteWriter>(
+        to destination: W, progress: (UploadProgress) -> Void
+    ) -> Result<Void, IOError> {
+        let sink = UploadSink(destination: destination, report: progress, total: self.byteCount)
+        progress(UploadProgress(sent: 0, total: self.byteCount))
+        for segment in self.segments {
+            match segment {
+                case let .data(data) => {
+                    let _ = io.pumpBytes(from: bytes.ByteReader.fromBytes(data), to: sink)?
+                }
+                case let .file(path, expected) => {
+                    let written = io.withReader(path) { reader in
+                        let limited = io.limitReader(reader, maxBytes: expected)
+                        return io.pumpBytes(from: limited, to: sink)
+                    }?
+                    if written != expected { return .err(.other("upload source was shortened")) }
+                }
+            }
+        }
+        return .ok(())
+    }
+}
+
+enum UploadSegment {
+    case data([UInt8])
+    case file(String, Int)
+}
+
+class UploadSink<W: io.ByteWriter> {
+    let destination: W
+    let report: (UploadProgress) -> Void
+    let total: Int
+    var sent: Int = 0
+}
+
+impl<W: io.ByteWriter> io.ByteWriter for UploadSink<W> {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        if chunk.count > self.total - self.sent { return .err(.limitExceeded) }
+        self.destination.writeAll(chunk)?
+        self.sent += chunk.count
+        let report = self.report
+        report(UploadProgress(sent: self.sent, total: self.total))
+        return .ok(())
+    }
+}
+
+impl UploadRequest {
+    func prepare(_ url: String) -> Result<(Request, UploadBody), HttpError> {
+        let _ = Url.parse(url)?
+        let req = self.request
+        if req.method != .put && req.method != .post && req.method != .patch {
+            return .err(.protocolError("use PUT, POST or PATCH for uploads"))
+        }
+        if !req.body.isEmpty || req.headers.contains("content-length") ||
+            req.headers.contains("transfer-encoding") || req.headers.contains("content-type") {
+            return .err(.protocolError("an upload supplies its own body, length and content type"))
+        }
+        if (req.maxResponseBytes ?? 0) < 0 { return .err(.protocolError("negative response limit")) }
+        let builder = UploadBuilder()
+        let media: String = match self.source {
+            case let .file(path, contentType) => {
+                validateMediaType(contentType)?
+                builder.addFile(path)?
+                contentType
+            }
+            case let .form(form) => {
+                let suffix = crypto.randomHex(24).mapError { _ in HttpError.codec("multipart boundary unavailable") }?
+                let boundary = "finch-" + suffix
+                builder.addForm(form, boundary: boundary)?
+                "multipart/form-data; boundary=\(boundary)"
+            }
+        }
+        let request = req.copy(url: url, followRedirects: false)
+            .withHeader("Content-Type", media)
+            .withHeader("Content-Length", "\(builder.length)")
+        return .ok((request, UploadBody(byteCount: builder.length, segments: builder.segments)))
+    }
+}
+
+// Count each segment at construction. The same segments produce the body,
+// so encoding and length calculation cannot disagree on Unicode or CRLF.
+class UploadBuilder {
+    var length: Int = 0
+    var segments: [UploadSegment] = []
+}
+
+impl UploadBuilder {
+    func add(_ part: UploadSegment, _ size: Int) -> Result<Void, HttpError> {
+        if size < 0 || size > Int.max - self.length { return .err(.protocolError("upload is too large")) }
+        self.length += size
+        self.segments = self.segments.appending(part)
+        return .ok(())
+    }
+
+    func addText(_ text: String) -> Result<Void, HttpError> {
+        let data = text.utf8.toArray()
+        return self.add(.data(data), data.count)
+    }
+
+    func addFile(_ path: String) -> Result<Void, HttpError> {
+        let info = fs.metadata(path).mapError { e in HttpError.transport(e.description()) }?
+        if !info.isFile() { return .err(.transport("expected a regular file for upload")) }
+        return self.add(.file(path, info.size), info.size)
+    }
+
+    func addForm(_ form: MultipartForm, boundary: String) -> Result<Void, HttpError> {
+        if form.parts.isEmpty { return .err(.protocolError("add at least one part to the multipart form")) }
+        for part in form.parts {
+            self.addText("--\(boundary)\r\n")?
+            match part {
+                case let .field(name, text) => {
+                    self.addText(disposition(name)? + "\r\n\r\n")?
+                    self.addText(text)?
+                }
+                case let .file(name, path, filename, media) => {
+                    let leaf = filename ?? (io.fileName(path) ?? "")
+                    self.addText(fileHeaders(name, leaf, media)?)?
+                    self.addFile(path)?
+                }
+                case let .bytes(name, data, filename, media) => {
+                    self.addText(fileHeaders(name, filename, media)?)?
+                    self.add(.data(data), data.count)?
+                }
+            }
+            self.addText("\r\n")?
+        }
+        return self.addText("--\(boundary)--\r\n")
+    }
+}
+
+func disposition(_ name: String) -> Result<String, HttpError> {
+    if !safeFormParameter(name) { return .err(.protocolError("invalid multipart field name")) }
+    return .ok("Content-Disposition: form-data; name=\"\(name)\"")
+}
+
+func fileHeaders(_ field: String, _ filename: String, _ media: String) -> Result<String, HttpError> {
+    if !safeFormParameter(filename) || filename.contains("/") || filename == "." || filename == ".." {
+        return .err(.protocolError("expected a multipart filename without a path"))
+    }
+    validateMediaType(media)?
+    let prefix = disposition(field)?
+    return .ok("\(prefix); filename=\"\(filename)\"\r\nContent-Type: \(media)\r\n\r\n")
+}
+
+func safeFormParameter(_ text: String) -> Bool {
+    if text.isEmpty || text.utf8.count > 1024 || text.contains("\"") || text.contains("\\") { return false }
+    for c in text.utf8 {
+        if c < 32 || c == 127 { return false }
+    }
+    return true
+}
+
+func validateMediaType(_ media: String) -> Result<Void, HttpError> {
+    guard let base = media.split(separator: ";").first, let slash = base.byteOffset(of: "/"),
+        httpFieldName(base.slice(utf8: 0..<slash) ?? ""),
+        httpFieldName(base.slice(utf8: (slash + 1)..<base.utf8.count) ?? ""),
+        media.utf8.count <= 1024 else {
+        return .err(.protocolError("invalid upload content type"))
+    }
+    for c in media.utf8 {
+        if c < 32 || c == 127 { return .err(.protocolError("invalid upload content type")) }
+    }
+    return .ok(())
+}

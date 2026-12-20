@@ -57,3 +57,101 @@ func responseLimitAppliesToFixedChunkedAndEofDelimitedBodies() {
     }
     #expect(boundedHttpReply(start + "\r\n", 0).isOk)
 }
+
+@Test
+func neverSilentlyRepeatPostOrPatchWhenTheReplyIsLost() {
+    checkSingleWrite(.post)
+    checkSingleWrite(.patch)
+}
+
+func checkSingleWrite(_ method: Method) {
+    let mock = MockHttpTransport.create()
+    mock.onAny("/timeout", outcome: .fail(.timeout))
+    mock.on(method, "/busy", respond: Response.statusOnly(503))
+    let client = clientWithTransport(mock).withRetries(maxAttempts: 3, delayMs: 0)
+    let timed = Request.new(method, "https://test/timeout").withText("order")
+    let busy = Request.new(method, "https://test/busy").withText("order")
+    precondition(client.send(timed) == .err(.timeout))
+    precondition(client.send(busy).ok()?.status == .some(503))
+    let status: Result<Int, BodyError<IOError>> = client.withResponseBody(busy) { head, _ in
+        .ok(head.status)
+    }
+    precondition(status.ok() == .some(503))
+    precondition(mock.requestCount() == 3)
+}
+
+@Test
+func retryDelayCountsAgainstTheRequestDeadline() {
+    let mock = MockHttpTransport.create()
+    mock.onGet("/wait", respond: Response.statusOnly(503))
+    let client = clientWithTransport(mock).withRetries(maxAttempts: 3, delayMs: 5000)
+    let request = Request.get("https://test/wait").withTimeoutMs(150)
+    #expect(client.send(request) == .err(.timeout))
+    #expect(mock.requestCount() == 1)
+}
+
+@Test
+func refuseInvalidBufferedHeadersBeforeWriting() {
+    let mock = MockHttpTransport.create()
+    let client = clientWithTransport(mock)
+    let req = Request.put("https://example.test/path").withBytes([1, 2])
+    for bad in [
+        req.withHeader("X\nField", "text"),
+        req.withHeader("X-Name", "hello\r\nX-Other: bye"),
+        req.withHeader("Content-Length", "1"),
+        req.withHeader("Content-Length", "2").addingHeader("Content-Length", "2"),
+        req.withHeader("Transfer-Encoding", "chunked"),
+        req.withHeader("Host", "test").addingHeader("host", "example.test")
+    ] {
+        checkRefusedBeforeSend(client, bad)
+    }
+    #expect(mock.requestCount() == 0)
+    #expect(client.send(req.withHeader("Content-Length", "2")).isOk)
+    #expect(mock.requestCount() == 1)
+}
+
+@Test
+func redirectsKeepRelativePathsAndDeclineUnsafeReplays() {
+    let start = Request.post("https://example.test/a/b/c?x=1").withText("payload")
+    guard let origin = Url.parse(start.url).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(httpResolveRedirect(origin, "../image") == "https://example.test/a/image")
+    #expect(httpResolveRedirect(origin, "?page=2") == "https://example.test/a/b/c?page=2")
+    #expect(httpResolveRedirect(origin, "//other.test/item") == "https://other.test/item")
+    let headers = Headers.empty().set("Location", "https://other.test/destination")
+    #expect(start.nextRedirect(from: origin, status: 307, headers: headers, remaining: 1) == .ok(nil))
+    let insecure = headers.set("Location", "http://example.test/destination")
+    #expect(start.nextRedirect(from: origin, status: 303, headers: insecure, remaining: 1) == .ok(nil))
+    let next = start.redirected(from: origin, status: 302, to: "/target")
+    #expect(next.ok()?.method == .some(.get))
+    #expect(next.map { request in request.headers.contains("content-type") } == .ok(false))
+    let head = Request.head(start.url).redirected(from: origin, status: 303, to: "/target")
+    #expect(head.ok()?.method == .some(.head))
+}
+
+func checkRefusedBeforeSend(_ client: MockClient, _ bad: Request) {
+    precondition(client.send(bad).isErr)
+    let value: Result<Int, BodyError<IOError>> = client.withResponseBody(bad) { head, _ in .ok(head.status) }
+    precondition(value.isErr)
+}
+@Test
+func retryAfterIsAMinimumAndInvalidAdviceStopsReplay() {
+    let empty = Headers.empty()
+    #expect(retryDelay(429, empty.set("Retry-After", " 2 "), minimum: 50) == .some(2000))
+    #expect(retryDelay(503, empty.set("Retry-After", "0"), minimum: 100) == .some(100))
+    #expect(retryDelay(503, empty.append("Retry-After", "0").append("retry-after", "5"), minimum: 0).isNone)
+    let mock = MockHttpTransport.create()
+    mock.onGet("/busy", respond: Response.statusOnly(429).withHeader("Retry-After", "3"))
+    mock.onGet("/later", respond: Response.statusOnly(503).withHeader("Retry-After", "tomorrow"))
+    let client = clientWithTransport(mock).withRetries(maxAttempts: 2, delayMs: 0)
+    let busy = Request.get("https://test/busy").withTimeoutMs(150)
+    #expect(client.send(busy) == .err(.timeout))
+    let streamed: Result<Int, BodyError<IOError>> = client.withResponseBody(busy) { head, _ in
+        .ok(head.status)
+    }
+    #expect(streamed.isErr)
+    #expect(client.get("https://test/later").ok()?.status == .some(503))
+    #expect(mock.requestCount() == 3)
+}

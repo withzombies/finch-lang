@@ -152,3 +152,37 @@ func httpFieldName(_ name: String) -> Bool {
     }
     return true
 }
+
+func httpFieldValue(_ text: String) -> Bool {
+    for c in text.utf8 {
+        if (c < 32 && c != 9) || c == 127 { return false }
+    }
+    return true
+}
+
+func validateHttpHeaders(_ headers: Headers) -> Result<Void, HttpError> {
+    for field in headers.entries {
+        if !httpFieldName(field.name) || !httpFieldValue(field.value) {
+            return .err(.protocolError("invalid HTTP header name or value"))
+        }
+    }
+    return .ok(())
+}
+
+// Built-in transports encode a known byte count. Never advertise a
+// different framing, even when a caller supplies a default header.
+func validateBufferedRequest(_ request: Request) -> Result<Void, HttpError> {
+    if (request.maxResponseBytes ?? 0) < 0 { return .err(.protocolError("negative response limit")) }
+    validateHttpHeaders(request.headers)?
+    let (chunked, length) = http1Framing(request.headers)?
+    if chunked || request.headers.contains("trailer") {
+        return .err(.protocolError("a buffered request cannot supply chunk framing"))
+    }
+    if let size = length, size != request.body.count {
+        return .err(.protocolError("content length differs from request body size"))
+    }
+    if request.headers.getAll("host").count > 1 {
+        return .err(.protocolError("multiple Host headers"))
+    }
+    return .ok(())
+}

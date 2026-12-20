@@ -1,0 +1,47 @@
+// Download a complete response to a file. The existing file stays visible
+// until all bytes have been read and the staged write succeeds.
+// ```finch
+// import http
+// func getReport(_ url: String, to path: String) -> Result<Int, http.HttpError> {
+//     let request = http.Request.get(url).withResponseLimit(8 * 1024 * 1024)
+//     let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+//     return client.download(request, to: path)
+// }
+// ```
+
+/// GET a file over HTTP/1.1 or HTTPS. Replace `path` atomically on success
+/// and return the number of decoded bytes written.
+pub func download(_ url: String, to path: String) -> Result<Int, HttpError> {
+    clientWithTransport(GreenHttp1Transport.direct()).download(Request.get(url), to: path)
+}
+
+impl<T: StreamingTransport> Client<T> {
+    /// Stream a successful response into a staged file, respecting the
+    /// request's deadline and decoded byte limit. A body failure leaves
+    /// the previous file in place. Partial responses require a custom reader.
+    pub func download(_ request: Request, to path: String) -> Result<Int, HttpError> {
+        if request.method == .head || request.headers.contains("range") {
+            return .err(.protocolError("a download requires a complete response body"))
+        }
+        let copied: Result<Int, BodyError<HttpError>> = self.withResponseBody(request) { head, input in
+            if head.status < 200 || head.status >= 300 {
+                return .err(.statusError(head.status, httpReasonPhrase(head.status)))
+            }
+            if head.status == 206 || head.headers.contains("content-range") {
+                return .err(.protocolError("partial response cannot replace a whole file"))
+            }
+            let saved: Result<Int, IOError> = io.withWriter(path, mode: .atomicReplace) { output in
+                io.pumpBytes(from: input, to: output)
+            }
+            return saved.mapError { error in
+                if error == .limitExceeded { return HttpError.protocolError("response body limit exceeded") }
+                return HttpError.transport(io.errorMessage(error))
+            }
+        }
+        return match copied {
+            case let .ok(size) => .ok(size)
+            case let .err(.consumer(error)) => .err(error)
+            case let .err(.request(error)) => .err(error)
+        }
+    }
+}

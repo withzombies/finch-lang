@@ -14,13 +14,15 @@
 // }
 // ```
 
-/// Middleware transport that retries transient transport errors, timeouts, 429, and 5xx responses.
+/// Retry idempotent requests after a transport error, timeout, 429 or 5xx.
+/// Uploads and non-idempotent methods never replay. A Retry-After delay in
+/// seconds is a minimum. If it cannot be interpreted, return the response.
 pub struct RetryingTransport<Inner: HttpTransport> {
     /// Wrapped downstream transport.
     pub let inner: Inner
     /// Maximum total attempts (`<= 1` disables retries).
     pub let maxAttempts: Int = 3
-    /// Fixed backoff delay in milliseconds between retries (`<= 0` retries immediately).
+    /// Minimum backoff in milliseconds between attempts.
     pub let delayMs: Int = 0
 }
 
@@ -43,14 +45,18 @@ pub struct DefaultHeadersTransport<Inner: HttpTransport> {
 
 impl<Inner: HttpTransport> HttpTransport for RetryingTransport<Inner> {
     func send(_ request: Request) -> Result<Response, HttpError> {
-        let limit = if self.maxAttempts < 1 { 1 } else { self.maxAttempts }
+        if !request.canRetry() { return self.inner.send(request) }
+        let limit = self.maxAttempts
         var attempt = 1
         while true {
+            var wait = self.delayMs
             match self.inner.send(request) {
                 case let .ok(resp) => {
-                    if attempt >= limit || !httpIsRetryableStatus(resp.status) {
+                    guard attempt < limit,
+                        let delay = retryDelay(resp.status, resp.headers, minimum: wait) else {
                         return .ok(resp)
                     }
+                    wait = delay
                 }
                 case let .err(err) => {
                     if attempt >= limit || !httpIsRetryableError(err) {
@@ -58,9 +64,7 @@ impl<Inner: HttpTransport> HttpTransport for RetryingTransport<Inner> {
                     }
                 }
             }
-            if self.delayMs > 0 {
-                tasks.sleep(milliseconds: self.delayMs)
-            }
+            if wait > 0 { tasks.sleep(milliseconds: wait) }
             attempt += 1
         }
         return .err(.transport("retry loop exhausted"))
@@ -81,20 +85,24 @@ impl<Inner: HttpTransport> HttpTransport for DefaultHeadersTransport<Inner> {
 
 impl<Inner: StreamingTransport> StreamingTransport for RetryingTransport<Inner> {
     func openResponse(_ request: Request) -> Result<ResponseStream, HttpError> {
+        if !request.canRetry() { return self.inner.openResponse(request) }
         var attempt = 1
         while true {
+            var wait = self.delayMs
             match self.inner.openResponse(request) {
                 case let .ok(stream) => {
-                    if attempt >= self.maxAttempts || !httpIsRetryableStatus(stream.head.status) {
+                    guard attempt < self.maxAttempts,
+                        let delay = retryDelay(stream.head.status, stream.head.headers, minimum: wait) else {
                         return .ok(stream)
                     }
+                    wait = delay
                     stream.close()
                 }
                 case let .err(error) => {
                     if attempt >= self.maxAttempts || !httpIsRetryableError(error) { return .err(error) }
                 }
             }
-            if self.delayMs > 0 { tasks.sleep(milliseconds: self.delayMs) }
+            if wait > 0 { tasks.sleep(milliseconds: wait) }
             attempt += 1
         }
         return .err(.transport("retry loop exhausted"))
@@ -116,6 +124,15 @@ impl<Inner: StreamingTransport> StreamingTransport for DefaultHeadersTransport<I
 // Private helpers
 
 impl Request {
+    // The server may already have applied a request before the reply was lost.
+    // A repeat has to mean the same operation, even on a transport failure.
+    func canRetry() -> Bool {
+        match self.method {
+            case .get | .head | .put | .delete | .options => true
+            case .post | .patch => false
+        }
+    }
+
     func withDefaultBearerToken(_ token: String) -> Request {
         if self.headers.contains("authorization") { return self }
         return self.withBearerToken(token)
@@ -140,6 +157,13 @@ func httpIsRetryableError(_ err: HttpError) -> Bool {
     }
 }
 
-func httpIsRetryableStatus(_ status: Int) -> Bool {
-    status == 429 || (status >= 500 && status <= 599)
+func retryDelay(_ status: Int, _ headers: Headers, minimum: Int) -> Int? {
+    if status != 429 && (status < 500 || status > 599) { return nil }
+    let fields = headers.getAll("retry-after")
+    if fields.isEmpty { return .some(minimum) }
+    // A date or conflicting values need a policy decision by the caller.
+    // httpParseNonNegInt accepts at most 15 digits, so this conversion fits.
+    guard fields.count == 1, let seconds = httpParseNonNegInt(fields[0].trimmed()) else { return nil }
+    let advertised = seconds * 1000
+    return .some(if advertised > minimum { advertised } else { minimum })
 }

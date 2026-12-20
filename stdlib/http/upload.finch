@@ -1,0 +1,158 @@
+// Assemble a file upload without reading the file into memory. A request keeps its
+// headers and timeout. The upload owns the content type and framing.
+// ```finch
+// import http
+// func main() -> Result<Void, http.HttpError> {
+//     let form = http.MultipartForm.empty()
+//         .field("title", "Chaffinch")
+//         .bytes("photo", [0, 255], filename: "bird.bin")
+//     let mock = http.MockHttpTransport.create()
+//     mock.on(.post, "/photos", respond: http.Response.statusOnly(201))
+//     let client = http.clientWithBaseUrl("https://birds.example", transport: mock)
+//     let response = client.upload(http.Request.post("/photos").withMultipart(form))?
+//     precondition(response.status == 201)
+//     return .ok(())
+// }
+// ```
+
+/// An ordered multipart/form-data body. Repeating a name adds another part.
+/// File paths are opened when sending. Plain fields use UTF-8.
+pub struct MultipartForm {
+    let parts: [FormPart]
+}
+
+impl MultipartForm {
+    /// Start an empty form. Add at least one part before sending.
+    pub static func empty() -> MultipartForm { MultipartForm(parts: []) }
+
+    /// Append a text field with the supplied name.
+    pub func field(_ name: String, _ value: String) -> MultipartForm {
+        self.copy(parts: self.parts.appending(.field(name, value)))
+    }
+
+    /// Stream a file under the given field name. The default filename is
+    /// the final component of the path. Only that name goes in the body.
+    pub func file(
+        _ name: String, path: String, filename: String? = nil,
+        contentType: String = "application/octet-stream"
+    ) -> MultipartForm {
+        self.copy(parts: self.parts.appending(.file(name, path, filename, contentType)))
+    }
+
+    /// Attach already available bytes as a named file. Binary zeros are preserved.
+    pub func bytes(
+        _ name: String, _ data: [UInt8], filename: String,
+        contentType: String = "application/octet-stream"
+    ) -> MultipartForm {
+        self.copy(parts: self.parts.appending(.bytes(name, data, filename, contentType)))
+    }
+}
+
+/// A request with a streaming body. Pass it to `upload`. A transport that
+/// only knows how to send buffered requests cannot drop the file by mistake.
+pub struct UploadRequest {
+    let request: Request
+    let source: UploadSource
+}
+
+impl Request {
+    /// Stream a regular file as the complete body of a PUT, POST or PATCH.
+    pub func withFile(_ path: String, contentType: String = "application/octet-stream") -> UploadRequest {
+        UploadRequest(request: self, source: .file(path, contentType))
+    }
+
+    /// Send the parts in order with a fresh boundary for this exchange.
+    pub func withMultipart(_ form: MultipartForm) -> UploadRequest {
+        UploadRequest(request: self, source: .form(form))
+    }
+}
+
+/// Body bytes accepted by the writer so far. Multipart totals include
+/// part headers and delimiters. They exclude the HTTP request headers.
+pub struct UploadProgress: Equatable, Debug {
+    /// Cumulative bytes sent, starting at zero.
+    pub let sent: Int
+    /// Planned content length for the whole body.
+    pub let total: Int
+}
+
+impl UploadProgress {
+    /// Completion as a fraction. Empty bodies are complete at zero bytes.
+    pub func fraction() -> Float64 {
+        if self.total == 0 { return 1.0 }
+        return Float64(self.sent) / Float64(self.total)
+    }
+}
+
+/// An HTTP transport that can send a file or multipart body incrementally.
+pub trait UploadTransport: HttpTransport {
+    /// Send the prepared headers and write the body once, reporting progress.
+    /// Do not automatically replay this request on redirects or failures.
+    func sendUpload(
+        _ request: Request, body: UploadBody, progress: (UploadProgress) -> Void
+    ) -> Result<Response, HttpError>
+}
+
+/// PUT a file as a single request body. Inspect the response or call `errorForStatus`.
+pub func uploadFile(
+    _ path: String, to url: String, contentType: String = "application/octet-stream"
+) -> Result<Response, HttpError> {
+    defaultClient().uploadFile(path, to: url, contentType: contentType)
+}
+
+/// Stream a prepared file or multipart request with the default client.
+pub func upload(_ plan: UploadRequest) -> Result<Response, HttpError> {
+    defaultClient().upload(plan)
+}
+
+/// Report progress after each successful write. The callback runs on the caller's task.
+pub func upload(
+    _ plan: UploadRequest, progress: (UploadProgress) -> Void
+) -> Result<Response, HttpError> {
+    defaultClient().upload(plan, progress: progress)
+}
+
+impl<T: UploadTransport> Client<T> {
+    /// Stream a file with PUT, preserving the client's base URL and headers.
+    pub func uploadFile(
+        _ path: String, to url: String, contentType: String = "application/octet-stream"
+    ) -> Result<Response, HttpError> {
+        self.upload(Request.put(url).withFile(path, contentType: contentType))
+    }
+
+    /// Stream an upload. A redirect is returned to the caller as a response.
+    pub func upload(_ plan: UploadRequest) -> Result<Response, HttpError> {
+        self.upload(plan, progress: { _ in })
+    }
+
+    /// Write the body once with progress callbacks. The timeout covers
+    /// preparation, connection, upload and response.
+    pub func upload(
+        _ plan: UploadRequest, progress: (UploadProgress) -> Void
+    ) -> Result<Response, HttpError> {
+        httpWithDeadline(plan.request.timeoutMs) { self.performUpload(plan, progress) }
+    }
+
+    func performUpload(
+        _ plan: UploadRequest, _ progress: (UploadProgress) -> Void
+    ) -> Result<Response, HttpError> {
+        let url = httpJoinBaseUrl(self.baseUrl, plan.request.url)
+        let (request, body) = plan.prepare(url)?
+        let response = self.transport.sendUpload(request, body: body, progress: progress)?
+        if let limit = request.maxResponseBytes, response.body.count > limit {
+            return .err(.protocolError("response body limit exceeded"))
+        }
+        return .ok(response)
+    }
+}
+
+enum FormPart {
+    case field(String, String)
+    case file(String, String, String?, String)
+    case bytes(String, [UInt8], String, String)
+}
+
+enum UploadSource {
+    case file(String, String)
+    case form(MultipartForm)
+}

@@ -1,5 +1,5 @@
-// Choose the native transport for HTTPS or a Finch HTTP/1.1 transport for plain
-// sockets. Wrap a transport with the policies in `middleware.finch`.
+// The native client and the green-thread HTTP/1.1 client both support TLS.
+// Wrap a transport with the policies in `middleware.finch`.
 
 // ```finch
 // import http
@@ -125,6 +125,10 @@ pub func http1ExchangeOverCallbacks(
     writeFn: ([UInt8]) -> Result<Void, IOError>,
     closeFn: () -> Void
 ) -> Result<Response, HttpError> {
+    if case let .err(error) = validateBufferedRequest(request) {
+        closeFn()
+        return .err(error)
+    }
     let wireBytes = http1SerializeRequest(request, parsedUrl)
     match writeFn(wireBytes) {
         case .ok(_) => {}
@@ -141,48 +145,47 @@ pub func http1ExchangeOverCallbacks(
 
 impl HttpTransport for NativeHttpTransport {
     func send(_ request: Request) -> Result<Response, HttpError> {
-        let _ = Url.parse(request.url)?
-        let prepared = if !self.userAgent.isEmpty && !request.headers.contains("user-agent") {
+        var current = if !self.userAgent.isEmpty && !request.headers.contains("user-agent") {
             request.withHeader("User-Agent", self.userAgent)
         } else {
             request
         }
-        let reqWire = prepared.encodeNativeWire()
-        let respWire = rt_http_exchange(prepared.method.asString(), prepared.url, reqWire)
-        return httpDecodeNativeResponseWire(respWire)
+        validateBufferedRequest(current)?
+        var redirects = 0
+        while true {
+            let source = Url.parse(current.url)?
+            // One native exchange per hop. Finch applies the same policy
+            // as the streaming client before it constructs the next request.
+            let wire = current.followingRedirects(false).encodeNativeWire()
+            let response = httpDecodeNativeResponseWire(rt_http_exchange(
+                current.method.asString(), current.url, wire
+            ))?
+            guard let next = current.nextRedirect(
+                from: source, status: response.status, headers: response.headers, remaining: 5 - redirects
+            )? else { return .ok(response) }
+            current = next
+            redirects += 1
+        }
+        return .err(.protocolError("missing redirected HTTP response"))
     }
 }
 
 impl HttpTransport for GreenHttp1Transport {
     func send(_ request: Request) -> Result<Response, HttpError> {
-        var currentReq = request
-        var redirects = 0
-        while true {
-            let parsed = Url.parse(currentReq.url)?
-            if parsed.isTls() {
-                return .err(.transport("GreenHttp1Transport handles plaintext http:// (use NativeHttpTransport or tls.TlsStream for https://)"))
+        // Keep a single TCP/TLS handshake and redirect path for both APIs.
+        let stream = self.openResponse(request)?
+        return stream.consume { head, reader in
+            reader.remaining = request.maxResponseBytes ?? 67_108_864
+            let out = bytes.ByteWriter.empty()
+            let copied = io.pumpBytes(from: reader, to: out)
+            if case let .err(error) = copied {
+                if error == .limitExceeded { return .err(.protocolError("response body limit exceeded")) }
+                return .err(.transport(io.errorMessage(error)))
             }
-            let sock = self.dialAuthority(parsed.authority())?
-            let exchangeRes = http1ExchangeOverCallbacks(
-                currentReq,
-                parsedUrl: parsed,
-                readFn: { n in sock.read(maxBytes: n) },
-                writeFn: { b in httpSocketWrite(sock, b) },
-                closeFn: { sock.close() }
-            )
-            let resp = exchangeRes?
-            guard currentReq.followRedirects, redirects < self.maxRedirects,
-                let location = httpRedirectLocation(resp.status, resp.headers) else {
-                return .ok(resp)
-            }
-            currentReq = currentReq.redirected(from: parsed, status: resp.status, to: location)?
-            redirects += 1
+            return .ok(Response(status: head.status, version: head.version, headers: head.headers, body: out.toBytes()))
         }
-        return .err(.protocolError("unreachable redirect loop"))
     }
 }
-
-// Private helpers
 
 func httpRedirectLocation(_ status: Int, _ headers: Headers) -> String? {
     match status {
@@ -192,6 +195,21 @@ func httpRedirectLocation(_ status: Int, _ headers: Headers) -> String? {
 }
 
 impl Request {
+    // Preserve the redirect response when following it would downgrade TLS
+    // or silently deliver an existing body to a different origin.
+    func nextRedirect(
+        from source: Url, status: Int, headers: Headers, remaining: Int
+    ) -> Result<Request?, HttpError> {
+        guard self.followRedirects, remaining > 0,
+            let location = httpRedirectLocation(status, headers) else { return .ok(nil) }
+        if headers.getAll("location").count != 1 { return .err(.protocolError("multiple redirect targets")) }
+        let next = self.redirected(from: source, status: status, to: location)?
+        let target = Url.parse(next.url)?
+        if source.isTls() && !target.isTls() { return .ok(nil) }
+        if !next.body.isEmpty && !sameOrigin(source, target) { return .ok(nil) }
+        return .ok(.some(next))
+    }
+
     // Apply the same rules before the next buffered or streaming exchange.
     func redirected(from source: Url, status: Int, to location: String) -> Result<Request, HttpError> {
         let target = httpResolveRedirect(source, location)
@@ -199,15 +217,22 @@ impl Request {
         // The serializer derives Host from the new URL. Credentials stay
         // with the original scheme, host and effective port.
         var headers = self.headers.removing("host")
-        if source.scheme != destination.scheme || source.authority() != destination.authority() {
-            headers = headers.removing("authorization").removing("cookie")
+        if !sameOrigin(source, destination) {
+            headers = headers.removing("authorization").removing("proxy-authorization").removing("cookie")
         }
-        if status == 303 {
+        if (status == 303 && self.method != .head) ||
+            ((status == 301 || status == 302) && self.method == .post) {
             headers = headers.removing("content-length").removing("transfer-encoding")
+                .removing("content-type").removing("content-encoding").removing("expect")
             return .ok(self.copy(method: .get, url: target, headers: headers, body: []))
         }
         return .ok(self.copy(url: target, headers: headers))
     }
+}
+
+func sameOrigin(_ source: Url, _ target: Url) -> Bool {
+    // The numeric port is significant. Preserve the case of zone identifiers.
+    source.scheme == target.scheme && source.authority() == target.authority()
 }
 
 func httpConnectSocket(_ address: String) -> Result<Socket, HttpError> {
@@ -277,9 +302,8 @@ func httpSocks5Tunnel(
     username: String,
     password: String
 ) -> Result<Void, HttpError> {
-    let hp = httpSplitUrlAuthority(authority)?
-    let host = hp.0
-    let port = hp.1 ?? 80
+    let (host, explicitPort) = httpSplitUrlAuthority(authority)?
+    let port = explicitPort ?? 80
     let useAuth = !username.isEmpty
     let greeting: [UInt8] = if useAuth {
         [UInt8(5), UInt8(1), UInt8(2)]

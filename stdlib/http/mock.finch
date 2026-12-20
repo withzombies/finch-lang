@@ -81,7 +81,8 @@ impl MockHttpTransport {
 
 impl HttpTransport for MockHttpTransport {
     func send(_ request: Request) -> Result<Response, HttpError> {
-        match self.nextOutcome(request) {
+        validateBufferedRequest(request)?
+        return match self.nextOutcome(request) {
             case let .respond(resp) => .ok(resp)
             case let .fail(err) => .err(err)
             case let .chunks(head, chunks) => .ok(bufferMock(head, chunks))
@@ -125,18 +126,15 @@ impl MockHttpTransport {
     func nextOutcome(_ request: Request) -> MockOutcome {
         let _ = self.recorded.update { list in list.appending(request) }
         let matched: MockOutcome? = self.routes.withLock { list in
-            var idx = 0
-            while idx < list.count {
+            for idx in 0..<list.count {
                 let r = list[idx]
-                if httpMockMatches(r, request) {
-                    if r.oneShot {
-                        let before = list.slice(0..<idx)
-                        let after = list.slice((idx + 1)..<list.count)
-                        return (before.appending(contentsOf: after), .some(r.outcome))
-                    }
-                    return (list, .some(r.outcome))
+                guard httpMockMatches(r, request) else { continue }
+                if r.oneShot {
+                    let before = list.slice(0..<idx)
+                    let after = list.slice((idx + 1)..<list.count)
+                    return (before.appending(contentsOf: after), .some(r.outcome))
                 }
-                idx += 1
+                return (list, .some(r.outcome))
             }
             let none: MockOutcome? = nil
             return (list, none)

@@ -32,14 +32,14 @@ pub struct Url: Equatable, Debug {
 impl Url {
     /// Parses an `http://` or `https://` URL string.
     pub static func parse(_ raw: String) -> Result<Url, HttpError> {
-        let text = raw.trimmed()
+        let text = raw
         if text.isEmpty {
             return .err(.invalidUrl("URL must not be empty"))
         }
         for b in text.utf8.toArray() {
             let code = Int(b)
-            if code == 0 || code == 10 || code == 13 || code == 32 {
-                return .err(.invalidUrl("URL contains forbidden whitespace or control byte"))
+            if code <= 32 || code == 127 || code == 92 {
+                return .err(.invalidUrl("URL contains forbidden whitespace, backslash or control byte"))
             }
         }
         guard let sep = text.byteOffset(of: "://") else {
@@ -60,16 +60,7 @@ impl Url {
         }
         // Split authority from path/query at first '/' or '?'
         let rawBytes = withoutFrag.utf8.toArray()
-        var authEnd = rawBytes.count
-        var i = 0
-        while i < rawBytes.count {
-            let c = Int(rawBytes[i])
-            if c == 47 || c == 63 {
-                authEnd = i
-                break
-            }
-            i += 1
-        }
+        let authEnd = rawBytes.firstIndex { c in c == 47 || c == 63 } ?? rawBytes.count
         let authority = withoutFrag.slice(utf8: 0..<authEnd) ?? ""
         if authority.isEmpty {
             return .err(.invalidUrl("URL host must not be empty"))
@@ -96,10 +87,7 @@ impl Url {
 
     /// Returns the explicit port if set, or the scheme default (`443` for `https`, `80` for `http`).
     pub func effectivePort() -> Int {
-        match self.port {
-            case let .some(p) => p
-            case nil => if self.scheme == "https" { 443 } else { 80 }
-        }
+        self.port ?? if self.scheme == "https" { 443 } else { 80 }
     }
 
     /// Returns `true` when the scheme is `"https"`.
@@ -204,18 +192,15 @@ func httpSplitUrlAuthority(_ authority: String) -> Result<(String, Int?), HttpEr
 }
 
 func httpResolveRedirect(_ base: Url, _ location: String) -> String {
-    let loc = location.trimmed()
-    if loc.hasPrefix("http://") || loc.hasPrefix("https://") {
-        return loc
+    // An absolute path changes no authority component, including an IPv6 zone.
+    if location.hasPrefix("/") && !location.hasPrefix("//") {
+        let origin = base.copy(path: "", query: nil).toString()
+        guard let ref = uri.parseReference(location).ok() else { return "" }
+        let path = uri.normalizePath(ref.path)
+        if let query = ref.query { return "\(origin)\(path)?\(query)" }
+        return origin + path
     }
-    let portPart = match base.port {
-        case let .some(p) => ":\(p)"
-        case nil => ""
-    }
-    let hostPart = base.escapedHost()
-    let origin = "\(base.scheme)://\(hostPart)\(portPart)"
-    if loc.hasPrefix("/") {
-        return origin + loc
-    }
-    return "\(origin)/\(loc)"
+    guard let source = uri.parse(base.toString()).ok(), let next = source.resolveHttp(location),
+        next.userinfo.isNone else { return "" }
+    return next.toString()
 }

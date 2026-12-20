@@ -133,7 +133,12 @@ func buildClientConfig() -> tls.TlsClientConfig {
 
 ## HTTP/1.1, HTTP/2 & HTTP/3 (`import http`)
 
-`http` provides a `requests`-style client (`Client<T: HttpTransport>`), composable middleware (`BearerAuthTransport`, `DefaultHeadersTransport`, `RetryingTransport`), a pure-Finch concurrent HTTP/1.1 server (`serveOnce`, `serveN`, `serveConcurrent`), and complete RFC codecs for **HTTP/2** (RFC 9113 + RFC 7541 HPACK with dynamic table & Huffman decoding) and **HTTP/3** (RFC 9000 QUIC varints + RFC 9114 framing + RFC 9204 QPACK).
+For a small request, use `http.get` or `http.send`. For a file, use
+[an upload or download](#sending-and-receiving-files). Build a client
+when requests share a base URL, authorization or a retry policy. The
+default client uses the host's libcurl for buffered requests. HTTP/2
+and HTTP/3 availability depends on that build and the peer. The frame
+codecs are separate from connection negotiation.
 
 | API | Description |
 | :--- | :--- |
@@ -143,6 +148,7 @@ func buildClientConfig() -> tls.TlsClientConfig {
 | Client aliases & fluent builders | `NativeClient`, `ResilientClient`, `AuthenticatedClient`, `MockClient`, plus `.withBaseUrl`, `.withDefaultHeaders`, `.withDefaultHeader`, `.withUserAgent`, `.withBearerAuth`, `.withRetries`. |
 | Server | `Router`, `Server.bind(_:maxInFlight:)`, `serve(_:until:)` and the fixed-count helpers `serveOnce`, `serveN` and `serveConcurrent`. |
 | Streaming | `StreamingTransport`, `Client.withResponseBody`, `BodyReader` and `writeHttp1Body`. |
+| Files | `uploadFile`, `MultipartForm`, `UploadRequest`, `UploadProgress`, `UploadTransport` and `download`. |
 | HTTP/2 & HTTP/3 Codecs | `H2Frame`, `h2DecodeFrame`, `hpackEncode`, `HpackDecoder`, `quicVarintEncode`/`Decode`, `H3Frame`, `qpackEncode`/`Decode`. |
 
 ```finch
@@ -197,6 +203,115 @@ It also limits the result of gzip decoding. A custom transport should
 check the limit as it reads. `Client.send` checks the returned body too.
 With [streaming](#reading-a-response-in-chunks), a read that crosses the
 limit fails with `IOError.limitExceeded`. You can still stop reading early.
+
+### Sending and receiving files
+
+If the server expects the contents of one file as the whole body, use
+`uploadFile`. It sends a `PUT`. The return value includes the HTTP
+status. Call `errorForStatus()` when a non-success response should
+stop the operation.
+
+```finch
+import http
+
+func putReport(_ path: String, to url: String) -> Result<http.Response, http.HttpError> {
+    let response = http.uploadFile(path, to: url, contentType: "text/csv")?
+    return response.errorForStatus()
+}
+```
+
+For a form, give each part its field name. `file` reads a regular file
+when the request is sent. `bytes` accepts data already in memory.
+Repeated names preserve order, so the server receives two photos here.
+Finch sends the final path component unless you supply `filename:`.
+
+```finch
+import http
+
+func postPhotos(_ path: String, token: String) -> Result<http.Response, http.HttpError> {
+    let form = http.MultipartForm.empty()
+        .field("title", "Chaffinch")
+        .file("photo", path: path, contentType: "image/jpeg")
+        .bytes("photo", [0, 255], filename: "preview.bin")
+    let request = http.Request.post("https://birds.example/photos")
+        .withTimeoutMs(30_000)
+        .withResponseLimit(1_048_576)
+        .withMultipart(form)
+    let client = http.defaultClient().withBearerAuth(token)
+    let response = client.upload(request) { progress in
+        print(f"{progress.sent} of {progress.total} bytes")
+    }?
+    return response.errorForStatus()
+}
+```
+
+Progress includes the form headers and boundaries. The first update
+reports zero bytes. The last write can succeed even if the server
+later refuses the upload. Check the response. Keep the file unchanged
+until the call returns. Finch detects a file that grows or shrinks,
+but cannot detect an edit that preserves its length.
+
+`withFile` and `withMultipart` finish a `PUT`, `POST` or `PATCH` request.
+Use `upload` to send it. The writer streams file contents over HTTP/1.1
+or HTTPS and closes the file itself. An upload runs once, even with
+retry middleware. A redirect returns the response to you. Decide if
+the new address should receive the file before sending it again.
+**Reject** adding your own body, `Content-Length`, `Content-Type` or
+`Transfer-Encoding`. The writer owns those fields and the boundary.
+Forcing HTTP/2 or HTTP/3 is unsupported for streamed uploads.
+
+This test sends a form through the mock without contacting a server.
+The mock records up to 16 MiB including framing.
+
+```finch
+import http
+
+func main() -> Result<Void, http.HttpError> {
+    let mock = http.MockHttpTransport.create()
+    mock.on(.post, "/photos", respond: http.Response.statusOnly(201))
+    let client = http.clientWithBaseUrl("https://birds.example", transport: mock)
+    let form = http.MultipartForm.empty().bytes("photo", [0, 255], filename: "wing.bin")
+    let reply = client.upload(http.Request.post("/photos").withMultipart(form))?
+    let sent = mock.recordedRequests()[0]
+    precondition(sent.headers.contentLength() == .some(sent.body.count))
+    precondition(reply.status == 201)
+    return .ok(())
+}
+```
+
+To save a complete response, `http.download(url, to: path)` returns
+the byte count. The client version lets you set a maximum decoded size.
+Finch stages the write beside the destination and replaces it only
+after a successful, complete transfer. An HTTP error, a partial
+response or a read past the limit leaves the previous file in place.
+
+```finch
+import http
+
+func saveReport(_ url: String, to path: String) -> Result<Int, http.HttpError> {
+    let request = http.Request.get(url).withResponseLimit(8 * 1024 * 1024)
+    let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+    return client.download(request, to: path)
+}
+```
+
+### When a request can run twice
+
+`withRetries` can repeat a buffered `GET`, `HEAD`, `PUT`, `DELETE` or
+`OPTIONS` after a transport failure, timeout, 429 or 5xx. The attempt
+count includes the first send. A `Retry-After` delay in seconds sets
+a minimum wait. A date, conflicting values or an invalid delay returns
+the response for the caller to handle. A positive request timeout covers
+the entire operation, including waits. A streaming response can retry
+only before its reader reaches the callback.
+
+An unanswered `POST` or `PATCH` may already have changed the server.
+Retry middleware sends it once. Redirect handling is separate. For
+example, a 303 can turn a `POST` into a `GET` without its body. Use
+`followingRedirects(false)` to inspect the original response. On an
+origin change, the client removes authorization and cookie headers and
+refuses to forward a nonempty body. It also stops at a redirect from
+HTTPS to plain HTTP.
 
 ### Routing without opening a socket
 
