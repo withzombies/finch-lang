@@ -272,10 +272,12 @@ impl Returns<'_> {
                 field_name,
                 ..
             } if matches!(field_name.as_str(), "isSome" | "isNone" | "isOk" | "isErr")
-                && matches!(receiver.ty, Ty::Optional(_) | Ty::Result { .. })
-                && let Expr::Local(id) = receiver.kind =>
+                && matches!(receiver.ty, Ty::Optional(_) | Ty::Result { .. }) =>
             {
-                Some(id)
+                match receiver.kind {
+                    Expr::Local(id) => Some(id),
+                    _ => None,
+                }
             }
             _ => None,
         }
