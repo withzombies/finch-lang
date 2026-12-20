@@ -1,0 +1,95 @@
+// A complete A question and answer. No test sends traffic to a public resolver.
+func birdQuestion() -> [UInt8] {
+    let header: [UInt8] = [0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+    return header.appending(contentsOf: birdLabels())
+}
+
+func birdLabels() -> [UInt8] {
+    let name = "\u{5}birds\u{4}test\u{0}".utf8.toArray()
+    return name.appending(contentsOf: [0, 1, 0, 1])
+}
+
+func birdAnswer() -> [UInt8] {
+    let header: [UInt8] = [0, 0, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0]
+    let record: [UInt8] = [0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 192, 0, 2, 7]
+    return header.appending(contentsOf: birdLabels()).appending(contentsOf: record)
+}
+
+@Test
+func dnsOverHttpsUsesBinaryPostAndChecksTheQuestion() {
+    let mock = http.MockHttpTransport.create()
+    let endpoint = "https://dns.example/dns-query"
+    mock.on(.post, "/dns-query", respond: http.Response.bytes(200, birdAnswer(), contentType: "Application/DNS-Message"))
+    guard case let .ok(client) = DnsClient.https(endpoint, using: mock) else {
+        #expect(false)
+        return
+    }
+    let answer = client.query("birds.test.", type: .a, timeoutMs: 2000)
+    guard case let .ok(reply) = answer, reply.records.count == 1 else {
+        #expect(false)
+        return
+    }
+    let record = reply.records[0]
+    #expect(record.name == "birds.test." && record.ttl == UInt32(30))
+    guard case let .a(ip) = record.data else {
+        #expect(false)
+        return
+    }
+    #expect(ip.description() == "192.0.2.7")
+    let request = mock.recordedRequests()[0]
+    #expect(request.url == endpoint && request.method == .post)
+    #expect(request.body == birdQuestion())
+    #expect(request.headers.contentType() == .some("application/dns-message"))
+    #expect(request.headers.get("accept") == .some("application/dns-message"))
+    #expect(!request.followRedirects && request.timeoutMs == 2000 && request.maxResponseBytes == .some(65_535))
+    #expect(client.query("birds.test", type: .aaaa, timeoutMs: 2000) == .err(.protocolError))
+    #expect(client.query("other.test", type: .a, timeoutMs: 2000) == .err(.protocolError))
+}
+
+@Test
+func dnsOverHttpsKeepsHttpAndDnsFailuresSeparate() {
+    let mock = http.MockHttpTransport.create()
+    guard case let .ok(client) = DnsClient.https("https://dns.example/query", using: mock) else {
+        #expect(false)
+        return
+    }
+    let missing: [UInt8] = [0, 0, 0x81, 0x83, 0, 1, 0, 0, 0, 0, 0, 0]
+    let body = missing.appending(contentsOf: birdLabels())
+    mock.enqueue(.post, "/query", outcome: .respond(http.Response.statusOnly(302)))
+    mock.enqueue(.post, "/query", outcome: .respond(http.Response.statusOnly(503)))
+    mock.enqueue(.post, "/query", outcome: .respond(http.Response.ok("not DNS")))
+    mock.enqueue(.post, "/query", outcome: .respond(http.Response.bytes(200, body, contentType: "application/dns-message")))
+    mock.enqueue(.post, "/query", outcome: .fail(.timeout))
+    mock.enqueue(.post, "/query", outcome: .fail(.transport("unavailable")))
+    #expect(client.query("birds.test", type: .a, timeoutMs: 2000) == .err(.httpStatus(302)))
+    #expect(client.query("birds.test", type: .a, timeoutMs: 2000) == .err(.httpStatus(503)))
+    #expect(client.query("birds.test", type: .a, timeoutMs: 2000) == .err(.protocolError))
+    #expect(client.query("birds.test", type: .a, timeoutMs: 2000) == .err(.nxDomain("birds.test")))
+    #expect(client.query("birds.test", type: .a, timeoutMs: 2000) == .err(.timedOut))
+    guard case .err(.httpsTransport(_)) = client.query("birds.test", type: .a, timeoutMs: 2000) else {
+        #expect(false)
+        return
+    }
+    #expect(mock.requestCount() == 6)
+}
+
+@Test
+func dnsRejectsInvalidEndpointsAndQuestionsBeforeConnecting() {
+    for endpoint in ["http://resolver.example/dns-query", "https:///dns-query", "https://a/resolve#frag", "https://u:p@example.org/x"] {
+        #expect(DnsClient.https(endpoint).isErr)
+    }
+    let mock = http.MockHttpTransport.create()
+    guard case let .ok(client) = DnsClient.https("https://resolver.example/dns-query", using: mock) else {
+        #expect(false)
+        return
+    }
+    #expect(client.query("birds.test", type: .txt, timeoutMs: 0) == .err(.timedOut))
+    #expect(client.query("a..b", type: .txt, timeoutMs: 2000) == .err(.invalidHost("a..b")))
+    #expect(client.query("café.example", type: .txt, timeoutMs: 2000) == .err(.internationalName("café.example")))
+    #expect(mock.requestCount() == 0)
+    guard case let .ok(zero) = SocketAddress.parse("127.0.0.1:0") else {
+        #expect(false)
+        return
+    }
+    #expect(DnsClient.tcp(zero).query("x.test", type: .a, timeoutMs: 10) == .err(.invalidHost(zero.description())))
+}

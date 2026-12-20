@@ -305,10 +305,15 @@ fn lookup_abi(
 
 buffer_export! {
     fn rt_dns_query(server: text, name: text, kind: i64, timeout: i64)
-    out(status: i64, detail: i64, data: *mut ObjHeader) -> () => query_abi, Default::default();
+    out(status: i64, detail: i64, data: *mut ObjHeader) -> () => query_abi::<false>, Default::default();
 }
 
-fn query_abi(
+buffer_export! {
+    fn rt_dns_query_tcp(server: text, name: text, kind: i64, timeout: i64)
+    out(status: i64, detail: i64, data: *mut ObjHeader) -> () => query_abi::<true>, Default::default();
+}
+
+fn query_abi<const TCP_ONLY: bool>(
     server: Result<&str, std::str::Utf8Error>,
     name: Result<&str, std::str::Utf8Error>,
     kind: i64,
@@ -319,7 +324,7 @@ fn query_abi(
 ) {
     #[cfg(feature = "batteries")]
     let result = (|| {
-        super::dns::query(
+        super::dns::query::<TCP_ONLY>(
             server.map_err(|_| ResolveError::InvalidHost)?,
             name.map_err(|_| ResolveError::InvalidHost)?,
             kind,
@@ -329,6 +334,55 @@ fn query_abi(
     #[cfg(not(feature = "batteries"))]
     let result = {
         let _ = (server, name, kind, timeout);
+        Err(ResolveError::ResolverFailure(libc::ENOTSUP))
+    };
+    finish(result, status, detail, data)
+}
+
+buffer_export! {
+    fn rt_dns_https_request(name: text, kind: i64)
+    out(status: i64, detail: i64, data: *mut ObjHeader) -> () => https_request, Default::default();
+}
+
+fn https_request(
+    name: Result<&str, std::str::Utf8Error>,
+    kind: i64,
+    status: &mut i64,
+    detail: &mut i64,
+    data: &mut *mut ObjHeader,
+) {
+    #[cfg(feature = "batteries")]
+    let result = name
+        .map_err(|_| ResolveError::InvalidHost)
+        .and_then(|host| super::dns::https_request(host, kind));
+    #[cfg(not(feature = "batteries"))]
+    let result = {
+        let _ = (name, kind);
+        Err(ResolveError::ResolverFailure(libc::ENOTSUP))
+    };
+    finish(result, status, detail, data)
+}
+
+buffer_export! {
+    fn rt_dns_https_reply(name: text, kind: i64, body: bytes)
+    out(status: i64, detail: i64, data: *mut ObjHeader) -> () => https_reply, Default::default();
+}
+
+fn https_reply(
+    name: Result<&str, std::str::Utf8Error>,
+    kind: i64,
+    body: &[u8],
+    status: &mut i64,
+    detail: &mut i64,
+    data: &mut *mut ObjHeader,
+) {
+    #[cfg(feature = "batteries")]
+    let result = name
+        .map_err(|_| ResolveError::InvalidHost)
+        .and_then(|host| super::dns::https_reply(host, kind, body));
+    #[cfg(not(feature = "batteries"))]
+    let result = {
+        let _ = (name, kind, body);
         Err(ResolveError::ResolverFailure(libc::ENOTSUP))
     };
     finish(result, status, detail, data)

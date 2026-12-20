@@ -1,0 +1,78 @@
+// Use DNS wire messages for RFC 8484. The HTTP transport is replaceable
+// so tests can inspect the request and provide a response without a network.
+// ```finch
+// import dns
+// func main() {
+//     let resolver = dns.DnsClient.https("https://resolver.example/dns-query")
+//     precondition(resolver.isOk)
+//     precondition(dns.DnsClient.https("http://resolver.example/dns-query").isErr)
+// }
+// ```
+
+import http
+import ip
+import tasks
+
+impl DnsClient {
+    /// Create a DNS-over-HTTPS resolver. The native client verifies the
+    /// HTTPS peer. It may use system DNS to find the resolver itself.
+    pub static func https(_ endpoint: String) -> Result<DnsClient, ResolveError> {
+        DnsClient.https(endpoint, using: http.NativeHttpTransport())
+    }
+
+    /// Supply a trusted HTTP transport, for example `http.MockHttpTransport`.
+    /// It must honor HTTPS verification, timeouts and disabled redirects.
+    pub static func https(_ endpoint: String, using transport: any http.HttpTransport & Send) -> Result<DnsClient, ResolveError> {
+        guard case let .ok(url) = http.Url.parse(endpoint), url.isTls(),
+            !endpoint.contains("#"), endpoint.trimmed() == endpoint else {
+            return .err(.invalidHost(endpoint))
+        }
+        return .ok(DnsClient(route: .https(url.toString(), transport)))
+    }
+}
+
+enum DnsRoute {
+    case udp(SocketAddress)
+    case tcp(SocketAddress)
+    case https(String, any http.HttpTransport & Send)
+}
+
+func queryHttps(
+    _ endpoint: String, _ transport: any http.HttpTransport & Send,
+    _ name: String, _ code: Int, _ timeout: Int
+) -> Result<DnsAnswer, ResolveError> {
+    let result = tasks.withTimeout(milliseconds: timeout) { () -> Result<DnsAnswer, ResolveError> in
+        let (status, detail, bytes) = rt_dns_https_request(name, code)
+        if status != 0 { return .err(failure(name, status, detail)) }
+        let request = http.Request.post(endpoint)
+            .withBytes(bytes)
+            .withHeader("Content-Type", "application/dns-message")
+            .withHeader("Accept", "application/dns-message")
+            .withHeader("Accept-Encoding", "identity")
+            .followingRedirects(false)
+            .withTimeoutMs(timeout)
+            .withResponseLimit(65_535)
+        let reply = transport.send(request).mapError { err in httpsFailure(err) }?
+        if reply.status < 200 || reply.status >= 300 { return .err(.httpStatus(reply.status)) }
+        let types = reply.headers.getAll("content-type")
+        guard types.count == 1, let media = types[0].split(separator: ";").first,
+            media.trimmed().lowercased() == "application/dns-message",
+            reply.body.count <= 65_535 else {
+            return .err(.protocolError)
+        }
+        return answer(name, rt_dns_https_reply(name, code, reply.body))
+    }
+    return match result {
+        case let .ok(value) => .ok(value)
+        case let .err(.operation(err)) => .err(err)
+        case .err(.expired) => .err(.timedOut)
+    }
+}
+
+func httpsFailure(_ error: http.HttpError) -> ResolveError {
+    match error {
+        case .timeout => .timedOut
+        case .protocolError(_) => .protocolError
+        case _ => .httpsTransport(error.description())
+    }
+}

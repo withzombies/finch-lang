@@ -131,11 +131,21 @@ lookup stage in its message.
 
 ## Asking a particular DNS server
 
-Configure `DnsClient.at(_:)` with a numeric `SocketAddress`. Each
-`query(_:type:timeoutMs:)` asks that server directly. The client
-checks the source, transaction ID and question. A truncated UDP reply
-gets one TCP retry within the same timeout. The client keeps no cache.
-Ordinary DNS provides no peer authentication.
+Choose the connection when you create a `DnsClient`. The question and
+the returned `DnsAnswer` stay the same across transports.
+
+| Constructor | When to use it |
+| --- | --- |
+| `DnsClient.at(server)` | Start with [UDP](io.md#udp-datagrams). If the matching reply is truncated, retry that question once over TCP within the same time budget. |
+| `DnsClient.tcp(server)` | Use TCP immediately, for example on a network that blocks UDP. The client frames one question and one answer with two-byte lengths. |
+| `DnsClient.https(url)` | Ask an HTTPS resolver using a binary POST. Construction returns a `Result` so you can catch an invalid endpoint before sending a question. |
+
+The first two forms take a numeric `SocketAddress` with a nonzero
+port. Ordinary DNS over UDP or TCP does not authenticate the server.
+UDP uses a connected socket to accept packets only from the configured
+peer. All three transports check the response ID and question. A
+truncated answer on TCP or HTTPS fails with `.protocolError`.
+The client keeps no cache.
 
 ```finch
 import dns
@@ -145,7 +155,64 @@ func addresses(_ server: SocketAddress) -> Result<[DnsRecord], ResolveError> {
     let reply = DnsClient.at(server).query("birds.test.", type: .a, timeoutMs: 500)?
     return .ok(reply.records)
 }
+
+func main() -> Result<Void, AddressError> {
+    let server = SocketAddress.parse("192.0.2.53:53")?
+    let automatic = DnsClient.at(server)
+    let direct = DnsClient.tcp(server)
+    // A zero timeout expires before either client sends a packet.
+    precondition(automatic.query("birds.test", type: .a, timeoutMs: 0) == .err(.timedOut))
+    precondition(direct.query("birds.test", type: .a, timeoutMs: 0) == .err(.timedOut))
+    return .ok(())
+}
 ```
+
+### DNS over HTTPS
+
+Pass the full [RFC 8484](https://www.rfc-editor.org/rfc/rfc8484.html)
+endpoint. A provider's JSON lookup URL can be different. For example,
+[Google Public DNS](https://developers.google.com/speed/public-dns/docs/doh)
+accepts wire messages at `/dns-query`. This function runs the query only
+when called, so you can compile the example offline.
+
+```finch
+import dns
+
+func lookupMail(_ name: String) -> Result<[DnsRecord], ResolveError> {
+    let resolver = DnsClient.https("https://dns.google/dns-query")?
+    let reply = resolver.query(name, type: .mx, timeoutMs: 3000)?
+    return .ok(reply.records)
+}
+```
+
+Finch sends `application/dns-message` with DNS ID zero. HTTPS matches the
+response to the request. The native HTTP client verifies the server
+certificate and may use system DNS to locate the resolver itself. It
+doesn't follow redirects or retry the question in plaintext. A failed
+HTTP operation returns `.httpsTransport` or `.timedOut`. A non-2xx
+response returns `.httpStatus`, even if it looks like a DNS answer.
+Only a valid DNS reply can say that the name doesn't exist.
+
+To test without a network, pass a transport and check the recorded request.
+
+```finch
+import dns
+import http
+
+func main() -> Result<Void, ResolveError> {
+    let mock = http.MockHttpTransport.create()
+    mock.on(.post, "/dns-query", respond: http.Response.statusOnly(503))
+    let client = DnsClient.https("https://dns.example/dns-query", using: mock)?
+    let reply = client.query("birds.test.", type: .a, timeoutMs: 1000)
+    precondition(reply == .err(.httpStatus(503)))
+    let request = mock.recordedRequests()[0]
+    precondition(!request.followRedirects)
+    precondition(request.headers.contentType() == .some("application/dns-message"))
+    return .ok(())
+}
+```
+
+### Reading a DNS answer
 
 A `DnsAnswer` holds `records`. Each `DnsRecord` has `name`, `ttl` in
 seconds as `UInt32`, and `data`. Zero is a real TTL. The answer includes

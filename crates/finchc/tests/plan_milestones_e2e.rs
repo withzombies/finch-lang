@@ -1530,6 +1530,11 @@ func main() {
         return
     }
     precondition(ip.description() == "192.0.2.7")
+    // The fixture accepts two more TCP connections without reading a
+    // UDP probe. The second TCP answer itself claims to be truncated.
+    let stream = DnsClient.tcp(server)
+    precondition(stream.query("birds.test", type: .a, timeoutMs: 2000) == v4)
+    precondition(stream.query("birds.test", type: .a, timeoutMs: 2000) == .err(.protocolError))
     guard case let .ok(ipv6) = client.query("birds.test", type: .aaaa, timeoutMs: 2000) else {
         precondition(false)
         return
@@ -1609,34 +1614,45 @@ func main() {
                 udp.send_to(&reply, peer).unwrap();
                 if n == 0 {
                     tcp.set_nonblocking(true).unwrap();
-                    let start = Instant::now();
-                    let mut stream = loop {
-                        match tcp.accept() {
-                            Ok((s, _)) => break s,
-                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                                assert!(start.elapsed() < Duration::from_secs(3));
-                                std::thread::sleep(Duration::from_millis(1));
+                    for attempt in 0..3 {
+                        let start = Instant::now();
+                        let mut stream = loop {
+                            match tcp.accept() {
+                                Ok((s, _)) => break s,
+                                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                                    assert!(start.elapsed() < Duration::from_secs(3));
+                                    std::thread::sleep(Duration::from_millis(1));
+                                }
+                                Err(error) => panic!("{error}"),
                             }
-                            Err(error) => panic!("{error}"),
+                        };
+                        // macOS accepts a nonblocking socket from this listener.
+                        // The prefix and query may arrive separately. Put the
+                        // fixture back into bounded blocking mode for read_exact.
+                        stream.set_nonblocking(false).unwrap();
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(2)))
+                            .unwrap();
+                        let mut length = [0; 2];
+                        stream.read_exact(&mut length).unwrap();
+                        let mut bytes = vec![0; usize::from(u16::from_be_bytes(length))];
+                        stream.read_exact(&mut bytes).unwrap();
+                        if attempt == 0 {
+                            // UDP fallback must preserve the original transaction ID.
+                            assert_eq!(bytes, request);
+                        } else {
+                            assert_eq!(&bytes[2..], &request[2..]);
                         }
-                    };
-                    // macOS accepts a nonblocking socket from this listener.
-                    // The prefix and query may arrive separately. Put the
-                    // fixture back into bounded blocking mode for read_exact.
-                    stream.set_nonblocking(false).unwrap();
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(2)))
-                        .unwrap();
-                    let mut length = [0; 2];
-                    stream.read_exact(&mut length).unwrap();
-                    let mut bytes = vec![0; usize::from(u16::from_be_bytes(length))];
-                    stream.read_exact(&mut bytes).unwrap();
-                    assert_eq!(bytes, request);
-                    let answer = response(request, 0x8180, &record(1, 0, &[192, 0, 2, 7]));
-                    stream
-                        .write_all(&(answer.len() as u16).to_be_bytes())
-                        .unwrap();
-                    stream.write_all(&answer).unwrap();
+                        let answer = if attempt == 2 {
+                            response(&bytes, 0x8380, &[])
+                        } else {
+                            response(&bytes, 0x8180, &record(1, 0, &[192, 0, 2, 7]))
+                        };
+                        let prefix = (answer.len() as u16).to_be_bytes();
+                        stream.write_all(&prefix[..1]).unwrap();
+                        stream.write_all(&prefix[1..]).unwrap();
+                        stream.write_all(&answer).unwrap();
+                    }
                 }
             }
         });

@@ -1,6 +1,6 @@
 # dns
 
-Resolve host names and inspect DNS records.
+Resolve host names and query records over UDP, TCP or HTTPS.
 
 `import dns` · [Read the guide](../stdlib/ip-and-dns.md)
 

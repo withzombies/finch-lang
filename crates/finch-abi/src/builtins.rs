@@ -248,6 +248,9 @@ registry! {
     rt_text_valid_scalar ["strings"] (Int) -> Bool, Pure;
     countOnes ["bits"] (UInt) -> Int, Pure, Popcount;
     rt_dns_query ["dns"] (Text, Text, Int, Int) -> Tuple(&[Int, Int, Bytes]), Suspend;
+    rt_dns_query_tcp ["dns"] (Text, Text, Int, Int) -> Tuple(&[Int, Int, Bytes]), Suspend;
+    rt_dns_https_request ["dns"] (Text, Int) -> Tuple(&[Int, Int, Bytes]), Allocate;
+    rt_dns_https_reply ["dns"] (Text, Int, Bytes) -> Tuple(&[Int, Int, Bytes]), Allocate;
     rt_dns_lookup ["dns"] (Text, Int) -> Tuple(&[Int, Int, Bytes]), Suspend;
     rt_ip_parse ["ip"] (Text) -> Optional(&Tuple(&[Bool, UInt, UInt])), Allocate;
     rt_ip_parse_endpoint ["ip"] (Text) -> Optional(&Tuple(&[Bool, UInt, UInt, Int, Text])), Allocate;

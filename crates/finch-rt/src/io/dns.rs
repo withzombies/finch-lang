@@ -1,4 +1,4 @@
-//! Explicit DNS transport for a single numeric server. A connected UDP socket
+//! DNS questions and record validation for UDP, TCP and HTTPS. A connected UDP socket
 //! filters the response source. A validated truncated reply permits one TCP
 //! retry with the identical query and remaining budget. Neither route uses
 //! system lookup, modifies its policy, or caches answers.
@@ -180,10 +180,7 @@ fn records(reply: &[u8], question: &Query) -> Answer<Vec<u8>> {
     Ok(out)
 }
 
-pub(super) fn query(server: &str, host: &str, kind: i64, deadline: Deadline) -> Answer<Vec<u8>> {
-    deadline.remaining()?;
-    let (target, port) = split_endpoint(server, false).ok_or(InvalidHost)?;
-    let server = dial::numeric(target, port).map_err(|_| InvalidHost)?;
+fn question(host: &str, kind: i64) -> Answer<Query> {
     if !host.is_ascii() {
         return Err(InternationalName);
     }
@@ -202,26 +199,61 @@ pub(super) fn query(server: &str, host: &str, kind: i64, deadline: Deadline) -> 
     }
     let mut name = Name::from_ascii(host).map_err(|_| InvalidHost)?;
     name.set_fqdn(true);
-    let question = Query::query(name, ty);
+    Ok(Query::query(name, ty))
+}
+
+fn request(question: Query, id: u16) -> Answer<Vec<u8>> {
+    let mut message = Message::new(id, MessageType::Query, OpCode::Query);
+    message.metadata.recursion_desired = true;
+    message.add_query(question);
+    message.to_vec().map_err(|_| ProtocolError)
+}
+
+fn complete_reply(reply: &[u8], id: u16, question: &Query) -> Answer<Vec<u8>> {
+    if validated_truncation(reply, id, question)? {
+        return Err(ProtocolError);
+    }
+    records(reply, question)
+}
+
+/// HTTP already matches a reply to its request. Use ID zero for identical
+/// DNS questions as recommended by RFC 8484 section 4.1.
+pub(super) fn https_request(host: &str, kind: i64) -> Answer<Vec<u8>> {
+    request(question(host, kind)?, 0)
+}
+
+pub(super) fn https_reply(host: &str, kind: i64, reply: &[u8]) -> Answer<Vec<u8>> {
+    complete_reply(reply, 0, &question(host, kind)?)
+}
+
+pub(super) fn query<const TCP_ONLY: bool>(
+    server: &str,
+    host: &str,
+    kind: i64,
+    deadline: Deadline,
+) -> Answer<Vec<u8>> {
+    deadline.remaining()?;
+    let (target, port) = split_endpoint(server, false).ok_or(InvalidHost)?;
+    let server = dial::numeric(target, port).map_err(|_| InvalidHost)?;
+    let question = question(host, kind)?;
     let mut random = [0; 2];
     getrandom::fill(&mut random).map_err(|_| ResolverFailure(libc::EIO))?;
     let id = u16::from_ne_bytes(random);
-    let mut message = Message::new(id, MessageType::Query, OpCode::Query);
-    message.metadata.recursion_desired = true;
-    message.add_query(question.clone());
-    let request = message.to_vec().map_err(|_| ProtocolError)?;
-    let mut reply = udp(server, &request, deadline)?;
-    if validated_truncation(&reply, id, &question)? {
-        reply = tcp(server, &request, deadline).map_err(|error| match error {
-            Cancelled | TimedOut => error,
-            _ => ProtocolError,
-        })?;
-        if validated_truncation(&reply, id, &question)? {
-            return Err(ProtocolError);
+    let request = request(question.clone(), id)?;
+    if !TCP_ONLY {
+        let reply = udp(server, &request, deadline)?;
+        if !validated_truncation(&reply, id, &question)? {
+            deadline.remaining()?;
+            return records(&reply, &question);
         }
     }
+    let reply = tcp(server, &request, deadline).map_err(|error| match error {
+        Cancelled | TimedOut => error,
+        _ if TCP_ONLY => error,
+        _ => ProtocolError,
+    })?;
     deadline.remaining()?;
-    records(&reply, &question)
+    complete_reply(&reply, id, &question)
 }
 
 #[cfg(test)]
@@ -229,6 +261,25 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use hickory_proto::rr::{Record, rdata::CNAME};
+
+    #[test]
+    fn https_wire_checks_type_name_id_truncation_and_size() {
+        let request = https_request("bird.test", 1).unwrap();
+        assert_eq!(&request[..2], &[0, 0]);
+        let mut reply = request.clone();
+        reply[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        assert_eq!(https_reply("bird.test", 1, &reply), Ok(Vec::new()));
+        assert_eq!(https_reply("bird.test", 28, &reply), Err(ProtocolError));
+        assert_eq!(https_reply("new.test", 1, &reply), Err(ProtocolError));
+        assert_eq!(https_reply("bird.test", 1, &request), Err(ProtocolError));
+        reply[0] = 1;
+        assert_eq!(https_reply("bird.test", 1, &reply), Err(ProtocolError));
+        reply[0] = 0;
+        reply[2] |= 2;
+        assert_eq!(https_reply("bird.test", 1, &reply), Err(ProtocolError));
+        reply.resize(65536, 0);
+        assert_eq!(https_reply("bird.test", 1, &reply), Err(ProtocolError));
+    }
 
     fn aliases(count: usize) -> Message {
         let mut reply = Message::new(7, MessageType::Response, OpCode::Query);

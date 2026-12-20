@@ -1,5 +1,5 @@
 // Use `dns.lookup` for the host addresses the operating system would choose. Use
-// `DnsClient.at` to request specific records from one DNS server.
+// `DnsClient.at`, `.tcp` or `.https` to request records from one resolver.
 
 // ```finch
 // import dns
@@ -36,27 +36,48 @@ impl Resolver {
     pub static func system() -> Resolver { Resolver() }
 }
 
-/// A single explicitly configured numeric server. No system fallback
-/// or process cache is used. DNS alone does not authenticate the peer.
+/// A resolver for explicit DNS questions. Choose UDP with TCP fallback,
+/// direct TCP, or a DNS-over-HTTPS endpoint. Answers are never cached.
 pub struct DnsClient {
-    let server: SocketAddress
+    let route: DnsRoute
 }
 
 impl DnsClient {
-    /// Send queries to this numeric endpoint without consulting the system resolver.
-    pub static func at(_ server: SocketAddress) -> DnsClient { DnsClient(server: server) }
+    /// Ask a numeric server over UDP. Retry a matching truncated reply
+    /// once over TCP with the original question and remaining time.
+    pub static func at(_ server: SocketAddress) -> DnsClient {
+        DnsClient(route: .udp(server))
+    }
 
-    /// Include the applicable CNAME chain alongside the requested records.
-    /// An empty successful answer differs from NXDOMAIN.
+    /// Send the length-prefixed question directly over TCP. No UDP probe.
+    pub static func tcp(_ server: SocketAddress) -> DnsClient {
+        DnsClient(route: .tcp(server))
+    }
+
+    /// Ask this resolver for records and applicable CNAMEs. The timeout
+    /// covers the complete exchange. An empty answer differs from NXDOMAIN.
     pub func query(_ name: String, type kind: RecordType, timeoutMs: Int) -> Result<DnsAnswer, ResolveError> {
-        if self.server.port() == 0 { return .err(.invalidHost(self.server.description())) }
-        let reply = rt_dns_query(self.server.description(), name, kind.number(), timeoutMs)
-        if reply.0 != 0 { return .err(failure(name, reply.0, reply.1)) }
-        return decodeAnswer(reply.2)
+        if timeoutMs <= 0 { return .err(.timedOut) }
+        let code = kind.number()
+        match self.route {
+            case let .udp(server) => {
+                let text = server.description()
+                if server.port() == 0 { return .err(.invalidHost(text)) }
+                return answer(name, rt_dns_query(text, name, code, timeoutMs))
+            }
+            case let .tcp(server) => {
+                let text = server.description()
+                if server.port() == 0 { return .err(.invalidHost(text)) }
+                return answer(name, rt_dns_query_tcp(text, name, code, timeoutMs))
+            }
+            case let .https(endpoint, transport) => {
+                return queryHttps(endpoint, transport, name, code, timeoutMs)
+            }
+        }
     }
 }
 
-/// Select the kind of record to request from a DNS server.
+/// The record types accepted by `DnsClient.query`.
 pub enum RecordType: Equatable, Debug {
     /// Request the IPv4 addresses for a name.
     case a
@@ -136,6 +157,10 @@ pub enum ResolveError: Equatable, Debug {
     /// The DNS server reported that the named domain does not exist. A successful answer can be
     /// empty.
     case nxDomain(String)
+    /// The HTTPS server returned a non-success status. This is distinct from NXDOMAIN.
+    case httpStatus(Int)
+    /// The HTTPS transport could not complete the request.
+    case httpsTransport(String)
 }
 
 impl HostResolver for Resolver {
@@ -173,10 +198,15 @@ func failure(_ host: String, _ status: Int, _ detail: Int) -> ResolveError {
     return .protocolError
 }
 
+func answer(_ name: String, _ reply: (Int, Int, [UInt8])) -> Result<DnsAnswer, ResolveError> {
+    let (status, detail, bytes) = reply
+    if status != 0 { return .err(failure(name, status, detail)) }
+    return decodeAnswer(bytes)
+}
+
 func systemLookup(_ host: String, _ timeout: Int) -> Result<[IpAddress], ResolveError> {
-    let reply = rt_dns_lookup(host, timeout)
-    if reply.0 != 0 { return .err(failure(host, reply.0, reply.1)) }
-    let bytes = reply.2
+    let (status, detail, bytes) = rt_dns_lookup(host, timeout)
+    if status != 0 { return .err(failure(host, status, detail)) }
     var result: [IpAddress] = []
     var i = 0
     while i < bytes.count {

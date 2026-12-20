@@ -243,7 +243,12 @@ fn direct_dns_uses_the_configured_endpoint_on_both_families() {
         let check = runtime
             .spawn(move || {
                 let query = |ms| {
-                    super::dns::query(&endpoint, "birds.test.", 28, Deadline::new(ms).unwrap())
+                    super::dns::query::<false>(
+                        &endpoint,
+                        "birds.test.",
+                        28,
+                        Deadline::new(ms).unwrap(),
+                    )
                 };
                 assert_eq!(query(150), Err(ResolveError::TimedOut));
                 assert_eq!(query(1500), Ok(Vec::new()));

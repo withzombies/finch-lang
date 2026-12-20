@@ -270,8 +270,9 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     );
     verify!((Borrow, u8, i64, BufferOut, IntOut) -> Void; rt_bignum_strip_trailing_tens);
 
-    verify!((Borrow, i64, IntOut, IntOut, BufferOut) -> Void; rt_dns_lookup);
-    verify!((Borrow, Borrow, i64, i64, IntOut, IntOut, BufferOut) -> Void; rt_dns_query);
+    verify!((Borrow, i64, IntOut, IntOut, BufferOut) -> Void; rt_dns_lookup, rt_dns_https_request);
+    verify!((Borrow, Borrow, i64, i64, IntOut, IntOut, BufferOut) -> Void; rt_dns_query, rt_dns_query_tcp);
+    verify!((Borrow, i64, Borrow, IntOut, IntOut, BufferOut) -> Void; rt_dns_https_reply);
     verify!((Borrow, FlagOut, WordOut, WordOut) -> u8; rt_ip_parse);
     verify!((Borrow, FlagOut, WordOut, WordOut, IntOut, BufferOut) -> u8; rt_ip_parse_endpoint);
     verify!((u8, u64, u64) -> Owned; rt_ip_describe);
