@@ -8,17 +8,6 @@
 // precondition(toml.parse("server = { port = 8080 }\nserver.tls = true").isErr)
 // ```
 
-// Private class wrappers used only internally during parsing/encoding so
-// incremental collection building never triggers recursive `ty_has_drop` traversal.
-class TomlValueBox {
-    let value: TomlValue
-}
-
-class TomlEntryBox {
-    let key: String
-    let value: TomlValue
-}
-
 enum TableKind {
     case root
     case explicitHeader
@@ -61,11 +50,11 @@ impl TableBuilder {
     }
 
     func freeze() -> TomlValue {
-        var indices: [Int] = []
+        var entries: [(String, TomlValue)] = []
         for i in 0..<self.keys.count {
-            indices = indices.appending(i)
+            let child = freezeNode(self.values[i].node)
+            entries = entries.appending((self.keys[i], child))
         }
-        let entries = indices.map { idx in (self.keys[idx], freezeNode(self.values[idx].node)) }
         return .table(entries)
     }
 }

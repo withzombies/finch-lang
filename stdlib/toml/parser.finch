@@ -221,7 +221,7 @@ impl TomlParser {
 
     func parseArray(depth: Int) -> Result<TomlValue, TomlError> {
         let _ = self.advance()
-        var items: [TomlValueBox] = []
+        var items: [TomlValue] = []
         while true {
             self.skipWsAndComments()?
             if self.isAtEnd() {
@@ -229,10 +229,10 @@ impl TomlParser {
             }
             if self.peekByte() == 93 {
                 let _ = self.advance()
-                return .ok(.array(items.map { b in b.value }))
+                return .ok(.array(items))
             }
             let item = self.parseValue(depth: depth)?
-            items = items.appending(TomlValueBox(value: item))
+            items = items.appending(item)
             self.skipWsAndComments()?
             let nextB = self.peekByte()
             if nextB == 44 {
@@ -240,11 +240,11 @@ impl TomlParser {
                 self.skipWsAndComments()?
                 if self.peekByte() == 93 {
                     let _ = self.advance()
-                    return .ok(.array(items.map { b in b.value }))
+                    return .ok(.array(items))
                 }
             } else if nextB == 93 {
                 let _ = self.advance()
-                return .ok(.array(items.map { b in b.value }))
+                return .ok(.array(items))
             } else {
                 return .err(self.syntaxErr("expected `,` or `]` in array"))
             }

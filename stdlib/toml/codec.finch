@@ -64,12 +64,12 @@ impl Encoder for TomlEncoder {
             return .err(.failed("field `" + name + "` encoded outside record"))
         }
         let top = self.frames[self.frames.count - 1]
-        for existing in top.entries {
-            if existing.key == name {
+        for (key, _) in top.entries {
+            if key == name {
                 return .err(.failed("duplicate field `" + name + "` during TOML encoding"))
             }
         }
-        top.entries = top.entries.appending(TomlEntryBox(key: name, value: encoded))
+        top.entries = top.entries.appending((name, encoded))
         self.lastValue = nil
         return .ok(())
     }
@@ -80,8 +80,7 @@ impl Encoder for TomlEncoder {
         }
         let top = self.frames[self.frames.count - 1]
         self.frames = self.frames.removingLast()
-        let pairs = top.entries.map { e in (e.key, e.value) }
-        self.lastValue = .some(.table(pairs))
+        self.lastValue = .some(.table(top.entries))
         self.lastWasNull = false
         return .ok(())
     }
@@ -195,7 +194,7 @@ func mapTomlError(_ err: TomlError) -> CodecError {
 }
 
 class TomlRecordFrame {
-    var entries: [TomlEntryBox]
+    var entries: [(String, TomlValue)]
 }
 
 class TomlDecodeTracker {
