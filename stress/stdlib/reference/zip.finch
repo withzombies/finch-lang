@@ -1,0 +1,76 @@
+@Test import archive
+@Test import bytes
+@Test import encoding
+@Test import zip
+
+// Python zipfile wrote an empty "jar/" entry using DEFLATE.
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/archive/zip/reader_test.go#L1769
+@Test
+func aCompressedDirectoryHasNoReadableBody() {
+    let hex = "504b030414000000080000002100000000000200000000000000040000006a61" +
+        "722f0300504b0102140314000000080000002100000000000200000000000000" +
+        "0400000000000000000010000000000000006a61722f504b0506000000000100" +
+        "010032000000240000000000"
+    let wire = encoding.decodeHex(hex).unwrapOr([])
+    guard case let .ok(input) = zip.reader(bytes.ByteReader.fromBytes(wire)) else {
+        #expect(false)
+        return
+    }
+    let folder = archive.Entry(name: "jar", kind: .directory, size: 0)
+    #expect(input.entries() == [folder])
+    #expect(input.next() == .ok(.some(folder)))
+    #expect(input.read(1) == .ok([]))
+    #expect(input.next() == .ok(nil))
+}
+
+// Python zipfile wrote two canonically equivalent names with distinct bytes.
+// https://github.com/zip-rs/zip2/blob/5386f57a63781e197b94b59c3ff3e918898db30d/tests/utf8.rs#L13
+@Test
+func utf8NamesStayDistinctInTheDirectoryAndTheStream() {
+    let hex = "504b0304140000080000000021008def02d2010000000100000002000000c3a9" +
+        "00504b030414000008080000002100000000ff03000000010000000300000065" +
+        "cc81fb0f00504b01021403140000080000000021008def02d201000000010000" +
+        "00020000000000000000000000800100000000c3a9504b010214031400000808" +
+        "0000002100000000ff0300000001000000030000000000000000000000800121" +
+        "00000065cc81504b0506000000000200020061000000450000000000"
+    let wire = encoding.decodeHex(hex).unwrapOr([])
+    guard case let .ok(input) = zip.reader(bytes.ByteReader.fromBytes(wire)) else {
+        #expect(false)
+        return
+    }
+    let first = archive.Entry(name: "é", kind: .file, size: 1)
+    let second = archive.Entry(name: "e\u{301}", kind: .file, size: 1)
+    #expect(input.entries() == [first, second])
+    #expect(input.next() == .ok(.some(first)))
+    #expect(input.read(1) == .ok([0]))
+    #expect(input.next() == .ok(.some(second)))
+    #expect(input.read(1) == .ok([255]))
+    #expect(input.next() == .ok(nil))
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_zipfile/test_core.py#L328
+@Test
+func compressionIsAPerFileChoice() {
+    let payload = "flock".repeating(100).utf8.toArray()
+    let buffer = bytes.ByteWriter.empty()
+    let output = zip.writer(buffer)
+    #expect(output.addFile("a", data: payload, compression: .stored).isOk)
+    #expect(output.addFile("b", data: payload, compression: .deflate).isOk)
+    #expect(output.finish().isOk)
+    let wire = buffer.toBytes()
+    // Local header, one name byte, payload and 16-byte data descriptor.
+    let second = 30 + 1 + payload.count + 16
+    #expect(wire.slice(8..<10) == [0, 0])
+    #expect(wire.slice(second..<(second + 4)) == [80, 75, 3, 4])
+    #expect(wire.slice((second + 8)..<(second + 10)) == [8, 0])
+    guard case let .ok(input) = zip.reader(bytes.ByteReader.fromBytes(wire)) else {
+        #expect(false)
+        return
+    }
+    for name in ["a", "b"] {
+        #expect(input.next() == .ok(.some(archive.Entry(name: name, kind: .file, size: 500))))
+        #expect(input.read(501) == .ok(payload))
+        #expect(input.read(1) == .ok([]))
+    }
+    #expect(input.next() == .ok(nil))
+}

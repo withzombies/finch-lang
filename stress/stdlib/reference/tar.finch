@@ -1,0 +1,60 @@
+@Test import archive
+@Test import bytes
+@Test import tar
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/archive/tar/writer_test.go#L944
+@Test
+func ustarPrefixAndNameHaveIndependentByteLimits() {
+    let prefix = "é".repeating(77) + "z"
+    let leaf = "🪶".repeating(25)
+    let path = prefix + "/" + leaf
+    let sink = bytes.ByteWriter.empty()
+    let output = tar.writer(sink)
+    #expect(output.addFile(path, data: [7]).isOk)
+    #expect(output.finish().isOk)
+    let blocks = sink.toBytes()
+    #expect(blocks.slice(0..<100) == leaf.utf8.toArray())
+    #expect(blocks.slice(345..<500) == prefix.utf8.toArray())
+    let input = tar.reader(bytes.ByteReader.fromBytes(blocks))
+    #expect(input.next() == .ok(.some(archive.Entry(name: path, kind: .file, size: 1))))
+    #expect(input.read(2) == .ok([7]))
+    for longer in ["a" + path, path + "x"] {
+        let other = tar.writer(bytes.ByteWriter.empty())
+        let result = other.addFile(longer, data: [])
+        #expect(result.err() == .some(archive.ArchiveError(entry: longer, issue: .limit("ustar name fields"))))
+    }
+}
+
+// https://github.com/composefs/tar-rs/blob/345f692523563e3c57f204b936aa97c75320b610/tests/all.rs#L337
+@Test
+func advancingSkipsTheUnreadBodyAndItsBlockPadding() {
+    for count in [511, 512, 513, 1024] {
+        let sink = bytes.ByteWriter.empty()
+        let output = tar.writer(sink)
+        #expect(output.addFile("a", data: "a".repeating(count).utf8.toArray()).isOk)
+        #expect(output.addFile("b", data: [0, 9]).isOk)
+        #expect(output.finish().isOk)
+        let input = tar.reader(bytes.ByteReader.fromBytes(sink.toBytes()))
+        #expect(input.next() == .ok(.some(archive.Entry(name: "a", kind: .file, size: count))))
+        #expect(input.read(1) == .ok([97]))
+        #expect(input.next() == .ok(.some(archive.Entry(name: "b", kind: .file, size: 2))))
+        #expect(input.read(3) == .ok([0, 9]))
+        #expect(input.next() == .ok(nil))
+    }
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_tarfile.py#L457
+@Test
+func anEmptyArchiveStillHasTwoTerminatorBlocks() {
+    let sink = bytes.ByteWriter.empty()
+    #expect(tar.writer(sink).finish().isOk)
+    let blocks = sink.toBytes()
+    #expect(blocks.count == 1024)
+    let empty = tar.reader(bytes.ByteReader.fromBytes(blocks))
+    #expect(empty.next() == .ok(nil))
+    #expect(empty.next() == .ok(nil))
+    for size in [0, 1, 511, 512, 1023] {
+        let short = tar.reader(bytes.ByteReader.fromBytes(blocks.prefix(size)))
+        #expect(short.next().isErr)
+    }
+}

@@ -1,0 +1,65 @@
+@Test import bytes
+@Test import compress
+import encoding
+@Test import io
+
+// Python gzip.GzipFile output with a file name and a zero modification time.
+func firstMember() -> [UInt8] {
+    encoding.decodeHex("1f8b08080000000002ff626972642e747874000bc83cbcb9289f0b006c39f56507000000")
+        .unwrapOr([])
+}
+
+func lastMember() -> [UInt8] {
+    encoding.decodeHex("1f8b08080000000002ff736f6e672e747874004bcbcc4bcee0020020a5d42706000000")
+        .unwrapOr([])
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_gzip.py#L866
+@Test
+func emptyMembersAtBothEndsHonorTheExactUtf8Budget() {
+    let empty = encoding.decodeHex("1f8b08000000000002ff03000000000000000000").unwrapOr([])
+    let member = firstMember()
+    let group = empty.appending(contentsOf: member).appending(contentsOf: empty)
+    let wire = group.appending(contentsOf: group)
+    #expect(compress.gunzipString(wire, maxOutputBytes: 14) == .ok("Pióro\nPióro\n"))
+    #expect(compress.gunzipString(wire, maxOutputBytes: 13) == .err(.outputLimitExceeded(13)))
+}
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/compress/gzip/gunzip_test.go#L396
+@Test
+func theTrailerChecksBothTheChecksumAndTheDecodedSize() {
+    let member = firstMember()
+    #expect(compress.gunzipString(member) == .ok("Pióro\n"))
+    for i in (member.count - 8)..<member.count {
+        var changed = member
+        changed[i] = changed[i] ^ UInt8(1)
+        #expect(compress.gunzipString(changed).isErr)
+        let input = compress.gzipReader(bytes.ByteReader.fromBytes(changed))
+        #expect(io.pumpBytes(from: input, to: bytes.ByteWriter.empty()).isErr)
+        #expect(input.read(1).isErr)
+    }
+}
+
+// https://github.com/rust-lang/flate2-rs/blob/5ee4f4c533cc22071f7e4284400adf6083c43dd3/tests/gunzip.rs#L24
+@Test
+func resumingAfterAShortReadPreservesTheFollowingMember() {
+    let wire = firstMember().appending(contentsOf: lastMember())
+    let expected = "Pióro\nfinch\n".utf8.toArray()
+    for count in 1..<expected.count {
+        let input = compress.gzipReader(bytes.ByteReader.fromBytes(wire))
+        var prefix: [UInt8] = []
+        while prefix.count < count {
+            let chunk = input.read(count - prefix.count).unwrapOr([])
+            guard !chunk.isEmpty else {
+                #expect(false)
+                return
+            }
+            prefix = prefix.appending(contentsOf: chunk)
+        }
+        #expect(prefix == expected.prefix(count))
+        let rest = bytes.ByteWriter.empty()
+        #expect(io.pumpBytes(from: input, to: rest) == .ok(expected.count - count))
+        #expect(rest.toBytes() == expected.dropFirst(count))
+        #expect(input.read(1) == .ok([]))
+    }
+}

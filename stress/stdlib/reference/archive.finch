@@ -1,0 +1,72 @@
+@Test import archive
+@Test import bytes
+@Test import fs
+@Test import tar
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_shutil.py#L2399
+@Test
+func extractingATreeKeepsEmptyDirectoriesAndBinaryData() {
+    let disk = fs.MemFs.empty()
+    guard case let .ok(root) = disk.openRoot("/") else {
+        #expect(false)
+        return
+    }
+    let output = bytes.ByteWriter.empty()
+    let writer = tar.writer(output)
+    #expect(writer.addFile("birds/finch/call", data: [0, 255, 0]).isOk)
+    #expect(writer.addDirectory("birds").isOk)
+    #expect(writer.addDirectory("birds/empty").isOk)
+    #expect(writer.finish().isOk)
+    let input = tar.reader(bytes.ByteReader.fromBytes(output.toBytes()))
+    #expect(archive.extract(input, to: root, directory: "song").isOk)
+    #expect(disk.readBytes("/song/birds/finch/call") == .ok([0, 255, 0]))
+    #expect(disk.isDir("/song/birds/empty"))
+}
+
+// Finch stages the entire tree before publishing it.
+// https://github.com/composefs/tar-rs/blob/345f692523563e3c57f204b936aa97c75320b610/tests/all.rs#L377
+@Test
+func aDuplicateAfterACompleteFileLeavesNoPartialDirectory() {
+    let disk = fs.MemFs.empty()
+    guard case let .ok(root) = disk.openRoot("/") else {
+        #expect(false)
+        return
+    }
+    let output = bytes.ByteWriter.empty()
+    let writer = tar.writer(output)
+    #expect(writer.addFile("call", data: [7]).isOk)
+    #expect(writer.finish().isOk)
+    let one = output.toBytes()
+    let twice = one.prefix(1024).appending(contentsOf: one)
+    let input = tar.reader(bytes.ByteReader.fromBytes(twice))
+    let failed = archive.extract(input, to: root, directory: "song")
+    #expect(failed.err() == .some(archive.ArchiveError(entry: "call", issue: .duplicate)))
+    #expect(!disk.exists("/song"))
+    let retry = tar.reader(bytes.ByteReader.fromBytes(one))
+    #expect(archive.extract(retry, to: root, directory: "song").isOk)
+    #expect(disk.readBytes("/song/call") == .ok([7]))
+}
+
+// Finch always requires a new directory. There is no overwrite flag.
+// https://github.com/dotnet/runtime/blob/4a7150fa426e7839b4441e1890ad4bd9ec826718/src/libraries/System.Formats.Tar/tests/TarFile/TarFile.ExtractToDirectory.File.Tests.cs#L162
+@Test
+func anExistingDestinationKeepsBothConflictingAndUnrelatedFiles() {
+    let disk = fs.MemFs.empty()
+    #expect(disk.createDirAll("/song").isOk)
+    #expect(disk.writeString("/song/call", "saved").isOk)
+    #expect(disk.writeString("/song/notes", "old").isOk)
+    guard case let .ok(root) = disk.openRoot("/") else {
+        #expect(false)
+        return
+    }
+    let output = bytes.ByteWriter.empty()
+    let writer = tar.writer(output)
+    #expect(writer.addFile("extra", data: []).isOk)
+    #expect(writer.addFile("call", data: [1]).isOk)
+    #expect(writer.finish().isOk)
+    let input = tar.reader(bytes.ByteReader.fromBytes(output.toBytes()))
+    #expect(archive.extract(input, to: root, directory: "song").isErr)
+    #expect(!disk.exists("/song/extra"))
+    #expect(disk.readString("/song/call") == .ok("saved"))
+    #expect(disk.readString("/song/notes") == .ok("old"))
+}
