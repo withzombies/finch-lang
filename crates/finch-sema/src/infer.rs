@@ -503,25 +503,29 @@ fn eval_module_let_const(
     }
     let ml = ctx.module_lets[&ml_id].clone();
     // Module `let` may be a compile-time constant OR `Atomic(const)` / `Service<State>()`
-    let res = eval_const_expr(
+    let result = eval_const_expr(
         ctx,
         ml.module_id,
         &ml.ast_init,
         ml.annotated_ty.as_ref(),
         visiting,
         bag,
-    )
-    .ok();
+    );
     visiting.remove(&ml_id);
-    if let Some(cv) = &res
-        && let Some(slot) = ctx.module_lets.get_mut(&ml_id)
-    {
-        slot.const_val = Some(cv.clone());
-        if slot.ty.is_error() {
-            slot.ty = const_val_ty(cv);
+    let slot = ctx.module_lets.get_mut(&ml_id)?;
+    match result {
+        Ok(cv) => {
+            if slot.ty.is_error() {
+                slot.ty = const_val_ty(&cv);
+            }
+            slot.const_val = Some(cv.clone());
+            Some(cv)
+        }
+        Err(reason) => {
+            slot.const_error = Some(reason);
+            None
         }
     }
-    res
 }
 
 fn const_val_ty(cv: &ConstValue) -> Ty {
@@ -719,7 +723,10 @@ pub fn eval_const_expr(
         }
         ExprKind::Binary { op, lhs, rhs } => {
             let lv = eval_const_expr(ctx, mid, lhs, expected, visiting, bag)?;
-            let rv = eval_const_expr(ctx, mid, rhs, expected, visiting, bag)?;
+            // Mirror check_binary and check_comparison. The result of a
+            // comparison is Bool, but its operands may be e.g. UInt8.
+            let lhs_ty = const_val_ty(&lv);
+            let rv = eval_const_expr(ctx, mid, rhs, Some(&lhs_ty), visiting, bag)?;
             match (op, lv, rv) {
                 (
                     BinaryOp::Add,
@@ -778,6 +785,11 @@ pub fn eval_const_expr(
                     if b == 0 {
                         return Err("remainder by zero in constant expression".to_string());
                     }
+                    // Finch checks the quotient for both / and %. It can
+                    // overflow the operand width even when a % b is zero.
+                    if kind.is_signed() && a == kind.min_i128() && b == -1 {
+                        return Err(format!("constant remainder overflows `{kind}`"));
+                    }
                     let r = a.checked_rem(b).ok_or("integer overflow in remainder")?;
                     Ok(ConstValue::Int { kind, value: r })
                 }
@@ -823,8 +835,10 @@ pub fn eval_const_expr(
                 && arg.label.is_none()
                 && arg.move_span.is_none()
             {
+                // An explicit conversion checks the result of its argument.
+                // Its target must not narrow the arithmetic inside the call.
                 let ConstValue::Int { value, .. } =
-                    eval_const_expr(ctx, mid, &arg.value, Some(&Ty::Int(kind)), visiting, bag)?
+                    eval_const_expr(ctx, mid, &arg.value, None, visiting, bag)?
                 else {
                     return Err("expected an integer constant".into());
                 };

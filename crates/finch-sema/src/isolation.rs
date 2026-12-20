@@ -602,7 +602,9 @@ fn check_module_level_state(
                 .with_code("E0405")
                 .with_primary_label(
                     ml.init.span,
-                    "runtime expressions, I/O, fallible setup, and task creation are not allowed in module initializers",
+                    info.const_error.as_deref().unwrap_or(
+                        "runtime expressions, I/O, fallible setup, and task creation are not allowed in module initializers",
+                    ),
                 ),
             );
         }

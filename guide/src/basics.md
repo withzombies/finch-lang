@@ -100,8 +100,10 @@ assert(total == 14)
 ### Checked vs. wrapping arithmetic
 
 Ordinary integer arithmetic (`+`, `-`, `*`, `/`, `%` and their compound
-assignments) is **checked**. Signed or unsigned overflow, division by zero
-and `Int.min / -1` trap. A compound assignment uses the same operation as
+assignments) is **checked**. Signed or unsigned overflow and division or
+remainder by zero trap. Both `Int.min / -1` and `Int.min % -1` trap because
+the quotient is one larger than `Int.max`. This rule applies at every
+signed width. A compound assignment uses the same operation as
 the long form. For example, both `s += part` and `s = s + part` concatenate
 two strings.
 
@@ -112,6 +114,32 @@ assert(title == "Finch guide")
 var price = 5.0
 price /= 2.0
 assert(price == 2.5)
+```
+
+Module constants and default arguments use the same arithmetic as a
+function body. In a comparison, the left operand gives the literal on
+the right its type. An explicit conversion applies after the expression
+inside the parentheses has been evaluated.
+
+```finch
+let full = UInt8.max == 255
+let last = Int8(128 - 1)
+
+func main() {
+    precondition(full)
+    precondition(last == Int8.max)
+    precondition(Int8.min % 3 == -2)
+}
+```
+
+**Reject** this module constant. Finch reports `E0405` at the initializer
+because the quotient overflows `Int8` during constant evaluation.
+
+```finch,compile_fail
+let remainder = Int8.min % -1
+func main() {
+    print(remainder)
+}
 ```
 
 `Float64` supports `+`, `-`, `*` and `/`. **Reject** the following program

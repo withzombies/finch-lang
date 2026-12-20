@@ -46,6 +46,50 @@ fn both_backends(name: &str, source: &str, expected: &str) {
 }
 
 #[test]
+fn folded_numbers_match_runtime_expressions_and_defaults() {
+    let source = r#"
+let byte = UInt8.max == 255
+let half = UInt16.min == 0
+let word = UInt32.max != 0xFFFF_FFFF
+let wide = UInt64.max == 0xFFFF_FFFF_FFFF_FFFF
+let signed = Int8.min == -128
+let next = UInt8.max &+ 1 == 0
+let previous = Int8.min &- 1 == 127
+let sum = Int16(2) + 3 == 5
+let reduced = UInt32(4294967296 % 3)
+struct Defaults {
+    let flag: Bool = UInt8.max == 255
+}
+func compare(_ flag: Bool = Int8.max == (126 + 1), _ value: Int8 = Int8(128 - 1)) -> Bool {
+    flag && value == 127
+}
+func main() {
+    print(byte)
+    print(half)
+    print(word)
+    print(wide)
+    print(signed)
+    print(next)
+    print(previous)
+    print(sum)
+    print(reduced)
+    print(Defaults().flag)
+    print(compare())
+    precondition(byte == (UInt8.max == 255))
+    precondition(wide == (UInt64.max == 0xFFFF_FFFF_FFFF_FFFF))
+    precondition(next == (UInt8.max &+ 1 == 0))
+    precondition(previous == (Int8.min &- 1 == 127))
+    precondition(reduced == UInt32(4294967296 % 3))
+}
+"#;
+    both_backends(
+        "folded_numbers",
+        source,
+        "true\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\n1\ntrue\ntrue\n",
+    );
+}
+
+#[test]
 fn aliases_preserve_position_across_nested_relay_break_and_return() {
     let source = format!(
         r#"

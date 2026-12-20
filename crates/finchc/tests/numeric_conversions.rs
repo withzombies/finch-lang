@@ -185,8 +185,53 @@ func run{name}() {{"#
 }
 
 #[test]
+fn constant_arithmetic_reports_the_operation_that_would_trap() {
+    let reject = |expr: &str, reason: &str| {
+        for (source, code) in [
+            (format!("let value = {expr}"), "E0405"),
+            (format!("func f(_ n: Bool = ({expr}) == 0) {{}}"), "E0301"),
+        ] {
+            let out = finch_sema::check_source("arithmetic.finch", &source);
+            let errors = out.diagnostics.diagnostics();
+            assert!(
+                errors.iter().any(|d| {
+                    d.code.is_some_and(|c| c.as_str() == code)
+                        && d.labels.iter().any(|label| {
+                            label
+                                .message
+                                .as_ref()
+                                .is_some_and(|msg| msg.contains(reason))
+                                && source
+                                    .get(label.span.range())
+                                    .is_some_and(|s| s.contains(expr))
+                        })
+                }),
+                "{source}\n{errors:?}"
+            );
+        }
+    };
+    for (kind, min, _) in kinds() {
+        if min < 0 {
+            reject(&format!("{kind}.min % -1"), "remainder overflows");
+            reject(&format!("{kind}.min / -1"), "division overflows");
+        }
+        reject(&format!("{kind}.max % 0"), "remainder by zero");
+        reject(&format!("{kind}.max / 0"), "division by zero");
+    }
+    reject("UInt8(255 &+ 1)", "conversion overflows");
+    reject("Int8(127 &+ 1)", "conversion overflows");
+}
+
+#[test]
 fn checked_conversions_trap_before_losing_bits_in_both_profiles() {
     let expressions = [
+        "Int.min % -1",
+        "Int8.min % -1",
+        "Int16.min % -1",
+        "Int32.min % -1",
+        "Int64.min % -1",
+        "UInt8(255 &+ 1)",
+        "Int8(127 &+ 1)",
         "UInt8(256)",
         "Int8(128)",
         "Int8(-129)",

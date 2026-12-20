@@ -353,6 +353,9 @@ pub struct ModuleLetInfo {
     pub ty: Ty,
     pub ast_init: Expr,
     pub const_val: Option<ConstValue>,
+    /// Keep the evaluator's reason until the initializer has been resolved.
+    /// A direct Atomic or Service constructor may still be accepted.
+    pub(crate) const_error: Option<String>,
     pub span: Span,
 }
 
@@ -2844,6 +2847,7 @@ fn collect_module_let(
             ty: annotated_ty.unwrap_or(Ty::Error),
             ast_init: ml.init.clone(),
             const_val: None,
+            const_error: None,
             span: ml.span,
         },
     );
