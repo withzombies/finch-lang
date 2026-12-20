@@ -33,7 +33,7 @@ pub struct LinkOptions {
     pub keep_object: Option<PathBuf>,
     /// Linker driver command override (defaults to `cc` / `/usr/bin/cc`).
     pub driver: Option<String>,
-    /// Link platform system libraries (`-lSystem` on macOS, `-lpthread -ldl -lm` on Linux).
+    /// Link platform libraries in addition to the C compiler driver defaults.
     pub link_system_libs: bool,
 }
 
@@ -240,10 +240,8 @@ pub fn link_objects(
     if options.link_system_libs {
         match options.target {
             SupportedTarget::MacOsArm64 => {
-                cmd.arg("-lSystem")
-                    .arg("-lsqlite3")
-                    .arg("-lcurl")
-                    .arg("-lz");
+                // The Darwin C driver already adds libSystem.
+                cmd.arg("-lsqlite3").arg("-lcurl").arg("-lz");
             }
             SupportedTarget::LinuxArm64 | SupportedTarget::LinuxX86_64 => {
                 cmd.arg("-Wl,--as-needed")

@@ -12,6 +12,7 @@ cross-compile = ["finch-codegen/cross-compile"]
 
 [dependencies]
 finch-abi.workspace = true
+object = { workspace = true, features = ["archive", "read_core"] }
 finch-diagnostics.workspace = true
 finch-syntax.workspace = true
 finch-sema.workspace = true

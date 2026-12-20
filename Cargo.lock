@@ -773,6 +773,7 @@ dependencies = [
  "finch-sema",
  "finch-syntax",
  "nix",
+ "object",
  "serde",
  "serde_json",
  "tempfile",

@@ -9,6 +9,8 @@
 //! 4. Inside a Finch compiler Cargo workspace (`crates/finch-rt/Cargo.toml`):
 //!    reuses `target/<profile>/libfinch_rt.a` or builds it via `cargo build -p finch-rt`.
 
+mod archive;
+
 use core::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,6 +51,8 @@ pub enum RuntimeLocateError {
         status_code: Option<i32>,
         stderr: String,
     },
+    /// The archive predates a required runtime helper or has no readable index.
+    Incompatible { path: PathBuf, reason: String },
     /// Exhausted all search locations without finding `libfinch_rt.a`.
     NotFound { searched: Vec<PathBuf> },
 }
@@ -77,6 +81,11 @@ impl fmt::Display for RuntimeLocateError {
                 status_code,
                 stderr.trim()
             ),
+            Self::Incompatible { path, reason } => write!(
+                f,
+                "incompatible Finch runtime `{}` ({reason}). Rebuild `finch-rt` with this compiler's sources and update `FINCH_RT_LIB` or reinstall the toolchain",
+                path.display()
+            ),
             Self::NotFound { searched } => {
                 writeln!(
                     f,
@@ -99,12 +108,20 @@ impl fmt::Display for RuntimeLocateError {
 
 impl std::error::Error for RuntimeLocateError {}
 
+fn checked(path: &Path) -> Result<PathBuf, RuntimeLocateError> {
+    archive::check(path).map_err(|reason| RuntimeLocateError::Incompatible {
+        path: path.to_owned(),
+        reason,
+    })?;
+    Ok(path.to_owned())
+}
+
 /// Locates `libfinch_rt.a` using the given [`RuntimeSearchConfig`].
 pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, RuntimeLocateError> {
     // 1. Explicit `--runtime-lib <path>` takes absolute priority and NEVER silently falls back.
     if let Some(explicit) = &config.explicit_path {
         if explicit.is_file() {
-            return Ok(explicit.clone());
+            return checked(explicit);
         }
         return Err(RuntimeLocateError::ExplicitMissing {
             path: explicit.clone(),
@@ -120,12 +137,25 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
     };
     if let Some(env_path) = env_val {
         if env_path.is_file() {
-            return Ok(env_path);
+            return checked(&env_path);
         }
         return Err(RuntimeLocateError::EnvMissing { path: env_path });
     }
 
     let mut searched = Vec::new();
+    let mut stale = None;
+    let mut usable = |candidate: &Path| {
+        if !candidate.is_file() {
+            return false;
+        }
+        match checked(candidate) {
+            Ok(_) => true,
+            Err(error) => {
+                stale.get_or_insert(error);
+                false
+            }
+        }
+    };
     let profile = if config.release { "release" } else { "debug" };
     let fallback_profile = if config.release { "debug" } else { "release" };
 
@@ -147,7 +177,7 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
             sibling_candidates.push(parent.join(fallback_profile).join(RUNTIME_LIB_NAME));
         }
         for candidate in sibling_candidates {
-            if candidate.is_file() {
+            if usable(&candidate) {
                 return Ok(candidate);
             }
             searched.push(candidate);
@@ -177,7 +207,7 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
 
     if let Some(root) = ws_root {
         let primary = root.join("target").join(profile).join(RUNTIME_LIB_NAME);
-        if primary.is_file() {
+        if usable(&primary) {
             return Ok(primary);
         }
         searched.push(primary.clone());
@@ -186,7 +216,7 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
             .join("target")
             .join(fallback_profile)
             .join(RUNTIME_LIB_NAME);
-        if !config.release && secondary.is_file() {
+        if !config.release && usable(&secondary) {
             return Ok(secondary);
         }
 
@@ -195,6 +225,8 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
             cmd.arg("build")
                 .arg("-p")
                 .arg("finch-rt")
+                .arg("--target-dir")
+                .arg(root.join("target"))
                 .current_dir(&root);
             if config.release {
                 cmd.arg("--release");
@@ -216,12 +248,12 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
             }
 
             if primary.is_file() {
-                return Ok(primary);
+                return checked(&primary);
             }
         }
     }
 
-    Err(RuntimeLocateError::NotFound { searched })
+    Err(stale.unwrap_or(RuntimeLocateError::NotFound { searched }))
 }
 
 /// Walks ancestors from `start` looking for the Finch compiler Cargo workspace
@@ -281,7 +313,7 @@ mod tests {
         let tmp = TempDir::new().expect("tempdir");
         let rt_file = tmp.path().join("custom").join(RUNTIME_LIB_NAME);
         fs::create_dir_all(rt_file.parent().unwrap()).unwrap();
-        fs::write(&rt_file, b"archive").unwrap();
+        fs::write(&rt_file, archive::test_archive("", "")).unwrap();
 
         // 1. Explicit path
         let found = locate_runtime_lib(&RuntimeSearchConfig {
@@ -317,7 +349,7 @@ mod tests {
         fs::create_dir_all(&bin_dir).unwrap();
         fs::create_dir_all(&lib_dir).unwrap();
         let lib_rt = lib_dir.join(RUNTIME_LIB_NAME);
-        fs::write(&lib_rt, b"archive").unwrap();
+        fs::write(&lib_rt, archive::test_archive("", "")).unwrap();
 
         let found_sibling = locate_runtime_lib(&RuntimeSearchConfig {
             explicit_path: None,
@@ -349,5 +381,45 @@ mod tests {
             }
             other => panic!("expected NotFound, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn missing_endian_export_never_reaches_the_linker() {
+        let tmp = TempDir::new().expect("tempdir");
+        let bin = tmp.path().join("bin");
+        fs::create_dir(&bin).expect("bin directory");
+        let outdated = bin.join(RUNTIME_LIB_NAME);
+        let missing = "rt_endian_read_u16";
+        fs::write(&outdated, archive::test_archive("_", missing)).expect("stale archive");
+        let config = RuntimeSearchConfig {
+            env_override: Some(None),
+            exe_path_override: Some(bin.join("finch")),
+            workspace_search_start: Some(tmp.path().to_owned()),
+            ..Default::default()
+        };
+        let error = locate_runtime_lib(&config).expect_err("stale archive");
+        let text = error.to_string();
+        assert!(
+            text.contains(missing) && text.contains("finch-rt"),
+            "{text}"
+        );
+
+        // Automatic search can recover, explicit overrides must never be ignored.
+        let current = tmp.path().join(RUNTIME_LIB_NAME);
+        fs::write(&current, archive::test_archive("_", "")).expect("new archive");
+        assert_eq!(
+            locate_runtime_lib(&config).expect("current runtime"),
+            current
+        );
+        let explicit = RuntimeSearchConfig {
+            explicit_path: Some(outdated.clone()),
+            ..config.clone()
+        };
+        assert_eq!(locate_runtime_lib(&explicit), Err(error.clone()));
+        let environment = RuntimeSearchConfig {
+            env_override: Some(Some(outdated)),
+            ..config
+        };
+        assert_eq!(locate_runtime_lib(&environment), Err(error));
     }
 }

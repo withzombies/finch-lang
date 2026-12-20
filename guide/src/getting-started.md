@@ -10,10 +10,19 @@ Finch ships with two command-line tools:
 Finch's toolchain is written in Rust. On macOS arm64, ensure you have a recent Rust toolchain (`rustup` / `cargo`) and Xcode Command Line Tools (`cc`) installed, then install `finch`, `finchc`, and `finch-lsp` from the repository root:
 
 ```sh
-cargo install --path crates/finch-pkg
-cargo install --path crates/finchc
-cargo install --path crates/finch-lsp
+./scripts/install-finch.sh
 ```
+
+The installer places the tools in `~/.cargo/bin` and the matching native
+runtime in `~/.cargo/lib` by default. Pass a prefix such as `"$HOME/.local"`
+to install into another `bin` and `lib` pair. Repeat after updating Finch.
+`cargo install` alone copies executables and leaves the runtime behind.
+
+When a compiler requires a new runtime symbol, it skips outdated archives
+during automatic lookup. Inside the compiler repository it can rebuild a
+missing runtime with Cargo. An explicit `--runtime-lib` or `FINCH_RT_LIB`
+takes precedence. An incompatible override fails with the archive path
+and a missing symbol so you can replace the file or unset the override.
 
 Verify that `finch` is on your `PATH`:
 

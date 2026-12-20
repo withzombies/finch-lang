@@ -34,9 +34,7 @@ Build and run a project with `finch`, or run a standalone `.finch` file directly
 
 ```sh
 # Install the toolchain locally
-cargo install --path crates/finch-pkg
-cargo install --path crates/finchc
-cargo install --path crates/finch-lsp
+./scripts/install-finch.sh
 
 # Create, check, test, format, and run a Finch project
 finch new hello_finch && cd hello_finch
