@@ -168,8 +168,13 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="Finch package ") as scratch
     prefix = unpack(work)
     finch = prefix / "bin/finch"
     finchc = prefix / "bin/finchc"
+    version = os.environ.get("FINCH_RELEASE_VERSION")
     for tool in (finch, finchc, prefix / "bin/finch-lsp"):
         check_arch(tool)
+        banner = run(tool, "--version").decode().strip()
+        if not version:
+            version = banner.removeprefix(tool.name + " ")
+        require(version and banner == f"{tool.name} {version}", f"Unexpected tool version: {banner}")
     for source in ("hello_42", "actor_and_locks", "greenthread_fanout", "tcp_ping_pong", "regex_builder"):
         shutil.copyfile(examples / f"{source}.finch", work / f"{source}.finch")
 

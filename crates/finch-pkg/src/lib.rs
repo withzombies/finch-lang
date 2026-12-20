@@ -53,7 +53,9 @@ pub use workspace::{
 
 /// Returns the version banner printed by `finch --version`.
 pub fn version_string() -> &'static str {
-    concat!("finch ", env!("CARGO_PKG_VERSION"))
+    static BANNER: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| format!("finch {}", finch_abi::TOOLCHAIN_VERSION));
+    &BANNER
 }
 
 /// Top-level execution error for `finch` CLI commands.

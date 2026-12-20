@@ -1,0 +1,40 @@
+# Finch 1.0 readiness
+
+Use this page to decide whether a particular commit can ship. The
+[release workflow](releasing.md) packages a candidate. Passing the build
+alone cannot tell us whether the language and library are ready.
+
+## What blocks a release
+
+- A compiler abort, hang, internal diagnostic or wrong result from a
+  supported program. A bad input must produce a source location and an
+  actionable diagnostic. Track crashes in the editor, formatter and
+  compiler alike. Keep the smallest input that reproduces each failure.
+- A disagreement between debug and optimized behavior outside documented
+  differences such as `assert`. For supported MIR operations compare the
+  interpreter too. Check output and resource lifetime as well as exit status.
+- A standard library operation that loses data, silently retries an
+  unsafe operation, misreports success or retains a resource after the
+  promised cleanup point. Cover empty and exact limits, invalid input,
+  partial I/O, cancellation and errors during cleanup.
+- A failed verification job, an unexplained intermittent failure, a
+  broken installation or a public example that fails with the shipped
+  toolchain. Record the failing commit and target. A successful retry
+  by itself does not resolve a failure.
+
+## Candidate checks
+
+| Area | Evidence to review for this commit |
+| --- | --- |
+| Front end and diagnostics | Located rejection tests, incomplete editor inputs, forward references, nested expressions, overloads and generic constraints |
+| Code generation | [Native stress suites](../stress/README.md), verified MIR, comparison of debug and optimized programs, Rust callbacks |
+| Runtime | Native assembly checks, Miri under both borrow models, Kani proofs, cancellation and final-release tests |
+| Standard library | Every module's tests on three native hosts, [resource audit](../guide/src/stdlib/resource-lifetimes.md), independent expected results and integration tests |
+| Developer experience | Executable guide examples, generated API catalog, language server, formatting, lint fixes and the example projects |
+| Distribution | Clean package tests, versions and checksums for all three hosts, release rehearsal |
+
+Run the [repository checks](../AGENTS.md#build-and-test-from-the-repository-root)
+before proposing a tag. Review ignored tests and examples individually.
+Link the toolchain run, failing cases, fixes, remaining limitations and
+the release decision to the same commit. Update this list when a newly
+discovered bug exposes a missing class of tests.

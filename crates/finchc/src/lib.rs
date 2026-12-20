@@ -51,5 +51,7 @@ pub use scaffold::{ScaffoldError, ScaffoldOutcome, create_new_package, init_exis
 
 /// Returns the version banner for `finchc`.
 pub fn version_string() -> &'static str {
-    concat!("finchc ", env!("CARGO_PKG_VERSION"))
+    static BANNER: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| format!("finchc {}", finch_abi::TOOLCHAIN_VERSION));
+    &BANNER
 }

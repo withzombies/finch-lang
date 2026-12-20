@@ -1,6 +1,13 @@
 //! Shared ABI contracts between the Finch compiler (`finch-codegen`, `finch-mir`,
 //! `finch-sema`, `finch-bindgen`) and the native runtime (`finch-rt`).
 
+/// A release tag versions the complete toolchain, including the cache keys
+/// used by both drivers. Local builds default to the workspace version.
+pub const TOOLCHAIN_VERSION: &str = match option_env!("FINCH_RELEASE_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 pub mod builtins;
 pub mod descriptor;
 pub mod formatting;

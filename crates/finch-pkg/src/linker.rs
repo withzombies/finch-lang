@@ -29,7 +29,7 @@ use crate::workspace::{
 };
 
 /// Compiler version embedded in build fingerprints and `.meta` artifacts.
-pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const COMPILER_VERSION: &str = finch_abi::TOOLCHAIN_VERSION;
 
 /// Verified package `.meta` JSON file written to `target/{debug,release}/deps/<pkg>.meta`.
 #[derive(Debug, Clone, Serialize, Deserialize)]

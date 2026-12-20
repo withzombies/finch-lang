@@ -6,11 +6,16 @@ or inspect the compiler's output. The same toolchain includes the
 
 ## Installing a tested toolchain
 
-Open a successful [Finch toolchains run](https://github.com/withzombies/finch-lang/actions/workflows/toolchains.yml).
-Under **Artifacts**, download the package for your host. Unzip the
-artifact to get an archive and its `.sha256` file.
+For a tagged build, open [Finch releases](https://github.com/withzombies/finch-lang/releases).
+Under **Assets**, download your platform's `.tar.gz` and its matching
+`.tar.gz.sha256`. The source archives do not include compiled tools.
 
-| Host | Artifact |
+For a development build or before the first release, open a successful
+[Finch toolchains run](https://github.com/withzombies/finch-lang/actions/workflows/toolchains.yml).
+Under **Artifacts**, download the package for your host. Unzip the
+artifact to get the same two files.
+
+| Host | Package name |
 | --- | --- |
 | macOS arm64 | `finch-macos-arm64` |
 | Linux arm64 | `finch-linux-arm64` |

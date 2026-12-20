@@ -32,7 +32,7 @@ use crate::ty::Ty;
 /// older modules rather than relying on a missing retention summary.
 pub const META_FORMAT_VERSION: u32 = 3;
 /// Compiler version string embedded in `.meta` files.
-pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const COMPILER_VERSION: &str = finch_abi::TOOLCHAIN_VERSION;
 
 /// Section 1: Identity, target, ABI, and dependency fingerprints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

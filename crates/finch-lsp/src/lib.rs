@@ -35,7 +35,7 @@ use crate::workspace::Workspace;
 pub const SERVER_NAME: &str = "finch-lsp";
 
 /// Server version advertised in `initialize` and `--version`.
-pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const SERVER_VERSION: &str = finch_abi::TOOLCHAIN_VERSION;
 
 /// Exit status returned by [`Server::run`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
