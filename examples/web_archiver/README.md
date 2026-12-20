@@ -38,13 +38,36 @@ different links compete for the last slot. Either worker can win.
 
 ## Run the command
 
+Run all tests and inspect the command-line options from this directory.
+
 ```sh
 finch test
 finch run -- --help
+```
+
+To exercise the real HTTP client, disk writes and SQLite without leaving
+your machine, run the local fixtures with Python 3.9 or newer. Each starts
+a server on `127.0.0.1` and removes its temporary files when done.
+
+```sh
+finch build --release
+python3 measure_streaming.py target/release/web_archiver --sizes 1
+python3 check_failures.py target/release/web_archiver
+```
+
+The first fixture checks the saved file, gzip copy and SQLite entry.
+The second checks cleanup after a file size limit, a disconnect and an
+oversized response. For the [40 MiB measurement](../../guide/src/projects/website-archiver.md#measuring-a-single-binary-download),
+link the release Rust runtime. A debug runtime can exceed the ten-second
+request deadline even with optimized Finch code.
+
+## Archive a public website
+
+```sh
 finch run -- https://www.iana.org/domains/reserved --max-pages 6 --max-depth 1 --concurrency 4 --gzip
 ```
 
-The last command makes live HTTPS requests. By default the CLI prints a
+This command makes live HTTPS requests. By default the CLI prints a
 fresh output path in the system temporary directory. Use `--out DIR` to
 choose a fresh directory of your own. Open `manifest.json` and follow the
 `localPath` of a successful entry to read its saved copy.

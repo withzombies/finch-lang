@@ -29,6 +29,19 @@ BLOCK = 16_384
 MIB = 1 << 20
 
 
+def download_error(log, reason):
+    log.seek(0)
+    report = log.read().decode(errors="replace").rstrip()
+    if "http request timed out" in report:
+        reason = (
+            "A download exceeded the archiver's 10-second request deadline. "
+            "Try --sizes 1, then link the release Rust runtime for larger assets. "
+            "From the repository root, pass --runtime-lib target/release/libfinch_rt.a "
+            "to finchc build."
+        )
+    return RuntimeError(f"{report}\n{reason}")
+
+
 def send_asset(handler, size, directory, seed):
     handler.send_response(200)
     handler.send_header("Content-Type", "image/png")
@@ -70,8 +83,7 @@ def peak_rss(command, log, seconds):
             if pid:
                 child.returncode = os.waitstatus_to_exitcode(status)
                 if child.returncode:
-                    log.seek(0)
-                    raise RuntimeError(log.read().decode(errors="replace"))
+                    raise download_error(log, f"archiver exited with status {child.returncode}")
                 # Darwin reports bytes, Linux reports KiB.
                 return usage.ru_maxrss / (MIB if sys.platform == "darwin" else 1024)
             if time.monotonic() >= deadline:
@@ -136,7 +148,12 @@ def measure(binary, size, assets, workers):
                     self.wfile.write(data)
                 elif self.path.removeprefix("/") in paths:
                     name = self.path.removeprefix("/")
-                    digest = send_asset(self, size, (root / name).parent, paths[name])
+                    try:
+                        digest = send_asset(self, size, (root / name).parent, paths[name])
+                    except (BrokenPipeError, ConnectionResetError):
+                        # A timeout closes the socket. Leave this asset missing
+                        # so the main thread reports the client's diagnostic.
+                        return
                     digests.append((name, digest))
                 else:
                     self.send_error(404)
@@ -157,11 +174,9 @@ def measure(binary, size, assets, workers):
             if len(digests) != assets or dict(digests).keys() != paths.keys():
                 raise RuntimeError("expected exactly one complete download of each asset")
             verify(root, size, dict(digests))
-        except RuntimeError:
+        except RuntimeError as error:
             # Individual requests may fail even if the crawl exits successfully.
-            log.seek(0)
-            sys.stderr.write(log.read().decode(errors="replace"))
-            raise
+            raise download_error(log, str(error)) from None
         print(
             f"{assets} × {size // MIB} MiB decoded | {workers} worker(s) | "
             f"{peak:6.2f} MiB peak RSS | files and SQLite verified"
@@ -179,8 +194,11 @@ def main():
         parser.error("--assets and --workers must be positive")
     if any(not 1 <= size <= 47 for size in args.sizes):
         parser.error("each asset must be 1–47 MiB. Use --assets for larger totals.")
-    for size in args.sizes:
-        measure(args.binary.resolve(), size * MIB, args.assets, args.workers)
+    try:
+        for size in args.sizes:
+            measure(args.binary.resolve(), size * MIB, args.assets, args.workers)
+    except (RuntimeError, TimeoutError) as error:
+        parser.exit(1, f"{error}\n")
 
 
 if __name__ == "__main__":
