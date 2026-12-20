@@ -143,9 +143,10 @@ impl<T: HttpTransport, V: console.Console> Session<T, V> {
         if id == 0 { self.queued = nil }
         // Waiting on a background job leaves it independent. A foreground
         // command, however, belongs to this turn and stops with it.
-        if let child = job.waiting, let task = self.jobs[child],
-            task.command && task.foreground && task.owner == .some(id) && task.result.isNone {
-            self.stop(task)
+        if let child = job.waiting, let task = self.jobs[child] {
+            if task.command && task.foreground && task.owner == .some(id) && task.result.isNone {
+                self.stop(task)
+            }
         }
         self.stop(job)
         return .ok("Cancellation requested for #\(id).")

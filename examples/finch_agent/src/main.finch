@@ -93,7 +93,9 @@ impl<T: HttpTransport, V: console.Console> Session<T, V> {
                 return self.result(job, share: false)
             }
             case "/cancel" => {
-                guard let id = strings.parseInt(text).ok() else { return .err("Choose a job ID from /jobs.") }
+                guard let id = strings.parseInt(text).ok() else {
+                    return .err("Choose a job ID from /jobs.")
+                }
                 return self.cancel(id)
             }
             case _ => { return .err("Unknown local command. See /help.") }

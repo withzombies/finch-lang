@@ -1,0 +1,190 @@
+// Exercise the worker protocol through the actual HTTP and tool envelopes.
+// All responses are local. The first child cannot finish until the terminal
+// has collected a report from the second, so serial execution fails the test.
+
+func callTool(_ id: String, _ name: String, _ arguments: String) -> ToolCall {
+    ToolCall(id: id, type: "function", function: Invocation(name: name, arguments: arguments))
+}
+
+func responseWith(_ calls: [ToolCall]) -> Response {
+    let message = Message(role: "assistant", tool_calls: .some(calls))
+    let raw = json.encode(message).unwrapOr("null")
+    return Response.ok("{\"choices\":[{\"message\":\(raw),\"finish_reason\":\"tool_calls\"}]}")
+}
+
+class ParallelFixture {
+    let released: Atomic<Int>
+}
+
+impl HttpTransport for ParallelFixture {
+    func send(_ request: Request) -> Result<Response, HttpError> {
+        guard let body = sentBody(request), body.messages.count >= 2 else {
+            return .err(.transport("missing transcript"))
+        }
+        let prompt = body.messages[1].content ?? ""
+        if prompt == "parent" {
+            guard body.tools.count == 8 else { return .err(.transport("missing coordination tools")) }
+            if body.messages.count > 2 { return .ok(Response.ok(textReply)) }
+            return .ok(responseWith([
+                callTool("a", "spawn_agent", #"{"task":"first"}"#),
+                callTool("b", "spawn_agent", #"{"task":"second"}"#),
+                callTool("ra", "job_result", #"{"job_id":1,"wait":true}"#),
+                callTool("rb", "job_result", #"{"job_id":2,"wait":true}"#)
+            ]))
+        }
+
+        guard body.tools.count == 5 else { return .err(.transport("unexpected child tool list")) }
+        if prompt == "first" {
+            for _ in 0..<3000 {
+                if self.released.read() > 0 {
+                    return .ok(Response.ok(#"{"choices":[{"message":{"role":"assistant","content":"A ready"}}]}"#))
+                }
+                tasks.sleep(milliseconds: 1)
+            }
+            return .err(.transport("the second agent never ran"))
+        }
+        guard prompt == "second" else { return .err(.transport("wrong child prompt")) }
+        if body.messages.count == 2 { return .ok(Response.ok(readRequest)) }
+        guard body.messages.count == 4, body.messages[3].tool_call_id == .some("a1") else {
+            return .err(.transport("missing read result"))
+        }
+        guard body.messages[3].content == .some("print(\"🪶\")\n") else {
+            return .err(.transport("a tool reply went to the wrong agent"))
+        }
+        return .ok(Response.ok(#"{"choices":[{"message":{"role":"assistant","content":"B ready"}}]}"#))
+    }
+}
+
+@Test
+func twoAgentsFinishInReverseOrderAndTheParentKeepsCallIds() {
+    guard let root = fixtureRoot() else { precondition(false); return }
+    let fake = ParallelFixture(released: Atomic(0))
+    let view = TestView(approved: true)
+    let session = Session(
+        client: OpenRouter(transport: fake, model: "fixture", key: "fixture"),
+        view: view, directory: ".", main: Conversation(project: Project(root: root)),
+        inbox: Inbox(notifier: nil)
+    )
+    withScope { scope in
+        session.ask("parent", in: scope)
+        for _ in 0..<3000 {
+            session.drain(in: scope)
+            if session.lastReply.isSome { break }
+            if let second = session.jobs[2], second.result.isSome && fake.released.read() == 0 {
+                guard let first = session.jobs[1], let parent = session.jobs[0] else {
+                    precondition(false)
+                    break
+                }
+                #expect(first.result.isNone)
+                #expect(parent.waiting == .some(1))
+                _ = fake.released.add(1)
+            }
+            tasks.sleep(milliseconds: 1)
+        }
+        #expect(fake.released.read() == 1)
+        #expect(session.lastReply?.ok() == .some("Done."))
+        let history = session.main.messages
+        precondition(history.count == 8)
+        #expect(history[3].tool_call_id == .some("a"))
+        #expect(history[4].tool_call_id == .some("b"))
+        #expect(history[5].tool_call_id == .some("ra"))
+        #expect(history[5].content == .some("A ready"))
+        #expect(history[6].tool_call_id == .some("rb"))
+        #expect(history[6].content == .some("B ready"))
+        #expect(session.main.project.snapshots.isEmpty)
+        precondition(view.prompts.count == 3)
+        #expect(view.prompts[2].contains("Agent #2"))
+    }
+}
+
+@Test
+func modelShellToolsReturnLocalResultsOnlyAfterReview() {
+    guard let root = fixtureRoot() else { precondition(false); return }
+    let view = TestView(approved: true)
+    let chat = Conversation(project: Project(root: root))
+    let mock = MockHttpTransport.create()
+    mock.enqueue(.post, endpoint, outcome: .respond(responseWith([
+        callTool("start", "shell", #"{"command":"printf first","background":true}"#),
+        callTool("inline", "shell", #"{"command":"printf second","background":false}"#),
+        callTool("join", "job_result", #"{"job_id":1,"wait":true}"#),
+        callTool("repeat", "job_result", #"{"job_id":1,"wait":true}"#)
+    ])))
+    mock.enqueue(.post, endpoint, outcome: .respond(Response.ok(textReply)))
+    let client = OpenRouter(transport: mock, model: "fixture", key: "fixture")
+    #expect(chat.answer("Test", using: client, on: view).isOk)
+    precondition(view.prompts.count == 4)
+    #expect(view.prompts[0].contains("printf first"))
+    #expect(view.prompts[1].contains("printf second"))
+    #expect(view.prompts[2].contains("Send output") && view.prompts[2].contains("second"))
+    #expect(view.prompts[3].contains("Send output") && view.prompts[3].contains("first"))
+    guard let sent = sentBody(mock.recordedRequests()[1]) else { precondition(false); return }
+    let results = sent.messages
+    precondition(results.count == 7)
+    #expect(results[3].tool_call_id == .some("start"))
+    #expect(results[3].content == .some("Started command #1."))
+    #expect(results[4].tool_call_id == .some("inline"))
+    #expect(results[4].content?.contains("second") == .some(true))
+    #expect(results[5].tool_call_id == .some("join"))
+    #expect(results[5].content?.contains("first") == .some(true))
+    #expect(results[6].content == results[5].content)
+}
+
+@Test
+func clearingAConversationDiscardsLateWorkerResults() {
+    guard let session = reviewSession() else { precondition(false); return }
+    let old = session.register(0, title: "old", chat: .some(session.main))
+    let cmd = session.register(1, title: "command", chat: nil)
+    let response = Message(role: "assistant", content: .some("stale"))
+    session.inbox.post(.reply(0, old.ticket.stop, .ok(response)))
+    session.clear()
+    session.inbox.post(.output(1, cmd.ticket.stop, .ok("stale output")))
+    let current = session.register(0, title: "new", chat: .some(session.main))
+    withScope { scope in session.drain(in: scope) }
+    #expect(session.jobs.count == 1)
+    #expect(current.result.isNone)
+    #expect(session.lastReply.isNone)
+    #expect(session.view.messages.isEmpty)
+    #expect(session.main.messages.isEmpty)
+    session.clear()
+}
+@Test
+func aChildCannotDelegateAgainOrDetachItsShell() {
+    guard let session = reviewSession() else { precondition(false); return }
+    let job = session.register(1, title: "child", chat: .some(session.main), owner: .some(0))
+    withScope { scope in
+        let nested = Invocation(name: "spawn_agent", arguments: #"{"task":"another child"}"#)
+        let command = Invocation(name: "shell", arguments: #"{"command":"printf no","background":true}"#)
+        #expect(session.dispatch(nested, for: job, in: scope).isErr)
+        #expect(session.dispatch(command, for: job, in: scope).isErr)
+        #expect(session.jobs.count == 1)
+        #expect(session.view.prompts.isEmpty)
+        session.clear()
+    }
+}
+
+@Test
+func deniedOutputStaysLocalEvenWhenRequestedAgain() {
+    guard let session = reviewSession() else { precondition(false); return }
+    let job = session.register(1, title: "command", chat: nil, owner: .some(0))
+    session.finish(job, .ok("only on the terminal"))
+    #expect(session.result(job, share: true).err() == .some(declined))
+    #expect(session.result(job, share: true).err() == .some(declined))
+    #expect(session.view.prompts.count == 1)
+    #expect(session.result(job, share: false).ok() == .some("only on the terminal"))
+    #expect(!session.view.messages.contains("only on the terminal"))
+}
+
+@Test
+func activeJobLimitReopensWhenACancelledJobStops() {
+    guard let session = reviewSession() else { precondition(false); return }
+    for id in 1...8 {
+        #expect(session.reserveId().ok() == .some(id))
+        _ = session.register(id, title: "running", chat: nil)
+    }
+    #expect(session.reserveId().isErr)
+    #expect(session.cancel(3).isOk)
+    #expect(session.reserveId().ok() == .some(9))
+    #expect(session.cancel(3).isErr)
+    session.clear()
+    #expect(session.reserveId().ok() == .some(10))
+}

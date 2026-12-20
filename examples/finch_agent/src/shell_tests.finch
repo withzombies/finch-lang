@@ -31,7 +31,11 @@ func shellRequiresFreshReviewOfTheExactScriptAndDirectory() {
         #expect(cmd.programName() == "/bin/sh" && cmd.arguments() == ["-c", script])
         #expect(cmd.cwdPath() == .some("/"))
         // Compare the whole launch policy without printing any environment values.
-        var expected = process.Command.shell(script).cwd("/").stdinNull().timeoutMs(60_000).clearEnv()
+        var expected = process.Command.shell(script)
+            .cwd("/")
+            .stdinNull()
+            .timeoutMs(60_000)
+            .clearEnv()
         for key in ["PATH", "HOME", "TMPDIR", "LANG"] {
             if let value = process.envVar(key) { expected = expected.env(key, value) }
         }
