@@ -188,6 +188,7 @@ func tomlRejectsOutOfRangeDatetimes() {
 func tomlWriterChecksManuallyConstructedDatetimeValues() {
     for bad in ["", "12:00", "2023-02-29", "2024-04-31T10:20:30Z", "2024-03-01\nother = 1"] {
         let date: TomlValue = .datetime(bad)
+        #expect(date.description() == date.debugDescription())
         #expect(stringify(.table([("d", date)])).isErr)
         let nested: TomlValue = .array([.table([("d", date)])])
         #expect(stringify(.table([("events", nested)])).isErr)

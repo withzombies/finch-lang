@@ -263,8 +263,10 @@ func tasksCombinableEmptyCombineRecordAtAndReset() {
     acc.recordAt(-1, { (v: Int) in v + 7 })
 
     let active: [Int] = acc.values()
-    #expect(active.count == 2)
-    // Stripe 0: 10 + 2 + 3 = 15; stripe 31: 10 + 7 = 17
+    // Stripe 0 has 10 + 2 + 3 and stripe 31 has 10 + 7.
+    #expect(active == [15, 17])
+    let difference: Int = acc.combine { (a: Int, b: Int) in a - b }
+    #expect(difference == -2)
     let combined: Int = acc.combine { (a: Int, b: Int) in a + b }
     #expect(combined == 32)
 

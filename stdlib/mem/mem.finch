@@ -123,14 +123,12 @@ pub func constantTimeSelectInt(_ condition: Bool, _ whenTrue: Int, _ whenFalse: 
     return (whenTrue & mask) | (whenFalse & (mask ^ -1))
 }
 
-/// Branchlessly selects byte-by-byte between two equal-length buffers (`a.count == b.count`).
+/// Select each byte from `whenTrue` or `whenFalse`. Both buffers must have the same length.
 pub func constantTimeSelectBytes(_ condition: Bool, _ whenTrue: [UInt8], _ whenFalse: [UInt8]) -> [UInt8] {
     precondition(whenTrue.count == whenFalse.count)
     var out: [UInt8] = []
-    var idx = 0
-    while idx < whenTrue.count {
+    for idx in 0..<whenTrue.count {
         out = out.appending(constantTimeSelect(condition, whenTrue[idx], whenFalse[idx]))
-        idx += 1
     }
     return out
 }

@@ -46,6 +46,7 @@ func constantTimeSelectBytesAndInts() {
     #expect(constantTimeSelectInt(true, -42, 99) == -42)
     #expect(constantTimeSelectInt(false, -42, 99) == 99)
 
+    #expect(constantTimeSelectBytes(true, [], []).isEmpty)
     let left: [UInt8] = [1, 2, 3, 4]
     let right: [UInt8] = [9, 8, 7, 6]
     let pickedTrue = constantTimeSelectBytes(true, left, right)

@@ -157,11 +157,9 @@ pub class Combinable<T: Send> {
 /// Creates a 32-slot `Combinable<T>` whose stripes lazily start from `initial`.
 pub func makeCombinable<T: Send>(_ initial: T) -> Combinable<T> {
     var slots: [AccumulatorSlot<T>] = []
-    var i = 0
-    while i < 32 {
+    for _ in 0..<32 {
         let empty: T? = nil
         slots = slots.appending(AccumulatorSlot(value: Mutex(empty)))
-        i += 1
     }
     return Combinable(slots: slots, initial: initial, cursor: Atomic(0))
 }
@@ -191,7 +189,7 @@ impl<T: Send> Combinable<T> {
         }
     }
 
-    /// Returns a snapshot of all initialized stripe values.
+    /// Read each initialized stripe in ascending index order.
     pub func values() -> [T] {
         var out: [T] = []
         for slot in self.slots {
@@ -202,16 +200,15 @@ impl<T: Send> Combinable<T> {
         return out
     }
 
-    /// Folds all initialized stripe values using `merge`, returning `initial` if no stripe was touched.
+    /// Fold initialized stripes in ascending index order. Return `initial` if all are empty.
     pub func combine(_ merge: (T, T) -> T) -> T {
         var acc: T? = nil
         for slot in self.slots {
-            if let value = slot.value.read() {
-                if let prev = acc {
-                    acc = .some(merge(prev, value))
-                } else {
-                    acc = .some(value)
-                }
+            guard let value = slot.value.read() else { continue }
+            if let prev = acc {
+                acc = .some(merge(prev, value))
+            } else {
+                acc = .some(value)
             }
         }
         return acc.unwrapOr(self.initial)
@@ -220,11 +217,8 @@ impl<T: Send> Combinable<T> {
     /// Clears all stripes back to the uninitialized (`nil`) state.
     pub func reset() {
         let empty: T? = nil
-        let n = self.slots.count
-        var i = 0
-        while i < n {
-            _ = self.slots[i].value.update { _ in empty }
-            i += 1
+        for slot in self.slots {
+            _ = slot.value.update { _ in empty }
         }
     }
 }

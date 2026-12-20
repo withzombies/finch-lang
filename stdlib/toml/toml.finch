@@ -319,10 +319,7 @@ impl Display for TomlValue {
             case .table(_) => stringify(self)
             case _ => formatInlineValue(self)
         }
-        return match rendered {
-            case let .ok(text) => text
-            case .err(_) => self.debugDescription()
-        }
+        return rendered.ok() ?? self.debugDescription()
     }
 }
 
