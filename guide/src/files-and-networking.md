@@ -60,6 +60,9 @@ and check for an empty byte array.
 
 ### When does the file close?
 
+For the same choice across sockets, temporary directories, response
+bodies and databases, see [Who closes the resource?](stdlib/resource-lifetimes.md).
+
 `io.File` is a task-local class. Automatic reference counting (ARC)
 closes the underlying file when its last owner goes away. This works
 on an early return through `?` too. An alias, a stored closure that

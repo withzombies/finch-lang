@@ -3,11 +3,9 @@
 // import sql
 // let (client, proxyInput) = sql.WireStream.memoryPair()
 // let (proxyOutput, server) = sql.WireStream.memoryPair()
-// precondition(client.writeText("hello\n").isOk)
-// client.close()
+// client.use { writer in precondition(writer.writeText("hello\n").isOk) }
 // sql.pumpWire(from: proxyInput, to: proxyOutput)
 // precondition(server.readLine() == .ok("hello"))
-// server.close()
 // ```
 
 import endian

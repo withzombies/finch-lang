@@ -18,9 +18,8 @@
 //         host: "local", port: 5432, user: "reader", password: "", database: "birds"
 //     )
 //     let session = postgres.PostgresConn.connect(db.withDialer(dialer))?
-//     precondition(session.transactionStatus() == "I")
-//     session.close()
-//     server.close()
+//     let status = session.use { connection in connection.transactionStatus() }
+//     precondition(status == "I")
 //     return .ok(())
 // }
 // ```

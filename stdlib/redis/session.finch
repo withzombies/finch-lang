@@ -10,8 +10,6 @@
 // precondition(redis.redisHandshake(client, options: options).isOk)
 // let select = redis.encodeCommand(["SELECT", "2"])
 // precondition(server.readExact(select.count) == .ok(select))
-// client.close()
-// server.close()
 // ```
 
 /// Runs the connection handshake (`HELLO 3`, `AUTH`, `SELECT`) on a fresh stream.

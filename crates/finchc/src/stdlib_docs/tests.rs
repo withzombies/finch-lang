@@ -45,6 +45,67 @@ fn source_signatures_keep_strings_and_hide_bodies() {
 }
 
 #[test]
+fn public_resource_owners_have_a_managed_path_in_the_guide() {
+    // Audit the same typed catalog as the book, including native handles.
+    // A new cleanup operation needs either an owned block or an explanation
+    // of which operation already manages its lifetime.
+    let guide = include_str!("../../../../guide/src/stdlib/resource-lifetimes.md");
+    let modules = collect::load(SupportedTarget::MacOsArm64).unwrap();
+    let mut missing = Vec::new();
+    for (module, api) in modules {
+        for item in api.items.values().flatten() {
+            let methods = item
+                .members
+                .iter()
+                .filter(|m| matches!(m.kind, Kind::Method | Kind::Requirement))
+                .map(|m| m.name.as_str())
+                .collect::<BTreeSet<_>>();
+            if !methods.iter().any(|name| {
+                matches!(
+                    *name,
+                    "use"
+                        | "close"
+                        | "cleanup"
+                        | "shutdown"
+                        | "finish"
+                        | "finalize"
+                        | "discard"
+                        | "abandon"
+                        | "release"
+                        | "checkin"
+                )
+            }) {
+                continue;
+            }
+            let owner = format!("{module}.{}", item.name);
+            if !guide.contains(&format!("`{owner}`"))
+                && !guide.contains(&format!("`{}`", item.name))
+            {
+                missing.push(format!("document {owner} in resource-lifetimes.md"));
+            }
+            if item.kind == Kind::Trait || methods.contains("use") {
+                continue;
+            }
+            // These calls produce data, stop work, or manage a loan internally.
+            let managed_by = match item.name.as_str() {
+                "Server" => "serve",
+                "Semaphore" => "withPermit",
+                "RedisPool" => "withConnection",
+                "SqlitePool" | "MySqlPool" | "PostgresPool" | "Feeder" | "Hasher"
+                | "TextDecoder" | "CsvParser" | "Sha256Writer" => continue,
+                _ => "use",
+            };
+            if !methods.contains(managed_by) {
+                missing.push(format!(
+                    "give {owner} a .{managed_by} block or review its owner"
+                ));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+}
+
+#[test]
 fn all_modules_have_linked_pages_examples_and_documentation() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let summary = fs::read_to_string(root.join("guide/src/SUMMARY.md")).unwrap();

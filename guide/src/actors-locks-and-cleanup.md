@@ -8,6 +8,8 @@ For a local file, the last file or reader reference releases the
 descriptor. When you need a particular end point, first look for a
 library method. A mutex has `withLock`, a semaphore has `withPermit`,
 and [I/O handles](stdlib/io.md#scoped-resource-helpers) have `use`.
+The [resource guide](stdlib/resource-lifetimes.md) covers other owners,
+including staged writes, transactions and child processes.
 
 ```finch
 import io
@@ -275,8 +277,8 @@ before dispatch makes no changes. Cancellation during a turn runs the
 usual cleanup. Earlier writes remain visible to the next turn.
 
 Actor references can form cycles. Finch reclaims unreachable groups
-after their last client and outstanding requests are gone. Keep prompt
-resource cleanup in `scoped` blocks. An exit action cannot call an actor
+after their last client and outstanding requests are gone. Use a resource’s
+`.use` block when it must close at a particular point. An exit action cannot call an actor
 because it might have to wait.
 
 ### Keep slow work outside the turn

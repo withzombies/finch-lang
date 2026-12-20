@@ -7,8 +7,6 @@
 // precondition(client.writeAll("ping\r\n".utf8.toArray()).isOk)
 // precondition(server.readLine() == .ok("ping"))
 // precondition(client.allBytesWritten() == "ping\r\n".utf8.toArray())
-// client.close()
-// server.close()
 // ```
 
 import tasks

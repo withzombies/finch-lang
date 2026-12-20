@@ -16,7 +16,9 @@ func main() -> Result<Void, io.AddrParseError> {
 }
 ```
 
-Finch separates **task-local file handles** (`File`, `Reader`) from **thread-safe non-blocking network handles** (`Listener`, `Socket`, `UdpSocket`). Socket waits use `kqueue` on macOS and `io_uring` on Linux, freeing the worker to run another task. When Linux cannot create a ring because the system call is unavailable or blocked, the runtime uses `epoll` for sockets and can send file work to a blocking pool. All fallible I/O operations return `Result<T, IOError>`, and `.close()` is audited exit-safe for deterministic cleanup inside `scoped { ... } onExit: { ... }`.
+Finch separates **task-local file handles** (`File`, `Reader`) from **thread-safe non-blocking network handles** (`Listener`, `Socket`, `UdpSocket`). Socket waits use `kqueue` on macOS and `io_uring` on Linux, freeing the worker to run another task. When Linux cannot create a ring because the system call is unavailable or blocked, the runtime uses `epoll` for sockets and can send file work to a blocking pool. Fallible operations here return `Result<T, IOError>`.
+A local handle can close on final release. Choose [`.use` or a named
+helper](resource-lifetimes.md) when you need it closed before continuing.
 
 > **Guide:** See [Files, TCP and UDP](../files-and-networking.md) for a walkthrough of files, TCP streams and UDP datagrams.
 
@@ -262,8 +264,7 @@ func main() -> Result<Void, IOError> {
         let address = "127.0.0.1:\(listener.localPort())"
         par let server = listener.accept()?
         par let client = io.Socket.connect(address)?
-        client.writeAll("\r\nlast")?
-        client.close()
+        client.use { socket in socket.writeAll("\r\nlast") }?
         precondition(server.readLine() == .ok(""))
         precondition(server.readLine() == .ok("last"))
         precondition(server.read(maxBytes: 4) == .ok([]))

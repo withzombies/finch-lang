@@ -3,10 +3,10 @@
 // ```finch
 // import sql
 // let network = sql.MemoryNetwork.create()
-// let listener = network.listen("test-db")
-// precondition(network.connect("test-db").isOk)
-// precondition(listener.accept().isOk)
-// listener.close()
+// network.listen("test-db").use { listener in
+//     precondition(network.connect("test-db").isOk)
+//     precondition(listener.accept().isOk)
+// }
 // precondition(network.connect("test-db").isErr)
 // ```
 

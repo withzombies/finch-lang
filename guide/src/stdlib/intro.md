@@ -76,7 +76,7 @@ Finch guarantees memory safety and data-race freedom in safe code through compil
 Use the operation that manages the resource when one is available.
 For example, `io.withReader` closes a file, `socket.use` closes an
 accepted connection, and `semaphore.withPermit` releases the permit.
-[See the choices for file and network handles](io.md#scoped-resource-helpers).
+See [Who closes the resource?](resource-lifetimes.md) for the full audit.
 
 Cleanup code inside [`scoped { ... } onExit: { ... }`](prelude.md#scoped) and [`Drop.drop()`](prelude.md#drop) is statically checked by the compiler to be **bounded, infallible, and non-suspending** (see [Scoped cleanup, actors, mutexes, and streams](../actors-locks-and-cleanup.md) for guided examples):
 

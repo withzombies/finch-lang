@@ -17,7 +17,6 @@
 // let dialer = sql.WireDialer.custom(Greeting(stream: client))
 // let result = mysql.MySqlConn.connect(config.withDialer(dialer))
 // precondition(result.isErr)
-// server.close()
 // ```
 
 import strings

@@ -50,6 +50,7 @@
 
 - [Guides by topic](stdlib/intro.md)
   - [Prelude and traits](stdlib/prelude.md)
+  - [Who closes the resource?](stdlib/resource-lifetimes.md)
   - [Numbers and math](stdlib/primitives-and-math.md)
   - [Optional and Result](stdlib/option-and-result.md)
   - [Strings and Unicode](stdlib/strings.md)

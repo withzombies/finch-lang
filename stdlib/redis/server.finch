@@ -6,9 +6,10 @@
 // let engine = redis.KvEngine.create()
 // withScope { scope in
 //     scope.spawn { redis.serveRedisSession(server, engine: engine, password: nil) }
-//     precondition(client.writeAll(redis.encodeCommand(["PING"])).isOk)
-//     precondition(client.readValue() == .ok(.simpleString("PONG")))
-//     client.close()
+//     client.use { link in
+//         precondition(link.writeAll(redis.encodeCommand(["PING"])).isOk)
+//         precondition(link.readValue() == .ok(.simpleString("PONG")))
+//     }
 // }
 // ```
 

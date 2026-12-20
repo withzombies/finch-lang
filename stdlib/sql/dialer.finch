@@ -5,15 +5,13 @@
 // import io
 // func main() -> Result<Void, io.IOError> {
 //     let network = sql.MemoryNetwork.create()
-//     let listener = network.listen("local")
-//     let client = sql.WireDialer.memory(network).dial("local")?
-//     let server = listener.accept()?
-//     server.writeText("ready\n")?
-//     precondition(client.readLine() == .ok("ready"))
-//     client.close()
-//     server.close()
-//     listener.close()
-//     return .ok(())
+//     return network.listen("local").use { listener in
+//         let client = sql.WireDialer.memory(network).dial("local")?
+//         let server = listener.accept()?
+//         server.writeText("ready\n")?
+//         precondition(client.readLine() == .ok("ready"))
+//         return .ok(())
+//     }
 // }
 // ```
 

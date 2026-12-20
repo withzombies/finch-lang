@@ -8,8 +8,6 @@
 // precondition(io.httpConnectAccept(proxy) == .ok(("example.org:443", nil)))
 // precondition(io.httpConnectReply(proxy, status: 200, reason: "OK").isOk)
 // precondition(client.readLine() == .ok("HTTP/1.1 200 OK"))
-// client.close()
-// proxy.close()
 // ```
 
 /// HTTP `CONNECT` proxy connector dialing the proxy over plain TCP.

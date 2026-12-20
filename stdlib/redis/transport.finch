@@ -6,8 +6,6 @@
 // precondition(server.writeAll(":4".utf8.toArray()).isOk)
 // precondition(server.writeAll("2\r\n".utf8.toArray()).isOk)
 // precondition(client.readValue() == .ok(.integer(42)))
-// server.close()
-// client.close()
 // ```
 
 import tasks

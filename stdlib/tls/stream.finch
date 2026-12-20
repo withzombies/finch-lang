@@ -8,7 +8,6 @@
 // let cfg = tls.TlsClientConfig.defaultWebpki()
 // let stream = tls.upgradeTransportClient(client, serverName: "localhost", config: cfg)
 // precondition(stream.isErr)
-// client.close()
 // ```
 
 /// An encrypted TLS 1.2/1.3 duplex byte stream over an `io.Socket` or arbitrary

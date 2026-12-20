@@ -6,9 +6,7 @@
 // func main() -> Result<Void, sql.SqlError> {
 //     let db = sqlite.inMemory()?
 //     let bytes: [UInt8] = [0x00, 0xFF, 0x41]
-//     let reply = db.runQuery("SELECT ? AS payload", params: [.blob(bytes)])
-//     db.close()
-//     let table = reply?
+//     let table = db.runQuery("SELECT ? AS payload", params: [.blob(bytes)])?
 //     precondition(table.rows[0].blob("payload") == .ok(bytes))
 //     return .ok(())
 // }

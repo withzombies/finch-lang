@@ -6,8 +6,6 @@
 // precondition(server.writeText("READY\r\nbody").isOk)
 // precondition(client.readLine() == .ok("READY"))
 // precondition(client.readExact(4) == .ok("body".utf8.toArray()))
-// server.close()
-// client.close()
 // ```
 
 import tasks
@@ -40,6 +38,11 @@ impl MemoryPipe {
     pub static func create() -> MemoryPipe {
         let empty: [UInt8] = []
         return MemoryPipe(buffer: Mutex(empty), closedFlag: Atomic(0))
+    }
+
+    /// Signal end of input on every exit. Previously queued bytes remain readable.
+    pub func use<T>(_ body: (MemoryPipe) -> T) -> T {
+        scoped { body(self) } onExit: { self.close() }
     }
 
     /// Marks the pipe closed; buffered bytes remain readable.

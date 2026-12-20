@@ -1,5 +1,5 @@
-// Use `withPooledBuffer` to borrow a buffer for one operation and return it to the
-// pool on exit.
+// Use `withPooledBuffer` to borrow a buffer for one operation. The pool
+// recycles the buffer the block returns.
 //
 // ```finch
 // import mem
@@ -28,17 +28,18 @@ pub trait BufferPool {
     func availableCount() -> Int
 }
 
-/// Checks out a buffer from any `BufferPool`, passes it to `body`, and always checks
-/// the returned buffer back into `pool` before returning the body's result.
+/// Lend a buffer to `body`. Check the returned buffer back in even when
+/// the result is an error. Cancellation releases the local buffer without
+/// calling the pool's check-in code.
 pub func withPooledBuffer<P: BufferPool, R>(
     _ pool: P,
     minCapacity: Int,
     body: ([UInt8]) -> ([UInt8], R)
 ) -> R {
     let buf = pool.checkout(minCapacity: minCapacity)
-    let res = body(buf)
-    pool.checkin(res.0)
-    return res.1
+    let (used, reply) = body(buf)
+    pool.checkin(used)
+    return reply
 }
 
 /// Bounded best-fit byte buffer pool that zeroes buffers on check-in to prevent

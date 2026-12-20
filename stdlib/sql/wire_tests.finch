@@ -132,6 +132,19 @@ func wireWithLastWriterReleased() -> WireStream {
 }
 
 @Test
+func sqlPipeUseEndsInputEvenWhenTheProducerFails() {
+    let pipe = MemoryPipe.create()
+    let failure: Result<Void, IOError> = pipe.use { output in
+        memoryPipeWrite(output, [7])?
+        return .err(.limitExceeded)
+    }
+    #expect(failure == .err(.limitExceeded))
+    #expect(pipe.isClosed())
+    #expect(memoryPipeRead(pipe, 4) == .ok([7]))
+    #expect(memoryPipeRead(pipe, 4) == .ok([]))
+}
+
+@Test
 func sqlWireLastWriterSignalsEofAfterQueuedBytes() {
     let client = wireWithLastWriterReleased()
     #expect(client.readByte() == .ok(7))

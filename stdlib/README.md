@@ -9,6 +9,7 @@ to see edge cases and failure paths.
 
 | I want to understand | Start here | Then follow |
 | --- | --- | --- |
+| Managing an owned resource | [Lifetime and cleanup audit](../guide/src/stdlib/resource-lifetimes.md) | [Handle blocks](io/io.finch), [staged writes](fs/output.finch), [cancellation cases](io/io_tests.finch) |
 | Making an HTTP request | [Convenience calls and clients](http/http.finch) | [Request options](http/request.finch), [test transport](http/mock.finch), [client tests](http/client_tests.finch) |
 | Serving a route | [Routing](http/routing.finch) | [Middleware](http/middleware.finch), [server](http/server.finch) |
 | Keeping operations under a directory | [Filesystem calls](fs/fs.finch) | [Root](fs/root.finch), [tests](fs/root_tests.finch) |
