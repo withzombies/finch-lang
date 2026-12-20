@@ -22,6 +22,8 @@ need the [optional Tokio driver](#when-the-crate-needs-tokio).
 Here is a complete example using only the Rust standard library.
 Create the two packages in an empty directory.
 
+<div class="listing-label"><strong>Shell</strong></div>
+
 ```sh
 finch new replies
 cd replies
@@ -32,6 +34,8 @@ Replace `callbacks/src/lib.rs` with this small future. On the first
 poll it schedules itself to be polled again. On the second poll it
 completes. This deliberately exercises the case where a wake arrives
 before the worker has even seen `Pending`.
+
+<div class="listing-label"><strong>Rust</strong> <code>callbacks/src/lib.rs</code></div>
 
 ```rust
 use std::future::poll_fn;
@@ -55,6 +59,8 @@ pub async fn reply(text: &str) -> String {
 
 Append this selection to `finch.toml`. There is no async setting to add.
 
+<div class="listing-label"><strong>TOML</strong> <code>finch.toml</code></div>
+
 ```toml
 [rust.callback]
 crate = "callbacks"
@@ -64,6 +70,8 @@ exports = ["reply"]
 
 Bindgen recognizes `async fn` automatically. In `src/main.finch`,
 two ordinary-looking calls can now overlap.
+
+<div class="listing-label"><strong>Finch</strong> <code>src/main.finch</code></div>
 
 ```finch,ignore
 import callback
@@ -91,6 +99,8 @@ Try the longer example from the root of the Finch repository. Its version
 of `reply` uses a helper thread to simulate an external event. The helper
 signals readiness. Finch still runs the future. The program also checks
 optional byte buffers and cancels a pending call. Expect `futures drained: 1`.
+
+<div class="listing-label"><strong>Shell</strong> <code>finch-lang/</code></div>
 
 ```sh
 (cd stress/rust_callbacks/futures && finch run)
@@ -154,6 +164,8 @@ as for a Finch function. This standalone program uses a Finch timer to
 stand in for a slow read. The first call hits its deadline. The second
 returns the reader's own error.
 
+<div class="listing-label"><strong>Finch</strong> <code>timeout.finch</code></div>
+
 ```finch
 import tasks
 
@@ -209,6 +221,8 @@ directly to Finch. The `reply` example above needs none of these helpers.
 Some libraries expect a current Tokio runtime even when another executor
 polls their futures. Opt in for that import in `finch.toml`.
 
+<div class="listing-label"><strong>TOML</strong> <code>tokio_driver/finch.toml</code></div>
+
 ```toml
 [rust.callback]
 crate = "callbacks"
@@ -222,6 +236,8 @@ calls. The generated wrapper creates a driver on first use, with one Tokio
 worker for the import and the time and network drivers enabled. It enters
 that context while polling or dropping each imported future. Ordinary
 synchronous imports stay outside that context.
+
+<div class="listing-label"><strong>Shell</strong> <code>finch-lang/</code></div>
 
 ```sh
 (cd stress/rust_callbacks/tokio_driver && finch run)

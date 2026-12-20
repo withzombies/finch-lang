@@ -11,6 +11,8 @@ previous chapter. Add `src/lib.finch` next to `src/main.finch`.
 The library owns the rule that chooses a palette. A caller asks for
 the choice once and can use an exhaustive `match`.
 
+<div class="listing-label"><strong>Finch</strong> <code>palette/src/lib.finch</code></div>
+
 ```finch,ignore
 import crossterm
 
@@ -38,6 +40,8 @@ func choosePalette() {
 ```
 
 Replace `src/main.finch`. The executable imports its own Finch library.
+
+<div class="listing-label"><strong>Finch</strong> <code>palette/src/main.finch</code></div>
 
 ```finch,ignore
 import palette
@@ -73,6 +77,8 @@ can be called as `screen.readLine()`. Finch handles the wait for input
 [between Rust polls](rust-futures.md#what-wakes-the-caller). A two-argument
 method can use a label to explain its second argument.
 
+<div class="listing-label"><strong>TOML</strong> <code>finch_agent/console/finch.toml</code> <span>Excerpt</span></div>
+
 ```toml
 [rust.native]
 crate = "agent_terminal"
@@ -100,6 +106,8 @@ package gives those events names instead.
 
 Here is the public type from `examples/finch_agent/console/src/lib.finch`.
 
+<div class="listing-label"><strong>Finch</strong> <code>finch_agent/console/src/lib.finch</code> <span>Excerpt</span></div>
+
 ```finch
 pub enum Input {
     case ask(String)
@@ -121,6 +129,8 @@ uses `Terminal.nextInput() -> Input?`. A background worker can request a
 refresh through a separate `Notifier` without taking over the keyboard.
 Here is a caller that reports that refresh.
 
+<div class="listing-label"><strong>Finch</strong> <code>src/main.finch</code> <span>Caller excerpt</span></div>
+
 ```finch,ignore
 import console
 
@@ -136,6 +146,8 @@ func run(_ terminal: console.Terminal) {
 ```
 
 The outer application declares an ordinary Finch dependency.
+
+<div class="listing-label"><strong>TOML</strong> <code>finch_agent/finch.toml</code> <span>Excerpt</span></div>
 
 ```toml
 # examples/finch_agent/finch.toml
@@ -158,6 +170,8 @@ to maintain.
 
 Run the real package tests from the repository root. These tests do not
 require an interactive terminal or a model key.
+
+<div class="listing-label"><strong>Shell</strong> <code>finch-lang/</code></div>
 
 ```sh
 finch test --manifest-path examples/finch_agent/finch.toml

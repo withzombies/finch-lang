@@ -10,6 +10,8 @@ an alias is safe to use, and what can cross a task boundary.
 A Rust helper can return part of the text it borrowed. The Finch caller
 can keep the result after the input goes away. Try it in a new package.
 
+<div class="listing-label"><strong>Shell</strong></div>
+
 ```sh
 finch new labels
 cd labels
@@ -18,6 +20,8 @@ cargo new --lib --edition 2024 --vcs none wire
 
 Replace `wire/src/lib.rs` with this function.
 
+<div class="listing-label"><strong>Rust</strong> <code>wire/src/lib.rs</code></div>
+
 ```rust
 pub fn first_word(line: &str) -> Option<&str> {
     line.split_whitespace().next()
@@ -25,6 +29,8 @@ pub fn first_word(line: &str) -> Option<&str> {
 ```
 
 Append the binding to `finch.toml`.
+
+<div class="listing-label"><strong>TOML</strong> <code>finch.toml</code></div>
 
 ```toml
 [rust.wire]
@@ -36,6 +42,8 @@ exports = ["first_word"]
 The signature appears to Finch as `firstWord(_ line: String) -> String?`.
 Replace `src/main.finch` with this program and run `finch run`.
 Both checks should pass without printing anything.
+
+<div class="listing-label"><strong>Finch</strong> <code>src/main.finch</code></div>
 
 ```finch,ignore
 import wire
@@ -74,6 +82,8 @@ owned `Widget`, or expose the data the caller needs, such as its name.
 
 Keep the `labels` project. Append the following type to `wire/src/lib.rs`.
 
+<div class="listing-label"><strong>Rust</strong> <code>wire/src/lib.rs</code> <span>Append</span></div>
+
 ```rust
 pub struct Label {
     text: String,
@@ -100,6 +110,8 @@ impl Label {
 
 Replace the `exports` line inside `[rust.wire]`.
 
+<div class="listing-label"><strong>TOML</strong> <code>finch.toml</code> <span>Replace exports</span></div>
+
 ```toml
 exports = [
     "first_word",
@@ -113,6 +125,8 @@ refers to the same Rust object, so finishing it through one name ends use
 through all its names.
 
 Replace `src/main.finch` with this second program and run `finch run`.
+
+<div class="listing-label"><strong>Finch</strong> <code>src/main.finch</code> <span>Replace</span></div>
 
 ```finch,ignore
 import wire

@@ -183,6 +183,35 @@
     border-radius: 0.6rem;
     line-height: 1.5;
 }
+
+/* Keep the language visible even when the listing scrolls horizontally. */
+.listing-label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .4rem 1.2rem;
+    margin-top: 2rem;
+    padding: .8rem 1.35rem;
+    font-size: 1.35rem;
+    color: var(--api-mute);
+    background: var(--api-tint);
+    border-bottom: 1px solid var(--api-rule);
+    border-radius: .6rem .6rem 0 0;
+    break-after: avoid;
+}
+.listing-label strong { color: var(--fg); }
+.listing-label:has(+ pre .language-finch) strong { color: var(--sidebar-active); }
+.listing-label:has(+ pre .language-rust) strong { color: var(--links); }
+.listing-label code { padding: 0; background: transparent; overflow-wrap: anywhere; }
+.listing-label span { margin-inline-start: auto; }
+.content .listing-label + pre { margin-top: 0; }
+.content .listing-label + pre > code { border-radius: 0 0 .6rem .6rem; }
+@media screen and (max-width: 650px) {
+    .content .listing-label + pre > code {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+    }
+}
 /* Keep navigation in one row even when both GitHub links are present.
    The complete title remains available to assistive technology. */
 @media screen and (max-width: 650px) {

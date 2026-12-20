@@ -25,6 +25,8 @@ Use the directory **containing** your `finch-lang` checkout for this
 walkthrough. Create `batch` beside `finch-lang`. This keeps the example
 out of the compiler’s Cargo workspace.
 
+<div class="listing-label"><strong>Shell</strong></div>
+
 ```sh
 finch new batch
 cd batch
@@ -32,6 +34,8 @@ cargo new --lib --edition 2024 --vcs none adapter
 ```
 
 Add this line under the existing `[dependencies]` in `adapter/Cargo.toml`.
+
+<div class="listing-label"><strong>TOML</strong> <code>adapter/Cargo.toml</code></div>
 
 ```toml
 finch-runtime = { path = "../../finch-lang/crates/finch-runtime" }
@@ -59,6 +63,8 @@ Replace `adapter/src/lib.rs` with these functions. One Finch task will
 call `timers` with a string and a count. Each child borrows the same
 string, sleeps briefly and reports its byte length. The first timer is
 longer than the next one, so completion order can differ from input order.
+
+<div class="listing-label"><strong>Rust</strong> <code>adapter/src/lib.rs</code></div>
 
 ```rust
 use finch_runtime::{TaskGroup, blocking, is_cancelled, sleep, yield_now};
@@ -122,6 +128,8 @@ Append the rest of the Rust examples to the same file. This function
 uses the pool already provided by Finch. It accepts a borrowed path
 and returns owned bytes that the bridge converts to `[UInt8]`.
 
+<div class="listing-label"><strong>Rust</strong> <code>adapter/src/lib.rs</code> <span>Append</span></div>
+
 ```rust
 pub async fn read_manifest(path: &str) -> Result<Vec<u8>, String> {
     finch_runtime::read(path).await.map_err(|err| err.to_string())
@@ -136,6 +144,8 @@ streaming API for unbounded input.
 
 Sometimes the Rust library only offers a synchronous operation. For a
 file size, we can ask the OS for metadata without reading the contents.
+
+<div class="listing-label"><strong>Rust</strong> <code>adapter/src/lib.rs</code> <span>Append</span></div>
 
 ```rust
 pub async fn file_size(path: &str) -> Result<u64, String> {
@@ -174,6 +184,8 @@ polls. This example processes a large string in chunks and counts line
 feeds. It checks cancellation and gives the scheduler a chance to run
 other ready work between chunks.
 
+<div class="listing-label"><strong>Rust</strong> <code>adapter/src/lib.rs</code> <span>Append</span></div>
+
 ```rust
 pub async fn newlines(text: &str) -> Result<usize, String> {
     let mut count = 0;
@@ -199,6 +211,8 @@ Append the import to `batch/finch.toml`. Select the Rust functions that
 the application calls. The helper crate stays an implementation detail of
 `adapter`.
 
+<div class="listing-label"><strong>TOML</strong> <code>finch.toml</code></div>
+
 ```toml
 [rust.batchOps]
 crate = "adapter"
@@ -207,6 +221,8 @@ exports = ["timers", "read_manifest", "file_size", "newlines"]
 ```
 
 Replace `batch/src/main.finch` with this caller.
+
+<div class="listing-label"><strong>Finch</strong> <code>src/main.finch</code></div>
 
 ```finch,ignore
 import batchOps
@@ -230,6 +246,8 @@ func main() {
 Run these commands from `batch/` so the file operations can find
 `finch.toml`.
 
+<div class="listing-label"><strong>Shell</strong> <code>batch/</code></div>
+
 ```sh
 cargo check --manifest-path adapter/Cargo.toml
 finch run
@@ -252,6 +270,8 @@ the same length and exercise an ordinary I/O error.
 | Synchronous export listed in `blocking` in `finch.toml` | The call may still borrow Finch inputs. The caller waits until the Rust operation returns and releases its borrows. |
 
 Try the larger example from the Finch repository root.
+
+<div class="listing-label"><strong>Shell</strong> <code>finch-lang/</code></div>
 
 ```sh
 (cd stress/rust_callbacks/sdk && finch run)

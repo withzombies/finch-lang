@@ -22,6 +22,8 @@ Start with the smallest boundary that works.
 Install Rust and Cargo on the machine that builds the application.
 Start in an empty parent directory and create a package.
 
+<div class="listing-label"><strong>Shell</strong></div>
+
 ```sh
 finch new palette
 cd palette
@@ -31,6 +33,8 @@ Append this section to `finch.toml`. The key after `rust.` is the module
 you will import. The `crate` field is the Cargo package name. They can
 differ.
 
+<div class="listing-label"><strong>TOML</strong> <code>finch.toml</code></div>
+
 ```toml
 [rust.crossterm]
 crate = "crossterm"
@@ -39,6 +43,8 @@ exports = ["style::available_color_count"]
 ```
 
 Replace `src/main.finch` with this program.
+
+<div class="listing-label"><strong>Finch</strong> <code>src/main.finch</code></div>
 
 ```finch,ignore
 import crossterm
@@ -83,6 +89,8 @@ combine these listings with their manifests and run them on every supported plat
 A local crate works the same way. From the root of the Finch repository,
 try the statistics example. It has no third-party dependencies.
 
+<div class="listing-label"><strong>Shell</strong> <code>finch-lang/</code></div>
+
 ```sh
 finch run --manifest-path examples/rust_interop_demo/finch.toml
 finch test --manifest-path examples/rust_interop_demo/finch.toml
@@ -91,6 +99,8 @@ finch test --manifest-path examples/rust_interop_demo/finch.toml
 The example's `finch.toml` sits next to `src/` and `rust_stats/`.
 The path is relative to that manifest. The Rust package has its own
 `rust_stats/Cargo.toml` and `rust_stats/src/lib.rs`.
+
+<div class="listing-label"><strong>TOML</strong> <code>rust_interop_demo/finch.toml</code></div>
 
 ```toml
 [package]
@@ -111,6 +121,8 @@ exports = [
 The first export takes three integers. The other three operate on a
 Rust object. Here are the relevant declarations with the private
 bookkeeping omitted.
+
+<div class="listing-label"><strong>Rust</strong> <code>rust_stats/src/lib.rs</code> <span>Simplified</span></div>
 
 ```rust
 pub fn weighted_sum(base: i64, a: i64, b: i64) -> i64 {
@@ -138,6 +150,8 @@ impl Accumulator {
 ```
 
 Here is a shorter caller you can run in that package.
+
+<div class="listing-label"><strong>Finch</strong> <code>src/main.finch</code></div>
 
 ```finch,ignore
 import stats

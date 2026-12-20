@@ -22,6 +22,8 @@ For a real example, look at `examples/finch_agent/terminal/src/lib.rs`.
 When Finch calls `terminal.status("Fetching")`, the console forwards the
 message to Rust. `Screen::draw` calls Ratatui with this Rust closure.
 
+<div class="listing-label"><strong>Rust</strong> <code>finch_agent/terminal/src/lib.rs</code> <span>Excerpt</span></div>
+
 ```rust
 if terminal.draw(|frame| self.view.draw(frame)).is_err() {
     self.close();
@@ -36,6 +38,8 @@ leaves Rust. Finch decides what the message says and when to show it.
 
 Here is a complete example you can build without an interactive terminal.
 
+<div class="listing-label"><strong>Shell</strong></div>
+
 ```sh
 finch new birds
 cd birds
@@ -47,6 +51,8 @@ cargo new --lib --edition 2024 --vcs none names
 Put the following code in `names/src/lib.rs`. Think of `visit` as the
 library you want to use. Its `FnMut` argument can be called several
 times and can change what it captures.
+
+<div class="listing-label"><strong>Rust</strong> <code>names/src/lib.rs</code></div>
 
 ```rust
 pub fn visit(text: &str, body: impl FnMut(&str)) {
@@ -82,6 +88,8 @@ What if each app wants a different rule? Append this adapter to the
 same Rust file. Its callback saves owned names while `visit` lends it
 each substring.
 
+<div class="listing-label"><strong>Rust</strong> <code>names/src/lib.rs</code> <span>Append</span></div>
+
 ```rust
 pub struct Names {
     items: std::vec::IntoIter<String>,
@@ -102,6 +110,8 @@ impl Names {
 
 Append this selection to `finch.toml`.
 
+<div class="listing-label"><strong>TOML</strong> <code>finch.toml</code></div>
+
 ```toml
 [rust.parser]
 crate = "names"
@@ -112,6 +122,8 @@ exports = ["count_matching", "Names::new", "Names::next_name"]
 Replace `src/main.finch`. The Finch helper now takes an
 [ordinary closure](functions-and-closures.md#closures). The caller
 can capture a local counter and stop at the first match.
+
+<div class="listing-label"><strong>Finch</strong> <code>src/main.finch</code></div>
 
 ```finch,ignore
 import parser
@@ -167,6 +179,8 @@ Here is the worker launcher from `tickets/callbacks/src/lib.rs`. Its
 `FnOnce` callback consumes a message. The `Send + 'static` bound lets
 the new thread own the callback after `start` returns.
 
+<div class="listing-label"><strong>Rust</strong> <code>tickets/callbacks/src/lib.rs</code> <span>Excerpt</span></div>
+
 ```rust
 fn run_callback(
     input: String,
@@ -183,6 +197,8 @@ fn run_callback(
 The ticket keeps the receiving end of the request channel and the
 sending end of the reply channel. It also owns the worker’s join handle.
 These are the binding settings for the example.
+
+<div class="listing-label"><strong>TOML</strong> <code>tickets/finch.toml</code></div>
 
 ```toml
 [rust.callback]
@@ -214,6 +230,8 @@ Use the `callbacks` crate from `stress/rust_callbacks/tickets` with
 the settings above. Here the parent gives the ticket to a child. The child calls the
 ordinary Finch closure once, replies to the worker, then returns the
 ticket alongside the reply. The worker wraps the reply in brackets.
+
+<div class="listing-label"><strong>Finch</strong> <code>tickets/src/main.finch</code></div>
 
 ```finch,ignore
 import callback
@@ -280,6 +298,8 @@ The example in `stress/rust_callbacks/feeds` uses a Rust closure that
 sends each owned chunk to a queue. Here is the constructor from
 `feeds/callbacks/src/lib.rs`.
 
+<div class="listing-label"><strong>Rust</strong> <code>feeds/callbacks/src/lib.rs</code> <span>Excerpt</span></div>
+
 ```rust
 pub fn start(input: Vec<u8>) -> Self {
     let (tx, rx) = mpsc::channel();
@@ -296,6 +316,8 @@ finishes, dropping the sender lets the reader detect end of input.
 In production, bound the queue or decide which events can be discarded
 if the producer outpaces the reader.
 
+<div class="listing-label"><strong>TOML</strong> <code>feeds/finch.toml</code></div>
+
 ```toml
 [rust.callback]
 crate = "callbacks"
@@ -309,6 +331,8 @@ Use these bindings with the `callbacks` crate from the `feeds` package.
 `pull` returns `Result<Option<Vec<u8>>, String>` in Rust. The Finch
 helper uses `?` for an error, `nil` for end of input and a trailing
 closure for every chunk, including an empty one.
+
+<div class="listing-label"><strong>Finch</strong> <code>feeds/src/main.finch</code></div>
 
 ```finch,ignore
 import callback
@@ -342,6 +366,8 @@ A `Feed` protects its receiver with a Rust mutex. Its only exported
 instance method, `pull(&self)`, borrows it for shared access. Two tasks
 can use the same handle. Replace `src/main.finch` with this program.
 
+<div class="listing-label"><strong>Finch</strong> <code>feeds/src/main.finch</code> <span>Two readers</span></div>
+
 ```finch,ignore
 import callback
 
@@ -372,6 +398,8 @@ If processing runs in parallel, give each task its own state or use
 
 Each directory contains a Rust crate named `callbacks`, its own
 `finch.toml` and a Finch caller. Run them from the repository root.
+
+<div class="listing-label"><strong>Shell</strong> <code>finch-lang/</code></div>
 
 ```sh
 finch run --manifest-path stress/rust_callbacks/tickets/finch.toml

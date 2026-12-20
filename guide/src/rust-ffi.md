@@ -27,11 +27,15 @@ and silently ignore the rest of the input.
 Create a new project. Cargo supplies a normal library manifest for the
 Rust adapter. The top-level `src/` holds Finch code. The inner `src/` holds Rust code.
 
+<div class="listing-label"><strong>Shell</strong></div>
+
 ```sh
 finch new names
 cd names
 cargo new --lib --edition 2024 --vcs none c_text
 ```
+
+<div class="listing-label"><strong>Project layout</strong> <code>names/</code></div>
 
 ```text
 names/
@@ -45,6 +49,8 @@ names/
 ### 1. Keep the pointer in Rust
 
 Replace `c_text/src/lib.rs` with the following file.
+
+<div class="listing-label"><strong>Rust</strong> <code>c_text/src/lib.rs</code></div>
 
 ```rust
 use std::ffi::{c_char, CString};
@@ -91,6 +97,8 @@ returns an ordinary integer. No pointer survives the call.
 Append this section to the project's `finch.toml`. The path is relative
 to that file.
 
+<div class="listing-label"><strong>TOML</strong> <code>finch.toml</code></div>
+
 ```toml
 [rust.text]
 crate = "c_text"
@@ -106,6 +114,8 @@ the call. Keep those details inside `byte_count`.
 ### 3. Handle success and failure in Finch
 
 Replace `src/main.finch` with this caller.
+
+<div class="listing-label"><strong>Finch</strong> <code>src/main.finch</code></div>
 
 ```finch,ignore
 import text
@@ -132,11 +142,15 @@ func checkAdapter() {
 
 Run both sets of tests and the program from `names/`.
 
+<div class="listing-label"><strong>Shell</strong> <code>names/</code></div>
+
 ```sh
 cargo test --manifest-path c_text/Cargo.toml
 finch test
 finch run
 ```
+
+<div class="listing-label"><strong>Output</strong></div>
 
 ```text
 5 bytes
