@@ -21,7 +21,7 @@ func main() {
 
 Finch separates **format-independent serialization traits** (`Encode`, `Decode`, `Encoder`, `Decoder`, `RecordDecoder`) from **concrete format libraries** (`json`, or user-defined formats implementing `Encoder` and `Decoder`). Structs and enums opt into compiler synthesis with `: Encode, Decode, Debug`—without macros, annotations, or runtime reflection.
 
-> **Guide:** See [JSON Codecs and Importing Rust Crates](../json-and-rust-interop.md) for practical strict JSON decoding and encoding walkthroughs.
+> **Guide:** See [JSON codecs](../json-and-rust-interop.md) for practical strict JSON decoding and encoding walkthroughs.
 
 ---
 

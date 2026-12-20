@@ -1,7 +1,7 @@
 # `finch-bindgen`
 
 Expose selected Rust APIs to Finch through generated wrappers. The
-[interop guide](../../guide/src/json-and-rust-interop.md) describes the
+[interop guide](../../guide/src/rust-interop.md) describes the
 manifest format. A small working package is [`rust_interop_demo`](../../examples/rust_interop_demo/finch.toml).
 
 ```sh

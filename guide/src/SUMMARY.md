@@ -32,11 +32,20 @@
 # Part V: I/O, Serialization & Tooling
 
 - [Files and Non-Blocking TCP Networking](files-and-networking.md)
-- [JSON Codecs and Importing Rust Crates](json-and-rust-interop.md)
-- [Calling Rust async functions from Finch](rust-futures.md)
+- [JSON codecs](json-and-rust-interop.md)
 - [Testing, Formatting, and Editor Setup](testing-formatting-and-editors.md)
 
-# Part VI: Standard Library
+# Part VI: Rust Interop
+
+- [Using a Rust crate directly](rust-interop.md)
+- [Designing a Finch API over Rust](rust-libraries.md)
+- [Values and Rust handles](rust-values.md)
+- [Closures and callbacks](rust-closures.md)
+- [Running Rust futures on Finch](rust-futures.md)
+- [Using the finch-runtime crate](rust-runtime.md)
+- [Calling C through Rust](rust-ffi.md)
+
+# Part VII: Standard Library
 
 - [Guides by topic](stdlib/intro.md)
   - [Prelude and traits](stdlib/prelude.md)
@@ -120,7 +129,7 @@
   - [watch](api/watch.md)
   - [zip](api/zip.md)
 
-# Part VII: Project Walkthroughs
+# Part VIII: Project Walkthroughs
 
 - [Building a Concurrent Website Archiver](projects/website-archiver.md)
 - [Building a terminal agent with Finch and Rust](projects/finch-agent.md)

@@ -197,6 +197,10 @@ func main() {
 
 You do not write `@escaping` or lifetime annotations on closures. The compiler infers automatically whether a closure runs inline, gets stored in a data structure, or crosses into another task. If a closure tries to capture a local `var` or task-local class instance and send it to a parallel task, the compiler catches the data race at compile time (see [Task isolation and `move`](isolation-and-sending.md)).
 
+When a Rust library takes a callback, keep the Finch closure on a Finch
+task. [Closures and callbacks](rust-closures.md) shows how to offer a
+trailing closure over a Rust reader and how to answer a Rust worker.
+
 ### Returning a closure for use by child tasks
 
 A function can hand back a closure to run in several tasks. Finch checks

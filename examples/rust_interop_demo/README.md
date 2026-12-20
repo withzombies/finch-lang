@@ -42,5 +42,5 @@ finch build --release
 ```
 
 The executable includes the generated Rust wrapper. It can run without
-Finch or Cargo installed. The [Rust interop chapter](../../guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml)
+Finch or Cargo installed. The [Rust interop chapter](../../guide/src/rust-interop.md)
 explains how to select exports and import third-party crates.

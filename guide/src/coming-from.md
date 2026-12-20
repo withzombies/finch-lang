@@ -264,9 +264,9 @@ Python developers value clear, readable code with minimal syntax noise, convenie
 ### What feels immediately familiar
 
 - **Low-ceremony syntax without semicolons.** `for item in items`, `while`, `if`, string interpolation `"\(x)"` (just like Python f-strings `f"{x}"`), and concise literals for `[T]`, `[K: V]`, and `Set.from([...])` ([Variables, Types, and Control Flow](basics.md), [UTF-8 Strings and Copy-on-Write Collections](strings-and-collections.md)).
-- **Typed records and strict JSON decoding.** Declaring `struct Config: Equatable, Debug, Encode, Decode` gives you default field values, structural equality, debug formatting, and strict JSON encoding/decoding—similar to `@dataclass` + Pydantic, but checked completely at compile time with zero runtime reflection overhead ([JSON Codecs and Importing Rust Crates](json-and-rust-interop.md)).
+- **Typed records and strict JSON decoding.** Declaring `struct Config: Equatable, Debug, Encode, Decode` gives you default field values, structural equality, debug formatting, and strict JSON encoding/decoding—similar to `@dataclass` + Pydantic, but checked completely at compile time with zero runtime reflection overhead ([JSON codecs](json-and-rust-interop.md)).
 - **Modern manifest-driven workflow.** `finch.toml` and `finch` (`new`, `check`, `run`, `test`, `fmt`) play the same unified role as `pyproject.toml` paired with `uv`, `pytest`, and `ruff` ([Installing & Your First Finch Project](getting-started.md)).
-- **Calling Rust crates when you need native libraries.** Just as Python projects wrap Rust libraries via PyO3, Finch packages can import Rust crates directly through `[rust.<module>]` in `finch.toml` with generated typed bindings ([JSON Codecs and Importing Rust Crates](json-and-rust-interop.md#importing-rust-crates-via-finchtoml)).
+- **Calling Rust crates when you need native libraries.** Just as Python projects wrap Rust libraries via PyO3, Finch packages can import Rust crates directly through `[rust.<module>]` in `finch.toml` with generated typed bindings ([Rust interop](rust-interop.md)).
 
 ### Key differences and shifts
 

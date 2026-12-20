@@ -255,7 +255,7 @@ lists the inputs and expected results for the other programs.
 In `examples/finch_agent`, Finch owns the conversation, HTTP requests,
 JSON decoding and file edits. Its local `console` library selects a
 function from Crossterm and wraps a Ratatui screen. Follow the imports
-in [Designing a public Finch library around Rust](json-and-rust-interop.md#designing-a-public-finch-library-around-rust).
+in [Designing a Finch API over Rust](rust-libraries.md).
 
 ```sh
 cd examples/finch_agent

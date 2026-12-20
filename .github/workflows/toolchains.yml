@@ -95,6 +95,11 @@ jobs:
           finch test --release --manifest-path examples/rust_interop_demo/finch.toml
           finch test --release --manifest-path examples/finch_agent/finch.toml
           finch test --release --workspace --manifest-path examples/workspace_demo/finch.toml
+      - name: Build the Rust interop guide projects with the release compiler
+        run: |
+          export PATH="$PWD/target/release:$PATH"
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p finch-runtime
+          python3 -I scripts/test-rust-guide.py
 
   safety:
     name: Linux x64 / ${{ matrix.check }}

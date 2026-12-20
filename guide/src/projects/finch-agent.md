@@ -216,8 +216,8 @@ The actor holds the result, but how does the input loop know to look?
    may still be waiting for the original key. `terminal/src/keyboard.rs`
    forwards that key to the current read, so pressing Enter still works.
 
-Look at [the Rust imports](../json-and-rust-interop.md#importing-a-public-cargo-crate)
-in `console/finch.toml`. The app imports Crossterm's color count function
+Look at [the Rust imports](../rust-interop.md#importing-a-public-cargo-crate)
+in `console/finch.toml`. The [console package](../rust-libraries.md) imports Crossterm’s color count function
 directly. The local Rust adapter owns the Ratatui screen and the keyboard
 event stream. Its `send_types` list contains only `Notifier`. A worker can
 wake the screen, but cannot read a key or approve a request. During a

@@ -22,5 +22,5 @@ finch run --manifest-path examples/rust_interop_demo/finch.toml
 finch test --manifest-path examples/rust_interop_demo/finch.toml
 ```
 
-See [Rust interop](../../../guide/src/json-and-rust-interop.md) for conversions
+See [Rust interop](../../../guide/src/rust-values.md) for conversions
 and [`finch-bindgen`](../../../crates/finch-bindgen/README.md) for wrapper generation.

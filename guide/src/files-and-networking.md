@@ -190,4 +190,4 @@ Common `Socket` methods:
 
 For the full `io` API—including `IOError`, `File`, `Reader`, `HostPort`, POSIX path helpers, and scoped resource helpers (`withFile`, `withListener`, `withConnection`)—see [Non-Blocking I/O & Paths (`io`)](stdlib/io.md).
 
-Next, learn how to encode and decode strict JSON payloads and import Rust crates seamlessly in [JSON Codecs and Importing Rust Crates](json-and-rust-interop.md).
+Next, [encode and decode JSON](json-and-rust-interop.md).

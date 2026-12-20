@@ -9,28 +9,52 @@ use std::{
 type LocalFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 /// Run local child futures cooperatively within the caller's Finch task.
-/// A group can borrow inputs and use non-Send types. Children start when
-/// `join` is polled. Dropping the group drops all unfinished children.
-/// Use Finch `par let` to schedule work on separate Finch tasks.
+///
+/// Children can borrow inputs for `'a` and keep local values such as
+/// [`Rc`](std::rc::Rc) across polls. They all produce the same output type
+/// `T`. Use Finch `par let` when the calls need separate Finch tasks.
+///
+/// ```no_run
+/// use finch_runtime::{TaskGroup, yield_now};
+///
+/// async fn lengths(text: &str) -> Vec<usize> {
+///     let mut group = TaskGroup::new();
+///     group.spawn(async {
+///         yield_now().await;
+///         text.len()
+///     });
+///     group.spawn(async { text.chars().count() });
+///     group.join().await
+/// }
+///
+/// # async fn check() {
+/// assert_eq!(lengths("café").await, vec![5, 4]);
+/// # }
+/// ```
 #[must_use = "call join().await to run the group"]
 pub struct TaskGroup<'a, T> {
     children: Vec<LocalFuture<'a, T>>,
 }
 
 impl<'a, T> TaskGroup<'a, T> {
+    /// Create an empty group. Joining it returns an empty vector.
     pub fn new() -> Self {
         Self {
             children: Vec::new(),
         }
     }
 
-    /// Add a child. An async block may capture data valid for this group.
+    /// Store a child. No polling starts until [`join`](Self::join) is polled.
     pub fn spawn(&mut self, future: impl Future<Output = T> + 'a) {
         self.children.push(Box::pin(future));
     }
 
-    /// Poll each unfinished child at most once per pass. A child that
-    /// wakes itself cannot starve its peers. Return values in spawn order.
+    /// Wait for every child and return the values in submission order.
+    ///
+    /// Poll each unfinished child at most once per pass. If `T` is a
+    /// `Result`, an error occupies its own slot and siblings keep running.
+    /// Dropping the pending join drops all unfinished children and any
+    /// values already collected.
     pub async fn join(self) -> Vec<T> {
         let mut active: Vec<_> = self.children.into_iter().enumerate().collect();
         let mut done = Vec::with_capacity(active.len());

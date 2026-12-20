@@ -9,6 +9,8 @@ a job that has already started. Cancellation can drop the future while
 owned work finishes on another thread. Watch the completion counter
 and which worker resumes the caller. See [the selected exports](../finch.toml).
 
+See the [`finch-runtime` chapter](../../../../guide/src/rust-runtime.md) for a complete adapter and its Finch caller.
+
 Run from the repository root. The [integration harness](../../../../crates/finch-pkg/tests/rust_callbacks.rs)
 builds the Finch caller in both debug and release modes. Each run
 should print `SDK drained: 1`.

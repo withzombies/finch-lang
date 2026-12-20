@@ -1,4 +1,4 @@
-# Calling Rust async functions from Finch
+# Running Rust futures on Finch
 
 A terminal can sit for minutes waiting for the next key. In Finch Agent,
 `terminal.nextInput()` looks like an ordinary call. Underneath, a Rust
@@ -10,19 +10,50 @@ The Finch caller gets the **answer**. The generated Rust wrapper keeps the
 [`par let`](green-threads.md#structured-parallelism-with-par-let) when two
 calls can overlap. A single ordinary call waits for its answer.
 
+**Finch is the executor for the imported future.** It calls Rust’s
+[`Future::poll`](https://doc.rust-lang.org/std/future/trait.Future.html#tymethod.poll)
+on the calling task’s worker. The default binding needs neither a second
+executor nor a thread per call. A particular Rust library may use its own
+threads to produce events. Only libraries that depend on Tokio’s services
+need the [optional Tokio driver](#when-the-crate-needs-tokio).
+
 ## Try two calls
 
-From the Finch checkout, run the package in `stress/rust_callbacks/futures`.
-It includes the Rust library, its binding manifest and the Finch caller.
+Here is a complete example using only the Rust standard library.
+Create the two packages in an empty directory.
 
 ```sh
-(cd stress/rust_callbacks/futures && finch run)
+finch new replies
+cd replies
+cargo new --lib --edition 2024 --vcs none callbacks
 ```
 
-The library declares `pub async fn reply(text: &str) -> String`. It waits
-for a signal from another thread, then puts brackets around the input.
-Here is all the binding configuration needed for that one function.
-The package selects several more functions for its cancellation checks.
+Replace `callbacks/src/lib.rs` with this small future. On the first
+poll it schedules itself to be polled again. On the second poll it
+completes. This deliberately exercises the case where a wake arrives
+before the worker has even seen `Pending`.
+
+```rust
+use std::future::poll_fn;
+use std::task::Poll;
+
+pub async fn reply(text: &str) -> String {
+    let mut first_poll = true;
+    poll_fn(|cx| {
+        if first_poll {
+            first_poll = false;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+    format!("[{text}]")
+}
+```
+
+Append this selection to `finch.toml`. There is no async setting to add.
 
 ```toml
 [rust.callback]
@@ -31,8 +62,8 @@ path = "callbacks"
 exports = ["reply"]
 ```
 
-Bindgen recognizes `async fn` automatically. This shorter version of
-`src/main.finch` uses the same package.
+Bindgen recognizes `async fn` automatically. In `src/main.finch`,
+two ordinary-looking calls can now overlap.
 
 ```finch,ignore
 import callback
@@ -44,15 +75,28 @@ func main() {
 }
 ```
 
+Run `finch run`. Both checks should pass silently.
 The arguments and results follow the usual
-[Rust conversions](json-and-rust-interop.md#values-that-cross-the-boundary).
-Even the embedded zero survives. The full program prints `futures drained: 1`
-after it also checks optional byte buffers and cancels a pending call.
+[Rust conversions](rust-values.md#values-that-cross-the-boundary).
+Even the embedded zero survives. The wrapper borrows `text` across the
+wait, then copies the answer into the Finch result.
 
 ## What wakes the caller?
 
 A **poll** asks a future whether its result is ready. A **waker** gives the
-library a way to request another poll. Follow `reply` through one wait.
+library a way to request another poll. A real wait needs an event
+source. For example, a terminal can wake the caller when a key arrives.
+
+Try the longer example from the root of the Finch repository. Its version
+of `reply` uses a helper thread to simulate an external event. The helper
+signals readiness. Finch still runs the future. The program also checks
+optional byte buffers and cancels a pending call. Expect `futures drained: 1`.
+
+```sh
+(cd stress/rust_callbacks/futures && finch run)
+```
+
+Follow that version of `reply` through one wait.
 
 1. Finch registers a wait for the calling green task. Its worker enters Rust
    on the worker's native stack. The wrapper creates the future once and
@@ -65,6 +109,13 @@ library a way to request another poll. Follow `reply` through one wait.
 4. The helper sets the flag and calls `wake()`. The original worker polls
    the future again. It sees the flag, builds the string and returns
    `Poll::Ready`. The wrapper delivers the result and drops the future.
+
+| While the call waits | Finch task | Worker thread |
+| --- | --- | --- |
+| First poll | Enters `reply` | Polls the Rust future |
+| `Pending` | Parks with its arguments still alive | Can run another green task |
+| The helper calls `wake()` | Becomes eligible to run | Can finish its current work |
+| Next poll returns `Ready` | Receives a Finch `String` | Drops the completed future |
 
 The wake only schedules another look. Rust still has to check the flag.
 A wake can even arrive **before** step 3. Finch records it so the task
@@ -122,9 +173,11 @@ func main() {
 }
 ```
 
-In the `sdk` package, `readWithin(20) { callback.suspend() }` does the
-same thing with a pending Rust timer. If the deadline wins, Finch drops
-the future on its owning worker while its borrowed inputs are still valid.
+The [SDK example](rust-runtime.md#what-happens-when-the-caller-leaves)
+uses `tasks.withCancellation` to cancel `callback.suspend()` once Rust has
+registered a timer. Whether a deadline or an explicit request cancels
+the wait, Finch drops the pending future on its owning worker while
+its borrowed inputs are still valid.
 The function may never reach the line after `.await`. Put essential cleanup
 in Rust `Drop`. Keep destructors bounded and return ordinary errors through
 `Result`. A Rust panic must never unwind across the binding.
@@ -142,99 +195,14 @@ There are two different promises a blocking call can make.
 
 ## Using the optional Rust SDK
 
-A future that already uses a waker needs no Finch dependency. To use the
-Finch timer, blocking pool or local task groups, add the `finch-runtime`
-crate to the adapter's `Cargo.toml`. This path is relative to
-`stress/rust_callbacks/sdk/callbacks`. Adjust it for your checkout.
-The final Finch executable provides the scheduler.
+<a id="wait-for-several-timers"></a>
+<a id="read-a-file-or-run-an-owned-job"></a>
 
-```toml
-[dependencies]
-finch-runtime = { path = "../../../../crates/finch-runtime" }
-```
-
-### Wait for several timers
-
-Here is a small version of `sdk/callbacks/src/lib.rs`. Each child borrows
-the same text. Its timer can run while the other timers are pending.
-
-```rust
-use finch_runtime::{TaskGroup, sleep, yield_now};
-use std::time::Duration;
-
-pub async fn timers(text: &str, count: usize) -> Result<usize, String> {
-    let mut group = TaskGroup::new();
-    for i in 0..count {
-        group.spawn(async move {
-            sleep(Duration::from_millis(1 + (i % 3) as u64)).await?;
-            yield_now().await;
-            Ok::<_, std::io::Error>(text.len())
-        });
-    }
-    let mut total = 0;
-    for result in group.join().await {
-        total += result.map_err(|e| e.to_string())?;
-    }
-    Ok(total)
-}
-```
-
-`spawn` adds a future. The first poll of `join()` starts the work. Each
-pass polls every unfinished child at most once. The group returns all
-results in submission order, including any errors. Dropping the group
-or its pending join drops unfinished children. All of this happens in a
-single Finch task, so children can share thread-local Rust state.
-
-`sleep` registers a Finch timer. A zero duration finishes immediately.
-Dropping the sleep disarms its timer. `yield_now().await` gives other ready
-work a turn once the poll returns to Finch. It promises no particular
-ordering. In a long calculation, check `finch_runtime::is_cancelled()`
-between chunks and yield periodically. Cancellation can also take effect
-without another poll.
-
-The fixture uses two Finch tasks, each with 72 Rust children. Rust's
-`str::len` counts UTF-8 bytes. The totals are 288 for `"🐦"` and 144 for
-`"hi"`.
-
-### Read a file or run an owned job
-
-`read` copies a borrowed path into an owned path before submitting a
-whole-file read to the pool. The bridge converts its `Vec<u8>` to
-`[UInt8]`. For another synchronous API, move the data into a `blocking`
-closure. Here the pool worker returns its thread ID to the adapter.
-
-```rust
-use finch_runtime::blocking;
-use std::thread;
-
-pub async fn read(path: &str) -> Result<Vec<u8>, String> {
-    finch_runtime::read(path).await.map_err(|e| e.to_string())
-}
-
-pub async fn off_worker() -> Result<bool, String> {
-    let owner = thread::current().id();
-    let other = blocking(|| Ok(thread::current().id()))
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(other != owner && thread::current().id() == owner)
-}
-```
-
-Both the closure and its result must be `Send + 'static`. Copy a borrowed
-`&str` to a `String` before capturing it. The pool has a bounded queue.
-If it is full, submission returns `io::ErrorKind::WouldBlock` immediately.
-Handle that error or limit concurrent submissions.
-
-Run this example from its package directory so the test can read its
-own `finch.toml`.
-
-```sh
-(cd stress/rust_callbacks/sdk && finch run)
-```
-
-Expect `SDK drained: 1`. The program also cancels a job that has already
-started. It checks that the caller can return before the job finishes
-and that the unused output is released exactly once.
+For an adapter you control, [`finch-runtime`](rust-runtime.md)
+lets you [group local futures](rust-runtime.md#wait-for-several-timers),
+[read files](rust-runtime.md#read-a-file) and
+[submit owned jobs](rust-runtime.md#move-a-blocking-operation-off-the-worker)
+directly to Finch. The `reply` example above needs none of these helpers.
 
 ## When the crate needs Tokio
 
@@ -286,6 +254,6 @@ declaration and ownership problems before you run the application.
 For a generic function, a function returning `impl Future`, or an unsafe
 entry point, expose a small safe `pub async fn` with concrete arguments
 and a supported result. If the library accepts a raw callback, keep that
-callback in Rust and [pass owned data back to Finch](json-and-rust-interop.md#when-a-rust-library-calls-back-on-another-thread).
+callback in Rust and [pass owned data back to Finch](rust-closures.md#when-a-rust-library-calls-back-on-another-thread).
 
-Next, see [Testing, Formatting, and Editor Setup](testing-formatting-and-editors.md).
+Next, [use `finch-runtime`](rust-runtime.md) to run timers and owned jobs from Rust.

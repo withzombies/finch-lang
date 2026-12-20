@@ -69,8 +69,9 @@ Start with a small program and follow it through the language, libraries and too
 - **Part II: Language Fundamentals** covers variables, types, control flow, functions, argument labels, closures, [structs, classes and actors](choosing-a-type.md), enums, optionals, pattern matching, and `Result` error handling.
 - **Part III: Structuring Programs** explores UTF-8 strings, copy-on-write collections, traits, generics, existentials, modules, packages, and multi-crate workspaces.
 - **Part IV: Concurrency, State & Cleanup** teaches green threads, `par let`, `withScope`, task isolation, `move` arguments, `scoped` cleanup, actors and scoped services, value-owning `Mutex`es, `sync.withLocks`, and streams.
-- **Part V: I/O, Serialization & Tooling** puts everything together with files, non-blocking TCP networking, strict JSON codecs, Rust crate imports, testing, `finch fmt`, `finch lint` and editor setup.
-- **Part VI: Standard Library** has [guides by topic](stdlib/intro.md) and a [searchable API reference](api/index.md) with signatures, examples and links to source.
-- **Part VII, Project Walkthroughs** follows a [website archiver](projects/website-archiver.md) from its first request through the final manifest. Then see how [Finch Agent](projects/finch-agent.md) lets you keep typing while its workers finish in the background.
+- **Part V: I/O, Serialization & Tooling** puts everything together with files, non-blocking TCP networking, strict JSON codecs, testing, `finch fmt`, `finch lint` and editor setup.
+- **Part VI: Rust Interop** shows how to [import a crate](rust-interop.md), [design a Finch API](rust-libraries.md), [pass values and handles](rust-values.md), [work with callbacks](rust-closures.md), [run Rust futures](rust-futures.md), [use `finch-runtime`](rust-runtime.md) and [call C through Rust](rust-ffi.md).
+- **Part VII: Standard Library** has [guides by topic](stdlib/intro.md) and a [searchable API reference](api/index.md) with signatures, examples and links to source.
+- **Part VIII: Project Walkthroughs** follows a [website archiver](projects/website-archiver.md) from its first request through the final manifest. Then see how [Finch Agent](projects/finch-agent.md) lets you keep typing while its workers finish in the background.
 
 Ready to write your first Finch program? Continue to [Installing & Your First Finch Project](getting-started.md), compare idioms in [Coming from Swift, Go, Ruby, or Python](coming-from.md), or jump straight to the [Standard Library Overview](stdlib/intro.md) if you are looking up an API.

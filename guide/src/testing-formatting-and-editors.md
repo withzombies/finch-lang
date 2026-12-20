@@ -220,6 +220,19 @@ the same optional rules as `finch lint --extended`. Either flag works
 with `--mdbook-preprocessor`. The workspace test for this guide enables
 both flags and runs the executable examples on each supported platform.
 
+The [Rust interop chapters](rust-interop.md) use `finch,ignore` for callers
+that need a manifest, a Cargo crate and generated bindings. A separate
+test builds those projects from the listings, runs the examples and checks
+the expected diagnostics. It type-checks the interactive console example
+without opening a terminal. To try it from the Finch checkout, put your
+current `finch` on `PATH`. The first command caches the agent’s Rust
+dependencies so the guide test can run offline.
+
+```sh
+finch test --release --manifest-path examples/finch_agent/finch.toml
+python3 -I scripts/test-rust-guide.py
+```
+
 ## Checking execution with `finch interpret`
 
 An optimization can produce code that passes type checking and still
@@ -682,4 +695,6 @@ You can also connect Neovim's built-in LSP client (`vim.lsp.start`) or `vim-lsp`
 
 ---
 
-Congratulations — you have finished the tutorial chapters of **The Finch Programming Language**! From here, explore the runnable examples in `examples/` and continue to Part VI: [Standard Library Overview](stdlib/intro.md) for the complete day-to-day API reference across the prelude, core types, `time`, `math`, `strings`, `collections`, `tasks`, `sync`, `streams`, `io`, `json`, and `codec`.
+Next, [use a Rust crate from Finch](rust-interop.md). To look up a
+built-in type or library, go to the [standard library guides](stdlib/intro.md)
+or the [API reference](api/index.md).

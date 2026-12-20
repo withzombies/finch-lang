@@ -384,7 +384,7 @@ skips this one block. The [binding generator](../crates/finch-bindgen/src/invent
 maps Rust `u64` to Finch `UInt`. Passing `UInt64(13)` in this example
 produces `E0371`. The distinction matters even on a 64-bit machine.
 
-The author may [select exports or request a compatible whole crate](../guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml).
+The author may [select exports or request a compatible whole crate](../guide/src/rust-interop.md).
 This example transfers two integers. A wrapper for a buffer or native
 resource also has to specify ownership, validity, thread safety,
 blocking and failure handling. Keep Rust layout and unwinding behind

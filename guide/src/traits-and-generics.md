@@ -373,7 +373,7 @@ pub struct Point: Equatable, Hashable, Debug {
 }
 ```
 
-Supported synthesized traits include `Equatable`, `Hashable`, `Debug`, `Encode`, and `Decode` (see [JSON Codecs and Importing Rust Crates](json-and-rust-interop.md) for codec synthesis).
+Supported synthesized traits include `Equatable`, `Hashable`, `Debug`, `Encode`, and `Decode` (see [JSON codecs](json-and-rust-interop.md) for codec synthesis).
 
 Key synthesis rules:
 
