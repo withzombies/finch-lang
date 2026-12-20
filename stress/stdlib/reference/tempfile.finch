@@ -1,0 +1,45 @@
+@Test import fs
+@Test import tempfile
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/os/tempfile_test.go#L27
+@Test
+func filesWithTheSamePatternHaveDistinctLifetimes() {
+    let result: Result<String, fs.FsError> = tempfile.withTempFile(prefix: "fin-", suffix: ".log") { outer in
+        outer.writeString("outside")?
+        let other = tempfile.withTempFile(prefix: "fin-", suffix: ".log") { inner in
+            inner.writeString("inside")?
+            return .ok(inner.path())
+        }?
+        #expect(outer.path() != other && other.hasSuffix(".log"))
+        #expect(!fs.exists(other) && outer.readString() == .ok("outside"))
+        return .ok(outer.path())
+    }
+    #expect(result.map { name in fs.exists(name) } == .ok(false))
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_tempfile.py#L1111
+@Test
+func cleaningInsideTheBodyIsIdempotent() {
+    let result: Result<Bool, fs.FsError> = tempfile.withTempFile { file in
+        let name = file.path()
+        file.cleanup()?
+        file.cleanup()?
+        return .ok(!file.isArmed() && !fs.exists(name))
+    }
+    #expect(result == .ok(true))
+}
+
+// https://github.com/Stebalien/tempfile/blob/57a1a347d710c6a36f6abc1f355bdcc86b561e2e/tests/namedtempfile.rs#L54
+@Test
+func persistenceOutlivesTheInnerScopeOnly() {
+    let result: Result<String, fs.FsError> = tempfile.withTempDir { dir in
+        let target = dir.childPath("kept.bin")
+        let name = tempfile.withTempFile(inDir: dir.path()) { file in
+            file.writeBytes([255, 0, 7])?
+            return file.persist(to: target)
+        }?
+        #expect(name == target && fs.readBytes(name) == .ok([255, 0, 7]))
+        return .ok(name)
+    }
+    #expect(result.map { name in fs.exists(name) } == .ok(false))
+}

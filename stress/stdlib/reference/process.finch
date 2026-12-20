@@ -1,0 +1,29 @@
+@Test import process
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/os/exec/exec_test.go#L327
+@Test
+func binaryStdinSurvivesZeroBytesAndAFullPipe() {
+    var data: [UInt8] = [0, 255, 13, 10, 128, 0, 17]
+    for _ in 0..<14 { data = data.appending(contentsOf: data) }
+    let cat = process.Command.new("/bin/cat").stdinBytes(data)
+    let result = process.runCommand(cat)
+    #expect(result.map { out in out.success() && out.stdout == data && out.stderr.isEmpty } == .ok(true))
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_subprocess.py#L213
+@Test
+func captureStderrWithoutLosingTheExitStatus() {
+    let result = process.run("/bin/sh", args: ["-c", "printf first; printf second >&2; exit 7"])
+    #expect(result.map { out in out.success() } == .ok(false))
+    #expect(result.andThen { out in out.stdoutText() } == .ok("first"))
+    #expect(result.andThen { out in out.stderrText() } == .ok("second"))
+}
+
+// https://github.com/rust-lang/rust/blob/520023de9bc5a90231e54237a7d453f9ed5f9a13/library/std/src/process/tests.rs#L479
+@Test
+func nulCannotSilentlyTruncateAnArgument() {
+    let rejected = process.runText("/bin/echo", args: ["left\0right"])
+    #expect(rejected.isErr)
+    let echoed = process.runText("/bin/echo", args: ["left", "", "right"])
+    #expect(echoed == .ok("left  right\n"))
+}

@@ -1,0 +1,37 @@
+@Test import fs
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/os/os_test.go#L1045
+@Test
+func renameOverAnExistingFileMovesTheEntireValue() {
+    let disk = fs.MemFs.empty()
+    #expect(disk.writeString("/old", "🪶").isOk)
+    #expect(disk.writeString("/new", "much longer").isOk)
+    #expect(disk.rename(from: "/old", to: "/new").isOk)
+    #expect(!disk.exists("/old") && disk.readString("/new") == .ok("🪶"))
+    #expect(disk.rename(from: "/old", to: "/new").isErr)
+    #expect(disk.readString("/new") == .ok("🪶"))
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_shutil.py#L838
+@Test
+func treeCopiesPreserveEmptyDirectoriesAndIndependentBytes() {
+    let disk = fs.MemFs.empty()
+    #expect(disk.createDirAll("/from/empty").isOk)
+    #expect(disk.writeBytes("/from/raw", [0, 128, 255]).isOk)
+    #expect(disk.copyTree(from: "/from", to: "/to").isOk)
+    #expect(disk.writeString("/from/raw", "changed").isOk)
+    #expect(disk.isDir("/to/empty"))
+    #expect(disk.readBytes("/to/raw") == .ok([0, 128, 255]))
+}
+
+// https://github.com/dotnet/runtime/blob/4a7150fa426e7839b4441e1890ad4bd9ec826718/src/libraries/System.Runtime/tests/System.IO.FileSystem.Tests/Directory/CreateDirectory.cs#L72
+@Test
+func regularFileCannotBecomeADirectoryByAccident() {
+    let disk = fs.MemFs.empty()
+    #expect(disk.createDirAll("/cache").isOk)
+    #expect(disk.writeString("/cache/key", "saved").isOk)
+    #expect(disk.createDirAll("/cache/key").isErr)
+    #expect(disk.createDirAll("/cache/key/nested").isErr)
+    #expect(disk.readString("/cache/key") == .ok("saved"))
+    #expect(disk.createDirAll("/cache").isOk)
+}

@@ -1,0 +1,36 @@
+@Test import cli
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/flag/flag_test.go#L164
+@Test
+func endOfOptionsProtectsLiteralFlags() {
+    let cmd = cli.Command.new("find")
+        .flag(cli.Flag.bool("all", short: "a"))
+        .allowRest()
+    let result = cmd.parseArgs(["-a", "--", "-a", "--help", "--", ""])
+    #expect(result.map { m in m.bool("all") && !m.helpRequested }.unwrapOr(false))
+    #expect(result.map { m in m.rest }.unwrapOr([]) == ["-a", "--help", "--", ""])
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_argparse.py#L2543
+@Test
+func consumeNegativeIntegerBeforeLookingForMoreFlags() {
+    let cmd = cli.Command.new("shift")
+        .option(cli.Opt.int("offset", short: "o"))
+        .flag(cli.Flag.bool("dry"))
+    for args in [["-o", "-17", "--dry"], ["--offset=-17", "--dry"]] {
+        let result = cmd.parseArgs(args)
+        #expect(result.map { m in m.int("offset") == -17 && m.bool("dry") }.unwrapOr(false))
+    }
+    #expect(cmd.parseArgs(["--offset", "-"]).isErr)
+}
+
+// https://github.com/clap-rs/clap/blob/275db34ea9ac56b0f07bba784ab77a535bb492cc/tests/builder/empty_values.rs#L16
+@Test
+func explicitEmptyValueIsDifferentFromAnOmittedOption() {
+    let cmd = cli.Command.new("tag").option(cli.Opt.string("name", default: "auto"))
+    let omitted = cmd.parseArgs([])
+    let empty = cmd.parseArgs(["--name="])
+    #expect(omitted.map { m in m.string("name") == "auto" && m.optString("name").isNone }.unwrapOr(false))
+    #expect(empty.map { m in m.optString("name") == .some("") }.unwrapOr(false))
+    #expect(cmd.parseArgs(["--name"]).isErr)
+}

@@ -1,0 +1,41 @@
+@Test import watch
+@Test import fs
+@Test import tempfile
+
+// https://github.com/fsnotify/fsnotify/blob/20b1e15ef3c70caeb37ea2bd184f48ef8382669e/fsnotify_test.go#L177
+@Test
+func closedSubscriptionsRejectFurtherPolls() {
+    let done: Result<Bool, fs.FsError> = tempfile.withTempDir { dir in
+        return watch.withSubscription([dir.path()]) { live in
+            let second = live
+            live.close()
+            second.close()
+            return .ok(second.isClosed() && live.poll(timeoutMs: 0).isErr)
+        }
+    }
+    #expect(done == .ok(true))
+}
+
+// https://github.com/notify-rs/notify/blob/cfefc6f5b6a671d305dbd3abb5be59e9fab644c7/notify/tests/serialise-events.rs#L285
+@Test
+func renameAndMetadataEventsKeepDistinctKindsAndFlags() {
+    let moved = watch.WatchEvent(kind: .renamed, path: "index", rawFlags: 24)
+    let metadata = watch.WatchEvent(kind: .attributes, path: "index", rawFlags: 16)
+    let watcher = watch.MockWatcher.empty()
+    watcher.push([moved, metadata])
+    let batch = watcher.poll(timeoutMs: 0)
+    #expect(batch == .ok([moved, metadata]))
+    #expect(batch.map { items in items.map { item in item.rawFlags } } == .ok([24, 16]))
+}
+
+// https://github.com/gorakhargosh/watchdog/blob/e927af476ba1784a66d2f2b099cd0a13bfa924b0/tests/test_observers_api.py#L239
+@Test
+func boundedPollsLeaveLaterBatchesQueued() {
+    let update = watch.WatchEvent(kind: .modified, path: "assets/one", rawFlags: 1)
+    let watcher = watch.MockWatcher.fromBatches([[update], [], [update], [update]])
+    let first = watch.eventStream(watcher, pollIntervalMs: 0, maxPolls: 3).toArray()
+    // A bounded poll keeps the empty interval in the sequence.
+    #expect(first == [[update], [], [update]])
+    #expect(watcher.polls() == 3 && watcher.remainingBatches() == 1)
+    #expect(watcher.poll(timeoutMs: 0) == .ok([update]))
+}

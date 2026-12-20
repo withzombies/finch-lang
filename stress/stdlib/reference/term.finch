@@ -1,0 +1,35 @@
+@Test import term
+
+// https://github.com/ratatui/ratatui/blob/87dd4e3b853bd2edc622112243c00deae1f47590/ratatui-core/src/text/line.rs#L1066
+@Test
+func styledAndPlainSpansHaveTheSameScreenWidth() {
+    let line = term.Line.from([
+        term.Span.text("A"),
+        term.Span.text("鳥", style: term.Style.new().fg(.red)),
+        term.Span.text("o\u{308}")
+    ])
+    #expect(line.columns() == 4)
+    #expect(line.paddedRight(to: 6).columns() == 6)
+    #expect(line.render(mode: .never) == "A鳥o\u{308}")
+    #expect(term.stripAnsi(line.render(mode: .always)) == line.plain())
+}
+
+// https://github.com/Textualize/rich/blob/7d1483398facc2a90e7dd247cf5a355980fb2d97/tests/test_text.py#L315
+@Test
+func truncationNeverSplitsAWideCharacter() {
+    let line = term.Line.from([term.Span.text("鳥abcd")])
+    #expect(line.truncated(to: 1).plain() == "…")
+    #expect(line.truncated(to: 2).columns() <= 2)
+    #expect(line.truncated(to: 3).plain() == "鳥…")
+    #expect(line.truncated(to: 6).plain() == line.plain())
+}
+
+// https://github.com/nodejs/node/blob/c0a259d3623e5b199236278f0483cb008d29b8e2/test/parallel/test-util-stripvtcontrolcharacters.js#L48
+@Test
+func stripAdjacentColorSequencesAroundUnicodeText() {
+    let prefix = "\u{1B}[1m\u{1B}[38;5;75m"
+    let reset = "\u{1B}[0m"
+    let text = "鳥" + prefix + "flight" + reset + reset + "🪶"
+    #expect(term.stripAnsi(text) == "鳥flight🪶")
+    #expect(term.stripAnsi(term.stripAnsi(text)) == "鳥flight🪶")
+}

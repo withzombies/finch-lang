@@ -1,0 +1,36 @@
+@Test import path
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/path/filepath/path_test.go#L149
+@Test
+func cleaningIsIdempotentAndCannotWalkAboveRoot() {
+    for raw in ["///./../", "/a/..//./b", "a/../../../b", ".././../x/", "a/.../.."] {
+        let once = path.normalize(raw)
+        #expect(path.normalize(once) == once)
+    }
+    #expect(path.normalize("/x/../../..//./y") == "/y")
+    #expect(path.normalize("x/../../..//./y") == "../../y")
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_posixpath.py#L1104
+@Test
+func relativeUsesWholeComponents() {
+    let base = "/tmp/art"
+    let target = "/tmp/artist/bird.png"
+    #expect(path.relative(from: base, to: target) == .some("../artist/bird.png"))
+    #expect(path.relative(from: target, to: base) == .some("../../art"))
+    #expect(path.relative(from: "/a/./b", to: "/a/b/") == .some("."))
+    #expect(path.relative(from: "local", to: base).isNone)
+}
+
+// Finch includes the dot in the extension.
+// https://github.com/rust-lang/rust/blob/520023de9bc5a90231e54237a7d453f9ed5f9a13/library/std/tests/path.rs#L1581
+@Test
+func onlyTheFinalFileComponentHasAnExtension() {
+    for name in [".ignore", ".ignore.local", "x.", "data.tar.gz", "🪺.txt"] {
+        let parts = path.parse("cache.v2/" + name)
+        #expect(parts.name == name && parts.stem + parts.ext == name)
+    }
+    #expect(path.parse("cache.v2/.ignore").ext.isEmpty)
+    #expect(path.parse("cache.v2/.ignore.local").stem == ".ignore")
+    #expect(path.parse("data.tar.gz").stem == "data.tar")
+}

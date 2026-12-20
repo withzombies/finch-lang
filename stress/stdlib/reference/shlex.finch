@@ -1,0 +1,31 @@
+@Test import shlex
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_shlex.py#L367
+@Test
+func joinPreservesEmptyAndAdjacentQuotedWords() {
+    let inputs = ["run", "", " ", "''", "\"", "a'b", "\\", "🪶", ""]
+    let command = shlex.join(inputs)
+    #expect(command.andThen { text in shlex.split(text) } == .ok(inputs))
+    #expect(shlex.split("run a''b\"c\" ''") == .ok(["run", "abc", ""]))
+}
+
+// https://github.com/ruby/ruby/blob/e2275c14938c52641af62c1b9288317a5c83ce83/test/test_shellwords.rb#L36
+@Test
+func reportTheBytePositionOfAnUnclosedQuote() {
+    for quote in ["'", "\""] {
+        let broken = shlex.split("🐦 " + quote + "tail")
+        #expect(broken == .err(shlex.SplitError(offset: 5, reason: .unclosedQuote)))
+        #expect(shlex.split("🐦 " + quote + "tail" + quote) == .ok(["🐦", "tail"]))
+    }
+}
+
+// Treat shell punctuation as data after quoting.
+// https://github.com/mvdan/sh/blob/e694b005aa648c769408896b4aef55b42ba6c584/syntax/quote_test.go#L60
+@Test
+func quotedSpecialWordsStayOneArgument() {
+    for word in ["*?", "a && b", "a;b", "x||z", "x$(bird)", "a | b", "~/.local", "x=y"] {
+        let quoted = shlex.quote(word)
+        let result = quoted.andThen { arg in shlex.split("open " + arg) }
+        #expect(result == .ok(["open", word]))
+    }
+}
