@@ -1,4 +1,4 @@
-// The model supplies a name and JSON arguments, never a command. Validate
+// Only these four operations accept project paths. Validate
 // those arguments against a small, closed set of operations. The response
 // body decoder tolerates new API fields. Tool arguments deliberately do not.
 

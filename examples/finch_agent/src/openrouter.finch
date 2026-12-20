@@ -15,8 +15,8 @@ struct OpenRouter<T: HttpTransport> {
 
 impl<T: HttpTransport> OpenRouter<T> {
     /// Each call sends a complete transcript. Keep credentials out of it.
-    func complete(_ messages: [Message]) -> Result<Message, String> {
-        let turn = Completion(model: self.model, messages: messages, tools: toolDefinitions())
+    func complete(_ messages: [Message], delegated: Bool) -> Result<Message, String> {
+        let turn = Completion(model: self.model, messages: messages, tools: toolDefinitions(delegated: delegated))
         let body = json.encode(turn).mapError { _ in "Could not encode the conversation." }?
         if body.utf8.count > 196608 {
             return .err("Conversation reached 192 KiB. Use /clear and start a shorter conversation.")

@@ -5,6 +5,7 @@ import console
 import fs
 import http
 import process
+import strings
 
 func main() -> Result<Void, String> {
     let args = process.args()
@@ -22,28 +23,80 @@ func main() -> Result<Void, String> {
     let directory = if args.count == 2 { args[1] } else { process.currentDir() }
     let root = fs.openRoot(directory).mapError { _ in "Cannot open the requested project directory." }?
     let view = console.open(model: model, project: directory)?
-    chat(view, root, model, key)
+    let session = Session(
+        client: OpenRouter(transport: NativeHttpTransport(), model: model, key: key),
+        view: view,
+        directory: directory,
+        main: Conversation(project: Project(root: root)),
+        inbox: Inbox(notifier: .some(view.notifier()))
+    )
+    chat(view, session)
     view.close()
     return .ok(())
 }
 
-func chat(_ view: console.Terminal, _ root: Root, _ model: String, _ key: String) {
-    let client = OpenRouter(transport: NativeHttpTransport(), model: model, key: key)
-    let conversation = Conversation(project: Project(root: root))
-    view.show("Finch", "What would you like to work on? I’ll ask before sharing files or applying changes.")
-    while let input = view.nextInput() {
-        match input {
-            case .refresh => { continue }
-            case .clear => {
-                conversation.clear()
-                view.show("Finch", "New conversation. Changes already on disk are preserved.")
-            }
-            case let .ask(prompt) => {
-                view.show("You", prompt)
-                if let error = conversation.answer(prompt, using: client, on: view).err() {
-                    view.show("Stopped", error)
+func chat(_ view: console.Terminal, _ session: Session<NativeHttpTransport, console.Terminal>) {
+    view.show("Finch", "Ask a question, start /agent TASK, or use /help. I’ll ask before sharing data, running commands or editing files.")
+    // All workers belong to this session. A job can wake a partially typed
+    // prompt without a polling timer or an extra input thread per agent.
+    withScope { scope in
+        while let input = view.nextInput() {
+            match input {
+                case .refresh => session.drain(in: scope)
+                case .clear => {
+                    session.clear()
+                    view.show("Finch", "Cleared. Changes already on disk are preserved.")
                 }
+                case let .ask(prompt) => session.input(prompt, in: scope)
             }
+        }
+        session.clear()
+    }
+}
+
+impl<T: HttpTransport, V: console.Console> Session<T, V> {
+    func input(_ prompt: String, in scope: Scope) {
+        if !prompt.hasPrefix("/") {
+            self.ask(prompt, in: scope)
+            return
+        }
+        let split = strings.splitOnce(prompt, separator: " ") ?? (prompt, "")
+        let text = split.1.trimmed()
+        match self.local(split.0, text, in: scope) {
+            case let .ok(reply) => self.view.show("Jobs", reply)
+            case let .err(reason) => self.view.show("Stopped", reason)
+        }
+        self.resumeWaiters(in: scope)
+    }
+
+    // Slash commands stay local. Only an explicit /agent asks the provider
+    // a new question. /bg splits literal arguments and never invokes a shell.
+    func local(_ name: String, _ text: String, in scope: Scope) -> Result<String, String> {
+        match name {
+            case "/jobs" => { return .ok(self.list()) }
+            case "/unqueue" => {
+                guard self.queued.isSome else { return .err("No prompt is queued.") }
+                self.queued = nil
+                return .ok("Discarded the queued prompt. The current job is still running.")
+            }
+            case "/agent" => { return self.delegate(text, review: false, in: scope) }
+            case "/bg" => {
+                let id = self.reserveId()?
+                let command = approveProgram(text, in: self.directory, on: self.view)?
+                self.launch(command, id: id, in: scope)
+                return .ok("Started command #\(id).")
+            }
+            case "/result" => {
+                guard let id = strings.parseInt(text).ok(), let job = self.jobs[id] else {
+                    return .err("Choose a job ID from /jobs.")
+                }
+                return self.result(job, share: false)
+            }
+            case "/cancel" => {
+                guard let id = strings.parseInt(text).ok() else { return .err("Choose a job ID from /jobs.") }
+                return self.cancel(id)
+            }
+            case _ => { return .err("Unknown local command. See /help.") }
         }
     }
 }

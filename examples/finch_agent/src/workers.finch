@@ -1,0 +1,60 @@
+// Each HTTP call and process runs on its own scoped green thread.
+// A worker can post a result, but it never owns the terminal, a project
+// handle or the mutable conversation. All three stay on the input task.
+
+import tasks
+
+enum Update {
+    case reply(Int, Cancellation, Result<Message, String>)
+    case output(Int, Cancellation, Result<String, String>)
+}
+
+actor Inbox {
+    let notifier: console.Notifier?
+    var updates: [Update] = []
+}
+
+impl Inbox {
+    func post(_ event: Update) {
+        self.updates = self.updates.appending(event)
+        // Work posted before the next prompt stays visible. The Rust
+        // notifier latches a wakeup even when no key read is pending yet.
+        if let wake = self.notifier { wake.notify() }
+    }
+
+    func drain() -> [Update] {
+        let batch = self.updates
+        self.updates = []
+        return batch
+    }
+}
+
+struct Ticket {
+    let id: Int
+    let stop: Cancellation
+    let inbox: Inbox
+}
+
+impl Ticket {
+    func ask<T: HttpTransport>(_ client: OpenRouter<T>, messages: [Message]) {
+        let outcome = tasks.withCancellation(self.stop) {
+            client.complete(messages, delegated: self.id != 0)
+        }
+        match outcome {
+            case let .ok(reply) => self.inbox.post(.reply(self.id, self.stop, .ok(reply)))
+            case let .err(.operation(error)) => self.inbox.post(.reply(self.id, self.stop, .err(error)))
+            case .err(.cancelled) => {}
+        }
+    }
+
+    func run(_ command: process.Command) {
+        let outcome = tasks.withCancellation(self.stop) {
+            runShell(command)
+        }
+        match outcome {
+            case let .ok(text) => self.inbox.post(.output(self.id, self.stop, .ok(text)))
+            case let .err(.operation(error)) => self.inbox.post(.output(self.id, self.stop, .err(error)))
+            case .err(.cancelled) => {}
+        }
+    }
+}

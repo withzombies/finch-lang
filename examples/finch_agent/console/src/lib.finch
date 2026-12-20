@@ -58,7 +58,18 @@ impl Terminal {
             let text = line.trimmed()
             if text == "/quit" { return nil }
             if text == "/help" {
-                self.screen.append("Commands", text: "/clear   Forget conversation and snapshots\n/quit    Close the terminal\nPgUp / PgDn scroll, Esc clears input. Only Y approves a tool.")
+                let commands = [
+                    "/agent TASK   Start an independent agent",
+                    "/bg PROGRAM ARGS   Review and run a local command",
+                    "/jobs   List work   /result ID   Show output",
+                    "/cancel ID   Stop work (0 also discards the queued prompt)",
+                    "/unqueue   Discard only the queued prompt",
+                    "/clear   Cancel all and forget history",
+                    "/quit   Close the terminal",
+                    "While Finch is busy, typing a new prompt replaces the queued one.",
+                    "PgUp / PgDn scroll, Esc clears input. Only Y approves a tool."
+                ]
+                self.screen.append("Commands", text: commands.join("\n"))
                 continue
             }
             if text == "/clear" {

@@ -1,64 +1,47 @@
-// Each model turn either ends with text or asks us for tools. In the latter
-// case, send one result for every call ID before asking the model again.
+// Only the terminal task edits this history. Workers receive a snapshot.
+// A failed request leaves the previous complete turn available for retry.
 
 class Conversation {
     let project: Project
     var messages: [Message] = []
+    var pending: [Message] = []
+    var calls: [ToolCall] = []
+    var requests: Int = 0
 }
 
 impl Conversation {
-    func answer<T: HttpTransport, V: console.Console>(
-        _ question: String, using client: OpenRouter<T>, on view: V
-    ) -> Result<Void, String> {
-        // Build the next turn locally. If the request fails, the user can
-        // retry without sending two copies of the same question.
-        var pending = self.messages
-        if pending.isEmpty {
-            pending = [Message(role: "system", content: .some(instructions))]
+    func start(_ question: String, delegated: Bool) {
+        self.pending = self.messages
+        if self.pending.isEmpty {
+            let role = if delegated { childInstructions } else { coordination }
+            self.pending = [Message(role: "system", content: .some(instructions + role))]
         }
-        pending = pending.appending(Message(role: "user", content: .some(question)))
+        self.pending = self.pending.appending(Message(role: "user", content: .some(question)))
+        self.calls = []
+        self.requests = 0
+    }
 
-        let limit = 6
-        for step in 1...limit {
-            guard view.active() else { return .err("Session closed.") }
-            view.status("Asking OpenRouter  ·  \(step) / \(limit)")
-            let reply = client.complete(pending)?
-            pending = pending.appending(reply)
-            if let content = reply.content, !content.isEmpty {
-                view.show("Finch", content)
-            }
-            let calls = reply.tool_calls ?? []
-            if calls.isEmpty {
-                self.messages = pending
-                return .ok(())
-            }
-            for call in calls {
-                guard view.active() else { return .err("Session closed.") }
-                let name = call.function.name
-                view.status("Reviewing \(name)")
-                let outcome = self.project.invoke(call.function, on: view)
-                let result = match outcome {
-                    case let .ok(value) => value
-                    case let .err(reason) => "Tool error: \(reason)"
-                }
-                if outcome.isOk && (name == "list_files" || name == "read_file") {
-                    view.show("Tool", "\(name)  ·  \(result.utf8.count) bytes shared")
-                } else {
-                    view.show("Tool", result)
-                }
-                pending = pending.appending(Message(
-                    role: "tool", content: .some(result), tool_call_id: .some(call.id)
-                ))
-            }
-            // Tool actions may have changed the project. Preserve that fact
-            // even if the next request fails, without leaving unmatched IDs.
-            self.messages = pending
-        }
-        return .err("Stopped after six requests. Review the tool results before continuing.")
+    func receive(_ message: Message) {
+        self.pending = self.pending.appending(message)
+        self.calls = message.tool_calls ?? []
+        if self.calls.isEmpty { self.messages = self.pending }
+    }
+
+    // Providers pair results by ID. Keep that order even when a later job
+    // finishes first. Commit tool effects before the next network request.
+    func respond(_ value: String) {
+        let id = self.calls[0].id
+        self.pending = self.pending.appending(Message(
+            role: "tool", content: .some(value), tool_call_id: .some(id)
+        ))
+        self.calls = self.calls.dropFirst(1)
+        if self.calls.isEmpty { self.messages = self.pending }
     }
 
     func clear() {
         self.messages = []
+        self.pending = []
+        self.calls = []
         self.project.snapshots = [:]
     }
 }

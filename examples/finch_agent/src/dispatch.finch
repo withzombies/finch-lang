@@ -1,0 +1,180 @@
+// The model can start independent jobs in one reply. We only suspend that
+// conversation when it asks to join a job, never the keyboard or its peers.
+
+// The approval pane replaces the transcript. Show who asked on that pane
+// too, including when a background agent interrupts a partially typed prompt.
+struct JobView<V: console.Console> {
+    let screen: V
+    let title: String
+}
+
+impl<V: console.Console> console.Console for JobView<V> {
+    func active() -> Bool { self.screen.active() }
+    func show(_ speaker: String, _ content: String) { self.screen.show(speaker, content) }
+    func status(_ text: String) { self.screen.status(text) }
+    func allow(_ question: String, path: String, preview: String) -> Bool {
+        self.screen.allow("\(self.title)  ·  \(question)", path: path, preview: preview)
+    }
+}
+
+impl<T: HttpTransport, V: console.Console> Session<T, V> {
+    func advance(_ job: Job, _ chat: Conversation, in scope: Scope) {
+        while !chat.calls.isEmpty && self.view.active() {
+            let request = chat.calls[0].function
+            let outcome = self.dispatch(request, for: job, in: scope)
+            if job.waiting.isSome { return }
+            self.record(job, chat, outcome)
+        }
+        if self.view.active() { self.schedule(job, chat, in: scope) }
+    }
+
+    func record(_ job: Job, _ chat: Conversation, _ outcome: Result<String, String>) {
+        let tool = chat.calls[0].function.name
+        let result = match outcome {
+            case let .ok(text) => text
+            case let .err(reason) => "Tool error: \(reason)"
+        }
+        if outcome.isOk && (tool == "list_files" || tool == "read_file" || tool == "shell" || tool == "job_result") {
+            self.view.show(job.title, "\(tool)  ·  \(result.utf8.count) bytes")
+        } else {
+            self.view.show("Tool", result)
+        }
+        chat.respond(result)
+    }
+
+    func dispatch(_ request: Invocation, for job: Job, in scope: Scope) -> Result<String, String> {
+        guard let chat = job.chat else { return .err("No active agent.") }
+        let primary = job.ticket.id == 0
+        let review = JobView(screen: self.view, title: job.title)
+        self.view.status("\(job.title)  ·  \(request.name)")
+        if request.name == "shell" {
+            let input: ShellInput = arguments(request)?
+            if !primary && input.background { return .err("A subagent must wait for its own command.") }
+            let id = self.reserveId()?
+            let cmd = approveShell(input.command, in: self.directory, on: review)?
+            self.launch(cmd, id: id, in: scope, owner: .some(job.ticket.id), foreground: !input.background)
+            if !input.background { job.waiting = .some(id) }
+            return .ok("Started command #\(id).")
+        }
+        if !primary { return chat.project.invoke(request, on: review) }
+
+        match request.name {
+            case "spawn_agent" => {
+                let input: AgentInput = arguments(request)?
+                return self.delegate(input.task, review: true, in: scope)
+            }
+            case "job_result" => {
+                let query: JobQuery = arguments(request)?
+                let target = self.backgroundJob(query.job_id)?
+                if query.wait && target.result.isNone { job.waiting = .some(query.job_id) }
+                return self.result(target, share: true)
+            }
+            case "cancel_job" => {
+                let input: CancelInput = arguments(request)?
+                let target = self.backgroundJob(input.job_id)?
+                return self.cancel(target.ticket.id)
+            }
+            case _ => { return chat.project.invoke(request, on: review) }
+        }
+    }
+
+    // Only the main conversation has the job tools. A guessed ID must not
+    // let it inspect a local job or a subagent's private shell output.
+    func backgroundJob(_ id: Int) -> Result<Job, String> {
+        guard id > 0, let job = self.jobs[id], job.owner == .some(0) && !job.foreground else {
+            return .err("Unknown background job.")
+        }
+        return .ok(job)
+    }
+
+    func reserveId() -> Result<Int, String> {
+        var running = 0
+        for id in self.jobs.keys() {
+            if id != 0, let job = self.jobs[id], job.result.isNone { running += 1 }
+        }
+        guard running < 8 else { return .err("Eight jobs are active. Wait for one to finish or cancel it.") }
+        let id = self.next
+        self.next += 1
+        return .ok(id)
+    }
+
+    // Do this only when a new job actually starts. Declining a request
+    // must keep the operator's history and every outstanding wait intact.
+    func trimHistory() {
+        var waiting: [Int] = []
+        var done: [Int] = []
+        for id in self.jobs.keys() {
+            guard let job = self.jobs[id] else { continue }
+            if let dependency = job.waiting { waiting = waiting.appending(dependency) }
+            if job.result.isSome { done = done.appending(id) }
+        }
+        // Several jobs may have finished since the previous registration.
+        var retained = done.count
+        for id in done.sorted() {
+            if retained < 16 { break }
+            if waiting.contains(id) { continue }
+            self.jobs = self.jobs.removing(id)
+            retained -= 1
+        }
+    }
+
+    func delegate(_ task: String, review: Bool, in scope: Scope) -> Result<String, String> {
+        guard !task.trimmed().isEmpty && task.utf8.count <= 16384 else {
+            return .err("Supply a task of up to 16 KiB.")
+        }
+        let id = self.reserveId()?
+        if review && !self.view.allow("Start subagent #\(id)?", path: "Separate OpenRouter conversation", preview: task) {
+            return .err(declined)
+        }
+        let child = Conversation(project: Project(root: self.main.project.root))
+        child.start(task, delegated: true)
+        // A reviewed delegation belongs to the main model. A local /agent
+        // prompt gets a separate conversation and its report stays local.
+        let owner: Int? = if review { .some(0) } else { nil }
+        let job = self.register(id, title: "Agent #\(id)", chat: .some(child), owner: owner)
+        self.schedule(job, child, in: scope)
+        if !review { return .ok("Started agent #\(id). Use /result \(id) to see its report.") }
+        return .ok("Started agent #\(id). Use job_result with job_id \(id) to collect its report.")
+    }
+
+    func launch(
+        _ command: process.Command, id: Int, in scope: Scope,
+        owner: Int? = nil, foreground: Bool = false
+    ) {
+        let job = self.register(id, title: "Command #\(id)", chat: nil, owner: owner, foreground: foreground)
+        let ticket = job.ticket
+        self.view.show(job.title, "Running in the project directory.")
+        scope.spawn { ticket.run(command) }
+    }
+
+    // Reviewing a command and sharing stdout/stderr are distinct choices.
+    // A refusal is final. A repeated query must never reopen the dialog.
+    func result(_ job: Job, share: Bool) -> Result<String, String> {
+        guard let outcome = job.result else { return .ok("\(job.title) is \(job.phase()).") }
+        guard job.command && share, let text = outcome.ok() else { return outcome }
+        if job.shared.isNone {
+            let source = if let owner = job.owner, owner != 0 { "Agent #\(owner)" } else { "Finch" }
+            job.shared = .some(self.view.allow(
+                "\(source)  ·  Send output to OpenRouter?", path: job.title, preview: text
+            ))
+        }
+        guard job.shared == .some(true) else { return .err(declined) }
+        return outcome
+    }
+
+    func resumeWaiters(in scope: Scope) {
+        // Every dependency starts after its owner. A child at the request
+        // limit can finish here with no new wakeup, so resume it before #0.
+        for id in self.jobs.keys().sorted(by: { a, b in a > b }) {
+            guard self.view.active(), let job = self.jobs[id], let chat = job.chat else { continue }
+            guard let awaited = job.waiting, let target = self.jobs[awaited], target.result.isSome else { continue }
+            job.waiting = nil
+            self.record(job, chat, self.result(target, share: true))
+            self.advance(job, chat, in: scope)
+        }
+        if self.view.active() && !self.jobs.containsKey(0), let prompt = self.queued {
+            self.queued = nil
+            self.ask(prompt, in: scope)
+        }
+    }
+}

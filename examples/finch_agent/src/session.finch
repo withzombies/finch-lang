@@ -1,0 +1,179 @@
+// The terminal owns this state. Job zero is the ongoing conversation.
+// Positive IDs describe independent agents and processes. IDs never get
+// reused, even across /clear. Each new agent has its own read snapshots.
+
+class Job {
+    let ticket: Ticket
+    let title: String
+    let command: Bool
+    var chat: Conversation?
+    // Only the launching conversation may collect or cancel its own work.
+    // Local /bg and /agent jobs have no model owner.
+    let owner: Int? = nil
+    let foreground: Bool = false
+    var waiting: Int? = nil
+    var result: Result<String, String>? = nil
+    var shared: Bool? = nil
+}
+
+impl Job {
+    func phase() -> String {
+        if self.ticket.stop.isCancelled() { return "cancelled" }
+        if let result = self.result { return if result.isOk { "done" } else { "failed" } }
+        if let id = self.waiting { return "waiting for #\(id)" }
+        return "running"
+    }
+}
+
+class Session<T: HttpTransport, V: console.Console> {
+    let client: OpenRouter<T>
+    let view: V
+    let directory: String
+    let main: Conversation
+    let inbox: Inbox
+    var jobs: [Int: Job] = [:]
+    var next: Int = 1
+    var lastReply: Result<String, String>? = nil
+    // Keep one correctable follow-up. Each submitted message can incur
+    // model costs, so do not accumulate a backlog of automatic requests.
+    var queued: String? = nil
+}
+
+impl<T: HttpTransport, V: console.Console> Session<T, V> {
+    func ask(_ text: String, in scope: Scope) {
+        if self.jobs.containsKey(0) {
+            let header = if self.queued.isSome { "Replaced queued prompt" } else { "Queued" }
+            self.queued = .some(text)
+            self.view.show(header, text)
+            self.view.show("Finch", "I’ll send this after #0 finishes. Type another prompt to replace it or /unqueue to discard it.")
+            return
+        }
+        self.view.show("You", text)
+        self.lastReply = nil
+        self.main.start(text, delegated: false)
+        let job = self.register(0, title: "Finch", chat: .some(self.main))
+        self.schedule(job, self.main, in: scope)
+    }
+
+    func register(
+        _ id: Int, title: String, chat: Conversation?,
+        owner: Int? = nil, foreground: Bool = false
+    ) -> Job {
+        if id != 0 { self.trimHistory() }
+        let ticket = Ticket(id: id, stop: tasks.Cancellation(), inbox: self.inbox)
+        let job = Job(
+            ticket: ticket, title: title, command: chat.isNone, chat: chat,
+            owner: owner, foreground: foreground
+        )
+        self.jobs[id] = job
+        return job
+    }
+
+    // Capture immutable request data. Never capture self or the Rust screen
+    // in a child. This keeps approvals and file publication on one task.
+    func schedule(_ job: Job, _ chat: Conversation, in scope: Scope) {
+        if chat.requests >= 6 {
+            self.finish(job, .err("Stopped after six requests. Review the tool results before continuing."))
+            return
+        }
+        chat.requests += 1
+        let client = self.client
+        let messages = chat.pending
+        let ticket = job.ticket
+        self.view.show(job.title, "Asking OpenRouter  ·  \(chat.requests) / 6")
+        scope.spawn {
+            ticket.ask(client, messages: messages)
+        }
+    }
+
+    // A cancellation can race with a completion already in the inbox. Its
+    // original token identifies replies to ignore, even from a past turn.
+    func drain(in scope: Scope) {
+        for event in self.inbox.drain() {
+            guard self.view.active() else { return }
+            match event {
+                case let .reply(id, stop, outcome) => {
+                    guard !stop.isCancelled(), let job = self.jobs[id], let chat = job.chat else { continue }
+                    match outcome {
+                        case let .err(message) => self.finish(job, .err(message))
+                        case let .ok(reply) => {
+                            chat.receive(reply)
+                            let text = reply.content ?? ""
+                            if chat.calls.isEmpty {
+                                self.finish(job, .ok(text))
+                                continue
+                            }
+                            if !text.isEmpty { self.view.show(job.title, text) }
+                            self.advance(job, chat, in: scope)
+                        }
+                    }
+                }
+                case let .output(id, stop, outcome) => {
+                    guard !stop.isCancelled(), let job = self.jobs[id] else { continue }
+                    self.finish(job, outcome)
+                }
+            }
+        }
+        self.resumeWaiters(in: scope)
+    }
+
+    func finish(_ job: Job, _ outcome: Result<String, String>) {
+        job.result = .some(outcome)
+        job.chat = nil
+        job.waiting = nil
+        if job.ticket.id == 0 {
+            self.lastReply = .some(outcome)
+            self.jobs = self.jobs.removing(0)
+        }
+        match outcome {
+            case let .ok(text) => {
+                if job.command {
+                    self.view.show(job.title, "Finished locally. Use /result \(job.ticket.id) to see output.")
+                } else {
+                    self.view.show(job.title, text)
+                }
+            }
+            case let .err(reason) => self.view.show(job.title, reason)
+        }
+    }
+
+    func cancel(_ id: Int) -> Result<String, String> {
+        guard let job = self.jobs[id] else { return .err("Unknown job.") }
+        guard job.result.isNone else { return .err("The job has already finished.") }
+        if id == 0 { self.queued = nil }
+        // Waiting on a background job leaves it independent. A foreground
+        // command, however, belongs to this turn and stops with it.
+        if let child = job.waiting, let task = self.jobs[child],
+            task.command && task.foreground && task.owner == .some(id) && task.result.isNone {
+            self.stop(task)
+        }
+        self.stop(job)
+        return .ok("Cancellation requested for #\(id).")
+    }
+
+    func stop(_ job: Job) {
+        job.ticket.stop.cancel()
+        self.finish(job, .err("Cancelled. Changes already made remain on disk."))
+    }
+
+    func clear() {
+        for id in self.jobs.keys() {
+            if let job = self.jobs[id] { job.ticket.stop.cancel() }
+        }
+        self.jobs = [:]
+        self.lastReply = nil
+        self.queued = nil
+        self.main.clear()
+    }
+
+    func list() -> String {
+        var lines: [String] = []
+        for id in self.jobs.keys().sorted() {
+            if let job = self.jobs[id] {
+                lines = lines.appending("#\(id)  \(job.title)  ·  \(job.phase())")
+            }
+        }
+        if self.queued.isSome { lines = lines.appending("One queued prompt. Use /unqueue to discard it.") }
+        return if lines.isEmpty { "No jobs." } else { lines.join("\n") }
+    }
+}
