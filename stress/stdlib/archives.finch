@@ -1,0 +1,54 @@
+// scripts/test-archives.py writes the source archive and checks the other
+// format with a different reader. Never extract an entry to the filesystem.
+import archive
+import bytes
+import fs
+import process
+import tar
+import zip
+
+func copyEntries<R: ArchiveReader>(
+    _ reader: R, _ write: (Entry, [UInt8]) -> Result<Void, ArchiveError>
+) -> Result<Void, ArchiveError> {
+    while true {
+        guard let entry = reader.next()? else { break }
+        var data: [UInt8] = []
+        while true {
+            // Ask for a size that cuts across the 512-byte tar blocks.
+            let chunk = reader.read(509)?
+            if chunk.isEmpty { break }
+            data = data.appending(contentsOf: chunk)
+        }
+        precondition(data.count == entry.size)
+        write(entry, data)?
+    }
+    return .ok(())
+}
+
+func main() -> Result<Void, ArchiveError> {
+    let args = process.args()
+    precondition(args.count == 4)
+    let data = fs.readBytes(args[2]).mapError { e in ArchiveError(entry: args[2], issue: .file(e)) }?
+    let source = bytes.ByteReader.fromBytes(data)
+    let sink = bytes.ByteWriter.empty()
+    if args[1] == "tar" {
+        let input = tar.reader(source)
+        zip.writer(sink).use { output in
+            copyEntries(input) { entry, body in
+                if entry.kind == .directory { return output.addDirectory(entry.name) }
+                let method: zip.Compression = if entry.size % 2 == 0 { .stored } else { .deflate }
+                return output.addFile(entry.name, data: body, compression: method)
+            }
+        }?
+    } else {
+        precondition(args[1] == "zip")
+        let input = zip.reader(source)?
+        tar.writer(sink).use { output in
+            copyEntries(input) { entry, body in
+                if entry.kind == .directory { return output.addDirectory(entry.name) }
+                return output.addFile(entry.name, data: body)
+            }
+        }?
+    }
+    return fs.writeBytes(args[3], sink.toBytes()).mapError { e in ArchiveError(entry: args[3], issue: .file(e)) }
+}

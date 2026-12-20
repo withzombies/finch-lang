@@ -35,6 +35,7 @@ This catches a wrong result even when both Finch builds agree.
 cargo build --release --locked -p finchc -p finch-rt
 python3 -I scripts/test-stdlib.py
 python3 -I scripts/test-stdlib.py --suite steps --seed second --samples 4096
+python3 -I scripts/test-archives.py
 ```
 
 Use Python 3.9 or later. No packages or network access are required.
@@ -67,6 +68,23 @@ all repeated leading slashes in filesystem paths, preserves empty segments
 in URI paths and rejects unquoted shell operators. Keep those rules and
 error cases in the relevant Finch module tests. When a new input exposes
 a bug, add its smallest standalone example to those tests as well.
+
+### Archive interoperability
+
+The [archive check](../scripts/test-archives.py) writes a ZIP file with
+Python, [converts it to tar in Finch](stdlib/archives.finch) and reads the
+tar with Python. Then it runs the opposite conversion. It checks names,
+order, kinds and every byte without extracting entries to disk. Changing
+formats forces Finch to read and write each entry. A bug shared by a
+Finch reader and its matching writer cannot hide in a round trip.
+
+Try an empty archive, a directory beside an empty file, names that fill
+both ustar fields and data just below and above the 512-byte and 64 KiB
+boundaries. The ZIP writer gets both a seekable buffer and a pipe. A pipe
+forces it to place sizes and checksums after the payload. The error
+cases require a diagnostic, a normal error exit and no output file.
+These cases draw on the [Go tar reader tests](https://go.dev/src/archive/tar/reader_test.go)
+and [CPython ZIP tests](https://github.com/python/cpython/blob/3.14/Lib/test/test_zipfile/test_core.py).
 
 ## Incomplete editor input
 
