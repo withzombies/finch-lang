@@ -24,6 +24,31 @@ own a different group of files under `core/`. For `time`, start in
 and `json.decode`. [Codec helpers](codec/codecs.finch) and
 [round-trip tests](codec/codecs_tests.finch) show how Finch code uses them.
 
+## Publishing an API
+
+`mdbook build` checks the examples and generates the [API reference](../guide/src/api/index.md)
+from the same production imports the compiler uses. Open
+`target/book/api/index.html` to search it. The language server and the
+book share signature formatting and the list of built-in properties.
+
+- Start each implementation file with a `//` introduction and a fenced
+  `finch` example. [The numeric conversions](core/integers.finch) show
+  the format. Use a small, self-contained program with an observable result.
+- Put a `///` explanation above each public declaration, field, trait
+  requirement and enum case. The book links each entry to its source.
+- Compiler-provided declarations get their signatures from semantic
+  analysis. Add their explanations to [native-docs.tsv](native-docs.tsv).
+  Keys are qualified by type or module. Use `Type.case.name` for a variant
+  so a method with the same name can have its own explanation.
+- When adding an import, create a short chapter like
+  [strings.md](../guide/src/api/strings.md) with the module marker, then
+  link it from [the index](../guide/src/api/index.md) and
+  [the book contents](../guide/src/SUMMARY.md).
+
+Run `cargo test -p finchc --lib stdlib_docs` to check coverage. To execute
+the examples with the current workspace toolchain, run
+`cargo run --release -p finchc -- doctest guide/src/api --run`.
+
 ## Working on a module
 
 A change to a standard library file requires rebuilding the tools that

@@ -14,6 +14,7 @@ pub mod interpret;
 pub mod project;
 pub mod runtime_locator;
 pub mod scaffold;
+mod stdlib_docs;
 pub mod testing;
 
 #[cfg(any(kani, feature = "kani-check"))]

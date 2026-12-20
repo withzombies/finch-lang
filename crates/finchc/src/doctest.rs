@@ -12,7 +12,7 @@ use std::fs;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::backend::{LoweredProgram, Product};
 use finch_abi::SupportedTarget;
@@ -950,52 +950,106 @@ pub fn run_doctests(opts: &DoctestOptions, color: ColorMode) -> Result<DoctestRe
         ..DoctestReport::default()
     };
 
+    let mut reference = crate::stdlib_docs::Reference::default();
+    let mut blocks = Vec::new();
     for file in &files {
-        let markdown = fs::read_to_string(file).map_err(|source| DriverError::Io {
+        let mut markdown = fs::read_to_string(file).map_err(|source| DriverError::Io {
             action: "read markdown file",
             path: file.clone(),
             source,
         })?;
 
-        let blocks = extract_markdown_doctests(file, &markdown);
-        for block in blocks {
-            let label = block.display_label();
-            if let Some(filter) = &opts.filter
-                && !label.contains(filter.as_str())
+        reference.expand(file, &mut markdown, target)?;
+        for block in extract_markdown_doctests(file, &markdown) {
+            if opts
+                .filter
+                .as_ref()
+                .is_some_and(|filter| !block.display_label().contains(filter))
             {
                 report.ignored += 1;
-                continue;
-            }
-
-            if block.mode == DoctestMode::Ignore {
-                report.ignored += 1;
-                continue;
-            }
-
-            match check_single_doctest(
-                &block,
-                target,
-                opts.run,
-                opts.release,
-                runtime_lib.as_deref(),
-                color,
-            ) {
-                Ok(()) => report.passed += 1,
-                Err(reason) => {
-                    report.failed += 1;
-                    report.failures.push(DoctestFailure {
-                        file: block.file,
-                        start_line: block.start_line,
-                        index: block.index,
-                        mode: block.mode,
-                        reason,
-                    });
-                }
+            } else {
+                blocks.push(block);
             }
         }
     }
-
+    report.check(blocks, target, opts.release, runtime_lib.as_deref(), color)?;
     Ok(report)
+}
+
+impl DoctestReport {
+    /// The editor reloads the entire book on a single edit. Check independent
+    /// snippets concurrently with a bounded number of compiler instances. Keep
+    /// native execution serial because examples may use files or a shared port.
+    fn check(
+        &mut self,
+        mut blocks: Vec<DoctestBlock>,
+        target: SupportedTarget,
+        release: bool,
+        runtime: Option<&Path>,
+        color: ColorMode,
+    ) -> Result<(), DriverError> {
+        let total = blocks.len();
+        blocks.retain(|block| block.mode != DoctestMode::Ignore);
+        self.ignored += total - blocks.len();
+        let workers = if runtime.is_some() {
+            1
+        } else {
+            std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(6)
+                .min(blocks.len())
+        };
+        let next = AtomicUsize::new(0);
+        let check = || {
+            let mut errors = Vec::new();
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(block) = blocks.get(i) else { break };
+                if let Err(reason) =
+                    check_single_doctest(block, target, runtime.is_some(), release, runtime, color)
+                {
+                    errors.push((i, reason));
+                }
+            }
+            errors
+        };
+        let mut errors = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for _ in 1..workers {
+                // A build on a resource-constrained host can keep going with
+                // fewer workers. The calling thread also drains the same queue.
+                let worker = std::thread::Builder::new().stack_size(16 * 1024 * 1024);
+                if let Ok(handle) = worker.spawn_scoped(scope, check) {
+                    handles.push(handle);
+                }
+            }
+            let mut errors = check();
+            for handle in handles {
+                errors.extend(handle.join().map_err(|_| DriverError::Io {
+                    action: "check Finch examples in",
+                    path: PathBuf::from("<book>"),
+                    source: std::io::Error::other("a doctest worker terminated unexpectedly"),
+                })?);
+            }
+            Ok::<_, DriverError>(errors)
+        })?;
+        // Publish diagnostics in chapter and source order, regardless of
+        // which blocks finished first.
+        errors.sort_unstable_by_key(|(i, _)| *i);
+        self.passed += blocks.len() - errors.len();
+        self.failed += errors.len();
+        self.failures.extend(errors.into_iter().map(|(i, reason)| {
+            let block = &blocks[i];
+            DoctestFailure {
+                file: block.file.clone(),
+                start_line: block.start_line,
+                index: block.index,
+                mode: block.mode,
+                reason,
+            }
+        }));
+        Ok(())
+    }
 }
 
 fn check_single_doctest(
@@ -1086,7 +1140,7 @@ pub fn check_mdbook_preprocessor_json(
     color: ColorMode,
 ) -> Result<(DoctestReport, String), DriverError> {
     let resolved_target = validate_target(target)?;
-    let root: JsonValue = serde_json::from_str(input_json).map_err(|err| DriverError::Io {
+    let mut root: JsonValue = serde_json::from_str(input_json).map_err(|err| DriverError::Io {
         action: "parse mdBook preprocessor JSON from",
         path: PathBuf::from("<stdin>"),
         source: std::io::Error::new(std::io::ErrorKind::InvalidData, err),
@@ -1126,11 +1180,13 @@ pub fn check_mdbook_preprocessor_json(
         });
     }
 
-    let Some(items) = book
-        .get("items")
-        .or_else(|| book.get("sections"))
-        .and_then(JsonValue::as_array)
-    else {
+    let key = if book.get("items").is_some() {
+        "items"
+    } else {
+        "sections"
+    };
+    let book = &mut root[1];
+    let Some(items) = book.get_mut(key).and_then(JsonValue::as_array_mut) else {
         return Err(DriverError::Io {
             action: "validate mdBook book JSON from",
             path: PathBuf::from("<stdin>"),
@@ -1142,7 +1198,15 @@ pub fn check_mdbook_preprocessor_json(
     };
 
     let mut report = DoctestReport::default();
-    check_mdbook_items(items, resolved_target, release, color, &mut report);
+    let mut blocks = Vec::new();
+    collect_mdbook_items(
+        items,
+        resolved_target,
+        &mut report,
+        &mut crate::stdlib_docs::Reference::default(),
+        &mut blocks,
+    )?;
+    report.check(blocks, resolved_target, release, None, color)?;
 
     let book_json = serde_json::to_string(book).map_err(|err| DriverError::Io {
         action: "serialize mdBook book JSON to",
@@ -1153,15 +1217,15 @@ pub fn check_mdbook_preprocessor_json(
     Ok((report, book_json))
 }
 
-fn check_mdbook_items(
-    items: &[JsonValue],
+fn collect_mdbook_items(
+    items: &mut [JsonValue],
     target: SupportedTarget,
-    release: bool,
-    color: ColorMode,
     report: &mut DoctestReport,
-) {
+    reference: &mut crate::stdlib_docs::Reference,
+    blocks: &mut Vec<DoctestBlock>,
+) -> Result<(), DriverError> {
     for item in items {
-        let Some(chapter) = item.get("Chapter").and_then(JsonValue::as_object) else {
+        let Some(chapter) = item.get_mut("Chapter").and_then(JsonValue::as_object_mut) else {
             continue;
         };
 
@@ -1186,41 +1250,27 @@ fn check_mdbook_items(
             .unwrap_or("<chapter>");
         let chapter_path = PathBuf::from(chapter_label);
 
-        if let Some(content) = chapter.get("content").and_then(JsonValue::as_str) {
-            let blocks = extract_markdown_doctests(&chapter_path, content);
-            for block in blocks {
-                if block.mode == DoctestMode::Ignore {
-                    report.ignored += 1;
-                    continue;
-                }
-                match check_single_doctest(&block, target, false, release, None, color) {
-                    Ok(()) => report.passed += 1,
-                    Err(reason) => {
-                        report.failed += 1;
-                        report.failures.push(DoctestFailure {
-                            file: block.file,
-                            start_line: block.start_line,
-                            index: block.index,
-                            mode: block.mode,
-                            reason,
-                        });
-                    }
-                }
-            }
+        if let Some(JsonValue::String(content)) = chapter.get_mut("content") {
+            reference.expand(&chapter_path, content, target)?;
+            blocks.extend(extract_markdown_doctests(&chapter_path, content));
         }
 
-        if let Some(sub_items) = chapter.get("sub_items").and_then(JsonValue::as_array) {
-            check_mdbook_items(sub_items, target, release, color, report);
+        if let Some(sub_items) = chapter
+            .get_mut("sub_items")
+            .and_then(JsonValue::as_array_mut)
+        {
+            collect_mdbook_items(sub_items, target, report, reference, blocks)?;
         }
     }
+    Ok(())
 }
 
 /// Runs the mdBook custom preprocessor protocol on `stdin` / `stdout` / `stderr`.
 ///
 /// Reads `[context, book]` JSON from `stdin`, checks every ` ```finch ` block in
 /// every chapter through `finch-syntax` + `finch-sema` + `finch-mir`, and:
-/// - On success: writes a concise summary line to `stderr`, emits the exact
-///   unmodified `book` JSON (`array[1]`) to `stdout`, and returns `Ok(0)`.
+/// - On success: writes a concise summary line to `stderr`, emits the
+///   book with standard library markers expanded to `stdout`, and returns `Ok(0)`.
 /// - On failure: writes all rendered diagnostics to `stderr` (leaving `stdout`
 ///   empty) and returns `Ok(1)` so `mdbook build` / `mdbook serve` aborts.
 pub fn run_mdbook_preprocessor(

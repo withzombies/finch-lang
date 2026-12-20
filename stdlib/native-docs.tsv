@@ -46,6 +46,8 @@ Cancellation	A shared request to stop work inside one or more cancellation bound
 Cancellation.cancel	Requests cancellation for every boundary using this handle. Repeated requests are harmless.
 Cancellation.isCancelled	Reports whether anyone has requested cancellation through this handle.
 CancellationError	Distinguishes a cancellation request from an error returned by the operation.
+CancellationError.case.cancelled	The token was cancelled before the operation finished.
+CancellationError.case.operation	The operation returned its own error.
 ClosedRange	An interval that includes both endpoints. A reversed interval is empty.
 ClosedRange.contains	Checks whether a value falls between the bounds, including both endpoints.
 ClosedRange.exactCount	Counts the integers including both bounds. Returns `nil` if the count cannot fit in `Int`.
@@ -53,13 +55,19 @@ ClosedRange.stream	Yields integers in order through the upper bound without allo
 Comparable	Defines an ordering for comparisons and sorting.
 Comparable.compare	Reports whether this value comes before, equals or comes after the other value.
 Cursor	A task-local iteration position. Aliases advance together, including after an early loop exit.
+Cursor.Item	The value returned by `next()` before the cursor is exhausted.
 Cursor.next	Advances one item. Returns `nil` at exhaustion and on every later call.
 Debug	Provides a representation intended for diagnostics and debugging.
 Debug.debugDescription	Returns diagnostic text that can include details omitted from normal display.
 Decode	Constructs a value from a format-independent decoder.
 Decode.decode	Reads one value of the requested type and reports malformed or missing data.
 DecodeError	Describes a missing, unknown or duplicate key, or a value the decoder cannot accept.
+DecodeError.case.duplicateKey	The input specifies the named field more than once.
+DecodeError.case.invalidValue	The input fails a type check or a validation rule.
+DecodeError.case.missingKey	A required field is absent.
+DecodeError.case.unknownKey	The input contains a field that the destination type does not accept.
 Decoder	Reads typed values and named records from an input format.
+Decoder.Record	The reader returned by `record` for the fields of one record.
 Decoder.boolean	Reads one Boolean. A decoder that uses the default implementation reports `.invalidValue("Bool")`.
 Decoder.integer	Reads an integer representable as a Finch `Int`.
 Decoder.optional	Decodes an explicit null as `nil` and a non-null value as the requested type.
@@ -83,6 +91,9 @@ Drop.drop	Runs once on final release. Only the runtime invokes this bounded, non
 Encode	Writes a value through a format-independent encoder.
 Encode.encode	Writes this value to the supplied encoder and reports any encoding failure.
 EncodeError	Reports a writer failure, an ambiguous null or a name the encoder cannot represent.
+EncodeError.case.ambiguousNull	The format cannot distinguish two optional states that would both encode as null.
+EncodeError.case.failed	The encoder failed with the supplied explanation.
+EncodeError.case.unsupportedName	The encoder cannot represent this name.
 Encoder	Writes typed values and named records to an output format.
 Encoder.beginRecord	Starts a named record. Write its fields before calling `endRecord()`.
 Encoder.boolean	Writes one Boolean value.
@@ -98,6 +109,8 @@ Feeder.close	Stops accepting new items and lets queued and active work drain.
 Feeder.push	Returns `true` if the worklist accepts the item. A closed list or duplicate key gives `false`.
 Feeder.pushAll	Offers items in array order, skipping any the worklist rejects.
 Field	Distinguishes a missing record field from a present value, including an explicit null.
+Field.case.missing	The record did not contain this field.
+Field.case.present	The record contained this field. An optional value can be explicitly `nil`.
 File	A task-local open file. Aliases share the file position and the same close operation.
 File.close	Closes the file for all aliases. Repeated closes are harmless.
 File.open	Opens an existing file. If write access is denied or the filesystem is read-only, retries with read access alone.
@@ -118,6 +131,11 @@ Hasher	A task-local accumulator for combining hashable values.
 Hasher.combine	Mixes one hashable value into the running hash.
 Hasher.finish	Returns the accumulated hash as an `Int`.
 IOError	Reports a closed handle, missing file, unsupported operation, exceeded limit or other I/O failure.
+IOError.case.closed	The resource is closed or the requested read reached the end of the connection.
+IOError.case.limitExceeded	The operation exceeded its allowed size.
+IOError.case.notFound	The requested resource does not exist.
+IOError.case.other	A description of another I/O error.
+IOError.case.unsupported	This resource or platform does not support the requested operation.
 Int.abs	Returns the magnitude. The most negative signed value traps because its positive magnitude cannot fit.
 Int.checkedAdd	Returns the sum, or `nil` if it falls outside this integer type's range.
 Int.checkedDivide	Divides toward zero. Returns `nil` for a zero divisor or an unrepresentable quotient.
@@ -134,9 +152,16 @@ Int.saturatingNegate	Reverses the sign, mapping the most negative signed value t
 Int.saturatingPow	Raises the value to an unsigned exponent and clamps overflow. Exponent zero gives one.
 Int.saturatingSubtract	Subtracts and clamps the difference to the limits of this integer type.
 Iterable	A source a `for` loop can traverse, including streams that need a scope for their producers.
+Iterable.Iter	The cursor type used inside a traversal scope.
 Iterable.cursor	Opens a cursor in the supplied scope. Any producers belong to that scope.
 Iterable.withCursor	Opens a cursor for the body and drains its producers before returning the body's result.
 JsonError	Reports invalid syntax, field or value errors, or a null that would lose information.
+JsonError.case.ambiguousNull	Nested optionals would lose information when represented as JSON null.
+JsonError.case.duplicateKey	The JSON object contains this key more than once.
+JsonError.case.invalidSyntax	The input is malformed JSON.
+JsonError.case.invalidValue	The JSON value does not satisfy the requested type.
+JsonError.case.missingKey	The JSON object omits a required field.
+JsonError.case.unknownKey	The JSON object has a key the requested type does not declare.
 Listener	A shareable TCP listener. Accepted connections have their own sockets.
 Listener.accept	Waits for one incoming connection and returns its socket.
 Listener.bind	Starts listening at an address. Port zero asks the system to choose a free port.
@@ -151,12 +176,23 @@ Mutex.update	Stores the result of transforming the protected value and returns t
 Mutex.withLock	Runs the body under the lock, stores the first tuple element and returns the second as the reply.
 Never	A type with no possible values. Use it as the error type for an operation that cannot fail.
 NormalizationForm	Selects canonical or compatibility normalization with composition or decomposition.
+NormalizationForm.case.nfc	Decompose canonically, then combine characters where possible.
+NormalizationForm.case.nfd	Use canonical decomposition.
+NormalizationForm.case.nfkc	Use compatibility decomposition followed by canonical composition.
+NormalizationForm.case.nfkd	Decompose compatibility characters as well as canonical equivalents.
 Optional	Holds a value as `.some(value)` or represents absence with `nil`.
 Optional.andThen	Applies an optional-returning transform to a present value without adding another optional layer.
+Optional.case.none	There is no value. Also written `nil`.
+Optional.case.some	The optional contains the supplied value.
 Optional.map	Transforms the wrapped value when present and preserves `nil`.
 Optional.unwrapOr	Returns the wrapped value when present, otherwise the supplied fallback.
 Ordering	The outcome of comparing two values, expressed as `.less`, `.equal` or `.greater`.
+Ordering.case.equal	The two values compare equal.
+Ordering.case.greater	The left operand follows the right operand.
+Ordering.case.less	The left operand precedes the right operand.
 PermitAttempt	Reports whether an immediate permit request succeeded (`.granted`) or would have to wait (`.busy`).
+PermitAttempt.case.busy	No permit was available. The caller acquired nothing.
+PermitAttempt.case.granted	The caller acquired one permit and must return it when done.
 Pool	A shared limit on concurrent workers across nested tasks and pipeline stages.
 Pool.limit	Returns the configured worker limit. A nonpositive limit allows unbounded concurrency.
 Range	A half-open interval from its lower bound up to, but excluding, its upper bound.
@@ -171,6 +207,8 @@ RecordDecoder.field	Returns `.missing` for an absent key or `.present(value)` af
 RecordDecoder.required	Decodes a named field, reporting a missing-key error when absent even if the value type is optional.
 Result	Carries either a successful value in `.ok` or a typed failure in `.err`.
 Result.andThen	Calls a fallible transform on success and passes through any earlier error unchanged.
+Result.case.err	The operation failed with an error of type `E`.
+Result.case.ok	The operation succeeded with a value of type `T`.
 Result.err	Returns the error payload as an optional, or `nil` on success.
 Result.map	Transforms the success value and leaves an error unchanged.
 Result.mapError	Transforms the error payload and leaves a success unchanged.
@@ -189,11 +227,17 @@ Semaphore.tryWithPermit	Runs the body only if a permit is immediately available,
 Semaphore.withPermit	Waits for a permit, runs the body and releases the permit on every exit.
 Send	Marks types that Finch can safely share across task boundaries.
 SendError	Distinguishes a closed destination from one that is temporarily full.
+SendError.case.closed	The receiver has closed.
+SendError.case.full	There is no free space for another item.
 Sequence	A source that can supply a cursor without a scope for producer tasks.
+Sequence.Iter	The cursor returned by `iter()`. A cursor returns itself.
 Sequence.iter	Opens an iteration position. A collection starts fresh and an existing cursor keeps its current position.
 Service	A shareable handle for sending work to the task that owns the service's state.
 Service.call	Runs the closure on the owner task and waits for a shareable reply or a service error.
 ServiceError	Reports an unavailable or closed service, or a request whose outcome is unknown.
+ServiceError.case.closed	The service shut down before dispatching this request.
+ServiceError.case.outcomeUnknown	The request started but the caller did not receive a reply. Retrying could repeat a change.
+ServiceError.case.unavailable	The service has no running owner to handle this request.
 Set.contains	Tests membership using the element's hash and equality.
 Set.inserting	Returns a set containing the element, keeping a single copy if already present.
 Set.intersection	Keeps only members found in both sets.
@@ -216,6 +260,8 @@ Socket.readLine	Removes the LF or CRLF terminator. Returns any final unterminate
 Socket.writeAll	Writes all UTF-8 bytes, waiting for socket capacity as needed.
 Socket.writeBytes	Writes the entire byte array, waiting for socket capacity as needed.
 StartupError	Distinguishes failure to start a service from an error returned by its state factory.
+StartupError.case.initialization	The state factory returned its own error.
+StartupError.case.service	The service could not start its owner.
 Stream	A sequence of items pulled on demand. Concurrent producers belong to the traversal scope.
 Stream.batched	Groups items up to the requested size. A positive timeout in milliseconds or end of input flushes a partial batch.
 Stream.buffer	Queues up to the specified capacity and pauses the producer when the queue fills.
@@ -255,6 +301,8 @@ String.suffix	Keeps up to the requested number of trailing grapheme clusters.
 String.trimmed	Removes leading and trailing Unicode whitespace and keeps interior whitespace.
 String.uppercased	Applies Unicode uppercase mappings, which can change the length.
 TimeoutError	Distinguishes an expired deadline from an error returned by the operation.
+TimeoutError.case.expired	The time budget elapsed.
+TimeoutError.case.operation	The operation returned its own error.
 UnicodeScalar	A Unicode code point outside the surrogate range. One grapheme can contain several scalars.
 UnicodeScalar.fromInt	Returns `nil` for negative values, surrogates or values above `0x10FFFF`.
 UnicodeScalar.value	Returns the scalar's numeric Unicode code point as an `Int`.
