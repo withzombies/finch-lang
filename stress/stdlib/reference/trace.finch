@@ -1,0 +1,50 @@
+@Test import trace
+
+// Finch carries the sampling bit forward and clears other flags.
+// https://github.com/open-telemetry/opentelemetry-go/blob/a8467500ce9dbacb236b03db0a7d9c1461466106/propagation/trace_context_test.go#L74
+@Test
+func flagsDoNotAlterTheTraceOrSpanIds() {
+    let prefix = "00-473be9bdfc2f81420892040b6fb94217-2c0ded0917a3bc81-"
+    for suffix in ["00", "01", "02", "03", "fe", "ff"] {
+        let parsed = trace.SpanContext.parseTraceparent(prefix + suffix)
+        let sampled = ["01", "03", "ff"].contains(suffix)
+        let expected = if sampled { "01" } else { "00" }
+        #expect(parsed.map { ctx in ctx.sampled } == .ok(sampled))
+        #expect(parsed.map { ctx in ctx.toTraceparent() } == .ok(prefix + expected))
+    }
+}
+
+// https://github.com/open-telemetry/opentelemetry-python/blob/10d88a1ef309ae7abc117b1af4d8e1dd0b6042e9/opentelemetry-sdk/tests/trace/test_trace.py#L1214
+@Test
+func eventAttributesAreSnapshotsOfTheCall() {
+    let (tracer, output) = trace.inMemoryTracer(serviceName: "reader")
+    tracer.withSpan(name: "fetch") { span in
+        var fields = [trace.TraceAttr.int("try", 1)]
+        span.addEvent("first", attrs: fields)
+        fields[0] = trace.TraceAttr.int("try", 2)
+        span.addEvent("last", attrs: fields)
+    }
+    guard let done = output.findByName("fetch") else {
+        #expect(false)
+        return
+    }
+    #expect(done.events.map { event in event.name } == ["first", "last"])
+    #expect(done.events[0].attrs == [trace.TraceAttr.int("try", 1)])
+    #expect(done.events[1].attrs == [trace.TraceAttr.int("try", 2)])
+}
+
+// https://github.com/tokio-rs/tracing/blob/32e7f66b1b67f45eb1b762e7a579c8d69651d1e7/tracing/tests/span.rs#L306
+@Test
+func enteringAndLeavingSiblingSpansRestoresTheCaller() {
+    let (tracer, output) = trace.inMemoryTracer(serviceName: "preview")
+    tracer.withSpan(name: "page") { outer in
+        for name in ["css", "html"] {
+            tracer.withSpan(name: name) { inner in
+                #expect(tracer.currentContext() == .some(inner.context))
+            }
+            #expect(tracer.currentContext() == .some(outer.context))
+        }
+    }
+    #expect(tracer.currentContext().isNone && tracer.activeSpanCount() == 0)
+    #expect(output.spans().map { span in span.name } == ["css", "html", "page"])
+}

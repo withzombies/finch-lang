@@ -1,0 +1,55 @@
+@Test import tasks
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_context.py#L167
+@Test
+func twoIndependentBindingsSurviveAnInnerFailure() {
+    let first = tasks.Scoped<Int>(default: 8)
+    let second = tasks.Scoped<Int>(default: 8)
+    first.withValue(12) {
+        let result = second.withValue(19) { () -> Result<Int, Int> in
+            return .err(first.value() + second.value())
+        }
+        #expect(result == .err(31))
+        #expect(first.value() == 12 && second.value() == 8)
+    }
+    #expect(first.value() == 8 && second.value() == 8)
+}
+
+// https://github.com/tokio-rs/tokio/blob/5fb19a83dcd29e63fbd1c185c3a478607b67bd67/tokio/tests/task_local.rs#L13
+@Test
+func siblingScopesKeepTheirValuesAcrossYield() {
+    let request = tasks.Scoped<Int>(default: -1)
+    let errors = Atomic(0)
+    withScope { scope in
+        for id in 0..<24 {
+            scope.spawn {
+                let observed = request.withValue(id) {
+                    tasks.yieldNow()
+                    return request.value()
+                }
+                if observed != id || request.value() != -1 { _ = errors.add(1) }
+            }
+        }
+    }
+    #expect(request.value() == -1 && errors.read() == 0)
+}
+
+// Finch counts the original attempt in the budget.
+// https://github.com/Kotlin/kotlinx.coroutines/blob/c4b492a719ab8e944c183cb7f00d8ba494fc2715/kotlinx-coroutines-core/common/test/flow/operators/RetryTest.kt#L28
+@Test
+func lastAttemptCanRecoverOrReturnTheLastError() {
+    for succeeds in [1, 2, 3, 4] {
+        var calls = 0
+        let policy = tasks.RetryPolicy.immediate(attempts: 3)
+        let result = tasks.retryWithPolicy(policy) { () -> Result<Int, Int> in
+            calls += 1
+            if calls == succeeds { return .ok(calls * 10) }
+            return .err(calls)
+        }
+        if succeeds <= 3 {
+            #expect(result == .ok(10 * succeeds) && calls == succeeds)
+        } else {
+            #expect(result == .err(3) && calls == 3)
+        }
+    }
+}

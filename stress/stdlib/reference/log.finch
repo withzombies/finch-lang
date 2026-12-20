@@ -1,0 +1,45 @@
+@Test import log
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/log/slog/logger_test.go#L167
+@Test
+func siblingLoggersKeepTheirOwnAttributes() {
+    let (app, buffer) = log.memoryLogger(target: "sync")
+    let shared = app.withAttr(log.Attr.int("id", 7))
+    let a = shared.withAttr(log.Attr.str("side", "A"))
+    let b = shared.withAttr(log.Attr.str("side", "B"))
+    a.info("begin")
+    b.info("end", attrs: [log.Attr.bool("ok", true)])
+    app.info("idle")
+    let records = buffer.records()
+    #expect(records[0].attrs == [log.Attr.int("id", 7), log.Attr.str("side", "A")])
+    #expect(records[1].attrs == [log.Attr.int("id", 7), log.Attr.str("side", "B"), log.Attr.bool("ok", true)])
+    #expect(records[2].attrs.isEmpty)
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_logging.py#L5730
+@Test
+func changingALogLevelKeepsTheOriginalThreshold() {
+    let (app, buffer) = log.memoryLogger(target: "api", minLevel: .warn)
+    let verbose = app.withMinLevel(.debug)
+    app.info("quiet")
+    verbose.debug("details")
+    app.debug("still quiet")
+    app.warn("limit")
+    #expect(buffer.records().map { entry in entry.message } == ["details", "limit"])
+}
+
+// https://github.com/uber-go/zap/blob/4892335e05f14bce8a98a69a577fcf3844a42623/zapcore/tee_test.go#L117
+@Test
+func fanoutSinksCanBeClearedIndependently() {
+    let first = log.MemorySink.create()
+    let second = log.MemorySink.create()
+    let both = log.FanoutSink(first: first, second: second)
+    let app = log.makeLogger(sink: both, target: "uploader", minLevel: .info)
+    app.info("queued")
+    let snapshot = first.records()
+    first.clear()
+    app.error("expired")
+    #expect(snapshot.map { item in item.message } == ["queued"])
+    #expect(first.records().map { item in item.message } == ["expired"])
+    #expect(second.records().map { item in item.message } == ["queued", "expired"])
+}

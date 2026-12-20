@@ -1,0 +1,47 @@
+@Test import sync
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/sync/map_test.go#L241
+@Test
+func clearingWhileVisitingASnapshotLeavesItReadable() {
+    let map = sync.concurrentMapFrom([("a", 1), ("b", 2), ("c", 4)])
+    let originals = map.snapshot()
+    var total = 0
+    for key in originals.keys() {
+        map.clear()
+        #expect(map.insertIfAbsent(key, 19))
+        total += originals[key] ?? 0
+    }
+    #expect(total == 7 && originals.count == 3)
+    #expect(map.count() == 1 && map.snapshot().values() == [19])
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_asyncio/test_queues.py#L75
+@Test
+func fullQueueRefusesWithoutDroppingTheOldestItem() {
+    let q: sync.BoundedQueue<Int> = sync.makeBoundedQueue(capacity: 2)
+    for n in 0..<32 {
+        #expect(sync.boundedQueueTryPush(q, n))
+        #expect(sync.boundedQueueTryPush(q, n + 1))
+        #expect(!sync.boundedQueueTryPush(q, -1))
+        let before = sync.boundedQueueSnapshot(q)
+        #expect(sync.boundedQueueTryPop(q) == .some(n))
+        #expect(sync.boundedQueueTryPop(q) == .some(n + 1))
+        #expect(sync.boundedQueueTryPop(q).isNone)
+        #expect(before == [n, n + 1])
+    }
+}
+
+// https://github.com/tokio-rs/tokio/blob/5fb19a83dcd29e63fbd1c185c3a478607b67bd67/tokio/tests/sync_once_cell.rs#L128
+@Test
+func aClaimIsVisibleEvenWhileItsBodyIsRunning() {
+    let flag = sync.OnceFlag.create()
+    let alias = flag
+    var total = 0
+    let outer = flag.callOnce {
+        total += 1
+        #expect(alias.isSet())
+        let inner = alias.callOnce { total += 10 }
+        #expect(!inner)
+    }
+    #expect(outer && total == 1 && !flag.tryClaim())
+}

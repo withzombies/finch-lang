@@ -1,0 +1,35 @@
+@Test import streams
+
+// No ordering between sources is required.
+// https://github.com/tokio-rs/tokio/blob/5fb19a83dcd29e63fbd1c185c3a478607b67bd67/tokio-stream/tests/stream_merge.rs#L12
+@Test
+func emptySourcesDoNotEndTheMerge() {
+    let input: [[Int]] = [[], [1, 1, 2, 3], [], [11, 12], [21], []]
+    let merged = streams.merge(input).toArray()
+    #expect(merged.count == 7)
+    #expect(merged.filter { n in n < 10 } == [1, 1, 2, 3])
+    #expect(merged.filter { n in n >= 10 && n < 20 } == [11, 12])
+    #expect(merged.filter { n in n >= 20 } == [21])
+}
+
+// https://github.com/Kotlin/kotlinx.coroutines/blob/c4b492a719ab8e944c183cb7f00d8ba494fc2715/kotlinx-coroutines-core/common/test/flow/operators/ZipTest.kt#L17
+@Test
+func eitherSideCanEndAZipFirst() {
+    let short = ["a", "b"]
+    let long = [4, 3, 2, 1]
+    #expect(streams.zip(long, short).toArray() == [(4, "a"), (3, "b")])
+    #expect(streams.zip(short, long).toArray() == [("a", 4), ("b", 3)])
+}
+
+// https://github.com/ReactiveX/RxJava/blob/b3e22d400f8730f7f22d30fe98dadbf69c363961/src/test/java/io/reactivex/rxjava4/internal/operators/flowable/FlowableTakeTest.java#L41
+@Test
+func takingAFilteredPrefixStopsTheProducer() {
+    var calls = 0
+    let items = [1, 2, 3, 4, 5, 6].stream().filter { n in
+        calls += 1
+        return n % 2 == 0
+    }
+    #expect(streams.takeStream(items, count: 0).isEmpty && calls == 0)
+    #expect(streams.takeStream(items, count: 2) == [2, 4])
+    #expect(calls == 4)
+}
