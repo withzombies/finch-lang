@@ -313,6 +313,22 @@ pub struct TypedPackage {
 }
 
 impl TypedPackage {
+    /// A program starts at the root module's zero-argument overload. Neither
+    /// an imported main nor a declaration requiring specialization qualifies.
+    pub fn entry_point(&self) -> Option<&HirFunction> {
+        self.modules
+            .get(&self.root_module)?
+            .functions
+            .iter()
+            .find(|f| {
+                f.name == "main"
+                    && f.params.is_empty()
+                    && f.generics.is_empty()
+                    && !f.is_test
+                    && f.body.is_some()
+            })
+    }
+
     /// Test harness order, shared with the package and single-file runners.
     pub fn test_cases(&self) -> Vec<(DefId, String, Span)> {
         let mut tests: Vec<_> = self

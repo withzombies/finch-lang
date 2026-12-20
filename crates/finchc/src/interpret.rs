@@ -100,7 +100,11 @@ pub fn execute(args: &InterpretArgs, color: ColorMode) -> Result<i32, DriverErro
     };
     let project = load_project_for(args.path.as_deref(), None, graph)?;
     let checked = check_loaded_project(&project, false, graph)?;
-    let mut sema = checked.sema;
+    let mut sema = if args.test {
+        checked.sema
+    } else {
+        crate::backend::require_entry(checked.sema)?
+    };
     report_warnings(&sema, color);
     if let Some(pattern) = &args.filter {
         sema.package.filter_tests(pattern);

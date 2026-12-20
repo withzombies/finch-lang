@@ -1062,6 +1062,23 @@ func main() {
 }
 
 #[test]
+fn native_entry_calls_zero_argument_overload_even_when_declared_last() {
+    let program = r#"
+func main(_ n: Int) -> Int { n * 2 }
+func main() -> Result<Void, String> {
+    print(main(21))
+    return .ok(())
+}
+"#;
+    for release in [false, true] {
+        let out = run_finch_profile("overloaded_main", program, release);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"42\n");
+        assert!(out.stderr.is_empty());
+    }
+}
+
+#[test]
 fn result_main_sets_process_status_and_keeps_stdout_separate() {
     let failure = r#"
 class Issue { let reason: String }

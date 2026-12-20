@@ -258,3 +258,15 @@ fn long_reference_chains_use_a_worklist_for_class_layouts() {
     classes.push_str("class C1250 { let x:Int }\nfunc main(){ let _ = C0() }");
     verify(&classes, None);
 }
+
+#[test]
+fn entry_point_selection_uses_the_full_root_signature() {
+    let helper = "func main(_ n: Int) -> Int { n * 2 }";
+    let entry = "func main() { print(main(21)) }";
+    verify(&format!("{helper}\n{entry}"), None);
+    verify(&format!("{entry}\n{helper}"), None);
+    verify("func other(_ n:Int) -> Int { n }", None);
+    for invalid in [helper, "func main<T>() {}", "func main(n: Int = 0) {}"] {
+        verify(invalid, Some(("E0379", "an executable needs")));
+    }
+}

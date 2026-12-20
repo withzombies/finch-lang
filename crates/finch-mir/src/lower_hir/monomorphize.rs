@@ -111,30 +111,9 @@ impl<'pkg> LowerCtx<'pkg> {
             return;
         }
 
-        // Find `main` in root module (or any user module).
-        let main_def = self
-            .package
-            .modules
-            .get(&self.package.root_module)
-            .and_then(|m| {
-                m.functions
-                    .iter()
-                    .find(|f| f.name == "main")
-                    .map(|f| f.def_id)
-            })
-            .or_else(|| {
-                self.package.modules.values().find_map(|m| {
-                    m.functions
-                        .iter()
-                        .find(|f| f.name == "main")
-                        .map(|f| f.def_id)
-                })
-            });
-
-        if let Some(mdef) = main_def {
-            if let Some(function) = self.functions.get(&mdef).copied()
-                && let Ty::Result { err, .. } = &function.ret_ty
-            {
+        if let Some(function) = self.package.entry_point() {
+            let mdef = function.def_id;
+            if let Ty::Result { err, .. } = &function.ret_ty {
                 self.lower_result_main(mdef, err, function.span);
                 return;
             }

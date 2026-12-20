@@ -186,6 +186,19 @@ impl std::error::Error for VerifyError {}
 /// Verifies every function in `module`, returning all verification errors found.
 pub fn verify_module(module: &MirModule) -> Result<(), Vec<VerifyError>> {
     let mut errors = Vec::new();
+    if let Some(entry) = module.entry_fn
+        && module.function(entry).map(|f| f.id) != Some(entry)
+    {
+        let message = "process entry point does not reference a function in this module".to_owned();
+        errors.push(VerifyError {
+            function: module.name.clone(),
+            block: BlockId::ENTRY,
+            stmt_index: None,
+            kind: VerifyErrorKind::InvalidStructure(message.clone()),
+            span: Span::DUMMY,
+            message,
+        });
+    }
     for func in &module.functions {
         if let Err(mut fn_errors) = verify_function(module, func) {
             errors.append(&mut fn_errors);
@@ -586,6 +599,16 @@ fn check_structure(module: &MirModule, func: &MirFunction, errors: &mut Vec<Veri
             message: msg,
         });
     };
+
+    if module.entry_fn == Some(func.id) && !func.params.is_empty() {
+        push_struct_err(
+            errors,
+            BlockId::ENTRY,
+            None,
+            func.span,
+            "the process entry point must take no arguments".to_owned(),
+        );
+    }
 
     if func.locals.is_empty() {
         push_struct_err(

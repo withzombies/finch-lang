@@ -6,7 +6,7 @@ use finch_abi::SupportedTarget;
 use finch_codegen::{
     CodegenError, CodegenOptions, CompiledObject, EntryMode, OptLevel, compile_verified,
 };
-use finch_diagnostics::{DiagnosticBag, SourceMap};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, SourceMap, Span};
 use finch_mir::{LowerOptions, VerifiedModule, lower_typed_package};
 use finch_sema::SemaOutput;
 
@@ -31,6 +31,39 @@ pub struct LoweredProgram {
     source_map: SourceMap,
 }
 
+/// Check only when building an executable. A library may contain helpers
+/// named `main` and tests have their own generated entry point.
+pub(crate) fn require_entry(mut sema: SemaOutput) -> Result<SemaOutput, LoweringError> {
+    if sema.package.entry_point().is_some() {
+        return Ok(sema);
+    }
+    let root = sema.package.modules.get(&sema.package.root_module);
+    let site = root.and_then(|module| {
+        module
+            .functions
+            .iter()
+            .find(|f| f.name == "main")
+            .map(|f| f.span)
+            .or_else(|| {
+                module
+                    .files
+                    .first()
+                    .map(|&file| Span::from_offsets(file, 0, 0))
+            })
+    });
+    let mut diagnostic = Diagnostic::error("an executable needs `func main()` in its root module")
+        .with_code("E0379")
+        .with_help("define a non-generic `func main()` without parameters and use `process.args()` for command-line arguments");
+    if let Some(span) = site {
+        diagnostic = diagnostic.with_primary_label(span, "no matching entry point here");
+    }
+    sema.diagnostics.emit(diagnostic);
+    Err(LoweringError {
+        source_map: sema.source_map,
+        diagnostics: sema.diagnostics,
+    })
+}
+
 impl Product {
     /// Test builds synthesize a harness in place of `main`. Only library
     /// objects omit the native entry point.
@@ -40,6 +73,11 @@ impl Product {
         target: SupportedTarget,
         release: bool,
     ) -> Result<LoweredProgram, LoweringError> {
+        let sema = if self == Self::Binary {
+            require_entry(sema)?
+        } else {
+            sema
+        };
         let lower = LowerOptions {
             debug_assertions: !release,
             optimize: release,

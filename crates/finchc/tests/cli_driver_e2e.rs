@@ -36,6 +36,41 @@ fn run_finchc(args: &[&str], cwd: Option<&Path>) -> Output {
 }
 
 #[test]
+fn only_the_root_module_can_supply_a_program_entry_point() {
+    let project = TempDir::new().unwrap();
+    let root = project.path();
+    fs::create_dir_all(root.join("src/lib")).unwrap();
+    fs::write(
+        root.join("finch.toml"),
+        "[package]\nname = \"starter\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/lib/test.finch"),
+        "pub func main() { print(5) }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.finch"),
+        "import starter.lib\nfunc start() { lib.main() }\n",
+    )
+    .unwrap();
+
+    let check = run_finchc(&["check", "."], Some(root));
+    assert!(check.status.success(), "{check:?}");
+    for args in [&["build", ".", "-o", "starter"][..], &["interpret", "."]] {
+        let result = run_finchc(args, Some(root));
+        let text = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(
+            text.contains("E0379") && text.contains("main.finch:1:1"),
+            "{text}"
+        );
+        assert!(!root.join("starter").exists());
+    }
+}
+
+#[test]
 fn version_and_help_flags_succeed() {
     let ver = run_finchc(&["--version"], None);
     assert!(ver.status.success());

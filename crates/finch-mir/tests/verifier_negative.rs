@@ -16,7 +16,7 @@ use finch_diagnostics::{DiagnosticBag, Span};
 use finch_mir::{
     AggregateKind, ClassKind, EnumVariantDef, FieldDef, FuncId, HandoffArg, HandoffMeta,
     HandoffMode, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand, Place, Rvalue,
-    ScopeId, VerifyErrorKind, verify_function, verify_function_diagnostics,
+    ScopeId, VerifyErrorKind, verify_function, verify_function_diagnostics, verify_module,
 };
 
 fn assert_rejects(module: &MirModule, func: &finch_mir::MirFunction, expected: VerifyErrorKind) {
@@ -29,6 +29,37 @@ fn assert_rejects(module: &MirModule, func: &finch_mir::MirFunction, expected: V
     let mut bag = DiagnosticBag::new();
     assert!(!verify_function_diagnostics(module, func, &mut bag));
     assert!(bag.has_errors());
+}
+
+#[test]
+fn the_process_entry_must_exist_and_be_callable_with_no_arguments() {
+    let mut module = MirModule::new("bad_entry");
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "main",
+        vec![(Some("n".into()), MirType::i64(), Span::DUMMY)],
+        MirType::i64(),
+        Span::DUMMY,
+    );
+    b.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::copy_local(LocalId::new(1))),
+        Span::DUMMY,
+    );
+    b.ret(Span::DUMMY);
+    let helper = module.add_function(b.finish());
+    verify_module(&module).expect("a library helper can accept a parameter");
+    for (entry, reason) in [
+        (helper, "must take no arguments"),
+        (module.next_func_id(), "does not reference a function"),
+    ] {
+        module.entry_fn = Some(entry);
+        let errors = verify_module(&module).expect_err("invalid entry");
+        assert!(
+            errors.iter().any(|e| e.message.contains(reason)),
+            "{errors:?}"
+        );
+    }
 }
 
 #[test]

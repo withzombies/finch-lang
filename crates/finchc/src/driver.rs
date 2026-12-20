@@ -594,7 +594,18 @@ fn lower_for_dump(args: &DumpMirArgs) -> Result<LoweredProgram, DriverError> {
         target: args.target.clone(),
         no_cache: true,
     })?;
-    Ok(Product::Binary.lower(checked.sema, checked.target, args.release)?)
+    // Dumps also accept a library fragment without a main declaration.
+    let package = &checked.sema.package;
+    let product = if package
+        .modules
+        .get(&package.root_module)
+        .is_some_and(|m| m.functions.iter().any(|f| f.name == "main"))
+    {
+        Product::Binary
+    } else {
+        Product::Library
+    };
+    Ok(product.lower(checked.sema, checked.target, args.release)?)
 }
 
 /// Pretty-print the same verified MIR used by native builds.

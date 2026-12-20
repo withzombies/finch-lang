@@ -158,7 +158,20 @@ func main() {
 }
 ```
 
-Every executable Finch package defines a `func main()` entry point inside `src/main.finch`. `print` is one of the five functions in the Finch prelude (`print`, `assert`, `precondition`, `scoped`, and `withScope`), so no `import` is required.
+An executable needs a non-generic `func main()` in its root module.
+New packages put it in `src/main.finch`. Finch chooses the version with
+no parameters, even if you also define a helper named `main` with an
+argument. Read command-line arguments with [`process.args()`](api/process.md).
+For a command that can fail, see [returning an error from
+`main`](error-handling.md#returning-an-error-from-main).
+
+**Reject** a program whose only candidate is `func main(_ n: Int)`.
+The runtime has no value to supply for `n`. An imported module's
+`main` cannot stand in for the program's own entry point.
+
+`print` is one of the five functions in the Finch prelude (`print`,
+`assert`, `precondition`, `scoped`, and `withScope`), so no `import`
+is required.
 
 ## Running, checking, and building
 

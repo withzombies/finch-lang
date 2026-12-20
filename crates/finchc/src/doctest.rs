@@ -1091,10 +1091,12 @@ fn check_single_doctest(
     if !expect_failure {
         *warnings = projection.warnings(block, &sema, config, color);
     }
-    let product = if prepared.has_test && !prepared.has_main {
+    let product = if prepared.has_main {
+        Product::Binary
+    } else if prepared.has_test {
         Product::Tests
     } else {
-        Product::Binary
+        Product::Library
     };
     let program = match product.lower(sema, target, release) {
         Err(_) if expect_failure => return Ok(()),
