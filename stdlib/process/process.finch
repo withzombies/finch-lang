@@ -1,70 +1,89 @@
 // Call `run` to inspect a status or `runChecked` to require success. Keep variable
-// data in `args:`. Only `shell` and `shellChecked` evaluate shell syntax.
+// data in `args:`. Use `shell` or `shellChecked` for trusted scripts. The default
+// capture budget is 8 MiB for stdout and stderr combined.
 
 import bytes
 import shlex
 import tasks
 
 /// Split the fixed command once. Supply data with `args:` or `Command.arg`.
-pub func run(_ line: String, maxOutputBytes: Int = 8388608) -> Result<ProcessOutput, ProcessError> {
+pub func run(
+    _ line: String, maxOutputBytes: Int = defaultMaxOutputBytes
+) -> Result<ProcessOutput, ProcessError> {
     let cmd = Command.parse(line)?
     return runCommand(cmd, maxOutputBytes: maxOutputBytes)
 }
 
 /// Each value, including an empty string, becomes exactly one argument.
-pub func run(_ program: String, args: [String], maxOutputBytes: Int = 8388608) -> Result<ProcessOutput, ProcessError> {
+pub func run(
+    _ program: String, args: [String], maxOutputBytes: Int = defaultMaxOutputBytes
+) -> Result<ProcessOutput, ProcessError> {
     runCommand(Command.new(program).args(args), maxOutputBytes: maxOutputBytes)
 }
 
 /// Split a fixed command line, run it and require a successful exit. For a nonzero
 /// exit, the error includes the status and a diagnostic from standard error.
-pub func runChecked(_ line: String, maxOutputBytes: Int = 8388608) -> Result<ProcessOutput, ProcessError> {
+pub func runChecked(
+    _ line: String, maxOutputBytes: Int = defaultMaxOutputBytes
+) -> Result<ProcessOutput, ProcessError> {
     let out = run(line, maxOutputBytes: maxOutputBytes)?
     return out.checkOk()
 }
 
 /// Pass the argument list unchanged and require a successful exit. Use `run` if the
 /// exit status itself is part of the result.
-pub func runChecked(_ program: String, args: [String], maxOutputBytes: Int = 8388608) -> Result<ProcessOutput, ProcessError> {
+pub func runChecked(
+    _ program: String, args: [String], maxOutputBytes: Int = defaultMaxOutputBytes
+) -> Result<ProcessOutput, ProcessError> {
     let out = run(program, args: args, maxOutputBytes: maxOutputBytes)?
     return out.checkOk()
 }
 
 /// Check status first, then decode stdout strictly and preserve whitespace.
-pub func runText(_ line: String, maxOutputBytes: Int = 8388608) -> Result<String, ProcessError> {
+pub func runText(
+    _ line: String, maxOutputBytes: Int = defaultMaxOutputBytes
+) -> Result<String, ProcessError> {
     let out = runChecked(line, maxOutputBytes: maxOutputBytes)?
     return out.stdoutText()
 }
 
 /// Pass each argument literally, check the exit status and decode standard output as
 /// UTF-8. Trailing newlines are preserved.
-pub func runText(_ program: String, args: [String], maxOutputBytes: Int = 8388608) -> Result<String, ProcessError> {
+pub func runText(
+    _ program: String, args: [String], maxOutputBytes: Int = defaultMaxOutputBytes
+) -> Result<String, ProcessError> {
     let out = runChecked(program, args: args, maxOutputBytes: maxOutputBytes)?
     return out.stdoutText()
 }
 
 /// Evaluate a trusted script with /bin/sh. Double-quote "$1" etc. inside the script.
-pub func shell(_ script: String, args: [String] = [], maxOutputBytes: Int = 8388608) -> Result<ProcessOutput, ProcessError> {
+pub func shell(
+    _ script: String, args: [String] = [], maxOutputBytes: Int = defaultMaxOutputBytes
+) -> Result<ProcessOutput, ProcessError> {
     let cmd = Command.shell(script).arg("finch").args(args)
     return runCommand(cmd, maxOutputBytes: maxOutputBytes)
 }
 
 /// Evaluate a trusted shell script and require a successful exit. Pass variable data
 /// as positional arguments.
-pub func shellChecked(_ script: String, args: [String] = [], maxOutputBytes: Int = 8388608) -> Result<ProcessOutput, ProcessError> {
+pub func shellChecked(
+    _ script: String, args: [String] = [], maxOutputBytes: Int = defaultMaxOutputBytes
+) -> Result<ProcessOutput, ProcessError> {
     let out = shell(script, args: args, maxOutputBytes: maxOutputBytes)?
     return out.checkOk()
 }
 
 /// Connect adjacent commands directly. The earliest positive timeout covers the whole job.
 pub func pipeline(
-    _ stages: [Command], timeoutMs: Int = 0, maxOutputBytes: Int = 8388608
+    _ stages: [Command], timeoutMs: Int = 0, maxOutputBytes: Int = defaultMaxOutputBytes
 ) -> Result<PipelineOutput, ProcessError> {
     runStagesOnOs(stages, timeoutMs: timeoutMs, maxOutputBytes: maxOutputBytes)
 }
 
 /// Collect stdout and stderr, counting captured bytes before text conversion.
-pub func runCommand(_ cmd: Command, maxOutputBytes: Int = 8388608) -> Result<ProcessOutput, ProcessError> {
+pub func runCommand(
+    _ cmd: Command, maxOutputBytes: Int = defaultMaxOutputBytes
+) -> Result<ProcessOutput, ProcessError> {
     let spec = encodePipelineSpecWire([cmd], interactive: false, timeoutMs: 0, maxOutputBytes: maxOutputBytes)?
     let out = decodePipeline(rt_process_run(spec), count: 1, pipeline: false)?
     let stage = out.stages[0]
@@ -73,11 +92,17 @@ pub func runCommand(_ cmd: Command, maxOutputBytes: Int = 8388608) -> Result<Pro
 
 /// Errors returned by process spawning, execution, piping, and stdio helpers.
 pub enum ProcessError: Equatable, Debug {
+    /// The invocation contains an invalid argument, limit or stream selection.
     case invalidInput(String)
+    /// Command text could not be split. The offset counts UTF-8 bytes.
     case commandLine(shlex.SplitError)
+    /// A pipeline stage failed to start. The first stage has index zero.
     case stageStartFailed(Int, LaunchError)
+    /// The rightmost unsuccessful stage, its status and its stderr preview.
     case stageFailed(Int, ExitStatus, String)
+    /// Captured bytes exceeded the supplied limit.
     case outputLimitExceeded(Int)
+    /// An output pipe remained open after the child exited.
     case incompleteOutput
     /// Executable or working directory was not found.
     case notFound(String)
@@ -97,9 +122,13 @@ pub enum ProcessError: Equatable, Debug {
 
 /// A child that never started has no exit status.
 pub enum LaunchError: Equatable, Debug {
+    /// The program or working directory could not be found.
     case notFound(String)
+    /// The OS denied access to the program or its working directory.
     case permissionDenied(String)
+    /// The OS rejected the requested command.
     case invalidInput(String)
+    /// Another OS error occurred before the command started.
     case io(String)
 }
 
@@ -128,6 +157,9 @@ impl Display for ProcessError {
 }
 
 // Private helpers
+
+let defaultMaxOutputBytes: Int = 8 * 1024 * 1024
+let maxPipelineStages: Int = 64
 
 func runStagesOnOs(_ stages: [Command], timeoutMs: Int, maxOutputBytes: Int) -> Result<PipelineOutput, ProcessError> {
     let spec = encodePipelineSpecWire(stages, interactive: false, timeoutMs: timeoutMs, maxOutputBytes: maxOutputBytes)?

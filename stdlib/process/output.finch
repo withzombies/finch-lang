@@ -46,7 +46,9 @@ impl ProcessOutput {
 /// The exit status and captured standard error for one pipeline stage. The final
 /// standard output belongs to `PipelineOutput`.
 pub struct StageOutput: Equatable, Debug {
+    /// Termination status of this stage.
     pub let status: ExitStatus
+    /// Bytes captured separately from this stage’s standard error.
     pub let stderr: [UInt8]
 }
 
@@ -60,15 +62,19 @@ impl StageOutput {
 
 /// The stage order is always the command order, independent of exit order.
 pub struct PipelineOutput: Equatable, Debug {
+    /// One result per command in the pipeline.
     pub let stages: [StageOutput]
+    /// Captured standard output of the last command.
     pub let stdout: [UInt8]
 
+    /// Status of the final command. Earlier commands may have failed.
+    /// Call `success()` to check all stages.
     pub var lastStatus: ExitStatus { self.stages[self.stages.count - 1].status }
 }
 
 impl PipelineOutput {
-    /// Supply per-stage results in command order and the final command's output
-    /// bytes.
+    /// Supply at least one result in command order and the final command's
+    /// output bytes. An empty list of stages triggers a precondition failure.
     pub init(stages: [StageOutput], stdout: [UInt8]) {
         precondition(!stages.isEmpty)
         self.stages = stages
@@ -84,8 +90,8 @@ impl PipelineOutput {
         return true
     }
 
-    /// Return the pipeline on success. On failure, identify the first failing stage
-    /// in command order, its status and its diagnostic text.
+    /// Return the pipeline if every command succeeded. Otherwise report the
+    /// rightmost failing stage, its zero-based index, status and stderr preview.
     pub func checkOk() -> Result<PipelineOutput, ProcessError> {
         var i = self.stages.count
         while i > 0 {

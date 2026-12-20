@@ -30,8 +30,8 @@ impl OsProcessRunner {
     }
 }
 
-/// Thread-safe (`Send`) deterministic mock `ProcessRunner` that records all
-/// executed commands/pipelines and returns scripted responses in FIFO order.
+/// Record valid invocations and return scripted replies in order. Individual
+/// commands and pipelines each have their own queue, even for a one-stage pipeline.
 pub class MockProcessRunner {
     let state: Mutex<MockProcessState>
 }
@@ -48,12 +48,12 @@ impl MockProcessRunner {
         return MockProcessRunner(state: Mutex(initial))
     }
 
-    /// Queues a scripted `ProcessOutput` reply for the next `run` or `pipeline` call.
+    /// Queue a completed command for the next valid `run` or `runLine` call.
     pub func pushOutput(_ output: ProcessOutput) {
         self.pushResult(.ok(output))
     }
 
-    /// Queues a scripted success reply with `stdoutText` and exit code `0`.
+    /// Queue a successful command with `text` on stdout and exit code zero.
     pub func pushStdout(_ text: String) {
         let out = ProcessOutput(
             status: ExitStatus.exited(0),
@@ -63,19 +63,19 @@ impl MockProcessRunner {
         self.pushResult(.ok(out))
     }
 
-    /// Queues a scripted `Result<ProcessOutput, ProcessError>` reply.
+    /// Queue a `PipelineOutput` or an error for the next valid `pipeline` call.
     pub func pushPipelineResult(_ reply: Result<PipelineOutput, ProcessError>) {
         let _ = self.state.update { s in
             s.copy(queuedPipelines: s.queuedPipelines.appending(reply))
         }
     }
 
-    /// Queue the next pipeline reply without launching any programs.
+    /// Queue one completed pipeline. Supply exactly one result per command.
     pub func pushPipelineOutput(_ output: PipelineOutput) {
         self.pushPipelineResult(.ok(output))
     }
 
-    /// Queue a command result, including a launch failure, for the next mock call.
+    /// Queue a result, including a launch failure, for `run` or `runLine`.
     pub func pushResult(_ reply: Result<ProcessOutput, ProcessError>) {
         let _ = self.state.update { s in
             s.copy(queuedReplies: s.queuedReplies.appending(reply))
@@ -99,7 +99,7 @@ impl ProcessRunner for OsProcessRunner {
     }
 
     func pipeline(_ stages: [Command]) -> Result<PipelineOutput, ProcessError> {
-        runStagesOnOs(stages, timeoutMs: 0, maxOutputBytes: 8388608)
+        runStagesOnOs(stages, timeoutMs: 0, maxOutputBytes: defaultMaxOutputBytes)
     }
 }
 
@@ -148,7 +148,7 @@ func decodePipeline(_ wire: [UInt8], count: Int, pipeline: Bool) -> Result<Pipel
     let r = bytes.ByteReader.fromBytes(wire)
     let _ = r.skip(1)
     let actual = Int(r.readU32BE().mapError { _ in ProcessError.io("missing stage count") }?)
-    if count < 1 || count > 64 || actual != count { return .err(.io("invalid stage count")) }
+    if count < 1 || count > maxPipelineStages || actual != count { return .err(.io("invalid stage count")) }
     var stages: [StageOutput] = []
     while stages.count < count {
         let index = Int(r.readU32BE().mapError { _ in ProcessError.io("missing stage index") }?)

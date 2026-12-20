@@ -9,12 +9,9 @@ pub struct EnvEntry: Equatable, Debug {
     pub let value: String
 }
 
-/// Immutable, `Send` process invocation specification.
-///
-/// Direct `Command.new(program)` invocations pass arguments directly to the OS
-/// `argv` vector with **zero shell evaluation**, eliminating command injection.
-/// Use `Command.shell(...)` or `Command.shellWith(_:shell:)` when shell
-/// interpretation is explicitly desired.
+/// A reusable process invocation. Each builder returns a new `Command`.
+/// `Command.new(program).arg(value)` passes `value` as one literal argument.
+/// Use `Command.shell` or `Command.shellWith` to evaluate a trusted script.
 pub struct Command: Equatable, Debug {
     let program: String
     let argList: [String]
@@ -22,18 +19,15 @@ pub struct Command: Equatable, Debug {
     let clearEnvironment: Bool
     let envOverrides: [EnvEntry]
     let envRemovals: [String]
-    // -1 = default, 0 = null, 1 = inherit, 2 = finite input, 3 = interactive
-    let stdinMode: Int
-    let stdinPayload: [UInt8]
-    // -1 = default, 0 = piped, 1 = null, 2 = inherit
-    let stdoutMode: Int
-    // 0 = piped, 1 = null, 2 = inherit, 3 = mergeToStdout
-    let stderrMode: Int
+    let stdinMode: StdinMode
+    let stdoutMode: StdoutMode
+    let stderrMode: StderrMode
     let timeoutMillis: Int
 }
 
 impl Command {
-    /// Creates a new direct-`argv` command for `program` (piped stdout/stderr, null stdin).
+    /// Capture stdout and stderr. Stdin defaults to immediate EOF for `runCommand`
+    /// and to a writable pipe for `spawn` and `withChild`.
     pub static func new(_ program: String) -> Command {
         Command(
             program: program,
@@ -42,10 +36,9 @@ impl Command {
             clearEnvironment: false,
             envOverrides: [],
             envRemovals: [],
-            stdinMode: -1,
-            stdinPayload: [],
-            stdoutMode: -1,
-            stderrMode: 0,
+            stdinMode: .automatic,
+            stdoutMode: .automatic,
+            stderrMode: .piped,
             timeoutMillis: 0
         )
     }
@@ -140,71 +133,132 @@ impl Command {
 
     /// Connects child stdin to `/dev/null` / `NUL`.
     pub func stdinNull() -> Command {
-        self.copy(stdinMode: 0, stdinPayload: [])
+        self.copy(stdinMode: .null)
     }
 
-    /// Request a writable pipe for spawn or withChild.
+    /// Request a writable pipe for `spawn` or `withChild`.
     pub func stdinPiped() -> Command {
-        self.copy(stdinMode: 3, stdinPayload: [])
+        self.copy(stdinMode: .writable)
     }
 
     /// Inherits the parent's stdin descriptor.
     pub func stdinInherit() -> Command {
-        self.copy(stdinMode: 1, stdinPayload: [])
+        self.copy(stdinMode: .inherit)
     }
 
     /// Feeds UTF-8 `text` to the child's piped stdin.
     pub func stdinText(_ text: String) -> Command {
-        self.copy(stdinMode: 2, stdinPayload: text.utf8.toArray())
+        self.stdinBytes(text.utf8.toArray())
     }
 
     /// Feeds raw `data` bytes to the child's piped stdin.
     pub func stdinBytes(_ data: [UInt8]) -> Command {
-        self.copy(stdinMode: 2, stdinPayload: data)
+        self.copy(stdinMode: .bytes(data))
     }
 
     /// Captures child stdout via pipe (default).
     pub func stdoutPiped() -> Command {
-        self.copy(stdoutMode: 0)
+        self.copy(stdoutMode: .piped)
     }
 
     /// Redirects child stdout to `/dev/null` / `NUL`.
     pub func stdoutNull() -> Command {
-        self.copy(stdoutMode: 1)
+        self.copy(stdoutMode: .null)
     }
 
     /// Inherits parent stdout directly.
     pub func stdoutInherit() -> Command {
-        self.copy(stdoutMode: 2)
+        self.copy(stdoutMode: .inherit)
     }
 
     /// Captures child stderr via pipe (default).
     pub func stderrPiped() -> Command {
-        self.copy(stderrMode: 0)
+        self.copy(stderrMode: .piped)
     }
 
     /// Redirects child stderr to `/dev/null` / `NUL`.
     pub func stderrNull() -> Command {
-        self.copy(stderrMode: 1)
+        self.copy(stderrMode: .null)
     }
 
     /// Inherits parent stderr directly.
     pub func stderrInherit() -> Command {
-        self.copy(stderrMode: 2)
+        self.copy(stderrMode: .inherit)
     }
 
-    /// Merges child stderr into captured stdout (`2>&1`-equivalent across all platforms).
+    /// Send stderr to the final command’s captured stdout through the same pipe.
     pub func mergeStderrToStdout() -> Command {
-        self.copy(stdoutMode: 0, stderrMode: 3)
+        self.copy(stdoutMode: .piped, stderrMode: .mergeToStdout)
     }
 
-    /// Sets an execution deadline in milliseconds; exceeding it kills the child and returns `.err(.timedOut(ms))`.
+    /// Set a deadline in milliseconds. Exceeding it stops the job and returns
+    /// `.err(.timedOut(ms))`. Zero leaves the command without its own deadline.
     pub func timeoutMs(_ ms: Int) -> Command {
         self.copy(timeoutMillis: ms)
     }
 }
 
 // Private helpers
+
+// Keep the builder choices distinct until the v1 process job is written.
+// An explicit pipe on an intermediate stage is invalid. An automatic stream
+// lets the pipeline connect stages. Only finite stdin carries a byte payload.
+enum StdinMode: Equatable, Debug {
+    case automatic
+    case null
+    case inherit
+    case bytes([UInt8])
+    case writable
+}
+
+enum StdoutMode: Equatable, Debug {
+    case automatic
+    case piped
+    case null
+    case inherit
+}
+
+enum StderrMode: Equatable, Debug {
+    case piped
+    case null
+    case inherit
+    case mergeToStdout
+}
+
+// The wire codes match the STDIN, STDOUT and STDERR tags in process_rt.rs.
+impl StdinMode {
+    func wire(interactive: Bool) -> (UInt8, [UInt8]) {
+        match self {
+            case .automatic => (if interactive { UInt8(3) } else { UInt8(0) }, [])
+            case .null => (0, [])
+            case .inherit => (1, [])
+            case let .bytes(data) => (2, data)
+            case .writable => (3, [])
+        }
+    }
+}
+
+impl StdoutMode {
+    func wireCode() -> UInt8 {
+        match self {
+            case .automatic => 0
+            case .piped => 0
+            case .null => 1
+            case .inherit => 2
+        }
+    }
+}
+
+impl StderrMode {
+    func wireCode() -> UInt8 {
+        match self {
+            case .piped => 0
+            case .null => 1
+            case .inherit => 2
+            case .mergeToStdout => 3
+        }
+    }
+}
 
 // All variable-size fields are counted in bytes in the v1 job format.
 // Validate before building an argument array or narrowing the count to UInt32.
@@ -218,7 +272,9 @@ func validKey(_ key: String) -> Bool {
 
 /// Check the entire job before we start stage zero or consume a mock reply.
 func validateStages(_ stages: [Command], interactive: Bool = false) -> Result<Void, ProcessError> {
-    if stages.isEmpty || stages.count > 64 { return .err(.invalidInput("expected 1 to 64 commands")) }
+    if stages.isEmpty || stages.count > maxPipelineStages {
+        return .err(.invalidInput("expected 1 to \(maxPipelineStages) commands"))
+    }
     var i = 0
     for cmd in stages {
         if !fitsProcessField(cmd.program.utf8.count) {
@@ -228,23 +284,26 @@ func validateStages(_ stages: [Command], interactive: Bool = false) -> Result<Vo
             return .err(.invalidInput("expected a nonempty program without NUL"))
         }
         if cmd.timeoutMillis < 0 { return .err(.invalidInput("negative command timeout")) }
-        if cmd.argList.count > 4096 || cmd.envOverrides.count > 4096 || cmd.envRemovals.count > 4096 {
+        let limit = 4_096
+        if cmd.argList.count > limit || cmd.envOverrides.count > limit || cmd.envRemovals.count > limit {
             return .err(.invalidInput("too many arguments or environment entries"))
         }
-        if i > 0 && cmd.stdinMode != -1 {
+        if i > 0 && cmd.stdinMode != .automatic {
             return .err(.invalidInput("only the first command can select stdin"))
         }
-        if cmd.stdinMode == 3 && !interactive {
+        if cmd.stdinMode == .writable && !interactive {
             return .err(.invalidInput("writable stdin requires withChild or spawn"))
         }
-        if i + 1 < stages.count && cmd.stdoutMode != -1 {
+        if i + 1 < stages.count && cmd.stdoutMode != .automatic {
             return .err(.invalidInput("intermediate stdout must feed the next command"))
         }
-        if cmd.stderrMode == 3 && (cmd.stdoutMode != 0 || i + 1 < stages.count) {
+        if cmd.stderrMode == .mergeToStdout && (cmd.stdoutMode != .piped || i + 1 < stages.count) {
             return .err(.invalidInput("merge requires captured final stdout"))
         }
-        if !fitsProcessField(cmd.stdinPayload.count) {
-            return .err(.invalidInput("stdin payload exceeds the 32-bit wire length"))
+        if case let .bytes(input) = cmd.stdinMode {
+            if !fitsProcessField(input.count) {
+                return .err(.invalidInput("stdin payload exceeds the 32-bit wire length"))
+            }
         }
         if let dir = cmd.workingDir {
             if !fitsProcessField(dir.utf8.count) || dir.isEmpty || dir.contains("\u{0}") {
@@ -288,17 +347,17 @@ func encodePipelineSpecWire(
             deadline = stage.timeoutMillis
         }
     }
-    let defaultInput = if interactive { 3 } else { 0 }
+    let (inputMode, payload) = first.stdinMode.wire(interactive: interactive)
     let w = bytes.ByteWriter.empty()
     w.writeU8(UInt8(1))
     w.writeU32BE(UInt32(stages.count))
     w.writeI64BE(Int64(deadline))
     w.writeI64BE(Int64(maxOutputBytes))
-    w.writeU8(UInt8(if first.stdinMode < 0 { defaultInput } else { first.stdinMode }))
-    w.writeLengthPrefixedU32BE(first.stdinPayload)
-    w.writeU8(UInt8(if last.stdoutMode < 0 { 0 } else { last.stdoutMode }))
+    w.writeU8(inputMode)
+    w.writeLengthPrefixedU32BE(payload)
+    w.writeU8(last.stdoutMode.wireCode())
     for stage in stages {
-        w.writeU8(UInt8(stage.stderrMode))
+        w.writeU8(stage.stderrMode.wireCode())
         w.writeLengthPrefixedU32BE(stage.program.utf8.toArray())
         w.writeU32BE(UInt32(stage.argList.count))
         for a in stage.argList {

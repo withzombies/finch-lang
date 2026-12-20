@@ -2,7 +2,7 @@
 // process output incrementally. Callers of `spawn` manage the child directly.
 
 /// Open a task-local interactive child. The limit applies to unread output.
-pub func spawn(_ cmd: Command, maxOutputBytes: Int = 8388608) -> Result<Child, ProcessError> {
+pub func spawn(_ cmd: Command, maxOutputBytes: Int = defaultMaxOutputBytes) -> Result<Child, ProcessError> {
     let wire = encodePipelineSpecWire([cmd], interactive: true, timeoutMs: 0, maxOutputBytes: maxOutputBytes)?
     return decodeHandle(rt_process_spawn(wire))
 }
@@ -10,7 +10,7 @@ pub func spawn(_ cmd: Command, maxOutputBytes: Int = 8388608) -> Result<Child, P
 /// Limit the child's lifetime to the call. Cleanup also runs if the body returns an
 /// error.
 pub func withChild<T>(
-    _ cmd: Command, maxOutputBytes: Int = 8388608,
+    _ cmd: Command, maxOutputBytes: Int = defaultMaxOutputBytes,
     body: (Child) -> Result<T, ProcessError>
 ) -> Result<T, ProcessError> {
     let child = spawn(cmd, maxOutputBytes: maxOutputBytes)?

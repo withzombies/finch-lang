@@ -194,12 +194,44 @@ producer's signal when expecting a broken pipe. `status.code()` and
 **Reject before launch.** Supply 1–64 commands. Only the first can set
 stdin, and only the last can redirect stdout or merge stderr into it.
 Each stage accepts up to 4,096 arguments, 4,096 environment settings
-and 4,096 removals. A `MockProcessRunner` accepts `pushPipelineOutput`
-with a matching stage count. Single commands have their own reply queue.
+and 4,096 removals.
+
+### Test a pipeline without starting a process
+
+`MockProcessRunner` keeps two queues. Use `pushOutput`, `pushStdout` or
+`pushResult` for `run` and `runLine`. Use `pushPipelineOutput` or
+`pushPipelineResult` for `pipeline`, even with just one stage. Construct
+a `PipelineOutput` with one `StageOutput` per command, in command order.
+The stage list must be nonempty.
+
+```finch
+import process
+
+func main() {
+    let runner = process.MockProcessRunner.create()
+    let read = process.Command.new("read-data")
+    let filter = process.Command.new("filter")
+    let failed = process.StageOutput(
+        status: process.ExitStatus.exited(2),
+        stderr: "no data".utf8.toArray()
+    )
+    let done = process.StageOutput(status: process.ExitStatus.exited(0), stderr: [])
+    runner.pushStdout("ready")
+    runner.pushPipelineOutput(process.PipelineOutput(stages: [failed, done], stdout: []))
+    guard let result = runner.pipeline([read, filter]).ok() else {
+        precondition(false)
+        return
+    }
+    precondition(result.lastStatus.success())
+    precondition(!result.success())
+    precondition(result.checkOk() == .err(.stageFailed(0, failed.status, "no data")))
+    precondition(runner.run(read).andThen { out in out.stdoutText() } == .ok("ready"))
+}
+```
 
 ## Memory and deadlines
 
-Collecting calls default to `maxOutputBytes: 8388608` (8 MiB total for
+Collecting calls default to `maxOutputBytes: 8_388_608` (8 MiB total for
 captured stdout and all captured stderr). An exact fit succeeds. The
 next byte returns `.outputLimitExceeded(limit)`. Zero permits empty
 output. Negative budgets or timeouts are invalid. Status errors include
