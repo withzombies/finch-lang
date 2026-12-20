@@ -22,10 +22,10 @@ depth limit set to one, how many requests should you see?
 1. In `crawler.finch`, `runArchiver` starts a trace for the whole crawl
    and gives `crawl` just the home page. The worklist can grow while
    workers are reading it.
-2. In `url_rewrite.finch`, `resolveUrl` turns `/about` into
-   `https://example.test/about`. Back in `Frontier.admit`, the first
-   occurrence reserves `about/index.html`. Both links can use that path.
-   Only one job goes back into the queue for it.
+2. In `url_rewrite.finch`, `resolveSameOrigin` turns `/about` into
+   `https://example.test/about`. In `frontier.finch`, `Frontier.admit`
+   reserves `about/index.html` for its first occurrence. Both links can
+   use that path. The worker queues just one job in `stages.finch`.
 3. While a worker downloads About, another can rewrite the home page.
    The home page points to `about/index.html`. From inside that folder,
    the link home becomes `../index.html`. The external link stays as it
@@ -41,6 +41,33 @@ As an exercise, predict which extra request the crawler would make if
 you raised `maxDepth` to `2`. Look for the matching `mockHttp.onGet` in
 the test.
 
+## Which parts should take turns?
+
+Imagine that two workers discover the same page while one slot remains.
+They can both parse the HTML and resolve links at once. But if both
+check the page count and then reserve a path separately, they could
+both spend the last slot.
+
+The archiver uses [three kinds of types](../choosing-a-type.md) to
+separate the work.
+
+| Type | What workers share | Why it fits |
+| --- | --- | --- |
+| `struct PlannedFetch` | Each worker receives a value with a URL, depth and local path. | A worker can read its job without consulting the queue again. |
+| `class CrawlContext` | Workers hold references to the same client, output directory and counters. | A worker waiting on a response leaves other workers free to start their requests. |
+| `actor Frontier` | All workers ask the same actor for admission. | The actor checks the page count and records new paths in one turn. |
+
+Notice the `let` fields in `CrawlContext`. The workers all use the same
+counter, even though its value changes. An `Atomic<Int>` counts active
+fetches. A `Mutex<Int>` protects the comparison and update of the peak.
+The lock is released before the worker starts a request.
+
+If `fetchStage` ran on the actor, one slow download would hold the
+actor's turn. The green thread could park and free its worker thread,
+but no other caller could enter the actor until that turn ended.
+Instead, `Frontier.admit` returns a `Discovery` value. The worker queues
+new jobs and rewrites its page after the turn ends.
+
 ## Standard library modules
 
 | Module | Role in `web_archiver` |
@@ -52,12 +79,12 @@ the test.
 | [`fs`](../stdlib/fs-and-process.md) | Open one `fs.Root` for all page, sidecar and JSON writes. `OsFs` and `MemFs` use the same interface. |
 | `sql` & `sqlite` | Database-agnostic `SqlExecutor` (`ManifestStore<DB>`), `sql.execBatch`, synthesized `Decode` (`queryOneDecoded`/`queryAllDecoded`), `SqliteDb`, and `MockSqlDb`. |
 | `regex` | Linear-time extraction of `<a>`, `<iframe>`, `<link>`, `<script>`, `<img>`, CSS `url(...)`, `toc*.js`, and `window.path_to_searchindex_js` references. |
-| `tasks` | `tasks.withPool(limit: config.concurrency)` shared worker quota across every pipeline stage and nested `par let` (with downstream-first priority and deadlock-free inline fallback). |
+| `tasks` | `tasks.withPool(limit: config.concurrency)` shares one worker limit across pipeline stages and nested `par let` calls. |
 | `streams` | `streams.worklist(seeds:, dedupBy:)` self-feeding network frontier, `.tryParMap` CPU and storage stages, and `.batched(size: 50, flushAfterMs: 100)` SQLite sink. |
-| `sync` | A `Frontier` actor admits URLs against the page budget. An `Atomic<Int>` and a `Mutex<Int>` track active and peak fetches. |
+| `sync` | `Atomic<Int>` and `Mutex<Int>` track active and peak fetches. |
 | `hash` & `compress` | Stream a binary asset into `Sha256.streaming()` and `compress.gzipWriter`. Hash rewritten pages after editing their links. |
 | `datetime` & `json` | Physical UTC wall-clock timestamps (`Instant.now().toRfc3339()` / `.toEpochMillis()`) and direct synthesized `json.encode(manifest)`. |
-| `fmt` & `term` | `fmt.bytes`, `fmt.ratio`, `fmt.joinMapped`, and `fmt.column` paired with `term.badge`, `term.bold`, `term.dim`, and `term.bar` for colored logs and span waterfalls. |
+| `fmt` & `term` | Format sizes and durations with `fmt.bytes` and `fmt.durationMs`. Render logs and timing charts with `term.badgeSpan`, `term.LineBuilder` and `term.bar`. |
 | `log` & `trace` | Custom `LogFormatter`, `FanoutSink`, `RedactingSink`, `InMemoryExporter`, W3C `traceparent`, and span waterfall rendering. |
 
 The complete, runnable package lives in `examples/web_archiver/`, alongside a compact standalone companion script (`examples/doh_dns_racer.finch`) that races Cloudflare and Google DNS-over-HTTPS resolvers with `par let`.
@@ -66,23 +93,32 @@ The complete, runnable package lives in `examples/web_archiver/`, alongside a co
 
 ## 1. Package Layout
 
-Because every directory in Finch forms a module, all files under `src/` share one namespace without boilerplate re-exports:
+The `src/` directory defines one module. The `CrawlContext` class is
+declared in `crawler.finch`. Its `impl` blocks can live in several files
+in that same directory.
 
 ```text
 examples/web_archiver/
+├── README.md
 ├── finch.toml
 └── src/
-    ├── cli.finch           # ArchiveConfig, declarative cli.Command + uri.parse validation
-    ├── url_rewrite.finch   # uri resolution, same-origin + --no-parent filter, regex extraction & rewriting
-    ├── logger.finch        # BadgeFormatter (fmt + term), FanoutSink + RedactingSink, span waterfall
-    ├── manifest.finch      # ArchivedEntry, ArchiveManifest (Encode/Decode), ManifestStore<DB: SqlExecutor>
-    ├── crawler.finch       # Frontier, downloads, text rewriting and batched manifest writes
-    ├── storage.finch       # Binary transfer, staged publication and recovery
-    ├── main.finch          # GreenHttp1Transport, OsFs, SqliteDb and shutdown
-    └── archiver_test.finch # Offline deterministic @Test suite using mocks & MemFs
+    ├── main.finch             # Real HTTP, disk, SQLite and shutdown
+    ├── cli.finch              # Flags and seed URL validation
+    ├── crawler.finch          # runArchiver, CrawlContext and the batch loop
+    ├── stages.finch           # Download, rewrite and save
+    ├── frontier.finch         # Link planning and the Frontier actor
+    ├── url_rewrite.finch      # URL resolution, extraction and rewriting
+    ├── storage.finch          # Stream files, publish them and recover
+    ├── manifest.finch         # SQLite rows and JSON records
+    ├── logger.finch           # ArchiverLogFormatter and trace waterfall
+    ├── archiver_test.finch    # Offline crawls and competing workers
+    ├── url_rewrite_test.finch # CLI options, paths and links
+    ├── storage_test.finch     # Interrupted downloads and recovery
+    └── report_test.finch      # Logs, traces and SQL
 ```
 
-The manifest `finch.toml` needs no external dependencies — everything comes from Finch's standard library:
+The manifest `finch.toml` needs only the package name and version. All
+the modules come from Finch's standard library.
 
 ```toml
 [package]
@@ -94,7 +130,12 @@ version = "0.1.0"
 
 ## 2. Parsing CLI Flags (`cli` & `uri`)
 
-A Go-style CLI tool should parse cleanly into a typed, immutable struct without hand-written index loops. `cli.Command` declares flags, options (with built-in `nonNegative: true` integer validation), and positional arguments, auto-generates `helpText()`, and exposes both `parseProcess()` (for `main.finch`) and `parseArgs(_:)` (for subprocess-free unit tests):
+The crawler receives an immutable `ArchiveConfig` value. In `cli.finch`,
+`cli.Command` declares the arguments and generates the help text.
+`parseProcess()` reads the command line, and `parseArgs(_:)` takes a list
+of strings so a test can call the parser directly. This example keeps
+the library's error type. The full project maps errors to its own
+`CliError` so it can customize the messages.
 
 ```finch
 import cli
@@ -112,14 +153,13 @@ struct ArchiveConfig: Equatable, Debug {
 
 func archiverCommand() -> cli.Command {
     cli.Command.new("web_archiver")
-        .version("0.1.0")
         .about("Snapshot a website concurrently with offline link rewriting")
         .arg(cli.Arg.optional("url", default: "https://www.iana.org/domains/reserved", help: "Seed URL to archive"))
-        .option(cli.Opt.string("out", short: "o", valueName: "DIR", help: "Output directory"))
+        .option(cli.Opt.string("out", valueName: "DIR", help: "Output directory"))
         .option(cli.Opt.int("max-pages", default: 1000, nonNegative: true, help: "Max HTML pages (0 = unlimited)"))
         .option(cli.Opt.int("max-depth", default: 64, nonNegative: true, help: "Maximum crawl depth"))
-        .option(cli.Opt.int("concurrency", short: "c", default: 0, nonNegative: true, help: "Worker limit (0 = unbounded)"))
-        .flag(cli.Flag.bool("gzip", short: "z", help: "Write .gz companion files"))
+        .option(cli.Opt.int("concurrency", default: 0, nonNegative: true, help: "Worker limit (0 = unbounded)"))
+        .flag(cli.Flag.bool("gzip", help: "Write .gz companion files"))
 }
 
 func parseCliArgs(_ args: [String]) -> Result<ArchiveConfig, cli.CliError> {
@@ -129,8 +169,8 @@ func parseCliArgs(_ args: [String]) -> Result<ArchiveConfig, cli.CliError> {
         let parsed = uri.parse(seedUrl).mapError { e in
             cli.CliError.validation("invalid seed URL '\(seedUrl)': \(e)")
         }?
-        guard parsed.isHttp() else {
-            return .err(.validation("seed URL must use http or https: '\(seedUrl)'"))
+        guard parsed.isHttp() && !parsed.host.isEmpty else {
+            return .err(.validation("expected an HTTP or HTTPS URL with a host"))
         }
     }
     return .ok(ArchiveConfig(
@@ -179,11 +219,20 @@ When `--out` is omitted, `main.finch` calls `fs.tempDir()` combined with `proces
 
 ## 3. Trait-Based Architecture & Middleware
 
-The key to making a networked CLI both fast in production and 100% deterministic in tests is parameterizing over Finch's three standard-library I/O traits:
+The CLI and tests call the same `runArchiver` with different arguments.
+Three trait bounds describe the I/O operations it needs.
 
-- **`T: http.StreamingTransport & Send`** lets the crawler open a response and consume the body in bounded chunks. `GreenHttp1Transport` and `MockHttpTransport` support streaming, as do the header and retry wrappers around them.
-- **`FS: fs.FileSystem & Send`** — satisfied by `OsFs` and `MemFs`.
-- **`DB: sql.SqlExecutor`** — satisfied by `SqliteDb`, `SqlitePool`, and `MockSqlDb`.
+| Bound | CLI | Offline tests |
+| --- | --- | --- |
+| `T: http.StreamingTransport & Send` | `GreenHttp1Transport` reads a response in chunks. | `MockHttpTransport` returns scripted responses. |
+| `FS: fs.FileSystem & Send` | `OsFs` opens a real output directory. | `MemFs` keeps the archive in memory. |
+| `DB: sql.SqlExecutor` | `SqliteDb` writes to `manifest.sqlite`. | `sqlite.inMemory()` runs SQLite in memory. `MockSqlDb` checks individual queries. |
+
+Why is there no `Send` bound on `DB`? Only the loop in
+`CrawlContext.crawl` calls `store.insertBatch`. Workers share the
+`CrawlContext`, which contains an HTTP client and an open `fs.Root`.
+The `ManifestStore<DB>` stays with the calling task. This lets the same
+code accept a shareable `SqliteDb` or a task-local `MockSqlDb`.
 
 The CLI uses the green-thread HTTP client with a user agent and bounded retries.
 Each request can return its headers before the body finishes downloading.
@@ -199,7 +248,10 @@ func main() {
 }
 ```
 
-When you need the exact same middleware stack over *any* `HttpTransport` (for example, wrapping a `MockHttpTransport` in tests with `delayMs: 0` or a custom proxy transport), wrap it in `http.DefaultHeadersTransport` (with `http.Headers.userAgent(...)`) and `http.RetryingTransport` inside one reusable helper:
+Each method returns a client with another transport wrapped around the
+previous one. The type of the result makes the nesting visible. This
+helper lets the test set the retry delay to zero and check that a
+temporary failure causes a second request.
 
 ```finch
 import http
@@ -208,9 +260,9 @@ func withArchiverMiddleware<T: http.HttpTransport>(
     _ transport: T,
     delayMs: Int
 ) -> http.Client<http.RetryingTransport<http.DefaultHeadersTransport<T>>> {
-    let withUa = http.DefaultHeadersTransport(inner: transport, defaults: http.Headers.userAgent("finch-web-archiver/0.1"))
-    let retrying = http.RetryingTransport(inner: withUa, maxAttempts: 3, delayMs: delayMs)
-    return http.clientWithTransport(retrying)
+    return http.clientWithTransport(transport)
+        .withUserAgent("finch-web-archiver/0.1")
+        .withRetries(maxAttempts: 3, delayMs: delayMs)
 }
 
 func fetchStatus<T: http.HttpTransport>(_ client: http.Client<T>, url: String) -> Result<Int, http.HttpError> {
@@ -228,23 +280,36 @@ func fetchStatus<T: http.HttpTransport>(_ client: http.Client<T>, url: String) -
 # }
 ```
 
-> **Note on task isolation:** Because `SqliteDb` and `MockSqlDb` are single-connection (non-`Send`), `Archiver<T, FS>` holds only `Send` fields (`HttpTransport` and `FileSystem`). The outer `tasks.withPool` body and the `.batched(size: 50, flushAfterMs: 100)` `for` loop run on the calling task, so `ManifestStore<DB>` can safely commit batched SQLite inserts directly while only `Send` handles cross into worker stages.
-
 ---
 
-## 4. Regex Link Extraction, `--no-parent` Scoping & Offline Rewriting
+## 4. Resolving URLs and rewriting links
 
-By default, `web_archiver` archives an **entire site under the seed URL's web root** (`--no-parent` + `--page-requisites` semantics). For example, archiving `https://withzombies.github.io/finch-lang/` writes `index.html`, `getting-started.html`, `stdlib/intro.html`, `css/...`, and `fonts/...` directly at the root of `--out`, while archiving `https://www.iana.org/domains/reserved` scopes HTML pages to `/domains/` (writing `reserved/index.html`) and places same-origin assets outside `/domains/` (like `/static/css/site.css`) under `_root/static/css/site.css` so `relativePath` never escapes above `--out`.
+Start at `https://www.iana.org/domains/reserved`. The crawler treats
+`/domains/` as the root for pages and saves the seed in
+`reserved/index.html`. Where should a link to `/static/css/site.css`
+go? The stylesheet is outside the page root but still on the same site.
 
-`src/url_rewrite.finch` performs this in four clean steps:
+1. In `url_rewrite.finch`, the extractor finds the stylesheet reference.
+   `resolveSameOrigin` resolves it against the current page and checks
+   the scheme, host and port. A link to another origin stays unchanged.
+2. In `frontier.finch`, `candidate` checks the root and depth limits
+   for pages. Assets can come from anywhere on that origin.
+3. `localPathForUrl` puts the stylesheet at `_root/static/css/site.css`
+   under the output directory. A query string adds a short hash to the
+   filename to distinguish variants.
+4. After admission, `rewriteHtmlLinks` replaces the link in the seed
+   with `../_root/static/css/site.css`. The browser can now find it
+   relative to the saved page.
 
-1. **Strip `#fragment` and normalize `.` / `..`** segments in `resolveUrl`, deduplicating `.../dir/` and `.../dir/index.html` via `urlDedupKey`.
-2. **Enforce strict same-origin and `--no-parent` scoping** (`isSameOrigin` on every URL; `isWithinWebRoot` via `webRootPrefix` on all HTML pages, while permitting same-origin page-requisite assets so every archived page renders completely offline). External hosts (such as `https://github.com/...`) are never fetched and their links stay intact.
-3. **Map URLs to clean root-relative local paths** (`webRoot` stripped for in-root URLs, `_root/...` for same-origin assets outside `webRoot`, plus a short SHA-256 suffix when a query string is present).
-4. **Extract and rewrite references with `regex.Regex`**: `<a>` and `<iframe>` (e.g. mdBook's `toc.html`) as HTML pages; `<link>` (skipping `canonical`, `alternate`, `preconnect`, `dns-prefetch`, and `edit`), `<script>`, and `<img>` as assets; CSS `url(...)` fonts/images (ignoring `data:` URIs); mdBook `toc*.js` chapter links; and `window.path_to_searchindex_js` search indexes.
+The extractor recognizes links in HTML, CSS `url(...)` references and
+mdBook's table of contents and search index. It does not run JavaScript.
+The example below maps paths for a crawl rooted at `/` without query
+strings. The project's `localPathForUrl` also handles narrower roots,
+query strings and assets with no file extension.
 
 ```finch
 import regex
+import strings
 import uri
 
 func resolveSameOrigin(_ rawHref: String, against baseUrl: String) -> uri.Uri? {
@@ -262,8 +327,13 @@ func resolveSameOrigin(_ rawHref: String, against baseUrl: String) -> uri.Uri? {
 
 func webRootPrefix(_ seed: uri.Uri) -> String {
     let normalized = uri.normalizePath(seed.path)
+    if normalized.isEmpty { return "/" }
     if normalized.hasSuffix("/") {
         return normalized
+    }
+    let parts = normalized.split(separator: "/").filter { part in !part.isEmpty }
+    if parts.count == 1 && uri.fileExtension(normalized) == nil {
+        return "\(normalized)/"
     }
     let parent = uri.parentPath(normalized)
     if parent == "/" {
@@ -276,14 +346,10 @@ func localPathFor(_ url: String) -> String {
     guard let parsed = uri.parse(url).ok() else {
         return "unknown.bin"
     }
-    if parsed.path.isEmpty || parsed.path == "/" {
-        return "index.html"
-    }
-    let normalized = uri.normalizePath(parsed.path)
-    if uri.fileExtension(normalized) == nil {
-        return "\(normalized)/index.html"
-    }
-    return normalized
+    let relative = strings.trimPrefix(uri.normalizePath(parsed.path), prefix: "/")
+    if relative.isEmpty || relative.hasSuffix("/") { return relative + "index.html" }
+    if uri.fileExtension(relative) == nil { return "\(relative)/index.html" }
+    return relative
 }
 
 func countHtmlTags(_ html: String) -> Result<Int, regex.RegexError> {
@@ -295,12 +361,16 @@ func countHtmlTags(_ html: String) -> Result<Int, regex.RegexError> {
 #     if let seed = uri.parse(base).ok() {
 #         assert(webRootPrefix(seed) == "/domains/")
 #     }
+#     if let docs = uri.parse("https://example.com/docs").ok() {
+#         precondition(webRootPrefix(docs) == "/docs/")
+#     }
 #     assert(resolveSameOrigin("../static/site.css#v1", against: base) == uri.parse("https://example.com/static/site.css").ok())
 #     assert(resolveSameOrigin("https://github.com/other", against: base) == nil)
 #     assert(resolveSameOrigin("mailto:hi@example.com", against: base) == nil)
 #     assert(localPathFor("https://example.com/") == "index.html")
-#     assert(localPathFor("https://example.com/a/../b.css") == "/b.css")
-#     assert(localPathFor("https://example.com/domains/reserved") == "/domains/reserved/index.html")
+#     precondition(localPathFor("https://example.com/a/../b.css") == "b.css")
+#     precondition(localPathFor("https://example.com/domains/reserved") == "domains/reserved/index.html")
+#     precondition(localPathFor("https://example.com/docs/") == "docs/index.html")
 #     assert(localPathFor("not-a-url") == "unknown.bin")
 #     assert(uri.parentPath("/snap/static/site.css") == "/snap/static")
 #     assert(uri.fileExtension("/snap/static/site.css") == .some("css"))
@@ -326,8 +396,9 @@ Within that turn the actor checks the normalized key, checks the budget
 and records the path together. The seed uses the first slot. Assets
 cost no page slots and a zero limit allows unlimited pages.
 
-Here is the admission code from `src/crawler.finch` and the two-worker
-test from `src/archiver_test.finch`.
+Read `urlDedupKey` in `src/url_rewrite.finch` first. Here it is with
+the admission code from `src/frontier.finch` and a two-worker test from
+`src/archiver_test.finch`.
 
 ```finch
 import strings
@@ -423,11 +494,34 @@ For example, an HTML page at the depth limit can link back to a page the
 archiver has already saved. The returned `urlToLocal` map contains the
 path to use for the rewrite.
 
-After the actor returns, each worker pushes `toFetch` into the
-`streams.worklist` feeder. A full queue, slow HTTP response or gzip job
-can then park that worker without holding up admission. The shared
-`tasks.withPool(limit:)` quota covers the whole pipeline. The worklist
-ends when no worker has more links to add and all pending jobs finish.
+Now compare two different URLs. The seed uses the first page slot.
+The test below gives the last one to either `/intro` or `/guide`, checks
+that only the winning link gets rewritten and still admits `/logo.png`.
+
+```sh
+finch test --manifest-path examples/web_archiver/finch.toml testTwoPagesCompeteForOneSlot
+```
+
+### Follow the worklist to the database
+
+Read `CrawlContext.crawl` in `src/crawler.finch` from the bottom up.
+The `for` loop asks for batches. That pulls results through three
+stages in `src/stages.finch` under a shared `tasks.withPool` limit.
+
+1. `fetchStage` downloads one job from `streams.worklist`. For a text
+   page, `fetchOnce` calls `plan` and pushes newly admitted jobs back
+   through the feeder. A skipped job yields `nil`, which `compactMap`
+   removes. A failure stays in the stream as a `Result`.
+2. `prepareStage` rewrites HTML and CSS using the reserved paths.
+   Two `par let` calls can hash and compress the same bytes concurrently.
+3. `writeStage` saves the result and returns its `ArchivedEntry`.
+   A binary download wrote its bytes during the fetch, so the last
+   two stages pass its completed entry straight through.
+
+The two `tryParMap` stages can finish jobs in a different order than
+the crawler found them. The worklist finishes when it has no pending
+jobs and no worker can add more. The loop writes the last partial batch
+before returning.
 
 ---
 
@@ -440,8 +534,12 @@ The structured record remains available to the audit sink. Resource
 rows use [terminal tables](../stdlib/fmt.md#joining--auto-sized-tables)
 so wide characters in paths occupy the correct number of cells.
 
-1. `log.auditedLogger(formatter:target:minLevel:)` tees every record to a formatted `ConsoleSink` and a `RedactingSink<MemorySink>` that automatically scrubs sensitive keys (`authorization`, `api_key`, `token`, `password`, `secret`, `cookie`).
-2. `trace.inMemoryTracer(serviceName:)` returns `(trace.MemoryTracer, trace.InMemoryExporter)` ready to link child spans with W3C `traceparent` headers.
+1. `log.auditedLogger(formatter:target:minLevel:)` sends each record to
+   two sinks. The console receives the original record. Only the copy
+   kept in memory goes through `RedactingSink`. The example uses a
+   made-up authorization value so you can see that difference.
+2. `trace.inMemoryTracer(serviceName:)` returns a tracer and an exporter.
+   The tracer creates spans. The exporter keeps them for the final report.
 
 ```finch
 import fmt
@@ -737,10 +835,12 @@ overwriting files that have taken their place.
 ### Measuring a single binary download
 
 From the repository root, start the local measurement with Python 3.9
-or later on macOS or Linux.
+or later on macOS or Linux. Use the release runtime for these larger
+downloads. If you build Finch from source, select it explicitly.
 
 ```sh
-finchc build --release examples/web_archiver -o /tmp/archiver
+cargo build --release -p finch-rt
+finchc build --release --runtime-lib target/release/libfinch_rt.a examples/web_archiver -o /tmp/archiver
 python3 examples/web_archiver/measure_streaming.py /tmp/archiver
 ```
 
@@ -749,6 +849,11 @@ it waits for a write to that asset’s staging directory before sending
 more. A client that buffers the whole response before writing would time
 out here. After the run, the script compares every file with its gzip
 copy and checks the digest and byte count in SQLite.
+
+The archiver gives each request ten seconds, including the time spent
+reading and saving the body. If the log reports a timeout, try
+`--sizes 1` first. A debug build of the runtime can take more than ten
+seconds to process a 40 MiB asset, even on a local connection.
 
 Each response can contain up to 50,000,000 decoded bytes. To try a
 larger archive, split the work across several assets. This command
@@ -779,11 +884,10 @@ Use the same binary to check the error paths against a loopback server.
 python3 examples/web_archiver/check_failures.py /tmp/archiver
 ```
 
-The server closes a response halfway through its declared length and
-offers a second response one byte over the 50,000,000-byte limit.
-A third run gives the archiver process a 512 KiB file size limit so
-a real write fails. The script checks the exit status and diagnostic,
-then looks in the output directory and SQLite. A failed asset must
+One run gives the archiver process a 512 KiB file size limit so a real
+write fails. The server also tests an early disconnect and a response
+one byte over the 50,000,000-byte limit. The script checks the exit status
+and diagnostic, then looks in the output directory and SQLite. A failed asset must
 leave no original, gzip copy, staging file or successful manifest row.
 The file size limit applies only to the child process in that run.
 
@@ -793,7 +897,9 @@ The file size limit applies only to the child process in that run.
 
 ### Testing offline with `MockHttpTransport`, `MemFs` & `sqlite.inMemory()`
 
-Because every I/O boundary is a trait, `src/archiver_test.finch` drives the full HTTP retry, filesystem persistence, and SQLite indexing pipeline completely offline with zero network calls or temp files:
+This small test exercises a retry, a file write and a database insert.
+The server first replies with status 503. The retry gets a page that
+the test can save and index. All three operations run in memory.
 
 ```finch
 import fs
@@ -806,9 +912,11 @@ func verifyOfflineStack() -> Result<Int, String> {
     mock.enqueue(.get, "https://example.test/", outcome: .respond(http.Response.text(503, "busy")))
     mock.enqueue(.get, "https://example.test/", outcome: .respond(http.Response.ok("<h1>Finch</h1>")))
 
-    let withUa = http.DefaultHeadersTransport(inner: mock, defaults: http.Headers.userAgent("finch-web-archiver/0.1"))
-    let client = http.clientWithTransport(http.RetryingTransport(inner: withUa, maxAttempts: 3, delayMs: 0))
+    let client = http.clientWithTransport(mock)
+        .withUserAgent("finch-web-archiver/0.1")
+        .withRetries(maxAttempts: 3, delayMs: 0)
     let resp = client.get("https://example.test/").mapError { e in "\(e)" }?
+    precondition(resp.status == 200 && mock.requestCount() == 2)
 
     let mem = fs.MemFs.empty()
     mem.createDirAll("/snap").mapError { e in "\(e)" }?
