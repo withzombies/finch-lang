@@ -1,5 +1,18 @@
 // Use `parseCsv` for complete text. For incremental input, feed chunks to `CsvParser`
 // and finish once to emit a pending final row.
+//
+// ```finch
+// import encoding
+//
+// func main() {
+//     // One quoted field crosses a chunk boundary and contains a comma.
+//     let parser = encoding.CsvParser.new()
+//     precondition(parser.push("Finch,\"blue,") == .ok([]))
+//     let rows = parser.push(" green\"\n")
+//     precondition(rows == .ok([["Finch", "blue, green"]]))
+//     precondition(parser.finish() == .ok([]))
+// }
+// ```
 
 /// Read UTF-8 CSV with CRLF or LF record separators. The first row is data.
 pub func parseCsv(_ text: String) -> Result<[[String]], EncodingError> {

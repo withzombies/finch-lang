@@ -1,5 +1,16 @@
 // The cursor advances through tag, length and value bytes. Strictness is selected by
 // the public parse function in `asn1.finch`.
+//
+// ```finch
+// import asn1
+//
+// func main() {
+//     // BER accepts any nonzero byte for true. DER requires 0xFF.
+//     let flag: [UInt8] = [0x01, 0x01, 0x01]
+//     precondition(asn1.parseBer(flag) == .ok(.boolean(true)))
+//     precondition(asn1.parseDer(flag).isErr)
+// }
+// ```
 
 class DerCursor {
     let bytes: [UInt8]

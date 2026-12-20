@@ -1,5 +1,16 @@
 // Escape a single path segment or encode an entire form query. Split form fields
 // before decoding their escapes so an escaped delimiter stays in its value.
+//
+// ```finch
+// import encoding
+//
+// func main() {
+//     let folder = encoding.percentEncodePathSegment("a/b c")
+//     precondition(folder == "a%2Fb%20c")
+//     let query = encoding.encodeFormQuery([("q", "a+b c")])
+//     precondition(query == "q=a%2Bb+c")
+// }
+// ```
 
 import strings
 

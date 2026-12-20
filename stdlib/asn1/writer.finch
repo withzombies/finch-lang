@@ -1,5 +1,18 @@
 // Build each tag, length and payload before combining constructed values. DER sets
 // need a canonical ordering of their encoded members.
+//
+// ```finch
+// import asn1
+//
+// func main() {
+//     let first = asn1.Asn1Value.fromInt(1)
+//     let second = asn1.Asn1Value.fromInt(2)
+//     // The writer sorts set members by their DER encodings.
+//     let der = asn1.encodeDer(.set([second, first]))
+//     precondition(der.isOk)
+//     precondition(der == asn1.encodeDer(.set([first, second])))
+// }
+// ```
 
 import strings
 

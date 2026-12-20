@@ -1,5 +1,16 @@
 // Encode arbitrary bytes with lower- or uppercase hexadecimal digits, or decode pairs
 // of digits back to bytes.
+//
+// ```finch
+// import encoding
+//
+// func main() {
+//     let color: [UInt8] = [0x00, 0x80, 0xFF]
+//     precondition(encoding.encodeHex(color) == "0080ff")
+//     precondition(encoding.decodeHex("0080FF") == .ok(color))
+//     precondition(encoding.decodeHex("0080F").isErr)
+// }
+// ```
 
 /// Encodes `bytes` as lowercase hexadecimal (`0-9a-f`).
 pub func encodeHex(_ bytes: [UInt8]) -> String {

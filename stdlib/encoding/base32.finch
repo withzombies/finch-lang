@@ -1,5 +1,16 @@
 // Select standard Base32, Base32hex or the Crockford alphabet before decoding. Their
 // character sets differ.
+//
+// ```finch
+// import encoding
+//
+// func main() {
+//     let bytes = "foo".utf8.toArray()
+//     let text = encoding.encodeBase32(bytes)
+//     precondition(text == "MZXW6===")
+//     precondition(encoding.decodeBase32(text) == .ok(bytes))
+// }
+// ```
 
 /// Encodes `bytes` using RFC 4648 Standard Base32 (`A-Z2-7`, padded).
 pub func encodeBase32(_ bytes: [UInt8]) -> String {

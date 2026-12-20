@@ -1,5 +1,15 @@
 // A tag names a value's class and number. An object identifier names a sequence of
 // integer arcs. Both are used by the value codec.
+//
+// ```finch
+// import asn1
+//
+// func main() {
+//     let name = asn1.ObjectIdentifier.commonName()
+//     precondition(asn1.ObjectIdentifier.parse("2.5.4.3") == .ok(name))
+//     precondition(name.encodeBody() == .ok([0x55, 0x04, 0x03]))
+// }
+// ```
 
 /// ASN.1 identifier octet tag class (bits 7..6).
 pub enum TagClass: Equatable, Hashable, Debug {

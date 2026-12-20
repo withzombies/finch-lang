@@ -1,5 +1,17 @@
 // Choose the alphabet and padding convention expected by the other endpoint. The same
 // codec handles the matching decode operation.
+//
+// ```finch
+// import encoding
+//
+// func main() {
+//     let data: [UInt8] = [0xFB, 0xFF]
+//     precondition(encoding.encodeBase64(data) == "+/8=")
+//     let token = encoding.encodeBase64UrlNoPad(data)
+//     precondition(token == "-_8")
+//     precondition(encoding.decodeBase64UrlNoPad(token) == .ok(data))
+// }
+// ```
 
 /// Encodes `bytes` using RFC 4648 Standard Base64 with `=` padding.
 pub func encodeBase64(_ bytes: [UInt8]) -> String {

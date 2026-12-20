@@ -1,5 +1,20 @@
 // These adapters map record fields and scalar values to the ASN.1 value tree consumed
 // by the DER writer.
+//
+// ```finch
+// import asn1
+//
+// struct Ticket: Encode, Decode, Equatable {
+//     let seat: Int
+// }
+//
+// func main() {
+//     let ticket = Ticket(seat: 27)
+//     let der = asn1.encodeRecordDer(ticket).unwrapOr([])
+//     let decoded: Result<Ticket, asn1.CodecError> = asn1.decodeRecordDer(der)
+//     precondition(decoded == .ok(ticket))
+// }
+// ```
 
 /// Pure-Finch `Encoder` encoding Finch records as ASN.1 DER `SEQUENCE` of
 /// `SEQUENCE { UTF8String fieldName, value }` pairs.

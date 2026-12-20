@@ -1,5 +1,17 @@
 // Use `parseDer` for strict DER input and `parseBer` when the input can use BER
 // forms. Use `encodeRecordDer` and `decodeRecordDer` for typed records.
+//
+// ```finch
+// import asn1
+//
+// func main() {
+//     let seat = asn1.Asn1Value.fromInt(128)
+//     // The leading zero keeps the two-byte integer positive.
+//     let der: [UInt8] = [0x02, 0x02, 0x00, 0x80]
+//     precondition(asn1.encodeDer(seat) == .ok(der))
+//     precondition(asn1.parseDer(der) == .ok(seat))
+// }
+// ```
 
 import encoding
 
