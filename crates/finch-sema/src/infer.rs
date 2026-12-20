@@ -990,6 +990,7 @@ impl<'a> FnChecker<'a> {
                 }
             }
             StmtKind::Assign { target, op, value } => {
+                let before = self.bag.diagnostics().len();
                 let (hir_target, target_ty) = self.check_assign_target(target);
                 let expected_val = if matches!(target_ty, Ty::Error | Ty::Infer(_)) {
                     None
@@ -997,29 +998,23 @@ impl<'a> FnChecker<'a> {
                     Some(&target_ty)
                 };
                 let hir_val = self.check_value(value, expected_val);
-                if !target_ty.is_error() && !hir_val.ty.is_error() {
-                    if let Some(binary) = op.binary() {
-                        if matches!(hir_target, HirAssignTarget::Index { is_dict: true, .. }) {
-                            self.bag.emit(
-                                Diagnostic::error("a dictionary subscript reads an optional value")
-                                    .with_code("E0331")
-                                    .with_primary_label(stmt.span, "unwrap the current value or supply a default with `??` before assigning"),
-                            );
-                        } else if !supports_arithmetic(binary, &target_ty) {
-                            self.bag.emit(
-                                Diagnostic::error(format!(
-                                    "compound assignment is not defined for `{}`",
-                                    self.ctx.display_ty(&target_ty)
-                                ))
-                                .with_code("E0331")
-                                .with_primary_label(
-                                    stmt.span,
-                                    "unsupported operation on this target",
-                                ),
-                            );
-                        }
+                if !target_ty.is_error()
+                    && !hir_val.ty.is_error()
+                    && !self.invalid_array_operands(&target_ty, before)
+                {
+                    if let Some(binary) = op.binary()
+                        && let Some(error) = self.compound_assignment_error(
+                            binary,
+                            &hir_target,
+                            &target_ty,
+                            &hir_val.ty,
+                            stmt.span,
+                        )
+                    {
+                        self.bag.emit(error);
+                    } else {
+                        self.check_assignable(&target_ty, &hir_val.ty, value.span, "assignment");
                     }
-                    self.check_assignable(&target_ty, &hir_val.ty, value.span, "assignment");
                 }
                 HirStmtKind::Assign {
                     target: hir_target,
@@ -1326,6 +1321,47 @@ impl<'a> FnChecker<'a> {
     /// Checks assignment destination mutability (`let` deep value-path immutability,
     /// struct `self` immutability outside `init`, computed properties read-only,
     /// dictionary subscript `V` vs `V?` write rule).
+    // Contextual typing can leave the expected array type on an expression
+    // after reporting an incompatible element. Appending it would also fail.
+    fn invalid_array_operands(&self, lhs: &Ty, before: usize) -> bool {
+        matches!(lhs, Ty::Array(_))
+            && self
+                .bag
+                .diagnostics()
+                .iter()
+                .skip(before)
+                .any(Diagnostic::is_error)
+    }
+
+    fn compound_assignment_error(
+        &self,
+        op: BinaryOp,
+        target: &HirAssignTarget,
+        lhs: &Ty,
+        rhs: &Ty,
+        span: Span,
+    ) -> Option<Diagnostic> {
+        let error = if matches!(target, HirAssignTarget::Index { is_dict: true, .. }) {
+            Diagnostic::error("a dictionary subscript reads an optional value").with_primary_label(
+                span,
+                "unwrap the current value or supply a default with `??` before assigning",
+            )
+        } else if let Some(help) = array_addition_help(op, lhs, rhs) {
+            Diagnostic::error("arrays do not support compound assignment with `+=`")
+                .with_primary_label(span, "appending returns a new array")
+                .with_help(format!("{help} and assign the result back to the variable"))
+        } else if !supports_arithmetic(op, lhs) {
+            Diagnostic::error(format!(
+                "compound assignment is not defined for `{}`",
+                self.ctx.display_ty(lhs)
+            ))
+            .with_primary_label(span, "unsupported operation on this target")
+        } else {
+            return None;
+        };
+        Some(error.with_code("E0331"))
+    }
+
     fn check_assign_target(&mut self, target: &AssignTarget) -> (HirAssignTarget, Ty) {
         match target {
             AssignTarget::Wildcard(_) => (HirAssignTarget::Wildcard, self.fresh_infer()),
@@ -2771,12 +2807,24 @@ impl<'a> FnChecker<'a> {
         }
 
         // Arithmetic & string concatenation (`+`)
+        let before = self.bag.diagnostics().len();
         let hl = self.check_expr(lhs, expected);
         let hr = self.check_expr(rhs, Some(&hl.ty));
-        let ty = if hl.ty.is_error() || hr.ty.is_error() {
+        let ty = if hl.ty.is_error()
+            || hr.ty.is_error()
+            || self.invalid_array_operands(&hl.ty, before)
+        {
             Ty::Error
         } else if hl.ty == hr.ty && supports_arithmetic(op, &hl.ty) {
             hl.ty.clone()
+        } else if let Some(help) = array_addition_help(op, &hl.ty, &hr.ty) {
+            self.bag.emit(
+                Diagnostic::error("arrays do not support `+`")
+                    .with_code("E0356")
+                    .with_primary_label(span, "appending returns a new array")
+                    .with_help(help),
+            );
+            Ty::Error
         } else if hl.ty == Ty::Float64 && hr.ty == Ty::Float64 {
             self.bag.emit(
                 Diagnostic::error("this operator requires integer operands")
@@ -2787,10 +2835,20 @@ impl<'a> FnChecker<'a> {
                     ),
             );
             Ty::Error
+        } else if hl.ty == hr.ty {
+            self.bag.emit(
+                Diagnostic::error(format!(
+                    "this operator is not defined for `{}`",
+                    self.ctx.display_ty(&hl.ty)
+                ))
+                .with_code("E0356")
+                .with_primary_label(span, "unsupported operation on this type"),
+            );
+            Ty::Error
         } else {
             self.bag.emit(
                 Diagnostic::error(format!(
-                    "mismatched or unsupported operand types `{}` and `{}` for binary operator",
+                    "mismatched operand types `{}` and `{}` for binary operator",
                     self.ctx.display_ty(&hl.ty),
                     self.ctx.display_ty(&hr.ty)
                 ))
@@ -7259,6 +7317,19 @@ fn presence_test(value: HirExpr, is_some: bool, span: Span) -> HirExpr {
 }
 
 /// Binary and compound forms have exactly the same operand restrictions.
+fn array_addition_help(op: BinaryOp, lhs: &Ty, rhs: &Ty) -> Option<&'static str> {
+    let (BinaryOp::Add, Ty::Array(element)) = (op, lhs) else {
+        return None;
+    };
+    if lhs == rhs {
+        Some("use `items.appending(contentsOf: more)` to combine two arrays")
+    } else if element.as_ref() == rhs {
+        Some("use `items.appending(value)` to add one element")
+    } else {
+        None
+    }
+}
+
 fn supports_arithmetic(op: BinaryOp, ty: &Ty) -> bool {
     match ty {
         Ty::Float64 => matches!(

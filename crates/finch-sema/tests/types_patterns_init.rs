@@ -63,6 +63,45 @@ fn assert_reject(src: &str, expected_substr: &str) {
 }
 
 #[test]
+fn array_addition_points_to_the_matching_value_returning_method() {
+    for (expression, code, suggestion) in [
+        ("a + b", "E0356", "appending(contentsOf: more)"),
+        ("a += b", "E0331", "appending(contentsOf: more)"),
+        ("a + 3", "E0356", "appending(value)"),
+        ("a += 3", "E0331", "appending(value)"),
+    ] {
+        let source = format!("func f() {{ var a = [1]; let b = [2]; {expression} }}");
+        let out = check_source("arrays.finch", &source);
+        let diagnostics = out.diagnostics.diagnostics();
+        assert_eq!(out.diagnostics.error_count(), 1, "{diagnostics:?}");
+        assert!(
+            diagnostics.iter().any(|d| {
+                d.code.is_some_and(|c| c.as_str() == code)
+                    && d.primary_span().and_then(|s| source.get(s.range())) == Some(expression)
+                    && d.suggestions.iter().any(|s| s.message.contains(suggestion))
+            }),
+            "{diagnostics:?}"
+        );
+    }
+    assert_ok("func f() { var a = [1]; a = a.appending(2); a = a.appending(contentsOf: [3]) }");
+    assert_reject(
+        "func f() { let invalid = [true]; let _ = [1] + invalid }",
+        "mismatched operand types",
+    );
+    for stmt in ["let _ = a + [true]", "a += [true]"] {
+        let source = format!("func f() {{ var a = [1]; {stmt} }}");
+        let out = check_source("arrays.finch", &source);
+        let errors = out.diagnostics.diagnostics();
+        assert_eq!(out.diagnostics.error_count(), 1, "{errors:?}");
+        assert!(errors.iter().any(|d| d.message.contains("array element")));
+    }
+    assert_reject(
+        "func f() { let _ = true + false }",
+        "not defined for `Bool`",
+    );
+}
+
+#[test]
 fn constant_defaults_accepted_and_runtime_or_overflow_defaults_rejected() {
     assert_ok(
         r#"

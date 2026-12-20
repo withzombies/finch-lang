@@ -181,6 +181,27 @@ assert(snapshot.count == 2)
 assert(tags.count == 3)
 ```
 
+Use `appending(contentsOf:)` to combine two arrays. The order within
+each array stays the same.
+
+```finch
+let header: [UInt8] = [0x01, 0x02]
+let body: [UInt8] = [0x41, 0x42]
+let packet = header.appending(contentsOf: body)
+precondition(packet == [0x01, 0x02, 0x41, 0x42])
+precondition(header.count == 2)
+```
+
+**Reject** `header + body` below. Finch highlights the expression with
+`E0356` and suggests `appending(contentsOf:)`. For one element, use
+`header.appending(0x41)`.
+
+```finch,compile_fail
+let header = [1, 2]
+let body = [3, 4]
+let packet = header + body
+```
+
 ### Updating a nested value
 
 Assign through a `var` to edit a single cell. Finch evaluates the receiver and
