@@ -210,6 +210,29 @@ func main() {
 }
 
 #[test]
+fn scalar_conversions_preserve_pack_specifiers_and_non_ascii_text() {
+    both_backends(
+        "scalar_pack",
+        r#"
+import bytes
+import strings
+func main() {
+    let data = bytes.pack(">HI", [.u16(0x0102), .u32(0xaabb_ccdd)]).unwrapOr([])
+    precondition(data == [1, 2, 0xaa, 0xbb, 0xcc, 0xdd])
+    let bird = strings.chr(0x1f426).unwrapOr("?")
+    precondition(strings.ord(bird) == .some(0x1f426))
+    for bad in [-1, 0xd800, 0xdfff, 0x110000, Int.max] {
+        precondition(strings.chr(bad).isNone)
+    }
+    let text = "Finch " + bird
+    print(String.fromScalars(text.scalars.toArray()))
+}
+"#,
+        "Finch 🐦\n",
+    );
+}
+
+#[test]
 fn an_unreached_unsupported_call_is_harmless_but_a_spawn_stops_execution() {
     let src = r#"
 import process

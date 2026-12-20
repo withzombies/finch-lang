@@ -118,6 +118,20 @@ impl<'a> Runtime<'a> {
                     .filter(|f| f.is_finite());
                 optional(heap, dest, value.map(Value::Float))
             }
+            (BuiltinId::rt_text_valid_scalar, [value]) => {
+                let code = u32::try_from(value.signed_word()?).ok();
+                Ok(Value::Bool(code.and_then(char::from_u32).is_some()))
+            }
+            (BuiltinId::rt_text_from_scalars, [scalars]) => {
+                heap.expect(&MirType::array(MirType::u32()), scalars)?;
+                let mut text = String::new();
+                for scalar in heap.items(scalars)? {
+                    if let Some(ch) = char::from_u32(scalar.integer()? as u32) {
+                        text.push(ch);
+                    }
+                }
+                heap.text(text)
+            }
             _ => Err(unsupported(format!("builtin {}", id.declaration().symbol))),
         }
     }
