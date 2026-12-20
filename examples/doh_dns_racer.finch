@@ -1,17 +1,15 @@
-/// Standalone concurrent DNS-over-HTTPS (DoH) resolver racer.
-///
-/// Races Cloudflare (`https://cloudflare-dns.com/dns-query`) against Google
-/// (`https://dns.google/resolve`) concurrently using `par let` (or first-wins
-/// `tasks.parRace` with `--race-first`) inside a bounded `tasks.withPool`,
-/// decodes RFC 8427 `application/dns-json` payloads with synthesized `Decode`,
-/// caches winning answers in a 32-shard `sync.ConcurrentMap`, and renders a
-/// styled CLI leaderboard via `cli`, `fmt`, `term`, and `uri`.
-///
-/// Run live against the internet:
-///   finchc run examples/doh_dns_racer.finch
-///
-/// Run offline deterministic `@Test` suite:
-///   finchc test examples/doh_dns_racer.finch
+// Race Cloudflare and Google DNS-over-HTTPS resolvers for each hostname.
+// Two par let calls run together. The faster successful reply goes into a
+// ConcurrentMap, so a repeated hostname can skip both network requests.
+//
+// Try the mock responses or inspect the CLI without internet access.
+//   finchc test examples/doh_dns_racer.finch
+//   finchc run examples/doh_dns_racer.finch -- --help
+//
+// Live runs send the hostnames to both public resolvers. Pass --race-first
+// to run a separate first-reply probe on the first hostname.
+//   finchc run examples/doh_dns_racer.finch
+//   finchc run examples/doh_dns_racer.finch -- --race-first example.com example.com
 
 import cli
 import datetime
@@ -37,7 +35,7 @@ pub struct DnsAnswer: Equatable, Debug, Encode, Decode {
     pub let data: String
 }
 
-/// Strict RFC 8427 `application/dns-json` response payload decoded via synthesized `Decode`.
+/// The resolvers' JSON response fields, decoded via synthesized `Decode`.
 pub struct DohResponse: Equatable, Debug, Encode, Decode {
     pub let Status: Int
     pub let TC: Bool = false
@@ -144,14 +142,6 @@ struct RaceContext<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanEx
     let logger: log.Logger<S>
     let tracer: trace.Tracer<E, trace.AlwaysOnSampler>
     let parent: trace.SpanContext
-}
-
-struct CliConfig: Equatable, Debug {
-    let hosts: [String]
-    let concurrency: Int
-    let useColor: Bool
-    let raceFirst: Bool
-    let showHelp: Bool
 }
 
 func nowEpochMillis() -> Int {
@@ -526,23 +516,9 @@ func buildCliCommand() -> cli.Command {
             default: 2,
             nonNegative: true,
             valueName: "N",
-            help: "Worker pool limit for tasks.withPool"
+            help: "Worker pool limit (default 2, 0 uses one worker)"
         ))
         .allowRest()
-}
-
-func parseCliArgs(_ args: [String]) -> Result<CliConfig, String> {
-    let cmd = buildCliCommand()
-    let matches = cmd.parseArgs(args).mapError { err in err.message() }?
-    let defaultHosts = ["example.com", "rust-lang.org", "github.com", "cloudflare.com", "example.com"]
-    let hosts = if matches.rest.isEmpty { defaultHosts } else { matches.rest }
-    return .ok(CliConfig(
-        hosts: hosts,
-        concurrency: matches.int("concurrency"),
-        useColor: !matches.bool("no-color"),
-        raceFirst: matches.bool("race-first"),
-        showHelp: matches.helpRequested
-    ))
 }
 
 func winnerSpan(_ label: String) -> term.Span {
@@ -604,19 +580,12 @@ func printLeaderboard(_ report: RaceSuiteReport, spans: Int, mode: term.ColorMod
     )
 }
 
-func main() {
+func main() -> Result<Void, String> {
     let cmd = buildCliCommand()
-    let parsed = cmd.parseProcess()
-    guard let matches = parsed.ok() else {
-        if let err = parsed.err() {
-            let problem = term.Span.text("error: \(err.message())", style: term.Style.new().fg(.red))
-            _ = term.Line.from([problem]).write(mode: .never, to: .stderr)
-        }
-        return
-    }
+    let matches = cmd.parseProcess().mapError { error in "error: \(error.message())" }?
     if matches.helpRequested {
         print(cmd.helpText())
-        return
+        return .ok(())
     }
     let mode: term.ColorMode = if matches.bool("no-color") { .never } else { .auto }
     let concurrency = matches.int("concurrency")
@@ -640,35 +609,24 @@ func main() {
         )
     )
 
-    match runAllRaces(
+    let report = runAllRaces(
         client: client,
         hostnames: hosts,
         logger: logger,
         tracer: tracer,
         concurrency: concurrency
-    ) {
-        case let .err(msg) => {
-            let problem = term.Span.text("error: \(msg)", style: term.Style.new().fg(.red))
-            _ = term.Line.from([problem]).write(mode: mode, to: .stderr)
-        }
-        case let .ok(report) => {
-            printLeaderboard(report, spans: exporter.count(), mode: mode)
-            if matches.bool("race-first") {
-                if let firstHost = hosts.first {
-                    let probe: ResolverReply = tracer.withSpan(name: "doh.par_race_probe") { span in
-                        return fastestResolver(
-                            client: client,
-                            tracer: tracer,
-                            parent: span.context,
-                            hostname: firstHost
-                        )
-                    }
-                    let message = "parRace first-wins (\(firstHost)): \(probe.provider) (\(fmt.durationMs(probe.latencyMs)))"
-                    _ = term.Line.from([term.Span.text(message)]).write(mode: mode, to: .stdout)
-                }
+    )?
+    printLeaderboard(report, spans: exporter.count(), mode: mode)
+    if matches.bool("race-first") {
+        if let firstHost = hosts.first {
+            let probe: ResolverReply = tracer.withSpan(name: "doh.par_race_probe") { span in
+                fastestResolver(client: client, tracer: tracer, parent: span.context, hostname: firstHost)
             }
+            let message = "parRace first-wins (\(firstHost)): \(probe.provider) (\(fmt.durationMs(probe.latencyMs)))"
+            _ = term.Line.from([term.Span.text(message)]).write(mode: mode, to: .stdout)
         }
     }
+    return .ok(())
 }
 
 @Test
@@ -696,25 +654,25 @@ func testDohRaceOfflineAndConcurrentCache() {
         tracer: tracer,
         concurrency: 4
     ).ok() else {
-        assert(false)
+        #expect(false)
         return
     }
 
-    assert(report.results.count == 3)
-    assert(!report.results[0].fromCache)
-    assert(report.results[0].ips.contains("93.184.216.34"))
-    assert(!report.results[1].fromCache)
-    assert(!report.results[1].ips.isEmpty)
-    assert(report.results[2].fromCache)
-    assert(report.results[2].ips.contains("93.184.216.34"))
-    assert(report.stats.entries == 2)
-    assert(report.stats.hits == 1)
-    assert(report.stats.misses == 2)
+    #expect(report.results.count == 3)
+    #expect(!report.results[0].fromCache)
+    #expect(report.results[0].ips.contains("93.184.216.34"))
+    #expect(!report.results[1].fromCache)
+    #expect(!report.results[1].ips.isEmpty)
+    #expect(report.results[2].fromCache)
+    #expect(report.results[2].ips.contains("93.184.216.34"))
+    #expect(report.stats.entries == 2)
+    #expect(report.stats.hits == 1)
+    #expect(report.stats.misses == 2)
 
     // 2 uncached hosts * 2 resolvers = 4 HTTP calls (3rd lookup served from ConcurrentMap cache).
-    assert(mock.requestCount() == 4)
-    assert(exporter.count() >= 7)
-    assert(sink.count() == 3)
+    #expect(mock.requestCount() == 4)
+    #expect(exporter.count() >= 7)
+    #expect(sink.count() == 3)
 }
 
 @Test
@@ -729,27 +687,30 @@ func testDohRaceFallbackParRaceAndCli() {
     let (tracer, _) = trace.inMemoryTracer(serviceName: "test-doh")
 
     guard let report = runAllRaces(client: client, hostnames: ["github.com"], logger: logger, tracer: tracer).ok() else {
-        assert(false)
+        #expect(false)
         return
     }
     let r = report.results[0]
-    assert(r.winner == "google")
-    assert(r.ips.contains("140.82.114.4"))
+    #expect(r.winner == "google")
+    #expect(r.ips.contains("140.82.114.4"))
 
     let winner: ResolverReply = tracer.withSpan(name: "test.race") { span in
         return fastestResolver(client: client, tracer: tracer, parent: span.context, hostname: "github.com")
     }
-    assert(winner.provider == "cloudflare" || winner.provider == "google")
+    #expect(winner.provider == "cloudflare" || winner.provider == "google")
 
     let builtUrl = buildDohUrl(base: "https://cloudflare-dns.com/dns-query", hostname: "example.com")
-    assert(builtUrl == "https://cloudflare-dns.com/dns-query?name=example.com&type=A")
+    #expect(builtUrl == "https://cloudflare-dns.com/dns-query?name=example.com&type=A")
 
-    guard let cfg = parseCliArgs(["--no-color", "-j", "8", "--race-first", "example.com"]).ok() else {
-        assert(false)
+    let cmd = buildCliCommand()
+    #expect(cmd.parseArgs(["--unknown"]).isErr)
+    #expect(cmd.parseArgs(["--concurrency", "-1"]).isErr)
+    guard let cfg = cmd.parseArgs(["--no-color", "-j", "8", "--race-first", "example.com"]).ok() else {
+        #expect(false)
         return
     }
-    assert(!cfg.useColor && cfg.concurrency == 8 && cfg.raceFirst)
-    assert(cfg.hosts == ["example.com"])
+    #expect(cfg.bool("no-color") && cfg.int("concurrency") == 8 && cfg.bool("race-first"))
+    #expect(cfg.rest == ["example.com"])
 }
 
 @Test
