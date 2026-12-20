@@ -52,7 +52,7 @@ def exercise(program):
         os.write(tty, b"\x1b[200~Y\x1b[201~\r")
         wait_for(b"FreshApproval")
         time.sleep(0.03)
-        os.write(tty, b"y")
+        os.write(tty, b"y\r")
         wait_for(b"ClosingSession")
         os.write(tty, b"\x04")
         wait_for(b"terminal restored")

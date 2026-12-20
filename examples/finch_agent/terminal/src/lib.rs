@@ -2,6 +2,8 @@
 //! policy, file tools and HTTP calls. This side owns one interactive terminal.
 
 mod notice;
+mod review;
+use review::{Answer, Review};
 mod view;
 
 use notice::Input;
@@ -160,9 +162,10 @@ impl Screen {
         None
     }
 
-    /// Require a fresh key press. A paste, repeat event or Enter cannot consent.
+    /// Only a fresh line containing a single typed y or Y can authorize a tool.
     pub async fn confirm(&mut self, question: &str, preview: &str) -> bool {
         self.view.confirmation = Some(Entry::new(question, preview));
+        self.view.answer = Answer::Empty;
         self.view.scroll = 0;
         let mut allowed = false;
         // After drawing the preview, discard input that was already queued.
@@ -170,7 +173,7 @@ impl Screen {
         let mut fresh = true;
         while let Some(Input::Key(event)) = self.next_event(Some(fresh)).await {
             fresh = false;
-            match review_command(&event, self.view.page > 0) {
+            match self.view.answer.review(&event, self.view.page > 0) {
                 Review::Approve => {
                     allowed = true;
                     break;
@@ -224,7 +227,7 @@ impl Screen {
         // A job cannot interrupt or answer an approval dialog. Its notice
         // stays latched until the next ordinary prompt.
         let result = match review {
-            Some(discard) => read_next(&mut events, discard)
+            Some(discard) => read_next(&mut events, discard, &mut self.view.answer)
                 .await
                 .map(|e| e.map(Input::Key)),
             None => notice::read_or_refresh(&self.notifier.signal, &mut events).await,
@@ -246,49 +249,18 @@ impl Drop for Screen {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Review {
-    Approve,
-    Deny,
-    Next,
-    Previous,
-    Quit,
-    Ignore,
-}
-
-fn review_command(input: &Event, visible: bool) -> Review {
-    let Event::Key(key) = input else {
-        return Review::Ignore;
-    };
-    if key.kind != KeyEventKind::Press {
-        return Review::Ignore;
-    }
-    match key.code {
-        KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => Review::Quit,
-        KeyCode::Char('y' | 'Y') if (key.modifiers - KeyModifiers::SHIFT).is_empty() => {
-            if visible {
-                Review::Approve
-            } else {
-                Review::Ignore
-            }
-        }
-        KeyCode::PageDown => Review::Next,
-        KeyCode::PageUp => Review::Previous,
-        _ => Review::Deny,
-    }
-}
-
 /// Drain and wait in one poll loop. The first Pending must register the
 /// real caller's waker so the next key wakes this specific Finch task.
 async fn read_next(
     events: &mut (impl Stream<Item = io::Result<Event>> + Unpin),
     mut discard_queued: bool,
+    answer: &mut Answer,
 ) -> Option<io::Result<Event>> {
     poll_fn(|cx| {
         loop {
             match Pin::new(&mut *events).poll_next(cx) {
                 Poll::Ready(Some(Ok(event))) if discard_queued => {
-                    if review_command(&event, false) == Review::Quit {
+                    if !answer.discard(&event) {
                         return Poll::Ready(None);
                     }
                 }

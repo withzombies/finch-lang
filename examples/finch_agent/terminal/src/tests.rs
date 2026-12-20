@@ -15,36 +15,90 @@ fn draw(view: &mut View, width: u16, height: u16) -> String {
         .join("\n")
 }
 
+fn key(ch: char) -> Event {
+    Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
+}
+
+fn enter(answer: &mut Answer) -> Review {
+    answer.review(
+        &Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        true,
+    )
+}
+
 #[test]
-fn only_a_visible_review_and_a_plain_press_can_approve() {
-    let press = |code, modifiers| Event::Key(KeyEvent::new(code, modifiers));
-    let yes = press(KeyCode::Char('y'), KeyModifiers::NONE);
-    assert_eq!(review_command(&yes, true), Review::Approve);
-    assert_eq!(review_command(&yes, false), Review::Ignore);
-    let shifted = press(KeyCode::Char('Y'), KeyModifiers::SHIFT);
-    assert_eq!(review_command(&shifted, true), Review::Approve);
-    for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
-        let held = KeyEvent::new_with_kind(KeyCode::Char('y'), KeyModifiers::NONE, kind);
-        assert_eq!(review_command(&Event::Key(held), true), Review::Ignore);
-    }
-    assert_eq!(
-        review_command(&Event::Paste("y".into()), true),
-        Review::Ignore
-    );
-    for key in [
-        press(KeyCode::Enter, KeyModifiers::NONE),
-        press(KeyCode::Char('n'), KeyModifiers::NONE),
-        press(KeyCode::Char('y'), KeyModifiers::CONTROL),
-        press(KeyCode::Char('y'), KeyModifiers::ALT),
+fn a_whole_line_belongs_to_the_review() {
+    for line in [
+        "",
+        "/result 1",
+        "no",
+        "nread this",
+        "yes",
+        "yes please",
+        "ny",
+        "yy",
+        " y",
+        "y ",
     ] {
-        assert_eq!(review_command(&key, true), Review::Deny);
+        let mut answer = Answer::default();
+        for c in line.chars() {
+            assert_eq!(answer.review(&key(c), true), Review::Ignore);
+        }
+        assert_eq!(enter(&mut answer), Review::Deny, "{line}");
+    }
+    for event in [
+        key('y'),
+        Event::Key(KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::SHIFT)),
+    ] {
+        let mut answer = Answer::default();
+        assert_eq!(answer.review(&event, true), Review::Ignore);
+        assert_eq!(enter(&mut answer), Review::Approve);
+    }
+}
+
+#[test]
+fn hidden_pasted_held_or_modified_keys_cannot_grant_consent() {
+    let mut answer = Answer::default();
+    answer.review(&key('y'), false);
+    assert_eq!(enter(&mut answer), Review::Deny);
+    for event in [
+        Event::Paste("y".to_owned()),
+        Event::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL)),
+        Event::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT)),
+        Event::Key(KeyEvent::new_with_kind(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+            KeyEventKind::Repeat,
+        )),
+        Event::Key(KeyEvent::new_with_kind(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        )),
+    ] {
+        let mut answer = Answer::default();
+        assert_eq!(answer.review(&event, true), Review::Ignore);
+        assert_eq!(enter(&mut answer), Review::Deny);
     }
     for ch in ['c', 'd'] {
-        assert_eq!(
-            review_command(&press(KeyCode::Char(ch), KeyModifiers::CONTROL), false),
-            Review::Quit
-        );
+        let quit = Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL));
+        assert_eq!(answer.review(&quit, false), Review::Quit);
     }
+    assert_eq!(
+        answer.review(
+            &Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            true
+        ),
+        Review::Deny
+    );
+}
+
+#[test]
+fn partial_stale_input_cannot_combine_with_a_fresh_approval() {
+    let mut answer = Answer::default();
+    assert!(answer.discard(&key('/')));
+    assert_eq!(answer.review(&key('y'), true), Review::Ignore);
+    assert_eq!(enter(&mut answer), Review::Deny);
 }
 
 #[test]
@@ -117,16 +171,20 @@ fn only_keys_after_the_first_pending_reach_the_review() {
     let no = key('n', KeyModifiers::NONE);
     let mut cx = Context::from_waker(Waker::noop());
     let mut keys = Keys([yes.clone(), yes.clone(), None, no].into());
-    let mut event = std::pin::pin!(read_next(&mut keys, true));
+    let mut answer = Answer::default();
+    let mut event = std::pin::pin!(read_next(&mut keys, true, &mut answer));
     assert!(event.as_mut().poll(&mut cx).is_pending());
     assert!(matches!(
         event.as_mut().poll(&mut cx),
-        Poll::Ready(Some(Ok(ref key))) if review_command(key, true) == Review::Deny
+        Poll::Ready(Some(Ok(Event::Key(KeyEvent {
+            code: KeyCode::Char('n'),
+            ..
+        }))))
     ));
 
     let mut quit = Keys([yes, key('c', KeyModifiers::CONTROL), None].into());
     assert!(matches!(
-        std::pin::pin!(read_next(&mut quit, true)).poll(&mut cx),
+        std::pin::pin!(read_next(&mut quit, true, &mut Answer::default())).poll(&mut cx),
         Poll::Ready(None)
     ));
 }

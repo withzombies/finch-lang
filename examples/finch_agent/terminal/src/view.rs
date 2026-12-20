@@ -102,6 +102,7 @@ pub(super) struct View {
     pub status: String,
     pub scroll: u16,
     pub confirmation: Option<Entry>,
+    pub answer: super::Answer,
     pub page: u16,
     pub input_rejected: bool,
 }
@@ -163,9 +164,9 @@ impl View {
 
         let (text, accent, hint) = if review {
             (
-                "Allow this action?  [y/N]".to_owned(),
+                self.answer.label().to_owned(),
                 colors.review,
-                "Enter denies    PgUp / PgDn review",
+                "Esc denies    PgUp / PgDn review",
             )
         } else if self.input_rejected {
             (

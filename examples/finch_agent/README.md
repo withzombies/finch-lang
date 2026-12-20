@@ -29,8 +29,9 @@ OPENROUTER_API_KEY="$OPENROUTER_API_KEY" \
 
 Try asking *Read hello.md and change the greeting to “Hello from Finch.”*
 The first review shows what would go to the model. If you approve, a later
-review shows the proposed replacement. Press **Y** to approve each action
-or **Enter** to decline. Use **Page Up** and **Page Down** to review more
+review shows the proposed replacement. Type **y** and press **Enter** to approve an action.
+**Enter** alone or **Esc** declines. A pasted answer or any other line
+also declines and stays out of chat. Use **Page Up** and **Page Down** to review more
 lines. After quitting, run `cat "$project/hello.md"` to inspect the result.
 
 With `OPENROUTER_API_KEY` exported, `finch run -- /path/to/project`
