@@ -696,23 +696,47 @@ fn warm_build_revalidates_the_runtime_at_the_same_path() {
     })
     .expect("locate runtime");
     let archive = root.join("runtime.a");
-    std::os::unix::fs::symlink(runtime.canonicalize().expect("absolute runtime"), &archive)
-        .expect("runtime link");
+    fs::copy(runtime, &archive).expect("install runtime");
     write_sample_package(root, "main.finch", "func main() { print(42) }");
     let args = ["build", "-v", "--runtime-lib", "runtime.a"];
     assert_ok(&run_finch(root, &args), "link with explicit runtime");
-    let warm = run_finch(root, &args);
-    assert_ok(&warm, "warm build");
-    assert!(String::from_utf8_lossy(&warm.stderr).contains("Fresh sample"));
+    let assert_fresh = || {
+        let warm = run_finch(root, &args);
+        assert_ok(&warm, "warm build");
+        let stderr = String::from_utf8_lossy(&warm.stderr);
+        assert!(stderr.contains("Fresh sample"), "{stderr}");
+    };
+    assert_fresh();
 
-    fs::remove_file(&archive).expect("remove symlink");
-    fs::write(&archive, "invalid archive").expect("replace runtime");
+    // Unix runtime fingerprints include the file identity. Reinstall a
+    // linkable archive with a new inode, keeping its path and size unchanged.
+    let replacement = root.join("replacement.a");
+    fs::copy(&archive, &replacement).expect("stage runtime");
+    fs::rename(replacement, &archive).expect("replace runtime");
     let replaced = run_finch(root, &args);
+    assert_ok(&replaced, "relink with replacement runtime");
+    let stderr = String::from_utf8_lossy(&replaced.stderr);
+    assert!(stderr.contains("Compiling sample"), "{stderr}");
+    assert_fresh();
+    let program = Command::new(root.join("target/debug/sample"))
+        .current_dir(root)
+        .output()
+        .expect("run relinked program");
+    assert_ok(&program, "relinked program");
+    assert_eq!(program.stdout, b"42\n");
+
+    // Validate the override before accepting a cache hit or compiling.
+    fs::remove_file(&archive).expect("remove valid copy");
+    fs::write(&archive, "invalid archive").expect("install malformed runtime");
+    let invalid = run_finch(root, &args);
+    assert!(!invalid.status.success(), "accepted malformed runtime");
+    let stderr = String::from_utf8_lossy(&invalid.stderr);
     assert!(
-        !replaced.status.success(),
-        "used stale executable after replacing runtime"
+        stderr.contains("incompatible Finch runtime `runtime.a`"),
+        "{stderr}"
     );
-    assert!(String::from_utf8_lossy(&replaced.stderr).contains("Compiling sample"));
+    assert!(!stderr.contains("Fresh sample"), "{stderr}");
+    assert!(!stderr.contains("Compiling sample"), "{stderr}");
     fs::remove_file(&archive).expect("remove runtime");
     let missing = run_finch(root, &args);
     assert!(!missing.status.success());
