@@ -411,3 +411,59 @@ fn entry_point_selection_uses_the_full_root_signature() {
         verify(invalid, Some(("E0379", "an executable needs")));
     }
 }
+
+#[test]
+fn constant_equality_cannot_bypass_a_handwritten_witness() {
+    let declarations = r#"
+enum Color { case red
+             case scarlet }
+impl Equatable for Color {
+    func equals(_ other: Color) -> Bool { true }
+}
+let a: Color = .red
+let b: Color = .scarlet
+let x: Color? = .some(a)
+let y: Color? = .some(b)
+"#;
+    for comparison in ["a == b", "a != .scarlet", "x == y", "(x, 4) != (y, 4)"] {
+        for (use_site, code) in [
+            (format!("let same = {comparison}"), "E0405"),
+            (
+                format!("func show(_ same: Bool = {comparison}) {{}}"),
+                "E0301",
+            ),
+        ] {
+            let source = format!("{declarations}{use_site}\nfunc main() {{}}\n");
+            verify(&source, Some((code, "Color.equals")));
+        }
+    }
+
+    // Presence tests do not call Color.equals. Synthesized case equality
+    // can be computed before main, even inside tuples and optionals.
+    let source = format!(
+        r#"{declarations}
+enum Size: Equatable {{ case large
+                       case small }}
+let small: Size = .small
+let large: Size = .large
+let box: Size? = .some(large)
+let plain = small != large
+let nested = (box, 1) == (.some(.large), 1)
+let present = x != nil
+let missing = nil == x
+func choose(_ selected: Bool = small == .small) -> Bool {{ selected }}
+func main() {{
+    precondition(plain && nested && choose() && present && !missing)
+    precondition(a == b && x == y && (x, 4) == (y, 4))
+}}
+"#
+    );
+    for release in [false, true] {
+        let (dir, bin) = common::build_finch_profile("equality", &source, release);
+        let result = common::run_bounded(
+            Command::new(bin).current_dir(dir.path()),
+            Duration::from_secs(10),
+        );
+        assert!(result.status.success(), "release={release}: {result:?}");
+    }
+}

@@ -73,6 +73,52 @@ func main() {
 no case named `merge`. A case that needs a payload also cannot serve
 as a bare default.
 
+### When a comparison can be a constant
+
+Finch can compare plain enum cases at compile time when it generates
+`Equatable` for you. If you implement `equals`, your code decides what
+counts as equal. Compare the values in a function so that code can run.
+
+For example, both spellings of gray below mean the same color.
+
+```finch
+enum Spelling {
+    case gray
+    case grey
+}
+
+impl Equatable for Spelling {
+    func equals(_ other: Spelling) -> Bool { true }
+}
+
+let us: Spelling = .gray
+let uk: Spelling = .grey
+
+func main() {
+    precondition(us == uk)
+}
+```
+
+**Reject** a comparison that needs handwritten `equals` in a module
+constant (`E0405`) or a default argument (`E0301`). Finch points at the
+comparison. The same rule applies inside tuples or optionals. Testing
+an optional against `nil` only checks whether a value is present.
+
+```finch,compile_fail
+# enum Spelling {
+#     case gray
+#     case grey
+# }
+# impl Equatable for Spelling {
+#     func equals(_ other: Spelling) -> Bool { true }
+# }
+# let us: Spelling = .gray
+# let uk: Spelling = .grey
+let same = us == uk
+func compare(useAlias: Bool = us == uk) -> Bool { useAlias }
+# func main() { print(same) }
+```
+
 ## Labels are part of the name (no type overloading)
 
 In Finch, a function's full identity includes its ordered argument labels. That means two functions in the same scope can share a base name **only if their argument label sequences differ**:

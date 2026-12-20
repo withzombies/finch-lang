@@ -14,6 +14,7 @@ use crate::resolve::match_call_labels;
 use crate::ty::{IntKind, TupleFieldTy, Ty};
 
 mod bindings;
+mod equality;
 
 pub(super) fn eval_all_module_lets_and_defaults(
     ctx: &mut SemaContext,
@@ -342,8 +343,11 @@ pub fn eval_const_expr(
                 (BinaryOp::Or, ConstValue::Bool(a), ConstValue::Bool(b)) => {
                     Ok(ConstValue::Bool(a || b))
                 }
-                (BinaryOp::Eq, a, b) => Ok(ConstValue::Bool(a == b)),
-                (BinaryOp::Ne, a, b) => Ok(ConstValue::Bool(a != b)),
+                (BinaryOp::Eq | BinaryOp::Ne, a, b) => {
+                    let same = equality::equals(ctx, &a, &b)?;
+                    let result = if *op == BinaryOp::Eq { same } else { !same };
+                    Ok(ConstValue::Bool(result))
+                }
                 _ => Err("unsupported binary operation in constant expression".to_string()),
             }
         }
