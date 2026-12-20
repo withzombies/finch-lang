@@ -4,6 +4,7 @@
 /// `Send` green-thread connection pool: a `Semaphore` bounds concurrent checkouts,
 /// idle connections live in a `Mutex`, and broken connections are evicted.
 pub class SqlPool<C: Send> {
+    /// Maximum simultaneous checkouts. `makeSqlPool` raises values below one to one.
     pub let maxConnections: Int
     let gate: Semaphore
     let idle: Mutex<[C]>

@@ -4,12 +4,19 @@ import io
 
 /// Connection settings for `MySqlConn` and `MySqlPool`.
 pub struct MySqlConfig {
+    /// Database host without a port or IPv6 brackets.
     pub let host: String
+    /// Database server port, typically 3306 for MySQL.
     pub let port: Int
+    /// Account name supplied in the handshake response.
     pub let user: String
+    /// Account secret used by the authentication method negotiated with the server.
     pub let password: String
+    /// Initial database. An empty string leaves the database unselected.
     pub let database: String
+    /// Opens the stream to `endpoint()`. `connect` defaults to direct TCP.
     pub let dialer: sql.WireDialer
+    /// Controls the MySQL `CLIENT_SSL` upgrade. `connect` disables it by default.
     pub let tls: sql.WireTlsPolicy
 }
 

@@ -4,6 +4,7 @@
 /// Concurrent green-thread PostgreSQL connection pool (`Send`, implementing
 /// `sql.SqlExecutor` and pinning one connection across `sql.withTransaction`).
 pub struct PostgresPool {
+    /// Settings used whenever the pool needs to open a fresh PostgreSQL connection.
     pub let config: PostgresConfig
     let pool: sql.SqlPool<PostgresConn>
     let pinnedConn: PostgresConn?

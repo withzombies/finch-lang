@@ -4,6 +4,7 @@
 /// Concurrent green-thread SQLite3 connection pool (`Send`, implementing
 /// `sql.SqlExecutor` and pinning one connection across `sql.withTransaction`).
 pub struct SqlitePool {
+    /// File opened by each connection. With `":memory:"`, each connection has its own database.
     pub let path: String
     let openFlags: Int
     let pool: sql.SqlPool<SqliteDb>

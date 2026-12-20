@@ -5,7 +5,9 @@ import io
 
 /// A pending in-memory connection waiting to be accepted.
 pub struct MemoryPendingConnection {
+    /// Name the client supplied to `MemoryNetwork.connect`.
     pub let endpoint: String
+    /// Server end of the pair, returned by the listener's next matching `accept()`.
     pub let stream: WireStream
 }
 
@@ -16,6 +18,7 @@ pub class MemoryNetwork {
 
 /// Accepts in-memory connections addressed to one endpoint name.
 pub class MemoryListener {
+    /// Local name clients must match exactly to reach this listener.
     pub let endpoint: String
     let network: MemoryNetwork
     let queue: MemoryAcceptQueue

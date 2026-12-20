@@ -3,13 +3,17 @@
 
 /// Name and zero-based position of a result column.
 pub struct SqlColumn: Equatable, Debug {
+    /// Column label from the result, including any alias specified with `AS`.
     pub let name: String
+    /// Zero-based position of this column in each row's `values`.
     pub let index: Int
 }
 
 /// One result row with typed getters by column name and by zero-based index.
 pub struct SqlRow: Equatable, Debug {
+    /// Labels in result order. Duplicate names are allowed.
     pub let columns: [String]
+    /// One cell per column, with `.nullValue` for SQL `NULL`.
     pub let values: [SqlValue]
 }
 
@@ -19,7 +23,8 @@ impl SqlRow {
         self.values.count
     }
 
-    /// Zero-based index of column `name` (exact match first, then ASCII case-insensitive).
+    /// Return the first exact match as a zero-based index. If none matches,
+    /// compare Unicode lowercased names and return the first match or `nil`.
     pub func indexOf(_ name: String) -> Int? {
         if let exact = self.columns.firstIndex(of: name) { return .some(exact) }
         let lowered = name.lowercased()
@@ -254,15 +259,21 @@ impl SqlRow {
 
 /// Outcome of a statement that does not return rows.
 pub struct ExecOutcome: Equatable, Debug {
+    /// Row count reported by the driver for the statement.
     pub let rowsAffected: Int
+    /// Generated row ID, or `nil` when the driver supplies none.
     pub let lastInsertId: Int?
 }
 
 /// Rows and metadata returned by a query.
 pub struct QueryResult: Equatable, Debug {
+    /// Column labels and positions in result order, even for a query returning no rows.
     pub let columns: [SqlColumn]
+    /// Records in the order the driver returned them.
     pub let rows: [SqlRow]
+    /// Affected row count reported by the driver. Use `count()` for the number of returned rows.
     pub let rowsAffected: Int
+    /// Generated row ID, or `nil` when the driver supplies none.
     pub let lastInsertId: Int?
 }
 

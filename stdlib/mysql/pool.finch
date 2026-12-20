@@ -4,6 +4,7 @@
 /// Concurrent green-thread MySQL connection pool (`Send`, implementing
 /// `sql.SqlExecutor` and pinning one connection across `sql.withTransaction`).
 pub struct MySqlPool {
+    /// Settings used whenever the pool needs to open a fresh MySQL connection.
     pub let config: MySqlConfig
     let pool: sql.SqlPool<MySqlConn>
     let pinnedConn: MySqlConn?

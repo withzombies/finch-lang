@@ -7,12 +7,19 @@ import sql
 
 /// Connection settings for `PostgresConn` and `PostgresPool`.
 pub struct PostgresConfig {
+    /// Database host without a port or IPv6 brackets.
     pub let host: String
+    /// Database server port, typically 5432 for PostgreSQL.
     pub let port: Int
+    /// Role name sent in the startup message.
     pub let user: String
+    /// Account secret used when the server requests password authentication.
     pub let password: String
+    /// Initial database. An empty string omits the startup parameter.
     pub let database: String
+    /// Opens the stream to `endpoint()`. `connect` defaults to direct TCP.
     pub let dialer: sql.WireDialer
+    /// Controls the PostgreSQL `SSLRequest` upgrade. `connect` disables it by default.
     pub let tls: sql.WireTlsPolicy
 }
 

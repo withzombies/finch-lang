@@ -7,7 +7,9 @@ import sql
 /// A MySQL 4.1+/8.0 connection (`Send`, implementing `sql.SqlExecutor`).
 pub class MySqlConn {
     let stream: sql.WireStream
+    /// Version string advertised in the server's initial handshake.
     pub let serverVersion: String
+    /// Server-assigned ID for this session, useful when matching server logs.
     pub let connectionId: Int
     let deprecateEof: Bool
     let closedFlag: Atomic<Int>

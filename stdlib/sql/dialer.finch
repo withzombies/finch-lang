@@ -15,6 +15,7 @@ pub struct WireDialer {
 
 /// Direct TCP connector.
 pub struct TcpWireConnector {
+    /// Descriptive tag, usually `"tcp"`. The endpoint passed to `connect` selects the destination.
     pub let label: String
 }
 
@@ -25,15 +26,20 @@ pub struct MemoryWireConnector {
 
 /// RFC 1928 SOCKS5 `CONNECT` tunnel (with optional RFC 1929 username/password).
 pub struct Socks5WireConnector {
+    /// Address passed to the inner dialer to reach the SOCKS5 proxy.
     pub let proxyAddr: String
+    /// An empty name offers only unauthenticated access. A name may occupy up to 255 UTF-8 bytes.
     pub let username: String
+    /// Up to 255 UTF-8 bytes, sent if the proxy selects username and password authentication.
     pub let password: String
     let inner: WireDialer
 }
 
 /// HTTP/1.1 `CONNECT host:port` tunnel with optional `Proxy-Authorization`.
 pub struct HttpConnectWireConnector {
+    /// Address passed to the inner dialer to reach the HTTP proxy.
     pub let proxyAddr: String
+    /// Complete `Proxy-Authorization` header value. An empty string omits the header.
     pub let proxyAuthorization: String
     let inner: WireDialer
 }
@@ -41,6 +47,7 @@ pub struct HttpConnectWireConnector {
 /// Dials through `inner`, then immediately upgrades the stream (implicit TLS).
 pub struct UpgradingWireConnector {
     let upgrader: any WireUpgrader & Send
+    /// Name passed to the upgrader immediately after connecting.
     pub let serverName: String
     let inner: WireDialer
 }
@@ -115,11 +122,13 @@ pub trait WireUpgrader {
 
 /// Identity upgrader (no transformation).
 pub struct IdentityWireUpgrader {
+    /// Descriptive tag, usually `"none"`. The upgrader always returns the original stream.
     pub let label: String
 }
 
 /// Test-only XOR upgrader standing in for a TLS session in protocol tests.
 pub struct XorWireUpgrader {
+    /// Byte applied to each direction of the test stream. Zero leaves the bytes unchanged.
     pub let key: UInt8
 }
 
@@ -135,7 +144,9 @@ pub enum WireTlsMode: Equatable, Debug {
 
 /// Upgrade policy handed to PostgreSQL / MySQL drivers.
 pub struct WireTlsPolicy {
+    /// Whether the driver skips, requests or requires a protocol upgrade.
     pub let mode: WireTlsMode
+    /// Name passed to the upgrader when the server accepts the upgrade.
     pub let serverName: String
     let upgrader: any WireUpgrader & Send
 }

@@ -10,14 +10,19 @@ pub enum MockSqlReply: Equatable, Debug {
 
 /// A scripted expectation: the first expectation whose fragment occurs in the SQL text wins.
 pub struct MockSqlExpectation: Equatable, Debug {
+    /// Case-sensitive substring to find in the SQL text. The first matching expectation wins.
     pub let fragment: String
+    /// Rows, an execution summary or an error to return on a match.
     pub let reply: MockSqlReply
+    /// Keep the expectation after a match so later calls can reuse it.
     pub let persistent: Bool
 }
 
 /// One recorded statement and its parameters.
 pub struct MockSqlCall: Equatable, Debug {
+    /// Statement text as the caller supplied it, with placeholders intact.
     pub let sql: String
+    /// Bound values in argument order, recorded even if no expectation matched.
     pub let params: [SqlValue]
 }
 

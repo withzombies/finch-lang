@@ -16,6 +16,7 @@ pub trait WireTransport {
 
 /// TCP transport over a green-thread `io.Socket`.
 pub struct TcpWireTransport {
+    /// Connected socket used for both reads and writes. Closing the transport closes this socket.
     pub let socket: Socket
 }
 
@@ -53,6 +54,7 @@ pub struct MemoryWireTransport {
 /// It provides NO security; real deployments plug in the `tls` module's upgrader.
 pub struct XorWireTransport {
     let inner: any WireTransport & Send
+    /// Byte applied to each incoming and outgoing byte in protocol tests.
     pub let key: UInt8
 }
 
