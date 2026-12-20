@@ -46,10 +46,11 @@ func main() {
 | Member | Signature | `onExit` Safe | Description |
 | :--- | :--- | :---: | :--- |
 | `File.openReadOnly` | `static func openReadOnly(_ path: String) -> Result<File, IOError>` | No (parks) | Opens an existing file for reading only. |
-| `File.open` | `static func open(_ path: String) -> Result<File, IOError>` | No (parks) | Opens a file at `path` for reading/writing. |
-| `readLine` | `func readLine() -> Result<String, IOError>` | No (parks) | Reads the next line from the file's current position. |
+| `File.open` | `static func open(_ path: String) -> Result<File, IOError>` | No (parks) | Opens an existing file for reading and writing. Retries read-only if access is denied or the file system is read-only. A later write can still fail. |
+| `readLine` | `func readLine() -> Result<String, IOError>` | No (parks) | Reads from the shared file position and omits the line feed. Both a blank line and the end of the file can return `.ok("")`. |
 | `readAll` | `func readAll() -> Result<String, IOError>` | No (parks) | Reads remaining UTF-8 contents until EOF. |
 | `writeAll` | `func writeAll(_ text: String) -> Result<Void, IOError>` | No (parks) | Writes all UTF-8 bytes of `text`. |
+| `writeBytes` | `func writeBytes(_ bytes: [UInt8]) -> Result<Void, IOError>` | No (parks) | Writes the entire byte array at the shared file position. |
 | `reader` | `func reader() -> Result<Reader, IOError>` | No (parks) | Creates an independent positional `Reader` starting at offset `0`. |
 | `close` | `func close() -> Void` | **Yes** | Closes the underlying file descriptor immediately (idempotent). |
 
@@ -57,7 +58,7 @@ func main() {
 
 | Method | Signature | `onExit` Safe | Description |
 | :--- | :--- | :---: | :--- |
-| `readLine` | `func readLine() -> Result<String, IOError>` | No (parks) | Reads the next line at this reader's independent offset. |
+| `readLine` | `func readLine() -> Result<String, IOError>` | No (parks) | Reads at this reader's own offset. Like `File.readLine()`, it can return `.ok("")` for a blank line or the end of the file. |
 | `read` | `func read(_ maxBytes: Int) -> Result<[UInt8], IOError>` | No (parks) | `ByteReader` access. Rejects nonpositive sizes. |
 | `readBytes` | `func readBytes(maxBytes: Int) -> Result<[UInt8], IOError>` | No (parks) | Reads up to `maxBytes` bytes at this reader's independent offset. |
 
@@ -211,15 +212,45 @@ each child open its own file.
 | `peerAddress` | `func peerAddress() -> Result<SocketAddress, IOError>` | No | Returns the selected peer address and port. |
 | `peerEndpoint` | `func peerEndpoint() -> Result<String, IOError>` | No | Returns the numeric endpoint as text. |
 | `read` | `func read(maxBytes: Int) -> Result<[UInt8], IOError>` | No (parks) | Reads up to `maxBytes` raw bytes (empty array on clean peer EOF). |
-| `readByte` | `func readByte() -> Result<Int, IOError>` | No (parks) | Reads a single byte (`0...255`), or `-1` on clean peer EOF. |
-| `readLine` | `func readLine() -> Result<String, IOError>` | No (parks) | Reads one line delimited by `\n` (empty string on clean peer EOF). |
+| `readByte` | `func readByte() -> Result<Int, IOError>` | No (parks) | Reads one byte (`0...255`). Returns `.err(.closed)` when the peer ends the stream. |
+| `readLine` | `func readLine() -> Result<String, IOError>` | No (parks) | Reads UTF-8 text without the LF or CRLF terminator. Returns a final unterminated line if present, then `.err(.closed)`. |
 | `writeAll` | `func writeAll(_ text: String) -> Result<Void, IOError>` | No (parks) | Writes all UTF-8 bytes of `text`, suspending as needed on socket backpressure. |
+| `writeBytes` | `func writeBytes(_ bytes: [UInt8]) -> Result<Void, IOError>` | No (parks) | Writes the entire byte array, waiting for the socket to accept more bytes as needed. |
 | `close` | `func close() -> Void` | **Yes** | Closes the socket descriptor immediately (idempotent). |
 
 See [IP addresses and DNS](ip-and-dns.md) for endpoint validation, address
 selection and timeouts. Aliases share the descriptor. Closing one closes
 the descriptor for every alias. The final reference also releases the
 native wrapper.
+
+### A blank line and the end of a connection
+
+Here the client sends a blank line and the word `last`, then closes its
+end of the connection without sending another newline. The server can
+still read both lines. Once it has consumed the remaining bytes, a
+bounded byte read returns an empty array. The single-byte and line
+readers report `.closed`.
+
+```finch
+import io
+
+func main() -> Result<Void, IOError> {
+    return io.withListener("127.0.0.1:0") { listener in
+        let address = "127.0.0.1:\(listener.localPort())"
+        par let server = listener.accept()?
+        par let client = io.Socket.connect(address)?
+        client.writeAll("\r\nlast")?
+        client.close()
+        precondition(server.readLine() == .ok(""))
+        precondition(server.readLine() == .ok("last"))
+        precondition(server.read(maxBytes: 4) == .ok([]))
+        precondition(server.readByte() == .err(.closed))
+        precondition(server.readLine() == .err(.closed))
+        server.close()
+        return .ok(())
+    }
+}
+```
 
 ### Full-Duplex Server & Client Example
 
