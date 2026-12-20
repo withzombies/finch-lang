@@ -45,7 +45,6 @@ pub typealias WriteMode = fs.WriteMode
 /// An output is usable only inside its withWriter call.
 pub class FileWriter {
     let file: fs.PendingFile
-    var open: Bool = true
 }
 
 /// A short explanation for logs and command-line diagnostics. Keep the
@@ -187,7 +186,7 @@ impl ByteWriter for bytes.ByteWriter {
 
 impl ByteWriter for FileWriter {
     func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
-        guard self.open else { return .err(.closed) }
+        guard !self.file.isClosed() else { return .err(.closed) }
         return self.file.write(chunk).mapError(outputError)
     }
 }
@@ -233,23 +232,12 @@ func useOutput<T>(
     _ pending: fs.PendingFile,
     _ body: (FileWriter) -> Result<T, IOError>
 ) -> Result<T, IOError> {
-    let writer = FileWriter(file: pending)
-    return scoped {
-        let result = body(writer)
-        match result {
-            case let .err(cause) => {
-                if let cleanup = pending.discard().err() {
-                    return .err(.other("\(errorMessage(cause)) (cleanup failed: \(cleanup))"))
-                }
-                return .err(cause)
-            }
-            case let .ok(value) => {
-                pending.finish().mapError(outputError)?
-                return .ok(value)
-            }
+    pending.use(mapError: outputError) { file in
+        let result = body(FileWriter(file: file))
+        // Include both failures when an explicit rollback also fails.
+        if let cause = result.err(), let cleanup = file.discard().err() {
+            return .err(.other("\(errorMessage(cause)) (cleanup failed: \(cleanup))"))
         }
-    } onExit: {
-        writer.open = false
-        pending.abandon()
+        return result
     }
 }

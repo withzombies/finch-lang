@@ -27,15 +27,8 @@ pub func extract<A: ArchiveReader>(
     _ input: A, to root: Root, directory: String, limits: Limits
 ) -> Result<Void, ArchiveError> {
     let stage = root.stageDirectory(directory).mapError { error in ArchiveError(entry: directory, issue: .file(error)) }?
-    return scoped {
-        let result = stageAll(input, stage.root(), limits)
-        if let error = result.err() {
-            let _ = stage.discard()
-            return .err(error)
-        }
-        return stage.finish().mapError { error in ArchiveError(entry: directory, issue: .file(error)) }
-    } onExit: {
-        stage.abandon()
+    return stage.use(mapError: { error in ArchiveError(entry: directory, issue: .file(error)) }) { work in
+        stageAll(input, work, limits)
     }
 }
 
@@ -304,15 +297,8 @@ func stageEntry<A: ArchiveReader>(_ input: A, _ entry: Entry, _ root: Root) -> R
         return .ok(())
     }
     let file = root.stageFile(entry.name).mapError { error in ArchiveError(entry: entry.name, issue: .file(error)) }?
-    return scoped {
-        let result = copyEntry(input, entry, file)
-        if let error = result.err() {
-            let _ = file.discard()
-            return .err(error)
-        }
-        return file.finish().mapError { error in ArchiveError(entry: entry.name, issue: .file(error)) }
-    } onExit: {
-        file.abandon()
+    return file.use(mapError: { error in ArchiveError(entry: entry.name, issue: .file(error)) }) { output in
+        copyEntry(input, entry, output)
     }
 }
 

@@ -226,10 +226,12 @@ content. For archive extraction, start in a fresh private directory.
 
 ### Publishing a directory
 
-`root.stageDirectory("report")` creates a private working directory
-under an existing parent. Fill it through `pending.root()`. The final
-name appears in one exclusive rename when `finish()` succeeds. A
-competing creator keeps the name. There is no overwrite mode.
+A reader should see a complete report or no report at all. Stage a
+private directory under an existing parent and fill it in a `use` block.
+A successful return publishes the tree in one exclusive rename. A write
+error or cancellation discards unpublished work. If someone else takes
+the destination name first, `use` returns the rename error and leaves
+their file alone.
 
 ```finch
 import fs
@@ -238,46 +240,80 @@ func main() -> Result<Void, fs.FsError> {
     let files = fs.MemFs.empty()
     let base = files.openRoot("/")?
     let pending = base.stageDirectory("report")?
-    return scoped {
-        let work = pending.root()
+    pending.use { work in
         work.atomicWriteString("data/row", "12", createParents: true)?
         precondition(!files.exists("/report"))
-        pending.finish()?
-        precondition(base.readString("report/data/row")? == "12")
         return .ok(())
-    } onExit: {
-        pending.abandon()
-    }
+    }?
+    precondition(base.readString("report/data/row")? == "12")
+    return .ok(())
 }
 ```
 
-Only use the staging root while the operation is open. Finish writing
-and joining child tasks before publishing. Use `discard()` for synchronous
-rollback on a normal error path. The bounded `abandon()` hook handles
-cancellation by deferring disk cleanup. `MemFs` publishes the staged
-entries together under one lock.
+Use the staging root only inside the block and join any children before
+returning. `MemFs` publishes all entries under one lock.
+
+### Publishing a file
+
+Use [`io.withWriter`](io.md#opening-and-publishing-files) to stream bytes
+to a path. When you already have a pending file, `file.use` does the same
+finish or discard work. Here the producer fails after the first chunk.
+The previous version stays visible.
+
+```finch
+import fs
+
+func main() -> Result<Void, fs.FsError> {
+    let files = fs.MemFs.withFiles([("/status", "ready")])?
+    let base = files.openRoot("/")?
+    let update = base.stageFile("status", replace: true)?
+    let result: Result<Void, fs.FsError> = update.use { file in
+        file.write("wait".utf8.toArray())?
+        return .err(.io("producer stopped"))
+    }
+    precondition(result.isErr && update.isClosed())
+    precondition(base.readString("status")? == "ready")
+    return .ok(())
+}
+```
+
+Only staged output and `.atomicReplace` protect a previous version.
+Direct `.createNew`, `.append` and `.truncate` writes can leave bytes
+behind. Both `use` methods accept `mapError:` for a different error type.
+For a coordinated multi-file commit you can still explicitly `finish`
+or `discard` a file inside the block. Check the result of that decision.
+The block never repeats it. On a body error the original error wins.
+To report a rollback failure as well, check `discard()` yourself.
 
 ---
 
 ## Secure Temporary Files & Directories (`import tempfile`)
 
-`TempFile` (mode `0o600`) and `TempDir` (mode `0o700`) create unique entries and automatically clean up via `Drop` or lexical `scoped ... onExit:` wrappers:
+`TempFile` and `TempDir` automatically remove their entries on final
+release. Use `withTempFile` or `withTempDir` for a fixed lifetime. If you
+already have the object, call `file.use { … }` or `dir.use { … }`. Save
+a file with `persist(to:)` or keep the directory with `keep()`. Use
+`cleanup()` when you need to handle a removal error.
 
 | API | Description |
 | :--- | :--- |
 | `TempFile.create(...)` / `withTempFile` | Creates a `0o600` temp file; `.persist(to:)` atomically moves and disarms cleanup. |
 | `TempDir.create(...)` / `withTempDir` | Creates a `0o700` temp directory with `.childPath(_:)` and `.keep()` to disarm recursive removal. |
 
-```finch,no_run
+```finch
 import fs
 import tempfile
 
-func scratchExample() -> Result<String, fs.FsError> {
-    return tempfile.withTempDir(prefix: "finch-doc-", body: { dir in
+func main() -> Result<Void, fs.FsError> {
+    let folder = tempfile.TempDir.create(prefix: "finch-doc-")?
+    let note = folder.use { dir in
         let path = dir.childPath("note.txt")
         fs.writeString(path, "hello")?
         return fs.readString(path)
-    })
+    }?
+    precondition(note == "hello")
+    precondition(!fs.exists(folder.path()))
+    return .ok(())
 }
 ```
 
@@ -289,7 +325,9 @@ If a file changes between reads, a new OS watch opened at the second read
 would miss it. `withSubscription` registers the paths **before** it calls
 your closure. One registration stays open until the closure finishes,
 including while your code is busy elsewhere. Success, error and task
-cancellation all close the subscription. `close()` is also safe to repeat.
+cancellation all close the subscription. A watcher that hands you a
+registration through `openSubscription` lets you call `subscription.use`
+for the same lifetime. `close()` is safe to repeat.
 
 ```finch
 import fs

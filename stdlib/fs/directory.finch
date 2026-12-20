@@ -6,16 +6,18 @@
 //     let files = fs.MemFs.empty()
 //     let root = files.openRoot("/")?
 //     let site = root.stageDirectory("public")?
-//     site.root().atomicWriteString("index.html", "Welcome")?
-//     precondition(!files.exists("/public"))
-//     site.finish()?
+//     site.use { work in
+//         work.atomicWriteString("index.html", "Welcome")?
+//         precondition(!files.exists("/public"))
+//         return .ok(())
+//     }?
 //     precondition(root.readString("public/index.html") == .ok("Welcome"))
 //     return .ok(())
 // }
 // ```
 
-/// A private directory tree awaiting publication. Write through `root()`, then call
-/// `finish()` once or `discard()` to remove the staged tree.
+/// A private directory tree awaiting publication. Use `use` to fill and
+/// publish the tree in one operation.
 pub class PendingDirectory {
     let storage: DirectoryStage
     let staged: Root
@@ -95,6 +97,30 @@ impl Root {
 }
 
 impl PendingDirectory {
+    /// Fill the staging root and publish it only on success. Return the
+    /// block's error or a failed rename. Cancellation removes an unpublished tree.
+    pub func use<T>(_ body: (Root) -> Result<T, FsError>) -> Result<T, FsError> {
+        self.use(mapError: { error in error }, body)
+    }
+
+    /// Map publication errors into the error type used by this block.
+    pub func use<T, E>(
+        mapError: (FsError) -> E, _ body: (Root) -> Result<T, E>
+    ) -> Result<T, E> {
+        if self.closed { return .err(mapError(.io("closed staging directory"))) }
+        return scoped {
+            let result = body(self.staged)
+            if result.isErr {
+                let _ = self.discard()
+                return result
+            }
+            self.finish().mapError(mapError)?
+            return result
+        } onExit: {
+            self.abandon()
+        }
+    }
+
     /// Use the returned root only while the staging area is open.
     pub func root() -> Root { self.staged }
 

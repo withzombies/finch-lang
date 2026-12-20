@@ -108,8 +108,10 @@ func recoverPublications<DB: sql.SqlExecutor>(_ root: fs.Root, store: ManifestSt
 func stageArchiveFile<T>(
     _ root: fs.Root, _ name: String, body: (ArchiveSink) -> Result<T, String>
 ) -> Result<T, String> {
-    let file = root.stageFile(name, createParents: true).mapError { e in "cannot stage '\(name)': \(e)" }?
-    return scoped {
+    let pending = root.stageFile(name, createParents: true).mapError { e in "cannot stage '\(name)': \(e)" }?
+    // publishFiles decides which pair of files to commit. The handle
+    // still owns cancellation cleanup while we write the recovery marker.
+    return pending.use(mapError: { e in "cannot finish '\(name)': \(e)" }) { file in
         let result = body(ArchiveSink(pending: file))
         if !file.isClosed() {
             if let cleanup = file.discard().err() {
@@ -121,7 +123,7 @@ func stageArchiveFile<T>(
             }
         }
         return result
-    } onExit: { file.abandon() }
+    }
 }
 
 func publishFiles(

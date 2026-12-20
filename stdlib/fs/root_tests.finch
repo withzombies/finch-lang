@@ -1,3 +1,5 @@
+@Test import tasks
+
 // Exercise rooted access, staged output and publication of copied directory trees.
 
 func checkRoot<F: FileSystem>(_ files: F, _ base: String) {
@@ -232,6 +234,82 @@ func fsPendingDirectoryPublishesOnceOrRollsBack() {
     checkPendingDirectory(MemFs.empty(), "/")
     withOsTestDir("staged-dir") { files, base in
         checkPendingDirectory(files, base)
+    }
+}
+
+func checkPublicationBlocks(_ root: Root) -> Result<Void, FsError> {
+    let dir = root.stageDirectory("report")?
+    let published: Int = dir.use { work in
+        let output = work.stageFile("value")?
+        let count: Int = output.use { file in
+            file.write([65, 66])?
+            precondition(work.readBytes("value").isErr)
+            return .ok(2)
+        }?
+        precondition(output.isClosed() && root.readDir("report").isErr)
+        return .ok(count)
+    }?
+    precondition(published == 2 && dir.isClosed())
+    precondition(root.readString("report/value") == .ok("AB"))
+
+    let rewrite = root.stageFile("report/value", replace: true)?
+    let failed: Result<Int, FsError> = rewrite.use { file in
+        file.write([67])?
+        return .err(.io("interrupted"))
+    }
+    precondition(failed == .err(.io("interrupted")) && rewrite.isClosed())
+    precondition(root.readString("report/value") == .ok("AB"))
+
+    let race = root.stageDirectory("occupied")?
+    let lost: Result<Int, String> = race.use(mapError: { _ in "could not publish" }) { work in
+        precondition(work.atomicWriteString("item", "mine").isOk)
+        precondition(root.atomicWriteString("occupied", "winner").isOk)
+        return .ok(1)
+    }
+    precondition(lost == .err("could not publish") && race.isClosed())
+    precondition(root.readString("occupied") == .ok("winner"))
+
+    return .ok(())
+}
+
+@Test
+func fileAndDirectoryBlocksFinishOrDiscardOnBothBackends() {
+    let memory = MemFs.empty()
+    #expect(memory.openRoot("/").andThen(checkPublicationBlocks).isOk)
+    withOsTestDir("publication") { files, path in
+        #expect(files.openRoot(path).andThen(checkPublicationBlocks).isOk)
+    }
+}
+
+@Test
+func cancelledPublicationClosesEscapedStagesAndLeavesNoFiles() {
+    withOsTestDir("unpublished") { files, path in
+        let memory = MemFs.empty()
+        guard let disk = files.openRoot(path).ok(), let ram = memory.openRoot("/").ok() else {
+            #expect(false)
+            return
+        }
+        for root in [disk, ram] {
+            let check: () -> Result<Void, FsError> = {
+                let stage = root.stageDirectory("cancelled")?
+                let output = root.stageFile("unfinished")?
+                let timeout = tasks.withTimeout(milliseconds: 150) { () -> Result<Int, FsError> in
+                    return stage.use { work in
+                        work.atomicWriteString("test", "unpublished")?
+                        return output.use { file in
+                            file.write([1])?
+                            tasks.sleep(milliseconds: 5000)
+                            return .ok(3)
+                        }
+                    }
+                }
+                precondition(timeout == .err(.expired) && stage.isClosed() && output.isClosed())
+                precondition(output.write([2]).isErr)
+                precondition((root.readDir(".")?).count == 0)
+                return .ok(())
+            }
+            #expect(check().isOk)
+        }
     }
 }
 

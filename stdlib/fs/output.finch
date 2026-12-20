@@ -7,9 +7,11 @@
 //     let files = fs.MemFs.withFiles([("/status", "draft")])?
 //     let root = files.openRoot("/")?
 //     let update = root.stageFile("status", replace: true)?
-//     update.write("ready".utf8.toArray())?
-//     precondition(root.readString("status") == .ok("draft"))
-//     update.finish()?
+//     update.use { file in
+//         file.write("ready".utf8.toArray())?
+//         precondition(root.readString("status") == .ok("draft"))
+//         return .ok(())
+//     }?
 //     precondition(root.readString("status") == .ok("ready"))
 //     return .ok(())
 // }
@@ -93,6 +95,33 @@ impl Root {
 }
 
 impl PendingFile {
+    /// Write and finish on success. Discard an unfinished file on error or
+    /// cancellation. Only staged writes can undo a partial write.
+    pub func use<T>(_ body: (PendingFile) -> Result<T, FsError>) -> Result<T, FsError> {
+        self.use(mapError: { error in error }, body)
+    }
+
+    /// Convert file errors to your own error type. If coordinating several
+    /// files, propagate any explicit `finish` or `discard` error inside the
+    /// block. An already completed operation is never repeated.
+    pub func use<T, E>(
+        mapError: (FsError) -> E, _ body: (PendingFile) -> Result<T, E>
+    ) -> Result<T, E> {
+        if self.closed { return .err(mapError(.io("closed file writer"))) }
+        return scoped {
+            let result = body(self)
+            if self.closed { return result }
+            if result.isErr {
+                let _ = self.discard()
+                return result
+            }
+            self.finish().mapError(mapError)?
+            return result
+        } onExit: {
+            self.abandon()
+        }
+    }
+
     /// Return whether this handle has finished, discarded or abandoned its output.
     pub func isClosed() -> Bool { self.closed }
 
