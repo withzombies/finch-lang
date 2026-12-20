@@ -359,6 +359,7 @@ impl PostgresConn {
 
     func readQueryCycle() -> Result<sql.QueryResult, sql.SqlError> {
         var metaCols: [PgColMeta] = []
+        var names: [String] = []
         var cols: [sql.SqlColumn] = []
         var rows: [sql.SqlRow] = []
         var rowsAffected = 0
@@ -369,21 +370,33 @@ impl PostgresConn {
             let msg = readBackendMessage(self.stream)?
             let tag = msg.0
             let payload = msg.1
+            // Even a local decoding error must drain the rest of this query.
+            // Otherwise the next borrower reads the previous ReadyForQuery.
+            if firstError.isSome && tag != 90 { continue }
             if tag == 49 || tag == 50 || tag == 110 || tag == 73 || tag == 78 || tag == 83 {
                 // '1' ParseComplete, '2' BindComplete, 'n' NoData, 'I' EmptyQueryResponse, 'N' Notice, 'S' ParameterStatus
             } else if tag == 84 {
-                // 'T' RowDescription
-                metaCols = parseRowDescription(payload)?
-                cols = []
-                var i = 0
-                while i < metaCols.count {
-                    cols = cols.appending(sql.SqlColumn(name: metaCols[i].name, index: i))
-                    i += 1
+                // 'T' RowDescription. All rows can share this array of labels.
+                match parseRowDescription(payload) {
+                    case let .ok(metadata) => {
+                        metaCols = metadata
+                        names = []
+                        cols = []
+                        for column in metadata {
+                            names = names.appending(column.name)
+                            cols = cols.appending(sql.SqlColumn(name: column.name, index: cols.count))
+                        }
+                    }
+                    case let .err(error) => { firstError = .some(error) }
                 }
             } else if tag == 68 {
                 // 'D' DataRow
-                let row = parseDataRow(payload, cols: metaCols)?
-                rows = rows.appending(row)
+                match parseDataRow(payload, cols: metaCols) {
+                    case let .ok(values) => {
+                        rows = rows.appending(sql.SqlRow(columns: names, values: values))
+                    }
+                    case let .err(error) => { firstError = .some(error) }
+                }
             } else if tag == 67 {
                 // 'C' CommandComplete
                 let tagStr = match readNullTermString(payload, at: 0) {
@@ -393,9 +406,7 @@ impl PostgresConn {
                 rowsAffected = parseCommandCompleteRows(tagStr)
             } else if tag == 69 {
                 // 'E' ErrorResponse (keep draining until ReadyForQuery 'Z'!)
-                if firstError.isNone {
-                    firstError = .some(parseErrorResponse(payload))
-                }
+                firstError = .some(parseErrorResponse(payload))
             } else if tag == 90 {
                 // 'Z' ReadyForQuery
                 if !payload.isEmpty {

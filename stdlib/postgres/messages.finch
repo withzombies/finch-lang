@@ -124,36 +124,20 @@ struct PgColMeta {
 }
 
 func parseRowDescription(_ body: [UInt8]) -> Result<[PgColMeta], sql.SqlError> {
-    if body.count < 2 {
-        return .err(.protocolError("truncated RowDescription"))
-    }
-    let count = Int(body[0]) * 256 + Int(body[1])
-    var pos = 2
+    let r = bytes.ByteReader.fromBytes(body)
+    let count = r.readU16BE().mapError { _ in sql.SqlError.protocolError("truncated RowDescription") }?
     var cols: [PgColMeta] = []
-    var i = 0
-    while i < count {
-        let namePair = readNullTermString(body, at: pos)?
-        pos = namePair.1
-        if pos + 18 > body.count {
-            return .err(.protocolError("truncated RowDescription column metadata"))
-        }
-        let r = bytes.ByteReader.fromBytes(body.slice(pos..<(pos + 18)))
-        let _ = r.readI32BE()
-        let _ = r.readI16BE()
-        let oid = match r.readI32BE() {
-            case let .ok(v) => Int(v)
-            case .err(_) => 0
-        }
-        let _ = r.readI16BE()
-        let _ = r.readI32BE()
-        let fmt = match r.readI16BE() {
-            case let .ok(v) => Int(v)
-            case .err(_) => 0
-        }
-        pos += 18
-        cols = cols.appending(PgColMeta(name: namePair.0, oid: oid, format: fmt))
-        i += 1
+    for _ in 0..<Int(count) {
+        let name = r.readCStringBytes().mapError { _ in sql.SqlError.protocolError("missing column name terminator") }?
+        // The table OID and attribute number precede the column type.
+        r.skip(6).mapError { _ in sql.SqlError.protocolError("truncated column origin") }?
+        let oid = r.readU32BE().mapError { _ in sql.SqlError.protocolError("truncated type OID") }?
+        // Skip the type size and type modifier, then read the format code.
+        r.skip(6).mapError { _ in sql.SqlError.protocolError("truncated type metadata") }?
+        let format = r.readI16BE().mapError { _ in sql.SqlError.protocolError("truncated column format") }?
+        cols = cols.appending(PgColMeta(name: String.fromUtf8Lossy(name), oid: Int(oid), format: Int(format)))
     }
+    if !r.isAtEnd() { return .err(.protocolError("extra data after RowDescription")) }
     return .ok(cols)
 }
 
@@ -195,44 +179,26 @@ func decodePgCell(_ meta: PgColMeta, _ raw: [UInt8]) -> Result<sql.SqlValue, sql
     return .ok(.text(text))
 }
 
-func parseDataRow(_ body: [UInt8], cols: [PgColMeta]) -> Result<sql.SqlRow, sql.SqlError> {
-    if body.count < 2 {
-        return .err(.protocolError("truncated DataRow"))
+func parseDataRow(_ body: [UInt8], cols: [PgColMeta]) -> Result<[sql.SqlValue], sql.SqlError> {
+    let r = bytes.ByteReader.fromBytes(body)
+    let count = r.readU16BE().mapError { _ in sql.SqlError.protocolError("truncated DataRow") }?
+    if Int(count) != cols.count {
+        return .err(.protocolError("DataRow has \(count) fields, expected \(cols.count)"))
     }
-    let count = Int(body[0]) * 256 + Int(body[1])
-    var pos = 2
-    var colNames: [String] = []
-    var vals: [sql.SqlValue] = []
-    var i = 0
-    while i < count {
-        if pos + 4 > body.count {
-            return .err(.protocolError("truncated DataRow column length"))
+    var values: [sql.SqlValue] = []
+    for column in cols {
+        let length = r.readI32BE().mapError { _ in sql.SqlError.protocolError("truncated DataRow column length") }?
+        if length == -1 {
+            values = values.appending(.nullValue)
+            continue
         }
-        let r = bytes.ByteReader.fromBytes(body.slice(pos..<(pos + 4)))
-        let len = match r.readI32BE() {
-            case let .ok(v) => Int(v)
-            case .err(_) => -2
-        }
-        pos += 4
-        let meta = if i < cols.count {
-            cols[i]
-        } else {
-            PgColMeta(name: "col\(i)", oid: PG_OID_TEXT, format: 0)
-        }
-        colNames = colNames.appending(meta.name)
-        if len == -1 {
-            vals = vals.appending(.nullValue)
-        } else if len < 0 || pos + len > body.count {
-            return .err(.protocolError("invalid DataRow field length \(len)"))
-        } else {
-            let raw = body.slice(pos..<(pos + len))
-            pos += len
-            let cell = decodePgCell(meta, raw)?
-            vals = vals.appending(cell)
-        }
-        i += 1
+        let raw = r.readExact(Int(length)).mapError { _ in
+            sql.SqlError.protocolError("invalid DataRow field length \(length)")
+        }?
+        values = values.appending(decodePgCell(column, raw)?)
     }
-    return .ok(sql.SqlRow(columns: colNames, values: vals))
+    if !r.isAtEnd() { return .err(.protocolError("extra data after DataRow")) }
+    return .ok(values)
 }
 
 func parseCommandCompleteRows(_ tag: String) -> Int {

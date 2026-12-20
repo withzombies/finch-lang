@@ -330,3 +330,37 @@ func pgPoolEvictsBrokenConnectionAndOpensReplacement() {
         pool.close()
     }
 }
+
+@Test
+func pgDataRowMustMatchDescription() {
+    let name = PgColMeta(name: "name", oid: PG_OID_TEXT, format: 0)
+    let empty: [UInt8] = [0, 1, 0, 0, 0, 0]
+    #expect(parseDataRow(empty, cols: []).isErr)
+    #expect(parseDataRow(empty, cols: [name, name]).isErr)
+    #expect(parseDataRow([0, 1, 0, 0, 0, 1], cols: [name]).isErr)
+    #expect(parseDataRow([0, 1, 0, 0, 0, 0, 42], cols: [name]).isErr)
+    #expect(parseDataRow([0, 1, 255, 255, 255, 254], cols: [name]).isErr)
+}
+
+@Test
+func pgInvalidRowDrainsItsQueryBeforeTheNextOne() {
+    let pair = sql.WireStream.memoryPair()
+    let params: [String: String] = [:]
+    let client = PostgresConn(
+        stream: pair.0, serverParams: Mutex(params), txStatus: Atomic(73), closedFlag: Atomic(0)
+    )
+    pgSendRowDesc(pair.1, cols: [("name", PG_OID_TEXT)])
+    pgSendDataRow(pair.1, cells: [.some("Pip"), .some("extra")])
+    pgSendCmdComplete(pair.1, "SELECT 1")
+    pgSendReady(pair.1, status: 84) // 'T' inside a transaction
+    pgSendCmdComplete(pair.1, "UPDATE 3")
+    pgSendReady(pair.1, status: 73) // 'I' idle
+
+    #expect(client.readQueryCycle().isErr)
+    #expect(client.transactionStatus() == "T")
+    let next = client.readQueryCycle().ok()
+    #expect(next?.rowsAffected == .some(3))
+    #expect(client.transactionStatus() == "I")
+    client.close()
+    pair.1.close()
+}
