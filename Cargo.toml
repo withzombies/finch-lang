@@ -50,26 +50,27 @@ finch-rt = { path = "crates/finch-rt" }
 finch-lint = { path = "crates/finch-lint" }
 
 # Codegen / Cranelift
-cranelift-codegen = "0.135.11"
-cranelift-frontend = "0.135.11"
-cranelift-module = "0.135.11"
-cranelift-object = "0.135.11"
-cranelift-native = "0.135.11"
+# Match object to ObjectProduct's type and share Cranelift's gimli for DWARF.
+cranelift-codegen = "0.135.12"
+cranelift-frontend = "0.135.12"
+cranelift-module = "0.135.12"
+cranelift-object = "0.135.12"
+cranelift-native = "0.135.12"
 gimli = { version = "0.33.0", default-features = false, features = ["write"] }
 object = { version = "0.39.1", default-features = false, features = ["write", "std"] }
 target-lexicon = "0.13.6"
 
 # String handling & OS bindings
-siphasher = "1.0.4"
+siphasher = "1.0.5"
 unicode-segmentation = "1.14.0"
 unicode-width = "0.2.3"
 unicode-normalization = "0.1.26"
-libc = "0.2.191"
+libc = "0.2.192"
 rustix = { version = "1.1.6", features = ["fs"] }
-nix = { version = "0.31.3", default-features = false }
+nix = { version = "0.31.4", default-features = false }
 io-uring = "0.7"
-socket2 = "0.6.5"
-hickory-proto = "0.26.2"
+socket2 = "0.6.7"
+hickory-proto = "0.26.4"
 
 # Serialization, config, and test utilities
 serde = { version = "1.0.230", features = ["derive"] }
