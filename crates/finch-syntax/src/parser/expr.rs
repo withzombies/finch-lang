@@ -648,20 +648,52 @@ impl<'src> Parser<'src> {
         self.expect_ident(bag)
     }
 
+    // The lexer accepts integers up to u128. A failed conversion to the AST's
+    // u32 index must never turn an invalid position into a different field.
+    fn tuple_projection(
+        &mut self,
+        receiver: Expr,
+        index: Option<u32>,
+        index_span: Span,
+        optional: bool,
+        bag: &mut DiagnosticBag,
+    ) -> Expr {
+        let span = receiver.span.merge_or_self(index_span);
+        let kind = match index {
+            Some(index) if optional => ExprKind::OptionalChain {
+                receiver: Box::new(receiver),
+                member: OptionalMember::TupleIndex {
+                    index,
+                    span: index_span,
+                },
+            },
+            Some(index) => ExprKind::TupleIndex {
+                receiver: Box::new(receiver),
+                index,
+                index_span,
+            },
+            None => {
+                bag.emit(
+                    Diagnostic::error("tuple index is too large")
+                        .with_code("E0127")
+                        .with_primary_label(index_span, "this position exceeds the largest possible tuple index")
+                        .with_help("tuple positions start at zero. Use an existing position or destructure the tuple"),
+                );
+                ExprKind::Error
+            }
+        };
+        Expr {
+            id: self.next_id(),
+            kind,
+            span,
+        }
+    }
+
     fn parse_dot_member(&mut self, receiver: Expr, bag: &mut DiagnosticBag) -> Expr {
         match self.cur_kind().clone() {
             TokenKind::IntLit { value, .. } => {
                 let idx_span = self.bump().span;
-                let span = receiver.span.merge_or_self(idx_span);
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::TupleIndex {
-                        receiver: Box::new(receiver),
-                        index: value as u32,
-                        index_span: idx_span,
-                    },
-                    span,
-                }
+                self.tuple_projection(receiver, u32::try_from(value).ok(), idx_span, false, bag)
             }
             // Support chained tuple indexing like `nested.0.1` where `0.1` lexed as a float
             TokenKind::FloatLit { raw } if raw.chars().all(|c| c.is_ascii_digit() || c == '.') => {
@@ -672,17 +704,8 @@ impl<'src> Parser<'src> {
                     let part_len = part.len() as u32;
                     let part_span =
                         Span::new(tok_span.file, BytePos(offset), BytePos(offset + part_len));
-                    let idx = part.parse::<u32>().unwrap_or(0);
-                    let span = cur_expr.span.merge_or_self(part_span);
-                    cur_expr = Expr {
-                        id: self.next_id(),
-                        kind: ExprKind::TupleIndex {
-                            receiver: Box::new(cur_expr),
-                            index: idx,
-                            index_span: part_span,
-                        },
-                        span,
-                    };
+                    cur_expr =
+                        self.tuple_projection(cur_expr, part.parse().ok(), part_span, false, bag);
                     offset += part_len + 1; // skip '.'
                 }
                 cur_expr
@@ -708,18 +731,7 @@ impl<'src> Parser<'src> {
         match self.cur_kind().clone() {
             TokenKind::IntLit { value, .. } => {
                 let idx_span = self.bump().span;
-                let span = receiver.span.merge_or_self(idx_span);
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::OptionalChain {
-                        receiver: Box::new(receiver),
-                        member: OptionalMember::TupleIndex {
-                            index: value as u32,
-                            span: idx_span,
-                        },
-                    },
-                    span,
-                }
+                self.tuple_projection(receiver, u32::try_from(value).ok(), idx_span, true, bag)
             }
             _ => match self.expect_member_name(bag) {
                 Some(field) => {

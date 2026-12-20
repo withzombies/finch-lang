@@ -161,6 +161,19 @@ directly, as in `pair.0`. If you keep reaching for both `pair.0` and
 `pair.1`, [the linter](testing-formatting-and-editors.md#naming-tuple-elements)
 suggests naming the elements at the binding.
 
+Positions start at zero. Each dot selects one element of the current tuple.
+
+```finch
+func main() {
+    let rows = ((11, 22), (33, 44))
+    precondition(rows.1.0 == 33)
+}
+```
+
+**Reject** `rows.2` because `rows` has only two elements. Finch checks the
+entire index, so `rows.4294967296` also fails at compile time. An oversized
+index never wraps around to the first element.
+
 Use `var` for names you plan to reassign. A tuple assignment to existing
 variables reads all the values on the right before changing either variable.
 

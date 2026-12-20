@@ -648,6 +648,24 @@ fn postfix_force_unwrap_vs_prefix_not() {
 }
 
 #[test]
+fn oversized_tuple_index_labels_only_the_bad_position() {
+    for (expr, bad) in [
+        ("a.4294967296", "4294967296"),
+        ("b?.0x1_0000_0001", "0x1_0000_0001"),
+        ("c.4294967297.1", "4294967297"),
+        ("d.0.4294967298", "4294967298"),
+    ] {
+        let source = format!("func test() {{ let _ = {expr} }}");
+        let errors = parse_err(&source);
+        let [error] = errors.diagnostics() else {
+            panic!("expected a single error for {expr}: {errors:?}")
+        };
+        assert_eq!(error.code.unwrap().0, "E0127");
+        assert_eq!(&source[error.primary_span().unwrap().range()], bad);
+    }
+}
+
+#[test]
 fn generic_call_disambiguation_vs_less_than() {
     let gen_call = parse_single_expr("conn.queryOne<User>(sql)");
     match gen_call.kind {

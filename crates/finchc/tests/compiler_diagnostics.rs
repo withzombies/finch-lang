@@ -39,6 +39,31 @@ fn verify(source: &str, rejection: Option<(&str, &str)>) {
 }
 
 #[test]
+fn oversized_tuple_indices_never_select_a_different_field() {
+    for expression in [
+        "p.4294967296",
+        "p.0x1_0000_0001",
+        "p.340282366920938463463374607431768211455",
+        "opt?.4294967297",
+        "nested.4294967297.1",
+        "nested.1.4294967297",
+    ] {
+        let source = format!(
+            "func main() {{\n    let p = (11, 22)\n    let opt: (Int, Int)? = .some(p)\n    let nested = (p, p)\n    let _ = {expression}\n}}"
+        );
+        verify(&source, Some(("E0127", "tuple index is too large")));
+    }
+    verify(
+        "func main() { let pair = (11, 22)\n let _ = pair.4294967295 }",
+        Some(("tuple index", "out of range")),
+    );
+    verify(
+        "func main() { let p = ((11, 22), (33, 44))\n precondition(p.1.0 == 33) }",
+        None,
+    );
+}
+
+#[test]
 fn incomplete_expressions_are_diagnosed_before_lowering() {
     for source in [
         "func main() { let _ = 1 + _ }",
