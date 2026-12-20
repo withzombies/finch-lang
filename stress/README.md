@@ -42,6 +42,7 @@ python3 -I scripts/test-stdlib.py
 python3 -I scripts/test-stdlib.py --suite steps --seed second --samples 4096
 python3 -I scripts/test-timezones.py
 python3 -I scripts/test-archives.py
+python3 -I scripts/test-conformance.py
 ```
 
 Use Python 3.9 or later. No packages or network access are required.
@@ -60,6 +61,12 @@ to include every zone available to both runtimes. To replay one case,
 run `finchc run stress/stdlib/zones.finch -- America/New_York 2026-03-08T02:30:00`.
 Supply epoch seconds instead of a local timestamp to check the reverse
 conversion.
+
+The [offline conformance suites](stdlib/conformance/README.md) run
+JSONTestSuite, TOML 1.0, Unicode grapheme breaks and Unicode normalization
+in both profiles on each host. The runner checks every input against
+its upstream expectation or an explicit Finch rule. Use
+`python3 -I scripts/test-conformance.py --suite json` to rerun one suite.
 
 These suites adapt testing ideas with original Finch programs and inputs.
 

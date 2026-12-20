@@ -91,6 +91,11 @@ jobs:
           python3 -I scripts/test-stdlib.py
           python3 -I scripts/test-timezones.py
           python3 -I scripts/test-archives.py
+      - name: Check JSON, TOML and Unicode conformance in both modes
+        run: |
+          target/release/finch fmt --check stress/stdlib/conformance/client.finch
+          target/release/finchc lint stress/stdlib/conformance/client.finch --extended --deny-warnings
+          python3 -I scripts/test-conformance.py
       - name: Check reference tests and run optimized standard library clients
         run: |
           target/release/finch fmt --check stress/stdlib/reference stdlib/*/reference_tests.finch

@@ -1,0 +1,88 @@
+// Each argument produces exactly one line. Hex preserves NUL, newlines,
+// empty values and the difference between canonically equivalent strings.
+import fs
+import json
+import toml
+import process
+import encoding
+
+func hex(_ text: String) -> String {
+    encoding.encodeHex(text.utf8.toArray())
+}
+
+func render(_ node: TomlValue) -> String {
+    return match node {
+        case let .integer(i) => f"i{i}"
+        case let .string(s) => "s" + hex(s)
+        case let .boolean(b) => f"b{b}"
+        case let .float(f) => f"f{f.toBits()}"
+        case let .datetime(t) => "d" + hex(t)
+        case let .array(items) => {
+            var parts: [String] = ["a"]
+            for item in items {
+                parts = parts.appending(render(item))
+            }
+            return parts.appending("]").join(",")
+        }
+        case let .table(fields) => {
+            var parts: [String] = ["t"]
+            for (key, item) in fields {
+                parts = parts.appending("k" + hex(key)).appending(render(item))
+            }
+            return parts.appending("}").join(",")
+        }
+    }
+}
+
+func inspectToml(_ src: String) -> String {
+    guard let value = toml.parse(src).ok() else { return "invalid" }
+    let doc = render(value)
+    guard let text = toml.stringify(value).ok(),
+    let copy = toml.parse(text).ok() else { return "unreadable" }
+    return doc + "|" + render(copy) + "|" + hex(text)
+}
+
+// Decode a complete document. A type mismatch means syntax validation
+// succeeded, even for inputs such as a top-level array or a null.
+func inspectJson(_ path: String) -> String {
+    guard let data = fs.readBytes(path).ok() else { return "io" }
+    guard let text = String.fromUtf8(data) else { return "encoding" }
+    let result: Result<Int, JsonError> = json.decode(text)
+    return match result {
+        case .ok(_) => "accepted"
+        case .err(.invalidSyntax(_)) => "syntax"
+        case .err(.duplicateKey(_)) => "duplicate"
+        case .err(_) => "accepted"
+    }
+}
+
+func inspectClusters(_ text: String) -> String {
+    var parts: [String] = []
+    for part in text {
+        parts = parts.appending(hex(part))
+    }
+    let split = text.count / 2
+    let head = hex(text.prefix(split))
+    let tail = hex(text.suffix(text.count - split))
+    return f"{text.count}|{head}|{tail}|" + parts.join(",")
+}
+
+func inspect(_ kind: String, _ input: String) -> String {
+    if kind == "json" { return inspectJson(input) }
+    guard let bytes = encoding.decodeHex(input.dropFirst()).ok(),
+    let text = String.fromUtf8(bytes) else { return "encoding" }
+    if kind == "toml" { return inspectToml(text) }
+    if kind == "graphemes" { return inspectClusters(text) }
+    return [
+        hex(text.normalized(.nfc)), hex(text.normalized(.nfd)),
+        hex(text.normalized(.nfkc)), hex(text.normalized(.nfkd))
+    ].join(" ")
+}
+
+func main() {
+    let args = process.args()
+    let kind = args[1]
+    for item in args.dropFirst(2) {
+        print(inspect(kind, item))
+    }
+}

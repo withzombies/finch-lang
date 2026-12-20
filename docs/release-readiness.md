@@ -29,7 +29,7 @@ alone cannot tell us whether the language and library are ready.
 | Front end and diagnostics | [Located rejection tests](../crates/finchc/tests/compiler_diagnostics.rs), [incomplete editor inputs](../stress/README.md#incomplete-editor-input), forward references, nested expressions and generic specialization |
 | Code generation | [Native stress suites](../stress/README.md), verified MIR, comparison of debug and optimized programs, Rust callbacks |
 | Runtime | Native assembly checks, Miri under both borrow models, Kani proofs, cancellation and final-release tests |
-| Standard library | Every module's tests on three native hosts, [cases from three projects per module](../stress/stdlib/reference/README.md), [resource audit](../guide/src/stdlib/resource-lifetimes.md), [differential checks](../stress/README.md#standard-library-reference-checks) and integration tests |
+| Standard library | Every module's tests on three native hosts, [cases from three projects per module](../stress/stdlib/reference/README.md), [resource audit](../guide/src/stdlib/resource-lifetimes.md), [differential checks](../stress/README.md#standard-library-reference-checks), [offline conformance suites](../stress/stdlib/conformance/README.md) and integration tests |
 | Developer experience | Executable guide examples, generated API catalog, language server, formatting, lint fixes and the example projects |
 | Distribution | Clean package tests, versions and checksums for all three hosts, release rehearsal |
 
@@ -38,3 +38,20 @@ before proposing a tag. Review ignored tests and examples individually.
 Link the toolchain run, failing cases, fixes, remaining limitations and
 the release decision to the same commit. Update this list when a newly
 discovered bug exposes a missing class of tests.
+
+## Keeping local verification small
+
+Repeated debug builds, test binaries and proof runs can fill `target/`.
+Check `du -sh target/*` before deleting anything. To use the same compact
+builds as toolchain CI, set these variables in the shell running the
+checks, before the first build.
+
+```sh
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+```
+
+This trades incremental rebuilds and Rust debug information for space.
+Use a fresh shell for source-level debugging. Changing the settings midway
+can leave both sets of artifacts on disk. Save the evidence you need
+before a full clean, including packages in `target/dist` and failing
+compiler inputs in `target/compiler-edits`.
