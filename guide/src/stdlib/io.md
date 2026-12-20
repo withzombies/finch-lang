@@ -16,7 +16,7 @@ func main() -> Result<Void, io.AddrParseError> {
 }
 ```
 
-Finch separates **task-local file handles** (`File`, `Reader`) from **thread-safe non-blocking network handles** (`Listener`, `Socket`). Socket waits use `kqueue` on macOS and `io_uring` on Linux, freeing the worker to run another task. All fallible I/O operations return `Result<T, IOError>`, and `.close()` is audited exit-safe for deterministic cleanup inside `scoped { ... } onExit: { ... }`.
+Finch separates **task-local file handles** (`File`, `Reader`) from **thread-safe non-blocking network handles** (`Listener`, `Socket`). Socket waits use `kqueue` on macOS and `io_uring` on Linux, freeing the worker to run another task. When Linux cannot create a ring because the system call is unavailable or blocked, the runtime uses `epoll` for sockets and can send file work to a blocking pool. All fallible I/O operations return `Result<T, IOError>`, and `.close()` is audited exit-safe for deterministic cleanup inside `scoped { ... } onExit: { ... }`.
 
 > **Guide:** See [Files and Non-Blocking TCP Networking](../files-and-networking.md) for a walkthrough of TCP servers, clients, and file reading.
 

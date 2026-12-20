@@ -1,4 +1,39 @@
-# Formally Verifying Finch: What Kani, Miri, and an ARMv8-A Decoder Found and Fixed
+# Verifying Finch with Kani, Miri and native assembly checks
+
+## Linux x64 and the current checks
+
+The [toolchain workflow](../.github/workflows/toolchains.yml) builds
+on macOS arm64, Linux arm64 and Linux x64. Each job unpacks its archive
+into a clean directory outside the checkout, checks the tools and links
+native examples against the bundled runtime. The [package test](../scripts/test-finch-package.sh)
+also hides the archive temporarily to check that missing runtime files
+produce a diagnostic.
+
+For context switches, the checks answer different questions.
+
+* [The x64 byte decoder](../crates/finch-rt/src/sched/asm_verify_x64.rs)
+  models the instructions used by Finch. [Five Kani harnesses](../crates/finch-rt/src/kani_proofs/sched_x64.rs)
+  check context layout and startup, the switch round trip, aliasing the
+  two context pointers, the task trampoline and the native call stack.
+* [The ELF check](../scripts/verify-x64-asm.sh) compares symbol bodies in
+  the compiled archive with the bytes used in the model. Its self-test
+  checks that a changed object fails verification.
+* [Native tests](../crates/finch-rt/src/sched/context_x64.rs) exercise
+  actual switches, checking callee-saved registers, floating-point
+  controls, stack alignment and callback results.
+* [Miri](../scripts/verify-unsafe.sh) checks executed Rust paths under
+  both Stacked Borrows and Tree Borrows. It cannot execute the assembly.
+  Bounded proofs cover the inputs and assumptions in each harness.
+  The native tests and disassembly check connect the model to the binary.
+
+Run `./scripts/verify-unsafe.sh` for the local checks. The hosted Linux
+x64 workflow separates native tests and Miri from three [Kani groups](../scripts/verify-kani.sh)
+so the proof jobs have independent memory and time budgets. To reproduce
+the x64 package checks with Docker, run [the x64 script](../scripts/test-linux-x64-docker.sh).
+It builds with `--platform linux/amd64`, checks the release archive and
+exercises it offline. The hosted x64 runner also tests on native hardware.
+
+## First verification campaign
 
 > This report records the first verification campaign. Its counts describe
 > that snapshot. The [current RFC checks](kani-regressions.md) cover the

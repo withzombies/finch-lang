@@ -16,7 +16,9 @@ Finch is designed around a straightforward promise: concurrent native software s
 - **Batteries included.** Route an HTTP request, stream a file, resolve a hostname or run a pipeline with the [standard library](stdlib/intro.md). Try [f-strings](strings-and-collections.md) for formatted output and [table-driven tests](testing-formatting-and-editors.md) for boundary cases.
 - **Single native executable.** Finch compiles ahead of time to native machine code linked with its runtime, producing a self-contained binary you can copy and run anywhere on the target platform.
 
-> Finch targets macOS arm64, Linux arm64 and Linux x86-64. Linux needs `io_uring`. See [building the toolchain](getting-started.md#building-and-installing-the-toolchain) for the runtime and linker requirements.
+> Finch targets macOS arm64, Linux arm64 and Linux x64. See
+> [installing a tested toolchain](getting-started.md#installing-a-tested-toolchain)
+> for prebuilt packages and native linker requirements.
 
 ## A 20-line concurrent tour
 

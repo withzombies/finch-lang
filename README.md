@@ -30,6 +30,9 @@ Finch targets **macOS arm64**, **Linux arm64** and **Linux x64**. Linux uses `io
 
 ## Quickstart
 
+[Install a tested package](guide/src/getting-started.md#installing-a-tested-toolchain)
+from GitHub Actions or build the toolchain locally.
+
 Build and run a project with `finch`, or run a standalone `.finch` file directly with `finchc`:
 
 ```sh

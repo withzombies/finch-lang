@@ -74,13 +74,13 @@ def check_arch(path):
             f"Expected {binary_format} {architecture}, got {path}: {description}")
 
 
-def run(*args, data=b"", missing_runtime=False):
+def run(*args, data=b"", expect_error=None):
     print("+", *args, flush=True)
     result = subprocess.run(args, cwd=work, env=env, input=data, capture_output=True, timeout=90)
     error = result.stderr.decode(errors="replace")
-    if missing_runtime:
-        require(result.returncode != 0 and "could not locate Finch runtime" in error,
-                f"Expected missing packaged runtime to prevent linking, got {result!r}")
+    if expect_error:
+        require(result.returncode == 1 and expect_error in error,
+                f"Expected a diagnostic containing {expect_error!r}, got {result!r}")
     else:
         require(result.returncode == 0, f"Exit {result.returncode}: {error}\n{result.stdout!r}")
     return result.stdout
@@ -108,6 +108,8 @@ def check_lsp():
     initialized = responses.get(1, {}).get("result") or {}
     require(initialized.get("serverInfo", {}).get("name") == "finch-lsp",
             f"LSP initialization failed: {responses}")
+    require(initialized.get("capabilities", {}).get("codeActionProvider"),
+            "The language server did not advertise quick fixes")
     require(responses.get(2, {}).get("result", False) is None, f"LSP shutdown failed: {responses}")
 
 
@@ -122,12 +124,33 @@ def check_drivers():
     runtime = prefix / "lib/libfinch_rt.a"
     hidden = runtime.rename(prefix / "lib/hidden.a")
     for command in (standalone, package):
-        run(*command, missing_runtime=True)
+        run(*command, expect_error="could not locate Finch runtime")
     hidden.rename(runtime)
     for command in (standalone, package):
         for profile in ([], ["--release"]):
             output = run(*command, *profile)
             require(output.splitlines() == [b"42"], f"Expected 42, got {output!r}")
+
+
+def check_editor_tools():
+    code = "func main(){\nvar count=42\nprint(count)\n}\n"
+    source = work / "editor.finch"
+    source.write_text(code)
+    run(finch, "fmt", source)
+    run(finch, "fmt", "--check", source)
+    formatted = source.read_text()
+    require("var count = 42" in formatted, "Formatter did not normalize spacing")
+    run(finch, "lint", "--dry-run", source)
+    require(source.read_text() == formatted, "A preview changed the source file")
+    run(finch, "lint", "--fix", "--deny-warnings", source)
+    require(source.read_text() == formatted.replace("var count", "let count"), "Wrong lint edit")
+    run(finchc, "lint", "--deny-warnings", source)
+
+    source.write_text("func find(_ n: Int, _ ok: Bool) -> (Int, Bool) { (n, ok) }\n")
+    run(finch, "lint", "--deny-warnings", source)
+    run(finch, "lint", "--extended", "--deny-warnings", source, expect_error="L0027")
+    source.write_text("enum Chain { case item(Chain) }\n")
+    run(finchc, "check", source, expect_error="E0374")
 
 
 def check_example(source, expected):
@@ -147,11 +170,19 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="Finch package ") as scratch
     finchc = prefix / "bin/finchc"
     for tool in (finch, finchc, prefix / "bin/finch-lsp"):
         check_arch(tool)
-    for source in ("hello_42", "actor_and_locks", "greenthread_fanout", "tcp_ping_pong"):
+    for source in ("hello_42", "actor_and_locks", "greenthread_fanout", "tcp_ping_pong", "regex_builder"):
         shutil.copyfile(examples / f"{source}.finch", work / f"{source}.finch")
 
     check_lsp()
     check_drivers()
+    check_editor_tools()
+    check_example("regex_builder", [
+        "finch-macos-arm64.tar.gz -> macos-arm64",
+        "finch-linux-arm64.tar.gz -> linux-arm64",
+        "finch-linux-x64.tar.gz -> linux-x64",
+        "finch-macos-x64.tar.gz -> skip",
+        "finch-linux-x64.tar.gz.sha256 -> skip",
+    ])
     check_example("actor_and_locks", [
         "actor: saved=Ada removed=true current=nil",
         "atomic: before=10 after=14 batch0=14 batch1=18 final=22",

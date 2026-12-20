@@ -1,13 +1,47 @@
 # Installing & Your First Finch Project
 
-Finch ships with two command-line tools:
+Use `finch` to work with a project and `finchc` to run a single file
+or inspect the compiler's output. The same toolchain includes the
+`finch-lsp` language server and the native runtime.
 
-- **`finch`** — the project manager and everyday developer CLI for creating packages, building workspaces, running programs, executing tests, formatting code, and launching the language server.
-- **`finchc`** — the underlying single-file and package compiler driver, handy for quick standalone `.finch` scripts and compiler inspection.
+## Installing a tested toolchain
+
+Open a successful [Finch toolchains run](https://github.com/withzombies/finch-lang/actions/workflows/toolchains.yml).
+Under **Artifacts**, download the package for your host. Unzip the
+artifact to get an archive and its `.sha256` file.
+
+| Host | Artifact |
+| --- | --- |
+| macOS arm64 | `finch-macos-arm64` |
+| Linux arm64 | `finch-linux-arm64` |
+| Linux x64 | `finch-linux-x64` |
+
+For example, from the directory with the two Linux x64 files, check the
+download and add the unpacked tools to the current shell.
+
+```sh
+name=finch-linux-x64
+sha256sum -c "$name.tar.gz.sha256"
+tar -xzf "$name.tar.gz"
+export PATH="$PWD/$name/bin:$PATH"
+unset FINCH_RT_LIB
+finchc --version
+```
+
+On macOS use `name=finch-macos-arm64` and
+`shasum -a 256 -c "$name.tar.gz.sha256"`. Keep `bin/` and `lib/`
+together when you move the installation. The compiler looks for
+`libfinch_rt.a` next to the tools.
+
+Native builds need a C compiler and linker. On macOS, install Xcode
+Command Line Tools. On Linux install development libraries for SQLite,
+libcurl and zlib. Projects that import Rust crates also need Rust and
+Cargo.
 
 ## Building and installing the toolchain
 
-Finch's toolchain is written in Rust. On macOS arm64, ensure you have a recent Rust toolchain (`rustup` / `cargo`) and Xcode Command Line Tools (`cc`) installed, then install `finch`, `finchc`, and `finch-lsp` from the repository root:
+To build from a checkout, install Rust and Cargo alongside the native
+dependencies above. Run the installer from the repository root.
 
 ```sh
 ./scripts/install-finch.sh
@@ -42,9 +76,15 @@ finch help
 
 ### Building a native program for Linux
 
-Linux builds need Rust, a C linker and development libraries for SQLite,
-libcurl and zlib. The kernel must allow `io_uring`. In a container, check
-that its system call policy permits the ring setup and submission calls.
+Linux uses `io_uring` when the kernel permits it. If ring setup is
+unavailable or denied (`ENOSYS` or `EPERM`), sockets use `epoll` and
+file calls can run on the blocking worker pool.
+
+To build and test the Linux x64 archive on a host with Docker and
+`linux/amd64` support, run `./scripts/test-linux-x64-docker.sh` from a
+checkout. It fetches Cargo dependencies, then builds and tests with
+network access disabled. The archive and checksum appear in `target/dist/`.
+The host tools do not change.
 
 For a native build, compile `finchc` and `finch-rt` on the target machine
 and run `target/debug/finchc run examples/actor_and_locks.finch`. If the
@@ -52,8 +92,8 @@ compiler host and target have different CPU architectures, build the
 compiler with the `cross-compile` feature to enable both code generators.
 The runtime and system libraries still have to match the target.
 
-For example, on an ARM64 Linux host with the GNU x86-64 cross toolchain
-and the x86-64 system libraries installed, run these commands from the
+For example, on a Linux arm64 host with the GNU x64 cross toolchain
+and the x64 system libraries installed, run these commands from the
 repository root.
 
 ```sh
@@ -63,13 +103,15 @@ CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc \
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc \
     cargo build -p finch-rt --target x86_64-unknown-linux-gnu
 CC=x86_64-linux-gnu-gcc target/debug/finchc build \
-    examples/actor_and_locks.finch --target x86_64-unknown-linux-gnu \
+    examples/actor_and_locks.finch --target linux-x64 \
     --runtime-lib target/x86_64-unknown-linux-gnu/debug/libfinch_rt.a \
-    -o target/actor_and_locks-x86_64
+    -o target/actor_and_locks-x64
 ```
 
-Run the resulting executable on Linux x86-64. For Linux arm64 the target
-triple is `aarch64-unknown-linux-gnu`. macOS arm64 uses `aarch64-apple-darwin`.
+Run the resulting executable on Linux x64. Finch accepts `linux-x64`,
+`linux-arm64` and `macos-arm64`. Cargo, Rust and the cross linker still
+use their platform triples. For Linux arm64 the triple is
+`aarch64-unknown-linux-gnu`. macOS arm64 uses `aarch64-apple-darwin`.
 
 ## Creating your first project
 
