@@ -361,20 +361,54 @@ func main() {
 
 ## TOML Configuration (`import toml`)
 
-`toml` parses and serializes strict TOML v1.0 documents (`TomlValue`, `TomlTable`, `TomlDateTime`), rejecting duplicate keys and invalid escapes:
-
-| API | Description |
-| :--- | :--- |
-| `toml.parse(_ text: String) -> Result<TomlTable, TomlError>` | Parses a TOML document into a `TomlTable` tree. |
-| `toml.format(_ table: TomlTable) -> String` | Formats a `TomlTable` as canonical TOML text. |
-| `toml.encode<T: Encode>(_ value: T)` / `toml.decode<T: Decode>(_ text: String)` | Bridges `Encode`/`Decode` structs directly to TOML. |
+Use `toml.parse` when the keys vary between documents. It returns a
+`Result<TomlValue, TomlError>` whose successful value is a `.table`.
+Use `get` to descend into a nested table and `getInt`, `getString` or
+`getDatetime` to read a named field. A missing key or a different field
+type gives `nil`.
 
 ```finch
 import toml
 
-func parsePort(_ raw: String) -> Result<Bool, toml.TomlError> {
-    let doc = toml.parse(raw)?
-    return .ok(doc.get("server") != nil)
+func main() -> Result<Void, toml.TomlError> {
+    let doc = toml.parse("[server]\nport = 8080\nstart = 2024-02-29T09:00:00Z")?
+    guard let server = doc.get("server") else {
+        return .err(.typeMismatch("missing server table"))
+    }
+    precondition(server.getInt("port") == .some(8080))
+    precondition(server.getDatetime("start") == .some("2024-02-29T09:00:00Z"))
+    let text = toml.stringify(doc)?
+    precondition(toml.parse(text) == .ok(doc))
+    precondition(toml.parse("start = 2023-02-29").isErr)
+    return .ok(())
+}
+```
+
+`toml.stringify` requires a table at the root and writes scalar fields
+before nested sections. Dates and times use `.datetime(String)` to keep
+the original offset and fractional seconds. Both reading and writing
+check calendar dates, including leap days. Decimal floats round to
+`Float64`. Write `inf`, `-inf` or `nan` explicitly for nonfinite values.
+
+When the keys are known, decode into a Finch record. The field default
+applies when the document omits `secure`. An unknown key produces a
+`toml.CodecError`.
+
+```finch
+import toml
+
+struct Server: Encode, Decode, Equatable {
+    let port: Int
+    let secure: Bool = true
+}
+
+func main() -> Result<Void, toml.CodecError> {
+    let server: Server = toml.decode("port = 443")?
+    precondition(server.secure)
+    let text = toml.encode(server)?
+    let restored: Server = toml.decode(text)?
+    precondition(restored == server)
+    return .ok(())
 }
 ```
 

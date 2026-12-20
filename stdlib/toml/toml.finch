@@ -23,7 +23,8 @@ pub func parse(_ source: String) -> Result<TomlValue, TomlError> {
 }
 
 /// Serializes a `TomlValue.table(_)` into canonical TOML v1.0 text, emitting scalar
-/// keys before `[subtables]` and `[[array_of_tables]]`.
+/// keys before `[subtables]` and `[[array_of_tables]]`. Validates date and time
+/// strings even in a tree constructed by hand.
 pub func stringify(_ value: TomlValue) -> Result<String, TomlError> {
     return match value {
         case let .table(entries) => stringifyTableEntries(entries)
@@ -314,12 +315,13 @@ impl Debug for TomlValue {
 
 impl Display for TomlValue {
     func description() -> String {
-        return match self {
-            case .table(_) => match stringify(self) {
-                case let .ok(text) => text
-                case .err(_) => self.debugDescription()
-            }
+        let rendered = match self {
+            case .table(_) => stringify(self)
             case _ => formatInlineValue(self)
+        }
+        return match rendered {
+            case let .ok(text) => text
+            case .err(_) => self.debugDescription()
         }
     }
 }

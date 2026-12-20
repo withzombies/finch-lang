@@ -156,9 +156,9 @@ func parseTwoDigits(_ bytes: [UInt8], _ offset: Int) -> Int {
     (Int(bytes[offset]) - 48) * 10 + (Int(bytes[offset + 1]) - 48)
 }
 
-func validateTimeAt(_ bytes: [UInt8], _ start: Int, _ line: Int, _ col: Int) -> Result<Int, TomlError> {
+func validateTimeAt(_ bytes: [UInt8], _ start: Int) -> Result<Int, String> {
     if start + 8 > bytes.count {
-        return .err(.syntax(line, col, "incomplete time in datetime"))
+        return .err("incomplete time in datetime")
     }
     if !isDigit(Int(bytes[start])) ||
         !isDigit(Int(bytes[start + 1])) ||
@@ -169,20 +169,20 @@ func validateTimeAt(_ bytes: [UInt8], _ start: Int, _ line: Int, _ col: Int) -> 
         !isDigit(Int(bytes[start + 6])) ||
         !isDigit(Int(bytes[start + 7]))
     {
-        return .err(.syntax(line, col, "invalid HH:MM:SS time format"))
+        return .err("invalid HH:MM:SS time format")
     }
     let hour = parseTwoDigits(bytes, start)
     let minute = parseTwoDigits(bytes, start + 3)
     let second = parseTwoDigits(bytes, start + 6)
     if hour > 23 || minute > 59 || second > 60 {
-        return .err(.syntax(line, col, "time component out of range"))
+        return .err("time component out of range")
     }
     var idx = start + 8
     // Optional fractional seconds `.digits`
     if idx < bytes.count && Int(bytes[idx]) == 46 {
         idx += 1
         if idx >= bytes.count || !isDigit(Int(bytes[idx])) {
-            return .err(.syntax(line, col, "expected fractional digits after `.` in time"))
+            return .err("expected fractional digits after `.` in time")
         }
         while idx < bytes.count && isDigit(Int(bytes[idx])) {
             idx += 1
@@ -191,42 +191,42 @@ func validateTimeAt(_ bytes: [UInt8], _ start: Int, _ line: Int, _ col: Int) -> 
     return .ok(idx)
 }
 
-func validateAndMakeDatetime(_ raw: String, _ line: Int, _ col: Int) -> Result<TomlValue, TomlError> {
+func validateDatetime(_ raw: String) -> Result<Void, String> {
     let bytes = raw.utf8.toArray()
     // Local time only
     if bytes.count >= 8 && Int(bytes[2]) == 58 {
-        let endIdx = validateTimeAt(bytes, 0, line, col)?
+        let endIdx = validateTimeAt(bytes, 0)?
         if endIdx != bytes.count {
-            return .err(.syntax(line, col, "unexpected trailing characters in local time"))
+            return .err("unexpected trailing characters in local time")
         }
-        return .ok(.datetime(raw))
+        return .ok(())
     }
     // Only the date portion uses the civil calendar. Keep TOML's time
     // spelling, including fractional seconds and the original offset.
     guard let date = raw.slice(utf8: 0..<10) else {
-        return .err(.syntax(line, col, "expected YYYY-MM-DD"))
+        return .err("expected YYYY-MM-DD")
     }
     if CivilDate.parseIso(date).isErr {
-        return .err(.syntax(line, col, "invalid calendar date"))
+        return .err("invalid calendar date")
     }
     if bytes.count == 10 {
-        return .ok(.datetime(raw))
+        return .ok(())
     }
     let sep = Int(bytes[10])
     if sep != 84 && sep != 116 && sep != 32 {
-        return .err(.syntax(line, col, "expected `T`, `t`, or space between date and time"))
+        return .err("expected `T`, `t`, or space between date and time")
     }
-    let afterTime = validateTimeAt(bytes, 11, line, col)?
+    let afterTime = validateTimeAt(bytes, 11)?
     if afterTime == bytes.count {
-        return .ok(.datetime(raw))
+        return .ok(())
     }
     // Optional timezone offset `Z`, `z`, or `+HH:MM` / `-HH:MM`
     let tz = Int(bytes[afterTime])
     if tz == 90 || tz == 122 {
         if afterTime + 1 != bytes.count {
-            return .err(.syntax(line, col, "unexpected trailing characters after Z"))
+            return .err("unexpected trailing characters after Z")
         }
-        return .ok(.datetime(raw))
+        return .ok(())
     }
     if tz == 43 || tz == 45 {
         if afterTime + 6 != bytes.count ||
@@ -236,16 +236,16 @@ func validateAndMakeDatetime(_ raw: String, _ line: Int, _ col: Int) -> Result<T
             !isDigit(Int(bytes[afterTime + 4])) ||
             !isDigit(Int(bytes[afterTime + 5]))
         {
-            return .err(.syntax(line, col, "invalid timezone offset in datetime"))
+            return .err("invalid timezone offset in datetime")
         }
         let offH = parseTwoDigits(bytes, afterTime + 1)
         let offM = parseTwoDigits(bytes, afterTime + 4)
         if offH > 23 || offM > 59 {
-            return .err(.syntax(line, col, "timezone offset out of range"))
+            return .err("timezone offset out of range")
         }
-        return .ok(.datetime(raw))
+        return .ok(())
     }
-    return .err(.syntax(line, col, "invalid datetime suffix"))
+    return .err("invalid datetime suffix")
 }
 
 func isBareKeyByte(_ b: Int) -> Bool {

@@ -70,29 +70,33 @@ func formatTomlFloat(_ f: Float64) -> String {
     return text + ".0"
 }
 
-func formatInlineArray(_ items: [TomlValue]) -> String {
+func formatInlineArray(_ items: [TomlValue]) -> Result<String, TomlError> {
     var parts: [String] = []
     for item in items {
-        parts = parts.appending(formatInlineValue(item))
+        parts = parts.appending(formatInlineValue(item)?)
     }
-    return "[" + parts.join(", ") + "]"
+    return .ok("[" + parts.join(", ") + "]")
 }
 
-func formatInlineTable(_ entries: [(String, TomlValue)]) -> String {
+func formatInlineTable(_ entries: [(String, TomlValue)]) -> Result<String, TomlError> {
     var parts: [String] = []
     for entry in entries {
-        parts = parts.appending(formatTomlKey(entry.0) + " = " + formatInlineValue(entry.1))
+        parts = parts.appending(formatTomlKey(entry.0) + " = " + formatInlineValue(entry.1)?)
     }
-    return "{ " + parts.join(", ") + " }"
+    return .ok("{ " + parts.join(", ") + " }")
 }
 
-func formatInlineValue(_ value: TomlValue) -> String {
+func formatInlineValue(_ value: TomlValue) -> Result<String, TomlError> {
     return match value {
-        case let .string(s) => formatTomlString(s)
-        case let .integer(n) => "\(n)"
-        case let .float(f) => formatTomlFloat(f)
-        case let .boolean(b) => if b { "true" } else { "false" }
-        case let .datetime(dt) => dt
+        case let .string(s) => .ok(formatTomlString(s))
+        case let .integer(n) => .ok("\(n)")
+        case let .float(f) => .ok(formatTomlFloat(f))
+        case let .boolean(b) => .ok(if b { "true" } else { "false" })
+        case let .datetime(dt) => {
+            // Callers can construct this case directly, bypassing the parser.
+            validateDatetime(dt).mapError { reason in TomlError.typeMismatch(reason) }?
+            return .ok(dt)
+        }
         case let .array(items) => formatInlineArray(items)
         case let .table(entries) => formatInlineTable(entries)
     }
@@ -128,7 +132,7 @@ func emitTableSection(
     _ emitOwnHeader: Bool,
     _ isArrayElemHeader: Bool,
     _ lines: [String]
-) -> [String] {
+) -> Result<[String], TomlError> {
     var out = lines
     var scalarCount = 0
     var sectionCount = 0
@@ -155,7 +159,7 @@ func emitTableSection(
 
     for entry in entries {
         if !isSectionEntry(entry.1) {
-            out = out.appending(formatTomlKey(entry.0) + " = " + formatInlineValue(entry.1))
+            out = out.appending(formatTomlKey(entry.0) + " = " + formatInlineValue(entry.1)?)
         }
     }
 
@@ -164,13 +168,13 @@ func emitTableSection(
             let childPath = path.appending(entry.0)
             match entry.1 {
                 case let .table(subEntries) => {
-                    out = emitTableSection(subEntries, childPath, true, false, out)
+                    out = emitTableSection(subEntries, childPath, true, false, out)?
                 }
                 case let .array(items) => {
                     for item in items {
                         match item {
                             case let .table(elemEntries) => {
-                                out = emitTableSection(elemEntries, childPath, true, true, out)
+                                out = emitTableSection(elemEntries, childPath, true, true, out)?
                             }
                             case _ => {}
                         }
@@ -181,11 +185,11 @@ func emitTableSection(
         }
     }
 
-    return out
+    return .ok(out)
 }
 
 func stringifyTableEntries(_ entries: [(String, TomlValue)]) -> Result<String, TomlError> {
-    let lines = emitTableSection(entries, [], false, false, [])
+    let lines = emitTableSection(entries, [], false, false, [])?
     if lines.isEmpty {
         return .ok("")
     }

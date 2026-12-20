@@ -183,3 +183,17 @@ func tomlRejectsOutOfRangeDatetimes() {
     #expect(parse("t = 25:00:00\n").isErr)
     #expect(parse("t = 12:60:00\n").isErr)
 }
+
+@Test
+func tomlWriterChecksManuallyConstructedDatetimeValues() {
+    for bad in ["", "12:00", "2023-02-29", "2024-04-31T10:20:30Z", "2024-03-01\nother = 1"] {
+        let date: TomlValue = .datetime(bad)
+        #expect(stringify(.table([("d", date)])).isErr)
+        let nested: TomlValue = .array([.table([("d", date)])])
+        #expect(stringify(.table([("events", nested)])).isErr)
+        #expect(stringify(.table([("mixed", .array([.integer(1), date]))])).isErr)
+    }
+    let text = "2000-02-29 00:00:00.123456789012-07:00"
+    let doc: TomlValue = .table([("d", .datetime(text))])
+    #expect(stringify(doc) == .ok("d = " + text + "\n"))
+}

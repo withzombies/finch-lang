@@ -313,7 +313,8 @@ impl TomlParser {
             return .ok(.boolean(false))
         }
         if isLikelyDatetime(raw) {
-            return validateAndMakeDatetime(raw, startLine, startCol)
+            validateDatetime(raw).mapError { reason in TomlError.syntax(startLine, startCol, reason) }?
+            return .ok(.datetime(raw))
         }
         if raw == "inf" || raw == "+inf" {
             return .ok(.float(1.0 / 0.0))
