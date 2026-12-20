@@ -49,3 +49,21 @@ func main() -> Result<Void, String> {
     let out = run(&["run", "demo.finch", "--no-cache"]);
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hi 5");
 }
+#[test]
+fn extended_rules_are_available_on_the_compiler_driver() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lookup.finch");
+    fs::write(
+        &path,
+        "func find(_ s: String, _ found: Bool) -> (String, Bool) { (s, found) }\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_finchc"))
+        .args(["lint", "--extended", "-Dwarnings"])
+        .arg(&path)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("L0027"));
+}

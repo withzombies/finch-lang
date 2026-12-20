@@ -126,6 +126,7 @@ pub struct FmtArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LintArgs {
     pub list: bool,
+    pub extended: bool,
     pub fix: bool,
     pub dry_run: bool,
     pub manifest_path: Option<PathBuf>,
@@ -279,7 +280,7 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("interpret") => finchc::interpret::help("finch"),
         Some("doctest") => "Usage: finch doctest [<path>] [--run] [--deny-warnings] [--release] [--target <name>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]\n\nExtract, lint and verify Markdown ` ```finch ` doctests (optionally executing them with `--run`, or running as an mdBook custom preprocessor with `--mdbook-preprocessor`). Use `--deny-warnings` to fail doctests with lint warnings.\n".to_string(),
         Some("fmt") => "Usage: finch fmt [--check] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]\n\nFormat Finch source files (or check formatting with `--check`).\n".to_string(),
-        Some("lint") => "Usage: finch lint [--list] [--fix] [--dry-run] [--manifest-path <path>] [-p <pkg>] [--workspace] [--target <name>] [--deny-warnings | -D warnings] [--allow <code_or_name>] [target_path]\n\nRun Clippy-style static lint checks (`L0001..=L0026`) after parsing and type-checking.\n  --list      Show all rules and available fixes\n  --fix       Apply checked edits and report remaining warnings\n  --dry-run   Preview edits without writing (also with --fix)\n".to_string(),
+        Some("lint") => "Usage: finch lint [--list] [--extended] [--fix] [--dry-run] [--manifest-path <path>] [-p <pkg>] [--workspace] [--target <name>] [--deny-warnings | -D warnings] [--allow <code_or_name>] [target_path]\n\nRun Clippy-style static lint checks after parsing and type-checking.\n  --list      Show all rules, groups and available fixes\n  --extended  Include additional checks for API design\n  --fix       Apply checked edits and report remaining warnings\n  --dry-run   Preview edits without writing (also with --fix)\n".to_string(),
         Some("metadata") => "Usage: finch metadata [--format json] [--release] [--manifest-path <path>]\n\nPrint versioned JSON with workspace members, sources, dependencies and executable paths without building anything.\n".to_string(),
         Some("tree") => "Usage: finch tree [-p <pkg>] [--manifest-path <path>]\n\nDisplay the ASCII package dependency graph, marking shared diamond crates with `(*)`.\n".to_string(),
         Some("clean") => "Usage: finch clean [--manifest-path <path>]\n\nRemove `target/` and `.finch-cache/` for the workspace or package.\n".to_string(),
@@ -825,6 +826,7 @@ fn parse_lint(args: &[String]) -> Result<Command, CliError> {
             "--fix" => out.fix = true,
             "--dry-run" => out.dry_run = true,
             "--list" => out.list = true,
+            "--extended" => out.extended = true,
             "--deny-warnings" => out.deny_warnings = true,
             "-D" => {
                 i += 1;

@@ -97,3 +97,29 @@ fn unresolved_warnings_still_fail_strict_mode() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("L0021"));
     assert!(fs::read_to_string(path).unwrap().contains("let a = 1"));
 }
+#[test]
+fn extended_status_lint_is_opt_in_suppressible_and_never_changes_an_api() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("lookup.finch");
+    let src = "func first(_ v: Int, _ ok: Bool) -> (Int, Bool) { (v, ok) }\n";
+    fs::write(&path, src).unwrap();
+    success(&lint(root, &["-Dwarnings", "lookup.finch"]));
+    let out = lint(
+        root,
+        &["--fix", "--extended", "--deny-warnings", "lookup.finch"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("L0027"));
+    assert_eq!(fs::read_to_string(path).unwrap(), src);
+    success(&lint(
+        root,
+        &[
+            "--extended",
+            "--allow",
+            "L0027",
+            "-Dwarnings",
+            "lookup.finch",
+        ],
+    ));
+}

@@ -32,6 +32,8 @@ pub use catalog::{LintCode, LintRule, format_catalog};
 pub struct LintConfig {
     /// Rules disabled via CLI `--allow <code_or_name>` or programmatic API.
     pub allowed: BTreeSet<LintCode>,
+    /// Opt into additional heuristics that require a design judgment.
+    pub extended: bool,
     /// When `true`, callers should exit non-zero if any lint warnings are emitted.
     pub deny_warnings: bool,
     /// Target architecture/OS used for conditional compilation and semantic analysis.
@@ -42,6 +44,7 @@ impl Default for LintConfig {
     fn default() -> Self {
         Self {
             allowed: BTreeSet::new(),
+            extended: false,
             deny_warnings: false,
             target: SemaConfig::default().target,
         }
@@ -49,7 +52,7 @@ impl Default for LintConfig {
 }
 
 impl LintConfig {
-    /// Creates a new default configuration (all rules enabled, warnings non-fatal).
+    /// Creates a new default configuration (standard rules, warnings non-fatal).
     pub fn new() -> Self {
         Self::default()
     }
@@ -78,6 +81,17 @@ impl LintConfig {
     /// Returns `true` if `code` is currently allowed (suppressed globally).
     pub fn is_allowed(&self, code: LintCode) -> bool {
         self.allowed.contains(&code)
+    }
+
+    /// Select the extended rules in addition to the default set.
+    pub const fn with_extended(mut self, extended: bool) -> Self {
+        self.extended = extended;
+        self
+    }
+
+    /// Whether a rule is active before checking local suppressions.
+    pub fn is_enabled(&self, code: LintCode) -> bool {
+        (self.extended || !code.extended_only()) && !self.is_allowed(code)
     }
 
     /// Builder setter for `deny_warnings`.
@@ -246,6 +260,7 @@ pub fn analyze_checked_package(
     rules::statements::check_package(package, &mut ctx);
     rules::matches::check_package(package, &mut ctx);
     rules::booleans::check_package(package, &mut ctx);
+    rules::boolean_status::check_package(package, &mut ctx);
     rules::control_flow::check_package(package, &mut ctx);
 
     // Surface AST passes

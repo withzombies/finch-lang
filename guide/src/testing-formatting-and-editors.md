@@ -300,11 +300,22 @@ If a file contains a syntax error, `finch fmt` refuses to overwrite it and repor
 
 ## Static linting with `finch lint`
 
-`finch lint` (and `finchc lint` for standalone files or directories) runs Clippy-style static checks over the parsed AST and type-checked HIR after standard front-end parsing and semantic checking. Any hard compile error is emitted immediately and exits with status `1` before lint rules run.
+Use `finch lint` for a package or workspace. Both `finch lint` and `finchc lint`
+accept a single file or directory. The linter checks the syntax and the
+types that the compiler resolved. A compile error stops linting and exits
+with status `1`.
 
 ```sh
-# Lint the current package (prints warnings and exits 0 by default)
+# List every rule, its group and whether it can offer a fix
+finch lint --list
+
+# Run the default checks, then include the optional API design checks
 finch lint
+finch lint --extended
+
+# Review proposed changes, then apply the checked edits
+finch lint --fix --dry-run
+finch lint --fix
 
 # Lint a specific package manifest and fail CI on any warning
 finch lint --deny-warnings --manifest-path examples/web_archiver/finch.toml
@@ -320,13 +331,20 @@ finch lint src/main.finch
 finchc lint --deny-warnings src/main.finch
 ```
 
+Warnings normally leave the exit status at `0`. With `--deny-warnings`,
+a warning gives status `1`. A dry run reports the original warnings.
+After `--fix`, only remaining warnings count. The linter checks edits
+together in memory before writing them. If a fix could remove a comment,
+depend on an inactive target branch, or change an API, review it by hand.
+Run `finch test` after editing.
+
 ### Lint catalog
 
 | Code | Name | What it checks |
 | :--- | :--- | :--- |
 | `L0001` | `never-mutated-var` | `var` local binding that is never reassigned or mutated via compound, index, or field assignment; prefer `let`. |
 | `L0002` | `c-style-index-loop` | `var i = 0` (or `1`) followed by `while i < seq.count { ...; i += 1 }` (or `i = i + 1`); prefer `for item in seq` or `seq.slice(...)`. |
-| `L0003` | `collapsible-match` | Two-arm `match` on `Result` or `Optional` replaceable by `.unwrapOr(...)`, `??`, `.mapError { _ in ... }?`, `.isOk()`, `.isErr()`, or `!= nil`. |
+| `L0003` | `collapsible-match` | Two-arm `match` on `Result` or `Optional` replaceable by `.unwrapOr(...)`, `??`, `.mapError { _ in ... }?`, `.isOk`, `.isErr`, or `!= nil`. |
 | `L0004` | `anonymous-wide-tuple` | Function or method return type containing a tuple with 3 or more elements (including inside `T?` or `Result`); prefer a named `struct`. |
 | `L0005` | `too-many-parameters` | Function, method, or initializer taking more than 6 parameters; consider grouping related parameters into a named `struct`. |
 | `L0006` | `redundant-bool-expr` | `if cond { return true } else { return false }` (or inverted) and `expr == true` / `expr == false` comparisons. |
@@ -340,6 +358,64 @@ finchc lint --deny-warnings src/main.finch
 | `L0014` | `file-too-long` | A source file exceeds 500 lines, including comments, blank lines and tests. |
 | `L0015` | `unused-import` | Remove an unused `import` or `@Test import`. Move it when a sibling file still relies on it. |
 | `L0016` | `prefer-tuple-destructuring` | Name the elements of a local tuple when you read several positions and never use the tuple as a whole. |
+| `L0017` | `prefer-is-empty` | Use `isEmpty` when comparing the count of a collection or string to zero. |
+| `L0018` | `unused-result` | Handle a discarded `Result` or use `let _ =` to document an intentional discard. |
+| `L0019` | `manual-swap` | Swap two locals with `(a, b) = (b, a)` when the temporary has no other use. |
+| `L0020` | `self-assignment` | A local is assigned its current value. |
+| `L0021` | `self-comparison` | A comparison of the same local on both sides gives a constant answer. |
+| `L0022` | `redundant-bool-operand` | An operand repeats a test or has no effect on a short-circuit expression. |
+| `L0023` | `unused-copy` | A synthesized `copy` returns a replacement and the caller discards it. |
+| `L0024` | `manual-coalesce` | An `if let` expression only supplies a fallback. Consider `??`. |
+| `L0025` | `duplicate-condition` | An `else if` repeats an earlier condition on the same value. |
+| `L0026` | `empty-loop-range` | The literal bounds of a `for` loop give it no values to visit. |
+| `L0027` | `boolean-status-return` | **Extended only.** A returned pair appears to encode success using a Boolean. |
+
+### Returning one outcome
+
+A function returning `(Int?, Bool)` could produce `(nil, true)`. What should
+the caller do with that? If there are only two outcomes, let `Int?` express
+presence or let `Result<Int, E>` carry the reason for failure. When the
+operation has more outcomes, give each one a name.
+
+The HTTP encoders look for a header in a table. An exact match saves the
+whole header. A name match saves only the name. A miss needs no index.
+One table starts at zero, so zero cannot stand for a miss.
+
+```finch
+enum HeaderMatch {
+    case exact(Int)
+    case nameOnly(Int)
+    case missing
+}
+
+func findHeader(_ name: String, _ value: String) -> HeaderMatch {
+    // A one-row table containing the header ":path" with value "/".
+    if name != ":path" { return .missing }
+    if value == "/" { return .exact(0) }
+    return .nameOnly(0)
+}
+
+func main() {
+    let matchAt = findHeader(":path", "/guide")
+    let description = match matchAt {
+        case let .exact(i) => "use row \(i)"
+        case let .nameOnly(i) => "use name \(i) and send the value"
+        case .missing => "send both fields"
+    }
+    precondition(description == "use name 0 and send the value")
+}
+```
+
+**Reject with `--extended --deny-warnings`** a lookup that returns
+`(index, true)` on success and `(-1, false)` on failure. `L0027` points to
+the returns that led to the warning. It also recognizes flags such as
+`found` or `ok` and a redundant `(value, value.isSome)`. It checks both
+orders of a two-element pair.
+
+The type alone cannot tell you whether `Bool` means success. A pair like
+`(price, fromCache)` can hold two independent facts. This is why the rule
+is opt-in and never rewrites a signature. For an example where **both**
+cases return a resource, see [handing ownership to a child](isolation-and-sending.md#handing-ownership-to-a-child).
 
 ### Naming tuple elements
 

@@ -1,5 +1,6 @@
 //! Modular lint rule registry and shared emission context.
 
+pub(crate) mod boolean_status;
 pub mod booleans;
 pub mod control_flow;
 pub mod file_length;
@@ -118,7 +119,7 @@ impl<'a> LintContext<'a> {
         if !self.should_lint_file(primary_span.file) {
             return false;
         }
-        if self.config.is_allowed(code) {
+        if !self.config.is_enabled(code) {
             return false;
         }
         if self

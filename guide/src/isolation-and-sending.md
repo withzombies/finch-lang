@@ -75,28 +75,40 @@ Ordinary helpers can keep accepting `_ flight: Flight`.
 For a **private** mutable inventory, write `move` on the argument. A
 child can edit it and return it, including when a booking fails. Here the
 first call sells the seat. The second call receives the updated flight
-and reports that it is sold out.
+and reports that it is sold out. Both `Reservation` cases give the
+caller the flight back. The case name says what happened to the seat.
 
 ```finch
 class Flight { var remaining: Int }
 
-func reserve(_ flight: Flight) -> (Flight, Bool) {
-    if flight.remaining == 0 { return (flight, false) }
-    flight.remaining -= 1
-    return (flight, true)
+enum Reservation {
+    case booked(Flight)
+    case soldOut(Flight)
 }
 
-func dispatch(_ input: Flight) -> (Flight, Bool) {
+func reserve(_ flight: Flight) -> Reservation {
+    if flight.remaining == 0 { return .soldOut(flight) }
+    flight.remaining -= 1
+    return .booked(flight)
+}
+
+func dispatch(_ input: Flight) -> Reservation {
     par let reply = reserve(move input)
     return reply
 }
 
 func main() {
     let original = Flight(remaining: 1)
-    let (updated, sold) = dispatch(move original)
+    guard case let .booked(updated) = dispatch(move original) else {
+        precondition(false)
+        return
+    }
     par let next = reserve(move updated)
-    let (last, again) = next
-    precondition(sold && !again && last.remaining == 0)
+    guard case let .soldOut(last) = next else {
+        precondition(false)
+        return
+    }
+    precondition(last.remaining == 0)
 }
 ```
 

@@ -324,6 +324,7 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
         }
         Command::Lint(args) => {
             let opts = LintOptions {
+                extended: args.extended,
                 fix: args.fix,
                 dry_run: args.dry_run,
                 deny_warnings: args.deny_warnings,

@@ -78,6 +78,7 @@ pub struct CheckArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LintArgs {
     pub list: bool,
+    pub extended: bool,
     pub fix: bool,
     pub dry_run: bool,
     pub path: Option<PathBuf>,
@@ -369,6 +370,7 @@ fn parse_lint(args: &[String]) -> Result<Command, CliError> {
             "--fix" => out.fix = true,
             "--dry-run" => out.dry_run = true,
             "--list" => out.list = true,
+            "--extended" => out.extended = true,
             "--deny-warnings" => out.deny_warnings = true,
             "-D" => {
                 let val = take_value(args, &mut i, arg)?;
@@ -773,10 +775,11 @@ Options:
         Some("lint") => "\
 Usage: finchc lint [<path>] [options]
 
-Type-check and run static lint rules (`L0001..=L0026`) on a `.finch` file or package directory.
+Type-check and run static lint rules on a `.finch` file or package directory.
 
 Options:
-  --list                        Show the rule catalog and available fixes
+  --list                        Show all rules, groups and available fixes
+  --extended                    Include additional checks for API design
   --fix                         Apply checked edits, then report remaining warnings
   --dry-run                     Preview edits without writing (also with --fix)
   --deny-warnings, -D warnings  Exit with status 1 if any lint warnings are emitted

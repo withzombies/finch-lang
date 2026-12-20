@@ -237,6 +237,7 @@ pub fn lint(args: &LintArgs) -> Result<LintOutcome, DriverError> {
         ImportGraph::Tests,
     )?;
     let mut config = LintConfig::new()
+        .with_extended(args.extended)
         .with_deny_warnings(args.deny_warnings)
         .with_target(project.target);
     for raw in &args.allow {

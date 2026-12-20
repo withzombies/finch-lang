@@ -89,9 +89,16 @@ define_lints! {
         "An else-if condition repeats an earlier check of the same value.";
     L0026, "empty-loop-range", false,
         "A literal range gives a for loop no values to visit.";
+    L0027, "boolean-status-return", false,
+        "Express a payload and a likely success flag as one enum.";
 }
 
 impl LintCode {
+    /// These checks involve an API design judgment, even when all types are known.
+    pub const fn extended_only(self) -> bool {
+        matches!(self, Self::L0027)
+    }
+
     /// Returns the full [`LintRule`] descriptor for this code.
     pub const fn rule(self) -> LintRule {
         LintRule {
@@ -145,12 +152,18 @@ pub struct LintRule {
 /// Both command line drivers share the same list.
 pub fn format_catalog() -> String {
     use fmt::Write as _;
-    let mut text = String::from("Code   Fix  Name                           Description\n");
+    let mut text =
+        String::from("Code   Fix  Group     Name                           Description\n");
     for rule in LintRule::all() {
         let available = if rule.code.fixable() { "yes" } else { "-" };
+        let group = if rule.code.extended_only() {
+            "extended"
+        } else {
+            "default"
+        };
         let _ = writeln!(
             text,
-            "{}  {available:<3}  {:<30} {}",
+            "{}  {available:<3}  {group:<8}  {:<30} {}",
             rule.code, rule.name, rule.summary
         );
     }

@@ -19,6 +19,7 @@ use crate::workspace::{Workspace, WorkspaceError};
 /// Options for `finch lint`.
 #[derive(Debug, Clone, Default)]
 pub struct LintOptions {
+    pub extended: bool,
     pub fix: bool,
     pub dry_run: bool,
     pub deny_warnings: bool,
@@ -127,7 +128,9 @@ pub fn run_lint(
     options: &LintOptions,
     color: ColorMode,
 ) -> Result<LintOutcome, LintCmdError> {
-    let mut config = LintConfig::new().with_deny_warnings(options.deny_warnings);
+    let mut config = LintConfig::new()
+        .with_extended(options.extended)
+        .with_deny_warnings(options.deny_warnings);
     for raw in &options.allow {
         for token in raw.split(',') {
             let trimmed = token.trim();
