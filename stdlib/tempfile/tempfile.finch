@@ -58,11 +58,7 @@ pub func withTempFile<T>(
     body: (TempFile) -> Result<T, fs.FsError>
 ) -> Result<T, fs.FsError> {
     let tf = TempFile.create(prefix: prefix, suffix: suffix, inDir: inDir)?
-    return scoped {
-        body(tf)
-    } onExit: {
-        tf.dropQuietly()
-    }
+    return tf.use(body)
 }
 
 /// Creates a `TempDir` with default prefix `"finch-dir-"`, runs `body`, and deterministically
@@ -97,11 +93,7 @@ pub func withTempDir<T>(
     body: (TempDir) -> Result<T, fs.FsError>
 ) -> Result<T, fs.FsError> {
     let td = TempDir.create(prefix: prefix, inDir: inDir)?
-    return scoped {
-        body(td)
-    } onExit: {
-        td.dropQuietly()
-    }
+    return td.use(body)
 }
 
 /// Owned temporary file created with mode `0o600` that deletes itself automatically
@@ -113,6 +105,12 @@ pub class TempFile {
 }
 
 impl TempFile {
+    /// Use this temporary file for one block. Automatically remove it
+    /// on return, error or cancellation unless the block persists it.
+    pub func use<T>(_ body: (TempFile) -> T) -> T {
+        scoped { body(self) } onExit: { self.dropQuietly() }
+    }
+
     /// Creates a new exclusive (`O_CREAT | O_EXCL`, mode `0o600`) temporary file
     /// using the default prefix `"finch-"`, suffix `".tmp"`, and OS temp directory.
     pub static func create() -> Result<TempFile, fs.FsError> {
@@ -225,6 +223,12 @@ pub class TempDir {
 }
 
 impl TempDir {
+    /// Use this temporary directory for one block. Automatically remove it
+    /// on return, error or cancellation unless the block persists it.
+    pub func use<T>(_ body: (TempDir) -> T) -> T {
+        scoped { body(self) } onExit: { self.dropQuietly() }
+    }
+
     /// Creates a new exclusive (mode `0o700`) temporary directory with defaults.
     pub static func create() -> Result<TempDir, fs.FsError> {
         TempDir.create(prefix: "finch-dir-", inDir: "")

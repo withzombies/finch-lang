@@ -1,5 +1,31 @@
 // Examples of temporary files, directories, persistence and cleanup on failure.
 
+@Test import tasks
+
+@Test
+func useExistingTemporaryNamesOnErrorOrCancellation() {
+    guard case let .ok(file) = TempFile.create(), case let .ok(dir) = TempDir.create() else {
+        #expect(false)
+        return
+    }
+    let alias = file
+    let failure: Result<Int, String> = file.use { scratch in
+        precondition(fs.isFile(scratch.path()))
+        return .err("failed")
+    }
+    #expect(failure == .err("failed"))
+    #expect(!alias.isArmed() && !fs.exists(alias.path()))
+    let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, Never> in
+        return dir.use { folder in
+            precondition(fs.isDir(folder.path()))
+            tasks.sleep(milliseconds: 5000)
+            return .ok(1)
+        }
+    }
+    #expect(timed == .err(.expired))
+    #expect(!dir.isArmed() && !fs.exists(dir.path()))
+}
+
 @Test
 func tempfileCreatesWithMode0600AndCleansUpOnOk() {
     var capturedPath = ""

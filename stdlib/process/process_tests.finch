@@ -16,6 +16,31 @@ func runCountPipelineVia<R: ProcessRunner>(_ runner: R, text: String) -> Result<
     return okOut.stdoutTrimmed()
 }
 
+@Test import tasks
+
+@Test
+func useExistingChildOnErrorAndCancellation() {
+    guard case let .ok(child) = spawn(Command.new("cat")),
+        case let .ok(other) = spawn(Command.new("sleep").arg("30")) else {
+        #expect(false)
+        return
+    }
+    let result: Result<Int, ProcessError> = child.use { cmd in
+        cmd.writeStdinLine("hello")?
+        return .err(.io("done"))
+    }
+    #expect(result == .err(.io("done")))
+    #expect(child.tryWait() == .err(.closed))
+    let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, ProcessError> in
+        return other.use { cmd in
+            tasks.sleep(milliseconds: 5000)
+            return .ok(1)
+        }
+    }
+    #expect(timed == .err(.expired))
+    #expect(other.tryWait() == .err(.closed))
+}
+
 @Test
 func processArgvNoShellInjectionWithMetacharacters() {
     // Dangerous shell metacharacters MUST be passed literally as argv, never evaluated!

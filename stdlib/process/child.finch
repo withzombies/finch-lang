@@ -29,7 +29,7 @@ pub func withChild<T>(
     body: (Child) -> Result<T, ProcessError>
 ) -> Result<T, ProcessError> {
     let child = spawn(cmd, maxOutputBytes: maxOutputBytes)?
-    return withManagedChild(child, body: body)
+    return child.use(body)
 }
 
 /// A chunk of raw output tagged with its source. A line or UTF-8 character can span
@@ -47,7 +47,7 @@ pub func stream(
 ) -> Result<ExitStatus, ProcessError> {
     let spec = encodePipelineSpecWire([cmd], interactive: false, timeoutMs: 0, maxOutputBytes: 0)?
     let child = decodeHandle(rt_process_stream(spec))?
-    return withManagedChild(child) { handle in
+    return child.use { handle in
         while true {
             let wire = rt_process_next_chunk(handle.handleId)
             if wire.count < 2 || wire[0] != UInt8(1) { return .err(decodeWireError(wire)) }
@@ -220,6 +220,22 @@ impl Child {
         return .ok(())
     }
 
+    /// Use an already spawned child for this block. Finish reaping on return,
+    /// preserving a body error. On cancellation, request termination and
+    /// let the process owner reap the child outside the cleanup hook.
+    pub func use<T>(_ body: (Child) -> Result<T, ProcessError>) -> Result<T, ProcessError> {
+        scoped {
+            let result = body(self)
+            let cleanup = self.finish()
+            return match result {
+                case let .err(error) => .err(error)
+                case let .ok(value) => cleanup.map { _ in value }
+            }
+        } onExit: {
+            self.close()
+        }
+    }
+
     /// Idempotently signal termination. Reaping runs outside the cleanup hook.
     pub func close() {
         if !self.closed {
@@ -248,19 +264,6 @@ impl Drop for Child {
 }
 
 // Private helpers
-
-func withManagedChild<T>(_ child: Child, body: (Child) -> Result<T, ProcessError>) -> Result<T, ProcessError> {
-    scoped {
-        let result = body(child)
-        let cleanup = child.finish()
-        return match result {
-            case let .err(error) => .err(error)
-            case let .ok(value) => cleanup.map { _ in value }
-        }
-    } onExit: {
-        child.close()
-    }
-}
 
 func decodeWait(_ wire: [UInt8], polling: Bool) -> Result<ExitStatus?, ProcessError> {
     if wire.count != 7 || wire[0] != UInt8(1) || wire[1] > UInt8(1) {

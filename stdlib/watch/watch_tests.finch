@@ -35,6 +35,21 @@ func countChangedEvents<W: FileWatcher>(_ watcher: W, polls: Int) -> Int {
 }
 
 @Test
+func useExistingSubscriptionClosesEveryAlias() {
+    let result: Result<Void, fs.FsError> = tempfile.withTempDir { dir in
+        let watcher = KqueueWatcher.watch([dir.path()])
+        guard let subscription = watcher.openSubscription(capacity: 4)? else {
+            return .err(.io("expected a subscription"))
+        }
+        let alias = subscription
+        let value = subscription.use { live in !live.isClosed() }
+        precondition(value && alias.isClosed() && alias.poll(timeoutMs: 0).isErr)
+        return .ok(())
+    }
+    #expect(result.isOk)
+}
+
+@Test
 func watchEventKindAndWatchEventTraits() {
     let kinds: [WatchEventKind] = [.created, .modified, .removed, .renamed, .attributes]
     #expect(kinds[0].description() == "created")

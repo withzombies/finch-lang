@@ -40,6 +40,12 @@ pub class Subscription {
 }
 
 impl Subscription {
+    /// Poll a registration until the block ends. Every alias observes a
+    /// closed subscription afterwards, even when the task is cancelled.
+    pub func use<T>(_ body: (Subscription) -> T) -> T {
+        scoped { body(self) } onExit: { self.close() }
+    }
+
     /// Return whether this subscription has already released its registration.
     pub func isClosed() -> Bool { self.closed }
 

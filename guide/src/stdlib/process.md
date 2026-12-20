@@ -279,7 +279,8 @@ the next stage closes its input.
 
 An expired local command timeout returns a `ProcessError`. When the outer
 task is cancelled during a wait, Finch cleans up and leaves that task's
-body before the next statement. Put required cleanup in `scoped`.
+body before the next statement. The process helpers arrange to reap the
+child even on that path.
 
 ## Interactive children
 
@@ -305,8 +306,32 @@ func main() -> Result<Void, process.ProcessError> {
 }
 ```
 
-A child handle is task-local. Keep it in the callback. For explicit
-ownership, use `spawn`, then `wait` and `close`. `tryWait` polls and
+A child handle is task-local. If you already called `spawn`, use
+`child.use` to give it a fixed end point. It finishes reaping before
+returning and preserves an error from the block. On cancellation it
+requests termination and leaves reaping to the process owner. A retained
+alias can no longer interact with that child.
+
+```finch
+import process
+
+func main() -> Result<Void, process.ProcessError> {
+    let child = process.spawn(process.Command.new("cat"))?
+    let echo = child.use { running in
+        running.writeStdinLine("hello")?
+        running.closeStdin()
+        return running.readStdoutLine()
+    }?
+    precondition(echo == .some("hello"))
+    precondition(child.tryWait() == .err(.closed))
+    return .ok(())
+}
+```
+
+`closeStdin` is part of the conversation with the child. A program like
+`cat` waits for end of input before exiting. Call `wait` when you need
+the exit status. Otherwise the final release of an unclosed `Child`
+also schedules cleanup. `tryWait` polls and
 `waitWithTimeout(timeoutMs:)` limits only that wait. The child can keep
 running. Use `requestTerminate` for a graceful stop and `kill` for an
 immediate stop. Unread interactive bytes share the same 8 MiB default

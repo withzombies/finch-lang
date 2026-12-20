@@ -201,8 +201,9 @@ func main() {
 ```
 
 The example cancels the outer operation immediately. There is no wait
-for the one-minute deadline. Use `scoped` with `onExit:` for work that
-must still happen on cancellation.
+for the one-minute deadline. Library operations like `withPermit`,
+`io.withFile` and `socket.use` clean up on cancellation. For your own
+cleanup rules see [`scoped`](actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit).
 
 ## Racing tasks with `tasks.parRace`
 
