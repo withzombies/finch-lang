@@ -6,10 +6,21 @@ Finch keeps project structure predictable: a directory defines a module, declara
 
 Every directory containing `.finch` files forms a **module**. Files in the same directory share one module namespace and can see each other's module-private declarations without extra imports.
 
-Declarations are **module-private by default**. Mark types, fields, functions, methods, traits, and type aliases with `pub` to export them to other modules or downstream packages:
+Declarations are **module-private by default**. Mark types, fields, functions, methods, traits, and type aliases with `pub` to export them to other modules or downstream packages.
+
+Create a library to record measurements. Run the next two commands in
+the directory where you want the project to live.
+
+```sh
+finch new --lib metrics
+cd metrics
+```
+
+Replace `src/lib.finch` with the code below. Callers can read the
+sample's name and value. Only this module can call `clampNonNegative`.
 
 ```finch
-// crates/metrics/src/lib.finch
+// src/lib.finch
 
 pub struct Sample: Equatable, Debug {
     pub let name: String
@@ -27,19 +38,32 @@ pub func makeSample(name: String, value: Int) -> Sample {
 }
 ```
 
-If another package tries to call `metrics.clampNonNegative(5)`, `finch check` rejects it at compile time with a visibility diagnostic.
-
 ### Importing modules
 
-Use `import` at the top of a file to bring a standard library module, sibling submodule, local package dependency, or Rust bridge module into scope:
+Add `src/main.finch` alongside the library. The executable is a client
+of the public API, even though both files belong to the same package.
+Use `import` to bring the library into scope. The same syntax works for
+a standard library module, sibling submodule, local dependency or Rust
+bridge.
 
 ```finch,ignore
-import tasks
-import sync
-import io
-import json
+// src/main.finch
 import metrics
+
+func main() {
+    let sample = metrics.makeSample(name: "latency", value: -5)
+    print(f"{sample.name} = {sample.value}")
+}
 ```
+
+Run `finch run` from `metrics/`. It prints `latency = 0`. The library
+replaced the negative reading before returning the sample. You can
+[test the same behavior](testing-formatting-and-editors.md#unit-tests-vs-integration-tests)
+from a second client.
+
+**Reject** `metrics.clampNonNegative(-5)` in `src/main.finch`. Finch
+points to the private helper at the call site. Use `metrics.makeSample`
+to apply the library's rule.
 
 For a module used only in inline tests, write
 [`@Test import`](testing-formatting-and-editors.md#test-only-imports).

@@ -58,6 +58,37 @@ fn assert_ok(out: &Output, label: &str) {
 }
 
 #[test]
+fn guide_library_binary_and_integration_test_run_as_one_package() {
+    // The binary and test import a local package, so a standalone doctest
+    // cannot catch disagreements between the two chapters.
+    let tmp = TempDir::new().unwrap();
+    let new = run_finch(tmp.path(), &["new", "--lib", "metrics"]);
+    assert_ok(&new, "create the guide library");
+    let app = tmp.path().join("metrics");
+    fs::create_dir_all(app.join("tests")).unwrap();
+    for (chapter, file) in [
+        ("modules-and-workspaces", "src/lib.finch"),
+        ("modules-and-workspaces", "src/main.finch"),
+        ("testing-formatting-and-editors", "tests/metrics_api.finch"),
+    ] {
+        let path = repo_root().join(format!("guide/src/{chapter}.md"));
+        let source = fs::read_to_string(&path).unwrap();
+        let prefix = format!("// {file}\n");
+        let block = finchc::extract_markdown_doctests(&path, &source)
+            .into_iter()
+            .find(|b| b.raw_source.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("missing {file} in {chapter}"));
+        fs::write(app.join(file), format!("{}\n", block.raw_source)).unwrap();
+    }
+    let run = run_finch(&app, &["run"]);
+    assert_ok(&run, "finch run");
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "latency = 0");
+    let test = run_finch(&app, &["test", "--test", "metrics_api"]);
+    assert_ok(&test, "finch test --test metrics_api");
+    assert!(String::from_utf8_lossy(&test.stdout).contains("test clampsNegativeSamples ... ok"));
+}
+
+#[test]
 fn package_target_names_work_in_the_manifest_and_command_line() {
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path();

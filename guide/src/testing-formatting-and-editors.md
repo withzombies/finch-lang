@@ -7,6 +7,7 @@ Finch ships with built-in testing (`@Test` and `#expect`), a Markdown documentat
 Mark a test function with `@Test` and use `#expect(...)` to check a condition. A test without arguments takes no parameters.
 
 ```finch
+// ports.finch
 func clampPort(_ port: Int) -> Int {
     if port < 1 { return 1 }
     if port > 65535 { return 65535 }
@@ -87,16 +88,27 @@ Finch supports two test locations automatically:
 1. **Unit tests (`src/**/*.finch`):** Place `@Test` functions right alongside your module code to test both `pub` and module-private helpers.
 2. **Integration tests (`tests/*.finch`):** Place standalone `.finch` test files under `tests/` to exercise your package strictly through its `pub` library API (linking any `[dev-dependencies]` declared in `finch.toml`).
 
+In the [`metrics` package](modules-and-workspaces.md#directory-as-module-and-pub-visibility),
+create `tests/metrics_api.finch`. This test exercises the same public
+function as the executable. It can check how the library handles a
+negative reading without calling its private helper.
+
 ```finch,ignore
 // tests/metrics_api.finch
-import finch_metrics
+import metrics
 
 @Test
-func aggregatesPublicSamples() {
-    let sample = finch_metrics.makeSample(name: "latency", value: 42)
-    #expect(sample.value == 42)
+func clampsNegativeSamples() {
+    let normal = metrics.makeSample(name: "latency", value: 42)
+    let negative = metrics.makeSample(name: "latency", value: -5)
+    #expect(normal.value == 42)
+    #expect(negative.value == 0)
+    #expect(negative.name == "latency")
 }
 ```
+
+Run `finch test --test metrics_api` from the package root. The package
+tool builds the library and makes `import metrics` available to the test.
 
 ### Test-only imports
 
@@ -169,14 +181,18 @@ finch test
 finch test --workspace
 
 # Filter tests by substring match on test function name
-finch test clampsOutOfRange
+finch test clampsNegative
 
 # Run only library unit tests or one named integration test suite
 finch test --lib
 finch test --test metrics_api
+```
 
-# Run tests for a single standalone .finch file via finchc
-finchc test tests/metrics_api.finch
+For a standalone file that only needs the standard library, run the
+compiler directly. Save the first example in this chapter as `ports.finch`.
+
+```sh
+finchc test ports.finch
 ```
 
 In a multi-package workspace, each package's `@Test` functions run strictly inside their owning package (upstream library tests are never duplicated when testing downstream binaries).
