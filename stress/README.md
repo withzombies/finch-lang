@@ -24,6 +24,47 @@ survive optimization. A timeout catches hangs. Timing does not decide whether
 a program passes. Compilation has a 120-second limit per build. Each normal
 run and leak scan has 30 seconds. Each heavy run has 120 seconds.
 
+## Standard library reference checks
+
+The [Finch program](stdlib/check.finch) and [Python runner](../scripts/test-stdlib.py)
+calculate the same results independently. Every native CI runner compiles
+the program twice and checks both executables against the same inputs.
+This catches a wrong result even when both Finch builds agree.
+
+```sh
+cargo build --release --locked -p finchc -p finch-rt
+python3 -I scripts/test-stdlib.py
+python3 -I scripts/test-stdlib.py --suite steps --seed second --samples 4096
+```
+
+Use Python 3.9 or later. No packages or network access are required.
+`--samples 0` runs just the fixed cases. A failing comparison prints
+the profile, the input argument and both results. Rerun the same suite
+with the same seed and sample count. To inspect a single argument, run
+`finchc run stress/stdlib/check.finch -- 'step,-7,6,3'`. The driver reads values
+from its argument list. Shell text, paths and URLs are data only.
+
+These suites adapt testing ideas with original Finch programs and inputs.
+
+| Suite | What to check | Inspiration |
+| --- | --- | --- |
+| `dates` | Epoch days, calendar dates and ISO week years across New Year and leap centuries | [CPython datetime](https://github.com/python/cpython/blob/3.14/Lib/test/datetimetester.py) |
+| `addresses` | Network bytes at every prefix length, address classes and canonical round trips | [Go netip](https://go.dev/src/net/netip/netip_test.go) |
+| `arithmetic` | Signed division, the representable remainder of `Int.min / -1` and saturation against unbounded integers | Python integer arithmetic |
+| `encodings` | Binary input, UTF-8 validity, hex, Base32, Base64, URL-safe padding and percent escapes | [Go base64](https://go.dev/src/encoding/base64/base64_test.go) |
+| `words` and `floats` | Unaligned loads, exact binary32 and binary64 bits, rounding, overflow and signed zero | [CPython floats](https://github.com/python/cpython/blob/3.14/Lib/test/test_float.py) and Python `struct` |
+| `steps` | A stride larger than the remaining interval, resuming the same iterator, forward and reverse steps near both integer limits | [Rust step_by](https://github.com/rust-lang/rust/blob/master/library/coretests/tests/iter/adapters/step_by.rs) |
+| `paths` | Normalization twice, root, trailing slash, leading dots and extension splitting | [Go path](https://go.dev/src/path/path_test.go) and [CPython POSIX paths](https://github.com/python/cpython/blob/3.14/Lib/test/test_posixpath.py) |
+| `arguments` | Split independently quoted arguments, including empty words and adjoining fragments, then join and split again | [CPython shlex](https://github.com/python/cpython/blob/3.14/Lib/test/test_shlex.py) |
+| `records` | Parse CSV from another writer, including quotes, embedded line breaks and empty final fields, then round-trip through Finch | [Go CSV reader](https://go.dev/src/encoding/csv/reader_test.go) and [CPython CSV](https://github.com/python/cpython/blob/3.14/Lib/test/test_csv.py) |
+| `links` | Resolve relative paths without rewriting query or fragment data | [Go URL](https://go.dev/src/net/url/url_test.go) and [RFC 3986 section 5.4](https://www.rfc-editor.org/rfc/rfc3986#section-5.4) |
+
+Only compare behavior the libraries share. For example, Finch collapses
+all repeated leading slashes in filesystem paths, preserves empty segments
+in URI paths and rejects unquoted shell operators. Keep those rules and
+error cases in the relevant Finch module tests. When a new input exposes
+a bug, add its smallest standalone example to those tests as well.
+
 ## Incomplete editor input
 
 The [edit suite](../scripts/test-compiler.py) starts with [small, valid

@@ -29,7 +29,7 @@ alone cannot tell us whether the language and library are ready.
 | Front end and diagnostics | [Located rejection tests](../crates/finchc/tests/compiler_diagnostics.rs), [incomplete editor inputs](../stress/README.md#incomplete-editor-input), forward references, nested expressions and generic specialization |
 | Code generation | [Native stress suites](../stress/README.md), verified MIR, comparison of debug and optimized programs, Rust callbacks |
 | Runtime | Native assembly checks, Miri under both borrow models, Kani proofs, cancellation and final-release tests |
-| Standard library | Every module's tests on three native hosts, [resource audit](../guide/src/stdlib/resource-lifetimes.md), independent expected results and integration tests |
+| Standard library | Every module's tests on three native hosts, [resource audit](../guide/src/stdlib/resource-lifetimes.md), [independent reference checks](../stress/README.md#standard-library-reference-checks) and integration tests |
 | Developer experience | Executable guide examples, generated API catalog, language server, formatting, lint fixes and the example projects |
 | Distribution | Clean package tests, versions and checksums for all three hosts, release rehearsal |
 

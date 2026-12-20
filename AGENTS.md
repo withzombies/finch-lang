@@ -228,6 +228,11 @@ mdbook build
 mdbook build guide
 ```
 
+For library changes run `python3 -I scripts/test-stdlib.py` with a rebuilt
+release compiler and runtime. Compare against an independent implementation
+where the contracts agree. Use [the reference suites](stress/README.md#standard-library-reference-checks)
+for examples and keep Finch-specific behavior in the module tests.
+
 For compiler changes run `python3 -I scripts/test-compiler.py` with the
 rebuilt release compiler. The [edit suite](stress/README.md#incomplete-editor-input)
 preserves failing inputs for replay. Keep a small regression test for
