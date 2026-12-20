@@ -311,3 +311,23 @@ func testIntegerReplyBoundaries() {
     #expect(parseDecimal("-9223372036854775809") == nil)
     #expect(parseDecimal("9223372036854775808") == nil)
 }
+
+@Test
+func redisFloatTextAndFramesKeepAllBinary64Digits() {
+    let values = [
+        0.29999999999999993, 1.0000000000000002, -1.2345678901234567,
+        Float64.fromBits(1), Float64.fromBits(0x7FEF_FFFF_FFFF_FFFF)
+    ]
+    for value in values {
+        #expect(parseDouble(formatDouble(value))?.toBits() == .some(value.toBits()))
+        let wire = encodeResp(.double(value)).unwrapOr([])
+        #expect(parseResp(wire, from: 0) == .complete(.double(value), wire.count))
+    }
+    #expect(parseDouble("+InF") == .some(1.0 / 0.0))
+    #expect(parseDouble("-inf") == .some(-1.0 / 0.0))
+    #expect(parseDouble("-nan")?.isNaN == .some(true))
+    #expect(parseDouble("5e-324")?.toBits() == .some(UInt64(1)))
+    for invalid in [" 1", "1 ", "Infinity", "1e+", "1.2x", "1_0", "2e9999"] {
+        #expect(parseDouble(invalid).isNone)
+    }
+}

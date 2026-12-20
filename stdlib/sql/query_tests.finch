@@ -381,3 +381,21 @@ func sqlDecodeRowAndQueryDecoded() {
     }
     #expect(isDecodeErr)
 }
+
+@Test
+func sqlFloatTextKeepsAllBinary64Digits() {
+    let values = [
+        -0.0, 0.29999999999999993, 0.000012345678901234567, 1.0000000000000002,
+        Float64.fromBits(1), Float64.fromBits(0x7FEF_FFFF_FFFF_FFFF)
+    ]
+    for value in values {
+        #expect(parseFloat64(formatFloat64(value))?.toBits() == .some(value.toBits()))
+    }
+    #expect(parseFloat64("  +InFiNiTy ") == .some(1.0 / 0.0))
+    #expect(parseFloat64("-inf") == .some(-1.0 / 0.0))
+    #expect(parseFloat64("NaN")?.isNaN == .some(true))
+    #expect(parseFloat64("5e-324")?.toBits() == .some(UInt64(1)))
+    for invalid in ["1e+", "e-2", "1.2x", "1_0", "2e9999"] {
+        #expect(parseFloat64(invalid).isNone)
+    }
+}
