@@ -387,3 +387,33 @@ func testOneFetchForTwoSpellings() {
     precondition(first.urlToLocal[dir.url] == .some(path))
     precondition(second.urlToLocal[index.url] == .some(path))
 }
+
+@Test
+func testTwoPagesCompeteForOneSlot() {
+    // The seed occupies one of two slots. Either child may win the other.
+    let frontier = Frontier(seed: "https://site.test/", path: "index.html", maxPages: 2)
+    let intro = FrontierItem(url: "https://site.test/intro", depth: 1, isAsset: false)
+    let guide = FrontierItem(url: "https://site.test/guide", depth: 1, isAsset: false)
+    let a = Candidate(item: intro, path: .some("intro/index.html"))
+    let b = Candidate(item: guide, path: .some("guide/index.html"))
+
+    par let first = frontier.admit([a], rewrite: true)
+    par let second = frontier.admit([b], rewrite: true)
+    let jobs = first.toFetch.appending(contentsOf: second.toFetch)
+    precondition(jobs.count == 1)
+    let winner = jobs[0]
+    #expect(first.urlToLocal.count + second.urlToLocal.count == 1)
+    #expect(first.urlToLocal[intro.url].isSome == (winner.item.url == intro.url))
+    #expect(second.urlToLocal[guide.url].isSome == (winner.item.url == guide.url))
+
+    // With no page slots left, both links can be checked again. Only the
+    // winner has a local file to link to. Assets still get their own jobs.
+    let logo = FrontierItem(url: "https://site.test/logo.png", depth: 2, isAsset: true)
+    let asset = Candidate(item: logo, path: .some("logo.png"))
+    let followUp = frontier.admit([a, b, asset], rewrite: true)
+    precondition(followUp.toFetch.count == 1)
+    #expect(followUp.toFetch[0].item.url == logo.url)
+    #expect(followUp.urlToLocal.count == 2)
+    #expect(followUp.urlToLocal[winner.item.url] == .some(winner.localPath))
+    #expect(followUp.urlToLocal[logo.url] == .some("logo.png"))
+}
