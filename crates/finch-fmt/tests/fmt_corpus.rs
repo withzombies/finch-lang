@@ -510,6 +510,33 @@ func sum<C: Iterable>(_ items: C) -> Int
 }
 
 #[test]
+fn multiline_loop_and_condition_bodies_align_with_their_headers() {
+    let input = "\
+func check() {
+for n in [1, 2,
+3, 4] {
+if matches(n,
+2) {
+print(n)
+}
+}
+}
+";
+    let expected = "\
+func check() {
+    for n in [1, 2,
+        3, 4] {
+        if matches(n,
+            2) {
+            print(n)
+        }
+    }
+}
+";
+    assert_eq!(fmt_default(input), expected);
+}
+
+#[test]
 fn respects_custom_indent_width_and_handles_missing_eof_newline_diff() {
     let cfg = FormatConfig {
         indent_width: 2,

@@ -199,12 +199,20 @@ pub fn format_items(items: &[Item<'_>], config: &FormatConfig) -> String {
         // Update delimiter stack for the remainder of the line (after leading closers).
         let mut opened_brace_on_line = false;
         let mut opened_non_brace_on_line = false;
+        let mut preceding_group_base = None;
         for ci in line.iter().skip(leading_closer_count) {
+            if !ci.item.is_code() {
+                continue;
+            }
+            // When the final item and `] {` or `) {` share a line, align
+            // the body with the header that opened the group. Only the
+            // immediately following brace inherits its indentation.
+            let group_base = preceding_group_base.take();
             if let Some(kind) = opening_delim_kind(ci.item.kind) {
-                let frame_base = if kind == DelimKind::Brace && starts_header_cont {
-                    stmt_base
-                } else {
-                    line_indent
+                let frame_base = match kind {
+                    DelimKind::Brace if starts_header_cont => stmt_base,
+                    DelimKind::Brace => group_base.unwrap_or(line_indent),
+                    _ => line_indent,
                 };
                 delim_stack.push(DelimFrame {
                     kind,
@@ -217,7 +225,10 @@ pub fn format_items(items: &[Item<'_>], config: &FormatConfig) -> String {
                     opened_non_brace_on_line = true;
                 }
             } else if let Some(kind) = closing_delim_kind(ci.item.kind) {
-                let _ = pop_matching_delim(&mut delim_stack, kind);
+                let closed = pop_matching_delim(&mut delim_stack, kind);
+                if kind != DelimKind::Brace {
+                    preceding_group_base = closed.map(|frame| frame.base_indent);
+                }
             }
         }
 
