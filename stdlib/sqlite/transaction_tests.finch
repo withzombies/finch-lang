@@ -107,12 +107,16 @@ func sqliteSyntaxErrorClassifiesAsSyntax() {
                 case _ => false
             }
             #expect(isSyntax)
-            let missing = db.query("SELECT * FROM does_not_exist", params: [])
-            let isMissingSyntax = match missing {
-                case .err(.syntax(_)) => true
-                case _ => false
+            // The identifier appears in SQLite's message. Its spelling must
+            // never turn a missing table into a constraint violation.
+            for table in ["does_not_exist", "checkins", "unique_items", "constraint_audit"] {
+                let missing = db.query("SELECT * FROM " + table, params: [])
+                let isMissingSyntax = match missing {
+                    case .err(.syntax(_)) => true
+                    case _ => false
+                }
+                #expect(isMissingSyntax)
             }
-            #expect(isMissingSyntax)
             db.close()
         }
         case .err(_) => #expect(false)

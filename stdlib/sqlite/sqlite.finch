@@ -65,13 +65,16 @@ impl SqliteDb {
         if self.isClosed() {
             return .err(.closed)
         }
+        // No count prefix selects batch mode. A zero count selects one statement.
         let emptyWire: [UInt8] = []
         let wire = rt_sqlite_query(self.dbId, ddl, emptyWire)
         let res = decodeQueryResultWire(wire)?
         return .ok(res.outcome())
     }
 
-    /// Executes a single SQLite statement with portable `$1, $2` or `?` placeholders.
+    /// Executes one SQLite statement with portable `$1, $2` or `?` placeholders.
+    /// Additional statements return `.syntax` before any change. Use `execBatch`
+    /// to run a sequence of parameterless statements.
     pub func runQuery(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         if self.isClosed() {
             return .err(.closed)

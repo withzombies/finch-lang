@@ -381,8 +381,15 @@ pub(super) fn proof_batt_sys_sqlite_tlv_and_flags() {
     assert!(map_sqlite_open_flags(3).is_err());
     assert!(map_sqlite_open_flags(-1).is_err());
 
+    // Every extended SQLite error keeps its primary code. None of these
+    // results can impersonate a bridge validation or transport error.
     let rc: i32 = kani::any();
-    assert_ne!(sqlite_rc_to_u8(rc), 0);
+    let primary = rc as u8;
+    let encoded = sqlite_rc_to_u8(rc);
+    assert!(encoded > 0 && encoded < 0xfd);
+    if primary > 0 && primary < 0xfd {
+        assert_eq!(encoded, primary);
+    }
 
     assert_eq!(resolve_sqlite_open_path("", 2), Ok(":memory:"));
     assert!(resolve_sqlite_open_path("", 0).is_err());

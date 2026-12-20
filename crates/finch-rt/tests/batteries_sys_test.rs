@@ -18,7 +18,7 @@ use batteries_sys::http_rt::{
     BodyAccumulator, HeaderAccumulator, MAX_RESP_BODY_BYTES, body_write_cb, header_write_cb,
 };
 use batteries_sys::sqlite_rt::{
-    sqlite_blob_from_raw, sqlite_next_stmt_offset, sqlite_text_from_raw,
+    SQL_BRIDGE_INPUT, sqlite_blob_from_raw, sqlite_next_stmt_offset, sqlite_text_from_raw,
 };
 #[cfg(miri)]
 use batteries_sys::wire_sys::FS_ERR_OTHER;
@@ -206,10 +206,7 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
     // SQLite: invalid open flags
     let mem = OwnedHandle::from_str(":memory:");
     let s_bad_flag = OwnedHandle::take(unsafe { rt_sqlite_open(mem.as_const(), 99) });
-    assert_eq!(
-        s_bad_flag.to_bytes()[0..2],
-        [WIRE_ERR, FS_ERR_INVALID_INPUT]
-    );
+    assert_eq!(s_bad_flag.to_bytes()[0..2], [WIRE_ERR, SQL_BRIDGE_INPUT]);
 
     // SQLite: open in-memory + query + close (real -lsqlite3 natively; honest unavailable error under Miri)
     let s_open = OwnedHandle::take(unsafe { rt_sqlite_open(EMPTY_OBJ_HANDLE, 2) });
@@ -242,14 +239,15 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
     }
     #[cfg(miri)]
     {
-        assert_eq!(open_b[0..2], [WIRE_ERR, FS_ERR_OTHER]);
+        use batteries_sys::sqlite_rt::SQL_BRIDGE_FAILURE;
+        assert_eq!(open_b[0..2], [WIRE_ERR, SQL_BRIDGE_FAILURE]);
         let sql = OwnedHandle::from_str("SELECT ?1 AS val");
         let params_vec = encode_sql_params_wire(&[SqlValue::Int(77)]).unwrap();
         let params = OwnedHandle::from_bytes(&params_vec);
         let q = OwnedHandle::take(unsafe { rt_sqlite_query(1, sql.as_const(), params.as_const()) });
-        assert_eq!(q.to_bytes()[0..2], [WIRE_ERR, FS_ERR_OTHER]);
+        assert_eq!(q.to_bytes()[0..2], [WIRE_ERR, SQL_BRIDGE_FAILURE]);
         let s_close = OwnedHandle::take(unsafe { rt_sqlite_close(1) });
-        assert_eq!(s_close.to_bytes()[0..2], [WIRE_ERR, FS_ERR_OTHER]);
+        assert_eq!(s_close.to_bytes()[0..2], [WIRE_ERR, SQL_BRIDGE_FAILURE]);
     }
 
     // HTTP: reject header injection, invalid scheme, invalid method

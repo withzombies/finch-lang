@@ -147,17 +147,39 @@ dialers use the same [host and port rules](ip-and-dns.md) for direct
 connections and proxies. A SOCKS5 proxy receives an IP literal as
 address bytes and a host name as text for remote resolution.
 
+### One SQLite statement or a batch
+
+Use `db.execute`, `db.query` or `db.runQuery` for a single statement.
+Bind values through `params:`. To run several statements of your own
+without parameters, use `db.execBatch`. Add a transaction if the batch
+must succeed or fail as a unit.
+
 ```finch
 import sql
 import sqlite
 
-func openInMemoryAndSelect() -> Result<Int, sql.SqlError> {
-    let db = sqlite.inMemory()?
-    return sql.queryOne(db, "SELECT 42 AS answer", decodeRow: { row in
-        row.int("answer")
+func seed(_ db: sqlite.SqliteDb) -> Result<Int, sql.SqlError> {
+    let _ = db.execBatch("CREATE TABLE birds (name TEXT); INSERT INTO birds VALUES ('wren');")?
+    let _ = db.execute("INSERT INTO birds VALUES (?)", params: [.text("finch")])?
+    return sql.queryOne(db, "SELECT count(*) AS total FROM birds", decodeRow: { row in
+        row.int("total")
     })
 }
+
+func main() -> Result<Void, sql.SqlError> {
+    let db = sqlite.inMemory()?
+    let count = seed(db)
+    db.close()
+    let total = count?
+    precondition(total == 2)
+    return .ok(())
+}
 ```
+
+**Reject** `db.execute("DELETE FROM birds; SELECT 1", params: [])`.
+A second statement returns `.err(.syntax(...))` before the deletion runs,
+even with no bound parameters. A semicolon inside a quoted value, a comment
+or a trigger body belongs to the original statement.
 
 ---
 

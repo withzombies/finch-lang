@@ -17,19 +17,30 @@ let SQLITE_OPEN_READONLY_MODE: Int = 1
 
 let SQLITE_OPEN_MEMORY_MODE: Int = 2
 
+// SQLite's primary result code occupies the low byte of an extended error.
+// Messages may contain user-chosen table and column names.
+let SQLITE_ERROR = 1
+let SQLITE_BUSY = 5
+let SQLITE_LOCKED = 6
+let SQLITE_READONLY = 8
+let SQLITE_CANTOPEN = 14
+let SQLITE_CONSTRAINT = 19
+let SQLITE_AUTH = 23
+let SQLITE_NOTADB = 26
+
+// Reserved by finch-rt's sqlite_rt.rs for errors outside SQLite.
+let SQL_BRIDGE_INPUT = 0xFD
+let SQL_BRIDGE_FAILURE = 0xFE
+let SQL_BRIDGE_STATEMENT = 0xFF
+
 func classifySqliteError(_ code: Int, _ msg: String) -> sql.SqlError {
-    let lower = msg.lowercased()
-    if code == 19 || lower.contains("constraint") || lower.contains("unique") || lower.contains("foreign key") || lower.contains("not null") || lower.contains("check") {
-        return .constraint(msg)
-    }
-    if code == 23 {
-        return .auth(msg)
-    }
-    if code == 14 || code == 8 || code == 5 || code == 6 || code == 26 {
+    if code == SQLITE_CONSTRAINT { return .constraint(msg) }
+    if code == SQLITE_AUTH { return .auth(msg) }
+    if code == SQLITE_ERROR || code == SQL_BRIDGE_STATEMENT { return .syntax(msg) }
+    if code == SQL_BRIDGE_INPUT { return .protocolError(msg) }
+    if code == SQLITE_BUSY || code == SQLITE_LOCKED || code == SQLITE_READONLY ||
+        code == SQLITE_CANTOPEN || code == SQLITE_NOTADB || code == SQL_BRIDGE_FAILURE {
         return .connection(msg)
-    }
-    if code == 1 || lower.contains("syntax") || lower.contains("no such") {
-        return .syntax(msg)
     }
     return .protocolError("sqlite(\(code)): \(msg)")
 }
@@ -44,10 +55,8 @@ func decodeWireError(_ wire: [UInt8]) -> sql.SqlError {
 }
 
 func encodeParamsWire(_ params: [sql.SqlValue]) -> [UInt8] {
-    if params.isEmpty {
-        let empty: [UInt8] = []
-        return empty
-    }
+    // A single statement always carries a 32-bit count, even when zero.
+    // Only execBatch passes an empty buffer to rt_sqlite_query.
     let w = bytes.ByteWriter.empty()
     w.writeU32BE(UInt32(params.count))
     for param in params {

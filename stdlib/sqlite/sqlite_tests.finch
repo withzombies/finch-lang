@@ -56,6 +56,59 @@ func sqliteOpenInMemoryAndBasicSelect() {
 }
 
 @Test
+func sqliteSingleStatementRejectsExtraWorkBeforeWriting() {
+    guard let db = SqliteDb.openInMemory().ok() else {
+        #expect(false)
+        return
+    }
+    #expect(db.execBatch("CREATE TABLE birds (name TEXT); INSERT INTO birds VALUES ('wren');").isOk)
+    let insert = "INSERT INTO birds VALUES (?); SELECT name FROM birds"
+    let result = db.runQuery(insert, params: [.text("finch")])
+    let invalid = match result {
+        case .err(.syntax(_)) => true
+        case _ => false
+    }
+    #expect(invalid)
+    #expect(db.execute("DELETE FROM birds; /* second */ SELECT 1", params: []).isErr)
+    #expect(db.query("DELETE FROM birds; -- trailing comment\n BAD SQL", params: []).isErr)
+    let birds = sql.queryAll(db, "SELECT name FROM birds", decodeRow: { row in row.text("name") })
+    #expect(birds == .ok(["wren"]))
+    db.close()
+}
+
+@Test
+func sqliteSingleStatementPreservesQuotedTextCommentsAndTriggers() {
+    guard let db = SqliteDb.openInMemory().ok() else {
+        #expect(false)
+        return
+    }
+    #expect(db.execBatch("CREATE TABLE src (v TEXT); CREATE TABLE dst (v TEXT);").isOk)
+    let trigger = "CREATE TRIGGER log AFTER INSERT ON src BEGIN " +
+        "INSERT INTO dst VALUES (new.v); INSERT INTO dst VALUES ('a;b'); END;"
+    #expect(db.execute(trigger, params: []).isOk)
+    let stmt = "; /* before */ INSERT INTO src VALUES (?); ; -- trailing ;\n /* ; */"
+    #expect(db.execute(stmt, params: [.text("bird;name")]).isOk)
+    let values = sql.queryAll(db, "SELECT v FROM dst ORDER BY rowid", decodeRow: { row in row.text("v") })
+    #expect(values == .ok(["bird;name", "a;b"]))
+    db.close()
+}
+
+@Test
+func sqliteSingleStatementProtectsPrepareTimeSettings() {
+    guard let db = SqliteDb.openInMemory().ok() else {
+        #expect(false)
+        return
+    }
+    #expect(db.execute("PRAGMA busy_timeout = 17", params: []).isOk)
+    #expect(db.query("PRAGMA table_info('a;''b'); /* ; */", params: []).isOk)
+    let invalid = "/* leading ; */ PRAGMA busy_timeout = 99; SELECT 1"
+    #expect(db.runQuery(invalid, params: []).isErr)
+    let timeout = sql.queryOne(db, "PRAGMA busy_timeout", decodeRow: { row in row.int("timeout") })
+    #expect(timeout == .ok(17))
+    db.close()
+}
+
+@Test
 func sqliteExecBatchCreatesSchemaAndSeedsData() {
     match SqliteDb.openInMemory() {
         case let .ok(db) => {

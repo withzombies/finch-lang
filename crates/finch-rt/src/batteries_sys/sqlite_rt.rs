@@ -16,9 +16,16 @@ use finch_abi::ObjHeader;
 #[cfg(all(any(target_os = "macos", target_os = "linux"), not(any(miri, kani))))]
 use crate::batteries_sys::wire_sys::encode_sql_result_wire;
 use crate::batteries_sys::wire_sys::{
-    FS_ERR_INVALID_INPUT, FS_ERR_OTHER, SqlValue, alloc_err_wire, alloc_ok_wire,
-    alloc_u8_array_handle, parse_sql_params_wire, validate_no_nul,
+    SqlValue, alloc_err_wire, alloc_ok_wire, alloc_u8_array_handle, parse_sql_params_wire,
+    validate_no_nul,
 };
+
+// Keep bridge failures separate from SQLite primary result codes. In
+// particular the filesystem's 5 and 6 mean SQLITE_BUSY and SQLITE_LOCKED
+// here. Mirror these private wire tags in stdlib/sqlite/wire.finch.
+pub const SQL_BRIDGE_INPUT: u8 = 0xfd;
+pub const SQL_BRIDGE_FAILURE: u8 = 0xfe;
+pub const SQL_BRIDGE_STATEMENT: u8 = 0xff;
 
 /// SQLite open mode flags matching `<sqlite3.h>`.
 pub(crate) const SQLITE_OPEN_READONLY: i32 = 0x0000_0001;
@@ -41,10 +48,15 @@ pub(crate) const fn map_sqlite_open_flags(flags: i64) -> Result<i32, &'static st
     }
 }
 
-/// Pure SQLite return-code truncation to the wire error code byte.
+/// Keep the primary code of an extended SQLite error. An unexpected success
+/// or reserved wire tag falls back to SQLITE_ERROR.
 pub(crate) const fn sqlite_rc_to_u8(rc: i32) -> u8 {
-    let masked = (rc & 0xFF) as u8;
-    if masked == 0 { 1 } else { masked }
+    let primary = (rc & 0xFF) as u8;
+    if primary == 0 || primary >= SQL_BRIDGE_INPUT {
+        1
+    } else {
+        primary
+    }
 }
 
 /// Pure helper resolving effective open path (`":memory:"` when `flags == 2` and path empty).
@@ -247,7 +259,10 @@ mod os_impl {
     }
 
     fn expired() -> (u8, String) {
-        (FS_ERR_OTHER, "SQLite request deadline expired".to_owned())
+        (
+            SQL_BRIDGE_FAILURE,
+            "SQLite request deadline expired".to_owned(),
+        )
     }
 
     // SQLite invokes this synchronously on the calling thread. It only
@@ -321,12 +336,15 @@ mod os_impl {
             };
             let statement = OwnedStmt(raw_stmt);
             if rc != SQLITE_OK || raw_stmt.is_null() {
-                return Err((FS_ERR_OTHER, "cannot read SQLite busy policy".to_owned()));
+                return Err((
+                    SQL_BRIDGE_FAILURE,
+                    "cannot read SQLite busy policy".to_owned(),
+                ));
             }
             // SAFETY: The statement is live and fully owned by this guard.
             // KANI: proof_sqlite_wait_budget
             if unsafe { sqlite3_step(statement.0) } != SQLITE_ROW {
-                return Err((FS_ERR_OTHER, "missing SQLite busy policy".to_owned()));
+                return Err((SQL_BRIDGE_FAILURE, "missing SQLite busy policy".to_owned()));
             }
             // SAFETY: PRAGMA busy_timeout produced one row with one integer column.
             // KANI: proof_sqlite_wait_budget
@@ -344,7 +362,7 @@ mod os_impl {
                 // KANI: proof_sqlite_wait_budget
                 let rc = unsafe { sqlite3_busy_timeout(self.conn.raw, cap) };
                 if rc != SQLITE_OK {
-                    return Err((FS_ERR_OTHER, "cannot limit SQLite wait".to_owned()));
+                    return Err((SQL_BRIDGE_FAILURE, "cannot limit SQLite wait".to_owned()));
                 }
                 self.installed = cap;
             }
@@ -400,7 +418,7 @@ mod os_impl {
 
     pub(super) fn open_db(path: &str, open_flags: i32) -> Result<i64, (u8, String)> {
         let cpath = CString::new(path)
-            .map_err(|_| (FS_ERR_INVALID_INPUT, "sqlite path contains NUL".to_owned()))?;
+            .map_err(|_| (SQL_BRIDGE_INPUT, "sqlite path contains NUL".to_owned()))?;
         let mut raw: *mut Sqlite3Db = core::ptr::null_mut();
         // SAFETY: `cpath` is NUL-terminated, `&mut raw` is writable, and `z_vfs` is null (default VFS).
         // KANI: proof_batt_sys_sqlite_tlv_and_flags
@@ -427,24 +445,29 @@ mod os_impl {
                 guard.insert(id, conn);
                 Ok(id)
             }
-            Err(_) => Err((FS_ERR_OTHER, "sqlite registry lock poisoned".to_owned())),
+            Err(_) => Err((
+                SQL_BRIDGE_FAILURE,
+                "sqlite registry lock poisoned".to_owned(),
+            )),
         }
     }
 
     pub(super) fn close_db(db_id: i64) -> Result<(), (u8, String)> {
         let removed = match registry().lock() {
             Ok(mut guard) => guard.remove(&db_id),
-            Err(_) => return Err((FS_ERR_OTHER, "sqlite registry lock poisoned".to_owned())),
+            Err(_) => {
+                return Err((
+                    SQL_BRIDGE_FAILURE,
+                    "sqlite registry lock poisoned".to_owned(),
+                ));
+            }
         };
         match removed {
             Some(conn_arc) => {
                 drop(conn_arc);
                 Ok(())
             }
-            None => Err((
-                FS_ERR_INVALID_INPUT,
-                format!("unknown sqlite db_id {db_id}"),
-            )),
+            None => Err((SQL_BRIDGE_INPUT, format!("unknown sqlite db_id {db_id}"))),
         }
     }
 
@@ -460,12 +483,8 @@ mod os_impl {
     ) -> Result<(), (u8, String)> {
         static EMPTY_NON_NULL: [u8; 1] = [0u8];
         for (i, val) in params.iter().enumerate() {
-            let idx = c_int::try_from(i.saturating_add(1)).map_err(|_| {
-                (
-                    FS_ERR_INVALID_INPUT,
-                    "too many sqlite bind params".to_owned(),
-                )
-            })?;
+            let idx = c_int::try_from(i.saturating_add(1))
+                .map_err(|_| (SQL_BRIDGE_INPUT, "too many sqlite bind params".to_owned()))?;
             let rc = match val {
                 SqlValue::Null => {
                     // SAFETY: `stmt` is live and `idx >= 1`.
@@ -486,7 +505,7 @@ mod os_impl {
                     let bytes = s.as_bytes();
                     let n = c_int::try_from(bytes.len()).map_err(|_| {
                         (
-                            FS_ERR_INVALID_INPUT,
+                            SQL_BRIDGE_INPUT,
                             "sqlite text param exceeds c_int".to_owned(),
                         )
                     })?;
@@ -502,7 +521,7 @@ mod os_impl {
                 SqlValue::Blob(b) => {
                     let n = c_int::try_from(b.len()).map_err(|_| {
                         (
-                            FS_ERR_INVALID_INPUT,
+                            SQL_BRIDGE_INPUT,
                             "sqlite blob param exceeds c_int".to_owned(),
                         )
                     })?;
@@ -526,21 +545,85 @@ mod os_impl {
         Ok(())
     }
 
+    fn extra_statement() -> (u8, String) {
+        (
+            SQL_BRIDGE_STATEMENT,
+            "expected one SQLite statement, use execBatch for multiple statements".to_owned(),
+        )
+    }
+
+    /// Separate keywords, quoted tokens and punctuation, skipping SQLite
+    /// whitespace and comments. Doubled quote escapes form adjacent quoted
+    /// tokens, which also keeps every embedded semicolon inside a token.
+    fn sql_tokens(mut sql: &[u8]) -> impl Iterator<Item = &[u8]> {
+        std::iter::from_fn(move || {
+            loop {
+                sql = sql.trim_ascii_start();
+                if let Some(rest) = sql.strip_prefix(b"--") {
+                    sql = rest.splitn(2, |&b| b == b'\n').nth(1).unwrap_or_default();
+                    continue;
+                }
+                if let Some(rest) = sql.strip_prefix(b"/*") {
+                    let end = rest.windows(2).position(|w| w == b"*/")?;
+                    sql = &rest[end + 2..];
+                    continue;
+                }
+                if let Some(rest) = sql.strip_prefix(b"\xef\xbb\xbf") {
+                    sql = rest;
+                    continue;
+                }
+                let (&first, rest) = sql.split_first()?;
+                let len = match first {
+                    b'\'' | b'"' | b'`' | b'[' => {
+                        let quote = if first == b'[' { b']' } else { first };
+                        rest.iter()
+                            .position(|&b| b == quote)
+                            .map_or(sql.len(), |i| i + 2)
+                    }
+                    b'a'..=b'z' | b'A'..=b'Z' => sql
+                        .iter()
+                        .take_while(|b| b.is_ascii_alphabetic() || **b == b'_')
+                        .count(),
+                    _ => 1,
+                };
+                let (token, tail) = sql.split_at(len);
+                sql = tail;
+                return Some(token);
+            }
+        })
+    }
+
+    /// Some PRAGMAs (for example busy_timeout) change the connection during
+    /// preparation. Validate their tail before even calling sqlite3_prepare_v2.
+    /// Other statements, including triggers, use SQLite's own statement boundary.
+    fn pragma_has_tail(sql: &[u8]) -> bool {
+        let mut tokens = sql_tokens(sql);
+        let keyword = tokens.find(|&t| {
+            t != b";"
+                && !t.eq_ignore_ascii_case(b"EXPLAIN")
+                && !t.eq_ignore_ascii_case(b"QUERY")
+                && !t.eq_ignore_ascii_case(b"PLAN")
+        });
+        keyword.is_some_and(|t| t.eq_ignore_ascii_case(b"PRAGMA"))
+            && tokens.any(|t| t == b";")
+            && tokens.any(|t| t != b";")
+    }
+
     pub(super) fn query_db(
         db_id: i64,
         sql: &str,
-        params: &[SqlValue],
+        params: Option<&[SqlValue]>,
     ) -> Result<Vec<u8>, (u8, String)> {
         let conn_arc = match registry().lock() {
             Ok(guard) => guard.get(&db_id).cloned(),
-            Err(_) => return Err((FS_ERR_OTHER, "sqlite registry lock poisoned".to_owned())),
+            Err(_) => {
+                return Err((
+                    SQL_BRIDGE_FAILURE,
+                    "sqlite registry lock poisoned".to_owned(),
+                ));
+            }
         }
-        .ok_or_else(|| {
-            (
-                FS_ERR_INVALID_INPUT,
-                format!("unknown sqlite db_id {db_id}"),
-            )
-        })?;
+        .ok_or_else(|| (SQL_BRIDGE_INPUT, format!("unknown sqlite db_id {db_id}")))?;
 
         let conn = if let Some(deadline) = crate::scope::deadline::current() {
             loop {
@@ -551,7 +634,10 @@ mod os_impl {
                 match conn_arc.try_lock() {
                     Ok(conn) => break conn,
                     Err(std::sync::TryLockError::Poisoned(_)) => {
-                        return Err((FS_ERR_OTHER, "sqlite connection lock poisoned".to_owned()));
+                        return Err((
+                            SQL_BRIDGE_FAILURE,
+                            "sqlite connection lock poisoned".to_owned(),
+                        ));
                     }
                     Err(std::sync::TryLockError::WouldBlock) => {
                         std::thread::sleep(left.min(std::time::Duration::from_millis(1)));
@@ -559,25 +645,27 @@ mod os_impl {
                 }
             }
         } else {
-            conn_arc
-                .lock()
-                .map_err(|_| (FS_ERR_OTHER, "sqlite connection lock poisoned".to_owned()))?
+            conn_arc.lock().map_err(|_| {
+                (
+                    SQL_BRIDGE_FAILURE,
+                    "sqlite connection lock poisoned".to_owned(),
+                )
+            })?
         };
         let db = conn.raw;
         if db.is_null() {
-            return Err((
-                FS_ERR_INVALID_INPUT,
-                "sqlite connection is closed".to_owned(),
-            ));
+            return Err((SQL_BRIDGE_INPUT, "sqlite connection is closed".to_owned()));
         }
 
         let sql_bytes = sql.as_bytes();
+        if params.is_some() && pragma_has_tail(sql_bytes) {
+            return Err(extra_statement());
+        }
         let mut offset: usize = 0;
         let mut total_changes: i64 = 0;
         let mut last_rowid: i64 = 0;
         let mut final_cols: Vec<String> = Vec::new();
         let mut final_rows: Vec<Vec<SqlValue>> = Vec::new();
-        let mut executed_any = false;
 
         while offset < sql_bytes.len() {
             let rem = match sql_bytes.get(offset..) {
@@ -588,12 +676,8 @@ mod os_impl {
                 break;
             }
             let mut budget = StatementBudget::install(&conn, rem)?;
-            let n_byte = c_int::try_from(rem.len()).map_err(|_| {
-                (
-                    FS_ERR_INVALID_INPUT,
-                    "SQL text exceeds c_int length".to_owned(),
-                )
-            })?;
+            let n_byte = c_int::try_from(rem.len())
+                .map_err(|_| (SQL_BRIDGE_INPUT, "SQL text exceeds c_int length".to_owned()))?;
             let mut raw_stmt: *mut Sqlite3Stmt = core::ptr::null_mut();
             let mut tail_ptr: *const c_char = core::ptr::null();
 
@@ -627,18 +711,16 @@ mod os_impl {
             }
 
             let stmt_guard = OwnedStmt(raw_stmt);
-            if !params.is_empty() {
-                if executed_any {
-                    return Err((
-                        FS_ERR_INVALID_INPUT,
-                        "parameterized query supports only a single SQL statement".to_owned(),
-                    ));
+            if let Some(bindings) = params {
+                // SQLite finds the boundary even for triggers with semicolons
+                // inside their body. Reject another statement before stepping.
+                if sql_tokens(&sql_bytes[next_offset..]).any(|t| t != b";") {
+                    return Err(extra_statement());
                 }
                 // SAFETY: `db` and `stmt_guard.0` are live.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
-                unsafe { bind_params(db, stmt_guard.0, params)? };
+                unsafe { bind_params(db, stmt_guard.0, bindings)? };
             }
-            executed_any = true;
 
             // SAFETY: `stmt_guard.0` is a live prepared statement.
             // KANI: proof_batt_sys_sqlite_tlv_and_flags
@@ -744,14 +826,14 @@ mod os_impl {
                 final_rows = rows;
             }
 
-            if next_offset <= offset {
+            if params.is_some() || next_offset <= offset {
                 break;
             }
             offset = next_offset;
         }
 
         encode_sql_result_wire(total_changes, last_rowid, &final_cols, &final_rows)
-            .map_err(|m| (FS_ERR_OTHER, m.to_owned()))
+            .map_err(|m| (SQL_BRIDGE_FAILURE, m.to_owned()))
     }
 }
 
@@ -761,17 +843,17 @@ mod os_impl {
 
     pub(super) fn open_db(_path: &str, _open_flags: i32) -> Result<i64, (u8, String)> {
         Err((
-            FS_ERR_OTHER,
+            SQL_BRIDGE_FAILURE,
             "sqlite3 C FFI unavailable under Miri/Kani".to_owned(),
         ))
     }
 
     pub(super) fn close_db(db_id: i64) -> Result<(), (u8, String)> {
         if db_id <= 0 {
-            Err((FS_ERR_INVALID_INPUT, "invalid sqlite db_id".to_owned()))
+            Err((SQL_BRIDGE_INPUT, "invalid sqlite db_id".to_owned()))
         } else {
             Err((
-                FS_ERR_OTHER,
+                SQL_BRIDGE_FAILURE,
                 "sqlite3 C FFI unavailable under Miri/Kani".to_owned(),
             ))
         }
@@ -780,13 +862,13 @@ mod os_impl {
     pub(super) fn query_db(
         db_id: i64,
         _sql: &str,
-        _params: &[SqlValue],
+        _params: Option<&[SqlValue]>,
     ) -> Result<Vec<u8>, (u8, String)> {
         if db_id <= 0 {
-            return Err((FS_ERR_INVALID_INPUT, "invalid sqlite db_id".to_owned()));
+            return Err((SQL_BRIDGE_INPUT, "invalid sqlite db_id".to_owned()));
         }
         Err((
-            FS_ERR_OTHER,
+            SQL_BRIDGE_FAILURE,
             "sqlite3 C FFI unavailable under Miri/Kani".to_owned(),
         ))
     }
@@ -802,19 +884,19 @@ buffer_export! {
 
 fn sqlite_open(path: Input<'_>, flags: i64) -> *mut ObjHeader {
     if crate::scope::deadline::expired() {
-        return alloc_err_wire(FS_ERR_OTHER, "SQLite request deadline expired");
+        return alloc_err_wire(SQL_BRIDGE_FAILURE, "SQLite request deadline expired");
     }
     let open_flags = match map_sqlite_open_flags(flags) {
         Ok(f) => f,
-        Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
+        Err(msg) => return alloc_err_wire(SQL_BRIDGE_INPUT, msg),
     };
     let path_s = match path.owned_text() {
         Ok(s) => s,
-        Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
+        Err(msg) => return alloc_err_wire(SQL_BRIDGE_INPUT, msg),
     };
     let resolved = match resolve_sqlite_open_path(&path_s, flags) {
         Ok(p) => p,
-        Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
+        Err(msg) => return alloc_err_wire(SQL_BRIDGE_FAILURE, msg),
     };
     let result = {
         let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
@@ -846,7 +928,8 @@ pub unsafe extern "C" fn rt_sqlite_close(db_id: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    /// Executes a parameterized SQLite3 query (or multi-statement batch when `param_count == 0`).
+    /// An empty wire selects `execBatch`. A 32-bit count followed by bindings
+    /// selects one statement, including when the count is zero.
     fn rt_sqlite_query(
         db_id: i64,
         sql: input,
@@ -856,23 +939,25 @@ buffer_export! {
 
 fn sqlite_query(db_id: i64, sql: Input<'_>, params_wire: Input<'_>) -> *mut ObjHeader {
     if crate::scope::deadline::expired() {
-        return alloc_err_wire(FS_ERR_OTHER, "SQLite request deadline expired");
+        return alloc_err_wire(SQL_BRIDGE_FAILURE, "SQLite request deadline expired");
     }
     let sql_s = match sql.owned_text() {
         Ok(s) => s,
-        Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
+        Err(msg) => return alloc_err_wire(SQL_BRIDGE_INPUT, msg),
     };
     if let Err(msg) = validate_no_nul(&sql_s) {
-        return alloc_err_wire(FS_ERR_INVALID_INPUT, msg);
+        return alloc_err_wire(SQL_BRIDGE_STATEMENT, msg);
     }
-    let wire_bytes = params_wire.bytes().to_vec();
-    let params = match parse_sql_params_wire(&wire_bytes) {
-        Ok(p) => p,
-        Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
+    let params = match params_wire.bytes() {
+        [] => None,
+        bytes => match parse_sql_params_wire(bytes) {
+            Ok(p) => Some(p),
+            Err(msg) => return alloc_err_wire(SQL_BRIDGE_INPUT, msg),
+        },
     };
     let result = {
         let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
-        os_impl::query_db(db_id, &sql_s, &params)
+        os_impl::query_db(db_id, &sql_s, params.as_deref())
     };
     match result {
         Ok(wire) => alloc_u8_array_handle(&wire),
