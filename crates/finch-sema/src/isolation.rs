@@ -581,6 +581,18 @@ fn check_module_level_state(
                 continue;
             }
 
+            // A failed initializer already has a source error. Advice about
+            // runtime calls would obscure e.g. an out-of-range literal.
+            if matches!(ml.init.kind, crate::hir::HirExprKind::Error)
+                && bag.diagnostics().iter().any(|d| {
+                    d.is_error()
+                        && d.primary_span()
+                            .is_some_and(|s| ml.init.span.contains_span(s))
+                })
+            {
+                continue;
+            }
+
             // Otherwise initializer is a runtime call / non-constant expression -> reject!
             bag.emit(
                 Diagnostic::error(format!(

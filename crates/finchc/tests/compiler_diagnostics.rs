@@ -39,6 +39,25 @@ fn verify(source: &str, rejection: Option<(&str, &str)>) {
 }
 
 #[test]
+fn invalid_literals_are_diagnosed_instead_of_wrapping_or_panicking() {
+    for source in [
+        "func value() -> Int { 340282366920938463463374607431768211455 }",
+        "let value: Int8 = 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF",
+        "func f(_ n: Int8) -> Int { match n { case 256 => 1 case _ => 0 } }",
+        "func f(_ n: UInt8?) -> Int { match n { case .some(-1) => 1 case _ => 0 } }",
+        "func f(_ n: Int) -> Int { match n { case -170141183460469231731687303715884105728 => 1 case _ => 0 } }",
+    ] {
+        verify(source, Some(("E0347", "overflows")));
+    }
+    for source in [
+        "func f(_ n: Int = 340282366920938463463374607431768211455) -> Int { n }",
+        "struct S { let n: Int = 340282366920938463463374607431768211455 }",
+    ] {
+        verify(source, Some(("E0301", "overflows")));
+    }
+}
+
+#[test]
 fn oversized_tuple_indices_never_select_a_different_field() {
     for expression in [
         "p.4294967296",

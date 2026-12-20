@@ -128,6 +128,40 @@ func describe(_ status: JobStatus) -> String {
 Every `match` must be **exhaustive**. If you add a case to `JobStatus`,
 the compiler points to each `match` that still needs to handle it.
 
+## Matching an integer
+
+An integer pattern must fit the type of the value you match. For example,
+an `Int8` can hold every integer from `-128` through `127`.
+
+```finch
+func isLimit(_ sample: Int8) -> Bool {
+    match sample {
+        case -128 => true
+        case 127 => true
+        case _ => false
+    }
+}
+
+func main() {
+    precondition(isLimit(Int8.min))
+    precondition(isLimit(Int8.max))
+    precondition(!isLimit(0))
+}
+```
+
+**Reject** `case 256` below. Finch reports `E0347` at `256` because a
+`UInt8` only holds values from `0` through `255`. Use `case 0` if you
+mean to match zero.
+
+```finch,compile_fail
+func isZero(_ byte: UInt8) -> Bool {
+    match byte {
+        case 256 => true
+        case _ => false
+    }
+}
+```
+
 ## Match guards
 
 Use a **pattern** to pick out a value, then add `if` to test a condition.

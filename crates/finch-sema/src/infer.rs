@@ -610,6 +610,13 @@ fn integer_limit(
     Some((kind, value))
 }
 
+fn integer_literal(kind: IntKind, magnitude: u128, negative: bool) -> Result<i128, String> {
+    kind.literal_value(magnitude, negative).ok_or_else(|| {
+        let sign = if negative { "-" } else { "" };
+        format!("integer literal `{sign}{magnitude}` overflows `{kind}`")
+    })
+}
+
 /// Evaluates `expr` as a compile-time constant, diagnosing integer overflow or runtime calls.
 pub fn eval_const_expr(
     ctx: &mut SemaContext,
@@ -631,18 +638,10 @@ pub fn eval_const_expr(
                 .ok_or_else(|| "expression is not a compile-time constant".to_string())?;
             Ok(ConstValue::Int { kind, value })
         }
-        ExprKind::IntLit { value, .. } => {
-            let v = *value as i128;
-            if !target_int_kind.fits_i128(v) {
-                return Err(format!(
-                    "integer literal `{value}` overflows `{target_int_kind}`"
-                ));
-            }
-            Ok(ConstValue::Int {
-                kind: target_int_kind,
-                value: v,
-            })
-        }
+        ExprKind::IntLit { value, .. } => Ok(ConstValue::Int {
+            kind: target_int_kind,
+            value: integer_literal(target_int_kind, *value, false)?,
+        }),
         ExprKind::FloatLit { raw } => {
             let clean = raw.replace('_', "");
             let val: f64 = clean
@@ -699,13 +698,7 @@ pub fn eval_const_expr(
             if *op == UnaryOp::Neg
                 && let ExprKind::IntLit { value, .. } = operand.kind
             {
-                let value = i128::try_from(value)
-                    .ok()
-                    .and_then(i128::checked_neg)
-                    .filter(|n| target_int_kind.fits_i128(*n))
-                    .ok_or_else(|| {
-                        format!("negative integer literal overflows `{target_int_kind}`")
-                    })?;
+                let value = integer_literal(target_int_kind, value, true)?;
                 return Ok(ConstValue::Int {
                     kind: target_int_kind,
                     value,
@@ -2225,16 +2218,16 @@ impl<'a> FnChecker<'a> {
             PatternKind::Literal(lit) => {
                 let (hlit, lit_ty) = match lit {
                     PatLiteral::Int { value, negated, .. } => {
-                        let signed = if *negated {
-                            -(*value as i128)
-                        } else {
-                            *value as i128
+                        let (kind, Some(value)) =
+                            self.check_integer_literal(*value, *negated, Some(&norm_ty), pat.span)
+                        else {
+                            return HirPattern {
+                                kind: HirPatternKind::Error,
+                                ty: norm_ty,
+                                span: pat.span,
+                            };
                         };
-                        let k = match norm_ty {
-                            Ty::Int(ik) => ik,
-                            _ => IntKind::Int,
-                        };
-                        (HirPatLiteral::Int(signed), Ty::Int(k))
+                        (HirPatLiteral::Int(value), Ty::Int(kind))
                     }
                     PatLiteral::Float { raw, negated } => {
                         let mut v: f64 = raw.replace('_', "").parse().unwrap_or(0.0);
@@ -2453,6 +2446,50 @@ impl<'a> FnChecker<'a> {
         result
     }
 
+    fn check_integer_literal(
+        &mut self,
+        magnitude: u128,
+        negative: bool,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> (IntKind, Option<i128>) {
+        let kind = match expected {
+            Some(Ty::Int(kind)) => *kind,
+            _ => IntKind::Int,
+        };
+        match integer_literal(kind, magnitude, negative) {
+            Ok(value) => (kind, Some(value)),
+            Err(message) => {
+                self.bag.emit(
+                    Diagnostic::error(message)
+                        .with_code("E0347")
+                        .with_primary_label(span, format!("does not fit in `{kind}`")),
+                );
+                (kind, None)
+            }
+        }
+    }
+
+    fn integer_expression(
+        &mut self,
+        magnitude: u128,
+        negative: bool,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> HirExpr {
+        // Keep the known type for users of a failed binding. There is no
+        // representable value to put in the HIR or pass on to codegen.
+        let (kind, value) = self.check_integer_literal(magnitude, negative, expected, span);
+        HirExpr {
+            kind: match value {
+                Some(value) => HirExprKind::IntLit { value, kind },
+                None => HirExprKind::Error,
+            },
+            ty: Ty::Int(kind),
+            span,
+        }
+    }
+
     fn infer_expression(&mut self, expr: &Expr, expected: Option<&Ty>) -> HirExpr {
         let span = expr.span;
         let literal = self.literal_hint(expr, expected);
@@ -2460,23 +2497,7 @@ impl<'a> FnChecker<'a> {
         match &expr.kind {
             ExprKind::Grouped(inner) => self.check_expr(inner, expected),
             ExprKind::IntLit { value, .. } => {
-                let kind = match expected {
-                    Some(Ty::Int(k)) => *k,
-                    _ => IntKind::Int,
-                };
-                let val = *value as i128;
-                if !kind.fits_i128(val) {
-                    self.bag.emit(
-                        Diagnostic::error(format!("integer literal `{value}` overflows `{kind}`"))
-                            .with_code("E0347")
-                            .with_primary_label(span, format!("does not fit in `{kind}`")),
-                    );
-                }
-                HirExpr {
-                    kind: HirExprKind::IntLit { value: val, kind },
-                    ty: Ty::Int(kind),
-                    span,
-                }
+                self.integer_expression(*value, false, expected, span)
             }
             ExprKind::FloatLit { raw } => {
                 let val = raw.replace('_', "").parse::<f64>().unwrap_or(0.0);
@@ -2838,29 +2859,7 @@ impl<'a> FnChecker<'a> {
                 if *op == UnaryOp::Neg
                     && let ExprKind::IntLit { value, .. } = operand.kind
                 {
-                    let kind = match expected {
-                        Some(Ty::Int(kind)) => *kind,
-                        _ => IntKind::Int,
-                    };
-                    if let Ok(magnitude) = i128::try_from(value)
-                        && let Some(literal) = magnitude.checked_neg()
-                        && kind.fits_i128(literal)
-                    {
-                        return HirExpr {
-                            kind: HirExprKind::IntLit {
-                                value: literal,
-                                kind,
-                            },
-                            ty: Ty::Int(kind),
-                            span,
-                        };
-                    }
-                    self.bag.emit(
-                        Diagnostic::error(format!("integer literal `-{value}` overflows `{kind}`"))
-                            .with_code("E0347")
-                            .with_primary_label(span, format!("does not fit in `{kind}`")),
-                    );
-                    return HirExpr::error(span);
+                    return self.integer_expression(value, true, expected, span);
                 }
                 let exp_op = match op {
                     UnaryOp::Not => Some(&Ty::Bool),

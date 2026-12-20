@@ -112,6 +112,19 @@ impl IntKind {
         value >= self.min_i128() && value <= self.max_i128()
     }
 
+    /// The lexer stores an unsigned magnitude. Apply the sign before checking
+    /// the target width so that e.g. `-128` fits in `Int8`. A cast from u128
+    /// would reinterpret very large positive literals as negative values.
+    pub(crate) fn literal_value(self, magnitude: u128, negative: bool) -> Option<i128> {
+        let value = i128::try_from(magnitude).ok()?;
+        let value = if negative {
+            value.checked_neg()?
+        } else {
+            value
+        };
+        self.fits_i128(value).then_some(value)
+    }
+
     /// Truncates/wraps an `i128` result to this integer type's low bits.
     pub const fn wrap_i128(self, value: i128) -> i128 {
         match self {

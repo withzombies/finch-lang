@@ -48,6 +48,7 @@ if [[ "$group" == all || "$group" == compiler ]]; then
         --harness proof_copy_requirements \
         --harness proof_match_call_labels_variadic_tail_accepts_zero_one_many \
         --harness proof_int_kind_width_signedness_bounds_invariants \
+        --harness proof_int_literal_magnitude_and_sign \
         --output-format terse
     cargo kani -p finch-mir \
         --harness proof_cursor_result_slot_identity \

@@ -23,6 +23,81 @@ fn kinds() -> impl Iterator<Item = (String, i128, i128)> {
 }
 
 #[test]
+fn literals_in_patterns_and_expressions_must_fit_before_lowering() {
+    for (kind, min, max) in kinds() {
+        for literal in [
+            (min - 1).to_string(),
+            (max + 1).to_string(),
+            i128::MIN.to_string(),
+            u128::MAX.to_string(),
+        ] {
+            for source in [
+                format!("func value() -> {kind} {{ {literal} }}"),
+                format!("let value: {kind} = {literal}\nfunc main() {{ print(value) }}"),
+                format!(
+                    "func check(_ n: {kind}) -> Bool {{ match n {{ case {literal} => true case _ => false }} }}"
+                ),
+            ] {
+                let result = finch_sema::check_source("literal.finch", &source);
+                let diagnostics = result.diagnostics.diagnostics();
+                assert_eq!(
+                    result.diagnostics.error_count(),
+                    1,
+                    "{source}\n{diagnostics:?}"
+                );
+                assert!(
+                    diagnostics.iter().any(|d| {
+                        d.code.is_some_and(|c| c.as_str() == "E0347")
+                            && d.primary_span().and_then(|s| source.get(s.range()))
+                                == Some(literal.as_str())
+                    }),
+                    "{source}\n{diagnostics:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn valid_extremes_survive_constant_evaluation_and_pattern_matching() {
+    let mut source = String::new();
+    let mut main = String::from("func main() {\n");
+    for (kind, min, max) in kinds() {
+        writeln!(
+            source,
+            r#"let low{kind}: {kind} = {min}
+func classify{kind}(_ n: {kind} = {max}) -> Int {{
+    match n {{
+        case {min} => 1
+        case {max} => 2
+        case _ => 3
+    }}
+}}"#
+        )
+        .expect("generate classifier");
+        writeln!(
+            main,
+            r#"    precondition(low{kind} == {kind}.min)
+    precondition(classify{kind}(low{kind}) == 1)
+    precondition(classify{kind}() == 2)
+    precondition(classify{kind}({kind}.max) == 2)
+    precondition(classify{kind}(1) == 3)"#
+        )
+        .expect("generate boundary checks");
+    }
+    source.push_str(&main);
+    source.push_str("}\n");
+    for release in [false, true] {
+        let (dir, bin) = common::build_finch_profile("literal_limits", &source, release);
+        let output = common::run_bounded(
+            Command::new(bin).current_dir(dir.path()),
+            Duration::from_secs(15),
+        );
+        assert!(output.status.success(), "release={release}, {output:?}");
+    }
+}
+
+#[test]
 fn all_integer_pairs_agree_on_sign_width_and_boundaries() {
     let mut source = String::new();
     let mut main = String::from("func main() {\n");

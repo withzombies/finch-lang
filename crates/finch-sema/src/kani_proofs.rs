@@ -188,7 +188,7 @@ fn make_param(ext_label: Option<&str>, has_default: bool, is_variadic: bool) -> 
 }
 
 // ============================================================================
-// Group 1: Type Algebra (`Ty` & `IntKind`) — 10 harnesses
+// Group 1: Type Algebra (`Ty` & `IntKind`) — 11 harnesses
 // ============================================================================
 
 #[cfg_attr(kani, kani::proof)]
@@ -211,6 +211,33 @@ pub fn proof_int_kind_width_signedness_bounds_invariants() {
     kani_assert(k.fits_i128(k.max_i128()));
     kani_assert(!k.fits_i128(k.min_i128() - 1));
     kani_assert(!k.fits_i128(k.max_i128() + 1));
+}
+
+#[cfg_attr(kani, kani::proof)]
+pub fn proof_int_literal_magnitude_and_sign() {
+    let kind = pick_int_kind(any_u8());
+    let negative = any_bool();
+    let limit = if negative {
+        kind.min_i128().unsigned_abs()
+    } else {
+        kind.max_i128() as u128
+    };
+    #[cfg(kani)]
+    let magnitude: u128 = kani::any();
+    #[cfg(not(kani))]
+    let magnitude = match any_u8() % 4 {
+        0 => limit,
+        1 => limit + 1,
+        2 => 1 << 127,
+        _ => u128::MAX,
+    };
+    let result = kind.literal_value(magnitude, negative);
+    kani_assert(result.is_some() == (magnitude <= limit));
+    if let Some(value) = result {
+        kani_assert(kind.fits_i128(value));
+        kani_assert(value.unsigned_abs() == magnitude);
+        kani_assert((value < 0) == (negative && magnitude != 0));
+    }
 }
 
 #[cfg_attr(kani, kani::proof)]
@@ -1761,9 +1788,10 @@ mod tests {
         for seed in 1u64..=16 {
             SMOKE_SEED.with(|s| s.set(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
 
-            // Group 1: Type Algebra (10)
+            // Group 1: Type Algebra (11)
             proof_int_kind_name_roundtrip_bijection();
             proof_int_kind_width_signedness_bounds_invariants();
+            proof_int_literal_magnitude_and_sign();
             proof_int_kind_wrap_idempotent_and_in_range();
             proof_int_kind_distinct_widths_never_equal_in_ty();
             proof_ty_structural_eq_reflexive_symmetric_transitive();
