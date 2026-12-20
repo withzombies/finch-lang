@@ -1,0 +1,69 @@
+// Check the native handle as well as the user-facing closed state.
+
+@Test import tasks
+
+func onlySessionId() -> Result<Int, TlsError> {
+    let (session, _) = TlsSession.client(serverName: "example.org", config: TlsClientConfig.defaultWebpki())?
+    precondition(rt_tls_session_info(session.sessionId)[0] == 1)
+    return .ok(session.sessionId)
+}
+
+@Test
+func tlsLastReleaseAndUseBothReleaseNativeState() {
+    guard case let .ok(id) = onlySessionId() else {
+        #expect(false)
+        return
+    }
+    #expect(rt_tls_session_info(id)[0] == 0)
+    guard case let .ok((session, _)) = TlsSession.client(
+        serverName: "example.org", config: TlsClientConfig.defaultWebpki()
+    ) else {
+        #expect(false)
+        return
+    }
+    let alias = session
+    let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, Never> in
+        return session.use { live in
+            precondition(live.info().isOk)
+            tasks.sleep(milliseconds: 5000)
+            return .ok(42)
+        }
+    }
+    #expect(timed == .err(.expired))
+    #expect(alias.isClosed())
+    #expect(rt_tls_session_info(alias.sessionId)[0] == 0)
+    alias.close()
+}
+
+@Test
+func tlsUseOnCancellationClosesDirectSocketAndSession() {
+    guard case let .ok(id) = SelfSignedIdentity.generate(["localhost"]) else {
+        #expect(false)
+        return
+    }
+    let acceptor = TlsAcceptor(config: TlsServerConfig.fromIdentity(id))
+    let cfg = TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
+    let result = tasks.withTimeout(milliseconds: 4000) { () -> Result<Bool, IOError> in
+        return io.withListener("127.0.0.1:0") { listener in
+            return withScope { scope in
+                scope.spawn {
+                    guard case let .ok(peer) = listener.accept() else { return }
+                    if case let .ok(server) = acceptor.accept(peer) {
+                        let _ = server.use { connection in connection.read(16) }
+                    }
+                }
+                let client = io.Socket.connect("127.0.0.1:\(listener.localPort())")?
+                let stream = TlsStream.upgradeClient(client, serverName: "localhost", config: cfg)
+                    .mapError { e in IOError.other(e.description()) }?
+                let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<[UInt8], IOError> in
+                    stream.use { active in active.read(16) }
+                }
+                precondition(timed == .err(.expired))
+                precondition(client.peerAddress() == .err(.closed))
+                precondition(stream.read(1) == .err(.closed))
+                return .ok(rt_tls_session_info(stream.session.sessionId)[0] == 0)
+            }
+        }
+    }
+    #expect(result == .ok(true))
+}

@@ -384,6 +384,7 @@ registry! {
     rt_datetime_now_utc ["datetime"] () -> Bytes, Allocate;
     rt_sqlite_open ["sqlite"] (Text, Int) -> Bytes, Blocking;
     rt_sqlite_close ["sqlite"] (Int) -> Bytes, Release;
+    rt_sqlite_dispose ["sqlite"] (Int) -> Int, Cleanup;
     rt_sqlite_query ["sqlite"] (Int, Text, Bytes) -> Bytes, Blocking;
     rt_http_exchange ["http"] (Text, Text, Bytes) -> Bytes, Blocking;
     rt_mem_ct_eq ["mem"] (Bytes, Bytes) -> Int, Allocate;
@@ -391,6 +392,7 @@ registry! {
     rt_tls_client_new ["tls"] (Text, Bytes) -> Bytes, Allocate;
     rt_tls_server_new ["tls"] (Text, Text, Bytes) -> Bytes, Allocate;
     rt_tls_free ["tls"] (Int) -> Bytes, Release;
+    rt_tls_dispose ["tls"] (Int) -> Int, Cleanup;
     rt_tls_self_signed_cert ["tls"] (Text) -> Bytes, Allocate;
     rt_process_run ["process"] (Bytes) -> Bytes, Wait;
     rt_process_stream ["process"] (Bytes) -> Bytes, Blocking;

@@ -928,6 +928,19 @@ pub unsafe extern "C" fn rt_sqlite_close(db_id: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
+    /// Release an owned connection after leaving the cleanup mask. SQLite
+    /// may need to finish an outstanding transaction while closing.
+    fn rt_sqlite_dispose(db_id: i64) -> i64 => dispose_db;
+}
+
+fn dispose_db(db_id: i64) -> i64 {
+    super::dispose::defer(move || {
+        let _ = os_impl::close_db(db_id);
+    });
+    0
+}
+
+buffer_export! {
     /// An empty wire selects `execBatch`. A 32-bit count followed by bindings
     /// selects one statement, including when the count is zero.
     fn rt_sqlite_query(

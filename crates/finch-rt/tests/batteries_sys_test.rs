@@ -34,7 +34,7 @@ use batteries_sys::wire_sys::{
 };
 use batteries_sys::{
     fs_rt::*, rt_datetime_now_utc, rt_datetime_read_tzif, rt_datetime_system_tz, rt_http_exchange,
-    rt_sqlite_close, rt_sqlite_open, rt_sqlite_query, rt_watch_poll,
+    rt_sqlite_close, rt_sqlite_dispose, rt_sqlite_open, rt_sqlite_query, rt_watch_poll,
 };
 
 /// Owned RC=1 Finch handle guard that releases the handle via `rt_rc_dec` on drop.
@@ -249,6 +249,10 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
         let s_close = OwnedHandle::take(unsafe { rt_sqlite_close(1) });
         assert_eq!(s_close.to_bytes()[0..2], [WIRE_ERR, SQL_BRIDGE_FAILURE]);
     }
+
+    // SAFETY: Disposal accepts any scalar ID and retains no Finch storage.
+    // This covers the OS-free stub under Miri and an absent ID natively.
+    assert_eq!(unsafe { rt_sqlite_dispose(-1) }, 0);
 
     // HTTP: reject header injection, invalid scheme, invalid method
     let get = OwnedHandle::from_str("GET");

@@ -156,6 +156,16 @@ dialers use the same [host and port rules](ip-and-dns.md) for direct
 connections and proxies. A SOCKS5 proxy receives an IP literal as
 address bytes and a host name as text for remote resolution.
 
+### Who closes a SQLite connection?
+
+Finch releases the native connection when the last reference to a
+database goes away. If all you need is a local query, open the database and
+return the result. Call `db.use` when the connection must close for
+every alias at the end of a block. An early error or cancellation also
+closes it. Use `sql.withTransaction` to commit or roll back a group of
+statements. Connection lifetime alone says nothing about which statements
+belong together.
+
 ### One SQLite statement or a batch
 
 Use `db.execute`, `db.query` or `db.runQuery` for a single statement.
@@ -177,9 +187,8 @@ func seed(_ db: sqlite.SqliteDb) -> Result<Int, sql.SqlError> {
 
 func main() -> Result<Void, sql.SqlError> {
     let db = sqlite.inMemory()?
-    let count = seed(db)
-    db.close()
-    let total = count?
+    let total = db.use { connection in seed(connection) }?
+    precondition(db.isClosed())
     precondition(total == 2)
     return .ok(())
 }

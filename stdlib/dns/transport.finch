@@ -120,9 +120,7 @@ impl Question {
         return socket.use { connection in
             let secure = tls.TlsStream.upgradeClient(connection, serverName: host, config: config)
                 .mapError { error in ResolveError.tlsTransport(error) }?
-            let result = self.framed(secure)
-            secure.close()
-            return result
+            return secure.use { stream in self.framed(stream) }
         }
     }
 

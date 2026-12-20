@@ -7,7 +7,6 @@
 // func main() -> Result<Void, sql.SqlError> {
 //     let db = sqlite.inMemory()?
 //     let total = sql.queryOne(db, "SELECT 6 * 7 AS total") { row in row.int("total") }
-//     db.close()
 //     precondition(total == .ok(42))
 //     return .ok(())
 // }
@@ -59,6 +58,17 @@ impl SqliteDb {
     /// Returns `true` after `close()` has been called.
     pub func isClosed() -> Bool {
         self.closedFlag.read() > 0
+    }
+
+    /// Use this connection until the block ends. Close it for every alias
+    /// even on an error or cancellation. A transaction still needs
+    /// `sql.withTransaction` when several statements must commit together.
+    pub func use<T>(_ body: (SqliteDb) -> T) -> T {
+        scoped { body(self) } onExit: {
+            if self.closedFlag.fetchAdd(1) == 0 {
+                let _ = rt_sqlite_dispose(self.dbId)
+            }
+        }
     }
 
     /// Closes this SQLite3 connection idempotently.
@@ -138,5 +148,11 @@ impl sql.SqlExecutor for SqliteDb {
 
     func query(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         self.runQuery(sqlText, params: params)
+    }
+}
+
+impl Drop for SqliteDb {
+    func drop() {
+        if self.closedFlag.read() == 0 { let _ = rt_sqlite_dispose(self.dbId) }
     }
 }

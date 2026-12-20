@@ -206,15 +206,11 @@ func tlsTestLoopbackConnect() -> Result<(String, String?, TlsVersion), TlsError>
             }
             match connector.connect(addr, serverName: "localhost") {
                 case let .ok(stream) => {
-                    let alpn = stream.negotiatedAlpn()
-                    let ver = stream.negotiatedVersion()
-                    let replyRes: Result<String, IOError> = match stream.writeString("secret-ping\n") {
-                        case .ok(_) => stream.readLine()
-                        case let .err(e) => .err(e)
+                    return stream.use { secure in
+                        secure.writeString("secret-ping\n")?
+                        let reply = secure.readLine()?
+                        return .ok((reply, secure.negotiatedAlpn(), secure.negotiatedVersion()))
                     }
-                    stream.close()
-                    let reply = replyRes?
-                    return .ok((reply, alpn, ver))
                 }
                 case let .err(e) => {
                     return .err(.other(e.description()))

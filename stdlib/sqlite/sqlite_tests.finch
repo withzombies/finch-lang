@@ -1,5 +1,53 @@
 // SQL queries and parameter binding.
 
+@Test import tasks
+
+func liveDatabase(_ id: Int) -> Bool {
+    let empty: [UInt8] = []
+    return rt_sqlite_query(id, "SELECT 1", empty)[0] == 1
+}
+
+func onlyDatabaseId() -> Result<Int, sql.SqlError> {
+    let db = inMemory()?
+    precondition(liveDatabase(db.dbId))
+    return .ok(db.dbId)
+}
+
+@Test
+func sqliteLastReleaseAndUseBothRemoveTheNativeHandle() {
+    guard case let .ok(id) = onlyDatabaseId(), case let .ok(db) = inMemory() else {
+        #expect(false)
+        return
+    }
+    #expect(!liveDatabase(id))
+    let alias = db
+    let failed: Result<Void, String> = db.use { connection in
+        precondition(liveDatabase(connection.dbId))
+        return .err("done")
+    }
+    #expect(failed.err() == .some("done"))
+    #expect(alias.isClosed())
+    #expect(!liveDatabase(alias.dbId))
+    alias.close()
+}
+
+@Test
+func sqliteUseStillClosesIfTheTaskIsCancelled() {
+    guard case let .ok(db) = inMemory() else {
+        #expect(false)
+        return
+    }
+    let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, Never> in
+        return db.use { connection in
+            tasks.sleep(milliseconds: 5000)
+            return .ok(connection.dbId)
+        }
+    }
+    #expect(timed == .err(.expired))
+    #expect(db.isClosed())
+    #expect(!liveDatabase(db.dbId))
+}
+
 struct SqliteUser: Equatable, Debug {
     let id: Int
     let name: String

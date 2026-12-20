@@ -22,6 +22,9 @@ pub class TlsStream {
     let readFn: (Int) -> Result<[UInt8], IOError>
     let writeFn: ([UInt8]) -> Result<Void, IOError>
     let closeFn: () -> Void
+    // On cancellation we may close a known socket, but never invoke an
+    // arbitrary transport callback that could park the task.
+    var directSocket: Socket? = nil
     var plainBuf: [UInt8]
     var peerClosed: Bool
     var closed: Bool
@@ -78,13 +81,15 @@ impl TlsStream {
         serverName: String,
         config: TlsClientConfig
     ) -> Result<TlsStream, TlsError> {
-        TlsStream.upgradeClientWith(
+        let stream = TlsStream.upgradeClientWith(
             serverName: serverName,
             config: config,
             readFn: { n in socket.read(maxBytes: n) },
             writeFn: { b in socket.writeBytes(b) },
             closeFn: { socket.close() }
-        )
+        )?
+        stream.directSocket = .some(socket)
+        return .ok(stream)
     }
 
     /// Upgrades an existing open `io.Socket` into a server-side `TlsStream`.
@@ -92,12 +97,14 @@ impl TlsStream {
         _ socket: Socket,
         config: TlsServerConfig
     ) -> Result<TlsStream, TlsError> {
-        TlsStream.acceptServerWith(
+        let stream = TlsStream.acceptServerWith(
             config: config,
             readFn: { n in socket.read(maxBytes: n) },
             writeFn: { b in socket.writeBytes(b) },
             closeFn: { socket.close() }
-        )
+        )?
+        stream.directSocket = .some(socket)
+        return .ok(stream)
     }
 
     /// Performs a client-side TLS handshake over arbitrary `(readFn, writeFn, closeFn)`
@@ -161,6 +168,22 @@ impl TlsStream {
                 session.close()
                 return .err(e)
             }
+        }
+    }
+
+    /// Use the stream, then attempt a TLS shutdown and close the transport.
+    /// Cancellation releases the session and closes a directly wrapped socket
+    /// without sending records. Custom transport callbacks run only on a normal
+    /// return (including a returned error).
+    pub func use<T>(_ body: (TlsStream) -> T) -> T {
+        scoped {
+            let result = body(self)
+            self.close()
+            return result
+        } onExit: {
+            self.closed = true
+            self.session.dispose()
+            if let socket = self.directSocket { socket.close() }
         }
     }
 

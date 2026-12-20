@@ -490,10 +490,27 @@ fn session_info(id: i64) -> *mut ObjHeader {
 #[unsafe(no_mangle)]
 // KANI: proof_batteries_wire_ok_and_err_encoding
 pub unsafe extern "C" fn rt_tls_free(session_id: i64) -> *mut ObjHeader {
-    if let Ok(mut map) = session_table().lock() {
-        let _ = map.remove(&session_id);
-    }
+    remove_session(session_id);
     wire_ok(&[])
+}
+
+fn remove_session(session_id: i64) {
+    // Drop the session after releasing the registry lock.
+    let removed = session_table()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&session_id));
+    drop(removed);
+}
+
+buffer_export! {
+    /// Final release never runs a transport callback or sends a record.
+    fn rt_tls_dispose(session_id: i64) -> i64 => dispose_session;
+}
+
+fn dispose_session(session_id: i64) -> i64 {
+    crate::batteries_sys::dispose::defer(move || remove_session(session_id));
+    0
 }
 
 buffer_export! {

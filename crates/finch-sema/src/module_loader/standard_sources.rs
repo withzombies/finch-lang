@@ -319,6 +319,7 @@ standard_modules! {
         "tls/session",
         "tls/wire",
         "tls/tls_tests",
+        "tls/lifetime_tests",
     ],
     "process" => STD_PROCESS [
         "process/process",

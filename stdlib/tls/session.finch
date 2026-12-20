@@ -10,7 +10,6 @@
 //     )?
 //     precondition(!clientHello.isEmpty)
 //     precondition(session.negotiatedVersion() == .unknown)
-//     session.close()
 //     precondition(session.isClosed())
 //     return .ok(())
 // }
@@ -19,11 +18,24 @@
 /// Low-level sans-IO `rustls` state machine. Drives TLS handshakes and record
 /// encryption/decryption purely via byte slices with zero I/O assumptions.
 pub class TlsSession {
-    var sessionId: Int
+    let sessionId: Int
     var freed: Bool
 }
 
 impl TlsSession {
+    /// Use this state machine for one block. Release its native state
+    /// even on an early return or cancellation. No records are sent.
+    pub func use<T>(_ body: (TlsSession) -> T) -> T {
+        scoped { body(self) } onExit: { self.dispose() }
+    }
+
+    func dispose() {
+        if !self.freed {
+            self.freed = true
+            let _ = rt_tls_dispose(self.sessionId)
+        }
+    }
+
     /// Creates a new TLS client state machine for `serverName`, returning the session and
     /// the initial outbound `ClientHello` ciphertext bytes to transmit to the peer.
     pub static func client(
@@ -134,6 +146,12 @@ impl TlsSession {
             self.freed = true
             let _ = rt_tls_free(self.sessionId)
         }
+    }
+}
+
+impl Drop for TlsSession {
+    func drop() {
+        if !self.freed { let _ = rt_tls_dispose(self.sessionId) }
     }
 }
 

@@ -167,7 +167,7 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
     verify!((Borrow) -> i64; rt_fs_dispose_file, rt_fs_dispose_dir_all, rt_bignum_bit_len);
     verify!(() -> i64; rt_sha256_writer, rt_gzip_encoder, rt_gzip_decoder, rt_zip_inflate_new, rt_zip_deflate_new);
     verify!((i64, Borrow) -> i64; rt_sha256_update, rt_gzip_feed, rt_zip_inflate_feed);
-    verify!((i64) -> i64; rt_codec_abandon);
+    verify!((i64) -> i64; rt_codec_abandon, rt_sqlite_dispose, rt_tls_dispose);
     verify!((i64) -> Owned; rt_sha256_finish, rt_gzip_finish, rt_zip_deflate_finish);
     verify!((i64, i64) -> Owned; rt_gzip_read, rt_zip_inflate_read);
     verify!((i64, Borrow) -> Owned;

@@ -16,8 +16,8 @@ thread_local! {
     static PENDING: RefCell<BTreeMap<Option<TaskId>, Actions>> = const { RefCell::new(BTreeMap::new()) };
 }
 
-/// Actions may capture an owned path or process ID, never Finch storage.
-pub(super) fn defer(action: impl FnOnce() + 'static) {
+/// Actions may capture an owned path or a native handle ID, never Finch storage.
+pub(crate) fn defer(action: impl FnOnce() + 'static) {
     let owner = current_task().map(|task| task.id);
     PENDING.with(|queues| {
         queues

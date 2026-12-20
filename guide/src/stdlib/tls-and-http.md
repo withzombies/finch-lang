@@ -30,9 +30,6 @@ func main() -> Result<Void, SetupError> {
     precondition(client.writeAll(clientHello).isOk)
     precondition(server.readExact(clientHello.count) == .ok(clientHello))
     precondition(session.negotiatedVersion() == .unknown)
-    client.close()
-    server.close()
-    session.close()
     return .ok(())
 }
 ```
@@ -65,6 +62,11 @@ func makeProxyConnector() -> io.TcpSocks5Connector {
 }
 ```
 
+`SocketTransport.use` closes its underlying socket when the block ends.
+With a `MemoryDuplexTransport` pair, leaving `use` or releasing the last
+reference to one end lets the peer drain queued bytes before it reads EOF.
+Keep both ends alive while you are still sending data.
+
 ---
 
 ## Sans-IO TLS 1.3 / 1.2 & STARTTLS (`import tls`)
@@ -79,6 +81,32 @@ func makeProxyConnector() -> io.TcpSocks5Connector {
 | `TlsConnector` / `TlsAcceptor` / `TlsStream` | Direct TLS connect/accept, `upgradeClient` / `acceptServer` / `upgradeTransportClient<T>` for STARTTLS, `.negotiatedVersion()`, `.negotiatedAlpn()`. |
 | `tls.connect(_:port:)` / `tls.connectHttps(_:)` | One-liner TCP+TLS client helpers using Mozilla `webpki-roots` (`connectHttps` connects to port 443 with ALPN `["h2", "http/1.1"]`). |
 | `TlsSession` | Low-level sans-IO state machine (`feedCiphertext`, `writePlaintext`, `sendCloseNotify`, `info`). |
+
+A local `TlsSession` releases its native state on final release. Use
+`session.use` to release it at block exit, including an error or
+cancellation. This low-level state machine never writes to a socket.
+
+For an established `TlsStream`, `stream.use` attempts to send the TLS
+close notification and closes the transport when the block returns,
+including a returned error. Call `shutdown()` in the block if you need
+to check the result of sending that notification. Cancellation skips
+network writes, releases the session and closes a directly wrapped
+socket. Custom transport callbacks can suspend, so they run only on
+ordinary exit. Give their backing resource its own lifetime.
+
+```finch
+import tls
+
+func main() -> Result<Void, tls.TlsError> {
+    let (session, hello) = tls.TlsSession.client(
+        serverName: "example.org", config: tls.TlsClientConfig.defaultWebpki()
+    )?
+    let version = session.use { live in live.negotiatedVersion() }
+    precondition(!hello.isEmpty && version == .unknown)
+    precondition(session.isClosed())
+    return .ok(())
+}
+```
 
 [Address selection](ip-and-dns.md) leaves the original host name intact
 for TLS verification and HTTP authority. Pass unbracketed hosts to
