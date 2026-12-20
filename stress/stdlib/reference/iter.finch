@@ -1,0 +1,41 @@
+@Test import iter
+
+// Equal elements in different positions yield separate combinations.
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_itertools.py#L225
+@Test
+func orderAndMultiplicitySurviveCombinations() {
+    let source = ["a", "b", "a", "c"]
+    #expect(iter.combinations(source, k: 2) == [
+        ["a", "b"], ["a", "a"], ["a", "c"], ["b", "a"], ["b", "c"], ["a", "c"]
+    ])
+    #expect(iter.combinations(source, k: 4) == [source])
+    #expect(iter.combinations(source, k: 5).isEmpty)
+}
+
+// https://github.com/rust-lang/rust/blob/520023de9bc5a90231e54237a7d453f9ed5f9a13/library/coretests/tests/iter/adapters/zip.rs#L23
+@Test
+func zipOnlyPullsRightAfterAnItemOnTheLeft() {
+    let left = iter.pullFromArray([5, 6])
+    let right = iter.pullFromArray(["a", "b", "c", "d"])
+    let pairs = iter.pullZip(left, right)
+    #expect(pairs.next() == .some((5, "a")))
+    #expect(right.next() == .some("b"))
+    #expect(pairs.next() == .some((6, "c")))
+    #expect(pairs.next().isNone && pairs.next().isNone)
+    #expect(right.next() == .some("d"))
+}
+
+// https://github.com/apple/swift-algorithms/blob/c7ad20f895b0b5548a79cb80013dfb669de8a40f/Tests/SwiftAlgorithmsTests/ChainTests.swift#L17
+@Test
+func openSecondSequenceOnlyOnceAtTheSeam() {
+    var calls = 0
+    let both = iter.pullChain(iter.pullFromArray([3, 2])) {
+        calls += 1
+        return iter.pullFromArray([1, 0])
+    }
+    #expect(iter.takeSteps(both, count: 2) == [3, 2])
+    #expect(calls == 0)
+    #expect(both.next() == .some(1))
+    #expect(iter.collectSteps(both) == [0])
+    #expect(both.next().isNone && calls == 1)
+}

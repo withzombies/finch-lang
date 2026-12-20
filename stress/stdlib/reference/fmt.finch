@@ -1,0 +1,31 @@
+@Test import fmt
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_format.py#L578
+@Test
+func padWithOneNonAsciiCluster() {
+    #expect(fmt.padLeft("7", width: 4, fill: " ") == "   7")
+    #expect(fmt.padRight("q", width: 3, fill: "e\u{301}") == "qe\u{301}e\u{301}")
+    #expect(fmt.padCenter("a", width: 3, fill: "🐦") == "🐦a🐦")
+}
+
+// https://github.com/rust-lang/rust/blob/520023de9bc5a90231e54237a7d453f9ed5f9a13/library/alloctests/tests/fmt.rs#L112
+@Test
+func oddSpacesAreAddedOnTheRight() {
+    for width in 2...13 {
+        let spare = width - 2
+        let left = fmt.repeatGlyph(".", count: spare / 2)
+        let right = fmt.repeatGlyph(".", count: spare - spare / 2)
+        #expect(fmt.padCenter("xy", width: width, fill: ".") == left + "xy" + right)
+    }
+}
+
+// Finch measures the column in graphemes.
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/fmt/fmt_test.go#L1773
+@Test
+func truncationAndAlignmentShareOneWidth() {
+    let name = "👩🏽‍💻+🐦"
+    #expect(fmt.column(name, width: 2, align: .right, ellipsis: "…") == "👩🏽‍💻…")
+    #expect(fmt.column(name, width: 3, align: .center) == name)
+    #expect(fmt.column(name, width: 5, align: .right) == "  " + name)
+    #expect(fmt.column(name, width: 1, ellipsis: "!?") == "!")
+}

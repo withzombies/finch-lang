@@ -1,0 +1,39 @@
+@Test import datetime
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/datetimetester.py#L1692
+@Test
+func weekYearCanFallEitherSideOfCalendarYear() {
+    let december = datetime.CivilDate.parseIso("2024-12-30")
+    let january = datetime.CivilDate.parseIso("2027-01-03")
+    #expect(december.map { date in date.isoWeek() } == .ok((2025, 1)))
+    #expect(january.map { date in date.isoWeek() } == .ok((2026, 53)))
+    let monday = january.andThen { date in date.addingDays(1) }
+    #expect(monday.map { date in date.isoWeek() } == .ok((2027, 1)))
+}
+
+// https://github.com/chronotope/chrono/blob/e7742ad343abc486d11655b2b8e1a6520e6e82ec/src/naive/date/tests.rs#L42
+@Test
+func subtractingMonthsCrossesFebruaryInDifferentCenturies() {
+    for year in [1900, 2000, 2100, 2400] {
+        let march = datetime.CivilDate.of(year: year, month: 3, day: 31)
+        let february = march.andThen { date in date.addingMonths(-1) }
+        let last = if year % 400 == 0 { 29 } else { 28 }
+        #expect(february == datetime.CivilDate.of(year: year, month: 2, day: last))
+        let strict = march.andThen { date in date.addingMonths(-1, overflow: .reject) }
+        #expect(strict == .err(.invalidCalendarDate(year, 2, 31)))
+    }
+}
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/time/time_test.go#L228
+@Test
+func negativeMillisecondsNormalizeBeforeTheEpoch() {
+    for seconds in [-86_401, -1, 0, 1, 86_401] {
+        for fraction in [0, 1, 499, 500, 998, 999] {
+            let millis = seconds * 1000 + fraction
+            let instant = datetime.Instant.fromEpochMillis(millis)
+            #expect(instant.epochSeconds == seconds)
+            #expect(instant.nanosecond == fraction * 1_000_000)
+            #expect(instant.toEpochMillis() == .ok(millis))
+        }
+    }
+}

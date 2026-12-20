@@ -1,0 +1,37 @@
+@Test import bignum
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/math/big/int_test.go#L287
+@Test
+func signedDivisionsMeetTheirOwnRemainderRules() {
+    for sign in [-1, 1] {
+        let d = bignum.BigInt.fromInt(sign * 7)
+        let n = bignum.BigInt.fromInt(-37)
+        #expect(n.truncatingDivRem(d) == .ok((bignum.BigInt.fromInt(-5 * sign), bignum.BigInt.fromInt(-2))))
+        #expect(n.euclideanDivRem(d) == .ok((bignum.BigInt.fromInt(-6 * sign), bignum.BigInt.fromInt(5))))
+    }
+}
+
+// https://github.com/rust-num/num-bigint/blob/41f0b035d12971c5c7f7501917e31f0f6439c26c/tests/biguint.rs#L912
+@Test
+func exactMultipleAndItsImmediateNeighbors() {
+    let one = bignum.BigUInt.one()
+    let d = one.shl(141).add(one.shl(65)).add(one)
+    let q = one.shl(136).sub(one)
+    let product = d.mul(q)
+    #expect(product.divRem(d) == .ok((q, bignum.BigUInt.zero())))
+    #expect(product.sub(one).divRem(d) == .ok((q.sub(one), d.sub(one))))
+    #expect(product.add(one).divRem(d) == .ok((q, one)))
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_decimal.py#L1912
+@Test
+func equivalentDecimalKeysSurviveReplacement() {
+    var counts: [bignum.BigDecimal: Int] = [:]
+    for text in ["-1200", "-12e2", "-1200.0", "-0.12000e4", "-120000e-2"] {
+        let value = bignum.BigDecimal.parse(text).unwrapOr(bignum.BigDecimal.zero())
+        #expect(value == bignum.BigDecimal.fromInt(-1200))
+        counts[value] = (counts[value] ?? 0) + 1
+    }
+    #expect(counts.count == 1)
+    #expect(counts[bignum.BigDecimal.fromInt(-1200)] == .some(5))
+}

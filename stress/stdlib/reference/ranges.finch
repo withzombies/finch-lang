@@ -1,0 +1,44 @@
+@Test import ranges
+
+// https://github.com/apple/swift-algorithms/blob/c7ad20f895b0b5548a79cb80013dfb669de8a40f/Tests/SwiftAlgorithmsTests/WindowsTests.swift#L35
+@Test
+func windowsOnlyEmitCompleteRows() {
+    let span = -2...2
+    let pairs = ranges.windows(span, size: 2)
+    #expect(ranges.toArray(pairs) == [[-2, -1], [-1, 0], [0, 1], [1, 2]])
+    #expect(ranges.count(pairs) == 4)
+    #expect(ranges.toArray(ranges.windows(span, size: 5)) == [[-2, -1, 0, 1, 2]])
+    #expect(ranges.toArray(ranges.windows(span, size: 6)).isEmpty)
+}
+
+// https://github.com/ericniebler/range-v3/blob/f71a631d271f3d00fef9553567583e2292c63eb7/test/view/chunk.cpp#L33
+@Test
+func chunksRebuildTheInputAcrossRaggedEdges() {
+    for length in 0...19 {
+        for size in 1...6 {
+            let chunks = ranges.chunked(0..<length, size: size)
+            let expected = (length + size - 1) / size
+            #expect(ranges.count(chunks) == expected)
+            var next = 0
+            for part in chunks {
+                #expect(!part.isEmpty && part.count <= size)
+                for item in part {
+                    #expect(item == next)
+                    next += 1
+                }
+                #expect(next == length || part.count == size)
+            }
+            #expect(next == length)
+        }
+    }
+}
+
+// https://github.com/rust-lang/rust/blob/520023de9bc5a90231e54237a7d453f9ed5f9a13/library/coretests/tests/iter/adapters/step_by.rs#L4
+@Test
+func stepStartsAtTheNextUnreadItem() {
+    let cursor = [8, 9, 10, 11, 12, 13].iter()
+    #expect(cursor.next() == .some(8))
+    #expect(ranges.toArray(ranges.stepBy(cursor, 2)) == [9, 11, 13])
+    #expect(cursor.next().isNone)
+    #expect(ranges.toArray(ranges.reverseClosed(-3...5).stepBy(3)) == [5, 2, -1])
+}

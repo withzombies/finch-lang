@@ -1,0 +1,33 @@
+@Test import regex
+
+// https://github.com/rust-lang/regex/blob/fde4946d4a3cb367338a21493ec91ec7106a12b4/testdata/unicode.toml#L9
+@Test
+func multibyteMatchesReportHalfOpenByteOffsets() {
+    let pattern = regex.Regex.compile("🐦+")
+    let parts = pattern.map { re in re.findAll("é🐦🐦x🐦") }.unwrapOr([])
+    #expect(parts.map { m in m.start } == [2, 11])
+    #expect(parts.map { m in m.end } == [10, 15])
+    #expect(parts.map { m in m.text } == ["🐦🐦", "🐦"])
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_re.py#L288
+@Test
+func absentNamedGroupDiffersFromEmptyCapture() {
+    let pattern = regex.Regex.compile("^(?P<key>[a-z]+)(=(?P<value>[0-9]*))?$")
+    #expect(pattern.isOk)
+    let values = ["x", "x=", "x=7"].map { input in
+        pattern.map { re in re.captures(input)?.namedText("value") }.unwrapOr(nil)
+    }
+    let expected: [String?] = [nil, .some(""), .some("7")]
+    #expect(values == expected)
+}
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/regexp/all_test.go#L523
+@Test
+func limitedSplitIncludesTheUnsplitRemainder() {
+    let separator = regex.Regex.compile(":+")
+    let input = "::one:two:::"
+    #expect(separator.map { re in re.split(input) } == .ok(["", "one", "two", ""]))
+    #expect(separator.map { re in re.split(input, limit: 1) } == .ok([input]))
+    #expect(separator.map { re in re.split(input, limit: 2) } == .ok(["", "one:two:::"]))
+}

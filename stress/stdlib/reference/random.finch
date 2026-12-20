@@ -1,0 +1,40 @@
+@Test import random
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/math/rand/rand_test.go#L452
+@Test
+func aTrivialShuffleDoesNotAdvanceTheSource() {
+    let fresh = random.Rng.seeded(41)
+    let rng = random.Rng.seeded(41)
+    let empty: [String] = []
+    #expect(rng.shuffled(empty).isEmpty)
+    #expect(rng.shuffled(["only"]) == ["only"])
+    #expect(fresh.nextU64() == rng.nextU64())
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_random.py#L141
+@Test
+func samplingWithoutReplacementCountsPositions() {
+    let rng = random.SmallRng.seeded(97)
+    let cards = [4, 9, 4, 2]
+    for _ in 0..<32 {
+        let hand = rng.sample(cards, count: 4).unwrapOr([])
+        #expect(hand.sorted() == [2, 4, 4, 9])
+    }
+    #expect(rng.sample(cards, count: 5) == .err(.invalidSampleCount(5, 4)))
+    #expect(cards == [4, 9, 4, 2])
+}
+
+// Use a fixed seed to check reachability without a statistical threshold.
+// https://github.com/rust-random/rand/blob/8833a502d339ae0a6a2be6272d5404a5b6eb8d54/src/seq/slice.rs#L561
+@Test
+func everyChoiceComesFromAnUnevenPopulation() {
+    let rng = random.Rng.seeded(105)
+    let items = ["east", "west", "south", "north", "up"]
+    var seen: [String: Bool] = [:]
+    for _ in 0..<128 {
+        let selected = rng.choice(items).unwrapOr("")
+        #expect(items.contains(selected))
+        seen[selected] = true
+    }
+    #expect(seen.count == items.count)
+}

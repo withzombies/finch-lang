@@ -1,0 +1,34 @@
+@Test import bits
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/math/bits/bits_test.go#L254
+@Test
+func everyContiguousRunWithinTheWord() {
+    for start in 0..<64 {
+        var word = UInt(0)
+        for end in start..<64 {
+            word = word | (UInt(1) << UInt(end))
+            #expect(bits.countOnes(word) == end - start + 1)
+        }
+    }
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_long.py#L1213
+@Test
+func powersOfTwoAndTheirNeighbors() {
+    for position in 1..<64 {
+        let one = UInt(1) << UInt(position)
+        #expect(bits.countOnes(one - 1) == position)
+        #expect(bits.countOnes(one) == 1)
+        #expect(bits.countOnes(one + 1) == 2)
+    }
+}
+
+// https://github.com/dotnet/runtime/blob/4a7150fa426e7839b4441e1890ad4bd9ec826718/src/libraries/System.Runtime/tests/System.Runtime.Extensions.Tests/System/Numerics/BitOperationsTests.cs#L594
+@Test
+func narrowMaximaAndComplementaryBitMasks() {
+    #expect(bits.countOnes(UInt(Int16.max)) == 15)
+    #expect(bits.countOnes(UInt(UInt32.max)) == 32)
+    let mask: UInt = 0xF000_0F00_00F0_000F
+    #expect(bits.countOnes(mask) == 16)
+    #expect(bits.countOnes(UInt.max ^ mask) == 48)
+}

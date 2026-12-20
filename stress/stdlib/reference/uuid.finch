@@ -1,0 +1,34 @@
+@Test import uuid
+
+// https://github.com/swiftlang/swift-foundation/blob/d113ddb6afeda3ca33ee8ad4a113ecd2b9c51371/Tests/FoundationEssentialsTests/UUIDTests.swift#L68
+@Test
+func mixedCaseIdentifiersHaveOneSpelling() {
+    let lower = "ab17cd00-860a-478e-818c-eacd012305aa"
+    let id = uuid.Uuid.parse("aB17cD00-860A-478e-818C-Eacd012305Aa")
+    #expect(id == uuid.Uuid.parse(lower))
+    #expect(id.map { value in value.description() } == .ok(lower))
+    #expect(uuid.Uuid.parse(lower + " ") == .err(.invalidText))
+}
+
+// Finch exposes the four raw bits even for an unknown version.
+// https://github.com/uuid-rs/uuid/blob/a6f3723917bc8b40fb740b5a6177514682e24b80/src/lib.rs#L1377
+@Test
+func everyVersionNibbleIsInTheSeventhByte() {
+    for n in 0..<16 {
+        var wire: [UInt8] = [1, 1, 2, 3, 5, 8, 0, 34, 128, 13, 8, 5, 3, 2, 1, 0]
+        wire[6] = UInt8(16 * n + 11)
+        let id = uuid.Uuid.fromBytes(wire)
+        #expect(id.map { item in item.version() } == .ok(n))
+        #expect(id.map { item in item.bytes() } == .ok(wire))
+    }
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_uuid.py#L124
+@Test
+func textToNetworkBytesKeepsTheFirstThreeFieldsInOrder() {
+    let id = uuid.Uuid.parse("10325476-98ba-4cfe-b010-22446688aacc")
+    let wire: [UInt8] = [16, 50, 84, 118, 152, 186, 76, 254, 176, 16, 34, 68, 102, 136, 170, 204]
+    #expect(id.map { item in item.bytes() } == .ok(wire))
+    #expect(uuid.Uuid.fromBytes(wire.dropFirst(1)) == .err(.invalidByteCount(15)))
+    #expect(uuid.Uuid.fromBytes(wire.appending(1)) == .err(.invalidByteCount(17)))
+}

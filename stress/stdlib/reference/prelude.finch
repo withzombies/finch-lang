@@ -1,0 +1,50 @@
+// https://github.com/rust-lang/rust/blob/520023de9bc5a90231e54237a7d453f9ed5f9a13/library/coretests/tests/option.rs#L107
+@Test
+func optionalChainStopsAtFirstMissingValue() {
+    var visits = 0
+    let first: Int? = .some(8)
+    let missing: Int? = first.andThen { n in
+        visits += n
+        return nil
+    }
+    let skipped: Int? = missing.andThen { n in
+        visits += 1
+        return .some(n)
+    }
+    #expect(skipped.isNone && visits == 8)
+    #expect(first.andThen { n in .some(n * 2) } == .some(16))
+}
+
+// https://github.com/swiftlang/swift/blob/d828c4d43f63ca39dce42da24aff90e949a22a9c/test/stdlib/Result.swift#L125
+@Test
+func resultTransformsOnlyTheActivePayload() {
+    let ok: Result<Int, String> = .ok(12)
+    let err: Result<Int, String> = .err("missing")
+    var visited = ""
+    for value in [err, ok] {
+        let converted = value.map { n in
+            visited += "s"
+            return n * n
+        }.mapError { reason in
+            visited += "f"
+            return reason.count
+        }
+        if value.isOk {
+            #expect(converted == .ok(144))
+        } else {
+            #expect(converted == .err(7))
+        }
+    }
+    #expect(visited == "fs")
+}
+
+// https://github.com/dotnet/runtime/blob/4a7150fa426e7839b4441e1890ad4bd9ec826718/src/libraries/System.Runtime/tests/System.Runtime.Tests/System/ByteTests.cs#L29
+@Test
+func narrowingPreservesEveryByteAndRejectsItsNeighbors() {
+    #expect(UInt8(exactly: -1).isNone)
+    #expect(UInt8(exactly: 256).isNone)
+    for n in 0...255 {
+        #expect(UInt8(exactly: n).map { byte in Int(byte) } == .some(n))
+    }
+    #expect(UInt8.max &+ 1 == UInt8.min)
+}

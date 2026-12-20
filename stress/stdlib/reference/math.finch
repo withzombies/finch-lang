@@ -1,0 +1,39 @@
+@Test import math
+
+// An absolute tolerance includes the boundary, even at zero.
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_math.py#L2528
+@Test
+func nearZeroAndAtTheLastBit() {
+    let tiny = Float64.fromBits(1)
+    #expect(math.approxEqual(0.1 + 0.2, 0.3, epsilon: 1e-12))
+    #expect(0.1 + 0.2 != 0.3)
+    #expect(!math.approxEqual(-tiny, 0.0, epsilon: 0.0))
+    #expect(math.approxEqual(-tiny, 0.0, epsilon: tiny))
+    #expect(!math.approxEqual(-tiny, tiny, epsilon: tiny))
+    #expect(math.approxEqual(1.0, 1.125, epsilon: 0.125))
+    #expect(!math.approxEqual(128.0, 128.25, epsilon: 0.125))
+}
+
+// A NaN is unordered on either side of a comparison.
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/math/all_test.go#L2305
+@Test
+func unorderedWithPayload() {
+    let nan = Float64.fromBits(0xFFF8_0000_0000_002D)
+    #expect(nan.isNaN && nan != nan)
+    #expect(!(nan == nan) && !(nan <= 1.0) && !(1.0 >= nan))
+    #expect(!(nan < 1.0) && !(1.0 > nan))
+    #expect(!math.approxEqual(1.0, nan, epsilon: 1.0))
+    #expect(math.absFloat(nan).toBits() == 0x7FF8_0000_0000_002D)
+}
+
+// The numerical comparison ignores the sign of zero. Its bits do not.
+// https://github.com/dotnet/runtime/blob/4a7150fa426e7839b4441e1890ad4bd9ec826718/src/libraries/System.Runtime/tests/System.Runtime.Tests/System/DoubleTests.cs#L257
+@Test
+func signedZerosCompareEqual() {
+    let negative = Float64.fromBits(0x8000_0000_0000_0000)
+    #expect(negative == 0.0 && negative.isSignNegative)
+    #expect(negative <= 0.0 && negative >= 0.0)
+    #expect(negative.toBits() != 0.0.toBits())
+    #expect(math.approxEqual(negative, 0.0, epsilon: 0.0))
+    #expect(math.absFloat(negative).toBits() == 0)
+}

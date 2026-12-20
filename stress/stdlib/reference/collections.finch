@@ -1,0 +1,37 @@
+@Test import collections
+
+// Finch reports a matching index. Any equal element qualifies.
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_bisect.py#L155
+@Test
+func binarySearchAtRunsAndGaps() {
+    let numbers = [Int.min, -5, -5, -5, 0, 0, 2, Int.max]
+    for target in [Int.min, -6, -5, -4, -1, 0, 1, 2, 3, Int.max] {
+        if let index = collections.binarySearch(numbers, target: target) {
+            #expect(numbers[index] == target)
+        } else {
+            #expect(!numbers.contains(target))
+        }
+    }
+}
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/slices/iter_test.go#L186
+@Test
+func chunksKeepTheirOwnSnapshots() {
+    var input = [1, 2, 3, 4, 5]
+    var parts = collections.chunked(input, size: 2)
+    #expect(parts == [[1, 2], [3, 4], [5]])
+    parts[0][1] = 8
+    input[4] = 9
+    #expect(input == [1, 2, 3, 4, 9])
+    #expect(parts == [[1, 8], [3, 4], [5]])
+}
+
+// https://github.com/apple/swift-algorithms/blob/c7ad20f895b0b5548a79cb80013dfb669de8a40f/Tests/SwiftAlgorithmsTests/UniqueTests.swift#L16
+@Test
+func firstAppearanceDecidesTheOrder() {
+    let input = ["🐦", "w", "🐦", "", "w", "W", "", "w"]
+    let first = collections.deduped(input)
+    #expect(first == ["🐦", "w", "", "W"])
+    #expect(collections.deduped(first) == first)
+    #expect(collections.frequencies(input)["w"] == .some(3))
+}

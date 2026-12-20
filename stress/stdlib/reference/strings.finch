@@ -1,0 +1,33 @@
+@Test import strings
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/strings/strings_test.go#L1830
+@Test
+func cutsIgnoreNeitherEmptySideNorLaterDelimiters() {
+    let s = "🐦:nest🐦:egg🐦:"
+    #expect(strings.splitOnce(s, separator: "🐦:") == .some(("", "nest🐦:egg🐦:")))
+    #expect(strings.splitLast(s, separator: "🐦:") == .some(("🐦:nest🐦:egg", "")))
+    #expect(strings.splitLast(s, separator: ":🐦").isNone)
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_str.py#L240
+@Test
+func matchesDoNotOverlapOrNormalize() {
+    #expect(strings.countOccurrences("ababa", of: "aba") == 1)
+    #expect(strings.countOccurrences("🐦🐦🐦🐦🐦", of: "🐦🐦") == 2)
+    #expect(strings.countOccurrences("é/e\u{301}/é", of: "é") == 2)
+}
+
+// https://github.com/rust-lang/rust/blob/520023de9bc5a90231e54237a7d453f9ed5f9a13/library/alloctests/tests/str.rs#L960
+@Test
+func incompleteScalarAfterAnAsciiRun() {
+    for count in [0, 1, 15, 16, 17, 31, 32, 63, 64, 65] {
+        let head = strings.repeatString("a", count: count)
+        let start = strings.encode(head, as: .utf8).unwrapOr([])
+        let pending = start.appending(0xF0)
+            .appending(0x9F)
+            .appending(0x90)
+        #expect(strings.decode(pending, as: .utf8).isErr)
+        #expect(strings.decode(pending.appending(0xA6), as: .utf8) == .ok(head + "🐦"))
+        #expect(strings.decode(pending.appending(65), as: .utf8).isErr)
+    }
+}
