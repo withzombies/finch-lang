@@ -516,12 +516,12 @@ strict provenance, symbolic alignment and leak checking. This included
 the forced mailbox handoff in both modes. The native tests cover system
 I/O calls that Miri cannot execute.
 
-Kani verified 138 harnesses. Of these, 117 exercise the runtime, 9
+Kani verified 144 harnesses. Of these, 120 exercise `finch-rt`, 9
 cover the ABI, 5 cover semantic analysis and 2 check MIR cursor handling.
-The remaining 5 cover the interpreter, code generation, Rust bindings and
-diagnostics. Each proof covers the inputs, assumptions and loop bounds of
-its harness. Native tests exercise larger examples and operating-system
-interactions.
+The remaining 8 cover the interpreter, code generation, the Rust task
+scheduler, Rust bindings and diagnostics. Each proof covers the inputs,
+assumptions and loop bounds of its harness. Native tests exercise larger
+examples and operating-system interactions.
 
 ### What happens when Rust calls back on another thread
 
