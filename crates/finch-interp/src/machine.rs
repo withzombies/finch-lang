@@ -211,7 +211,12 @@ impl<'m> Machine<'m> {
                             return Err(unsupported(format!("foreign call {name}")));
                         }
                         MirCallee::Builtin(id) => {
-                            let result = self.runtime.builtin(&mut self.heap, *id, &values)?;
+                            let result = self.runtime.builtin(
+                                &mut self.heap,
+                                *id,
+                                &values,
+                                expected.as_ref(),
+                            )?;
                             self.resume(frame, Outcome::Returned(result))?;
                         }
                         _ => {

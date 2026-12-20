@@ -1,5 +1,7 @@
 //! Symbol-by-symbol models of the operations understood by this engine.
 //! Unknown calls are never dispatched to the host, including on failure.
+mod endian;
+
 use finch_abi::{builtins::BuiltinId, formatting::FormatFlags, symbols::*};
 use finch_mir::MirType;
 use std::collections::BTreeMap;
@@ -69,7 +71,13 @@ impl<'a> Runtime<'a> {
             .ok_or_else(|| invalid("invalid or ended traversal scope"))
     }
 
-    pub fn builtin(&mut self, heap: &mut Heap<'_>, id: BuiltinId, args: &[Value]) -> Eval<Value> {
+    pub fn builtin(
+        &mut self,
+        heap: &mut Heap<'_>,
+        id: BuiltinId,
+        args: &[Value],
+        dest: Option<&MirType>,
+    ) -> Eval<Value> {
         match (id, args) {
             (BuiltinId::rt_term_write, [s, Value::Bool(stderr)]) => {
                 self.line(heap.string(s)?, *stderr)?;
@@ -85,15 +93,31 @@ impl<'a> Runtime<'a> {
             }
             (BuiltinId::rt_process_args, []) => {
                 let bytes = argument_wire(self.argv)?;
-                heap.array(
-                    MirType::Int {
-                        bits: 8,
-                        signed: false,
-                    },
-                    bytes.into_iter().map(Value::byte).collect(),
-                )
+                heap.array(MirType::u8(), bytes.into_iter().map(Value::byte).collect())
             }
-
+            (BuiltinId::rt_endian_read_u16, _) => endian::read::<2>(heap, args, dest),
+            (BuiltinId::rt_endian_read_u32, _) => endian::read::<4>(heap, args, dest),
+            (BuiltinId::rt_endian_read_u64, _) => endian::read::<8>(heap, args, dest),
+            (BuiltinId::rt_endian_append_u16, _) => endian::append::<2>(heap, args),
+            (BuiltinId::rt_endian_append_u32, _) => endian::append::<4>(heap, args),
+            (BuiltinId::rt_endian_append_u64, _) => endian::append::<8>(heap, args),
+            (BuiltinId::rt_endian_write_u16, _) => endian::write::<2>(heap, args, dest),
+            (BuiltinId::rt_endian_write_u32, _) => endian::write::<4>(heap, args, dest),
+            (BuiltinId::rt_endian_write_u64, _) => endian::write::<8>(heap, args, dest),
+            (BuiltinId::rt_endian_widen_f32, [word]) => {
+                Ok(Value::Float(endian::widen(word.unsigned_word()? as u32)))
+            }
+            (BuiltinId::rt_endian_narrow_f32, [Value::Float(f)]) => {
+                Ok(Value::word(endian::narrow(*f).into()))
+            }
+            (BuiltinId::rt_text_parse_float64, [text]) => {
+                let value = heap
+                    .string(text)?
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|f| f.is_finite());
+                optional(heap, dest, value.map(Value::Float))
+            }
             _ => Err(unsupported(format!("builtin {}", id.declaration().symbol))),
         }
     }
@@ -394,14 +418,17 @@ impl<'a> Runtime<'a> {
 }
 
 fn optional_text(heap: &mut Heap<'_>, ty: Option<&MirType>, text: Option<String>) -> Eval<Value> {
-    let ty = ty.ok_or_else(|| invalid("missing optional string type"))?;
-    match text {
-        Some(s) => {
-            let value = heap.text(s)?;
-            heap.variant(ty, 1, vec![value])
-        }
-        None => heap.variant(ty, 0, vec![]),
-    }
+    let value = text.map(|s| heap.text(s)).transpose()?;
+    optional(heap, ty, value)
+}
+
+fn optional(heap: &Heap<'_>, dest: Option<&MirType>, value: Option<Value>) -> Eval<Value> {
+    let Some(ty) = dest else {
+        // A discarded result has no enum ID. Return its payload so resume
+        // releases any owned allocation just as it would for the enum.
+        return Ok(value.unwrap_or(Value::Void));
+    };
+    heap.variant(ty, u32::from(value.is_some()), value.into_iter().collect())
 }
 
 /// process.args() decodes a status byte followed by a big-endian count

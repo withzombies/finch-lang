@@ -74,6 +74,17 @@ impl Value {
         }
     }
 
+    pub fn unsigned_word(&self) -> Eval<u64> {
+        match self {
+            Self::Int(Integer {
+                value,
+                bits: 64,
+                signed: false,
+            }) => Ok(*value as u64),
+            _ => Err(invalid("expected UInt")),
+        }
+    }
+
     pub fn index(&self) -> Eval<usize> {
         let n = self.integer()?;
         usize::try_from(n).map_err(|_| trap(format!("index {n} is out of bounds")))

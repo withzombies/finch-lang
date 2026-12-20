@@ -2,10 +2,11 @@
 //! execution must still stop at the first observable violation.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use finch_abi::builtins::BuiltinId;
 use finch_interp::{Execution, FailureKind, Options, run};
 use finch_mir::{
     AggregateKind, BlockId, ClassKind, EnumVariantDef, FuncId, LocalId, MirBuilder, MirCallee,
-    MirModule, MirType, Operand, Place, Rvalue, Span,
+    MirConst, MirModule, MirType, Operand, Place, Rvalue, Span,
 };
 
 const S: Span = Span::DUMMY;
@@ -91,6 +92,79 @@ fn distinguishes_discard_from_void_in_the_iterator_regression() {
         assert_eq!(result.status, Ok(0));
         assert_eq!(result.stats.allocations, 1);
     }
+}
+
+#[test]
+fn endian_builtins_check_buffer_and_word_types_even_for_empty_inputs() {
+    for (elem, word, reason) in [
+        (MirType::i64(), MirConst::u64(1), "expected ["),
+        (MirType::u8(), MirConst::i64(1), "expected UInt"),
+    ] {
+        let mut b = start();
+        let ok = b.new_block();
+        b.call(
+            MirCallee::Builtin(BuiltinId::rt_endian_write_u16),
+            vec![
+                Operand::Const(MirConst::EmptyBuffer(MirType::array(elem))),
+                Operand::const_i64(0),
+                Operand::Const(word),
+                Operand::const_bool(false),
+            ],
+            None,
+            ok,
+            None,
+            None,
+            false,
+            S,
+        );
+        b.switch_to_block(ok);
+        rejects(execute(b), FailureKind::InvalidMir, reason);
+    }
+}
+
+#[test]
+fn discarded_optional_write_releases_its_payload_and_borrows_its_input() {
+    let mut b = start();
+    let bytes = b.new_temp(MirType::array(MirType::u8()), None, S);
+    let write = b.new_block();
+    let done = b.new_block();
+    let word = Operand::Const(MirConst::u64(42));
+    let order = Operand::const_bool(true);
+    b.call(
+        MirCallee::Builtin(BuiltinId::rt_endian_append_u16),
+        vec![
+            Operand::Const(MirConst::EmptyBuffer(MirType::array(MirType::u8()))),
+            word.clone(),
+            order.clone(),
+        ],
+        Some(bytes.into()),
+        write,
+        None,
+        None,
+        false,
+        S,
+    );
+    b.switch_to_block(write);
+    b.call(
+        MirCallee::Builtin(BuiltinId::rt_endian_write_u16),
+        vec![
+            Operand::copy_local(bytes),
+            Operand::const_i64(0),
+            word,
+            order,
+        ],
+        None,
+        done,
+        None,
+        None,
+        false,
+        S,
+    );
+    b.switch_to_block(done);
+    b.rc_dec(bytes, false, S);
+    let execution = execute(b);
+    assert_eq!(execution.status, Ok(0));
+    assert_eq!(execution.stats.allocations, 2);
 }
 
 #[test]

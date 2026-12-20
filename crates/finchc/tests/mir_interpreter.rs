@@ -147,6 +147,69 @@ fn comparison_holds_assertions_constant() {
 }
 
 #[test]
+fn endian_words_use_byte_offsets_and_leave_the_original_unchanged() {
+    both_backends(
+        "endian_words",
+        r#"
+import endian
+func main() {
+    let prefix: [UInt8] = [0xee]
+    let short = endian.appendU16(0x1234, to: prefix, order: .big)
+    let mid = endian.appendU32(0x0102_0304, to: short, order: .little)
+    let frame = endian.appendU64(0xfedc_ba98_7654_3210, to: mid, order: .big)
+    precondition(prefix.count == 1 && short.count == 3 && mid.count == 7)
+    precondition(endian.readU16(frame, at: 1, order: .little) == .some(0x3412))
+    precondition(endian.readU32(frame, at: 3, order: .big) == .some(0x0403_0201))
+    precondition(endian.readU64(frame, at: 7, order: .little) == .some(0x1032_5476_98ba_dcfe))
+    let a = endian.writeI16(-2, into: frame, at: 1, order: .little).unwrapOr([])
+    let b = endian.writeU32(0x0506_0708, into: a, at: 3, order: .big).unwrapOr([])
+    let c = endian.writeU64(UInt64.max, into: b, at: 7, order: .little).unwrapOr([])
+    precondition(endian.readI16(c, at: 1, order: .little) == .some(-2))
+    precondition(endian.readU32(c, at: 3, order: .little) == .some(0x0807_0605))
+    precondition(endian.readU64(c, at: 7, order: .big) == .some(UInt64.max))
+    precondition(endian.readU64(frame, at: 7, order: .big) == .some(0xfedc_ba98_7654_3210))
+    for offset in [-1, 8, Int.max] {
+        precondition(endian.readU64(c, at: offset, order: .big).isNone)
+        precondition(endian.writeU64(0, into: c, at: offset, order: .big).isNone)
+    }
+    print(c.count)
+}
+"#,
+        "15\n",
+    );
+}
+
+#[test]
+fn binary32_conversions_and_decimal_parsing_preserve_float_bits() {
+    both_backends(
+        "float_words",
+        r#"
+import endian
+import strings
+func main() {
+    let words: [UInt32] = [0, 0x8000_0000, 1, 0x7f80_0000, 0xff80_0001, 0x7fc1_2345]
+    for word in words {
+        let wide = Float32.fromBits(word).toFloat64()
+        precondition(Float32.fromFloat64(wide).toBits() == word)
+    }
+    let tie = Float64.fromBits(0x3ff0_0000_1000_0000)
+    precondition(Float32.fromFloat64(tie).toBits() == 0x3f80_0000)
+    let tinyPayload = Float64.fromBits(0xfff0_0000_0000_0001)
+    precondition(Float32.fromFloat64(tinyPayload).toBits() == 0xff80_0001)
+    precondition(strings.parseFloat64("+.25e2") == .some(25.0))
+    let zero = strings.parseFloat64("-1e-500").unwrapOr(1.0)
+    precondition(zero.toBits() == 0x8000_0000_0000_0000)
+    for bad in ["NaN", "inf", "1e999", " 1", "1_2", "1e"] {
+        precondition(strings.parseFloat64(bad).isNone)
+    }
+    print(words.count)
+}
+"#,
+        "6\n",
+    );
+}
+
+#[test]
 fn an_unreached_unsupported_call_is_harmless_but_a_spawn_stops_execution() {
     let src = r#"
 import process
