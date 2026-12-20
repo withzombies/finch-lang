@@ -183,6 +183,35 @@ func forever() -> Never {
 }
 
 #[test]
+fn never_checks_explicit_returns_against_the_innermost_callable() {
+    accepts(
+        r#"
+func forever() -> Never {
+    let finish: () -> Void = { return }
+    finish()
+    while true {}
+}
+"#,
+    );
+    rejects_at(
+        r#"
+func work(_ ready: Bool) {
+    let run: () -> Never = {
+        let nested = { print(1) }
+        nested()
+        for _ in 0..<3 {
+            guard ready else { return }
+        }
+        while true {}
+    }
+}
+"#,
+        "E0320",
+        "return",
+    );
+}
+
+#[test]
 fn a_nested_return_cannot_supply_the_outer_closure_or_vice_versa() {
     rejects_at(
         r#"

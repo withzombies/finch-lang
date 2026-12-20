@@ -97,6 +97,8 @@ struct InitChecker<'a> {
     self_local: Option<LocalId>,
     init_fields: Vec<FieldInfo>,
     is_init: bool,
+    /// Which enclosing callable forbids a normal return, if any.
+    never_kind: Option<&'static str>,
     continue_states: Vec<Vec<FlowState>>,
     bag: &'a mut DiagnosticBag,
 }
@@ -181,6 +183,7 @@ pub fn check_function_definite_init(
         self_local,
         init_fields,
         is_init,
+        never_kind: None,
         continue_states: Vec::new(),
         bag,
     };
@@ -222,7 +225,16 @@ impl<'a> InitChecker<'a> {
         span: Span,
         name: Option<&str>,
     ) {
+        // An explicit return exits the innermost callable. A Void closure
+        // can return normally even when its enclosing function never does.
+        let kind = if name.is_some() {
+            "function"
+        } else {
+            "closure"
+        };
+        let outer = std::mem::replace(&mut self.never_kind, ret_ty.is_never().then_some(kind));
         self.check_block(body, &mut state);
+        self.never_kind = outer;
         if !state.reachable {
             return;
         }
@@ -230,11 +242,6 @@ impl<'a> InitChecker<'a> {
         if self.is_init {
             self.check_all_self_fields_init(&state, span);
         } else if ret_ty.is_never() {
-            let kind = if name.is_some() {
-                "function"
-            } else {
-                "closure"
-            };
             self.bag.emit(
                 Diagnostic::error(format!(
                     "{} returning `Never` cannot finish normally",
@@ -311,20 +318,19 @@ impl<'a> InitChecker<'a> {
                 if self.is_init {
                     self.check_all_self_fields_init(state, stmt.span);
                 }
-                if self.func.ret_ty.is_never() {
-                    let is_diverging_val = opt_expr.as_ref().is_some_and(|e| e.ty.is_never());
-                    if !is_diverging_val {
-                        self.bag.emit(
-                            Diagnostic::error(
-                                "cannot return normally from a function returning `Never`",
-                            )
-                            .with_code("E0320")
-                            .with_primary_label(
-                                stmt.span,
-                                "no value of type `Never` exists to return",
-                            ),
-                        );
-                    }
+                // An invalid expression already has a more specific diagnostic.
+                if let Some(kind) = self.never_kind
+                    && opt_expr
+                        .as_ref()
+                        .is_none_or(|e| !e.ty.is_never() && !e.ty.is_error())
+                {
+                    self.bag.emit(
+                        Diagnostic::error(format!(
+                            "cannot return normally from a {kind} returning `Never`"
+                        ))
+                        .with_code("E0320")
+                        .with_primary_label(stmt.span, "no value of type `Never` exists to return"),
+                    );
                 }
             }
             HirStmtKind::Guard {
@@ -392,6 +398,7 @@ impl<'a> InitChecker<'a> {
                         self_local: self.self_local,
                         init_fields: self.init_fields.clone(),
                         is_init: self.is_init,
+                        never_kind: self.never_kind,
                         continue_states: Vec::new(),
                         bag: &mut pass2_bag,
                     };
@@ -465,6 +472,7 @@ impl<'a> InitChecker<'a> {
                         self_local: self.self_local,
                         init_fields: self.init_fields.clone(),
                         is_init: self.is_init,
+                        never_kind: self.never_kind,
                         continue_states: Vec::new(),
                         bag: &mut pass2_bag,
                     };
