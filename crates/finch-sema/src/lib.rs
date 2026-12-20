@@ -27,6 +27,7 @@ mod saturation;
 pub mod traits;
 pub mod ty;
 mod type_bounds;
+mod value_layout;
 pub mod visit;
 
 #[cfg(any(kani, feature = "kani-check"))]
@@ -209,6 +210,7 @@ pub fn analyze_loaded_package(
 ) -> PackageAnalysis {
     let mut ctx = collect::SemaContext::new(loaded);
     let bodies = collect::collect_package(&mut ctx, loaded, bag);
+    value_layout::check(&ctx, bag);
 
     // Coherence must see synthesized impls before field bounds are checked.
     let pending_synthesis = derive::expand_synthesized_traits(&mut ctx, bag);

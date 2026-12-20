@@ -58,6 +58,52 @@ func main() {
 `from:` and `to:`. Each label must be unique. Labels also name the
 [encoded fields](json-and-rust-interop.md#enum-cases-on-the-wire).
 
+### Recursive values
+
+An enum can describe a tree. Put a branch's children in an array. The
+enum stores a fixed-size array handle and the children live in the
+array's storage. This is also how the [regex builder](stdlib/security-and-text.md#build-a-pattern-from-parts)
+lets a group contain more pattern parts.
+
+```finch
+enum Tree {
+    case leaf(Int)
+    case branch([Tree])
+}
+
+func sum(_ tree: Tree) -> Int {
+    match tree {
+        case let .leaf(n) => n
+        case let .branch(children) => {
+            var total = 0
+            for child in children {
+                total += sum(child)
+            }
+            total
+        }
+    }
+}
+
+func main() {
+    let tree: Tree = .branch([.leaf(3), .branch([.leaf(4)])])
+    precondition(sum(tree) == 7)
+}
+```
+
+**Reject** a case that stores another whole value of the same type
+directly. The compiler reports `E0374` at the case because there is
+no finite amount of space for that layout.
+
+```finch,compile_fail
+enum Chain {
+    case end
+    case next(Chain)
+}
+```
+
+A struct field has the same constraint. `Chain?` still needs space for
+a complete `Chain`. A class reference or an array breaks the cycle.
+
 ## Exhaustive `match` expressions
 
 `match` inspects a value and branches on its structure. It is an expression, so you can assign its result directly to a binding or return it from a function:
