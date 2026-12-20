@@ -103,6 +103,21 @@ func h3FrameErrorCases() {
 }
 
 @Test
+func staticHeaderMatchUsesEachTablesFirstIndex() {
+    // Both tables start with :authority and an empty value. The name
+    // matches at QPACK index 0 even when the value needs a literal.
+    let exact = [HeaderField(name: ":authority", value: "")]
+    let named = [HeaderField(name: ":authority", value: "a")]
+    let absent = [HeaderField(name: "x", value: "a")]
+    #expect(hpackEncode(exact) == h2FromHex("81"))
+    #expect(hpackEncode(named) == h2FromHex("010161"))
+    #expect(hpackEncode(absent) == h2FromHex("0001780161"))
+    #expect(qpackEncode(exact) == h2FromHex("0000c0"))
+    #expect(qpackEncode(named) == h2FromHex("0000500161"))
+    #expect(qpackEncode(absent) == h2FromHex("000021780161"))
+}
+
+@Test
 func qpackExactBytesAndAll99StaticEntries() {
     // Exact QPACK bytes for `:path: /` -> 00 00 c1
     let encodedPath = qpackEncode([HeaderField(name: ":path", value: "/")])

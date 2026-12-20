@@ -19,16 +19,19 @@ pub func hpackEncode(_ fields: [HeaderField]) -> [UInt8] {
     for field in fields {
         let name = field.name.lowercased()
         let value = field.value
-        let (idx, exact) = hpStaticFind(name, value)
-        if exact {
-            out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 7, flags: 128))
-        } else if idx > 0 {
-            out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 4, flags: 0))
-            out = out.appending(contentsOf: hpEncodeString(value))
-        } else {
-            out = out.appending(UInt8(0))
-            out = out.appending(contentsOf: hpEncodeString(name))
-            out = out.appending(contentsOf: hpEncodeString(value))
+        match findStaticHeader(name, value, indices: 1..<62, entryAt: hpStaticEntry) {
+            case let .exact(idx) => {
+                out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 7, flags: 128))
+            }
+            case let .nameOnly(idx) => {
+                out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 4, flags: 0))
+                out = out.appending(contentsOf: hpEncodeString(value))
+            }
+            case .missing => {
+                out = out.appending(UInt8(0))
+                out = out.appending(contentsOf: hpEncodeString(name))
+                out = out.appending(contentsOf: hpEncodeString(value))
+            }
         }
     }
     return out
@@ -410,23 +413,27 @@ func hpStaticEntry(_ index: Int) -> HeaderField? {
     }
 }
 
-func hpStaticFind(_ name: String, _ value: String) -> (Int, Bool) {
-    var nameIdx = 0
-    var i = 1
-    while i <= 61 {
-        if let entry = hpStaticEntry(i) {
-            if entry.name == name {
-                if nameIdx == 0 {
-                    nameIdx = i
-                }
-                if entry.value == value {
-                    return (i, true)
-                }
-            }
-        }
-        i += 1
+// HPACK numbers entries from 1, QPACK from 0. Neither table needs a
+// sentinel index. Only the two cases that reference a row carry an index.
+enum StaticHeaderMatch {
+    case exact(Int)
+    case nameOnly(Int)
+    case missing
+}
+
+func findStaticHeader(
+    _ name: String, _ value: String,
+    indices: Range<Int>, entryAt: (Int) -> HeaderField?
+) -> StaticHeaderMatch {
+    var first: Int? = nil
+    for i in indices {
+        guard let entry = entryAt(i) else { continue }
+        if entry.name != name { continue }
+        if entry.value == value { return .exact(i) }
+        if first.isNone { first = .some(i) }
     }
-    return (nameIdx, false)
+    if let first { return .nameOnly(first) }
+    return .missing
 }
 
 func hpEntrySize(_ field: HeaderField) -> Int {

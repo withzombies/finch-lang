@@ -17,20 +17,23 @@ pub func qpackEncode(_ fields: [HeaderField]) -> [UInt8] {
     for field in fields {
         let name = field.name.lowercased()
         let value = field.value
-        let (idx, exact) = qpStaticFind(name, value)
-        if exact {
-            // Indexed Field Line (static): 1 1 Index(6+)
-            out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 6, flags: 192))
-        } else if idx >= 0 {
-            // Literal Field Line with Name Reference (static, N=0): 0 1 0 1 NameIdx(4+)
-            out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 4, flags: 80))
-            out = out.appending(contentsOf: hpEncodeString(value))
-        } else {
-            // Literal Field Line with Literal Name (N=0, H=0): 0 0 1 0 0 NameLen(3+)
-            let nameBytes = name.utf8.toArray()
-            out = out.appending(contentsOf: hpackEncodeInt(nameBytes.count, prefixBits: 3, flags: 32))
-            out = out.appending(contentsOf: nameBytes)
-            out = out.appending(contentsOf: hpEncodeString(value))
+        match findStaticHeader(name, value, indices: 0..<99, entryAt: qpStaticEntry) {
+            case let .exact(idx) => {
+                // Indexed Field Line (static): 1 1 Index(6+)
+                out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 6, flags: 192))
+            }
+            case let .nameOnly(idx) => {
+                // Literal Field Line with Name Reference (static, N=0): 0 1 0 1 NameIdx(4+)
+                out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 4, flags: 80))
+                out = out.appending(contentsOf: hpEncodeString(value))
+            }
+            case .missing => {
+                // Literal Field Line with Literal Name (N=0, H=0): 0 0 1 0 0 NameLen(3+)
+                let nameBytes = name.utf8.toArray()
+                out = out.appending(contentsOf: hpackEncodeInt(nameBytes.count, prefixBits: 3, flags: 32))
+                out = out.appending(contentsOf: nameBytes)
+                out = out.appending(contentsOf: hpEncodeString(value))
+            }
         }
     }
     return out
@@ -212,23 +215,4 @@ func qpStaticEntry(_ index: Int) -> HeaderField? {
         case 98 => .some(HeaderField(name: "x-frame-options", value: "sameorigin"))
         case _ => nil
     }
-}
-
-func qpStaticFind(_ name: String, _ value: String) -> (Int, Bool) {
-    var nameIdx = -1
-    var i = 0
-    while i < 99 {
-        if let entry = qpStaticEntry(i) {
-            if entry.name == name {
-                if nameIdx < 0 {
-                    nameIdx = i
-                }
-                if entry.value == value {
-                    return (i, true)
-                }
-            }
-        }
-        i += 1
-    }
-    return (nameIdx, false)
 }
