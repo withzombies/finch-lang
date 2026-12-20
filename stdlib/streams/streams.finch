@@ -1,5 +1,16 @@
 // Consume a stream one item at a time or reduce it to a value. Short-circuiting
 // operations can stop before the source is exhausted.
+//
+// ```finch
+// import streams
+// func main() {
+//     let prices = [5, 7, 8].stream()
+//     precondition(streams.takeStream(prices, count: 2) == [5, 7])
+//     // The array-backed stream opens a fresh traversal for the fold.
+//     let total = streams.foldStream(prices, initial: 0) { sum, price in sum + price }
+//     precondition(total == 20)
+// }
+// ```
 
 import streams
 

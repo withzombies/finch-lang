@@ -1,6 +1,17 @@
 // Use `OnceFlag` for one winner, `TokenBucket` to limit work and `BoundedQueue` to
 // exchange items without waiting for space. `ActorCell` gives one scoped owner
 // responsibility for a value.
+//
+// ```finch
+// import sync
+// func main() {
+//     let quota = sync.TokenBucket.create(capacity: 3, initial: 2)
+//     precondition(quota.tryAcquire(2))
+//     precondition(!quota.tryAcquire(1))
+//     precondition(quota.refill(5) == 3)
+//     precondition(quota.tryAcquire(1) && quota.available() == 2)
+// }
+// ```
 
 /// Lock-free one-shot latch guaranteeing at most one caller claims execution.
 pub class OnceFlag {

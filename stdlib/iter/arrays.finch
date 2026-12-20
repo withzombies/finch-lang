@@ -1,5 +1,16 @@
 // Transform or search a collection you already have in memory. The array operations
 // here finish before returning. Use pull.finch to stop a pipeline early.
+//
+// ```finch
+// import iter
+// func main() {
+//     let changes = [5, -2, 4, 1]
+//     let balances = iter.scan(changes, initial: 0) { total, change in total + change }
+//     precondition(balances == [5, 3, 7, 8])
+//     precondition(iter.windows(balances, size: 2) == [[5, 3], [3, 7], [7, 8]])
+//     precondition(iter.chunked(balances, size: 2) == [[5, 3], [7, 8]])
+// }
+// ```
 
 import collections
 

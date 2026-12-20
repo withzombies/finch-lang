@@ -1,5 +1,17 @@
 // Combine cursors without materializing the inputs. Each adapter shares its upstream
 // cursor, so even an early exit can change the next value another reader sees.
+//
+// ```finch
+// import iter
+// func main() {
+//     let source = iter.pullFromArray([1, 2, 3, 4, 5])
+//     let evens = iter.pullFilter(source) { n in n % 2 == 0 }
+//     let squares = iter.pullMap(evens) { n in n * n }
+//     precondition(iter.takeSteps(squares, count: 2) == [4, 16])
+//     // The adapter stopped as soon as it found its second result.
+//     precondition(source.next() == .some(5))
+// }
+// ```
 
 /// Lazily yields at most `count` items from `source`, pulling zero extra items once reached.
 pub func pullTake<T>(_ source: PullSource<T>, count: Int) -> PullSource<T> {

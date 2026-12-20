@@ -1,5 +1,15 @@
 // Adapt an iterable or transform a stream. Each traversal opens its upstream cursor
 // inside the traversal’s scope.
+//
+// ```finch
+// import iter
+// func main() {
+//     let readings = iter.asStream([8, -1, 12, -1, 16])
+//     let valid = iter.streamFilter(readings) { n in n >= 0 }
+//     let batches = iter.streamChunked(valid, size: 2)
+//     precondition(batches.toArray() == [[8, 12], [16]])
+// }
+// ```
 
 /// Adapt a scope-dependent source without opening it yet.
 pub func asStream<S: Iterable>(_ source: S) -> Stream<S.Item> {

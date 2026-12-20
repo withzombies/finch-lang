@@ -1,6 +1,18 @@
 // Bind a task-local value with `Scoped`, retry a fallible operation or collect
 // parallel results. `Combinable` lets tasks accumulate partial results for a later
 // merge.
+//
+// ```finch
+// import tasks
+// func main() {
+//     let request = tasks.Scoped<String>(default: "idle")
+//     request.withValue("checkout") {
+//         par let child = request.value()
+//         precondition(child == "checkout")
+//     }
+//     precondition(request.value() == "idle")
+// }
+// ```
 
 import tasks
 

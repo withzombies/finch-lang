@@ -1,6 +1,20 @@
 // Start with `iter.pull` for one stateful traversal or `iter.lazyIterable` for a
 // source that can open a new cursor. Pull adapters in pull.finch advance their inputs
 // only as you ask for results. For whole arrays, see arrays.finch.
+//
+// ```finch
+// import iter
+// func main() {
+//     let source = iter.lazyIterable { iter.pullFromArray(["a", "b", "c"]) }
+//     let letters = source.iter()
+//     for letter in letters {
+//         precondition(letter == "a")
+//         break
+//     }
+//     precondition(letters.next() == .some("b"))
+//     precondition(source.iter().next() == .some("a"))
+// }
+// ```
 
 /// A source accepted by `takeSteps` and `collectSteps`. Implement `Cursor` for
 /// new types that should also work with `for`, and use `pullCursor` to adapt them.

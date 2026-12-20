@@ -1,5 +1,17 @@
 // Pair uneven inputs or generate combinations and permutations. These functions build
 // the entire result array.
+//
+// ```finch
+// import iter
+// func main() {
+//     let names = ["Ada", "Lin", "Ray"]
+//     let teams = iter.combinations(names, k: 2)
+//     precondition(teams == [["Ada", "Lin"], ["Ada", "Ray"], ["Lin", "Ray"]])
+//     // Assigning a captain and a deputy makes order matter.
+//     let roles = iter.permutations(names, k: 2)
+//     precondition(roles.count == 6)
+// }
+// ```
 
 /// Pairs corresponding elements of `left` and `right` up to the length of the longer array.
 pub func zipLongest<A, B>(_ left: [A], _ right: [B]) -> [PairOrSide<A, B>] {
