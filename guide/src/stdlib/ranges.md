@@ -53,16 +53,25 @@ Array and integer range views support `reversed()` directly and step
 by index or distance. Neither operation collects an intermediate array.
 A forward-only cursor needs explicit collection to start at the end.
 
-**Reject** the following reversal. The cursor has only a current
-position. Write `cards.view().toArray().reversed()` to collect its
-remaining values first.
+**Reject** reversing a view of a forward-only iterator. It has no way
+to start at the last element.
 
-```finch,ignore
+```finch,compile_fail
 import ranges
-func main() {
-    let cards = [1, 2, 3].iter()
-    let backwards = cards.view().reversed()
-}
+let cards = [1, 2, 3].iter()
+let _ = cards.view().reversed()
+```
+
+To reverse just the remaining elements, collect them into an array.
+Here the first card has already been drawn.
+
+```finch
+import ranges
+let cards = [1, 2, 3].iter()
+precondition(cards.next() == .some(1))
+let remaining = cards.view().toArray()
+precondition(remaining.reversed() == [3, 2])
+precondition(cards.next().isNone)
 ```
 
 ## Opening a view

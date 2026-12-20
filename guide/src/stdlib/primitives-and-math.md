@@ -276,6 +276,14 @@ Dividing the minimum integer by `-1` gives `.err(.overflow)` for a
 quotient or pair. The remainder alone is representable, so both
 `modFloor` and `remEuclid` give `.ok(0)`.
 
+**Reject** a missing divisor label. Write `math.divModFloor(7, by: 3)`
+to get `.ok((2, 1))`.
+
+```finch,compile_fail
+import math
+let _ = math.divModFloor(7, 3)
+```
+
 ### Wrapping a clock and clamping a channel
 
 `Modulus.of(m)` returns an immutable modulus for a positive `Int`, or
@@ -300,17 +308,18 @@ func main() {
 }
 ```
 
-**Reject** a missing `by:` label, a negative exponent, or negation of
-an unsigned integer. The exponent is a `UInt`. Signed negation requires a
-type that can represent negative values.
+**Reject** a negative exponent. `saturatingPow` takes a `UInt`, so the
+exponent must be zero or greater. Saturation only applies to the result.
 
-```finch,ignore
-import math
-func main() {
-    let pair = math.divModFloor(7, 3)
-    let result = 2.saturatingPow(exponent: -1)
-    let negative = UInt8(2).saturatingNegate()
-}
+```finch,compile_fail
+let _ = 2.saturatingPow(exponent: -1)
+```
+
+**Reject** negation on an unsigned integer. If the value can be negative,
+choose a signed type such as `Int16` before negating it.
+
+```finch,compile_fail
+let _ = UInt8(2).saturatingNegate()
 ```
 
 ### Floating-Point Functions
