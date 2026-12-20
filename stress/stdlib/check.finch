@@ -2,6 +2,7 @@
 // compact ASCII inputs and compares each output line with a reference result.
 import bignum
 import bytes
+import collections
 import compress
 import datetime
 import encoding
@@ -309,6 +310,50 @@ func decimalCalculation(_ fields: [String]) -> String {
     ].join(" ")
 }
 
+// A missing item and a stored nil must stay distinct through every operation.
+func itemCode(_ item: String??) -> String {
+    guard let item else { return "-" }
+    return item ?? "~"
+}
+
+func containers(_ steps: String) -> String {
+    var queue: Queue<String?> = collections.emptyQueue()
+    var stack: Stack<String?> = collections.emptyStack()
+    var savedQueue = queue
+    var savedStack = stack
+    var fifo = queue.iter()
+    var lifo = stack.iter()
+    var log = ""
+    for step in steps {
+        if step == "-" {
+            let (rest, first) = collections.queueDequeue(queue)
+            let (lower, top) = collections.stackPop(stack)
+            queue = rest
+            stack = lower
+            log += itemCode(first) + itemCode(top)
+        } else if step == "?" {
+            log += itemCode(collections.queuePeek(queue)) + itemCode(collections.stackPeek(stack))
+        } else if step == "[" {
+            savedQueue = queue
+            savedStack = stack
+            fifo = queue.iter()
+            lifo = stack.iter()
+        } else if step == "]" {
+            queue = savedQueue
+            stack = savedStack
+        } else if step == ">" {
+            log += itemCode(fifo.next()) + itemCode(lifo.next())
+        } else {
+            let item: String? = if step == "~" { nil } else { .some(step) }
+            queue = collections.queueEnqueue(queue, item)
+            stack = collections.stackPush(stack, item)
+        }
+    }
+    let front = collections.queueToArray(queue).map { x in x ?? "~" }.join("")
+    let back = collections.stackToArray(stack).map { x in x ?? "~" }.join("")
+    return f"{log}|{front}|{back}"
+}
+
 func main() {
     for line in process.args().dropFirst(1) {
         let fields = line.split(separator: ",")
@@ -324,6 +369,7 @@ func main() {
         else if kind == "format" { print(formats(fields[1])) }
         else if kind == "compare" { print(comparisons(fields[1])) }
         else if kind == "decimal" { print(decimalCalculation(fields)) }
+        else if kind == "containers" { print(containers(fields[1])) }
         else if kind == "step" { print(steps(fields[1], fields[2], fields[3])) }
         else if kind == "path" { print(pathNames(textValue(fields[1]))) }
         else if kind == "args" { print(arguments(textValue(fields[1]))) }

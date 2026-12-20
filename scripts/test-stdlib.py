@@ -427,9 +427,35 @@ def matches(rng, samples):
             yield f"regex,{encoded(pattern)},{encoded(text)}", " ".join(spans)
 
 
+def containers(rng, samples):
+    # Compare persistent Finch values and independent iterators against Python lists.
+    fixed = ("--?>>>", "~?A~-?-?-?", "A~B-C[->D->>]?--", "AB[~C-]>D]-->>>")
+    random_steps = ("".join(rng.choices("ABC~~---?[]>", k=rng.randint(1, 80)))
+                    for _ in range(samples))
+    for steps in itertools.chain(fixed, random_steps):
+        queue, stack, saved, log = [], [], ([], []), []
+        fifo, lifo = iter(()), iter(())
+        for step in steps:
+            if step == "-":
+                log.extend((queue.pop(0), stack.pop()) if queue else ("-", "-"))
+            elif step == "?":
+                log.extend((queue[0], stack[-1]) if queue else ("-", "-"))
+            elif step == "[":
+                saved = queue.copy(), stack.copy()
+                fifo, lifo = iter(saved[0]), reversed(saved[1])
+            elif step == "]":
+                queue, stack = saved[0].copy(), saved[1].copy()
+            elif step == ">":
+                log.extend((next(fifo, "-"), next(lifo, "-")))
+            else:
+                queue.append(step)
+                stack.append(step)
+        yield f"containers,{steps}", "|".join(map("".join, (log, queue, reversed(stack))))
+
+
 SUITES = (
     dates, addresses, arithmetic, encodings, words, packets, varints, floats, formats,
-    comparisons, decimals, steps,
+    comparisons, decimals, steps, containers,
     paths, arguments, records, lines, links, compressed, json_text, matches,
 )
 
