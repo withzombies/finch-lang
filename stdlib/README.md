@@ -60,6 +60,16 @@ cargo build -p finchc -p finch-rt
 target/debug/finchc test stdlib/http/routing.finch --runtime-lib target/debug/libfinch_rt.a
 ```
 
+The [toolchain workflow](../.github/workflows/toolchains.yml) also tests
+each directory with optimizations on all three platforms before publishing
+the packages. To reproduce one of those runs locally, build the compiler
+and runtime together.
+
+```sh
+cargo build --release --locked -p finchc -p finch-rt
+target/release/finchc test stdlib/regex/ --release --no-cache --runtime-lib target/release/libfinch_rt.a
+```
+
 When adding a file, register its path once under the correct import in
 [standard_sources.rs](../crates/finch-sema/src/module_loader/standard_sources.rs).
 Keep helpers private and put test-only imports behind `@Test import`.

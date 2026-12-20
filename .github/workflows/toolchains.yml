@@ -62,6 +62,14 @@ jobs:
         run: |
           ./scripts/package-finch.sh
           ./scripts/test-finch-package.sh "target/dist/finch-${{ matrix.platform }}.tar.gz"
+      - name: Run optimized Finch tests for every standard library directory
+        run: |
+          for module in stdlib/*/; do
+            echo "::group::$module"
+            target/release/finchc test "$module" --release --no-cache \
+              --runtime-lib "$PWD/target/release/libfinch_rt.a"
+            echo "::endgroup::"
+          done
       - name: Upload tested binaries, runtime and SHA-256 checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
