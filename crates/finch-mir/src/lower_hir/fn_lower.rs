@@ -672,6 +672,16 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         Operand::move_local(self.read_projected_place(place, ty, None, span))
     }
 
+    /// Transfer the claim before ARC plans cleanup. A `par let` must first
+    /// join its child, then move the resolved slot just like an ordinary let.
+    /// Reads through a box or capture already produce an owned temporary.
+    pub(super) fn take_local(&mut self, id: SemaLocalId, span: Span) -> Operand {
+        match self.read_local(id, span) {
+            Operand::Copy(place) if place.is_local() => Operand::Move(place),
+            owned => owned,
+        }
+    }
+
     pub fn load_captured_box(
         &mut self,
         env_local: LocalId,

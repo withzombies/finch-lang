@@ -260,6 +260,20 @@ fn long_reference_chains_use_a_worklist_for_class_layouts() {
 }
 
 #[test]
+fn a_joined_child_result_can_move_once_but_never_be_shared_or_read_again() {
+    let valid = include_str!("../../../stress/edits/relay.finch");
+    verify(valid, None);
+    verify(
+        &valid.replace("move parcel", "parcel"),
+        Some(("E0421", "cannot share task-local")),
+    );
+    verify(
+        &valid.replace("result == 2", "parcel.n == result"),
+        Some(("E0410", "after its region was transferred")),
+    );
+}
+
+#[test]
 fn entry_point_selection_uses_the_full_root_signature() {
     let helper = "func main(_ n: Int) -> Int { n * 2 }";
     let entry = "func main() { print(main(21)) }";

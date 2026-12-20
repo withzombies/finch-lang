@@ -12,7 +12,7 @@ use crate::ir::{
     Rvalue, TrapReason, UnaryOp,
 };
 
-use super::fn_lower::{FnLowerer, LocalBinding};
+use super::fn_lower::FnLowerer;
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
@@ -58,12 +58,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             HirExprKind::InterpolatedString(parts) => self.lower_interpolated_string(parts, span),
 
             HirExprKind::Local(lid) => self.read_local(*lid, span),
-            // The checker invalidates all sender aliases. An unboxed local
-            // can give the callee its claim without an extra retain/release.
-            HirExprKind::Move { local, .. } => match self.ensure_local(*local, span) {
-                LocalBinding::Direct(slot) => Operand::move_local(slot),
-                _ => self.read_local(*local, span),
-            },
+            HirExprKind::Move { local, .. } => self.take_local(*local, span),
 
             HirExprKind::ModuleLet(def_id) => self.lower_module_let(*def_id, &expr.ty, span),
 

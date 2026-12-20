@@ -847,6 +847,52 @@ func main() {
 }
 
 #[test]
+fn joined_result_moves_into_another_child_and_drops_exactly_once() {
+    let source = r#"
+import sync
+import tasks
+
+let drops = Atomic(0)
+class Parcel { var n: Int }
+impl Drop for Parcel {
+    func drop() { _ = drops.add(1) }
+}
+func forward(_ parcel: Parcel) -> Parcel {
+    parcel.n += 1
+    return parcel
+}
+func finish(_ parcel: Parcel, fail: Bool) -> Result<Int, String> {
+    if fail { return .err("stop") }
+    return .ok(parcel.n)
+}
+func run(fail: Bool) -> Result<Int, String> {
+    par let a = Parcel(n: 1)
+    par let b = forward(move a)
+    precondition(b.n == 2)
+    par let n = finish(move b, fail: fail)?
+    return .ok(n)
+}
+func check() {
+    for _ in 0..<10 {
+        precondition(run(fail: false) == .ok(2))
+        precondition(run(fail: true) == .err("stop"))
+    }
+}
+func main() {
+    check()
+    print(drops.read())
+    tasks.withPool(limit: 1) { check() }
+    print(drops.read())
+}
+"#;
+    for release in [false, true] {
+        let out = run_finch_profile("joined_result_transfer", source, release);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"20\n40\n");
+    }
+}
+
+#[test]
 fn unread_child_results_and_unstarted_transfers_release_their_payloads() {
     // Cover a move before a later argument fails, rejected or cancelled
     // children, unread values on worker and inline paths, and multiple
@@ -898,7 +944,7 @@ func stopChild(_ flight: Flight, _ stop: tasks.Cancellation) -> Flight {
 func cancelTransfer() {
     let stop = tasks.Cancellation()
     let result: Result<Void, CancellationError<Never>> = tasks.withCancellation(stop) {
-        let flight = Flight(remaining: 1)
+        par let flight = Flight(remaining: 1)
         par let interrupted = stopChild(move flight, stop)
         let _ = interrupted
         return .ok(())

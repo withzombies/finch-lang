@@ -227,11 +227,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         for &(id, mode) in &captures {
             let ty = self.local_tys.get(&id).cloned().unwrap_or(Ty::Error);
             let mty = self.lower_ty(&ty);
-            let arg = match (mode, self.locals.get(&id)) {
-                (HandoffMode::Transfer, Some(LocalBinding::Direct(slot))) => {
-                    Operand::move_local(*slot)
-                }
-                _ => self.read_local(id, span),
+            let arg = match mode {
+                HandoffMode::Transfer => self.take_local(id, span),
+                HandoffMode::ShareCopy => self.read_local(id, span),
             };
             if mty.needs_arc(&self.ctx.module) {
                 handoff_args.push(HandoffArg {

@@ -62,13 +62,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 CaptureMode::LazyParLetJoin { par_local } => {
                     (self.read_local(par_local, cap.span), false)
                 }
-                CaptureMode::ConsumingSend => {
-                    let op = match self.ensure_local(cap.local, cap.span) {
-                        LocalBinding::Direct(lid) => Operand::move_local(lid),
-                        _ => self.read_local(cap.local, cap.span),
-                    };
-                    (op, false)
-                }
+                CaptureMode::ConsumingSend => (self.take_local(cap.local, cap.span), false),
                 CaptureMode::ByValueSnapshot => (self.read_local(cap.local, cap.span), false),
             };
             let ty = self.ctx.lower_ty(&resolved_ty);
