@@ -14,6 +14,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SEEDS = ROOT / "stress" / "edits"
+REFERENCES = ROOT / "stress" / "stdlib" / "reference"
 TOKEN = re.compile(r"\w+|->|=>|\.\.<|[^\s]")
 REPLACEMENTS = ("let", "?", "}", "$", "=>", "0", "(", "π", "[", ":", "nil", "x", "{", "_")
 INTERNAL = re.compile(
@@ -24,12 +25,16 @@ INTERNAL = re.compile(
 )
 
 
-def edits(source, rng, count):
+def edits(source, rng, count, limit=None):
     """Model an unfinished line, a missing token, replacement, and copy/paste."""
     tokens = list(TOKEN.finditer(source))
     if not tokens:
         raise ValueError("An edit seed cannot be empty")
-    for i, token in enumerate(tokens):
+    locations = range(len(tokens))
+    if limit is not None and limit < len(tokens):
+        locations = sorted(rng.sample(locations, limit))
+    for i in locations:
+        token = tokens[i]
         before, after = source[:token.start()], source[token.end():]
         yield f"prefix-{i}", before
         yield f"delete-{i}", before + after
@@ -47,10 +52,14 @@ def cases(seeds, options):
     seen = set()
     for seed in seeds:
         source = seed.read_text(encoding="utf-8")
+        if options.reference:
+            # Keep the original line numbering and spend edits on Finch code
+            # instead of the pinned GitHub links above each test.
+            source = re.sub(r"(?m)^[ \t]*//.*$", "", source)
         yield seed.stem, source, True
         seen.add(source)
         rng = random.Random(f"{options.seed}/{seed.stem}")
-        for label, edit in edits(source, rng, options.pastes):
+        for label, edit in edits(source, rng, options.pastes, options.tokens):
             if edit not in seen:
                 yield f"{seed.stem}-{label}", edit, False
                 seen.add(edit)
@@ -102,7 +111,9 @@ def check(options, directory, case):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, default=ROOT / "target/release/finchc")
-    parser.add_argument("--case", help="stem of a single stress/edits/*.finch seed")
+    parser.add_argument("--reference", action="store_true", help="edit public stdlib test clients")
+    parser.add_argument("--case", help="file name of one seed without the .finch suffix")
+    parser.add_argument("--tokens", type=int, help="sample at most this many token positions per file")
     parser.add_argument("--seed", default="finch-1")
     parser.add_argument("--pastes", type=int, default=250)
     parser.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1))
@@ -112,7 +123,9 @@ def main():
         parser.error(f"build the compiler first: {options.compiler}")
     if min(options.workers, options.timeout) < 1 or options.pastes < 0:
         parser.error("positive workers and timeout, nonnegative paste count required")
-    seeds = sorted(SEEDS.glob("*.finch"))
+    if options.tokens is not None and options.tokens < 0:
+        parser.error("token count must be nonnegative")
+    seeds = sorted((REFERENCES if options.reference else SEEDS).glob("*.finch"))
     if options.case is not None:
         seeds = [p for p in seeds if p.stem == options.case]
     if not seeds:

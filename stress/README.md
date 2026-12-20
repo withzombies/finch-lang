@@ -112,11 +112,20 @@ optimized modes. The runner never executes edited programs.
 ```sh
 cargo build --release --locked -p finchc
 python3 -I scripts/test-compiler.py
+python3 -I scripts/test-compiler.py --reference --tokens 12 --pastes 12 --timeout 60
 python3 -I scripts/test-compiler.py --case iterator --seed second --pastes 1000
+python3 -I scripts/test-compiler.py --reference --case redis
 ```
 
-The first run is the Linux x64 CI check. The second explores a different
-set of edits to one program. Set `--compiler target/debug/finchc` to
+Linux x64 CI runs the first two checks. The second samples token positions
+and pastes in every standalone [standard library client](stdlib/reference/).
+It leaves out the four suites that need private helpers. The last two
+commands explore one program at a time. Omit `--tokens` to edit every
+token. For example, an extra `}` in Redis and TOML tests exposed a
+compiler crash when a recursive value moved to module scope. The
+[small reproducer](edits/recursive.finch) now runs on every change.
+
+Set `--compiler target/debug/finchc` to
 exercise a debug build of the compiler. The runner prints the seed,
 counts distinct inputs once per run and preserves failing source files
 and logs under `target/compiler-edits/`. CI uploads those files as
