@@ -1,6 +1,16 @@
 // Build typed key-value pairs with `Attr`. Keeping the values typed lets a JSON
 // formatter preserve numbers and booleans.
 
+// ```finch
+// import log
+// func main() {
+//     let (logger, sink) = log.memoryLogger(target: "index")
+//     logger.info("Indexed pages", attrs: [log.Attr.int("pages", 3)])
+//     let pages = sink.records()[0].attrs[0]
+//     precondition(pages.key == "pages" && pages.value == .int(3))
+// }
+// ```
+
 import json
 
 /// A named key-value structured attribute attached to a `LogRecord`.

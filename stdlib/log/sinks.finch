@@ -1,6 +1,17 @@
 // A sink chooses where a log record goes. Apply filtering or redaction before
 // forwarding records to one or more destinations.
 
+// ```finch
+// import log
+// func main() {
+//     let memory = log.MemorySink.create()
+//     let sink = log.makeRedactingSink(memory, keys: ["email"])
+//     let logger = log.makeLogger(sink: sink, target: "signup")
+//     logger.info("Joined", attrs: [log.Attr.str("Email", "bird@example.com")])
+//     precondition(memory.records()[0].attrs[0].value == .text("[REDACTED]"))
+// }
+// ```
+
 /// Destination for emitted `LogRecord`s; must be `Send` so loggers share safely across tasks.
 pub trait LogSink: Send {
     /// Deliver one record to this destination. Calls from different tasks may

@@ -1,6 +1,18 @@
 // Define switches with `Flag`, named values with `Opt` and positional arguments with
 // `Arg`. Pass each specification to the corresponding `Command` builder method.
 
+// ```finch
+// import cli
+// func main() -> Result<Void, cli.CliError> {
+//     let render = cli.Command.new("render")
+//         .option(cli.Opt.int("scale", short: "s", default: 2, nonNegative: true))
+//     let defaults = render.parseArgs([])?
+//     precondition(defaults.int("scale") == 2 && defaults.optInt("scale") == nil)
+//     precondition(render.parseArgs(["-s", "-1"]).isErr)
+//     return .ok(())
+// }
+// ```
+
 /// Specification for a boolean flag (`--verbose`, `-v`).
 pub struct FlagSpec: Equatable, Debug {
     /// Name without `--`. Use this key with `Matches.bool` for either spelling.

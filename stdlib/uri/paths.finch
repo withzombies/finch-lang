@@ -1,6 +1,15 @@
 // Work on URI paths one segment at a time. These functions use forward slashes
 // independently of the host filesystem.
 
+// ```finch
+// import uri
+// func main() {
+//     let link = uri.relativePath(from: "/docs/pages/index.html", to: "/docs/img/bird.svg")
+//     precondition(link == "../img/bird.svg")
+//     precondition(uri.normalizePath("/docs/pages/" + link) == "/docs/img/bird.svg")
+// }
+// ```
+
 /// Remove literal dot segments. Repeated slashes delimit empty segments,
 /// which count when a following `..` removes its predecessor.
 pub func normalizePath(_ path: String) -> String {

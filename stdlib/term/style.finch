@@ -1,6 +1,16 @@
 // Choose a foreground, background and text attributes with `Style`. Pass the style to
 // a span to keep the text separate from its terminal representation.
 
+// ```finch
+// import term
+// func main() {
+//     let success = term.Style.new().fg(.green).bold()
+//     let colored = success.paint("ready")
+//     precondition(term.stripAnsi(colored) == "ready")
+//     precondition(success.paint("ready", enabled: false) == "ready")
+// }
+// ```
+
 /// Immutable, fluent ANSI SGR text style.
 pub struct Style: Equatable, Debug {
     let fgColor: Color

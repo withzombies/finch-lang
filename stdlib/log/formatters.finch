@@ -1,6 +1,16 @@
 // A formatter turns a record into one line. Text and JSON formatters use the same
 // record and choose their own quoting rules.
 
+// ```finch
+// import log
+// func main() {
+//     let (logger, sink) = log.memoryLogger(target: "queue")
+//     logger.info("Drained", attrs: [log.Attr.int("pending", 0)])
+//     let lines = sink.formatAll(using: log.JsonLogFormatter.compact())
+//     precondition(lines[0].contains("\"pending\":0"))
+// }
+// ```
+
 import json
 
 /// Formats a `LogRecord` into a single output line; must be `Send` for concurrent sinks.

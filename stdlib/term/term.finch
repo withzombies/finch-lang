@@ -2,6 +2,18 @@
 // Measure and truncate before rendering. Pass `.auto` to choose colors for the
 // destination.
 
+// ```finch
+// import term
+// func main() {
+//     let line = term.LineBuilder.new()
+//     line.append("Build ")
+//     line.append("passed", style: term.Style.new().fg(.green))
+//     let report = line.build()
+//     precondition(report.plain() == "Build passed")
+//     precondition(report.paddedRight(to: 16).columns() == 16)
+// }
+// ```
+
 import math
 
 /// Literal text with one style. Control characters are printable escapes.

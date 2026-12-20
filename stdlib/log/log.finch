@@ -2,6 +2,16 @@
 // `log.memoryLogger` to inspect entries in tests. Derive a logger with extra
 // attributes to tag every entry for one request.
 
+// ```finch
+// import log
+// func main() {
+//     let (logger, sink) = log.memoryLogger(target: "crawl", minLevel: .warn)
+//     logger.info("Starting")
+//     logger.warn("Rate limited")
+//     precondition(sink.count() == 1 && sink.containsMessage("Rate limited"))
+// }
+// ```
+
 import tasks
 
 /// Creates a `TextLogger` writing to stdout with default `minLevel: .info`.

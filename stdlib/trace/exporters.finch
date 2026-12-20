@@ -1,6 +1,17 @@
 // Choose where completed spans go. The in-memory and JSON lines exporters keep
 // records for the caller to inspect.
 
+// ```finch
+// import trace
+// func main() {
+//     let (tracer, output) = trace.jsonLinesTracer(serviceName: "search")
+//     tracer.withSpan(name: "lookup") { span in span.setStatus(.ok) }
+//     precondition(output.count() == 1 && output.lines()[0].contains("lookup"))
+//     output.clear()
+//     precondition(output.lines().isEmpty)
+// }
+// ```
+
 import json
 
 /// Destination for completed spans; must be `Send` so tracers share across green threads.

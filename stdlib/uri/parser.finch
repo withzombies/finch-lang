@@ -1,6 +1,16 @@
 // Internal parsing of the scheme, optional authority, path, query and fragment shared
 // by both entry points.
 
+// ```finch
+// import uri
+// func main() -> Result<Void, uri.UriError> {
+//     let link = uri.parseReference("//CDN.example.com:8443/cover.png")?
+//     precondition(link.scheme.isEmpty && link.port == .some(8443))
+//     precondition(uri.parse("https://example.com:80000/").isErr)
+//     return .ok(())
+// }
+// ```
+
 struct ParsedReference {
     let scheme: String
     let hasAuthority: Bool

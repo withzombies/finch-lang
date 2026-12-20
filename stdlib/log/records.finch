@@ -1,6 +1,15 @@
 // Each log record captures a level, target, message, attributes and timing. Levels
 // are ordered from least to most severe.
 
+// ```finch
+// import log
+// func main() {
+//     let level = log.Level.parse(" Warning ") ?? .info
+//     precondition(level.shortName() == "WARN")
+//     precondition(level.isAtLeast(.info) && !level.isAtLeast(.error))
+// }
+// ```
+
 /// An immutable structured log event emitted by a `Logger`.
 pub struct LogRecord: Equatable, Debug {
     /// Severity used by sink filters and rendered in each output line.

@@ -2,6 +2,18 @@
 // arguments.finch. Parse an explicit list with `parseArgs` or use `parseProcess` to
 // read the current invocation.
 
+// ```finch
+// import cli
+// func main() -> Result<Void, cli.CliError> {
+//     let search = cli.Command.new("search")
+//         .flag(cli.Flag.bool("exact", short: "x"))
+//         .arg(cli.Arg.required("term"))
+//     let query = search.parseArgs(["-x", "--", "-draft"])?
+//     precondition(query.bool("exact") && query.arg("term") == "-draft")
+//     return .ok(())
+// }
+// ```
+
 import process
 import strings
 

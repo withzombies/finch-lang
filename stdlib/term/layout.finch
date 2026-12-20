@@ -1,6 +1,15 @@
 // String helpers for individual styles, padding and progress bars. Use the spans in
 // term.finch to compose a line that can also render as plain text.
 
+// ```finch
+// import term
+// func main() {
+//     let bar = term.progressBar(completed: 3, total: 4, width: 8, useUnicode: false)
+//     precondition(bar == "######--")
+//     precondition(term.visibleWidth(term.green(bar)) == 8)
+// }
+// ```
+
 import strings
 
 /// Renders `text` in bold when `enabled`.

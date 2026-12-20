@@ -2,6 +2,19 @@
 // application and an exporter for inspecting finished spans. Use `withSpan` to
 // bracket work and pass the resulting context to child operations.
 
+// ```finch
+// import trace
+// func main() {
+//     let (tracer, output) = trace.inMemoryTracer(serviceName: "shop")
+//     tracer.withSpan(name: "checkout") { parent in
+//         tracer.withSpan(name: "reserve") { child in
+//             precondition(child.context.traceId == parent.context.traceId)
+//         }
+//     }
+//     precondition(output.count() == 2)
+// }
+// ```
+
 import tasks
 
 /// Creates a `MemoryTracer` and its backing `InMemoryExporter`.

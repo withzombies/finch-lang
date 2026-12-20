@@ -1,6 +1,16 @@
 // A sampler decides which spans to record. Choose an always-on, always-off or
 // ratio-based policy when constructing the tracer.
 
+// ```finch
+// import trace
+// func main() {
+//     let output = trace.InMemoryExporter.create()
+//     let tracer = trace.makeTracer(serviceName: "worker", exporter: output, sampler: trace.RatioSampler.create(0.0))
+//     let value = tracer.withSpan(name: "compute") { _ in 6 * 7 }
+//     precondition(value == 42 && output.count() == 0)
+// }
+// ```
+
 /// Head-based trace sampling policy; must be `Send`.
 pub trait Sampler: Send {
     /// Decide whether to record a trace using its ID and the root span’s name.

@@ -1,6 +1,16 @@
 // Encode a component before placing it in a URI. Keep structural separators outside
 // the encoded component.
 
+// ```finch
+// import uri
+// func main() {
+//     let name = "plan #2/notes"
+//     let segment = uri.percentEncode(name)
+//     precondition(segment == "plan%20%232%2Fnotes")
+//     precondition(uri.percentDecode(segment) == .ok(name))
+// }
+// ```
+
 /// Percent-encodes `text` preserving RFC 3986 unreserved characters (`A-Za-z0-9-._~`)
 /// and encoding all other UTF-8 bytes as uppercase `%XX`.
 pub func percentEncode(_ text: String) -> String {

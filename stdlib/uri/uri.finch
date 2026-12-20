@@ -1,6 +1,17 @@
 // Use `uri.parse` for an absolute URI and `uri.parseReference` when relative links
 // are allowed. Use the base URI to resolve a relative link before sending a request.
 
+// ```finch
+// import uri
+// func main() -> Result<Void, uri.UriError> {
+//     let base = uri.parse("https://example.com/docs/intro")?
+//     let page = base.resolve("guide?q=green+finch#song")?
+//     precondition(page.path == "/docs/guide")
+//     precondition(page.queryParam("q") == .some("green finch"))
+//     return .ok(())
+// }
+// ```
+
 import strings
 
 /// Parses an absolute RFC 3986 URI (requiring a valid scheme).

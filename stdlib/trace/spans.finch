@@ -1,6 +1,19 @@
 // Record events on an `ActiveSpan` while work runs. Exporters receive a
 // `CompletedSpan` with the final status, attributes and timing.
 
+// ```finch
+// import trace
+// func main() {
+//     let (tracer, output) = trace.inMemoryTracer(serviceName: "catalog")
+//     tracer.withSpan(name: "lookup") { span in
+//         span.addEvent("cache hit", attrs: [trace.TraceAttr.int("rows", 4)])
+//         span.setStatus(.ok)
+//     }
+//     let finished = output.spans()[0]
+//     precondition(finished.status == .ok && finished.events[0].name == "cache hit")
+// }
+// ```
+
 /// Handle passed to span closures for adding attributes, events, status updates, and
 /// reading `.context` to propagate into child spans (including across `par let` tasks).
 pub class ActiveSpan {
