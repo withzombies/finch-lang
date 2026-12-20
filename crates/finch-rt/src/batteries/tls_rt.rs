@@ -16,6 +16,7 @@ use rustls::{
     ClientConfig, ClientConnection, Connection, DigitallySignedStruct, Error as TlsError,
     ProtocolVersion, RootCertStore, ServerConfig, ServerConnection, SignatureScheme,
 };
+use rustls_pki_types::pem::{self, PemObject};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 
 use crate::batteries::wire::{
@@ -94,22 +95,16 @@ impl ServerCertVerifier for NoCertificateVerification {
 }
 
 fn parse_pem_certs(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, String> {
-    let mut cursor = Cursor::new(pem);
-    let mut certs = Vec::new();
-    for item in rustls_pemfile::certs(&mut cursor) {
-        let cert = item.map_err(|e| format!("failed to parse PEM certificate: {e}"))?;
-        certs.push(cert);
-    }
-    Ok(certs)
+    CertificateDer::pem_slice_iter(pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("failed to parse PEM certificate: {e}"))
 }
 
 fn parse_pem_private_key(pem: &[u8]) -> Result<PrivateKeyDer<'static>, String> {
-    let mut cursor = Cursor::new(pem);
-    match rustls_pemfile::private_key(&mut cursor) {
-        Ok(Some(key)) => Ok(key),
-        Ok(None) => Err("no private key found in PEM".to_owned()),
-        Err(e) => Err(format!("failed to parse PEM private key: {e}")),
-    }
+    PrivateKeyDer::from_pem_slice(pem).map_err(|e| match e {
+        pem::Error::NoItemsFound => "no private key found in PEM".to_owned(),
+        _ => format!("failed to parse PEM private key: {e}"),
+    })
 }
 
 fn drain_outbound_tls(conn: &mut Connection) -> Result<Vec<u8>, String> {
@@ -536,9 +531,47 @@ fn tls_self_signed_cert(hostnames_csv: Input<'_>) -> *mut ObjHeader {
         }
     };
     let cert_pem = ck.cert.pem();
-    let key_pem = ck.key_pair.serialize_pem();
+    let key_pem = ck.signing_key.serialize_pem();
     match encode_len_prefixed_pair(cert_pem.as_bytes(), key_pem.as_bytes()) {
         Ok(payload) => wire_ok(&payload),
         Err((code, msg)) => wire_err(code, msg),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_pem_certs, parse_pem_private_key};
+
+    #[test]
+    fn pem_bundle_selects_only_matching_sections() -> Result<(), String> {
+        let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()])
+            .map_err(|e| e.to_string())?;
+        let cert = identity.cert.pem();
+        let key = identity.signing_key.serialize_pem();
+        let bundle = format!("{cert}{key}{cert}");
+        let chain = parse_pem_certs(bundle.as_bytes())?;
+        assert_eq!(
+            chain,
+            [identity.cert.der().clone(), identity.cert.der().clone()]
+        );
+        let parsed = parse_pem_private_key(bundle.as_bytes())?;
+        assert!(parsed.secret_der() == identity.signing_key.serialize_der());
+        Ok(())
+    }
+
+    #[test]
+    fn missing_and_malformed_pem_have_distinct_errors() {
+        assert!(matches!(parse_pem_certs(b""), Ok(certs) if certs.is_empty()));
+        assert!(matches!(
+            parse_pem_private_key(b""),
+            Err(message) if message == "no private key found in PEM"
+        ));
+        let invalid = b"-----BEGIN PRIVATE KEY-----\n!!!\n-----END PRIVATE KEY-----\n";
+        assert!(matches!(
+            parse_pem_private_key(invalid),
+            Err(message) if message.starts_with("failed to parse PEM private key")
+        ));
+        let malformed = b"-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n";
+        assert!(parse_pem_certs(malformed).is_err());
     }
 }

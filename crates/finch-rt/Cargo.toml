@@ -37,7 +37,6 @@ num-traits = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 rustls-pki-types = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
-rustls-pemfile = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -65,14 +64,13 @@ batteries = [
     "dep:rustls",
     "dep:rustls-pki-types",
     "dep:webpki-roots",
-    "dep:rustls-pemfile",
     "dep:rcgen",
 ]
 kani-check = []
 
 [dev-dependencies]
 finch-runtime = { path = "../finch-runtime" }
-syn = { version = "2", default-features = false, features = ["full", "parsing"] }
+syn = { version = "3", default-features = false, features = ["full", "parsing"] }
 tempfile.workspace = true
 
 [lints]

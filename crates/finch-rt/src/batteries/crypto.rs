@@ -10,7 +10,7 @@
 
 use crate::batteries::input::buffer_export;
 use aes_gcm::Aes256Gcm;
-use argon2::password_hash::{Error as PasswordHashError, SaltString};
+use argon2::password_hash::Error as PasswordHashError;
 use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version};
 use chacha20poly1305::ChaCha20Poly1305;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -100,7 +100,7 @@ buffer_export! {
 fn hash_hmac(alg: i64, key_bytes: &[u8], data_bytes: &[u8]) -> *mut ObjHeader {
     match alg {
         0 => {
-            let Ok(mut mac) = <HmacSha256 as Mac>::new_from_slice(key_bytes) else {
+            let Ok(mut mac) = HmacSha256::new_from_slice(key_bytes) else {
                 return wire_err(ERR_INVALID_INPUT, "invalid hmac-sha256 key");
             };
             mac.update(data_bytes);
@@ -108,7 +108,7 @@ fn hash_hmac(alg: i64, key_bytes: &[u8], data_bytes: &[u8]) -> *mut ObjHeader {
             wire_ok(&out)
         }
         1 => {
-            let Ok(mut mac) = <HmacSha512 as Mac>::new_from_slice(key_bytes) else {
+            let Ok(mut mac) = HmacSha512::new_from_slice(key_bytes) else {
                 return wire_err(ERR_INVALID_INPUT, "invalid hmac-sha512 key");
             };
             mac.update(data_bytes);
@@ -401,15 +401,15 @@ fn crypto_argon2id_hash(
             Ok(params) => params,
             Err((code, msg)) => return wire_err(code, msg),
         };
-    let Ok(salt_str) = SaltString::encode_b64(salt_bytes) else {
-        return wire_err(ERR_INVALID_INPUT, "invalid argon2id salt length");
-    };
     let Ok(params) = Params::new(m_cost, t_cost, p_cost, None) else {
         return wire_err(ERR_INVALID_INPUT, "invalid argon2id parameters");
     };
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    match argon2.hash_password(pw_bytes, &salt_str) {
+    match argon2.hash_password_with_salt(pw_bytes, salt_bytes) {
         Ok(phc) => wire_ok(phc.to_string().as_bytes()),
+        Err(PasswordHashError::SaltInvalid) => {
+            wire_err(ERR_INVALID_INPUT, "invalid argon2id salt length")
+        }
         Err(_) => wire_err(ERR_INTERNAL, "argon2id hashing failed"),
     }
 }
@@ -437,7 +437,7 @@ fn crypto_argon2id_verify(pw_bytes: &[u8], phc_res: Result<&str, core::str::Utf8
     }
     match Argon2::default().verify_password(pw_bytes, &parsed) {
         Ok(()) => 1,
-        Err(PasswordHashError::Password) => 0,
+        Err(PasswordHashError::PasswordInvalid) => 0,
         Err(_) => -1,
     }
 }

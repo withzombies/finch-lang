@@ -12,6 +12,7 @@
 
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 use finch_rt::arc::header::rt_rc_dec;
+use finch_rt::batteries::wire::ERR_INVALID_INPUT;
 use finch_rt::batteries::{
     rt_compress, rt_crypto_aead_open, rt_crypto_aead_seal, rt_crypto_argon2id_hash,
     rt_crypto_argon2id_verify, rt_crypto_ed25519_pubkey, rt_crypto_ed25519_sign,
@@ -460,22 +461,26 @@ fn test_crypto_argon2id_hash_and_verify() {
     let wrong_pw = OwnedHandle::from_str("wrong-password");
     let salt = OwnedHandle::from_u8_slice(b"0123456789abcdef");
 
-    // Fast test parameters: m=1024 KiB, t=1, p=1
+    // The old argon2 0.5.3 adapter produced this PHC string for the public
+    // test inputs above. Check the stored format across dependency upgrades.
+    let original = concat!(
+        "$argon2id$v=19$m=1024,t=1,p=1$MDEyMzQ1Njc4OWFiY2RlZg$",
+        "hGgMPtcwuaUNGMV1Y4H+hX/AnptoJ1VW6HU6bw9EXGw"
+    );
+    // SAFETY: Both inputs remain live and the result handle is adopted once.
     let phc_bytes = decode_wire_ok(OwnedHandle::from_raw(unsafe {
         rt_crypto_argon2id_hash(pw.as_ptr(), salt.as_ptr(), 1024, 1, 1)
     }));
-    let phc = std::str::from_utf8(&phc_bytes).expect("PHC string must be UTF-8");
-    assert!(
-        phc.starts_with("$argon2id$v=19$m=1024,t=1,p=1$"),
-        "unexpected PHC string: {phc}"
-    );
+    assert_eq!(phc_bytes, original.as_bytes());
 
-    let phc_h = OwnedHandle::from_str(phc);
+    let phc_h = OwnedHandle::from_str(original);
     assert_eq!(
+        // SAFETY: Both strings are live for the entire call.
         unsafe { rt_crypto_argon2id_verify(pw.as_ptr(), phc_h.as_ptr()) },
         1
     );
     assert_eq!(
+        // SAFETY: Both strings are live for the entire call.
         unsafe { rt_crypto_argon2id_verify(wrong_pw.as_ptr(), phc_h.as_ptr()) },
         0
     );
@@ -483,16 +488,20 @@ fn test_crypto_argon2id_hash_and_verify() {
     // Invalid PHC -> -1
     let bad_phc = OwnedHandle::from_str("not-a-phc-string");
     assert_eq!(
+        // SAFETY: The invalid hash is still a live string.
         unsafe { rt_crypto_argon2id_verify(pw.as_ptr(), bad_phc.as_ptr()) },
         -1
     );
 
-    // Short salt (< 8 bytes) rejected
-    let short_salt = OwnedHandle::from_u8_slice(b"1234567");
-    let (code, _) = decode_wire_err(OwnedHandle::from_raw(unsafe {
-        rt_crypto_argon2id_hash(pw.as_ptr(), short_salt.as_ptr(), 1024, 1, 1)
-    }));
-    assert_ne!(code, 0);
+    // Finch checks the minimum. The PHC encoder enforces the maximum.
+    for length in [7, 49] {
+        let invalid_salt = OwnedHandle::from_u8_slice(&[0; 49][..length]);
+        // SAFETY: Both inputs remain live and the result handle is adopted once.
+        let (code, _) = decode_wire_err(OwnedHandle::from_raw(unsafe {
+            rt_crypto_argon2id_hash(pw.as_ptr(), invalid_salt.as_ptr(), 1024, 1, 1)
+        }));
+        assert_eq!(code, ERR_INVALID_INPUT);
+    }
 }
 
 #[test]
