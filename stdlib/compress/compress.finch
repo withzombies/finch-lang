@@ -29,12 +29,13 @@ pub func gzipWithLevel(_ input: [UInt8], level: Int) -> Result<[UInt8], Compress
     GzipCodec(level: level).compress(input)
 }
 
-/// Decompresses an RFC 1952 gzip stream with default zip-bomb cap `DEFAULT_MAX_OUTPUT` (`64 MiB`).
+/// Decompresses all members of a gzip file in order, up to 64 MiB in total.
+/// A truncated or corrupt member fails the whole operation.
 pub func gunzip(_ input: [UInt8]) -> Result<[UInt8], CompressError> {
     GzipCodec.defaultCodec().decompress(input, maxOutputBytes: DEFAULT_MAX_OUTPUT)
 }
 
-/// Decompresses an RFC 1952 gzip stream with explicit zip-bomb cap `maxOutputBytes`.
+/// Decompresses a gzip file with one `maxOutputBytes` limit across all members.
 pub func gunzip(_ input: [UInt8], maxOutputBytes: Int) -> Result<[UInt8], CompressError> {
     GzipCodec.defaultCodec().decompress(input, maxOutputBytes: maxOutputBytes)
 }
@@ -54,7 +55,7 @@ pub func gzipString(_ text: String, level: Int) -> Result<[UInt8], CompressError
     gzip(text.utf8.toArray(), level: level)
 }
 
-/// Decompresses a gzip stream (`64 MiB` cap) and strictly validates UTF-8 text.
+/// Decompresses a gzip file (64 MiB total), then validates the combined UTF-8 text.
 pub func gunzipString(_ input: [UInt8]) -> Result<String, CompressError> {
     let raw = gunzip(input, maxOutputBytes: DEFAULT_MAX_OUTPUT)?
     return decodeUtf8Strict(raw)

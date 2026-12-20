@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 
 use finch_abi::ObjHeader;
 use flate2::Compression;
-use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
+use flate2::read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 
 use crate::batteries::wire::{
@@ -104,7 +104,9 @@ fn decompress(alg: i64, max_out: i64, bytes: &[u8]) -> *mut ObjHeader {
     };
 
     let res = match alg_id {
-        0 => read_bounded(GzDecoder::new(bytes), limit, take_limit),
+        // RFC 1952 permits multiple consecutive members. Keep the byte
+        // budget outside the decoder so it covers the complete file.
+        0 => read_bounded(MultiGzDecoder::new(bytes), limit, take_limit),
         1 => read_bounded(ZlibDecoder::new(bytes), limit, take_limit),
         _ => read_bounded(DeflateDecoder::new(bytes), limit, take_limit),
     };

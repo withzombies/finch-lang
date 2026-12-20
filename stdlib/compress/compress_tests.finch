@@ -248,6 +248,41 @@ func gunzipStringRejectsInvalidUtf8Bytes() {
 }
 
 @Test
+func gunzipValidatesTheWholeFileWithOneOutputBudget() {
+    let first = gzipString("red").unwrapOr([])
+    let middle = gzip([]).unwrapOr([])
+    let last = gzipString("wing").unwrapOr([])
+    let prefix = first.appending(contentsOf: middle)
+    let file = prefix.appending(contentsOf: last)
+    #expect(gunzipString(file) == .ok("redwing"))
+    #expect(gunzipString(file, maxOutputBytes: 7) == .ok("redwing"))
+    #expect(gunzipWithLimit(file, maxOutputBytes: 6) == .err(.outputLimitExceeded(6)))
+    #expect(gunzip(prefix, maxOutputBytes: 3) == .ok("red".utf8.toArray()))
+    #expect(gunzip(middle.appending(contentsOf: middle), maxOutputBytes: 0) == .ok([]))
+    #expect(gunzip(file.appending(UInt8(97))).isErr)
+    // An incomplete later member must never yield a valid-looking prefix.
+    for end in 1..<last.count {
+        let partial = prefix.appending(contentsOf: last.slice(0..<end))
+        #expect(gunzip(partial).isErr)
+    }
+    var corrupt = file
+    let trailer = corrupt.count - 8
+    corrupt[trailer] = corrupt[trailer] ^ UInt8(1)
+    #expect(gunzip(corrupt, maxOutputBytes: 7).isErr)
+}
+
+@Test
+func gunzipStringDecodesUtf8AfterReassemblingMembers() {
+    let bytes = "🐦".utf8.toArray()
+    for split in 1..<bytes.count {
+        let first = gzip(bytes.slice(0..<split)).unwrapOr([])
+        let last = gzip(bytes.slice(split..<bytes.count)).unwrapOr([])
+        #expect(gunzipString(first).isErr)
+        #expect(gunzipString(first.appending(contentsOf: last)) == .ok("🐦"))
+    }
+}
+
+@Test
 func corruptAndTruncatedStreamsRejected() {
     let garbage: [UInt8] = [UInt8(0xDE), UInt8(0xAD), UInt8(0xBE), UInt8(0xEF), UInt8(0x01)]
     #expect(gunzip(garbage).isErr)

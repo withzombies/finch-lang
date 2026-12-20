@@ -88,6 +88,25 @@ func roundTripGzip(_ data: [UInt8]) -> Result<[UInt8], compress.CompressError> {
 }
 ```
 
+One gzip file can contain several independently compressed parts, called
+members. `gunzip` reads all of them in order. The limit counts their
+**combined** output. A corrupt final member fails the whole call, even
+if the first member was valid. `gunzipString` checks UTF-8 after combining
+the bytes, so a character may cross a member boundary.
+
+```finch
+import compress
+
+func main() -> Result<Void, compress.CompressError> {
+    let first = compress.gzipString("red")?
+    let last = compress.gzipString("wing")?
+    let file = first.appending(contentsOf: last)
+    precondition(compress.gunzipString(file, maxOutputBytes: 7) == .ok("redwing"))
+    precondition(compress.gunzip(file, maxOutputBytes: 6) == .err(.outputLimitExceeded(6)))
+    return .ok(())
+}
+```
+
 ### Hashing and compressing a stream
 
 `hash.Sha256.streaming()` creates a task-local `io.ByteWriter`.
