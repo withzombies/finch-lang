@@ -66,6 +66,53 @@ func tomlParseFloatsAndExponents() {
 }
 
 @Test
+func tomlFloatsRoundOnceAndRoundTripThroughTheWriter() {
+    let samples: [(String, UInt64)] = [
+        ("0.29999999999999993", 0x3FD3_3333_3333_3332),
+        ("1e-309", 0x0000_B815_7268_FDAF),
+        ("5e-324", 1),
+        ("0e500", 0),
+        ("-9e-999", 0x8000_0000_0000_0000),
+        ("1.7976931348623157e308", 0x7FEF_FFFF_FFFF_FFFF)
+    ]
+    for sample in samples {
+        guard let doc = parse("x = " + sample.0).ok() else {
+            #expect(false)
+            return
+        }
+        #expect(doc.getFloat("x")?.toBits() == .some(sample.1))
+        let text = stringify(doc).unwrapOr("")
+        guard let next = parse(text).ok() else {
+            #expect(false)
+            return
+        }
+        #expect(next.getFloat("x")?.toBits() == .some(sample.1))
+    }
+}
+
+@Test
+func tomlChecksFloatSpellingBeforeConversion() {
+    for bad in [
+        ".5", "+.5", "1.", "1.e3", "01.0", "-0_1e3", "1e", "1E-", "1e500",
+        "1_.0", "1._0", "1.0_", "1e_2", "1e+_2", "1e2_", "1.0__1", "1.2.3", "1e3suffix",
+        "NaN", "Infinity"
+    ] {
+        #expect(parse("x = " + bad).isErr)
+    }
+    let doc = parse("x = +1_0.5_0e-0_1").ok()
+    #expect(doc?.getFloat("x") == .some(1.05))
+    for special in ["inf", "+inf", "-inf", "nan", "+nan", "-nan"] {
+        guard let root = parse("x = " + special).ok() else {
+            #expect(false)
+            return
+        }
+        #expect(root.getFloat("x")?.isFinite == .some(false))
+        let canonical = if special.hasSuffix("nan") { "nan" } else if special == "-inf" { "-inf" } else { "inf" }
+        #expect(stringify(root) == .ok("x = " + canonical + "\n"))
+    }
+}
+
+@Test
 func tomlParseBasicStringsAndUnicodeEscapes() {
     let src = "s1 = \"hello\\nworld\\t\\\"quoted\\\"\\\\slash\"\ncafe = \"caf\\u00e9\"\nrocket = \"\\U0001F680\"\n"
     match parse(src) {
