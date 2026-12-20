@@ -103,6 +103,13 @@ struct CodecPayload: Encode, Decode, Debug, Equatable {
     let ok: Bool
 }
 
+struct CodecEmpty: Encode {}
+
+struct CodecEnvelope: Encode {
+    let empty: CodecEmpty
+    let n: Int
+}
+
 @Test
 func codecsSynthesizedStructJsonAndTinyRoundTrip() {
     let p = CodecPoint(x: 3, y: -4)
@@ -186,6 +193,18 @@ func codecsPureFinchTinyAndJsonWriters() {
     let p = CodecPoint(x: 11, y: 22)
     #expect(encodeWithTinyWriter(p) == .ok("CodecPoint{x=11;y=22;}"))
     #expect(encodeWithJsonWriter(p) == .ok("{\"x\":11,\"y\":22}"))
+}
+
+@Test
+func jsonWriterSeparatesFieldsAfterNestedRecords() {
+    let envelope = CodecEnvelope(empty: CodecEmpty(), n: 7)
+    let expected = #"{"empty":{},"n":7}"#
+    #expect(json.encode(envelope) == .ok(expected))
+    #expect(encodeWithJsonWriter(envelope) == .ok(expected))
+
+    let point = CodecPoint(x: 1, y: 2)
+    let payload = CodecPayload(title: "p", origin: point, count: 3, ok: true)
+    #expect(encodeWithJsonWriter(payload) == .ok(json.encode(payload).unwrapOr("")))
 }
 
 @Test

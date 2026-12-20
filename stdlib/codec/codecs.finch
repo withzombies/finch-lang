@@ -42,7 +42,7 @@ pub func encodeWithTinyWriter<T: Encode>(_ value: T) -> Result<String, EncodeErr
 
 /// Encodes any `Encode` value using the pure-Finch reference JSON `Encoder`.
 pub func encodeWithJsonWriter<T: Encode>(_ value: T) -> Result<String, EncodeError> {
-    let writer = JsonFormatWriter(text: "", firstField: true)
+    let writer = JsonFormatWriter(text: "")
     value.encode(to: writer)?
     return .ok(writer.text)
 }
@@ -103,24 +103,27 @@ impl Encoder for TinyFormatWriter {
 
 class JsonFormatWriter {
     var text: String
-    var firstField: Bool
+    var needsComma: Bool = false
 }
 
 impl Encoder for JsonFormatWriter {
     func beginRecord(_ name: String) -> Result<Void, EncodeError> {
         let _ = name
         self.text = self.text + "{"
-        self.firstField = true
+        self.needsComma = false
         return .ok(())
     }
 
     func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
-        if !self.firstField {
+        if self.needsComma {
             self.text = self.text + ","
         }
-        self.firstField = false
         self.text = self.text + json.quote(name) + ":"
-        return value.encode(to: self)
+        value.encode(to: self)?
+        // A nested record resets the flag. Its parent has now written
+        // one field even if the nested record itself was empty.
+        self.needsComma = true
+        return .ok(())
     }
 
     func endRecord() -> Result<Void, EncodeError> {
