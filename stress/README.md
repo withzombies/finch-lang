@@ -146,6 +146,24 @@ then checks that the terminal was restored.
 (cd stress/rust_callbacks/terminal && finch build --release && python3 exercise.py --release)
 ```
 
+To exercise the [whole agent](rust_callbacks/terminal/agent_jobs.py), build
+the example and run the following commands from the repository root.
+
+```sh
+finch build --manifest-path examples/finch_agent/finch.toml --release
+python3 stress/rust_callbacks/terminal/agent_jobs.py --release --runs 3
+```
+
+The test approves a literal `/bg` command and holds it until `/result 1` is
+visible in the edit box. The worker must wake the screen on its own, preserve
+the draft and leave Enter working. The test also checks `/jobs`, cancellation,
+mistyped approval replies and terminal restoration after `/quit`.
+
+Each session uses a temporary directory and a dummy key. It requires Python 3
+and either macOS `sandbox-exec` or Linux `unshare` with permission to create
+user and network namespaces. If the network isolation check fails, the
+script stops before starting the agent.
+
 See [Calling Rust async functions from Finch](../guide/src/rust-futures.md)
 for the polling and cancellation rules.
 
