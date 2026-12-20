@@ -5,6 +5,7 @@
 //! and compiler inspection subcommands (`dump-ast`, `dump-hir`, `dump-mir`,
 //! `dump-clif`).
 
+pub use crate::doctest::command::DoctestArgs;
 use core::fmt;
 use std::path::PathBuf;
 
@@ -23,7 +24,7 @@ pub enum Command {
     Lint(LintArgs),
     /// `finchc test [<path>] [--release] [--runtime-lib <path>] [--target <name>]`
     Test(TestArgs),
-    /// `finchc doctest [<path>] [--run] [--deny-warnings] [--release] [--runtime-lib <path>] [--target <name>] [--filter <substr>]`
+    /// `finchc doctest [<path>] [--run] [--extended] [--deny-warnings] [--release] [--runtime-lib <path>] [--target <name>] [--filter <substr>]`
     Doctest(DoctestArgs),
     /// `finchc new <dir> [--name <pkg>]`
     New(NewArgs),
@@ -97,20 +98,6 @@ pub struct TestArgs {
     pub runtime_lib: Option<PathBuf>,
     pub target: Option<String>,
     pub no_cache: bool,
-}
-
-/// Arguments for `finchc doctest`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct DoctestArgs {
-    pub path: Option<PathBuf>,
-    pub run: bool,
-    pub deny_warnings: bool,
-    pub release: bool,
-    pub runtime_lib: Option<PathBuf>,
-    pub target: Option<String>,
-    pub filter: Option<String>,
-    pub mdbook_preprocessor: bool,
-    pub mdbook_supports_renderer: Option<String>,
 }
 
 /// Arguments for `finchc new`.
@@ -483,58 +470,20 @@ fn parse_test(args: &[String]) -> Result<Command, CliError> {
 }
 
 fn parse_doctest(args: &[String]) -> Result<Command, CliError> {
-    let mut out = DoctestArgs::default();
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        match arg {
-            "-h" | "--help" => return Ok(Command::Help(Some("doctest".to_string()))),
-            "--run" => out.run = true,
-            "--deny-warnings" => out.deny_warnings = true,
-            "--release" => out.release = true,
-            "--mdbook-preprocessor" => out.mdbook_preprocessor = true,
-            "supports" if out.mdbook_preprocessor => {
-                let renderer = take_value(args, &mut i, "supports")?;
-                out.mdbook_supports_renderer = Some(renderer);
-            }
-            "--runtime-lib" => {
-                let val = take_value(args, &mut i, arg)?;
-                out.runtime_lib = Some(PathBuf::from(val));
-            }
-            "--target" => {
-                let val = take_value(args, &mut i, arg)?;
-                out.target = Some(val);
-            }
-            "--filter" => {
-                let val = take_value(args, &mut i, arg)?;
-                out.filter = Some(val);
-            }
-            _ if arg.starts_with("--runtime-lib=") => {
-                out.runtime_lib = Some(PathBuf::from(&arg[14..]));
-            }
-            _ if arg.starts_with("--target=") => {
-                out.target = Some(arg[9..].to_string());
-            }
-            _ if arg.starts_with("--filter=") => {
-                out.filter = Some(arg[9..].to_string());
-            }
-            _ if arg.starts_with('-') => {
-                return Err(CliError::new(format!(
-                    "unknown option `{arg}` for `finchc doctest`"
-                )));
-            }
-            _ => {
-                if out.mdbook_preprocessor || out.path.is_some() {
-                    return Err(CliError::new(format!(
-                        "unexpected extra input path `{arg}` for `finchc doctest`"
-                    )));
-                }
-                out.path = Some(PathBuf::from(arg));
-            }
+    use crate::doctest::command::ArgError;
+    let input = DoctestArgs::parse(args).map_err(|err| match err {
+        ArgError::MissingValue(flag) => CliError::new(format!("option `{flag}` requires a value")),
+        ArgError::UnknownFlag(flag) => {
+            CliError::new(format!("unknown option `{flag}` for `finchc doctest`"))
         }
-        i += 1;
-    }
-    Ok(Command::Doctest(out))
+        ArgError::ExtraPath(path) => CliError::new(format!(
+            "unexpected extra input path `{path}` for `finchc doctest`"
+        )),
+    })?;
+    Ok(input.map_or_else(
+        || Command::Help(Some("doctest".to_string())),
+        Command::Doctest,
+    ))
 }
 
 fn parse_new(args: &[String]) -> Result<Command, CliError> {
@@ -802,21 +751,7 @@ Options:
   --no-cache                Disable `.finch-cache/` reuse
   -h, --help                Show this help"
             .to_string(),
-        Some("doctest") => "\
-Usage: finchc doctest [<path>] [options]
-
-Extract, lint, type-check and verify ` ```finch ` code blocks inside Markdown files.
-
-Options:
-  --deny-warnings           Fail doctests with lint warnings (including in mdBook)
-  --run                     Compile and execute runnable `finch` blocks (assert exit code 0)
-  --release                 Build executed doctests in release mode
-  --runtime-lib <path>      Explicit path to `libfinch_rt.a`
-  --target <name>           Select the target platform
-  --filter <substr>         Run only doctests whose `<file>:<line> (doctest #<n>)` matches
-  --mdbook-preprocessor     Run as an mdBook custom preprocessor (supports `[supports <renderer>]`)
-  -h, --help                Show this help"
-            .to_string(),
+        Some("doctest") => crate::doctest::command::help("finchc"),
         Some("new") => "\
 Usage: finchc new <dir> [--name <pkg>]
 

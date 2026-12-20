@@ -283,24 +283,9 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             args.path = Some(cwd.join(args.path.unwrap_or_else(|| "finch.toml".into())));
             Ok(finchc::interpret::execute(&args, color)?)
         }
-        Command::Doctest(args) => {
-            if args.mdbook_supports_renderer.is_some() {
-                return Ok(0);
-            }
-            let code = finchc::doctest::execute(
-                &finchc::DoctestOptions {
-                    path: args.path.map(|path| cwd.join(path)),
-                    run: args.run,
-                    deny_warnings: args.deny_warnings,
-                    release: args.release,
-                    runtime_lib: args.runtime_lib,
-                    target: args.target,
-                    filter: args.filter,
-                },
-                args.mdbook_preprocessor,
-                color,
-            )?;
-            Ok(i32::from(code))
+        Command::Doctest(mut args) => {
+            args.path = args.path.map(|path| cwd.join(path));
+            Ok(i32::from(args.execute(color)?))
         }
         Command::Fmt(args) => {
             let opts = FmtOptions {

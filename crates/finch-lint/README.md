@@ -58,7 +58,11 @@ always stay with the author.
 
 ## When a Boolean means success
 
-`finch lint --extended` enables `L0027`. A lookup returning `(Int, Bool)`
+Use `finch lint --extended` to enable `L0027` in a project, or
+`finch doctest guide/src --extended` to check the book. Add
+`--deny-warnings` to either command to fail on warnings.
+
+A lookup returning `(Int, Bool)`
 might return `(index, true)` and `(-1, false)`. Each caller has to remember
 which index is meaningful. With `(Thing?, Bool)` the caller can also face
 `(nil, true)`. A single enum ties the data to the outcome.

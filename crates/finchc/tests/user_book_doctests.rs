@@ -35,6 +35,7 @@ fn user_book_doctests_check_and_run_all_guide_chapters() {
             path: Some(guide_src),
             run: true,
             release: false,
+            extended: true,
             deny_warnings: true,
             runtime_lib: Some(rt_lib),
             target: None,
@@ -77,6 +78,7 @@ fn coming_from_chapter_compiles_every_finch_example() {
             path: Some(chapter),
             run: true,
             release: false,
+            extended: false,
             deny_warnings: false,
             runtime_lib: Some(rt_lib),
             target: None,
@@ -201,12 +203,15 @@ fn doctest_lint_keeps_mdbook_stdout_json_only_and_can_deny_warnings() {
 
     let chapter = serde_json::json!({"items": [{"Chapter": {
         "source_path": "chapter.md",
-        "content": "# Title\n\n```finch\n# var number = 1\nprint(number)\n```\n"
+        "content": "# Title\n\n```finch\n# var number = 1\nprint(number)\n```\n\n```finch\nfunc lookup(_ n: Int, _ ok: Bool) -> (Int, Bool) { (n, ok) }\n```\n"
     }}]});
     let input = serde_json::to_vec(&serde_json::json!([{}, chapter])).unwrap();
-    for strict in [false, true] {
+    for (strict, extended) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut cli = Command::new(env!("CARGO_BIN_EXE_finchc"));
         cli.args(["doctest", "--mdbook-preprocessor"]);
+        if extended {
+            cli.arg("--extended");
+        }
         if strict {
             cli.arg("--deny-warnings");
         }
@@ -221,6 +226,14 @@ fn doctest_lint_keeps_mdbook_stdout_json_only_and_can_deny_warnings() {
         let warnings = String::from_utf8(out.stderr).unwrap();
         assert!(warnings.contains("chapter.md:4:3"), "{warnings}");
         assert_eq!(warnings.matches("warning[L0001]").count(), 1, "{warnings}");
+        assert_eq!(
+            warnings.matches("warning[L0027]").count(),
+            usize::from(extended),
+            "{warnings}"
+        );
+        if extended {
+            assert!(warnings.contains("chapter.md:9:"), "{warnings}");
+        }
         if strict {
             assert_eq!(out.status.code(), Some(1));
             assert!(out.stdout.is_empty());

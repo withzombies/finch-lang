@@ -1,6 +1,7 @@
 //! Command-line argument parser and help text for the Cargo-style `finch` CLI.
 
 use core::fmt;
+pub use finchc::doctest::command::DoctestArgs;
 use std::path::PathBuf;
 
 use crate::scaffold::TemplateKind;
@@ -95,20 +96,6 @@ pub struct TestArgs {
     pub runtime_lib: Option<PathBuf>,
     pub verbose: bool,
     pub filter: Option<String>,
-}
-
-/// `finch doctest [<path>] [--run] [--deny-warnings] [--release] [--target <name>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]`
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct DoctestArgs {
-    pub path: Option<PathBuf>,
-    pub run: bool,
-    pub deny_warnings: bool,
-    pub release: bool,
-    pub target: Option<String>,
-    pub runtime_lib: Option<PathBuf>,
-    pub filter: Option<String>,
-    pub mdbook_preprocessor: bool,
-    pub mdbook_supports_renderer: Option<String>,
 }
 
 /// `finch fmt [--check] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]`
@@ -278,7 +265,7 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("run") => "Usage: finch run [-p <pkg>] [--bin <name>] [--release] [--target <name>] [--manifest-path <path>] [-- <args...>]\n\nBuild and execute a Finch binary target.\n".to_string(),
         Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--target <name>] [--lib] [--test <name>] [--serial | --jobs <count>] [--release] [--manifest-path <path>] [filter]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Filter by function or indexed case name. The default is serial in one process. Use --jobs to isolate cases.\n".to_string(),
         Some("interpret") => finchc::interpret::help("finch"),
-        Some("doctest") => "Usage: finch doctest [<path>] [--run] [--deny-warnings] [--release] [--target <name>] [--runtime-lib <path>] [--filter <substr>] [--mdbook-preprocessor [supports <renderer>]]\n\nExtract, lint and verify Markdown ` ```finch ` doctests (optionally executing them with `--run`, or running as an mdBook custom preprocessor with `--mdbook-preprocessor`). Use `--deny-warnings` to fail doctests with lint warnings.\n".to_string(),
+        Some("doctest") => finchc::doctest::command::help("finch"),
         Some("fmt") => "Usage: finch fmt [--check] [-v] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]\n\nFormat Finch files in place. Explicit file or directory paths override package discovery.\n  --check        Print a unified diff and exit 1 if any file would change. Writes nothing.\n  -v, --verbose  List the files formatted in place\n".to_string(),
         Some("lint") => "Usage: finch lint [--list] [--extended] [--fix] [--dry-run] [--manifest-path <path>] [-p <pkg>] [--workspace] [--target <name>] [--deny-warnings | -D warnings] [--allow <code_or_name>] [target_path]\n\nRun Clippy-style static lint checks after parsing and type-checking.\n  --list      Show all rules, groups and available fixes\n  --extended  Include additional checks for API design\n  --fix       Apply checked edits and report remaining warnings\n  --dry-run   Preview edits without writing (also with --fix)\n".to_string(),
         Some("metadata") => "Usage: finch metadata [--format json] [--release] [--manifest-path <path>]\n\nPrint versioned JSON with workspace members, sources, dependencies and executable paths without building anything.\n".to_string(),
@@ -718,61 +705,25 @@ fn parse_test(args: &[String]) -> Result<Command, CliError> {
 }
 
 fn parse_doctest(args: &[String]) -> Result<Command, CliError> {
-    let mut out = DoctestArgs::default();
-    let mut i = 0;
-    while let Some(arg) = args.get(i) {
-        match arg.as_str() {
-            "-h" | "--help" => return Ok(Command::Help(Some("doctest".to_string()))),
-            "--run" => out.run = true,
-            "--deny-warnings" => out.deny_warnings = true,
-            "--release" => out.release = true,
-            "--mdbook-preprocessor" => out.mdbook_preprocessor = true,
-            "supports" if out.mdbook_preprocessor => {
-                i += 1;
-                out.mdbook_supports_renderer = Some(take_value(args, i, "doctest", "supports")?);
-            }
-            "--target" => {
-                i += 1;
-                out.target = Some(take_value(args, i, "doctest", "--target")?);
-            }
-            "--runtime-lib" => {
-                i += 1;
-                out.runtime_lib = Some(PathBuf::from(take_value(
-                    args,
-                    i,
-                    "doctest",
-                    "--runtime-lib",
-                )?));
-            }
-            "--filter" => {
-                i += 1;
-                out.filter = Some(take_value(args, i, "doctest", "--filter")?);
-            }
-            _ => {
-                if let Some(val) = arg.strip_prefix("--target=") {
-                    out.target = Some(val.to_string());
-                } else if let Some(val) = arg.strip_prefix("--runtime-lib=") {
-                    out.runtime_lib = Some(PathBuf::from(val));
-                } else if let Some(val) = arg.strip_prefix("--filter=") {
-                    out.filter = Some(val.to_string());
-                } else if arg.starts_with('-') {
-                    return Err(CliError::UnknownFlag {
-                        subcommand: "doctest",
-                        flag: arg.clone(),
-                    });
-                } else if out.mdbook_preprocessor || out.path.is_some() {
-                    return Err(CliError::UnexpectedPositional {
-                        subcommand: "doctest",
-                        value: arg.clone(),
-                    });
-                } else {
-                    out.path = Some(PathBuf::from(arg));
-                }
-            }
-        }
-        i += 1;
-    }
-    Ok(Command::Doctest(out))
+    use finchc::doctest::command::ArgError;
+    let input = DoctestArgs::parse(args).map_err(|err| match err {
+        ArgError::MissingValue(flag) => CliError::MissingValue {
+            subcommand: "doctest",
+            flag,
+        },
+        ArgError::UnknownFlag(flag) => CliError::UnknownFlag {
+            subcommand: "doctest",
+            flag,
+        },
+        ArgError::ExtraPath(value) => CliError::UnexpectedPositional {
+            subcommand: "doctest",
+            value,
+        },
+    })?;
+    Ok(input.map_or_else(
+        || Command::Help(Some("doctest".to_string())),
+        Command::Doctest,
+    ))
 }
 
 fn parse_fmt(args: &[String]) -> Result<Command, CliError> {

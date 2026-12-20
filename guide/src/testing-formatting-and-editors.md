@@ -196,6 +196,9 @@ finch doctest guide/src
 # Run the examples and fail if any example produces a lint warning.
 finch doctest guide/src --run --deny-warnings
 
+# Include design advice such as L0027 for possible success flags.
+finch doctest guide/src --extended
+
 # Check just one file with either driver.
 finchc doctest README.md
 ```
@@ -212,9 +215,10 @@ book. Finch directives such as `#if` and `#expect` remain visible.
 
 `mdbook build` and `mdbook serve` check the examples and report warnings.
 Warnings are advisory by default. Use `--deny-warnings` with `finch doctest`
-or `finchc doctest` to treat them as failures. The workspace test for
-this guide enables that policy and runs the executable examples on each
-supported platform.
+or `finchc doctest` to treat them as failures. Add `--extended` to check
+the same optional rules as `finch lint --extended`. Either flag works
+with `--mdbook-preprocessor`. The workspace test for this guide enables
+both flags and runs the executable examples on each supported platform.
 
 ## Checking execution with `finch interpret`
 

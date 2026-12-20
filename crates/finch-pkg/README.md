@@ -63,7 +63,7 @@ builds the Rust terminal adapter and prints the agent's own help.
 | `run` | Build and run a binary. `--release` selects optimized code. |
 | [`interpret`](../finch-interp/README.md) | Execute the supported single-task subset of verified MIR. Use `--compare` to check optimized behavior. |
 | `test` | Run `@Test` functions. Use a name substring to filter, `--lib` for library tests or `--test NAME` for one integration suite. `--serial` and `--jobs N` control parallelism. |
-| `doctest` | Check Finch blocks in Markdown. `--run` executes runnable blocks and `--deny-warnings` enforces clean examples. |
+| `doctest` | Check Finch blocks in Markdown. `--run` executes runnable blocks, `--extended` includes design lints and `--deny-warnings` enforces clean examples. |
 | [`fmt`](../finch-fmt/README.md) | Format source in place. `--check` prints the proposed diff and leaves files alone. |
 | [`lint`](../finch-lint/README.md) | Review the checked program. `--list` shows every rule. `--extended` adds design advice and `--dry-run` previews fixes. |
 | `metadata`, `tree` | Inspect the workspace as JSON or read a dependency tree in the terminal. |

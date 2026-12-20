@@ -94,25 +94,7 @@ fn dispatch(cmd: Command, color: ColorMode) -> Result<u8, DriverError> {
             let code = test_interactive(&args)?;
             Ok(u8::try_from(code).unwrap_or(1))
         }
-        Command::Doctest(args) => {
-            if args.mdbook_supports_renderer.is_some() {
-                return Ok(0);
-            }
-            let code = finchc::doctest::execute(
-                &finchc::DoctestOptions {
-                    path: args.path,
-                    run: args.run,
-                    deny_warnings: args.deny_warnings,
-                    release: args.release,
-                    runtime_lib: args.runtime_lib,
-                    target: args.target,
-                    filter: args.filter,
-                },
-                args.mdbook_preprocessor,
-                color,
-            )?;
-            Ok(code)
-        }
+        Command::Doctest(args) => Ok(args.execute(color)?),
         Command::New(args) => {
             let outcome = create_new_package(&args.dir, args.name.as_deref())?;
             println!(

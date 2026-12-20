@@ -34,7 +34,7 @@ checks the Linux branches without requiring a Linux linker.
 ```sh
 finchc test stdlib/regex
 finchc lint --extended stdlib/regex
-finchc doctest guide/src --run --deny-warnings
+finchc doctest guide/src --run --extended --deny-warnings
 ```
 
 The [doctest driver](src/doctest.rs) maps errors back to the original

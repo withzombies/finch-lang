@@ -6,7 +6,8 @@
 //! auto-wrapping bare statements inside `func main()`, and checks every block through
 //! the full `finch-sema` + `finch-mir` pipeline. Ordinary and `no_run` examples
 //! also run `finch-lint` on that same typed package. Use `--run` to execute
-//! runnable snippets and `--deny-warnings` to fail on lint warnings.
+//! runnable snippets, `--extended` to include design checks and `--deny-warnings`
+//! to fail on lint warnings.
 
 use core::fmt::Write as _;
 use std::fs;
@@ -31,6 +32,7 @@ use crate::driver::DriverError;
 use crate::runtime_locator::{RuntimeSearchConfig, locate_runtime_lib};
 use crate::stdlib_docs::{Origins, Reference};
 
+pub mod command;
 mod lint;
 
 static DOCTEST_RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -107,6 +109,8 @@ pub struct DoctestOptions {
     pub path: Option<PathBuf>,
     /// When `true`, compile and execute runnable `Check` doctests and assert exit code 0.
     pub run: bool,
+    /// Also run the opt-in group from `finch lint --extended`.
+    pub extended: bool,
     /// Treat each block with unsuppressed lint warnings as one failed doctest.
     pub deny_warnings: bool,
     /// Build executed doctests in release mode.
@@ -994,6 +998,7 @@ impl DoctestReport {
         let next = AtomicUsize::new(0);
         let config = LintConfig {
             target,
+            extended: opts.extended,
             deny_warnings: opts.deny_warnings,
             ..LintConfig::default()
         };

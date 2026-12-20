@@ -1253,3 +1253,36 @@ precondition(intentional == 42)
     assert!(filtered.stderr.is_empty());
     assert!(String::from_utf8_lossy(&filtered.stdout).contains("1 passed; 0 failed; 1 ignored"));
 }
+
+#[test]
+fn doctest_design_checks_are_opt_in_and_show_both_returns() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("flags.md"),
+        r#"# Flags
+```finch,no_run
+func find(_ n: Int) -> (Int, Bool) {
+    if n < 0 { return (-1, false) }
+    return (n, true)
+}
+```
+"#,
+    )
+    .unwrap();
+    let default = run_finch(root, &["doctest", "--deny-warnings", "flags.md"]);
+    assert_ok(&default, "design checks are off by default");
+    assert!(default.stderr.is_empty());
+    let extended = run_finch(root, &["doctest", "flags.md", "--extended"]);
+    assert_ok(&extended, "an extended warning is advisory");
+    let warnings = String::from_utf8(extended.stderr).unwrap();
+    assert_eq!(warnings.matches("warning[L0027]").count(), 1, "{warnings}");
+    assert!(warnings.contains("flags.md:4:23"), "{warnings}");
+    assert!(warnings.contains("5 |     return (n, true)"), "{warnings}");
+    let strict = run_finch(
+        root,
+        &["doctest", "--extended", "--deny-warnings", "flags.md"],
+    );
+    assert_eq!(strict.status.code(), Some(1));
+    assert_eq!(String::from_utf8(strict.stderr).unwrap(), warnings);
+}
