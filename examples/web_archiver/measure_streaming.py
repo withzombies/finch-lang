@@ -1,7 +1,8 @@
 """Measure the release archiver against a loopback, chunked gzip response.
 
 From the Finch workspace, run:
-    target/debug/finchc build --release examples/web_archiver -o /tmp/archiver
+    cargo build --release -p finch-rt
+    finchc build --release --runtime-lib target/release/libfinch_rt.a examples/web_archiver -o /tmp/archiver
     python3 examples/web_archiver/measure_streaming.py /tmp/archiver
 
 Python 3.9+, macOS or Linux. The server, output directory and checks are
@@ -110,7 +111,7 @@ def verify(root, size, expected):
 
 
 def measure(binary, size, assets, workers):
-    with tempfile.TemporaryDirectory(prefix="finch-stream-measure-") as folder:
+    with tempfile.TemporaryDirectory(prefix="finch-stream-measure-") as folder, tempfile.TemporaryFile() as log:
         root = Path(folder)
         # Separate directories let the server wait for a write to each asset
         # independently, even when workers download several files at once.
@@ -148,14 +149,19 @@ def measure(binary, size, assets, workers):
                     binary, f"http://127.0.0.1:{server.server_port}/",
                     "--out", folder, "--gzip", "--concurrency", str(workers),
                 ]
-                with tempfile.TemporaryFile() as log:
-                    peak = peak_rss(command, log, 45 * assets)
+                peak = peak_rss(command, log, 45 * assets)
             finally:
                 server.shutdown()
                 thread.join()
-        if len(digests) != assets or dict(digests).keys() != paths.keys():
-            raise RuntimeError("expected exactly one complete download of each asset")
-        verify(root, size, dict(digests))
+        try:
+            if len(digests) != assets or dict(digests).keys() != paths.keys():
+                raise RuntimeError("expected exactly one complete download of each asset")
+            verify(root, size, dict(digests))
+        except RuntimeError:
+            # Individual requests may fail even if the crawl exits successfully.
+            log.seek(0)
+            sys.stderr.write(log.read().decode(errors="replace"))
+            raise
         print(
             f"{assets} × {size // MIB} MiB decoded | {workers} worker(s) | "
             f"{peak:6.2f} MiB peak RSS | files and SQLite verified"
