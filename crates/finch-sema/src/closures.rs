@@ -214,6 +214,18 @@ pub(super) fn assigned_local(mut expr: &HirExpr) -> Option<LocalId> {
     }
 }
 
+/// In `post(box.x)` the caller reads `box.x` before `post` can spawn.
+/// A callee that shares this result needs no access to `box`. A surrounding
+/// `par let` still moves evaluation of the entire call into the child.
+fn is_send_projection(ctx: &SemaContext, env: &WhereEnv, arg: &HirExpr) -> bool {
+    matches!(
+        arg.kind,
+        HirExprKind::FieldAccess { .. }
+            | HirExprKind::ComputedPropAccess { .. }
+            | HirExprKind::TupleIndex { .. }
+    ) && is_ty_send(ctx, &arg.ty, env)
+}
+
 struct ClosureEnforcer<'a> {
     calls: &'a calls::CallTargets,
     /// Incoming reducers whose call sites must validate the next iteration.
@@ -306,7 +318,7 @@ fn check_fn_closures(
         }
     }
 
-    let calls = calls::CallTargets::collect(ctx, func, &body);
+    let calls = calls::CallTargets::collect(ctx, func, &body, &where_env);
     let mut enforcer = ClosureEnforcer {
         calls: &calls,
         reducer_params,
@@ -361,10 +373,12 @@ impl<'a> ClosureEnforcer<'a> {
                 s.crosses_task || self.checks_environment(&arg.ty, s.required_sharing)
             });
             let limit = summary.map_or(MaxInvocations::Many, |s| s.max_invocations);
+            let arg_crosses = ctx_crosses_task
+                || (requires_share && !is_send_projection(self.ctx, &self.where_env, arg));
             let (proof, group) = self.check_expr(
                 arg,
                 summary.is_none_or(|s| s.escapes),
-                ctx_crosses_task || requires_share,
+                arg_crosses,
                 limit,
                 in_loop,
             );
@@ -1122,8 +1136,24 @@ impl<'a> ClosureEnforcer<'a> {
                 (proof, None)
             }
             HirExprKind::FieldAccess { receiver, .. }
-            | HirExprKind::TupleIndex { receiver, .. }
-            | HirExprKind::Unary {
+            | HirExprKind::TupleIndex { receiver, .. } => {
+                // A child that performs the read still needs its receiver.
+                // After the read, only the selected value can reach a later
+                // capture. A function field still needs its environment proof.
+                let source = self.check_expr(
+                    receiver,
+                    ctx_escapes,
+                    ctx_crosses_task,
+                    ctx_max_inv,
+                    in_loop,
+                );
+                if is_ty_send(self.ctx, &expr.ty, &self.where_env) {
+                    (ValueShareProof::ProvenShareable, None)
+                } else {
+                    source
+                }
+            }
+            HirExprKind::Unary {
                 operand: receiver, ..
             }
             | HirExprKind::Propagate(receiver)

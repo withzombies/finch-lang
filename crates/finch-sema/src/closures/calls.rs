@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use super::{
     ValueShareProof, align_arg_param_indices, callback_def, route_contract, summaries::Summary,
 };
+use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
 use crate::hir::{
     CallTarget, HirBlock, HirExpr, HirExprKind, HirFunction, HirPatternKind, HirStmt, HirStmtKind,
@@ -83,7 +84,12 @@ pub(super) struct CallTargets {
 }
 
 impl CallTargets {
-    pub(super) fn collect(ctx: &SemaContext, func: &HirFunction, body: &HirBlock) -> Self {
+    pub(super) fn collect(
+        ctx: &SemaContext,
+        func: &HirFunction,
+        body: &HirBlock,
+        where_env: &WhereEnv,
+    ) -> Self {
         if !func
             .locals
             .iter()
@@ -93,6 +99,7 @@ impl CallTargets {
         }
         let mut collector = Collector {
             ctx,
+            where_env,
             name: &func.name,
             targets: Self::default(),
             writes: 0,
@@ -312,6 +319,7 @@ impl Contract<'_> {
 
 struct Collector<'a> {
     ctx: &'a SemaContext,
+    where_env: &'a WhereEnv,
     name: &'a str,
     targets: CallTargets,
     writes: usize,
@@ -344,6 +352,7 @@ impl Visitor for Collector<'_> {
             visit_block(body, self);
             let (effects, _) = Summary::for_params(
                 self.ctx,
+                self.where_env,
                 self.name,
                 params,
                 body,

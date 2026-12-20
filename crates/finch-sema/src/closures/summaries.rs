@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use super::{
     assigned_local, callback_def,
     calls::{CallTargets, is_item_of},
+    is_send_projection,
 };
+use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
 use crate::hir::{
     CallTarget, HirAssignTarget, HirBlock, HirCondition, HirExpr, HirExprKind, HirFunction,
@@ -15,6 +17,7 @@ use crate::hir::{
     ShareRequirement,
 };
 use crate::ids::{DefId, WellKnown};
+use crate::traits::is_ty_send;
 use crate::ty::Ty;
 use crate::visit::{Visitor, visit_block};
 
@@ -166,6 +169,7 @@ fn merge(previous: &mut [ParamSummary], computed: Vec<ParamSummary>) -> bool {
 
 pub(super) struct Summary<'a> {
     ctx: &'a SemaContext,
+    where_env: &'a WhereEnv,
     name: &'a str,
     params: &'a [HirParam],
     calls: &'a CallTargets,
@@ -180,12 +184,23 @@ impl<'a> Summary<'a> {
         body: &HirBlock,
         has_writes: bool,
     ) -> Vec<ParamSummary> {
-        let calls = CallTargets::collect(ctx, func, body);
-        Summary::for_params(ctx, &func.name, &func.params, body, &calls, has_writes).0
+        let where_env = WhereEnv::for_function(ctx, func);
+        let calls = CallTargets::collect(ctx, func, body, &where_env);
+        Summary::for_params(
+            ctx,
+            &where_env,
+            &func.name,
+            &func.params,
+            body,
+            &calls,
+            has_writes,
+        )
+        .0
     }
 
     pub(super) fn for_params(
         ctx: &'a SemaContext,
+        where_env: &'a WhereEnv,
         name: &'a str,
         params: &'a [HirParam],
         body: &'a HirBlock,
@@ -194,6 +209,7 @@ impl<'a> Summary<'a> {
     ) -> (Vec<ParamSummary>, usize) {
         let mut summary = Self {
             ctx,
+            where_env,
             name,
             params,
             calls,
@@ -513,7 +529,9 @@ impl<'a> Summary<'a> {
 
                 for (ai, a) in args.iter().enumerate() {
                     let ps = contract.argument(ai, &a.ty);
-                    let arg_cross = in_cross_task || ps.is_some_and(|s| s.crosses_task);
+                    let arg_cross = in_cross_task
+                        || (ps.is_some_and(|s| s.crosses_task)
+                            && !is_send_projection(self.ctx, self.where_env, a));
                     let arg_loop =
                         in_loop || ps.is_some_and(|s| s.max_invocations == MaxInvocations::Many);
                     let arg_origins = self.expr(a, inv_counts, arg_loop, arg_cross);
@@ -605,11 +623,21 @@ impl<'a> Summary<'a> {
             }
             HirExprKind::FieldAccess { receiver, .. }
             | HirExprKind::ComputedPropAccess { receiver, .. }
-            | HirExprKind::FuncRef {
+            | HirExprKind::TupleIndex { receiver, .. } => {
+                // Keep effects of evaluating the receiver in this task.
+                // Passing the extracted Send value on to a child imposes no
+                // callback obligation on the receiver or its other fields.
+                let source = self.expr(receiver, inv_counts, in_loop, in_cross_task);
+                if is_ty_send(self.ctx, &expr.ty, self.where_env) {
+                    Sources::default()
+                } else {
+                    source
+                }
+            }
+            HirExprKind::FuncRef {
                 receiver: Some(receiver),
                 ..
             }
-            | HirExprKind::TupleIndex { receiver, .. }
             | HirExprKind::Unary {
                 operand: receiver, ..
             }
