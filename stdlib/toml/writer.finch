@@ -14,8 +14,7 @@ func formatTomlString(_ value: String) -> String {
     let bytes = value.utf8.toArray()
     var parts: [String] = ["\""]
     var chunkStart = 0
-    var i = 0
-    while i < bytes.count {
+    for i in 0..<bytes.count {
         let b = Int(bytes[i])
         var esc: String? = nil
         if b == 92 {
@@ -35,16 +34,12 @@ func formatTomlString(_ value: String) -> String {
         } else if (b >= 0 && b <= 31) || b == 127 {
             esc = .some(f"\\u{b:04X}")
         }
-        if let replacement = esc {
-            if i > chunkStart {
-                if let chunk = value.slice(utf8: chunkStart..<i) {
-                    parts = parts.appending(chunk)
-                }
-            }
-            parts = parts.appending(replacement)
-            chunkStart = i + 1
+        guard let replacement = esc else { continue }
+        if i > chunkStart, let chunk = value.slice(utf8: chunkStart..<i) {
+            parts = parts.appending(chunk)
         }
-        i += 1
+        parts = parts.appending(replacement)
+        chunkStart = i + 1
     }
     if chunkStart < bytes.count {
         if let tail = value.slice(utf8: chunkStart..<bytes.count) {
@@ -70,23 +65,30 @@ func formatTomlFloat(_ f: Float64) -> String {
     return text + ".0"
 }
 
-func formatInlineArray(_ items: [TomlValue]) -> Result<String, TomlError> {
+func checkWriteDepth(_ depth: Int) -> Result<Void, TomlError> {
+    if depth > TOML_MAX_DEPTH { return .err(.typeMismatch(nestingMessage())) }
+    return .ok(())
+}
+
+func formatInlineArray(_ items: [TomlValue], depth: Int) -> Result<String, TomlError> {
+    checkWriteDepth(depth)?
     var parts: [String] = []
     for item in items {
-        parts = parts.appending(formatInlineValue(item)?)
+        parts = parts.appending(formatInlineValue(item, depth: depth)?)
     }
     return .ok("[" + parts.join(", ") + "]")
 }
 
-func formatInlineTable(_ entries: [(String, TomlValue)]) -> Result<String, TomlError> {
+func formatInlineTable(_ entries: [(String, TomlValue)], depth: Int) -> Result<String, TomlError> {
+    checkWriteDepth(depth)?
     var parts: [String] = []
     for entry in entries {
-        parts = parts.appending(formatTomlKey(entry.0) + " = " + formatInlineValue(entry.1)?)
+        parts = parts.appending(formatTomlKey(entry.0) + " = " + formatInlineValue(entry.1, depth: depth)?)
     }
     return .ok("{ " + parts.join(", ") + " }")
 }
 
-func formatInlineValue(_ value: TomlValue) -> Result<String, TomlError> {
+func formatInlineValue(_ value: TomlValue, depth: Int) -> Result<String, TomlError> {
     return match value {
         case let .string(s) => .ok(formatTomlString(s))
         case let .integer(n) => .ok("\(n)")
@@ -97,8 +99,8 @@ func formatInlineValue(_ value: TomlValue) -> Result<String, TomlError> {
             validateDatetime(dt).mapError { reason in TomlError.typeMismatch(reason) }?
             return .ok(dt)
         }
-        case let .array(items) => formatInlineArray(items)
-        case let .table(entries) => formatInlineTable(entries)
+        case let .array(items) => formatInlineArray(items, depth: depth + 1)
+        case let .table(entries) => formatInlineTable(entries, depth: depth + 1)
     }
 }
 
@@ -131,8 +133,10 @@ func emitTableSection(
     _ path: [String],
     _ emitOwnHeader: Bool,
     _ isArrayElemHeader: Bool,
-    _ lines: [String]
+    _ lines: [String],
+    depth: Int
 ) -> Result<[String], TomlError> {
+    checkWriteDepth(depth)?
     var out = lines
     var scalarCount = 0
     var sectionCount = 0
@@ -159,29 +163,28 @@ func emitTableSection(
 
     for entry in entries {
         if !isSectionEntry(entry.1) {
-            out = out.appending(formatTomlKey(entry.0) + " = " + formatInlineValue(entry.1)?)
+            out = out.appending(formatTomlKey(entry.0) + " = " + formatInlineValue(entry.1, depth: depth)?)
         }
     }
 
     for entry in entries {
-        if isSectionEntry(entry.1) {
-            let childPath = path.appending(entry.0)
-            match entry.1 {
-                case let .table(subEntries) => {
-                    out = emitTableSection(subEntries, childPath, true, false, out)?
-                }
-                case let .array(items) => {
-                    for item in items {
-                        match item {
-                            case let .table(elemEntries) => {
-                                out = emitTableSection(elemEntries, childPath, true, true, out)?
-                            }
-                            case _ => {}
+        guard isSectionEntry(entry.1) else { continue }
+        let childPath = path.appending(entry.0)
+        match entry.1 {
+            case let .table(subEntries) => {
+                out = emitTableSection(subEntries, childPath, true, false, out, depth: depth + 1)?
+            }
+            case let .array(items) => {
+                for item in items {
+                    match item {
+                        case let .table(elemEntries) => {
+                            out = emitTableSection(elemEntries, childPath, true, true, out, depth: depth + 2)?
                         }
+                        case _ => {}
                     }
                 }
-                case _ => {}
             }
+            case _ => {}
         }
     }
 
@@ -189,7 +192,7 @@ func emitTableSection(
 }
 
 func stringifyTableEntries(_ entries: [(String, TomlValue)]) -> Result<String, TomlError> {
-    let lines = emitTableSection(entries, [], false, false, [])?
+    let lines = emitTableSection(entries, [], false, false, [], depth: 0)?
     if lines.isEmpty {
         return .ok("")
     }

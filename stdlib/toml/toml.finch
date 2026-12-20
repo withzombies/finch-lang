@@ -10,7 +10,9 @@
 // }
 // ```
 
-/// Parses a TOML v1.0 document string into a `TomlValue.table(_)`.
+/// Parses a TOML v1.0 document into a `TomlValue.table(_)`. A value can
+/// be inside up to 64 arrays and tables below the document root. Each
+/// extra key in a dotted path adds a table. `[[items]]` adds two levels.
 pub func parse(_ source: String) -> Result<TomlValue, TomlError> {
     let parser = TomlParser(
         source: source,
@@ -24,7 +26,8 @@ pub func parse(_ source: String) -> Result<TomlValue, TomlError> {
 
 /// Serializes a `TomlValue.table(_)` into canonical TOML v1.0 text, emitting scalar
 /// keys before `[subtables]` and `[[array_of_tables]]`. Validates date and time
-/// strings even in a tree constructed by hand.
+/// strings even in a tree constructed by hand. Enforces the same 64 levels
+/// of nesting below the root as `parse`.
 pub func stringify(_ value: TomlValue) -> Result<String, TomlError> {
     return match value {
         case let .table(entries) => stringifyTableEntries(entries)
@@ -317,13 +320,21 @@ impl Display for TomlValue {
     func description() -> String {
         let rendered = match self {
             case .table(_) => stringify(self)
-            case _ => formatInlineValue(self)
+            case _ => formatInlineValue(self, depth: 0)
         }
         return rendered.ok() ?? self.debugDescription()
     }
 }
 
 // Private helpers
+
+// Bound recursive parsing, freezing and writing with the same unit. The
+// root costs nothing. Every other table and every array costs one level.
+let TOML_MAX_DEPTH = 64
+
+func nestingMessage() -> String {
+    f"TOML nesting exceeds {TOML_MAX_DEPTH} levels"
+}
 
 func formatArrayDebug(_ items: [TomlValue]) -> String {
     var parts: [String] = []

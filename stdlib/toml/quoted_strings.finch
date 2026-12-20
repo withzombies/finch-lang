@@ -151,17 +151,7 @@ impl TomlParser {
                     } else {
                         return .err(self.syntaxErr("expected newline after line-ending backslash"))
                     }
-                    while !self.isAtEnd() {
-                        let wb = self.peekByte()
-                        if wb == 32 || wb == 9 || wb == 10 {
-                            let _ = self.advance()
-                        } else if wb == 13 && self.peekAt(1) == 10 {
-                            let _ = self.advance()
-                            let _ = self.advance()
-                        } else {
-                            break
-                        }
-                    }
+                    self.skipWhitespace()
                     chunkStart = self.pos
                 } else {
                     let esc = self.parseEscape()?

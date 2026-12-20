@@ -420,6 +420,26 @@ the original offset and fractional seconds. Both reading and writing
 check calendar dates, including leap days. Decimal floats round to
 `Float64`. Write `inf`, `-inf` or `nan` explicitly for nonfinite values.
 
+Finch supports up to **64 nested tables and arrays** below the root.
+For example, `[server]` adds one level and `ports = [80, 443]` inside it
+adds another. A dotted key like `tls.enabled` adds a table. An array of
+tables like `[[devices]]` adds two levels, one for the array and one for
+its element. Siblings share the same depth.
+
+Beyond this limit, `parse` returns a syntax error with the line and
+column. `stringify` returns a type mismatch for an overly deep value
+constructed by hand. The limit applies across the whole path to a value.
+
+```finch
+import toml
+
+func main() {
+    let key = "section.".repeating(64) + "port"
+    precondition(toml.parse(key + " = 443").isOk)
+    precondition(toml.parse(key + " = [443]").isErr)
+}
+```
+
 When the keys are known, decode into a Finch record. The field default
 applies when the document omits `secure`. An unknown key produces a
 `toml.CodecError`.

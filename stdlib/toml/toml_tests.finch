@@ -352,3 +352,66 @@ func tomlValueDisplayAndDebugFormatting() {
     #expect(TomlValue.boolean(false).asBool() == .some(false))
     #expect(TomlValue.float(2.5).asFloat() == .some(2.5))
 }
+
+func nestedTomlArray(_ depth: Int) -> String {
+    "[".repeating(depth) + "1" + "]".repeating(depth)
+}
+
+@Test
+func lineContinuationKeepsTheHashInsideTheString() {
+    let text = "s=\"\"\"foo\\ \r\n  \t#tag\"\"\" # comment"
+    #expect(parse(text) == .ok(.table([("s", .string("foo#tag"))])))
+}
+
+func tomlRoundTrips(_ text: String) -> Bool {
+    guard let doc = parse(text).ok(), let rendered = stringify(doc).ok() else { return false }
+    return parse(rendered) == .ok(doc)
+}
+
+@Test
+func nestedValuesStopBeforeRecursiveDescent() {
+    // Check the boundary on green-thread stacks as well as in the caller.
+    par let arrays = tomlRoundTrips("a=" + nestedTomlArray(64))
+    par let tables = tomlRoundTrips("a=" + "{x=".repeating(64) + "7" + "}".repeating(64))
+    #expect(arrays)
+    #expect(tables)
+    let error = TomlError.syntax(1, 67, "TOML nesting exceeds 64 levels")
+    #expect(parse("a=" + nestedTomlArray(65)) == .err(error))
+    #expect(parse("a=" + "[".repeating(10_000)) == .err(error))
+    #expect(parse("a=" + "{x=".repeating(512) + "1" + "}".repeating(512)).isErr)
+    // Brackets and dots inside quoted text are data.
+    #expect(tomlRoundTrips("'a.b'='" + "[{.".repeating(100) + "'"))
+}
+
+@Test
+func tablesKeysAndContainersShareOneDepthLimit() {
+    let keys = "x.".repeating(64)
+    #expect(tomlRoundTrips(keys + "value=1"))
+    #expect(parse(keys + "value=[]").isErr)
+    #expect(parse("x.".repeating(2048) + "value=1").isErr)
+    #expect(parse("[" + "x.".repeating(2048) + "end]\na=1").isErr)
+    let section = "[services]\n" + "x.".repeating(61) + "value="
+    #expect(tomlRoundTrips(section + "[{name='db'}]"))
+    #expect(parse(section + "[{db.name='db'}]").isErr)
+    let devices = "[[rack]]\n[[rack.device]]\nvalue="
+    #expect(tomlRoundTrips(devices + nestedTomlArray(60)))
+    #expect(parse(devices + nestedTomlArray(61)).isErr)
+    #expect(parse("[[rack]]\n[rack." + "x.".repeating(61) + "end]").isOk)
+    #expect(parse("[[rack]]\n[rack." + "x.".repeating(62) + "end]").isErr)
+    #expect(parse("[[rack]]\n".repeating(80)).isOk)
+}
+
+@Test
+func writingConstructedValuesUsesTheParserLimit() {
+    var array: TomlValue = .integer(1)
+    var table: TomlValue = .integer(1)
+    for _ in 0..<64 {
+        array = .array([array])
+        table = .table([("key", table)])
+    }
+    #expect(stringify(.table([("x", array)])).isOk)
+    #expect(stringify(.table([("x", table)])).isOk)
+    #expect(stringify(.table([("x", .array([array]))])).isErr)
+    #expect(stringify(.table([("x", .table([("key", table)]))])).isErr)
+    #expect(stringify(.table([("x", .array([table]))])).isErr)
+}
