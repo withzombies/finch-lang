@@ -14,11 +14,11 @@
 use std::collections::BTreeSet;
 
 use finch_diagnostics::Span;
-use finch_sema::{HirBlock, HirExpr, HirExprKind, HirStmt, HirStmtKind, Ty, TypedPackage};
+use finch_sema::{HirBlock, HirExpr, HirExprKind, HirStmt, HirStmtKind, Ty};
 use finch_syntax::ast::{self, Block, Expr, ExprKind, IfCondition, NodeId, Stmt, StmtKind};
 
-use crate::LintCode;
 use crate::rules::{LintContext, unwrap_grouped};
+use crate::{CheckedModules, LintCode};
 
 /// Runs `L0011` (`prefer-guard-early-return`) on a parsed AST source file.
 pub fn check_file(file: &ast::SourceFile, ctx: &mut LintContext<'_>) {
@@ -312,12 +312,12 @@ fn block_contains_control_flow(block: &Block) -> bool {
     })
 }
 
-/// Runs `L0012` (`single-line-if-else-statement`) across all non-synthesized HIR bodies in `package`.
-pub fn check_package(package: &TypedPackage, ctx: &mut LintContext<'_>) {
+/// Runs `L0012` (`single-line-if-else-statement`) across all non-synthesized HIR bodies in `modules`.
+pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
     if ctx.config.is_allowed(LintCode::L0012) {
         return;
     }
-    ctx.for_each_body(package, |_, body, ctx| check_hir_block(body, ctx));
+    ctx.for_each_body(modules, |_, body, ctx| check_hir_block(body, ctx));
 }
 
 fn check_hir_block(block: &HirBlock, ctx: &mut LintContext<'_>) {

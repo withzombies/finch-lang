@@ -39,6 +39,8 @@ pub struct OpenDocument {
 pub struct AnalysisSnapshot {
     pub source_map: SourceMap,
     pub diagnostics: DiagnosticBag,
+    /// Suggestions for exactly the source revision in this snapshot.
+    pub lints: finch_lint::LintAnalysis,
     pub hir_modules: BTreeMap<ModuleId, HirModule>,
     pub ctx: SemaContext,
     pub ast_files: HashMap<FileId, ast::SourceFile>,
@@ -211,6 +213,7 @@ pub struct Workspace {
     package_caches: HashMap<PackageRootKey, PackageCache>,
     uri_to_package: HashMap<String, PackageRootKey>,
     target: SupportedTarget,
+    pub(crate) lint_config: finch_lint::LintConfig,
 }
 
 impl Default for Workspace {
@@ -228,6 +231,7 @@ impl Workspace {
             package_caches: HashMap::new(),
             uri_to_package: HashMap::new(),
             target: host_supported_target(),
+            lint_config: finch_lint::LintConfig::default(),
         }
     }
 
@@ -436,6 +440,7 @@ impl Workspace {
             &preferred_uris,
             &extras,
             standalone_target_uri,
+            None, // A temporary completion query never publishes diagnostics.
         ))
     }
 
@@ -500,6 +505,7 @@ impl Workspace {
             &preferred_uris,
             &extras,
             standalone_target_uri,
+            Some(&self.lint_config),
         ))
     }
 
@@ -1629,7 +1635,14 @@ pub fn run_full_analysis_with_extras(
     preferred_uris: &HashMap<PathBuf, String>,
     extras: &PackageLoadExtras,
 ) -> AnalysisSnapshot {
-    run_full_analysis_with_extras_and_scope(input, config, preferred_uris, extras, None)
+    run_full_analysis_with_extras_and_scope(
+        input,
+        config,
+        preferred_uris,
+        extras,
+        None,
+        Some(&finch_lint::LintConfig::default()),
+    )
 }
 
 fn run_full_analysis_with_extras_and_scope(
@@ -1638,6 +1651,7 @@ fn run_full_analysis_with_extras_and_scope(
     preferred_uris: &HashMap<PathBuf, String>,
     extras: &PackageLoadExtras,
     standalone_target_uri: Option<String>,
+    lint_config: Option<&finch_lint::LintConfig>,
 ) -> AnalysisSnapshot {
     let mut bag = DiagnosticBag::new();
     let target_env = target_env_for(config.target);
@@ -1681,8 +1695,6 @@ fn run_full_analysis_with_extras_and_scope(
             }
         }
     }
-
-    bag.sort_deterministic();
 
     // Index external Rust FFI module/type/function declaration locations & doc comments.
     let mut external_module_locations: HashMap<ModuleId, Location> = HashMap::new();
@@ -1762,7 +1774,52 @@ fn run_full_analysis_with_extras_and_scope(
         file_to_uri.insert(fid, uri);
     }
 
+    let mut lints = finch_lint::LintAnalysis::default();
+    if let Some(lint_config) = lint_config
+        && !bag.has_errors()
+    {
+        // Keep dependencies and the embedded standard library available for
+        // resolution without publishing suggestions against their sources.
+        let names: HashSet<_> = input
+            .modules
+            .iter()
+            .filter(|m| {
+                m.package_name
+                    .as_ref()
+                    .is_none_or(|name| name == &input.package_name)
+            })
+            .flat_map(|m| m.files.iter().map(|(name, _)| name.as_str()))
+            .collect();
+        let selected = loaded
+            .source_map
+            .files()
+            .iter()
+            .filter(|file| {
+                names.contains(file.name()) && !embedded_stdlib_files.contains(&file.id())
+            })
+            .filter(|file| {
+                standalone_target_uri
+                    .as_ref()
+                    .is_none_or(|uri| file_to_uri.get(&file.id()) == Some(uri))
+            })
+            .filter_map(|file| ast_files.get(&file.id()));
+        lints = finch_lint::analyze_modules(
+            &hir_modules,
+            &loaded.source_map,
+            &lint_config.clone().with_target(config.target),
+            selected,
+        );
+        if standalone_target_uri.is_some() {
+            // The file may supply an import to an unchecked sibling.
+            lints
+                .fixes
+                .retain(|fix| fix.code != finch_lint::LintCode::L0015);
+        }
+    }
+    bag.sort_deterministic();
+
     AnalysisSnapshot {
+        lints,
         source_map: loaded.source_map,
         diagnostics: bag,
         hir_modules,

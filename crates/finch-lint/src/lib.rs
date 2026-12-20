@@ -19,7 +19,9 @@ pub use finch_abi::SupportedTarget;
 pub use finch_diagnostics::{
     ColorMode, Diagnostic, DiagnosticBag, DiagnosticEmitter, FileId, SourceMap, Span,
 };
-use finch_sema::{PackageInput, SemaConfig, TypedPackage, check_package, target_env_for};
+use finch_sema::{
+    HirModule, ModuleId, PackageInput, SemaConfig, TypedPackage, check_package, target_env_for,
+};
 use finch_syntax::{ast, parse_with_target};
 
 use crate::rules::LintContext;
@@ -215,6 +217,7 @@ pub fn lint_checked_package(
 
 /// Diagnostics and conservative, source-based edits from the same analysis.
 /// An advisory lint can have no edit when it would require a design decision.
+#[derive(Default)]
 pub struct LintAnalysis {
     pub diagnostics: DiagnosticBag,
     pub fixes: Vec<LintFix>,
@@ -229,42 +232,43 @@ pub fn analyze_checked_package(
 ) -> LintAnalysis {
     let target_env = target_env_for(config.target);
 
-    let only_ids: Option<BTreeSet<FileId>> = only_file_names.map(|names| {
-        source_map
-            .files()
-            .iter()
-            .filter(|sf| names.contains(sf.name()))
-            .map(|sf| sf.id())
-            .collect()
-    });
-
-    let mut asts: BTreeMap<FileId, ast::SourceFile> = BTreeMap::new();
     let mut parse_bag = DiagnosticBag::new();
-    for sf in source_map.files() {
-        let include = match &only_ids {
-            Some(ids) => ids.contains(&sf.id()),
-            None => true,
-        };
-        if include {
-            let parsed = parse_with_target(sf.id(), sf.source(), target_env, &mut parse_bag);
-            asts.insert(sf.id(), parsed);
-        }
-    }
+    let asts: Vec<_> = source_map
+        .files()
+        .iter()
+        .filter(|sf| only_file_names.is_none_or(|names| names.contains(sf.name())))
+        .map(|sf| parse_with_target(sf.id(), sf.source(), target_env, &mut parse_bag))
+        .collect();
+    analyze_modules(&package.modules, source_map, config, &asts)
+}
 
+/// Borrow the same type-checked modules from a CLI package or an editor snapshot.
+pub type CheckedModules = BTreeMap<ModuleId, HirModule>;
+
+/// Analyze the selected source files of a successful check. Editors pass the
+/// parsed files from that same revision, avoiding a second parse or HIR copy.
+pub fn analyze_modules<'a>(
+    modules: &CheckedModules,
+    source_map: &SourceMap,
+    config: &LintConfig,
+    files: impl IntoIterator<Item = &'a ast::SourceFile>,
+) -> LintAnalysis {
+    let asts: BTreeMap<_, _> = files.into_iter().map(|ast| (ast.file, ast)).collect();
+    let only_ids = asts.keys().copied().collect();
     let suppressions = SuppressionMap::build(source_map, &asts);
-    let mut ctx = LintContext::new(source_map, config, &suppressions, only_ids.as_ref());
+    let mut ctx = LintContext::new(source_map, config, &suppressions, Some(&only_ids));
 
     // Typed HIR passes
-    rules::mutability::check_package(package, &mut ctx);
-    rules::tuples::check_package(package, &mut ctx);
-    rules::statements::check_package(package, &mut ctx);
-    rules::matches::check_package(package, &mut ctx);
-    rules::booleans::check_package(package, &mut ctx);
-    rules::boolean_status::check_package(package, &mut ctx);
-    rules::control_flow::check_package(package, &mut ctx);
+    rules::mutability::check_modules(modules, &mut ctx);
+    rules::tuples::check_modules(modules, &mut ctx);
+    rules::statements::check_modules(modules, &mut ctx);
+    rules::matches::check_modules(modules, &mut ctx);
+    rules::booleans::check_modules(modules, &mut ctx);
+    rules::boolean_status::check_modules(modules, &mut ctx);
+    rules::control_flow::check_modules(modules, &mut ctx);
 
     // Surface AST passes
-    rules::imports::check_package(package, &asts, &mut ctx);
+    rules::imports::check_modules(modules, &asts, &mut ctx);
     for ast_file in asts.values() {
         rules::file_length::check_file(ast_file.file, &mut ctx);
         rules::loops::check_file(ast_file, &mut ctx);
@@ -279,7 +283,7 @@ pub fn analyze_checked_package(
     // but edits in such a module need a human review.
     if !ctx.fixes.is_empty() {
         let candidates: BTreeSet<_> = ctx.fixes.iter().map(|edit| edit.span.file).collect();
-        for module in package.modules.values() {
+        for module in modules.values() {
             if module.files.iter().any(|id| candidates.contains(id))
                 && module
                     .files

@@ -1,5 +1,6 @@
 //! Semantic & syntactic analysis modules powering LSP features.
 
+pub mod actions;
 pub mod completion;
 pub mod diagnostics;
 pub mod goto;

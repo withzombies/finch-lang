@@ -6,18 +6,18 @@
 
 use super::values::simple;
 use finch_sema::hir::HirCondition;
-use finch_sema::{HirBlock, HirExpr, HirExprKind, HirStmtKind, Ty, TypedPackage};
+use finch_sema::{HirBlock, HirExpr, HirExprKind, HirStmtKind, Ty};
 use finch_syntax::ast::{BinaryOp, UnaryOp};
 
-use crate::LintCode;
 use crate::rules::{LintContext, walk_hir_block};
+use crate::{CheckedModules, LintCode};
 
-/// Runs `L0006` (`redundant-bool-expr`) across all non-synthesized HIR bodies in `package`.
-pub fn check_package(package: &TypedPackage, ctx: &mut LintContext<'_>) {
+/// Runs `L0006` (`redundant-bool-expr`) across all non-synthesized HIR bodies in `modules`.
+pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
     if ctx.config.is_allowed(LintCode::L0006) {
         return;
     }
-    ctx.for_each_body(package, |_, body, ctx| {
+    ctx.for_each_body(modules, |_, body, ctx| {
         walk_hir_block(body, &mut |e| check_expr(e, ctx))
     });
 }

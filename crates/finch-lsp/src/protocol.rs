@@ -170,6 +170,20 @@ pub struct TextDocumentIdentifier {
     pub uri: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeActionParams {
+    pub text_document: TextDocumentIdentifier,
+    pub range: Range,
+    #[serde(default)]
+    pub context: CodeActionContext,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CodeActionContext {
+    pub only: Option<Vec<String>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionedTextDocumentIdentifier {
     pub uri: String,
@@ -207,6 +221,8 @@ pub struct WorkspaceFolder {
 #[serde(rename_all = "camelCase")]
 pub struct InitializeParams {
     #[serde(default)]
+    pub initialization_options: Value,
+    #[serde(default)]
     pub process_id: Option<i64>,
     #[serde(default)]
     pub root_path: Option<String>,
@@ -238,6 +254,7 @@ pub struct ServerInfo {
 pub struct ServerCapabilities {
     pub text_document_sync: TextDocumentSyncOptions,
     pub hover_provider: bool,
+    pub code_action_provider: bool,
     pub definition_provider: bool,
     pub references_provider: bool,
     pub document_highlight_provider: bool,
@@ -257,6 +274,7 @@ impl ServerCapabilities {
                 save: Some(SaveOptions { include_text: true }),
             },
             hover_provider: true,
+            code_action_provider: true,
             definition_provider: true,
             references_provider: true,
             document_highlight_provider: true,

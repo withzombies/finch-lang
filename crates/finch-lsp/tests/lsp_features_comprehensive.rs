@@ -343,9 +343,7 @@ func main() {
 
 #[test]
 fn hover_on_exit_safe_vs_suspending_functions() {
-    let src = r#"import io
-
-/// Pure bounded arithmetic helper.
+    let src = r#"/// Pure bounded arithmetic helper.
 func pureBonus(_ n: Int) -> Int {
     return n + 1
 }
@@ -1026,6 +1024,7 @@ func main() {
     let f = codec.applyField(1, .missing)
     let q = sync.makeBoundedQueue<Int>(capacity: 4)
     let p = tasks.RetryPolicy(maxAttempts: 2, delayMs: 10)
+    let _ = streams.countStream([1, 2].stream())
     let r = io.isAbsolutePath("/tmp")
     let j = json.encode(a)
     let _ = (a, b, d, c, f, q, p, r, j)
@@ -2205,8 +2204,19 @@ fn inline_test_imports_control_completions_definitions_and_related_diagnostics()
     let uri = path_to_file_uri(&test_path);
     let import_uri = path_to_file_uri(&import_path);
     let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
-    h.open_clean(&import_uri, imports);
-    h.open_clean(&uri, tests);
+    // Deliberately place the test imports in the sibling file. Both are
+    // visible to the test, and the linter should point out where to move them.
+    for batch in [h.open(&import_uri, imports), h.open(&uri, tests)] {
+        let warnings: Vec<_> = batch.iter().flat_map(|p| &p.diagnostics).collect();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings.iter().all(|d| {
+            d.code.as_deref() == Some("L0015")
+                && d.related_information
+                    .iter()
+                    .flatten()
+                    .any(|r| r.location.uri == uri)
+        }));
+    }
     let choices = h.completion(&import_uri, find_pos_after(imports, "@Test import checks."));
     assert!(choices.items.iter().any(|c| c.label.ends_with("fixture")));
     let members = h.completion(&uri, find_pos_after(tests, "fixture."));
@@ -3046,7 +3056,10 @@ fn standalone_toolchain_overlays_are_distinct_from_lookalike_projects() {
     let edited = format!("{}\n{overlay}", fs::read_to_string(&real).unwrap());
     let diagnostics = h.open(&path_to_file_uri(&real), &edited);
     assert!(
-        diagnostics.iter().all(|p| p.diagnostics.is_empty()),
+        diagnostics
+            .iter()
+            .flat_map(|p| &p.diagnostics)
+            .all(|d| d.source.as_deref() == Some("finch-lint") && d.severity == Some(2)),
         "real toolchain overlay should see its private declarations: {diagnostics:?}"
     );
 }
@@ -3065,7 +3078,10 @@ fn edited_toolchain_members_replace_their_embedded_trait_impls() {
     let mut h = LspHarness::new(Some(path_to_file_uri(&root)));
     let diagnostics = h.open(&path_to_file_uri(&source), &overlay);
     assert!(
-        diagnostics.iter().all(|p| p.diagnostics.is_empty()),
+        diagnostics
+            .iter()
+            .flat_map(|p| &p.diagnostics)
+            .all(|d| d.source.as_deref() == Some("finch-lint") && d.severity == Some(2)),
         "an edited ByteReader must resolve once: {diagnostics:?}"
     );
 }

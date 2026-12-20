@@ -477,16 +477,35 @@ func main() {
 
 ## Language server (`finch-lsp`)
 
-`finch-lsp` implements Language Server Protocol (LSP) 3.17 over `--stdio` (launchable directly as `finch-lsp` or via `finch lsp`). It provides:
+Start the language server with `finch lsp` or `finch-lsp --stdio`.
+It speaks Language Server Protocol (LSP) 3.17.
 
-- Live compiler diagnostics (`publishDiagnostics`) with error codes and clearing on fix
+- Live errors from `finch` and warnings from `finch-lint`, cleared as you edit
+- Quick fixes for lint warnings with a suggested edit
 - Rich hover documentation (ordered-label signatures, `///` doc comments, synthesized `init`/`copy`, `Send`/`Drop` facts)
 - Go to definitions across files and packages, find references across workspace members, and highlight occurrences in a document
 - Document and workspace symbols
 - Context-aware dot-member, leading-dot `.case`, module, and keyword completions
 - Parameter signature help with active parameter tracking
 
-Install `finch-lsp` into `~/.cargo/bin/finch-lsp` (or alongside `finch`):
+For example, try `var answer = 42` inside a function and read `answer`
+without changing it. Place the cursor on the warning and choose the
+quick fix to replace `var` with `let`. The edit uses the current editor
+buffer. You can undo it or save it as usual.
+
+Editors that pass server initialization options can opt into API design
+warnings with the following setting. `L0027` asks you to choose an enum
+and has no automatic edit.
+
+```json
+{
+  "initializationOptions": {
+    "lint": { "extended": true }
+  }
+}
+```
+
+Install `finch-lsp` in `~/.cargo/bin` or alongside `finch`.
 
 ```sh
 cargo install --path crates/finch-lsp

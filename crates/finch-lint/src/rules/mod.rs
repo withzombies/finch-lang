@@ -19,9 +19,10 @@ use std::collections::BTreeSet;
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span};
 use finch_sema::visit;
-use finch_sema::{FuncKind, HirBlock, HirExpr, HirFunction, TypedPackage};
+use finch_sema::{FuncKind, HirBlock, HirExpr, HirFunction};
 use finch_syntax::ast::{self, Expr, ExprKind, IfCondition, Stmt, StmtKind};
 
+use crate::CheckedModules;
 use crate::suppression::SuppressionMap;
 use crate::{LintCode, LintConfig, LintFix};
 
@@ -55,14 +56,10 @@ impl<'a> LintContext<'a> {
     /// Apply a typed rule once per user-written function, method or getter.
     fn for_each_body(
         &mut self,
-        package: &TypedPackage,
+        modules: &CheckedModules,
         mut check: impl FnMut(&HirFunction, &HirBlock, &mut Self),
     ) {
-        for func in package
-            .modules
-            .values()
-            .flat_map(|module| module.callables())
-        {
+        for func in modules.values().flat_map(|module| module.callables()) {
             if matches!(
                 func.kind,
                 FuncKind::SynthesizedInit

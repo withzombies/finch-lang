@@ -43,13 +43,14 @@ pub struct SuppressionMap {
 impl SuppressionMap {
     /// Parses all `// finch-lint: allow(...)` directives in `source_map` and attaches
     /// item/statement suppressions to enclosing AST spans where available.
-    pub fn build(source_map: &SourceMap, asts: &BTreeMap<FileId, ast::SourceFile>) -> Self {
+    pub fn build(source_map: &SourceMap, asts: &BTreeMap<FileId, &ast::SourceFile>) -> Self {
         let mut files = BTreeMap::new();
-        for sf in source_map.files() {
+        for (id, ast_file) in asts {
+            let Some(sf) = source_map.get(*id) else {
+                continue;
+            };
             let mut entry = parse_file_suppressions(sf.source());
-            if !entry.line_allows.is_empty()
-                && let Some(ast_file) = asts.get(&sf.id())
-            {
+            if !entry.line_allows.is_empty() {
                 let mut enclosing = Vec::new();
                 collect_ast_spans(&ast_file.decls, &mut enclosing);
                 for span in enclosing {

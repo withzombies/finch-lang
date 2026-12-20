@@ -96,7 +96,7 @@ fn find_response(frames: &[Value], id: i64) -> &Value {
         .unwrap_or_else(|| panic!("missing response for id={id}"))
 }
 
-fn latest_diagnostics_by_uri(
+fn latest_compiler_diagnostics_by_uri(
     frames: &[Value],
 ) -> BTreeMap<String, Vec<finch_lsp::protocol::Diagnostic>> {
     let mut map = BTreeMap::new();
@@ -105,7 +105,25 @@ fn latest_diagnostics_by_uri(
             && let Ok(params) =
                 serde_json::from_value::<PublishDiagnosticsParams>(frame["params"].clone())
         {
-            map.insert(params.uri, params.diagnostics);
+            // These tests compare the complete corpus with compiler checks.
+            // Library code may have separate style suggestions in the editor.
+            let diagnostics = params
+                .diagnostics
+                .into_iter()
+                .filter(|d| {
+                    if d.source.as_deref() != Some("finch-lint") {
+                        return true;
+                    }
+                    assert_eq!(d.severity, Some(2));
+                    assert!(
+                        d.code
+                            .as_ref()
+                            .is_some_and(|code| finch_lint::LintCode::parse(code).is_some())
+                    );
+                    false
+                })
+                .collect();
+            map.insert(params.uri, diagnostics);
         }
     }
     map
@@ -139,9 +157,9 @@ fn find_position_after(source: &str, needle: &str) -> Position {
 /// Test 1: Open EVERY `.finch` file across `examples/**` and `stdlib/**` simultaneously
 /// in a single long-lived `Server` session initialized with `workspaceFolders = [repo_root]`
 /// (exact RustRover / VS Code setup when opening the Finch repo root).
-/// Every single file MUST produce 0 diagnostics!
+/// Every single file MUST produce 0 compiler diagnostics!
 #[test]
-fn e2e_every_repo_finch_file_zero_diagnostics_in_one_session() {
+fn e2e_every_repo_finch_file_zero_compiler_diagnostics_in_one_session() {
     let root = repo_root();
     let mut files = Vec::new();
     collect_finch_files(&root.join("examples"), &mut files);
@@ -194,7 +212,7 @@ fn e2e_every_repo_finch_file_zero_diagnostics_in_one_session() {
     let (status, frames) = drive_lsp(&msgs);
     assert_eq!(status, ExitStatus::Clean);
 
-    let latest = latest_diagnostics_by_uri(&frames);
+    let latest = latest_compiler_diagnostics_by_uri(&frames);
 
     let mut failures = Vec::new();
     for (path, uri) in &opened_uris {
@@ -232,7 +250,7 @@ fn e2e_every_repo_finch_file_zero_diagnostics_in_one_session() {
 
     assert!(
         failures.is_empty(),
-        "expected 0 diagnostics across all {} repo .finch files, but {} failed:\n\n{}",
+        "expected 0 compiler diagnostics across all {} repo .finch files, but {} failed:\n\n{}",
         opened_uris.len(),
         failures.len(),
         failures.join("\n\n")
@@ -241,7 +259,7 @@ fn e2e_every_repo_finch_file_zero_diagnostics_in_one_session() {
 
 /// Test 2: Exact RustRover regression test for `examples/kv_network_server.finch` across
 /// `workspaceFolders = [examples]`, `workspaceFolders = []` (`rootUri: null`), and
-/// JetBrains single-slash `file:/...` URI, verifying 0 diagnostics, `documentSymbol`,
+/// JetBrains single-slash `file:/...` URI, verifying 0 compiler diagnostics, `documentSymbol`,
 /// `hover`, `definition`, and dot-completion.
 #[test]
 fn e2e_kv_network_server_all_workspace_configs_and_rich_features() {
@@ -401,7 +419,7 @@ fn e2e_kv_network_server_all_workspace_configs_and_rich_features() {
             .unwrap_or_else(|| panic!("({label}) missing publishDiagnostics for {kv_uri}"));
         assert!(
             kv_open_diag.diagnostics.is_empty(),
-            "({label}) expected 0 diagnostics on kv_network_server.finch, got: {:#?}",
+            "({label}) expected 0 compiler diagnostics on kv_network_server.finch, got: {:#?}",
             kv_open_diag.diagnostics
         );
 
@@ -417,7 +435,7 @@ fn e2e_kv_network_server_all_workspace_configs_and_rich_features() {
             .unwrap_or_else(|| panic!("({label}) missing publishDiagnostics for {http_uri}"));
         assert!(
             http_open_diag.diagnostics.is_empty(),
-            "({label}) expected 0 diagnostics on http_json_microservice.finch, got: {:#?}",
+            "({label}) expected 0 compiler diagnostics on http_json_microservice.finch, got: {:#?}",
             http_open_diag.diagnostics
         );
 
@@ -499,10 +517,10 @@ fn e2e_kv_network_server_all_workspace_configs_and_rich_features() {
 }
 
 /// Test 3: Open all `stdlib/**/*.finch` files with `workspaceFolders = [repo_root]` and
-/// `workspaceFolders = [stdlib_dir]` -> assert 0 diagnostics and non-empty `documentSymbol`
+/// `workspaceFolders = [stdlib_dir]` -> assert 0 compiler diagnostics and non-empty `documentSymbol`
 /// on every single stdlib file!
 #[test]
-fn e2e_all_stdlib_files_zero_diagnostics_and_document_symbols() {
+fn e2e_all_stdlib_files_zero_compiler_diagnostics_and_document_symbols() {
     let root = repo_root();
     let stdlib_dir = root.join("stdlib");
     let mut stdlib_files = Vec::new();
@@ -559,7 +577,7 @@ fn e2e_all_stdlib_files_zero_diagnostics_and_document_symbols() {
         let (status, frames) = drive_lsp(&msgs);
         assert_eq!(status, ExitStatus::Clean);
 
-        let latest = latest_diagnostics_by_uri(&frames);
+        let latest = latest_compiler_diagnostics_by_uri(&frames);
         for (path, uri, req_id) in &sym_req_ids {
             let rel = path.strip_prefix(&root).unwrap_or(path);
             let diags = latest.get(uri).unwrap_or_else(|| {
@@ -570,7 +588,7 @@ fn e2e_all_stdlib_files_zero_diagnostics_and_document_symbols() {
             });
             assert!(
                 diags.is_empty(),
-                "({ws_label}) expected 0 diagnostics on {}, got: {:#?}",
+                "({ws_label}) expected 0 compiler diagnostics on {}, got: {:#?}",
                 rel.display(),
                 diags
             );

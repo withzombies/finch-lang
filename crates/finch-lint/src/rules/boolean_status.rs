@@ -5,19 +5,18 @@
 use finch_diagnostics::Span;
 use finch_sema::visit::{self, Visitor};
 use finch_sema::{
-    HirBlock, HirExpr, HirExprKind as Expr, HirFunction, HirStmt, HirStmtKind, Ty, TypedPackage,
-    WellKnown,
+    HirBlock, HirExpr, HirExprKind as Expr, HirFunction, HirStmt, HirStmtKind, Ty, WellKnown,
 };
 use finch_syntax::ast::UnaryOp;
 
 use super::LintContext;
-use crate::LintCode;
+use crate::{CheckedModules, LintCode};
 
-pub(crate) fn check_package(package: &TypedPackage, ctx: &mut LintContext<'_>) {
+pub(crate) fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
     if !ctx.config.is_enabled(LintCode::L0027) {
         return;
     }
-    ctx.for_each_body(package, check_function);
+    ctx.for_each_body(modules, check_function);
 }
 
 fn check_function(func: &HirFunction, body: &HirBlock, ctx: &mut LintContext<'_>) {

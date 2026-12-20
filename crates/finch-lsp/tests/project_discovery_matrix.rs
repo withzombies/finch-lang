@@ -1158,3 +1158,5 @@ fn matrix_18_outside_src_script_imports_pkg_and_dev_dependencies() {
         def_loc.uri
     );
 }
+#[path = "project_discovery_matrix/lint_actions.rs"]
+mod lint_actions;

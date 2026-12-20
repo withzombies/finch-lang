@@ -40,7 +40,16 @@ pub fn build_publish_diagnostics(
         by_uri.entry(old_uri.clone()).or_default();
     }
 
-    for diag in snap.diagnostics.diagnostics() {
+    // Keep compiler diagnostics comparable with batch checking. Editors
+    // receive both streams and can filter them independently by source.
+    let compiler = snap.diagnostics.diagnostics().iter().map(|d| (d, "finch"));
+    let lints = snap
+        .lints
+        .diagnostics
+        .diagnostics()
+        .iter()
+        .map(|d| (d, "finch-lint"));
+    for (diag, source) in compiler.chain(lints) {
         let Some(primary_span) = diag.primary_span() else {
             continue;
         };
@@ -60,69 +69,7 @@ pub fn build_publish_diagnostics(
         }
 
         let range = span_to_range(file, primary_span);
-        let severity = match diag.severity {
-            Severity::Error => DiagnosticSeverity::Error as u8,
-            Severity::Warning => DiagnosticSeverity::Warning as u8,
-            Severity::Note | Severity::Help => DiagnosticSeverity::Information as u8,
-        };
-
-        // Compose rich message combining headline, primary label, notes, and help suggestions.
-        let mut message = diag.message.clone();
-        if let Some(primary_label) = diag
-            .labels
-            .iter()
-            .find(|l| l.style == LabelStyle::Primary && l.span == primary_span)
-            && let Some(lbl_msg) = &primary_label.message
-            && !lbl_msg.is_empty()
-            && !message.contains(lbl_msg.as_str())
-        {
-            message.push_str(": ");
-            message.push_str(lbl_msg);
-        }
-        for note in &diag.notes {
-            if !note.is_empty() {
-                message.push_str("\nnote: ");
-                message.push_str(note);
-            }
-        }
-        for suggestion in &diag.suggestions {
-            if !suggestion.message.is_empty() {
-                message.push_str("\nhelp: ");
-                message.push_str(&suggestion.message);
-            }
-        }
-
-        // Convert secondary labels (and additional primary labels) into `relatedInformation`.
-        let mut related = Vec::new();
-        for label in &diag.labels {
-            if label.span == primary_span && label.style == LabelStyle::Primary {
-                continue;
-            }
-            if let Some(loc) = span_to_location(snap, label.span) {
-                let rel_msg = label
-                    .message
-                    .clone()
-                    .unwrap_or_else(|| "related location".to_string());
-                related.push(DiagnosticRelatedInformation {
-                    location: loc,
-                    message: rel_msg,
-                });
-            }
-        }
-
-        let lsp_diag = Diagnostic {
-            range,
-            severity: Some(severity),
-            code: diag.code.map(|c| c.as_str().to_string()),
-            source: Some("finch".to_string()),
-            message,
-            related_information: if related.is_empty() {
-                None
-            } else {
-                Some(related)
-            },
-        };
-
+        let lsp_diag = diagnostic_for_span(snap, diag, primary_span, range, source);
         by_uri.entry(uri.to_string()).or_default().push(lsp_diag);
     }
 
@@ -140,4 +87,76 @@ pub fn build_publish_diagnostics(
     }
 
     (notifications, active_uris)
+}
+
+/// Share warning text and related locations with quick fixes.
+pub(super) fn diagnostic_for_span(
+    snap: &AnalysisSnapshot,
+    diag: &finch_diagnostics::Diagnostic,
+    primary_span: finch_diagnostics::Span,
+    range: crate::protocol::Range,
+    source: &str,
+) -> Diagnostic {
+    let severity = match diag.severity {
+        Severity::Error => DiagnosticSeverity::Error as u8,
+        Severity::Warning => DiagnosticSeverity::Warning as u8,
+        Severity::Note | Severity::Help => DiagnosticSeverity::Information as u8,
+    };
+
+    // Compose rich message combining headline, primary label, notes, and help suggestions.
+    let mut message = diag.message.clone();
+    if let Some(primary_label) = diag
+        .labels
+        .iter()
+        .find(|l| l.style == LabelStyle::Primary && l.span == primary_span)
+        && let Some(lbl_msg) = &primary_label.message
+        && !lbl_msg.is_empty()
+        && !message.contains(lbl_msg.as_str())
+    {
+        message.push_str(": ");
+        message.push_str(lbl_msg);
+    }
+    for note in &diag.notes {
+        if !note.is_empty() {
+            message.push_str("\nnote: ");
+            message.push_str(note);
+        }
+    }
+    for suggestion in &diag.suggestions {
+        if !suggestion.message.is_empty() {
+            message.push_str("\nhelp: ");
+            message.push_str(&suggestion.message);
+        }
+    }
+
+    // Convert secondary labels (and additional primary labels) into `relatedInformation`.
+    let mut related = Vec::new();
+    for label in &diag.labels {
+        if label.span == primary_span && label.style == LabelStyle::Primary {
+            continue;
+        }
+        if let Some(loc) = span_to_location(snap, label.span) {
+            let rel_msg = label
+                .message
+                .clone()
+                .unwrap_or_else(|| "related location".to_string());
+            related.push(DiagnosticRelatedInformation {
+                location: loc,
+                message: rel_msg,
+            });
+        }
+    }
+
+    Diagnostic {
+        range,
+        severity: Some(severity),
+        code: diag.code.map(|c| c.as_str().to_string()),
+        source: Some(source.to_string()),
+        message,
+        related_information: if related.is_empty() {
+            None
+        } else {
+            Some(related)
+        },
+    }
 }

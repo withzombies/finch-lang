@@ -21,6 +21,7 @@ kani-check = []
 finch-abi.workspace = true
 finch-bindgen.workspace = true
 finch-diagnostics.workspace = true
+finch-lint.workspace = true
 finch-sema.workspace = true
 finch-syntax.workspace = true
 serde.workspace = true

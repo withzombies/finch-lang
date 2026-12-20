@@ -8,15 +8,15 @@ use finch_sema::hir::{HirAssignTarget, HirCondition};
 use finch_sema::visit::{self, Visitor};
 use finch_sema::{
     CallTarget, HirBlock, HirExpr, HirExprKind as Expr, HirPatternKind, HirStmt,
-    HirStmtKind as Stmt, LocalId, Ty, TypedPackage,
+    HirStmtKind as Stmt, LocalId, Ty,
 };
 use finch_syntax::ast::{AssignOp, BinaryOp};
 
 use super::{LintContext, values};
-use crate::LintCode;
+use crate::{CheckedModules, LintCode};
 
-pub fn check_package(package: &TypedPackage, ctx: &mut LintContext<'_>) {
-    ctx.for_each_body(package, |_, body, ctx| {
+pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
+    ctx.for_each_body(modules, |_, body, ctx| {
         let mut pass = Checks {
             ctx,
             swaps: BTreeMap::new(),

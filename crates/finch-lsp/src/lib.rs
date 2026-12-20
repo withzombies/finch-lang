@@ -18,10 +18,10 @@ use std::path::PathBuf;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::analysis::{completion, diagnostics, goto, hover, signature, symbols};
+use crate::analysis::{actions, completion, diagnostics, goto, hover, signature, symbols};
 use crate::position::file_uri_to_path;
 use crate::protocol::{
-    CompletionParams, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
+    CodeActionParams, CompletionParams, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
     DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentSymbolParams, IncomingMessage,
     InitializeParams, InitializeResult, NotificationMessage, OutgoingNotification,
     PublishDiagnosticsParams, ReferenceParams, RequestMessage, ResponseMessage, ServerCapabilities,
@@ -60,6 +60,7 @@ impl ExitStatus {
 pub struct Server {
     workspace: Workspace,
     initialized: bool,
+    document_changes: bool,
     shutdown_requested: bool,
 }
 
@@ -75,6 +76,7 @@ impl Server {
         Self {
             workspace: Workspace::new(),
             initialized: false,
+            document_changes: false,
             shutdown_requested: false,
         }
     }
@@ -142,6 +144,16 @@ impl Server {
                 }
             };
             self.initialized = true;
+            self.document_changes = params
+                .capabilities
+                .pointer("/workspace/workspaceEdit/documentChanges")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            self.workspace.lint_config.extended = params
+                .initialization_options
+                .pointer("/lint/extended")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let roots = extract_workspace_roots(&params);
             self.workspace.set_workspace_roots(roots);
 
@@ -177,6 +189,17 @@ impl Server {
         }
 
         match req.method.as_str() {
+            "textDocument/codeAction" => {
+                let params: CodeActionParams = match parse_params(req.params) {
+                    Ok(p) => p,
+                    Err(msg) => {
+                        return ResponseMessage::err(Some(id), error_codes::INVALID_PARAMS, msg);
+                    }
+                };
+                let actions =
+                    actions::quick_fixes(&mut self.workspace, &params, self.document_changes);
+                serialize_ok(id, &actions)
+            }
             "textDocument/hover" => {
                 let params: TextDocumentPositionParams = match parse_params(req.params) {
                     Ok(p) => p,

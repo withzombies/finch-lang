@@ -5,18 +5,16 @@ use std::collections::BTreeMap;
 
 use finch_diagnostics::Span;
 use finch_sema::visit::{self, Visitor};
-use finch_sema::{
-    HirExpr, HirExprKind, HirPatternKind, HirStmt, HirStmtKind, LocalId, Ty, TypedPackage,
-};
+use finch_sema::{HirExpr, HirExprKind, HirPatternKind, HirStmt, HirStmtKind, LocalId, Ty};
 
 use super::LintContext;
-use crate::LintCode;
+use crate::{CheckedModules, LintCode};
 
-pub fn check_package(package: &TypedPackage, ctx: &mut LintContext<'_>) {
+pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
     if ctx.config.is_allowed(LintCode::L0016) {
         return;
     }
-    ctx.for_each_body(package, |_, body, ctx| {
+    ctx.for_each_body(modules, |_, body, ctx| {
         let mut uses = TupleUses::default();
         visit::visit_block(body, &mut uses);
         for binding in uses.locals.into_values() {

@@ -661,6 +661,7 @@ dependencies = [
  "finch-abi",
  "finch-bindgen",
  "finch-diagnostics",
+ "finch-lint",
  "finch-sema",
  "finch-syntax",
  "serde",

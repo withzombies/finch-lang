@@ -7,11 +7,11 @@ use finch_diagnostics::Span;
 use finch_sema::hir::{HirAssignTarget, HirCondition};
 use finch_sema::{
     HirBlock, HirExpr, HirExprKind, HirLocal, HirPattern, HirPatternKind, HirStmt, HirStmtKind,
-    LocalId, TypedPackage,
+    LocalId,
 };
 
-use crate::LintCode;
 use crate::rules::LintContext;
+use crate::{CheckedModules, LintCode};
 
 struct VarDecl {
     /// Bound locals belonging to this `var` statement (1 for simple `var x = ...`).
@@ -19,12 +19,12 @@ struct VarDecl {
     stmt_span: Span,
 }
 
-/// Runs `L0001` (`never-mutated-var`) across all non-synthesized HIR bodies in `package`.
-pub fn check_package(package: &TypedPackage, ctx: &mut LintContext<'_>) {
+/// Runs `L0001` (`never-mutated-var`) across all non-synthesized HIR bodies in `modules`.
+pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
     if ctx.config.is_allowed(LintCode::L0001) {
         return;
     }
-    ctx.for_each_body(package, |func, body, ctx| {
+    ctx.for_each_body(modules, |func, body, ctx| {
         check_body(&func.locals, body, ctx)
     });
 }

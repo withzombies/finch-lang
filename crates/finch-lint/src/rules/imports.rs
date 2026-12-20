@@ -5,18 +5,17 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use finch_diagnostics::{FileId, Span};
-use finch_sema::TypedPackage;
 use finch_syntax::ast::{DeclKind, SourceFile};
 
 use super::LintContext;
-use crate::LintCode;
+use crate::{CheckedModules, LintCode};
 
-pub fn check_package(
-    package: &TypedPackage,
-    asts: &BTreeMap<FileId, SourceFile>,
+pub fn check_modules(
+    modules: &CheckedModules,
+    asts: &BTreeMap<FileId, &SourceFile>,
     ctx: &mut LintContext<'_>,
 ) {
-    for module in package.modules.values() {
+    for module in modules.values() {
         let mut ordinary = BTreeMap::new();
         let mut imports = Vec::new();
         let mut declarations = BTreeMap::new();
