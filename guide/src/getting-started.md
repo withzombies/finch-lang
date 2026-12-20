@@ -33,6 +33,12 @@ On macOS use `name=finch-macos-arm64` and
 together when you move the installation. The compiler looks for
 `libfinch_rt.a` next to the tools.
 
+Both Linux packages from GitHub Actions are built on Ubuntu 24.04.
+Their executables reference glibc 2.39. Check your host with
+`getconf GNU_LIBC_VERSION`. If it has an older glibc, follow the
+[source build instructions](#building-and-installing-the-toolchain)
+on that host.
+
 Native builds need a C compiler and linker. On macOS, install Xcode
 Command Line Tools. On Linux install development libraries for SQLite,
 libcurl and zlib. Projects that import Rust crates also need Rust and
