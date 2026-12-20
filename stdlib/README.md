@@ -51,9 +51,14 @@ the examples with the current workspace toolchain, run
 
 ## Working on a module
 
-A change to a standard library file requires rebuilding the tools that
-embed it. From the repository root, test one module by passing any of its
-registered source files to the rebuilt compiler.
+Build the compiler in the checkout you are testing. The compiler embeds
+the library and recognizes its private `rt_*` calls only in registered
+sources from that checkout. A downloaded compiler can run programs that
+import `bignum`, for example. If you ask it to compile a separate copy of
+the `bignum` source, those private functions will appear undefined.
+
+After editing a module, rebuild the tools and pass any of the module's
+registered files to `finchc test`. Run these commands at the repository root.
 
 ```sh
 cargo build -p finchc -p finch-rt
