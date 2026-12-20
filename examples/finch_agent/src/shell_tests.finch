@@ -1,0 +1,111 @@
+// Use real, local commands with a scripted console. No model or network.
+
+@Test
+func shellInputRequiresBothFieldsAndRejectsExtras() {
+    let valid: Result<ShellInput, JsonError> = json.decode(#"{"command":"pwd","background":false}"#)
+    #expect(valid.ok()?.command == .some("pwd"))
+    #expect(valid.ok()?.background == .some(false))
+    for bad in [#"{"command":"pwd"}"#, #"{"command":"pwd","background":true,"cwd":"/"}"#] {
+        let decoded: Result<ShellInput, JsonError> = json.decode(bad)
+        #expect(decoded.isErr)
+    }
+}
+
+@Test
+func shellRequiresFreshReviewOfTheExactScriptAndDirectory() {
+    let script = " printf '%s' 'a b' && printf done "
+    let denied = TestView(approved: false)
+    #expect(approveShell(script, in: "/", on: denied) == .err(declined))
+    #expect(denied.prompts.count == 1)
+    let review = denied.prompts[0]
+    #expect(review.contains("Working directory\n/"))
+    #expect(review.contains("outside the project"))
+    #expect(review.hasSuffix("/bin/sh -c\n" + script))
+
+    let view = TestView(approved: true)
+    for _ in 0..<2 {
+        guard let cmd = approveShell(script, in: "/", on: view).ok() else {
+            #expect(false)
+            return
+        }
+        #expect(cmd.programName() == "/bin/sh" && cmd.arguments() == ["-c", script])
+        #expect(cmd.cwdPath() == .some("/"))
+        // Compare the whole launch policy without printing any environment values.
+        var expected = process.Command.shell(script).cwd("/").stdinNull().timeoutMs(60_000).clearEnv()
+        for key in ["PATH", "HOME", "TMPDIR", "LANG"] {
+            if let value = process.envVar(key) { expected = expected.env(key, value) }
+        }
+        #expect(cmd == expected)
+    }
+    #expect(view.prompts.count == 2)
+}
+
+@Test
+func shellRejectsUnreviewableCommandsBeforeAsking() {
+    let view = TestView(approved: true)
+    for bad in ["", "   ", "a\nb", "a\tb", "\u{0}", "ls\u{1b}", "a\u{202e}", "🐦".repeating(1025)] {
+        #expect(approveShell(bad, in: "/", on: view).isErr)
+    }
+    #expect(approveShell("pwd", in: "/\nother", on: view).isErr)
+    #expect(approveProgram("echo one && echo two", in: "/", on: view).isErr)
+    #expect(view.prompts.isEmpty)
+    #expect(approveShell("🐦".repeating(1024), in: "/", on: view).isOk)
+}
+
+@Test
+func localProgramsKeepLiteralArgumentsAndNeverFallBackToAShell() {
+    let view = TestView(approved: true)
+    let line = "/usr/bin/printf '%s' 'one && two'"
+    guard let cmd = approveProgram(line, in: "/", on: view).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(cmd.arguments() == ["%s", "one && two"])
+    #expect(view.prompts[0].contains("\"/usr/bin/printf\"\n\"%s\"\n\"one && two\""))
+    #expect(runShell(cmd) == .ok("Exit status 0\nstdout (10 bytes)\none && two\nstderr (0 bytes)\n"))
+}
+
+@Test
+func shellReportsBothStreamsOnANonzeroExitWithClosedStdin() {
+    let script = "if read word; then exit 1; fi; pwd; printf 'oops' >&2; exit 7"
+    let view = TestView(approved: true)
+    let result = approveShell(script, in: "/", on: view).andThen { cmd in runShell(cmd) }
+    #expect(result == .ok("Exit status 7\nstdout (2 bytes)\n/\n\nstderr (4 bytes)\noops"))
+}
+
+@Test
+func shellBoundsBothStreamsAndRequiresValidText() {
+    let cmd = process.Command.shell("printf '%16384s' a; printf '%16384s' b >&2").clearEnv()
+    #expect(runShell(cmd).isOk)
+    let extra = process.Command.shell("printf '%16384s' a; printf '%16385s' b >&2").clearEnv()
+    #expect(runShell(extra).err()?.contains("32 KiB") == .some(true))
+    let invalid = "printf '\\377'"
+    let out = runShell(process.Command.shell(invalid).clearEnv())
+    let err = runShell(process.Command.shell(invalid + " >&2").clearEnv())
+    #expect(out.err()?.contains("UTF-8 to stdout") == .some(true))
+    #expect(err.err()?.contains("UTF-8 to stderr") == .some(true))
+}
+
+@Test
+func shellTimeoutAndWorkerCancellationDrainTheChild() {
+    let sleep = process.Command.shell("exec /bin/sleep 2").clearEnv()
+    #expect(runShell(sleep.timeoutMs(30)) == .err("Command timed out after 30 ms."))
+    let stop = tasks.Cancellation()
+    let resumed = Atomic(0)
+    let result = withScope { scope in
+        scope.spawn {
+            tasks.sleep(milliseconds: 40)
+            stop.cancel()
+        }
+        return tasks.withCancellation(stop) { () -> Result<String, String> in
+            let output = runShell(sleep)
+            _ = resumed.add(1)
+            return output
+        }
+    }
+    match result {
+        case .err(.cancelled) => #expect(resumed.read() == 0)
+        case _ => #expect(false)
+    }
+    #expect(runShell(process.Command.shell("printf ready").clearEnv()).isOk)
+}
