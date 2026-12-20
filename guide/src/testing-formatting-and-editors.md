@@ -414,7 +414,9 @@ func main() {
 `(index, true)` on success and `(-1, false)` on failure. `L0027` points to
 the returns that led to the warning. It also recognizes flags such as
 `found` or `ok` and a redundant `(value, value.isSome)`. It checks both
-orders of a two-element pair.
+orders of a two-element pair. A `let` that names the pair or saves a
+presence test on an immutable value keeps that information. A saved
+test of a `var` may describe an older value, so the rule skips it.
 
 The type alone cannot tell you whether `Bool` means success. A pair like
 `(price, fromCache)` can hold two independent facts. This is why the rule

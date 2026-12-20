@@ -102,9 +102,13 @@ See the real [HPACK lookup](../../stdlib/http/hpack.finch) and
 order of a two-element return value. It looks for evidence such as
 `ok` or `found`, a presence test on the returned value itself, or
 success and failure branches with a placeholder or a lookup-like name.
-It skips pairs of two Booleans, unrelated local tuples and returns inside
-nested closures. Intent can remain ambiguous. For example, `(price, fromCache)`
-carries two independent facts. The lint never changes an API.
+It follows `let` bindings by identity and skips unrelated tuples, two
+Booleans, mutable snapshots and returns inside nested closures.
+
+Intent can remain ambiguous. For example, `(price, fromCache)` carries
+two independent facts. An explicit label like `(price: Int, fromCache: Bool)`
+keeps that meaning clear even if one branch returns a zero price. The
+lint never changes an API.
 
 ## All rules
 

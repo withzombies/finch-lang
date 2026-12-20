@@ -104,3 +104,89 @@ func payload(_ n: Int, _ ok: Bool) -> (Int, Bool, String) { (n, ok, "") }
         0,
     );
 }
+
+#[test]
+fn trace_returned_bindings_and_test_the_same_value() {
+    let src = r#"
+func number(_ x: Int) -> (Int, Bool) {
+    let output = if x > 0 { (x, true) } else { (-1, false) }
+    return output
+}
+func indirect(_ x: Int?) -> (Int?, Bool) {
+    let present = x.isSome
+    return (x, present)
+}
+func outcome(_ x: Result<Int, String>) -> (Bool, Result<Int, String>) {
+    let pair = (!x.isErr, x)
+    let alias = pair
+    alias
+}
+func send(_ x: Int) -> (i: Int, ok: Bool) {
+    (i: x, ok: x > 0)
+}
+func forwarded(_ x: Int) -> (i: Int, ok: Bool) { send(x) }
+func code(_ x: Int) -> (Int, Bool) {
+    let missing = -1
+    if x < 0 { return (missing, false) }
+    return (x, true)
+}
+"#;
+    check(src, &LintConfig::new(), 0);
+    check(src, &LintConfig::new().with_extended(true), 6);
+}
+
+#[test]
+fn unrelated_bindings_shadowing_and_mutable_snapshots_stay_quiet() {
+    let src = r#"
+func metadata(_ x: Int) -> (i: Int, cached: Bool) {
+    if x < 0 { return (i: 0, cached: false) }
+    return (i: x, cached: true)
+}
+func cache(_ x: Int?, _ y: Int?) -> (Int?, Bool) {
+    let present = x.isSome
+    return (y, present)
+}
+func unrelated(_ value: Int?, _ cached: Bool) -> (Int?, Bool) {
+    let item = (value, value.isSome)
+    if value.isSome {
+        let item = (value, cached)
+        return item
+    }
+    return (value, cached)
+}
+func updated(_ n: Int?, _ cached: Bool) -> (Int?, Bool) {
+    var pair = (n, n.isSome)
+    pair = (n, cached)
+    return pair
+}
+func snapshot(_ n: Int?) -> (Int?, Bool) {
+    var item = n
+    let present = item.isSome
+    item = nil
+    return (item, present)
+}
+func forwarded(_ value: (Int, Bool)) -> (Int, Bool) { value }
+"#;
+    check(src, &LintConfig::new().with_extended(true), 0);
+}
+
+#[test]
+fn diagnostics_explain_when_the_payload_is_already_an_enum() {
+    let src = r#"
+func entry(_ item: Int?, _ didFind: Bool) -> (Int?, Bool) {
+    (item, didFind)
+}
+func fetched(_ result: Result<Int, String>, _ didFail: Bool) -> (Bool, Result<Int, String>) {
+    (didFail, result)
+}
+"#;
+    let report = lint_source("flags.finch", src, &LintConfig::new().with_extended(true));
+    let output = report.render(ColorMode::Plain);
+    assert!(!report.has_errors(), "{output}");
+    assert_eq!(output.matches("warning[L0027]").count(), 2, "{output}");
+    assert!(
+        output.contains("optional already distinguishes"),
+        "{output}"
+    );
+    assert!(output.contains("`.ok` from `.err`"), "{output}");
+}
