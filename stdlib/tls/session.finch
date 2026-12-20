@@ -9,7 +9,8 @@
 //         config: tls.TlsClientConfig.defaultWebpki()
 //     )?
 //     precondition(!clientHello.isEmpty)
-//     precondition(session.negotiatedVersion() == .unknown)
+//     let version = session.use { active in active.negotiatedVersion() }
+//     precondition(version == .unknown)
 //     precondition(session.isClosed())
 //     return .ok(())
 // }
