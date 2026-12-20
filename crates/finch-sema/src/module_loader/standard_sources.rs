@@ -329,6 +329,7 @@ standard_modules! {
         "tls/wire",
         "tls/tls_tests",
         "tls/lifetime_tests",
+        "tls/stream_tests",
         "tls/reference_tests",
     ],
     "process" => STD_PROCESS [

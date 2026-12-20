@@ -118,9 +118,11 @@ pub func teeWriter<A: ByteWriter, B: ByteWriter>(_ a: A, _ b: B) -> TeeWriter<A,
 /// (`readLine()` returns a final unterminated line if one is pending). Bytes prefetched by
 /// `readLine()` stay buffered for later reads.
 pub trait ByteTransport: ByteReader & ByteWriter {
-    /// Reads exactly `count` bytes.
+    /// Reads exactly `count` bytes. The standard transports keep a short
+    /// prefix available when the stream ends before the requested count.
     func readExact(_ count: Int) -> Result<[UInt8], IOError>
-    /// Reads one `\n`-terminated UTF-8 line, stripping the `\n` and an optional `\r`.
+    /// Reads a UTF-8 line, stripping LF or CRLF. A final unterminated line
+    /// keeps a lone CR. Standard transports allow up to 1 MiB of text per line.
     func readLine() -> Result<String, IOError>
     /// Flushes buffered output (a no-op for unbuffered transports).
     func flush() -> Result<Void, IOError>

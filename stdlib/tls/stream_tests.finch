@@ -1,0 +1,61 @@
+// Reader progress and buffering across records and peer shutdown.
+
+@Test
+func aPartialTlsLineRequestsMorePlaintextAndKeepsTheFinalBytes() {
+    let result = exchangeRecords { sender, receiver in
+        let prefix = sender.writePlaintext([240, 159])?
+        let split = sender.writePlaintext([170, 182, 13])?
+        let suffix = sender.writePlaintext([10, 97, 13])?
+        let end = sender.sendCloseNotify()?
+        let packets = [prefix, split, suffix, end]
+        var next = 0
+        let stream = TlsStream(
+            session: receiver,
+            readFn: { _ in
+                if next >= packets.count { return .ok([]) }
+                let pkt = packets[next]
+                next += 1
+                return .ok(pkt)
+            },
+            writeFn: { _ in .ok(()) },
+            closeFn: {},
+            plainBuf: [],
+            peerClosed: false,
+            closed: false
+        )
+        // Check progress separately so a broken pump fails before readLine can spin.
+        guard stream.pumpMorePlaintext() == .ok(true) && next == 1 else { return .ok(false) }
+        guard stream.pumpMorePlaintext() == .ok(true) && next == 2 else { return .ok(false) }
+        guard stream.readLine() == .ok("🪶") else { return .ok(false) }
+        guard stream.readExact(3) == .err(.closed) else { return .ok(false) }
+        guard stream.readLine() == .ok("a\r") else { return .ok(false) }
+        return .ok(stream.readLine() == .err(.closed) && next == packets.count)
+    }
+    #expect(result == .ok(true))
+}
+
+@Test
+func lineLimitAppliesBeforeConsumingACompleteTlsRecord() {
+    let result = exchangeRecords { _, receiver in
+        let payload = "x".repeating(1_048_576)
+        let stream = TlsStream(
+            session: receiver,
+            readFn: { _ in .ok([]) },
+            writeFn: { _ in .ok(()) },
+            closeFn: {},
+            plainBuf: (payload + "\r\nok\n").utf8.toArray(),
+            peerClosed: true,
+            closed: false
+        )
+        guard stream.readLine() == .ok(payload) else { return .ok(false) }
+        guard stream.readLine() == .ok("ok") else { return .ok(false) }
+        for tail in ["x\n", "\r"] {
+            let data = (payload + tail).utf8.toArray()
+            stream.plainBuf = data
+            guard stream.readLine() == .err(.other("TLS line exceeds 1 MiB")) else { return .ok(false) }
+            guard stream.readExact(data.count) == .ok(data) else { return .ok(false) }
+        }
+        return .ok(true)
+    }
+    #expect(result == .ok(true))
+}

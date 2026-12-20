@@ -91,6 +91,7 @@ impl Drop for MemoryDuplexTransport {
 /// for protocol debugging and tests.
 pub class RecordingTransport<Inner: ByteTransport> {
     let inner: Inner
+    let pending: Mutex<[UInt8]>
     let readLog: Mutex<[[UInt8]]>
     let writeLog: Mutex<[[UInt8]]>
 }
@@ -99,16 +100,19 @@ pub class RecordingTransport<Inner: ByteTransport> {
 pub func recording<Inner: ByteTransport>(_ inner: Inner) -> RecordingTransport<Inner> {
     let r: [[UInt8]] = []
     let w: [[UInt8]] = []
-    return RecordingTransport(inner: inner, readLog: Mutex(r), writeLog: Mutex(w))
+    let pending: [UInt8] = []
+    return RecordingTransport(inner: inner, pending: Mutex(pending), readLog: Mutex(r), writeLog: Mutex(w))
 }
 
 impl<Inner: ByteTransport> RecordingTransport<Inner> {
-    /// Returns the wrapped transport.
+    /// Returns the wrapped transport. Keep reading through the recorder
+    /// so later reads see any bytes fetched past the end of a line.
     pub func innerTransport() -> Inner {
         self.inner
     }
 
-    /// Returns each slice returned by reads, in order.
+    /// Returns bytes consumed by each read, including actual line endings.
+    /// Invalid UTF-8 is recorded before decoding reports the error.
     pub func readTranscript() -> [[UInt8]] {
         self.readLog.read()
     }
@@ -127,7 +131,8 @@ impl<Inner: ByteTransport> RecordingTransport<Inner> {
         return out
     }
 
-    /// Returns every byte written, concatenated.
+    /// Returns every attempted write, concatenated. A partial write followed
+    /// by an error cannot tell the recorder how many bytes reached the peer.
     pub func allBytesWritten() -> [UInt8] {
         var out: [UInt8] = []
         for chunk in self.writeLog.read() {
@@ -188,7 +193,8 @@ impl ByteTransport for MemoryDuplexTransport {
 
 impl<Inner: ByteTransport> ByteReader for RecordingTransport<Inner> {
     func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        let got = self.inner.read(maxBytes)?
+        let source = self.inner
+        let got = tpBufferedRead(self.pending, maxBytes, { n in source.read(n) })?
         self.recordRead(got)
         return .ok(got)
     }
@@ -203,15 +209,17 @@ impl<Inner: ByteTransport> ByteWriter for RecordingTransport<Inner> {
 
 impl<Inner: ByteTransport> ByteTransport for RecordingTransport<Inner> {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
-        let got = self.inner.readExact(count)?
+        let source = self.inner
+        let got = tpBufferedReadExact(self.pending, count, { n in source.read(n) })?
         self.recordRead(got)
         return .ok(got)
     }
 
     func readLine() -> Result<String, IOError> {
-        let line = self.inner.readLine()?
-        self.recordRead(line.utf8.toArray().appending(UInt8(10)))
-        return .ok(line)
+        let source = self.inner
+        let raw = tpBufferedLineBytes(self.pending, 4096, { n in source.read(n) })?
+        self.recordRead(raw)
+        return tpLineFromBytes(raw)
     }
 
     func flush() -> Result<Void, IOError> {

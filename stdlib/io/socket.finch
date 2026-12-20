@@ -147,12 +147,17 @@ func tpPushFront(_ pending: Mutex<[UInt8]>, _ bytes: [UInt8]) {
     let _ = pending.update { q in bytes.appending(contentsOf: q) }
 }
 
+// Keep the exact bytes, including a terminator, until the consumer asks
+// for text. A trailing CR at EOF is data. Only CR followed by LF is framing.
 func tpLineFromBytes(_ raw: [UInt8]) -> Result<String, IOError> {
-    var line = raw
-    if !line.isEmpty && line[line.count - 1] == UInt8(13) {
-        line = line.slice(0..<(line.count - 1))
+    var end = raw.count
+    if end > 0 && raw[end - 1] == UInt8(10) {
+        end -= 1
+        if end > 0 && raw[end - 1] == UInt8(13) {
+            end -= 1
+        }
     }
-    guard let text = String.fromUtf8(line) else {
+    guard let text = String.fromUtf8(raw.prefix(end)) else {
         return .err(.other("invalid UTF-8 in line"))
     }
     return .ok(text)
@@ -204,25 +209,43 @@ func tpBufferedReadLine(
     _ chunk: Int,
     _ raw: (Int) -> Result<[UInt8], IOError>
 ) -> Result<String, IOError> {
+    tpLineFromBytes(tpBufferedLineBytes(pending, chunk, raw)?)
+}
+
+func tpBufferedLineBytes(
+    _ pending: Mutex<[UInt8]>,
+    _ chunk: Int,
+    _ raw: (Int) -> Result<[UInt8], IOError>
+) -> Result<[UInt8], IOError> {
+    let limit = 1_048_576
     var acc = tpTakeAll(pending)
     var scanFrom = 0
     while true {
-        if let idx = acc.firstIndex(of: 10, in: scanFrom..<acc.count) {
-            tpPushFront(pending, acc.slice((idx + 1)..<acc.count))
-            return tpLineFromBytes(acc.slice(0..<idx))
-        }
-        if acc.count > 1048576 {
+        let newline = acc.firstIndex(of: 10, in: scanFrom..<acc.count)
+        let size = newline ?? acc.count
+        // At the limit one extra CR may be the first half of CRLF.
+        // Test the first line itself even when LF arrived in this chunk.
+        if size > limit && !(size == limit + 1 && acc[limit] == UInt8(13)) {
             tpPushFront(pending, acc)
             return .err(.other("line exceeds 1 MiB"))
         }
+        if let idx = newline {
+            tpPushFront(pending, acc.slice((idx + 1)..<acc.count))
+            return .ok(acc.prefix(idx + 1))
+        }
         scanFrom = acc.count
-        match raw(chunk) {
+        let room = limit + 2 - acc.count
+        match raw(if chunk < room { chunk } else { room }) {
             case let .ok(more) => {
                 if more.isEmpty {
                     if acc.isEmpty {
                         return .err(.closed)
                     }
-                    return tpLineFromBytes(acc)
+                    if acc.count > limit {
+                        tpPushFront(pending, acc)
+                        return .err(.other("line exceeds 1 MiB"))
+                    }
+                    return .ok(acc)
                 }
                 acc = acc.appending(contentsOf: more)
             }

@@ -67,6 +67,41 @@ With a `MemoryDuplexTransport` pair, leaving `use` or releasing the last
 reference to one end lets the peer drain queued bytes before it reads EOF.
 Keep both ends alive while you are still sending data.
 
+### Reading a line without losing its bytes
+
+The standard byte transports accept up to 1 MiB of text per line. A
+newline can arrive in a different packet from the preceding text.
+`readLine()` removes LF or CRLF and returns a final unterminated line
+once. A lone CR at the end of the stream belongs to the text.
+
+Use `io.recording` to see the original bytes, including the line ending.
+Keep reading through the recorder so it can return any bytes it has
+already fetched for the next call.
+
+```finch
+import io
+
+func main() {
+    let (sender, receiver) = io.MemoryDuplexTransport.pair()
+    let input = io.recording(receiver)
+    let message = "ready\r\nok".utf8.toArray()
+    precondition(sender.writeAll(message).isOk)
+    sender.close()
+
+    precondition(input.readLine() == .ok("ready"))
+    precondition(input.allBytesRead() == "ready\r\n".utf8.toArray())
+    precondition(input.readExact(3) == .err(.closed))
+    precondition(input.readLine() == .ok("ok"))
+    precondition(input.allBytesRead() == message)
+}
+```
+
+If `readExact` reaches EOF early, a smaller read can recover the prefix.
+An overlong line also leaves the bytes available. A line with invalid
+UTF-8 is consumed and appears in the transcript even when decoding fails.
+The write transcript records attempts. A failed write may have delivered
+only a prefix to its destination.
+
 ---
 
 ## Sans-IO TLS 1.3 / 1.2 & STARTTLS (`import tls`)

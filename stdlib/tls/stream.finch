@@ -225,7 +225,10 @@ impl TlsStream {
         }
         let rf = self.readFn
         let wf = self.writeFn
-        while self.plainBuf.isEmpty {
+        // readLine and readExact may already hold a partial result. Success
+        // means this call appended data, even across control-only records.
+        let before = self.plainBuf.count
+        while self.plainBuf.count == before {
             let chunk = rf(16384)?
             if chunk.isEmpty {
                 self.peerClosed = true
@@ -241,7 +244,7 @@ impl TlsStream {
                     }
                     if step.state == 2 {
                         self.peerClosed = true
-                        return .ok(!self.plainBuf.isEmpty)
+                        return .ok(self.plainBuf.count > before)
                     }
                 }
                 case let .err(e) => {
@@ -302,58 +305,42 @@ impl ByteTransport for TlsStream {
             let empty: [UInt8] = []
             return .ok(empty)
         }
-        var acc: [UInt8] = []
-        while acc.count < count {
-            let chunk = self.read(count - acc.count)?
-            if chunk.isEmpty {
-                return .err(.closed)
-            }
-            acc = acc.appending(contentsOf: chunk)
+        // Consume only once the request can succeed. On EOF or error the
+        // next, smaller read still sees the complete prefix.
+        while self.plainBuf.count < count {
+            let advanced = self.pumpMorePlaintext()?
+            if !advanced { return .err(.closed) }
         }
-        return .ok(acc)
+        return self.read(count)
     }
 
     func readLine() -> Result<String, IOError> {
         if self.closed {
             return .err(.closed)
         }
+        let limit = 1_048_576
         var scanFrom = 0
         while true {
-            var i = scanFrom
-            while i < self.plainBuf.count {
-                if self.plainBuf[i] == UInt8(10) {
-                    var lineBytes = self.plainBuf.slice(0..<i)
-                    self.plainBuf = self.plainBuf.slice((i + 1)..<self.plainBuf.count)
-                    if !lineBytes.isEmpty && lineBytes[lineBytes.count - 1] == UInt8(13) {
-                        lineBytes = lineBytes.slice(0..<(lineBytes.count - 1))
-                    }
-                    guard let text = String.fromUtf8(lineBytes) else {
-                        return .err(.other("invalid UTF-8 in TLS line"))
-                    }
-                    return .ok(text)
-                }
-                i += 1
-            }
-            if self.plainBuf.count > 1048576 {
+            let newline = self.plainBuf.firstIndex(of: 10, in: scanFrom..<self.plainBuf.count)
+            let size = newline ?? self.plainBuf.count
+            let cr = size > 0 && self.plainBuf[size - 1] == UInt8(13)
+            // A final CR is payload unless the next byte turns it into CRLF.
+            if size > limit && !(size == limit + 1 && cr && (newline.isSome || !self.peerClosed)) {
                 return .err(.other("TLS line exceeds 1 MiB"))
             }
-            scanFrom = self.plainBuf.count
-            let gotMore = self.pumpMorePlaintext()?
-            if !gotMore {
-                if self.plainBuf.isEmpty {
-                    return .err(.closed)
-                }
-                var lineBytes = self.plainBuf
-                let empty: [UInt8] = []
-                self.plainBuf = empty
-                if !lineBytes.isEmpty && lineBytes[lineBytes.count - 1] == UInt8(13) {
-                    lineBytes = lineBytes.slice(0..<(lineBytes.count - 1))
-                }
-                guard let text = String.fromUtf8(lineBytes) else {
+            if newline.isSome || self.peerClosed {
+                if self.plainBuf.isEmpty { return .err(.closed) }
+                let end = if cr && newline.isSome { size - 1 } else { size }
+                let consumed = if newline.isSome { size + 1 } else { size }
+                let bytes = self.plainBuf.prefix(end)
+                self.plainBuf = self.plainBuf.slice(consumed..<self.plainBuf.count)
+                guard let text = String.fromUtf8(bytes) else {
                     return .err(.other("invalid UTF-8 in TLS line"))
                 }
                 return .ok(text)
             }
+            scanFrom = size
+            let _ = self.pumpMorePlaintext()?
         }
         return .err(.closed)
     }

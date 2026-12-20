@@ -353,3 +353,59 @@ func transportTcpConnectorBinaryEchoAcrossTasks() {
         case .err(_) => #expect(false)
     }
 }
+
+@Test
+func recordingPreservesLineBytesAndDoesNotCountReadAheadTwice() {
+    let (writer, stream) = MemoryDuplexTransport.pair()
+    let reader = recording(stream)
+    let sent = tpBytes("🪶\r\n\nxyfinal\r")
+    #expect(writer.writeAll(sent).isOk)
+    writer.close()
+    #expect(reader.readLine() == .ok("🪶"))
+    #expect(reader.readTranscript() == [tpBytes("🪶\r\n")])
+    #expect(reader.readLine() == .ok(""))
+    #expect(reader.readExact(2) == .ok(tpBytes("xy")))
+    #expect(reader.readExact(7) == .err(.closed))
+    #expect(reader.read(2) == .ok(tpBytes("fi")))
+    #expect(reader.readLine() == .ok("nal\r"))
+    #expect(reader.readLine() == .err(.closed))
+    #expect(reader.allBytesRead() == sent)
+    #expect(reader.readTranscript().count == 5)
+}
+
+@Test
+func recordingCapturesAnInvalidLineAndPreservesTheNextLine() {
+    let (writer, stream) = MemoryDuplexTransport.pair()
+    let reader = recording(stream)
+    let sent: [UInt8] = [255, 10, 111, 107, 10]
+    #expect(writer.writeAll(sent).isOk)
+    writer.close()
+    #expect(reader.readLine().isErr)
+    #expect(reader.allBytesRead() == [255, 10])
+    #expect(reader.readLine() == .ok("ok"))
+    #expect(reader.allBytesRead() == sent)
+}
+
+@Test
+func lineLimitCountsPayloadAcrossChunkBoundaries() {
+    let limit = 1_048_576
+    let payload = "a".repeating(limit)
+    for ending in ["\n", "\r\n", ""] {
+        let empty: [UInt8] = []
+        let pending = Mutex(empty)
+        var reads = 0
+        let line = tpBufferedReadLine(pending, limit + 2, { _ in
+            reads += 1
+            if reads == 1 { return .ok(tpBytes(payload)) }
+            if reads == 2 { return .ok(tpBytes(ending)) }
+            return .ok(empty)
+        })
+        #expect(line == .ok(payload))
+    }
+    let (writer, reader) = MemoryDuplexTransport.pair()
+    let tooLong = tpBytes(payload + "x\n")
+    #expect(writer.writeAll(tooLong).isOk)
+    writer.close()
+    #expect(reader.readLine() == .err(.other("line exceeds 1 MiB")))
+    #expect(reader.readExact(tooLong.count) == .ok(tooLong))
+}
