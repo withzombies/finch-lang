@@ -12,7 +12,8 @@
 - [Finch keywords](keywords.md)
 - [Finch syntax at a glance](syntax.md)
 - [Functions, Argument Labels, and Closures](functions-and-closures.md)
-- [Structs, Synthesized `copy`, and Classes](structs-and-classes.md)
+- [Structs, Classes and Actors](structs-and-classes.md)
+- [Choosing a struct, class or actor](choosing-a-type.md)
 - [Enums, Optionals, and Pattern Matching](enums-and-matching.md)
 - [Typed Errors with `Result` and `?`](error-handling.md)
 

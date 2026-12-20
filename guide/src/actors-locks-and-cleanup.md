@@ -127,6 +127,9 @@ array. Reading the field still works.
 
 ## One turn per actor
 
+[Compare a shared class and an actor](choosing-a-type.md#a-shared-class-for-overlapping-requests)
+when only a small part of a slow request needs exclusive access.
+
 When several tasks update the same inventory, make the inventory an
 `actor`. Give the actor a method that makes a complete decision.
 

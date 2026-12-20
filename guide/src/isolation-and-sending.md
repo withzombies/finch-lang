@@ -11,6 +11,9 @@ inventory to the other?
 | `class` | Keeps a reference to the same object | Share an object with fixed, shareable fields, or take ownership of a private one |
 | `actor` | Keeps a reference to the same actor | Call methods one turn at a time |
 
+For a worked comparison of overlapping calls and serialized updates,
+see [Choosing a struct, class or actor](choosing-a-type.md).
+
 ## Value sharing with `Send`
 
 Finch infers `Send` when concurrent tasks can safely use a value.

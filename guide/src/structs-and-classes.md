@@ -1,9 +1,13 @@
 # Structs, Synthesized `copy`, and Classes
 
-Finch gives you two nominal record types with a clear separation of responsibilities:
+Choose a record type by deciding who owns the state and which operations may overlap.
 
 - **`struct`** — immutable **value types** for domain data, configuration, messages, and snapshots. Copying a struct produces an independent value.
 - **`class`** — **reference types** with identity for stateful objects, caches, open handles, and resources. The rules for sharing depend on their stored fields.
+- **`actor`** — a shared reference with isolated fields. One method runs at a time, even when that method parks for I/O.
+
+[Choosing a struct, class or actor](choosing-a-type.md) follows a seat sale
+from a value snapshot to a shared client that can fetch prices concurrently.
 
 There is no class inheritance in Finch. Reuse behavior through composition and [traits](traits-and-generics.md).
 

@@ -64,7 +64,7 @@ Even in these few lines, several Finch idioms stand out:
 Start with a small program and follow it through the language, libraries and tools. The last part walks through projects that use them together.
 
 - **Part I: Getting Started** walks through installing the toolchain, creating a project with `finch new`, running your first program, and mapping mental models if you are [Coming from Swift, Go, Ruby, or Python](coming-from.md).
-- **Part II: Language Fundamentals** covers variables, types, control flow, functions, argument labels, closures, structs, classes, enums, optionals, pattern matching, and `Result` error handling.
+- **Part II: Language Fundamentals** covers variables, types, control flow, functions, argument labels, closures, [structs, classes and actors](choosing-a-type.md), enums, optionals, pattern matching, and `Result` error handling.
 - **Part III: Structuring Programs** explores UTF-8 strings, copy-on-write collections, traits, generics, existentials, modules, packages, and multi-crate workspaces.
 - **Part IV: Concurrency, State & Cleanup** teaches green threads, `par let`, `withScope`, task isolation, `move` arguments, `scoped` cleanup, actors and scoped services, value-owning `Mutex`es, `sync.withLocks`, and streams.
 - **Part V: I/O, Serialization & Tooling** puts everything together with files, non-blocking TCP networking, strict JSON codecs, Rust crate imports, testing, `finch fmt`, `finch lint` and editor setup.
