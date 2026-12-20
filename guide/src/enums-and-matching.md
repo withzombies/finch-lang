@@ -126,7 +126,9 @@ the result. Follow the value `6` through that code.
    that reaches it, including negative numbers.
 
 A guard can be any `Bool` expression. `n >= 0 && n <= 5` works here
-too. A [closed range](stdlib/ranges.md) like `0...5` includes 5.
+too. Several patterns can [share one guard](#sharing-a-guard-across-alternatives).
+
+A [closed range](stdlib/ranges.md) like `0...5` includes 5.
 `0..<5` stops before 5. Finch accepts ranges as expressions in guards.
 Direct range patterns such as `case 0..5` and `case 0...5` are invalid.
 Use `case _ =>` for the fallback. Every arm starts with `case`.
@@ -236,6 +238,57 @@ func logStatus(_ status: JobStatus) {
         case _ => {
             print("status ok")
         }
+    }
+}
+```
+
+### Sharing a guard across alternatives
+
+A warehouse counts units sent to or received from Cork, but only in
+shipments of ten units or more. The two cases store the city and the
+quantity in different positions. One guard can still check both values.
+
+```finch
+enum Shipment {
+    case received(units: Int, from: String)
+    case sent(to: String, units: Int)
+}
+
+func bulkUnitsForCork(_ shipment: Shipment) -> Int {
+    match shipment {
+        case let .received(n, city) | .sent(city, n) if city == "Cork" && n >= 10 => n
+        case _ => 0
+    }
+}
+
+func main() {
+    precondition(bulkUnitsForCork(.received(units: 12, from: "Cork")) == 12)
+    precondition(bulkUnitsForCork(.sent(to: "Cork", units: 10)) == 10)
+    precondition(bulkUnitsForCork(.sent(to: "Cork", units: 9)) == 0)
+    precondition(bulkUnitsForCork(.received(units: 12, from: "Dublin")) == 0)
+}
+```
+
+Every alternative must bind the **same names**. Each name must have
+the **same type** in every alternative. Here the guard and the arm body
+can always use `n` as an `Int` and `city` as a `String`. Finch takes the
+bindings from the first matching alternative and checks the guard once.
+If the guard is false, Finch tries the next arm.
+
+**Reject** `case let .received(n, city) | .sent(city, count)` because the
+second alternative leaves `n` unbound.
+
+**Reject** the following example because `n` would be an `Int` in
+`.received` and a `String` in `.sent`. Use `.sent(_, n)` to bind the quantity.
+
+```finch,compile_fail
+# enum Shipment {
+#     case received(units: Int, from: String)
+#     case sent(to: String, units: Int)
+# }
+func units(_ shipment: Shipment) -> Int {
+    match shipment {
+        case let .received(n, _) | .sent(n, _) => n
     }
 }
 ```
