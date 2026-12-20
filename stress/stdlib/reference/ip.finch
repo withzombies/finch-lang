@@ -1,0 +1,36 @@
+@Test import ip
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_ipaddress.py#L308
+@Test
+func mappedAndNativeAddressesNeedExplicitUnmapping() {
+    let mapped = ip.IpAddress.parse("::ffff:192.0.2.147")
+    let native = ip.IpAddress.parse("192.0.2.147")
+    #expect(mapped.isOk && native.isOk && mapped != native)
+    #expect(mapped.map { address in address.unmapped() } == native)
+    #expect(native.map { address in address.unmapped() } == native)
+    let plain = ip.IpAddress.parse("::c000:293")
+    #expect(plain.isOk && plain.map { address in address.unmapped() } == plain)
+}
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/net/netip/netip_test.go#L2176
+@Test
+func networksAcrossANonByteBoundaryOverlapSymmetrically() {
+    guard case let .ok(parent) = ip.IpPrefix.parse("2001:db8:8000::/33"),
+    case let .ok(last) = ip.IpPrefix.parse("2001:db8:ffff:ffff::/64"),
+    case let .ok(previous) = ip.IpPrefix.parse("2001:db8:7fff::/48") else {
+        #expect(false)
+        return
+    }
+    #expect(parent.overlaps(last) && last.overlaps(parent))
+    #expect(!parent.overlaps(previous) && !previous.overlaps(parent))
+    #expect(parent.contains(last.network()) && !last.contains(parent.network()))
+}
+
+// https://github.com/rust-lang/rust/blob/520023de9bc5a90231e54237a7d453f9ed5f9a13/library/coretests/tests/net/ip_addr.rs#L136
+@Test
+func canonicalIpv6CompressesTheFirstLongestRun() {
+    let dual = ip.IpAddress.parse("2001:0000:0:0042:0000:0:ABCD:0001")
+    #expect(dual.map { value in value.description() } == .ok("2001::42:0:0:abcd:1"))
+    let isolated = ip.IpAddress.parse("2001:0:1:2:3:4:5:6")
+    #expect(isolated.map { value in value.description() } == .ok("2001:0:1:2:3:4:5:6"))
+}

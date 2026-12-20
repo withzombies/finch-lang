@@ -1,0 +1,60 @@
+// Keep the session pump in tls_tests.finch shared with the ordinary handshake tests.
+func exchangeRecords(
+    _ verify: (TlsSession, TlsSession) -> Result<Bool, TlsError>
+) -> Result<Bool, TlsError> {
+    let id = SelfSignedIdentity.generate(["localhost"])?
+    let trust = TlsClientConfig.defaultWebpki()
+        .withoutWebpkiRoots()
+        .withRootCaPem(id.certPem)
+    let (client, hello) = TlsSession.client(serverName: "localhost", config: trust)?
+    return client.use { sender in
+        let server = TlsSession.server(config: TlsServerConfig.fromIdentity(id))?
+        return server.use { receiver in
+            tlsPumpHandshakeInMemory(sender, hello, receiver)?
+            return verify(sender, receiver)
+        }
+    }
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_ssl.py#L5443
+@Test
+func serverPreferenceOrdersTheSharedProtocols() {
+    let negotiated = tlsTestInMemoryAlpn(
+        clientAlpn: ["custom/1", "http/1.1", "h2"],
+        serverAlpn: ["missing", "h2", "http/1.1"]
+    )
+    #expect(negotiated == .ok((.some("h2"), .some("h2"))))
+}
+
+// https://github.com/rustls/rustls/blob/b99155a4332a0fe7da78661da8b1c1a18d4130bb/rustls-test/tests/api/io.rs#L1848
+@Test
+func ciphertextMayBeSplitInsideARecordHeaderOrBody() {
+    let result = exchangeRecords { sender, receiver in
+        for count in [1, 15, 16383, 16384, 16385, 32769] {
+            let text = "a".repeating(count - 1) + "z"
+            let record = sender.writePlaintext(text.utf8.toArray())?
+            var output: [UInt8] = []
+            var start = 0
+            for end in [1, 4, 5, record.count - 1, record.count] {
+                let step = receiver.feedCiphertext(record.slice(start..<end))?
+                output = output.appending(contentsOf: step.plaintext)
+                start = end
+            }
+            if String.fromUtf8(output) != .some(text) { return .ok(false) }
+        }
+        return .ok(true)
+    }
+    #expect(result == .ok(true))
+}
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/crypto/tls/tls_test.go#L458
+@Test
+func finalPlaintextAndShutdownCanArriveInOneRead() {
+    let result = exchangeRecords { client, server in
+        let final = server.writePlaintext([0, 255, 10])?
+        let end = server.sendCloseNotify()?
+        let received = client.feedCiphertext(final.appending(contentsOf: end))?
+        return .ok(received.plaintext == [0, 255, 10] && received.isPeerClosed())
+    }
+    #expect(result == .ok(true))
+}

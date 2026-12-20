@@ -1,0 +1,48 @@
+import dns
+import http
+
+// The mock is also useful for wire checks. A DNS-over-HTTPS transaction
+// uses identifier zero. Byte 12 starts the question, byte 16 the "test" label.
+func query(_ packet: [UInt8], name: String = "owl.test") -> Result<dns.DnsAnswer, dns.ResolveError> {
+    let stub = http.MockHttpTransport.create()
+    stub.on(.post, "/q", respond: http.Response.bytes(200, packet, contentType: "application/dns-message"))
+    let resolver = dns.DnsClient.https("https://mock.test/q", using: stub)?
+    return resolver.query(name, type: .mx, timeoutMs: 2000)
+}
+
+func mxResponse() -> [UInt8] {
+    let header: [UInt8] = [0, 0, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0]
+    let question = "\u{3}Owl\u{4}Test\0".utf8.toArray().appending(contentsOf: [0, 15, 0, 1])
+    let answer: [UInt8] = [
+        0xC0, 12, 0, 15, 0, 1, 0, 0, 1, 44, 0, 9,
+        0, 10, 4, 109, 97, 105, 108, 0xC0, 16
+    ]
+    return header.appending(contentsOf: question).appending(contentsOf: answer)
+}
+
+// https://github.com/miekg/dns/blob/5cb3c6e994c2375034f25fc4f21fa88b2c047587/msg_test.go#L124
+@Test
+func separateOwnerAndMailExchangeCompressionPointers() {
+    let records = query(mxResponse()).map { answer in answer.records }.unwrapOr([])
+    #expect(records.count == 1)
+    #expect(records[0].data == .mx(10, "mail.Test."))
+    #expect(records[0].ttl == 300)
+}
+
+// https://github.com/rthalley/dnspython/blob/df7cdd775ebec182800690116c0ee8b04e6a08ed/tests/test_message.py#L230
+@Test
+func trailingWireBytesAreNotAnEmptyResourceRecord() {
+    let packet = mxResponse()
+    #expect(query(packet).isOk)
+    #expect(query(packet.appending(0)) == .err(.protocolError))
+    #expect(query(packet.appending(contentsOf: [0xC0, 12])) == .err(.protocolError))
+}
+
+// https://github.com/hickory-dns/hickory-dns/blob/515a047819057f7f48100fdbd2b11231938db829/crates/proto/src/rr/domain/name.rs#L1860
+@Test
+func questionsIgnoreCaseAndAllowATerminatingDot() {
+    let packet = mxResponse()
+    let answers = query(packet, name: "OWl.tESt.")
+    #expect(answers.isOk && answers == query(packet))
+    #expect(query(packet, name: "owls.test") == .err(.protocolError))
+}

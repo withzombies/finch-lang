@@ -1,0 +1,29 @@
+@Test import uri
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_urlparse.py#L192
+@Test
+func decodedQueryPreservesOrderAndBlankValues() {
+    let url = uri.parse("https://a.test/?tag=a+b&empty&tag=%2B&&=no-key&token=x%3Dy")
+    let pairs = [("tag", "a b"), ("empty", ""), ("tag", "+"), ("", "no-key"), ("token", "x=y")]
+    #expect(url.map { u in u.queryPairs() } == .ok(pairs))
+}
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/net/url/url_test.go#L1430
+@Test
+func encodedSlashWithinASegmentDoesNotChangeItsParent() {
+    let base = uri.parse("https://a.test/archive/a%2Fb/page?old#section")
+    let sibling = base.andThen { u in u.resolve("./c%2Fd") }
+    let parent = base.andThen { u in u.resolve("../image") }
+    #expect(sibling.map { u in u.toString() } == .ok("https://a.test/archive/a%2Fb/c%2Fd"))
+    #expect(parent.map { u in u.toString() } == .ok("https://a.test/archive/image"))
+}
+
+// https://github.com/servo/rust-url/blob/8bb36990f93d10646cd2326b47ba8a8e747a6775/url/tests/unit.rs#L143
+@Test
+func explicitBlankQueryReplacesAnInheritedQuery() {
+    let base = uri.parse("https://a.test/path?x=1#part")
+    let blank = base.andThen { u in u.resolve("?") }
+    let inherited = base.andThen { u in u.resolve("#new") }
+    #expect(blank.map { u in u.toString() } == .ok("https://a.test/path?"))
+    #expect(inherited.map { u in u.toString() } == .ok("https://a.test/path?x=1#new"))
+}

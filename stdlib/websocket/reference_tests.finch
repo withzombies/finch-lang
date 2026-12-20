@@ -1,0 +1,55 @@
+// Reuse the loopback opening request and masked reply checks from connection_tests.finch.
+func sendServerFrames(_ listener: io.Listener, _ frames: [UInt8]) -> Result<Void, IOError> {
+    let socket = listener.accept()?
+    return io.SocketTransport.wrap(socket).use { peer in
+        let answer = readOffer(peer)?
+        let headers = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
+            "Sec-WebSocket-Accept: \(answer)\r\nSec-WebSocket-Protocol: chat\r\n\r\n"
+        peer.writeAll(headers.utf8.toArray())?
+        peer.writeAll(frames)?
+        peer.writeAll([0x88, 2, 3, 232])?
+        return expectMasked(peer, 0x88, [3, 232])
+    }
+}
+
+func receiveServerFrames(_ frames: [UInt8], expected: Message, budget: Int) -> Bool {
+    let run = tasks.withTimeout(milliseconds: 5000) { () -> Result<Bool, IOError> in
+        io.withListener("127.0.0.1:0") { listener in
+            let url = "ws://127.0.0.1:\(listener.localPort())/feed?k=1"
+            let headers = http.Headers.empty().set("Origin", "https://bird.test")
+            let opts = Options(protocols: ["chat", "updates"], headers: .some(headers),
+                timeoutMs: 3000, maxMessageBytes: budget)
+            par let reply = sendServerFrames(listener, frames)
+            guard case let .ok(connection) = connect(url, options: opts) else { return .ok(false) }
+            let matched = connection.use { peer in
+                peer.receive() == .ok(expected) && peer.receive() == .ok(.closed(.some(1000), ""))
+            }
+            return .ok(matched && reply.isOk)
+        }
+    }
+    return run == .ok(true)
+}
+
+// https://github.com/python-websockets/websockets/blob/52b100c233e58fd063a744d3eb0ad642ed2c10cc/tests/test_frames.py#L84
+@Test
+func fourByteScalarMaySpanFourFrames() {
+    let frames: [UInt8] = [0x01, 1, 0xF0, 0, 1, 0x9F, 0, 1, 0x90, 0x80, 1, 0xA6]
+    #expect(receiveServerFrames(frames, expected: .text("🐦"), budget: 4))
+}
+
+// https://github.com/websockets/ws/blob/33da1c1a20e71620902141783f1f46b3185f97f5/test/receiver.test.js#L126
+@Test
+func extendedFrameLengthsShareOneExactMessageBudget() {
+    let start = [UInt8(0x02), 126, 0, 128].appending(contentsOf: fixture(128))
+    let end = [UInt8(0x80), 126, 0, 127].appending(contentsOf: fixture(127))
+    let frames = start.appending(contentsOf: end)
+    #expect(receiveServerFrames(frames, expected: .binary(fixture(255)), budget: 255))
+}
+
+// Control bytes stay outside the text budget.
+// https://github.com/lysine-dev/okhttp/blob/bd178c3dd74b97dafe28c276295403fa475e0e78/okhttp/src/jvmTest/kotlin/okhttp3/internal/ws/WebSocketReaderTest.kt#L264
+@Test
+func interleavedPongsDoNotEndTheMessage() {
+    let frames: [UInt8] = [1, 2, 98, 101, 0x8A, 3, 1, 2, 3, 0x8A, 0, 0, 0, 0x80, 2, 97, 107]
+    #expect(receiveServerFrames(frames, expected: .text("beak"), budget: 4))
+}

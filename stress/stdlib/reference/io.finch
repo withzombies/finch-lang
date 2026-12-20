@@ -1,0 +1,44 @@
+@Test import io
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/io/io_test.go#L53
+// Finch probes once past the limit to distinguish a complete file from a prefix.
+@Test
+func limitedCopyWithholdsTheProbeByte() {
+    let (send, source) = io.MemoryDuplexTransport.pair()
+    let (sink, peer) = io.MemoryDuplexTransport.pair()
+    #expect(send.writeAll([0, 1, 2, 3, 4, 5, 6]).isOk)
+    send.close()
+    let prefix = io.limitReader(source, maxBytes: 4)
+    #expect(io.pumpBytes(from: prefix, to: sink) == .err(.limitExceeded))
+    sink.close()
+    #expect(peer.readExact(4) == .ok([0, 1, 2, 3]))
+    #expect(peer.read(1) == .ok([]))
+    #expect(prefix.read(1) == .err(.limitExceeded))
+    #expect(source.readExact(2) == .ok([5, 6]))
+}
+
+// https://github.com/python/cpython/blob/865a3afdcdc3746a9fee7141c9e4a8fda9340c63/Lib/test/test_io/test_memoryio.py#L166
+@Test
+func aReaderCanDrainAfterTheWriterCloses() {
+    let (writer, input) = io.MemoryDuplexTransport.pair()
+    #expect(writer.writeAll([1, 2, 3]).isOk)
+    #expect(writer.writeAll([4, 5]).isOk)
+    writer.close()
+    #expect(input.readExact(0) == .ok([]))
+    #expect(input.read(2) == .ok([1, 2]))
+    #expect(input.read(7) == .ok([3, 4, 5]))
+    #expect(input.read(1) == .ok([]) && input.read(1) == .ok([]))
+}
+
+// https://github.com/tokio-rs/tokio/blob/5fb19a83dcd29e63fbd1c185c3a478607b67bd67/tokio/tests/io_read_until.rs#L49
+@Test
+func readLinesAcrossABufferBoundaryAndKeepTheBinaryTail() {
+    let (out, input) = io.MemoryDuplexTransport.pair()
+    let line = "w".repeating(4095)
+    #expect(out.writeAll((line + "\r").utf8.toArray()).isOk)
+    #expect(out.writeAll([10, 13, 10, 0, 255]).isOk)
+    out.close()
+    #expect(input.readLine() == .ok(line))
+    #expect(input.readLine() == .ok(""))
+    #expect(input.readExact(2) == .ok([0, 255]))
+}

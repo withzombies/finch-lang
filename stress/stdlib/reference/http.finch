@@ -1,0 +1,35 @@
+@Test import http
+
+// https://github.com/golang/go/blob/0066243b4935ff7770fb5f9d519495a2cebe15ef/src/net/http/header_test.go#L197
+@Test
+func replacingARepeatedHeaderLeavesTheOriginalIntact() {
+    let original = http.Headers.of([("X-Mode", "one"), ("Other", "keep"), ("x-mode", "two")])
+    let changed = original.set("X-MODE", "three")
+    #expect(original.getAll("x-mode") == ["one", "two"])
+    #expect(changed.getAll("X-Mode") == ["three"] && changed.count() == 2)
+    #expect(changed.removing("x-MoDe").get("other") == .some("keep"))
+    #expect(original.count() == 3)
+}
+
+// https://github.com/encode/httpx/blob/e347fb5e93b91f7cf63a575f595f33db8d90fe20/tests/models/test_headers.py#L158
+@Test
+func repeatedSetCookieLinesRemainSeparate() {
+    let one = "bird=finch; Expires=Tue, 01 Jan 2030 00:00:00 GMT"
+    let two = "color=green"
+    let fields = http.Headers.empty()
+        .append("Set-Cookie", one)
+        .append("set-cookie", two)
+    #expect(fields.getAll("SET-COOKIE") == [one, two])
+    #expect(fields.get("Set-Cookie") == .some(one))
+    #expect(fields.validate().isOk)
+}
+
+// https://github.com/lysine-dev/okhttp/blob/bd178c3dd74b97dafe28c276295403fa475e0e78/okhttp/src/jvmTest/kotlin/okhttp3/HeadersTest.kt#L45
+@Test
+func emptyFieldValueDiffersFromNoField() {
+    let fields = http.Headers.empty().set("X-Hint", "")
+    #expect(fields.validate().isOk && fields.contains("x-hint"))
+    #expect(fields.get("X-Hint") == .some(""))
+    #expect(fields.removing("X-Hint").get("X-Hint").isNone)
+    #expect(fields.set("", "present").validate().isErr)
+}

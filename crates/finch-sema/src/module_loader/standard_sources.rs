@@ -327,6 +327,7 @@ standard_modules! {
         "tls/wire",
         "tls/tls_tests",
         "tls/lifetime_tests",
+        "tls/reference_tests",
     ],
     "process" => STD_PROCESS [
         "process/process",
@@ -353,6 +354,7 @@ standard_modules! {
         "websocket/frames",
         "websocket/frames_tests",
         "websocket/connection_tests",
+        "websocket/reference_tests",
     ],
     "dns" => STD_DNS [
         "dns/dns",
