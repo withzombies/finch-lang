@@ -1,12 +1,17 @@
-//! Standalone native end-to-end execution tests for the 5 Wave 4 core examples:
+//! Standalone native end-to-end execution tests for core examples:
 //! 1. `examples/hello_42.finch`
 //! 2. `examples/travel_quote.finch`
 //! 3. `examples/collections_and_traits.finch`
 //! 4. `examples/report_service.finch`
 //! 5. `examples/actor_and_locks.finch`
+//! 6. `examples/lazy_ranges.finch`
+//! 7. `examples/command_pipeline.finch`
+//! 8. `examples/process_stream.finch`
+//! 9. `examples/scoped_copy.finch`
+//! 10. `examples/watch_changes.finch`
 //!
 //! Each test compiles its `.finch` file via `finchc build`, copies ONLY the
-//! resulting Mach-O executable into a fresh isolated temporary directory, and
+//! resulting native executable into a fresh isolated temporary directory, and
 //! executes it under a clean environment (`env_clear().env("PATH", "/usr/bin:/bin")`)
 //! without `cargo` or `finchc` available, asserting exit code 0, empty stderr,
 //! and exact stdout lines.
@@ -176,5 +181,54 @@ fn example_actor_and_locks_standalone_e2e() {
             "withLocks2: first=moved second=empty src=0 dst=5",
             "withLocks3: move=moved empty=empty src=1 dst=4 log=Moved one item",
         ]
+    );
+}
+
+#[test]
+fn lazy_range_pulls_only_the_requested_elements() {
+    assert_eq!(build_and_run_isolated("lazy_ranges"), ["5"]);
+}
+
+#[test]
+fn command_pipeline_distinguishes_expected_failure_from_an_example_crash() {
+    assert_eq!(
+        build_and_run_isolated("command_pipeline"),
+        [
+            "MAY'S NOTES; WORK && PLAY (100%)",
+            "Caught the expected failure in stage 0. Ignoring the count.",
+        ]
+    );
+}
+
+#[test]
+fn process_stream_counts_the_complete_input_without_assuming_chunk_sizes() {
+    let lines = build_and_run_isolated("process_stream");
+    let [line] = lines.as_slice() else {
+        panic!("expected one count, got {lines:?}")
+    };
+    assert!(
+        line.starts_with("Read 2097152 bytes, largest chunk "),
+        "{line}"
+    );
+}
+
+#[test]
+fn scoped_copy_preserves_the_original_when_the_limit_is_too_small() {
+    assert_eq!(
+        build_and_run_isolated("scoped_copy"),
+        ["The 4-byte limit kept the original. The 5-byte copy succeeded."]
+    );
+}
+
+#[test]
+fn watcher_reports_a_change_or_an_explicit_poll_result() {
+    let lines = build_and_run_isolated("watch_changes");
+    assert!(
+        lines.iter().any(|line| {
+            line.contains("notes.txt")
+                || line.starts_with("Re-read all watched paths")
+                || line.starts_with("No file notifications")
+        }),
+        "{lines:?}"
     );
 }

@@ -1,4 +1,4 @@
-/// `kqueue`-backed loopback TCP ping-pong sharing one `Socket` across concurrent reader
+/// Loopback TCP ping-pong sharing one `Socket` across concurrent reader
 /// and writer green threads, plus `scoped` cleanup and `File` / independent `file.reader()`
 /// positional reads (`guide/src/files-and-networking.md`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`).
 
@@ -114,22 +114,8 @@ func runFilePositionalDemo() -> Result<Void, IOError> {
     return res
 }
 
-func main() {
-    match runTcpPingPong() {
-        case .ok(_) => {}
-        case .err(.closed) => print("tcp_err=closed")
-        case .err(.unsupported) => print("tcp_err=unsupported")
-        case .err(.limitExceeded) => print("tcp_err=limitExceeded")
-        case .err(.notFound) => print("tcp_err=notFound")
-        case let .err(.other(msg)) => print("tcp_err=other:\(msg)")
-    }
-
-    match runFilePositionalDemo() {
-        case .ok(_) => {}
-        case .err(.closed) => print("file_err=closed")
-        case .err(.unsupported) => print("file_err=unsupported")
-        case .err(.limitExceeded) => print("file_err=limitExceeded")
-        case .err(.notFound) => print("file_err=notFound")
-        case let .err(.other(msg)) => print("file_err=other:\(msg)")
-    }
+// Keep the operation and its cause in the error shown by the shell.
+func main() -> Result<Void, String> {
+    runTcpPingPong().mapError { e in "TCP exchange failed: \(io.errorMessage(e))" }?
+    return runFilePositionalDemo().mapError { e in "File read failed: \(io.errorMessage(e))" }
 }

@@ -122,11 +122,11 @@ func verifyCollectionAndFloatCodecs() {
         errorRate: 0.005
     )
     guard let encoded = json.encode(metrics).ok() else {
-        assert(false)
+        precondition(false)
         return
     }
     let decoded: Result<ServiceMetrics, JsonError> = json.decode(encoded)
-    assert(decoded.ok() == .some(metrics))
+    precondition(decoded.ok() == .some(metrics))
 }
 
 func formatProfile(_ profile: Profile) -> String {

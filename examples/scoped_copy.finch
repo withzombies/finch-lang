@@ -26,6 +26,7 @@ func main() -> Result<Void, fs.FsError> {
         let exact = copyUpTo(source, to: destination, limit: 5)
         precondition(exact == .ok(5))
         precondition(fs.readString(destination)? == "Finch")
+        print("The 4-byte limit kept the original. The 5-byte copy succeeded.")
         return .ok(())
     }
 }

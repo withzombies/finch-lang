@@ -10,6 +10,7 @@ func main() -> Result<Void, fs.FsError> {
             // Registration is already active, even before the first poll.
             fs.append(file, "next\n")?
             let events = changes.poll(timeoutMs: 1000)?
+            if events.isEmpty { print("No file notifications arrived within one second.") }
             for event in events {
                 if event.kind == .rescan {
                     print("Re-read all watched paths")

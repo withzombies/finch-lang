@@ -19,12 +19,14 @@ func main() -> Result<Void, process.ProcessError> {
     let out = process.shellChecked(script, args: [title])?
     precondition(out.stdoutText()? == title + " done")
 
+    // Deliberately fail the first stage. The byte counter still succeeds,
+    // so checking only the last stage would hide the failed read.
     let missing = process.Command.new("cat").arg("/dev/null/missing.csv")
     let count = process.Command.new("wc").arg("-c")
     let measured = process.pipeline([missing, count])?
     precondition(measured.lastStatus.success() && !measured.success())
     match measured.checkOk() {
-        case let .err(.stageFailed(i, _, _)) => print("Stage \(i) failed. Ignoring the count.")
+        case let .err(.stageFailed(i, _, _)) => print("Caught the expected failure in stage \(i). Ignoring the count.")
         case _ => precondition(false)
     }
 
