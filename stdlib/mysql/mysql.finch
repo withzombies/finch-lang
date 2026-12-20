@@ -201,7 +201,18 @@ impl MySqlConn {
 
     /// Returns `true` after `close()` has been called.
     pub func isClosed() -> Bool {
-        self.closedFlag.read() > 0
+        self.closedFlag.read() > 0 || self.stream.isClosed()
+    }
+
+    /// Use this connection for one block. On return, including an error,
+    /// send the protocol's quit message. On cancellation close the wire
+    /// without waiting for the server.
+    pub func use<T>(_ body: (MySqlConn) -> T) -> T {
+        self.stream.use { _ in
+            let result = body(self)
+            self.close()
+            return result
+        }
     }
 
     /// Sends `COM_PING (0x0E)` and checks for `OK_Packet`.
@@ -362,6 +373,10 @@ enum MySqlRowFormat {
 }
 
 impl sql.SqlExecutor for MySqlConn {
+    func pinned<T>(_ body: (MySqlConn) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+        self.stream.exchange { _ in body(self) }
+    }
+
     func dialect() -> sql.SqlDialect {
         .mysql
     }

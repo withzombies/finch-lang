@@ -48,6 +48,31 @@ func sqliteUseStillClosesIfTheTaskIsCancelled() {
     #expect(!liveDatabase(db.dbId))
 }
 
+@Test
+func cancelledTransactionAndSavepointCannotCommitThroughAnAlias() {
+    for savepoint in [true, false] {
+        guard case let .ok(db) = inMemory() else {
+            #expect(false)
+            return
+        }
+        let alias = db
+        var started = false
+        let timed = tasks.withTimeout(milliseconds: 150) { () -> Result<Int, sql.SqlError> in
+            let change: (SqliteDb) -> Result<Int, sql.SqlError> = { connection in
+                let _ = connection.execBatch("CREATE TABLE birds (name TEXT)")?
+                started = true
+                tasks.sleep(milliseconds: 5000)
+                return .ok(1)
+            }
+            if savepoint { return db.withSavepoint("batch", body: change) }
+            return sql.withTransaction(db, body: change)
+        }
+        #expect(timed == .err(.expired) && started)
+        #expect(alias.isClosed() && !liveDatabase(alias.dbId))
+        #expect(alias.execBatch("COMMIT").err() == .some(.closed))
+    }
+}
+
 struct SqliteUser: Equatable, Debug {
     let id: Int
     let name: String

@@ -291,3 +291,32 @@ func sqlPoolEvictsBrokenConnectionsAndCloses() {
     let after: Result<Int, SqlError> = poolWithConnection(pool, open: { .ok(FakeConn(id: 0, healthy: true)) }, discard: { c in }, body: { c in .ok(c.id) })
     #expect(after == .err(.closed))
 }
+
+@Test
+func sqlPoolShutdownRejectsQueuedCheckoutsAndDiscardsLiveOnes() {
+    let pool: SqlPool<Int> = makeSqlPool(maxConnections: 1)
+    let discarded = Atomic(0)
+    let waiting = Atomic(0)
+    let refused = Atomic(0)
+    withScope { scope in
+        let first: Result<Int, SqlError> = poolWithConnection(
+            pool, open: { .ok(1) }, discard: { _ in _ = discarded.add(1) }, body: { id in
+                scope.spawn {
+                    _ = waiting.add(1)
+                    let next: Result<Int, SqlError> = poolWithConnection(
+                        pool, open: { .ok(2) }, discard: { _ in }, body: { entry in .ok(entry) }
+                    )
+                    if next == .err(.closed) { _ = refused.add(1) }
+                }
+                while waiting.read() == 0 { tasks.yieldNow() }
+                tasks.sleep(milliseconds: 10)
+                poolClose(pool) { _ in _ = discarded.add(1) }
+                return .ok(id)
+            })
+        #expect(first == .ok(1))
+    }
+    #expect(discarded.read() == 1)
+    #expect(refused.read() == 1)
+    #expect(poolOpenedCount(pool) == 1)
+    #expect(poolIdleCount(pool) == 0)
+}

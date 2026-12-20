@@ -99,7 +99,7 @@ impl sql.SqlExecutor for MySqlPool {
             discard: { c in c.close() },
             body: { c in
                 let leased = MySqlPool(config: cfg, pool: self.pool, pinnedConn: .some(c))
-                return body(leased)
+                return c.pinned { _ in body(leased) }
             }
         )
     }

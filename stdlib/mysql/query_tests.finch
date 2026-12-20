@@ -35,7 +35,12 @@ func mysqlPreparedBinaryAllTypesAndNullBitmap() {
                     }
                     case .err(_) => #expect(false)
                 }
-                conn.close()
+                let done: Result<Int, sql.SqlError> = conn.use { live in
+                    #expect(!live.isClosed())
+                    return .err(.closed)
+                }
+                #expect(done == .err(.closed))
+                #expect(conn.isClosed())
             }
             case .err(_) => #expect(false)
         }

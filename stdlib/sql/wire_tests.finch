@@ -124,3 +124,63 @@ func sqlMemoryNetworkDialAcceptAndRefuse() {
     }
     #expect(dialer.dial("db:5432").isErr)
 }
+
+func wireWithLastWriterReleased() -> WireStream {
+    let (reader, writer) = WireStream.memoryPair()
+    precondition(writer.writeAll([7]).isOk)
+    return reader
+}
+
+@Test
+func sqlWireLastWriterSignalsEofAfterQueuedBytes() {
+    let client = wireWithLastWriterReleased()
+    #expect(client.readByte() == .ok(7))
+    #expect(client.readByte() == .err(.closed))
+    #expect(client.writeAll([8]) == .err(.closed))
+}
+
+@Test
+func sqlWireUseClosesAliasesAndCancelledExchanges() {
+    for reuse in [false, true] {
+        let (client, server) = WireStream.memoryPair()
+        let alias = client.withXorKey(17)
+        let successful: Result<Void, IOError> = client.exchange { link in link.writeAll([3]) }
+        #expect(successful.isOk)
+        #expect(!client.isClosed())
+        let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, Never> in
+            let wait: (WireStream) -> Result<Int, Never> = { _ in
+                tasks.sleep(milliseconds: 5000)
+                return .ok(3)
+            }
+            if reuse { return client.exchange(wait) }
+            return client.use(wait)
+        }
+        #expect(timed == .err(.expired))
+        #expect(alias.isClosed())
+        #expect(alias.writeAll([4]) == .err(.closed))
+        #expect(server.readByte() == .ok(3))
+        #expect(server.readByte() == .err(.closed))
+    }
+}
+
+@Test
+func sqlListenerUseReleasesNameIncludingAfterCancellation() {
+    let network = MemoryNetwork.create()
+    let first: WireListener = .memory(network.listen("db"))
+    let status = first.use { listener in listener.endpoint() }
+    #expect(status == "db")
+    #expect(network.connect("db").isErr)
+    let second = network.listen("db")
+    let timed = tasks.withTimeout(milliseconds: 100) { () -> Result<Int, Never> in
+        return second.use { _ in
+            tasks.sleep(milliseconds: 5000)
+            return .ok(7)
+        }
+    }
+    #expect(timed == .err(.expired))
+    #expect(network.connect("db").isErr)
+    network.listen("db").use { live in
+        #expect(network.connect("db").isOk)
+        #expect(live.accept().isOk)
+    }
+}

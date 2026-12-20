@@ -273,7 +273,18 @@ impl PostgresConn {
 
     /// Returns `true` once closed.
     pub func isClosed() -> Bool {
-        self.closedFlag.read() > 0
+        self.closedFlag.read() > 0 || self.stream.isClosed()
+    }
+
+    /// Use this connection for one block. On return, including an error,
+    /// send the protocol's quit message. On cancellation close the wire
+    /// without waiting for the server.
+    pub func use<T>(_ body: (PostgresConn) -> T) -> T {
+        self.stream.use { _ in
+            let result = body(self)
+            self.close()
+            return result
+        }
     }
 
     /// Sends PostgreSQL `Terminate ('X')` and closes the underlying stream.
@@ -423,6 +434,10 @@ impl PostgresConn {
 }
 
 impl sql.SqlExecutor for PostgresConn {
+    func pinned<T>(_ body: (PostgresConn) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+        self.stream.exchange { _ in body(self) }
+    }
+
     func dialect() -> sql.SqlDialect {
         .postgres
     }

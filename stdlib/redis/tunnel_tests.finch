@@ -161,7 +161,7 @@ func testMemoryHubDialerAndPool() {
         scope.spawn {
             runHubRedisAcceptLoop(hub, engine, nil)
         }
-        scoped {
+        hub.use { _ in
             let pool = RedisPool.create("inmem:6379", options: RedisOptions(), dialer: RedisDialer.memory(hub), maxConnections: 2)
             #expect(pool.set("a", value: "1").isOk)
             #expect(pool.set("b", value: "2").isOk)
@@ -170,8 +170,6 @@ func testMemoryHubDialerAndPool() {
             #expect(pool.openedCount() == 1)
             #expect(hub.dialedAddresses() == ["inmem:6379"])
             pool.close()
-        } onExit: {
-            hub.close()
         }
     }
 }

@@ -123,7 +123,7 @@ impl sql.SqlExecutor for SqlitePool {
             discard: { c in c.close() },
             body: { c in
                 let leased = SqlitePool(path: self.path, openFlags: self.openFlags, pool: self.pool, pinnedConn: .some(c))
-                return body(leased)
+                return c.pinned { _ in body(leased) }
             }
         )
     }

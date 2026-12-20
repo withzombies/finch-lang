@@ -51,23 +51,42 @@ impl MemoryPipe {
 
 /// One end of an in-memory duplex connection (polls with `tasks.yieldNow()`).
 pub struct MemoryTransport {
+    let endpoint: MemoryEndpoint
+}
+
+// All copies of one end share this lifetime. The other end can drain its
+// last queued bytes and observe EOF without a matching explicit close.
+class MemoryEndpoint {
     let inbox: MemoryPipe
     let outbox: MemoryPipe
+}
+
+impl MemoryEndpoint {
+    func stop() { closePipes(self.inbox, self.outbox) }
+}
+
+impl Drop for MemoryEndpoint {
+    func drop() { closePipes(self.inbox, self.outbox) }
+}
+
+func closePipes(_ inbox: MemoryPipe, _ outbox: MemoryPipe) {
+    _ = outbox.closed.add(1)
+    _ = inbox.closed.add(1)
 }
 
 /// Creates two connected in-memory transports.
 pub func memoryTransportPair() -> (MemoryTransport, MemoryTransport) {
     let a = MemoryPipe.create()
     let b = MemoryPipe.create()
-    return (MemoryTransport(inbox: a, outbox: b), MemoryTransport(inbox: b, outbox: a))
+    let left = MemoryTransport(endpoint: MemoryEndpoint(inbox: a, outbox: b))
+    let right = MemoryTransport(endpoint: MemoryEndpoint(inbox: b, outbox: a))
+    return (left, right)
 }
 
 /// Creates two connected in-memory buffered streams.
 pub func memoryStreamPair() -> (RedisStream, RedisStream) {
-    let pair = memoryTransportPair()
-    let left: any RedisTransport & Send = pair.0
-    let right: any RedisTransport & Send = pair.1
-    return (RedisStream.wrap(left), RedisStream.wrap(right))
+    let (left, right) = memoryTransportPair()
+    return (RedisStream.overMemory(left), RedisStream.overMemory(right))
 }
 
 /// A buffered RESP stream over any `Send` transport. `Send`, so it can be parked in
@@ -75,6 +94,16 @@ pub func memoryStreamPair() -> (RedisStream, RedisStream) {
 pub class RedisStream {
     let transport: any RedisTransport & Send
     let rbuf: Mutex<[UInt8]>
+    let closed: Atomic<Int> = Atomic(0)
+    let cleanup: StreamCleanup = .custom
+}
+
+// Cancellation needs a concrete, non-suspending operation. A user
+// transport's arbitrary callback can only run on an ordinary return.
+enum StreamCleanup {
+    case custom
+    case tcp(Socket)
+    case memory(MemoryEndpoint)
 }
 
 impl RedisStream {
@@ -87,16 +116,56 @@ impl RedisStream {
     /// Wraps a connected TCP socket.
     pub static func overSocket(_ socket: Socket) -> RedisStream {
         let t: any RedisTransport & Send = TcpTransport(socket: socket)
-        return RedisStream.wrap(t)
+        let empty: [UInt8] = []
+        return RedisStream(transport: t, rbuf: Mutex(empty), cleanup: .tcp(socket))
+    }
+
+    static func overMemory(_ endpoint: MemoryTransport) -> RedisStream {
+        let empty: [UInt8] = []
+        let t: any RedisTransport & Send = endpoint
+        return RedisStream(transport: t, rbuf: Mutex(empty), cleanup: .memory(endpoint.endpoint))
+    }
+
+    /// True if this stream was closed or its exchange was cancelled.
+    pub func isClosed() -> Bool { self.closed.read() > 0 }
+
+    /// Close this stream after the block. Cancellation invalidates all
+    /// aliases and closes built-in transports without invoking user code.
+    pub func use<T>(_ body: (RedisStream) -> T) -> T {
+        self.exchange {
+            let value = body(self)
+            self.close()
+            return value
+        }
+    }
+
+    // A partial RESP reply must never be handed to another borrower.
+    func exchange<T>(_ body: () -> T) -> T {
+        var returned = false
+        return scoped {
+            let value = body()
+            returned = true
+            return value
+        } onExit: {
+            if !returned && self.closed.fetchAdd(1) == 0 {
+                match self.cleanup {
+                    case let .tcp(socket) => socket.close()
+                    case let .memory(endpoint) => endpoint.stop()
+                    case .custom => {}
+                }
+            }
+        }
     }
 
     /// Writes all bytes to the transport.
     pub func writeAll(_ bytes: [UInt8]) -> Result<Void, RedisError> {
-        liftIO(self.transport.writeAll(bytes))
+        if self.isClosed() { return .err(.closed) }
+        return liftIO(self.transport.writeAll(bytes))
     }
 
     /// Reads one complete RESP value, reassembling it across partial reads.
     pub func readValue() -> Result<RespValue, RedisError> {
+        if self.isClosed() { return .err(.closed) }
         while true {
             let snapshot = self.rbuf.read()
             match parseResp(snapshot, from: 0) {
@@ -117,6 +186,7 @@ impl RedisStream {
 
     /// Reads exactly `count` bytes.
     pub func readExact(_ count: Int) -> Result<[UInt8], RedisError> {
+        if self.isClosed() { return .err(.closed) }
         while self.rbuf.read().count < count {
             self.fill()?
         }
@@ -126,6 +196,7 @@ impl RedisStream {
 
     /// Returns buffered bytes if any, otherwise performs one transport read.
     pub func readAvailable(_ maxBytes: Int) -> Result<[UInt8], RedisError> {
+        if self.isClosed() { return .err(.closed) }
         let buffered: [UInt8] = self.rbuf.withLock { items in
             let empty: [UInt8] = []
             return (empty, items)
@@ -139,6 +210,7 @@ impl RedisStream {
     /// Reads through the first occurrence of `delimiter` (inclusive), failing if more
     /// than `limit` bytes arrive without it.
     pub func readUntil(_ delimiter: [UInt8], limit: Int) -> Result<[UInt8], RedisError> {
+        if self.isClosed() { return .err(.closed) }
         while true {
             let snapshot = self.rbuf.read()
             let found = indexOf(snapshot, delimiter)
@@ -157,7 +229,7 @@ impl RedisStream {
 
     /// Closes the underlying transport.
     pub func close() {
-        self.transport.close()
+        if self.closed.fetchAdd(1) == 0 { self.transport.close() }
     }
 
     func fill() -> Result<Void, RedisError> {
@@ -194,8 +266,8 @@ impl RedisTransport for MemoryTransport {
         while true {
             // The peer may write and close between these two observations.
             // Only an empty drain after seeing close is terminal.
-            let closed = self.inbox.closed.read() > 0
-            let got: [UInt8] = self.inbox.buf.withLock { items in
+            let closed = self.endpoint.inbox.closed.read() > 0
+            let got: [UInt8] = self.endpoint.inbox.buf.withLock { items in
                 if items.count <= limit {
                     let empty: [UInt8] = []
                     return (empty, items)
@@ -214,8 +286,8 @@ impl RedisTransport for MemoryTransport {
     }
 
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        let accepted = self.outbox.buf.withLock { items in
-            if self.outbox.closed.read() > 0 {
+        let accepted = self.endpoint.outbox.buf.withLock { items in
+            if self.endpoint.outbox.closed.read() > 0 {
                 return (items, false)
             }
             return (items.appending(contentsOf: bytes), true)
@@ -227,8 +299,7 @@ impl RedisTransport for MemoryTransport {
     }
 
     func close() {
-        _ = self.outbox.closed.add(1)
-        _ = self.inbox.closed.add(1)
+        self.endpoint.stop()
     }
 }
 

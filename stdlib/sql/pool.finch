@@ -56,6 +56,8 @@ pub func poolWithConnection<C: Send, T>(
         return .err(.closed)
     }
     return pool.gate.withPermit {
+        // A waiter may have queued before the pool was shut down.
+        if pool.closedFlag.read() > 0 { return .err(.closed) }
         let taken: C? = pool.idle.withLock { items in
             if items.isEmpty {
                 let none: C? = nil
@@ -83,11 +85,15 @@ pub func poolWithConnection<C: Send, T>(
             }
             case .ok(_) => {}
         }
-        if broken || pool.closedFlag.read() > 0 {
+        // Check shutdown under the same lock that drains the list.
+        // The discard callback can do I/O, so invoke it after unlocking.
+        let kept = !broken && pool.idle.withLock { items in
+            if pool.closedFlag.read() > 0 { return (items, false) }
+            return (items.appending(conn), true)
+        }
+        if !kept {
             _ = pool.evicted.add(1)
             discard(conn)
-        } else {
-            _ = pool.idle.update { items in items.appending(conn) }
         }
         return result
     }

@@ -93,8 +93,8 @@ impl WireStream {
         let b = MemoryPipe.create()
         let e1: [UInt8] = []
         let e2: [UInt8] = []
-        let left = WireStream(backend: .memory(a, b), xorKey: 0, pending: WireReadBuffer(bytes: Mutex(e1)))
-        let right = WireStream(backend: .memory(b, a), xorKey: 0, pending: WireReadBuffer(bytes: Mutex(e2)))
+        let left = WireStream(backend: .memory(a, b), xorKey: 0, pending: WireReadBuffer(bytes: Mutex(e1), endpoint: .some(MemoryWireTransport(inbox: a, outbox: b))))
+        let right = WireStream(backend: .memory(b, a), xorKey: 0, pending: WireReadBuffer(bytes: Mutex(e2), endpoint: .some(MemoryWireTransport(inbox: b, outbox: a))))
         return (left, right)
     }
 
@@ -110,6 +110,7 @@ impl WireStream {
 
     /// Returns up to `maxBytes` bytes, preferring buffered data; `[]` at end of stream.
     pub func readBytes(maxBytes: Int) -> Result<[UInt8], IOError> {
+        if self.isClosed() { return .err(.closed) }
         let cap = if maxBytes <= 0 { 1 } else { maxBytes }
         let buffered: [UInt8] = self.pending.bytes.withLock { items in
             if items.count <= cap {
@@ -127,6 +128,7 @@ impl WireStream {
 
     /// Reads exactly `count` bytes or fails with `.closed` at end of stream.
     pub func readExact(_ count: Int) -> Result<[UInt8], IOError> {
+        if self.isClosed() { return .err(.closed) }
         if count <= 0 {
             let empty: [UInt8] = []
             return .ok(empty)
@@ -179,8 +181,45 @@ impl WireStream {
         self.rawWriteAll(text.utf8.toArray())
     }
 
+    /// Use the stream and close it on return, error or cancellation.
+    /// Only ordinary exits can invoke a custom transport's close callback.
+    pub func use<T>(_ body: (WireStream) -> T) -> T {
+        self.exchange { stream in
+            let value = body(stream)
+            stream.close()
+            return value
+        }
+    }
+
+    /// Keep an established session for more exchanges. If this one is
+    /// cancelled, discard the connection to avoid reusing a partial reply.
+    pub func exchange<T>(_ body: (WireStream) -> T) -> T {
+        var returned = false
+        return scoped {
+            let result = body(self)
+            returned = true
+            return result
+        } onExit: {
+            if !returned {
+                _ = self.pending.closed.add(1)
+                match self.backend {
+                    case let .tcp(socket) => socket.close()
+                    case let .memory(input, output) => {
+                        input.close()
+                        output.close()
+                    }
+                    case .custom(_) => {}
+                }
+            }
+        }
+    }
+
+    /// Whether the local end of this stream was closed or cancelled.
+    pub func isClosed() -> Bool { self.pending.closed.read() > 0 }
+
     /// Closes the underlying transport.
     pub func close() {
+        if self.pending.closed.fetchAdd(1) != 0 { return }
         match self.backend {
             case let .tcp(sock) => sock.close()
             case let .memory(inbox, outbox) => {
@@ -203,6 +242,7 @@ impl WireStream {
     }
 
     func rawReadSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        if self.isClosed() { return .err(.closed) }
         let raw = match self.backend {
             case let .tcp(sock) => sock.read(maxBytes: maxBytes)?
             case let .memory(inbox, _) => memoryPipeRead(inbox, maxBytes)?
@@ -221,6 +261,7 @@ impl WireStream {
     }
 
     func rawWriteAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        if self.isClosed() { return .err(.closed) }
         if bytes.isEmpty {
             return .ok(())
         }
@@ -319,6 +360,19 @@ enum WireBackend {
 // Views with a different XOR key still consume the same read buffer.
 class WireReadBuffer {
     let bytes: Mutex<[UInt8]>
+    let closed: Atomic<Int> = Atomic(0)
+    let endpoint: MemoryWireTransport? = nil
+}
+
+// The memory endpoint may have several views. Signal EOF when the last
+// view goes away. TCP sockets already have their own release hook.
+impl Drop for WireReadBuffer {
+    func drop() {
+        if let endpoint = self.endpoint {
+            endpoint.inbox.close()
+            endpoint.outbox.close()
+        }
+    }
 }
 
 func memoryPipeRead(_ inbox: MemoryPipe, _ maxBytes: Int) -> Result<[UInt8], IOError> {

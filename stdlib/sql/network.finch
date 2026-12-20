@@ -43,14 +43,13 @@ impl MemoryNetwork {
     /// Starts listening on `endpoint` (any string, e.g. `"db:5432"`).
     pub func listen(_ endpoint: String) -> MemoryListener {
         let queue = self.endpoints.withLock { items in
-            for item in items {
-                if item.endpoint == endpoint && item.closed.read() == 0 {
-                    return (items, item)
-                }
+            let open = items.filter { item in item.closed.read() == 0 }
+            for item in open {
+                if item.endpoint == endpoint { return (open, item) }
             }
             let pending: [MemoryPendingConnection] = []
             let created = MemoryAcceptQueue(endpoint: endpoint, pending: Mutex(pending), closed: Atomic(0))
-            return (items.appending(created), created)
+            return (open.appending(created), created)
         }
         return MemoryListener(endpoint: endpoint, network: self, queue: queue)
     }
@@ -85,6 +84,18 @@ impl MemoryNetwork {
 }
 
 impl MemoryListener {
+    /// Stop accepting on every exit. A cancelled listener is removed from
+    /// the network's index on the next listen.
+    pub func use<T>(_ body: (MemoryListener) -> T) -> T {
+        scoped {
+            let value = body(self)
+            self.close()
+            return value
+        } onExit: {
+            if self.queue.closed.read() == 0 { _ = self.queue.closed.add(1) }
+        }
+    }
+
     /// Drains connections admitted before `close()`, then returns `.closed`.
     pub func accept() -> Result<WireStream, IOError> {
         while true {
@@ -131,6 +142,14 @@ pub enum WireListener {
 }
 
 impl WireListener {
+    /// Serve this listener until the block returns or is cancelled.
+    pub func use<T>(_ body: (WireListener) -> T) -> T {
+        match self {
+            case let .tcp(listener) => listener.use { _ in body(self) }
+            case let .memory(listener) => listener.use { _ in body(self) }
+        }
+    }
+
     /// Binds a TCP listener (e.g. `"127.0.0.1:0"`).
     pub static func bindTcp(_ address: String) -> Result<WireListener, IOError> {
         let l = io.Listener.bind(address)?

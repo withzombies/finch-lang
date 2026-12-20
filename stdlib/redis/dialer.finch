@@ -135,8 +135,7 @@ impl MemoryHub {
             return .err(.connection("memory hub is closed"))
         }
         _ = self.dialed.update { items in items.appending(address) }
-        let client: any RedisTransport & Send = pair.0
-        return .ok(RedisStream.wrap(client))
+        return .ok(RedisStream.overMemory(pair.0))
     }
 
     /// Waits for the next client connection; fails with `.closed` once the hub is closed.
@@ -151,8 +150,7 @@ impl MemoryHub {
                 return (items.removingFirst(), items.first)
             }
             if let dial = next {
-                let server: any RedisTransport & Send = dial.transport
-                return .ok(RedisStream.wrap(server))
+                return .ok(RedisStream.overMemory(dial.transport))
             }
             if closed {
                 return .err(.closed)
@@ -165,6 +163,11 @@ impl MemoryHub {
     /// Every address passed to `connect`, in order.
     pub func dialedAddresses() -> [String] {
         self.dialed.read()
+    }
+
+    /// Keep this hub open for the block and stop accepting on every exit.
+    pub func use<T>(_ body: (MemoryHub) -> T) -> T {
+        scoped { body(self) } onExit: { self.close() }
     }
 
     /// Stops accepting; parked `accept()` calls return `.closed`.

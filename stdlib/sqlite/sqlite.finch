@@ -64,8 +64,19 @@ impl SqliteDb {
     /// even on an error or cancellation. A transaction still needs
     /// `sql.withTransaction` when several statements must commit together.
     pub func use<T>(_ body: (SqliteDb) -> T) -> T {
-        scoped { body(self) } onExit: {
-            if self.closedFlag.fetchAdd(1) == 0 {
+        self.withLifetime(closeOnReturn: true, body)
+    }
+
+    // A cancelled transaction cannot execute another statement to roll
+    // back. Discard that connection so an alias cannot commit partial work.
+    func withLifetime<T>(closeOnReturn: Bool, _ body: (SqliteDb) -> T) -> T {
+        var returned = false
+        return scoped {
+            let value = body(self)
+            returned = true
+            return value
+        } onExit: {
+            if (closeOnReturn || !returned) && self.closedFlag.fetchAdd(1) == 0 {
                 let _ = rt_sqlite_dispose(self.dbId)
             }
         }
@@ -106,6 +117,10 @@ impl SqliteDb {
     /// Runs `body` inside a named SQLite `SAVEPOINT`, releasing on `.ok` and
     /// rolling back to the savepoint on `.err`.
     pub func withSavepoint<T>(_ name: String, body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+        self.withLifetime(closeOnReturn: false) { connection in connection.savepoint(name, body) }
+    }
+
+    func savepoint<T>(_ name: String, _ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
         if self.isClosed() {
             return .err(.closed)
         }
@@ -137,6 +152,10 @@ impl SqliteDb {
 }
 
 impl sql.SqlExecutor for SqliteDb {
+    func pinned<T>(_ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
+        self.withLifetime(closeOnReturn: false, body)
+    }
+
     func dialect() -> sql.SqlDialect {
         .sqlite
     }

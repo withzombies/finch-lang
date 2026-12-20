@@ -156,7 +156,7 @@ dialers use the same [host and port rules](ip-and-dns.md) for direct
 connections and proxies. A SOCKS5 proxy receives an IP literal as
 address bytes and a host name as text for remote resolution.
 
-### Who closes a SQLite connection?
+### Who closes a connection?
 
 Finch releases the native connection when the last reference to a
 database goes away. If all you need is a local query, open the database and
@@ -165,6 +165,23 @@ every alias at the end of a block. An early error or cancellation also
 closes it. Use `sql.withTransaction` to commit or roll back a group of
 statements. Connection lifetime alone says nothing about which statements
 belong together.
+
+The same `connection.use { ... }` pattern works with `PostgresConn`
+and `MySqlConn`. They send the protocol's quit message on return,
+including a returned error. On cancellation they close the built-in
+transport without waiting for a reply.
+
+For a pool, pass the pool straight to `sql.queryOne`, `sql.exec` or
+`sql.withTransaction`. Each operation borrows a connection and releases
+the permit for you. Use the argument passed to the transaction block for
+**all** its statements. A second checkout can get a different connection
+or wait forever for the one you already have.
+
+`sql.withTransaction` commits a successful block and attempts a rollback
+if the block returns an error. Cancelling a running transaction or SQLite
+savepoint discards the connection. A surviving alias cannot commit the
+unfinished work. If the server already received `COMMIT`, a lost reply
+can leave the outcome unknown. Check the stored result before retrying.
 
 ### One SQLite statement or a batch
 
@@ -212,3 +229,34 @@ func bumpCounter<K: redis.KvStore>(_ store: K, key: String) -> Result<Int, redis
     return store.incrBy(key, by: 1)
 }
 ```
+
+For one owned connection, `conn.use { ... }` closes the connection on
+return, error or cancellation. With a `RedisPool`, call `pool.get`,
+`pool.set` or `pool.pipeline` directly. When several calls need the same
+connection, borrow it with `pool.withConnection`. Leave the borrowed
+connection open and return the result you need.
+
+```finch
+import redis
+
+func countVisits(_ pool: redis.RedisPool, page: String) -> Result<Int, redis.RedisError> {
+    pool.withConnection { connection in
+        let _ = connection.incrBy(page, by: 1)?
+        return connection.incrBy("visits", by: 1)
+    }
+}
+```
+
+This keeps both calls on one connection. Other clients may still run
+between them. Cancellation discards that connection so the next borrower
+cannot receive a partial reply. Calling `pool.close()` shuts the pool down
+for everyone. It drains idle connections and prevents new checkouts.
+
+### Writing a protocol test
+
+`sql.WireStream`, `sql.WireListener` and `sql.MemoryListener` have
+`.use` blocks, as do `redis.RedisStream` and `redis.MemoryHub`. Dropping
+the last writer of a built-in memory pair also signals end of stream
+after the peer drains the queued bytes. A custom transport's `close`
+callback can run on ordinary returns. Put an owned socket's `.use`
+around the adapter when cancellation must also close that socket.

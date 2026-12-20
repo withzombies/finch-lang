@@ -44,6 +44,12 @@ impl RedisConn {
         self.options
     }
 
+    /// Close this owned connection after the block, including early errors
+    /// and cancellation. Pool borrowers use `pool.withConnection` instead.
+    pub func use<T>(_ body: (RedisConn) -> T) -> T {
+        self.stream.use { _ in body(self) }
+    }
+
     /// Closes the connection.
     pub func close() {
         self.stream.close()
@@ -92,7 +98,7 @@ impl RedisPool {
         return self.permits.withPermit {
             let link = self.checkout()?
             let conn = RedisConn(stream: link, options: self.options)
-            let result = body(conn)
+            let result = link.exchange { body(conn) }
             let healthy = match result {
                 case let .err(e) => !isConnectionFatal(e)
                 case .ok(_) => true
@@ -162,9 +168,12 @@ impl RedisPool {
     }
 
     func checkin(_ link: RedisStream, _ healthy: Bool) {
-        if healthy && self.shutdown.read() == 0 {
-            _ = self.idle.update { items in items.appending(link) }
-            return
+        if healthy && !link.isClosed() {
+            let kept = self.idle.withLock { items in
+                if self.shutdown.read() > 0 { return (items, false) }
+                return (items.appending(link), true)
+            }
+            if kept { return }
         }
         link.close()
         _ = self.evicted.add(1)
