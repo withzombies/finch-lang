@@ -114,7 +114,7 @@ let _ = values.firstIndex(where: { value in value })
 
 ### Parallel Operations & Streaming Bridges
 
-| Method | Signature | `onExit` Safe | Description |
+| Method | Signature | Safe in `onExit` | Description |
 | :--- | :--- | :---: | :--- |
 | `parMap` | `func parMap<U: Send>(limit: Int = 0, _ transform: (T) -> U) -> [U]` | No (spawns) | Runs `transform` concurrently across green threads (bounded by `limit` when `limit > 0`). Requires `T: Send` and shareable captures; results are collected in **completion order**. |
 | `parMapOrdered` | `func parMapOrdered<U: Send>(limit: Int = 0, _ transform: (T) -> U) -> [U]` | No (spawns) | Runs `transform` concurrently and returns results in **exact input order**. Requires `T: Send` and shareable captures. |

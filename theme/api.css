@@ -146,7 +146,8 @@ main {
 }
 .guide-tables table {
     width: 100%;
-    overflow-wrap: anywhere;
+    /* Let words contribute their natural width to the table layout. */
+    overflow-wrap: break-word;
     border-collapse: collapse;
     font-size: 1.5rem;
 }
@@ -161,10 +162,64 @@ main {
 .guide-tables :is(th,td) code { background: transparent; padding: 0; white-space: normal; }
 .guide-tables td:first-child { font-weight: 600; }
 .guide-tables .library-table th:first-child { min-width: 10ch; }
-.guide-tables .library-table th:last-child { min-width: 17ch; }
+.guide-tables .library-table th:last-child { min-width: 11ch; }
 .guide-tables table tbody tr:nth-child(even) { background: none; }
 .guide-tables table tbody tr:hover { background: var(--api-tint); }
-.guide-tables .table-wrapper { margin: 1.5rem 0 2rem; }
+.guide-tables .table-wrapper {
+    margin: 1.5rem 0 2rem;
+    container-type: inline-size;
+}
+
+/* Signature and description span the reading column. Keep the safety
+   information beside the method name while there is space for both. */
+.guide-tables .cleanup-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+.guide-tables .cleanup-table,
+.guide-tables .cleanup-table tbody { display: block; }
+.guide-tables .cleanup-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: .5rem 1.5rem;
+    align-items: baseline;
+    border-top: 1px solid var(--api-rule);
+    padding: 1.65rem .4rem;
+    break-inside: avoid;
+}
+.guide-tables .cleanup-table td {
+    padding: 0;
+    border: none;
+    overflow-wrap: anywhere;
+}
+.guide-tables .cleanup-table td:first-child code {
+    font-size: 1.7rem;
+    font-weight: 700;
+}
+.guide-tables .cleanup-table td:nth-child(3) {
+    grid-area: 1 / 2;
+    font-weight: 600;
+    font-size: 1.35rem;
+}
+.guide-tables .cleanup-table td:nth-child(3)::before {
+    content: attr(data-label);
+    margin-inline-end: .65em;
+    font-weight: 400;
+    color: var(--api-mute);
+}
+.guide-tables .cleanup-table :is(td:nth-child(2),td:last-child) { grid-column: 1 / -1; }
+.guide-tables .cleanup-table td:nth-child(2) code {
+    display: inline;
+    font-size: 1.42rem;
+    color: var(--fg);
+}
+@container (max-width: 48rem) {
+    .guide-tables .cleanup-table tr { grid-template-columns: minmax(0, 1fr); }
+    .guide-tables .cleanup-table td:nth-child(3) { grid-area: auto; justify-self: start; }
+}
 @media screen and (max-width: 650px) {
     .api-decl { flex-direction: column; align-items: stretch; gap: 0; }
     .api-entry .api-member { margin-left: .75rem; }
@@ -172,6 +227,9 @@ main {
     .api-links a { padding: .35rem 0; }
     .api-jump { gap: .6rem 1.4rem; }
     .library-index > ul a { min-width: 0; }
+}
+/* The available space changes when the mdBook sidebar opens. */
+@container (max-width: 74rem) {
     .guide-tables .library-table thead {
         position: absolute;
         width: 1px;
@@ -179,11 +237,12 @@ main {
         overflow: hidden;
         clip-path: inset(50%);
     }
-    .guide-tables .library-table :is(tbody,tr,td) { display: block; }
+    .guide-tables .library-table,
+    .guide-tables .library-table :is(tbody,tr,td) { display: block; overflow-wrap: anywhere; }
     .guide-tables .library-table tr { padding-block: 1.3rem; border-top: 1px solid var(--api-rule); }
     .guide-tables .library-table td { border: 0; padding: .35rem .1rem; }
     .guide-tables .library-table td:first-child { font-size: 1.8rem; }
-    .guide-tables .library-table td:not(:first-child)::before {
+    .guide-tables .library-table td::before {
         content: attr(data-label);
         display: block;
         color: var(--api-mute);

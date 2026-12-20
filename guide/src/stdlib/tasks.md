@@ -51,7 +51,7 @@ func loadDashboard(_ id: Int) -> Result<Dashboard, AppError> {
 
 ### Methods on `Scope`
 
-| Method | Signature | `onExit` Safe | Description |
+| Method | Signature | Safe in `onExit` | Description |
 | :--- | :--- | :---: | :--- |
 | `spawn` | `func spawn(_ work: () -> Void)` | No (spawns) | Starts a dynamic child green thread owned by `scope`. Captures must be `Send`. |
 | `serve` | `func serve<State, E: Send>(_ service: Service<State>, _ makeState: () -> Result<State, E>) -> Result<Void, StartupError<E>>` | No (spawns/parks) | Starts a [`Service<State>`](sync.md#servicestate-structured-actors) owner task inside `scope`, runs `makeState` on the owner task, and waits for startup readiness. |
@@ -85,7 +85,7 @@ let stop = tasks.Cancellation() // or Cancellation()
 
 ### Methods on `Cancellation`
 
-| Method | Signature | `onExit` Safe | Description |
+| Method | Signature | Safe in `onExit` | Description |
 | :--- | :--- | :---: | :--- |
 | `cancel` | `func cancel() -> Void` | **Yes** | Latches the token into the cancelled state and wakes waiting boundaries. |
 | `isCancelled` | `func isCancelled() -> Bool` | **Yes** | Returns `true` if `cancel()` has been called. |
@@ -271,7 +271,7 @@ wait for data while the parent waits for a slot to launch the third.
 The parent never reaches the write. Give the three readers a dedicated
 pool of at least three slots, or start the writer independently.
 
-| Item | Signature | `onExit` Safe | Description |
+| Item | Signature | Safe in `onExit` | Description |
 | :--- | :--- | :---: | :--- |
 | `Pool(limit:)` | `pub func Pool(limit: Int) -> Pool` | **Yes** | Creates a pool handle capped at `limit` concurrent workers (`limit <= 0` means unbounded). The `limit:` label is required. |
 | `pool.limit()` | `pub func limit() -> Int` | **Yes** | Returns the configured concurrency limit of `pool`. |

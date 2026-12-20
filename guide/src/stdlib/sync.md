@@ -171,7 +171,7 @@ A `Mutex<T>` **owns** its protected value `T` (where `T: Send`). Callers cannot 
 - **Suspension inside lock bodies**: Permitted without compiler warnings. Lock ownership stays with the green thread while suspended; runtime diagnostics detect long-held or stalled waits.
 - **Cancellation & committed grants**: Once a mutex grant is assigned to a waiting task, the grant is committed before checking cancellation and released cleanly via `onExit` even if the body is skipped.
 
-| Method | Signature | `onExit` Safe | Description |
+| Method | Signature | Safe in `onExit` | Description |
 | :--- | :--- | :---: | :--- |
 | `read` | `func read() -> T` | No (parks) | Acquires the lock, copies a snapshot of `T`, and releases the lock. |
 | `update` | `func update(_ transform: (T) -> T) -> T` | No (parks) | Passes the current value to `transform`, stores the returned replacement, and returns the **previous** value. |
@@ -249,7 +249,7 @@ pub enum PermitAttempt {
 }
 ```
 
-| Method | Signature | `onExit` Safe | Description |
+| Method | Signature | Safe in `onExit` | Description |
 | :--- | :--- | :---: | :--- |
 | `withPermit` | `func withPermit<T>(_ work: () -> T) -> T` | No (parks) | Waits for a permit, runs `work()`, and releases the permit on every exit path. |
 | `tryWithPermit` | `func tryWithPermit<T>(_ work: () -> T) -> T?` | Conditional | Non-blocking attempt: runs `work()` and returns `.some(result)` if a permit was immediately available, or `nil` if busy. |
@@ -292,7 +292,7 @@ for the distinction between an interrupted caller and a lost reply.
 
 ### Methods
 
-| Operation | Signature | `onExit` Safe | Description |
+| Operation | Signature | Safe in `onExit` | Description |
 | :--- | :--- | :---: | :--- |
 | `scope.serve` | `func serve<State, E: Send>(_ service: Service<State>, _ makeState: () -> Result<State, E>) -> Result<Void, StartupError<E>>` | No | Spawns the owner task, runs `makeState()`, and waits until ready. Even infallible factories (`Result<State, Never>`) return `.ok(state)`. |
 | `service.call` | `func call<R: Send>(_ work: (State) -> R) -> Result<R, ServiceError>` | No (parks) | Submits `work` to the owner task's bounded mailbox and waits for its `Send` reply `R`. Captures of `work` must be `Send`. |

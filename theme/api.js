@@ -141,17 +141,22 @@
         box.hidden = false;
     }
 
-    // Descriptive tables stack on small screens, keeping a label per cell.
+    // Keep the source tables and their headers available to screen readers.
+    // In the guide, give long signatures their own line alongside cleanup rules.
     const library = /\/stdlib\//.test(location.pathname);
     if (library) main.classList.add("library-guide");
-    if (library || /\/projects\//.test(location.pathname) || one(main, ".turns")) {
+    if (library || /\/projects\/|\/rust-[^/]+\.html$/.test(location.pathname) || one(main, ".turns")) {
         main.classList.add("guide-tables");
         for (const table of all(main, "table")) {
             const labels = all(table, "thead th").map(cell => cell.textContent.trim());
-            if (labels.length < 3 || labels.some(label => !label)) continue;
-            table.classList.add("library-table");
+            if (labels.length < 2 || labels.some(label => !label)) continue;
+            const cleanup = labels.length === 4 && labels[1] === "Signature" && labels[2].includes("onExit");
+            table.classList.add(cleanup ? "cleanup-table" : "library-table");
             for (const row of all(table, "tbody tr")) {
                 Array.from(row.cells).forEach((cell, i) => { cell.dataset.label = labels[i] || ""; });
+                if (cleanup) {
+                    for (const code of all(row.cells[1], "code")) code.classList.add("language-finch");
+                }
             }
         }
     }

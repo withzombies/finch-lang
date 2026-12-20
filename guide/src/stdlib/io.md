@@ -55,7 +55,7 @@ func main() {
 
 ### `io.File`
 
-| Member | Signature | `onExit` Safe | Description |
+| Member | Signature | Safe in `onExit` | Description |
 | :--- | :--- | :---: | :--- |
 | `File.openReadOnly` | `static func openReadOnly(_ path: String) -> Result<File, IOError>` | No (parks) | Opens an existing file for reading only. |
 | `File.open` | `static func open(_ path: String) -> Result<File, IOError>` | No (parks) | Opens an existing file for reading and writing. Retries read-only if access is denied or the file system is read-only. A later write can still fail. |
@@ -68,7 +68,7 @@ func main() {
 
 ### `io.Reader`
 
-| Method | Signature | `onExit` Safe | Description |
+| Method | Signature | Safe in `onExit` | Description |
 | :--- | :--- | :---: | :--- |
 | `readLine` | `func readLine() -> Result<String, IOError>` | No (parks) | Reads at this reader's own offset. Like `File.readLine()`, it can return `.ok("")` for a blank line or the end of the file. |
 | `read` | `func read(_ maxBytes: Int) -> Result<[UInt8], IOError>` | No (parks) | `ByteReader` access. Rejects nonpositive sizes. |
@@ -205,7 +205,7 @@ each child open its own file.
 
 ### `io.Listener`
 
-| Member | Signature | `onExit` Safe | Description |
+| Member | Signature | Safe in `onExit` | Description |
 | :--- | :--- | :---: | :--- |
 | `Listener.bind` | `static func bind(_ address: String) -> Result<Listener, IOError>` | No (parks) | Binds a TCP listener (e.g. `"127.0.0.1:8080"` or `"127.0.0.1:0"` for an ephemeral port). |
 | `Listener.bind` | `static func bind(address: SocketAddress) -> Result<Listener, IOError>` | No | Binds a numeric IPv4 or IPv6 endpoint. |
@@ -216,7 +216,7 @@ each child open its own file.
 
 ### `io.Socket`
 
-| Member | Signature | `onExit` Safe | Description |
+| Member | Signature | Safe in `onExit` | Description |
 | :--- | :--- | :---: | :--- |
 | `Socket.connect` | `static func connect(_ address: String) -> Result<Socket, IOError>` | No (parks) | Connects to a checked host and port, including `"[::1]:443"`. |
 | `Socket.connect` | `static func connect(address: SocketAddress) -> Result<Socket, IOError>` | No | Connects to a numeric peer without name lookup. |

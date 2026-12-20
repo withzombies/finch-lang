@@ -146,7 +146,7 @@ func main() {
 
 ### Methods on `Stream<T>`
 
-| Method | Signature | `onExit` Safe | Description |
+| Method | Signature | Safe in `onExit` | Description |
 | :--- | :--- | :---: | :--- |
 | `stream` | `func stream() -> Stream<T>` | **Yes** | Returns the stream itself as a lazy bridge. |
 | `map` | `func map<U>(_ transform: (T) -> U) -> Stream<U>` | Yes | Lazily transforms each pulled item on the consumer's task. |

@@ -10,15 +10,21 @@ Finch's primitive types are stack-allocated value types that conform to `Send`. 
 
 ## Primitive Types
 
-| Type | Size / Representation | Default | `Equatable` | `Hashable` | `Comparable` | `Display` | `Debug` | `Encode`/`Decode` | `Send` |
-| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `Bool` | 1-bit boolean (`true` / `false`) | `false` | Yes | Yes | No | Yes | Yes | Yes | Yes |
-| `Int` | Signed 64-bit integer (primary) | `0` | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| `Int8`, `Int16`, `Int32`, `Int64` | Signed fixed-width integers | `0` | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| `UInt` | Unsigned 64-bit integer | `0` | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| `UInt8`, `UInt16`, `UInt32`, `UInt64` | Unsigned fixed-width integers | `0` | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| `Float64` | IEEE-754 64-bit floating-point | `0.0` | Yes | No | Yes | Yes | Yes | Yes | Yes |
-| `Void` | Unit type `()` | — | Yes | Yes | No | No | Yes | No | Yes |
+| Type | Representation | Default |
+| --- | --- | --- |
+| `Bool` | `true` or `false` | `false` |
+| `Int` and `UInt` | Signed and unsigned 64-bit integers | `0` |
+| `Int8`, `Int16`, `Int32`, `Int64` | Signed integers with the indicated bit width | `0` |
+| `UInt8`, `UInt16`, `UInt32`, `UInt64` | Unsigned integers with the indicated bit width | `0` |
+| `Float64` | IEEE 754 binary64 | `0.0` |
+| `Void` | The unit value `()` | — |
+
+All these types support `Equatable`, `Debug` and `Send`. The remaining
+traits depend on the operation.
+
+- **Ordering.** Integers and `Float64` implement `Comparable`.
+- **Dictionary keys and sets.** Every type above except `Float64` is `Hashable`.
+- **Text and codecs.** Every type above except `Void` implements `Display`, `Encode` and `Decode`.
 
 ### Numeric Ranges
 
