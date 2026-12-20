@@ -290,6 +290,7 @@ standard_modules! {
         "postgres/server_tests",
         "postgres/postgres_tests",
         "postgres/query_tests",
+        "postgres/reference_tests",
     ],
     "sql" => STD_SQL [
         "sql/sql",
@@ -318,6 +319,7 @@ standard_modules! {
         "mysql/packet_tests",
         "mysql/mysql_tests",
         "mysql/query_tests",
+        "mysql/reference_tests",
     ],
     "tls" => STD_TLS [
         "tls/tls",

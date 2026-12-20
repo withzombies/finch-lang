@@ -1,0 +1,64 @@
+// https://github.com/go-sql-driver/mysql/blob/5c4921318b01c71a9a7f940d0680b100484fc708/rows_decode_test.go#L168
+@Test
+func bothRowFormatsConsumeTheWholeLengthPrefix() {
+    let column = MySqlColDef(name: "label", colType: MYSQL_TYPE_VAR_STRING)
+    let cols = [column, column]
+    let binary: [UInt8] = [0, 0]
+    let prefixes: [[UInt8]] = [[250], [0xfc, 251, 0], [0xfd, 0, 0, 1]]
+    let sizes = [250, 251, 65536]
+    for index in 0..<sizes.count {
+        let text = "r".repeating(sizes[index])
+        let row = prefixes[index].appending(contentsOf: text.utf8.toArray())
+            .appending(contentsOf: [1, 65])
+        let expected: [sql.SqlValue] = [.text(text), .text("A")]
+        #expect(decodeTextRow(row, cols: cols) == .ok(expected))
+        #expect(decodeBinaryRow(binary.appending(contentsOf: row), cols: cols) == .ok(expected))
+        let short = row.prefix(row.count - 1)
+        #expect(decodeTextRow(short, cols: cols).isErr)
+        #expect(decodeBinaryRow(binary.appending(contentsOf: short), cols: cols).isErr)
+    }
+}
+
+// https://github.com/sidorares/node-mysql2/blob/12542e6a8104a4712d0cd30c231ac78751d60cc0/test/integration/connection/test-insert-results.test.mts#L25
+@Test
+func affectedRowsAndGeneratedIdsUseIndependentWidths() {
+    // Each OK packet starts with 00, the affected count, then the insert ID.
+    let insert: [UInt8] = [0, 1, 0xfd, 1, 0, 1, 2, 0, 0, 0]
+    let update: [UInt8] = [0, 0xfc, 0xfb, 0, 0, 2, 0, 0, 0]
+    #expect(parseOkPacket(insert) == .ok(sql.ExecOutcome(rowsAffected: 1, lastInsertId: .some(65537))))
+    #expect(parseOkPacket(update) == .ok(sql.ExecOutcome(rowsAffected: 251, lastInsertId: nil)))
+    for end in 0..<6 {
+        #expect(parseOkPacket(insert.prefix(end)).isErr)
+    }
+}
+
+// https://github.com/PyMySQL/PyMySQL/blob/7b9584ff127fac3138668b01a321ebace725663c/pymysql/tests/test_cursor.py#L77
+@Test
+func readingOnlyTheFirstBufferedRowLeavesTheNextCommandAligned() {
+    for skipEof in [true, false] {
+        let (front, peer) = sql.WireStream.memoryPair()
+        let client = MySqlConn(
+            stream: front, serverVersion: "test", connectionId: 1, deprecateEof: skipEof, closedFlag: Atomic(0)
+        )
+        let column = myBuildColDef("bird", colType: MYSQL_TYPE_VAR_STRING)
+        #expect(writePacket(peer, seq: 1, payload: [1]).isOk)
+        #expect(writePacket(peer, seq: 2, payload: column).isOk)
+        var seq: UInt8 = 3
+        if !skipEof {
+            #expect(writePacket(peer, seq: seq, payload: myBuildEofPacket()).isOk)
+            seq += 1
+        }
+        #expect(writePacket(peer, seq: seq, payload: [1, 65]).isOk)
+        #expect(writePacket(peer, seq: seq + 1, payload: [1, 66]).isOk)
+        #expect(writePacket(peer, seq: seq + 2, payload: myBuildEofPacket()).isOk)
+        #expect(writePacket(peer, seq: 1, payload: myBuildOkPacket(affected: 2, lastId: 0)).isOk)
+        let result = client.textQuery("SELECT bird FROM calls").unwrapOr(sql.QueryResult.empty())
+        #expect(result.count() == 2)
+        #expect(result.rows[0].text("bird") == .ok("A"))
+        let next = client.textQuery("DELETE FROM calls").unwrapOr(sql.QueryResult.empty())
+        #expect(next.rowsAffected == 2 && next.isEmpty())
+        #expect(result.rows[1].text("bird") == .ok("B"))
+        client.close()
+        peer.close()
+    }
+}

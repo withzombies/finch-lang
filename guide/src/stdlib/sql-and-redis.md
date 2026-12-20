@@ -156,6 +156,17 @@ dialers use the same [host and port rules](ip-and-dns.md) for direct
 connections and proxies. A SOCKS5 proxy receives an IP literal as
 address bytes and a host name as text for remote resolution.
 
+### Reading binary columns
+
+Use `row.blob("photo")` to read a byte array. Use `row.optionalBlob("photo")`
+when the column allows SQL `NULL`. An empty file gives you `.some([])` and
+a missing value gives you `nil`. A misspelled column name is an error.
+
+PostgreSQL can send a `bytea` column as binary data or as text. The
+driver handles both [PostgreSQL text formats](https://www.postgresql.org/docs/current/datatype-binary.html).
+For example, `\x00ff` in hex format and `\000\377` in escape format
+both give you `[0, 255]`. A binary result already contains the bytes.
+
 ### Who closes a connection?
 
 Finch releases the native connection when the last reference to a

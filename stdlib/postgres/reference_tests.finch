@@ -1,0 +1,75 @@
+// The Bind length -1 represents NULL. Zero is a present, empty value.
+// https://github.com/jackc/pgx/blob/e2af963a22aee973e9c4c407c2037c0fb78b65b3/pgproto3/bind_test.go#L11
+@Test
+func bindPreservesNullAndEmptyTextOnTheWire() {
+    let (front, peer) = sql.WireStream.memoryPair()
+    let settings: [String: String] = [:]
+    let client = PostgresConn(
+        stream: front, serverParams: Mutex(settings), txStatus: Atomic(73), closedFlag: Atomic(0)
+    )
+    pgSendCmdComplete(peer, "SELECT 0")
+    pgSendReady(peer, status: 73)
+    #expect(client.runExtended("SELECT ?, ?, ?", params: [.nullValue, .text(""), .text("é")]).isOk)
+    client.close()
+    // Frontend and backend frames have the same tag and four-byte length.
+    let parse = readBackendMessage(peer)
+    #expect(parse.isOk)
+    guard case let .ok((tag, body)) = readBackendMessage(peer) else {
+        #expect(false)
+        peer.close()
+        return
+    }
+    #expect(tag == 66)
+    let expected: [UInt8] = [
+        0, 0, 0, 0, 0, 3,
+        255, 255, 255, 255,
+        0, 0, 0, 0,
+        0, 0, 0, 2, 0xc3, 0xa9,
+        0, 0,
+    ]
+    #expect(body == expected)
+    peer.close()
+}
+
+// https://github.com/brianc/node-postgres/blob/2a5850fb0db18f5e40a642bbb4a4743de412ab54/packages/pg/test/integration/client/no-row-result-tests.js#L8
+@Test
+func noRowsStillCarriesTheColumnDescriptions() {
+    let (front, peer) = sql.WireStream.memoryPair()
+    let settings: [String: String] = [:]
+    let client = PostgresConn(
+        stream: front, serverParams: Mutex(settings), txStatus: Atomic(73), closedFlag: Atomic(0)
+    )
+    pgSendRowDesc(peer, cols: [("name", PG_OID_TEXT), ("n", PG_OID_INT8)])
+    pgSendCmdComplete(peer, "SELECT 0")
+    pgSendReady(peer, status: 73)
+    let result = client.simpleQuery("SELECT name, n FROM birds WHERE false")
+    #expect(result == .ok(sql.QueryResult.fromRows(columns: ["name", "n"], rows: [])))
+    client.close()
+    peer.close()
+}
+
+// https://github.com/psycopg/psycopg/blob/3ef3dffafe6bf6936e0cd89d7cf8d8b7dd169997/tests/types/test_string.py#L313
+@Test
+func byteaHexEscapeAndBinaryReturnTheSameBytes() {
+    let text = PgColMeta(name: "v", oid: PG_OID_BYTEA, format: 0)
+    let binary = PgColMeta(name: "v", oid: PG_OID_BYTEA, format: 1)
+    let bytes: [UInt8] = [0, 31, 32, 39, 92, 126, 127, 128, 255]
+    let hex = "\\x001f20275c7e7f80ff".utf8.toArray()
+    let escaped = "\\000\\037 '\\\\~\\177\\200\\377".utf8.toArray()
+    #expect(decodePgCell(binary, bytes) == .ok(.blob(bytes)))
+    #expect(decodePgCell(binary, escaped) == .ok(.blob(escaped)))
+    #expect(decodePgCell(text, hex) == .ok(.blob(bytes)))
+    #expect(decodePgCell(text, escaped) == .ok(.blob(bytes)))
+    #expect(decodePgCell(text, []) == .ok(.blob([])))
+    #expect(decodePgCell(text, "\\\\x41".utf8.toArray()) == .ok(.blob([92, 120, 52, 49])))
+    var octets: [UInt8] = []
+    var escapes: [String] = []
+    for value in 0..<256 {
+        octets = octets.appending(UInt8(value))
+        escapes = escapes.appending(f"\\{value:03o}")
+    }
+    #expect(decodePgCell(text, escapes.join("").utf8.toArray()) == .ok(.blob(octets)))
+    for bad in ["\\", "\\0", "\\06", "\\08A", "\\400", "\\x0", "\\xgg"] {
+        #expect(decodePgCell(text, bad.utf8.toArray()).isErr)
+    }
+}
