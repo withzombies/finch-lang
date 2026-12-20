@@ -167,7 +167,7 @@
     // In the guide, give long signatures their own line alongside cleanup rules.
     const library = /\/stdlib\/|\/coming-from\.html$/.test(location.pathname);
     if (library) main.classList.add("library-guide");
-    if (library || /\/projects\/|\/rust-[^/]+\.html$/.test(location.pathname) || one(main, ".turns")) {
+    if (one(main, "table")) {
         main.classList.add("guide-tables");
         for (const table of all(main, "table")) {
             const labels = all(table, "thead th").map(cell => cell.textContent.trim());
