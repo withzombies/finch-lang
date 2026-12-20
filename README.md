@@ -79,6 +79,10 @@ When two workers discover the same link, the `Frontier` actor gives both
 the same local path. Only one worker queues the download. Follow a link
 from the first request to the [saved offline page](guide/src/projects/website-archiver.md).
 
+In [Finch Agent](guide/src/projects/finch-agent.md), background workers
+report to an actor while a Rust terminal handles keystrokes. The walkthrough
+starts with a local test you can run without an API key.
+
 ## Read the book
 
 Finch ships one unified developer book plus the archived historical design record:

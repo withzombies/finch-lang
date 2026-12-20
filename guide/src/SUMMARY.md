@@ -123,3 +123,4 @@
 # Part VII: Project Walkthroughs
 
 - [Building a Concurrent Website Archiver](projects/website-archiver.md)
+- [Building a terminal agent with Finch and Rust](projects/finch-agent.md)

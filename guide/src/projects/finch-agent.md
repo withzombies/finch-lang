@@ -5,7 +5,7 @@ still working. The second finishes while you're typing `/jobs`. Should
 the parent see the second report first? Should the keyboard wait for
 either one?
 
-In `examples/finch_agent`, **only the terminal task edits the job list**.
+In [`examples/finch_agent`](https://github.com/withzombies/finch-lang/tree/main/examples/finch_agent), **only the terminal task edits the job list**.
 Background workers send it reports. It can display a finished job right
 away and still answer the parent in the order it asked.
 
