@@ -1,6 +1,8 @@
 // Inspect how each process ended before deciding whether to decode captured bytes as
 // text. A pipeline records one status for each stage.
 
+import bytes
+
 /// Captured output and exit status of a finished process or pipeline.
 pub struct ProcessOutput: Equatable, Debug {
     /// Exit status of the command (or last stage in a pipeline).

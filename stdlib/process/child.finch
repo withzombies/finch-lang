@@ -1,6 +1,8 @@
 // Use `withChild` for a conversation over standard input and output, or `stream` to
 // process output incrementally. Callers of `spawn` manage the child directly.
 
+import bytes
+
 /// Open a task-local interactive child. The limit applies to unread output.
 pub func spawn(_ cmd: Command, maxOutputBytes: Int = defaultMaxOutputBytes) -> Result<Child, ProcessError> {
     let wire = encodePipelineSpecWire([cmd], interactive: true, timeoutMs: 0, maxOutputBytes: maxOutputBytes)?

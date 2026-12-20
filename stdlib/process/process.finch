@@ -2,9 +2,7 @@
 // data in `args:`. Use `shell` or `shellChecked` for trusted scripts. The default
 // capture budget is 8 MiB for stdout and stderr combined.
 
-import bytes
 import shlex
-import tasks
 
 /// Split the fixed command once. Supply data with `args:` or `Command.arg`.
 pub func run(

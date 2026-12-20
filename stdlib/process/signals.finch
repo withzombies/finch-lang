@@ -1,6 +1,8 @@
 // Translate a process signal into cancellation for the duration of a scoped
 // operation.
 
+import tasks
+
 /// Signal registration failed, or the body reported its own error.
 pub enum SignalError<E> {
     case registration(ProcessError)

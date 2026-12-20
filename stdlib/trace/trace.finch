@@ -2,8 +2,6 @@
 // application and an exporter for inspecting finished spans. Use `withSpan` to
 // bracket work and pass the resulting context to child operations.
 
-import random
-import sync
 import tasks
 
 /// Creates a `MemoryTracer` and its backing `InMemoryExporter`.

@@ -1,6 +1,8 @@
 // Choose a shell dialect explicitly when rendering an argument as script text. Prefer
 // an argument list when launching a program directly.
 
+import shlex
+
 /// Shell dialect used by `Command.shellWith(_:shell:)` and `quoteForShell(_:shell:)`.
 pub enum Shell: Equatable, Debug {
     /// Host default shell (`/bin/sh -c` on macOS/Linux, `cmd.exe /d /s /c` on Windows).

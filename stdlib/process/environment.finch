@@ -1,6 +1,8 @@
 // Inspect the current process, its arguments, the environment and the executable
 // search path.
 
+import bytes
+
 /// Returns the normalized host OS family (`.macos`, `.linux`, `.windows`, or `.other`).
 pub func platform() -> PlatformOs {
     queryHostInfo().0

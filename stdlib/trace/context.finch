@@ -1,6 +1,8 @@
 // Carry the trace and parent span IDs across service boundaries in the W3C
 // `traceparent` header.
 
+import random
+
 /// Immutable W3C Trace Context v1 propagation token (`trace-id`, `span-id`, `sampled`).
 pub struct SpanContext: Equatable, Hashable, Debug {
     pub let traceId: TraceId

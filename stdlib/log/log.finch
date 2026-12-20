@@ -2,7 +2,6 @@
 // `log.memoryLogger` to inspect entries in tests. Derive a logger with extra
 // attributes to tag every entry for one request.
 
-import sync
 import tasks
 
 /// Creates a `TextLogger` writing to stdout with default `minLevel: .info`.

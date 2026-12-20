@@ -1,6 +1,9 @@
 // Build a command one argument at a time. Each change returns a new value, so a
 // common command can be reused with different arguments or environments.
 
+import bytes
+import shlex
+
 /// Key-value environment override entry stored in `Command`.
 pub struct EnvEntry: Equatable, Debug {
     /// Environment variable name.

@@ -1,6 +1,8 @@
 // Accept a `ProcessRunner` to make command execution replaceable. Tests can queue
 // replies on `MockProcessRunner` and inspect the calls it received.
 
+import bytes
+
 /// A replaceable way to run commands and pipelines. Accept a runner to test calling
 /// code using `MockProcessRunner`.
 pub trait ProcessRunner: Send {
