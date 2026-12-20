@@ -2,6 +2,16 @@
 // registration. See streams.finch for traversal and mock.finch for a watcher
 // controlled by a test.
 
+// ```finch
+// import watch
+// func main() {
+//     let source = watch.KqueueWatcher.single("src")
+//     let project = source.withPath("finch.toml")
+//     precondition(source.paths() == ["src"])
+//     precondition(project.paths() == ["src", "finch.toml"])
+// }
+// ```
+
 import bytes
 import fs
 

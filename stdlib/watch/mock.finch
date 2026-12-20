@@ -1,5 +1,16 @@
 // Supply events directly in a test that accepts a `FileWatcher`.
 
+// ```finch
+// import watch
+// func main() {
+//     let watcher = watch.MockWatcher.empty()
+//     let created = watch.WatchEvent(kind: .created, path: "note.txt", rawFlags: 0)
+//     watcher.push([created])
+//     precondition(watcher.poll(timeoutMs: 0) == .ok([created]))
+//     precondition(watcher.remainingBatches() == 0)
+// }
+// ```
+
 /// Thread-safe (`Mutex<[[WatchEvent]]>`-backed) deterministic `FileWatcher`
 /// for unit-testing hot-reloaders and event-driven pipelines without disk I/O.
 pub class MockWatcher {

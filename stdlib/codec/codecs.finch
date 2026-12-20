@@ -1,6 +1,18 @@
 // Use `roundTripJson` to exercise a value’s encoder and decoder together. The tiny
 // and JSON writers below show how a single encoder can target different formats.
 
+// ```finch
+// import codec
+// struct Score: Encode, Decode, Equatable {
+//     let points: Int
+//     let note: String?
+// }
+// func main() {
+//     let original = Score(points: 3, note: nil)
+//     precondition(codec.roundTripJson(original) == .ok(original))
+// }
+// ```
+
 import json
 
 /// Encodes `value` to JSON text and immediately decodes it back into `T`.

@@ -1,6 +1,16 @@
 // Build a command one argument at a time. Each change returns a new value, so a
 // common command can be reused with different arguments or environments.
 
+// ```finch
+// import process
+// func main() {
+//     let text = "red finch; green finch"
+//     let command = process.Command.new("print-report").arg("--title").arg(text)
+//     precondition(command.arguments() == ["--title", text])
+//     precondition(process.Command.parse("print-report; echo done").isErr)
+// }
+// ```
+
 import bytes
 import shlex
 

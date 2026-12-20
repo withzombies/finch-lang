@@ -1,6 +1,17 @@
 // Accept a `ProcessRunner` to make command execution replaceable. Tests can queue
 // replies on `MockProcessRunner` and inspect the calls it received.
 
+// ```finch
+// import process
+// func main() {
+//     let fake = process.MockProcessRunner.create()
+//     fake.pushStdout("ready\n")
+//     let status = fake.runLine("worker status")
+//     precondition(status.andThen { out in out.stdoutTrimmed() } == .ok("ready"))
+//     precondition(fake.recordedCommands()[0].arguments() == ["status"])
+// }
+// ```
+
 import bytes
 
 /// A replaceable way to run commands and pipelines. Accept a runner to test calling

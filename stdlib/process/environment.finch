@@ -1,6 +1,16 @@
 // Inspect the current process, its arguments, the environment and the executable
 // search path.
 
+// ```finch
+// import process
+// func main() {
+//     let arguments = process.args()
+//     precondition(!arguments.isEmpty)
+//     let supplied = arguments.dropFirst(1)
+//     precondition(supplied.count == arguments.count - 1)
+// }
+// ```
+
 import bytes
 
 /// Returns the normalized host OS family (`.macos`, `.linux`, `.windows`, or `.other`).

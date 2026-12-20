@@ -1,6 +1,15 @@
 // Use `dns.lookup` for the host addresses the operating system would choose. Use
 // `DnsClient.at` to request specific records from one DNS server.
 
+// ```finch
+// import dns
+// func main() -> Result<Void, dns.ResolveError> {
+//     let addresses = dns.lookup("127.0.0.1", timeoutMs: 500)?
+//     precondition(addresses.count == 1 && addresses[0].isLoopback())
+//     return .ok(())
+// }
+// ```
+
 import ip
 import endian
 

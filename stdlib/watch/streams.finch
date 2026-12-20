@@ -1,6 +1,16 @@
 // Choose `batches` to observe polling failures as results or `eventStream` to consume
 // individual events.
 
+// ```finch
+// import watch
+// func main() {
+//     let event = watch.WatchEvent(kind: .modified, path: "draft.txt", rawFlags: 0)
+//     let source = watch.MockWatcher.fromBatches([[event], []])
+//     let batches = watch.eventStream(source, pollIntervalMs: 0).toArray()
+//     precondition(batches == [[event]])
+// }
+// ```
+
 import streams
 
 /// A fresh native registration per traversal. The cursor owns it until exit.

@@ -1,6 +1,16 @@
 // Parse numeric addresses with `IpAddress`, networks with `IpPrefix` and endpoints
 // with `SocketAddress`. Use `dns.lookup` to resolve a host name.
 
+// ```finch
+// import ip
+// func main() -> Result<Void, ip.AddressError> {
+//     let subnet = ip.IpPrefix.parse("192.0.2.0/24")?
+//     let server = ip.SocketAddress.parse("192.0.2.17:443")?
+//     precondition(subnet.contains(server.address()) && server.port() == 443)
+//     return .ok(())
+// }
+// ```
+
 import endian
 
 /// An IPv4 or IPv6 address without a zone. IPv4 occupies the low 32 bits.

@@ -1,6 +1,19 @@
 // Use `withChild` for a conversation over standard input and output, or `stream` to
 // process output incrementally. Callers of `spawn` manage the child directly.
 
+// ```finch
+// import process
+// func main() {
+//     let cat = process.Command.new("/bin/cat").stdinPiped().timeoutMs(3000)
+//     let echo: Result<String?, process.ProcessError> = process.withChild(cat) { child in
+//         child.writeStdinLine("hello")?
+//         child.closeStdin()
+//         return child.readStdoutLine()
+//     }
+//     precondition(echo == .ok(.some("hello")))
+// }
+// ```
+
 import bytes
 
 /// Open a task-local interactive child. The limit applies to unread output.

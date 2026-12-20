@@ -1,6 +1,18 @@
 // Start with `withTempFile` or `withTempDir` to limit the lifetime of temporary
 // storage to a block. Persist the resource inside the block to keep it afterward.
 
+// ```finch
+// import tempfile
+// import fs
+// func main() {
+//     let contents: Result<String, fs.FsError> = tempfile.withTempFile(prefix: "note-", suffix: ".txt") { file in
+//         file.writeString("draft")?
+//         return file.readString()
+//     }
+//     precondition(contents == .ok("draft"))
+// }
+// ```
+
 import fs
 import path
 

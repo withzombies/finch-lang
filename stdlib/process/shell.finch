@@ -1,6 +1,15 @@
 // Choose a shell dialect explicitly when rendering an argument as script text. Prefer
 // an argument list when launching a program directly.
 
+// ```finch
+// import process
+// func main() {
+//     let title = "Finch's song"
+//     let word = process.quotePosix(title)
+//     precondition(process.Command.parse("play " + word).map { cmd in cmd.arguments() } == .ok([title]))
+// }
+// ```
+
 import shlex
 
 /// Shell dialect used by `Command.shellWith(_:shell:)` and `quoteForShell(_:shell:)`.

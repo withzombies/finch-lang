@@ -1,6 +1,17 @@
 // Inspect how each process ended before deciding whether to decode captured bytes as
 // text. A pipeline records one status for each stage.
 
+// ```finch
+// import process
+// func main() -> Result<Void, process.ProcessError> {
+//     let report = process.runCommand(process.Command.shell("printf busy >&2; exit 3"))?
+//     precondition(report.status.code() == .some(3))
+//     precondition(report.stderrText() == .ok("busy"))
+//     precondition(report.checkOk().isErr)
+//     return .ok(())
+// }
+// ```
+
 import bytes
 
 /// Captured output and exit status of a finished process or pipeline.

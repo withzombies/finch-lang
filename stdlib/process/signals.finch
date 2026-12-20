@@ -1,6 +1,21 @@
 // Translate a process signal into cancellation for the duration of a scoped
 // operation.
 
+// ```finch
+// import process
+// func main() {
+//     let result: Result<Int, process.SignalError<Never>> = process.withSignalCancel([.interrupt]) { stop in
+//         var done = 0
+//         for _ in 0..<3 {
+//             if stop.isCancelled() { break }
+//             done += 1
+//         }
+//         return .ok(done)
+//     }
+//     precondition(result.ok() == .some(3))
+// }
+// ```
+
 import tasks
 
 /// Signal registration failed, or the body reported its own error.
