@@ -120,13 +120,7 @@ pub fn generate_package_binding_from_dir(
         return Ok(binding);
     };
 
-    let crate_dir = if raw_dir.is_absolute() {
-        raw_dir.to_path_buf()
-    } else if let Some(base) = &options.manifest_dir {
-        base.join(raw_dir)
-    } else {
-        raw_dir.to_path_buf()
-    };
+    let crate_dir = options.resolve_dep_path(raw_dir)?;
 
     let ctx = ExtractContext::new(target, config.features.clone());
     let inventory = extract_crate_inventory(&crate_dir, &ctx)?;

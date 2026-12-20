@@ -78,7 +78,7 @@ pub(crate) fn resolve(
         .tempdir()
         .map_err(|e| error(format!("cannot create temporary Cargo project: {e}")))?;
     let manifest = dir.path().join("Cargo.toml");
-    let dependency = dependency_fields(alias, config, options);
+    let dependency = dependency_fields(alias, config, options)?;
     let contents = format!(
         r#"[package]
 name = "finch_inventory"

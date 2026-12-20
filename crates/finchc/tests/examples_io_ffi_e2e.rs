@@ -231,6 +231,39 @@ fn example_tcp_ping_pong_runs_standalone() {
 }
 
 #[test]
+fn relative_package_paths_resolve_rust_imports_from_the_finch_manifest() {
+    let stage = TempDir::new().expect("stage tempdir");
+    let package = stage.path().join("examples/rust demo");
+    copy_dir_recursive(
+        &workspace_root().join("examples/rust_interop_demo"),
+        &package,
+    );
+
+    // Cargo builds the generated wrapper from a different directory. The
+    // dependency must still point at the same crate that Finch inspected.
+    for (cwd, input) in [
+        (stage.path(), "examples/rust demo"),
+        (package.as_path(), "."),
+        (package.as_path(), "finch.toml"),
+    ] {
+        let binary = stage.path().join("demo");
+        let build = Command::new(env!("CARGO_BIN_EXE_finchc"))
+            .current_dir(cwd)
+            .args(["build", input, "--runtime-lib"])
+            .arg(runtime_lib())
+            .arg("-o")
+            .arg(&binary)
+            .output()
+            .expect("build with a relative package path");
+        assert!(build.status.success(), "{input}: {build:?}");
+        let run = Command::new(&binary).output().expect("run demo");
+        assert!(run.status.success(), "{input}: {run:?}");
+        assert_eq!(run.stdout, b"42\npush1=22\npush2=42\ntotal=42\n");
+        fs::remove_file(binary).expect("remove previous build");
+    }
+}
+
+#[test]
 fn example_rust_interop_demo_runs_standalone_and_enforces_export_rules() {
     let repo_demo = workspace_root().join("examples/rust_interop_demo");
     let stage_dir = TempDir::new().expect("stage tempdir");

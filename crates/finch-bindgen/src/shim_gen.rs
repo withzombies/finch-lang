@@ -74,6 +74,20 @@ pub struct ShimGenOptions {
     pub target_crate_ident: Option<String>,
 }
 
+impl ShimGenOptions {
+    /// Finch scans a dependency beside its manifest, but Cargo resolves
+    /// paths beside the generated wrapper. Anchor both to the Finch project
+    /// even when the CLI received a relative path such as `examples/demo`.
+    pub(crate) fn resolve_dep_path(&self, path: &Path) -> Result<PathBuf, BindgenError> {
+        let base = self.manifest_dir.as_deref().unwrap_or(Path::new("."));
+        let path = base.join(path);
+        std::path::absolute(&path).map_err(|err| BindgenError::Io {
+            path,
+            message: err.to_string(),
+        })
+    }
+}
+
 /// Generated companion Rust `staticlib` wrapper crate (`Cargo.toml` + `src/lib.rs`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneratedShimCrate {
@@ -147,11 +161,11 @@ pub(crate) fn dependency_fields(
     package_name: &str,
     config: &RustPackageConfig,
     options: &ShimGenOptions,
-) -> String {
+) -> Result<String, BindgenError> {
     let dep_pkg_name = config.effective_crate_name(package_name);
     let mut dep_fields: Vec<String> = Vec::new();
     if let Some(adapter_path) = &config.adapter {
-        let resolved = resolve_dep_path(adapter_path, options.manifest_dir.as_deref());
+        let resolved = options.resolve_dep_path(adapter_path)?;
         let adapter_pkg = read_package_name_from_dir(&resolved);
         if let Some(pkg) = adapter_pkg {
             dep_fields.push(format!("package = \"{}\"", toml_escape(&pkg)));
@@ -163,7 +177,7 @@ pub(crate) fn dependency_fields(
     } else {
         dep_fields.push(format!("package = \"{}\"", toml_escape(dep_pkg_name)));
         if let Some(path) = &config.path {
-            let resolved = resolve_dep_path(path, options.manifest_dir.as_deref());
+            let resolved = options.resolve_dep_path(path)?;
             dep_fields.push(format!(
                 "path = \"{}\"",
                 toml_escape(&resolved.display().to_string())
@@ -184,7 +198,7 @@ pub(crate) fn dependency_fields(
             dep_fields.push(format!("features = [{}]", feats.join(", ")));
         }
     }
-    dep_fields.join(", ")
+    Ok(dep_fields.join(", "))
 }
 
 fn emit_cargo_toml(
@@ -210,7 +224,7 @@ fn emit_cargo_toml(
     let _ = writeln!(out, "[dependencies]");
 
     // Emit the bound crate (or adapter crate if configured) as `target_ident`.
-    let dependency = dependency_fields(&summary.package_name, config, options);
+    let dependency = dependency_fields(&summary.package_name, config, options)?;
     let _ = writeln!(out, "{target_ident} = {{ {dependency} }}");
 
     if summary
@@ -225,7 +239,7 @@ fn emit_cargo_toml(
     }
 
     if let Some(abi_path) = &options.finch_abi_path {
-        let resolved = resolve_dep_path(abi_path, options.manifest_dir.as_deref());
+        let resolved = options.resolve_dep_path(abi_path)?;
         let _ = writeln!(
             out,
             "finch-abi = {{ path = \"{}\" }}",
@@ -1256,16 +1270,6 @@ fn param_uses_str(ty: &RustType) -> bool {
         RustType::StrRef | RustType::StringOwned => true,
         RustType::Option(inner) => param_uses_str(inner),
         _ => false,
-    }
-}
-
-fn resolve_dep_path(path: &Path, manifest_dir: Option<&Path>) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else if let Some(base) = manifest_dir {
-        base.join(path)
-    } else {
-        path.to_path_buf()
     }
 }
 
