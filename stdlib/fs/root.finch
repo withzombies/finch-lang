@@ -230,7 +230,7 @@ func memList(_ st: MemFsState, directory: String, prefix: String) -> Result<[Dir
             entries = entries.appending(entry)
         }
     }
-    return .ok(sortDirEntries(entries))
+    return .ok(entries.sorted(by: { a, b in a.name < b.name }))
 }
 
 func memWriteBelow(

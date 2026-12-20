@@ -245,61 +245,6 @@ func memCheckAncestorsAreDirs(_ nodes: Map<String, MemNode>, _ normalized: Strin
     return .ok(())
 }
 
-func stringLessThan(_ a: String, _ b: String) -> Bool {
-    let ab = a.utf8.toArray()
-    let bb = b.utf8.toArray()
-    var i = 0
-    while i < ab.count && i < bb.count {
-        let av = Int(ab[i])
-        let bv = Int(bb[i])
-        if av != bv {
-            return av < bv
-        }
-        i += 1
-    }
-    return ab.count < bb.count
-}
-
-func sortDirEntries(_ entries: [DirEntry]) -> [DirEntry] {
-    var out: [DirEntry] = []
-    for entry in entries {
-        var inserted = false
-        var next: [DirEntry] = []
-        for existing in out {
-            if !inserted && stringLessThan(entry.name, existing.name) {
-                next = next.appending(entry)
-                inserted = true
-            }
-            next = next.appending(existing)
-        }
-        if !inserted {
-            next = next.appending(entry)
-        }
-        out = next
-    }
-    return out
-}
-
-func sortStrings(_ items: [String]) -> [String] {
-    var out: [String] = []
-    for item in items {
-        var inserted = false
-        var next: [String] = []
-        for existing in out {
-            if !inserted && stringLessThan(item, existing) {
-                next = next.appending(item)
-                inserted = true
-            }
-            next = next.appending(existing)
-        }
-        if !inserted {
-            next = next.appending(item)
-        }
-        out = next
-    }
-    return out
-}
-
 func memNodeKind(_ node: MemNode) -> EntryKind {
     match node {
         case .file(_) => .file

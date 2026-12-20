@@ -245,6 +245,17 @@ func runSuiteWalkAndGlob<F: FileSystem>(_ fsImpl: F, _ root: String) {
         }
         case .err(_) => #expect(false)
     }
+
+    // The dot sorts before the slash in a full path. The walk itself
+    // visits the directory's children before this last sibling.
+    for name in ["鳥.finch", "src.finch", "z.finch"] {
+        #expect(fsImpl.writeString(path.join(root, name), "").isOk)
+    }
+    let entries = fsImpl.readDir(root).unwrapOr([]).map { entry in entry.name }
+    #expect(entries == ["README.md", "docs", "main.finch", "src", "src.finch", "z.finch", "鳥.finch"])
+    let names = ["main.finch", "src.finch", "src/lib.finch", "src/net/http.finch", "z.finch", "鳥.finch"]
+    let expected = names.map { name in path.join(root, name) }
+    #expect(globIn(fsImpl, root: root, pattern: "**/*.finch") == .ok(expected))
 }
 
 func runSuiteConcurrentAccess<F: FileSystem>(_ fsImpl: F, _ root: String) {

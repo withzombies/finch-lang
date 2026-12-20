@@ -47,7 +47,9 @@ pub func globIn<F: FileSystem>(_ fsImpl: F, root: String, pattern: String) -> Re
             matched = matched.appending(entry.path)
         }
     }
-    return .ok(sortStrings(matched))
+    // Full paths sort differently from the walk's depth-first order.
+    // For example, src.finch precedes src/main.finch.
+    return .ok(matched.sorted())
 }
 
 /// Finds all entries under `root` on the OS filesystem matching `pattern`, sorted lexicographically.
