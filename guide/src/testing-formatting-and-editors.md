@@ -377,7 +377,7 @@ func main() {
 
 - Live compiler diagnostics (`publishDiagnostics`) with error codes and clearing on fix
 - Rich hover documentation (ordered-label signatures, `///` doc comments, synthesized `init`/`copy`, `Send`/`Drop` facts)
-- Go to definitions across files and packages, find references in the analyzed package, and highlight occurrences in a document
+- Go to definitions across files and packages, find references across workspace members, and highlight occurrences in a document
 - Document and workspace symbols
 - Context-aware dot-member, leading-dot `.case`, module, and keyword completions
 - Parameter signature help with active parameter tracking
@@ -446,9 +446,16 @@ entry in the language services widget indicates that the IDE has started
 2. On the declaration, use **Find Usages** (⌥F7 or Alt+F7) to find the
    call in `main.finch`.
 3. Back in `main.finch`, follow `finch_wire.encodeFrame` to
-   `crates/finch_wire/src/lib.finch`. The language server can follow the
-   import into a dependency. A usage search started inside that dependency
-   can miss callers in other packages.
+   `crates/finch_wire/src/lib.finch`.
+4. Run **Find Usages** on the `encodeFrame` declaration. You should see
+   both its test in `lib.finch` and the call in `apps/pulse_hub/src/main.finch`.
+
+For a public Finch declaration, **Find Usages** follows dependencies between
+[workspace members](modules-and-workspaces.md#multi-package-workspaces),
+including calls in secondary binaries and integration tests. It checks
+unsaved edits and unopened files. Two functions with the same name in
+different packages have separate results. The search stays within the
+declared workspace, so a sibling project outside it won't appear.
 
 If Finch tools are missing, check the environment that starts the IDE.
 The plugin searches `~/.cargo/bin`, `~/.local/bin` and the IDE's `PATH`.

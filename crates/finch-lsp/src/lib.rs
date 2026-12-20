@@ -214,18 +214,11 @@ impl Server {
                         return ResponseMessage::err(Some(id), error_codes::INVALID_PARAMS, msg);
                     }
                 };
-                let result = self
-                    .workspace
-                    .snapshot_for_uri(&params.text_document.uri)
-                    .map(|snap| {
-                        goto::find_references(
-                            &snap,
-                            &params.text_document.uri,
-                            params.position,
-                            params.context.include_declaration,
-                        )
-                    })
-                    .unwrap_or_default();
+                let result = self.workspace.references(
+                    &params.text_document.uri,
+                    params.position,
+                    params.context.include_declaration,
+                );
                 serialize_ok(id, &result)
             }
             "textDocument/documentHighlight" => {

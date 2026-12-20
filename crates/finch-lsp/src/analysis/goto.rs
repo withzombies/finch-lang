@@ -307,13 +307,20 @@ pub fn find_references(
     let Some((target, _)) = resolve_symbol_at_position(snap, uri, pos) else {
         return Vec::new();
     };
-    let hits = collect_target_occurrences(snap, &target, include_declaration);
-    let mut locations: Vec<Location> = hits
-        .into_iter()
-        .filter_map(|(span, _kind)| span_to_location(snap, span))
-        .collect();
+    let mut locations = references_to(snap, &target, include_declaration);
     dedup_and_sort_locations(&mut locations);
     locations
+}
+
+pub(crate) fn references_to(
+    snap: &AnalysisSnapshot,
+    target: &SymbolTarget,
+    include_declaration: bool,
+) -> Vec<Location> {
+    collect_target_occurrences(snap, target, include_declaration)
+        .into_iter()
+        .filter_map(|(span, _)| span_to_location(snap, span))
+        .collect()
 }
 
 /// Computes `textDocument/documentHighlight` for `(uri, pos)` within `uri`.
@@ -2536,7 +2543,7 @@ fn find_arg_label_span(snap: &AnalysisSnapshot, call_span: Span, field_name: &st
     }
 }
 
-fn dedup_and_sort_locations(locs: &mut Vec<Location>) {
+pub(crate) fn dedup_and_sort_locations(locs: &mut Vec<Location>) {
     locs.sort_by(|a, b| {
         a.uri
             .cmp(&b.uri)

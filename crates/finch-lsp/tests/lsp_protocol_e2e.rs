@@ -13,6 +13,9 @@ use finch_lsp::{ExitStatus, Server};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+#[path = "lsp_protocol_e2e/workspace_references.rs"]
+mod workspace_references;
+
 /// Helper parsing all `Content-Length` framed JSON-RPC messages written by `Server`.
 fn parse_output_frames(bytes: &[u8]) -> Vec<Value> {
     let mut out = Vec::new();

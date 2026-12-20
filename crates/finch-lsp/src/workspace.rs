@@ -23,6 +23,8 @@ use finch_syntax::ast::{self, DeclKind, ImplItem};
 use crate::position::{apply_range_edit, file_uri_to_path, path_to_file_uri};
 use crate::protocol::{Location, Position, Range, TextDocumentContentChangeEvent};
 
+mod references;
+
 /// An open text document managed via `didOpen` / `didChange` / `didClose`.
 #[derive(Debug, Clone)]
 pub struct OpenDocument {
@@ -479,16 +481,18 @@ impl Workspace {
         (snap, prev_published)
     }
 
-    fn analyze_package_key(
-        &mut self,
+    /// Read the current sources and editor buffers without registering a new
+    /// diagnostic owner. Reference searches also use this for unopened targets.
+    fn read_snapshot(
+        &self,
         pkg_key: &PackageRootKey,
         trigger_uri: Option<&str>,
-    ) -> (Arc<AnalysisSnapshot>, HashSet<String>) {
+    ) -> Arc<AnalysisSnapshot> {
         let (input, extras) = self.build_package_input(pkg_key, &self.open_docs, trigger_uri);
         let preferred_uris = build_preferred_uri_map(&self.open_docs);
         let standalone_target_uri =
             standalone_target_uri_for_key(pkg_key, &preferred_uris, trigger_uri);
-        let snapshot = Arc::new(run_full_analysis_with_extras_and_scope(
+        Arc::new(run_full_analysis_with_extras_and_scope(
             &input,
             SemaConfig {
                 target: self.target,
@@ -496,7 +500,15 @@ impl Workspace {
             &preferred_uris,
             &extras,
             standalone_target_uri,
-        ));
+        ))
+    }
+
+    fn analyze_package_key(
+        &mut self,
+        pkg_key: &PackageRootKey,
+        trigger_uri: Option<&str>,
+    ) -> (Arc<AnalysisSnapshot>, HashSet<String>) {
+        let snapshot = self.read_snapshot(pkg_key, trigger_uri);
 
         // Map ONLY URIs genuinely owned by `pkg_key` (never hijacking local dependencies,
         // embedded stdlib files, or `src/lib.finch` from a `ManifestStandalone` target).
