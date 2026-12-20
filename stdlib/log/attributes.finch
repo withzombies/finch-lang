@@ -55,20 +55,31 @@ impl Attr {
 
 /// Typed structured log attribute value.
 pub enum AttrValue: Equatable, Debug {
+    /// String field for a label, path or message.
     case text(String)
+    /// Integer field for exact counts or identifiers.
     case int(Int)
+    /// Floating-point field for a measurement such as elapsed seconds.
     case float(Float64)
+    /// Boolean field, such as whether a request was retried.
     case flag(Bool)
+    /// Ordered scalar values. Elements can have different types, but lists cannot nest.
     case list([AttrScalar])
+    /// Keep the field present with an explicit null value.
     case nullValue
 }
 
 /// Scalar structured log attribute element (stored inside `AttrValue.list`).
 pub enum AttrScalar: Equatable, Debug {
+    /// One string element, such as a tag or file name.
     case text(String)
+    /// One whole number, such as a batch size.
     case int(Int)
+    /// One floating-point measurement in the list.
     case float(Float64)
+    /// One Boolean element, preserved as `true` or `false` in JSON.
     case flag(Bool)
+    /// An explicit null that preserves the position of a missing list element.
     case nullValue
 }
 

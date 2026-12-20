@@ -219,10 +219,15 @@ impl Xoshiro256PlusPlus {
 
 /// An invalid population, range or count, or failure to seed a fresh generator.
 pub enum RandomError: Debug, Equatable {
+    /// A call to `choice` received an empty collection.
     case emptyPopulation
+    /// The requested integer range contains no values.
     case emptyRange
+    /// Requested count and population size. The count must be between zero and the size, inclusive.
     case invalidSampleCount(Int, Int)
+    /// The requested byte count falls outside the allowed range of 0 through 64 MiB.
     case invalidByteCount(Int)
+    /// The operating system could not provide a seed for the generator.
     case entropy(CryptoError)
 }
 

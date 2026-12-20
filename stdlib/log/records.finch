@@ -35,10 +35,15 @@ impl LogRecord {
 
 /// Ordered log severity level from most verbose (`trace`) to most severe (`error`).
 pub enum Level: Equatable, Hashable, Debug {
+    /// Record fine-grained steps, such as each iteration of a loop.
     case trace
+    /// Record details useful for diagnosing a problem, such as a cache decision.
     case debug
+    /// Report normal milestones, such as a service becoming ready.
     case info
+    /// Flag a condition that needs attention even though work can continue.
     case warn
+    /// Report a failure, such as a request that exhausted its retries.
     case error
 }
 

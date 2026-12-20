@@ -35,7 +35,9 @@ pub func withChild<T>(
 /// A chunk of raw output tagged with its source. A line or UTF-8 character can span
 /// multiple chunks.
 pub enum OutputChunk: Equatable, Debug {
+    /// Raw bytes read from the child’s standard output.
     case stdout([UInt8])
+    /// Raw bytes read from the child’s standard error stream.
     case stderr([UInt8])
 }
 

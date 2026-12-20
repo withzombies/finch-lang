@@ -107,10 +107,15 @@ pub func quotePosix(_ word: String) -> String {
 
 /// Why the input cannot represent an argument list or executable command.
 pub enum SplitReason: Equatable, Debug {
+    /// The input contains shell syntax, such as a pipe or command substitution, or a line break.
     case shellSyntax
+    /// An opening single or double quote has no matching closing quote.
     case unclosedQuote
+    /// An escape at the end of the input has no following character.
     case trailingBackslash
+    /// A NUL byte cannot appear in a process argument.
     case nul
+    /// The argument list is empty or its first word is an empty executable name.
     case missingProgram
 }
 

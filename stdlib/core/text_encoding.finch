@@ -116,31 +116,48 @@ impl TextDecoder {
 
 /// Encoding of a byte stream. Endianness is always explicit.
 pub enum TextEncoding: Equatable, Debug {
+    /// One byte per character in the range 0x00 through 0x7F.
     case ascii
+    /// One to four bytes per Unicode scalar, with no byte-order setting.
     case utf8
+    /// One or two 16-bit code units per scalar, using the supplied byte order.
     case utf16(Endian)
+    /// One 32-bit code unit per scalar, using the supplied byte order.
     case utf32(Endian)
 }
 
 /// Why conversion failed. An incomplete final sequence is distinct from an invalid
 /// sequence or a call after the decoder closed.
 pub enum TextErrorReason: Equatable, Debug {
+    /// A byte cannot start a UTF-8 sequence at this position.
     case badLead
+    /// The next byte does not have the `10` prefix required by UTF-8.
     case badContinuation
+    /// A UTF-8 sequence uses more bytes than the scalar requires.
     case overlong
+    /// UTF-8 or UTF-32 encodes a surrogate value in U+D800 through U+DFFF.
     case surrogate
+    /// A decoded value exceeds the Unicode maximum of U+10FFFF.
     case outOfRange
+    /// Input ended before the final byte sequence or code unit was complete.
     case incomplete
+    /// A UTF-16 high surrogate lacks a following low surrogate.
     case unpairedHigh
+    /// A UTF-16 low surrogate has no preceding high surrogate.
     case unpairedLow
+    /// The input contains a byte or character outside the ASCII range.
     case nonAscii
+    /// The decoder already finished or closed after an earlier error.
     case closed
 }
 
 /// A zero-based start and length measured in the input's units.
 pub enum TextLocation: Equatable, Debug {
+    /// Zero-based start and length in input bytes. Encoding errors count the source string’s UTF-8 bytes.
     case bytes(Int, Int)
+    /// Zero-based start and length in 16-bit input units. A surrogate pair counts as two units.
     case utf16Units(Int, Int)
+    /// Zero-based start and length in 32-bit input units.
     case utf32Units(Int, Int)
 }
 
@@ -158,7 +175,9 @@ pub struct TextError: Equatable, Debug {
 /// Stop on malformed input with `.strict` or insert a replacement character with
 /// `.replace`.
 pub enum TextDecodingMode: Equatable, Debug {
+    /// Stop at the first malformed sequence and return its `TextError`.
     case strict
+    /// Replace each maximal malformed subpart with U+FFFD and continue from the next valid unit.
     case replace
 }
 

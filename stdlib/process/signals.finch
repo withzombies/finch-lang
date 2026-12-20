@@ -20,7 +20,9 @@ import tasks
 
 /// Signal registration failed, or the body reported its own error.
 pub enum SignalError<E> {
+    /// Finch could not install the requested listeners. The body did not run.
     case registration(ProcessError)
+    /// The listeners were installed and the body returned this error.
     case operation(E)
 }
 

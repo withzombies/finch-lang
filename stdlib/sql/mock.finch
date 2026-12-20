@@ -11,8 +11,11 @@
 
 /// Scripted reply consumed by `MockSqlDb`.
 pub enum MockSqlReply: Equatable, Debug {
+    /// Return these rows for a query. An execution uses the result’s affected count and insert ID.
     case rows(QueryResult)
+    /// Return an affected count and optional insert ID. A query receives the same summary with no rows.
     case exec(ExecOutcome)
+    /// Return the supplied error when a query or execution matches the expectation.
     case failure(SqlError)
 }
 

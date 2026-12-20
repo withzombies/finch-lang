@@ -124,7 +124,9 @@ impl MemoryListener {
 
 /// A server-side listener over TCP or the in-memory network.
 pub enum WireListener {
+    /// Accept connections on a bound TCP socket.
     case tcp(Listener)
+    /// Accept connections at a named endpoint in a `MemoryNetwork`.
     case memory(MemoryListener)
 }
 

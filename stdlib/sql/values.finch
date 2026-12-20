@@ -12,11 +12,17 @@
 
 /// A dynamically typed SQL parameter or result cell.
 pub enum SqlValue: Equatable, Debug {
+    /// SQL `NULL`, distinct from an empty string or a zero-length blob.
     case nullValue
+    /// A Boolean parameter or result, such as a PostgreSQL `BOOLEAN`.
     case bool(Bool)
+    /// A signed integer, such as a row identifier or count.
     case int(Int)
+    /// A floating-point value represented as `Float64` in Finch.
     case float(Float64)
+    /// A string value, including the empty string.
     case text(String)
+    /// Uninterpreted bytes, which may include NUL or invalid UTF-8.
     case blob([UInt8])
 }
 
