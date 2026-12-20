@@ -20,33 +20,16 @@ impl FileSystem for MemFs {
         }
     }
 
-    func readString(_ path: String) -> Result<String, FsError> {
-        let raw = self.readBytes(path)?
-        return decodeUtf8(raw)
-    }
-
     func writeBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
         self.writeFile(path, data, using: .truncate)
-    }
-
-    func writeString(_ path: String, _ text: String) -> Result<Void, FsError> {
-        self.writeBytes(path, text.utf8.toArray())
     }
 
     func appendBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
         self.writeFile(path, data, using: .append)
     }
 
-    func appendString(_ path: String, _ text: String) -> Result<Void, FsError> {
-        self.appendBytes(path, text.utf8.toArray())
-    }
-
     func atomicWriteBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
         self.writeFile(path, data, using: .replace)
-    }
-
-    func atomicWriteString(_ path: String, _ text: String) -> Result<Void, FsError> {
-        self.atomicWriteBytes(path, text.utf8.toArray())
     }
 
     func createNewBytes(_ path: String, _ data: [UInt8]) -> Result<Void, FsError> {
@@ -86,27 +69,6 @@ impl FileSystem for MemFs {
 
     func symlinkMetadata(_ path: String) -> Result<Metadata, FsError> {
         self.metadata(path)
-    }
-
-    func exists(_ path: String) -> Bool {
-        match self.metadata(path) {
-            case let .ok(m) => m.exists
-            case .err(_) => false
-        }
-    }
-
-    func isFile(_ path: String) -> Bool {
-        match self.metadata(path) {
-            case let .ok(m) => m.isFile()
-            case .err(_) => false
-        }
-    }
-
-    func isDir(_ path: String) -> Bool {
-        match self.metadata(path) {
-            case let .ok(m) => m.isDir()
-            case .err(_) => false
-        }
     }
 
     func createDir(_ path: String) -> Result<Void, FsError> {
