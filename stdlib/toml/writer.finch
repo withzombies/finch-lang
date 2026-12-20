@@ -1,5 +1,12 @@
 // Emit plain entries before nested sections. A table header changes the scope of
 // every following key.
+// ```finch
+// import toml
+// let limits: toml.TomlValue = .table([("max", .integer(8))])
+// let config: toml.TomlValue = .table([("limits", limits), ("enabled", .boolean(true))])
+// let text = toml.stringify(config)
+// precondition(text == .ok("enabled = true\n\n[limits]\nmax = 8\n"))
+// ```
 
 import ranges
 

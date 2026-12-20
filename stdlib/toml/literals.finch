@@ -1,4 +1,14 @@
 // Validate numbers and date or time literals before placing them in the value tree.
+// ```finch
+// import toml
+// func main() -> Result<Void, toml.TomlError> {
+//     let plan = toml.parse("start = 2024-02-29\nbudget = 1_000.50")?
+//     precondition(plan.getDatetime("start") == .some("2024-02-29"))
+//     precondition(plan.getFloat("budget") == .some(1000.5))
+//     precondition(toml.parse("start = 2023-02-29").isErr)
+//     return .ok(())
+// }
+// ```
 
 import datetime
 

@@ -1,4 +1,13 @@
 // Internal parser for basic and literal strings, including their multiline forms.
+// ```finch
+// import toml
+// func main() -> Result<Void, toml.TomlError> {
+//     let doc = toml.parse("basic = \"a\\nb\"\nliteral = 'a\\nb'")?
+//     precondition(doc.getString("basic") == .some("a\nb"))
+//     precondition(doc.getString("literal") == .some("a\\nb"))
+//     return .ok(())
+// }
+// ```
 
 impl TomlParser {
     func parseEscape() -> Result<String, TomlError> {

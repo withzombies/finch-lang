@@ -1,5 +1,17 @@
 // Open a trusted directory once. All further names are relative to that root and are
 // checked before traversal.
+// ```finch
+// import fs
+// func main() -> Result<Void, fs.FsError> {
+//     let files = fs.MemFs.empty()
+//     files.createDir("/reports")?
+//     let root = files.openRoot("/reports")?
+//     root.atomicWriteString("daily/today", "sunny", createParents: true)?
+//     precondition(files.readString("/reports/daily/today") == .ok("sunny"))
+//     precondition(root.readString("../secret").isErr)
+//     return .ok(())
+// }
+// ```
 
 /// Open a trusted starting directory once and share its handle with workers.
 pub func openRoot(_ directory: String) -> Result<Root, FsError> {

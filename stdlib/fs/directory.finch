@@ -1,5 +1,18 @@
 // Stage a directory tree under a temporary name. Publish it after the contents are
 // complete, or discard the staging area on failure.
+// ```finch
+// import fs
+// func main() -> Result<Void, fs.FsError> {
+//     let files = fs.MemFs.empty()
+//     let root = files.openRoot("/")?
+//     let site = root.stageDirectory("public")?
+//     site.root().atomicWriteString("index.html", "Welcome")?
+//     precondition(!files.exists("/public"))
+//     site.finish()?
+//     precondition(root.readString("public/index.html") == .ok("Welcome"))
+//     return .ok(())
+// }
+// ```
 
 /// A private directory tree awaiting publication. Write through `root()`, then call
 /// `finish()` once or `discard()` to remove the staged tree.

@@ -1,5 +1,12 @@
 // Preserve whether a table was implicit, declared or inline while parsing. Those
 // distinctions determine which keys can still be added.
+// ```finch
+// import toml
+// let nested = toml.parse("[server]\nport = 8080")
+// precondition(nested.isOk)
+// precondition(toml.parse("server.port = 8080") == nested)
+// precondition(toml.parse("server = { port = 8080 }\nserver.tls = true").isErr)
+// ```
 
 // Private class wrappers used only internally during parsing/encoding so
 // incremental collection building never triggers recursive `ty_has_drop` traversal.

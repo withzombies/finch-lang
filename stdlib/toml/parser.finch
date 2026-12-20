@@ -1,5 +1,11 @@
 // Read keys, arrays, tables and scalar values. String escapes live in
 // quoted_strings.finch and table construction lives in tables.finch.
+// ```finch
+// import toml
+// let doc = toml.parse("colors = ['red', 'blue',] # preferred order")
+// let colors: toml.TomlValue = .array([.string("red"), .string("blue")])
+// precondition(doc == .ok(.table([("colors", colors)])))
+// ```
 
 class TomlParser {
     let source: String

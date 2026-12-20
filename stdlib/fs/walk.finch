@@ -1,5 +1,14 @@
 // Use `walkEntries` to visit entries one at a time or `walk` to collect a complete
 // traversal. Glob helpers select paths that match a pattern.
+// ```finch
+// import fs
+// func main() -> Result<Void, fs.FsError> {
+//     let files = fs.MemFs.withFiles([("/src/b.finch", ""), ("/src/a.finch", ""), ("/src/log", "")])?
+//     let sources = fs.globIn(files, root: "/src", pattern: "*.finch")?
+//     precondition(sources == ["/src/a.finch", "/src/b.finch"])
+//     return .ok(())
+// }
+// ```
 
 /// Read siblings in sorted order and skip matching names before descent.
 pub func walkEntriesIn<F: FileSystem>(_ files: F, _ root: String, ignoring: [String] = []) -> Walk<F> {

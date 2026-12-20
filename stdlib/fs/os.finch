@@ -1,5 +1,11 @@
 // `OsFs` adapts OS results to Finch values and `FsError`. The decoders below unpack
 // file metadata and directory entries.
+// ```finch
+// import fs
+// let disk = fs.OsFs.default()
+// precondition(disk.isDir("."))
+// precondition(disk.readBytes(".").isErr)
+// ```
 
 import bytes
 import path

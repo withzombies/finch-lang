@@ -1,5 +1,20 @@
 // These adapters connect Finch's record codecs to TOML tables and report the path of
 // a failed conversion.
+// ```finch
+// import toml
+// struct Settings: Encode, Decode, Equatable {
+//     let port: Int
+//     let secure: Bool = true
+// }
+// func main() -> Result<Void, toml.CodecError> {
+//     let config: Settings = toml.decode("port = 443")?
+//     precondition(config.secure)
+//     let text = toml.encode(config)?
+//     let saved: Settings = toml.decode(text)?
+//     precondition(saved == config)
+//     return .ok(())
+// }
+// ```
 
 /// Pure-Finch `Encoder` building a `TomlValue` tree for compiler-synthesized or
 /// handwritten `Encode` types.

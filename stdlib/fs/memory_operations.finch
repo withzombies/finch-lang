@@ -1,5 +1,14 @@
 // The `FileSystem` operations for `MemFs` share the same path normalization and tree
 // checks from memory.finch.
+// ```finch
+// import fs
+// let files = fs.MemFs.empty()
+// precondition(files.createDirAll("/src/lib").isOk)
+// precondition(files.writeString("/src/lib/math.finch", "let two = 2").isOk)
+// precondition(files.rename(from: "/src", to: "/code").isOk)
+// precondition(files.isFile("/code/lib/math.finch"))
+// precondition(!files.exists("/src"))
+// ```
 
 impl FileSystem for MemFs {
     func openRoot(_ directory: String) -> Result<Root, FsError> {

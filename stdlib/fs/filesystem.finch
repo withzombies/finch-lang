@@ -1,5 +1,15 @@
 // Implement `FileSystem` to supply storage to generic code. `OsFs` and `MemFs` offer
 // the same core operations.
+// ```finch
+// import fs
+// func greeting<F: fs.FileSystem>(_ files: F) -> Result<String, fs.FsError> {
+//     let name = files.readString("name.txt")?
+//     return .ok("Hello, \(name)!")
+// }
+// let files = fs.MemFs.empty()
+// precondition(files.writeString("name.txt", "Sam").isOk)
+// precondition(greeting(files) == .ok("Hello, Sam!"))
+// ```
 
 /// Totals for a successful `copyTree`. Ignored entries do not contribute.
 pub struct CopyStats: Equatable, Debug {

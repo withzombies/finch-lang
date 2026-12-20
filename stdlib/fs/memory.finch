@@ -1,6 +1,16 @@
 // Copies of a `MemFs` handle see the same tree. Each operation in
 // memory_operations.finch reads or replaces nodes while holding the file system's
 // lock.
+// ```finch
+// import fs
+// func main() -> Result<Void, fs.FsError> {
+//     let files = fs.MemFs.withFiles([("/notes/today", "start")])?
+//     let editor = files
+//     editor.appendString("/notes/today", " here")?
+//     precondition(files.readString("/notes/today") == .ok("start here"))
+//     return .ok(())
+// }
+// ```
 
 /// Thread-safe (`Mutex`-backed) virtual in-memory `FileSystem` implementation.
 ///

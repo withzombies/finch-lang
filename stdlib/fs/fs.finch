@@ -1,6 +1,15 @@
 // Read, write and inspect paths on the host file system. For tests that keep all data
 // in memory, accept a `FileSystem` and pass `MemFs`. Use `openRoot` to work below one
 // directory.
+// ```finch
+// import fs
+// func main() -> Result<Void, fs.FsError> {
+//     let directory = fs.tempDir()?
+//     let info = fs.metadata(directory)?
+//     precondition(info.isDir())
+//     return .ok(())
+// }
+// ```
 
 /// Reads the entire file at `path` as raw bytes from the OS filesystem.
 pub func readBytes(_ path: String) -> Result<[UInt8], FsError> {

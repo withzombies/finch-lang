@@ -1,6 +1,19 @@
 // Choose the write mode before opening a file. Only .atomicReplace keeps the old
 // destination visible until finish. Discarding a direct write cannot undo bytes
 // already written.
+// ```finch
+// import fs
+// func main() -> Result<Void, fs.FsError> {
+//     let files = fs.MemFs.withFiles([("/status", "draft")])?
+//     let root = files.openRoot("/")?
+//     let update = root.stageFile("status", replace: true)?
+//     update.write("ready".utf8.toArray())?
+//     precondition(root.readString("status") == .ok("draft"))
+//     update.finish()?
+//     precondition(root.readString("status") == .ok("ready"))
+//     return .ok(())
+// }
+// ```
 
 /// Select when the destination changes. Only atomicReplace stages the write.
 pub enum WriteMode {

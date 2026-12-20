@@ -1,5 +1,14 @@
 // Use `parse` and `stringify` to work with a TOML value tree. Use `decode` and
 // `encode` when your application already has a Finch record type.
+// ```finch
+// import toml
+// func main() -> Result<Void, toml.TomlError> {
+//     let server = toml.parse("host = 'localhost'\nport = 8080")?
+//     precondition(server.getString("host") == .some("localhost"))
+//     precondition(server.getInt("port") == .some(8080))
+//     return .ok(())
+// }
+// ```
 
 /// Parses a TOML v1.0 document string into a `TomlValue.table(_)`.
 pub func parse(_ source: String) -> Result<TomlValue, TomlError> {
