@@ -485,6 +485,15 @@ impl SemaContext {
         }
     }
 
+    /// An unapplied generic alias cannot name a concrete integer bound.
+    pub fn integer_alias(&self, id: DefId) -> Option<IntKind> {
+        let alias = self.type_aliases.get(&id)?;
+        match alias.target {
+            Ty::Int(kind) if alias.generics.is_empty() => Some(kind),
+            _ => None,
+        }
+    }
+
     /// Creates a new [`SemaContext`] seeded with the Finch prelude and standard library.
     pub fn new(loaded: &LoadedPackage) -> Self {
         let mut ctx = Self {

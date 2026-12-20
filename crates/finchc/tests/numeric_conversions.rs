@@ -179,7 +179,9 @@ fn checked_conversions_trap_before_losing_bits_in_both_profiles() {
 #[test]
 fn integer_limits_are_typed_constants_in_both_profiles() {
     let mut source = String::from(
-        "struct Window { let lo: Int = Int.min }\n\
+        "typealias UserId = UInt64\n\
+         let missing: UserId = UserId.max\n\
+         struct Window { let lo: Int = Int.min }\n\
          struct Local { let max: Int }\n\
          func limit(_ n: UInt8 = UInt8.max) -> UInt8 { n }\n",
     );
@@ -194,7 +196,11 @@ fn integer_limits_are_typed_constants_in_both_profiles() {
             .expect("checks");
     }
     main.push_str(
-        "    precondition(Window().lo == Int.min)\n\
+        "    precondition(UserId.min == 0)\n\
+             precondition(missing == UInt64.max)\n\
+             let UserId = Local(max: 7)\n\
+             precondition(UserId.max == 7)\n\
+             precondition(Window().lo == Int.min)\n\
              let Int = Local(max: 4)\n\
              precondition(Int.max == 4)\n\
              let UInt8 = Local(max: 9)\n\

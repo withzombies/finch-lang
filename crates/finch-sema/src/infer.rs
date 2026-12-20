@@ -557,22 +557,50 @@ fn const_val_ty(cv: &ConstValue) -> Ty {
 /// Keep type-qualified integer bounds distinct from contextual integer literals.
 /// A local or module value called `Int` can still have an ordinary `max` field.
 fn integer_limit(
-    ctx: &SemaContext,
+    ctx: &mut SemaContext,
     mid: ModuleId,
     receiver: &Expr,
     field: &ast::Ident,
 ) -> Option<(IntKind, i128)> {
-    let ExprKind::Ident(ident) = &receiver.kind else {
-        return None;
-    };
-    let kind = IntKind::from_name(&ident.name)?;
-    let scope = ctx.modules.get(&mid)?;
-    if scope.values.contains_key(&ident.name)
-        || scope.imported_names.contains_key(&ident.name)
-        || scope.types.contains_key(&ident.name)
-    {
+    if !matches!(field.name.as_str(), "min" | "max") {
         return None;
     }
+    let scope = ctx.modules.get(&mid)?;
+    let kind = match &receiver.kind {
+        ExprKind::Ident(ident) => {
+            let name = &ident.name;
+            if scope.values.contains_key(name) || scope.imported_names.contains_key(name) {
+                return None;
+            }
+            if let Some(id) = scope.types.get(name) {
+                ctx.integer_alias(*id)?
+            } else if let Some(kind) = IntKind::from_name(name) {
+                kind
+            } else {
+                let id = ctx.lookup_imported_std_type(mid, name).ok()??;
+                let kind = ctx.integer_alias(id)?;
+                ctx.note_imported_type(mid, id, receiver.span);
+                kind
+            }
+        }
+        ExprKind::FieldAccess {
+            receiver: base,
+            field: alias,
+        } => {
+            let ExprKind::Ident(qualifier) = &base.kind else {
+                return None;
+            };
+            let module = *scope.imported_names.get(&qualifier.name)?;
+            let id = *ctx.modules.get(&module)?.types.get(&alias.name)?;
+            let kind = ctx.integer_alias(id)?;
+            if !ctx.type_aliases.get(&id)?.vis.is_pub() {
+                return None;
+            }
+            ctx.note_import(mid, module, base.span);
+            kind
+        }
+        _ => return None,
+    };
     let (_, value) = kind
         .limits()
         .into_iter()
@@ -3364,10 +3392,18 @@ impl<'a> FnChecker<'a> {
         })
     }
 
-    fn integer_limit(&self, receiver: &Expr, field: &ast::Ident) -> Option<(IntKind, i128)> {
-        let (kind, value) = integer_limit(self.ctx, self.module_id, receiver, field)?;
-        (self.lookup_local(kind.as_str()).is_none() && !self.tp_scope.contains_key(kind.as_str()))
-            .then_some((kind, value))
+    fn integer_limit(&mut self, receiver: &Expr, field: &ast::Ident) -> Option<(IntKind, i128)> {
+        let base = match &receiver.kind {
+            ExprKind::FieldAccess { receiver, .. } => receiver,
+            _ => receiver,
+        };
+        let ExprKind::Ident(name) = &base.kind else {
+            return None;
+        };
+        if self.lookup_local(&name.name).is_some() || self.tp_scope.contains_key(&name.name) {
+            return None;
+        }
+        integer_limit(self.ctx, self.module_id, receiver, field)
     }
 
     fn check_field_access(

@@ -44,6 +44,20 @@ Finch provides fixed-width numeric types, booleans, and `Void` (written `()`):
 | `Void` | Empty unit value `()` |
 
 Each integer type has [`.min` and `.max` constants](stdlib/primitives-and-math.md#numeric-ranges).
+An alias preserves its underlying type and both limits.
+
+```finch
+typealias UserId = UInt64
+let last: UserId = UserId.max
+func main() {
+    precondition(last == 0xFFFF_FFFF_FFFF_FFFF)
+    precondition(UserId.min == 0)
+}
+```
+
+**Reject** `let n: Int = UserId.max` because an unsigned limit still has
+type `UInt64`. An implicit conversion could lose the high bit.
+
 Use `Int.max` for the largest `Int`, `UInt8.max` for the largest byte, and
 `Int(UInt8.max)` to express that byte limit as an `Int`. Types that have the same
 width, such as `Int` and `Int64`, still need an explicit conversion.

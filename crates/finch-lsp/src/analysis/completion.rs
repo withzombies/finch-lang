@@ -682,8 +682,19 @@ fn complete_dot_member(
     // 4. Type properties are constants, not methods on an integer value.
     if !is_optional_chain
         && let Some(ident) = simple_recv_ident.as_deref()
-        && let Some(kind) = IntKind::from_name(ident)
-        && preceding_dot_ident_before_recv(dctx.text, dot_offset, ident.len()).is_none()
+        && let Some(kind) = {
+            let ctx = &dctx.snap.ctx;
+            if let Some(module) =
+                preceding_dot_ident_before_recv(dctx.text, dot_offset, ident.len())
+            {
+                resolve_qualified_def(ctx, dctx.mod_id, module, ident, dctx.in_test)
+                    .and_then(|id| ctx.integer_alias(id))
+            } else if let Some(id) = resolve_visible_type(ctx, dctx.mod_id, ident, dctx.in_test) {
+                ctx.integer_alias(id)
+            } else {
+                IntKind::from_name(ident)
+            }
+        }
         && !dctx.file_id.is_some_and(|fid| {
             lookup_ident_ty_in_snapshot(
                 dctx.snap,

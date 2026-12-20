@@ -3389,4 +3389,13 @@ fn integer_type_completions_expose_typed_limits() {
             comp.items
         );
     }
+    let alias = "typealias UserId = UInt64\nfunc main() { let n = UserId.m";
+    h.change_full(&uri, 3, alias);
+    let comp = h.completion(&uri, find_pos_after(alias, "UserId.m"));
+    assert!(
+        comp.items.iter().any(|item| item.label == "max"
+            && item.detail.as_deref() == Some("UInt64 = 18446744073709551615")),
+        "{:?}",
+        comp.items
+    );
 }
