@@ -150,6 +150,13 @@ Encoding a `Zoned` requires an offset within ±23:59:59 and a fixed offset
 or a zone loaded by name. A name supplied to `TimeZone.fromTzifBytes` is
 only a label. Save the instant and the custom rules separately.
 
+`UtcOffset.fromSeconds` accepts offsets through ±25:59:59 for time-zone
+rules. The text parsers accept offsets only through ±23:59:59. For
+example, `formatIso()` can display `+24:00`, but `UtcOffset.parse` rejects
+it. The same limit applies when reading a timestamp written by
+`Zoned.toRfc3339()` or `Zoned.toRfc9557()`. To preserve a wider fixed
+offset, save its `totalSeconds` alongside the instant.
+
 ### Constructing a local meeting
 
 Use `CivilDate.of` and `CivilTime.of` to validate the fields. For example,
