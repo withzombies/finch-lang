@@ -1,0 +1,148 @@
+// The numeric endpoint selects a machine. The name authenticates its certificate.
+// No network traffic occurs until the first query.
+//
+// ```finch
+// import dns
+// import ip
+// func main() -> Result<Void, ip.AddressError> {
+//     let address = ip.IpAddress.parse("192.0.2.53")?
+//     let client = dns.DnsClient.tls(address: address, serverName: "resolver.example")
+//     precondition(client.isOk)
+//     let plain = ip.SocketAddress.of(address, port: 53)?
+//     precondition(dns.DnsClient.tls(plain, serverName: "resolver.example").isErr)
+//     return .ok(())
+// }
+// ```
+
+import crypto
+import endian
+import http
+import io
+import ip
+import tasks
+import tls
+
+impl DnsClient {
+    /// Use DNS over TLS on port 853. Connect to the supplied address and
+    /// verify the certificate for `serverName` against the standard roots.
+    pub static func tls(address: IpAddress, serverName: String) -> Result<DnsClient, ResolveError> {
+        let server = SocketAddress.of(address, port: 853).mapError { _ in ResolveError.invalidHost(address.description()) }?
+        return DnsClient.tls(server, serverName: serverName)
+    }
+
+    /// Use a specific TLS endpoint. Supply `rootCaPem` to trust a private
+    /// resolver's CA instead of the standard roots. Verification is mandatory.
+    /// A failed TLS connection never retries the question in cleartext.
+    pub static func tls(
+        _ server: SocketAddress, serverName: String, rootCaPem: String? = nil
+    ) -> Result<DnsClient, ResolveError> {
+        if server.port() == 0 || server.port() == 53 { return .err(.invalidHost(server.description())) }
+        if !validDomain(serverName, service: false) { return .err(.invalidHost(serverName)) }
+        var config = tls.TlsClientConfig.defaultWebpki()
+        if let rootCaPem {
+            config = config.withoutWebpkiRoots().withRootCaPem(rootCaPem)
+        }
+        return .ok(DnsClient(route: .tls(server, serverName, config)))
+    }
+}
+
+enum DnsRoute {
+    case udp(SocketAddress)
+    case tcp(SocketAddress)
+    case tls(SocketAddress, String, tls.TlsClientConfig)
+    case https(String, any http.HttpTransport & Send)
+}
+
+impl DnsRoute {
+    func query(_ name: String, _ kind: RecordType, _ timeout: Int) -> Result<DnsAnswer, ResolveError> {
+        if timeout <= 0 { return .err(.timedOut) }
+        // One budget covers question construction, connection, authentication,
+        // any TCP fallback, and parsing. Outer task cancellation still unwinds.
+        let route = self
+        let result = tasks.withTimeout(milliseconds: timeout) { () -> Result<DnsAnswer, ResolveError> in
+            return route.exchange(name, kind, timeout)
+        }
+        return match result {
+            case let .ok(value) => .ok(value)
+            case let .err(.operation(err)) => .err(err)
+            case .err(.expired) => .err(.timedOut)
+        }
+    }
+
+    func exchange(_ name: String, _ kind: RecordType, _ timeout: Int) -> Result<DnsAnswer, ResolveError> {
+        match self {
+            case let .udp(server) => (socketQuestion(name, kind)?).viaDatagram(server)
+            case let .tcp(server) => (socketQuestion(name, kind)?).viaTcp(server)
+            case let .tls(server, host, config) => (socketQuestion(name, kind)?).viaTls(server, host, config)
+            // HTTP matches the reply to this request. Use ID zero (RFC 8484 section 4.1).
+            case let .https(endpoint, transport) => queryHttps(endpoint, transport, question(name, kind, 0)?, timeout)
+        }
+    }
+}
+
+func socketQuestion(_ name: String, _ kind: RecordType) -> Result<Question, ResolveError> {
+    guard case let .ok(random) = crypto.randomBytes(2),
+        let id = endian.readU16(random, at: 0, order: .big) else { return .err(.randomUnavailable) }
+    return question(name, kind, id)
+}
+
+func transportError(_ error: IOError) -> ResolveError {
+    if error == .closed || error == .limitExceeded { return .protocolError }
+    return .transport(io.errorMessage(error))
+}
+
+impl Question {
+    func viaDatagram(_ server: SocketAddress) -> Result<DnsAnswer, ResolveError> {
+        if server.port() == 0 || server.port() == 853 { return .err(.invalidHost(server.description())) }
+        let socket = io.UdpSocket.connect(address: server).mapError(transportError)?
+        let packet: Result<Datagram, IOError> = scoped {
+            socket.send(self.bytes)?
+            return socket.receive()
+        } onExit: {
+            socket.close()
+        }
+        let received = packet.mapError(transportError)?
+        let reply = self.parse(received.bytes)?
+        return match reply {
+            case .truncated => self.viaTcp(server)
+            case let .complete(answer) => .ok(answer)
+        }
+    }
+
+    func viaTcp(_ server: SocketAddress) -> Result<DnsAnswer, ResolveError> {
+        if server.port() == 0 || server.port() == 853 { return .err(.invalidHost(server.description())) }
+        let socket = io.Socket.connect(address: server).mapError(transportError)?
+        return scoped {
+            self.framed(io.SocketTransport.wrap(socket))
+        } onExit: {
+            socket.close()
+        }
+    }
+
+    func viaTls(
+        _ server: SocketAddress, _ host: String, _ config: tls.TlsClientConfig
+    ) -> Result<DnsAnswer, ResolveError> {
+        let socket = io.Socket.connect(address: server).mapError(transportError)?
+        return scoped {
+            let secure = tls.TlsStream.upgradeClient(socket, serverName: host, config: config)
+                .mapError { error in ResolveError.tlsTransport(error) }?
+            let result = self.framed(secure)
+            secure.close()
+            return result
+        } onExit: {
+            socket.close()
+        }
+    }
+
+    // TCP and TLS use identical framing. The two-byte count excludes itself.
+    func framed<T: ByteTransport>(_ stream: T) -> Result<DnsAnswer, ResolveError> {
+        let prefix = endian.encodeU16(UInt16(self.bytes.count), order: .big)
+        stream.writeAll(prefix.appending(contentsOf: self.bytes)).mapError(transportError)?
+        let header = stream.readExact(2).mapError(transportError)?
+        guard let size = endian.readU16(header, at: 0, order: .big), size >= 12 else {
+            return .err(.protocolError)
+        }
+        let packet = stream.readExact(Int(size)).mapError(transportError)?
+        return self.complete(packet)
+    }
+}

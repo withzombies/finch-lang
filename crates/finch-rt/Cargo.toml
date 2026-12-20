@@ -15,7 +15,6 @@ libc.workspace = true
 rustix = { workspace = true, features = ["process"] }
 nix = { workspace = true, features = ["signal", "poll", "event", "inotify"] }
 socket2.workspace = true
-hickory-proto = { workspace = true, optional = true }
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 unicode-normalization.workspace = true
@@ -45,7 +44,6 @@ io-uring = { workspace = true }
 [features]
 default = ["batteries"]
 batteries = [
-    "dep:hickory-proto",
     "dep:regex",
     "dep:sha2",
     "dep:blake3",

@@ -184,10 +184,17 @@ pub(super) fn proof_battery_input_adapter() {
 pub(super) fn proof_endian_word_offset() {
     let data: [u8; 10] = kani::any();
     let at: i64 = kani::any();
-    let word = crate::batteries::endian_rt::word_at::<8>(&data, at);
-    assert_eq!(word.is_some(), (0..=2).contains(&at));
+    // DNS lengths, TTLs and other fixed-width wire values all use this kernel.
+    check_word_at::<2>(&data, at);
+    check_word_at::<4>(&data, at);
+    check_word_at::<8>(&data, at);
+}
+
+fn check_word_at<const N: usize>(data: &[u8; 10], at: i64) {
+    let word = crate::batteries::endian_rt::word_at::<N>(data, at);
+    assert_eq!(word.is_some(), (0..=(data.len() - N) as i64).contains(&at));
     if let Some(word) = word {
-        for i in 0..8 {
+        for i in 0..N {
             assert_eq!(word[i], data[at as usize + i]);
         }
     }

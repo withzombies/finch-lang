@@ -70,7 +70,6 @@ rustix = { version = "1.1.6", features = ["fs"] }
 nix = { version = "0.32.0", default-features = false }
 io-uring = "0.7"
 socket2 = "0.6.7"
-hickory-proto = "0.26.4"
 
 # Serialization, config, and test utilities
 serde = { version = "1.0.230", features = ["derive"] }

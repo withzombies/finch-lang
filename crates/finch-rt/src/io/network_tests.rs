@@ -213,53 +213,6 @@ fn dual_stack_peer_roundtrip_and_prompt_fallback() {
     rt.shutdown();
 }
 
-/// A matching transaction and question are insufficient when an answer
-/// comes from a different socket. Exercise the real connected UDP path on
-/// both loopback families, then repeat the query with the expected source.
-#[cfg(feature = "batteries")]
-#[test]
-fn direct_dns_uses_the_configured_endpoint_on_both_families() {
-    use std::net::UdpSocket;
-    let runtime = one_worker();
-    for local in [
-        SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
-        SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
-    ] {
-        let server = UdpSocket::bind(local).unwrap();
-        let other = UdpSocket::bind(local).unwrap();
-        let endpoint = server.local_addr().unwrap().to_string();
-        let fixture = std::thread::spawn(move || {
-            server
-                .set_read_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
-            for source in [&other, &server] {
-                let mut packet = [0; 512];
-                let (n, client) = server.recv_from(&mut packet).unwrap();
-                assert!(n >= 12);
-                packet[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
-                assert_eq!(source.send_to(&packet[..n], client).unwrap(), n);
-            }
-        });
-        let check = runtime
-            .spawn(move || {
-                let query = |ms| {
-                    super::dns::query::<false>(
-                        &endpoint,
-                        "birds.test.",
-                        28,
-                        Deadline::new(ms).unwrap(),
-                    )
-                };
-                assert_eq!(query(150), Err(ResolveError::TimedOut));
-                assert_eq!(query(1500), Ok(Vec::new()));
-            })
-            .unwrap();
-        assert_eq!(check.join_blocking(), TaskTerminal::Completed);
-        fixture.join().unwrap();
-    }
-    runtime.shutdown();
-}
-
 #[test]
 fn cancelled_capacity_grant_wakes_the_next_waiter_without_polling() {
     let runtime = one_worker();

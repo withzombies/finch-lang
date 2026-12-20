@@ -1,0 +1,289 @@
+// All four transports use the same DNS packet (RFC 1035). A query contains
+// one IN question. Service records may use underscores in the owner name.
+//
+// ```finch
+// import dns
+// import http
+// func main() -> Result<Void, dns.ResolveError> {
+//     let peer = http.MockHttpTransport.create()
+//     peer.on(.post, "/dns-query", respond: http.Response.statusOnly(503))
+//     let client = dns.DnsClient.https("https://resolver.example/dns-query", using: peer)?
+//     let reply = client.query("_chat._tcp.example", type: .srv, timeoutMs: 1000)
+//     precondition(reply == .err(.httpStatus(503)))
+//     precondition(peer.recordedRequests()[0].body.suffix(4) == [0, 33, 0, 1])
+//     return .ok(())
+// }
+// ```
+
+import endian
+import ip
+import strings
+
+struct Question {
+    let original: String
+    let owner: String
+    let kind: Int
+    let id: UInt16
+    let bytes: [UInt8]
+}
+
+func validDomain(_ domain: String, service: Bool) -> Bool {
+    if domain.isEmpty || domain.utf8.count > 253 { return false }
+    if domain.hasPrefix(".") || domain.hasSuffix(".") || domain.contains("..") { return false }
+    for label in domain.split(separator: ".") {
+        if label.utf8.count > 63 || label.hasPrefix("-") || label.hasSuffix("-") { return false }
+        for c in label.utf8 {
+            if c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 { continue }
+            if c == 45 || (service && c == 95) { continue } // hyphen, underscore
+            return false
+        }
+    }
+    return true
+}
+
+func question(_ name: String, _ kind: RecordType, _ id: UInt16) -> Result<Question, ResolveError> {
+    if !strings.isAscii(name) { return .err(.internationalName(name)) }
+    let domain = if name.hasSuffix(".") { name.slice(utf8: 0..<(name.utf8.count - 1)) ?? "" } else { name }
+    if !validDomain(domain, service: true) { return .err(.invalidHost(name)) }
+    // Ask for recursion. One question and zero answer, authority and additional records.
+    let header: [UInt8] = [1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+    var bytes = endian.encodeU16(id, order: .big).appending(contentsOf: header)
+    for label in domain.split(separator: ".") {
+        bytes = bytes.appending(UInt8(label.utf8.count)).appending(contentsOf: label.utf8.toArray())
+    }
+    bytes = endian.appendU16(UInt16(kind.number()), to: bytes.appending(0), order: .big)
+    bytes = endian.appendU16(1, to: bytes, order: .big) // IN
+    return .ok(Question(original: name, owner: domain.lowercased() + ".", kind: kind.number(), id: id, bytes: bytes))
+}
+
+// Read directly from the packet. The cursor advances only after the whole
+// field fits. Record bodies narrow the limit to their declared RDLENGTH.
+class PacketReader {
+    let bytes: [UInt8]
+    var position: Int
+    var limit: Int
+}
+
+impl PacketReader {
+    func take(_ count: Int) -> Result<[UInt8], ResolveError> {
+        if count < 0 || count > self.limit - self.position { return .err(.protocolError) }
+        let start = self.position
+        self.position += count
+        return .ok(self.bytes.slice(start..<self.position))
+    }
+
+    func word() -> Result<Int, ResolveError> {
+        guard self.limit - self.position >= 2,
+            let value = endian.readU16(self.bytes, at: self.position, order: .big) else {
+            return .err(.protocolError)
+        }
+        self.position += 2
+        return .ok(Int(value))
+    }
+
+    func ttl() -> Result<UInt32, ResolveError> {
+        guard self.limit - self.position >= 4,
+            let value = endian.readU32(self.bytes, at: self.position, order: .big) else {
+            return .err(.protocolError)
+        }
+        self.position += 4
+        return .ok(value)
+    }
+
+    // A compression pointer ends the name here but continues its spelling
+    // at a prior suffix. The next suffix must fit entirely before this one,
+    // even when the pointer appears at the end of a length-limited record.
+    func name() -> Result<String, ResolveError> {
+        var offset = self.position
+        var start = offset
+        var end = self.limit
+        var resume: Int? = nil
+        var expanded = 1 // root
+        var jumps = 0
+        var labels: [String] = []
+        while offset < end {
+            let size = Int(self.bytes[offset])
+            offset += 1
+            if size == 0 {
+                self.position = resume ?? offset
+                return .ok(labels.join(".") + ".")
+            }
+            if size >= 0xc0 {
+                if offset >= end || jumps >= 32 { return .err(.protocolError) }
+                let target = ((size & 63) << 8) | Int(self.bytes[offset])
+                if target < 12 || target >= start { return .err(.protocolError) }
+                if jumps == 0 { resume = .some(offset + 1) }
+                jumps += 1
+                end = start
+                start = target
+                offset = target
+                continue
+            }
+            expanded += 1 + size
+            if size > 63 || size > end - offset || expanded > 255 { return .err(.protocolError) }
+            let label = self.bytes.slice(offset..<(offset + size))
+            labels = labels.appending(displayLabel(label))
+            offset += size
+        }
+        return .err(.protocolError)
+    }
+}
+
+// A dot embedded in a wire label is data. Escape it, the escape character
+// itself and non-printing bytes so two different owners never compare equal.
+func displayLabel(_ bytes: [UInt8]) -> String {
+    var label: [UInt8] = []
+    for byte in bytes {
+        if byte > 32 && byte < 127 && byte != 46 && byte != 92 {
+            label = label.appending(byte)
+        } else {
+            let n = Int(byte)
+            label = label.appending(92).appending(UInt8(48 + n / 100))
+                .appending(UInt8(48 + (n / 10) % 10)).appending(UInt8(48 + n % 10))
+        }
+    }
+    return String.fromUtf8(label) ?? ""
+}
+
+// Keep aliases until we have seen all answers. The target's address may
+// precede the CNAME in the same message.
+struct AnswerRecord {
+    let owner: String
+    let kind: Int
+    let value: DnsRecord
+}
+
+impl PacketReader {
+    func payload(_ kind: Int) -> Result<RecordData?, ResolveError> {
+        if kind == 1 || kind == 28 {
+            let data = self.take(if kind == 1 { 4 } else { 16 })?
+            guard case let .ok(ip) = IpAddress.fromBytes(data) else { return .err(.protocolError) }
+            if kind == 1 { return .ok(.some(.a(ip))) }
+            return .ok(.some(.aaaa(ip)))
+        }
+        if kind == 5 { return .ok(.some(.cname(self.name()?))) }
+        if kind == 12 { return .ok(.some(.ptr(self.name()?))) }
+        if kind == 15 {
+            let preference = UInt16(self.word()?)
+            return .ok(.some(.mx(preference, self.name()?)))
+        }
+        if kind == 33 {
+            let priority = UInt16(self.word()?)
+            let weight = UInt16(self.word()?)
+            let port = UInt16(self.word()?)
+            return .ok(.some(.srv(priority, weight, port, self.name()?)))
+        }
+        if kind == 16 {
+            var strings: [[UInt8]] = []
+            while self.position < self.limit {
+                let count = Int(self.bytes[self.position])
+                self.position += 1
+                strings = strings.appending(self.take(count)?)
+            }
+            if strings.isEmpty { return .err(.protocolError) }
+            return .ok(.some(.txt(strings)))
+        }
+        // Validate names in common authority records without returning them.
+        if kind == 2 { let _ = self.name()? }
+        else if kind == 6 {
+            let _ = self.name()?
+            let _ = self.name()?
+            let _ = self.take(20)?
+        } else {
+            self.position = self.limit
+        }
+        return .ok(nil)
+    }
+
+    func record(answer: Bool) -> Result<AnswerRecord?, ResolveError> {
+        let name = self.name()?
+        let kind = self.word()?
+        let cls = self.word()?
+        if answer && cls != 1 { return .err(.protocolError) }
+        let ttl = self.ttl()?
+        let width = self.word()?
+        if width > self.limit - self.position { return .err(.protocolError) }
+        self.limit = self.position + width
+        let data = self.payload(kind)?
+        if self.position != self.limit { return .err(.protocolError) }
+        self.limit = self.bytes.count
+        guard answer, let data else { return .ok(nil) }
+        let record = DnsRecord(name: name, ttl: ttl, data: data)
+        return .ok(.some(AnswerRecord(owner: name.lowercased(), kind: kind, value: record)))
+    }
+}
+
+func selectedRecords(_ records: [AnswerRecord], _ query: Question) -> Result<DnsAnswer, ResolveError> {
+    var owners = [query.owner]
+    var current = query.owner
+    while true {
+        var target: String? = nil
+        for record in records {
+            guard record.owner == current, case let .cname(name) = record.value.data else { continue }
+            let next = name.lowercased()
+            if let target, target != next { return .err(.protocolError) }
+            target = .some(next)
+        }
+        guard let target else { break }
+        if owners.count >= 9 || owners.contains(target) { return .err(.protocolError) }
+        owners = owners.appending(target)
+        current = target
+    }
+    var result: [DnsRecord] = []
+    for record in records {
+        if owners.contains(record.owner) && (record.kind == query.kind || record.kind == 5) {
+            result = result.appending(record.value)
+        }
+    }
+    return .ok(DnsAnswer(records: result))
+}
+
+enum Reply {
+    case truncated
+    case complete(DnsAnswer)
+}
+
+impl Question {
+    func parse(_ packet: [UInt8]) -> Result<Reply, ResolveError> {
+        if packet.count > 65_535 { return .err(.protocolError) }
+        let reader = PacketReader(bytes: packet, position: 0, limit: packet.count)
+        let id = reader.word()?
+        let flags = reader.word()?
+        let questions = reader.word()?
+        // QR is set, opcode is QUERY, the reserved Z bit is clear.
+        if id != Int(self.id) || (flags & 0xf840) != 0x8000 || questions != 1 { return .err(.protocolError) }
+        let answers = reader.word()?
+        let authority = reader.word()?
+        let additional = reader.word()?
+        let count = answers + authority + additional
+        if count > 256 { return .err(.protocolError) }
+        let echoed = reader.name()?
+        let kind = reader.word()?
+        let cls = reader.word()?
+        if echoed.lowercased() != self.owner || kind != self.kind || cls != 1 { return .err(.protocolError) }
+        // A UDP reply may end halfway through a record. Only a matching
+        // transaction and echoed question can authorize the TCP retry.
+        if (flags & 0x0200) != 0 { return .ok(.truncated) }
+        var records: [AnswerRecord] = []
+        for index in 0..<count {
+            let record = reader.record(answer: index < answers)?
+            if let record { records = records.appending(record) }
+        }
+        if reader.position != packet.count { return .err(.protocolError) }
+        let code = flags & 15
+        if code == 1 { return .err(.protocolError) }
+        if code == 2 { return .err(.temporaryFailure(code)) }
+        if code == 3 { return .err(.nxDomain(self.original)) }
+        if code == 5 { return .err(.refused(code)) }
+        if code != 0 { return .err(.resolverFailure(code)) }
+        return .ok(.complete(selectedRecords(records, self)?))
+    }
+
+    func complete(_ packet: [UInt8]) -> Result<DnsAnswer, ResolveError> {
+        let reply = self.parse(packet)?
+        return match reply {
+            case .truncated => .err(.protocolError)
+            case let .complete(answer) => .ok(answer)
+        }
+    }
+}

@@ -138,14 +138,18 @@ the returned `DnsAnswer` stay the same across transports.
 | --- | --- |
 | `DnsClient.at(server)` | Start with [UDP](io.md#udp-datagrams). If the matching reply is truncated, retry that question once over TCP within the same time budget. |
 | `DnsClient.tcp(server)` | Use TCP immediately, for example on a network that blocks UDP. The client frames one question and one answer with two-byte lengths. |
+| `DnsClient.tls(address:serverName:)` | Send the question through an authenticated TLS connection to port 853. Supply a numeric IP address and the name on the certificate. |
 | `DnsClient.https(url)` | Ask an HTTPS resolver using a binary POST. Construction returns a `Result` so you can catch an invalid endpoint before sending a question. |
 
 The first two forms take a numeric `SocketAddress` with a nonzero
 port. Ordinary DNS over UDP or TCP does not authenticate the server.
 UDP uses a connected socket to accept packets only from the configured
-peer. All three transports check the response ID and question. A
-truncated answer on TCP or HTTPS fails with `.protocolError`.
-The client keeps no cache.
+peer. Both plaintext forms reject port 853.
+
+Finch builds the same DNS message for all four transports. The decoder
+checks the transaction ID, name, record type and class before accepting
+an answer. Only UDP can request a retry through the truncation flag.
+Each call has one deadline and the client keeps no cache.
 
 ```finch
 import dns
@@ -163,6 +167,51 @@ func main() -> Result<Void, AddressError> {
     // A zero timeout expires before either client sends a packet.
     precondition(automatic.query("birds.test", type: .a, timeoutMs: 0) == .err(.timedOut))
     precondition(direct.query("birds.test", type: .a, timeoutMs: 0) == .err(.timedOut))
+    return .ok(())
+}
+```
+
+### DNS over TLS
+
+Here `8.8.8.8` selects the destination, `dns.google` identifies the
+[resolver](https://developers.google.com/speed/public-dns/docs/dns-over-tls)
+to authenticate, and `name` is the question. Supplying the address lets
+Finch open the connection without first asking another resolver for it.
+
+```finch
+import dns
+import ip
+
+func lookupV6(_ name: String) -> Result<[DnsRecord], ResolveError> {
+    let address = IpAddress.parse("8.8.8.8").mapError { _ in ResolveError.invalidHost("8.8.8.8") }?
+    let resolver = DnsClient.tls(address: address, serverName: "dns.google")?
+    let reply = resolver.query(name, type: .aaaa, timeoutMs: 3000)?
+    return .ok(reply.records)
+}
+```
+
+The [TLS handshake](tls-and-http.md) runs before Finch sends the question.
+Inside the encrypted stream each DNS message starts with a two-byte
+length, just like TCP. If the name or certificate fails verification,
+the query returns `.tlsTransport`. Finch never retries in plaintext.
+See [RFC 7858](https://www.rfc-editor.org/rfc/rfc7858.html#section-3)
+and the [strict privacy profile](https://www.rfc-editor.org/rfc/rfc8310.html#section-5).
+
+For a private resolver, pass a `SocketAddress` and the trusted CA's PEM
+text. This replaces the standard roots for that client. Port 53 is
+reserved for ordinary DNS.
+
+```finch
+import dns
+import ip
+
+func privateResolver(_ endpoint: SocketAddress, ca: String) -> Result<DnsClient, ResolveError> {
+    DnsClient.tls(endpoint, serverName: "dns.office.example", rootCaPem: .some(ca))
+}
+
+func main() -> Result<Void, AddressError> {
+    let plain = SocketAddress.parse("192.0.2.53:53")?
+    precondition(DnsClient.tls(plain, serverName: "resolver.example").isErr)
     return .ok(())
 }
 ```
@@ -185,8 +234,11 @@ func lookupMail(_ name: String) -> Result<[DnsRecord], ResolveError> {
 }
 ```
 
-Finch sends `application/dns-message` with DNS ID zero. HTTPS matches the
-response to the request. The native HTTP client verifies the server
+Finch puts the raw packet directly in the POST body as
+`application/dns-message`. There is no TCP length prefix. The DNS ID is
+zero because HTTPS already matches the response to the request
+([RFC 8484](https://www.rfc-editor.org/rfc/rfc8484.html#section-4.1)).
+The native HTTP client verifies the server
 certificate and may use system DNS to locate the resolver itself. It
 doesn't follow redirects or retry the question in plaintext. A failed
 HTTP operation returns `.httpsTransport` or `.timedOut`. A non-2xx
@@ -208,6 +260,10 @@ func main() -> Result<Void, ResolveError> {
     let request = mock.recordedRequests()[0]
     precondition(!request.followRedirects)
     precondition(request.headers.contentType() == .some("application/dns-message"))
+    // The 12-byte DNS header starts with ID zero and one question.
+    precondition(request.body.prefix(6) == [0, 0, 1, 0, 0, 1])
+    // The final four bytes ask for A (1) in the Internet class (1).
+    precondition(request.body.suffix(4) == [0, 1, 0, 1])
     return .ok(())
 }
 ```
@@ -229,8 +285,9 @@ applicable aliases and the requested records. An empty answer is valid.
 System lookup distinguishes `.notFound` and `.noAddresses` when the OS
 can. Explicit queries preserve `.nxDomain`. Both paths report
 `.timedOut` for an exhausted operation budget, and carry numeric codes in
-`.temporaryFailure`, `.resolverFailure` and `.refused`. A malformed
-response or a failed truncated-response fallback produces
-`.protocolError`. Replies are limited to 65,535 bytes and 256 records
+`.temporaryFailure`, `.resolverFailure` and `.refused`. An I/O failure
+on a DNS socket returns `.transport`. A malformed reply or a truncated
+reply over TCP, TLS or HTTPS returns `.protocolError`.
+Replies are limited to 65,535 bytes and 256 records
 across sections, with at most eight alias links and 32 compression
 jumps per name.

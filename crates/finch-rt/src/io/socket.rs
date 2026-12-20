@@ -648,7 +648,7 @@ impl<F: AsRawFd + IntoRawFd> SocketInner<F> {
                             }
                         }
 
-                        // A DNS exchange can have a shorter budget than the
+                        // A socket read can have a shorter budget than the
                         // enclosing task. Arm one timer for this same wait,
                         // so a stale expiry cannot wake a later operation.
                         let timer = if let Some(limit) = deadline {

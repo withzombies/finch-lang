@@ -37,7 +37,7 @@ pub(crate) fn classify_host(name: &str) -> Option<Host<'_>> {
         return Some(Host::Address(address.into(), Some(zone)));
     }
     let domain = name.strip_suffix('.').unwrap_or(name);
-    if !valid_labels(domain, false)
+    if !valid_labels(domain)
         || domain.split('.').all(|label| {
             label.bytes().all(|b| b.is_ascii_digit())
                 || label
@@ -51,7 +51,7 @@ pub(crate) fn classify_host(name: &str) -> Option<Host<'_>> {
     Some(Host::Name(name))
 }
 
-pub(crate) fn valid_labels(domain: &str, service: bool) -> bool {
+fn valid_labels(domain: &str) -> bool {
     domain.len() <= 253
         && domain.split('.').all(|label| {
             (1..=63).contains(&label.len())
@@ -59,7 +59,7 @@ pub(crate) fn valid_labels(domain: &str, service: bool) -> bool {
                 && !label.ends_with('-')
                 && label
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || (service && b == b'_'))
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
 }
 

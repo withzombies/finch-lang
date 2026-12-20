@@ -3,10 +3,6 @@
 pub mod address;
 mod deadline;
 mod dial;
-#[cfg(feature = "batteries")]
-mod dns;
-#[cfg(any(feature = "batteries", feature = "kani-check", kani))]
-pub(crate) mod dns_wire;
 pub mod file;
 pub mod finch_io;
 pub mod resolver;

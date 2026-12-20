@@ -1,5 +1,5 @@
 // Use `dns.lookup` for the host addresses the operating system would choose. Use
-// `DnsClient.at`, `.tcp` or `.https` to request records from one resolver.
+// `DnsClient.at`, `.tcp`, `.tls` or `.https` to request records from one resolver.
 
 // ```finch
 // import dns
@@ -11,7 +11,7 @@
 // ```
 
 import ip
-import endian
+import tls
 
 /// Resolve through the OS, preserving its order without duplicates.
 /// Numeric literals need neither a worker nor a network packet.
@@ -37,7 +37,7 @@ impl Resolver {
 }
 
 /// A resolver for explicit DNS questions. Choose UDP with TCP fallback,
-/// direct TCP, or a DNS-over-HTTPS endpoint. Answers are never cached.
+/// direct TCP, authenticated TLS or HTTPS. Answers are never cached.
 pub struct DnsClient {
     let route: DnsRoute
 }
@@ -57,23 +57,7 @@ impl DnsClient {
     /// Ask this resolver for records and applicable CNAMEs. The timeout
     /// covers the complete exchange. An empty answer differs from NXDOMAIN.
     pub func query(_ name: String, type kind: RecordType, timeoutMs: Int) -> Result<DnsAnswer, ResolveError> {
-        if timeoutMs <= 0 { return .err(.timedOut) }
-        let code = kind.number()
-        match self.route {
-            case let .udp(server) => {
-                let text = server.description()
-                if server.port() == 0 { return .err(.invalidHost(text)) }
-                return answer(name, rt_dns_query(text, name, code, timeoutMs))
-            }
-            case let .tcp(server) => {
-                let text = server.description()
-                if server.port() == 0 { return .err(.invalidHost(text)) }
-                return answer(name, rt_dns_query_tcp(text, name, code, timeoutMs))
-            }
-            case let .https(endpoint, transport) => {
-                return queryHttps(endpoint, transport, name, code, timeoutMs)
-            }
-        }
+        self.route.query(name, kind, timeoutMs)
     }
 }
 
@@ -157,6 +141,12 @@ pub enum ResolveError: Equatable, Debug {
     /// The DNS server reported that the named domain does not exist. A successful answer can be
     /// empty.
     case nxDomain(String)
+    /// The OS could not supply a transaction ID.
+    case randomUnavailable
+    /// A datagram or stream operation failed.
+    case transport(String)
+    /// The TLS handshake failed, including certificate and name verification.
+    case tlsTransport(tls.TlsError)
     /// The HTTPS server returned a non-success status. This is distinct from NXDOMAIN.
     case httpStatus(Int)
     /// The HTTPS transport could not complete the request.
@@ -194,14 +184,7 @@ func failure(_ host: String, _ status: Int, _ detail: Int) -> ResolveError {
     if status == 6 { return .temporaryFailure(detail) }
     if status == 7 { return .resolverFailure(detail) }
     if status == 8 { return .refused(detail) }
-    if status == 10 { return .nxDomain(host) }
     return .protocolError
-}
-
-func answer(_ name: String, _ reply: (Int, Int, [UInt8])) -> Result<DnsAnswer, ResolveError> {
-    let (status, detail, bytes) = reply
-    if status != 0 { return .err(failure(name, status, detail)) }
-    return decodeAnswer(bytes)
 }
 
 func systemLookup(_ host: String, _ timeout: Int) -> Result<[IpAddress], ResolveError> {
@@ -223,67 +206,6 @@ func systemLookup(_ host: String, _ timeout: Int) -> Result<[IpAddress], Resolve
     return .ok(result)
 }
 
-func recordData(_ kind: Int, _ data: [UInt8]) -> Result<RecordData, ResolveError> {
-    if kind == 1 || kind == 28 {
-        if data.count != (if kind == 1 { 4 } else { 16 }) { return .err(.protocolError) }
-        guard case let .ok(ip) = IpAddress.fromBytes(data) else { return .err(.protocolError) }
-        if kind == 1 { return .ok(.a(ip)) }
-        return .ok(.aaaa(ip))
-    }
-    if kind == 12 || kind == 5 {
-        guard let name = String.fromUtf8(data) else { return .err(.protocolError) }
-        if kind == 12 { return .ok(.ptr(name)) }
-        return .ok(.cname(name))
-    }
-    if kind == 15 {
-        guard let preference = endian.readU16(data, at: 0, order: .big) else { return .err(.protocolError) }
-        guard let host = String.fromUtf8(data.slice(2..<data.count)) else { return .err(.protocolError) }
-        return .ok(.mx(preference, host))
-    }
-    if kind == 33 {
-        guard let priority = endian.readU16(data, at: 0, order: .big) else { return .err(.protocolError) }
-        guard let weight = endian.readU16(data, at: 2, order: .big) else { return .err(.protocolError) }
-        guard let port = endian.readU16(data, at: 4, order: .big) else { return .err(.protocolError) }
-        guard let host = String.fromUtf8(data.slice(6..<data.count)) else { return .err(.protocolError) }
-        return .ok(.srv(priority, weight, port, host))
-    }
-    if kind == 16 {
-        var parts: [[UInt8]] = []
-        var i = 0
-        while i < data.count {
-            let count = Int(data[i])
-            i += 1
-            if count > data.count - i { return .err(.protocolError) }
-            parts = parts.appending(data.slice(i..<(i + count)))
-            i += count
-        }
-        if parts.isEmpty { return .err(.protocolError) }
-        return .ok(.txt(parts))
-    }
-    return .err(.protocolError)
-}
-
-func decodeAnswer(_ data: [UInt8]) -> Result<DnsAnswer, ResolveError> {
-    var i = 0
-    var records: [DnsRecord] = []
-    while i < data.count {
-        guard let n = endian.readU16(data, at: i, order: .big) else { return .err(.protocolError) }
-        i += 2
-        if Int(n) > data.count - i { return .err(.protocolError) }
-        guard let name = String.fromUtf8(data.slice(i..<(i + Int(n)))) else { return .err(.protocolError) }
-        i += Int(n)
-        guard let kind = endian.readU16(data, at: i, order: .big) else { return .err(.protocolError) }
-        guard let ttl = endian.readU32(data, at: i + 2, order: .big) else { return .err(.protocolError) }
-        guard let width = endian.readU16(data, at: i + 6, order: .big) else { return .err(.protocolError) }
-        i += 8
-        if Int(width) > data.count - i { return .err(.protocolError) }
-        let value = recordData(Int(kind), data.slice(i..<(i + Int(width))))?
-        records = records.appending(DnsRecord(name: name, ttl: ttl, data: value))
-        i += Int(width)
-    }
-    return .ok(DnsAnswer(records: records))
-}
-
 // Tests
 
 @Test
@@ -302,25 +224,4 @@ func dnsLiteralAndHostErrors() {
     #expect(lookup("tést.example", timeoutMs: 500) == .err(.internationalName("tést.example")))
     #expect(lookup("birds.test", timeoutMs: 0) == .err(.timedOut))
     #expect(lookup("localhost", timeoutMs: 2000).isOk)
-}
-
-@Test
-func dnsRecordPayloads() {
-    let name = "host.example.".utf8.toArray()
-    let zero = UInt16(0)
-    let ten = UInt16(10)
-    let port = UInt16(443)
-    let mx = endian.encodeU16(ten, order: .big).appending(contentsOf: name)
-    #expect(recordData(15, mx) == .ok(.mx(ten, "host.example.")))
-    var srv = endian.encodeU16(ten, order: .big)
-    srv = endian.appendU16(zero, to: srv, order: .big)
-    srv = endian.appendU16(port, to: srv, order: .big)
-    #expect(recordData(33, srv.appending(contentsOf: name)) == .ok(.srv(ten, zero, port, "host.example.")))
-    #expect(recordData(12, name) == .ok(.ptr("host.example.")))
-    #expect(recordData(5, name) == .ok(.cname("host.example.")))
-    let text: [UInt8] = [1, 255, 0]
-    #expect(recordData(16, text) == .ok(.txt([[UInt8(255)], []])))
-    #expect(recordData(16, [UInt8(2), UInt8(2)]).isErr)
-    #expect(decodeAnswer([UInt8(0), UInt8(4)]).isErr)
-    #expect(decodeAnswer([]) == .ok(DnsAnswer(records: [])))
 }

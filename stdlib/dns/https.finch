@@ -10,8 +10,6 @@
 // ```
 
 import http
-import ip
-import tasks
 
 impl DnsClient {
     /// Create a DNS-over-HTTPS resolver. The native client verifies the
@@ -31,42 +29,27 @@ impl DnsClient {
     }
 }
 
-enum DnsRoute {
-    case udp(SocketAddress)
-    case tcp(SocketAddress)
-    case https(String, any http.HttpTransport & Send)
-}
-
 func queryHttps(
     _ endpoint: String, _ transport: any http.HttpTransport & Send,
-    _ name: String, _ code: Int, _ timeout: Int
+    _ query: Question, _ timeout: Int
 ) -> Result<DnsAnswer, ResolveError> {
-    let result = tasks.withTimeout(milliseconds: timeout) { () -> Result<DnsAnswer, ResolveError> in
-        let (status, detail, bytes) = rt_dns_https_request(name, code)
-        if status != 0 { return .err(failure(name, status, detail)) }
-        let request = http.Request.post(endpoint)
-            .withBytes(bytes)
-            .withHeader("Content-Type", "application/dns-message")
-            .withHeader("Accept", "application/dns-message")
-            .withHeader("Accept-Encoding", "identity")
-            .followingRedirects(false)
-            .withTimeoutMs(timeout)
-            .withResponseLimit(65_535)
-        let reply = transport.send(request).mapError { err in httpsFailure(err) }?
-        if reply.status < 200 || reply.status >= 300 { return .err(.httpStatus(reply.status)) }
-        let types = reply.headers.getAll("content-type")
-        guard types.count == 1, let media = types[0].split(separator: ";").first,
-            media.trimmed().lowercased() == "application/dns-message",
-            reply.body.count <= 65_535 else {
-            return .err(.protocolError)
-        }
-        return answer(name, rt_dns_https_reply(name, code, reply.body))
+    let request = http.Request.post(endpoint)
+        .withBytes(query.bytes)
+        .withHeader("Content-Type", "application/dns-message")
+        .withHeader("Accept", "application/dns-message")
+        .withHeader("Accept-Encoding", "identity")
+        .followingRedirects(false)
+        .withTimeoutMs(timeout)
+        .withResponseLimit(65_535)
+    let reply = transport.send(request).mapError { err in httpsFailure(err) }?
+    if reply.status < 200 || reply.status >= 300 { return .err(.httpStatus(reply.status)) }
+    let types = reply.headers.getAll("content-type")
+    guard types.count == 1, let media = types[0].split(separator: ";").first,
+        media.trimmed().lowercased() == "application/dns-message",
+        reply.body.count <= 65_535 else {
+        return .err(.protocolError)
     }
-    return match result {
-        case let .ok(value) => .ok(value)
-        case let .err(.operation(err)) => .err(err)
-        case .err(.expired) => .err(.timedOut)
-    }
+    return query.complete(reply.body)
 }
 
 func httpsFailure(_ error: http.HttpError) -> ResolveError {

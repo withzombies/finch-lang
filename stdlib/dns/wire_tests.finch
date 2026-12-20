@@ -1,0 +1,136 @@
+// Test the bytes shared by UDP, TCP, TLS and HTTPS, without a network.
+
+func answerFor(_ query: Question, _ records: [[UInt8]]) -> [UInt8] {
+    var bytes = query.bytes
+    bytes[2] = 0x81
+    bytes[3] = 0x80
+    bytes[7] = UInt8(records.count)
+    for record in records { bytes = bytes.appending(contentsOf: record) }
+    return bytes
+}
+
+func wireRecord(_ kind: RecordType, _ data: [UInt8], owner: [UInt8]? = nil) -> [UInt8] {
+    let name = owner ?? [UInt8(0xc0), UInt8(12)]
+    let header: [UInt8] = [0, UInt8(kind.number()), 0, 1, 0, 0, 0, 30]
+    let record = endian.appendU16(UInt16(data.count), to: name.appending(contentsOf: header), order: .big)
+    return record.appending(contentsOf: data)
+}
+
+func readRecord(_ kind: RecordType, _ data: [UInt8]) -> Result<RecordData, ResolveError> {
+    let q = question("birds.test", kind, 37)?
+    let result = q.complete(answerFor(q, [wireRecord(kind, data)]))?
+    guard let first = result.records.first else { return .err(.protocolError) }
+    return .ok(first.data)
+}
+
+@Test
+func dnsDecodesBinaryDataAndNamesCompressedInsideRecords() {
+    // The suffix `test.` begins at packet offset 18.
+    let host: [UInt8] = [3, 119, 119, 119, 0xc0, 18]
+    let mx: [UInt8] = [0, 10]
+    let srv: [UInt8] = [0, 10, 0, 0, 1, 187]
+    #expect(readRecord(.mx, mx.appending(contentsOf: host)) == .ok(.mx(10, "www.test.")))
+    #expect(readRecord(.srv, srv.appending(contentsOf: host)) == .ok(.srv(10, 0, 443, "www.test.")))
+    #expect(readRecord(.ptr, host) == .ok(.ptr("www.test.")))
+    #expect(readRecord(.cname, host) == .ok(.cname("www.test.")))
+    #expect(readRecord(.txt, [1, 255, 0]) == .ok(.txt([[UInt8(255)], []])))
+    #expect(readRecord(.txt, [2, 2]).isErr)
+    #expect(readRecord(.txt, []).isErr)
+    #expect(readRecord(.srv, [0, 1, 2, 3]).isErr)
+    #expect(readRecord(.mx, [0, 1, 0, 0]).isErr)
+    #expect(readRecord(.a, [0, 0, 0]).isErr)
+    #expect(readRecord(.aaaa, [0, 0, 0, 0]).isErr)
+    #expect(readRecord(.ptr, [0]) == .ok(.ptr(".")))
+    #expect(readRecord(.ptr, [1, 46, 0]) == .ok(.ptr("\\046.")))
+}
+
+@Test
+func dnsRejectsMalformedPointersOverlongNamesAndEveryShortReply() {
+    guard case let .ok(q) = question("BIRDS.test.", .a, 0) else {
+        #expect(false)
+        return
+    }
+    let packet = birdAnswer()
+    #expect(q.complete(packet).isOk)
+    for end in 0..<packet.count {
+        #expect(q.complete(packet.slice(0..<end)) == .err(.protocolError))
+    }
+    #expect(q.complete(packet.appending(0)).isErr)
+    // Header, transaction ID, single question, record count, class and RDLENGTH.
+    for offset in [0, 2, 4, 6, 13, 26, 32, 39] {
+        var bad = packet
+        bad[offset] = if bad[offset] == 4 { 3 } else { 4 }
+        #expect(q.complete(bad).isErr)
+    }
+    var truncated = packet
+    truncated[2] = 0x83
+    let partial = truncated.slice(0..<30)
+    guard case .ok(.truncated) = q.parse(partial) else {
+        #expect(false)
+        return
+    }
+    #expect(q.complete(partial).isErr)
+    truncated[13] = 120
+    #expect(q.parse(truncated).isErr)
+    // The first answer starts at 28, with RDATA at 40.
+    let corrupt: [[UInt8]] = [[0xc0, 0], [0xc0, 40], [0xc0, 41], [1, 97, 0xc0, 40], [0x40], [0x80], [0xc0]]
+    for suffix in corrupt { #expect(readRecord(.ptr, suffix).isErr) }
+    var expanded: [UInt8] = []
+    for _ in 0..<4 { expanded = expanded.appending(63).appending(contentsOf: repeatedLabel().utf8.toArray()) }
+    #expect(readRecord(.ptr, expanded.appending(0)).isErr)
+}
+
+func repeatedLabel() -> String {
+    "012345678901234567890123456789012345678901234567890123456789012"
+}
+
+@Test
+func dnsQuestionLimitsAndCanonicalWireBytes() {
+    guard case let .ok(q) = question("birds.test.", .a, 0) else {
+        #expect(false)
+        return
+    }
+    #expect(q.bytes == birdQuestion())
+    #expect(q.complete(q.bytes).isErr)
+    #expect(question("_chat._tcp.birds.test", .srv, 1).isOk)
+    let label = repeatedLabel()
+    let largest = [label, label, label, label.prefix(61)].join(".")
+    #expect(question(largest + ".", .txt, 42).isOk)
+    for invalid in ["", ".", ".bad", "two..", "-bad", "bad-.test", "a b", "a\\b", label + "1", largest + "a"] {
+        #expect(question(invalid, .a, 1).isErr)
+    }
+}
+
+func aliasName(_ index: Int) -> [UInt8] {
+    // A single-digit first label followed by the compressed `.test.` suffix.
+    [1, UInt8(48 + index), 0xc0, 18]
+}
+
+@Test
+func dnsAliasesFollowTheOwnerAcrossReorderedAnswersAndStopAfterEight() {
+    guard case let .ok(q) = question("birds.test", .a, 9) else {
+        #expect(false)
+        return
+    }
+    var chain = [
+        wireRecord(.a, [192, 0, 2, 1], owner: .some(aliasName(8))),
+        wireRecord(.a, [192, 0, 2, 2], owner: .some(aliasName(9))),
+    ]
+    var i = 8
+    while i > 1 {
+        chain = chain.appending(wireRecord(.cname, aliasName(i), owner: .some(aliasName(i - 1))))
+        i -= 1
+    }
+    chain = chain.appending(wireRecord(.cname, aliasName(1)))
+    guard case let .ok(reply) = q.complete(answerFor(q, chain)) else {
+        #expect(false)
+        return
+    }
+    #expect(reply.records.count == 9 && reply.records[0].name == "8.test.")
+    let ninth = wireRecord(.cname, aliasName(9), owner: .some(aliasName(8)))
+    #expect(q.complete(answerFor(q, chain.appending(ninth))).isErr)
+    let first = wireRecord(.cname, aliasName(1))
+    let cycle = wireRecord(.cname, [0xc0, 12], owner: .some(aliasName(1)))
+    #expect(q.complete(answerFor(q, [first, cycle])).isErr)
+    #expect(q.complete(answerFor(q, [first, wireRecord(.cname, aliasName(2))])).isErr)
+}

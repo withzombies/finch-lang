@@ -338,5 +338,13 @@ standard_modules! {
     "term" => STD_TERM ["term/term", "term/style", "term/layout", "term/term_tests"],
     "bits" => STD_BITS ["bits/bits"],
     "ip" => STD_IP ["ip/ip"],
-    "dns" => STD_DNS ["dns/dns", "dns/https", "dns/https_tests"],
+    "dns" => STD_DNS [
+        "dns/dns",
+        "dns/wire",
+        "dns/transport",
+        "dns/https",
+        "dns/transport_tests",
+        "dns/wire_tests",
+        "dns/https_tests",
+    ],
 }

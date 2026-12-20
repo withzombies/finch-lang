@@ -1,5 +1,5 @@
 //! Bounded verification of actual network conversions, queue dispatch and
-//! reply slicing. Operating-system behavior is tested against loopback.
+//! address handling. Operating-system behavior is tested against loopback.
 
 #[cfg(all(feature = "kani-check", not(kani)))]
 use super::kani;
@@ -8,7 +8,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4};
 use std::sync::atomic::AtomicU8;
 
 use crate::io::address::{from_words, rt_ip_mask, words};
-use crate::io::dns_wire::take;
 use crate::io::resolver::copy_address;
 use crate::io::socket::build_sockaddr_in;
 use crate::sched::blocking_pool::{Admissions, JOB_QUEUED, claim_pending};
@@ -73,26 +72,6 @@ pub(super) fn proof_ip_mask() {
 }
 
 #[cfg_attr(kani, kani::proof)]
-pub(super) fn proof_dns_cursor_bounds() {
-    let bytes = [0u8; 32];
-    let start: usize = kani::any();
-    let count: usize = kani::any();
-    let mut cursor = start;
-    let fragment = take(&bytes, &mut cursor, count);
-    assert_eq!(
-        fragment.is_ok(),
-        start <= bytes.len() && count <= bytes.len() - start
-    );
-    if let Ok(block) = fragment {
-        assert_eq!(cursor, start + count);
-        assert_eq!(block.len(), count);
-        assert!(cursor <= bytes.len());
-    } else {
-        assert_eq!(cursor, start);
-    }
-}
-
-#[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_resolver_dispatch_once() {
     let state = AtomicU8::new(JOB_QUEUED);
     let first = kani::any::<bool>();
@@ -141,7 +120,6 @@ pub(super) fn proof_resolver_sockaddr() {
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
     proof_ip_mask();
-    proof_dns_cursor_bounds();
     proof_resolver_dispatch_once();
     proof_resolver_admission_handoff();
     proof_resolver_sockaddr();

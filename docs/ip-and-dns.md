@@ -207,12 +207,16 @@ until submission or cancellation. Cancellation after dispatch leaves
 ownership with the worker. [Native scheduler tests](../crates/finch-rt/src/io/network_tests.rs)
 exercise cancellation on both sides of the grant and pool shutdown.
 [Bounded checks](../crates/finch-rt/src/kani_proofs/network.rs) cover
-admission, job ownership, masks, address copies and cursor arithmetic.
+admission, job ownership, masks and address copies.
 
-[Direct queries](../crates/finch-rt/src/io/dns.rs) use connected UDP,
-nonblocking TCP fallback and Hickory’s packet decoder. The [wire
-checks](../crates/finch-rt/src/io/dns_wire.rs) bound record counts,
-names and compression pointers before decoding.
+[Explicit queries](../stdlib/dns/transport.finch) use Finch's connected
+UDP socket, TCP stream, authenticated TLS stream or [binary HTTP POST](../stdlib/dns/https.finch).
+All four transports share one [Finch packet encoder and decoder](../stdlib/dns/wire.finch).
+This keeps question matching, compression, typed records and alias limits
+in the library. Only `dns.lookup` needs a DNS-specific runtime function.
+The [packet tests](../stdlib/dns/wire_tests.finch) exercise every short
+prefix of a reply. The [transport tests](../stdlib/dns/transport_tests.finch)
+check peer filtering, trust, timeouts and split TLS records.
 
 ### Runtime requirements
 
@@ -241,14 +245,16 @@ names and compression pointers before decoding.
    Drop queued work when its last waiter disappears. No callback may
    target a returned stack frame. Do not hold a lock while resolving,
    copying a result into a Finch value or waking a task.
-5. Add a separate, poller-driven DNS transport after datagram support
-   exists. Validate the reply source, transaction and question.
+5. Build explicit DNS on the public nonblocking socket interfaces.
+   Validate the reply source, transaction and question.
    Enforce label, packet, record and decompression limits, reject
    pointer cycles and check every length before advancing. Retry a
    truncated UDP answer over length-prefixed TCP within the same
    deadline. Bound retries and alias depth. Use [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035.html)
-   as the wire reference. Prefer a maintained parser through the
-   typed Rust bridge. Ordinary DNS provides no peer authentication.
+   as the wire reference. Keep the packet code in Finch. Use
+   [strict DNS over TLS](https://www.rfc-editor.org/rfc/rfc7858.html)
+   or [DNS over HTTPS](https://www.rfc-editor.org/rfc/rfc8484.html) when
+   the peer must be authenticated. Never downgrade to a plaintext query.
 
 ## How it connects to the rest of Finch
 
@@ -296,6 +302,6 @@ zone on the dial path only and preserves interface case in redirects.
   Distinguish system timeouts from DNS failures.
 - Run native tests on all three targets. Include malformed replies,
   compressed names and TCP fallback. Use [bounded verification](kani-regressions.md)
-  for address masks, cursor bounds and request ownership. Use
-  Miri for memory ownership. The actual resolver’s behavior and
+  for address masks, integer reads at arbitrary offsets and request
+  ownership. Use Miri for memory ownership. The actual resolver’s behavior and
   scheduler progress require real integration tests.

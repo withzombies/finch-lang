@@ -48,7 +48,7 @@ walk through complete tasks and explain how to choose between modules.
 
 - [`io`](io.md) — Read and write through files, TCP and UDP sockets, and custom transports.
 - [`ip`](ip.md) — Parse addresses, inspect networks and check prefix membership.
-- [`dns`](dns.md) — Resolve host names and query records over UDP, TCP or HTTPS.
+- [`dns`](dns.md) — Resolve host names and query records over UDP, TCP, TLS or HTTPS.
 - [`uri`](uri.md) — Parse links, resolve relative references and read query parameters.
 - [`tls`](tls.md) — Configure a secure transport and start a TLS session.
 - [`http`](http.md) — Build requests, serve responses and stream HTTP bodies.

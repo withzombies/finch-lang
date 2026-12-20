@@ -1,0 +1,151 @@
+// Exercise authenticated DNS with an ephemeral CA and no external network.
+// The resolver sees exactly one length-prefixed question after the handshake.
+
+func replyOverTls(_ stream: tls.TlsStream) -> Result<Void, IOError> {
+    let prefix = stream.readExact(2)?
+    guard let count = endian.readU16(prefix, at: 0, order: .big) else { return .err(.closed) }
+    let query = stream.readExact(Int(count))?
+    let expected = birdQuestion()
+    if query.count != expected.count || query.slice(2..<query.count) != expected.slice(2..<expected.count) {
+        return .err(.other("unexpected DNS question"))
+    }
+    var reply = birdAnswer()
+    reply[0] = query[0]
+    reply[1] = query[1]
+    // Write each prefix byte and both halves of the answer in separate records.
+    stream.writeAll([0])?
+    stream.writeAll([UInt8(reply.count)])?
+    stream.writeAll(reply.slice(0..<20))?
+    return stream.writeAll(reply.slice(20..<reply.count))
+}
+
+func checkTlsResolver(_ identity: tls.SelfSignedIdentity, _ name: String, _ ca: String?) -> Result<DnsAnswer, ResolveError> {
+    let listener = io.Listener.bind("127.0.0.1:0").mapError(transportError)?
+    return scoped {
+        let local = "127.0.0.1:\(listener.localPort())"
+        guard case let .ok(address) = SocketAddress.parse(local) else { return .err(.invalidHost(local)) }
+        let client = DnsClient.tls(address, serverName: name, rootCaPem: ca)?
+        let server = tls.TlsAcceptor(config: tls.TlsServerConfig.fromIdentity(identity))
+        let result: Result<DnsAnswer, ResolveError> = withScope { scope in
+            scope.spawn {
+                guard case let .ok(socket) = listener.accept() else { return }
+                if case let .ok(stream) = server.accept(socket) {
+                    let _ = replyOverTls(stream)
+                    stream.close()
+                }
+                socket.close()
+            }
+            return client.query("birds.test.", type: .a, timeoutMs: 2000)
+        }
+        return result
+    } onExit: {
+        listener.close()
+    }
+}
+
+@Test
+func dnsOverTlsRequiresBothATrustedRootAndTheRightName() {
+    guard case let .ok(id) = tls.SelfSignedIdentity.generate(["resolver.test"]) else {
+        #expect(false)
+        return
+    }
+    let trusted = tasks.withTimeout(milliseconds: 5000) {
+        checkTlsResolver(id, "resolver.test", .some(id.certPem))
+    }
+    guard case let .ok(answer) = trusted, answer.records.count == 1,
+        case let .a(ip) = answer.records[0].data else {
+        #expect(false)
+        return
+    }
+    #expect(ip.description() == "192.0.2.7")
+    let mismatch = tasks.withTimeout(milliseconds: 5000) {
+        checkTlsResolver(id, "other.test", .some(id.certPem))
+    }
+    let unknown = tasks.withTimeout(milliseconds: 5000) {
+        checkTlsResolver(id, "resolver.test", nil)
+    }
+    guard case .err(.operation(.tlsTransport(_))) = mismatch,
+        case .err(.operation(.tlsTransport(_))) = unknown else {
+        #expect(false)
+        return
+    }
+}
+
+@Test
+func dnsTlsRejectsMixedTransportsAndInvalidNames() {
+    guard case let .ok(port53) = SocketAddress.parse("127.0.0.1:53"),
+        case let .ok(port853) = SocketAddress.parse("127.0.0.1:853") else {
+        #expect(false)
+        return
+    }
+    #expect(DnsClient.tls(port53, serverName: "resolver.test").isErr)
+    #expect(DnsClient.tls(address: port53.address(), serverName: "resolver.test").isOk)
+    for name in ["", "bad host", "_tcp.example", "https://resolver.test", "a..b"] {
+        #expect(DnsClient.tls(port853, serverName: name).isErr)
+    }
+    let error = ResolveError.invalidHost(port853.description())
+    #expect(DnsClient.tcp(port853).query("birds.test", type: .a, timeoutMs: 500) == .err(error))
+    #expect(DnsClient.at(port853).query("birds.test", type: .a, timeoutMs: 500) == .err(error))
+}
+
+@Test
+func dnsTlsDeadlineCoversHandshakeAndClosesTheSocket() {
+    let res = tasks.withTimeout(milliseconds: 3000) { () -> Result<Bool, IOError> in
+        return io.withListener("127.0.0.1:0") { listener in
+            let local = "127.0.0.1:\(listener.localPort())"
+            guard case let .ok(address) = SocketAddress.parse(local),
+                case let .ok(client) = DnsClient.tls(address, serverName: "resolver.test") else { return .ok(false) }
+            // Keep the TCP listener open without completing a TLS handshake.
+            let reply = client.query("birds.test", type: .a, timeoutMs: 100)
+            if reply != .err(.timedOut) { return .ok(false) }
+            let socket = listener.accept()?
+            // A TCP read can split the ClientHello at any byte.
+            let first = socket.read(maxBytes: 1)?
+            while true {
+                let more = socket.read(maxBytes: 4096)?
+                if more.isEmpty { break }
+            }
+            socket.close()
+            return .ok(first == [22])
+        }
+    }
+    #expect(res == .ok(true))
+}
+
+func dnsPeerFilter(_ local: String) -> Result<DnsAnswer, IOError> {
+    io.withUdpSocket(local) { server in
+        let endpoint = server.localAddress()?
+        let other = io.UdpSocket.bind(local)?
+        let client = DnsClient.at(endpoint)
+        let result: Result<DnsAnswer, IOError> = withScope { scope in
+            scope.spawn {
+                if case let .ok(packet) = server.receive() {
+                    var reply = birdAnswer()
+                    reply[0] = packet.bytes[0]
+                    reply[1] = packet.bytes[1]
+                    var wrong = reply
+                    wrong[reply.count - 1] = 99
+                    let _ = other.send(wrong, to: packet.source)
+                    let _ = server.send(reply, to: packet.source)
+                }
+            }
+            return client.query("birds.test", type: .a, timeoutMs: 1500)
+                .mapError { _ in IOError.other("DNS query failed") }
+        }
+        other.close()
+        return result
+    }
+}
+
+@Test
+func dnsConnectedUdpChecksTheSenderEvenWhenTheQuestionAndIdMatch() {
+    for local in ["127.0.0.1:0", "[::1]:0"] {
+        let reply = tasks.withTimeout(milliseconds: 3000) { dnsPeerFilter(local) }
+        guard case let .ok(answer) = reply, answer.records.count == 1,
+            case let .a(ip) = answer.records[0].data else {
+            #expect(false)
+            return
+        }
+        #expect(ip.description() == "192.0.2.7")
+    }
+}

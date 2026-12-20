@@ -78,19 +78,14 @@ impl UdpSocket {
 
     /// Send one whole packet on a socket with a fixed peer.
     pub fn send(&self, bytes: &[u8]) -> Result<(), IoError> {
-        self.send_until(bytes, None, None)
+        self.send_packet(bytes, None)
     }
 
     pub fn send_to(&self, bytes: &[u8], destination: SocketAddr) -> Result<(), IoError> {
-        self.send_until(bytes, Some(destination), None)
+        self.send_packet(bytes, Some(destination))
     }
 
-    pub(crate) fn send_until(
-        &self,
-        bytes: &[u8],
-        destination: Option<SocketAddr>,
-        deadline: Option<Deadline>,
-    ) -> Result<(), IoError> {
+    fn send_packet(&self, bytes: &[u8], destination: Option<SocketAddr>) -> Result<(), IoError> {
         let cb = self.inner.poller.as_ref().map(|(_, _, cb)| cb);
         let _turn = acquire_direction_turn(&self.inner.write_dir, cb)?;
         // Never let send_to bypass connected-socket peer filtering. Some
@@ -104,7 +99,7 @@ impl UdpSocket {
             return Err(IoError::Os(libc::EMSGSIZE));
         }
         self.inner
-            .wait_for_readiness(PollDirection::Write, deadline, |socket| {
+            .wait_for_readiness(PollDirection::Write, None, |socket| {
                 let sent = retry(|| match destination {
                     Some(address) => socket.send_to(bytes, address),
                     None => socket.send(bytes),
