@@ -9,10 +9,9 @@ struct LedgerEntry: Equatable, Debug, Encode, Decode {
 }
 
 func mustDec(_ s: String) -> BigDecimal {
-    match BigDecimal.parse(s) {
-        case let .ok(v) => v
-        case .err(_) => BigDecimal.zero()
-    }
+    let result = BigDecimal.parse(s)
+    precondition(result.isOk)
+    return result.unwrapOr(BigDecimal.zero())
 }
 
 @Test
@@ -57,6 +56,63 @@ func bignumDecimalValueEqualityHashingAndNormalization() {
     #expect(BigDecimal.parse("").isErr)
     #expect(BigDecimal.parse("1.2.3").isErr)
     #expect(BigDecimal.parse("1e").isErr)
+}
+
+@Test
+func decimalScaleAndCanonicalScaleMustFit() {
+    for text in ["1e-9223372036854775808", "0.0e-9223372036854775807", "100e9223372036854775807"] {
+        #expect(BigDecimal.parse(text).err() == .some(.overflow))
+    }
+    let smallest = mustDec("1e-9223372036854775807")
+    let largest = mustDec("1e9223372036854775807")
+    #expect(smallest.toString() == "1e-9223372036854775807")
+    #expect(largest.toString() == "1e9223372036854775807")
+    #expect(mustDec(smallest.toString()) == smallest)
+    #expect(BigDecimal.parse("1e9223372036854775808").err() == .some(.overflow))
+    #expect(BigDecimal.parse("1e-").err() == .some(.invalidSyntax("1e-")))
+    #expect(smallest < largest && largest > smallest)
+    #expect(smallest < BigDecimal.one() && smallest > BigDecimal.zero())
+    #expect(smallest.negated() > BigDecimal.fromInt(-1))
+    #expect(smallest.round(scale: 0, mode: .ceiling) == BigDecimal.one())
+    #expect(smallest.div(by: smallest, scale: 2, rounding: .halfEven) == .ok(BigDecimal.one()))
+    #expect(smallest.div(by: largest, scale: 0, rounding: .halfEven) == .ok(BigDecimal.zero()))
+    #expect(largest.div(by: smallest, scale: 0, rounding: .down).err() == .some(.overflow))
+    #expect(smallest.checkedMul(smallest).isNone && largest.checkedMul(largest).isNone)
+    #expect(smallest.checkedAdd(largest).isNone && largest.checkedSub(smallest).isNone)
+    #expect(largest.checkedRound(scale: 1, mode: .down).isNone)
+    #expect(smallest.checkedMul(largest) == .some(BigDecimal.one()))
+}
+
+@Test
+func decimalAlignmentPropagatesPowerLimitsAndHandlesExactSums() {
+    let one = BigDecimal.one()
+    let tiny = mustDec("1e-1000001")
+    #expect(one.checkedAdd(tiny).isNone && tiny.checkedSub(one).isNone)
+    #expect(one.checkedRound(scale: 1_000_001, mode: .halfUp).isNone)
+    #expect(tiny.checkedAdd(tiny) == .some(mustDec("2e-1000001")))
+    #expect(tiny.checkedSub(tiny) == .some(BigDecimal.zero()))
+    #expect(mustDec("1.20").checkedAdd(one) == .some(mustDec("2.2")))
+    #expect(mustDec("4.30").checkedSub(one) == .some(mustDec("3.3")))
+    #expect(mustDec("-2.10").checkedMul(mustDec("1.50")) == .some(mustDec("-3.15")))
+    #expect(mustDec("15").checkedRound(scale: -1, mode: .halfEven) == .some(mustDec("20")))
+    #expect(mustDec("0.00").checkedRound(scale: 1_000_001, mode: .floor)?.toString() == .some("0e-1000001"))
+}
+
+@Test
+func aTinyNonzeroDecimalRoundsByDirectionWithoutBuildingTheDenominator() {
+    let one = BigDecimal.one()
+    let zero = BigDecimal.zero()
+    let tiny = mustDec("1e-1000001")
+    #expect(tiny != one && tiny < one && one > tiny)
+    for mode in [RoundingMode.halfEven, .halfUp, .down, .floor, .ceiling] {
+        let positive = if mode == .ceiling { one } else { zero }
+        let negative = if mode == .floor { one.negated() } else { zero }
+        #expect(tiny.round(scale: 0, mode: mode) == positive)
+        #expect(tiny.negated().round(scale: 0, mode: mode) == negative)
+        #expect(tiny.div(by: one, scale: 0, rounding: mode) == .ok(positive))
+        #expect(tiny.div(by: one.negated(), scale: 0, rounding: mode) == .ok(negative))
+    }
+    #expect(one.div(by: tiny, scale: 0, rounding: .down).err() == .some(.overflow))
 }
 
 @Test

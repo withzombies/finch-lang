@@ -13,6 +13,8 @@
 // }
 // ```
 
+import strings
+
 /// Exact arbitrary-precision base-10 decimal representing `unscaled * 10^(-scale)`.
 ///
 /// Equality, ordering, and hashing compare canonical mathematical values (`1.20 == 1.2`),
@@ -90,10 +92,10 @@ impl BigDecimal {
             guard let expStr = s.slice(utf8: (expPos + 1)..<bytes.count) else {
                 return .err(.invalidSyntax(s))
             }
-            guard let parsedExp = parseExponentInt(expStr) else {
-                return .err(.invalidSyntax(s))
-            }
-            expAdjust = parsedExp
+            expAdjust = strings.parseInt(expStr).mapError { error in
+                if error == .overflow { return BigNumError.overflow }
+                return BigNumError.invalidSyntax(s)
+            }?
         }
 
         var sawDot = false
@@ -134,12 +136,9 @@ impl BigDecimal {
         let digitStr = digitParts.join("")
         let mag = BigUInt.parseRadix(digitStr, radix: 10)?
         let unscaled = canonicalBigInt(sign, mag)
-        let scale = fracDigits - expAdjust
-        if unscaled.isZero() {
-            let normScale = if scale < 0 { 0 } else { scale }
-            return .ok(makeBigDecimal(BigInt.zero(), normScale))
-        }
-        return .ok(makeBigDecimal(unscaled, scale))
+        guard let scale = fracDigits.checkedSubtract(expAdjust) else { return .err(.overflow) }
+        let stored = if unscaled.isZero() && scale < 0 { 0 } else { scale }
+        return decimalResult(unscaled, stored)
     }
 
     /// Returns `true` when this decimal equals zero.
@@ -162,10 +161,10 @@ impl BigDecimal {
         if self.unscaled.isZero() {
             return BigDecimal.zero()
         }
-        let pair = stripTrailingTens(self.unscaled.mag, maxStrip: nil)
+        let (digits, removed) = stripTrailingTens(self.unscaled.mag, maxStrip: nil)
         return makeBigDecimal(
-            canonicalBigInt(self.unscaled.sign, pair.0),
-            self.scale - pair.1
+            canonicalBigInt(self.unscaled.sign, digits),
+            self.scale - removed
         )
     }
 
@@ -177,122 +176,104 @@ impl BigDecimal {
         if self.scale <= 0 {
             return self
         }
-        let pair = stripTrailingTens(self.unscaled.mag, maxStrip: .some(self.scale))
+        let (digits, removed) = stripTrailingTens(self.unscaled.mag, maxStrip: .some(self.scale))
         return makeBigDecimal(
-            canonicalBigInt(self.unscaled.sign, pair.0),
-            self.scale - pair.1
+            canonicalBigInt(self.unscaled.sign, digits),
+            self.scale - removed
         )
     }
 
-    /// Returns the exact sum `self + other`.
+    /// Returns the exact sum, or `nil` if aligning the scales exceeds the runtime limit.
+    pub func checkedAdd(_ other: BigDecimal) -> BigDecimal? {
+        let common = if self.scale > other.scale { self.scale } else { other.scale }
+        guard let a = self.coefficient(at: common), let b = other.coefficient(at: common) else { return nil }
+        return decimalResult(a.add(b), common).ok()
+    }
+
+    /// Returns the exact sum. Use `checkedAdd` when the scale difference is unknown.
     pub func add(_ other: BigDecimal) -> BigDecimal {
-        if self.scale == other.scale {
-            return makeBigDecimal(self.unscaled.add(other.unscaled), self.scale)
-        }
-        if self.scale > other.scale {
-            let factor = pow10BigInt(self.scale - other.scale)
-            let scaledOther = other.unscaled.mul(factor)
-            return makeBigDecimal(self.unscaled.add(scaledOther), self.scale)
-        }
-        let factor = pow10BigInt(other.scale - self.scale)
-        let scaledSelf = self.unscaled.mul(factor)
-        return makeBigDecimal(scaledSelf.add(other.unscaled), other.scale)
+        requireDecimal(self.checkedAdd(other))
     }
 
-    /// Returns the exact difference `self - other`.
+    /// Returns the difference, or `nil` if the scales cannot be aligned.
+    pub func checkedSub(_ other: BigDecimal) -> BigDecimal? {
+        self.checkedAdd(other.negated())
+    }
+
+    /// Returns the exact difference. Use `checkedSub` for untrusted scales.
     pub func sub(_ other: BigDecimal) -> BigDecimal {
-        self.add(other.negated())
+        requireDecimal(self.checkedSub(other))
     }
 
-    /// Returns the exact product `self * other`.
+    /// Returns the exact product, or `nil` if its scale does not fit.
+    pub func checkedMul(_ other: BigDecimal) -> BigDecimal? {
+        guard let scale = self.scale.checkedAdd(other.scale) else { return nil }
+        let product = self.unscaled.mul(other.unscaled)
+        let stored = if product.isZero() && scale < 0 { 0 } else { scale }
+        return decimalResult(product, stored).ok()
+    }
+
+    /// Returns the exact product. Use `checkedMul` when the combined scale might overflow.
     pub func mul(_ other: BigDecimal) -> BigDecimal {
-        let prod = self.unscaled.mul(other.unscaled)
-        let nextScale = self.scale + other.scale
-        if prod.isZero() {
-            let clamped = if nextScale < 0 { 0 } else { nextScale }
-            return makeBigDecimal(BigInt.zero(), clamped)
-        }
-        return makeBigDecimal(prod, nextScale)
+        requireDecimal(self.checkedMul(other))
     }
 
-    /// Rounds or rescales `self` to `scale` decimal places using `mode`.
-    pub func round(scale targetScale: Int, mode: RoundingMode) -> BigDecimal {
-        if targetScale == self.scale {
-            return self
-        }
+    /// Rounds to the requested scale, or returns `nil` if rescaling would overflow.
+    pub func checkedRound(scale targetScale: Int, mode: RoundingMode) -> BigDecimal? {
+        if targetScale == self.scale { return .some(self) }
         if targetScale > self.scale {
-            let factor = pow10BigInt(targetScale - self.scale)
-            return makeBigDecimal(self.unscaled.mul(factor), targetScale)
+            guard let scaled = self.coefficient(at: targetScale) else { return nil }
+            return decimalResult(scaled, targetScale).ok()
         }
-        if self.unscaled.isZero() {
-            return makeBigDecimal(BigInt.zero(), targetScale)
-        }
-        let drop = self.scale - targetScale
-        let divisor = pow10BigUInt(drop)
-        let pair = match self.unscaled.mag.divRem(divisor) {
-            case let .ok(p) => p
-            case .err(_) => (BigUInt.zero(), BigUInt.zero())
-        }
-        var qMag = pair.0
-        let rMag = pair.1
-        if shouldRoundAway(
-            sign: self.unscaled.sign,
-            quotientMag: qMag,
-            remMag: rMag,
-            divisorMag: divisor,
-            mode: mode
-        ) {
-            qMag = qMag.add(BigUInt.one())
-        }
-        return makeBigDecimal(
-            canonicalBigInt(self.unscaled.sign, qMag),
-            targetScale
-        )
+        return self.div(by: BigDecimal.one(), scale: targetScale, rounding: mode).ok()
     }
 
-    /// Divides `self` by `other`, producing a result rounded to `scale` decimal places under `rounding`.
+    /// Rounds to `scale` decimal places. Use `checkedRound` for untrusted scales.
+    pub func round(scale targetScale: Int, mode: RoundingMode) -> BigDecimal {
+        requireDecimal(self.checkedRound(scale: targetScale, mode: mode))
+    }
+
+    /// Divides and rounds once. Returns `.overflow` when the result needs a
+    /// power of ten beyond the runtime limit or its scale cannot be represented.
     pub func div(
         by other: BigDecimal,
         scale targetScale: Int,
         rounding mode: RoundingMode
     ) -> Result<BigDecimal, BigNumError> {
-        if other.isZero() {
-            return .err(.divisionByZero)
+        if other.isZero() { return .err(.divisionByZero) }
+        if self.isZero() { return decimalResult(BigInt.zero(), targetScale) }
+        let sign = self.unscaled.sign * other.unscaled.sign
+        let numerator = self.unscaled.mag
+        let denominator = other.unscaled.mag
+        // Work out target + divisor.scale - dividend.scale without overflowing
+        // an intermediate sum that the third term would cancel.
+        let shift = decimalShift(targetScale, other.scale, self.scale)
+        guard let shift else {
+            // The target fits in Int, so only a positive scale difference
+            // can overflow upward. A negative overflow means a tiny result.
+            if other.scale > self.scale { return .err(.overflow) }
+            return roundedSmall(sign, targetScale, mode)
         }
-        if self.isZero() {
-            return .ok(makeBigDecimal(BigInt.zero(), targetScale))
+        if shift < 0 && shift <= -numerator.bitLength() {
+            return roundedSmall(sign, targetScale, mode)
         }
-        let resultSign = self.unscaled.sign * other.unscaled.sign
-        let expShift = targetScale + other.scale - self.scale
-        let numMag = if expShift >= 0 {
-            self.unscaled.mag.mul(pow10BigUInt(expShift))
-        } else {
-            self.unscaled.mag
-        }
-        let denMag = if expShift < 0 {
-            other.unscaled.mag.mul(pow10BigUInt(-expShift))
-        } else {
-            other.unscaled.mag
-        }
-        let pair = numMag.divRem(denMag)?
-        var qMag = pair.0
-        let rMag = pair.1
-        if shouldRoundAway(
-            sign: resultSign,
-            quotientMag: qMag,
-            remMag: rMag,
-            divisorMag: denMag,
-            mode: mode
-        ) {
-            qMag = qMag.add(BigUInt.one())
-        }
-        return .ok(
-            makeBigDecimal(canonicalBigInt(resultSign, qMag), targetScale)
+        let top = if shift > 0 { numerator.mul(pow10(shift)?) } else { numerator }
+        let bottom = if shift < 0 { denominator.mul(pow10(-shift)?) } else { denominator }
+        let (quotient, remainder) = top.divRem(bottom)?
+        let increment = shouldRoundAway(
+            sign: sign, quotientMag: quotient, remMag: remainder,
+            divisorMag: bottom, mode: mode
         )
+        let magnitude = if increment { quotient.add(BigUInt.one()) } else { quotient }
+        return decimalResult(canonicalBigInt(sign, magnitude), targetScale)
     }
 
-    /// Formats this decimal in plain fixed-point notation (preserving its stored scale).
+    /// Preserves the stored scale in fixed-point text. Beyond one million
+    /// places, writes the exact coefficient and exponent instead of padding.
     pub func toString() -> String {
+        if self.scale > PLAIN_SCALE_LIMIT || self.scale < -PLAIN_SCALE_LIMIT {
+            return "\(self.unscaled.toString())e\(-self.scale)"
+        }
         if self.unscaled.isZero() {
             if self.scale <= 0 {
                 return "0"
@@ -329,15 +310,11 @@ impl Equatable for BigDecimal {
 
 impl Comparable for BigDecimal {
     func compare(to other: BigDecimal) -> Ordering {
-        if self.scale == other.scale {
+        if self.scale == other.scale || self.unscaled.sign != other.unscaled.sign || self.isZero() {
             return self.unscaled.compare(to: other.unscaled)
         }
-        if self.scale > other.scale {
-            let scaledOther = other.unscaled.mul(pow10BigInt(self.scale - other.scale))
-            return self.unscaled.compare(to: scaledOther)
-        }
-        let scaledSelf = self.unscaled.mul(pow10BigInt(other.scale - self.scale))
-        return scaledSelf.compare(to: other.unscaled)
+        if self.unscaled.sign < 0 { return compareDecimalMagnitude(other, self) }
+        return compareDecimalMagnitude(self, other)
     }
 }
 
@@ -411,68 +388,41 @@ impl Decode for BigDecimal {
 
 // Private helpers
 
-func parseExponentInt(_ s: String) -> Int? {
-    let bytes = s.utf8.toArray()
-    if bytes.isEmpty {
-        return nil
-    }
-    var idx = 0
-    var neg = false
-    if Int(bytes[0]) == 45 {
-        neg = true
-        idx = 1
-    } else if Int(bytes[0]) == 43 {
-        idx = 1
-    }
-    if idx >= bytes.count {
-        return nil
-    }
-    var acc = 0
-    while idx < bytes.count {
-        let c = Int(bytes[idx])
-        if c < 48 || c > 57 {
-            return nil
-        }
-        let d = c - 48
-        guard let nextMul = acc.checkedMultiply(10) else {
-            return nil
-        }
-        if neg {
-            guard let next = nextMul.checkedSubtract(d) else {
-                return nil
-            }
-            acc = next
-        } else {
-            guard let next = nextMul.checkedAdd(d) else {
-                return nil
-            }
-            acc = next
-        }
-        idx += 1
-    }
-    return .some(acc)
-}
+// Match the runtime's maximum single power of ten. A short decimal
+// literal must not request an arbitrarily large formatting allocation.
+let PLAIN_SCALE_LIMIT: Int = 1_000_000
 
 func stripTrailingTens(_ mag: BigUInt, maxStrip: Int?) -> (BigUInt, Int) {
-    let pair = rt_bignum_strip_trailing_tens(mag.bytes, limit: maxStrip)
-    return (makeBigUInt(pair.0), pair.1)
+    let (bytes, removed) = rt_bignum_strip_trailing_tens(mag.bytes, limit: maxStrip)
+    return (makeBigUInt(bytes), removed)
 }
 
-func canonicalDecimalHash(_ unscaled: BigInt, _ scale: Int) -> Int {
-    if unscaled.isZero() {
-        return hashBigInt64(0, BigUInt.zero())
+// A value must support both its stored scale and the scale after removing
+// trailing zeros. Equality and hashing must never overflow on a parsed value.
+func decimalResult(_ unscaled: BigInt, _ scale: Int) -> Result<BigDecimal, BigNumError> {
+    if scale == Int.min { return .err(.overflow) }
+    var tag = unscaled.hashTag
+    if !unscaled.isZero() {
+        let (digits, removed) = stripTrailingTens(unscaled.mag, maxStrip: nil)
+        guard let canonicalScale = scale.checkedSubtract(removed), canonicalScale != Int.min else {
+            return .err(.overflow)
+        }
+        let canon = canonicalBigInt(unscaled.sign, digits)
+        let h = (1_469_598_103_934_665_603 ^ canonicalScale) &* 1_099_511_628_211
+        tag = (h ^ canon.hashTag) &* 1_099_511_628_211
     }
-    let pair = stripTrailingTens(unscaled.mag, maxStrip: nil)
-    let sc = scale - pair.1
-    let canonInt = canonicalBigInt(unscaled.sign, pair.0)
-    let h = (1_469_598_103_934_665_603 ^ sc) &* 1_099_511_628_211
-    return (h ^ canonInt.hashTag) &* 1_099_511_628_211
+    return .ok(BigDecimal(hashTag: tag, unscaled: unscaled, scale: scale))
 }
 
 func makeBigDecimal(_ unscaled: BigInt, _ scale: Int) -> BigDecimal {
-    BigDecimal(
-        hashTag: canonicalDecimalHash(unscaled, scale),
-        unscaled: unscaled,
-        scale: scale
-    )
+    requireDecimal(decimalResult(unscaled, scale).ok())
+}
+
+// Infallible operations follow ordinary checked arithmetic. The checked
+// variants let callers handle an out-of-range scale without trapping.
+func requireDecimal(_ value: BigDecimal?) -> BigDecimal {
+    guard let value else {
+        while true { precondition(false) }
+    }
+    return value
 }

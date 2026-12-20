@@ -216,13 +216,59 @@ For unsigned subtraction, `five.checkedSub(five)` returns `.some` with
 a zero value. `five.checkedSub(six)` returns `nil`. Use `sub` to saturate
 at zero instead.
 
+### Exact decimals and rounding
+
+`BigDecimal` stores an integer coefficient and a scale. For example,
+`1.20` stores `120` with scale `2`. It compares equal to `1.2`, but keeps
+the trailing zero for display. Parse text directly to keep the digits
+the caller supplied.
+
 ```finch
 import bignum
 
-func exactMoneySum() -> Result<String, bignum.BigNumError> {
-    let a = bignum.BigDecimal.parse("0.10")?
-    let b = bignum.BigDecimal.parse("0.20")?
-    return .ok(a.add(b).toString())
+func main() -> Result<Void, BigNumError> {
+    let a = BigDecimal.parse("0.10")?
+    let b = BigDecimal.parse("0.20")?
+    precondition(a.add(b).toString() == "0.30")
+
+    let tie = BigDecimal.parse("1.245")?
+    precondition(tie.round(scale: 2, mode: .halfEven).toString() == "1.24")
+    precondition(tie.round(scale: 2, mode: .halfUp).toString() == "1.25")
+    let third = BigDecimal.one().div(by: BigDecimal.fromInt(3), scale: 4, rounding: .down)?
+    precondition(third.toString() == "0.3333")
+    return .ok(())
+}
+```
+
+Use `.halfEven` to send a tie to the nearest even last digit and
+`.halfUp` to send it away from zero. For `-2.1` rounded to an integer,
+`.down` goes toward zero (`-2`), `.floor` goes toward negative infinity
+(`-3`) and `.ceiling` goes toward positive infinity (`-2`).
+
+When the scale comes from input, prefer `checkedAdd`, `checkedSub`,
+`checkedMul` and `checkedRound`. They return `nil` if the scale would
+overflow or an operation needs a power of ten beyond the runtime's
+1,000,000-place limit. Their ordinary counterparts trap on those
+conditions. `parse` and `div` return `.err(.overflow)` for an unsupported
+scale calculation. Division by zero returns `.err(.divisionByZero)`.
+
+The number `1e-1000001` is positive and smaller than half a unit.
+Finch can compare it with one or round it to zero without constructing
+a million-digit denominator. Adding it to one at full precision would
+require expanding one by 1,000,001 places. When the absolute scale exceeds
+one million, `toString()` uses the coefficient and exponent to avoid
+padding the output with zeros.
+
+```finch
+import bignum
+
+func main() -> Result<Void, BigNumError> {
+    let tiny = BigDecimal.parse("1e-1000001")?
+    precondition(tiny < BigDecimal.one())
+    precondition(tiny.checkedRound(scale: 0, mode: .halfEven) == .some(BigDecimal.zero()))
+    precondition(tiny.checkedAdd(BigDecimal.one()).isNone)
+    precondition(tiny.toString() == "1e-1000001")
+    return .ok(())
 }
 ```
 

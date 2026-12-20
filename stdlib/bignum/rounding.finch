@@ -26,19 +26,51 @@ pub enum RoundingMode: Equatable, Hashable, Debug {
 
 // Private helpers
 
-func pow10BigUInt(_ exp: Int) -> BigUInt {
-    if exp <= 0 {
-        return BigUInt.one()
-    }
-    let ten = BigUInt.fromUInt64(10)
-    return match ten.pow(exp) {
-        case let .ok(v) => v
-        case .err(_) => BigUInt.one()
+func pow10(_ exp: Int) -> Result<BigUInt, BigNumError> {
+    BigUInt.fromUInt64(10).pow(exp)
+}
+
+impl BigDecimal {
+    // Align coefficients only when the operation really needs extra digits.
+    func coefficient(at target: Int) -> BigInt? {
+        if self.scale == target || self.isZero() { return .some(self.unscaled) }
+        guard let shift = target.checkedSubtract(self.scale),
+        let factor = pow10(shift).ok() else { return nil }
+        return .some(self.unscaled.mul(BigInt.fromBigUInt(factor)))
     }
 }
 
-func pow10BigInt(_ exp: Int) -> BigInt {
-    BigInt.fromBigUInt(pow10BigUInt(exp))
+func decimalShift(_ target: Int, _ divisor: Int, _ dividend: Int) -> Int? {
+    if let difference = divisor.checkedSubtract(dividend) {
+        return difference.checkedAdd(target)
+    }
+    guard let first = target.checkedAdd(divisor) else { return nil }
+    return first.checkedSubtract(dividend)
+}
+
+// If the numerator fits in n bits and we divide by at least 10^n,
+// the magnitude is strictly less than half a unit. Only directed modes
+// can round it away from zero, regardless of the number of discarded places.
+func roundedSmall(_ sign: Int, _ scale: Int, _ mode: RoundingMode) -> Result<BigDecimal, BigNumError> {
+    let away = (mode == .floor && sign < 0) || (mode == .ceiling && sign > 0)
+    return decimalResult(BigInt.fromInt(if away { sign } else { 0 }), scale)
+}
+
+// Compare the positions of the leading digits first. For equal positions
+// pad only to the length of the longer coefficient, never to the scale.
+func compareDecimalMagnitude(_ a: BigDecimal, _ b: BigDecimal) -> Ordering {
+    guard let gap = a.scale.checkedSubtract(b.scale) else {
+        return if a.scale > b.scale { .less } else { .greater }
+    }
+    let left = a.unscaled.mag.toString()
+    let right = b.unscaled.mag.toString()
+    let delta = left.utf8.count - right.utf8.count
+    if delta < gap { return .less }
+    if delta > gap { return .greater }
+    let x = left + repeatZero(-delta)
+    let y = right + repeatZero(delta)
+    if x == y { return .equal }
+    return if x < y { .less } else { .greater }
 }
 
 func shouldRoundAway(
