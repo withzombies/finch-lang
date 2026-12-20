@@ -306,22 +306,37 @@ func redirectsApplyTheSameHeaderPolicyOnBothTransports() {
                             if req.url == "/end" {
                                 let retained = req.headers.get("authorization") == .some("sample") &&
                                     req.headers.get("cookie") == .some("theme=blue")
-                                return Response.statusOnly(if retained && req.method == .get { 200 } else { 400 })
+                                let clean = req.body.isEmpty && !req.headers.contains("content-language")
+                                return Response.statusOnly(if retained && clean && req.method == .get {
+                                    200
+                                } else {
+                                    400
+                                })
                             }
-                            let location = if req.url == "/dir/same" { "../end" } else { destination }
+                            let location = if req.url == "/dir/same" {
+                                "../end"
+                            } else {
+                                destination
+                            }
                             return Response.statusOnly(303).withHeader("Location", location)
                         })
                     }
                     scope.spawn {
                         _ = serveN(other, maxRequests: 3, handler: { req in
-                            let clean = !req.headers.contains("authorization") && !req.headers.contains("cookie")
-                            return Response.statusOnly(if clean && req.method == .get { 200 } else { 400 })
+                            let clean = !req.headers.contains("authorization") && !req.headers.contains("cookie") &&
+                                !req.headers.contains("content-language")
+                            return Response.statusOnly(if clean && req.method == .get {
+                                200
+                            } else {
+                                400
+                            })
                         })
                     }
                     let client = clientWithTransport(GreenHttp1Transport.direct())
                     for path in ["/dir/same", "/other"] {
                         let request = Request.post(base + path).withText("abc")
                             .withHeader("Content-Length", "3")
+                            .withHeader("Content-Language", "en")
                             .withHeader("Authorization", "sample")
                             .withHeader("Cookie", "theme=blue")
                         #expect(defaultClient().send(request).ok()?.status == .some(200))

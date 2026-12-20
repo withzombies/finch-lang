@@ -200,8 +200,8 @@ impl Request {
     func nextRedirect(
         from source: Url, status: Int, headers: Headers, remaining: Int
     ) -> Result<Request?, HttpError> {
-        guard self.followRedirects, remaining > 0,
-            let location = httpRedirectLocation(status, headers) else { return .ok(nil) }
+        guard self.followRedirects, remaining > 0 else { return .ok(nil) }
+        guard let location = httpRedirectLocation(status, headers) else { return .ok(nil) }
         if headers.getAll("location").count != 1 { return .err(.protocolError("multiple redirect targets")) }
         let next = self.redirected(from: source, status: status, to: location)?
         let target = Url.parse(next.url)?
@@ -214,19 +214,35 @@ impl Request {
     func redirected(from source: Url, status: Int, to location: String) -> Result<Request, HttpError> {
         let target = httpResolveRedirect(source, location)
         let destination = Url.parse(target)?
-        // The serializer derives Host from the new URL. Credentials stay
-        // with the original scheme, host and effective port.
-        var headers = self.headers.removing("host")
-        if !sameOrigin(source, destination) {
-            headers = headers.removing("authorization").removing("proxy-authorization").removing("cookie")
-        }
-        if (status == 303 && self.method != .head) ||
-            ((status == 301 || status == 302) && self.method == .post) {
-            headers = headers.removing("content-length").removing("transfer-encoding")
-                .removing("content-type").removing("content-encoding").removing("expect")
+        let useGet = (status == 303 && self.method != .head) ||
+            ((status == 301 || status == 302) && self.method == .post)
+        let headers = self.headers.forRedirect(sameOrigin: sameOrigin(source, destination), dropBody: useGet)
+        if useGet {
             return .ok(self.copy(method: .get, url: target, headers: headers, body: []))
         }
         return .ok(self.copy(url: target, headers: headers))
+    }
+}
+
+impl Headers {
+    // RFC 9110 section 15.4. Derive Host from the destination. Keep credentials
+    // on the original origin and remove metadata along with a discarded body.
+    func forRedirect(sameOrigin: Bool, dropBody: Bool) -> Headers {
+        let bodyFields = [
+            "content-type", "content-length", "content-encoding", "content-language",
+            "content-location", "content-range", "content-disposition", "last-modified",
+            "digest", "content-digest", "repr-digest", "content-md5",
+            "transfer-encoding", "trailer", "expect"
+        ]
+        let kept = self.entries.filter { field in
+            let name = field.name.lowercased()
+            if name == "host" { return false }
+            if !sameOrigin && (name == "authorization" || name == "proxy-authorization" || name == "cookie") {
+                return false
+            }
+            return !dropBody || !bodyFields.contains(name)
+        }
+        return Headers(entries: kept)
     }
 }
 

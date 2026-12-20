@@ -316,12 +316,30 @@ the entire operation, including waits. A streaming response can retry
 only before its reader reaches the callback.
 
 An unanswered `POST` or `PATCH` may already have changed the server.
-Retry middleware sends it once. Redirect handling is separate. For
-example, a 303 can turn a `POST` into a `GET` without its body. Use
-`followingRedirects(false)` to inspect the original response. On an
-origin change, the client removes authorization and cookie headers and
-refuses to forward a nonempty body. It also stops at a redirect from
-HTTPS to plain HTTP.
+Retry middleware sends it once. The server can also reply with a
+redirect. Use `followingRedirects(false)` to inspect that reply yourself.
+
+### How redirects change a request
+
+For a buffered request, Finch resolves the `Location` against the current
+URL and uses the following rules at **each** hop.
+
+| Status | Next request |
+| --- | --- |
+| 301, 302 | Change `POST` to `GET`. Keep other methods. |
+| 303 | Use `GET` unless the request was `HEAD`, which stays `HEAD`. |
+| 307, 308 | Keep the current method and body. |
+
+For example, after a `PUT` receives a 303, Finch fetches the result
+with a `GET`. It drops the upload and its headers, including the length,
+type, language and digest. If that `GET` receives a 307, the next request
+is still a `GET`. The upload stays on the first request.
+
+Changing the scheme, host or effective port changes the origin. Finch
+removes authorization and cookie headers on an origin change. It returns
+the redirect response if following it would forward a nonempty body to
+a different origin or switch from HTTPS to plain HTTP. Streaming uploads
+always return the redirect to the caller.
 
 ### Routing without opening a socket
 

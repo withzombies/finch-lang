@@ -69,6 +69,12 @@ in URI paths and rejects unquoted shell operators. Keep those rules and
 error cases in the relevant Finch module tests. When a new input exposes
 a bug, add its smallest standalone example to those tests as well.
 
+The [HTTP redirect tests](../stdlib/http/redirect_tests.finch) use the
+method tables in [Go](https://go.dev/src/net/http/client_test.go) and
+the request checks in [HTTPX](https://github.com/encode/httpx/blob/master/tests/client/test_redirects.py)
+as inspiration. Finch defines its own [redirect policy](../guide/src/stdlib/tls-and-http.md#how-redirects-change-a-request).
+The tests check each hop, including which body headers survive a method change.
+
 ### Archive interoperability
 
 The [archive check](../scripts/test-archives.py) writes a ZIP file with

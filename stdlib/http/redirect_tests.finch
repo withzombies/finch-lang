@@ -1,0 +1,159 @@
+// Check the whole redirect policy without opening a connection. The socket
+// tests in server_tests.finch exercise each transport with real requests.
+
+@Test
+func redirectStatusDeterminesTheNextMethod() {
+    let methods: [Method] = [.get, .head, .post, .put, .patch, .delete, .options]
+    // Each row gives the next method for the seven columns above.
+    let moved: [Method] = [.get, .head, .get, .put, .patch, .delete, .options]
+    let seeOther: [Method] = [.get, .head, .get, .get, .get, .get, .get]
+    let table = [(301, moved), (302, moved), (303, seeOther), (307, methods), (308, methods)]
+    let url = "https://example.test/catalog/item"
+    guard let origin = Url.parse(url).ok() else {
+        #expect(false)
+        return
+    }
+    let headers = Headers.empty().set("Location", "../status?show=1#result")
+    for (status, expected) in table {
+        for i in 0..<methods.count {
+            var request = Request.new(methods[i], url)
+                .withTimeoutMs(500)
+                .withResponseLimit(1024)
+            if methods[i] == .post || methods[i] == .put || methods[i] == .patch {
+                request = request.withText("abc").withHeader("Content-Length", "3")
+            }
+            let step = request.nextRedirect(from: origin, status: status, headers: headers, remaining: 1)
+            guard case let .ok(.some(next)) = step else {
+                #expect(false)
+                return
+            }
+            #expect(next.method == expected[i])
+            #expect(next.url == "https://example.test/status?show=1")
+            #expect(next.timeoutMs == 500 && next.maxResponseBytes == .some(1024))
+            if expected[i] == .get {
+                #expect(next.body.isEmpty && !next.headers.contains("content-length"))
+            } else {
+                #expect(next.body == request.body && next.headers == request.headers)
+            }
+        }
+    }
+}
+
+@Test
+func aLaterRedirectCannotRestoreAnEarlierBody() {
+    let start = Request.put("https://example.test/new").withText("abc")
+        .withHeader("Content-Length", "3").withHeader("Content-Encoding", "identity")
+        .withHeader("Content-Language", "en").withHeader("content-location", "/draft")
+        .withHeader("Content-Range", "bytes 0-2/3").withHeader("Last-Modified", "yesterday")
+        .withHeader("Digest", "sample").withHeader("Content-Digest", "sample")
+        .withHeader("Expect", "100-continue")
+        .withHeader("Accept", "text/plain").withHeader("X-Trace", "one")
+    guard let first = Url.parse(start.url).ok(),
+    let saved = start.redirected(from: first, status: 303, to: "/saved").ok(),
+    let second = Url.parse(saved.url).ok(),
+    let view = saved.redirected(from: second, status: 307, to: "/view").ok() else {
+        #expect(false)
+        return
+    }
+    let kept = Headers.fromPairs([("Accept", "text/plain"), ("X-Trace", "one")])
+    #expect(saved.headers == kept)
+    #expect(view.method == .get && view.headers == kept && view.body.isEmpty)
+    #expect(start.headers.contentLength() == .some(3) && start.body.count == 3)
+}
+
+@Test
+func redirectLimitsApplyBeforeRequestingAnotherTarget() {
+    let request = Request.get("https://example.test/a")
+    guard let origin = Url.parse(request.url).ok() else {
+        #expect(false)
+        return
+    }
+    let targets = Headers.empty()
+        .append("Location", "/one")
+        .append("location", "/two")
+    #expect(request.nextRedirect(from: origin, status: 302, headers: targets, remaining: 1).isErr)
+    #expect(request.nextRedirect(from: origin, status: 302, headers: targets, remaining: 0) == .ok(nil))
+    let once = request.followingRedirects(false)
+    #expect(once.nextRedirect(from: origin, status: 302, headers: targets, remaining: 5) == .ok(nil))
+}
+
+@Test
+func redirectsRetainCredentialsOnlyForTheSameOrigin() {
+    let request = Request.post("https://example.test/old")
+        .withText("abc")
+        .withHeader("Host", "example.test")
+        .withHeader("Authorization", "Bearer sample")
+        .withHeader("COOKIE", "theme=blue")
+        .withHeader("X-Trace", "one")
+        .withHeader("Content-Length", "3")
+    guard let source = Url.parse(request.url).ok() else {
+        #expect(false)
+        return
+    }
+    for location in ["/new", "https://example.test:443/new"] {
+        guard let next = request.redirected(from: source, status: 307, to: location).ok() else {
+            #expect(false)
+            return
+        }
+        #expect(next.method == .post && next.body == request.body)
+        #expect(!next.headers.contains("host"))
+        #expect(next.headers.get("authorization") == .some("Bearer sample"))
+        #expect(next.headers.get("cookie") == .some("theme=blue"))
+        #expect(next.headers.contentLength() == .some(3))
+    }
+    for location in ["http://example.test/new", "https://example.test:8443/new", "https://other.test/new"] {
+        guard let next = request.redirected(from: source, status: 308, to: location).ok() else {
+            #expect(false)
+            return
+        }
+        #expect(next.method == .post && next.body == request.body)
+        #expect(!next.headers.contains("host") && !next.headers.contains("cookie"))
+        #expect(!next.headers.contains("authorization"))
+        #expect(next.headers.get("X-Trace") == .some("one"))
+    }
+    #expect(request.headers.contains("host") && request.headers.contains("cookie"))
+}
+
+@Test
+func seeOtherClearsTheBodyAndItsFraming() {
+    let original = Request.post("https://example.test/start").withText("abc")
+    guard let source = Url.parse(original.url).ok() else {
+        #expect(false)
+        return
+    }
+    for request in [original.withHeader("Content-Length", "3"), original.withHeader("Transfer-Encoding", "chunked")] {
+        guard let next = request.redirected(from: source, status: 303, to: "/end").ok() else {
+            #expect(false)
+            return
+        }
+        #expect(next.method == .get && next.url == "https://example.test/end" && next.body.isEmpty)
+        #expect(!next.headers.contains("content-length") && !next.headers.contains("transfer-encoding"))
+    }
+    let headers = Headers.empty().set("Location", "/next")
+    for status in [301, 302, 303, 307, 308] {
+        #expect(httpRedirectLocation(status, headers) == .some("/next"))
+    }
+    #expect(httpRedirectLocation(304, headers) == nil)
+    #expect(httpRedirectLocation(301, Headers.empty()) == nil)
+}
+
+@Test
+func redirectsKeepRelativePathsAndDeclineUnsafeReplays() {
+    let start = Request.post("https://example.test/a/b/c?x=1").withText("payload")
+    guard let origin = Url.parse(start.url).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(httpResolveRedirect(origin, "../image") == "https://example.test/a/image")
+    #expect(httpResolveRedirect(origin, "?page=2") == "https://example.test/a/b/c?page=2")
+    #expect(httpResolveRedirect(origin, "//other.test/item") == "https://other.test/item")
+    let headers = Headers.empty().set("Location", "https://other.test/destination")
+    #expect(start.nextRedirect(from: origin, status: 307, headers: headers, remaining: 1) == .ok(nil))
+    let insecure = headers.set("Location", "http://example.test/destination")
+    #expect(start.nextRedirect(from: origin, status: 303, headers: insecure, remaining: 1) == .ok(nil))
+    let next = start.redirected(from: origin, status: 302, to: "/target")
+    #expect(next.ok()?.method == .some(.get))
+    #expect(next.map { request in request.headers.contains("content-type") } == .ok(false))
+    let head = Request.head(start.url).redirected(from: origin, status: 303, to: "/target")
+    #expect(head.ok()?.method == .some(.head))
+}

@@ -140,27 +140,6 @@ func refuseInvalidBufferedHeadersBeforeWriting() {
     #expect(mock.requestCount() == 1)
 }
 
-@Test
-func redirectsKeepRelativePathsAndDeclineUnsafeReplays() {
-    let start = Request.post("https://example.test/a/b/c?x=1").withText("payload")
-    guard let origin = Url.parse(start.url).ok() else {
-        #expect(false)
-        return
-    }
-    #expect(httpResolveRedirect(origin, "../image") == "https://example.test/a/image")
-    #expect(httpResolveRedirect(origin, "?page=2") == "https://example.test/a/b/c?page=2")
-    #expect(httpResolveRedirect(origin, "//other.test/item") == "https://other.test/item")
-    let headers = Headers.empty().set("Location", "https://other.test/destination")
-    #expect(start.nextRedirect(from: origin, status: 307, headers: headers, remaining: 1) == .ok(nil))
-    let insecure = headers.set("Location", "http://example.test/destination")
-    #expect(start.nextRedirect(from: origin, status: 303, headers: insecure, remaining: 1) == .ok(nil))
-    let next = start.redirected(from: origin, status: 302, to: "/target")
-    #expect(next.ok()?.method == .some(.get))
-    #expect(next.map { request in request.headers.contains("content-type") } == .ok(false))
-    let head = Request.head(start.url).redirected(from: origin, status: 303, to: "/target")
-    #expect(head.ok()?.method == .some(.head))
-}
-
 func checkRefusedBeforeSend(_ client: MockClient, _ bad: Request) {
     precondition(client.send(bad).isErr)
     let value: Result<Int, BodyError<IOError>> = client.withResponseBody(bad) { head, _ in .ok(head.status) }
@@ -212,8 +191,11 @@ func upgradeRequiresBothSidesToRequestAnUnframedSwitch() {
     unused.close()
     peer.close()
     let both = "Connection: Upgrade\r\nUpgrade: chat\r\n"
-    for fields in ["Upgrade: chat\r\n", "Connection: Upgrade\r\n",
-        both + "Content-Length: 0\r\n", both + "Transfer-Encoding: chunked\r\n"] {
+    let incomplete = [
+        "Upgrade: chat\r\n", "Connection: Upgrade\r\n",
+        both + "Content-Length: 0\r\n", both + "Transfer-Encoding: chunked\r\n"
+    ]
+    for fields in incomplete {
         let (client, server) = io.MemoryDuplexTransport.pair()
         let head = "HTTP/1.1 101 Switching Protocols\r\n" + fields + "\r\n"
         let sent = server.writeAll(head.utf8.toArray())

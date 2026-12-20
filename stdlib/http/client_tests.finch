@@ -146,66 +146,6 @@ func requestBuildersKeepTheOriginalAndRespectExistingHeaders() {
 }
 
 @Test
-func redirectsRetainCredentialsOnlyForTheSameOrigin() {
-    let request = Request.post("https://example.test/old")
-        .withText("abc")
-        .withHeader("Host", "example.test")
-        .withHeader("Authorization", "Bearer sample")
-        .withHeader("COOKIE", "theme=blue")
-        .withHeader("X-Trace", "one")
-        .withHeader("Content-Length", "3")
-    guard let source = Url.parse(request.url).ok() else {
-        #expect(false)
-        return
-    }
-    for location in ["/new", "https://example.test:443/new"] {
-        guard let next = request.redirected(from: source, status: 307, to: location).ok() else {
-            #expect(false)
-            return
-        }
-        #expect(next.method == .post && next.body == request.body)
-        #expect(!next.headers.contains("host"))
-        #expect(next.headers.get("authorization") == .some("Bearer sample"))
-        #expect(next.headers.get("cookie") == .some("theme=blue"))
-        #expect(next.headers.contentLength() == .some(3))
-    }
-    for location in ["http://example.test/new", "https://example.test:8443/new", "https://other.test/new"] {
-        guard let next = request.redirected(from: source, status: 308, to: location).ok() else {
-            #expect(false)
-            return
-        }
-        #expect(next.method == .post && next.body == request.body)
-        #expect(!next.headers.contains("host") && !next.headers.contains("cookie"))
-        #expect(!next.headers.contains("authorization"))
-        #expect(next.headers.get("X-Trace") == .some("one"))
-    }
-    #expect(request.headers.contains("host") && request.headers.contains("cookie"))
-}
-
-@Test
-func seeOtherClearsTheBodyAndItsFraming() {
-    let original = Request.post("https://example.test/start").withText("abc")
-    guard let source = Url.parse(original.url).ok() else {
-        #expect(false)
-        return
-    }
-    for request in [original.withHeader("Content-Length", "3"), original.withHeader("Transfer-Encoding", "chunked")] {
-        guard let next = request.redirected(from: source, status: 303, to: "/end").ok() else {
-            #expect(false)
-            return
-        }
-        #expect(next.method == .get && next.url == "https://example.test/end" && next.body.isEmpty)
-        #expect(!next.headers.contains("content-length") && !next.headers.contains("transfer-encoding"))
-    }
-    let headers = Headers.empty().set("Location", "/next")
-    for status in [301, 302, 303, 307, 308] {
-        #expect(httpRedirectLocation(status, headers) == .some("/next"))
-    }
-    #expect(httpRedirectLocation(304, headers) == nil)
-    #expect(httpRedirectLocation(301, Headers.empty()) == nil)
-}
-
-@Test
 func httpResponsePredicatesStatusAndJsonDecode() {
     let ok = Response.ok("hello")
     #expect(ok.isSuccess() && !ok.isRedirect() && !ok.isClientError() && !ok.isServerError())
