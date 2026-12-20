@@ -81,7 +81,7 @@ func toolReplyKeepsTheCallIdAndCredentialsStayInTheHeader() {
     #expect(!request.bodyText().unwrapOr("").contains("only-a-fixture"))
     guard let body = sentBody(request) else { precondition(false); return }
     #expect(body.model == "test-model")
-    #expect(body.tools.count == 4)
+    #expect(body.tools.count == 8)
     let edit = body.tools[2]
     #expect(edit.type == "function")
     #expect(edit.function.name == "edit_file")
@@ -198,4 +198,27 @@ func writesAreShownAndResultsKeepTheirOriginalToolIds() {
     #expect(chat.messages.isEmpty)
     #expect(chat.project.snapshots.isEmpty)
     #expect(root.readString("two.md").ok() == .some("B"))
+}
+// Replace the real keyboard wake-up with a bounded test driver. The same
+// workers, inbox, tool dispatch and message history run in production.
+impl Conversation {
+    func answer<T: HttpTransport, V: console.Console>(
+        _ question: String, using client: OpenRouter<T>, on view: V
+    ) -> Result<Void, String> {
+        let session = Session(
+            client: client, view: view, directory: ".", main: self, inbox: Inbox(notifier: nil)
+        )
+        return withScope { scope in
+            session.ask(question, in: scope)
+            for _ in 0..<3000 {
+                session.drain(in: scope)
+                if let result = session.lastReply {
+                    return result.map { _ in () }
+                }
+                tasks.sleep(milliseconds: 1)
+            }
+            session.clear()
+            return .err("Timed out waiting for a test reply.")
+        }
+    }
 }

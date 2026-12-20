@@ -1,0 +1,115 @@
+// Drive the same session as the terminal with an in-memory project,
+// a recording console and scripted responses. No provider or shell is used.
+
+func reviewSession() -> Session<MockHttpTransport, TestView>? {
+    guard let root = fixtureRoot() else { return nil }
+    let mock = MockHttpTransport.create()
+    let client = OpenRouter(transport: mock, model: "probe", key: "fixture")
+    return .some(Session(
+        client: client, view: TestView(approved: false), directory: ".",
+        main: Conversation(project: Project(root: root)), inbox: Inbox(notifier: nil)
+    ))
+}
+
+@Test
+func cancellingAConversationStopsOnlyItsOwnForegroundCommand() {
+    guard let session = reviewSession() else { precondition(false); return }
+    let main = session.register(0, title: "Finch", chat: .some(session.main))
+    let foreground = session.register(1, title: "one", chat: nil, owner: .some(0), foreground: true)
+    let background = session.register(2, title: "two", chat: nil, owner: .some(0))
+    let local = session.register(3, title: "three", chat: nil)
+    let other = session.register(4, title: "four", chat: nil, owner: .some(3))
+    main.waiting = .some(1)
+    session.queued = .some("pending")
+    #expect(session.backgroundJob(1).isErr)
+    #expect(session.backgroundJob(2).isOk)
+    #expect(session.backgroundJob(3).isErr)
+    #expect(session.backgroundJob(4).isErr)
+    #expect(session.cancel(0).isOk)
+    #expect(session.queued.isNone)
+    #expect(foreground.ticket.stop.isCancelled())
+    #expect(!background.ticket.stop.isCancelled())
+    #expect(!local.ticket.stop.isCancelled())
+    #expect(!other.ticket.stop.isCancelled())
+    let next = session.register(0, title: "Finch", chat: .some(session.main))
+    next.waiting = .some(2)
+    #expect(session.cancel(0).isOk)
+    #expect(!background.ticket.stop.isCancelled())
+    session.queued = .some("clear me")
+    session.clear()
+    #expect(session.queued.isNone)
+}
+
+@Test
+func queueSendsOnlyTheLastPendingPrompt() {
+    guard let session = reviewSession() else { precondition(false); return }
+    let mock = session.client.transport
+    mock.enqueue(.post, endpoint, outcome: .respond(Response.ok(textReply)))
+    mock.enqueue(.post, endpoint, outcome: .respond(Response.ok(textReply)))
+    withScope { scope in
+        session.input("first", in: scope)
+        session.input("drop", in: scope)
+        session.input("/unqueue", in: scope)
+        #expect(session.queued.isNone)
+        session.input("second", in: scope)
+        session.input("replacement", in: scope)
+        #expect(session.queued == .some("replacement"))
+        for _ in 0..<2000 {
+            session.drain(in: scope)
+            if !session.jobs.containsKey(0) { break }
+            tasks.sleep(milliseconds: 1)
+        }
+        #expect(session.queued.isNone && !session.jobs.containsKey(0))
+        let sent = mock.recordedRequests()
+        precondition(sent.count == 2)
+        if let body = sentBody(sent[1]) {
+            precondition(body.messages.count == 4)
+            #expect(body.messages[3].content == .some("replacement"))
+        } else { precondition(false) }
+    }
+}
+
+@Test
+func decliningAJobPreservesHistoryAndReviewsNameTheRequester() {
+    guard let session = reviewSession() else { precondition(false); return }
+    withScope { scope in
+        for _ in 0..<16 {
+            let id = session.reserveId().unwrapOr(-1)
+            let job = session.register(id, title: "retained", chat: nil)
+            session.finish(job, .ok("output"))
+        }
+        #expect(session.delegate("unused", review: true, in: scope).isErr)
+        #expect(session.jobs.containsKey(1))
+        let id = session.reserveId().unwrapOr(-1)
+        let title = "Agent #\(id)"
+        let agent = session.register(id, title: title, chat: .some(session.main))
+        #expect(!session.jobs.containsKey(1))
+        let req = Invocation(name: "read_file", arguments: #"{"path":"hello.finch"}"#)
+        #expect(session.dispatch(req, for: agent, in: scope).isErr)
+        precondition(session.view.prompts.count == 2)
+        #expect(session.view.prompts[1].contains(title))
+        session.clear()
+    }
+}
+
+@Test
+func nestedWaitersAtTheRequestLimitResumeWithoutAnotherWakeup() {
+    guard let session = reviewSession() else { precondition(false); return }
+    let main = session.register(0, title: "Finch", chat: .some(session.main))
+    let childChat = Conversation(project: session.main.project)
+    let child = session.register(1, title: "Agent #1", chat: .some(childChat), owner: .some(0))
+    let shell = session.register(2, title: "Command #2", chat: nil, owner: .some(1), foreground: true)
+    main.waiting = .some(1)
+    child.waiting = .some(2)
+    // Neither conversation can issue another HTTP call. Completing the
+    // command is the only remaining event that can wake the input task.
+    session.main.requests = 6
+    childChat.requests = 6
+    session.main.calls = [ToolCall(id: "j", type: "function", function: Invocation(name: "job_result", arguments: "{}"))]
+    childChat.calls = [ToolCall(id: "s", type: "function", function: Invocation(name: "shell", arguments: "{}"))]
+    session.finish(shell, .ok("hello"))
+    withScope { scope in session.resumeWaiters(in: scope) }
+    #expect(child.result.isSome)
+    #expect(!session.jobs.containsKey(0))
+    #expect(session.lastReply.isSome)
+}
