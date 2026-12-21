@@ -98,6 +98,31 @@
     "dictionary-require-two-cycles",
     "dictionary-share-private"
   ],
+  "kani_proofs::cycles::proof_cycle_dispatch": [
+    "cycle-drop-actor-total"
+  ],
+  "kani_proofs::cycles::proof_cycle_flush_survivor": [
+    "cycle-stale-root-index"
+  ],
+  "kani_proofs::cycles::proof_cycle_reachable_child": [
+    "cycle-skip-live-child"
+  ],
+  "kani_proofs::cycles::proof_cycle_root_survives": [
+    "cycle-drop-residual-owner"
+  ],
+  "kani_proofs::cycles::proof_cycle_suspect_swap": [
+    "cycle-lose-swapped-root"
+  ],
+  "kani_proofs::cycles::proof_cycle_task_barriers": [
+    "cycle-drop-join-flush",
+    "cycle-ignore-destructor"
+  ],
+  "kani_proofs::cycles::proof_cycle_trace": [
+    "cycle-skip-trial-decrement"
+  ],
+  "kani_proofs::cycles::proof_cycle_trace_root": [
+    "cycle-skip-gray-root"
+  ],
   "kani_proofs::dictionary::proof_dict_allocation_wrappers": [
     "dict-round-up-at-threshold"
   ],
@@ -347,6 +372,12 @@
     "abi-witness-narrow-id",
     "abi-witness-null-as-method",
     "abi-witness-wrong-count"
+  ],
+  "kani_proofs::retire::proof_retire_group_fields": [
+    "cycle-skip-invalidation"
+  ],
+  "kani_proofs::retire::proof_retire_variable_fields": [
+    "cycle-use-variable-destructor"
   ],
   "kani_proofs::sched::proof_guarded_segment_handoff": [
     "segment-expose-reserve",

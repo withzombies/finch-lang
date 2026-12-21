@@ -477,7 +477,10 @@ pub(crate) enum RcDecStep {
 /// If `obj` is non-null, the caller transfers one owned strong claim on `obj`.
 // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
 #[inline]
-#[cfg_attr(kani, kani::requires(crate::kani_proofs::arc::live_or_empty(obj)))]
+#[cfg_attr(
+    kani,
+    kani::requires(crate::kani_proofs::arc::releasable_or_empty(obj))
+)]
 pub(crate) unsafe fn rc_dec_step_kernel(obj: *mut ObjHeader, check_cyclic: bool) -> RcDecStep {
     if obj.is_null() {
         return RcDecStep::KeepAlive;

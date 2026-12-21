@@ -712,6 +712,23 @@ pub(crate) fn live_or_empty(obj: *const finch_abi::ObjHeader) -> bool {
     let count = unsafe { (*obj).strong_count(Ordering::Relaxed) };
     count != 0 && count <= MAX_STRONG_COUNT
 }
+
+/// During group teardown the collector reserves one extra pin even when
+/// every ordinary claim is in use. Only a release may see this sentinel.
+/// A positive count this large is never valid, even during teardown.
+#[cfg(kani)]
+pub(crate) fn releasable_or_empty(obj: *const ObjHeader) -> bool {
+    if live_or_empty(obj) {
+        return true;
+    }
+    if !kani::mem::can_dereference(obj) {
+        return false;
+    }
+    // SAFETY: the full header passed Kani's readability check above.
+    let word = unsafe { (*obj).count.load(Ordering::Relaxed) };
+    word == -((MAX_STRONG_COUNT + 1) as isize)
+}
+
 /// A positive local count cannot protect a claim sent to another worker.
 #[cfg(kani)]
 pub(crate) fn shared_or_empty(obj: *const finch_abi::ObjHeader) -> bool {

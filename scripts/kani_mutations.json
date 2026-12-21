@@ -368,7 +368,7 @@
     "before": "-((incoming + 1) as isize)",
     "after": "-(incoming as isize)",
     "harness": "kani_proofs::arc::proof_arc_cycle_collector_transitions_and_traversability",
-    "expect": "teardown must keep a pin beyond every internal edge"
+    "expect": "|_| crate::kani_proofs::retire::pinned(obj, incoming)"
   },
   {
     "id": "cycle-retire-live",
@@ -2404,5 +2404,93 @@
     "after": "let _ = obj;",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_pin_return",
     "expect": "return exactly one temporary pin"
+  },
+  {
+    "id": "cycle-lose-swapped-root",
+    "path": "crates/finch-rt/src/arc/cycles.rs",
+    "before": "index.insert(moved.addr(), pos);",
+    "after": "index.remove(&moved.addr());",
+    "harness": "kani_proofs::cycles::proof_cycle_suspect_swap",
+    "expect": "keep exactly the surviving suspect"
+  },
+  {
+    "id": "cycle-drop-actor-total",
+    "path": "crates/finch-rt/src/arc/cycles.rs",
+    "before": "(unsafe { flush_suspects_current() }) + super::actors::collect()",
+    "after": "unsafe { flush_suspects_current() }",
+    "harness": "kani_proofs::cycles::proof_cycle_dispatch",
+    "expect": "include the actor pass and the requested task operation"
+  },
+  {
+    "id": "cycle-stale-root-index",
+    "path": "crates/finch-rt/src/arc/cycles.rs",
+    "before": "self.index.clear();",
+    "after": "// Leave the prior index in place.",
+    "harness": "kani_proofs::cycles::proof_cycle_flush_survivor",
+    "expect": "forget the surviving root index and flag"
+  },
+  {
+    "id": "cycle-skip-trial-decrement",
+    "path": "crates/finch-rt/src/arc/cycles/trial.rs",
+    "before": "*rem = rem.saturating_sub(1);",
+    "after": "*rem = rem.saturating_sub(0);",
+    "harness": "kani_proofs::cycles::proof_cycle_trace",
+    "expect": "each physical self edge cancels a claim"
+  },
+  {
+    "id": "cycle-skip-invalidation",
+    "path": "crates/finch-rt/src/arc/retire.rs",
+    "before": "        invalidate_weak_for(obj);",
+    "after": "        // No weak invalidation.",
+    "harness": "kani_proofs::retire::proof_retire_group_fields",
+    "expect": "invalidate the entire group before releasing a field"
+  },
+  {
+    "id": "cycle-use-variable-destructor",
+    "path": "crates/finch-rt/src/arc/retire.rs",
+    "before": "if !desc.flags.is_variable_size()\n        && let Some(destroy) = desc.destroy_fields",
+    "after": "if let Some(destroy) = desc.destroy_fields",
+    "harness": "kani_proofs::retire::proof_retire_variable_fields",
+    "expect": "the variable-size path consumes captured edges only"
+  },
+  {
+    "id": "cycle-drop-join-flush",
+    "path": "crates/finch-rt/src/arc/cycles/current.rs",
+    "before": "    before_join();",
+    "after": "    // Discard without a final drain.",
+    "harness": "kani_proofs::cycles::proof_cycle_task_barriers",
+    "expect": "drain before discarding the task's list"
+  },
+  {
+    "id": "cycle-ignore-destructor",
+    "path": "crates/finch-rt/src/arc/cycles/current.rs",
+    "before": "    }) && !crate::arc::worklist::is_destroying()",
+    "after": "    })",
+    "harness": "kani_proofs::cycles::proof_cycle_task_barriers",
+    "expect": "only a due poll outside destruction may collect"
+  },
+  {
+    "id": "cycle-skip-live-child",
+    "path": "crates/finch-rt/src/arc/cycles/trial.rs",
+    "before": "if hdr.cycle_color() != CycleColor::Black {",
+    "after": "if hdr.cycle_color() == CycleColor::White {",
+    "harness": "kani_proofs::cycles::proof_cycle_reachable_child",
+    "expect": "propagate reachability from the residual owner"
+  },
+  {
+    "id": "cycle-drop-residual-owner",
+    "path": "crates/finch-rt/src/arc/cycles/trial.rs",
+    "before": "if self.counts.get(&obj.addr()).copied().unwrap_or(0) > 0 {",
+    "after": "if self.counts.get(&obj.addr()).copied().unwrap_or(0) > 1 {",
+    "harness": "kani_proofs::cycles::proof_cycle_root_survives",
+    "expect": "protect only roots with outside claims"
+  },
+  {
+    "id": "cycle-skip-gray-root",
+    "path": "crates/finch-rt/src/arc/cycles/trial.rs",
+    "before": "header.set_cycle_color(CycleColor::Gray);",
+    "after": "header.set_cycle_color(CycleColor::Black);",
+    "harness": "kani_proofs::cycles::proof_cycle_trace_root",
+    "expect": "queue one local root and mark it gray"
   }
 ]
