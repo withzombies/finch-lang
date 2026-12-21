@@ -97,6 +97,33 @@ traversal and may have stopped by the time the caller reads it. Returning
 an independent item is fine. **Reject** `stream.iter()` for the same
 reason. Use `for` or `withCursor` to bound the traversal.
 
+The same rule applies inside a generic type. You can keep a value that
+you read, even when you wrap it several times. Here the boxes hold
+an optional integer, so the caller can open them after the traversal.
+
+```finch
+struct Box<T> { let value: T }
+
+func main() {
+    let saved = [7].withCursor { it in Box(value: Box(value: it.next())) }
+    precondition(saved.value.value == .some(7))
+}
+```
+
+```finch,compile_fail
+struct Box<T> { let value: T }
+
+func main() {
+    let saved = [7].withCursor { it in Box(value: Box(value: it)) }
+    print(saved.value.value.next().unwrapOr(0))
+}
+```
+
+**Reject** the outer `Box(...)` expression with `E0444`. Its inner box
+would carry `it` past the end of `withCursor`. An error enum containing
+only text is safe to keep, even if a helper read from the cursor to
+produce that error.
+
 ### Closure-backed cursors
 
 `iter.pullFromArray` opens a `PullSource<T>` that implements `Cursor`.

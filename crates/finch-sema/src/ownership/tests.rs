@@ -5,6 +5,7 @@ use super::*;
 use crate::{PackageInput, SemaConfig, analyze_loaded_package, module_loader, target_env_for};
 
 fn full_sweeps(ctx: &SemaContext, bodies: &[(&HirFunction, WhereEnv)]) -> Summaries {
+    let references = References::new(ctx);
     let mut summaries: Summaries = bodies
         .iter()
         .map(|(f, _)| (f.def_id, OwnershipSummary::empty(f.params.len())))
@@ -15,7 +16,7 @@ fn full_sweeps(ctx: &SemaContext, bodies: &[(&HirFunction, WhereEnv)]) -> Summar
         for (func, env) in bodies {
             let mut discarded = DiagnosticBag::new();
             let pass = Pass::Diagnose(&mut discarded);
-            let effects = analyze(ctx, func, env, &summaries, pass);
+            let effects = analyze(ctx, &references, func, env, &summaries, pass);
             if let Some(old) = summaries.get_mut(&func.def_id) {
                 changed |= old.merge(&effects);
             }
@@ -60,7 +61,7 @@ fn compare(source: &str, expected_errors: &[&str]) {
     for _ in 0..bodies.len() {
         let expected = full_sweeps(ctx, &bodies);
         let mut actual = Summaries::new();
-        infer_summaries(ctx, &bodies, &mut actual);
+        infer_summaries(ctx, &References::new(ctx), &bodies, &mut actual);
         assert_eq!(actual, expected);
         bodies.rotate_left(1);
     }

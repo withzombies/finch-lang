@@ -266,6 +266,63 @@ func run() {
 }
 
 #[test]
+fn mapped_errors_keep_only_the_loans_their_payload_can_hold() {
+    // The same helper can store a diagnostic about a traversal. Storing
+    // the cursor in that diagnostic must still reject the caller.
+    let source = format!(
+        "{COUNTDOWN}{}",
+        r#"
+struct Detail { let value: String }
+enum Problem { case message(Detail) }
+class Log { var issue: Problem? = nil }
+func record(_ input: Countdown, _ log: Log) {
+    let value: Result<Int, Countdown> = .err(input)
+    let mapped = value.mapError { c in Problem.message(Detail(value: "failed")) }
+    if case let .err(problem) = mapped { log.issue = .some(problem) }
+}
+func run() {
+    let log = Log()
+    Numbers(start: 1).withCursor { cursor in record(cursor, log) }
+}
+"#
+    );
+    check(&source, None);
+    let storing = source
+        .replace("value: String", "value: Countdown")
+        .replace("\"failed\"", "c");
+    reject_cursor_at(&storing, "cursor");
+}
+
+#[test]
+fn repeated_wrappers_preserve_the_cursor_loan_but_can_return_items() {
+    let source = r#"
+struct Box<T> { let value: T }
+func run() {
+    let kept = [1].withCursor { it in Box(value: Box(value: it.next())) }
+    print(kept.value.value.unwrapOr(-1))
+}
+"#;
+    check(source, None);
+    let storing = source
+        .replace("it.next()", "it")
+        .replace("value.unwrapOr", "value.next().unwrapOr");
+    reject_cursor_at(&storing, "Box(value: Box(value: it))");
+}
+
+fn reject_cursor_at(source: &str, expression: &str) {
+    let out = check(source, Some("borrowed cursor"));
+    let diagnostics = out.diagnostics.diagnostics();
+    assert_eq!(out.diagnostics.error_count(), 1, "{diagnostics:?}");
+    assert!(
+        diagnostics.iter().any(|d| {
+            d.code.is_some_and(|code| code.as_str() == "E0444")
+                && d.primary_span().and_then(|s| source.get(s.range())) == Some(expression)
+        }),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
 fn iterable_factory_cannot_keep_the_cursor_it_hands_out() {
     check(
         &format!(

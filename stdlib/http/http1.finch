@@ -57,10 +57,7 @@ impl HttpBufReader {
     func fillMore(maxBytes: Int) -> Result<Bool, HttpError> {
         if self.eof { return .ok(false) }
         let rf = self.readFn
-        let chunk = match rf(maxBytes) {
-            case let .ok(data) => data
-            case let .err(e) => { return .err(.transport(io.errorMessage(e))) }
-        }
+        let chunk = rf(maxBytes).mapError { e in HttpError.transport(io.errorMessage(e)) }?
         if chunk.isEmpty {
             self.eof = true
             return .ok(false)

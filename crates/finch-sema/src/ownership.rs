@@ -7,12 +7,14 @@
 //! an old name usable again. Sites and parameter indices form a finite domain
 //! for loops, recursion and conditional aliases.
 
+mod references;
 mod rust_calls;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use finch_syntax::ast::{AssignOp, BinaryOp};
+use references::References;
 use serde::{Deserialize, Serialize};
 
 use crate::assoc::WhereEnv;
@@ -302,6 +304,7 @@ enum Pass<'a> {
 /// Keeping old edges is conservative when a later pass takes a different path.
 fn infer_summaries(
     ctx: &SemaContext,
+    references: &References,
     bodies: &[(&HirFunction, WhereEnv)],
     summaries: &mut Summaries,
 ) {
@@ -322,7 +325,7 @@ fn infer_summaries(
                 caller,
                 readers: &mut readers,
             };
-            let effects = analyze(ctx, func, env, summaries, pass);
+            let effects = analyze(ctx, references, func, env, summaries, pass);
             if let Some(old) = summaries.get_mut(&func.def_id)
                 && old.merge(&effects)
             {
@@ -393,10 +396,11 @@ pub fn check_region_isolation(
         .map(|f| (f, WhereEnv::for_function(ctx, f)))
         .collect();
     let mut summaries = std::mem::take(&mut ctx.ownership_summaries);
-    infer_summaries(ctx, &bodies, &mut summaries);
+    let references = References::new(ctx);
+    infer_summaries(ctx, &references, &bodies, &mut summaries);
     // Diagnose all bodies exactly once, in declaration order, after convergence.
     for (func, env) in &bodies {
-        analyze(ctx, func, env, &summaries, Pass::Diagnose(bag));
+        analyze(ctx, &references, func, env, &summaries, Pass::Diagnose(bag));
     }
     for module in modules.values_mut() {
         for f in module.callables_mut() {
@@ -478,6 +482,7 @@ enum CallbackUse {
 
 struct Checker<'a> {
     ctx: &'a SemaContext,
+    references: &'a References,
     func: &'a HirFunction,
     env: &'a WhereEnv,
     summaries: &'a Summaries,
@@ -508,6 +513,7 @@ struct Checker<'a> {
 
 fn analyze(
     ctx: &SemaContext,
+    references: &References,
     func: &HirFunction,
     env: &WhereEnv,
     summaries: &Summaries,
@@ -516,6 +522,7 @@ fn analyze(
     let mut state = State::default();
     let mut checker = Checker {
         ctx,
+        references,
         func,
         env,
         summaries,
@@ -538,7 +545,7 @@ fn analyze(
         if local.is_param || local.is_self {
             state.bind(
                 local.id,
-                roots_for(&local.ty, Origin::parameter(local.id, &local.ty)),
+                references.roots(&local.ty, Origin::parameter(local.id, &local.ty)),
             );
             if local.is_self && checker.turn {
                 state.turn_names.insert(local.id);
@@ -555,28 +562,6 @@ fn analyze(
         }
     }
     checker.effects
-}
-
-/// Scalars and strings have no independently mutable identity to invalidate.
-fn carries_reference(ty: &Ty) -> bool {
-    match ty {
-        Ty::Error | Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => {
-            false
-        }
-        Ty::Array(inner) | Ty::Set(inner) | Ty::Optional(inner) => carries_reference(inner),
-        Ty::Dict(k, v) => carries_reference(k) || carries_reference(v),
-        Ty::Result { ok, err } => carries_reference(ok) || carries_reference(err),
-        Ty::Tuple(fields) => fields.iter().any(|f| carries_reference(&f.ty)),
-        _ => true,
-    }
-}
-
-fn roots_for(ty: &Ty, root: Origin) -> Roots {
-    if carries_reference(ty) {
-        Roots::from([root])
-    } else {
-        Roots::new()
-    }
 }
 
 fn bound_locals(pat: &HirPattern, out: &mut Vec<LocalId>) {
@@ -1011,7 +996,10 @@ impl<'a> Checker<'a> {
         let mut bound = Vec::new();
         bound_locals(pattern, &mut bound);
         for id in bound {
-            let value = if self.local(id).is_some_and(|l| carries_reference(&l.ty)) {
+            let value = if self
+                .local(id)
+                .is_some_and(|l| self.references.carries(&l.ty))
+            {
                 roots.clone()
             } else {
                 Roots::new()
@@ -1318,7 +1306,7 @@ impl<'a> Checker<'a> {
                 }
                 roots
             }
-            HirExprKind::ModuleLet(_) => roots_for(&expr.ty, Origin::Global),
+            HirExprKind::ModuleLet(_) => self.references.roots(&expr.ty, Origin::Global),
             HirExprKind::FuncRef {
                 def_id, receiver, ..
             } => {
@@ -1420,7 +1408,8 @@ impl<'a> Checker<'a> {
                             cap.span.end.raw(),
                         ));
                     }
-                    if cap.mode == CaptureMode::SharedMutableBox && carries_reference(&cap.ty) {
+                    if cap.mode == CaptureMode::SharedMutableBox && self.references.carries(&cap.ty)
+                    {
                         roots.insert(Origin::MutableCell(cap.local));
                     }
                     roots.extend(captured);
@@ -1477,8 +1466,8 @@ impl<'a> Checker<'a> {
                     } else {
                         Origin::parameter(param.local_id, &param.ty)
                     };
-                    let mut supplied = roots_for(&param.ty, root);
-                    if carries_reference(&param.ty) {
+                    let mut supplied = self.references.roots(&param.ty, root);
+                    if !supplied.is_empty() {
                         supplied.extend(&element_inputs);
                     }
                     inner.bind(param.local_id, supplied);
@@ -1558,7 +1547,7 @@ impl<'a> Checker<'a> {
                 let mut roots = self.expr(receiver, state);
                 self.check_actor_field(receiver, expr.span);
                 if self.ctx.is_actor(&receiver.ty) {
-                    roots = roots_for(&expr.ty, Origin::ActorState);
+                    roots = self.references.roots(&expr.ty, Origin::ActorState);
                 }
                 roots
             }
@@ -1566,7 +1555,7 @@ impl<'a> Checker<'a> {
                 receiver, prop_def, ..
             } => {
                 let rec = self.expr(receiver, state);
-                let mut result = roots_for(&expr.ty, fresh(expr.span));
+                let mut result = self.references.roots(&expr.ty, fresh(expr.span));
                 let summary = self.summary(*prop_def);
                 if summary.is_some_and(|s| s.retains_receiver) {
                     self.retain(&rec, expr.span, state);
@@ -1583,7 +1572,7 @@ impl<'a> Checker<'a> {
                 let roots = self.expr(inner, state);
                 self.record_closure_exit(state);
                 if let Ty::Result { err, .. } = &inner.ty
-                    && carries_reference(err)
+                    && self.references.carries(err)
                 {
                     self.returned(&roots, state, expr.span);
                 }
@@ -1691,14 +1680,19 @@ impl<'a> Checker<'a> {
         }
         // A projection or generic helper can return unrelated data from an
         // aggregate carrying a loan. Keep only loans its result can still hold.
-        if !carries_reference(&expr.ty) {
+        if !self.references.carries(&expr.ty) {
             return Roots::new();
         }
         if roots.iter().any(|r| matches!(r, Origin::Borrow(..))) {
             roots.retain(|r| match r {
-                Origin::Borrow(kind, _) => {
-                    may_hold_borrow(self.ctx, self.env, *kind, &expr.ty, &mut HashSet::new())
-                }
+                Origin::Borrow(kind, _) => may_hold_borrow(
+                    self.ctx,
+                    self.references,
+                    self.env,
+                    *kind,
+                    &expr.ty,
+                    &mut HashSet::new(),
+                ),
                 _ => true,
             });
         }
@@ -1798,7 +1792,7 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
-        let mut result = roots_for(&expr.ty, fresh(expr.span));
+        let mut result = self.references.roots(&expr.ty, fresh(expr.span));
         if let Some(c) = callee {
             self.callback = CallbackUse::Immediate;
             let captures = self.expr(c, state);
@@ -1825,7 +1819,7 @@ impl<'a> Checker<'a> {
                 CallTarget::GenericTrait { .. } | CallTarget::ExistentialWitness { .. }
             );
         if summary.is_some_and(|s| s.retains_receiver)
-            || (missing_witness && args.iter().any(|arg| carries_reference(&arg.ty)))
+            || (missing_witness && args.iter().any(|arg| self.references.carries(&arg.ty)))
         {
             self.retain(&rec, expr.span, state);
         }
@@ -1875,7 +1869,7 @@ impl<'a> Checker<'a> {
         // reference in the protected state after this call returns.
         let protected_reference = |e: &HirExpr| {
             matches!(&e.ty, Ty::Opaque { def, args }
-            if *def == WellKnown::Mutex.def_id() && args.first().is_some_and(carries_reference))
+            if *def == WellKnown::Mutex.def_id() && args.first().is_some_and(|ty| self.references.carries(ty)))
         };
         let lock_write = match wk {
             Some(WellKnown::MutexUpdateMethod | WellKnown::MutexWithLockMethod) => {
@@ -1966,7 +1960,7 @@ impl<'a> Checker<'a> {
             }
             if !supplied.is_empty()
                 && let Ty::Fn { params, .. } = &arg.ty
-                && params.iter().any(carries_reference)
+                && params.iter().any(|ty| self.references.carries(ty))
             {
                 match arg.kind {
                     HirExprKind::Closure { .. } => self.element_inputs.clone_from(&supplied),
@@ -2194,12 +2188,13 @@ fn response_body_callback(ctx: &SemaContext, def: DefId) -> Option<usize> {
 
 fn may_hold_borrow(
     ctx: &SemaContext,
+    references: &References,
     env: &WhereEnv,
     kind: BorrowKind,
     ty: &Ty,
     visiting: &mut HashSet<DefId>,
 ) -> bool {
-    if !carries_reference(ty) {
+    if !references.carries(ty) {
         return false;
     }
     if kind == BorrowKind::Supervisor && ty.is_scope() {
@@ -2211,7 +2206,8 @@ fn may_hold_borrow(
     {
         return true;
     }
-    let holds = |ty: &Ty, path: &mut HashSet<DefId>| may_hold_borrow(ctx, env, kind, ty, path);
+    let holds =
+        |ty: &Ty, path: &mut HashSet<DefId>| may_hold_borrow(ctx, references, env, kind, ty, path);
     match ty {
         Ty::Fn { .. } | Ty::Param { .. } | Ty::SelfTy | Ty::Existential { .. } => true,
         Ty::AssocProj {
@@ -2224,10 +2220,9 @@ fn may_hold_borrow(
         Ty::Tuple(fields) => fields.iter().any(|f| holds(&f.ty, visiting)),
         Ty::Class { def, args } | Ty::Struct { def, args } | Ty::Enum { def, args } => {
             if !visiting.insert(*def) {
-                // Repeated generic wrappers such as Box<Box<Scope>> have
+                // Repeated generic wrappers such as Box<Box<Cursor>> have
                 // smaller argument trees even though the declaration repeats.
-                return kind == BorrowKind::Supervisor
-                    && args.iter().any(|arg| holds(arg, visiting));
+                return args.iter().any(|arg| holds(arg, visiting));
             }
             let result = if let Some((generics, fields)) = ctx
                 .structs
