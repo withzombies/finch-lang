@@ -87,6 +87,25 @@ fn outcome(word: usize, discard: Discard) -> RawPayload {
     }
 }
 
+/// The result record and the error slot have separate owners. A child
+/// that published an error may also observe cancellation while unwinding.
+/// Its error still wins, and no ordinary return record escapes that path.
+pub(crate) fn finish_outcome(
+    status: u8,
+    word: usize,
+    discard: Discard,
+    error: Option<Payload>,
+) -> ChildOutcome {
+    let payload = outcome(word, discard);
+    if let Some(error) = error {
+        ChildOutcome::PropagatedErr(error)
+    } else if status == CallStatus::Ok.as_u8() {
+        ChildOutcome::Value(Payload::Raw(payload))
+    } else {
+        ChildOutcome::Cancelled
+    }
+}
+
 /// Owns a scheduled child until delivery or scope teardown. A failing
 /// propagating child publishes a separate error box before this entry
 /// returns, so only a successful status carries an initialized result.
@@ -127,17 +146,11 @@ pub unsafe extern "C" fn rt_par_spawn_owned(
             // output word stay live throughout the synchronous child entry.
             // KANI: proof_par_result_ownership
             let status = unsafe { entry(pack.take(), &mut raw_scope, child.child_id(), &mut word) };
-            let payload = outcome(word, discard);
-            if let Some((_, error)) = raw_scope.child_error.take()
-                && let Some(error) = error.into_inner().unwrap_or_else(|p| p.into_inner())
-            {
-                return ChildOutcome::PropagatedErr(error);
-            }
-            if status == CallStatus::Ok.as_u8() {
-                ChildOutcome::Value(Payload::Raw(payload))
-            } else {
-                ChildOutcome::Cancelled
-            }
+            let error = raw_scope.child_error.take().and_then(|(_, slot)| {
+                slot.into_inner()
+                    .unwrap_or_else(|poison| poison.into_inner())
+            });
+            finish_outcome(status, word, discard, error)
         });
     task.map_or(std::ptr::null(), |h| {
         track(scope, Pending::Child(Arc::clone(&scope.scope), h))
@@ -157,6 +170,9 @@ pub unsafe extern "C" fn rt_par_inline_owned(
     discard: Discard,
 ) -> *const RtOwnedParTask {
     let payload = outcome(word, discard);
+    // A pool may run a child on its parent's stack. Keep the result rooted
+    // while draining candidates at the same point as a scheduled child.
+    crate::arc::cycles::before_join();
     // SAFETY: The parent owns this live scope until drain completes.
     // KANI: proof_par_result_ownership
     let Some(scope) = (unsafe { scope.as_ref() }) else {

@@ -1,6 +1,7 @@
 // A private ring can outlive its last client even when the task creates
 // no more children. Check progress in the loop and exact cleanup at join.
 import process
+import tasks
 
 class Counter { let drops: Atomic<Int> = Atomic(0) }
 class Ticket { let counter: Counter }
@@ -54,6 +55,18 @@ func firstError(_ counter: Counter) -> Result<Int, Int> {
     return .ok(0)
 }
 
+func abandonPair(_ counter: Counter) -> Int {
+    abandon(counter)
+    return 1
+}
+
+func nested(_ counter: Counter) -> Int {
+    // With only one permit this child runs on the parent's stack.
+    par let inline = abandonPair(counter)
+    precondition(inline == 1)
+    return counter.drops.read()
+}
+
 func main() {
     let pairs = if process.args().contains("--heavy") { 16_384 } else { 513 }
     let counter = Counter()
@@ -65,5 +78,10 @@ func main() {
         return
     }
     precondition(counter.drops.read() == expected + 2)
-    print("ok local_cycles pairs=\(pairs) releases=\(counter.drops.read())")
+    let atJoin = tasks.withPool(limit: 1) {
+        par let tracked = nested(counter)
+        return tracked
+    }
+    precondition(atJoin == expected + 4 && counter.drops.read() == atJoin)
+    print(f"ok local_cycles pairs={pairs} releases={atJoin}")
 }

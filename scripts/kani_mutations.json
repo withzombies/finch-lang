@@ -406,5 +406,61 @@
     "after": "self.is_send || other.is_send",
     "harness": "kani_proofs::collections::proof_collection_ownership_descriptors",
     "expect": "assertion failed: desc.flags.is_shareable() == send"
+  },
+  {
+    "id": "pack-release-after-entry",
+    "path": "crates/finch-rt/src/scope/owned_par.rs",
+    "before": "self.abandon = None;",
+    "after": "",
+    "harness": "kani_proofs::scope_and_sync::proof_par_result_ownership",
+    "expect": "only an unstarted child abandons its pack"
+  },
+  {
+    "id": "pack-miss-abandon",
+    "path": "crates/finch-rt/src/scope/owned_par.rs",
+    "before": "if let Some(free) = self.abandon.take() {",
+    "after": "if let Some(free) = self.abandon.take().filter(|_| false) {",
+    "harness": "kani_proofs::scope_and_sync::proof_par_result_ownership",
+    "expect": "only an unstarted child abandons its pack"
+  },
+  {
+    "id": "result-swallow-error",
+    "path": "crates/finch-rt/src/scope/owned_par.rs",
+    "before": "if let Some(error) = error {",
+    "after": "if let Some(error) = error.filter(|_| status != CallStatus::Cancel.as_u8()) {",
+    "harness": "kani_proofs::scope_and_sync::proof_par_result_ownership",
+    "expect": "a published error takes priority over the entry status"
+  },
+  {
+    "id": "result-ignore-cancellation",
+    "path": "crates/finch-rt/src/scope/owned_par.rs",
+    "before": "} else if status == CallStatus::Ok.as_u8() {",
+    "after": "} else if status != CallStatus::Err.as_u8() {",
+    "harness": "kani_proofs::scope_and_sync::proof_par_result_ownership",
+    "expect": "a non-success without a published error cancels the child"
+  },
+  {
+    "id": "result-forget-zero",
+    "path": "crates/finch-rt/src/scope/scope.rs",
+    "before": "if let Some(f) = self.drop_fn.take() {\n            f(self.word);",
+    "after": "if let Some(f) = self.drop_fn.take() && self.word != 0 {\n            f(self.word);",
+    "harness": "kani_proofs::scope_and_sync::proof_par_result_ownership",
+    "expect": "a result remains owned until delivered or rejected"
+  },
+  {
+    "id": "result-spurious-discard",
+    "path": "crates/finch-rt/src/scope/scope.rs",
+    "before": "r.drop_fn = None;",
+    "after": "",
+    "harness": "kani_proofs::scope_and_sync::proof_par_result_ownership",
+    "expect": "an undelivered word is discarded exactly once"
+  },
+  {
+    "id": "result-truncate-word",
+    "path": "crates/finch-rt/src/scope/owned_par.rs",
+    "before": "*out = value.into_raw_word();",
+    "after": "*out = value.into_raw_word() & 0xffff_ffff;",
+    "harness": "kani_proofs::scope_and_sync::proof_par_result_ownership",
+    "expect": "a join must deliver the exact word"
   }
 ]

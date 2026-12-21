@@ -100,6 +100,23 @@ Finch's declared widths, and the cursor test places an escape **after** an
 ordinary argument. Reusing the compiler's own width calculation or testing
 only the first argument would miss those mistakes.
 
+### A child returns a zero word
+
+The [child result proof](../crates/finch-rt/src/kani_proofs/scope_and_sync.rs)
+checks the [production ownership transitions](../crates/finch-rt/src/scope/owned_par.rs).
+If admission fails, the argument pack needs its abandonment callback.
+Once a child takes the pack, running that callback would release the same
+arguments twice. A successful result likewise has one owner. The parent
+can take it through a join or leave it for scope cleanup. A zero word is
+a valid result and still needs the registered destructor if unread.
+
+A child may publish an error and then observe cancellation. Which outcome
+does the parent receive? The error has priority. The ordinary result and
+the error have separate cleanup callbacks. The proof counts each and
+checks the parent gets the right value even when both events occur.
+Try `--case result-swallow-error` to see the failure, or
+`--case result-spurious-discard` to test ownership after a successful join.
+
 A clean run measures the listed mistakes. It gives no percentage for
 unexamined code. The permit proof checks updates under a lock. The string
 and ARC leaf proofs check allocation, ownership and destruction without

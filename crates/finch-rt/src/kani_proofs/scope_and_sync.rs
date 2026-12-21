@@ -137,8 +137,8 @@ pub(super) fn proof_scope_raw_alloc_free_alignment_and_zeroing() {
 /// the scope until delivered, even when the payload word itself is zero.
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_par_result_ownership() {
-    use crate::scope::owned_par::{Pack, deliver};
-    use crate::scope::scope::Payload;
+    use crate::scope::owned_par::{Pack, deliver, finish_outcome};
+    use crate::scope::scope::{ChildOutcome, Payload};
     static ABANDONED: AtomicUsize = AtomicUsize::new(0);
     static DISCARDED: AtomicUsize = AtomicUsize::new(0);
     // SAFETY: Takes no ownership of external storage and accepts any pointer.
@@ -163,14 +163,95 @@ pub(super) fn proof_par_result_ownership() {
     } else {
         drop(pack);
     }
-    assert_eq!(ABANDONED.load(Ordering::Relaxed), usize::from(!started));
+    assert!(
+        ABANDONED.load(Ordering::Relaxed) == usize::from(!started),
+        "only an unstarted child abandons its pack"
+    );
+    #[cfg(kani)]
+    kani::cover!(!started, "admission refused");
+    if !started {
+        return;
+    }
+
+    static ERRORS: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn discard_error(_: usize) {
+        ERRORS.fetch_add(1, Ordering::Relaxed);
+    }
+    ERRORS.store(0, Ordering::Relaxed);
+    let failed: bool = kani::any();
+    let status: u8 = kani::any();
+    let error = failed.then(|| Payload::raw(!word, Some(discard_error)));
+    let result = finish_outcome(status, word, discard, error);
+    let success = !failed && status == CallStatus::Ok.as_u8();
+    if failed {
+        assert!(
+            matches!(result, ChildOutcome::PropagatedErr(Payload::Raw(_))),
+            "a published error takes priority over the entry status"
+        );
+    } else if success {
+        assert!(
+            matches!(result, ChildOutcome::Value(Payload::Raw(_))),
+            "success must deliver the ordinary result"
+        );
+    } else {
+        assert!(
+            matches!(result, ChildOutcome::Cancelled),
+            "a non-success without a published error cancels the child"
+        );
+    }
+    assert!(
+        DISCARDED.load(Ordering::Relaxed) == usize::from(!success),
+        "a result remains owned until delivered or rejected"
+    );
+    assert_eq!(ERRORS.load(Ordering::Relaxed), 0);
 
     let mut value = !word;
-    let result = Payload::raw(word, Some(discard));
-    let status = deliver(result, read.then_some(&mut value));
-    assert_eq!(status, CallStatus::Ok.as_u8());
-    assert_eq!(value, if read { word } else { !word });
-    assert_eq!(DISCARDED.load(Ordering::Relaxed), usize::from(!read));
+    match result {
+        ChildOutcome::Value(payload) => {
+            let code = deliver(payload, read.then_some(&mut value));
+            assert_eq!(code, CallStatus::Ok.as_u8());
+            assert!(
+                value == if read { word } else { !word },
+                "a join must deliver the exact word"
+            );
+        }
+        ChildOutcome::PropagatedErr(Payload::Raw(error)) => {
+            assert_eq!(error.word, !word);
+            drop(error);
+        }
+        // The assertions above exclude Pending and other payload kinds.
+        _ => {}
+    }
+    assert!(
+        DISCARDED.load(Ordering::Relaxed) == usize::from(!(success && read)),
+        "an undelivered word is discarded exactly once"
+    );
+    assert_eq!(ERRORS.load(Ordering::Relaxed), usize::from(failed));
+    #[cfg(kani)]
+    {
+        kani::cover!(success && read && word == 0, "join a zero word");
+        kani::cover!(success && !read && word == 0, "discard a zero word");
+        kani::cover!(
+            success && read && word == usize::MAX,
+            "join the largest word"
+        );
+        kani::cover!(success && !read && word != 0, "discard an unread result");
+        let cancelled = status == CallStatus::Cancel.as_u8();
+        kani::cover!(
+            failed && status == CallStatus::Ok.as_u8(),
+            "error signalled during entry"
+        );
+        kani::cover!(
+            failed && status == CallStatus::Err.as_u8(),
+            "separate error slot and status"
+        );
+        kani::cover!(
+            !failed && status == CallStatus::Err.as_u8(),
+            "error status without a slot"
+        );
+        kani::cover!(failed && cancelled, "cancellation during error cleanup");
+        kani::cover!(!failed && cancelled, "cancellation without an error");
+    }
 }
 
 /// Run the two locked transitions in both orders. A normal drain closes
