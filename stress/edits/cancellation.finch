@@ -1,0 +1,20 @@
+import tasks
+
+func main() {
+    let stop = tasks.Cancellation()
+    let cleaned = Atomic(0)
+    let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+        let answer = withScope { scope in
+            scope.spawn {
+                scoped { stop.cancel() } onExit: {
+                    _ = cleaned.add(1)
+                }
+            }
+            return 42
+        }
+        precondition(false)
+        return .ok(answer)
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    precondition(cleaned.read() == 1)
+}
