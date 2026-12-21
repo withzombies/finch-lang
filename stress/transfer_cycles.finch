@@ -1,0 +1,159 @@
+// Every path hands a private graph to a new owner. Each ticket must die
+// once, after the last reader and before the enclosing join returns.
+import process
+import tasks
+
+class State {
+    let drops: Atomic<Int> = Atomic(0)
+    let ready: Atomic<Int> = Atomic(0)
+}
+
+let total = Atomic(0)
+class Ticket { let state: State }
+impl Drop for Ticket {
+    func drop() {
+        _ = self.state.drops.add(1)
+        _ = total.add(1)
+    }
+}
+
+class Node {
+    let ticket: Ticket
+    let id: Int
+    var next: Node? = nil
+    weak var observer: Node? = nil
+    var copies: [Node] = []
+}
+
+func link(_ a: Node, _ b: Node) {
+    a.next = .some(b)
+    a.observer = .some(b)
+    a.copies = [b, b]
+}
+
+func ring(_ state: State, size: Int = 2) -> Node {
+    let head = Node(ticket: Ticket(state: state), id: 0)
+    var tip = head
+    for i in 1..<size {
+        let next = Node(ticket: Ticket(state: state), id: i)
+        link(tip, next)
+        tip = next
+        if i % 256 == 0 { tasks.yieldNow() }
+    }
+    link(tip, head)
+    return head
+}
+
+func read(_ root: Node) -> Int {
+    guard let next = root.next else { return -1 }
+    precondition(root.observer.isSome && next.id == 1)
+    return root.copies[1].id
+}
+
+func privatePair() -> Node {
+    let state = State()
+    let a = Node(ticket: Ticket(state: state), id: 0)
+    let b = Node(ticket: Ticket(state: state), id: 1)
+    a.next = .some(b)
+    b.next = .some(a)
+    a.observer = .some(b)
+    b.observer = .some(a)
+    a.copies = [b, b]
+    b.copies = [a, a]
+    return a
+}
+
+actor Holder { let root: Node }
+impl Holder {
+    func inspect() -> Int { read(self.root) }
+}
+
+func install() -> Int {
+    let root = privatePair()
+    let alias = root
+    let holder = Holder(root: move alias)
+    par let first = holder.inspect()
+    par let second = holder.inspect()
+    return first + second
+}
+
+func capture() {
+    let item = privatePair()
+    withScope { scope in
+        scope.spawn {
+            precondition(read(move item) == 1)
+        }
+    }
+}
+
+func fail(_ state: State) -> Result<Int, Node> { .err(ring(state)) }
+
+func propagate(_ state: State) -> Result<Int, Node> {
+    par let child = fail(state)?
+    return .ok(child)
+}
+
+func handle(_ state: State) -> Int {
+    guard case let .err(root) = propagate(state) else { return -1 }
+    precondition(state.drops.read() == 0)
+    return read(root)
+}
+
+func parked(_ state: State) -> Int {
+    let root = ring(state)
+    _ = state.ready.add(1)
+    tasks.sleep(milliseconds: 3000)
+    return read(root)
+}
+
+func reject(_ state: State) -> Result<Int, Int> {
+    let root = ring(state)
+    while state.ready.read() == 0 { tasks.yieldNow() }
+    precondition(read(root) == 1)
+    return .err(9)
+}
+
+func cancel(_ state: State) -> Result<Int, Int> {
+    par let first = parked(state)
+    par let unread = reject(state)?
+    return .ok(first)
+}
+
+func duplicate(_ state: State, size: Int) -> (Node, Node) {
+    let root = ring(state, size: size)
+    return (root, root)
+}
+
+func observe(_ state: State, size: Int) -> Int {
+    par let pair = duplicate(state, size: size)
+    let (first, second) = pair
+    precondition(read(first) == 1 && state.drops.read() == 0)
+    tasks.yieldNow()
+    return read(second)
+}
+
+func main() {
+    let heavy = process.args().contains("--heavy")
+    let rounds = if heavy { 64 } else { 3 }
+    for _ in 0..<rounds {
+        let initial = total.read()
+        par let calls = install()
+        precondition(calls == 2 && total.read() == initial + 2)
+        capture()
+        precondition(total.read() == initial + 4)
+        let errorState = State()
+        par let result = handle(errorState)
+        precondition(result == 1 && errorState.drops.read() == 2)
+        let siblingState = State()
+        precondition(cancel(siblingState) == .err(9))
+        precondition(siblingState.drops.read() == 4)
+    }
+    let length = if heavy { 4097 } else { 513 }
+    let left = State()
+    let right = State()
+    par let a = observe(left, size: length)
+    par let b = observe(right, size: length + 1)
+    precondition(a == 1 && b == 1)
+    precondition(left.drops.read() == length && right.drops.read() == length + 1)
+    print(f"ok transfer_cycles rounds={rounds} nodes={2 * length + 1}")
+}

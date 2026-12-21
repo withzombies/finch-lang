@@ -241,7 +241,15 @@ orders the work at a task boundary.
    the shareable descendants and leave private nodes local.
 4. Only now can the receiving task start using the payload.
 
-Actor handles start shared. A copy-on-write buffer can take the reverse
+An actor handle starts shared. Its private state can still have a single
+owner. Say a new actor receives two linked nodes via `move`. Promoting
+both nodes would hide their ring from the local collector. Finch promotes
+the shareable objects behind the nodes and keeps the private links local.
+It drains pending checks before another task can enter the actor. The
+same distinction matters when a child consumes a closure or gives a
+private object back to its parent as an error.
+
+A copy-on-write buffer can take the reverse
 path at a mutation site where Finch establishes exclusive, unpinned
 access. The buffer can return to local counting. Any object stored
 inside it may still have owners elsewhere, so each child keeps its

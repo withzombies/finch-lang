@@ -1312,7 +1312,14 @@ fn lower_specialized_runtime_call(
                     }
                 }
                 if err_ty.needs_arc(fl.cg.mir) {
-                    let make_shared_ref = fl.runtime_func_ref(fb, symbols::RT_MAKE_SHARED)?;
+                    // An error is owned by the child until completion. Its
+                    // parent takes any private state after the child drains.
+                    let publication = if err_ty.is_send(fl.cg.mir) {
+                        symbols::RT_MAKE_SHARED
+                    } else {
+                        symbols::RT_MAKE_SHARED_LEAVES
+                    };
+                    let make_shared_ref = fl.runtime_func_ref(fb, publication)?;
                     crate::descriptors::emit_walk_arc_value(
                         fb,
                         fl.cg.mir,
@@ -1360,8 +1367,7 @@ fn lower_specialized_runtime_call(
                 cl_addr,
                 PTR_SIZE as i32,
             );
-            let make_shared_ref = fl.runtime_func_ref(fb, symbols::RT_MAKE_SHARED)?;
-            fb.ins().call(make_shared_ref, &[env_ptr]);
+            // MIR already selected full or leaf-only promotion for spawn.
             // Ownership (`+1`) of `env_ptr` is transferred directly by ARC elaboration
             // (`callee_consumes_arg(RT_SCOPE_SPAWN, 1) == true`).
             let fref = fl.runtime_func_ref(fb, "rt_scope_spawn_closure_void")?;

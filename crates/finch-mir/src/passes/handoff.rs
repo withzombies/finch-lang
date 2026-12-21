@@ -10,7 +10,7 @@
 //! 3. Emits `FlushSuspects` when any outgoing payload has `reaches_cycle`,
 //!    `relies_on_drain`, or retired a cyclic alias; omits it for proven acyclic
 //!    payloads with no incoming cycle dependency.
-//! 4. Emits `MakeShared` (for shared copies and callbacks) or `MakeSharedLeaves`
+//! 4. Emits `MakeShared` (for shared copies and service callbacks) or `MakeSharedLeaves`
 //!    (for exclusive `move` transfers with shareable ARC descendants) right
 //!    before the consuming call.
 
@@ -56,13 +56,21 @@ pub(super) fn publish_initial_state(module: &MirModule, func: &mut MirFunction) 
             else {
                 continue;
             };
+            // The caller can keep an alias of a Send field. A private
+            // field belongs exclusively to the actor, including across
+            // turns. Promoting its entire graph would hide private cycles.
+            insertions.push((idx, Statement::new(StatementKind::FlushSuspects, stmt.span)));
             for (field, info) in actor.fields.iter().enumerate() {
                 if info.ty.needs_arc(module) {
-                    let kind = StatementKind::MakeShared(dest.clone().class_field(field));
+                    let place = dest.clone().class_field(field);
+                    let kind = if info.ty.is_send(module) {
+                        StatementKind::MakeShared(place)
+                    } else {
+                        StatementKind::MakeSharedLeaves(place)
+                    };
                     insertions.push((idx, Statement::new(kind, stmt.span)));
                 }
             }
-            insertions.push((idx, Statement::new(StatementKind::FlushSuspects, stmt.span)));
         }
         if insertions.is_empty() {
             continue;
@@ -210,13 +218,13 @@ fn lower_publication_site(
             }
         };
 
-        // A transferred callback still runs with a fully shared environment.
-        // Promoting only selected descendants first can hide a local capture
-        // behind a shared parent that later traversals will skip.
+        // A spawn consumes its environment once. A moved private capture
+        // must keep local counts. Service adapters retain shared callbacks.
         let shared = h_arg.mode == HandoffMode::ShareCopy
-            || callee
-                .publication()
-                .is_some_and(|p| p.shared_callback(h_arg.arg_index));
+            || matches!(
+                callee.publication(),
+                Some(crate::ir::term::Publication::Service { callback }) if callback == h_arg.arg_index
+            );
         let place = Place::local(outgoing_local);
         if shared && arg_ty.needs_arc(module) {
             outgoing_promotions.push(StatementKind::MakeShared(place));

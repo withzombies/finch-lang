@@ -531,7 +531,7 @@ fn check_publication(
         return Err(format!("invalid publication argument count for {callee:?}"));
     }
     let payload = publication.payload();
-    if publication.shared_callback(payload)
+    if publication.is_callback(payload)
         && let Some(MirType::Closure { abi, params, ret }) = args
             .get(payload)
             .and_then(Operand::place)

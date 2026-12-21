@@ -493,6 +493,7 @@ process holding the test's output pipes open.
 
 | Workload | What must hold on a large run |
 | --- | --- |
+| [Transfers and cancellation](transfer_cycles.finch) | Follow a private ring through actor construction, a consumed callback, a propagated error and sibling cancellation. Count duplicate edges and weak references as two tasks return overlapping aliases. |
 | [Collection cycles](collection_cycles.finch) | Move rings through arrays, dictionary keys and values, sets and nested buffers. Hold only the buffers across a collection pass, then check the last release of each. |
 | [Task-local cycles](local_cycles.finch) | Check progress in a loop that abandons rings with weak observers and mutexes. Retain a live ring through a child return, then count all final releases after propagation of an unread error. |
 | [Actor cycles](actor_cycles.finch) | Walk two paths around each visiting ring. Verify it can be collected while the home ring it points to stays usable. Check 8,192 individual final releases across 512 rings. |

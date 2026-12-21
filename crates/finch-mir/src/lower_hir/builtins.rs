@@ -4961,7 +4961,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let handoff = ty.needs_arc(&self.ctx.module).then(|| {
             // Callback captures have already passed the task checks. Channel
             // elements can also carry private state via an exclusive move.
-            let shareable = publication.shared_callback(index) || ty.is_send(&self.ctx.module);
+            let shareable = publication.is_callback(index) || ty.is_send(&self.ctx.module);
             let mode = if shareable
                 && matches!(value, Operand::Copy(_))
                 && !matches!(payload.kind, HirExprKind::Move { .. })

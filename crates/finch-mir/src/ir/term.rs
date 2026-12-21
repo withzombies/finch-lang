@@ -72,9 +72,9 @@ impl Publication {
                 && matches!(args, [_, Operand::Const(MirConst::FnPtr(_)), ..]))
     }
 
-    /// The runtime uses a shared closure environment even if the sender
-    /// gives up its last claim. A thunk's captures keep their own modes.
-    pub(crate) fn shared_callback(self, index: usize) -> bool {
+    /// Spawn and service calls accept a checked callback at this position.
+    /// A thunk's captures have independent handoff modes.
+    pub(crate) fn is_callback(self, index: usize) -> bool {
         !matches!(self, Self::Channel) && index == self.payload()
     }
 }
