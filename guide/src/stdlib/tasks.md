@@ -106,6 +106,46 @@ func main() {
 }
 ```
 
+### Starting children inside a child
+
+Each batch below owns its own group of items. The batch waits for those
+items. The task running `main` waits for both batches, so it can read the
+final count immediately after the outer block.
+
+```finch
+func processBatch(size: Int, finished: Atomic<Int>) {
+    withScope { items in
+        for _ in 0..<size {
+            items.spawn { _ = finished.add(1) }
+        }
+    }
+}
+
+func main() {
+    let finished = Atomic(0)
+    withScope { batches in
+        for size in [2, 3] {
+            batches.spawn { processBatch(size: size, finished: finished) }
+        }
+    }
+    precondition(finished.read() == 5)
+}
+```
+
+**Reject** the second use of `batches` below. The batch task can share
+the counter, but the scope belongs to its parent. Finch points to the
+captured name with `E0420`. Open a new scope in that task as shown above.
+
+```finch,compile_fail
+func main() {
+    withScope { batches in
+        batches.spawn {
+            batches.spawn { print("finished") }
+        }
+    }
+}
+```
+
 ---
 
 ## `Cancellation` and `CancellationError<E>`

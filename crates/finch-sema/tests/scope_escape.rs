@@ -63,6 +63,36 @@ func main() {{
 }
 
 #[test]
+fn a_child_that_captures_a_scope_gets_one_actionable_error() {
+    for (body, name) in [
+        ("outer.spawn { outer.spawn {} }", "outer"),
+        ("let alias = outer\nouter.spawn { alias.spawn {} }", "alias"),
+        (
+            "let alias = outer\npar let n = run(alias)\nprint(n)",
+            "alias",
+        ),
+    ] {
+        let source = format!(
+            "func run(_ group: Scope) -> Int {{ group.spawn {{}}\nreturn 1 }}\n\
+             func test() {{ withScope {{ outer in {body} }} }}"
+        );
+        let out = check_source("child.finch", &source);
+        let errors = out.diagnostics.diagnostics();
+        assert_eq!(errors.len(), 1, "{source}\n{errors:#?}");
+        let error = &errors[0];
+        assert_eq!(error.code.map(|c| c.as_str()), Some("E0420"));
+        assert!(
+            error
+                .labels
+                .iter()
+                .any(|l| l.style == finch_diagnostics::LabelStyle::Primary
+                    && Some(l.span.start.to_usize()) == source.rfind(name))
+        );
+        assert!(render_plain(&out.source_map, error).contains("nested `withScope`"));
+    }
+}
+
+#[test]
 fn writes_to_surviving_storage_cannot_save_a_scope() {
     for write in [
         "slot = .some(s)",

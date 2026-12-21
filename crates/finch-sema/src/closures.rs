@@ -77,6 +77,13 @@ enum ValueShareProof {
     Unknown,
 }
 
+fn child_scope_error(span: Span) -> Diagnostic {
+    Diagnostic::error("child task cannot capture parent `Scope`")
+        .with_code("E0420")
+        .with_primary_label(span, "this scope belongs to the parent task")
+        .with_help("open a nested `withScope` inside the child to start more tasks")
+}
+
 fn sharing_failure(ctx: &SemaContext, ty: &Ty) -> String {
     if matches!(ty, Ty::Fn { .. }) {
         return "closure environment is unknown and cannot be proven shareable".into();
@@ -707,16 +714,8 @@ impl<'a> ClosureEnforcer<'a> {
             HirExprKind::Local(loc) => {
                 if ctx_crosses_task {
                     if self.scope_locals.contains(loc) {
-                        self.bag.emit(
-                            Diagnostic::error("child task cannot capture parent `Scope`")
-                                .with_code("E0420")
-                                .with_primary_label(
-                                    span,
-                                    "open a nested `withScope` inside the child instead",
-                                ),
-                        );
-                    }
-                    if let Some(proof) = self.value_share.get(loc).cloned() {
+                        self.bag.emit(child_scope_error(span));
+                    } else if let Some(proof) = self.value_share.get(loc).cloned() {
                         match proof {
                             ValueShareProof::ProvenShareable => {}
                             ValueShareProof::UnsafeToShare { reason, span: orig } => {
@@ -833,14 +832,18 @@ impl<'a> ClosureEnforcer<'a> {
                         }
                     }
 
-                    // 2. Scope capture cannot cross tasks or escape!
-                    if cap.ty.is_scope() && (ctx_escapes || ctx_crosses_task) {
+                    // Report the scope rule once, before generic Send checks.
+                    if cap.ty.is_scope() && ctx_crosses_task {
+                        self.bag.emit(child_scope_error(cap.span));
+                        share_proof =
+                            share_proof.join(&ValueShareProof::task_local_capture(self.ctx, cap));
+                        continue;
+                    }
+                    if cap.ty.is_scope() && ctx_escapes {
                         self.bag.emit(
-                            Diagnostic::error(
-                                "`Scope` cannot be captured by an escaping or child-task closure",
-                            )
-                            .with_code("E0420")
-                            .with_primary_label(cap.span, "cannot capture parent `Scope` here"),
+                            Diagnostic::error("`Scope` cannot be captured by an escaping closure")
+                                .with_code("E0420")
+                                .with_primary_label(cap.span, "cannot capture parent `Scope` here"),
                         );
                     }
 
