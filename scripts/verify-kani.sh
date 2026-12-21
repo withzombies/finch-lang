@@ -11,6 +11,7 @@ esac
 source scripts/runtime_traces/safety-lock.sh
 python3 -I scripts/test-kani-results.py
 python3 -I scripts/test-kani-mutations.py
+python3 -I scripts/test-kani-reach.py
 # A shared Cargo target can reuse a different checkout's proof when an
 # archive preserves older mtimes. Start empty for the inventory and solver.
 # Keep intermediates on the requested volume and share only within this run.
