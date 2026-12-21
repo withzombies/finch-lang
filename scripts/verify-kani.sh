@@ -72,6 +72,7 @@ if [[ "$group" == all || "$group" == compiler ]]; then
         kani_proofs::proof_uniform_offset \
         kani_proofs::proof_random_signed_bounds \
         kani_proofs::proof_endian_offset_and_bytes \
+        kani_proofs::proof_max_invocations_seq_and_branch_algebra \
         kani_proofs::proof_floor_pair
     verify_batch finch-mir \
         kani_proofs::proof_cursor_result_slot_identity \

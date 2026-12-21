@@ -63,6 +63,7 @@ REQUIRED = {
         "kani_proofs::proof_cursor_call_escape": 5,
     },
     "finch-sema": {
+        "kani_proofs::proof_max_invocations_seq_and_branch_algebra": 5,
         "kani_proofs::proof_int_kind_width_signedness_bounds_invariants": 3,
         "kani_proofs::proof_int_literal_magnitude_and_sign": 5,
         "kani_proofs::proof_type_facts_weak_edges_excluded_from_strong_cycles": 4,

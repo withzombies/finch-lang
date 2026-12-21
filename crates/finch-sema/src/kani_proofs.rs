@@ -1568,16 +1568,52 @@ pub fn proof_well_known_exit_safety_disjoint_from_park_and_spawn() {
     kani_assert(!wk.can_spawn());
 }
 
+/// Two branches can each use a callback once on mutually exclusive paths.
+/// A second call on the same path consumes the callback twice. Algebraic
+/// laws alone cannot tell which of `Many` and `ZeroOrOne` is stricter.
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_max_invocations_seq_and_branch_algebra() {
-    let all = [
-        MaxInvocations::Zero,
-        MaxInvocations::ZeroOrOne,
-        MaxInvocations::Many,
-    ];
-    let a = all[(any_u8() as usize) % 3];
-    let b = all[(any_u8() as usize) % 3];
-    let c = all[(any_u8() as usize) % 3];
+    fn classify(count: u16) -> MaxInvocations {
+        match count {
+            0 => MaxInvocations::Zero,
+            1 => MaxInvocations::ZeroOrOne,
+            _ => MaxInvocations::Many,
+        }
+    }
+
+    // Count calls without the compiler's three-state representation.
+    // A shared prefix, one of two branches, and a common tail may each
+    // call the callback 0..=255 times. Count in u16 to avoid saturation.
+    let prefix = u16::from(any_u8());
+    let left = u16::from(any_u8());
+    let right = u16::from(any_u8());
+    let tail = u16::from(any_u8());
+    let a = classify(prefix);
+    let b = classify(left);
+    let c = classify(right);
+    let arms = b.branch_max(c);
+    let calls = a.seq(arms).seq(classify(tail));
+    let longest = (prefix + left + tail).max(prefix + right + tail);
+    assert!(
+        arms == classify(left.max(right)),
+        "branches must preserve the larger invocation count"
+    );
+    assert!(
+        calls == classify(longest),
+        "callback limit must agree with the longest executable path"
+    );
+    assert!(
+        MaxInvocations::default() == MaxInvocations::Many,
+        "unknown callees may repeat a callback"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(left == 1 && right == 1 && prefix == 0 && tail == 0);
+        kani::cover!(left == 1 && right == 2 && prefix == 0 && tail == 0);
+        kani::cover!(left == 2 && right == 1 && prefix == 0 && tail == 0);
+        kani::cover!(prefix == 1 && tail == 1 && left == 0 && right == 0);
+        kani::cover!(longest == 0);
+    }
 
     // `seq`: Zero is identity, Many absorbs, ZeroOrOne + ZeroOrOne = Many.
     kani_assert(MaxInvocations::Zero.seq(a) == a);

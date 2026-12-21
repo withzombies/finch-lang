@@ -721,5 +721,24 @@
     "related": [
       "reject an oversized allocation"
     ]
+  },
+  {
+    "id": "callback-prefers-smaller-branch",
+    "path": "crates/finch-sema/src/hir.rs",
+    "before": "            (Self::Many, _) | (_, Self::Many) => Self::Many,\n            (Self::ZeroOrOne, _) | (_, Self::ZeroOrOne) => Self::ZeroOrOne,",
+    "after": "            (Self::ZeroOrOne, _) | (_, Self::ZeroOrOne) => Self::ZeroOrOne,\n            (Self::Many, _) | (_, Self::Many) => Self::Many,",
+    "harness": "kani_proofs::proof_max_invocations_seq_and_branch_algebra",
+    "expect": "branches must preserve the larger invocation count",
+    "related": [
+      "callback limit must agree with the longest executable path"
+    ]
+  },
+  {
+    "id": "callback-unknown-assumes-once",
+    "path": "crates/finch-sema/src/hir.rs",
+    "before": "    ZeroOrOne,\n    /// Callback may be invoked more than once (loops, aliases, repeated calls, unknown).\n    #[default]\n    Many,",
+    "after": "    #[default]\n    ZeroOrOne,\n    /// Callback may be invoked more than once (loops, aliases, repeated calls, unknown).\n    Many,",
+    "harness": "kani_proofs::proof_max_invocations_seq_and_branch_algebra",
+    "expect": "unknown callees may repeat a callback"
   }
 ]
