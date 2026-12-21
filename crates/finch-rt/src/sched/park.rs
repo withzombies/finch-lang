@@ -22,6 +22,7 @@
 use crate::sync::bridge::{Interruption, ScopeId};
 use crate::sync::interruptions::PendingInterruptions;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// When a pending cancellation should wake a parked task. A drain can
 /// forward cancellation to its children while its own cleanup stays masked.
@@ -210,6 +211,23 @@ impl ParkInner {
         self.generation = self.generation.wrapping_add(1);
     }
 
+    /// Publish before releasing the park lock. A delivery that loses a
+    /// generation race and removal of only one target both need the
+    /// actual remaining signal set, regardless of the wake decision.
+    pub(crate) fn update_signals<R>(
+        &mut self,
+        flag: &AtomicBool,
+        change: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let result = change(self);
+        flag.store(self.is_cancel_sticky(), Ordering::Release);
+        result
+    }
+
+    pub(crate) fn consume_targeted_cancel(&mut self, scope_id: u64) -> bool {
+        self.signals.consume(ScopeId(scope_id))
+    }
+
     fn record_cancel(&mut self, scope_id: u64) {
         self.signals.record(if scope_id == 0 {
             Interruption::Cancelled
@@ -378,6 +396,10 @@ impl ParkInner {
 #[derive(Debug)]
 pub struct ParkStateMachine {
     inner: Mutex<ParkInner>,
+    // A loop usually has no cancellation to examine. Publish just the
+    // presence of a signal under the same lock that orders its delivery
+    // and retirement. Targets and mask depth stay behind that lock.
+    has_signal: AtomicBool,
 }
 
 impl ParkStateMachine {
@@ -389,6 +411,7 @@ impl ParkStateMachine {
     pub fn new_runnable() -> Self {
         Self {
             inner: Mutex::new(ParkInner::new_runnable()),
+            has_signal: AtomicBool::new(false),
         }
     }
 
@@ -396,6 +419,7 @@ impl ParkStateMachine {
     pub fn new_running() -> Self {
         Self {
             inner: Mutex::new(ParkInner::new_running()),
+            has_signal: AtomicBool::new(false),
         }
     }
 
@@ -416,12 +440,12 @@ impl ParkStateMachine {
 
     /// Returns `true` if cancellation was requested and is currently unmasked.
     pub fn is_cancel_active(&self) -> bool {
-        self.lock().is_cancel_active()
+        self.is_cancel_sticky() && self.lock().is_cancel_active()
     }
 
     /// Returns `true` if cancellation was requested (even if currently masked).
     pub fn is_cancel_sticky(&self) -> bool {
-        self.lock().is_cancel_sticky()
+        self.has_signal.load(Ordering::Acquire)
     }
 
     /// Returns the targeted cancellation scope ID (`0` if untargeted or not cancelled).
@@ -453,7 +477,9 @@ impl ParkStateMachine {
         if scope_id == 0 {
             return false;
         }
-        self.lock().signals.consume(ScopeId(scope_id))
+        self.lock().update_signals(&self.has_signal, |inner| {
+            inner.consume_targeted_cancel(scope_id)
+        })
     }
 
     /// Scope waits and descriptor waits observe the same pending signals.
@@ -497,7 +523,12 @@ impl ParkStateMachine {
     /// - Events arriving during `Parked(gen)` transition to `Runnable` and return `EnqueueOnce`.
     /// - Committed grants and cancellation arriving together both persist without double-enqueue.
     pub fn wake(&self, expected_gen: u64, reason: WakeReason) -> WakeDecision {
-        self.lock().wake(expected_gen, reason)
+        if matches!(reason, WakeReason::Cancelled { .. }) {
+            self.lock()
+                .update_signals(&self.has_signal, |inner| inner.wake(expected_gen, reason))
+        } else {
+            self.lock().wake(expected_gen, reason)
+        }
     }
 
     /// Requests sticky task cancellation independently of the active wait generation.
@@ -505,7 +536,8 @@ impl ParkStateMachine {
     /// A masked wait normally records the cause without waking. Only a drain
     /// still responsible for forwarding cancellation requests a wake.
     pub fn request_cancel(&self, scope_id: u64) -> WakeDecision {
-        self.lock().request_cancel(scope_id)
+        self.lock()
+            .update_signals(&self.has_signal, |inner| inner.request_cancel(scope_id))
     }
 
     /// Retires a `Parking(gen)` registration before switching when a nonblocking retry
@@ -554,6 +586,39 @@ impl ParkStateMachine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stale_wake_or_retired_signal_cannot_hide_a_concurrent_cancellation() {
+        for _ in 0..if cfg!(miri) { 1 } else { 32 } {
+            let park = ParkStateMachine::new_running();
+            let old = park.prepare_wait();
+            park.abort_wait_before_switch(old);
+            let current = park.prepare_wait();
+            park.set_cancel_masked(true);
+            park.set_cancel_masked(true);
+            park.request_cancel(1);
+            std::thread::scope(|threads| {
+                threads.spawn(|| park.wake(current, WakeReason::Cancelled { scope_id: 2 }));
+                threads.spawn(|| park.request_cancel(3));
+                assert!(park.consume_targeted_cancel(1));
+                assert_eq!(
+                    park.wake(old, WakeReason::Cancelled { scope_id: 4 }),
+                    WakeDecision::IgnoredStale
+                );
+            });
+            assert!(park.is_cancel_sticky());
+            park.set_cancel_masked(false);
+            assert!(!park.is_cancel_active());
+            park.set_cancel_masked(false);
+            assert!(park.is_cancel_active());
+            assert!(park.consume_targeted_cancel(2));
+            assert!(park.is_cancel_active());
+            assert!(park.consume_targeted_cancel(3));
+            assert!(!park.is_cancel_sticky());
+            assert!(!park.is_cancel_active());
+            assert!(!park.abort_wait_before_switch(current).cancel_requested);
+        }
+    }
 
     #[test]
     fn wake_during_parking_defers_enqueue_until_scheduler_owns_context() {

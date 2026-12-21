@@ -486,6 +486,48 @@ pub(super) fn proof_guarded_stack_bounds_and_initial_sp() {
     assert_eq!(stack_hi.addr() - stack_lo.addr(), usable_size);
 }
 
+/// A loop may skip the lock only when the task has no pending signals.
+/// Exercise both delivery paths before retiring both scope IDs.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+pub(super) fn proof_loop_poll_signal_publication() {
+    use crate::sched::park::{WaitPolicy, WakeReason};
+    use core::sync::atomic::AtomicBool;
+
+    // Model the serialized operations under the park lock. Native and
+    // Miri tests exercise the mutex and concurrent readers.
+    let mut park = ParkInner::new_running();
+    let flag = AtomicBool::new(false);
+    let generation = park.prepare_with_policy(WaitPolicy::FollowMask);
+    let masked: bool = kani::any();
+    let unconditional: bool = kani::any();
+    if masked {
+        park.set_cancel_masked(true);
+    }
+    let cancel = WakeReason::Cancelled { scope_id: 7 };
+    park.update_signals(&flag, |inner| {
+        inner.wake(generation.wrapping_add(1), cancel)
+    });
+    assert!(!flag.load(Ordering::Acquire));
+    park.update_signals(&flag, |inner| inner.wake(generation, cancel));
+    assert!(flag.load(Ordering::Acquire));
+    assert_eq!(park.is_cancel_active(), !masked);
+
+    park.update_signals(&flag, |inner| inner.request_cancel(9));
+    assert!(park.update_signals(&flag, |inner| inner.consume_targeted_cancel(7)));
+    assert!(flag.load(Ordering::Acquire));
+    if masked {
+        park.set_cancel_masked(false);
+    }
+    assert!(park.is_cancel_active());
+    if unconditional {
+        park.update_signals(&flag, |inner| inner.request_cancel(0));
+    }
+    assert!(park.update_signals(&flag, |inner| inner.consume_targeted_cancel(9)));
+    assert_eq!(flag.load(Ordering::Acquire), unconditional);
+    assert_eq!(park.is_cancel_active(), unconditional);
+}
+
 /// A boundary can be targeted at the same time as its caller. Either
 /// arrival order must preserve the outer target. Task cancellation wins
 /// over both, and ordinary cancellation points see the first arrival.
@@ -925,6 +967,7 @@ pub(super) fn run_smoke_proofs() {
     proof_cli_flags_parse_c_argv_null_and_bounds();
     proof_guarded_stack_layout_and_alignment();
     proof_guarded_stack_bounds_and_initial_sp();
+    proof_loop_poll_signal_publication();
     proof_nested_boundary_interrupt_precedence();
     proof_nested_drain_forwards_cancellation_once();
     proof_task_exclusive_ownership_and_send_sync();

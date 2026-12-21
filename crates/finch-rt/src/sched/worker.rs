@@ -252,21 +252,25 @@ pub fn current_task() -> Option<Arc<Task>> {
     })
 }
 
+/// Read a value from the running task without cloning its Arc. Finish
+/// the read before yielding. The result cannot borrow the task.
+fn read_current_task<R>(read: impl FnOnce(&Task) -> R) -> Option<R> {
+    ACTIVE_WORKER_TLS.with(|cell| {
+        // SAFETY: TLS is null or points at this worker's live record.
+        // A non-null current task has a strong Arc on the scheduler stack
+        // throughout this dispatch. No reference escapes the callback.
+        // KANI: proof_worker_tls_null_and_field_access_safety
+        unsafe { read_tls_current_task_ptr(cell.get()).as_ref() }.map(read)
+    })
+}
+
 /// Returns the current green thread's `TaskId`, or `None` if called on an external OS thread.
 pub fn current_task_id() -> Option<TaskId> {
-    ACTIVE_WORKER_TLS.with(|cell| {
-        let ptr = cell.get();
-        // SAFETY: `ptr` is null or valid on the active worker thread.
-        // KANI: proof_worker_tls_null_and_field_access_safety
-        unsafe {
-            let task_ptr = read_tls_current_task_ptr(ptr);
-            if task_ptr.is_null() {
-                None
-            } else {
-                Some((*task_ptr).id)
-            }
-        }
-    })
+    read_current_task(|task| task.id)
+}
+
+fn current_task_cancelled() -> bool {
+    read_current_task(|task| task.park.is_cancel_active()).unwrap_or(false)
 }
 
 /// Returns the current OS worker index, or `None` if called outside a Finch worker thread.
@@ -1068,7 +1072,7 @@ pub fn sleep_current_task(duration: Duration) -> bool {
     };
     if duration.is_zero() {
         yield_current_task();
-        return !current_task().is_some_and(|t| t.park.is_cancel_active());
+        return !current_task_cancelled();
     }
 
     let Some(task) = current_task() else {
@@ -1603,17 +1607,22 @@ pub unsafe extern "C" fn rt_runtime_main(
 // KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_poll_check(_task: *mut c_void) -> u8 {
-    let Some(task) = current_task() else {
+    let Some((cancelled, should_yield)) =
+        read_current_task(|task| (task.park.is_cancel_active(), task.is_yield_requested()))
+    else {
         return CallStatus::Ok.as_u8();
     };
-    if task.park.is_cancel_active() {
-        return CallStatus::Cancel.as_u8();
+    if cancelled || !should_yield {
+        return poll_call_status(cancelled);
     }
-    if task.is_yield_requested() {
-        crate::arc::actors::collect();
-        yield_current_task();
-    }
-    poll_call_status(task.park.is_cancel_active())
+    yield_and_check()
+}
+
+fn yield_and_check() -> u8 {
+    crate::arc::actors::collect();
+    yield_current_task();
+    // Another task may have cancelled us during the yield.
+    poll_call_status(current_task_cancelled())
 }
 
 /// Voluntarily yields the calling green thread to the scheduler.
@@ -1625,9 +1634,7 @@ pub unsafe extern "C" fn rt_poll_check(_task: *mut c_void) -> u8 {
 // KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_yield_now(_task: *mut c_void) -> u8 {
-    crate::arc::actors::collect();
-    yield_current_task();
-    poll_call_status(current_task().is_some_and(|t| t.park.is_cancel_active()))
+    yield_and_check()
 }
 
 /// Suspends the calling green thread for `millis` milliseconds using `kqueue` `EVFILT_TIMER`.

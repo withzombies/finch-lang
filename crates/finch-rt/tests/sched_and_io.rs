@@ -1066,6 +1066,49 @@ fn yielding_parent_and_fresh_children_both_progress_on_one_worker() {
 }
 
 #[test]
+fn poll_rechecks_cancellation_after_switching_to_a_sibling() {
+    let _guard = test_serial_lock();
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        max_spare_workers: 0,
+        ..RuntimeConfig::default()
+    })
+    .expect("boot single worker");
+    let parent = rt
+        .spawn(|| {
+            let task = finch_rt::sched::current_task().expect("running parent");
+            let target = Arc::clone(&task);
+            spawn_current(move || {
+                target.park.request_cancel(17);
+            })
+            .expect("spawn sibling");
+
+            // Only a yielding poll can give this sibling a turn. Check
+            // that very poll's return value, before doing another one.
+            let poll = || {
+                // SAFETY: null selects the task on this worker.
+                unsafe { rt_poll_check(std::ptr::null_mut()) }
+            };
+            for _ in 0..4 {
+                task.request_yield_for_epoch(task.dispatch_epoch());
+                let status = poll();
+                if task.park.is_cancel_sticky() {
+                    assert_eq!(status, CallStatus::Cancel.as_u8());
+                    assert!(task.park.consume_targeted_cancel(17));
+                    assert_eq!(poll(), CallStatus::Ok.as_u8());
+                    return;
+                }
+                assert_eq!(status, CallStatus::Ok.as_u8());
+            }
+            panic!("sibling never ran");
+        })
+        .expect("spawn parent");
+    assert_eq!(parent.join_blocking(), TaskTerminal::Completed);
+    rt.wait_idle();
+    rt.shutdown();
+}
+
+#[test]
 fn sysmon_fairness_flags_cpu_loop_to_yield_at_rt_poll_check() {
     let _guard = test_serial_lock();
     let rt = Runtime::with_config(RuntimeConfig {
