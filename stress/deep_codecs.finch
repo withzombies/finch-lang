@@ -1,0 +1,55 @@
+// Exercise the public APIs on green threads. Returning releases each
+// document, including the partial state of an unfinished parse.
+import asn1
+import json
+import process
+import toml
+
+struct Header: Decode, Equatable {
+    let id: Int
+}
+
+func checkJson(_ depth: Int) -> Bool {
+    let start = "{\"id\":7,\"skip\":" + "[".repeating(depth)
+    let broken: Result<Header, JsonError> = json.decode(start, ignoringUnknownKeys: true)
+    let text = start + "0" + "]".repeating(depth) + "}"
+    let full: Result<Header, JsonError> = json.decode(text, ignoringUnknownKeys: true)
+    return broken.isErr && full == .ok(Header(id: 7))
+}
+
+func checkAsn1(_ depth: Int) -> Bool {
+    // Indefinite BER lengths have to be replaced with actual sizes for DER.
+    var wire: [UInt8] = []
+    for _ in 0..<depth { wire = wire.appending(0x30).appending(0x80) }
+    wire = wire.appending(5).appending(0)
+    for _ in 0..<depth { wire = wire.appending(0).appending(0) }
+    precondition(asn1.parseBer(wire.removingLast()).isErr)
+    guard let tree = asn1.parseBer(wire).ok() else { return false }
+    guard let der = asn1.encodeDer(tree).ok() else { return false }
+    precondition(asn1.parseDer(der.removingLast()).isErr)
+    guard let copy = asn1.parseDer(der).ok() else { return false }
+    return tree == copy && copy.debugDescription().contains("Asn1Value.nullValue")
+}
+
+func roundTrip(_ text: String) -> Bool {
+    guard let tree = toml.parse(text)
+        .ok(), let wire = toml.stringify(tree).ok() else { return false }
+    // Repeating every path in a fresh section header would grow quadratically.
+    precondition(wire.utf8.count < 4 * text.utf8.count)
+    return toml.parse(wire) == .ok(tree) && tree.debugDescription().contains("TomlValue.integer(1)")
+}
+
+func checkToml(_ depth: Int) -> Bool {
+    precondition(toml.parse("a=" + "[".repeating(depth)).isErr)
+    precondition(roundTrip("x.".repeating(depth) + "end=1"))
+    return roundTrip("a=" + "[{x=".repeating(depth) + "1" + "}]".repeating(depth))
+}
+
+func main() {
+    let depth = if process.args().contains("--heavy") { 100_000 } else { 4_096 }
+    par let skipped = checkJson(depth)
+    par let binary = checkAsn1(depth)
+    par let config = checkToml(depth)
+    precondition(skipped && binary && config)
+    print(f"ok deep_codecs depth={depth}")
+}

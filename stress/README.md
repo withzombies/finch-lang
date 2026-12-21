@@ -13,7 +13,7 @@ cargo test --locked -p finchc --test stress -- --nocapture
 cargo test --locked -p finchc --test actor_cancel_cycles
 ```
 
-The [runner](../crates/finchc/tests/stress.rs) reads all 30 stand-alone
+The [runner](../crates/finchc/tests/stress.rs) reads all 31 stand-alone
 `.finch` programs once at startup. A generated program also exercises large
 call graphs and long chains of optional calls. The runner disables the build
 cache, compiles each input with and without Finch optimizations and launches
@@ -344,6 +344,7 @@ process holding the test's output pipes open.
 | [Withdrawal](actor_withdraw.finch) | 1,536 cancelled callers leave no effects. A separate ledger checks that the 1,536 surviving callers get every ticket exactly once. The same actor can be used again. |
 | [Array appends](append_ownership.finch) | Build 196,608 rows through fields, closures and local variables. Keep saved arrays intact. Check 1,024 cancellations and 2,048 final releases. |
 | [Cancellation boundaries](cancellation_boundaries.finch) | Interrupt work before entry, during waits, and after producing a result. Include nested deadlines and race losers. Count 3,587 drops and zero resumed cancelled bodies. |
+| [Deep codecs](deep_codecs.finch) | Walk 100,000 levels of JSON, BER and DER, 100,000 dotted TOML keys and 100,000 alternating array and table pairs. Reject truncated inputs and check the size of the written document. |
 | [Reusable closures](closure_reuse.finch) | Alternate 65,536 calls to two bound methods with distinct receivers. Check 65,536 spawns and 65,537 service requests. Reuse one factory after both successful and rejected service startup, then check that local updates leave the service state alone. |
 | [Interrupted codecs](codec_cancel.finch) | Cancel 512 encodes and 512 decodes while user code owns the record. All 1,024 cleanups must still run. |
 | [Shipping records](codec_records.finch) | Compare 32,768 shipments with literal JSON through synthesized and handwritten codecs and two writers. Distinguish an omitted field from an explicit null and reject bad nested records. |
