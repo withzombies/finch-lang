@@ -23,6 +23,20 @@ struct Node {
     previous: Snapshot,
 }
 
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        while let Some(head) = self.0.take() {
+            // into_inner gives exactly one racing final owner the node.
+            // Detach its predecessor before dropping the slot, so a deep
+            // inherited chain never recurses through Arc's destructor.
+            let Some(mut node) = Arc::into_inner(head) else {
+                break;
+            };
+            self.0 = node.previous.0.take();
+        }
+    }
+}
+
 impl Snapshot {
     pub(crate) fn capture() -> Self {
         current_task().map_or_else(Self::default, |task| {
@@ -182,6 +196,53 @@ pub extern "C" fn rt_task_pop(key: i64) -> u8 {
 mod tests {
     use super::*;
     use crate::stream::elem_box::I64_OPS;
+
+    #[test]
+    fn deep_inherited_chain_drops_on_a_small_stack() {
+        let mut snapshot = Snapshot::default();
+        for value in 0..32768_i64 {
+            // SAFETY: The descriptor matches this live POD input.
+            let slot = unsafe { capture_slot((&raw const value).cast(), &I64_OPS) };
+            snapshot = snapshot.pushed(value, slot);
+        }
+        let child = snapshot.clone();
+        drop(snapshot);
+        std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                assert!(child.lookup(0).is_some());
+                drop(child);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn concurrent_final_snapshot_owners_release_the_chain() {
+        let mut snapshot = Snapshot::default();
+        for value in 0..1024_i64 {
+            // SAFETY: The descriptor matches this live POD input.
+            let slot = unsafe { capture_slot((&raw const value).cast(), &I64_OPS) };
+            snapshot = snapshot.pushed(value, slot);
+        }
+        let mut node = snapshot.0.as_ref().unwrap();
+        while let Some(previous) = node.previous.0.as_ref() {
+            node = previous;
+        }
+        let oldest = Arc::downgrade(node);
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let child = snapshot.clone();
+        let ready = barrier.clone();
+        let worker = std::thread::spawn(move || {
+            ready.wait();
+            drop(child);
+        });
+        barrier.wait();
+        drop(snapshot);
+        worker.join().unwrap();
+        assert!(oldest.upgrade().is_none());
+    }
 
     #[test]
     fn both_words_survive_a_bound_and_default_read() {

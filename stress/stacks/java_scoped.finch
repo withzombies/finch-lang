@@ -1,0 +1,32 @@
+import tasks
+
+let released = Atomic(0)
+let observed = Atomic(0)
+
+func bind(_ n: Int, key: tasks.Scoped<Int>, group: Scope) {
+    if n == 0 {
+        tasks.sleep(milliseconds: 1)
+        group.spawn {
+            while released.read() == 0 { tasks.yieldNow() }
+            precondition(key.value() == 1)
+            _ = observed.add(1)
+        }
+        return
+    }
+    key.withValue(n) {
+        bind(n - 1, key: key, group: group)
+        tasks.yieldNow()
+        precondition(key.value() == n)
+    }
+}
+
+func main() {
+    let key = tasks.Scoped<Int>(default: 0)
+    withScope { group in
+        bind(8192, key: key, group: group)
+        precondition(key.value() == 0)
+        _ = released.add(1)
+    }
+    precondition(observed.read() == 1)
+    print("ok java_scoped")
+}
