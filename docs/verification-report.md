@@ -39,6 +39,14 @@ Run the groups independently to inspect the results.
 ./scripts/verify-kani.sh compiler
 ```
 
+Each run starts with an empty Cargo build directory and deletes it on exit.
+We reproduced a case where two source archives shared a build directory.
+Cargo reused a Rust callback proof from the older archive because the
+replacement files had earlier modification times. Both solver runs passed.
+The cover check rejected the cached result because all nine witnesses
+were missing. A clean build reached all nine. This matters even for
+proofs without cover goals.
+
 Each group checks the harness names, solver results and cover totals.
 Review unreachable checks in the detailed output when changing a proof.
 An unreachable allocation failure inside a bounded fixture and an

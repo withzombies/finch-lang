@@ -11,8 +11,15 @@ esac
 source scripts/runtime_traces/safety-lock.sh
 python3 -I scripts/test-kani-results.py
 python3 -I scripts/test-kani-mutations.py
-work=$(mktemp -d "${TMPDIR:-/tmp}/finch-kani.XXXXXXXX")
+# A shared Cargo target can reuse a different checkout's proof when an
+# archive preserves older mtimes. Start empty for the inventory and solver.
+# Keep intermediates on the requested volume and share only within this run.
+base=${CARGO_TARGET_DIR:-"$PWD/target"}
+mkdir -p "$base"
+work=$(mktemp -d "$(cd "$base" && pwd)/finch-kani.XXXXXXXX")
 trap 'rm -r "$work"' EXIT
+export CARGO_TARGET_DIR="$work/target"
+export CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR"
 
 # Kani reports unreachable cover goals but can still return success. Preserve
 # its exit status with pipefail and check every result in this invocation.
