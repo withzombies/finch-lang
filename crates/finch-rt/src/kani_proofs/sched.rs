@@ -1,5 +1,5 @@
-//! Bounded scheduler checks, including the arm64 context switch model
-//! using `sched::asm_verify_arm64` for arm64. The x64 assembly proofs are in `sched_x64`.
+//! Bounded scheduler checks, including the arm64 context switch model in
+//! `sched::asm_verify_arm64`. The x64 assembly proofs are in `sched_x64`.
 
 #![allow(dead_code)]
 
@@ -957,6 +957,94 @@ pub(super) fn proof_sleep_millis_conversion() {
     }
 }
 
+/// Two local dispatches straddle a peer steal. Opaque IDs stand in for
+/// tasks while the actual queues and unstarted counter move the work.
+/// Each steal moves at most one extra task. Each peer lookup skips at most the thief.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(2))]
+pub(super) fn proof_worker_local_dispatch_and_stealing() {
+    use crate::sched::worker::queues::{Dispatch, LocalQueues, peer_order};
+
+    // In a three-worker snapshot either peer can be first. Both must be
+    // visited exactly once, including when the scan wraps past the thief.
+    let thief = usize::from(kani::any::<u8>().min(2));
+    let tick: usize = kani::any();
+    let mut order = peer_order(thief, tick, 3);
+    let near = (thief + 1) % 3;
+    let far = (thief + 2) % 3;
+    let far_first = tick % 3 == 2;
+    assert_eq!(order.next(), Some(if far_first { far } else { near }));
+    assert_eq!(order.next(), Some(if far_first { near } else { far }));
+    assert_eq!(order.next(), None);
+
+    let mut owner = LocalQueues::<u8>::new();
+    let mut peer = LocalQueues::new();
+    owner.pinned.push_back(1);
+    owner.pinned.push_back(2);
+    owner.stealable.push_back(3);
+    owner.stealable.push_back(4);
+    owner.stealable.push_back(5);
+    let unstarted = AtomicUsize::new(3);
+    let run = |next: Option<Dispatch<u8>>| next.map(|d| d.into_task(&unstarted));
+    let pinned_first = tick & 1 == 0;
+    assert_eq!(
+        run(owner.pop_local(tick)),
+        Some(if pinned_first { 1 } else { 3 })
+    );
+    assert_eq!(
+        unstarted.load(Ordering::Acquire),
+        if pinned_first { 3 } else { 2 }
+    );
+
+    // With three fresh tasks, 4 moves with 5. With two, 4 stays behind.
+    let batch = owner.steal_batch();
+    assert!(batch.is_some());
+    if let Some((first, rest)) = batch {
+        assert_eq!(rest.len(), usize::from(pinned_first));
+        peer.accept_stolen(rest);
+        assert_eq!(first.into_task(&unstarted), 5);
+    }
+    assert_eq!(
+        unstarted.load(Ordering::Acquire),
+        if pinned_first { 2 } else { 1 }
+    );
+    assert_eq!(
+        run(owner.pop_local(tick.wrapping_add(1))),
+        Some(if pinned_first { 3 } else { 1 })
+    );
+    assert_eq!(unstarted.load(Ordering::Acquire), 1);
+
+    if pinned_first {
+        assert!(owner.steal_batch().is_none());
+        // Odd ticks must still resume a pinned task if no fresh work remains.
+        assert_eq!(run(owner.pop_local(1)), Some(2));
+    } else {
+        assert_eq!(run(owner.pop_local(0)), Some(2));
+    }
+    assert_eq!(unstarted.load(Ordering::Acquire), 1);
+    assert_eq!(run(peer.pop_local(0)), pinned_first.then_some(4));
+    assert_eq!(run(owner.pop_local(0)), (!pinned_first).then_some(4));
+    assert_eq!(unstarted.load(Ordering::Acquire), 0);
+    assert!(owner.pop_local(1).is_none());
+    assert!(peer.pop_local(1).is_none());
+
+    #[cfg(kani)]
+    {
+        kani::cover!(
+            pinned_first,
+            "transfer the second fresh task while keeping both stacks local"
+        );
+        kani::cover!(
+            tick == usize::MAX && thief == 2,
+            "steal one task and alternate local priority across tick wrap"
+        );
+        kani::cover!(
+            thief == 2 && far_first,
+            "start at the far peer after rotating past the thief"
+        );
+    }
+}
+
 /// Proves task completion & yield-request state transitions before scheduler stack
 /// reclamation: once `mark_completed()` runs, the task can never be claimed runnable again.
 #[cfg_attr(kani, kani::proof)]
@@ -1116,6 +1204,7 @@ pub(super) fn run_smoke_proofs() {
     proof_poller_kqueue_timer_and_slot_recycling();
     proof_worker_tls_null_and_field_access_safety();
     proof_sleep_millis_conversion();
+    proof_worker_local_dispatch_and_stealing();
     proof_worker_context_switch_and_stack_reclaim_state();
     proof_worker_c_abi_entry_and_poll_guards();
 }

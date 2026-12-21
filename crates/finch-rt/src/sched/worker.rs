@@ -36,6 +36,9 @@ use crate::sched::sysmon::{
 };
 use crate::sched::task::{Task, TaskHandle, TaskId, TaskTerminal};
 
+pub(crate) mod queues;
+use queues::{Dispatch, LocalQueues, peer_order};
+
 const STEAL_BATCH_LIMIT: usize = 16;
 const GLOBAL_POLL_CADENCE: usize = 8;
 
@@ -47,27 +50,10 @@ enum TaskExitAction {
     Complete,
 }
 
-/// Synchronized dual-lane local run queues owned by one OS worker.
-struct LocalQueues {
-    /// Unstarted tasks safe for stealing by peer workers or `sysmon` handoff.
-    stealable: VecDeque<Arc<Task>>,
-    /// Already-started continuations pinned to this worker OS thread.
-    pinned: VecDeque<Arc<Task>>,
-}
-
-impl LocalQueues {
-    fn new() -> Self {
-        Self {
-            stealable: VecDeque::new(),
-            pinned: VecDeque::new(),
-        }
-    }
-}
-
 /// Shared worker metadata accessible from peer workers, poller, and `sysmon`.
 pub(crate) struct WorkerSlot {
     pub(crate) index: usize,
-    local: Mutex<LocalQueues>,
+    local: Mutex<LocalQueues<Arc<Task>>>,
     pub(crate) control: Mutex<WorkerControl>,
     sleeping: Mutex<bool>,
     wake_cv: Condvar,
@@ -609,34 +595,24 @@ impl RuntimeInner {
 
     fn next_task_for_worker(&self, worker: &WorkerSlot, tick: usize) -> Option<Arc<Task>> {
         // Periodically give global work priority over both local lanes.
-        let fresh = if tick.is_multiple_of(GLOBAL_POLL_CADENCE)
+        let dispatch = if tick.is_multiple_of(GLOBAL_POLL_CADENCE)
             && let Some(task) = self.pop_global_batch(worker)
         {
             task
         } else {
-            // Alternate local priority so a polling parent and its fresh
-            // children both make progress even without an idle peer.
-            let local_fresh = {
-                let mut local = worker.local.lock().unwrap_or_else(|e| e.into_inner());
-                if !local.pinned.is_empty()
-                    && (tick.is_multiple_of(2) || local.stealable.is_empty())
-                {
-                    return local.pinned.pop_front();
-                }
-                local.stealable.pop_front()
-            };
-            local_fresh
+            let local = worker
+                .local
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pop_local(tick);
+            local
                 .or_else(|| self.pop_global_batch(worker))
                 .or_else(|| self.steal_from_peer(worker, tick))?
         };
-        // Debit the lane we took the task from. Its pin can change after
-        // publication, and a batch's remaining tasks are still stealable.
-        let previous = self.unstarted.fetch_sub(1, Ordering::AcqRel);
-        debug_assert!(previous > 0);
-        Some(fresh)
+        Some(dispatch.into_task(&self.unstarted))
     }
 
-    fn pop_global_batch(&self, worker: &WorkerSlot) -> Option<Arc<Task>> {
+    fn pop_global_batch(&self, worker: &WorkerSlot) -> Option<Dispatch<Arc<Task>>> {
         let mut global = self
             .global_stealable
             .lock()
@@ -651,43 +627,28 @@ impl RuntimeInner {
                 }
             }
         }
-        Some(first)
+        Some(Dispatch::Fresh(first))
     }
 
-    fn steal_from_peer(&self, thief: &WorkerSlot, seed: usize) -> Option<Arc<Task>> {
+    fn steal_from_peer(&self, thief: &WorkerSlot, seed: usize) -> Option<Dispatch<Arc<Task>>> {
         let snapshot = self.worker_snapshot();
         let n = snapshot.len();
         if n <= 1 {
             return None;
         }
-        // Rotate the starting point, then exclude the thief by index. An
-        // offset of zero can point to the only other worker after rotation.
-        let start = (thief.index + seed % n) % n;
-        for offset in 0..n {
-            let victim_idx = (start + offset) % n;
-            if victim_idx == thief.index {
-                continue;
-            }
+        for victim_idx in peer_order(thief.index, seed, n) {
             let victim = &snapshot[victim_idx];
-            let (first, rest) = {
-                let mut vq = victim.local.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(first) = vq.stealable.pop_back() else {
-                    continue;
-                };
-                // Half the original queue, rounded up, including `first`.
-                // Stealing just one task requires no temporary allocation.
-                let extra = (vq.stealable.len() / 2).min(STEAL_BATCH_LIMIT - 1);
-                let mut rest = Vec::with_capacity(extra);
-                for _ in 0..extra {
-                    if let Some(t) = vq.stealable.pop_back() {
-                        rest.push(t);
-                    }
-                }
-                (first, rest)
+            let batch = victim
+                .local
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .steal_batch();
+            let Some((first, rest)) = batch else {
+                continue;
             };
             if !rest.is_empty() {
                 let mut lq = thief.local.lock().unwrap_or_else(|e| e.into_inner());
-                lq.stealable.extend(rest);
+                lq.accept_stolen(rest);
             }
             return Some(first);
         }
@@ -1840,17 +1801,58 @@ mod tests {
             .extend([Arc::clone(&thief), Arc::clone(&peer)]);
         for seed in [0, 1, 2, usize::MAX] {
             let task = Task::new(Box::new(|| {}), finch_task_entry_trampoline)?;
-            peer.local
-                .lock()
-                .unwrap()
-                .stealable
-                .push_back(Arc::clone(&task));
-            let stolen = runtime.steal_from_peer(&thief, seed);
+            runtime.offer_stealable(Some(&peer), Arc::clone(&task));
+            let stolen = runtime.next_task_for_worker(&thief, seed);
             assert!(
                 stolen.is_some_and(|found| Arc::ptr_eq(&found, &task)),
                 "seed {seed}"
             );
+            assert!(!runtime.has_stealable());
         }
+        runtime.shutdown();
+        Ok(())
+    }
+
+    #[cfg(not(any(miri, kani)))]
+    #[test]
+    fn global_poll_precedes_both_local_lanes_and_batches_stay_counted() -> io::Result<()> {
+        let runtime = RuntimeInner::new(RuntimeConfig::default())?;
+        let owner = Arc::new(WorkerSlot::new(0));
+        let peer = Arc::new(WorkerSlot::new(1));
+        Arc::make_mut(&mut runtime.workers.lock().unwrap())
+            .extend([Arc::clone(&owner), Arc::clone(&peer)]);
+        let make = || Task::new(Box::new(|| {}), finch_task_entry_trampoline);
+        let pinned = make()?;
+        pinned.pin_to_worker(0);
+        runtime.enqueue_task(Arc::clone(&pinned));
+        let local = make()?;
+        let remote = make()?;
+        runtime.offer_stealable(Some(&owner), Arc::clone(&local));
+        runtime.offer_stealable(Some(&peer), Arc::clone(&remote));
+        let global = [make()?, make()?, make()?];
+        for task in &global {
+            runtime.offer_stealable(None, Arc::clone(task));
+        }
+
+        let early = runtime.next_task_for_worker(&owner, 4);
+        assert_eq!(early.map(|task| task.id), Some(pinned.id));
+        runtime.enqueue_task(Arc::clone(&pinned));
+
+        // The eighth tick takes global[0] and appends global[1] locally.
+        // After the local lanes drain, global[2] still precedes a steal.
+        for (tick, expected, remaining) in [
+            (8, &global[0], 4),
+            (9, &local, 3),
+            (10, &pinned, 3),
+            (11, &global[1], 2),
+            (12, &global[2], 1),
+            (13, &remote, 0),
+        ] {
+            let next = runtime.next_task_for_worker(&owner, tick);
+            assert_eq!(next.map(|task| task.id), Some(expected.id));
+            assert_eq!(runtime.unstarted.load(Ordering::Acquire), remaining);
+        }
+        assert!(runtime.next_task_for_worker(&owner, 14).is_none());
         runtime.shutdown();
         Ok(())
     }
