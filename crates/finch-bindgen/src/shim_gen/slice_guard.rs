@@ -12,6 +12,7 @@ pub enum FfiSliceDecision {
 }
 
 /// Evaluates the exact `(ptr, len)` guard predicate emitted into `__finch_bytes_from_parts`.
+#[cfg_attr(kani, kani::ensures(|choice: &FfiSliceDecision| span_matches(*choice, ptr_is_null, len)))]
 pub const fn classify_ffi_slice_parts(ptr_is_null: bool, len: usize) -> FfiSliceDecision {
     if len == 0 {
         FfiSliceDecision::Empty
@@ -19,5 +20,16 @@ pub const fn classify_ffi_slice_parts(ptr_is_null: bool, len: usize) -> FfiSlice
         FfiSliceDecision::AbortInvalid
     } else {
         FfiSliceDecision::ValidNonEmpty
+    }
+}
+
+// This specifies the numeric decision only. A nonempty pointer must
+// still designate an initialized allocation for the duration of the call.
+#[cfg(kani)]
+fn span_matches(choice: FfiSliceDecision, null: bool, len: usize) -> bool {
+    match choice {
+        FfiSliceDecision::Empty => len == 0,
+        FfiSliceDecision::ValidNonEmpty => !null && len != 0 && isize::try_from(len).is_ok(),
+        FfiSliceDecision::AbortInvalid => len != 0 && (null || isize::try_from(len).is_err()),
     }
 }

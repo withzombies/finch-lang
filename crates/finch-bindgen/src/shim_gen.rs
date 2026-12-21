@@ -534,6 +534,11 @@ fn emit_lib_rs(
 // Each module is the production source also compiled by the bounded proofs.
 // A particular export list may need only a subset of its operations.
 fn emit_kernel(out: &mut String, name: &str, source: &str) {
+    // Generated crates do not inherit our workspace check-cfg list. Only
+    // these two modules use Kani's private cfg in the embedded source.
+    if matches!(name, "__finch_slice_guard" | "__finch_free_guard") {
+        out.push_str("#[allow(unexpected_cfgs)]\n");
+    }
     let _ = writeln!(out, "#[allow(dead_code)]\nmod {name} {{\n{source}\n}}");
 }
 

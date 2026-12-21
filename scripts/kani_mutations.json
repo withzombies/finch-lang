@@ -685,7 +685,7 @@
     "before": "ptr_is_null || len > isize::MAX as usize",
     "after": "len > isize::MAX as usize",
     "harness": "kani_proofs::proof_ffi_slice_parts_guard_invariants",
-    "expect": "reject a nonempty null span"
+    "expect": "|choice: &FfiSliceDecision| span_matches(*choice, ptr_is_null, len)"
   },
   {
     "id": "ffi-reject-last-span",
@@ -693,7 +693,7 @@
     "before": "len > isize::MAX as usize {",
     "after": "len >= isize::MAX as usize {",
     "harness": "kani_proofs::proof_ffi_slice_parts_guard_invariants",
-    "expect": "accept every representable nonempty span"
+    "expect": "|choice: &FfiSliceDecision| span_matches(*choice, ptr_is_null, len)"
   },
   {
     "id": "ffi-accept-oversized-capacity",
@@ -701,7 +701,7 @@
     "before": "cap > isize::MAX as usize {",
     "after": "len > isize::MAX as usize {",
     "harness": "kani_proofs::proof_free_buf_guard_invariants",
-    "expect": "reject an oversized allocation"
+    "expect": "|choice: &FreeBufDecision| storage_matches(*choice, ptr_is_null, len, cap)"
   },
   {
     "id": "ffi-release-overfull-buffer",
@@ -709,7 +709,7 @@
     "before": "len > cap || cap > isize::MAX as usize {",
     "after": "cap > isize::MAX as usize {",
     "harness": "kani_proofs::proof_free_buf_guard_invariants",
-    "expect": "reject a length beyond capacity"
+    "expect": "|choice: &FreeBufDecision| storage_matches(*choice, ptr_is_null, len, cap)"
   },
   {
     "id": "ffi-skip-empty-allocation",
@@ -717,10 +717,7 @@
     "before": "if cap == 0 || ptr_is_null {",
     "after": "if cap == 0 || ptr_is_null || len == 0 {",
     "harness": "kani_proofs::proof_free_buf_guard_invariants",
-    "expect": "release valid storage even when empty or full",
-    "related": [
-      "reject an oversized allocation"
-    ]
+    "expect": "|choice: &FreeBufDecision| storage_matches(*choice, ptr_is_null, len, cap)"
   },
   {
     "id": "callback-prefers-smaller-branch",

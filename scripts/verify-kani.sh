@@ -148,7 +148,7 @@ if [[ "$group" == all || "$group" == compiler ]]; then
         crates/finch-bindgen/tests/fixtures/audit_calls.rs > "$work/generated_audit.rs"
     rustc --edition=2024 -Dwarnings --test "$work/generated_audit.rs" -o "$work/generated_test"
     "$work/generated_test"
-    RUSTFLAGS=--edition=2024 kani "$work/generated_audit.rs" -Z stubbing \
+    RUSTFLAGS=--edition=2024 kani "$work/generated_audit.rs" -Z stubbing -Z function-contracts \
         --output-format terse 2>&1 | tee "$work/results"
     python3 -I scripts/kani_results.py "$work/results" generated-shims \
         proof_generated_handle_calls proof_generated_spans_and_outputs proof_generated_async_entry
