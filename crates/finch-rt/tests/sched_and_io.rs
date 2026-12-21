@@ -1738,6 +1738,55 @@ fn file_shared_offset_independent_pread_readers_close_invalidation_and_pipe_reje
 }
 
 #[test]
+fn native_file_operations_outlive_an_unrelated_blocking_pool() {
+    let _guard = test_serial_lock();
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        blocking_pool_threads: 1,
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+    let path = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(path.path(), b"first\nsecond\n").unwrap();
+    let file = File::open(path.path(), libc::O_RDONLY, 0).unwrap();
+    assert_eq!(file.read_line().unwrap().as_deref(), Some("first"));
+
+    let host = std::thread::current().id();
+    assert_eq!(
+        call_blocking_owned(|| std::thread::current().id()),
+        Ok(host)
+    );
+    let (reply, check) = std::sync::mpsc::channel();
+    let task = rt
+        .spawn(move || {
+            let worker = std::thread::current().id();
+            let result = call_blocking_owned(move || {
+                let outer = std::thread::current().id();
+                let inner = call_blocking_owned(|| std::thread::current().id());
+                (outer, inner)
+            });
+            reply.send((worker, result)).unwrap();
+        })
+        .unwrap();
+    let (worker, result) = check.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (outer, inner) = result.unwrap();
+    assert_ne!(worker, outer);
+    assert_eq!(inner, Ok(outer));
+    assert_eq!(task.join_blocking(), TaskTerminal::Completed);
+
+    // Hold the installed runtime alive across the final phase of shutdown.
+    // The host file is still open and never belonged to this pool.
+    let pool = rt.blocking_pool();
+    pool.shutdown();
+    assert!(matches!(pool.submit(|| ()), Err(BlockingError::ShutDown)));
+    assert_eq!(file.read_line().unwrap().as_deref(), Some("second"));
+    assert_eq!(file.read_line().unwrap(), None);
+    let another = File::open(path.path(), libc::O_RDONLY, 0).unwrap();
+    assert_eq!(another.read_line().unwrap().as_deref(), Some("first"));
+    rt.shutdown();
+}
+
+#[test]
 fn file_queued_line_reads_respect_cancellation_and_explicit_close() {
     let _guard = test_serial_lock();
     let rt = Runtime::with_config(RuntimeConfig {

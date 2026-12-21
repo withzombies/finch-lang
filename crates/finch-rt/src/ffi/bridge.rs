@@ -12,8 +12,9 @@
 //!    invariants.
 //!
 //! Blocking calls (`rt_ffi_call_blocking`):
-//! - Offload owned jobs to the runtime's bounded `BlockingPool`, retaining all owned
-//!   arguments until native execution finishes even if the waiting green thread cancels early.
+//! - Run directly on host threads. For a Finch task, offload owned jobs to
+//!   the bounded `BlockingPool`. Keep every argument until execution ends,
+//!   even if the waiting task cancels early.
 //!
 //! Joined calls (`rt_ffi_call_joined`) use the same bounded pool but cannot detach.
 //! The call record can contain borrows, exclusive handles and output slots on
@@ -180,6 +181,7 @@ pub unsafe fn call_direct(thunk: NativeThunkFn, arg: *mut c_void) -> FfiCallOutc
 
 /// Runs an owned blocking closure on the active runtime's bounded `BlockingPool`,
 /// parking the current green thread cooperatively until completion or cancellation.
+/// Outside a green thread, the calling OS thread runs the closure directly.
 ///
 /// If the calling green thread is cancelled *before* the pool dispatches the job, the job
 /// is skipped and dropped once; if cancelled *after* dispatch, the pool worker retains all
@@ -189,58 +191,58 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
+    // Only a Finch task can park. A host thread (including a pool worker
+    // making a nested call) must not borrow a different runtime's pool.
+    // That pool could be full, waiting on this very job, or shutting down.
+    let Some(task) = current_task() else {
+        return Ok(job());
+    };
     let Some(rt) = active_runtime_inner() else {
         return Ok(job());
     };
-
-    if let Some(task) = current_task() {
-        let deadline = crate::scope::deadline::current();
-        if task.park.is_cancel_active() || crate::scope::deadline::expired_at(deadline) {
-            return Err(BlockingError::Cancelled);
-        }
-
-        let handle = rt.blocking_pool.submit(move || {
-            if crate::scope::deadline::expired_at(deadline) {
-                Err(BlockingError::Cancelled)
-            } else {
-                Ok(job())
-            }
-        })?;
-        let wait_gen = task.park.prepare_wait();
-        let already_done =
-            handle.register_task_waiter(Arc::clone(&task), wait_gen, rt.enqueue_callback());
-        if already_done {
-            let _ = task.park.abort_wait_before_switch(wait_gen);
-            return handle
-                .take_result()
-                .unwrap_or(Err(BlockingError::Cancelled));
-        }
-
-        // Recheck cancellation after publishing waiter.
-        if task.park.is_cancel_active() {
-            handle.clear_task_waiter();
-            let _ = handle.try_cancel_before_start();
-            let _ = task.park.abort_wait_before_switch(wait_gen);
-            return Err(BlockingError::Cancelled);
-        }
-
-        let outcome = park_current_task(wait_gen);
-        handle.clear_task_waiter();
-        if let Some(result) = handle.take_result() {
-            // Preserve completed side effect even if cancellation raced at the end!
-            return result;
-        }
-        if outcome.cancel_requested {
-            let _ = handle.try_cancel_before_start();
-            return Err(BlockingError::Cancelled);
-        }
-        handle
-            .take_result()
-            .unwrap_or(Err(BlockingError::Cancelled))
-    } else {
-        let handle = rt.blocking_pool.submit(job)?;
-        handle.wait_blocking().ok_or(BlockingError::Cancelled)
+    let deadline = crate::scope::deadline::current();
+    if task.park.is_cancel_active() || crate::scope::deadline::expired_at(deadline) {
+        return Err(BlockingError::Cancelled);
     }
+
+    let handle = rt.blocking_pool.submit(move || {
+        if crate::scope::deadline::expired_at(deadline) {
+            Err(BlockingError::Cancelled)
+        } else {
+            Ok(job())
+        }
+    })?;
+    let wait_gen = task.park.prepare_wait();
+    let already_done =
+        handle.register_task_waiter(Arc::clone(&task), wait_gen, rt.enqueue_callback());
+    if already_done {
+        let _ = task.park.abort_wait_before_switch(wait_gen);
+        return handle
+            .take_result()
+            .unwrap_or(Err(BlockingError::Cancelled));
+    }
+
+    // Recheck cancellation after publishing waiter.
+    if task.park.is_cancel_active() {
+        handle.clear_task_waiter();
+        let _ = handle.try_cancel_before_start();
+        let _ = task.park.abort_wait_before_switch(wait_gen);
+        return Err(BlockingError::Cancelled);
+    }
+
+    let outcome = park_current_task(wait_gen);
+    handle.clear_task_waiter();
+    if let Some(result) = handle.take_result() {
+        // Preserve completed side effect even if cancellation raced at the end!
+        return result;
+    }
+    if outcome.cancel_requested {
+        let _ = handle.try_cancel_before_start();
+        return Err(BlockingError::Cancelled);
+    }
+    handle
+        .take_result()
+        .unwrap_or(Err(BlockingError::Cancelled))
 }
 
 /// An opaque argument record transferred to one pool worker.
@@ -274,7 +276,8 @@ pub unsafe extern "C" fn rt_ffi_call(thunk: Option<NativeThunkFn>, arg: *mut c_v
 /// Blocking foreign-call C ABI entry point (`finch_abi::symbols::RT_FFI_CALL_BLOCKING`).
 ///
 /// Offloads `thunk(arg)` to the runtime's bounded blocking pool and parks the calling
-/// green thread until completion or cancellation.
+/// green thread until completion or cancellation. Native callers without a
+/// Finch task run the thunk on the calling thread.
 ///
 /// # Safety
 /// - `thunk` (when `Some`) must be safe to invoke on a blocking-pool OS thread.
