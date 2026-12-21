@@ -248,7 +248,10 @@ mod tests {
         size: OBJ_HEADER_SIZE + 16,
         align: 8,
         payload_offset: OBJ_HEADER_SIZE,
-        flags: TypeFlags::IS_ACTOR.union(TypeFlags::SHAREABLE),
+        flags: TypeFlags::IS_ACTOR
+            .union(TypeFlags::SHAREABLE)
+            .union(TypeFlags::CAN_CYCLE)
+            .union(TypeFlags::REACHES_CYCLE),
         drop_hook: None,
         destroy_fields: Some(release_fields),
         visit_strong: Some(visit_fields),
@@ -299,6 +302,30 @@ mod tests {
     fn open(obj: Object) {
         // SAFETY: Tests retain this initialized receiver through its turn.
         assert_eq!(unsafe { rt_actor_enter(obj, core::ptr::null(), 0) }, 1);
+    }
+
+    #[test]
+    fn an_actor_that_only_reaches_a_cycle_gets_no_collector_pin() {
+        let _test = ACTOR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        static HOLDER: TypeDesc = TypeDesc {
+            flags: TypeFlags::IS_ACTOR
+                .union(TypeFlags::SHAREABLE)
+                .union(TypeFlags::REACHES_CYCLE),
+            ..ACTOR
+        };
+        // SAFETY: A fresh zeroed holder has two null strong fields. Keep
+        // the original claim until after releasing all temporary pins.
+        unsafe {
+            let holder = rt_alloc_obj(&HOLDER);
+            crate::arc::weak::observe_actor(holder);
+            let pins = pin_observed_actors();
+            let pinned = pins.contains(&holder);
+            for pin in pins {
+                rt_rc_dec(pin);
+            }
+            rt_rc_dec(holder);
+            assert!(!pinned);
+        }
     }
 
     #[test]

@@ -22,7 +22,7 @@ REQUIRED = {
     },
     "runtime": {
         "kani_proofs::arc::proof_arc_cycle_collector_transitions_and_traversability": 3,
-        "kani_proofs::arc::proof_actor_graph_lifetime": 6,
+        "kani_proofs::arc::proof_actor_graph_lifetime": 8,
         "kani_proofs::collections::proof_collection_ownership_descriptors": 4,
         "kani_proofs::mega_arc_weak::proof_arc_real_local_shared_lifecycle_zero_leak": 2,
         "kani_proofs::mega_arc_weak::proof_arc_real_alloc_shared_starts_negative_one": 2,

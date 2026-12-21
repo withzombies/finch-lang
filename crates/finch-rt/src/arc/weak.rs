@@ -406,6 +406,13 @@ pub unsafe extern "C" fn rt_weak_destroy(slot: *mut *mut WeakControlBlock) {
     }
 }
 
+/// Only a possible member of a cycle needs a global observation. An
+/// acyclic actor may own a private ring. Pinning that actor on another
+/// worker can postpone its ordinary final release beyond its owner's join.
+pub(crate) fn needs_actor_observation(desc: &finch_abi::TypeDesc) -> bool {
+    desc.flags.is_actor() && desc.flags.can_cycle() && desc.visit_strong.is_some()
+}
+
 /// Register a live actor as a possible cycle root. The table's single weak
 /// claim disappears on ordinary final release, even without a collection.
 ///
@@ -417,7 +424,7 @@ pub(crate) unsafe fn observe_actor(target: *mut ObjHeader) {
     // SAFETY: The receiver keeps its header and descriptor alive.
     // KANI: proof_actor_graph_lifetime
     let desc = unsafe { (*target).desc() };
-    if !desc.flags.is_actor() || desc.visit_strong.is_none() {
+    if !needs_actor_observation(desc) {
         return;
     }
     let addr = target.addr();

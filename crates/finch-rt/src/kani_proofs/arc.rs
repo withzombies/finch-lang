@@ -592,10 +592,43 @@ pub(super) fn proof_actor_graph_lifetime() {
     use crate::arc::header::rt_alloc_obj;
     use crate::arc::retire::reserve_teardown;
     static DESC: TypeDesc = TypeDesc {
-        flags: TypeFlags::SHAREABLE.union(TypeFlags::IS_ACTOR),
+        flags: TypeFlags::SHAREABLE
+            .union(TypeFlags::IS_ACTOR)
+            .union(TypeFlags::CAN_CYCLE)
+            .union(TypeFlags::REACHES_CYCLE),
         visit_strong: Some(finch_abi::descriptor::noop_visit_strong),
         ..KANI_PLAIN_DESC
     };
+
+    use crate::arc::weak::needs_actor_observation;
+    let actor: bool = kani::any();
+    let member: bool = kani::any();
+    let visitor: bool = kani::any();
+    let mut candidate = TypeDesc {
+        flags: TypeFlags::REACHES_CYCLE,
+        ..DESC
+    };
+    if actor {
+        candidate.flags |= TypeFlags::IS_ACTOR;
+    }
+    if member {
+        candidate.flags |= TypeFlags::CAN_CYCLE;
+    }
+    if !visitor {
+        candidate.visit_strong = None;
+    }
+    assert!(
+        needs_actor_observation(&candidate) == (actor && member && visitor),
+        "only an actor that can belong to a cycle needs a collector pin"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(
+            actor && !member && visitor,
+            "actor owns a separate private ring"
+        );
+        kani::cover!(actor && member && visitor, "actor belongs to a ring");
+    }
 
     // The collector sees full-width counts, including stale observations.
     // Account for the pin by subtracting it from the observed magnitude.

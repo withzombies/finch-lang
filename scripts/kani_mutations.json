@@ -462,5 +462,13 @@
     "after": "*out = value.into_raw_word() & 0xffff_ffff;",
     "harness": "kani_proofs::scope_and_sync::proof_par_result_ownership",
     "expect": "a join must deliver the exact word"
+  },
+  {
+    "id": "actor-pin-acyclic",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "desc.flags.is_actor() && desc.flags.can_cycle() && desc.visit_strong.is_some()",
+    "after": "desc.flags.is_actor() && desc.flags.reaches_cycle() && desc.visit_strong.is_some()",
+    "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
+    "expect": "only an actor that can belong to a cycle needs a collector pin"
   }
 ]
