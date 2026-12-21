@@ -77,8 +77,10 @@ code with one proof and the exact failure it must produce. The
 directory and uses a separate build directory. It checks the clean proofs
 for a crate, makes one change at a time and then verifies the restored
 source. The working tree stays untouched. The clean checks must reach
-their cover goals both times. The names and counts of the checks in
-each restored proof must also match the baseline.
+their cover goals both times. After restoration, the harness names and
+aggregate counts of checks, unreachable checks and cover goals must
+match the baseline. Kani's terse output does not list every successful
+assertion.
 
 | Result | What to inspect |
 | --- | --- |
@@ -105,7 +107,11 @@ python3 -I scripts/kani_mutations.py --replay target/proof-review
 
 Replay reads the logs without starting Kani. It requires every selected
 fault exactly once, rechecks the failed assertions and verifies the
-clean results on both sides. It also checks the catalog, the original
+clean results on both sides. Two changes can trip the same assertion.
+For example, returning a read buffer too early and reporting an I/O error
+as a success can both lead to the same unexpected completion. Replay
+compares each log to the SHA-256 recorded for that filename, so swapping
+their logs fails the check. It also checks the catalog, the original
 and modified source files, and a digest of the build inputs including
 the proof code. For a partial run, repeat the same `--case` options.
 A partial directory cannot stand in for a complete run.

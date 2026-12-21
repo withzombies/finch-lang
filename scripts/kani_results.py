@@ -84,27 +84,59 @@ REQUIRED = {
 
 HARNESS = re.compile(r"^Checking harness ([\w:]+)\.\.\.\s*$", re.MULTILINE)
 CHECKS = re.compile(r"^ \*\* (\d+) of (\d+) failed(?: \((\d+) unreachable\))?$")
-COVERS = re.compile(r"^ \*\* (\d+) of (\d+) cover properties satisfied$")
+COVERS = re.compile(r"^ \*\* (\d+) of (\d+) cover properties satisfied(?: \((\d+) unreachable\))?$")
+
+
+def require_summary(output, expected):
+    """Reject partial or concatenated invocations, even with a zero exit status."""
+    if re.search(r"^CBMC timed out\b", output, re.MULTILINE):
+        raise ValueError("solver timeout")
+    end = "Manual Harness Summary:\n" + expected
+    if (output.splitlines().count("Manual Harness Summary:") != 1
+            or re.findall(r"^Complete - .+$", output, re.MULTILINE) != [expected.splitlines()[-1]]
+            or not output.rstrip().endswith(end)):
+        raise ValueError(f"missing or inconsistent final summary, expected {end!r}")
+
+
+def result_rows(name, output, verdict):
+    """Require exactly one complete terse result in the expected order."""
+    lines = output.splitlines()
+    header = "VERIFICATION RESULT:"
+    status = "VERIFICATION:- " + verdict
+    if (lines.count(header) != 1
+            or [s for s in lines if s.startswith("VERIFICATION:-")] != [status]):
+        raise ValueError(f"{name} has no unique verification result")
+    start, end = lines.index(header), lines.index(status)
+    properties = [line for line in lines if line.lstrip().startswith("**")]
+    if (start >= end or not 1 <= len(properties) <= 2
+            or any(not start < i < end for i, line in enumerate(lines)
+                   if line.lstrip().startswith("**"))
+            or not CHECKS.fullmatch(properties[0])
+            or (len(properties) == 2 and not COVERS.fullmatch(properties[1]))):
+        raise ValueError(f"{name} has an unexpected result format")
+    # A deliberate fault may make subsequent covers unreachable. Reject
+    # inconsistent totals even for a counterexample with the right message.
+    if len(properties) == 2:
+        cover = COVERS.fullmatch(properties[1])
+        reached, goals, excluded = (int(n or 0) for n in cover.groups())
+        if goals == 0 or reached + excluded > goals:
+            raise ValueError(f"{name} reports inconsistent cover counts")
+    if verdict == "SUCCESSFUL" and any(s.startswith("Failed Checks:") for s in lines):
+        raise ValueError(f"{name} reports failed checks")
+    return properties
 
 
 def check_harness(name, output, minimum=0):
     """Require a complete result, reachable checks and every reported cover."""
-    lines = output.splitlines()
-    if [s for s in lines if s.startswith("VERIFICATION:-")] != ["VERIFICATION:- SUCCESSFUL"]:
-        raise ValueError(f"{name} has no unique successful result")
-    properties = [line for line in lines if line.lstrip().startswith("**")]
-    checks = CHECKS.fullmatch(properties[0]) if properties else None
-    if not checks or len(properties) > 2:
-        raise ValueError(f"{name} has an unexpected result format")
+    properties = result_rows(name, output, "SUCCESSFUL")
+    checks = CHECKS.fullmatch(properties[0])
     failures, total, unreachable = [int(n or 0) for n in checks.groups()]
     if failures or total <= unreachable:
         raise ValueError(f"{name} has failures or no reachable checks")
     goals = 0
     if len(properties) == 2:
         covers = COVERS.fullmatch(properties[1])
-        if not covers:
-            raise ValueError(f"{name} has an unexpected coverage report")
-        reached, goals = map(int, covers.groups())
+        reached, goals = map(int, covers.group(1, 2))
         if reached != goals or goals == 0:
             raise ValueError(f"{name} reached {reached} of {goals} cover goals")
     if goals < minimum:
@@ -126,9 +158,7 @@ def validate(output, batch, expected):
         raise ValueError(f"missing required harnesses {sorted(missing)}")
     goals = sum(check_harness(name, text, required.get(name, 0)) for name, text in runs)
     last = f"Complete - {len(runs)} successfully verified harnesses, 0 failures, {len(runs)} total."
-    summaries = re.findall(r"^Complete - .+$", output, re.MULTILINE)
-    if summaries != [last] or last not in runs[-1][1]:
-        raise ValueError(f"missing or inconsistent final summary, expected {last!r}")
+    require_summary(output, last)
     return len(runs), goals
 
 

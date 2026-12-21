@@ -38,9 +38,9 @@ class ProofGate(unittest.TestCase):
 
     def test_unfiltered_abi_run_must_keep_existing_proofs_and_accept_new_ones(self):
         names = list(REQUIRED["finch-abi"])
-        full = "".join(report(name, goals=0) for name in names)
+        full = "".join(report(name, n, n) for name, n in REQUIRED["finch-abi"].items())
         n = len(names) + 1
-        self.assertEqual(validate(full + report() + summary(n), "finch-abi", []), (n, 4))
+        self.assertEqual(validate(full + report() + summary(n), "finch-abi", []), (n, sum(REQUIRED["finch-abi"].values()) + 4))
         with self.assertRaisesRegex(ValueError, "missing required"):
             validate(report(names[0], goals=0) + summary(), "finch-abi", [])
 
@@ -63,6 +63,22 @@ class ProofGate(unittest.TestCase):
             validate(log.replace("4 of 4", "3 of 3"), "scheduler", list(required))
         with self.assertRaisesRegex(ValueError, "missing required"):
             validate(report() + summary(), "scheduler", ["one"])
+
+    def test_only_one_complete_success_report_is_accepted(self):
+        header, result = "Manual Harness Summary:", "VERIFICATION RESULT:"
+        full = report() + summary()
+        for log in (
+            full.replace(header, ""), full.replace(header, header + "\n" + header),
+            full.replace(result, ""), full.replace(result, result + "\n" + result),
+            full + "CBMC timed out.\n", "CBMC timed out.\n" + full,
+            full.replace(result, "CBMC timed out.\n" + result),
+            full.replace(result, "Failed Checks: lost claim\n" + result),
+            full.replace(result, "").replace(header, result + "\n" + header),
+            full.replace(result, "VERIFICATION:- SUCCESSFUL\n" + result, 1)
+                .replace("VERIFICATION:- SUCCESSFUL\nVerification Time:", "Verification Time:"),
+        ):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                validate(log, "example", ["one"])
 
     def test_fails_closed_when_output_is_incomplete_or_duplicated(self):
         for log in ("", summary(), report(), report() + summary(2), report() * 2 + summary(2),

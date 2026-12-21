@@ -44,6 +44,13 @@ Verification failed for - {name}
         self.assertEqual(classify(self.case, 1, self.failed), "caught")
         self.assertEqual(classify(self.case, 0, self.clean), "survived")
 
+    def test_a_counterexample_can_make_later_cover_goals_unreachable(self):
+        row = " ** 1 of 3 cover properties satisfied (2 unreachable)"
+        result = self.failed.replace("Failed Checks:", row + "\nFailed Checks:")
+        self.assertEqual(classify(self.case, 1, result), "caught")
+        with self.assertRaises(ValueError):
+            classify(self.case, 1, result.replace("2 unreachable", "3 unreachable"))
+
     def test_wrong_fault_or_wrong_proof_is_inconclusive(self):
         for output in [
             self.failed.replace(self.case.harness, "other_proof"),
@@ -52,6 +59,9 @@ Verification failed for - {name}
             self.failed.replace(FAILED, ""),
             self.failed.replace("1 of 18", "1 of 1"),
             self.failed.replace("VERIFICATION RESULT:", ""),
+            self.failed.replace("Manual Harness Summary:", ""),
+            self.failed.replace("VERIFICATION RESULT:", "CBMC timed out.\nVERIFICATION RESULT:"),
+            self.failed.replace("VERIFICATION RESULT:", " ** garbage\nVERIFICATION RESULT:"),
             self.failed + "CBMC timed out.\n",
             self.failed + self.failed,
             self.failed.replace("1 of 18", "2 of 18").replace(
@@ -98,7 +108,9 @@ Verification failed for - {name}
             def fake_proof(work, package, names, log, timeout):
                 self.assertEqual(names, [self.case.harness])
                 seen.append((work / self.case.path).read_text())
-                return [(0, self.clean), (1, self.failed), (1, self.failed)][len(seen) - 1]
+                code, text = [(0, self.clean), (1, self.failed), (1, self.failed)][len(seen) - 1]
+                log.write_text(text)
+                return code
 
             with patch("kani_mutations.ROOT", checkout), patch("kani_mutations.prove", fake_proof):
                 with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "restored"):
@@ -138,7 +150,7 @@ Verification failed for - {name}
                 changed = (work / self.case.path).read_text() != self.case.before
                 text = self.failed if changed else self.clean
                 log.write_text(text)
-                return int(changed), text
+                return int(changed)
 
             with patch("kani_mutations.ROOT", checkout), patch("kani_mutations.prove", fake_proof):
                 with redirect_stdout(io.StringIO()):
@@ -163,6 +175,44 @@ Verification failed for - {name}
                 restore.unlink()
                 with self.assertRaises(FileNotFoundError):
                     replay(logs, [self.case])
+
+    def test_replay_rejects_interchanged_logs_for_the_same_assertion(self):
+        # Two io_uring faults can break the same completion invariant.
+        # Rechecking that message alone cannot establish which run it came from.
+        first = replace(self.case, id="first", before="original", after="wrong")
+        second = replace(first, id="second", after="worse")
+        selected = [first, second]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout, work, logs = (root / name for name in ("src", "work", "logs"))
+            for path in (checkout, work, logs, checkout / "stdlib"):
+                path.mkdir()
+            for name in ("Cargo.toml", "Cargo.lock", "clippy.toml"):
+                (checkout / name).touch()
+            source = checkout / first.path
+            source.parent.mkdir(parents=True)
+            source.write_text(first.before)
+
+            def fake_proof(work, package, names, log, timeout):
+                changed = (work / first.path).read_text() != first.before
+                text = f"Run {log.stem}\n" + (self.failed if changed else self.clean)
+                log.write_text(text)
+                return int(changed)
+
+            with patch("kani_mutations.ROOT", checkout), patch("kani_mutations.prove", fake_proof):
+                with redirect_stdout(io.StringIO()):
+                    self.assertTrue(run(work, selected, logs, 1))
+                    self.assertTrue(replay(logs, selected))
+                    for a, b in [("first", "second"),
+                                 (first.package + "-baseline", first.package + "-restored")]:
+                        left, right = logs / f"{a}.log", logs / f"{b}.log"
+                        lbytes, rbytes = left.read_bytes(), right.read_bytes()
+                        left.write_bytes(rbytes)
+                        right.write_bytes(lbytes)
+                        with self.subTest(a=a), self.assertRaisesRegex(ValueError, "log digest"):
+                            replay(logs, selected)
+                        left.write_bytes(lbytes)
+                        right.write_bytes(rbytes)
 
     def test_no_op_ambiguous_and_stale_edits_are_invalid(self):
         edit = replace(self.case, before="old", after="new")

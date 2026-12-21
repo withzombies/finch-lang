@@ -20,7 +20,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kani_results import CHECKS, HARNESS, REQUIRED, check_harness, validate
+from kani_results import CHECKS, HARNESS, REQUIRED, check_harness, require_summary, result_rows, validate
 from runtime_traces.host_lock import macos_run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,7 +43,9 @@ class Mutation:
         # The runtime consumes the collection operation records declared by
         # finch-abi. Its allocation proofs exercise the shared implementation.
         crate = self.path.split("/")[1]
-        return "finch-rt" if crate == "finch-abi" else crate
+        if crate == "finch-abi" and self.harness.startswith("kani_proofs::collections::"):
+            return "finch-rt"
+        return crate
 
     def apply(self, original):
         if not self.before or original.count(self.before) != 1 or self.before == self.after:
@@ -91,18 +93,16 @@ def classify(case, code, output):
     if code != 1 or len(parts) != 3 or parts[1] != case.harness:
         raise ValueError("missing or unexpected failing harness")
     body = parts[2]
-    checks = [m for line in body.splitlines() if (m := CHECKS.fullmatch(line))]
+    rows = result_rows(case.harness, body, "FAILED")
+    checks = CHECKS.fullmatch(rows[0])
     messages = re.findall(r"^Failed Checks: (.*?)(?=^ File:|^Failed Checks:|^VERIFICATION:-|\Z)",
                           body, re.MULTILINE | re.DOTALL)
     messages = [" ".join(msg.strip().strip('"').split()) for msg in messages]
     summary = f"Verification failed for - {case.harness}\n{FAILED}"
-    if (len(checks) != 1 or not messages or body.count("VERIFICATION RESULT:") != 1
-            or re.findall(r"^VERIFICATION:- .+$", output, re.MULTILINE) != ["VERIFICATION:- FAILED"]
-            or re.findall(r"^Complete - .+$", output, re.MULTILINE) != [FAILED]
-            or not body.rstrip().endswith(summary)
-            or any("unwinding assertion" in message for message in messages)):
+    require_summary(output, summary)
+    if not messages or any("unwinding assertion" in message for message in messages):
         raise ValueError("incomplete proof, timeout or solver failure")
-    failed, total, unreachable = (int(value or 0) for value in checks[0].groups())
+    failed, total, unreachable = (int(value or 0) for value in checks.groups())
     if failed != len(messages) or failed > total - unreachable:
         raise ValueError("inconsistent failure counts")
     if case.expect not in messages or set(messages) - {case.expect, *case.related}:
@@ -121,7 +121,17 @@ def prove(work, package, names, log, timeout):
                CARGO_PROFILE_DEV_STRIP="none")
     with log.open("x") as out:
         result = subprocess.run(args, cwd=work, env=env, stdout=out, stderr=subprocess.STDOUT)
-    return result.returncode, log.read_text()
+    return result.returncode
+
+
+def read_log(path, hashes, expected=None):
+    """Check the bytes we actually parse, including run-specific diagnostics."""
+    data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if expected is not None and digest != expected.get(path.name):
+        raise ValueError(f"{path.name} log digest differs from the saved run")
+    hashes[path.name] = digest
+    return data.decode("utf-8")
 
 
 COPY_FILES = ("Cargo.lock", "Cargo.toml", "clippy.toml")
@@ -162,8 +172,9 @@ def fingerprint(case, original, changed):
                 mutant_sha256=hashlib.sha256(changed.encode()).hexdigest())
 
 
-def report(count, total, controls, digest):
+def report(count, total, controls, digest, hashes):
     return dict(caught=count, total=total, controls=controls, source_sha256=digest,
+                logs_sha256=hashes,
                 catalog_sha256=hashlib.sha256(CATALOG.read_bytes()).hexdigest())
 
 
@@ -172,13 +183,19 @@ def replay(out, selected):
     records = json.loads((out / "results.json").read_text())
     if not isinstance(records, list) or len(records) != len(selected):
         raise ValueError("result count differs from the selection")
+    summary = json.loads((out / "summary.json").read_text())
+    if not isinstance(summary, dict) or not isinstance(summary.get("logs_sha256"), dict):
+        raise ValueError("missing log digests")
+    expected_logs = summary["logs_sha256"]
+    hashes = {}
     controls = []
     seen = set()
     for package in sorted({case.package for case in selected}):
         names = sorted({case.harness for case in selected if case.package == package})
         for phase in ("baseline", "restored"):
             log = out / f"{package}-{phase}.log"
-            control_record(package, phase, names, log.read_text(), controls)
+            text = read_log(log, hashes, expected_logs)
+            control_record(package, phase, names, text, controls)
     by_id = {case.id: case for case in selected}
     for row in records:
         if not isinstance(row, dict) or not isinstance(row.get("id"), str):
@@ -191,11 +208,10 @@ def replay(out, selected):
         expected = fingerprint(case, original, case.apply(original))
         if any(row.get(k) != v for k, v in expected.items()):
             raise ValueError(f"{case.id} does not match the source and catalog")
-        text = (out / f"{case.id}.log").read_text()
+        text = read_log(out / f"{case.id}.log", hashes, expected_logs)
         if row.get("result") != "caught" or classify(case, row.get("exit_code"), text) != "caught":
             raise ValueError(f"{case.id} was not caught")
-    summary = json.loads((out / "summary.json").read_text())
-    if summary != report(len(seen), len(selected), controls, source_digest(ROOT)):
+    if summary != report(len(seen), len(selected), controls, source_digest(ROOT), hashes):
         raise ValueError("summary differs from the logs, catalog or build inputs")
     print(f"Replayed {len(seen)} faults and {len(controls)} clean controls")
     return True
@@ -210,15 +226,16 @@ def run(work, selected, out, timeout):
     digest = source_digest(work)
     records = []
     controls = []
+    hashes = {}
     for package in sorted({case.package for case in selected}):
         group = [case for case in selected if case.package == package]
         names = sorted({case.harness for case in group})
 
         def control(phase):
             log = out / f"{package}-{phase}.log"
-            code, text = prove(work, package, names, log, timeout)
-            if code:
+            if prove(work, package, names, log, timeout):
                 raise ValueError(f"{phase} failed, see {log}")
+            text = read_log(log, hashes)
             covers = control_record(package, phase, names, text, controls)
             print(f"{package} {phase} — {len(names)} proofs, {covers} covers", flush=True)
 
@@ -231,9 +248,10 @@ def run(work, selected, out, timeout):
             changed = case.apply(original)
             path.write_text(changed)
             try:
-                code, text = prove(work, package, [case.harness], log, timeout)
+                code = prove(work, package, [case.harness], log, timeout)
             finally:
                 path.write_text(original)
+            text = read_log(log, hashes)
             try:
                 result = classify(case, code, text)
             except ValueError as error:
@@ -249,7 +267,7 @@ def run(work, selected, out, timeout):
     # Only write the final report after the last restored control passes.
     if source_digest(work) != digest:
         raise ValueError("copy differs after restoration")
-    summary = report(count, len(selected), controls, digest)
+    summary = report(count, len(selected), controls, digest, hashes)
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(f"{count} of {len(selected)} mutations caught and clean controls passed")
     return count == len(selected)
