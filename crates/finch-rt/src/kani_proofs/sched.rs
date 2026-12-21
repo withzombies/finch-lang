@@ -877,6 +877,16 @@ pub(super) fn proof_guarded_segment_handoff() {
         Bounds, RESERVE, SEGMENT_BYTES, SparePool, install, segment_size, with_bounds,
     };
     let request: usize = kani::any();
+    let base: usize = kani::any();
+    match Bounds::from_span(base, request) {
+        Some(span) => {
+            assert_ne!(span.lo, 0);
+            assert_eq!(span.lo, base);
+            assert!(span.hi > span.lo);
+            assert_eq!(span.hi - span.lo, request);
+        }
+        None => assert!(base == 0 || request == 0 || request > usize::MAX - base),
+    }
     if let Some(capacity) = segment_size(request) {
         assert!(capacity >= SEGMENT_BYTES);
         assert!(capacity <= isize::MAX as usize);

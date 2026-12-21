@@ -396,11 +396,20 @@ pub unsafe fn call_on_native_stack(
     thunk: NativeThunkFn,
     arg: *mut c_void,
 ) -> i32 {
-    let sp = native_stack.initial_sp();
-    // SAFETY: `sp` is the 16-byte aligned top of an owned writable `GuardedStack`
-    // and caller guarantees exclusive access and no unwinding from `thunk`.
-    // KANI: proof_asm_call_on_stack_16b_alignment_and_frame_chain
-    unsafe { finch_call_on_stack(sp, thunk, arg) }
+    #[cfg(finch_sanitize = "address")]
+    // SAFETY: The caller lends a live stack and non-unwinding thunk to this call.
+    // KANI: proof_guarded_segment_handoff
+    unsafe {
+        crate::sched::asan::call(native_stack, thunk, arg, finch_call_on_stack)
+    }
+    #[cfg(not(finch_sanitize = "address"))]
+    {
+        let sp = native_stack.initial_sp();
+        // SAFETY: `sp` is the 16-byte aligned top of an owned writable `GuardedStack`
+        // and caller guarantees exclusive access and no unwinding from `thunk`.
+        // KANI: proof_asm_call_on_stack_16b_alignment_and_frame_chain
+        unsafe { finch_call_on_stack(sp, thunk, arg) }
+    }
 }
 
 #[cfg(all(

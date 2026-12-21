@@ -2,6 +2,8 @@
 //! structured scopes, synchronization primitives, and non-blocking I/O runtime
 //! for Finch.
 
+#![cfg_attr(finch_sanitize = "address", feature(sanitize))]
+
 pub mod arc;
 pub mod batteries;
 pub mod batteries_sys;

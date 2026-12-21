@@ -202,7 +202,13 @@ mod platform {
         thunk: NativeThunkFn,
         arg: *mut c_void,
     ) -> i32 {
-        #[cfg(not(any(miri, kani)))]
+        #[cfg(finch_sanitize = "address")]
+        // SAFETY: The caller lends a live stack and non-unwinding thunk to this call.
+        // KANI: proof_guarded_segment_handoff
+        unsafe {
+            crate::sched::asan::call(stack, thunk, arg, finch_call_on_stack)
+        }
+        #[cfg(not(any(miri, kani, finch_sanitize = "address")))]
         // SAFETY: Owned guarded storage is aligned, with room for the call
         // and the red zone. The caller upholds the callback's ABI contract.
         // KANI: proof_x64_call_on_stack_frame_and_reply

@@ -1,6 +1,8 @@
 //! M:N scheduler with arm64 and Linux x64 context switching,
 //! kqueue and io_uring pollers, sysmon, blocking pool and startup flags.
 
+#[cfg(finch_sanitize = "address")]
+mod asan;
 pub(crate) mod asm_memory;
 pub mod asm_verify_arm64;
 #[cfg(any(test, kani, feature = "kani-check"))]

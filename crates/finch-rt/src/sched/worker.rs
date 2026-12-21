@@ -939,6 +939,8 @@ impl Drop for Runtime {
 /// - Never returns or unwinds across the context switch.
 // KANI: proof_worker_context_switch_and_stack_reclaim_state
 unsafe extern "C" fn finch_task_entry_trampoline(arg: *mut c_void) -> ! {
+    #[cfg(finch_sanitize = "address")]
+    super::asan::enter_task();
     let task_ptr = arg.cast::<Task>();
     // SAFETY: `task_ptr` is kept alive by the worker's `Arc<Task>` on the scheduler stack
     // until after this trampoline switches back to the scheduler.
@@ -1018,10 +1020,14 @@ fn switch_to_scheduler(action: TaskExitAction) {
     // Carry the current segment through this task's suspended frame. The
     // worker may run many other tasks before this invocation resumes.
     let active = super::segments::install(super::segments::Bounds::default());
+    #[cfg(finch_sanitize = "address")]
+    let saved = super::asan::to_worker(action == TaskExitAction::Complete);
     // SAFETY: `task_ctx` is owned exclusively by this worker (`executing_workers == 1`),
     // `sched_ctx` is the worker's live scheduler context, and no locks are held across switch.
     // KANI: proof_asm_context_switch_roundtrip_and_aapcs64_preservation
     unsafe { context_switch(task_ctx, sched_ctx) };
+    #[cfg(finch_sanitize = "address")]
+    saved.resume();
     super::segments::install(active);
 }
 
@@ -1346,6 +1352,8 @@ fn worker_thread_main(
             tls.current_task = Arc::as_ptr(&task);
             tls.exit_action = None;
 
+            #[cfg(finch_sanitize = "address")]
+            let saved = super::asan::to_task(&task);
             // SAFETY: `tls.sched_ctx` is exclusively owned by this worker OS thread,
             // `task` is exclusively claimed (`executing_workers == 1`), and zero locks
             // are held across `context_switch`.
@@ -1353,6 +1361,8 @@ fn worker_thread_main(
             unsafe {
                 context_switch(&mut tls.sched_ctx, task.context_ptr());
             }
+            #[cfg(finch_sanitize = "address")]
+            saved.back_on_worker(&task);
 
             // Back on the OS worker's scheduler stack!
             tls.current_task = std::ptr::null();
@@ -1398,6 +1408,8 @@ fn worker_thread_main(
                     // worker's scheduler stack; reclaiming its guarded stack is sound.
                     // KANI: proof_worker_context_switch_and_stack_reclaim_state
                     if let Some(stack) = unsafe { task.take_completed_stack() } {
+                        #[cfg(finch_sanitize = "address")]
+                        super::asan::retire_root(&stack);
                         runtime.recycle_root(stack);
                     }
                     drop(task);

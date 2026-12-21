@@ -29,6 +29,18 @@ pub(crate) struct Bounds {
 }
 
 impl Bounds {
+    /// Convert compiler-rt's suspended stack range to a half-open interval.
+    #[cfg(any(finch_sanitize = "address", kani, feature = "kani-check"))]
+    pub(crate) fn from_span(lo: usize, size: usize) -> Option<Self> {
+        if lo == 0 || size == 0 {
+            return None;
+        }
+        Some(Self {
+            lo,
+            hi: lo.checked_add(size)?,
+        })
+    }
+
     pub(super) fn of(stack: &GuardedStack) -> Self {
         Self {
             lo: stack.stack_lo().addr(),
@@ -86,6 +98,8 @@ pub(crate) fn install(bounds: Bounds) -> Bounds {
 /// A local in this routine lies at or below the caller's stack pointer
 /// on all supported downward-growing ABIs, giving a conservative count.
 #[unsafe(no_mangle)]
+// A sanitizer fake stack would put the marker outside the physical segment.
+#[cfg_attr(finch_sanitize = "address", sanitize(address = "off"))]
 pub extern "C" fn rt_stack_remaining() -> usize {
     let marker = 0_u8;
     ACTIVE.get().remaining((&raw const marker).addr())
@@ -156,6 +170,37 @@ pub unsafe extern "C" fn rt_stack_call(needed: usize, thunk: NativeThunkFn, pack
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With use-after-return detection a Rust local can live on a fake
+    /// stack. Ask ASan for the corresponding physical frame for bounds tests.
+    #[cfg(finch_sanitize = "address")]
+    fn physical_frame(slot: *const u64) -> usize {
+        use std::ptr::null_mut;
+        // SAFETY: Compiler-rt's query functions inspect the current stack only.
+        unsafe extern "C" {
+            fn __asan_get_current_fake_stack() -> *mut c_void;
+            fn __asan_addr_is_in_fake_stack(
+                stack: *mut c_void,
+                addr: *const c_void,
+                begin: *mut *mut c_void,
+                end: *mut *mut c_void,
+            ) -> *mut c_void;
+        }
+        // SAFETY: The local is still live and both optional outputs may be null.
+        let frame = unsafe {
+            __asan_addr_is_in_fake_stack(
+                __asan_get_current_fake_stack(),
+                slot.cast(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        if frame.is_null() {
+            slot.addr()
+        } else {
+            frame.addr()
+        }
+    }
 
     #[test]
     fn checked_growth_covers_the_exact_boundary_and_rejects_overflow() {
@@ -264,7 +309,11 @@ mod tests {
                     });
                     (next, ACTIVE.get() == parent && root != parent, saved)
                 });
-                let intact = (root.lo..root.hi).contains(&address)
+                #[cfg(finch_sanitize = "address")]
+                let frame = physical_frame(&raw const slot);
+                #[cfg(not(finch_sanitize = "address"))]
+                let frame = address;
+                let intact = (root.lo..root.hi).contains(&frame)
                     && address == (&raw const slot).addr()
                     && root == ACTIVE.get();
                 let _ = tx.send((id, first, slot, intact));
