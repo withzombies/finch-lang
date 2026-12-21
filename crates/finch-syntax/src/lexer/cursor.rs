@@ -70,6 +70,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// Peeks the byte at `pos + offset` without advancing.
+    #[cfg_attr(kani, kani::ensures(|value: &Option<u8>| super::contracts::byte_matches(self, offset, *value)))]
     pub fn peek_byte_at(&self, offset: usize) -> Option<u8> {
         self.pos
             .checked_add(offset)

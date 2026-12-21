@@ -1,4 +1,47 @@
 {
+  "contracts::proof_grouped_len": [
+    "text-leading-group-separator"
+  ],
+  "contracts::proof_grouped_padding": [
+    "text-short-grouped-padding",
+    "text-short-suffix-budget",
+    "text-stale-padded-count"
+  ],
+  "contracts::proof_incremental_edit_coordinates": [
+    "lsp-include-crlf",
+    "lsp-split-surrogate"
+  ],
+  "contracts::proof_line_column_contract": [
+    "lsp-use-byte-width"
+  ],
+  "doctest::fence::proof_fence_end": [
+    "fence-too-indented"
+  ],
+  "doctest::fence::proof_fence_pair": [
+    "fence-close-short",
+    "fence-cross-marker"
+  ],
+  "fixes::contracts::proof_edit_span_contract": [
+    "lint-skip-adjacent-edit",
+    "lint-split-utf8-edit"
+  ],
+  "heap::budget::proofs::proof_interp_charge_contract": [
+    "interp-reject-last-slot"
+  ],
+  "heap::budget::proofs::proof_interp_heap_reservation": [
+    "interp-free-object-identity",
+    "interp-mix-slot-and-byte-limits"
+  ],
+  "kani_proofs::actor_edges::proof_actor_edges_alias_accounting": [
+    "actor-collapse-alias-edges"
+  ],
+  "kani_proofs::actor_edges::proof_actor_edges_pin_return": [
+    "actor-leak-collector-pin"
+  ],
+  "kani_proofs::actor_edges::proof_actor_edges_recheck": [
+    "actor-check-first-candidate-only",
+    "actor-leak-validation"
+  ],
   "kani_proofs::arc::proof_actor_graph_lifetime": [
     "actor-accept-excess-edges",
     "actor-admit-limit",
@@ -40,6 +83,13 @@
     "wire-write-inserts",
     "wire-write-swap"
   ],
+  "kani_proofs::claims::proof_arc_claim_handoffs": [
+    "claim-adopt-retains",
+    "claim-export-drops"
+  ],
+  "kani_proofs::claims::proof_string_cursor_claim": [
+    "cursor-consumes-borrow"
+  ],
   "kani_proofs::codec_and_core_io::proof_core_io_print_c_abi_null_and_primitives": [
     "print-no-file-msg",
     "print-same-length"
@@ -47,6 +97,34 @@
   "kani_proofs::collections::proof_collection_ownership_descriptors": [
     "dictionary-require-two-cycles",
     "dictionary-share-private"
+  ],
+  "kani_proofs::cycles::proof_cycle_dispatch": [
+    "cycle-drop-actor-total"
+  ],
+  "kani_proofs::cycles::proof_cycle_flush_survivor": [
+    "cycle-stale-root-index"
+  ],
+  "kani_proofs::cycles::proof_cycle_purple_pass": [
+    "cycle-skip-purple-root"
+  ],
+  "kani_proofs::cycles::proof_cycle_reachable_child": [
+    "cycle-skip-live-child"
+  ],
+  "kani_proofs::cycles::proof_cycle_root_survives": [
+    "cycle-drop-residual-owner"
+  ],
+  "kani_proofs::cycles::proof_cycle_suspect_swap": [
+    "cycle-lose-swapped-root"
+  ],
+  "kani_proofs::cycles::proof_cycle_task_barriers": [
+    "cycle-drop-join-flush",
+    "cycle-ignore-destructor"
+  ],
+  "kani_proofs::cycles::proof_cycle_trace": [
+    "cycle-skip-trial-decrement"
+  ],
+  "kani_proofs::cycles::proof_cycle_trace_root": [
+    "cycle-skip-gray-root"
   ],
   "kani_proofs::dictionary::proof_dict_allocation_wrappers": [
     "dict-round-up-at-threshold"
@@ -182,6 +260,9 @@
     "future-repoll-on-cancel",
     "future-wrong-wait-generation"
   ],
+  "kani_proofs::proof_buffer_dimensions": [
+    "abi-reverse-dimensions"
+  ],
   "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning": [
     "abi-capacity-reports-length",
     "abi-fixed-payload-alignment",
@@ -193,6 +274,9 @@
   ],
   "kani_proofs::proof_call_status_discriminant_bijection": [
     "abi-swap-status-predicates"
+  ],
+  "kani_proofs::proof_callback_key_transition": [
+    "sdk-unretired-key"
   ],
   "kani_proofs::proof_callback_keys_never_wrap": [
     "callback-key-skip",
@@ -226,6 +310,9 @@
     "callback-prefers-smaller-branch",
     "callback-unknown-assumes-once"
   ],
+  "kani_proofs::proof_native_alignment": [
+    "alignment-omit-padding"
+  ],
   "kani_proofs::proof_obj_header_3bit_tag_roundtrip": [
     "abi-hide-buffered-tag",
     "abi-leave-buffered",
@@ -244,6 +331,9 @@
     "reply-forget-waiter",
     "reply-reopen-on-cancel",
     "reply-skip-wake"
+  ],
+  "kani_proofs::proof_span_new_len_and_merge_invariants": [
+    "span-reverse-offsets"
   ],
   "kani_proofs::proof_struct_packing_two_and_three_fields": [
     "field-forgets-max",
@@ -285,6 +375,12 @@
     "abi-witness-narrow-id",
     "abi-witness-null-as-method",
     "abi-witness-wrong-count"
+  ],
+  "kani_proofs::retire::proof_retire_group_fields": [
+    "cycle-skip-invalidation"
+  ],
+  "kani_proofs::retire::proof_retire_variable_fields": [
+    "cycle-use-variable-destructor"
   ],
   "kani_proofs::sched::proof_guarded_segment_handoff": [
     "segment-expose-reserve",
@@ -417,6 +513,20 @@
     "pool-loses-spawn-token",
     "pool-token-on-inline"
   ],
+  "kani_proofs::tbb_engine::proof_rt_handle_payload_roundtrip": [
+    "claim-zero-before-retain",
+    "handle-retains-new-claim",
+    "handle-trusts-duplicate-id"
+  ],
+  "kani_proofs::tbb_engine::proof_stream_array_capture": [
+    "handle-skip-snapshot-promotion"
+  ],
+  "kani_proofs::tbb_engine::proof_stream_predicate_result": [
+    "stream-filter-inverted"
+  ],
+  "kani_proofs::tbb_engine::proof_stream_pull_factory": [
+    "stream-tag-demands-exact-size"
+  ],
   "kani_proofs::uring::proof_file_worker_completion": [
     "file-ring-keep-unsent",
     "file-ring-overwrite-result",
@@ -433,5 +543,67 @@
     "uring-resubmit-cancel",
     "uring-return-error-as-success",
     "uring-skip-late-release"
+  ],
+  "kani_proofs::weak::proof_weak_actor_pins": [
+    "weak-leaked-actor-observation",
+    "weak-pin-ordinary-class",
+    "weak-skip-actor-pin"
+  ],
+  "kani_proofs::weak::proof_weak_invalidation": [
+    "weak-tombstone-not-dead"
+  ],
+  "kani_proofs::weak::proof_weak_slot_claims": [
+    "weak-duplicate-alias-claim",
+    "weak-forgotten-box",
+    "weak-lost-displaced-claim",
+    "weak-registration-extra-claim"
+  ],
+  "kani_proofs::weak::proof_weak_slot_retarget": [
+    "weak-skip-retarget-release"
+  ],
+  "kani_proofs::weak::proof_weak_upgrade_order": [
+    "weak-keep-expired-target",
+    "weak-purple-keep",
+    "weak-return-dead-target"
+  ],
+  "kani_proofs::worklist::proof_worklist_leaf_drop": [
+    "worklist-omit-weak-invalidation"
+  ],
+  "kani_proofs::worklist::proof_worklist_queue_drain": [
+    "worklist-omit-outer-flush"
+  ],
+  "kani_proofs::worklist::proof_worklist_visitor_release": [
+    "worklist-leak-visited-child",
+    "worklist-skip-buffered-unlink"
+  ],
+  "lexer::contracts::proof_cursor_byte_offset": [
+    "syntax-byte-offset-wrap"
+  ],
+  "lexer::contracts::proof_raw_string_opener": [
+    "syntax-accept-bare-hashes"
+  ],
+  "ownership::single_use::contracts::proof_callback_invocation_limit_contract": [
+    "callback-forget-structured-child"
+  ],
+  "ownership::single_use::contracts::proof_forwarded_callback_limit": [
+    "callback-count-summaries-twice",
+    "callback-drop-direct-limit"
+  ],
+  "scanner::contracts::proof_closing_hashes": [
+    "fmt-miss-first-hash"
+  ],
+  "scanner::contracts::proof_raw_body_boundary": [
+    "fmt-require-one-extra-hash"
+  ],
+  "verify::slot_contracts::proof_mir_predecessor_slot_update": [
+    "slot-forget-worklist-notification",
+    "slot-stop-after-first-change"
+  ],
+  "verify::slot_contracts::proof_mir_slot_join_contract": [
+    "slot-read-partial-init"
+  ],
+  "workspace::contracts::proof_directory_scope_contract": [
+    "pkg-include-target",
+    "pkg-skip-nested-bin"
   ]
 }

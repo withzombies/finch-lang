@@ -29,15 +29,20 @@ thread_local! {
     static FIRST_FAILURE: RefCell<Option<&'static str>> = const { RefCell::new(None) };
 }
 
-#[cfg(kani)]
-#[inline]
-fn check(cond: bool, msg: &'static str) {
-    kani::assert(cond, msg);
+// Kani needs the assertion text as a literal at each call site. Keep the
+// seeded smoke suite's first-failure recording in native builds.
+macro_rules! check {
+    ($condition:expr, $message:literal $(,)?) => {{
+        #[cfg(kani)]
+        kani::assert($condition, $message);
+        #[cfg(not(kani))]
+        record_check($condition, $message);
+    }};
 }
 
 #[cfg(not(kani))]
 #[inline]
-fn check(cond: bool, msg: &'static str) {
+fn record_check(cond: bool, msg: &'static str) {
     if !cond {
         FIRST_FAILURE.with(|slot| {
             let mut borrow = slot.borrow_mut();
@@ -162,14 +167,14 @@ pub fn proof_dag_topo_order_dependencies_before_dependents() {
     }
 
     let res = compute_topo_order(&pkgs, NODE_NAMES[0], false);
-    check(res.is_ok(), "acyclic DAG must produce valid topo order");
+    check!(res.is_ok(), "acyclic DAG must produce valid topo order");
     if let Ok(order) = res {
         let unique: BTreeSet<&str> = order.iter().map(String::as_str).collect();
-        check(
+        check!(
             unique.len() == order.len(),
             "topo order has zero duplicates",
         );
-        check(
+        check!(
             order.last().map(String::as_str) == Some(NODE_NAMES[0]),
             "root package must be last in topo order",
         );
@@ -186,7 +191,7 @@ pub fn proof_dag_topo_order_dependencies_before_dependents() {
                         .get(edge.package_name.as_str())
                         .copied()
                         .unwrap_or(usize::MAX);
-                    check(d_idx < p_idx, "dependency must appear before dependent");
+                    check!(d_idx < p_idx, "dependency must appear before dependent");
                 }
             }
         }
@@ -202,7 +207,7 @@ pub fn proof_dag_direct_two_node_cycle_rejected() {
 
     let res = compute_topo_order(&pkgs, "p0", false);
     let is_cycle = matches!(res, Err(WorkspaceError::CyclicDependency { .. }));
-    check(is_cycle, "2-node cycle MUST return DependencyCycle");
+    check!(is_cycle, "2-node cycle MUST return DependencyCycle");
 }
 
 /// 3. Proves a self-dependency cycle (`p0 -> p0`) is ALWAYS rejected.
@@ -213,7 +218,7 @@ pub fn proof_dag_self_cycle_rejected() {
 
     let res = compute_topo_order(&pkgs, "p0", false);
     let is_cycle = matches!(res, Err(WorkspaceError::CyclicDependency { .. }));
-    check(is_cycle, "self-cycle MUST return DependencyCycle");
+    check!(is_cycle, "self-cycle MUST return DependencyCycle");
 }
 
 /// 4. Proves symbolic ring cycles of length 2..=6 are ALWAYS rejected with a closed cycle trace.
@@ -232,13 +237,13 @@ pub fn proof_dag_symbolic_ring_cycle_2_to_6_rejected() {
     let res = compute_topo_order(&pkgs, NODE_NAMES[0], false);
     match res {
         Err(WorkspaceError::CyclicDependency { chain: cycle }) => {
-            check(cycle.len() >= 3, "cycle trace must have at least 3 nodes");
-            check(
+            check!(cycle.len() >= 3, "cycle trace must have at least 3 nodes");
+            check!(
                 cycle.first() == cycle.last(),
                 "cycle trace must start and end on the repeated package",
             );
         }
-        _ => check(false, "ring cycle MUST return DependencyCycle"),
+        _ => check!(false, "ring cycle MUST return DependencyCycle"),
     }
 }
 
@@ -252,17 +257,17 @@ pub fn proof_dag_diamond_deduplication_exact() {
     pkgs.insert("core".to_string(), make_pkg("core", &[], &[]));
 
     let res = compute_topo_order(&pkgs, "app", false);
-    check(res.is_ok(), "diamond DAG must succeed");
+    check!(res.is_ok(), "diamond DAG must succeed");
     if let Ok(order) = res {
-        check(
+        check!(
             order.len() == 4,
             "diamond must contain exactly 4 unique packages",
         );
-        check(
+        check!(
             order.first().map(String::as_str) == Some("core"),
             "shared diamond root `core` must build first",
         );
-        check(
+        check!(
             order.last().map(String::as_str) == Some("app"),
             "`app` must build last",
         );
@@ -281,13 +286,13 @@ pub fn proof_dag_double_diamond_6_nodes_deduplicated() {
     pkgs.insert("p5".to_string(), make_pkg("p5", &[], &[]));
 
     let res = compute_topo_order(&pkgs, "p0", false);
-    check(res.is_ok(), "double-diamond DAG must succeed");
+    check!(res.is_ok(), "double-diamond DAG must succeed");
     if let Ok(order) = res {
-        check(order.len() == 6, "all 6 packages appear once");
-        check(order[0] == "p5", "bottom-most leaf p5 first");
-        check(order[1] == "p4", "p4 after p5");
-        check(order[2] == "p3", "p3 after p4 and p5");
-        check(order[5] == "p0", "root p0 last");
+        check!(order.len() == 6, "all 6 packages appear once");
+        check!(order[0] == "p5", "bottom-most leaf p5 first");
+        check!(order[1] == "p4", "p4 after p5");
+        check!(order[2] == "p3", "p3 after p4 and p5");
+        check!(order[5] == "p0", "root p0 last");
     }
 }
 
@@ -305,13 +310,13 @@ pub fn proof_dag_root_dev_deps_flag_controls_inclusion() {
     );
 
     let res = compute_topo_order(&pkgs, "app", include_dev);
-    check(res.is_ok(), "dev-dep DAG must succeed");
+    check!(res.is_ok(), "dev-dep DAG must succeed");
     if let Ok(order) = res {
-        check(
+        check!(
             order.contains(&"testkit".to_string()) == include_dev,
             "root dev-dep included iff flag is true",
         );
-        check(
+        check!(
             !order.contains(&"lib_dev_only".to_string()),
             "transitive dev-deps are NEVER pulled in",
         );
@@ -336,8 +341,8 @@ pub fn proof_dag_topo_order_is_deterministic() {
     let o1 = compute_topo_order(&pkgs, NODE_NAMES[0], false);
     let o2 = compute_topo_order(&pkgs, NODE_NAMES[0], false);
     match (o1, o2) {
-        (Ok(a), Ok(b)) => check(a == b, "topo order must be deterministic"),
-        _ => check(false, "acyclic DAG must succeed"),
+        (Ok(a), Ok(b)) => check!(a == b, "topo order must be deterministic"),
+        _ => check!(false, "acyclic DAG must succeed"),
     }
 }
 
@@ -347,7 +352,7 @@ pub fn proof_dag_unknown_root_returns_error() {
     let pkgs = BTreeMap::new();
     let res = compute_topo_order(&pkgs, "missing_pkg", false);
     let ok = matches!(res, Err(WorkspaceError::UnknownPackage { .. }));
-    check(ok, "unknown root package must return UnknownPackage");
+    check!(ok, "unknown root package must return UnknownPackage");
 }
 
 /// 10. Proves an isolated subgraph unreachable from `root_pkg` is excluded from `topo_order`.
@@ -360,11 +365,11 @@ pub fn proof_dag_unreachable_component_excluded() {
     pkgs.insert("p3".to_string(), make_pkg("p3", &[], &[]));
 
     let res = compute_topo_order(&pkgs, "p0", false);
-    check(res.is_ok(), "disconnected DAG must succeed");
+    check!(res.is_ok(), "disconnected DAG must succeed");
     if let Ok(order) = res {
-        check(order.len() == 2, "only reachable component included");
-        check(!order.contains(&"p2".to_string()), "p2 excluded");
-        check(!order.contains(&"p3".to_string()), "p3 excluded");
+        check!(order.len() == 2, "only reachable component included");
+        check!(!order.contains(&"p2".to_string()), "p2 excluded");
+        check!(!order.contains(&"p3".to_string()), "p3 excluded");
     }
 }
 
@@ -375,12 +380,12 @@ pub fn proof_dag_unreachable_component_excluded() {
 /// 11. Proves `is_valid_package_name` rejects empty strings and digit/hyphen/symbol leading chars.
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_pkg_name_leading_char_invariants() {
-    check(!is_valid_package_name(""), "empty package name rejected");
+    check!(!is_valid_package_name(""), "empty package name rejected");
     let b = any_u8();
     let buf = [b];
     if let Ok(s) = core::str::from_utf8(&buf) {
         let expected = b.is_ascii_alphabetic() || b == b'_';
-        check(
+        check!(
             is_valid_package_name(s) == expected,
             "single-char package name validity must match ASCII alpha or '_'",
         );
@@ -394,7 +399,7 @@ pub fn proof_pkg_name_subsequent_chars_invariants() {
     let buf = [b'a', c2];
     if let Ok(s) = core::str::from_utf8(&buf) {
         let expected = c2.is_ascii_alphanumeric() || c2 == b'_' || c2 == b'-';
-        check(
+        check!(
             is_valid_package_name(s) == expected,
             "second char must be ASCII alphanumeric, '_', or '-'",
         );
@@ -414,7 +419,7 @@ core = { workspace = true, path = "../core" }
 "#;
     let res = RawManifest::parse_str(Path::new("finch.toml"), src);
     let ok = matches!(res, Err(ManifestError::InvalidDependencySpec { .. }));
-    check(ok, "workspace=true + path MUST be rejected");
+    check!(ok, "workspace=true + path MUST be rejected");
 }
 
 /// 14. Proves manifest specifying `workspace = false` without `path` is ALWAYS rejected.
@@ -430,7 +435,7 @@ core = { workspace = false }
 "#;
     let res = RawManifest::parse_str(Path::new("finch.toml"), src);
     let ok = matches!(res, Err(ManifestError::InvalidDependencySpec { .. }));
-    check(ok, "workspace=false without path MUST be rejected");
+    check!(ok, "workspace=false without path MUST be rejected");
 }
 
 /// 15. Proves version-only registry dependency (`http = "0.2"`) is cleanly rejected as unsupported.
@@ -447,7 +452,7 @@ pub fn proof_manifest_rejects_registry_version_dep() {
         res,
         Err(ManifestError::UnsupportedRegistryDependency { .. })
     );
-    check(
+    check!(
         ok,
         "version-only dependency MUST return UnsupportedRegistryDependency",
     );
@@ -466,7 +471,7 @@ pub fn proof_manifest_accepts_workspace_true_inheritance() {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[{section}]\nshared = {{ workspace = true }}\n"
     );
     let res = RawManifest::parse_str(Path::new("finch.toml"), &src);
-    check(res.is_ok(), "workspace=true inheritance must parse cleanly");
+    check!(res.is_ok(), "workspace=true inheritance must parse cleanly");
     if let Ok(m) = res {
         let map = if is_dev {
             &m.dev_dependencies
@@ -481,7 +486,7 @@ pub fn proof_manifest_accepts_workspace_true_inheritance() {
                 ..
             }))
         );
-        check(is_ws_true, "parsed dep must record workspace = Some(true)");
+        check!(is_ws_true, "parsed dep must record workspace = Some(true)");
     }
 }
 
@@ -490,7 +495,7 @@ pub fn proof_manifest_accepts_workspace_true_inheritance() {
 pub fn proof_manifest_rejects_missing_package_and_workspace() {
     let res = RawManifest::parse_str(Path::new("finch.toml"), "");
     let ok = matches!(res, Err(ManifestError::MissingPackageOrWorkspace { .. }));
-    check(ok, "empty manifest MUST return MissingPackageOrWorkspace");
+    check!(ok, "empty manifest MUST return MissingPackageOrWorkspace");
 }
 
 /// 18. Proves unknown top-level TOML keys are rejected (`deny_unknown_fields`).
@@ -499,7 +504,7 @@ pub fn proof_manifest_rejects_unknown_fields() {
     let src = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nunknown_key = 42\n";
     let res = RawManifest::parse_str(Path::new("finch.toml"), src);
     let ok = matches!(res, Err(ManifestError::Parse { .. }));
-    check(ok, "unknown manifest field MUST fail parsing");
+    check!(ok, "unknown manifest field MUST fail parsing");
 }
 
 /// 19. Proves `source_defines_top_level_main` distinguishes real top-level `func main()` from comments/nested fns.
@@ -507,19 +512,19 @@ pub fn proof_manifest_rejects_unknown_fields() {
 pub fn proof_source_defines_top_level_main_invariants() {
     let variant = any_range_usize(0, 3);
     match variant {
-        0 => check(
+        0 => check!(
             source_defines_top_level_main("func main() {\n    print(1)\n}\n"),
             "top-level func main must be detected",
         ),
-        1 => check(
+        1 => check!(
             !source_defines_top_level_main("// func main() {}\nfunc helper() {}\n"),
             "commented func main must NOT be detected",
         ),
-        2 => check(
+        2 => check!(
             !source_defines_top_level_main("struct S {\n    func main() {}\n}\n"),
             "nested func main inside struct must NOT be detected",
         ),
-        _ => check(
+        _ => check!(
             !source_defines_top_level_main("func mainHelper() {}\n"),
             "func mainHelper must NOT match main",
         ),
@@ -534,7 +539,7 @@ pub fn proof_source_defines_top_level_main_invariants() {
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_cli_empty_args_yields_help() {
     let res = parse_args(core::iter::empty::<&str>());
-    check(res == Ok(Command::Help(None)), "empty args -> Help(None)");
+    check!(res == Ok(Command::Help(None)), "empty args -> Help(None)");
 }
 
 /// 21. Proves `finch doctest` flag combinations (`--run`, `--release`, `--filter`, path) parse accurately.
@@ -552,11 +557,11 @@ pub fn proof_cli_doctest_flags_parse_cleanly() {
     let res = parse_args(args);
     match res {
         Ok(Command::Doctest(d)) => {
-            check(d.path == Some(PathBuf::from("guide/src")), "path matches");
-            check(d.run == with_run, "run flag matches");
-            check(d.release == with_release, "release flag matches");
+            check!(d.path == Some(PathBuf::from("guide/src")), "path matches");
+            check!(d.run == with_run, "run flag matches");
+            check!(d.release == with_release, "release flag matches");
         }
-        _ => check(false, "valid doctest args must parse"),
+        _ => check!(false, "valid doctest args must parse"),
     }
 }
 
@@ -570,7 +575,7 @@ pub fn proof_cli_conflicting_flags_rejected() {
         _ => parse_args(["test", "--lib", "--test", "integ"]),
     };
     let ok = matches!(res, Err(CliError::ConflictingFlags { .. }));
-    check(ok, "conflicting flags MUST return ConflictingFlags");
+    check!(ok, "conflicting flags MUST return ConflictingFlags");
 }
 
 /// 23. Proves missing flag values (e.g. `finch build -p`) return `MissingValue` without panicking.
@@ -584,7 +589,7 @@ pub fn proof_cli_missing_flag_value_returns_error() {
         _ => parse_args(["test", "--manifest-path"]),
     };
     let ok = matches!(res, Err(CliError::MissingValue { .. }));
-    check(ok, "dangling value flag MUST return MissingValue");
+    check!(ok, "dangling value flag MUST return MissingValue");
 }
 
 /// 24. Proves `finch run -- <args...>` forwards every argument after `--` verbatim.
@@ -593,15 +598,15 @@ pub fn proof_cli_run_double_dash_forwarding() {
     let res = parse_args(["run", "--release", "--", "--flag", "val", "--unknown"]);
     match res {
         Ok(Command::Run(r)) => {
-            check(r.release, "release set");
-            check(r.app_args.len() == 3, "3 forwarded args");
-            check(r.app_args[0] == "--flag", "first forwarded arg matches");
-            check(
+            check!(r.release, "release set");
+            check!(r.app_args.len() == 3, "3 forwarded args");
+            check!(r.app_args[0] == "--flag", "first forwarded arg matches");
+            check!(
                 r.app_args[2] == "--unknown",
                 "unknown flag forwarded verbatim",
             );
         }
-        _ => check(false, "run with -- forwarding must parse"),
+        _ => check!(false, "run with -- forwarding must parse"),
     }
 }
 
@@ -614,7 +619,7 @@ pub fn proof_cli_unknown_subcommand_never_panics() {
     if let Ok(cmd) = core::str::from_utf8(&buf) {
         let res = parse_args([cmd]);
         let ok = matches!(res, Err(CliError::UnknownCommand(_)));
-        check(ok, "unknown subcommand must return UnknownCommand");
+        check!(ok, "unknown subcommand must return UnknownCommand");
     }
 }
 
@@ -637,8 +642,8 @@ pub fn proof_cli_render_help_all_topics_non_empty() {
     ];
     let idx = any_range_usize(0, TOPICS.len() - 1);
     let text = render_help(TOPICS[idx]);
-    check(!text.is_empty(), "help text must be non-empty");
-    check(text.contains("Usage:"), "help text must contain Usage:");
+    check!(!text.is_empty(), "help text must be non-empty");
+    check!(text.contains("Usage:"), "help text must contain Usage:");
 }
 
 #[cfg(test)]

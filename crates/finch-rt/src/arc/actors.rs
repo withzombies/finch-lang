@@ -54,14 +54,14 @@ impl Drop for RetainGuard {
     }
 }
 
-struct Validation;
+pub(crate) struct Validation(());
 
 impl Validation {
     fn begin() -> Option<Self> {
         RETAINS
             .compare_exchange(0, VALIDATING, Ordering::Acquire, Ordering::Relaxed)
             .ok()
-            .map(|_| Self)
+            .map(|_| Self(()))
     }
 }
 
@@ -81,6 +81,7 @@ struct Node {
 
 /// A temporary root pin is internal to this collection. A mismatch in either
 /// direction leaves the node live. Never overflow when reserving teardown.
+#[cfg_attr(kani, kani::ensures(|yes: &bool| *yes == crate::kani_proofs::actor_edges::balanced(word, incoming, pinned)))]
 pub(crate) fn exclusively_internal(word: isize, incoming: usize, pinned: bool) -> bool {
     word != 0
         && incoming < MAX_STRONG_COUNT
@@ -94,10 +95,11 @@ pub(crate) fn exclusively_internal(word: isize, incoming: usize, pinned: bool) -
 /// obj is pinned directly or through an immutable chain of strong references.
 /// Actor admissions are excluded for the duration of the visit.
 // SAFETY: The root pin and turn registry protect visited allocations.
-// KANI: proof_actor_graph_lifetime
+// KANI: proof_actor_edges_alias_accounting
+#[cfg_attr(kani, kani::requires(!obj.is_null() && crate::kani_proofs::arc::live_or_empty(obj)))]
 pub(crate) unsafe fn visit_edges(obj: Object, idle: &dyn Fn(usize) -> bool) -> Option<Vec<Object>> {
     // SAFETY: The caller pins the header and its static descriptor.
-    // KANI: proof_actor_graph_lifetime
+    // KANI: proof_actor_edges_alias_accounting
     let (hdr, desc) = unsafe { (&*obj, (*obj).desc()) };
     let visit = desc.visit_strong?;
     if desc.drop_hook.is_some() || hdr.is_buffered() || (desc.flags.is_actor() && !idle(obj.addr()))
@@ -105,19 +107,45 @@ pub(crate) unsafe fn visit_edges(obj: Object, idle: &dyn Fn(usize) -> bool) -> O
         return None;
     }
     // SAFETY: The descriptor's offset is within the pinned live allocation.
-    // KANI: proof_actor_graph_lifetime
+    // KANI: proof_actor_edges_alias_accounting
     let payload = unsafe { obj.cast::<u8>().add(desc.payload_offset) };
     let mut edges = Vec::new();
     visit(payload, collect_child_edge, (&raw mut edges).cast());
     Some(edges)
 }
 
+/// Concurrent retains may have invalidated the optimistic snapshot. Only a
+/// complete, current match may keep the gate closed through retirement.
+///
+/// # Safety
+/// Each candidate is pinned through a stable edge or an owned registry pin
+/// until the returned validation guard is dropped.
+// SAFETY: Caller retains the pins and excludes admission throughout the check.
+// KANI: proof_actor_edges_recheck
+pub(crate) unsafe fn validate_candidates(
+    candidates: impl IntoIterator<Item = (Object, usize, bool)>,
+) -> Option<Validation> {
+    let gate = Validation::begin()?;
+    for (obj, incoming, pinned) in candidates {
+        // SAFETY: Each input remains live for the duration of validation.
+        // KANI: proof_actor_edges_recheck
+        let count = unsafe { (*obj).count.load(Ordering::Acquire) };
+        if !exclusively_internal(count, incoming, pinned) {
+            return None;
+        }
+    }
+    Some(gate)
+}
+
 /// # Safety
 /// Every member of pins has a live, owned strong reference. The closure
 /// reports idleness under the same registry lock used by turn admission.
 // SAFETY: collect holds pins and the turn registry until all retirements commit.
-// KANI: proof_actor_graph_lifetime
-unsafe fn identify(pins: &mut Vec<Object>, idle: &dyn Fn(usize) -> bool) -> Vec<Retired> {
+// KANI: proof_actor_edges_alias_accounting
+pub(crate) unsafe fn identify(
+    pins: &mut Vec<Object>,
+    idle: &dyn Fn(usize) -> bool,
+) -> Vec<Retired> {
     let mut graph = HashMap::<Object, Node>::new();
     let mut seen = HashSet::new();
     let mut work = pins.clone();
@@ -126,7 +154,7 @@ unsafe fn identify(pins: &mut Vec<Object>, idle: &dyn Fn(usize) -> bool) -> Vec<
             continue;
         }
         // SAFETY: Pinned roots or stable outgoing edges of pinned idle actors.
-        // KANI: proof_actor_graph_lifetime
+        // KANI: proof_actor_edges_alias_accounting
         if let Some(edges) = unsafe { visit_edges(obj, idle) } {
             work.extend_from_slice(&edges);
             graph.insert(
@@ -154,7 +182,7 @@ unsafe fn identify(pins: &mut Vec<Object>, idle: &dyn Fn(usize) -> bool) -> Vec<
     for (&obj, node) in &mut graph {
         node.incoming = incoming.get(&obj).copied().unwrap_or_default();
         // SAFETY: Every object is still held by the root or an immutable edge.
-        // KANI: proof_actor_graph_lifetime
+        // KANI: proof_actor_edges_alias_accounting
         let count = unsafe { (*obj).count.load(Ordering::Acquire) };
         if !exclusively_internal(count, node.incoming, pinned.contains(&obj)) {
             work.push(obj);
@@ -175,52 +203,57 @@ unsafe fn identify(pins: &mut Vec<Object>, idle: &dyn Fn(usize) -> bool) -> Vec<
     if graph.is_empty() {
         return Vec::new();
     }
-    let Some(_validation) = Validation::begin() else {
+    let candidates = graph
+        .iter()
+        .map(|(&obj, node)| (obj, node.incoming, pinned.contains(&obj)));
+    // SAFETY: Root pins and stable outgoing edges outlive the validation.
+    // KANI: proof_actor_edges_recheck
+    let Some(_validation) = (unsafe { validate_candidates(candidates) }) else {
         return Vec::new();
     };
-    for (&obj, node) in &graph {
-        // SAFETY: The roots and their stable outgoing edges remain pinned.
-        // KANI: proof_actor_graph_lifetime
-        let count = unsafe { (*obj).count.load(Ordering::Acquire) };
-        if !exclusively_internal(count, node.incoming, pinned.contains(&obj)) {
-            return Vec::new();
-        }
-    }
     pins.retain(|ptr| !graph.contains_key(ptr));
     let mut retired = Vec::new();
     for (obj, node) in graph {
         // SAFETY: No external edge, admission or upgrade can reach this
         // group. Existing collector pins become the teardown claims.
-        // KANI: proof_actor_graph_lifetime
+        // KANI: proof_actor_edges_recheck
         retired.push(unsafe { retire(obj, node.incoming, node.edges) });
     }
     retired
 }
 
+// Take the global collector gate only for observation and detachment. The
+// caller tears down fields and releases pins after this scope has ended.
+fn try_observe<T>(inspect: impl FnOnce() -> T) -> Option<T> {
+    if !has_actor_observations() {
+        return None;
+    }
+    let _collector = COLLECTOR.try_lock().ok()?;
+    Some(inspect())
+}
+
 /// Opportunistic safe point. Concurrent collectors never wait for one another.
 pub(crate) fn collect() -> usize {
-    if !has_actor_observations() {
-        return 0;
-    }
-    let Ok(collector) = COLLECTOR.try_lock() else {
+    let Some((pins, retired)) = try_observe(|| {
+        let mut pins = pin_observed_actors();
+        let retired = crate::sync::actor::with_idle_actors(|idle| {
+            // SAFETY: Each pin is a live owned claim. The registry blocks
+            // admission until idle graphs have been validated and detached.
+            // KANI: proof_actor_edges_pin_return
+            unsafe { identify(&mut pins, idle) }
+        });
+        (pins, retired)
+    }) else {
         return 0;
     };
-    let mut pins = pin_observed_actors();
-    let retired = crate::sync::actor::with_idle_actors(|idle| {
-        // SAFETY: Each pin is a live owned claim. The registry blocks
-        // admission until idle graphs have been validated and detached.
-        // KANI: proof_actor_graph_lifetime
-        unsafe { identify(&mut pins, idle) }
-    });
-    drop(collector);
     let reclaimed = retired.len();
     // SAFETY: No thread can use a retired object. User code runs only after
     // all collector state and turn registry locks have been released.
-    // KANI: proof_actor_graph_lifetime
+    // KANI: proof_actor_edges_pin_return
     unsafe { release_group(retired) };
     for obj in pins {
         // SAFETY: Each surviving root still has one unconsumed temporary pin.
-        // KANI: proof_actor_graph_lifetime
+        // KANI: proof_actor_edges_pin_return
         unsafe { rt_rc_dec(obj) };
     }
     reclaimed

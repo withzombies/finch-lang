@@ -28,13 +28,9 @@ pub mod worklist;
 
 use std::sync::{Arc, Mutex};
 
-use finch_abi::{
-    BufferHeader, CallStatus, ObjHeader, STREAM_CURSOR_TYPE_ID, STREAM_TYPE_ID, TypeDesc,
-};
+use finch_abi::{BufferHeader, CallStatus, ObjHeader, STREAM_CURSOR_TYPE_ID, STREAM_TYPE_ID};
 
-use crate::arc::rt_handle::{
-    OwnedHandle, destroy_boxed, handle_desc, handle_ref, new_handle, new_owned_handle,
-};
+use crate::arc::rt_handle::{HandleDesc, OwnedHandle, handle_ref, new_handle, new_owned_handle};
 use crate::collections::array::ElemOps;
 use crate::scope::scope::{RtScope, Scope, ScopeExitOutcome};
 use crate::stream::elem_box::read_ops;
@@ -112,10 +108,7 @@ impl SourceRef {
     }
 
     fn data(&self) -> Option<&StreamData> {
-        let handle = self.0.as_ref()?;
-        // SAFETY: The retained stream claim outlives this borrow.
-        // KANI: proof_stream_cursor_lifecycle, proof_rt_handle_payload_roundtrip
-        unsafe { handle_ref(handle.as_ptr(), &STREAM_DESC) }
+        self.0.as_ref()?.payload(&STREAM_DESC)
     }
 
     fn depth(&self) -> u32 {
@@ -135,18 +128,21 @@ impl SourceRef {
 }
 
 /// Static descriptor of `Stream<T>` handles.
-pub(crate) static STREAM_DESC: TypeDesc = handle_desc(STREAM_TYPE_ID, destroy_boxed::<StreamData>);
+pub(crate) static STREAM_DESC: HandleDesc<StreamData> = HandleDesc::new(STREAM_TYPE_ID);
 
 /// Wraps a recipe in a new `+1` stream handle.
 pub(crate) fn new_stream(src: Arc<dyn Source>) -> *mut ObjHeader {
     new_handle(&STREAM_DESC, StreamData::new(src))
 }
 
-/// Resolves a borrowed stream handle (null = empty stream).
-pub(crate) fn source_of(stream: *const ObjHeader) -> SourceRef {
-    // SAFETY: Callers pass null or a live shared stream handle they
-    // hold a claim on. The returned edge owns a separate strong claim.
-    // KANI: proof_stream_cursor_lifecycle, proof_rt_handle_payload_roundtrip
+/// Retain an edge. A null or foreign handle resolves to an empty source.
+///
+/// # Safety
+/// `stream` is null or a live shared handle borrowed through this call.
+// KANI: proof_stream_cursor_lifecycle
+pub(crate) unsafe fn source_of(stream: *const ObjHeader) -> SourceRef {
+    // SAFETY: The caller's claim keeps the handle live while we retain it.
+    // KANI: proof_stream_cursor_lifecycle
     SourceRef(unsafe { OwnedHandle::retain(stream.cast_mut()) })
 }
 
@@ -231,8 +227,7 @@ impl Drop for CursorData {
 }
 
 /// Static descriptor of stream cursor handles.
-pub(crate) static CURSOR_DESC: TypeDesc =
-    handle_desc(STREAM_CURSOR_TYPE_ID, destroy_boxed::<CursorData>);
+pub(crate) static CURSOR_DESC: HandleDesc<CursorData> = HandleDesc::new(STREAM_CURSOR_TYPE_ID);
 
 /// Opens a traversal of `src` in `scope` and wraps it in a `+1` cursor handle.
 pub(crate) fn open_cursor_handle(src: &SourceRef, scope: &Arc<Scope>) -> *mut ObjHeader {
@@ -274,7 +269,9 @@ pub unsafe extern "C" fn rt_stream_open_cursor(
     stream: *mut ObjHeader,
     scope: *mut RtScope,
 ) -> *mut ObjHeader {
-    let src = source_of(stream);
+    // SAFETY: The caller lends the live stream or null.
+    // KANI: proof_stream_cursor_lifecycle
+    let src = unsafe { source_of(stream) };
     let scope_arc = if scope.is_null() {
         Scope::begin(None)
     } else {
@@ -391,10 +388,9 @@ pub unsafe extern "C" fn rt_stream_to_array(
     is_cyclic: bool,
     out_arr: *mut *mut BufferHeader,
 ) -> u8 {
-    // SAFETY: Caller guarantees `elem_ops` is a valid table.
+    // SAFETY: The caller lends the ops table and a live stream or null.
     // KANI: proof_stream_cursor_lifecycle
-    let ops = unsafe { read_ops(elem_ops, "rt_stream_to_array") };
-    let src = source_of(stream);
+    let (ops, src) = unsafe { (read_ops(elem_ops, "rt_stream_to_array"), source_of(stream)) };
     let (arr, status) = match collect_source(&src, ops, is_cyclic) {
         Ok(arr) => (arr, CallStatus::Ok),
         Err(()) => (core::ptr::null_mut(), CallStatus::Cancel),
@@ -435,7 +431,7 @@ mod tests {
             assert!(matches!(owner.pull(), Pull::Eof));
             owner.close();
             owner.close();
-            Pull::Item(elem_box::ElemBox::from_pod(42_i64, elem_box::I64_OPS))
+            Pull::Item(elem_box::ElemBox::scalar(42_i64))
         }
 
         fn close(&mut self) {

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use finch_diagnostics::{ColorMode, DiagnosticEmitter};
 use finch_fmt::{FormatConfig, FormatError, format_file};
 
-use crate::workspace::{Workspace, WorkspaceError};
+use crate::workspace::{Workspace, WorkspaceError, include_source_dir};
 
 /// Options for `finch fmt`.
 #[derive(Debug, Clone, Default)]
@@ -174,7 +174,7 @@ fn collect_finch_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Fmt
             continue;
         };
         if path.is_dir() {
-            if name.starts_with('.') || name == "target" {
+            if !include_source_dir(name.as_bytes(), false) {
                 continue;
             }
             collect_finch_recursive(&path, out)?;

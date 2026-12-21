@@ -25,8 +25,9 @@ use finch_abi::{
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::arc::claim::Claim;
 use crate::arc::header::{
-    record_allocation, record_deallocation, register_variable_storage_free_hook, rt_rc_inc,
+    record_allocation, record_deallocation, register_variable_storage_free_hook,
 };
 
 /// Unique static `TypeDesc::type_id` for Finch UTF-8 `String` CoW buffers.
@@ -311,7 +312,7 @@ pub fn siphash_1_3(bytes: &[u8], k0: u64, k1: u64) -> u64 {
 /// Cursor stepping through extended grapheme clusters of a Finch `String`,
 /// yielding each cluster as an owned Finch `String` handle (`guide/src/basics.md`).
 pub struct StringGraphemeCursor {
-    handle: *mut BufferHeader,
+    handle: Claim<true>,
     byte_offset: usize,
 }
 
@@ -320,15 +321,12 @@ impl StringGraphemeCursor {
     ///
     /// # Safety
     /// If `handle` is non-null, it must be a live Finch `String` `BufferHeader`.
-    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
+    // KANI: proof_string_cursor_claim
     pub unsafe fn new(handle: *mut BufferHeader) -> Self {
-        if !handle.is_null() {
-            // SAFETY: Caller guarantees `handle` is live; retain it for cursor lifetime.
-            // KANI: proof_string_concat_cmp_and_c_abi_null_guards
-            unsafe {
-                rt_rc_inc(handle.cast::<ObjHeader>());
-            }
-        }
+        // SAFETY: The borrowed string is live for this call. Its bytes
+        // contain no strong edges, so final release needs no cycle check.
+        // KANI: proof_string_cursor_claim
+        let handle = unsafe { Claim::retain(handle.cast()) };
         Self {
             handle,
             byte_offset: 0,
@@ -340,27 +338,15 @@ impl StringGraphemeCursor {
     pub fn next_cluster(&mut self) -> Option<*mut BufferHeader> {
         let mut out = EMPTY_BUFFER_HANDLE;
         // SAFETY: `self.handle` is retained and live while `self` exists.
-        // KANI: proof_string_concat_cmp_and_c_abi_null_guards
+        // KANI: proof_string_cursor_claim
         let has_next = unsafe {
             rt_string_next_cluster(
-                self.handle,
+                self.handle.as_ptr().cast(),
                 core::ptr::addr_of_mut!(self.byte_offset),
                 core::ptr::addr_of_mut!(out),
             )
         };
         if has_next { Some(out) } else { None }
-    }
-}
-
-impl Drop for StringGraphemeCursor {
-    fn drop(&mut self) {
-        if !self.handle.is_null() {
-            // SAFETY: Cursor owns one retained claim on `self.handle`.
-            // KANI: proof_string_concat_cmp_and_c_abi_null_guards
-            unsafe {
-                crate::arc::header::rt_rc_dec_acyclic(self.handle.cast::<ObjHeader>());
-            }
-        }
     }
 }
 
@@ -455,26 +441,14 @@ pub unsafe extern "C" fn rt_string_concat(
     // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let b = unsafe { string_as_bytes(rhs) };
 
-    if a.is_empty() && b.is_empty() {
-        return EMPTY_BUFFER_HANDLE;
-    }
-    if a.is_empty() {
-        // CoW share `rhs` by returning one new owned claim.
-        // SAFETY: `b` is non-empty so `rhs` is non-null and live.
+    if a.is_empty() || b.is_empty() {
+        let other = if a.is_empty() { rhs } else { lhs };
+        // SAFETY: Both inputs are borrowed live for the call and contain
+        // only bytes. The caller receives a new claim on the nonempty one.
         // KANI: proof_string_concat_cmp_and_c_abi_null_guards
-        unsafe {
-            rt_rc_inc(rhs.cast_mut().cast::<ObjHeader>());
-        }
-        return rhs.cast_mut();
-    }
-    if b.is_empty() {
-        // CoW share `lhs` by returning one new owned claim.
-        // SAFETY: `a` is non-empty so `lhs` is non-null and live.
-        // KANI: proof_string_concat_cmp_and_c_abi_null_guards
-        unsafe {
-            rt_rc_inc(lhs.cast_mut().cast::<ObjHeader>());
-        }
-        return lhs.cast_mut();
+        return unsafe { Claim::<true>::retain(other.cast_mut().cast()) }
+            .into_raw()
+            .cast();
     }
 
     ensure_string_free_hook_registered();

@@ -24,7 +24,7 @@ use finch_abi::{
 
 use crate::arc::header::{alloc_obj_local, rt_rc_dec};
 use crate::arc::rt_handle::{
-    HANDLE_OBJ_SIZE, OwnedHandle, borrow_from_slot, destroy_boxed, handle_desc, new_handle,
+    HANDLE_OBJ_SIZE, HandleDesc, OwnedHandle, borrow_from_slot, new_handle, new_owned_handle,
     read_payload_word, write_payload_word,
 };
 use crate::collections::array::{ElemOps, rt_array_get, rt_array_len};
@@ -40,8 +40,8 @@ use crate::scope::pool::{
 use crate::scope::race::{race_claim, rt_tasks_par_race};
 use crate::stream::demand::{needs_worker, worker_ceiling, worklist_demand};
 use crate::stream::elem_box::{
-    BOOL_OPS, ElemBox, I64_OPS, UNIT_OPS, elem_copy_bytes, elem_promote, elem_release, elem_retain,
-    fits_inline, ops_layout_ok, read_ops,
+    ElemBox, I64_OPS, elem_copy_bytes, elem_promote, elem_release, elem_retain, fits_inline,
+    ops_layout_ok, read_ops,
 };
 use crate::stream::lazy::{ArraySource, batch_full, range_step, rt_stream_from_array};
 use crate::stream::merge_buf::{next_ready, rt_stream_merge_two};
@@ -68,6 +68,7 @@ static ELEM_VISITS: AtomicUsize = AtomicUsize::new(0);
 static CURSOR_CLOSES: AtomicUsize = AtomicUsize::new(0);
 
 /// Boxed payload whose drop is counted (at-most-once destruction).
+#[repr(transparent)]
 struct Probe(u64);
 
 impl Drop for Probe {
@@ -76,8 +77,9 @@ impl Drop for Probe {
     }
 }
 
-static TBB_PROBE_DESC: TypeDesc = handle_desc(0x4B41_4E49_7BB0_0001, destroy_boxed::<Probe>);
-static TBB_OTHER_DESC: TypeDesc = handle_desc(0x4B41_4E49_7BB0_0002, destroy_boxed::<u64>);
+static TBB_PROBE_DESC: HandleDesc<Probe> = HandleDesc::new(0x4B41_4E49_7BB0_0001);
+static TBB_SAME_ID: HandleDesc<u64> = HandleDesc::new(0x4B41_4E49_7BB0_0001);
+static TBB_OTHER_DESC: HandleDesc<u64> = HandleDesc::new(0x4B41_4E49_7BB0_0002);
 
 /// Plain ARC object used as a closure environment / promotable child.
 static TBB_PLAIN_DESC: TypeDesc = TypeDesc {
@@ -238,7 +240,7 @@ fn free_env(env: *mut u8) {
 fn build_i64_array(vals: &[i64], cyclic: bool) -> *mut BufferHeader {
     let mut b = ArrayBuilder::new(I64_OPS, cyclic, 0);
     for v in vals {
-        b.push(ElemBox::from_pod(*v, I64_OPS));
+        b.push(ElemBox::scalar(*v));
     }
     b.finish()
 }
@@ -334,16 +336,28 @@ pub(super) fn proof_rt_handle_payload_roundtrip() {
     };
     assert_eq!(back.addr(), addr);
 
-    // 2. `destroy_boxed` drops exactly once and clears the word.
+    // 2. Use the actual destruction hook installed on a fresh handle.
+    let handle = new_owned_handle(&TBB_PROBE_DESC, Probe(value));
+    let obj = handle.into_raw();
+    assert!(!obj.is_null());
+    // SAFETY: The handle transferred its live claim to us.
+    let desc = unsafe { (*obj).desc() };
+    assert_eq!(desc.size, HANDLE_OBJ_SIZE);
+    assert_eq!(desc.payload_offset, OBJ_HEADER_SIZE);
+    assert!(desc.flags.is_shareable());
+    assert!(desc.destroy_fields.is_some(), "a handle needs a destructor");
+    let Some(destroy) = desc.destroy_fields else {
+        return;
+    };
     let before = PROBE_DROPS.load(Ordering::SeqCst);
     let mut slot: *mut Probe = Box::into_raw(Box::new(Probe(value)));
     let sp = (&raw mut slot).cast::<u8>();
-    destroy_boxed::<Probe>(sp);
+    destroy(sp);
     assert_eq!(PROBE_DROPS.load(Ordering::SeqCst), before + 1);
     // SAFETY: `sp` still points to the live stack word.
     assert!(unsafe { read_payload_word::<Probe>(sp) }.is_null());
-    destroy_boxed::<Probe>(sp);
-    destroy_boxed::<Probe>(core::ptr::null_mut());
+    destroy(sp);
+    destroy(core::ptr::null_mut());
     assert_eq!(PROBE_DROPS.load(Ordering::SeqCst), before + 1);
 
     // 3. Full ARC handle lifecycle.
@@ -352,17 +366,22 @@ pub(super) fn proof_rt_handle_payload_roundtrip() {
         OBJ_HEADER_SIZE + core::mem::size_of::<usize>()
     );
     let before = PROBE_DROPS.load(Ordering::SeqCst);
-    let obj = new_handle(&TBB_PROBE_DESC, Probe(value));
-    assert!(!obj.is_null());
     // SAFETY: `obj` is a live handle we own (`+1`).
     unsafe {
         assert!((*obj).is_shared(Ordering::Acquire));
-        assert_eq!((*obj).strong_count(Ordering::Acquire), 1);
+        assert!(
+            (*obj).strong_count(Ordering::Acquire) == 1,
+            "a fresh handle must transfer exactly its initial claim"
+        );
         assert!(
             borrow_from_slot::<Probe>(&obj.cast_const(), &TBB_PROBE_DESC)
                 .is_some_and(|p| p.0 == value)
         );
-        assert!(borrow_from_slot::<u64>(&obj.cast_const(), &TBB_OTHER_DESC).is_none());
+        assert!(borrow_from_slot(&obj.cast_const(), &TBB_OTHER_DESC).is_none());
+        assert!(
+            borrow_from_slot(&obj.cast_const(), &TBB_SAME_ID).is_none(),
+            "a duplicate ID must not admit the wrong payload"
+        );
         assert!(borrow_from_slot::<Probe>(&core::ptr::null(), &TBB_PROBE_DESC).is_none());
         assert!(OwnedHandle::retain(core::ptr::null_mut()).is_none());
     }
@@ -371,6 +390,7 @@ pub(super) fn proof_rt_handle_payload_roundtrip() {
     assert!(held.is_some());
     if let Some(held) = held {
         assert_eq!(held.as_ptr(), obj);
+        assert!(held.payload(&TBB_PROBE_DESC).is_some_and(|p| p.0 == value));
         // SAFETY: `obj` is live while `held` exists.
         assert_eq!(unsafe { (*obj).strong_count(Ordering::Acquire) }, 2);
         let cloned = if extra_clone {
@@ -381,7 +401,7 @@ pub(super) fn proof_rt_handle_payload_roundtrip() {
         let expect = 2 + usize::from(extra_clone);
         // SAFETY: `obj` is live.
         assert_eq!(unsafe { (*obj).strong_count(Ordering::Acquire) }, expect);
-        let raw = held.clone_raw();
+        let raw = held.clone().into_raw();
         // SAFETY: `raw` is a fresh `+1` claim we release immediately.
         unsafe {
             assert_eq!((*obj).strong_count(Ordering::Acquire), expect + 1);
@@ -411,6 +431,13 @@ pub(super) fn proof_rt_handle_payload_roundtrip() {
         rt_rc_dec(obj);
     }
     assert_eq!(PROBE_DROPS.load(Ordering::SeqCst), before + 1);
+    #[cfg(kani)]
+    {
+        kani::cover!(transfer && extra_clone, "transfer while a clone survives");
+        kani::cover!(transfer && !extra_clone, "transfer the only guard");
+        kani::cover!(!transfer && extra_clone, "two guards released by Drop");
+        kani::cover!(!transfer && !extra_clone, "one guard released by Drop");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -517,33 +544,37 @@ pub(super) fn proof_stream_elem_box_kernels() {
     assert_eq!(retains(), r0);
     assert_eq!(releases(), l0 + usize::from(!forget));
 
-    // 4. Scalar POD round-trips (inline storage) and size-checked reads.
+    // 4. Scalar round trips (inline storage) and size-checked reads.
     let x: i64 = kani::any();
-    let b = ElemBox::from_pod(x, I64_OPS);
-    assert_eq!(b.read_pod::<i64>(), Some(x));
-    assert_eq!(b.read_pod::<u128>(), None);
+    let b = ElemBox::scalar(x);
     let flag: bool = kani::any();
-    let bb = ElemBox::from_pod(u8::from(flag), BOOL_OPS);
-    assert_eq!(bb.read_pod::<u8>(), Some(u8::from(flag)));
-    let unit = ElemBox::from_pod((), UNIT_OPS);
+    let bb = ElemBox::scalar(u8::from(flag));
+    let unit = ElemBox::scalar(());
     assert!(unit.is_live());
     let uninit = ElemBox::new_uninit(I64_OPS);
     assert!(!uninit.is_live());
-    assert_eq!(uninit.read_pod::<i64>(), None);
+    // SAFETY: A read of a live, sufficiently large slot always uses the
+    // scalar's own type. Vacant or short slots must reject before reading.
+    unsafe {
+        assert_eq!(b.read_prefix::<i64>(), Some(x));
+        assert_eq!(bb.read_prefix::<u8>(), Some(u8::from(flag)));
+        assert!(
+            b.read_prefix::<u128>().is_none(),
+            "a short slot must refuse a wide read"
+        );
+        assert!(
+            uninit.read_prefix::<i64>().is_none(),
+            "a vacant slot must refuse a read"
+        );
+        assert_eq!(unit.read_prefix::<()>(), Some(()));
+    }
 
-    // 5. Heap storage (align 16 forces the heap path) round-trips.
-    let wide_ops = ElemOps {
-        elem_size: 16,
-        elem_align: 16,
-        retain: None,
-        release: None,
-        visit_strong: None,
-        ownership: finch_abi::collections::ElementOwnership::SHARED_LEAF,
-    };
-    assert!(!fits_inline(wide_ops.elem_size, wide_ops.elem_align));
+    // 5. A u128 forces the heap path on Finch targets.
     let w: u128 = kani::any();
-    let wb = ElemBox::from_pod(w, wide_ops);
-    assert_eq!(wb.read_pod::<u128>(), Some(w));
+    let wb = ElemBox::scalar(w);
+    assert!(!fits_inline(size_of::<u128>(), align_of::<u128>()));
+    // SAFETY: The wide slot was initialized with an entire u128.
+    assert_eq!(unsafe { wb.read_prefix::<u128>() }, Some(w));
     assert_eq!(wb.as_ptr().addr() % 16, 0);
 
     // 6. Promotion: visitor runs once per live value; non-live boxes skip.
@@ -655,33 +686,31 @@ pub(super) fn proof_stream_thunk_env_claims() {
     }
 
     let (r0, l0) = (retains(), releases());
+    // SAFETY: All successful thunks in this fixture write one complete i64.
+    let read_int = |value: ElemBox| unsafe { value.read_prefix::<i64>() };
     match arity {
         0 => {
             let r = closure.call0(I64_OPS);
             if cancel {
                 assert!(r.is_err());
             } else {
-                assert!(r.is_ok_and(|b| b.read_pod::<i64>() == Some(42)));
+                assert!(r.is_ok_and(|b| read_int(b) == Some(42)));
             }
         }
         1 => {
-            let r = closure.call1(ElemBox::from_pod(x, I64_OPS), I64_OPS);
-            assert!(r.is_ok_and(|b| b.read_pod::<i64>() == Some(x.wrapping_add(1))));
+            let r = closure.call1(ElemBox::scalar(x), I64_OPS);
+            assert!(r.is_ok_and(|b| read_int(b) == Some(x.wrapping_add(1))));
         }
         2 => {
-            let r = closure.call2(
-                ElemBox::from_pod(x, I64_OPS),
-                ElemBox::from_pod(y, I64_OPS),
-                I64_OPS,
-            );
-            assert!(r.is_ok_and(|b| b.read_pod::<i64>() == Some(x.wrapping_add(y))));
+            let r = closure.call2(ElemBox::scalar(x), ElemBox::scalar(y), I64_OPS);
+            assert!(r.is_ok_and(|b| read_int(b) == Some(x.wrapping_add(y))));
         }
         _ => {
             let raw = [0u8; 16];
             // SAFETY: `raw` holds 16 initialized bytes.
             let arg = unsafe { ElemBox::from_borrowed(raw.as_ptr(), COUNTED16_OPS) };
             let r = closure.call1(arg, I64_OPS);
-            assert!(r.is_ok_and(|b| b.read_pod::<i64>() == Some(7)));
+            assert!(r.is_ok_and(|b| read_int(b) == Some(7)));
             // One retain (borrowed copy) and exactly one release (by the callee).
             assert_eq!(retains(), r0 + 1);
             assert_eq!(releases(), l0 + 1);
@@ -692,6 +721,68 @@ pub(super) fn proof_stream_thunk_env_claims() {
     drop(closure);
     assert_eq!(env_count(env), usize::from(with_env));
     free_env(env);
+}
+
+// ---------------------------------------------------------------------------
+// Filter predicate result
+// ---------------------------------------------------------------------------
+
+/// The filter slot is a single Bool byte. A cancelled call writes no result.
+unsafe extern "C" fn predicate(out: *mut u8, _: *mut u8, arg: *mut u8) -> u8 {
+    // SAFETY: This fixture passes one i64 argument and a null environment.
+    let n = unsafe { arg.cast::<i64>().read_unaligned() };
+    if n < 0 {
+        return CallStatus::Cancel.as_u8();
+    }
+    // SAFETY: The unary thunk receives at least one byte after the header.
+    unsafe { out.add(OUTCOME_HEADER_SIZE).write(u8::from(n > 0)) };
+    CallStatus::Ok.as_u8()
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(2))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        kani_destroy_object_model
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, kani_record_suspect_model)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+pub(super) fn proof_stream_predicate_result() {
+    #[cfg(kani)]
+    check_predicate(kani::any());
+    #[cfg(not(kani))]
+    for input in [-1, 0, 1] {
+        check_predicate(input);
+    }
+}
+
+fn check_predicate(input: i64) {
+    // SAFETY: This is a unary i64 -> Bool thunk without a capture.
+    let closure = unsafe { Closure::capture(predicate as *const (), core::ptr::null_mut()) };
+    assert!(closure.is_some(), "a valid predicate must be captured");
+    let Some(closure) = closure else {
+        return;
+    };
+    let result = closure.call_predicate(ElemBox::scalar(input));
+    assert!(
+        result.ok() == (input >= 0).then_some(input != 0),
+        "a filter must preserve true, false and cancellation"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(result == Ok(true), "keep the item");
+        kani::cover!(result == Ok(false), "discard the item");
+        kani::cover!(result.is_err(), "cancel without a result");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -787,9 +878,25 @@ pub(super) fn proof_pool_slot_quota_and_sibling_decision() {
     }
 }
 
+#[cfg(kani)]
+fn reject_slot_update(_: u64, _: bool) {
+    panic!("a null sibling token cannot change task ownership");
+}
+
+#[cfg(kani)]
+fn reject_slot_release(_: &crate::scope::pool::PoolInner) {
+    panic!("a null sibling token has no quota slot to release");
+}
+
 /// Neither a null nor a foreign handle projects to a pool. Keep this direct
 /// check separate so the quota model's six iterations do not also unroll
-/// unrelated pool teardown paths. Miri exercises the live pool lifecycle.
+/// unrelated pool teardown paths. A null sibling token must not touch
+/// either task-local state or a slot. Miri exercises the live pool lifecycle.
+#[cfg_attr(kani, kani::stub(crate::scope::pool::mark_owned, reject_slot_update))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::scope::pool::PoolInner::release_raw, reject_slot_release)
+)]
 #[cfg_attr(
     kani,
     kani::stub(
@@ -808,10 +915,13 @@ pub(super) fn proof_pool_slot_quota_and_sibling_decision() {
 #[cfg_attr(kani, kani::unwind(2))]
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_pool_handle_projection() {
-    assert!(pool_inner_of(core::ptr::null()).is_none());
     let foreign = new_handle(&TBB_OTHER_DESC, 5u64);
     // SAFETY: Null and the live foreign handle are valid inputs.
     unsafe {
+        assert!(pool_inner_of(core::ptr::null()).is_none());
+        rt_pool_sibling_enter(core::ptr::null_mut());
+        crate::scope::pool::rt_pool_abandon_sibling(core::ptr::null_mut());
+        rt_pool_release_sibling(core::ptr::null_mut());
         assert_eq!(rt_pool_limit(core::ptr::null()), -1);
         assert_eq!(rt_pool_limit(foreign), -1);
         assert!(pool_inner_of(foreign).is_none());
@@ -843,7 +953,7 @@ impl Cursor for CountdownCursor {
         if self.idx < self.n {
             let v = self.vals[self.idx];
             self.idx += 1;
-            Pull::Item(ElemBox::from_pod(v, I64_OPS))
+            Pull::Item(ElemBox::scalar(v))
         } else if self.cancel_at_end {
             Pull::Cancel
         } else {
@@ -959,8 +1069,13 @@ pub(super) fn proof_stream_cursor_lifecycle() {
 
     let foreign = new_handle(&TBB_OTHER_DESC, kani::any::<u64>());
     has = 9;
-    // SAFETY: `foreign` is a live handle of a different type.
+    // SAFETY: `foreign` is a live shared handle of a different type.
     unsafe {
+        drop(source_of(core::ptr::null()));
+        let edge = source_of(foreign);
+        assert_eq!((*foreign).strong_count(Ordering::Acquire), 2);
+        drop(edge);
+        assert_eq!((*foreign).strong_count(Ordering::Acquire), 1);
         assert_eq!(
             rt_stream_cursor_next(foreign, &raw mut has, out_ptr),
             CallStatus::Ok.as_u8()
@@ -988,10 +1103,9 @@ fn kani_array_new_cyclic_stub(_cap: usize, _ops: ElemOps) -> *mut BufferHeader {
 // stream/pipe.rs (ArrayBuilder)
 // ---------------------------------------------------------------------------
 
-/// Proves `ArrayBuilder` appends exactly the live items in order (ignoring
-/// non-live boxes), hands back one `+1` array (null only for an empty
-/// non-cyclic build), and conserves element claims across push and an
-/// unfinished builder's drop.
+/// An empty noncyclic builder exports a null buffer as a raw result or
+/// a live ARC slot. A discarded builder releases no elements. Populated
+/// batches and cyclic allocation are checked in the native and Miri tests.
 #[cfg_attr(
     kani,
     kani::stub(
@@ -1017,7 +1131,7 @@ fn kani_array_new_cyclic_stub(_cap: usize, _ops: ElemOps) -> *mut BufferHeader {
 #[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_stream_pipe_and_array_builder() {
-    // Non-cyclic empty builder ignores non-live boxes and finishes to null.
+    // A noncyclic empty builder finishes to null.
     // (Non-empty `ArrayBuilder::push` and `cyclic: true` reach `Once`-gated
     // `ensure_array_free_hooks_registered` and run in Miri lifecycle checks.)
     let finish_builder: bool = kani::any();
@@ -1030,6 +1144,12 @@ pub(super) fn proof_stream_pipe_and_array_builder() {
     assert!(arr.is_null());
     // SAFETY: `rt_array_len` accepts null and returns 0.
     assert_eq!(unsafe { rt_array_len(arr) }, 0);
+
+    let item = ArrayBuilder::new(I64_OPS, false, cap_hint).finish_item();
+    // SAFETY: finish_item initialized an entire array handle slot.
+    let buffer = unsafe { item.read_prefix::<*mut BufferHeader>() };
+    assert_eq!(buffer, Some(core::ptr::null_mut()));
+    drop(item);
 
     // Unfinished empty builder drops cleanly.
     let (r0, l0) = (retains(), releases());
@@ -1047,10 +1167,93 @@ pub(super) fn proof_stream_pipe_and_array_builder() {
 // stream/lazy.rs
 // ---------------------------------------------------------------------------
 
+#[cfg(kani)]
+unsafe fn reject_snapshot_destroy(_: *mut ObjHeader) {
+    assert!(false, "the caller still owns the array snapshot");
+}
+
+/// Retaining a stream snapshot promotes a local array or keeps a shared
+/// array shared. The original owner outlives the read and the source.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        reject_snapshot_destroy
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+pub(super) fn proof_stream_array_capture() {
+    #[cfg(kani)]
+    check_array_capture(kani::any(), kani::any());
+    #[cfg(not(kani))]
+    for shared in [false, true] {
+        check_array_capture(shared, 42);
+    }
+}
+
+// A caller-owned one-element buffer. The independent claim keeps the
+// stack storage alive. Its scalar element has no children to promote.
+fn check_array_capture(shared: bool, value: i64) {
+    use crate::collections::array::{ARRAY_ACYCLIC_DESC, ArrayMeta};
+    #[repr(C)]
+    struct One {
+        header: BufferHeader,
+        meta: ArrayMeta,
+        value: i64,
+    }
+    let array = One {
+        header: if shared {
+            BufferHeader::new_shared(&ARRAY_ACYCLIC_DESC, 1, 1)
+        } else {
+            BufferHeader::new_local(&ARRAY_ACYCLIC_DESC, 1, 1)
+        },
+        meta: ArrayMeta {
+            ops: I64_OPS,
+            data_offset: core::mem::offset_of!(One, value),
+            total_alloc_size: core::mem::size_of::<One>(),
+            alloc_align: core::mem::align_of::<One>(),
+        },
+        value,
+    };
+    let header = &array.header.header;
+    // SAFETY: The complete initialized array stays live through source
+    // destruction. Only this task accesses its initial local claim.
+    let source = unsafe { ArraySource::retain((&raw const array).cast(), I64_OPS) };
+    assert!(
+        header.raw_count_word(Ordering::Acquire) == -2,
+        "capture must retain and promote the borrowed array"
+    );
+    assert_eq!(source.len(), 1);
+    // SAFETY: The initialized first array element is one i64.
+    assert_eq!(unsafe { source.get(0).read_prefix::<i64>() }, Some(value));
+    drop(source);
+    assert!(
+        header.raw_count_word(Ordering::Acquire) == -1,
+        "dropping the source must leave the caller's shared claim"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(!shared, "promote a local snapshot");
+        kani::cover!(shared, "retain an already shared snapshot");
+    }
+}
+
 /// Proves `range_step` yields only in-range values, advances by exactly one,
 /// never overflows (including at `i64::MAX`), and terminates; `batch_full` is
-/// the `>=` boundary. Check the empty array and the field order and ownership
-/// of a zipped pair. Nonempty array sources run in the Miri lifecycle tests.
+/// the `>=` boundary. Check the empty array source and the field order
+/// and ownership of a zipped pair.
 #[cfg_attr(
     kani,
     kani::stub(
@@ -1121,9 +1324,7 @@ pub(super) fn proof_stream_lazy_sources() {
     let max: usize = kani::any();
     assert_eq!(batch_full(len, max), len >= max);
 
-    // 4. Null array source (non-empty `ArraySource` / `rt_stream_from_array`
-    // reach `Once`-gated `ensure_array_free_hooks_registered` / `Arc<dyn Source>`
-    // and run in the Miri lifecycle suite).
+    // 4. Empty sources have no claim to retain or release.
     // SAFETY: Null arrays are explicitly supported.
     let empty = unsafe { ArraySource::retain(core::ptr::null(), I64_OPS) };
     assert_eq!(empty.len(), 0);
@@ -1135,7 +1336,7 @@ pub(super) fn proof_stream_lazy_sources() {
     let (before_retain, before_release) = (retains(), releases());
     // SAFETY: The counted hooks only observe ownership of these bytes.
     let left = unsafe { ElemBox::from_borrowed(first.as_ptr(), COUNTED16_OPS) };
-    let right = ElemBox::from_pod(second, I64_OPS);
+    let right = ElemBox::scalar(second);
     let pair_ops = ElemOps {
         elem_size: 24,
         ..COUNTED16_OPS
@@ -1143,7 +1344,8 @@ pub(super) fn proof_stream_lazy_sources() {
     // SAFETY: Fields occupy [0,16) and [16,24), with alignment 8. The
     // counted hook describes the only retainable field at offset zero.
     let pair = unsafe { crate::stream::inline::zip_pair(left, right, pair_ops, 16) };
-    assert_eq!(pair.read_pod::<[u8; 16]>(), Some(first));
+    // SAFETY: The first field consists of exactly 16 initialized bytes.
+    assert_eq!(unsafe { pair.read_prefix::<[u8; 16]>() }, Some(first));
     // SAFETY: The second field is an initialized, aligned i64.
     assert_eq!(
         unsafe { pair.as_ptr().add(16).cast::<i64>().read() },
@@ -1217,12 +1419,7 @@ pub(super) fn proof_stream_par_stage_sizing() {
     let x: i64 = kani::any();
     let mut out: i64 = 0;
     // SAFETY: `out` is writable for one `i64`.
-    let st = unsafe {
-        finish_reduce(
-            Ok(ElemBox::from_pod(x, I64_OPS)),
-            (&raw mut out).cast::<u8>(),
-        )
-    };
+    let st = unsafe { finish_reduce(Ok(ElemBox::scalar(x)), (&raw mut out).cast::<u8>()) };
     assert_eq!(st, CallStatus::Ok.as_u8());
     assert_eq!(out, x);
     let mut untouched: i64 = 5;
@@ -1595,7 +1792,8 @@ fn lifecycle_stream_cursor(
         let mut has: u8;
         let mut out: i64 = 0;
         let out_ptr = (&raw mut out).cast::<u8>();
-        let cur = open_cursor_handle(&source_of(stream), scope);
+        // SAFETY: The stream owner below keeps the shared recipe live.
+        let cur = open_cursor_handle(&unsafe { source_of(stream) }, scope);
         for v in vals.iter().take(n) {
             has = 0;
             let o = if null_out {
@@ -1690,7 +1888,7 @@ fn lifecycle_merge_worklist_par_race() {
     ] {
         let mut b = ArrayBuilder::new(I64_OPS, cyclic, usize::MAX);
         for v in vals {
-            b.push(ElemBox::from_pod(*v, I64_OPS));
+            b.push(ElemBox::scalar(*v));
         }
         b.push(ElemBox::new_uninit(I64_OPS));
         let built = b.finish();
@@ -1720,8 +1918,9 @@ fn lifecycle_merge_worklist_par_race() {
         let src = ArraySource::retain(arr, I64_OPS);
         assert_eq!((*obj).strong_count(Ordering::Acquire), 2);
         assert_eq!(src.len(), 2);
-        assert_eq!(src.get(0).read_pod::<i64>(), Some(10));
-        assert_eq!(src.get(1).read_pod::<i64>(), Some(20));
+        // Both slots hold the i64 values supplied by this fixture.
+        assert_eq!(src.get(0).read_prefix::<i64>(), Some(10));
+        assert_eq!(src.get(1).read_prefix::<i64>(), Some(20));
         drop(src);
         assert_eq!((*obj).strong_count(Ordering::Acquire), 1);
         let stream = rt_stream_from_array(arr, &I64_OPS);
@@ -1901,16 +2100,22 @@ pub(super) fn proof_stream_pull_factory() {
     let Some(layout) = canonical else { return };
     let present = kani::any::<bool>();
     let payload: i64 = kani::any();
-    let optional = ElemBox::from_pod([i64::from(present), payload], COUNTED16_OPS);
+    let words = [i64::from(present), payload];
+    // SAFETY: The two words hold the counted optional's only claim.
+    let optional = unsafe { ElemBox::from_owned((&raw const words).cast(), COUNTED16_OPS) };
     let before = releases();
     // SAFETY: This owned test slot stores a four-byte tag followed by a
     // four-byte pad and an initialized i64 at offset eight.
     let result = unsafe { layout.unpack(optional) };
-    assert!(!matches!(result, Pull::Cancel));
+    assert!(
+        !matches!(result, Pull::Cancel),
+        "the tag must be readable at the start of a larger optional"
+    );
     match result {
         Pull::Item(value) => {
             assert!(present);
-            assert_eq!(value.read_pod::<i64>(), Some(payload));
+            // SAFETY: The successful optional contains one initialized i64.
+            assert_eq!(unsafe { value.read_prefix::<i64>() }, Some(payload));
             assert_eq!(releases(), before);
             drop(value);
         }
@@ -1920,6 +2125,11 @@ pub(super) fn proof_stream_pull_factory() {
         Pull::Cancel => {}
     }
     assert_eq!(releases(), before + 1);
+    #[cfg(kani)]
+    {
+        kani::cover!(present, "payload claim transferred");
+        kani::cover!(!present, "empty value released");
+    }
 }
 
 /// A model of the Finch take/filter loop driven by the production range step.
@@ -1963,11 +2173,13 @@ pub(super) fn run_smoke_proofs() {
     proof_rt_handle_payload_roundtrip();
     proof_stream_elem_box_kernels();
     proof_stream_thunk_env_claims();
+    proof_stream_predicate_result();
     proof_pool_slot_quota_and_sibling_decision();
     proof_pool_handle_projection();
     proof_stream_cursor_lifecycle();
     proof_cursor_cancel_during_pull();
     proof_stream_pipe_and_array_builder();
+    proof_stream_array_capture();
     proof_stream_lazy_sources();
     proof_task_scoped_slots();
     proof_stream_pull_factory();

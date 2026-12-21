@@ -13,18 +13,6 @@ use crate::{LintCode, LintConfig, LintRule, format_summary};
 
 #[cfg(kani)]
 #[inline]
-fn kani_assert(cond: bool, msg: &'static str) {
-    kani::assert(cond, msg);
-}
-
-#[cfg(not(kani))]
-#[inline]
-fn kani_assert(cond: bool, msg: &'static str) {
-    assert!(cond, "{msg}");
-}
-
-#[cfg(kani)]
-#[inline]
 fn any_bool() -> bool {
     kani::any()
 }
@@ -66,16 +54,16 @@ fn any_bytes<const N: usize>() -> [u8; N] {
 fn proof_lint_code_roundtrip() {
     let idx = any_usize_below(LintCode::ALL.len());
     if let Some(&code) = LintCode::ALL.get(idx) {
-        kani_assert(
+        assert!(
             LintCode::parse(code.code()) == Some(code),
             "LintCode must round-trip through code()",
         );
-        kani_assert(
+        assert!(
             LintCode::parse(code.name()) == Some(code),
             "LintCode must round-trip through name()",
         );
         let snake = code.name().replace('-', "_");
-        kani_assert(
+        assert!(
             LintCode::parse(&snake) == Some(code),
             "LintCode must accept snake_case name()",
         );
@@ -91,11 +79,11 @@ fn proof_lint_catalog_distinct() {
     if let (Some(a), Some(b)) = (all.get(i), all.get(j))
         && i != j
     {
-        kani_assert(
+        assert!(
             a.code != b.code,
             "distinct catalog entries have distinct codes",
         );
-        kani_assert(
+        assert!(
             a.name != b.name,
             "distinct catalog entries have distinct names",
         );
@@ -131,10 +119,10 @@ fn proof_parse_file_suppressions_total() {
 fn proof_config_allow_all() {
     let mut cfg = LintConfig::new();
     let ok = cfg.allow_by_name("all");
-    kani_assert(ok, "allow_by_name(\"all\") must succeed");
+    assert!(ok, "allow_by_name(\"all\") must succeed");
     let idx = any_usize_below(LintCode::ALL.len());
     if let Some(&code) = LintCode::ALL.get(idx) {
-        kani_assert(cfg.is_allowed(code), "all must disable every lint code");
+        assert!(cfg.is_allowed(code), "all must disable every lint code");
     }
 }
 
@@ -145,8 +133,8 @@ fn proof_config_rejects_unknown_rule() {
     let pick = any_bool();
     let tok = if pick { "L9999" } else { "no-such-rule" };
     let ok = cfg.allow_by_name(tok);
-    kani_assert(!ok, "unknown rule name must return false");
-    kani_assert(
+    assert!(!ok, "unknown rule name must return false");
+    assert!(
         cfg.allowed.is_empty(),
         "unknown rule must not alter allowed",
     );
@@ -158,12 +146,12 @@ fn proof_format_summary_grammar() {
     let n = any_usize_below(4);
     let text = format_summary("finch lint", n);
     if n == 1 {
-        kani_assert(
+        assert!(
             text.ends_with("1 warning emitted"),
             "singular summary for 1 warning",
         );
     } else {
-        kani_assert(
+        assert!(
             text.ends_with("warnings emitted"),
             "plural summary for 0 or >=2 warnings",
         );

@@ -73,6 +73,29 @@ fn has_comment(span: Span, text: &str) -> bool {
     bag.has_errors()
 }
 
+#[cfg(any(kani, test))]
+mod contracts;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EditAction {
+    SkipOverlap,
+    Invalid,
+    Apply,
+}
+
+// Only an accepted edit advances the cursor. Its end is the start of the
+// untouched prefix for the next edit. Equal endpoints are adjacent.
+#[cfg_attr(kani, kani::ensures(|result: &EditAction| contracts::valid_decision(text, cursor, start, end, *result)))]
+fn classify_edit(text: &str, cursor: usize, start: usize, end: usize) -> EditAction {
+    if start < cursor {
+        EditAction::SkipOverlap
+    } else if text.is_char_boundary(cursor) && text.get(start..end).is_some() {
+        EditAction::Apply
+    } else {
+        EditAction::Invalid
+    }
+}
+
 /// A source snapshot can be shared by a library and several binaries. Only
 /// files selected by the driver are eligible, never generated dependencies.
 #[derive(Default)]
@@ -175,11 +198,12 @@ impl FixPlan {
         let mut text = String::with_capacity(source.len());
         for edit in edits {
             let range = edit.span.range();
-            if range.start < end {
-                continue;
-            }
-            if source.get(range.clone()).is_none() {
-                return Err(format!("Invalid lint span in {name}. No fixes written."));
+            match classify_edit(&source, end, range.start, range.end) {
+                EditAction::SkipOverlap => continue,
+                EditAction::Invalid => {
+                    return Err(format!("Invalid lint span in {name}. No fixes written."));
+                }
+                EditAction::Apply => {}
             }
             let prefix = &source[end..range.start];
             text.push_str(prefix);

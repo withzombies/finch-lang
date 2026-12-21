@@ -153,9 +153,9 @@ where
 // ---------------------------------------------------------------------------
 
 use finch_abi::tbb::with_cancellation_status;
-use finch_abi::{CANCELLATION_TYPE_ID, CallStatus, ObjHeader, RtBodyThunk, TypeDesc};
+use finch_abi::{CANCELLATION_TYPE_ID, CallStatus, ObjHeader, RtBodyThunk};
 
-use crate::arc::rt_handle::{destroy_boxed, handle_desc, handle_ref, new_handle};
+use crate::arc::rt_handle::{HandleDesc, handle_ref, new_handle};
 
 /// Boxed payload of a `tasks.Cancellation` handle.
 pub(crate) struct CancellationData {
@@ -163,8 +163,8 @@ pub(crate) struct CancellationData {
 }
 
 /// Static descriptor of `tasks.Cancellation` handles.
-pub(crate) static CANCELLATION_DESC: TypeDesc =
-    handle_desc(CANCELLATION_TYPE_ID, destroy_boxed::<CancellationData>);
+pub(crate) static CANCELLATION_DESC: HandleDesc<CancellationData> =
+    HandleDesc::new(CANCELLATION_TYPE_ID);
 
 fn cancellation_of(obj: *const ObjHeader) -> Option<Cancellation> {
     // SAFETY: Callers pass null or a live handle they hold a claim on.

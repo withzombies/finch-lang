@@ -107,7 +107,7 @@ impl<T: Send> Drop for JobSender<'_, T> {
 #[cfg(all(test, not(any(miri, kani))))]
 mod tests {
     use super::*;
-    use crate::stream::elem_box::{ElemBox, I64_OPS, UNIT_OPS};
+    use crate::stream::elem_box::{ElemBox, UNIT_OPS};
     use crate::stream::par_stage::ParMapSource;
     use crate::stream::pipe::Pull;
     use crate::stream::thunk::Closure;
@@ -186,12 +186,7 @@ mod tests {
                 check(ordered, || Pull::Eof, false, false);
                 check(ordered, || Pull::Eof, true, true);
                 check(ordered, || Pull::Cancel, false, true);
-                check(
-                    ordered,
-                    || Pull::Item(ElemBox::from_pod(1_i64, I64_OPS)),
-                    false,
-                    true,
-                );
+                check(ordered, || Pull::Item(ElemBox::scalar(1_i64)), false, true);
             }
         });
     }

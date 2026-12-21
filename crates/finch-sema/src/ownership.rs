@@ -2295,9 +2295,10 @@ impl<'a> Checker<'a> {
                 // a field of an explicit argument. Its receiver stays hidden
                 // but its parameter use at this call remains known.
                 let declaration = contract.and_then(|c| c.def);
-                let limit = effect
+                let through_fields = effect
                     .or_else(|| self.summary(declaration?)?.params.get(i))
-                    .map_or(direct, |p| direct.branch_max(p.invocations));
+                    .map(|p| p.invocations);
+                let limit = single_use::argument_limit(direct, through_fields);
                 self.pass_callback(&roots, arg.span, limit, state);
             } else if aggregate && let Some(effect) = effect {
                 // Explicit initializers may use the input before storing it.

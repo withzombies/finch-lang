@@ -87,6 +87,7 @@ pub struct TypeFacts {
 
 /// Maximum number of times a callback parameter may be invoked (`guide/src/functions-and-closures.md#closures`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum MaxInvocations {
     /// Callback is never invoked.
     Zero,

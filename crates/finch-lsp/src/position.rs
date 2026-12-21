@@ -72,21 +72,30 @@ pub fn utf16_to_byte_pos(file: &SourceFile, pos: Position) -> BytePos {
         return BytePos::new(file.byte_len());
     };
 
-    let target_utf16 = pos.character;
-    let mut utf16_acc: u32 = 0;
-    for (byte_idx, ch) in line_text.char_indices() {
-        if utf16_acc >= target_utf16 {
-            return BytePos::new((line_range.start + byte_idx) as u32);
-        }
-        let next_utf16 = utf16_acc.saturating_add(ch.len_utf16() as u32);
-        if next_utf16 > target_utf16 {
-            // Mid-surrogate-pair position clamps to the start of this scalar.
-            return BytePos::new((line_range.start + byte_idx) as u32);
-        }
-        utf16_acc = next_utf16;
-    }
+    let offset = line_byte_offset(line_text, pos.character);
+    BytePos::new((line_range.start + offset) as u32)
+}
 
-    BytePos::new(line_range.end as u32)
+/// Advance by one complete scalar, or stop at its first byte if the
+/// requested UTF-16 column falls inside the scalar's encoding.
+#[inline]
+#[cfg_attr(kani, kani::ensures(|next: &Option<usize>| *next == remaining.checked_sub(if ch as u32 > 0xffff { 2 } else { 1 })))]
+pub(crate) fn after_scalar(remaining: usize, ch: char) -> Option<usize> {
+    remaining.checked_sub(ch.len_utf16())
+}
+
+/// Both incremental edits and diagnostics use the start of a split surrogate
+/// pair. Subtract from the requested column to avoid overflowing a counter on
+/// long lines. A column beyond the final scalar selects the end of the line.
+pub(crate) fn line_byte_offset(line: &str, column: u32) -> usize {
+    let mut remaining = column as usize;
+    for (offset, ch) in line.char_indices() {
+        let Some(next) = after_scalar(remaining, ch) else {
+            return offset;
+        };
+        remaining = next;
+    }
+    line.len()
 }
 
 /// Converts an LSP UTF-16 [`Position`] directly against a raw `&str` buffer
@@ -124,20 +133,7 @@ pub fn utf16_pos_to_byte_offset_str(text: &str, pos: Position) -> usize {
     };
     let line_str = rest.get(..line_len).unwrap_or("");
 
-    let target_utf16 = pos.character;
-    let mut utf16_acc: u32 = 0;
-    for (byte_idx, ch) in line_str.char_indices() {
-        if utf16_acc >= target_utf16 {
-            return line_start + byte_idx;
-        }
-        let next_utf16 = utf16_acc.saturating_add(ch.len_utf16() as u32);
-        if next_utf16 > target_utf16 {
-            return line_start + byte_idx;
-        }
-        utf16_acc = next_utf16;
-    }
-
-    line_start + line_len
+    line_start + line_byte_offset(line_str, pos.character)
 }
 
 /// Applies an incremental LSP [`Range`] text replacement to `buf` without panicking.
