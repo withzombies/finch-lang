@@ -136,17 +136,24 @@ optimized modes. The runner never executes edited programs.
 cargo build --release --locked -p finchc
 python3 -I scripts/test-compiler.py
 python3 -I scripts/test-compiler.py --reference --tokens 12 --pastes 12 --timeout 60
+python3 -I scripts/test-compiler.py --programs --tokens 12 --pastes 12 --timeout 60
+python3 -I scripts/test-compiler.py --programs --case socket_handoff --seed finch-1-hardening --pastes 130
 python3 -I scripts/test-compiler.py --case iterator --seed second --pastes 1000
 python3 -I scripts/test-compiler.py --reference --case redis
 ```
 
-Linux x64 CI runs the first two checks. The second samples token positions
-and pastes in every standalone [standard library client](stdlib/reference/).
-It leaves out the four suites that need private helpers. The last two
-commands explore one program at a time. Omit `--tokens` to edit every
-token. For example, an extra `}` in Redis and TOML tests exposed a
-compiler crash when a recursive value moved to module scope. The
-[small reproducer](edits/recursive.finch) now runs on every change.
+Linux x64 CI runs the first three checks. The second samples token
+positions and pastes in every standalone [standard library client](stdlib/reference/).
+It leaves out the four suites that need private helpers. The third samples
+[standalone examples](../examples/) and the [stress programs](./). Only
+top-level `.finch` files are included so each program can compile on its own.
+
+The remaining commands explore one program at a time. Omit `--tokens` to
+edit every token. For example, an extra `}` in Redis and TOML tests exposed
+a compiler crash when a [recursive value](edits/recursive.finch) moved to
+module scope. Deleting the opening parenthesis in `listener.localPort()`
+exposed an empty MIR function for a [saved method](edits/bound_method.finch).
+Both small reproducers run on every change.
 
 Set `--compiler target/debug/finchc` to
 exercise a debug build of the compiler. The runner prints the seed,

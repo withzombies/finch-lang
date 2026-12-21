@@ -3,6 +3,8 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from itertools import islice
 import os
 from pathlib import Path
 import random
@@ -52,17 +54,21 @@ def cases(seeds, options):
     seen = set()
     for seed in seeds:
         source = seed.read_text(encoding="utf-8")
-        if options.reference:
+        if options.reference or options.programs:
             # Keep the original line numbering and spend edits on Finch code
-            # instead of the pinned GitHub links above each test.
+            # instead of comment lines and pinned upstream links.
             source = re.sub(r"(?m)^[ \t]*//.*$", "", source)
-        yield seed.stem, source, True
-        seen.add(source)
+        label = f"{seed.parent.name}-{seed.stem}" if options.programs else seed.stem
+        yield label, source, True
+        # An exhaustive run over the example programs can produce hundreds
+        # of thousands of slightly different copies of multi-page files.
+        seen.add(sha256(source.encode()).digest())
         rng = random.Random(f"{options.seed}/{seed.stem}")
-        for label, edit in edits(source, rng, options.pastes, options.tokens):
-            if edit not in seen:
-                yield f"{seed.stem}-{label}", edit, False
-                seen.add(edit)
+        for kind, edit in edits(source, rng, options.pastes, options.tokens):
+            key = sha256(edit.encode()).digest()
+            if key not in seen:
+                yield f"{label}-{kind}", edit, False
+                seen.add(key)
 
 
 def compile_one(compiler, path, optimized, timeout):
@@ -111,7 +117,9 @@ def check(options, directory, case):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, default=ROOT / "target/release/finchc")
-    parser.add_argument("--reference", action="store_true", help="edit public stdlib test clients")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--reference", action="store_true", help="edit public stdlib test clients")
+    group.add_argument("--programs", action="store_true", help="edit standalone examples and stress programs")
     parser.add_argument("--case", help="file name of one seed without the .finch suffix")
     parser.add_argument("--tokens", type=int, help="sample at most this many token positions per file")
     parser.add_argument("--seed", default="finch-1")
@@ -125,7 +133,10 @@ def main():
         parser.error("positive workers and timeout, nonnegative paste count required")
     if options.tokens is not None and options.tokens < 0:
         parser.error("token count must be nonnegative")
-    seeds = sorted((REFERENCES if options.reference else SEEDS).glob("*.finch"))
+    if options.programs:
+        seeds = sorted(p for folder in ("examples", "stress") for p in (ROOT / folder).glob("*.finch"))
+    else:
+        seeds = sorted((REFERENCES if options.reference else SEEDS).glob("*.finch"))
     if options.case is not None:
         seeds = [p for p in seeds if p.stem == options.case]
     if not seeds:
@@ -135,8 +146,13 @@ def main():
     target.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(dir=target))
     print(f"Checking {len(seeds)} source programs and edits with seed {options.seed}", flush=True)
+    outcomes = Counter()
+    inputs = cases(seeds, options)
     with ThreadPoolExecutor(max_workers=options.workers) as pool:
-        outcomes = Counter(pool.map(lambda c: check(options, work, c), cases(seeds, options)))
+        # Python 3.9 eagerly submits the entire iterable passed to map().
+        # Bound the number of edited source strings in memory at once.
+        while batch := list(islice(inputs, 32 * options.workers)):
+            outcomes.update(pool.map(lambda c: check(options, work, c), batch))
     print(f"{sum(outcomes.values())} inputs: {dict(sorted(outcomes.items()))}")
     if set(outcomes) - {"compiled", "rejected"}:
         print(f"Failing programs and diagnostics saved in {work}", file=sys.stderr)
