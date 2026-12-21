@@ -105,6 +105,8 @@ if [[ "$group" == all || "$group" == compiler ]]; then
         contracts::proof_grouped_len \
         contracts::proof_grouped_padding
     verify_batch finch-sema \
+        ownership::forwarding::proof_forwarded_move_contract \
+        ownership::forwarding::proof_forwarded_moves \
         ownership::single_use::contracts::proof_callback_invocation_limit_contract \
         ownership::single_use::contracts::proof_forwarded_callback_limit \
         kani_proofs::proof_type_facts_send_reference_requires_isolation_or_immutable_storage \

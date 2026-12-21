@@ -582,6 +582,15 @@
   "lexer::contracts::proof_raw_string_opener": [
     "syntax-accept-bare-hashes"
   ],
+  "ownership::forwarding::proof_forwarded_move_contract": [
+    "forwarding-last-witness-wins"
+  ],
+  "ownership::forwarding::proof_forwarded_moves": [
+    "forwarding-erase-move-on-borrow",
+    "forwarding-lose-prior-growth",
+    "forwarding-require-every-input",
+    "forwarding-skip-alias-on-move"
+  ],
   "ownership::single_use::contracts::proof_callback_invocation_limit_contract": [
     "callback-forget-structured-child"
   ],

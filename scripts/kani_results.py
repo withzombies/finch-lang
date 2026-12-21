@@ -204,6 +204,8 @@ REQUIRED = {
         "kani_proofs::proof_cursor_call_escape": 5,
     },
     "finch-sema": {
+        "ownership::forwarding::proof_forwarded_moves": 6,
+        "ownership::forwarding::proof_forwarded_move_contract": 5,
         "ownership::single_use::contracts::proof_forwarded_callback_limit": 5,
         "ownership::single_use::contracts::proof_callback_invocation_limit_contract": 5,
         "kani_proofs::proof_max_invocations_seq_and_branch_algebra": 5,

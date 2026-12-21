@@ -2516,5 +2516,48 @@
     "after": "if !self.live || self.ops.elem_size != core::mem::size_of::<T>() {",
     "harness": "kani_proofs::tbb_engine::proof_stream_pull_factory",
     "expect": "the tag must be readable at the start of a larger optional"
+  },
+  {
+    "id": "forwarding-last-witness-wins",
+    "path": "crates/finch-sema/src/ownership.rs",
+    "before": "if first.is_some() {\n        return false;",
+    "after": "if first.is_some() {\n        *first = incoming.or(*first);\n        return false;",
+    "harness": "ownership::forwarding::proof_forwarded_move_contract",
+    "expect": "|grew: &bool| forwarding::valid(old(*first), incoming, *first, *grew)",
+    "related": [
+      "keep the first move site and report only a new requirement"
+    ]
+  },
+  {
+    "id": "forwarding-lose-prior-growth",
+    "path": "crates/finch-sema/src/ownership.rs",
+    "before": "changed |= input.merge(new);",
+    "after": "changed = input.merge(new);",
+    "harness": "ownership::forwarding::proof_forwarded_moves",
+    "expect": "reschedule callers exactly when a new fact appears"
+  },
+  {
+    "id": "forwarding-erase-move-on-borrow",
+    "path": "crates/finch-sema/src/ownership.rs",
+    "before": "let mut changed = merge_requirement(&mut self.required, new.required);",
+    "after": "let mut changed = merge_requirement(&mut self.required, new.required);\n        self.required = new.required;",
+    "harness": "ownership::forwarding::proof_forwarded_moves",
+    "expect": "each input keeps its own first move witness"
+  },
+  {
+    "id": "forwarding-skip-alias-on-move",
+    "path": "crates/finch-sema/src/ownership.rs",
+    "before": "changed |= merge_flag(&mut self.returned, new.returned);",
+    "after": "changed = changed || merge_flag(&mut self.returned, new.returned);",
+    "harness": "ownership::forwarding::proof_forwarded_moves",
+    "expect": "a forwarded move must preserve unrelated alias facts"
+  },
+  {
+    "id": "forwarding-require-every-input",
+    "path": "crates/finch-sema/src/ownership.rs",
+    "before": "params.iter().any(|p| p.required.is_some())",
+    "after": "params.iter().all(|p| p.required.is_some())",
+    "harness": "ownership::forwarding::proof_forwarded_moves",
+    "expect": "a function value cannot hide a move in either input"
   }
 ]

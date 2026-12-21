@@ -7,6 +7,8 @@
 //! an old name usable again. Sites and parameter indices form a finite domain
 //! for loops, recursion and conditional aliases.
 
+#[cfg(any(kani, test))]
+mod forwarding;
 mod references;
 mod retire;
 mod rust_calls;
@@ -202,7 +204,54 @@ struct InputEffect {
     invocations: MaxInvocations,
 }
 
+/// A new move obligation schedules the callers for another pass. Keep the
+/// first witness for diagnostics, even if a later pass finds an earlier
+/// source location. Changing the witness alone must never trigger a pass.
+#[cfg_attr(kani, kani::modifies(first))]
+#[cfg_attr(kani, kani::ensures(|grew: &bool| forwarding::valid(old(*first), incoming, *first, *grew)))]
+fn merge_requirement(first: &mut Option<Span>, incoming: Option<Span>) -> bool {
+    if first.is_some() {
+        return false;
+    }
+    *first = incoming;
+    incoming.is_some()
+}
+
+fn merge_set<T: Copy + Ord>(old: &mut BTreeSet<T>, new: &BTreeSet<T>) -> bool {
+    if new.is_empty() {
+        return false;
+    }
+    let before = old.len();
+    old.extend(new);
+    old.len() != before
+}
+
+fn merge_flag(old: &mut bool, new: bool) -> bool {
+    let grew = !*old && new;
+    *old |= new;
+    grew
+}
+
+fn merge_bound(old: &mut MaxInvocations, new: MaxInvocations) -> bool {
+    let bound = old.branch_max(new);
+    let grew = *old != bound;
+    *old = bound;
+    grew
+}
+
 impl InputEffect {
+    /// Join each fact in place without cloning the owner set to detect growth.
+    fn merge(&mut self, new: &Self) -> bool {
+        let mut changed = merge_requirement(&mut self.required, new.required);
+        changed |= merge_set(&mut self.stored_in, &new.stored_in);
+        changed |= merge_flag(&mut self.returned, new.returned);
+        changed |= merge_flag(&mut self.retained, new.retained);
+        changed |= merge_flag(&mut self.published, new.published);
+        changed |= merge_flag(&mut self.crosses_task, new.crosses_task);
+        changed |= merge_bound(&mut self.invocations, new.invocations);
+        changed
+    }
+
     fn may_retain(&self) -> bool {
         self.retained || !self.stored_in.is_empty()
     }
@@ -272,45 +321,31 @@ impl OwnershipSummary {
         }
     }
 
+    fn requires_move(params: &[InputEffect]) -> bool {
+        params.iter().any(|p| p.required.is_some())
+    }
+
+    fn merge_params(params: &mut [InputEffect], incoming: &[InputEffect]) -> bool {
+        let mut changed = false;
+        for (input, new) in params.iter_mut().zip(incoming) {
+            changed |= input.merge(new);
+        }
+        changed
+    }
+
     fn merge(&mut self, more: &Self) -> bool {
-        let before = self.scope_loans.len();
-        self.scope_loans.extend(&more.scope_loans);
-        let bound = self
-            .receiver_invocations
-            .branch_max(more.receiver_invocations);
-        let mut changed = self.scope_loans.len() != before || self.receiver_invocations != bound;
-        self.receiver_invocations = bound;
-        for (old, new) in [
-            (&mut self.receiver_stored_in, &more.receiver_stored_in),
-            (&mut self.result_stored_in, &more.result_stored_in),
-        ] {
-            let before = old.len();
-            old.extend(new);
-            changed |= old.len() != before;
-        }
-        for (input, new) in self.params.iter_mut().zip(&more.params) {
-            let before = input.clone();
-            input.stored_in.extend(&new.stored_in);
-            input.required = input.required.or(new.required);
-            input.returned |= new.returned;
-            input.retained |= new.retained;
-            input.published |= new.published;
-            input.crosses_task |= new.crosses_task;
-            input.invocations = input.invocations.branch_max(new.invocations);
-            changed |= before != *input;
-        }
-        for (old, new) in [
-            (&mut self.returns_receiver, more.returns_receiver),
-            (&mut self.retains_receiver, more.retains_receiver),
-            (&mut self.receiver_crosses_task, more.receiver_crosses_task),
-            (&mut self.shared_result, more.shared_result),
-            (&mut self.published_result, more.published_result),
-            (&mut self.local_recipe, more.local_recipe),
-            (&mut self.private_capture, more.private_capture),
-        ] {
-            changed |= !*old && new;
-            *old |= new;
-        }
+        let mut changed = merge_set(&mut self.scope_loans, &more.scope_loans);
+        changed |= merge_set(&mut self.receiver_stored_in, &more.receiver_stored_in);
+        changed |= merge_set(&mut self.result_stored_in, &more.result_stored_in);
+        changed |= merge_bound(&mut self.receiver_invocations, more.receiver_invocations);
+        changed |= Self::merge_params(&mut self.params, &more.params);
+        changed |= merge_flag(&mut self.returns_receiver, more.returns_receiver);
+        changed |= merge_flag(&mut self.retains_receiver, more.retains_receiver);
+        changed |= merge_flag(&mut self.receiver_crosses_task, more.receiver_crosses_task);
+        changed |= merge_flag(&mut self.shared_result, more.shared_result);
+        changed |= merge_flag(&mut self.published_result, more.published_result);
+        changed |= merge_flag(&mut self.local_recipe, more.local_recipe);
+        changed |= merge_flag(&mut self.private_capture, more.private_capture);
         changed
     }
 }
@@ -1087,7 +1122,7 @@ impl<'a> Checker<'a> {
                 let attached = match root {
                     Origin::Input(input) => {
                         if let Some(effect) = self.effect(input) {
-                            effect.required.get_or_insert(span);
+                            merge_requirement(&mut effect.required, Some(span));
                             false
                         } else {
                             true
@@ -1984,7 +2019,7 @@ impl<'a> Checker<'a> {
     }
 
     fn requires_ownership(&self, def: DefId, summary: Option<&OwnershipSummary>) -> bool {
-        summary.is_some_and(|s| s.params.iter().any(|p| p.required.is_some()))
+        summary.is_some_and(|s| OwnershipSummary::requires_move(&s.params))
             || self.ctx.funcs.get(&def).is_some_and(|sig| {
                 sig.params.iter().any(|p| p.is_sending)
                     || (sig

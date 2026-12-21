@@ -40,6 +40,7 @@ DIRECT = {
     },
     "finch-runtime": {"kani_proofs::proof_callback_key_transition": "next_key"},
     "finch-sema": {
+        "ownership::forwarding::proof_forwarded_move_contract": "crate::ownership::merge_requirement",
         "ownership::single_use::contracts::proof_callback_invocation_limit_contract":
             "crate::ownership::single_use::limit",
     },

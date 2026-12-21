@@ -969,43 +969,6 @@ pub fn proof_signed_saturation() {
     }
 }
 
-/// Model the fixed-point union of move requirements across two callees.
-/// Every caller-side alias of any transferred input loses availability.
-#[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(10))]
-pub fn proof_forwarded_moves() {
-    let left = any_u8();
-    let right = any_u8();
-    let declared = any_u8();
-    let aliases = [
-        any_u8(),
-        any_u8(),
-        any_u8(),
-        any_u8(),
-        any_u8(),
-        any_u8(),
-        any_u8(),
-        any_u8(),
-    ];
-    let inferred = left | right;
-    let mut available = u8::MAX;
-    for (index, affected) in aliases.iter().enumerate() {
-        if declared & (1 << index) != 0 {
-            available &= !affected;
-        }
-    }
-    let index = usize::from(any_u8() % 8);
-    let callee = if any_bool() { left } else { right };
-    if callee & (1 << index) != 0 {
-        if declared == inferred {
-            kani_assert(available & aliases[index] == 0);
-        }
-        if declared & (1 << index) == 0 {
-            kani_assert(declared != inferred);
-        }
-    }
-}
-
 /// Exercise the production copy check across eight fields. A single raw
 /// mutex or atomic forces rejection. References to their owners can copy.
 #[cfg_attr(kani, kani::proof)]
@@ -1946,7 +1909,7 @@ mod tests {
     fn kani_smoke_check() {
         SMOKE_FAILURES.with(|c| c.set(0));
 
-        // Run all 56 symbolic Kani proofs across multiple deterministic seeds.
+        // Run the seeded symbolic Kani proofs across multiple deterministic seeds.
         for seed in 1u64..=16 {
             SMOKE_SEED.with(|s| s.set(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
 
@@ -1984,7 +1947,6 @@ mod tests {
             proof_euclidean_remainder_extremes();
             proof_add_residues();
             proof_signed_saturation();
-            proof_forwarded_moves();
             proof_copy_requirements();
             proof_type_facts_send_reference_requires_isolation_or_immutable_storage();
             proof_type_facts_send_struct_conjunction_of_fields();
