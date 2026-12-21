@@ -14,51 +14,11 @@ use crate::summary::{
     BindingPackageSummary, ExecutionMode, ExportedFunctionSummary, sanitize_symbol_segment,
 };
 
-/// Classification of an incoming C-ABI `(ptr, len)` byte/string span.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FfiSliceDecision {
-    /// `len == 0`: return `&[]` immediately without inspecting or dereferencing `ptr`.
-    Empty,
-    /// `len > 0` and `ptr` is non-null and `len <= isize::MAX as usize`:
-    /// safe to pass to `core::slice::from_raw_parts` given caller span validity.
-    ValidNonEmpty,
-    /// `len > 0` with `ptr.is_null()` or `len > isize::MAX as usize`: must abort.
-    AbortInvalid,
-}
+mod free_guard;
+mod slice_guard;
 
-/// Evaluates the exact `(ptr, len)` guard predicate emitted into `__finch_bytes_from_parts`.
-pub const fn classify_ffi_slice_parts(ptr_is_null: bool, len: usize) -> FfiSliceDecision {
-    if len == 0 {
-        FfiSliceDecision::Empty
-    } else if ptr_is_null || len > isize::MAX as usize {
-        FfiSliceDecision::AbortInvalid
-    } else {
-        FfiSliceDecision::ValidNonEmpty
-    }
-}
-
-/// Classification of an incoming C-ABI `(ptr, len, cap)` buffer passed to `free_buf`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FreeBufDecision {
-    /// `cap == 0 || ptr.is_null()`: no allocation to release; return immediately.
-    NoOp,
-    /// Non-null, `cap > 0`, `len <= cap`, and `cap <= isize::MAX as usize`:
-    /// satisfies `Vec::from_raw_parts` numeric/null invariants.
-    FreeVec,
-    /// `len > cap` or `cap > isize::MAX as usize`: violates `Vec::from_raw_parts`; must abort.
-    AbortInvalid,
-}
-
-/// Evaluates the exact `(ptr, len, cap)` guard predicate emitted into `free_buf`.
-pub const fn classify_free_buf_args(ptr_is_null: bool, len: usize, cap: usize) -> FreeBufDecision {
-    if cap == 0 || ptr_is_null {
-        FreeBufDecision::NoOp
-    } else if len > cap || cap > isize::MAX as usize {
-        FreeBufDecision::AbortInvalid
-    } else {
-        FreeBufDecision::FreeVec
-    }
-}
+pub use free_guard::{FreeBufDecision, classify_free_buf_args};
+pub use slice_guard::{FfiSliceDecision, classify_ffi_slice_parts};
 
 /// Options controlling companion Rust `staticlib` crate emission.
 #[derive(Debug, Clone, Default)]
@@ -561,38 +521,26 @@ fn emit_lib_rs(
 fn emit_bytes_helper(out: &mut String) {
     let _ = writeln!(
         out,
-        "/// Safely reconstructs a byte slice from a `(ptr, len)` FFI span."
+        "mod __finch_slice_guard {{\n{}\n}}",
+        include_str!("shim_gen/slice_guard.rs")
     );
-    let _ = writeln!(
-        out,
-        "/// Handles `len == 0` explicitly without dereferencing a null `ptr`."
+    out.push_str(
+        r#"
+/// # Safety
+/// For a nonempty, representable span the caller guarantees readable bytes
+/// at the supplied non-null pointer for the full lifetime of the borrow.
+unsafe fn __finch_bytes_from_parts<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    use __finch_slice_guard::{FfiSliceDecision, classify_ffi_slice_parts};
+    match classify_ffi_slice_parts(ptr.is_null(), len) {
+        FfiSliceDecision::Empty => &[],
+        FfiSliceDecision::AbortInvalid => ::std::process::abort(),
+        // SAFETY: The guard checks non-null and size. The caller owns the span.
+        FfiSliceDecision::ValidNonEmpty => unsafe { ::core::slice::from_raw_parts(ptr, len) },
+    }
+}
+
+"#,
     );
-    let _ = writeln!(out, "///");
-    let _ = writeln!(out, "/// # Safety");
-    let _ = writeln!(
-        out,
-        "/// When `len > 0`, `ptr` must be non-null and valid for reading `len` bytes for `'a`."
-    );
-    let _ = writeln!(
-        out,
-        "unsafe fn __finch_bytes_from_parts<'a>(ptr: *const u8, len: usize) -> &'a [u8] {{"
-    );
-    let _ = writeln!(out, "    if len == 0 {{");
-    let _ = writeln!(out, "        return &[];");
-    let _ = writeln!(out, "    }}");
-    let _ = writeln!(out, "    if ptr.is_null() || len > isize::MAX as usize {{");
-    let _ = writeln!(out, "        ::std::process::abort();");
-    let _ = writeln!(out, "    }}");
-    let _ = writeln!(
-        out,
-        "    // SAFETY: `0 < len <= isize::MAX`, `ptr` was checked non-null, and caller guarantees valid span for `'a`."
-    );
-    let _ = writeln!(
-        out,
-        "    unsafe {{ ::core::slice::from_raw_parts(ptr, len) }}"
-    );
-    let _ = writeln!(out, "}}");
-    let _ = writeln!(out);
 }
 
 fn emit_str_helper(out: &mut String) {
@@ -630,6 +578,11 @@ fn emit_str_helper(out: &mut String) {
 }
 
 fn emit_owned_buf_helpers(out: &mut String, free_sym: &str) {
+    let _ = writeln!(
+        out,
+        "mod __finch_free_guard {{\n{}\n}}",
+        include_str!("shim_gen/free_guard.rs")
+    );
     let _ = writeln!(
         out,
         "/// C-ABI transfer record for an owned Rust `String` or `Vec<u8>` buffer."
@@ -675,21 +628,20 @@ fn emit_owned_buf_helpers(out: &mut String, free_sym: &str) {
         out,
         "    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {{"
     );
-    let _ = writeln!(out, "        if cap == 0 || ptr.is_null() {{");
-    let _ = writeln!(out, "            return;");
-    let _ = writeln!(out, "        }}");
-    let _ = writeln!(out, "        if len > cap || cap > isize::MAX as usize {{");
-    let _ = writeln!(out, "            ::std::process::abort();");
-    let _ = writeln!(out, "        }}");
-    let _ = writeln!(
-        out,
-        "        // SAFETY: `ptr` is non-null, `0 < cap <= isize::MAX`, `len <= cap`, and caller guarantees `(ptr, len, cap)` came from `Vec<u8>` and is freed once."
+    out.push_str(
+        r#"        use __finch_free_guard::{FreeBufDecision, classify_free_buf_args};
+        match classify_free_buf_args(ptr.is_null(), len, cap) {
+            FreeBufDecision::NoOp => {}
+            FreeBufDecision::AbortInvalid => ::std::process::abort(),
+            FreeBufDecision::FreeVec => {
+                // SAFETY: The caller transfers the original allocation. The guard
+                // checks non-null, nonzero capacity and both size bounds.
+                let buf = unsafe { ::std::vec::Vec::from_raw_parts(ptr, len, cap) };
+                ::core::mem::drop(buf);
+            }
+        }
+"#,
     );
-    let _ = writeln!(
-        out,
-        "        let buf = unsafe {{ ::std::vec::Vec::from_raw_parts(ptr, len, cap) }};"
-    );
-    let _ = writeln!(out, "        ::core::mem::drop(buf);");
     let _ = writeln!(out, "    }})) {{");
     let _ = writeln!(out, "        ::core::result::Result::Ok(()) => {{}}");
     let _ = writeln!(
@@ -1387,7 +1339,16 @@ send_types = ["Handle"]
         // Panic abort guard & empty span check.
         assert!(generated.lib_rs.contains("std::panic::catch_unwind"));
         assert!(generated.lib_rs.contains("std::process::abort()"));
-        assert!(generated.lib_rs.contains("if len == 0 {"));
+        assert!(
+            generated
+                .lib_rs
+                .contains(include_str!("shim_gen/slice_guard.rs"))
+        );
+        assert!(
+            generated
+                .lib_rs
+                .contains(include_str!("shim_gen/free_guard.rs"))
+        );
         assert!(generated.lib_rs.contains("core::str::from_utf8"));
 
         // Destructor & TypeDesc statics.
@@ -1429,12 +1390,12 @@ send_types = ["Handle"]
         assert!(
             generated
                 .lib_rs
-                .contains("if ptr.is_null() || len > isize::MAX as usize {")
+                .contains("match classify_ffi_slice_parts(ptr.is_null(), len)")
         );
         assert!(
             generated
                 .lib_rs
-                .contains("if len > cap || cap > isize::MAX as usize {")
+                .contains("match classify_free_buf_args(ptr.is_null(), len, cap)")
         );
         assert!(generated.lib_rs.contains(".is_aligned()"));
         assert!(generated.lib_rs.contains(

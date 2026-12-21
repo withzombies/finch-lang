@@ -114,14 +114,13 @@ struct FinchOwnedBuf {
 /// # Safety
 /// When `len > 0`, `ptr` must be non-null and valid for reading `len` bytes for `'a`.
 unsafe fn __finch_bytes_from_parts<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
-    if len == 0 {
-        return &[];
+    use finch_bindgen::shim_gen::{FfiSliceDecision, classify_ffi_slice_parts};
+    match classify_ffi_slice_parts(ptr.is_null(), len) {
+        FfiSliceDecision::Empty => &[],
+        FfiSliceDecision::AbortInvalid => std::process::abort(),
+        // SAFETY: The guard checks non-null and size. The caller owns the span.
+        FfiSliceDecision::ValidNonEmpty => unsafe { core::slice::from_raw_parts(ptr, len) },
     }
-    if ptr.is_null() || len > isize::MAX as usize {
-        std::process::abort();
-    }
-    // SAFETY: `0 < len <= isize::MAX`, `ptr` was checked non-null, and caller guarantees valid span for `'a`.
-    unsafe { core::slice::from_raw_parts(ptr, len) }
 }
 
 /// Safely reconstructs and UTF-8 validates a `&str` from a `(ptr, len)` FFI span.
@@ -149,15 +148,17 @@ fn __finch_into_owned_buf(bytes: Vec<u8>) -> FinchOwnedBuf {
 /// `(ptr, len, cap)` must have originated from `__finch_into_owned_buf` and be freed once.
 unsafe extern "C" fn __finch_rust_miri_free_buf(ptr: *mut u8, len: usize, cap: usize) {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if cap == 0 || ptr.is_null() {
-            return;
+        use finch_bindgen::shim_gen::{FreeBufDecision, classify_free_buf_args};
+        match classify_free_buf_args(ptr.is_null(), len, cap) {
+            FreeBufDecision::NoOp => {}
+            FreeBufDecision::AbortInvalid => std::process::abort(),
+            FreeBufDecision::FreeVec => {
+                // SAFETY: The caller transfers the original allocation. The guard
+                // checks non-null, nonzero capacity and both size bounds.
+                let buf = unsafe { Vec::from_raw_parts(ptr, len, cap) };
+                core::mem::drop(buf);
+            }
         }
-        if len > cap || cap > isize::MAX as usize {
-            std::process::abort();
-        }
-        // SAFETY: `ptr` is non-null, `0 < cap <= isize::MAX`, `len <= cap`, and caller guarantees `(ptr, len, cap)` came from `Vec<u8>` and is freed once.
-        let buf = unsafe { Vec::from_raw_parts(ptr, len, cap) };
-        core::mem::drop(buf);
     })) {
         Ok(()) => {}
         Err(_) => std::process::abort(),

@@ -55,6 +55,8 @@ REQUIRED = {
         "kani_proofs::proof_single_delivery_and_waker_replacement": 6,
     },
     "finch-bindgen": {
+        "kani_proofs::proof_ffi_slice_parts_guard_invariants": 4,
+        "kani_proofs::proof_free_buf_guard_invariants": 6,
         "kani_proofs::proof_async_future_slot": 4,
     },
     "finch-mir": {

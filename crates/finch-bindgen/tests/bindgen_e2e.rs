@@ -434,6 +434,24 @@ mod generated_shim_runtime_tests {
     use core::ptr;
 
     #[test]
+    fn generated_guards_classify_numeric_boundaries_without_raw_allocations() {
+        use __finch_slice_guard::{FfiSliceDecision as Slice, classify_ffi_slice_parts as span};
+        use __finch_free_guard::{FreeBufDecision as Buffer, classify_free_buf_args as buffer};
+
+        let max = isize::MAX as usize;
+        assert_eq!(span(true, 0), Slice::Empty);
+        assert_eq!(span(true, 1), Slice::AbortInvalid);
+        assert_eq!(span(false, max), Slice::ValidNonEmpty);
+        assert_eq!(span(false, max + 1), Slice::AbortInvalid);
+        assert_eq!(buffer(true, 0, 1), Buffer::NoOp);
+        assert_eq!(buffer(false, 0, 0), Buffer::NoOp);
+        assert_eq!(buffer(false, 0, 1), Buffer::FreeVec);
+        assert_eq!(buffer(false, max, max), Buffer::FreeVec);
+        assert_eq!(buffer(false, 2, 1), Buffer::AbortInvalid);
+        assert_eq!(buffer(false, 0, max + 1), Buffer::AbortInvalid);
+    }
+
+    #[test]
     fn empty_null_spans_and_embedded_zeros() {
         unsafe {
             // Null pointer with len == 0 must not dereference or crash.

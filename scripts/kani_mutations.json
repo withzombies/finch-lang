@@ -638,5 +638,45 @@
     "after": "// Leave the retired pointer in the call record.",
     "harness": "kani_proofs::proof_async_future_slot",
     "expect": "terminal visit left a dangling slot"
+  },
+  {
+    "id": "ffi-accept-null-span",
+    "path": "crates/finch-bindgen/src/shim_gen/slice_guard.rs",
+    "before": "ptr_is_null || len > isize::MAX as usize",
+    "after": "len > isize::MAX as usize",
+    "harness": "kani_proofs::proof_ffi_slice_parts_guard_invariants",
+    "expect": "reject a nonempty null span"
+  },
+  {
+    "id": "ffi-reject-last-span",
+    "path": "crates/finch-bindgen/src/shim_gen/slice_guard.rs",
+    "before": "len > isize::MAX as usize {",
+    "after": "len >= isize::MAX as usize {",
+    "harness": "kani_proofs::proof_ffi_slice_parts_guard_invariants",
+    "expect": "accept every representable nonempty span"
+  },
+  {
+    "id": "ffi-accept-oversized-capacity",
+    "path": "crates/finch-bindgen/src/shim_gen/free_guard.rs",
+    "before": "cap > isize::MAX as usize {",
+    "after": "len > isize::MAX as usize {",
+    "harness": "kani_proofs::proof_free_buf_guard_invariants",
+    "expect": "reject an oversized allocation"
+  },
+  {
+    "id": "ffi-release-overfull-buffer",
+    "path": "crates/finch-bindgen/src/shim_gen/free_guard.rs",
+    "before": "len > cap || cap > isize::MAX as usize {",
+    "after": "cap > isize::MAX as usize {",
+    "harness": "kani_proofs::proof_free_buf_guard_invariants",
+    "expect": "reject a length beyond capacity"
+  },
+  {
+    "id": "ffi-skip-empty-allocation",
+    "path": "crates/finch-bindgen/src/shim_gen/free_guard.rs",
+    "before": "if cap == 0 || ptr_is_null {",
+    "after": "if cap == 0 || ptr_is_null || len == 0 {",
+    "harness": "kani_proofs::proof_free_buf_guard_invariants",
+    "expect": "release valid storage even when empty or full"
   }
 ]
