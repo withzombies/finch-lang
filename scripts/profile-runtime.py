@@ -2,19 +2,21 @@
 """Count Linux syscalls or macOS library calls, syscalls and Mach traps."""
 
 import argparse
-from contextlib import suppress
-import errno
 import json
 import os
 from pathlib import Path
 import platform
-import pty
-import select
 import shutil
-import signal
 import subprocess
+import sys
 import tempfile
-import time
+
+# -I omits the script directory. Load only the sibling trace helpers.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from runtime_traces import delayed_registration, linux_trace, mac_trace, run_checked
+from runtime_traces import remote
+from runtime_traces.stacks import SIZES, check_stacks, linux_stacks
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "stress/rust_callbacks/profile"
@@ -40,172 +42,12 @@ SUITES = {
     "pool": ("slow", "blocking", "pool", "rustfile"),
     "io": ("file", "reader", "socket", "udp", "process", "pipes"),
 }
-MODES = [case for suite in SUITES.values() for case in suite]
-
-PROBES = r"""
-dtrace:::BEGIN { printf("attached\n"); }
-pid$target:libsystem_kernel.dylib:*:entry { @calls[probefunc] = count(); }
-dtrace:::END { printa("calls %s %@d\n", @calls); }
-"""
-
-# Kernel providers observe the whole machine unless each probe filters its
-# target. Keep the same process boundary as the default pid provider.
-KERNEL_PROBES = r"""
-dtrace:::BEGIN { printf("attached\n"); }
-syscall:::entry /pid == $target/ { @calls[probefunc] = count(); }
-mach_trap:::entry /pid == $target/ { @mach[probefunc] = count(); }
-dtrace:::END {
-    printa("calls %s %@d\n", @calls);
-    printa("calls mach:%s %@d\n", @mach);
-}
-"""
-
-
-def check_output(mode, output):
-    if output.strip() != f"ok {mode}".encode():
-        raise RuntimeError(f"{mode} failed to validate its result: {output!r}")
-
-
-def stop_group(child):
-    if child.poll() is None:
-        with suppress(ProcessLookupError):
-            os.killpg(child.pid, signal.SIGKILL)
-
-
-def run_checked(command, mode):
-    # Every test has a fixed exit condition, including the cases designed
-    # to detect a missing wake. Reap our own process group on timeout.
-    with subprocess.Popen(
-        command, stdout=subprocess.PIPE, start_new_session=True, env={**os.environ, "LC_ALL": "C"}
-    ) as child:
-        try:
-            output, _ = child.communicate(timeout=60)
-        except subprocess.TimeoutExpired as error:
-            raise TimeoutError(f"{mode} did not finish within 60 seconds") from error
-        finally:
-            stop_group(child)
-        if child.returncode:
-            raise RuntimeError(f"{mode} exited with status {child.returncode}")
-        check_output(mode, output)
-
-
-def linux_trace(command, folder, epoll):
-    report = folder / "summary"
-    tracer = ["strace", "-f", "-qq", "-c", "-S", "calls", "-o", report]
-    if epoll:
-        # Exercise the production fallback, including setup and teardown.
-        tracer.extend(["-e", f"inject=io_uring_setup:error={epoll}"])
-    run_checked([*tracer, *command], command[1])
-    counts = {}
-    for line in report.read_text().splitlines():
-        # %time, seconds, usecs/call, calls, optional errors, syscall
-        fields = line.split()
-        if len(fields) >= 5 and fields[3].isdigit() and fields[-1] != "total":
-            counts[fields[-1]] = int(fields[3])
-    return counts
-
-
-def delayed_registration(command):
-    # The reactor can finish a 3 ms timer while the registering thread is
-    # still returning from its eventfd write. Delay the return, not delivery.
-    print(f"Checking {command[1]} with delayed timer registration", flush=True)
-    tracer = [
-        "strace", "-f", "-qq", "-o", os.devnull,
-        "-e", "trace=write", "-e", "inject=write:delay_exit=12ms",
-    ]
-    run_checked([*tracer, *command], command[1])
-
-
-def drain(fd, timeout):
-    if not select.select([fd], [], [], timeout)[0]:
-        return b""
-    try:
-        return os.read(fd, 8192)
-    except OSError as error:
-        if error.errno == errno.EIO:  # The tracer closed its PTY.
-            return b""
-        raise
-
-
-def mac_trace(command, sudo, kernel=False):
-    # Start only our own fixture and leave it blocked on stdin. A PTY lets
-    # us see BEGIN immediately, even when the report is redirected to a file.
-    with subprocess.Popen(
-        [*command, "--attach"],
-        stdin=subprocess.PIPE,
-        start_new_session=True,
-        stdout=subprocess.PIPE,
-    ) as child:
-        master, slave = pty.openpty()
-        try:
-            if (
-                not select.select([child.stdout], [], [], 15)[0]
-                or child.stdout.readline() != b"ready\n"
-            ):
-                raise RuntimeError("Finch did not reach the attachment point")
-            prefix = ["/usr/bin/sudo", "-n"] if sudo else []
-            tracer = [
-                *prefix,
-                "/usr/sbin/dtrace",
-                "-q",
-                "-x",
-                "switchrate=20hz",
-                "-n",
-                KERNEL_PROBES if kernel else PROBES,
-                "-p",
-                str(child.pid),
-            ]
-            trace = subprocess.Popen(tracer, stdout=slave, stderr=subprocess.STDOUT)
-            os.close(slave)
-            slave = None
-            try:
-                report = bytearray()
-                deadline = time.monotonic() + 20
-                while b"attached" not in report.splitlines():
-                    report.extend(drain(master, 0.2))
-                    if trace.poll() is not None or time.monotonic() > deadline:
-                        raise RuntimeError(
-                            "DTrace failed to attach\n" + report.decode(errors="replace")
-                        )
-                output, _ = child.communicate(b"go\n", timeout=60)
-                deadline = time.monotonic() + 15
-                while trace.poll() is None:
-                    report.extend(drain(master, 0.2))
-                    if time.monotonic() > deadline:
-                        raise TimeoutError("DTrace did not exit with the child")
-                while chunk := drain(master, 0):
-                    report.extend(chunk)
-                dropped = any(
-                    b"drop" in line.lower()
-                    for line in report.splitlines()
-                    if not line.startswith(b"calls ")
-                )
-                if child.returncode or trace.returncode or dropped:
-                    raise RuntimeError(
-                        f"{command[1]} failed during DTrace\n" + report.decode(errors="replace")
-                    )
-                check_output(command[1], output)
-                counts = {
-                    symbol: int(value)
-                    for line in report.decode().splitlines()
-                    if line.startswith("calls ")
-                    for _, symbol, value in [line.split()]
-                }
-                # The program always writes its checked answer and exits.
-                # A restricted host can otherwise produce a partial trace
-                # that passes every upper bound.
-                if kernel and not (counts.get("write") and counts.get("exit")):
-                    raise RuntimeError(f"{command[1]} has an incomplete kernel trace")
-                return counts
-            finally:
-                stop_group(child)
-                if trace.poll() is None:
-                    trace.wait(timeout=15)
-        finally:
-            stop_group(child)
-            if slave is not None:
-                os.close(slave)
-            os.close(master)
+DEFAULT_MODES = [case for suite in SUITES.values() for case in suite]
+# Keep large memory and trace captures opt-in.
+SUITES["bursts"] = (
+    "stop500", "stop5000", "repeat5000", "joins128", "joins5000", "joins4x", "mixed256", "mixed4096"
+)
+MODES = [*DEFAULT_MODES, *SUITES["bursts"]]
 
 
 def build(args):
@@ -273,6 +115,7 @@ def check_counts(results, linux, epoll):
         8,
     )
     limit(("mixed", "pipes", "process"), threads, 12)
+    limit(SUITES["bursts"], threads, 8)
     limit(("blocking", "pool", "rustfile"), threads, 12)
     # 2,000 sequential tasks and 128 repeated descents should reuse stacks.
     limit(("tasks", "stacks", "tails", "direct", "ready", "wake", "skipped"), ("mmap",), 96)
@@ -297,13 +140,18 @@ def check_counts(results, linux, epoll):
     limit(("skipped", "prefix"), reactor, 24)
     # Four waves of 64 sleepers share one deadline queue. A cancelled
     # sleeper must not need its own kernel timer registration and removal.
-    limit(("shared", "slots"), reactor, 96)
+    limit(("shared", "slots", "joins128", "joins5000", "joins4x"), reactor, 96)
     if epoll:
         for mode, counts in results.items():
             expected = ("io_uring_setup", "epoll_create1", "epoll_ctl")
             if not all(counts.get(name, 0) for name in expected) or counts.get("io_uring_enter"):
                 failures.append(f"{mode} did not take the epoll fallback after {epoll}")
     if not linux:
+        if results["idle"].get("fixture:exec"):
+            if any(name.startswith("child:") for name in results["idle"]):
+                failures.append("idle trace included a process outside the fixture")
+            if "process" in results and not results["process"].get("child:read"):
+                failures.append("the process trace missed the echo child's reads")
         # A single kqueue wait covers all outstanding deadlines. Even if
         # the earliest deadline changes, retiring a timer needs no syscall.
         limit(("timeouts",), ("kevent",), 384)
@@ -325,6 +173,8 @@ def profile(args, folder):
         if args.no_trace
         else "strace syscalls including startup and children"
         if linux
+        else "DTrace syscalls and Mach traps from exec including child processes"
+        if args.from_exec
         else "DTrace syscalls and Mach traps after attachment in the Finch process"
         if args.kernel
         else "DTrace libsystem_kernel entries after attachment in the Finch process"
@@ -332,8 +182,9 @@ def profile(args, folder):
     if args.epoll:
         kind += f" with io_uring_setup returning {args.epoll}"
     print(f"{platform.system()} {platform.machine()} · {kind}")
-    selection = set(args.case or SUITES.get(args.suite, MODES))
+    selection = selected_modes(args)
     results = {}
+    races = {}
     for mode in ["idle", *(m for m in MODES if m in selection)]:
         command = [exe, mode, small if mode in ("reader", "rustfile") else shared]
         print(f"Checking {mode}", flush=True)
@@ -344,13 +195,20 @@ def profile(args, folder):
         counts = (
             linux_trace(command, folder, args.epoll)
             if linux
-            else mac_trace(command, args.sudo, args.kernel)
+            else mac_trace(command, args.sudo, args.kernel, from_exec=args.from_exec,
+                           stack_sizes=SIZES if args.stack_check else None)
         )
         if not counts:
             raise RuntimeError(f"{mode} recorded no events")
+        if args.stack_check and linux:
+            counts.update(linux_stacks(command, args.epoll))
         results[mode] = counts
-        if linux and args.check and not args.epoll and mode in ("late", "groupcancel"):
-            delayed_registration(command)
+        if mode in ("late", "groupcancel"):
+            if linux and args.check and not args.epoll:
+                delayed_registration(command)
+            elif args.timer_race:
+                print(f"Checking {mode} with delayed Rust timer registration", flush=True)
+                races[mode] = mac_trace(command, args.sudo, timer_race=True)
     if args.no_trace:
         print(f"Passed {len(selection) + 1} workloads × {args.repeat} run(s).")
         return
@@ -361,15 +219,30 @@ def profile(args, folder):
             report_table(results, modes)
     if args.json:
         data = {
+            "executable_sha256": remote.digest(exe),
             "system": platform.system(),
             "machine": platform.machine(),
             "kernel": platform.release(),
             "measurement": kind,
             "counts": results,
         }
+        if args.stack_check:
+            data["stack_sizes"] = SIZES
+        if races:
+            data["timer_race"] = races
         args.json.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
     if args.check:
         check_counts(results, linux, args.epoll)
+    if args.stack_check:
+        check_stacks(results, linux)
+    for mode, observed in races.items():
+        if observed != {"before-return": 1, "completed": 1, "delayed": 1}:
+            raise RuntimeError(f"{mode} did not observe completion before registration returned: {observed}")
+        print(f"{mode} observed the timer callback complete before registration returned.")
+
+
+def selected_modes(args):
+    return set(args.case or SUITES.get(args.suite, DEFAULT_MODES))
 
 
 def main():
@@ -377,6 +250,7 @@ def main():
     parser.add_argument("--finch", type=Path, default=ROOT / "target/release/finch")
     parser.add_argument("--runtime-lib", type=Path)
     parser.add_argument("--executable", type=Path, help="use an already built runtime_profile")
+    parser.add_argument("--ssh", help="run --executable and the tracing scripts on this SSH host")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--suite", choices=SUITES, help="one suite, plus the idle baseline")
     selection.add_argument("--case", choices=MODES, action="append", help="repeat to combine cases")
@@ -390,20 +264,45 @@ def main():
     )
     parser.add_argument("--json", type=Path, help="write the full per-case counts")
     parser.add_argument(
+        "--stack-check", action="store_true",
+        help="check guarded mappings and releases (Linux or macOS with --kernel)",
+    )
+    parser.add_argument(
+        "--timer-race", action="store_true",
+        help="macOS only, use DTrace -w to pause one Rust timer return for 12 ms in late/groupcancel",
+    )
+    parser.add_argument(
         "--kernel", action="store_true", help="macOS only, count syscalls and Mach traps via DTrace"
+    )
+    parser.add_argument(
+        "--from-exec", action="store_true", help="with --kernel, capture Finch startup and child processes"
     )
     parser.add_argument(
         "--sudo", action="store_true", help="macOS only, run just DTrace via sudo -n"
     )
     args = parser.parse_args()
+    if args.from_exec and not args.kernel:
+        parser.error("--from-exec requires --kernel")
     if args.repeat < 1 or (args.repeat != 1 and not args.no_trace):
         parser.error("--repeat requires --no-trace and a positive count")
-    if args.no_trace and (args.check or args.json or args.sudo):
-        parser.error("--check, --json and --sudo all require tracing")
-    if args.epoll and (args.no_trace or platform.system() != "Linux"):
+    tracing = (args.check, args.json, args.sudo, args.kernel, args.stack_check, args.timer_race, args.epoll)
+    if args.no_trace and any(tracing):
+        parser.error("--no-trace only supports functional checks")
+    if args.ssh:
+        if not args.executable or not args.executable.is_file():
+            parser.error("--ssh requires a local --executable built for the destination")
+        remote.run(args)
+        return
+    if args.epoll and platform.system() != "Linux":
         parser.error("--epoll requires tracing on Linux")
-    if args.kernel and (args.no_trace or platform.system() != "Darwin"):
+    if args.kernel and platform.system() != "Darwin":
         parser.error("--kernel requires tracing on macOS")
+    if args.stack_check and platform.system() != "Linux" and not args.kernel:
+        parser.error("--stack-check requires strace or --kernel")
+    if args.timer_race and (
+        platform.system() != "Darwin" or not selected_modes(args).intersection(("late", "groupcancel"))
+    ):
+        parser.error("--timer-race requires a macOS trace including late or groupcancel")
     if platform.system() == "Linux":
         if args.sudo:
             parser.error("run strace as the same user as the Finch program")

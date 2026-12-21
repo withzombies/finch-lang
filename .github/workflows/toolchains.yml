@@ -73,15 +73,20 @@ jobs:
       - name: Exercise cancellation, Rust futures, stacks and I/O
         run: |
           export PATH="$PWD/target/release:$PATH"
+          python3 -I scripts/test-runtime-traces.py
           finch fmt --check stress/rust_callbacks/profile/src
           finch lint --manifest-path stress/rust_callbacks/profile/finch.toml --extended --deny-warnings
           python3 -I scripts/profile-runtime.py --no-trace
+          fixture=stress/rust_callbacks/profile/target/release/runtime_profile
+          python3 -I scripts/profile-runtime.py --executable "$fixture" --no-trace --suite bursts
           if [[ "$RUNNER_OS" == Linux ]]; then
             cpu=$(python3 -I -c 'import os; print(min(os.sched_getaffinity(0)))')
-            fixture=stress/rust_callbacks/profile/target/release/runtime_profile
             taskset -c "$cpu" python3 -I scripts/profile-runtime.py --executable "$fixture" \
               --no-trace --suite scopes --repeat 5
-            python3 -I scripts/profile-runtime.py --executable "$fixture" --check --json target/runtime-trace.json
+            python3 -I scripts/profile-runtime.py --executable "$fixture" --check --stack-check \
+              --json target/runtime-trace.json
+            python3 -I scripts/profile-runtime.py --executable "$fixture" --check --stack-check \
+              --suite bursts --json target/runtime-trace-bursts.json
             for reason in ENOSYS EPERM; do
               python3 -I scripts/profile-runtime.py --executable "$fixture" --epoll "$reason" \
                 --check --json "target/runtime-trace-epoll-$reason.json"

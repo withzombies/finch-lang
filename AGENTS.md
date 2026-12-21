@@ -255,7 +255,9 @@ For scheduler, task cancellation, I/O or Rust bridge changes, also run
 `python3 -I scripts/profile-runtime.py --no-trace` with the matching
 release tools. Use the [runtime traces](stress/README.md#trace-the-runtime)
 to check thread creation, stack reuse and polling. Compare each workload
-with its idle baseline on the same host.
+with its idle baseline on the same host. For stack and join changes,
+include `--suite bursts` and verify guards and releases with `--stack-check`
+under Linux strace or macOS kernel DTrace.
 
 Before landing, run the workspace gates. Record what passed, any failures
 and what remains unverified.

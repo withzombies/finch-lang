@@ -49,6 +49,18 @@ the old pair. `forks` counts 1,024 leaves with one slot, then four.
 Compare `mmap` to `idle`. The count is cumulative, so even a four-slot
 pool can map more than four stacks as tasks finish and others start.
 
+## Stress cancellation and joins
+
+Run `--suite bursts` separately. These cases deliberately keep thousands
+of stacks live. On Linux, `--stack-check` runs a second pass to record
+the mapping, guard and release of each stack.
+
+| Cases | What must happen |
+| --- | --- |
+| [`stop500`, `stop5000`, `repeat5000`](src/bursts.finch) | Wait for 500 or 5,000 children to enter the same cancellation boundary. Four callers cancel it. Every child must clean up once and finish another timed request with its original scoped value. The last case repeats three times. |
+| [`joins128`, `joins5000`, `joins4x`](src/bursts.finch) | Start two groups of 128 or 5,000 children through forwarding helpers. Move the inner counter after its join while the outer group is still parked. Cancel that group, join it and move its counter. The last case repeats four times. |
+| [`mixed256`, `mixed4096`](src/deadlines.finch) | Run four waves of 256 or 4,096 requests. Equal numbers must cancel, expire, fail with a typed error and succeed. Check cleanup for every acquired resource, then check a fresh deadline and scoped value in each caller. |
+
 ## Read the counts
 
 Linux uses `strace -f -c`. Counts include startup, workers and subprocesses.
@@ -59,9 +71,10 @@ report. The kernel reports `bsdthread_create` for a thread creation and
 `psynch_cvwait` for a condition wait. The library uses `__bsdthread_create`
 and `__psynch_cvwait`. Both sets of names participate in the checks.
 
-Both macOS measurements start when the Finch process reports that
-it is ready. This includes the startup handshake's
-final read. It excludes startup before attachment and child processes.
+By default both macOS measurements start when Finch reports that it is
+ready. They include the final handshake read and exclude earlier startup
+and subprocesses. `--kernel --from-exec` includes both. `child:` entries
+break down the totals. Count them only once.
 Two wrappers can call one another. Adding their counts can double-count
 one syscall. Compare the same operation within one tracing method.
 
@@ -69,7 +82,8 @@ On Linux, `--check` also reruns `late` and `groupcancel` when selected
 with the default backend. After the kernel writes to the wake descriptor,
 `strace` holds the calling thread for 12 ms. This gives the reactor time
 to finish the new 3 ms timer before the worker checks for a reply.
-These extra runs stay out of the syscall counts.
+These extra runs stay out of the syscall counts. The [trace guide](../../../scripts/runtime_traces/README.md)
+explains how to test the same ordering on macOS with `--timer-race`.
 
 The JSON file contains raw counts. `--check` allows headroom above `idle`
 for scheduling differences. For example, a large jump in `mmap` for

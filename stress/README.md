@@ -385,20 +385,25 @@ program. If required, pass `--sudo` to use `sudo -n` for DTrace alone.
 Run the build and the program as your normal user. If attaching is
 unavailable, use `--no-trace` for the same functional assertions.
 
-On a Mac with DTrace kernel providers available, count syscalls and Mach
-traps for the same program. To compare the two views on a second Mac,
-copy `scripts/profile-runtime.py` and the built `runtime_profile` executable
-there and run these commands in their directory.
+Use the [DTrace and strace guide](../scripts/runtime_traces/README.md) for
+startup, child processes, stack lifetimes and delayed timer registration.
+For example, run a Mac build on a Mac with kernel probes, then run the
+large cancellation and join tests on a Linux host with a Linux build.
+Set `MAC_HOST` and `LINUX_HOST` to SSH destinations and `LINUX_FIXTURE`
+to the local path of the matching Linux executable.
 
 ```sh
-python3 -I profile-runtime.py --executable ./runtime_profile --sudo --check --json library.json
-python3 -I profile-runtime.py --executable ./runtime_profile --sudo --kernel --check --json kernel.json
+python3 -I scripts/profile-runtime.py --ssh "$MAC_HOST" \
+    --executable stress/rust_callbacks/profile/target/release/runtime_profile \
+    --sudo --kernel --from-exec --stack-check --check --json target/mac-kernel.json
+python3 -I scripts/profile-runtime.py --ssh "$LINUX_HOST" --executable "$LINUX_FIXTURE" \
+    --suite bursts --stack-check --check --json target/linux-bursts.json
 ```
 
 Both runs start the program as the current user. Only DTrace gets elevated
-permissions. The kernel probes filter on the test process ID and record
-counts by operation. A host without these providers can still run the
-library probes. No change to system protection settings is required.
+permissions. The driver copies the executable and its tracing scripts to a
+private temporary directory, checks the executable digest in the returned
+report and removes the remote directory on exit.
 
 Read the [case list and measurement notes](rust_callbacks/profile/README.md)
 before comparing runs. For example, `--case mixed --case pipes` isolates
