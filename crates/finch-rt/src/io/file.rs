@@ -16,7 +16,7 @@ use std::ffi::CString;
 use std::os::fd::RawFd;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::ffi::bridge::call_blocking_owned;
 use crate::io::socket::IoError;
@@ -43,6 +43,8 @@ fn map_std_io_err(err: std::io::Error) -> IoError {
 }
 
 const DEFAULT_READER_BUF_CAP: usize = 4096;
+
+mod line;
 
 #[inline]
 fn last_errno() -> i32 {
@@ -74,6 +76,19 @@ pub(crate) fn classify_fstat_mode_positional(st_mode: libc::mode_t) -> bool {
 /// Checked conversion of a Finch `u64` byte offset into POSIX `libc::off_t`.
 pub(crate) fn checked_pread_offset(offset: u64) -> Result<libc::off_t, IoError> {
     libc::off_t::try_from(offset).map_err(|_| IoError::InvalidInput)
+}
+
+/// Check both the relative seek and the expected cursor before consuming a block.
+pub(crate) fn checked_line_advance(
+    offset: libc::off_t,
+    consumed: usize,
+) -> Result<(libc::off_t, libc::off_t), IoError> {
+    if offset < 0 || consumed == 0 {
+        return Err(IoError::InvalidInput);
+    }
+    let advance = checked_pread_offset(consumed as u64)?;
+    let next = offset.checked_add(advance).ok_or(IoError::InvalidInput)?;
+    Ok((advance, next))
 }
 
 /// Validates a C ABI UTF-8 path buffer `(path, path_len)` without touching OS syscalls.
@@ -128,8 +143,7 @@ pub(crate) unsafe fn c_buf_as_slice_mut<'a>(
     Ok(unsafe { std::slice::from_raw_parts_mut(buf, len) })
 }
 
-/// Checks via `fstat` and `lseek(fd, 0, SEEK_CUR)` whether `fd` supports positional `pread`.
-fn supports_positional_read(fd: RawFd) -> Result<bool, IoError> {
+fn file_mode(fd: RawFd) -> Result<libc::mode_t, IoError> {
     // SAFETY: Zero-initializing C POD `libc::stat` is valid.
     // KANI: proof_file_positional_and_offset_bounds
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -138,26 +152,46 @@ fn supports_positional_read(fd: RawFd) -> Result<bool, IoError> {
     if unsafe { libc::fstat(fd, &mut st) } < 0 {
         return Err(IoError::from_errno(last_errno()));
     }
-    if !classify_fstat_mode_positional(st.st_mode) {
-        return Ok(false);
-    }
-    // SAFETY: `lseek(fd, 0, SEEK_CUR)` queries current offset without moving it.
+    Ok(st.st_mode)
+}
+
+/// Query the current offset with zero or advance by the consumed byte count.
+fn seek_relative(fd: RawFd, bytes: libc::off_t) -> Result<libc::off_t, IoError> {
+    // SAFETY: The caller holds the fd read lock and supplies a checked offset.
     // KANI: proof_file_positional_and_offset_bounds
-    let pos = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
+    let pos = unsafe { libc::lseek(fd, bytes, libc::SEEK_CUR) };
     if pos < 0 {
-        let err = last_errno();
-        if err == libc::ESPIPE {
-            return Ok(false);
-        }
-        return Err(IoError::from_errno(err));
+        return Err(IoError::from_errno(last_errno()));
     }
-    Ok(true)
+    Ok(pos)
+}
+
+fn read_at(
+    fd: RawFd,
+    buf: &mut [u8],
+    offset: libc::off_t,
+    deadline: Option<std::time::Instant>,
+) -> Result<usize, IoError> {
+    loop {
+        check_file_deadline(deadline)?;
+        // SAFETY: The caller holds the fd read lock. The slice is valid
+        // and writable for the exact byte count supplied to pread.
+        // KANI: proof_file_positional_and_offset_bounds
+        let n = unsafe { libc::pread(fd, buf.as_mut_ptr().cast(), buf.len(), offset) };
+        if n >= 0 {
+            return Ok(n as usize);
+        }
+        let err = last_errno();
+        if err != libc::EINTR {
+            return Err(IoError::from_errno(err));
+        }
+    }
 }
 
 struct FileInner {
     fd: RwLock<Option<RawFd>>,
     closed: AtomicBool,
-    positional_supported: AtomicBool,
+    positional_kind: OnceLock<libc::mode_t>,
     #[cfg(test)]
     positional_probes: AtomicUsize,
     native_closes: AtomicUsize,
@@ -170,7 +204,7 @@ impl FileInner {
         Arc::new(Self {
             fd: RwLock::new(Some(fd)),
             closed: AtomicBool::new(false),
-            positional_supported: AtomicBool::new(false),
+            positional_kind: OnceLock::new(),
             #[cfg(test)]
             positional_probes: AtomicUsize::new(0),
             native_closes: AtomicUsize::new(0),
@@ -178,20 +212,28 @@ impl FileInner {
         })
     }
 
-    /// Call under the fd read lock. This file never replaces its descriptor,
-    /// so a successful probe applies to every reader and refill. The lock
-    /// still protects descriptor lifetime. A racing first probe can repeat.
+    /// The fd read lock protects the descriptor. Its type and positional
+    /// capability stay fixed for its lifetime, while the cursor can move.
     fn require_positional_read(&self, fd: RawFd) -> Result<(), IoError> {
-        if self.positional_supported.load(Ordering::Relaxed) {
-            return Ok(());
+        if self.positional_kind.get().is_none() {
+            self.position(fd)?;
+        }
+        Ok(())
+    }
+
+    fn position(&self, fd: RawFd) -> Result<(libc::mode_t, libc::off_t), IoError> {
+        if let Some(&kind) = self.positional_kind.get() {
+            return Ok((kind, seek_relative(fd, 0)?));
         }
         #[cfg(test)]
         self.positional_probes.fetch_add(1, Ordering::Relaxed);
-        if !supports_positional_read(fd)? {
+        let kind = file_mode(fd)? & libc::S_IFMT;
+        if !classify_fstat_mode_positional(kind) {
             return Err(IoError::Unsupported);
         }
-        self.positional_supported.store(true, Ordering::Relaxed);
-        Ok(())
+        let offset = seek_relative(fd, 0)?;
+        let _ = self.positional_kind.set(kind);
+        Ok((kind, offset))
     }
 
     fn close_once(&self) {
@@ -368,30 +410,6 @@ impl File {
         Ok(n)
     }
 
-    /// Reads a single `\n`-terminated UTF-8 line from the shared stream offset.
-    ///
-    /// Returns `Ok(None)` at EOF, or `Ok(Some(line))` (excluding the trailing `\n`).
-    pub fn read_line(&self) -> Result<Option<String>, IoError> {
-        let mut bytes = Vec::new();
-        let mut single = [0u8; 1];
-        loop {
-            let n = self.read(&mut single)?;
-            if n == 0 {
-                if bytes.is_empty() {
-                    return Ok(None);
-                }
-                break;
-            }
-            if single[0] == b'\n' {
-                break;
-            }
-            bytes.push(single[0]);
-        }
-        String::from_utf8(bytes)
-            .map(Some)
-            .map_err(|_| IoError::InvalidInput)
-    }
-
     /// Positional read at `offset` via `libc::pread` without moving the shared stream offset.
     ///
     /// Returns `Err(IoError::Unsupported)` for pipes, FIFOs, and non-seekable descriptors.
@@ -445,22 +463,9 @@ impl File {
                 return Ok(Vec::new());
             }
             let mut tmp = vec![0u8; max_len];
-            loop {
-                check_file_deadline(deadline)?;
-                // SAFETY: `raw_fd` is guarded live and `tmp` has `max_len` writable bytes.
-                // KANI: proof_file_positional_and_offset_bounds
-                let n =
-                    unsafe { libc::pread(raw_fd, tmp.as_mut_ptr().cast::<c_void>(), max_len, off) };
-                if n >= 0 {
-                    tmp.truncate(n as usize);
-                    return Ok(tmp);
-                }
-                let err = last_errno();
-                if err == libc::EINTR {
-                    continue;
-                }
-                return Err(IoError::from_errno(err));
-            }
+            let n = read_at(raw_fd, &mut tmp, off, deadline)?;
+            tmp.truncate(n);
+            Ok(tmp)
         })
         .map_err(map_blocking_err)??;
 

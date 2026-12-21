@@ -1661,16 +1661,18 @@ fn file_shared_offset_independent_pread_readers_close_invalidation_and_pipe_reje
     let pipe_read = unsafe { File::from_raw_fd(pipe_fds[0]) };
     // SAFETY: Write end of pipe owned exclusively here.
     let pipe_write = unsafe { File::from_raw_fd(pipe_fds[1]) };
-    pipe_write.write_all(b"abc").expect("write to pipe");
+    pipe_write.write_all(b"line\nabc").expect("write to pipe");
+    pipe_write.close();
 
     assert!(matches!(pipe_read.reader(), Err(IoError::Unsupported)));
     let mut pbuf = [0u8; 3];
     assert_eq!(pipe_read.pread(0, &mut pbuf), Err(IoError::Unsupported));
-    // Verify no input was consumed by the rejected calls!
+    // Neither the failed positional reads nor read_line may consume the suffix.
+    assert_eq!(pipe_read.read_line().unwrap().as_deref(), Some("line"));
     assert_eq!(pipe_read.read(&mut pbuf), Ok(3));
     assert_eq!(&pbuf, b"abc");
+    assert_eq!(pipe_read.read_line(), Ok(None));
     pipe_read.close();
-    pipe_write.close();
 
     // C ABI `rt_file_*` smoke test.
     let path_str = path.to_str().unwrap();
@@ -1690,4 +1692,104 @@ fn file_shared_offset_independent_pread_readers_close_invalidation_and_pipe_reje
     }
 
     rt.shutdown();
+}
+
+#[test]
+fn file_queued_line_reads_respect_cancellation_and_explicit_close() {
+    let _guard = test_serial_lock();
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        blocking_pool_threads: 1,
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+    let path = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(path.path(), b"first\nsecond\n").unwrap();
+    let file = File::open(path.path(), libc::O_RDONLY, 0).unwrap();
+    let alias = file.clone();
+    let closing = File::open(path.path(), libc::O_RDONLY, 0).unwrap();
+
+    // Hold the sole pool worker so cancellation always wins before dispatch.
+    let (entered, ready) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let blocker = rt
+        .spawn(move || {
+            call_blocking_owned(move || {
+                entered.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(10)).unwrap();
+            })
+            .unwrap();
+        })
+        .unwrap();
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    let queue = |file: File, expected| {
+        let read = rt
+            .spawn(move || assert_eq!(file.read_line(), Err(expected)))
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !matches!(read.task().park.state(), ParkState::Parked { .. }) {
+            assert!(Instant::now() < until, "line reader failed to park");
+            std::thread::yield_now();
+        }
+        read
+    };
+    let read = queue(file, IoError::Cancelled);
+    let closed_read = queue(closing.clone(), IoError::Closed);
+    closing.close();
+    rt.cancel(&read, 55);
+    assert_eq!(read.join_blocking(), TaskTerminal::Completed);
+    release.send(()).unwrap();
+    assert_eq!(blocker.join_blocking(), TaskTerminal::Completed);
+    assert_eq!(closed_read.join_blocking(), TaskTerminal::Completed);
+    assert_eq!(closing.native_close_count(), 1);
+    assert_eq!(alias.read_line().unwrap().as_deref(), Some("first"));
+    rt.shutdown();
+}
+
+#[test]
+fn file_aliases_race_from_the_inherited_descriptor_position() {
+    use std::io::{Read, Seek, Write};
+    use std::os::fd::IntoRawFd;
+
+    let _guard = test_serial_lock();
+    let mut source = tempfile::tempfile().unwrap();
+    source.write_all(b"skip:header\n").unwrap();
+    for n in 0..128 {
+        writeln!(source, "{n}").unwrap();
+    }
+    source.rewind().unwrap();
+    source.read_exact(&mut [0; 5]).unwrap();
+    let mut observer = source.try_clone().unwrap();
+    // SAFETY: Ownership of this fd transfers to File. The observer owns a
+    // separate descriptor and only queries the offset outside the race.
+    let file = unsafe { File::from_raw_fd(source.into_raw_fd()) };
+    assert_eq!(file.read_line().unwrap().as_deref(), Some("header"));
+    assert_eq!(observer.stream_position().unwrap(), 12);
+
+    let start = Barrier::new(2);
+    let read_half = |alias: File| {
+        start.wait();
+        (0..64)
+            .map(|_| {
+                alias
+                    .read_line()
+                    .unwrap()
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut lines = std::thread::scope(|scope| {
+        let other = scope.spawn(|| read_half(file.clone()));
+        let mut lines = read_half(file.clone());
+        lines.extend(other.join().unwrap());
+        lines
+    });
+    lines.sort_unstable();
+    assert_eq!(lines, (0..128).collect::<Vec<_>>());
+    assert_eq!(
+        observer.stream_position().unwrap(),
+        observer.metadata().unwrap().len()
+    );
 }

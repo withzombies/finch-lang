@@ -15,8 +15,8 @@ use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, OBJ_HEADER_SIZE, TypeDesc, Ty
 use crate::ffi::bridge::{FfiBorrowGuard, SendRawPtr, invoke_native_thunk_checked};
 use crate::ffi::{borrow_finch_string, write_out_slot};
 use crate::io::file::{
-    c_buf_as_slice, c_buf_as_slice_mut, c_path_bytes_to_str, checked_pread_offset,
-    classify_fstat_mode_positional,
+    c_buf_as_slice, c_buf_as_slice_mut, c_path_bytes_to_str, checked_line_advance,
+    checked_pread_offset, classify_fstat_mode_positional,
 };
 use crate::io::finch_io::{
     IOERR_CLOSED, IOERR_NOT_FOUND, IOERR_OTHER, IOERR_UNSUPPORTED, STATUS_CANCEL,
@@ -273,7 +273,7 @@ pub(super) fn proof_file_c_abi_slice_and_path_guards() {
     }
 }
 
-/// Proves positional file offset conversion (`u64 -> libc::off_t`), `fstat` mode
+/// Proves positional file offset conversion, shared cursor advancement, `fstat` mode
 /// classification, and `libc::stat` POD zero-initialization invariants.
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_file_positional_and_offset_bounds() {
@@ -284,6 +284,17 @@ pub(super) fn proof_file_positional_and_offset_bounds() {
     } else {
         assert_eq!(res, Err(IoError::InvalidInput));
     }
+
+    let current: libc::off_t = kani::any();
+    let consumed: usize = kani::any();
+    let step = checked_line_advance(current, consumed);
+    if current >= 0 && consumed > 0 && consumed as u64 <= (libc::off_t::MAX - current) as u64 {
+        let delta = consumed as libc::off_t;
+        assert_eq!(step, Ok((delta, current + delta)));
+    } else {
+        assert_eq!(step, Err(IoError::InvalidInput));
+    }
+    assert_eq!(checked_line_advance(7, 3), Ok((3, 10)));
 
     assert!(!classify_fstat_mode_positional(libc::S_IFIFO));
     assert!(!classify_fstat_mode_positional(libc::S_IFSOCK));
