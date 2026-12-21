@@ -1,0 +1,47 @@
+import http
+import tasks
+import websocket
+import websocket_chat
+
+func next(_ channel: websocket.Connection) -> Result<String, websocket.WebSocketError> {
+    match channel.receive()? {
+        case let .text(line) => .ok(line)
+        case let .closed(_, reason) => .ok(f"closed: {reason}")
+        case .binary(_) => .err(.protocolError("unexpected binary message"))
+    }
+}
+
+func conversation(_ port: Int, _ stop: tasks.Cancellation) -> Result<[String], websocket.WebSocketError> {
+    let base = f"ws://127.0.0.1:{port}/chat/"
+    let ada = websocket.connect(base + "ada")?
+    return ada.use { first in
+        var heard = [next(first)?]
+        let bo = websocket.connect(base + "bo")?
+        heard = heard.appending(bo.use { second in
+            second.send("hello")?
+            _ = next(second)?
+            return next(second)
+        }?)
+        for _ in 0..<3 { heard = heard.appending(next(first)?) }
+        stop.cancel()
+        return .ok(heard.appending(next(first)?))
+    }
+}
+
+@Test
+func everyMemberHearsTheRoomUntilTheServerStops() {
+    let result = tasks.withTimeout(milliseconds: 5000) { () -> Result<[String], http.HttpError> in
+        let router = websocket_chat.routes()?
+        let server = http.Server.bind("127.0.0.1:0", maxInFlight: 8)?
+        let stop = tasks.Cancellation()
+        let port = server.localPort()
+        par let serving = server.serve(router, until: stop)
+        let heard = conversation(port, stop)
+        stop.cancel()
+        serving?
+        return .ok(heard.unwrapOr([]))
+    }
+    #expect(result == .ok([
+        "* ada joined", "bo: hello", "* bo joined", "bo: hello", "* bo left", "closed: server stopping"
+    ]))
+}

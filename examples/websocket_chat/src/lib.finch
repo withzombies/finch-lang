@@ -1,0 +1,78 @@
+/// A chat room over WebSockets. `src/bin/chat_server.finch` serves it and
+/// `src/bin/chat_client.finch` talks to it. The tests run both ends together.
+
+import http
+import tasks
+import websocket
+
+/// The people connected right now. An actor serializes joins and leaves. It
+/// hands out a snapshot so that no one waits for a slow network write here.
+actor Room {
+    var nextId: Int = 0
+    var members: [Int: websocket.Sender] = [:]
+}
+
+impl Room {
+    /// Add a member and return the key to use with `leave`.
+    func join(_ member: websocket.Sender) -> Int {
+        self.nextId += 1
+        self.members[self.nextId] = member
+        return self.nextId
+    }
+
+    /// Remove a member. A repeated call is harmless.
+    func leave(_ id: Int) {
+        self.members = self.members.removing(id)
+    }
+
+    /// Everyone connected at this moment.
+    func everyone() -> [websocket.Sender] { self.members.values() }
+}
+
+/// Send one line to every member at the same time. A peer that cannot take it
+/// within a second is disconnected by the interrupted write.
+func broadcast(_ line: String, in room: Room) {
+    withScope { scope in
+        for member in room.everyone() {
+            scope.spawn {
+                _ = tasks.withTimeout(milliseconds: 1000) { member.send(line) }
+            }
+        }
+    }
+}
+
+/// Routes for one new, empty room. Join with `/chat/{name}`.
+pub func routes() -> Result<http.Router, http.HttpError> {
+    let room = Room()
+    return http.Router.builder()
+        .get("/health") { _ in http.Response.ok("ready") }
+        .upgrade("/chat/{name}") { route in
+            let name = route.pathParam("name") ?? "guest"
+            let options = websocket.AcceptOptions(maxMessageBytes: 4096)
+            return websocket.accept(route.request, options: options) { channel in
+                chat(channel, as: name, in: room)
+            }
+        }
+        .build()
+}
+
+func chat(
+    _ channel: websocket.Connection, as name: String, in room: Room
+) -> Result<Void, websocket.WebSocketError> {
+    let id = room.join(channel.sender()?)
+    broadcast(f"* {name} joined", in: room)
+    // Leave the room before reporting how the conversation ended.
+    let ended = relay(channel, as: name, in: room)
+    room.leave(id)
+    broadcast(f"* {name} left", in: room)
+    return ended
+}
+
+func relay(
+    _ channel: websocket.Connection, as name: String, in room: Room
+) -> Result<Void, websocket.WebSocketError> {
+    while case let .text(text) = channel.receive()? {
+        broadcast(f"{name}: {text}", in: room)
+    }
+    return .ok(())
+}

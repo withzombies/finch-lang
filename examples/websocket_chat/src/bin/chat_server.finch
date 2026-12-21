@@ -1,0 +1,37 @@
+/// Serve one chat room until the process is interrupted.
+
+import cli
+import http
+import tasks
+import websocket_chat
+
+enum StartError {
+    case usage(cli.CliError)
+    case server(http.HttpError)
+}
+
+impl Display for StartError {
+    func description() -> String {
+        match self {
+            case let .usage(e) => e.message()
+            case let .server(e) => e.description()
+        }
+    }
+}
+
+func main() -> Result<Void, StartError> {
+    let command = cli.Command.new("chat_server")
+        .about("Serve a WebSocket chat room")
+        .arg(cli.Arg.optional("address", default: "127.0.0.1:9001", help: "Address to listen on"))
+    let args = command.parseProcess().mapError { e in StartError.usage(e) }?
+    if args.helpRequested {
+        print(command.helpText())
+        return .ok(())
+    }
+    let router = websocket_chat.routes().mapError { e in StartError.server(e) }?
+    // Each connected client holds one of these slots until it leaves.
+    let server = http.Server.bind(args.arg("address"), maxInFlight: 256)
+        .mapError { e in StartError.server(e) }?
+    print(f"listening on port {server.localPort()}")
+    return server.serve(router, until: tasks.Cancellation()).mapError { e in StartError.server(e) }
+}

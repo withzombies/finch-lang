@@ -1,0 +1,51 @@
+/// Join the room, say each message, then leave. With no messages, stay and
+/// print the conversation until the server closes the connection.
+
+import cli
+import websocket
+
+enum ChatError {
+    case usage(cli.CliError)
+    case connection(websocket.WebSocketError)
+}
+
+impl Display for ChatError {
+    func description() -> String {
+        match self {
+            case let .usage(e) => e.message()
+            case let .connection(e) => e.description()
+        }
+    }
+}
+
+func talk(
+    _ channel: websocket.Connection, as name: String, saying messages: [String]
+) -> Result<Void, websocket.WebSocketError> {
+    for text in messages { channel.send(text)? }
+    // The server sends our own lines back, in order. Wait for all of them.
+    var waiting = messages.count
+    while case let .text(line) = channel.receive()? {
+        print(line)
+        if line.hasPrefix(f"{name}: ") { waiting -= 1 }
+        if !messages.isEmpty && waiting == 0 { break }
+    }
+    return .ok(())
+}
+
+func main() -> Result<Void, ChatError> {
+    let command = cli.Command.new("chat_client")
+        .about("Join a WebSocket chat room")
+        .option(cli.Opt.string("server", short: "s", default: "ws://127.0.0.1:9001", valueName: "URL", help: "Server to join"))
+        .arg(cli.Arg.required("name", help: "Name to join as, using letters and digits"))
+        .allowRest()
+    let args = command.parseProcess().mapError { e in ChatError.usage(e) }?
+    if args.helpRequested {
+        print(command.helpText())
+        return .ok(())
+    }
+    let name = args.arg("name")
+    let channel = websocket.connect(args.string("server") + "/chat/" + name)
+        .mapError { e in ChatError.connection(e) }?
+    return channel.use { peer in talk(peer, as: name, saying: args.rest) }
+        .mapError { e in ChatError.connection(e) }
+}

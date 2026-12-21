@@ -59,7 +59,17 @@ finchc test examples/doh_dns_racer.finch
 | [workspace_demo](workspace_demo) | `finch test --workspace --manifest-path examples/workspace_demo/finch.toml` | Two libraries, a package with two binaries and integration tests. |
 | [rust_interop_demo](rust_interop_demo) | `finch run --manifest-path examples/rust_interop_demo/finch.toml` | Import selected functions from a local Rust crate. |
 | [web_archiver](web_archiver) | `finch test --manifest-path examples/web_archiver/finch.toml` | Download concurrently, rewrite links and save a manifest. The tests supply the pages. |
+| [websocket_chat](websocket_chat) | `finch test --manifest-path examples/websocket_chat/finch.toml` | A WebSocket server and client for one chat room. An actor tracks the members. |
 | [finch_agent](finch_agent) | `finch test --manifest-path examples/finch_agent/finch.toml` | Run worker jobs against a test transport. The interactive app requires an OpenRouter key. |
+
+To chat, start the server in one terminal and join from two others. A client
+with messages says them and leaves. A client without any stays and listens.
+
+```sh
+finch run --manifest-path examples/websocket_chat/finch.toml --bin chat_server
+finch run --manifest-path examples/websocket_chat/finch.toml --bin chat_client -- ada
+finch run --manifest-path examples/websocket_chat/finch.toml --bin chat_client -- bo "hello" "goodbye"
+```
 
 The agent's first build may download Rust dependencies from Cargo.
 Read the [archiver walkthrough](../guide/src/projects/website-archiver.md)

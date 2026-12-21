@@ -339,6 +339,34 @@ fn workspace_demo_tree_check_test_build_fresh_run_and_standalone_exec() {
     assert!(!ws_dir.join(".finch-cache").exists());
 }
 
+/// The integration test runs the server and two clients in one process. The
+/// two executables must also build and stay free of lint warnings.
+#[test]
+fn websocket_chat_server_and_clients_talk_to_each_other() {
+    let tmp = TempDir::new().unwrap();
+    let app = tmp.path().join("websocket_chat");
+    copy_dir_recursive(&repo_root().join("examples/websocket_chat"), &app);
+    assert_ok(&run_finch(&app, &["fmt", "--check"]), "format the chat");
+    assert_ok(
+        &run_finch(&app, &["lint", "--deny-warnings"]),
+        "lint the chat",
+    );
+    let tests = run_finch(&app, &["test"]);
+    assert_ok(&tests, "test the chat");
+    assert!(
+        String::from_utf8_lossy(&tests.stdout)
+            .contains("everyMemberHearsTheRoomUntilTheServerStops ... ok")
+    );
+    assert_ok(&run_finch(&app, &["build"]), "build the chat");
+    for name in ["chat_server", "chat_client"] {
+        let help = Command::new(app.join("target/debug").join(name))
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert_ok(&help, name);
+    }
+}
+
 #[test]
 fn rejects_cross_package_private_access_registry_deps_and_cycles() {
     let tmp = TempDir::new().expect("tempdir");
