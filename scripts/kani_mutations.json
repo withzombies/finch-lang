@@ -1042,8 +1042,8 @@
   {
     "id": "abi-truncate-length",
     "path": "crates/finch-abi/src/header.rs",
-    "before": "unsafe { (*ptr).len }",
-    "after": "unsafe { (*ptr).len as u16 as usize }",
+    "before": "unsafe { buffer_dimensions(ptr).0 }",
+    "after": "unsafe { buffer_dimensions(ptr).0 as u16 as usize }",
     "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
     "expect": "preserve the full buffer length"
   },
@@ -1440,8 +1440,8 @@
   {
     "id": "abi-capacity-reports-length",
     "path": "crates/finch-abi/src/header.rs",
-    "before": "unsafe { (*ptr).cap }",
-    "after": "unsafe { (*ptr).len }",
+    "before": "unsafe { buffer_dimensions(ptr).1 }",
+    "after": "unsafe { buffer_dimensions(ptr).0 }",
     "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
     "expect": "preserve the full buffer capacity"
   },
@@ -2027,5 +2027,16 @@
     "after": "Some((digits, bytes))",
     "harness": "contracts::proof_grouped_padding",
     "expect": "return enough digits to fill the grouped byte budget"
+  },
+  {
+    "id": "abi-reverse-dimensions",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "unsafe { ((*ptr).len, (*ptr).cap) }",
+    "after": "unsafe { ((*ptr).cap, (*ptr).len) }",
+    "harness": "kani_proofs::proof_buffer_dimensions",
+    "expect": "|out| crate::kani_proofs::headers::same_dimensions(ptr, *out)",
+    "related": [
+      "metadata reads preserve the dimensions supplied to the constructor"
+    ]
   }
 ]

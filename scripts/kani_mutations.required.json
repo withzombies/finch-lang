@@ -197,6 +197,9 @@
     "future-repoll-on-cancel",
     "future-wrong-wait-generation"
   ],
+  "kani_proofs::proof_buffer_dimensions": [
+    "abi-reverse-dimensions"
+  ],
   "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning": [
     "abi-capacity-reports-length",
     "abi-fixed-payload-alignment",

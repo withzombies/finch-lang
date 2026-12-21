@@ -22,6 +22,7 @@ REQUIRED = {
     # The ABI crate runs without a filter. Include new harnesses automatically
     # and check that dropping an existing proof cannot turn the job green.
     "finch-abi": {
+        "kani_proofs::proof_buffer_dimensions": 4,
         "kani_proofs::proof_witness_table_read_only_lookup": 8,
         "kani_proofs::proof_type_flags_bitfield_predicates": 4,
         "kani_proofs::proof_supported_target_triple_roundtrip": 3,

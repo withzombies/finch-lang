@@ -3,12 +3,12 @@
 //! and target contracts.
 //!
 //! Run with:
-//! - `cargo kani -p finch-abi` (full symbolic CBMC verification)
+//! - `cargo kani -p finch-abi -Z function-contracts -Z mem-predicates` (full symbolic CBMC verification)
 //! - `cargo test -p finch-abi --features kani-check` (compile-checked + Miri smoke run)
 
 use core::mem::{align_of, offset_of, size_of};
 
-mod headers;
+pub(crate) mod headers;
 mod witness;
 
 use crate::descriptor::{ExistentialBox, MethodPtr, TypeDesc, TypeFlags, WitnessTable};
@@ -114,6 +114,21 @@ pub fn proof_buffer_header_uniqueness_and_borrow_pinning() {
     #[cfg(not(kani))]
     for (word, pins, shift) in [(1, 0, 0), (-1, 1, 3), (2, 2, 4), (0, usize::MAX, 63)] {
         headers::pins(word, pins, word < 0, 3, usize::MAX, shift);
+    }
+}
+
+/// A null handle is empty. Nonempty handles preserve the requested size
+/// and the allocator's independent capacity, including values above 32 bits.
+#[cfg_attr(kani, kani::proof_for_contract(crate::header::buffer_dimensions))]
+pub fn proof_buffer_dimensions() {
+    #[cfg(kani)]
+    headers::dimensions(kani::any(), kani::any(), kani::any(), kani::any());
+    #[cfg(not(kani))]
+    for shared in [false, true] {
+        headers::dimensions(false, shared, 1, 3);
+        headers::dimensions(true, shared, 0, 0);
+        headers::dimensions(true, shared, 1, usize::MAX);
+        headers::dimensions(true, shared, 5, 5);
     }
 }
 
@@ -478,6 +493,7 @@ pub fn run_all_kani_smoke_proofs() {
     proof_aligned_payload_offset_bounds_and_alignment();
     proof_rc_mode_word_classification();
     proof_buffer_header_uniqueness_and_borrow_pinning();
+    proof_buffer_dimensions();
     proof_call_status_discriminant_bijection();
     proof_outcome_header_16b_payload_alignment();
     proof_existential_box_inline_vs_heap_layout();
