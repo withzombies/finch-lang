@@ -11,6 +11,29 @@
     "cycle-retire-live",
     "cycle-retire-shared"
   ],
+  "kani_proofs::array::proof_array_owned_edges": [
+    "array-get-skips-retain"
+  ],
+  "kani_proofs::array::proof_array_pop_transfer": [
+    "array-pop-stale-length",
+    "array-pop-tail-claim"
+  ],
+  "kani_proofs::array::proof_array_push_first": [
+    "array-lose-first-length"
+  ],
+  "kani_proofs::array::proof_array_set_snapshot": [
+    "array-skip-set-replacement-retain"
+  ],
+  "kani_proofs::array::proof_array_slice_claims": [
+    "array-slice-omits-retain"
+  ],
+  "kani_proofs::array::proof_array_temporary_storage": [
+    "array-bad-temp-slot"
+  ],
+  "kani_proofs::array::proof_array_visit_and_destroy": [
+    "array-skip-child-release",
+    "array-skip-strong-child"
+  ],
   "kani_proofs::batteries_crypto_regex::proof_endian_word_offset": [
     "wire-read-swap",
     "wire-truncate-offset",

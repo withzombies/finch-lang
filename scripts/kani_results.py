@@ -22,6 +22,13 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
+        "kani_proofs::array::proof_array_temporary_storage": 2,
+        "kani_proofs::array::proof_array_slice_claims": 2,
+        "kani_proofs::array::proof_array_pop_transfer": 2,
+        "kani_proofs::array::proof_array_set_snapshot": 2,
+        "kani_proofs::array::proof_array_visit_and_destroy": 2,
+        "kani_proofs::array::proof_array_owned_edges": 2,
+        "kani_proofs::array::proof_array_push_first": 2,
         "kani_proofs::dictionary::proof_dict_visit_children": 2,
         "kani_proofs::dictionary::proof_dict_unique_edit": 2,
         "kani_proofs::dictionary::proof_dict_string_key_adapters": 2,

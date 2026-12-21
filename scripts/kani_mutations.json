@@ -1844,5 +1844,77 @@
     "after": "let _ = (release_v, old_val_tmp);",
     "expect": "release only the displaced value",
     "harness": "kani_proofs::dictionary::proof_dict_replace_children"
+  },
+  {
+    "id": "array-lose-first-length",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "(*new_buf).len = 1;",
+    "after": "(*new_buf).len = 0;",
+    "harness": "kani_proofs::array::proof_array_push_first",
+    "expect": "first push length"
+  },
+  {
+    "id": "array-get-skips-retain",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "unsafe {\n            retain(out_elem);",
+    "after": "unsafe {\n            let _ = retain;",
+    "harness": "kani_proofs::array::proof_array_owned_edges",
+    "expect": "get missed its own claim"
+  },
+  {
+    "id": "array-skip-strong-child",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "cb(handle, ctx);",
+    "after": "let _ = (cb,ctx);",
+    "harness": "kani_proofs::array::proof_array_visit_and_destroy",
+    "expect": "wrong array traversal"
+  },
+  {
+    "id": "array-skip-child-release",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "release(elem);",
+    "after": "let _=(release,elem);",
+    "harness": "kani_proofs::array::proof_array_visit_and_destroy",
+    "expect": "destruction leaked a child"
+  },
+  {
+    "id": "array-skip-set-replacement-retain",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "if let Some(retain) = ops.retain {\n                retain(new_tmp);",
+    "after": "if let Some(retain) = ops.retain {\n                let _ = retain;",
+    "harness": "kani_proofs::array::proof_array_set_snapshot",
+    "expect": "set retained or released wrong claims"
+  },
+  {
+    "id": "array-pop-tail-claim",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "unsafe {\n                retain(out_elem);",
+    "after": "unsafe {\n                let _ = retain;",
+    "harness": "kani_proofs::array::proof_array_pop_transfer",
+    "expect": "pop retained wrong claims"
+  },
+  {
+    "id": "array-pop-stale-length",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "(*buf).len = last_idx;",
+    "after": "(*buf).len = len;",
+    "harness": "kani_proofs::array::proof_array_pop_transfer",
+    "expect": "pop lost the prefix"
+  },
+  {
+    "id": "array-slice-omits-retain",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "retain(array_elem_ptr(new_buf, &new_meta, i));",
+    "after": "let _ = (retain,i);",
+    "harness": "kani_proofs::array::proof_array_slice_claims",
+    "expect": "slice retained wrong elements"
+  },
+  {
+    "id": "array-bad-temp-slot",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "f(raw)\n    }",
+    "after": "f(core::ptr::null_mut())\n    }",
+    "harness": "kani_proofs::array::proof_array_temporary_storage",
+    "expect": "temporary storage invalid"
   }
 ]
