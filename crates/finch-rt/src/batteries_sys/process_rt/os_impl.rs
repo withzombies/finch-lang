@@ -41,10 +41,10 @@ fn get(id: i64) -> Result<Arc<Shared>, Fault> {
 }
 
 pub(super) fn run_spec(spec: ParsedProcessSpec) -> WireResult {
-    let job = {
-        let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
-        Job::begin(spec, Mode::Capture)?
-    };
+    // Process setup belongs on the worker's native stack, like the
+    // interactive and streaming paths that also start a monitor thread.
+    // Collection can park, so return to the task before driving the pipes.
+    let job = crate::sched::native::foreign(|| Job::begin(spec, Mode::Capture))?;
     job.collect()
 }
 

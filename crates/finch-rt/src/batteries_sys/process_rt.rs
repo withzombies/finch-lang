@@ -440,7 +440,7 @@ fn process_spawn(spec_wire: Input<'_>) -> *mut ObjHeader {
     };
     #[cfg(not(any(miri, kani)))]
     {
-        response(|| os_impl::spawn_spec(spec))
+        encode(crate::sched::native::foreign(|| os_impl::spawn_spec(spec)))
     }
     #[cfg(any(miri, kani))]
     {
@@ -461,7 +461,7 @@ fn process_stream(spec_wire: Input<'_>) -> *mut ObjHeader {
     };
     #[cfg(not(any(miri, kani)))]
     {
-        response(|| os_impl::stream_spec(spec))
+        encode(crate::sched::native::foreign(|| os_impl::stream_spec(spec)))
     }
     #[cfg(any(miri, kani))]
     {

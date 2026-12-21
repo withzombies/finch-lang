@@ -1,0 +1,46 @@
+// The first file open starts a blocking worker. An interactive process
+// starts a pipe monitor. Both calls can arrive near the end of a segment.
+import io
+import process
+import tasks
+
+func readEmpty() -> Result<String, IOError> {
+    let file = io.File.openReadOnly("/dev/null")?
+    return file.readAll()
+}
+
+func echo(_ text: String) -> Result<String?, process.ProcessError> {
+    let command = process.Command.new("cat").timeoutMs(10_000)
+    return process.withChild(command) { child in
+        child.writeStdinLine(text)?
+        child.closeStdin()
+        let line = child.readStdoutLine()?
+        let status = child.wait()?
+        precondition(status.success())
+        return .ok(line)
+    }
+}
+
+func descend(_ n: Int, round: Int) -> Int {
+    if n == 0 {
+        let text = f"Finch {round}"
+        precondition(readEmpty().ok() == .some(""))
+        precondition(process.runText("printf", args: ["%s", text]).ok() == .some(text))
+        guard let reply = echo(text).ok() else { return -1 }
+        precondition(reply == .some(text))
+        tasks.yieldNow()
+        return round
+    }
+    let answer = descend(n - 1, round: round)
+    return answer + n
+}
+
+func main() {
+    let rounds = if process.args().contains("--heavy") { 32 } else { 4 }
+    for i in 0..<rounds {
+        let depth = 1024 + i * 19
+        par let result = descend(depth, round: i)
+        precondition(result == depth * (depth + 1) / 2 + i)
+    }
+    print(f"ok native_startup rounds={rounds}")
+}

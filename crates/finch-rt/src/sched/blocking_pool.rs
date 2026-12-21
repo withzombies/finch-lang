@@ -459,7 +459,10 @@ impl BlockingPool {
                 q.jobs.len(),
                 self.max_threads,
             ) {
-                match self.spawn_worker(q.workers.len()) {
+                // pthread_create can use more than a task's entire stack
+                // (notably with Darwin's instrumentation). Only startup
+                // uses the native stack. No green-thread wait runs there.
+                match super::native::on_worker(|| self.spawn_worker(q.workers.len())) {
                     Ok(worker) => q.workers.push(worker),
                     Err(_) if q.workers.is_empty() => return Err(BlockingError::QueueFull),
                     Err(_) => {} // The existing workers can still drain the queue.

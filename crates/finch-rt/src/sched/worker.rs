@@ -423,11 +423,13 @@ impl RuntimeInner {
         // concurrent shutdown sees both or prevents this spawn.
         let worker = Arc::clone(&slot);
         let rt = Arc::clone(self);
-        let handle = thread::Builder::new()
-            .name(format!("finch-worker-{idx}"))
-            .spawn(move || {
-                worker_thread_main(rt, worker, native_call_stack);
-            })?;
+        // Waking work from a running task can start a spare worker.
+        // Keep pthread startup off that task's small stack.
+        let handle = super::native::on_worker(|| {
+            thread::Builder::new()
+                .name(format!("finch-worker-{idx}"))
+                .spawn(move || worker_thread_main(rt, worker, native_call_stack))
+        })?;
         self.worker_threads
             .lock()
             .unwrap_or_else(|e| e.into_inner())

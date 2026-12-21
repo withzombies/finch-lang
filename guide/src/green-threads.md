@@ -77,6 +77,9 @@ requirements. For example, Finch runs compression on a separate stack
 shared by successive calls on the same OS worker. A thousand tasks can
 each compress a short message and wait for a reply without keeping a
 thousand copies of the compression library's temporary frames.
+Finch also uses that native stack to start processes, pipe monitors
+and blocking workers. Once startup finishes, a green task that waits
+for a pipe or file can park on its own stack as usual.
 
 Deep recursion still uses memory, and unchecked native recursion can
 overflow a stack. For input of unknown depth, prefer a loop. When a
