@@ -20,36 +20,57 @@
 
 class HttpBufReader {
     let readFn: (Int) -> Result<[UInt8], IOError>
-    var buf: [UInt8]
-    var eof: Bool
+    var buf: [UInt8] = []
+    var offset: Int = 0
+    var eof: Bool = false
     var headerBytesLeft: Int = 65536
     var maxBodyBytes: Int = 16777216
 }
 
 impl HttpBufReader {
     static func create(_ readFn: (Int) -> Result<[UInt8], IOError>) -> HttpBufReader {
-        let empty: [UInt8] = []
-        return HttpBufReader(readFn: readFn, buf: empty, eof: false)
+        HttpBufReader(readFn: readFn)
     }
 
-    func fillMore(maxBytes: Int = 16384) -> Result<Bool, HttpError> {
-        if self.eof {
+    func unread() -> Int { self.buf.count - self.offset }
+
+    // Array slices copy. Advance over consumed bytes and compact only if
+    // another transport read must be joined to an incomplete line or body.
+    func advance(to end: Int) {
+        if end == self.buf.count {
+            self.buf = []
+            self.offset = 0
+        } else {
+            self.offset = end
+        }
+    }
+
+    func take(_ count: Int) -> [UInt8] {
+        let end = self.offset + count
+        let part = if self.offset == 0 && end == self.buf.count { self.buf } else { self.buf.slice(self.offset..<end) }
+        self.advance(to: end)
+        return part
+    }
+
+    func takePending() -> [UInt8] { self.take(self.unread()) }
+
+    func fillMore(maxBytes: Int) -> Result<Bool, HttpError> {
+        if self.eof { return .ok(false) }
+        let rf = self.readFn
+        let chunk = match rf(maxBytes) {
+            case let .ok(data) => data
+            case let .err(e) => { return .err(.transport(io.errorMessage(e))) }
+        }
+        if chunk.isEmpty {
+            self.eof = true
             return .ok(false)
         }
-        let rf = self.readFn
-        match rf(maxBytes) {
-            case let .ok(chunk) => {
-                if chunk.isEmpty {
-                    self.eof = true
-                    return .ok(false)
-                }
-                self.buf = self.buf.appending(contentsOf: chunk)
-                return .ok(true)
-            }
-            case let .err(e) => {
-                return .err(.transport(io.errorMessage(e)))
-            }
+        if self.buf.isEmpty {
+            self.buf = chunk
+        } else {
+            self.buf = self.takePending().appending(contentsOf: chunk)
         }
+        return .ok(true)
     }
 
     func readHeaderLine() -> Result<String, HttpError> {
@@ -59,26 +80,25 @@ impl HttpBufReader {
     }
 
     func readLine(limit: Int = 65536) -> Result<String, HttpError> {
-        var scanFrom = 0
+        var scanned = 0
         while true {
-            var i = scanFrom
-            while i < self.buf.count && i < limit {
-                if self.buf[i] == UInt8(10) {
-                    if i == 0 || self.buf[i - 1] != UInt8(13) {
-                        return .err(.protocolError("missing CRLF in HTTP line"))
-                    }
-                    let lineBytes = self.buf.slice(0..<(i - 1))
-                    self.buf = self.buf.slice((i + 1)..<self.buf.count)
-                    guard let text = String.fromUtf8(lineBytes) else {
-                        return .err(.protocolError("invalid UTF-8 in HTTP line"))
-                    }
-                    return .ok(text)
+            let available = self.unread()
+            let size = if available < limit { available } else { limit }
+            let range = (self.offset + scanned)..<(self.offset + size)
+            if let i = self.buf.firstIndex(of: 10, in: range) {
+                if i == self.offset || self.buf[i - 1] != UInt8(13) {
+                    return .err(.protocolError("missing CRLF in HTTP line"))
                 }
-                i += 1
+                let line = self.buf.slice(self.offset..<(i - 1))
+                self.advance(to: i + 1)
+                guard let text = String.fromUtf8(line) else {
+                    return .err(.protocolError("invalid UTF-8 in HTTP line"))
+                }
+                return .ok(text)
             }
-            if self.buf.count >= limit { return .err(.protocolError("header limit exceeded")) }
-            scanFrom = self.buf.count
-            let left = limit - scanFrom
+            if available >= limit { return .err(.protocolError("header limit exceeded")) }
+            scanned = available
+            let left = limit - scanned
             let got = self.fillMore(maxBytes: if left < 16384 { left } else { 16384 })?
             if !got { return .err(.protocolError("unexpected EOF reading HTTP line")) }
         }
@@ -86,32 +106,22 @@ impl HttpBufReader {
     }
 
     func readExact(_ count: Int) -> Result<[UInt8], HttpError> {
-        if count <= 0 {
-            let empty: [UInt8] = []
-            return .ok(empty)
+        if count <= 0 { return .ok([]) }
+        while self.unread() < count {
+            // A proxy handshake can return the socket directly to its caller.
+            let left = count - self.unread()
+            let got = self.fillMore(maxBytes: if left < 16384 { left } else { 16384 })?
+            if !got { return .err(.protocolError("unexpected EOF reading \(count) HTTP body bytes")) }
         }
-        while self.buf.count < count {
-            let got = self.fillMore()?
-            if !got {
-                return .err(.protocolError("unexpected EOF reading \(count) HTTP body bytes"))
-            }
-        }
-        let out = self.buf.slice(0..<count)
-        self.buf = self.buf.slice(count..<self.buf.count)
-        return .ok(out)
+        return .ok(self.take(count))
     }
 
-    // One bounded fill at most. Return a short read immediately, even
-    // when a much larger Content-Length or chunk was announced.
-    func readSome(_ maximum: Int) -> Result<[UInt8], HttpError> {
-        let size = if maximum > 16384 { 16384 } else { maximum }
-        if self.buf.isEmpty {
-            _ = self.fillMore(maxBytes: size)?
-        }
-        let n = if self.buf.count > size { size } else { self.buf.count }
-        let out = self.buf.slice(0..<n)
-        self.buf = self.buf.slice(n..<self.buf.count)
-        return .ok(out)
+    // One bounded read at most, even when the caller asks for a single byte.
+    // Return immediately on a short read. Never cross the framing budget.
+    func readSome(_ maximum: Int, window: Int) -> Result<[UInt8], HttpError> {
+        if self.buf.isEmpty { _ = self.fillMore(maxBytes: window)? }
+        let size = if maximum < window { maximum } else { window }
+        return .ok(self.take(if self.unread() < size { self.unread() } else { size }))
     }
 }
 
@@ -201,13 +211,9 @@ impl HttpBodyState {
         if self.done { return .ok([]) }
         if self.chunked && self.remaining == 0 { self.advanceChunk()? }
         if self.done || self.remaining == 0 { return .ok([]) }
-        let size = if self.remaining > 0 && self.remaining < maxBytes {
-            self.remaining
-        } else {
-            maxBytes
-        }
+        let size = if self.remaining > 0 && self.remaining < 16384 { self.remaining } else { 16384 }
         let allowed = if self.limit < size { self.limit + 1 } else { size }
-        let data = self.reader.readSome(allowed)?
+        let data = self.reader.readSome(maxBytes, window: allowed)?
         if data.count > self.limit { return .err(.protocolError("body limit exceeded")) }
         self.limit -= data.count
         if data.isEmpty {
@@ -415,12 +421,9 @@ func httpSocketWrite(_ socket: Socket, _ bytes: [UInt8]) -> Result<Void, IOError
 }
 
 func httpParseNonNegInt(_ text: String) -> Int? {
-    let raw = text.utf8.toArray()
-    if raw.isEmpty || raw.count > 15 {
-        return nil
-    }
+    if text.isEmpty || text.utf8.count > 15 { return nil }
     var acc = 0
-    for b in raw {
+    for b in text.utf8 {
         let c = Int(b)
         if c < 48 || c > 57 {
             return nil
@@ -431,12 +434,9 @@ func httpParseNonNegInt(_ text: String) -> Int? {
 }
 
 func httpParseHexInt(_ text: String) -> Int? {
-    let raw = text.utf8.toArray()
-    if raw.isEmpty || raw.count > 12 {
-        return nil
-    }
+    if text.isEmpty || text.utf8.count > 12 { return nil }
     var acc = 0
-    for b in raw {
+    for b in text.utf8 {
         let c = Int(b)
         var d = -1
         if c >= 48 && c <= 57 {

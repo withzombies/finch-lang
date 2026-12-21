@@ -47,7 +47,7 @@ pub func upgrade<T: io.ByteTransport>(
     if head.headers.contains("content-length") || head.headers.contains("transfer-encoding") {
         return .err(.protocolError("unexpected body framing in an upgrade"))
     }
-    return .ok(UpgradeResponse(head: head, pending: reader.buf))
+    return .ok(UpgradeResponse(head: head, pending: reader.takePending()))
 }
 
 func hasUpgrade(_ headers: Headers) -> Bool {

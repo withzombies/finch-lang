@@ -205,3 +205,82 @@ func upgradeRequiresBothSidesToRequestAnUnframedSwitch() {
         server.close()
     }
 }
+
+@Test
+func httpReaderBuffersSmallReadsWithoutCrossingTheDeclaredBody() {
+    let payload = "z".repeating(16000).utf8.toArray()
+    let head = "HTTP/1.1 200 OK\r\nContent-Length: 16000\r\n\r\n"
+    let input = MockChunks(chunks: [head.utf8.toArray(), payload.appending(contentsOf: [1, 2, 3])])
+    var reads: [Int] = []
+    let reader = HttpBufReader.create({ n in
+        reads = reads.appending(n)
+        return input.read(n)
+    })
+    guard let response = http1ReadHead(reader).ok(),
+        let body = http1Body(reader, response, isHead: false).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(body.read(0) == .err(.other("read size must be positive")))
+    #expect(body.read(1) == .ok([122]))
+    #expect(reads == [16384, 16000])
+    for _ in 1..<payload.count {
+        guard body.read(1) == .ok([122]) else {
+            #expect(false)
+            return
+        }
+    }
+    #expect(body.read(Int.max) == .ok([]))
+    #expect(reads.count == 2)
+    #expect(input.read(3) == .ok([1, 2, 3]))
+}
+
+@Test
+func httpReaderExactReadsLeaveFollowingTrafficOnTheTransport() {
+    let input = MockChunks(chunks: [[1, 2, 3, 4, 5]])
+    let reader = HttpBufReader.create({ n in input.read(n) })
+    #expect(reader.readExact(0) == .ok([]))
+    #expect(reader.readExact(2) == .ok([1, 2]))
+    // A proxy handshake can hand the transport back after its last exact read.
+    #expect(input.read(3) == .ok([3, 4, 5]))
+}
+
+@Test
+func httpReaderChargesOnlyFramingBytesAndPreservesTheTail() {
+    let header = "HTTP/1.1 103 Hints\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+    let trailer = "X-Note: café\r\n\r\n"
+    let wire = header + "1\r\na\r\n2\r\nbc\r\n0\r\n" + trailer + "end"
+    let budget = header.utf8.count + trailer.utf8.count
+    for size in [1, 2, 7, 16384] {
+        let input = MockChunks(chunks: [wire.utf8.toArray()])
+        let reader = HttpBufReader.create({ n in input.read(if n < size { n } else { size }) })
+        reader.headerBytesLeft = budget
+        let reply = http1ReadResponse(reader, isHead: false, limit: .some(3))
+        #expect(reply.ok()?.body == .some("abc".utf8.toArray()))
+        #expect(reader.headerBytesLeft == 0)
+        #expect(reader.readExact(3) == .ok("end".utf8.toArray()))
+        let short = MockChunks(chunks: [wire.utf8.toArray()])
+        let limited = HttpBufReader.create({ n in short.read(if n < size { n } else { size }) })
+        limited.headerBytesLeft = budget - 1
+        let failed = http1ReadResponse(limited, isHead: false)
+        #expect(failed.err() == .some(.protocolError("header limit exceeded")))
+    }
+}
+
+@Test
+func httpReaderSplitsLongHeaderAndRejectsBareLfAfterAConsumedLine() {
+    let first = "HTTP/1.1 200 OK\r\nX-Long: "
+    let value = "v".repeating(16383 - first.utf8.count)
+    let input = MockChunks(chunks: [(first + value + "\r\nContent-Length: 2\r\n\r\nhi").utf8.toArray()])
+    let reader = HttpBufReader.create({ n in input.read(n) })
+    guard let result = http1ReadResponse(reader, isHead: false).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(result.headers.get("X-Long") == .some(value))
+    #expect(result.body == [104, 105])
+    let broken = MockChunks(chunks: ["OK\r\n\nrest".utf8.toArray()])
+    let malformed = HttpBufReader.create({ n in broken.read(n) })
+    #expect(malformed.readHeaderLine() == .ok("OK"))
+    #expect(malformed.readHeaderLine() == .err(.protocolError("missing CRLF in HTTP line")))
+}
