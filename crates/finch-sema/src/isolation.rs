@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use finch_diagnostics::{Diagnostic, DiagnosticBag};
 
 use crate::assoc::WhereEnv;
-use crate::collect::{ConstantError, SemaContext};
+use crate::collect::{ConstantError, FieldInfo, SemaContext};
 use crate::graph::Dependencies;
 use crate::hir::{HirModule, TypeFacts};
 use crate::ids::{DefId, ModuleId, WellKnown};
@@ -50,29 +50,14 @@ pub fn derive_type_facts_and_check_module_state(
     for &def in &nodes {
         let mut edges = Vec::new();
         let mut opaque_reasons = Vec::new();
-        if let Some(s) = ctx.structs.get(&def) {
-            for f in &s.fields {
-                if !f.is_weak {
-                    collect_strong_ty_edges(
-                        &f.ty,
-                        &f.name,
-                        &node_set,
-                        &mut edges,
-                        &mut opaque_reasons,
-                    );
-                }
-            }
-        } else if let Some(c) = ctx.classes.get(&def) {
-            for f in &c.fields {
-                if !f.is_weak {
-                    collect_strong_ty_edges(
-                        &f.ty,
-                        &f.name,
-                        &node_set,
-                        &mut edges,
-                        &mut opaque_reasons,
-                    );
-                }
+        let fields = ctx
+            .structs
+            .get(&def)
+            .map(|s| &s.fields)
+            .or_else(|| ctx.classes.get(&def).map(|c| &c.fields));
+        if let Some(fields) = fields {
+            for f in strong_fields(fields) {
+                collect_strong_ty_edges(&f.ty, &f.name, &node_set, &mut edges, &mut opaque_reasons);
             }
         } else if let Some(e) = ctx.enums.get(&def) {
             for case in &e.cases {
@@ -234,6 +219,12 @@ pub fn derive_type_facts_and_check_module_state(
 
     // 9. Validate module-level state rules (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`)!
     check_module_level_state(ctx, hir_modules, bag);
+}
+
+/// The nominal cycle graph and the specialized Drop walk must agree on
+/// which fields keep their targets alive. A mutable field can still be strong.
+pub(crate) fn strong_fields(fields: &[FieldInfo]) -> impl Iterator<Item = &FieldInfo> {
+    fields.iter().filter(|field| !field.is_weak)
 }
 
 fn collect_strong_ty_edges(

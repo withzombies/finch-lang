@@ -200,27 +200,63 @@ pub fn proof_int_kind_name_roundtrip_bijection() {
     kani_assert(IntKind::from_name("Int128").is_none());
 }
 
+/// Derive the ranges from the language's declared widths. Reusing the
+/// compiler's min/max as the oracle would accept a consistently wrong limit.
+fn integer_contract(kind: IntKind) -> (u8, bool, i128, i128) {
+    let (bits, signed) = match kind {
+        IntKind::Int | IntKind::Int64 => (64, true),
+        IntKind::UInt | IntKind::UInt64 => (64, false),
+        IntKind::Int8 => (8, true),
+        IntKind::UInt8 => (8, false),
+        IntKind::Int16 => (16, true),
+        IntKind::UInt16 => (16, false),
+        IntKind::Int32 => (32, true),
+        IntKind::UInt32 => (32, false),
+    };
+    let limit = 1_i128 << (bits - u8::from(signed));
+    (bits, signed, if signed { -limit } else { 0 }, limit - 1)
+}
+
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_int_kind_width_signedness_bounds_invariants() {
     let k = pick_int_kind(any_u8());
-    let bits = k.bits();
-    kani_assert(bits == 8 || bits == 16 || bits == 32 || bits == 64);
-    kani_assert(k.min_i128() < k.max_i128());
-    kani_assert(k.is_signed() == (k.min_i128() < 0));
-    kani_assert(k.fits_i128(k.min_i128()));
-    kani_assert(k.fits_i128(k.max_i128()));
-    kani_assert(!k.fits_i128(k.min_i128() - 1));
-    kani_assert(!k.fits_i128(k.max_i128() + 1));
+    let (bits, signed, min, max) = integer_contract(k);
+    assert!(
+        k.bits() == bits,
+        "integer width must agree with its declared type"
+    );
+    assert!(
+        k.is_signed() == signed,
+        "integer signedness must agree with its declared type"
+    );
+    assert!(
+        k.min_i128() == min && k.max_i128() == max,
+        "integer bounds must match the declared number of value bits"
+    );
+    kani_assert(k.fits_i128(min) && k.fits_i128(max));
+    kani_assert(!k.fits_i128(min - 1) && !k.fits_i128(max + 1));
+    #[cfg(kani)]
+    {
+        let value: i128 = kani::any();
+        assert!(
+            k.fits_i128(value) == (min..=max).contains(&value),
+            "integer membership must follow the full inclusive range"
+        );
+        kani::cover!(k == IntKind::Int32 && value == max + 1);
+        kani::cover!(k == IntKind::Int && value == i128::from(i64::MIN));
+        kani::cover!(k == IntKind::UInt && value == i128::from(u64::MAX));
+    }
 }
 
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_int_literal_magnitude_and_sign() {
     let kind = pick_int_kind(any_u8());
     let negative = any_bool();
+    let (_, _, min, max) = integer_contract(kind);
     let limit = if negative {
-        kind.min_i128().unsigned_abs()
+        min.unsigned_abs()
     } else {
-        kind.max_i128() as u128
+        max as u128
     };
     #[cfg(kani)]
     let magnitude: u128 = kani::any();
@@ -232,7 +268,20 @@ pub fn proof_int_literal_magnitude_and_sign() {
         _ => u128::MAX,
     };
     let result = kind.literal_value(magnitude, negative);
-    kani_assert(result.is_some() == (magnitude <= limit));
+    assert!(
+        result.is_some() == (magnitude <= limit),
+        "literal acceptance must agree with the declared integer range"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(kind == IntKind::Int8 && negative && result == Some(-128));
+        kani::cover!(kind == IntKind::UInt8 && negative && result == Some(0));
+        kani::cover!(kind == IntKind::UInt64 && result == Some(i128::from(u64::MAX)));
+        kani::cover!(
+            kind == IntKind::UInt64 && !negative && magnitude == (1_u128 << 64) && result.is_none()
+        );
+        kani::cover!(kind == IntKind::Int && magnitude == u128::MAX && result.is_none());
+    }
     if let Some(value) = result {
         kani_assert(kind.fits_i128(value));
         kani_assert(value.unsigned_abs() == magnitude);
@@ -681,17 +730,62 @@ pub fn proof_type_facts_cycle_reachability_monotonic_fixed_point() {
     }
 }
 
+/// A strong back pointer may be mutable. Test the four combinations
+/// on two distinct fields at the point that decides which edges to follow.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(5))]
 pub fn proof_type_facts_weak_edges_excluded_from_strong_cycles() {
-    // 0 -> 1 strong, 1 -> 0 strong => cycle.
-    let strong_cycle = [0b0010, 0b0001, 0, 0];
-    let (cc1, rc1) = compute_cycle_facts_4(strong_cycle);
-    kani_assert(cc1[0] && cc1[1] && rc1[0] && rc1[1]);
-
-    // Replace 1 -> 0 with `weak var` (excluded from strong storage graph) => acyclic!
-    let weak_broken = [0b0010, 0b0000, 0, 0];
-    let (cc2, rc2) = compute_cycle_facts_4(weak_broken);
-    kani_assert(!cc2[0] && !cc2[1] && !rc2[0] && !rc2[1]);
+    use crate::collect::FieldInfo;
+    // Only the storage flags matter to the edge filter. Keep the full
+    // AST out of the proof by borrowing fixed field metadata.
+    const fn field(index: usize, is_weak: bool) -> FieldInfo {
+        FieldInfo {
+            index,
+            name: String::new(),
+            vis: Vis::Pub,
+            is_var: true,
+            is_weak,
+            ty: Ty::Class {
+                def: DefId::new(WellKnown::FIRST_USER_DEF),
+                args: Vec::new(),
+            },
+            default_expr: None,
+            default_const: None,
+            span: Span::DUMMY,
+        }
+    }
+    static CASES: [[FieldInfo; 2]; 4] = [
+        [field(0, false), field(1, false)],
+        [field(0, true), field(1, false)],
+        [field(0, false), field(1, true)],
+        [field(0, true), field(1, true)],
+    ];
+    let (a, b) = (any_bool(), any_bool());
+    let fields = &CASES[usize::from(a) + usize::from(b) * 2];
+    let mut edges = crate::isolation::strong_fields(fields);
+    if !a {
+        assert!(
+            edges.next().is_some_and(|f| f.index == 0),
+            "first strong back edge must survive"
+        );
+    }
+    if !b {
+        assert!(
+            edges.next().is_some_and(|f| f.index == 1),
+            "second strong back edge must survive"
+        );
+    }
+    assert!(
+        edges.next().is_none(),
+        "weak back edge must not retain its target"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(a && b);
+        kani::cover!(a && !b);
+        kani::cover!(!a && b);
+        kani::cover!(!a && !b);
+    }
 }
 
 #[cfg_attr(kani, kani::proof)]
@@ -912,9 +1006,8 @@ pub fn proof_forwarded_moves() {
     }
 }
 
-/// Exercise the production storage predicate and generic substitution.
-/// Bounded to eight fields. Either storage primitive forces rejection of
-/// the payload, whereas a reference to an owning class stays copyable.
+/// Exercise the production copy check across eight fields. A single raw
+/// mutex or atomic forces rejection. References to their owners can copy.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_copy_requirements() {
@@ -922,8 +1015,9 @@ pub fn proof_copy_requirements() {
         def: DefId::new(WellKnown::FIRST_USER_DEF),
         args: vec![],
     };
+    let mutex = any_bool();
     let storage = Ty::well_known_opaque(
-        if any_bool() {
+        if mutex {
             WellKnown::Mutex
         } else {
             WellKnown::Atomic
@@ -939,7 +1033,17 @@ pub fn proof_copy_requirements() {
             *field = &storage;
         }
     }
-    kani_assert(crate::noncopyable::first_noncopyable(fields).is_some() == (bits != 0));
+    let raw = crate::noncopyable::first_noncopyable(fields).is_some();
+    assert!(
+        raw == (bits != 0),
+        "one raw synchronization field forbids copying"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(!raw && bits == 0);
+        kani::cover!(raw && bits == 0x80 && mutex);
+        kani::cover!(raw && bits == 0x80 && !mutex);
+    }
 }
 
 /// Exercise the compiler's storage decision with two independently
@@ -958,8 +1062,30 @@ pub fn proof_type_facts_send_reference_requires_isolation_or_immutable_storage()
         a_send && b_send
     });
     let fixed = !fields[0].1 && !fields[0].2 && !fields[1].1 && !fields[1].2;
-    kani_assert(inspected == (!actor && !cursor && fixed));
-    kani_assert(result == (actor || (fixed && !cursor && a_send && b_send)));
+    assert!(
+        inspected == (!actor && !cursor && fixed),
+        "only fixed ordinary references inspect their fields"
+    );
+    assert!(
+        result == (actor || (fixed && !cursor && a_send && b_send)),
+        "sharing requires isolation or fixed shareable fields"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(actor && !fixed && !a_send && !inspected && result);
+        kani::cover!(
+            !actor
+                && !cursor
+                && !fields[0].1
+                && !fields[0].2
+                && fields[1].1
+                && !fields[1].2
+                && !result
+        );
+        kani::cover!(cursor && fixed && a_send && b_send && !result);
+        kani::cover!(inspected && a_send && !b_send && !result);
+        kani::cover!(inspected && result);
+    }
 }
 
 #[cfg_attr(kani, kani::proof)]

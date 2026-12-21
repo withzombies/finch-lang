@@ -205,7 +205,7 @@ fn cursor_sroa_scalarizes_range_cursor_and_rejects_escaping_cursor() {
         Span::DUMMY,
     );
 
-    // 1. Non-escaping RangeCursor -> scalarized!
+    // Reuse one RangeCursor allocation for a call and a local loop.
     let mut b = MirBuilder::new_function(
         FuncId::new(0),
         "sum_range",
@@ -227,6 +227,37 @@ fn cursor_sroa_scalarizes_range_cursor_and_rejects_escaping_cursor() {
         },
         Span::DUMMY,
     );
+    // An external call can keep its second argument. Reading one field
+    // for the first argument must leave the cursor intact.
+    let mut call = MirBuilder::new(b.func().clone());
+    let alias = call.new_temp(MirType::Class(range_cid), None, Span::DUMMY);
+    call.assign(alias, Rvalue::Use(Operand::move_local(cur)), Span::DUMMY);
+    let done = call.new_block();
+    call.call(
+        MirCallee::Direct(FuncId::new(99)),
+        vec![
+            Operand::Copy(Place::local(alias).class_field(0)),
+            Operand::move_local(alias),
+        ],
+        Some(Place::local(LocalId::RETURN_PLACE)),
+        done,
+        None,
+        None,
+        false,
+        Span::DUMMY,
+    );
+    call.switch_to_block(done);
+    call.ret(Span::DUMMY);
+    let mut through_call = call.finish();
+    verify_function(&m, &through_call).expect("valid cursor arguments");
+    assert_eq!(
+        run_cursor_sroa(&m, &mut through_call).cursors_replaced,
+        0,
+        "passing a field first must not hide a later cursor alias"
+    );
+    verify_function(&m, &through_call).expect("forwarded cursor remains live");
+
+    // The local loop only needs the individual fields.
     let acc = b.new_local(MirType::i64(), true, Some("acc".into()), Span::DUMMY);
     b.assign(acc, Rvalue::Use(Operand::const_i64(0)), Span::DUMMY);
 
@@ -290,7 +321,7 @@ fn cursor_sroa_scalarizes_range_cursor_and_rejects_escaping_cursor() {
     assert!(!dump.contains("AllocClass"));
     assert!(dump.contains("PollCheck;"));
 
-    // 2. Escaping RangeCursor (returned from function!) -> MUST NOT scalarize!
+    // A returned cursor must also keep its identity.
     let mut b_esc = MirBuilder::new_function(
         FuncId::new(1),
         "make_range_cursor",

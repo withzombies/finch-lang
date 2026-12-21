@@ -1824,9 +1824,9 @@ pub fn proof_cursor_result_slot_identity() {
     );
 }
 
-/// 38. Check the optimizer decision for a call with one argument, an
-///     optional destination and an indirect callee. Each can independently
-///     refer to the cursor. A field can be passed on its own.
+/// 38. Exercise zero to two argument places. The second can be the
+///     only escaping alias. A projected field can pass on its own.
+///     The optional destination and indirect callee are independent.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(4))]
 pub fn proof_cursor_call_escape() {
@@ -1845,16 +1845,32 @@ pub fn proof_cursor_call_escape() {
     let field = any_bool();
     let arg = if field { arg.class_field(0) } else { arg };
     let dest = local(dest_alias);
-    let expected = (arg_alias && !field) || (dest_alias && has_dest) || callee_alias;
-    check(
-        call_exposes_cursor(
-            &callee,
-            has_dest.then_some(&dest),
-            std::iter::once(&arg),
-            |id| id == cursor,
-        ) == expected,
-        "cursor escape through call",
+    let alias = LocalId::new(3);
+    let last_alias = any_bool();
+    let last = Place::local(if last_alias { alias } else { other });
+    let count = usize::from(any_bool()) + usize::from(any_bool());
+    let first_escapes = count > 0 && arg_alias && !field;
+    let last_escapes = count == 2 && last_alias;
+    let dest_escapes = dest_alias && has_dest;
+    let expected = first_escapes || last_escapes || dest_escapes || callee_alias;
+    let actual = call_exposes_cursor(
+        &callee,
+        has_dest.then_some(&dest),
+        [&arg, &last].into_iter().take(count),
+        |id| id == cursor || id == alias,
     );
+    assert!(
+        actual == expected,
+        "cursor escape through a call must inspect every argument"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(count == 0 && !has_dest && callee_alias && actual);
+        kani::cover!(count == 0 && dest_escapes && !callee_alias && actual);
+        kani::cover!(count == 1 && arg_alias && field && !actual);
+        kani::cover!(count == 1 && first_escapes && !dest_escapes && !callee_alias && actual);
+        kani::cover!(last_escapes && !first_escapes && !dest_escapes && !callee_alias && actual);
+    }
 }
 
 #[cfg(test)]

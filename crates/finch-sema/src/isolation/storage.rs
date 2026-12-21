@@ -212,11 +212,7 @@ impl<'a> Storage<'a> {
                 .get(&def)
                 .map(|c| &c.fields)
                 .or_else(|| ctx.structs.get(&def).map(|s| &s.fields));
-            fields
-                .into_iter()
-                .flatten()
-                .filter(|f| !f.is_weak)
-                .find_map(|f| inspect(&f.ty))
+            fields.and_then(|fields| super::strong_fields(fields).find_map(|f| inspect(&f.ty)))
         };
         self.path.pop();
         self.done.insert(ty.clone());
