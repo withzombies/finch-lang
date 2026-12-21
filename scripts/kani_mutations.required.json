@@ -25,6 +25,54 @@
     "dictionary-require-two-cycles",
     "dictionary-share-private"
   ],
+  "kani_proofs::dictionary::proof_dict_allocation_wrappers": [
+    "dict-round-up-at-threshold"
+  ],
+  "kani_proofs::dictionary::proof_dict_live_entries": [
+    "dict-entry-pairs-two-keys"
+  ],
+  "kani_proofs::dictionary::proof_dict_lookup_wrappers": [
+    "dict-skip-wrapped-key"
+  ],
+  "kani_proofs::dictionary::proof_dict_merge_right_wins": [
+    "dict-merge-key-as-value"
+  ],
+  "kani_proofs::dictionary::proof_dict_owned_insertion": [
+    "dict-uncounted-insertion"
+  ],
+  "kani_proofs::dictionary::proof_dict_projection_arrays": [
+    "dict-project-wrong-column"
+  ],
+  "kani_proofs::dictionary::proof_dict_release_children": [
+    "dict-unreleased-key"
+  ],
+  "kani_proofs::dictionary::proof_dict_replace_children": [
+    "dict-unreleased-displaced-value"
+  ],
+  "kani_proofs::dictionary::proof_dict_retained_lookup": [
+    "dict-unretained-output"
+  ],
+  "kani_proofs::dictionary::proof_dict_scalar_key_adapters": [
+    "dict-truncate-byte-key"
+  ],
+  "kani_proofs::dictionary::proof_dict_shared_insert": [
+    "dict-shared-insert-owner-leak"
+  ],
+  "kani_proofs::dictionary::proof_dict_shared_remove": [
+    "dict-copy-removed-slot"
+  ],
+  "kani_proofs::dictionary::proof_dict_shared_singleton": [
+    "dict-singleton-owner-leak"
+  ],
+  "kani_proofs::dictionary::proof_dict_string_key_adapters": [
+    "dict-string-identity-only"
+  ],
+  "kani_proofs::dictionary::proof_dict_unique_edit": [
+    "dict-wrapped-bucket-stays-live"
+  ],
+  "kani_proofs::dictionary::proof_dict_visit_children": [
+    "dict-unvisited-value"
+  ],
   "kani_proofs::grants::proof_actor_grant": [
     "grant-actor-merge-denial",
     "grant-actor-wrong-guard",

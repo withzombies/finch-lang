@@ -18,6 +18,7 @@ pub mod batteries_crypto_regex;
 pub mod batteries_sys;
 pub mod codec_and_core_io;
 pub mod collections;
+pub mod dictionary;
 pub mod ffi_and_io;
 pub mod formatting;
 #[cfg(kani)]
@@ -44,6 +45,7 @@ pub fn run_all_kani_smoke_proofs() {
     batteries_crypto_regex::run_smoke_proofs();
     batteries_sys::run_smoke_proofs();
     collections::run_smoke_proofs();
+    dictionary::run_smoke_proofs();
     codec_and_core_io::run_smoke_proofs();
     ffi_and_io::run_smoke_proofs();
     formatting::run_smoke_proofs();

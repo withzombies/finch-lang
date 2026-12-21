@@ -1716,5 +1716,133 @@
     "after": "if rt_set_contains(other, kptr) {",
     "harness": "kani_proofs::set::proof_set_symmetric_difference",
     "expect": "symmetric difference emits only exclusive keys"
+  },
+  {
+    "id": "dict-truncate-byte-key",
+    "path": "crates/finch-rt/src/collections/dict.rs",
+    "before": "unsafe { *lhs == *rhs }",
+    "after": "unsafe { (*lhs & 0x7f) == (*rhs & 0x7f) }",
+    "harness": "kani_proofs::dictionary::proof_dict_scalar_key_adapters",
+    "expect": "compare all eight key bits"
+  },
+  {
+    "id": "dict-string-identity-only",
+    "path": "crates/finch-rt/src/collections/dict.rs",
+    "before": "unsafe { rt_string_eq(a, b) }",
+    "after": "a == b",
+    "harness": "kani_proofs::dictionary::proof_dict_string_key_adapters",
+    "expect": "compare the encoded string bytes"
+  },
+  {
+    "id": "dict-skip-wrapped-key",
+    "path": "crates/finch-rt/src/collections/dict.rs",
+    "before": "idx = (idx + 1) & mask;",
+    "after": "idx = (idx + 2) & mask;",
+    "harness": "kani_proofs::dictionary::proof_dict_lookup_wrappers",
+    "expect": "probe past a collision and stop at the first hole"
+  },
+  {
+    "id": "dict-round-up-at-threshold",
+    "path": "crates/finch-rt/src/collections/dict.rs",
+    "before": "let buckets = capacity_for_entries(cap);",
+    "after": "let buckets = capacity_for_entries(cap + 1);",
+    "harness": "kani_proofs::dictionary::proof_dict_allocation_wrappers",
+    "expect": "reserve the minimum eight buckets"
+  },
+  {
+    "id": "dict-uncounted-insertion",
+    "path": "crates/finch-rt/src/collections/dict.rs",
+    "before": "(*dst).len += 1;",
+    "after": "(*dst).len += 0;",
+    "harness": "kani_proofs::dictionary::proof_dict_owned_insertion",
+    "expect": "advance length on first insertion"
+  },
+  {
+    "id": "dict-wrapped-bucket-stays-live",
+    "path": "crates/finch-rt/src/collections/dict.rs",
+    "before": "*dict_state_ptr(buf, meta, hole) = SLOT_EMPTY;",
+    "after": "*dict_state_ptr(buf, meta, hole) = SLOT_OCCUPIED;",
+    "harness": "kani_proofs::dictionary::proof_dict_unique_edit",
+    "expect": "clear the vacated wrapped bucket"
+  },
+  {
+    "id": "dict-entry-pairs-two-keys",
+    "path": "crates/finch-rt/src/collections/dict.rs",
+    "before": "out.push((k, v));",
+    "after": "out.push((k, k));",
+    "harness": "kani_proofs::dictionary::proof_dict_live_entries",
+    "expect": "pair each borrowed key with its own value"
+  },
+  {
+    "id": "dict-singleton-owner-leak",
+    "path": "crates/finch-rt/src/collections/dict.rs",
+    "before": "rt_rc_dec(buf.cast::<ObjHeader>());\n            }\n            return EMPTY_BUFFER_HANDLE;",
+    "after": "let _ = buf;\n            }\n            return EMPTY_BUFFER_HANDLE;",
+    "harness": "kani_proofs::dictionary::proof_dict_shared_singleton",
+    "expect": "consume the original claim only on removal"
+  },
+  {
+    "id": "dict-copy-removed-slot",
+    "path": "crates/finch-rt/src/collections/dict.rs",
+    "before": "if slot == found_slot {",
+    "after": "if slot != found_slot {",
+    "harness": "kani_proofs::dictionary::proof_dict_shared_remove",
+    "expect": "rehash the retained key"
+  },
+  {
+    "id": "dict-shared-insert-owner-leak",
+    "path": "crates/finch-rt/src/collections/dict.rs",
+    "before": "rt_rc_dec(buf.cast::<ObjHeader>());\n                    new_buf",
+    "after": "let _ = buf;\n                    new_buf",
+    "harness": "kani_proofs::dictionary::proof_dict_shared_insert",
+    "expect": "release one original claim on insertion"
+  },
+  {
+    "id": "dict-merge-key-as-value",
+    "path": "crates/finch-rt/src/collections/dict.rs",
+    "before": "acc = rt_dict_insert(acc, kptr, vptr, &rmeta.ops);",
+    "after": "acc = rt_dict_insert(acc, kptr, kptr, &rmeta.ops);",
+    "harness": "kani_proofs::dictionary::proof_dict_merge_right_wins",
+    "expect": "right value wins on duplicate keys"
+  },
+  {
+    "id": "dict-project-wrong-column",
+    "path": "crates/finch-rt/src/collections/dict.rs",
+    "before": "let vptr = dict_val_ptr(bh, &meta, slot);",
+    "after": "let vptr = dict_key_ptr(bh, &meta, slot);",
+    "harness": "kani_proofs::dictionary::proof_dict_projection_arrays",
+    "expect": "project the requested side of the entry"
+  },
+  {
+    "id": "dict-unvisited-value",
+    "path": "crates/finch-rt/src/collections/dict.rs",
+    "before": "visit_v(v, cb, ctx);",
+    "after": "let _ = (visit_v, v);",
+    "harness": "kani_proofs::dictionary::proof_dict_visit_children",
+    "expect": "visit only a present value"
+  },
+  {
+    "id": "dict-unreleased-key",
+    "path": "crates/finch-rt/src/collections/dict.rs",
+    "before": "release_k(k);",
+    "after": "let _ = (release_k, k);",
+    "harness": "kani_proofs::dictionary::proof_dict_release_children",
+    "expect": "release exactly one owned key claim"
+  },
+  {
+    "id": "dict-unretained-output",
+    "path": "crates/finch-rt/src/collections/dict.rs",
+    "before": "retain_v(out_val);",
+    "after": "let _ = retain_v;",
+    "harness": "kani_proofs::dictionary::proof_dict_retained_lookup",
+    "expect": "retain a requested owned value once"
+  },
+  {
+    "id": "dict-unreleased-displaced-value",
+    "path": "crates/finch-rt/src/collections/dict.rs",
+    "before": "release_v(old_val_tmp);",
+    "after": "let _ = (release_v, old_val_tmp);",
+    "expect": "release only the displaced value",
+    "harness": "kani_proofs::dictionary::proof_dict_replace_children"
   }
 ]
