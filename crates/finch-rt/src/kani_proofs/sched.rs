@@ -802,20 +802,92 @@ pub(super) fn proof_poller_kqueue_timer_and_slot_recycling() {
         assert_eq!(d1_flags, libc::EV_DELETE);
     }
 
-    // SlotTable close + recycle with same OS FD produces a fresh generation and invalidates old token.
-    let mut table = SlotTable::new();
-    let t1 = table.allocate(10);
-    assert!(table.is_live(t1));
-    assert_eq!(table.close_slot_only(t1), Some(10));
-    assert!(!table.is_live(t1));
-    assert_eq!(table.close_slot_only(t1), None);
+    // Use opaque waiter IDs so the real table can exercise every combination
+    // of occupied directions without constructing tasks and their stacks.
+    let mut table = SlotTable::<u8>::new();
+    let original = table.allocate(10);
+    assert_eq!(original.open_gen, 1);
+    let generation = kani::any::<u32>().clamp(1, u32::MAX - 1);
+    let previous = kani::any::<u32>().clamp(1, generation);
+    let reader: Option<u8> = kani::any();
+    let writer: Option<u8> = kani::any();
+    let entry = table.slot_mut(original);
+    assert!(entry.is_some());
+    if let Some(slot) = entry {
+        slot.open_gen = generation;
+        slot.read_waiter = reader;
+        slot.write_waiter = writer;
+    }
+    let current = PollToken {
+        open_gen: generation,
+        ..original
+    };
+    let stale = PollToken {
+        open_gen: previous,
+        ..original
+    };
+    assert!(table.is_live(current));
+    assert_eq!(table.close(current), Some((10, reader, writer)));
+    assert!(!table.is_live(current));
+    assert!(table.close(current).is_none());
 
-    let t2 = table.allocate(10);
-    assert_eq!(t2.slot_index, t1.slot_index);
-    assert_ne!(t2.open_gen, t1.open_gen);
-    assert!(t2.open_gen >= 1);
-    assert!(table.is_live(t2));
-    assert!(!table.is_live(t1));
+    let replacement_fd = if kani::any::<bool>() { 10 } else { 11 };
+    let next = table.allocate(replacement_fd);
+    assert!(table.is_live(next));
+    if let Some(slot) = table.slot_mut(next) {
+        assert!(slot.read_waiter.is_none() && slot.write_waiter.is_none());
+        slot.write_waiter = Some(42);
+    }
+    // A duplicate free-list entry could hand a second client this live slot.
+    let peer = table.allocate(12);
+    assert_ne!(peer.slot_index, next.slot_index);
+    assert!(table.is_live(peer));
+    // The largest slot index must still be distinct from epoll's wake token.
+    let highest = PollToken {
+        slot_index: u32::MAX,
+        ..next
+    };
+    assert_ne!(highest.to_u64(), u64::MAX);
+    if generation < u32::MAX - 1 {
+        assert_eq!(next.slot_index, original.slot_index);
+        assert_eq!(next.open_gen, generation + 1);
+    } else {
+        assert_ne!(next.slot_index, original.slot_index);
+        assert_eq!(next.open_gen, 1);
+    }
+    assert!(table.slot_mut(stale).is_none());
+    assert!(table.close(stale).is_none());
+    assert!(!table.is_live(current));
+    assert!(table.is_live(next));
+    assert_eq!(table.close(next), Some((replacement_fd, None, Some(42))));
+    assert_eq!(table.close(peer), Some((12, None, None)));
+    #[cfg(kani)]
+    {
+        kani::cover!(
+            generation == 1 && reader.is_none() && writer.is_none(),
+            "close an empty first registration"
+        );
+        kani::cover!(
+            generation == u32::MAX - 2
+                && reader.is_some()
+                && writer.is_none()
+                && replacement_fd == 11,
+            "reuse the last available generation"
+        );
+        kani::cover!(
+            generation == u32::MAX - 1
+                && previous == 1
+                && replacement_fd == 10
+                && reader.is_some()
+                && writer.is_some()
+                && reader != writer,
+            "retire with distinct readers and writers and a first-generation event"
+        );
+        kani::cover!(
+            previous < generation && reader.is_none() && writer.is_some(),
+            "ignore an old event with only a writer registered"
+        );
+    }
 }
 
 /// Proves worker TLS raw-pointer accessors guard null cleanly and `millis_to_sleep_duration`

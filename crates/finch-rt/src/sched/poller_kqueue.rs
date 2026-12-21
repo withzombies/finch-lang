@@ -34,7 +34,7 @@ pub enum PollDirection {
 pub struct PollToken {
     /// Index into the poller's descriptor slot table.
     pub slot_index: u32,
-    /// Non-zero generation incremented whenever a slot is closed or recycled.
+    /// Non-zero generation advanced once per recyclable close. Never reused in this slot.
     pub open_gen: u32,
 }
 
@@ -92,12 +92,14 @@ impl RegisteredWaiter {
     }
 }
 
-pub(crate) struct DescriptorSlot {
+/// The table moves waiters out on close. Only the reactor delivers a wake,
+/// after releasing the table lock.
+pub(crate) struct DescriptorSlot<W = RegisteredWaiter> {
     pub(crate) fd: RawFd,
     pub(crate) open_gen: u32,
     pub(crate) closing: bool,
-    pub(crate) read_waiter: Option<RegisteredWaiter>,
-    pub(crate) write_waiter: Option<RegisteredWaiter>,
+    pub(crate) read_waiter: Option<W>,
+    pub(crate) write_waiter: Option<W>,
     /// Linux's epoll fallback updates the installed mask under the same
     /// lock as the waiters. A recycled descriptor starts unregistered.
     #[cfg(target_os = "linux")]
@@ -107,12 +109,12 @@ pub(crate) struct DescriptorSlot {
     fake_write_ready: bool,
 }
 
-pub(crate) struct SlotTable {
-    slots: Vec<DescriptorSlot>,
+pub(crate) struct SlotTable<W = RegisteredWaiter> {
+    slots: Vec<DescriptorSlot<W>>,
     free_list: Vec<u32>,
 }
 
-impl SlotTable {
+impl<W> SlotTable<W> {
     pub(crate) fn new() -> Self {
         Self {
             slots: Vec::new(),
@@ -123,9 +125,7 @@ impl SlotTable {
     pub(crate) fn allocate(&mut self, fd: RawFd) -> PollToken {
         if let Some(idx) = self.free_list.pop() {
             let slot = &mut self.slots[idx as usize];
-            let next_gen = slot.open_gen.wrapping_add(1).max(1);
             slot.fd = fd;
-            slot.open_gen = next_gen;
             slot.closing = false;
             #[cfg(target_os = "linux")]
             {
@@ -137,7 +137,7 @@ impl SlotTable {
             slot.fake_write_ready = false;
             PollToken {
                 slot_index: idx,
-                open_gen: next_gen,
+                open_gen: slot.open_gen,
             }
         } else {
             let Ok(idx) = u32::try_from(self.slots.len()) else {
@@ -169,7 +169,7 @@ impl SlotTable {
             .is_some_and(|slot| slot.open_gen == token.open_gen && !slot.closing)
     }
 
-    pub(crate) fn slot_mut(&mut self, token: PollToken) -> Option<&mut DescriptorSlot> {
+    pub(crate) fn slot_mut(&mut self, token: PollToken) -> Option<&mut DescriptorSlot<W>> {
         let slot = self.slots.get_mut(token.slot_index as usize)?;
         if slot.open_gen == token.open_gen && !slot.closing {
             Some(slot)
@@ -178,28 +178,21 @@ impl SlotTable {
         }
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn close_slot_only(&mut self, token: PollToken) -> Option<RawFd> {
-        self.close(token).map(|(fd, _, _)| fd)
-    }
-
-    pub(crate) fn close(
-        &mut self,
-        token: PollToken,
-    ) -> Option<(RawFd, Option<RegisteredWaiter>, Option<RegisteredWaiter>)> {
-        let slot = self.slots.get_mut(token.slot_index as usize)?;
-        if slot.open_gen != token.open_gen || slot.closing {
-            return None;
-        }
+    pub(crate) fn close(&mut self, token: PollToken) -> Option<(RawFd, Option<W>, Option<W>)> {
+        let slot = self.slot_mut(token)?;
         let fd = slot.fd;
         slot.closing = true;
-        // Bump generation immediately so any in-flight event with the old token is ignored.
-        slot.open_gen = slot.open_gen.wrapping_add(1).max(1);
         let read_w = slot.read_waiter.take();
         let write_w = slot.write_waiter.take();
         slot.fake_read_ready = false;
         slot.fake_write_ready = false;
-        self.free_list.push(token.slot_index);
+        // Retire an exhausted slot permanently. Wrapping could make a delayed
+        // event valid again. Reserve the all-ones generation so even the last
+        // slot can never produce epoll's u64::MAX wake token.
+        if slot.open_gen < u32::MAX - 1 {
+            slot.open_gen += 1;
+            self.free_list.push(token.slot_index);
+        }
         Some((fd, read_w, write_w))
     }
 
@@ -210,6 +203,35 @@ impl SlotTable {
             .map(|s| usize::from(s.read_waiter.is_some()) + usize::from(s.write_waiter.is_some()))
             .sum()
     }
+}
+
+#[test]
+fn an_exhausted_descriptor_slot_never_revives_an_old_event() {
+    let mut table: SlotTable = SlotTable::new();
+    let original = table.allocate(10);
+    // Jump over repeated close/open pairs to the last usable generation.
+    // The OS is free to return this same descriptor on every open.
+    let last = PollToken {
+        open_gen: u32::MAX - 1,
+        ..original
+    };
+    table.slot_mut(original).expect("live slot").open_gen = last.open_gen;
+    assert_eq!(table.close(last).map(|v| v.0), Some(10));
+    let replacement = table.allocate(10);
+    assert!(
+        !table.is_live(original),
+        "a delayed event now targets the replacement"
+    );
+    assert!(!table.is_live(last));
+    assert!(table.close(original).is_none());
+    assert!(table.close(last).is_none());
+    assert!(table.is_live(replacement));
+    assert_ne!(last.slot_index, replacement.slot_index);
+    assert_eq!(table.close(replacement).map(|v| v.0), Some(10));
+    let another = table.allocate(10);
+    assert_eq!(another.slot_index, replacement.slot_index);
+    assert!(!table.is_live(replacement));
+    assert!(table.is_live(another));
 }
 
 #[cfg(target_os = "macos")]
@@ -851,8 +873,8 @@ impl FakePoller {
         }
     }
 
-    /// Injects close on `token`, bumping `open_gen`, recycling the slot for future FD reuse,
-    /// and waking any armed read/write waiters with `WakeReason::Closed`.
+    /// Close the registration, wake both waiters with `WakeReason::Closed`
+    /// and recycle the slot unless its generation space is exhausted.
     pub fn inject_close(&self, token: PollToken) -> bool {
         let closed_info = self
             .slots
