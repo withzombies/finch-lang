@@ -26,6 +26,7 @@ use crate::collections::array::{ElemOps, array_elem_ops_rc, rt_array_get, rt_arr
 use crate::collections::dict::{DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1};
 use crate::collections::set::SetOps;
 use crate::scope::pool::{PoolInner, acquire_slot, current_pool};
+use crate::stream::demand::{TURN_INTERVAL, worker_ceiling, worklist_demand};
 use crate::stream::elem_box::{ElemBox, read_ops};
 use crate::stream::lazy::ArraySource;
 use crate::stream::par_stage::{default_limit, stage_sizing};
@@ -189,11 +190,68 @@ impl Drop for WorklistCursor {
     }
 }
 
-struct WorkerExit(Arc<WorklistShared>);
+/// Only the coordinator and workers retain this group. An escaped feeder
+/// holds the queue, never the traversal scope or its output writer claim.
+struct WorklistWorkers {
+    shared: Arc<WorklistShared>,
+    ctx: OpenCtx,
+    feeder: OwnedHandle,
+    worker: Arc<Closure>,
+    out_ops: ElemOps,
+    pool: Option<Arc<PoolInner>>,
+}
 
-impl Drop for WorkerExit {
+impl Drop for WorklistWorkers {
     fn drop(&mut self) {
-        self.0.out.writer_done();
+        if self.ctx.scope.is_cancelled() {
+            self.shared.out.cancel();
+        } else {
+            self.shared.out.writer_done();
+        }
+    }
+}
+
+impl WorklistWorkers {
+    /// Start from the traversal's own task context, even for work pushed
+    /// from another task. At the ceiling the coordinator becomes a worker.
+    fn coordinate(self: &Arc<Self>, ctl: &Arc<StageCtl>, limit: usize) {
+        let mut started = 0;
+        loop {
+            let more = self.shared.st.wait_until(None, true, |s| {
+                if s.finished || s.stopped {
+                    return Some(false);
+                }
+                let slots = s.max_in_flight.saturating_sub(s.in_flight);
+                (worklist_demand(s.queue.len(), s.active, slots) > started).then_some(true)
+            });
+            match more {
+                Ok(false) => return,
+                Err(_) => break,
+                Ok(true) => {}
+            }
+            started += 1;
+            if started == limit {
+                self.run();
+                return;
+            }
+            let team = Arc::clone(self);
+            if !spawn_stage_worker(&self.ctx.scope, ctl, 1, move || team.run()) {
+                break;
+            }
+            crate::sched::yield_current_task();
+        }
+        self.shared.out.cancel();
+        self.shared.stop();
+    }
+
+    fn run(&self) {
+        worklist_worker(
+            &self.shared,
+            &self.feeder,
+            &self.worker,
+            self.out_ops,
+            self.pool.as_ref(),
+        );
     }
 }
 
@@ -204,8 +262,8 @@ fn worklist_worker(
     out_ops: ElemOps,
     pool: Option<&Arc<PoolInner>>,
 ) {
-    let _exit = WorkerExit(Arc::clone(shared));
     let rc_ops = array_elem_ops_rc();
+    let mut completed = 0;
     loop {
         let taken = shared.st.wait_until(None, true, |s| {
             if s.stopped || s.finished {
@@ -269,6 +327,11 @@ fn worklist_worker(
                 s.finished = true;
             }
         });
+        completed += 1;
+        if completed == TURN_INTERVAL {
+            completed = 0;
+            crate::sched::yield_current_task();
+        }
     }
 }
 
@@ -299,7 +362,7 @@ impl Source for WorklistSource {
                 finished: false,
                 stopped: false,
             }),
-            out: Pipe::new(0, workers),
+            out: Pipe::new(0, 1),
             dedup,
             item_ops: self.item_ops,
         });
@@ -318,32 +381,38 @@ impl Source for WorklistSource {
             }
             shared.st.with(|s| s.queue.push_back(item));
         }
-        shared.st.update(|s| {
-            if worklist_finished(s.queue.len(), s.active) {
-                s.finished = true;
-            }
+        let empty = shared.st.with(|s| {
+            s.finished = worklist_finished(s.queue.len(), s.active);
+            s.finished
         });
-        let feeder = new_owned_handle(
-            &FEEDER_DESC,
-            FeederData {
-                shared: Arc::clone(&shared),
-            },
-        );
         let ctl = StageCtl::new();
-        let mut ok = !seed_cancelled;
-        for _ in 0..workers {
-            let s = Arc::clone(&shared);
-            let f = feeder.clone();
-            let w = Arc::clone(&self.worker);
-            let pool = pool.clone();
-            let out_ops = self.out_ops;
-            ok &= spawn_stage_worker(&ctx.scope, &ctl, 1, move || {
-                worklist_worker(&s, &f, &w, out_ops, pool.as_ref());
-            });
-        }
-        if !ok {
+        if seed_cancelled || !ctx.scope.is_admission_open() {
             shared.out.cancel();
             shared.stop();
+        } else if empty {
+            shared.out.writer_done();
+        } else {
+            let limit = worker_ceiling(workers, mif, pool_limit);
+            let team = Arc::new(WorklistWorkers {
+                shared: Arc::clone(&shared),
+                ctx: ctx.clone(),
+                feeder: new_owned_handle(
+                    &FEEDER_DESC,
+                    FeederData {
+                        shared: Arc::clone(&shared),
+                    },
+                ),
+                worker: Arc::clone(&self.worker),
+                out_ops: self.out_ops,
+                pool,
+            });
+            let control = Arc::clone(&ctl);
+            if !spawn_stage_worker(&ctx.scope, &ctl, 1, move || {
+                team.coordinate(&control, limit);
+            }) {
+                shared.out.cancel();
+                shared.stop();
+            }
         }
         Box::new(WorklistCursor { shared, ctl })
     }

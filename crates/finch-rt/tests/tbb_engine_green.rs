@@ -4,7 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use finch_abi::{BufferHeader, CallStatus, OUTCOME_HEADER_SIZE, ObjHeader};
@@ -18,13 +19,17 @@ use finch_rt::sched::{
 };
 use finch_rt::scope::pool::{rt_pool_new, rt_pool_pop_ambient, rt_pool_push_ambient};
 use finch_rt::scope::race::rt_tasks_par_race;
-use finch_rt::stream::lazy::rt_stream_from_range;
+use finch_rt::scope::{rt_scope_begin, rt_scope_cancel, rt_scope_drain, rt_scope_end};
+use finch_rt::stream::lazy::{rt_stream_from_range, rt_stream_map};
 use finch_rt::stream::par_stage::rt_stream_par_map;
-use finch_rt::stream::rt_stream_to_array;
 use finch_rt::stream::worklist::{rt_feeder_push, rt_stream_worklist};
+use finch_rt::stream::{
+    rt_stream_cursor_close, rt_stream_cursor_next, rt_stream_open_cursor, rt_stream_to_array,
+};
 use finch_rt::sync::scheduler_hooks;
 
 static I64_OPS: ElemOps = array_elem_ops_copy::<i64>();
+static RUNTIME_LOCK: Mutex<()> = Mutex::new(());
 static CUR: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 static LOSER_CANCELLED: AtomicBool = AtomicBool::new(false);
@@ -110,6 +115,7 @@ fn to_vec(stream: *mut ObjHeader) -> Vec<i64> {
 
 #[test]
 fn green_threads_run_pool_bounded_pipelines_ordered_maps_and_races() {
+    let _guard = RUNTIME_LOCK.lock().unwrap();
     let rt = Runtime::with_config(RuntimeConfig {
         worker_permits: 4,
         ..RuntimeConfig::default()
@@ -213,5 +219,146 @@ fn green_threads_run_pool_bounded_pipelines_ordered_maps_and_races() {
         })
         .expect("spawn root task");
     assert_eq!(handle.join_blocking(), TaskTerminal::Completed);
+    rt.shutdown();
+}
+
+static PULLED: AtomicUsize = AtomicUsize::new(0);
+static FINISHED: AtomicUsize = AtomicUsize::new(0);
+static ESCAPED: AtomicPtr<ObjHeader> = AtomicPtr::new(core::ptr::null_mut());
+
+fn cancel_before_entry(stream: *mut ObjHeader) {
+    // SAFETY: The stream is a live Stream<Int>. Keep the fresh scope and
+    // cursor alive through the pull and release each handle once.
+    unsafe {
+        let scope = rt_scope_begin(core::ptr::null_mut());
+        let cursor = rt_stream_open_cursor(stream, scope);
+        // The only scheduler worker is still running this caller.
+        rt_scope_cancel(scope);
+        let mut has = 1_u8;
+        let status = rt_stream_cursor_next(cursor, &raw mut has, core::ptr::null_mut());
+        rt_stream_cursor_close(cursor);
+        rt_rc_dec(cursor);
+        rt_scope_drain(scope, core::ptr::null_mut());
+        rt_scope_end(scope);
+        assert_eq!((status, has), (CallStatus::Cancel.as_u8(), 0));
+    }
+}
+
+unsafe extern "C" fn counted(out: *mut u8, _: *mut u8, arg: *mut u8) -> u8 {
+    PULLED.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: A unary Int thunk has one initialized input and an Int result slot.
+    unsafe { put(out, arg.cast::<i64>().read()) };
+    0
+}
+
+unsafe extern "C" fn burst(out: *mut u8, _: *mut u8, a: *mut u8, b: *mut u8) -> u8 {
+    // SAFETY: The worklist transfers one Int and one owned Feeder<Int> claim.
+    let (item, feeder) = unsafe { (a.cast::<i64>().read(), b.cast::<*mut ObjHeader>().read()) };
+    if item == 0 {
+        // Retain the transferred claim beyond the traversal. It must neither
+        // keep the output open nor accept further work after completion.
+        ESCAPED.store(feeder, Ordering::Release);
+        for child in 1..=4_i64 {
+            // SAFETY: The test still owns the feeder and child is a live Int.
+            if !unsafe { rt_feeder_push(feeder, (&raw const child).cast()) } {
+                return CallStatus::Cancel.as_u8();
+            }
+        }
+        // The initial worker cannot process its own burst. Bound the wait
+        // so a failure to expand does not hang the suite.
+        for _ in 0..1024 {
+            if FINISHED.load(Ordering::Acquire) == 4 {
+                break;
+            }
+            yield_current_task();
+        }
+        if FINISHED.load(Ordering::Acquire) != 4 {
+            return CallStatus::Cancel.as_u8();
+        }
+    } else {
+        FINISHED.fetch_add(1, Ordering::Release);
+        // SAFETY: Transfer back the child's sole claim.
+        unsafe { rt_rc_dec(feeder) };
+    }
+    // SAFETY: The caller supplied space for an Int result.
+    unsafe { put(out, item) };
+    CallStatus::Ok.as_u8()
+}
+
+#[test]
+fn one_worker_can_consume_a_wide_window_and_expand_a_single_seed() {
+    let _guard = RUNTIME_LOCK.lock().unwrap();
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        max_spare_workers: 0,
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+    let task = rt
+        .spawn(|| {
+            let base = live_allocations();
+            let source = rt_stream_from_range(0, 4096, false);
+            let seed = 0_i64;
+            // SAFETY: Each stage receives valid element operations, null environments,
+            // and thunks of the declared types. Each owned handle is released once.
+            unsafe {
+                let raw = rt_stream_map(
+                    source,
+                    counted as *const (),
+                    core::ptr::null_mut(),
+                    &I64_OPS,
+                    &I64_OPS,
+                );
+                let mapped = rt_stream_par_map(
+                    raw,
+                    1,
+                    i64::MAX,
+                    true,
+                    green_double as *const (),
+                    core::ptr::null_mut(),
+                    &I64_OPS,
+                    &I64_OPS,
+                );
+                cancel_before_entry(mapped);
+                assert_eq!(PULLED.load(Ordering::Relaxed), 0);
+                let scope = rt_scope_begin(core::ptr::null_mut());
+                let cursor = rt_stream_open_cursor(mapped, scope);
+                let (mut has, mut value) = (0_u8, -1_i64);
+                let status = rt_stream_cursor_next(cursor, &raw mut has, (&raw mut value).cast());
+                rt_stream_cursor_close(cursor);
+                rt_rc_dec(cursor);
+                rt_scope_drain(scope, core::ptr::null_mut());
+                rt_scope_end(scope);
+                assert_eq!((status, has, value), (0, 1, 0));
+                assert!(PULLED.load(Ordering::Relaxed) < 4096);
+
+                let seeds =
+                    rt_array_push(core::ptr::null_mut(), (&raw const seed).cast(), &I64_OPS);
+                let list = rt_stream_worklist(
+                    seeds,
+                    8,
+                    2,
+                    core::ptr::null(),
+                    core::ptr::null_mut(),
+                    core::ptr::null(),
+                    burst as *const (),
+                    core::ptr::null_mut(),
+                    &I64_OPS,
+                    &I64_OPS,
+                );
+                cancel_before_entry(list);
+                let mut values = to_vec(list);
+                values.sort_unstable();
+                assert_eq!(values, [0, 1, 2, 3, 4]);
+                let feeder = ESCAPED.swap(core::ptr::null_mut(), Ordering::AcqRel);
+                assert!(!rt_feeder_push(feeder, (&raw const seed).cast()));
+                for handle in [feeder, list, seeds.cast(), mapped, raw, source] {
+                    rt_rc_dec(handle);
+                }
+            }
+            assert_eq!(live_allocations(), base);
+        })
+        .unwrap();
+    assert_eq!(task.join_blocking(), TaskTerminal::Completed);
     rt.shutdown();
 }

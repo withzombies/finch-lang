@@ -194,6 +194,12 @@ func main() {
 
 ### Ordered vs. Unordered `parMap`, `parReduce`, and `batched`
 
+A positive `limit` caps the number of concurrent callbacks. Parallel
+stages start workers as input arrives and reuse them for later items.
+An enclosing pool can lower that ceiling. For a parallel map,
+`maxInFlight` also counts finished results that the consumer has yet to
+receive, including results waiting for an earlier item in an ordered map.
+
 ```finch
 import tasks
 

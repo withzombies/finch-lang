@@ -16,6 +16,7 @@ use finch_abi::{CallStatus, ObjHeader};
 
 use crate::collections::array::{ElemOps, array_elem_ops_rc};
 use crate::scope::pool::{PoolInner, acquire_slot, current_pool};
+use crate::stream::demand::{Jobs, worker_ceiling};
 use crate::stream::elem_box::{ElemBox, UNIT_OPS, read_ops};
 use crate::stream::pipe::{
     ArrayBuilder, Pipe, Pull, StageCtl, TimedPull, WriterGuard, spawn_stage_worker,
@@ -32,9 +33,9 @@ pub(crate) fn default_limit() -> usize {
     crate::sched::cli_flags::current_par_map_default().max(1)
 }
 
-/// Pure sizing rule for a parallel stage: `(workers, max_in_flight)`.
+/// Pure sizing rule for a parallel stage: `(worker_limit, max_in_flight)`.
 ///
-/// Workers = stage `limit` if positive, else the bounded pool's limit, else
+/// Worker limit = stage `limit` if positive, else the bounded pool's limit, else
 /// `default`. `max_in_flight` = explicit value if positive, else
 /// `2 * workers`; both are at least `1`.
 pub(crate) fn stage_sizing(
@@ -375,7 +376,7 @@ impl Source for TimedBatchSource {
 struct ReseqState {
     map: BTreeMap<u64, ElemBox>,
     next: u64,
-    writers: usize,
+    finished: bool,
     cancelled: bool,
     closed: bool,
 }
@@ -415,7 +416,7 @@ impl OutBuf {
     fn writer_done(&self) {
         match self {
             Self::Unordered(p) => p.writer_done(),
-            Self::Ordered(m) => m.update(|st| st.writers = st.writers.saturating_sub(1)),
+            Self::Ordered(m) => m.update(|st| st.finished = true),
         }
     }
 
@@ -432,7 +433,7 @@ impl OutBuf {
                     if st.cancelled {
                         return Some(Pull::Cancel);
                     }
-                    if st.writers == 0 || st.closed {
+                    if st.finished || st.closed {
                         return Some(Pull::Eof);
                     }
                     None
@@ -462,7 +463,7 @@ struct PermitState {
 }
 
 struct ParMapShared {
-    input: Pipe<(u64, ElemBox)>,
+    input: Jobs<(u64, ElemBox)>,
     out: OutBuf,
     permits: Monitor<PermitState>,
 }
@@ -474,19 +475,20 @@ impl ParMapShared {
     }
 }
 
-struct OutWriter(Arc<ParMapShared>);
+struct OutWriter {
+    shared: Arc<ParMapShared>,
+    ctx: OpenCtx,
+}
 
 impl Drop for OutWriter {
     fn drop(&mut self) {
-        self.0.out.writer_done();
-    }
-}
-
-struct InputWriter(Arc<ParMapShared>);
-
-impl Drop for InputWriter {
-    fn drop(&mut self) {
-        self.0.input.writer_done();
+        // Cancellation may drop the last admitted task before its first
+        // instruction. No running worker can forward it in that case.
+        if self.ctx.scope.is_cancelled() {
+            self.shared.out.cancel();
+        } else {
+            self.shared.out.writer_done();
+        }
     }
 }
 
@@ -519,7 +521,7 @@ impl Cursor for ParMapCursor {
     fn close(&mut self) {
         self.ctl.stop();
         self.shared.permits.update(|st| st.closed = true);
-        self.shared.input.close_reader();
+        self.shared.input.pipe.close_reader();
         self.shared.out.close();
     }
 }
@@ -530,10 +532,16 @@ impl Drop for ParMapCursor {
     }
 }
 
-fn par_map_feeder(shared: &Arc<ParMapShared>, up: &SourceRef, ctx: &OpenCtx) {
-    let _w = InputWriter(Arc::clone(shared));
+fn par_map_feeder(
+    shared: &ParMapShared,
+    up: &SourceRef,
+    ctx: &OpenCtx,
+    limit: usize,
+    mut start: impl FnMut() -> bool,
+) {
     let mut cur = up.open(ctx);
     let mut seq = 0u64;
+    let mut sender = shared.input.sender(limit);
     loop {
         let permit = shared.permits.wait_until(None, true, |st| {
             if st.closed {
@@ -549,14 +557,15 @@ fn par_map_feeder(shared: &Arc<ParMapShared>, up: &SourceRef, ctx: &OpenCtx) {
             Ok(true) => {}
             Ok(false) => break,
             Err(_) => {
-                shared.input.cancel();
+                sender.cancel(|| shared.out.cancel());
                 break;
             }
         }
         match cur.next() {
             Pull::Item(mut x) => {
                 x.promote();
-                if shared.input.push((seq, x)).is_err() {
+                if !sender.submit((seq, x), &mut start) {
+                    shared.out.cancel();
                     break;
                 }
                 seq += 1;
@@ -567,7 +576,7 @@ fn par_map_feeder(shared: &Arc<ParMapShared>, up: &SourceRef, ctx: &OpenCtx) {
             }
             Pull::Cancel => {
                 shared.release_permit();
-                shared.input.cancel();
+                sender.cancel(|| shared.out.cancel());
                 break;
             }
         }
@@ -576,15 +585,14 @@ fn par_map_feeder(shared: &Arc<ParMapShared>, up: &SourceRef, ctx: &OpenCtx) {
 }
 
 fn par_map_worker(
-    shared: &Arc<ParMapShared>,
+    shared: &ParMapShared,
     f: &Closure,
     out_ops: ElemOps,
     pool: Option<&Arc<PoolInner>>,
     depth: u32,
 ) {
-    let _w = OutWriter(Arc::clone(shared));
     loop {
-        match shared.input.pop() {
+        match shared.input.pipe.pop() {
             Pull::Item((seq, x)) => {
                 let slot = match pool {
                     Some(p) => match acquire_slot(p, depth) {
@@ -599,6 +607,7 @@ fn par_map_worker(
                 };
                 let r = f.call1(x, out_ops);
                 drop(slot);
+                shared.input.complete();
                 match r {
                     Ok(mut y) => {
                         y.promote();
@@ -631,19 +640,22 @@ impl Source for ParMapSource {
         let pool_limit = pool.as_ref().map_or(0, |p| p.limit());
         let (workers, mif) =
             stage_sizing(self.limit, self.max_in_flight, pool_limit, default_limit());
+        let limit = worker_ceiling(workers, mif, pool_limit);
+        // One writer claim is shared by the feeder and every worker. EOF
+        // arrives after the last claim drops, including on empty input.
         let out = if self.ordered {
             OutBuf::Ordered(Monitor::new(ReseqState {
                 map: BTreeMap::new(),
                 next: 0,
-                writers: workers,
+                finished: false,
                 cancelled: false,
                 closed: false,
             }))
         } else {
-            OutBuf::Unordered(Pipe::new(0, workers))
+            OutBuf::Unordered(Pipe::new(0, 1))
         };
         let shared = Arc::new(ParMapShared {
-            input: Pipe::new(0, 1),
+            input: Jobs::new(0),
             out,
             permits: Monitor::new(PermitState {
                 in_flight: 0,
@@ -652,26 +664,24 @@ impl Source for ParMapSource {
             }),
         });
         let ctl = StageCtl::new();
-        let mut all_spawned = true;
-        {
-            let s = Arc::clone(&shared);
-            let up = Arc::clone(&self.up);
-            let ctx2 = ctx.clone();
-            all_spawned &= spawn_stage_worker(&ctx.scope, &ctl, self.depth, move || {
-                par_map_feeder(&s, &up, &ctx2);
+        let output = Arc::new(OutWriter {
+            shared: Arc::clone(&shared),
+            ctx: ctx.clone(),
+        });
+        let up = Arc::clone(&self.up);
+        let f = Arc::clone(&self.f);
+        let (out_ops, depth) = (self.out_ops, self.depth);
+        let control = Arc::clone(&ctl);
+        if !spawn_stage_worker(&ctx.scope, &ctl, depth, move || {
+            par_map_feeder(&output.shared, &up, &output.ctx, limit, || {
+                let writer = Arc::clone(&output);
+                let f = Arc::clone(&f);
+                let pool = pool.clone();
+                spawn_stage_worker(&output.ctx.scope, &control, depth, move || {
+                    par_map_worker(&writer.shared, &f, out_ops, pool.as_ref(), depth);
+                })
             });
-        }
-        for _ in 0..workers {
-            let s = Arc::clone(&shared);
-            let f = Arc::clone(&self.f);
-            let pool = pool.clone();
-            let out_ops = self.out_ops;
-            let depth = self.depth;
-            all_spawned &= spawn_stage_worker(&ctx.scope, &ctl, self.depth, move || {
-                par_map_worker(&s, &f, out_ops, pool.as_ref(), depth);
-            });
-        }
-        if !all_spawned {
+        }) {
             shared.out.cancel();
         }
         Box::new(ParMapCursor { shared, ctl })
@@ -680,7 +690,7 @@ impl Source for ParMapSource {
 
 /// `stream.parMap(limit:maxInFlight:)` / `stream.parMapOrdered(...)`.
 ///
-/// Workers = `limit` if positive, else the ambient bounded pool's limit, else
+/// Worker limit = `limit` if positive, else the ambient bounded pool's limit, else
 /// the process `parMap` default. At most `max_in_flight` elements (default
 /// `2 * workers`) are in flight between upstream and the consumer. Unordered
 /// stages emit in completion order; ordered stages resequence through a
@@ -855,7 +865,7 @@ impl Reducer {
 }
 
 fn reduce_worker(
-    input: &Pipe<(u64, ElemBox)>,
+    input: &Jobs<ElemBox>,
     results: &Pipe<ElemBox>,
     red: &Reducer,
     pool: Option<&Arc<PoolInner>>,
@@ -863,8 +873,8 @@ fn reduce_worker(
 ) {
     let mut acc: Option<ElemBox> = None;
     loop {
-        match input.pop() {
-            Pull::Item((_, x)) => {
+        match input.pipe.pop() {
+            Pull::Item(x) => {
                 let slot = match pool {
                     Some(p) => match acquire_slot(p, depth) {
                         Ok(s) => s,
@@ -877,6 +887,7 @@ fn reduce_worker(
                 };
                 let r = red.fold_into(&mut acc, x);
                 drop(slot);
+                input.complete();
                 if r.is_err() {
                     results.cancel();
                     return;
@@ -900,34 +911,38 @@ fn stream_reduce(up: SourceRef, limit: i64, red: Arc<Reducer>) -> Result<ElemBox
     let pool = current_pool();
     let pool_limit = pool.as_ref().map_or(0, |p| p.limit());
     let (workers, mif) = stage_sizing(limit, 0, pool_limit, default_limit());
+    let limit = worker_ceiling(workers, mif, pool_limit);
     let depth = up.depth().saturating_add(1);
     with_internal_scope(|scope| {
         let ctx = OpenCtx {
             scope: Arc::clone(scope),
         };
-        let input: Arc<Pipe<(u64, ElemBox)>> = Arc::new(Pipe::new(mif, 1));
-        let results: Arc<Pipe<ElemBox>> = Arc::new(Pipe::new(0, workers));
+        let input = Arc::new(Jobs::new(mif));
+        let results = Arc::new(Pipe::new(0, 1));
         let ctl = StageCtl::new();
-        let mut ok = true;
-        {
-            let w = WriterGuard::new(Arc::clone(&input));
-            let ctx2 = ctx.clone();
-            ok &= spawn_stage_worker(scope, &ctl, depth, move || {
-                let end = pump(&up, &ctx2, |x| w.pipe().push((0, x)).is_ok());
-                if matches!(end, PumpEnd::Cancel) {
-                    w.pipe().cancel();
-                }
+        let jobs = Arc::clone(&input);
+        let output = Arc::new(WriterGuard::new(Arc::clone(&results)));
+        let reducer = Arc::clone(&red);
+        let control = Arc::clone(&ctl);
+        let ok = spawn_stage_worker(scope, &ctl, depth, move || {
+            let mut sender = jobs.sender(limit);
+            let end = pump(&up, &ctx, |x| {
+                sender.submit(x, || {
+                    let input = Arc::clone(&jobs);
+                    let writer = Arc::clone(&output);
+                    let red = Arc::clone(&reducer);
+                    let pool = pool.clone();
+                    spawn_stage_worker(&ctx.scope, &control, depth, move || {
+                        reduce_worker(&input, writer.pipe(), &red, pool.as_ref(), depth);
+                    })
+                })
             });
-        }
-        for _ in 0..workers {
-            let input = Arc::clone(&input);
-            let rw = WriterGuard::new(Arc::clone(&results));
-            let red = Arc::clone(&red);
-            let pool = pool.clone();
-            ok &= spawn_stage_worker(scope, &ctl, depth, move || {
-                reduce_worker(&input, rw.pipe(), &red, pool.as_ref(), depth);
-            });
-        }
+            match end {
+                PumpEnd::Eof => {}
+                PumpEnd::Cancel => sender.cancel(|| output.pipe().cancel()),
+                PumpEnd::Rejected => output.pipe().cancel(),
+            }
+        });
         let mut parts = Vec::new();
         let status = if ok {
             loop {
@@ -942,7 +957,7 @@ fn stream_reduce(up: SourceRef, limit: i64, red: Arc<Reducer>) -> Result<ElemBox
         };
         if status.is_err() {
             ctl.stop();
-            input.close_reader();
+            input.pipe.close_reader();
             results.close_reader();
             drop(parts);
             return Err(());

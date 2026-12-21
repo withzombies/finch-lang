@@ -37,6 +37,7 @@ use crate::scope::pool::{
     slot_claim_step,
 };
 use crate::scope::race::{race_claim, rt_tasks_par_race};
+use crate::stream::demand::{needs_worker, worker_ceiling, worklist_demand};
 use crate::stream::elem_box::{
     BOOL_OPS, ElemBox, I64_OPS, UNIT_OPS, elem_copy_bytes, elem_promote, elem_release, elem_retain,
     fits_inline, ops_layout_ok, read_ops,
@@ -1119,6 +1120,18 @@ pub(super) fn proof_stream_par_stage_sizing() {
         assert_eq!(max_in_flight, workers.saturating_mul(2));
     }
 
+    let ceiling = worker_ceiling(workers, max_in_flight, pool_limit);
+    assert!(ceiling > 0 && ceiling <= workers && ceiling <= max_in_flight);
+    assert!(pool_limit == 0 || ceiling <= pool_limit);
+    let previous: usize = kani::any();
+    let started: usize = kani::any();
+    if needs_worker(previous, started, ceiling) {
+        let next = started + 1;
+        assert!(next <= ceiling && next <= previous.saturating_add(1));
+    } else {
+        assert!(started >= ceiling || started > previous);
+    }
+
     // finish_reduce
     let x: i64 = kani::any();
     let mut out: i64 = 0;
@@ -1251,6 +1264,11 @@ pub(super) fn proof_worklist_dedup_and_termination() {
     let q: usize = kani::any();
     let a: usize = kani::any();
     assert_eq!(worklist_finished(q, a), q == 0 && a == 0);
+    let slots: usize = kani::any();
+    let demand = worklist_demand(q, a, slots);
+    assert!(demand >= a);
+    assert!(demand - a <= q && demand - a <= slots);
+    assert_eq!(demand == 0, a == 0 && (q == 0 || slots == 0));
 
     // Termination model: seeds + at most `budget` distinct pushed keys.
     let seeds = bounded(2);

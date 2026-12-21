@@ -35,6 +35,36 @@ fn run_finch(name: &str, src: &str) -> (Vec<String>, Duration) {
 }
 
 #[test]
+fn stopping_an_open_ended_pipeline_drains_even_in_a_one_slot_pool() {
+    let src = r#"import streams
+import tasks
+
+func checkPrefix() {
+    let numbers = (0..<Int.max).stream().filter { value in value % 2 == 0 }
+    let ordered = numbers.parMapOrdered(limit: Int.max, maxInFlight: 3) { n in n + 1 }
+    precondition(streams.takeStream(ordered, count: 4) == [1, 3, 5, 7])
+    let chain = streams.worklist(seeds: [0], limit: Int.max, maxInFlight: 2) { n, feeder in
+        let _ = feeder.push(n + 1)
+        return n
+    }
+    let next = chain.parMapOrdered(limit: Int.max, maxInFlight: 3) { n in n + 1 }
+    let prefix = streams.takeStream(next, count: 12)
+    precondition(prefix.count == 12)
+    precondition(prefix.reduce(0) { sum, value in sum + value } == 78)
+}
+
+func main() {
+    for _ in 0..<20 {
+        tasks.withPool(limit: 1) { checkPrefix() }
+    }
+    print("bounded prefixes drained")
+}
+"#;
+    let (lines, _) = run_finch("bounded_prefix", src);
+    assert_eq!(lines, ["bounded prefixes drained"]);
+}
+
+#[test]
 fn a_batch_size_is_a_ceiling_even_for_elements_that_can_hold_cycles() {
     let src = r#"
 class Link {
