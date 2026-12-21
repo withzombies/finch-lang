@@ -118,9 +118,13 @@ fn start(stage: &ParsedStageSpec, actions: &mut PosixSpawnFileActions) -> io::Re
     }
     attr.set_sigdefault(&defaults)?;
     attr.set_sigmask(&SigSet::empty())?;
-    attr.set_flags(
-        PosixSpawnFlags::POSIX_SPAWN_SETSIGDEF | PosixSpawnFlags::POSIX_SPAWN_SETSIGMASK,
-    )?;
+    let flags = PosixSpawnFlags::POSIX_SPAWN_SETSIGDEF | PosixSpawnFlags::POSIX_SPAWN_SETSIGMASK;
+    // On Darwin, pipe creation and setting FD_CLOEXEC are separate calls.
+    // A concurrent launch must inherit only the file actions below. A
+    // stray writer would keep another child's output open past its exit.
+    #[cfg(target_os = "macos")]
+    let flags = flags | PosixSpawnFlags::from_bits_retain(libc::POSIX_SPAWN_CLOEXEC_DEFAULT);
+    attr.set_flags(flags)?;
     let cwd_c = cstring(cwd.as_os_str().as_bytes())?;
     if stage.cwd.is_some() {
         // SAFETY: nix::PosixSpawnFileActions is repr(transparent) around a
@@ -159,8 +163,29 @@ fn above_stdio(file: File) -> io::Result<File> {
     Ok(rustix::io::fcntl_dupfd_cloexec(&file, 3)?.into())
 }
 
+/// Darwin's close-by-default spawn needs an explicit source even when
+/// a standard stream is inherited. Keep the copy alive until posix_spawn,
+/// just like a piped stream. A closed descriptor stays closed, including
+/// when a temporary file in this pipeline has reused its number.
+#[cfg(target_os = "macos")]
+fn inherited(fd: impl std::os::fd::AsFd) -> io::Result<Option<File>> {
+    use rustix::io::{Errno, FdFlags, fcntl_dupfd_cloexec, fcntl_getfd};
+    match fcntl_getfd(&fd) {
+        Err(Errno::BADF) => Ok(None),
+        Err(e) => Err(e.into()),
+        Ok(flags) if flags.contains(FdFlags::CLOEXEC) => Ok(None),
+        Ok(_) => Ok(Some(fcntl_dupfd_cloexec(fd, 3)?.into())),
+    }
+}
+
 fn output(job: &mut Job, mode: u8, target: Target) -> io::Result<Option<File>> {
     match mode {
+        #[cfg(target_os = "macos")]
+        STDOUT_MODE_INHERIT => match target {
+            Target::Stdout => inherited(io::stdout()),
+            Target::Stderr(_) => inherited(io::stderr()),
+        },
+        #[cfg(not(target_os = "macos"))]
         STDOUT_MODE_INHERIT => Ok(None),
         STDOUT_MODE_NULL => Ok(Some(above_stdio(
             OpenOptions::new().write(true).open("/dev/null")?,
@@ -178,6 +203,9 @@ fn output(job: &mut Job, mode: u8, target: Target) -> io::Result<Option<File>> {
 pub(super) fn pipeline(job: &mut Job, spec: &ParsedProcessSpec) -> Result<(), Fault> {
     let mut next_input = match spec.stdin_mode {
         STDIN_MODE_NULL => Some(above_stdio(File::open("/dev/null")?)?),
+        #[cfg(target_os = "macos")]
+        STDIN_MODE_INHERIT => inherited(io::stdin())?,
+        #[cfg(not(target_os = "macos"))]
         STDIN_MODE_INHERIT => None,
         STDIN_MODE_PIPED | STDIN_MODE_INTERACTIVE => {
             let (reader, writer) = pipe()?;

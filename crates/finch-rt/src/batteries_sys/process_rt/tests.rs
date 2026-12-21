@@ -117,6 +117,64 @@ fn capture_reserves_space_for_every_stage_and_the_final_stdout_length() {
     assert_eq!(wire.capacity(), reserved.capacity());
 }
 
+// Simulate the interval between pipe(2) and setting FD_CLOEXEC on Darwin.
+// Isolate it from the test runner's other child processes and exercise
+// all three inherited standard streams with real descriptors.
+#[cfg(target_os = "macos")]
+#[test]
+fn unrelated_child_does_not_hold_another_jobs_pipe_open() {
+    use rustix::fs::{OFlags, fcntl_setfl};
+    use rustix::io::{FdFlags, fcntl_setfd};
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+
+    const HELPER: &str = "FINCH_TEST_DARWIN_PIPE_WINDOW";
+    if std::env::var_os(HELPER).is_none() {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "batteries_sys::process_rt::tests::unrelated_child_does_not_hold_another_jobs_pipe_open", "--nocapture"])
+            .env(HELPER, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"from-parent\n")
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        let out = String::from_utf8_lossy(&output.stdout);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{out}\n{err}");
+        assert!(out.contains("out-from-parent"), "{out}");
+        assert!(err.contains("err-from-parent"), "{err}");
+        return;
+    }
+
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    fcntl_setfl(&reader, OFlags::NONBLOCK).unwrap();
+    fcntl_setfd(&writer, FdFlags::empty()).unwrap();
+    // The unrelated job cannot finish while we own its input.
+    let mut child = spec(stage("/bin/cat", &[]));
+    child.stdin_mode = STDIN_MODE_INTERACTIVE;
+    let held = Job::begin(child, Mode::Interactive).unwrap();
+    drop(writer);
+    let eof = reader.read(&mut [0; 1]);
+    drop(held);
+    assert!(
+        matches!(eof, Ok(0)),
+        "unrelated writer delayed EOF: {eof:?}"
+    );
+
+    let mut inherited = spec(script("read line && echo out-$line && echo err-$line >&2"));
+    inherited.stdin_mode = STDIN_MODE_INHERIT;
+    inherited.stdout_mode = STDOUT_MODE_INHERIT;
+    inherited.stages[0].stderr_mode = STDERR_MODE_INHERIT;
+    single(&os_impl::run_spec(inherited).unwrap());
+}
+
 #[test]
 fn finite_input_large_duplex_output_and_split_scalar() {
     // Both streams fill before the child starts reading its input.
