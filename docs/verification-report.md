@@ -198,6 +198,79 @@ and ARC leaf proofs check allocation, ownership and destruction without
 the operating system's thread-local destructor registration. Native
 tests and Miri still have to exercise that integration.
 
+### Which mistakes escaped the first checks?
+
+Try one case at a time with `--case`. These names are stable even when
+the code moves. Each example changes one implementation decision.
+
+| Injected change | Why the earlier proof missed it | What the check now observes |
+| --- | --- | --- |
+| `worker-toggle-permit` | The permit bit always started opposite the requested value. A toggle looked like a store. | The old and requested values vary independently. Repeating the same assignment preserves the worker's current task. |
+| `wire-read-swap` | Checking that a slice had eight bytes said nothing about their significance. | The [word proof](../crates/finch-rt/src/kani_proofs/batteries_crypto_regex.rs) reconstructs the number with shifts and checks the encoded bytes independently. |
+| `wire-write-inserts` | The length check covered reads. A writer could keep the entire old word as well as the new one. | The prefix, new word and remaining suffix must cover exactly the original length. |
+| `abi-misroute-linux-x64` | Enumerating the targets did not exercise the table that maps CPU and OS names to a target. | The [ABI proof](../crates/finch-abi/src/kani_proofs.rs) runs both normalized spellings through the production lookup. Native tests include parsing, case folding and trimming. |
+| `mir-cyclic-owner-not-drained` | The transferred buffer can be acyclic even when its old owner was part of a cycle. | The compiler has to inspect retired owners before deciding whether to flush collector candidates. |
+
+For the word cases, byte order and width vary over frames of zero to
+ten bytes, and the offset spans the entire signed 64-bit domain. The
+[typed operations](../crates/finch-rt/src/batteries/endian_rt.rs)
+choose byte ranges and build the three slices before allocation.
+Native and Miri tests take the additional step through the ABI output
+pointer, allocation and release. A read followed by a write of the
+same value would be a weaker test. Two reversed conversions can agree.
+
+### Who checks the compiler's publication sequence?
+
+Suppose a private owner links back to itself and also contains a string.
+The receiver needs the string. Releasing the owner's last external
+reference can put it on the cycle collector's candidate list. If the
+compiler only inspects the string, it can miss that pending work.
+
+[Lowering](../crates/finch-mir/src/passes/handoff.rs) prepares outgoing
+values, retires old aliases, clears conditional cleanup flags, drains
+when necessary, then promotes the values that will be shared. Moving
+a private object can require making its shareable fields visible while
+leaving the object itself private. A copied shared reference requires
+the whole value to be ready for sharing.
+
+[Four bounded checks](../crates/finch-mir/src/kani_proofs/handoff.rs)
+exercise the ordering decisions, promotion mode, sender state at a
+control-flow join and the verifier's final group of promotions.
+[Native tests](../crates/finch-mir/tests/handoff_barriers.rs) also build
+full instructions and remove or reorder them. This last step matters
+because an implementation can choose the right operation and still
+emit it for the wrong field.
+
+### What does a failed file submission own?
+
+Two different users of `io_uring` have different obligations. The
+[socket poller](../crates/finch-rt/src/sched/poller_io_uring.rs)
+keeps a pending read alive after the task leaves. The
+[file worker](../crates/finch-rt/src/sched/uring_fs.rs) borrows the
+caller's storage on a private ring without submission polling.
+An interrupted system call by itself does not tell the worker which
+pointers it can release.
+
+For a [read linked to a deadline](https://man7.org/linux/man-pages/man3/io_uring_prep_link_timeout.3.html),
+the worker stages both requests together. After an error it checks
+which entries the kernel took from the submission queue.
+
+| Accepted entries | Required action before returning |
+| --- | --- |
+| Neither | Retry an interruption. On rejection discard the ring with its still-queued pointers before falling back. |
+| Only the read | Keep the detached timer out of the kernel. Request [synchronous cancellation](https://man7.org/linux/man-pages/man3/io_uring_register_sync_cancel.3.html) if available and wait for the read's completion. |
+| Both | Match both completions by their IDs, in either order, even when waiting reported an error. |
+
+A cancellation request alone cannot release the buffer. If the timer
+was never accepted and the read cannot be cancelled, draining the read
+can exceed the requested deadline. The [file-worker proof](../crates/finch-rt/src/kani_proofs/uring.rs)
+checks the decisions over bounded queue and completion observations.
+The [driver tests](../crates/finch-rt/src/sched/file_completion.rs)
+supply interruptions and short submissions deterministically. Native
+tests exercise a real Linux ring and the fallback. The proof assumes
+the kernel reports accepted requests accurately. It cannot guarantee
+that a device will eventually finish.
+
 ## Linux x64 and the current checks
 
 The [toolchain workflow](../.github/workflows/toolchains.yml) builds

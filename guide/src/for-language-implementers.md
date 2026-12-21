@@ -638,3 +638,47 @@ poll the imported future. For a Rust object deliberately shared
 between tasks, [the handle rules](rust-values.md) are stricter.
 Selecting `send_types` requires Rust `Send + Sync`, and exposing
 mutable or consuming operations can still require exclusive transfer.
+
+### Would we catch a stale wakeup?
+
+Imagine a task with ID 42. It waits twice, first with generation 7 and
+then with generation 8. The callback needs two numbers because the task
+ID stays the same across both waits.
+
+| Notification | While waiting for generation 8 |
+| --- | --- |
+| Task 42, generation 7 | Ignore the late notification. |
+| Task 42, generation 8 | Make this wait ready. |
+| Task 42, generation 42 | Ignore it. No such wait is active. |
+
+The last row looks contrived. It describes an easy mistake in the Rust
+adapter. Both fields fit in a `u64`. Copying the task ID into the generation
+field compiles, and a test that uses 1 for both numbers can still pass.
+
+The [Kani harness](https://github.com/withzombies/finch-lang/blob/main/crates/finch-bindgen/src/kani_proofs.rs)
+uses symbolic IDs and calls the actual adapter. It lets a small future
+finish, suspend and resume, or be cancelled. It keeps the wakers, drops
+the future, then wakes each one and records the pair it delivers. Two
+questions matter here.
+
+- **Can the interesting case occur?** A `cover!` goal requires an execution
+  where the second wait has a different, nonzero generation.
+- **Does the adapter preserve the right number?** An assertion checks each
+  recorded generation against the one the caller supplied for that poll.
+
+Try breaking just that assignment in a temporary copy. With Kani installed,
+run this from the repository root.
+
+```sh
+python3 -I scripts/kani_mutations.py --case future-wrong-wait-generation
+```
+
+The [runner](https://github.com/withzombies/finch-lang/blob/main/scripts/kani_mutations.py)
+checks the original, changes the assignment, then restores it and checks
+again. The middle run must fail with `waker lost the wait generation`.
+A compiler error or timeout leaves the question open.
+
+This proof follows one future through at most two visits to its adapter.
+It checks what the callback sends. Whether a real worker parks, wakes
+and drains a cancelled task is a separate question for the
+[native runtime tests](https://github.com/withzombies/finch-lang/blob/main/docs/verification-report.md#how-to-read-a-kani-result).
