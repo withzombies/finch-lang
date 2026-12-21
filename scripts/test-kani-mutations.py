@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kani_mutations import FAILED, cases, classify, clean_result, minimum, replay, run
+from kani_mutations import CATALOG, FAILED, cases, classify, clean_result, minimum, replay, run
 
 
 class MutationGate(unittest.TestCase):
@@ -213,6 +213,23 @@ Verification failed for - {name}
                             replay(logs, selected)
                         left.write_bytes(lbytes)
                         right.write_bytes(rbytes)
+
+    def test_required_cases_cannot_disappear_or_change_proofs(self):
+        rows = json.loads(CATALOG.read_text())
+        other = next(row["harness"] for row in rows if row["harness"] != self.case.harness)
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = Path(tmp) / "catalog.json"
+            with patch("kani_mutations.CATALOG", catalog):
+                for incomplete in (rows[:1], rows[1:], [dict(rows[0], harness=other), *rows[1:]]):
+                    catalog.write_text(json.dumps(incomplete))
+                    with self.subTest(size=len(incomplete)), self.assertRaisesRegex(
+                        ValueError, "required mutation"
+                    ):
+                        cases()
+                duplicate = dict(rows[0], id="same-edit-again")
+                catalog.write_text(json.dumps([*rows, duplicate]))
+                with self.assertRaisesRegex(ValueError, "duplicates"):
+                    cases()
 
     def test_no_op_ambiguous_and_stale_edits_are_invalid(self):
         edit = replace(self.case, before="old", after="new")

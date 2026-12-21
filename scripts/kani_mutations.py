@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -25,6 +26,7 @@ from runtime_traces.host_lock import macos_run
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = Path(__file__).with_suffix(".json")
+INVENTORY = CATALOG.with_suffix(".required.json")
 FAILED = "Complete - 0 successfully verified harnesses, 1 failures, 1 total."
 
 
@@ -55,20 +57,34 @@ class Mutation:
 
 def cases():
     entries = [Mutation(**row) for row in json.loads(CATALOG.read_text())]
-    seen = set()
+    seen = {}
+    edits = {}
     for case in entries:
         if case.id in seen or not re.fullmatch(r"[a-z0-9-]+", case.id):
             raise ValueError(f"invalid or duplicate case {case.id}")
-        seen.add(case.id)
+        seen[case.id] = case.harness
         path = Path(case.path)
         if (not re.fullmatch(r"crates/finch-(abi|rt|sema|mir|codegen|runtime|bindgen)/src/[\w/]+\.rs", case.path)
                 or "kani_proofs" in path.with_suffix("").parts):
             raise ValueError(f"{case.id} must change a production source file")
-        case.apply((ROOT / path).read_text())
+        changed = case.apply((ROOT / path).read_text())
+        edit = (case.path, hashlib.sha256(changed.encode()).digest())
+        if edit in edits:
+            raise ValueError(f"{case.id} duplicates the change in {edits[edit]}")
+        edits[edit] = case.id
         if not case.expect or minimum(case.harness) == 0:
             raise ValueError(f"{case.id} needs a named failure and a required cover goal")
-    if not entries:
-        raise ValueError("empty Kani mutation catalog")
+    # Validate before applying --case. A truncated catalog must not define
+    # its own success criterion, even when every remaining mutant fails.
+    required = json.loads(INVENTORY.read_text())
+    if not required or not isinstance(required, dict):
+        raise ValueError("missing required mutation inventory")
+    for harness, names in required.items():
+        if not isinstance(names, list) or not names or len(set(names)) != len(names):
+            raise ValueError(f"invalid required mutation list for {harness}")
+        for name in names:
+            if seen.get(name) != harness:
+                raise ValueError(f"required mutation {name} must exercise {harness}")
     return entries
 
 
@@ -119,7 +135,11 @@ def prove(work, package, names, log, timeout):
         args += ["--harness", name]
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"), CARGO_INCREMENTAL="0",
                CARGO_PROFILE_DEV_STRIP="none")
-    with log.open("x") as out:
+    with log.open("x", encoding="utf-8") as out:
+        print(f"Host {platform.system()} {platform.machine()}", file=out)
+        if os.environ.get("GITHUB_SHA"):
+            print("Revision", os.environ["GITHUB_SHA"], file=out)
+        print("Command", *args, file=out, flush=True)
         result = subprocess.run(args, cwd=work, env=env, stdout=out, stderr=subprocess.STDOUT)
     return result.returncode
 
@@ -175,6 +195,8 @@ def fingerprint(case, original, changed):
 def report(count, total, controls, digest, hashes):
     return dict(caught=count, total=total, controls=controls, source_sha256=digest,
                 logs_sha256=hashes,
+                gate_sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in
+                             (Path(__file__), Path(__file__).with_name("kani_results.py"), INVENTORY)},
                 catalog_sha256=hashlib.sha256(CATALOG.read_bytes()).hexdigest())
 
 

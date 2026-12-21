@@ -72,8 +72,11 @@ python3 -I scripts/kani_mutations.py
 ```
 
 The [catalog](../scripts/kani_mutations.json) pairs each edit to production
-code with one proof and the exact failure it must produce. The
-[runner](../scripts/kani_mutations.py) copies the source into a temporary
+code with one proof and the exact failure it must produce. A separate
+[required list](../scripts/kani_mutations.required.json) preserves the
+faults assigned to each proof. Removing a case there is a change to the
+release criteria. A duplicate edit under a new name fails validation.
+The [runner](../scripts/kani_mutations.py) copies the source into a temporary
 directory and uses a separate build directory. It checks the clean proofs
 for a crate, makes one change at a time and then verifies the restored
 source. The working tree stays untouched. The clean checks must reach
@@ -111,9 +114,10 @@ clean results on both sides. Two changes can trip the same assertion.
 For example, returning a read buffer too early and reporting an I/O error
 as a success can both lead to the same unexpected completion. Replay
 compares each log to the SHA-256 recorded for that filename, so swapping
-their logs fails the check. It also checks the catalog, the original
-and modified source files, and a digest of the build inputs including
-the proof code. For a partial run, repeat the same `--case` options.
+their logs fails the check. Each log identifies the host, Kani and CBMC
+versions, invocation and, in CI, revision. Replay also checks the gate
+scripts, required list, catalog, original and modified source files, and
+a digest of the build inputs including the proof code. For a partial run, repeat the same `--case` options.
 A partial directory cannot stand in for a complete run.
 
 These checks catch stale or incomplete evidence. A person who can edit

@@ -1,0 +1,250 @@
+{
+  "kani_proofs::arc::proof_actor_graph_lifetime": [
+    "actor-accept-excess-edges",
+    "actor-admit-limit",
+    "actor-ignore-pin",
+    "actor-pin-acyclic",
+    "actor-visit-busy"
+  ],
+  "kani_proofs::arc::proof_arc_cycle_collector_transitions_and_traversability": [
+    "cycle-no-teardown-pin",
+    "cycle-retire-live",
+    "cycle-retire-shared"
+  ],
+  "kani_proofs::batteries_crypto_regex::proof_endian_word_offset": [
+    "wire-read-swap",
+    "wire-truncate-offset",
+    "wire-write-inserts",
+    "wire-write-swap"
+  ],
+  "kani_proofs::codec_and_core_io::proof_core_io_print_c_abi_null_and_primitives": [
+    "print-no-file-msg",
+    "print-same-length"
+  ],
+  "kani_proofs::collections::proof_collection_ownership_descriptors": [
+    "dictionary-require-two-cycles",
+    "dictionary-share-private"
+  ],
+  "kani_proofs::mega_arc_weak::proof_arc_real_alloc_shared_starts_negative_one": [
+    "arc-shared-starts-local"
+  ],
+  "kani_proofs::mega_arc_weak::proof_arc_real_local_shared_lifecycle_zero_leak": [
+    "arc-promotion-loses-count"
+  ],
+  "kani_proofs::mega_sched_arm64::proof_scope_cancel_mask_depth_nesting": [
+    "mask-clear-all-on-exit",
+    "mask-ignore-entry"
+  ],
+  "kani_proofs::mega_sync_protocols::proof_real_semaphore_try_acquire_release_conservation": [
+    "semaphore-phantom-grant"
+  ],
+  "kani_proofs::mega_utf8_codec::proof_utf8_exact_byte_equality_non_normalizing": [
+    "string-length-only-equality"
+  ],
+  "kani_proofs::mega_utf8_codec::proof_utf8_real_rt_string_slice_utf8_soundness": [
+    "string-missed-deallocation"
+  ],
+  "kani_proofs::mega_utf8_codec::proof_utf8_real_string_from_utf8_roundtrip_zero_leak": [
+    "utf8-accepts-surrogate"
+  ],
+  "kani_proofs::proof_align_up_invariants_and_overflow_behavior": [
+    "alignment-allows-three",
+    "alignment-wraps-overflow"
+  ],
+  "kani_proofs::proof_aligned_payload_offset_bounds_and_alignment": [
+    "abi-cap-alignment",
+    "abi-skip-short-header"
+  ],
+  "kani_proofs::proof_async_future_slot": [
+    "future-leave-terminal-slot",
+    "future-poll-on-entry-cancel",
+    "future-repoll-on-cancel",
+    "future-wrong-wait-generation"
+  ],
+  "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning": [
+    "abi-ignore-large-empty-alignment",
+    "abi-shared-buffer-local",
+    "abi-truncate-length",
+    "abi-truncate-pin-count",
+    "abi-truncate-remaining-borrows"
+  ],
+  "kani_proofs::proof_call_status_discriminant_bijection": [
+    "abi-swap-status-predicates"
+  ],
+  "kani_proofs::proof_callback_keys_never_wrap": [
+    "callback-key-skip",
+    "callback-key-wrap"
+  ],
+  "kani_proofs::proof_copy_requirements": [
+    "skip-first-storage-field"
+  ],
+  "kani_proofs::proof_cursor_call_escape": [
+    "cursor-only-first-argument"
+  ],
+  "kani_proofs::proof_existential_box_inline_vs_heap_layout": [
+    "abi-discard-unpaired-payload"
+  ],
+  "kani_proofs::proof_ffi_slice_parts_guard_invariants": [
+    "ffi-accept-null-span",
+    "ffi-reject-last-span"
+  ],
+  "kani_proofs::proof_free_buf_guard_invariants": [
+    "ffi-accept-oversized-capacity",
+    "ffi-release-overfull-buffer",
+    "ffi-skip-empty-allocation"
+  ],
+  "kani_proofs::proof_int_kind_width_signedness_bounds_invariants": [
+    "narrow-int32"
+  ],
+  "kani_proofs::proof_int_literal_magnitude_and_sign": [
+    "cap-uint64-at-signed-max"
+  ],
+  "kani_proofs::proof_max_invocations_seq_and_branch_algebra": [
+    "callback-prefers-smaller-branch",
+    "callback-unknown-assumes-once"
+  ],
+  "kani_proofs::proof_obj_header_3bit_tag_roundtrip": [
+    "abi-hide-buffered-tag",
+    "abi-leave-buffered",
+    "abi-lose-buffered-on-recolor",
+    "abi-lose-purple"
+  ],
+  "kani_proofs::proof_outcome_header_16b_payload_alignment": [
+    "abi-ignore-cancel-status",
+    "abi-payload-never-ready"
+  ],
+  "kani_proofs::proof_rc_mode_word_classification": [
+    "abi-erase-shared-sign",
+    "abi-shared-starts-local"
+  ],
+  "kani_proofs::proof_single_delivery_and_waker_replacement": [
+    "reply-forget-waiter",
+    "reply-reopen-on-cancel",
+    "reply-skip-wake"
+  ],
+  "kani_proofs::proof_struct_packing_two_and_three_fields": [
+    "field-forgets-max",
+    "field-ignores-size",
+    "field-skips-alignment"
+  ],
+  "kani_proofs::proof_supported_target_triple_roundtrip": [
+    "abi-accept-macos-x64",
+    "abi-misroute-linux-x64",
+    "abi-omit-linux-x64"
+  ],
+  "kani_proofs::proof_tagged_enum_layout_invariants": [
+    "enum-empty-uses-payload",
+    "enum-forgets-tag-align",
+    "enum-last-variant-wins",
+    "enum-payload-covers-tag"
+  ],
+  "kani_proofs::proof_three_exit_outcome_header_layout": [
+    "abi-ignores-cancellation",
+    "abi-ignores-error-size",
+    "abi-misses-header"
+  ],
+  "kani_proofs::proof_type_facts_send_reference_requires_isolation_or_immutable_storage": [
+    "actor-checked-as-class",
+    "share-fixed-cursor"
+  ],
+  "kani_proofs::proof_type_facts_weak_edges_excluded_from_strong_cycles": [
+    "mutable-strong-edge-lost",
+    "weak-back-edge-retained"
+  ],
+  "kani_proofs::proof_type_flags_bitfield_predicates": [
+    "abi-actor-aliases-class",
+    "abi-any-requested-bit",
+    "abi-overwrite-flags"
+  ],
+  "kani_proofs::sched::proof_guarded_segment_handoff": [
+    "segment-expose-reserve",
+    "segment-grow-ordinary",
+    "segment-keep-child-bounds",
+    "segment-reject-limit"
+  ],
+  "kani_proofs::sched::proof_guarded_segment_pool_lifetime": [
+    "segment-evict-first-spare",
+    "segment-reuse-too-small"
+  ],
+  "kani_proofs::sched::proof_guarded_stack_layout_and_alignment": [
+    "stack-guard-wraps"
+  ],
+  "kani_proofs::sched::proof_native_stack_borrowed_call": [
+    "native-accept-repeat",
+    "native-ignore-failure",
+    "native-leak-unrun-work",
+    "native-release-on-nesting"
+  ],
+  "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling": [
+    "poller-accepts-stale",
+    "poller-advances-twice",
+    "poller-all-ones-generation",
+    "poller-recycles-twice",
+    "poller-reuses-descriptor",
+    "poller-swaps-waiters",
+    "poller-wraps-generation"
+  ],
+  "kani_proofs::sched::proof_task_exclusive_ownership_and_send_sync": [
+    "pin-wrong-return",
+    "pin-wrong-store"
+  ],
+  "kani_proofs::sched::proof_worker_local_dispatch_and_stealing": [
+    "queue-lost-batch",
+    "queue-no-alternation",
+    "queue-no-rotation",
+    "queue-pinned-debit",
+    "queue-wrong-lane"
+  ],
+  "kani_proofs::sched::proof_worker_tls_null_and_field_access_safety": [
+    "worker-clear-task",
+    "worker-keep-permit",
+    "worker-no-task",
+    "worker-toggle-permit"
+  ],
+  "kani_proofs::scope_and_sync::proof_par_result_ownership": [
+    "pack-miss-abandon",
+    "pack-release-after-entry",
+    "result-forget-zero",
+    "result-ignore-cancellation",
+    "result-spurious-discard",
+    "result-swallow-error",
+    "result-truncate-word"
+  ],
+  "kani_proofs::scope_and_sync::proof_scope_child_entry_and_publication": [
+    "child-entry-forget-cancel",
+    "child-entry-interrupt-finished",
+    "child-entry-miss-interrupt",
+    "child-entry-reject-drain",
+    "child-entry-run-cancelled"
+  ],
+  "kani_proofs::scope_and_sync::proof_timeout_three_exit_env_cleanup_and_trampoline": [
+    "timeout-no-ran",
+    "timeout-no-release",
+    "timeout-on-cancel",
+    "timeout-on-err"
+  ],
+  "kani_proofs::tbb_engine::proof_pool_slot_quota_and_sibling_decision": [
+    "pool-inline-without-slot",
+    "pool-invents-release",
+    "pool-leaks-cancelled-grant",
+    "pool-loses-spawn-token",
+    "pool-token-on-inline"
+  ],
+  "kani_proofs::uring::proof_file_worker_completion": [
+    "file-ring-keep-unsent",
+    "file-ring-overwrite-result",
+    "file-ring-overwrite-timeout",
+    "file-ring-recancel-read",
+    "file-ring-reenter-after-error",
+    "file-ring-reject-interrupt",
+    "file-ring-release-before-timer",
+    "file-ring-submit-orphan-timer"
+  ],
+  "kani_proofs::uring::proof_uring_inflight_buffer_ownership_lifecycle": [
+    "uring-early-handback",
+    "uring-overwrite-first-result",
+    "uring-resubmit-cancel",
+    "uring-return-error-as-success",
+    "uring-skip-late-release"
+  ]
+}
