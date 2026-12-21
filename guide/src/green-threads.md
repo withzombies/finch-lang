@@ -142,9 +142,64 @@ func quote(for trip: Trip) -> Result<Int, CostError> {
 
 How `par let` behaves:
 
-1. **Immediate launch:** Both `flight(trip)` and `hotel(trip)` start running concurrently right away.
+1. **Launch at the binding:** Finch submits both calls before reading either answer. A [shared pool](stdlib/tasks.md#shared-worker-pools-taskspool--taskswithpool) can limit when each starts.
 2. **Await on first read:** Reading `air` or `room` waits for that child task to produce its value.
 3. **Structured lifetime:** Every `par let` child is guaranteed to finish before `quote(for:)` returns. There are no orphaned background tasks.
+
+### Recursive calls and task count
+
+Consider a child that only passes its answer back up the chain.
+
+```finch
+func sum(_ n: Int, _ total: Int) -> Int {
+    if n == 0 { return total }
+    par let rest = sum(n - 1, total + n)
+    return rest
+}
+
+func main() {
+    precondition(sum(1_024, 0) == 524_800)
+}
+```
+
+There is no work for the parent to do while `rest` runs. The compiler
+keeps the first child, including admission to a pool and the join.
+That child updates `n` and `total` in a loop, checking for cancellation
+on each turn. It computes both new arguments from the old values.
+Writing `return sum(n - 1, total + n)` gives the same loop in the
+current task and is simpler here.
+
+This optimization covers direct calls back to the same nongeneric free
+function with scalar arguments, simple tests and arithmetic. A pending
+cleanup, another child, `?` or work after the recursive call can require
+the parent to stay alive. For arbitrary input depth, use an explicit
+loop or worklist. Linked stacks let a task grow. They impose no limit on
+the number of tasks.
+
+Now both answers matter. At depth ten this tree has 1,024 leaves.
+Give the whole tree one pool so its branches share the same limit.
+
+```finch
+import tasks
+
+func leaves(_ depth: Int) -> Int {
+    if depth == 0 { return 1 }
+    par let left = leaves(depth - 1)
+    par let right = leaves(depth - 1)
+    return left + right
+}
+
+func main() {
+    let count = tasks.withPool(limit: 4) { leaves(10) }
+    precondition(count == 1_024)
+}
+```
+
+When all four slots are busy, a child that already holds a slot can
+compute its next branch inline. Each inline call still needs a frame.
+The pool bounds concurrency. The number of calls still doubles with
+each level, so real divide-and-conquer code should switch to a
+sequential algorithm for small pieces.
 
 ### Failure propagation and immediate sibling cancellation
 

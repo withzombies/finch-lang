@@ -394,6 +394,10 @@ wait for data while the parent waits for a slot to launch the third.
 The parent never reaches the write. Give the three readers a dedicated
 pool of at least three slots, or start the writer independently.
 
+For a [recursive divide-and-conquer call](../green-threads.md#recursive-calls-and-task-count),
+open the pool once outside the recursion. Creating a new pool in
+each branch gives each one a separate quota.
+
 | Item | Signature | Safe in `onExit` | Description |
 | :--- | :--- | :---: | :--- |
 | `Pool(limit:)` | `pub func Pool(limit: Int) -> Pool` | **Yes** | Creates a pool handle capped at `limit` concurrent workers (`limit <= 0` means unbounded). The `limit:` label is required. |

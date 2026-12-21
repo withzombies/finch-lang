@@ -350,31 +350,37 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         for ((id, _), slot) in captures.iter().zip(&child.b.func().params) {
             child.locals.insert(*id, LocalBinding::Direct(*slot));
         }
-        let value = if source_ty != target_ty
-            && let Ty::Result { ok, .. } = target_ty
-            && let MirType::Enum(enum_id) = child.b.func().return_ty
-        {
-            let payload = child.lower_propagate_expr(init, ok, span);
-            let out = child.b.new_temp(MirType::Enum(enum_id), None, span);
-            if child.is_live() {
-                child.b.assign(
-                    out,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Enum {
-                            enum_id,
-                            tag: RES_OK_TAG,
-                        },
-                        operands: vec![payload],
-                    },
-                    span,
-                );
-            }
-            Operand::move_local(out)
+        // Preserve the actual first admission, handoff, join and cancellation
+        // edge. Only the child can evaluate the recursive arguments.
+        if let Some(call) = self.par_tail {
+            child.lower_tail_loop(call);
         } else {
-            child.lower_expr(init)
-        };
-        if child.is_live() {
-            child.emit_return(Some(value), span);
+            let value = if source_ty != target_ty
+                && let Ty::Result { ok, .. } = target_ty
+                && let MirType::Enum(enum_id) = child.b.func().return_ty
+            {
+                let payload = child.lower_propagate_expr(init, ok, span);
+                let out = child.b.new_temp(MirType::Enum(enum_id), None, span);
+                if child.is_live() {
+                    child.b.assign(
+                        out,
+                        Rvalue::Aggregate {
+                            kind: AggregateKind::Enum {
+                                enum_id,
+                                tag: RES_OK_TAG,
+                            },
+                            operands: vec![payload],
+                        },
+                        span,
+                    );
+                }
+                Operand::move_local(out)
+            } else {
+                child.lower_expr(init)
+            };
+            if child.is_live() {
+                child.emit_return(Some(value), span);
+            }
         }
         let body = child.finish();
         self.ctx.module.functions[fid.index()] = body;

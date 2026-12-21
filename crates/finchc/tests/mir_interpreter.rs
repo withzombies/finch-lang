@@ -46,6 +46,24 @@ fn both_backends(name: &str, source: &str, expected: &str) {
 }
 
 #[test]
+fn direct_tail_calls_reuse_the_same_frame_and_snapshot_all_arguments() {
+    both_backends(
+        "flip",
+        r#"
+func flip(_ n: Int, _ a: Int, _ b: Int) -> Int {
+    if n == 0 { return a }
+    return flip(n - 1, b, a)
+}
+func main() {
+    print(flip(4_097, 3, 7))
+    print(flip(4_096, 3, 7))
+}
+"#,
+        "7\n3\n",
+    );
+}
+
+#[test]
 fn formatted_fields_use_the_same_rules_in_mir_and_native_programs() {
     let source = r#"
 func mark(_ n: Int) -> Int {

@@ -24,6 +24,7 @@ pub(crate) mod pattern;
 mod records;
 mod search;
 pub(crate) mod stmt;
+mod tail;
 mod text;
 pub(crate) mod types;
 mod witness;

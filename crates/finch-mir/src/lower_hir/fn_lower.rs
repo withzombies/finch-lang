@@ -18,6 +18,7 @@ use crate::ir::{
 };
 
 use super::LowerCtx;
+use super::tail::TailCall;
 use super::types::RES_ERR_TAG;
 
 /// How a semantic `finch_sema::LocalId` maps to MIR storage inside the current function.
@@ -94,6 +95,8 @@ pub(crate) struct FnLowerer<'a, 'pkg> {
     pub hir_locals_meta: HashMap<SemaLocalId, HirLocal>,
     pub cleanup_stack: Vec<CleanupFrame>,
     pub loop_stack: Vec<LoopFrame>,
+    /// Set only for a body with one self-recursive, immediately returned child.
+    pub(super) par_tail: Option<TailCall<'pkg>>,
     /// Owned source bindings in introduction order, including pattern subjects.
     /// Compiler scratch slots (such as a lazily materialized `self`) need not
     /// belong to the lexical block where they were first used.
@@ -122,6 +125,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             hir_locals_meta: HashMap::new(),
             cleanup_stack: Vec::new(),
             loop_stack: Vec::new(),
+            par_tail: None,
             bindings: Vec::new(),
         }
     }
@@ -962,10 +966,15 @@ impl<'pkg> LowerCtx<'pkg> {
         }
 
         let turn = fl.begin_turn(span);
-        // Lower body block.
-        let tail_val = fl.lower_block_contents(body);
-        if fl.is_live() {
-            fl.emit_return(tail_val, body.span);
+        match TailCall::recognize(fl.ctx, hf, body) {
+            Some(call) if !call.parallel => fl.lower_tail_loop(call),
+            child => {
+                fl.par_tail = child;
+                let tail_val = fl.lower_block_contents(body);
+                if fl.is_live() {
+                    fl.emit_return(tail_val, body.span);
+                }
+            }
         }
 
         fl.end_turn_on_all_exits(turn);
