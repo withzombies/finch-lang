@@ -62,12 +62,7 @@ impl ArraySource {
         let obj = arr.cast_mut().cast::<ObjHeader>();
         // SAFETY: Caller guarantees `arr` is null or live and owned by this task.
         // KANI: proof_stream_lazy_sources
-        let held = unsafe { OwnedHandle::retain(obj) };
-        if let Some(h) = &held {
-            // SAFETY: We hold a claim; promoting before cross-task reads.
-            // KANI: proof_stream_lazy_sources
-            unsafe { crate::arc::header::rt_make_shared(h.as_ptr()) };
-        }
+        let held = unsafe { OwnedHandle::capture(obj) };
         Self { arr: held, ops }
     }
 
@@ -482,12 +477,7 @@ pub unsafe extern "C" fn rt_listener_connections_stream(
     let out_ops = unsafe { read_ops(out_ops, "rt_listener_connections_stream") };
     // SAFETY: Caller guarantees `listener` is null or live.
     // KANI: proof_stream_lazy_sources
-    let held = unsafe { OwnedHandle::retain(listener) };
-    if let Some(h) = &held {
-        // SAFETY: Promote before the listener may be pulled from another task.
-        // KANI: proof_stream_lazy_sources
-        unsafe { crate::arc::header::rt_make_shared(h.as_ptr()) };
-    }
+    let held = unsafe { OwnedHandle::capture(listener) };
     new_stream(Arc::new(ListenerSource {
         listener: held,
         accept: accept_thunk,

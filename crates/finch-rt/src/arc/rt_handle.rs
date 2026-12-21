@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use finch_abi::{OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, ObjHeader, TypeDesc, TypeFlags};
 
+use crate::arc::claim::Claim;
 use crate::arc::header::{alloc_obj_shared, rt_rc_dec_acyclic, rt_rc_inc};
 
 /// Total fixed allocation size of a boxed-payload runtime handle.
@@ -126,8 +127,14 @@ pub(crate) unsafe fn module_handle(
 }
 
 /// Allocates a `Shared(1)` handle owning `value`, wrapped as an RAII claim.
-pub(crate) fn new_owned_handle<T>(desc: &'static TypeDesc, value: T) -> OwnedHandle {
-    OwnedHandle(new_handle(desc, value))
+pub(crate) fn new_owned_handle<T: Send + Sync + 'static>(
+    desc: &'static TypeDesc,
+    value: T,
+) -> OwnedHandle {
+    let obj = new_handle(desc, value);
+    // SAFETY: new_handle returns a fresh shared claim on this payload.
+    // KANI: proof_rt_handle_payload_roundtrip
+    OwnedHandle(unsafe { Claim::take(obj) })
 }
 
 /// Borrows the boxed payload of `obj` if it is a live handle of `desc`'s type.
@@ -178,65 +185,66 @@ pub(crate) unsafe fn borrow_from_slot<'a, T>(
     unsafe { handle_ref(*slot, desc) }
 }
 
-/// RAII strong reference to a runtime handle (released with `rt_rc_dec`).
-pub(crate) struct OwnedHandle(*mut ObjHeader);
+/// A live claim whose graph has already been promoted. The payload and
+/// every object accessible through it must support the intended task use.
+#[derive(Clone)]
+#[repr(transparent)]
+pub(crate) struct OwnedHandle(Claim);
 
-// SAFETY: Runtime handles are created `Shared` (atomic counts) and their
-// payloads are `Sync` runtime state, so claims may move across tasks.
+// SAFETY: Construction requires a shared graph with a thread-safe payload.
+// The raw local claim cannot cross tasks until this boundary.
 // KANI: proof_rt_handle_payload_roundtrip
 unsafe impl Send for OwnedHandle {}
-// SAFETY: See `Send`; shared borrows only read the immutable handle pointer.
+// SAFETY: Shared borrows read an immutable pointer and clone with atomic ARC.
 // KANI: proof_rt_handle_payload_roundtrip
 unsafe impl Sync for OwnedHandle {}
 
 impl OwnedHandle {
-    /// Retains `obj` (`+1`) and wraps the new claim. Returns `None` for null.
+    /// Retain an object that can already be used on other tasks.
     ///
     /// # Safety
-    /// `obj` must be null or a live ARC object.
+    /// A non-null object is live, promoted and safe to share.
     // KANI: proof_rt_handle_payload_roundtrip
+    #[inline]
+    #[cfg_attr(kani, kani::requires(crate::kani_proofs::arc::shared_or_empty(obj)))]
     pub(crate) unsafe fn retain(obj: *mut ObjHeader) -> Option<Self> {
         if obj.is_null() {
             return None;
         }
-        // SAFETY: Caller guarantees `obj` is live.
+        // SAFETY: The caller guarantees the borrowed object stays alive.
         // KANI: proof_rt_handle_payload_roundtrip
-        unsafe { crate::arc::header::rt_rc_inc(obj) };
-        Some(Self(obj))
+        Some(Self(unsafe { Claim::retain(obj) }))
     }
 
-    /// Returns the raw handle pointer (borrowed; claim stays with `self`).
+    /// Capture a potentially task-local input for a stream.
+    ///
+    /// # Safety
+    /// A non-null input must be held live, eligible for promotion on this
+    /// task, and safe for concurrent use once promoted.
+    // KANI: proof_stream_lazy_sources
+    #[inline]
+    pub(crate) unsafe fn capture(obj: *mut ObjHeader) -> Option<Self> {
+        if obj.is_null() {
+            return None;
+        }
+        // SAFETY: The caller holds the claim during graph promotion.
+        // KANI: proof_stream_lazy_sources
+        let held = unsafe { Claim::capture(obj) };
+        #[cfg(kani)]
+        assert!(crate::kani_proofs::arc::shared_or_empty(held.as_ptr()));
+        Some(Self(held))
+    }
+
+    /// Borrow the handle while keeping the reference alive.
+    #[inline]
     pub(crate) fn as_ptr(&self) -> *mut ObjHeader {
-        self.0
+        self.0.as_ptr()
     }
 
-    /// Returns a fresh `+1` claim for the caller (keeps `self`'s claim).
-    pub(crate) fn clone_raw(&self) -> *mut ObjHeader {
-        // SAFETY: `self` holds a live strong claim on `self.0`.
-        // KANI: proof_rt_handle_payload_roundtrip
-        unsafe { crate::arc::header::rt_rc_inc(self.0) };
-        self.0
-    }
-
-    /// Transfers `self`'s claim to the caller as a raw `+1` pointer.
+    /// Transfer this claim to the caller.
+    #[inline]
     pub(crate) fn into_raw(self) -> *mut ObjHeader {
-        let ptr = self.0;
-        core::mem::forget(self);
-        ptr
-    }
-}
-
-impl Clone for OwnedHandle {
-    fn clone(&self) -> Self {
-        Self(self.clone_raw())
-    }
-}
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        // SAFETY: `self` owns exactly one strong claim on the live `self.0`.
-        // KANI: proof_rt_handle_payload_roundtrip
-        unsafe { crate::arc::header::rt_rc_dec(self.0) };
+        self.0.into_raw()
     }
 }
 

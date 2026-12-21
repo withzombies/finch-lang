@@ -22,6 +22,8 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
+        "kani_proofs::claims::proof_string_cursor_claim": 2,
+        "kani_proofs::claims::proof_arc_claim_handoffs": 7,
         "kani_proofs::array::proof_array_temporary_storage": 2,
         "kani_proofs::array::proof_array_slice_claims": 2,
         "kani_proofs::array::proof_array_pop_transfer": 2,
@@ -116,6 +118,7 @@ REQUIRED = {
         "kani_proofs::proof_async_future_slot": 4,
     },
     "streams": {
+        "kani_proofs::tbb_engine::proof_rt_handle_payload_roundtrip": 4,
         "kani_proofs::tbb_engine::proof_pool_slot_quota_and_sibling_decision": 5,
     },
     "finch-mir": {

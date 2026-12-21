@@ -381,7 +381,7 @@ pub(super) fn proof_rt_handle_payload_roundtrip() {
         let expect = 2 + usize::from(extra_clone);
         // SAFETY: `obj` is live.
         assert_eq!(unsafe { (*obj).strong_count(Ordering::Acquire) }, expect);
-        let raw = held.clone_raw();
+        let raw = held.clone().into_raw();
         // SAFETY: `raw` is a fresh `+1` claim we release immediately.
         unsafe {
             assert_eq!((*obj).strong_count(Ordering::Acquire), expect + 1);
@@ -411,6 +411,13 @@ pub(super) fn proof_rt_handle_payload_roundtrip() {
         rt_rc_dec(obj);
     }
     assert_eq!(PROBE_DROPS.load(Ordering::SeqCst), before + 1);
+    #[cfg(kani)]
+    {
+        kani::cover!(transfer && extra_clone, "transfer while a clone survives");
+        kani::cover!(transfer && !extra_clone, "transfer the only guard");
+        kani::cover!(!transfer && extra_clone, "two guards released by Drop");
+        kani::cover!(!transfer && !extra_clone, "one guard released by Drop");
+    }
 }
 
 // ---------------------------------------------------------------------------

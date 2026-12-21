@@ -1916,5 +1916,52 @@
     "after": "f(core::ptr::null_mut())\n    }",
     "harness": "kani_proofs::array::proof_array_temporary_storage",
     "expect": "temporary storage invalid"
+  },
+  {
+    "id": "claim-zero-before-retain",
+    "path": "crates/finch-rt/src/arc/claim.rs",
+    "before": "unsafe { rt_rc_inc(obj) };",
+    "after": "unsafe { (*obj).count.store(0, core::sync::atomic::Ordering::Relaxed); rt_rc_inc(obj) };",
+    "harness": "kani_proofs::tbb_engine::proof_rt_handle_payload_roundtrip",
+    "expect": "crate::kani_proofs::arc::live_or_empty(obj)"
+  },
+  {
+    "id": "claim-adopt-retains",
+    "path": "crates/finch-rt/src/arc/claim.rs",
+    "before": "pub(crate) unsafe fn take(obj: *mut ObjHeader) -> Self {\n        Self(obj)",
+    "after": "pub(crate) unsafe fn take(obj: *mut ObjHeader) -> Self {\n        unsafe { Self::retain(obj) }",
+    "harness": "kani_proofs::claims::proof_arc_claim_handoffs",
+    "expect": "adoption must preserve the number of claims",
+    "related": [
+      "the independent caller claim must be the only survivor"
+    ]
+  },
+  {
+    "id": "claim-export-drops",
+    "path": "crates/finch-rt/src/arc/claim.rs",
+    "before": "core::mem::forget(self);",
+    "after": "drop(self);",
+    "harness": "kani_proofs::claims::proof_arc_claim_handoffs",
+    "expect": "export must transfer without releasing",
+    "related": [
+      "dropping the sibling must preserve the exported claim",
+      "adoption must preserve the number of claims",
+      "an independent caller claim is still live",
+      "the independent caller claim must be the only survivor"
+    ]
+  },
+  {
+    "id": "cursor-consumes-borrow",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "let handle = unsafe { Claim::retain(handle.cast()) };",
+    "after": "let handle = unsafe { Claim::take(handle.cast()) };",
+    "harness": "kani_proofs::claims::proof_string_cursor_claim",
+    "expect": "two string cursors must hold their own claims",
+    "related": [
+      "dropping one string cursor must keep the other alive",
+      "an independent caller claim is still live",
+      "dropping both cursors must preserve the caller's claim",
+      "crate::kani_proofs::arc::live_or_empty(obj)"
+    ]
   }
 ]

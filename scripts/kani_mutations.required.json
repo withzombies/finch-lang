@@ -40,6 +40,13 @@
     "wire-write-inserts",
     "wire-write-swap"
   ],
+  "kani_proofs::claims::proof_arc_claim_handoffs": [
+    "claim-adopt-retains",
+    "claim-export-drops"
+  ],
+  "kani_proofs::claims::proof_string_cursor_claim": [
+    "cursor-consumes-borrow"
+  ],
   "kani_proofs::codec_and_core_io::proof_core_io_print_c_abi_null_and_primitives": [
     "print-no-file-msg",
     "print-same-length"
@@ -416,6 +423,9 @@
     "pool-leaks-cancelled-grant",
     "pool-loses-spawn-token",
     "pool-token-on-inline"
+  ],
+  "kani_proofs::tbb_engine::proof_rt_handle_payload_roundtrip": [
+    "claim-zero-before-retain"
   ],
   "kani_proofs::uring::proof_file_worker_completion": [
     "file-ring-keep-unsent",

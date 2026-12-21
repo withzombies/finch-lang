@@ -17,6 +17,7 @@ pub mod arc;
 pub mod array;
 pub mod batteries_crypto_regex;
 pub mod batteries_sys;
+pub mod claims;
 pub mod codec_and_core_io;
 pub mod collections;
 pub mod dictionary;
@@ -46,6 +47,7 @@ pub fn run_all_kani_smoke_proofs() {
     array::run_smoke_proofs();
     batteries_crypto_regex::run_smoke_proofs();
     batteries_sys::run_smoke_proofs();
+    claims::smoke();
     collections::run_smoke_proofs();
     dictionary::run_smoke_proofs();
     codec_and_core_io::run_smoke_proofs();
