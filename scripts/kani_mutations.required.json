@@ -250,6 +250,10 @@
     "ffi-pin-miss-acquire",
     "ffi-pin-skip-guard-release"
   ],
+  "kani_proofs::ffi_and_io::proof_socket_address_contract": [
+    "socket-swap-port",
+    "socket-truncate-address"
+  ],
   "kani_proofs::foreign_slots::proof_foreign_binary_view": [
     "foreign-accept-invalid-utf8",
     "foreign-truncate-binary"

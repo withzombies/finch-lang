@@ -3069,5 +3069,27 @@
     "after": "View::Bytes(b) => Ok(core::str::from_utf8(b).unwrap_or_default()),",
     "harness": "kani_proofs::foreign_slots::proof_foreign_binary_view",
     "expect": "a final non-ASCII byte cannot complete a UTF-8 character"
+  },
+  {
+    "id": "socket-truncate-address",
+    "path": "crates/finch-rt/src/io/socket/native.rs",
+    "before": "(storage, LEN as libc::socklen_t)",
+    "after": "(storage, (LEN - 1) as libc::socklen_t)",
+    "harness": "kani_proofs::ffi_and_io::proof_socket_address_contract",
+    "expect": "|result| crate::kani_proofs::ffi_and_io::ipv4_prefix(addr, result)",
+    "related": [
+      "submitted address must keep the IPv4 prefix and length"
+    ]
+  },
+  {
+    "id": "socket-swap-port",
+    "path": "crates/finch-rt/src/io/socket/native.rs",
+    "before": "let ipv4 = super::build_sockaddr_in(addr);",
+    "after": "let mut ipv4 = super::build_sockaddr_in(addr); ipv4.sin_port = ipv4.sin_port.swap_bytes();",
+    "harness": "kani_proofs::ffi_and_io::proof_socket_address_contract",
+    "expect": "|result| crate::kani_proofs::ffi_and_io::ipv4_prefix(addr, result)",
+    "related": [
+      "submitted address must keep the IPv4 prefix and length"
+    ]
   }
 ]

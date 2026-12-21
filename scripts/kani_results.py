@@ -59,6 +59,7 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
+        "kani_proofs::ffi_and_io::proof_socket_address_contract": 3,
         "kani_proofs::foreign_slots::proof_foreign_binary_view": 2,
         "kani_proofs::foreign_slots::proof_foreign_string_view": 2,
         "kani_proofs::foreign_slots::proof_foreign_buffer_delivery": 3,

@@ -1,5 +1,4 @@
-//! Bounded Kani proofs covering every `unsafe` site in `crates/finch-rt/src/ffi/**`
-//! and `crates/finch-rt/src/io/**`.
+//! Selected foreign buffer, socket address and file boundary checks.
 
 #![allow(dead_code)]
 
@@ -382,6 +381,57 @@ pub(super) fn proof_file_single_close_and_c_abi_handle_lifecycle() {
     }
 }
 
+/// Compare the submitted bytes and length with the caller's logical address.
+/// An address-size mistake can otherwise pass all the host order checks.
+pub(crate) fn ipv4_prefix(
+    addr: SocketAddrV4,
+    result: &(libc::sockaddr_storage, libc::socklen_t),
+) -> bool {
+    let (storage, len) = result;
+    // SAFETY: connect_address returns initialized storage whose first
+    // bytes fit sockaddr_in, which has no invalid bit patterns.
+    let sa = unsafe {
+        core::ptr::from_ref(storage)
+            .cast::<libc::sockaddr_in>()
+            .read()
+    };
+    #[cfg(target_os = "macos")]
+    if u32::from(sa.sin_len) != *len {
+        return false;
+    }
+    *len as usize == core::mem::size_of::<libc::sockaddr_in>()
+        && sa.sin_family == libc::AF_INET as libc::sa_family_t
+        && sa.sin_port.to_ne_bytes() == addr.port().to_be_bytes()
+        && sa.sin_addr.s_addr.to_ne_bytes() == addr.ip().octets()
+        && sa.sin_zero == [0; 8]
+}
+
+#[cfg_attr(
+    kani,
+    kani::proof_for_contract(crate::io::socket::native::connect_address)
+)]
+pub(super) fn proof_socket_address_contract() {
+    #[cfg(kani)]
+    let (octets, port) = (kani::any::<[u8; 4]>(), kani::any::<u16>());
+    #[cfg(not(kani))]
+    let (octets, port) = ([192, 0, 2, 1], 0x01fe);
+    let addr = SocketAddrV4::new(Ipv4Addr::from(octets), port);
+    let actual = crate::io::socket::native::connect_address(addr);
+    assert!(
+        ipv4_prefix(addr, &actual),
+        "submitted address must keep the IPv4 prefix and length"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(port == 0, "zero port");
+        kani::cover!(port == u16::MAX, "largest port");
+        kani::cover!(
+            port != port.swap_bytes() && octets[0] != octets[3],
+            "asymmetric port and address"
+        );
+    }
+}
+
 /// Proves `sockaddr_in` IPv4 construction, big-endian port roundtrip, exact `sin_len`,
 /// zeroed `sin_zero`, and `IoError::from_errno` / `to_neg_errno` sign invariants.
 #[cfg_attr(kani, kani::proof)]
@@ -629,6 +679,7 @@ pub(super) fn run_smoke_proofs() {
     proof_file_c_abi_slice_and_path_guards();
     proof_file_positional_and_offset_bounds();
     proof_file_single_close_and_c_abi_handle_lifecycle();
+    proof_socket_address_contract();
     proof_socket_sockaddr_in_and_errno_roundtrip();
     proof_socket_c_abi_handle_and_slice_guards();
     proof_udp_adapter();
