@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use finch_abi::{CallStatus, ObjHeader};
 
-use crate::collections::array::{ElemOps, array_elem_ops_rc};
+use crate::collections::array::ElemOps;
 use crate::scope::pool::{PoolInner, acquire_slot, current_pool};
 use crate::stream::demand::{Jobs, worker_ceiling};
 use crate::stream::elem_box::{ElemBox, UNIT_OPS, read_ops};
@@ -344,7 +344,7 @@ impl Cursor for TimedBatchCursor {
                 TimedPull::TimedOut => break,
             }
         }
-        Pull::Item(ElemBox::from_pod(b.finish() as usize, array_elem_ops_rc()))
+        Pull::Item(b.finish_item())
     }
 
     fn close(&mut self) {

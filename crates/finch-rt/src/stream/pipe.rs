@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use finch_abi::{BufferHeader, ObjHeader};
 
-use crate::collections::array::{ElemOps, array_new_cyclic, next_growth_cap, rt_array_push};
+use crate::collections::array::{
+    ElemOps, array_elem_ops_rc, array_new_cyclic, next_growth_cap, rt_array_push,
+};
 use crate::scope::Scope;
 use crate::scope::pool::enter_stage_depth;
 use crate::stream::elem_box::ElemBox;
@@ -291,6 +293,12 @@ impl ArrayBuilder {
     pub(crate) fn finish(mut self) -> *mut BufferHeader {
         core::mem::replace(&mut self.buf, core::ptr::null_mut())
     }
+
+    /// Keep the owning pointer intact. Storing just its address in a
+    /// machine word loses the provenance needed by the array release hook.
+    pub(crate) fn finish_item(self) -> ElemBox {
+        ElemBox::from_pod(self.finish(), array_elem_ops_rc())
+    }
 }
 
 impl Drop for ArrayBuilder {
@@ -306,7 +314,21 @@ impl Drop for ArrayBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collections::array::array_elem_ops_copy;
+    use crate::collections::array::{array_elem_ops_copy, rt_array_len};
+
+    #[test]
+    fn a_finished_batch_retains_its_buffer_pointer_until_final_release() {
+        let ops = array_elem_ops_copy::<i64>();
+        let mut batch = ArrayBuilder::new(ops, false, 2);
+        batch.push(ElemBox::from_pod(42_i64, ops));
+        let item = batch.finish_item();
+        let copy = item.clone_value();
+        drop(item);
+        let buffer = copy.read_pod::<*mut BufferHeader>().unwrap();
+        // SAFETY: The copy still owns a populated array.
+        assert_eq!(unsafe { rt_array_len(buffer) }, 1);
+        drop(copy);
+    }
 
     #[test]
     fn cyclic_batches_grow_with_the_items_received() {

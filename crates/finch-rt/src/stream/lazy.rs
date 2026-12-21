@@ -7,7 +7,7 @@ use std::sync::Arc;
 use finch_abi::{BufferHeader, ObjHeader, RtAcceptThunk};
 
 use crate::arc::rt_handle::OwnedHandle;
-use crate::collections::array::{ElemOps, array_elem_ops_rc, rt_array_get, rt_array_len};
+use crate::collections::array::{ElemOps, rt_array_get, rt_array_len};
 use crate::collections::set::{SetOps, rt_set_to_array};
 use crate::stream::elem_box::{BOOL_OPS, ElemBox, I64_OPS, read_ops};
 use crate::stream::pipe::{ArrayBuilder, Pull};
@@ -634,8 +634,7 @@ impl Cursor for BatchedCursor {
         if n == 0 {
             return Pull::Eof;
         }
-        let arr = b.finish();
-        Pull::Item(ElemBox::from_pod(arr as usize, array_elem_ops_rc()))
+        Pull::Item(b.finish_item())
     }
 
     fn close(&mut self) {
