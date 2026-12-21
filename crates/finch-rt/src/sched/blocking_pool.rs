@@ -17,6 +17,7 @@ use std::thread::{self, JoinHandle};
 use crate::sched::park::{WakeDecision, WakeReason};
 use crate::sched::poller_kqueue::EnqueueCallback;
 use crate::sched::task::Task;
+use crate::sync::bridge::try_callback;
 
 pub(crate) const JOB_QUEUED: u8 = 0;
 const JOB_RUNNING: u8 = 1;
@@ -146,6 +147,9 @@ impl<T: Send + 'static> BlockingJobHandle<T> {
     }
 
     /// Blocks an OS thread until the job completes and takes its result.
+    /// Returns `None` after cancellation before dispatch, an unwinding Rust
+    /// panic in the job, or a previous caller taking the result. Panics are
+    /// reported by the Rust panic hook and are not rethrown on the waiter.
     pub fn wait_blocking(&self) -> Option<T> {
         let mut comp = self.completion.lock().unwrap_or_else(|e| e.into_inner());
         while !comp.done {
@@ -426,7 +430,9 @@ impl BlockingPool {
             // without running it!
             if !claim_pending(&handle_for_worker.state, true) {
                 skipped_counter.fetch_add(1, Ordering::Relaxed);
-                drop(job);
+                // A cancelled capture may run its own destructor. Finish
+                // the cancellation even if that destructor unwinds.
+                let _ = try_callback(|| drop(job));
                 drop(dispatch);
                 handle_for_worker.finish(None);
                 return;
@@ -436,9 +442,18 @@ impl BlockingPool {
             drop(dispatch);
             completed_counter.fetch_add(1, Ordering::Relaxed);
 
+            // Publish completion before releasing the payload. A final
+            // release can run user code and must leave the worker available
+            // for the next job, even when the caller abandoned its handle.
             match output {
-                Ok(val) => handle_for_worker.finish(Some(val)),
-                Err(_) => handle_for_worker.finish(None),
+                Ok(value) => {
+                    handle_for_worker.finish(Some(value));
+                    let _ = try_callback(|| drop(handle_for_worker));
+                }
+                Err(payload) => {
+                    handle_for_worker.finish(None);
+                    let _ = try_callback(|| drop(payload));
+                }
             }
         });
 
@@ -628,6 +643,65 @@ mod tests {
         assert_eq!(pool.active_jobs(), 0);
         assert_eq!(pool.completed_jobs(), 4);
         pool.shutdown();
+    }
+
+    #[test]
+    fn unwinding_cleanup_cannot_strand_a_cancelled_job_or_the_next_job() {
+        use std::sync::{Weak, mpsc};
+
+        struct PanicOnDrop(
+            &'static str,
+            Weak<BlockingPool>,
+            mpsc::Sender<(&'static str, usize)>,
+        );
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                // Reenter the queue to prove no pool lock spans the release.
+                let Some(pool) = self.1.upgrade() else {
+                    // A failed worker left the job in the queue at teardown.
+                    return;
+                };
+                let remaining = pool.queued_jobs();
+                self.2.send((self.0, remaining)).unwrap();
+                panic!("unwinding {} cleanup", self.0);
+            }
+        }
+
+        let pool = Arc::new(BlockingPool::new(1, 5));
+        let (send, recv) = mpsc::channel();
+        let witness = |name| PanicOnDrop(name, Arc::downgrade(&pool), send.clone());
+        // Keep all later work queued until cancellation and abandonment commit.
+        let (release, gate) = mpsc::channel();
+        let first = pool.submit(move || gate.recv().unwrap()).unwrap();
+        let capture = witness("cancelled");
+        let cancelled = pool.submit(move || drop(capture)).unwrap();
+        assert!(cancelled.try_cancel_before_start());
+        let payload = witness("payload");
+        let failed = pool
+            .submit::<(), _>(move || std::panic::panic_any(payload))
+            .unwrap();
+        let result = witness("unclaimed");
+        drop(pool.submit(move || result).unwrap());
+        let last = pool.submit(|| 42).unwrap();
+
+        release.send(()).unwrap();
+        // Join before inspecting handles. A dead worker fails the test
+        // without an unbounded wait for a missing completion.
+        pool.shutdown();
+        assert!(first.is_completed());
+        assert!(cancelled.is_completed());
+        assert!(failed.is_completed());
+        assert!(last.is_completed());
+        assert_eq!(cancelled.wait_blocking(), None);
+        assert_eq!(failed.wait_blocking(), None);
+        assert_eq!(last.wait_blocking(), Some(42));
+        assert_eq!(pool.active_jobs(), 0);
+        assert_eq!(pool.skipped_cancelled_jobs(), 1);
+        assert_eq!(pool.completed_jobs(), 4);
+        assert_eq!(
+            recv.try_iter().collect::<Vec<_>>(),
+            [("cancelled", 3), ("payload", 2), ("unclaimed", 1)]
+        );
     }
 
     #[test]
