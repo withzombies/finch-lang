@@ -56,6 +56,21 @@ DIRECT = {
 # independently verified implementations.
 CALLER_CHECKS = {
     "finch-abi": {"header::ObjHeader::desc"},
+    "finch-bindgen": {
+        "kani_proofs::__finch_future::frame",
+        "kani_proofs::__finch_future::poll",
+        "kani_proofs::__finch_future_slot::visit",
+        "kani_proofs::shims::handles::exclusive",
+        "kani_proofs::shims::handles::payload",
+        "kani_proofs::shims::handles::release",
+        "kani_proofs::shims::handles::shared",
+        "kani_proofs::shims::handles::take",
+        "kani_proofs::shims::output::optional",
+        "kani_proofs::shims::output::write",
+        "kani_proofs::shims::owned_buf::reclaim",
+        "kani_proofs::shims::spans::bytes",
+        "kani_proofs::shims::spans::text",
+    },
     "finch-rt": {
         "arc::actors::visit_edges",
         "arc::claim::Claim::<ACYCLIC>::take",

@@ -207,6 +207,15 @@ fn emit_cargo_toml(
         );
     }
 
+    // Generated crates do not inherit Finch's workspace lint settings.
+    // Recognize the verification cfg without suppressing unrelated typos.
+    let _ = writeln!(out);
+    let _ = writeln!(out, "[lints.rust]");
+    let _ = writeln!(
+        out,
+        r#"unexpected_cfgs = {{ level = "warn", check-cfg = ['cfg(kani)'] }}"#
+    );
+
     // Isolate the generated crate from any outer Cargo workspace so `cargo check`
     // and `cargo build` operate deterministically inside temporary/cache directories.
     let _ = writeln!(out);
@@ -534,11 +543,6 @@ fn emit_lib_rs(
 // Each module is the production source also compiled by the bounded proofs.
 // A particular export list may need only a subset of its operations.
 fn emit_kernel(out: &mut String, name: &str, source: &str) {
-    // Generated crates do not inherit our workspace check-cfg list. Only
-    // these two modules use Kani's private cfg in the embedded source.
-    if matches!(name, "__finch_slice_guard" | "__finch_free_guard") {
-        out.push_str("#[allow(unexpected_cfgs)]\n");
-    }
     let _ = writeln!(out, "#[allow(dead_code)]\nmod {name} {{\n{source}\n}}");
 }
 
