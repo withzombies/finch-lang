@@ -2613,5 +2613,61 @@
     "related": [
       "the published payload must outlive both reader pins"
     ]
+  },
+  {
+    "id": "arc-actor-starts-local",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "if !desc.is_null() && (*desc).flags.is_actor() {",
+    "after": "if !desc.is_null() && (*desc).flags.is_actor() && (*desc).flags.can_cycle() {",
+    "harness": "kani_proofs::allocation::proof_arc_object_rollback",
+    "expect": "only actor constructors start with a shared claim"
+  },
+  {
+    "id": "arc-rollback-live-claim",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "(*obj).count.store(0, Ordering::Release);\n        invalidate_weak_for(obj);",
+    "after": "invalidate_weak_for(obj);",
+    "harness": "kani_proofs::allocation::proof_arc_object_rollback",
+    "expect": "a rolled-back constructor cannot regain a strong claim"
+  },
+  {
+    "id": "arc-rollback-repeats-fields",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "dealloc_raw_storage_only(obj);",
+    "after": "if let Some(destroy) = (*obj).desc().destroy_fields { destroy(obj.cast::<u8>().add((*obj).desc().payload_offset)); }\n        dealloc_raw_storage_only(obj);",
+    "harness": "kani_proofs::allocation::proof_arc_object_rollback",
+    "expect": "rollback must skip Drop and field destruction"
+  },
+  {
+    "id": "arc-cycle-release-not-queued",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "if desc.flags.can_cycle() {",
+    "after": "if desc.flags.can_cycle() && desc.flags.is_actor() {",
+    "harness": "kani_proofs::allocation::proof_arc_partial_unlink",
+    "expect": "a nonfinal cyclic release queues the still-live object"
+  },
+  {
+    "id": "arc-rollback-keeps-suspect",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "if unsafe { (*obj).is_buffered() } {\n        // SAFETY: `obj` is buffered in the current task's suspect list.",
+    "after": "if unsafe { (*obj).is_buffered() && (*obj).strong_count(Ordering::Relaxed) > 1 } {\n        // SAFETY: `obj` is buffered in the current task's suspect list.",
+    "harness": "kani_proofs::allocation::proof_arc_partial_unlink",
+    "expect": "unlink the constructor before weak invalidation"
+  },
+  {
+    "id": "arc-acyclic-release-final-only",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "unsafe { rc_dec_impl(obj, false) };",
+    "after": "unsafe { if !obj.is_null() && (*obj).is_unique() { rc_dec_impl(obj, false) } };",
+    "harness": "kani_proofs::allocation::proof_arc_release_dispatch",
+    "expect": "a nonfinal release preserves the other owner and its fields"
+  },
+  {
+    "id": "arc-variable-free-by-flags",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "variable_storage_hook(desc.type_id)",
+    "after": "variable_storage_hook(u64::from(desc.flags.bits()))",
+    "harness": "kani_proofs::allocation::proof_arc_variable_storage",
+    "expect": "look up the cyclic array storage hook by its descriptor ID"
   }
 ]

@@ -59,6 +59,10 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
+        "kani_proofs::allocation::proof_arc_variable_storage": 2,
+        "kani_proofs::allocation::proof_arc_release_dispatch": 4,
+        "kani_proofs::allocation::proof_arc_partial_unlink": 2,
+        "kani_proofs::allocation::proof_arc_object_rollback": 2,
         "kani_proofs::array_claims::proof_array_chunk_claims": 4,
         "kani_proofs::array_claims::proof_array_chunk_contract": 4,
         "kani_proofs::cycles::proof_cycle_purple_pass": 2,

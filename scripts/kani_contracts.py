@@ -59,6 +59,8 @@ CALLER_CHECKS = {
     "finch-rt": {
         "arc::actors::visit_edges",
         "arc::claim::Claim::<ACYCLIC>::take",
+        "arc::header::rt_alloc_obj",
+        "arc::header::rt_dealloc_obj",
         "arc::header::rc_dec_step_kernel",
         "arc::header::rt_rc_inc",
         "arc::retire::retire",
@@ -140,4 +142,4 @@ if __name__ == "__main__":
     except (KeyError, OSError, TypeError, ValueError) as error:
         sys.exit(f"Kani contract inventory failed — {error}")
     print(f"Verified {proofs} direct contract proofs across {packages} crates. "
-          f"Also found {checks} functions with caller checks only.")
+          f"Another {checks} functions check their callers.")

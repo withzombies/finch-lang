@@ -254,6 +254,12 @@ pub(crate) unsafe fn dealloc_fixed_object(obj: *mut ObjHeader, desc: &TypeDesc) 
     }
 }
 
+/// Copy the registered hook so cleanup runs after releasing the lock.
+fn variable_storage_hook(type_id: u64) -> Option<VariableStorageFreeFn> {
+    let guard = var_free_hooks().lock().unwrap_or_else(|e| e.into_inner());
+    guard.get(&type_id).copied()
+}
+
 /// Frees raw storage for any object (fixed-size or registered `VARIABLE_SIZE`)
 /// without running `drop_hook` or `destroy_fields`. Used by the cycle
 /// collector's white sweep after outgoing edges have been queued.
@@ -261,22 +267,18 @@ pub(crate) unsafe fn dealloc_fixed_object(obj: *mut ObjHeader, desc: &TypeDesc) 
 /// # Safety
 /// `obj` must be a valid, dead allocation whose outgoing references and weak
 /// links have already been handled.
-// KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+// KANI: proof_arc_object_rollback
 pub(crate) unsafe fn dealloc_raw_storage_only(obj: *mut ObjHeader) {
     if obj.is_null() {
         return;
     }
     // SAFETY: `obj` still holds its valid `'static` `TypeDesc` pointer.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // KANI: proof_arc_object_rollback
     let desc = unsafe { (*obj).desc() };
     if desc.flags.is_variable_size() {
-        let hook = {
-            let guard = var_free_hooks().lock().unwrap_or_else(|e| e.into_inner());
-            guard.get(&desc.type_id).copied()
-        };
-        if let Some(free_fn) = hook {
+        if let Some(free_fn) = variable_storage_hook(desc.type_id) {
             // SAFETY: Registered hook matches `desc.type_id` and frees only raw storage.
-            // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+            // KANI: proof_arc_variable_storage
             unsafe {
                 free_fn(obj);
             }
@@ -289,7 +291,7 @@ pub(crate) unsafe fn dealloc_raw_storage_only(obj: *mut ObjHeader) {
         }
     } else {
         // SAFETY: Fixed-size object allocated via `fixed_object_layout(desc)`.
-        // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+        // KANI: proof_arc_object_rollback
         unsafe {
             dealloc_fixed_object(obj, desc);
         }
@@ -302,12 +304,17 @@ pub(crate) unsafe fn dealloc_raw_storage_only(obj: *mut ObjHeader) {
 /// their own ARC modes.
 ///
 /// # Safety
-/// `desc` must be a valid, non-null, 8-byte-aligned pointer to a `'static` [`TypeDesc`].
+/// `desc` must point to an aligned static [`TypeDesc`] for a fixed-size
+/// allocation with room for its header.
 #[unsafe(no_mangle)]
-// KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+// KANI: proof_arc_object_rollback
+#[cfg_attr(
+    kani,
+    kani::requires(crate::kani_proofs::allocation::fixed_descriptor(desc))
+)]
 pub unsafe extern "C" fn rt_alloc_obj(desc: *const TypeDesc) -> *mut ObjHeader {
     // SAFETY: The caller supplies an aligned static fixed-layout descriptor.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // KANI: proof_arc_object_rollback
     unsafe {
         if !desc.is_null() && (*desc).flags.is_actor() {
             alloc_obj_shared(desc)
@@ -324,31 +331,41 @@ pub unsafe extern "C" fn rt_alloc_obj(desc: *const TypeDesc) -> *mut ObjHeader {
 /// Passing null is a safe no-op.
 ///
 /// # Safety
-/// If `obj` is non-null, it must be an exclusively owned allocation from
-/// `rt_alloc_obj` whose fields have already been cleaned up and that will never
-/// be accessed again.
+/// If `obj` is non-null, the caller must hold the sole constructor claim
+/// from `rt_alloc_obj` and have cleaned up any initialized fields. No weak
+/// upgrade or other access may race rollback. Existing weak slots can be
+/// read again once this operation has invalidated them.
 #[unsafe(no_mangle)]
-// KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+// KANI: proof_arc_object_rollback
+#[cfg_attr(
+    kani,
+    kani::requires(crate::kani_proofs::allocation::rollback_or_empty(obj))
+)]
 pub unsafe extern "C" fn rt_dealloc_obj(obj: *mut ObjHeader) {
     if obj.is_null() {
         return;
     }
     // SAFETY: `obj` is live header memory owned exclusively by the caller.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // KANI: proof_arc_object_rollback
     if unsafe { (*obj).is_buffered() } {
         // SAFETY: `obj` is buffered in the current task's suspect list.
-        // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+        // KANI: proof_arc_partial_unlink
         unsafe {
             unlink_suspect_current(obj);
         }
     }
-    // SAFETY: Invalidating weak links before freeing prevents dangling weak reads.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // This ABI consumes an unpublished constructor claim, Local(+1) or
+    // Shared(-1) for an actor. The caller excludes competing upgrades.
+    // Mark it dead before invalidating observers. A normal final release
+    // would also run hooks on fields the caller already cleaned up.
+    // SAFETY: The caller exclusively owns this header until the raw free.
+    // KANI: proof_arc_object_rollback
     unsafe {
+        (*obj).count.store(0, Ordering::Release);
         invalidate_weak_for(obj);
     }
     // SAFETY: Caller guarantees fields were already cleaned up.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // KANI: proof_arc_object_rollback
     unsafe {
         dealloc_raw_storage_only(obj);
     }
@@ -526,27 +543,27 @@ pub(crate) unsafe fn rc_dec_step_kernel(obj: *mut ObjHeader, check_cyclic: bool)
 ///
 /// # Safety
 /// If `obj` is non-null, the caller transfers one owned strong claim on `obj`.
-// KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+// KANI: proof_arc_release_dispatch
 #[inline]
 unsafe fn rc_dec_impl(obj: *mut ObjHeader, check_cyclic: bool) {
     // SAFETY: Caller transfers one owned strong claim on `obj`.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // KANI: proof_arc_release_dispatch
     match unsafe { rc_dec_step_kernel(obj, check_cyclic) } {
         RcDecStep::KeepAlive => {}
         RcDecStep::DestroyNow => {
             // SAFETY: Count reached 0 with exclusive ownership transferred here.
-            // KANI: proof_arc_worklist_destruction_order
+            // KANI: proof_arc_release_dispatch
             unsafe {
                 destroy_object_iterative(obj);
             }
         }
         RcDecStep::CheckSuspect => {
             // SAFETY: `obj` is still live (`next > 0`) and carries a valid `TypeDesc`.
-            // KANI: proof_arc_cycle_collector_transitions_and_traversability
+            // KANI: proof_arc_partial_unlink
             let desc = unsafe { (*obj).desc() };
             if desc.flags.can_cycle() {
                 // SAFETY: `obj` is live, local, and potentially cyclic.
-                // KANI: proof_arc_cycle_collector_transitions_and_traversability
+                // KANI: proof_arc_partial_unlink
                 unsafe {
                     record_suspect_current(obj);
                 }
@@ -561,10 +578,10 @@ unsafe fn rc_dec_impl(obj: *mut ObjHeader, check_cyclic: bool) {
 /// # Safety
 /// If `obj` is non-null, the caller must transfer one owned strong claim on `obj`.
 #[unsafe(no_mangle)]
-// KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+// KANI: proof_arc_release_dispatch
 pub unsafe extern "C" fn rt_rc_dec(obj: *mut ObjHeader) {
     // SAFETY: Forwarded from caller contract.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // KANI: proof_arc_release_dispatch
     unsafe { rc_dec_impl(obj, true) };
 }
 
@@ -574,10 +591,10 @@ pub unsafe extern "C" fn rt_rc_dec(obj: *mut ObjHeader) {
 /// # Safety
 /// If `obj` is non-null, the caller must transfer one owned strong claim on `obj`.
 #[unsafe(no_mangle)]
-// KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+// KANI: proof_arc_release_dispatch
 pub unsafe extern "C" fn rt_rc_dec_acyclic(obj: *mut ObjHeader) {
     // SAFETY: Forwarded from caller contract.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // KANI: proof_arc_release_dispatch
     unsafe { rc_dec_impl(obj, false) };
 }
 
@@ -588,10 +605,10 @@ pub unsafe extern "C" fn rt_rc_dec_acyclic(obj: *mut ObjHeader) {
 /// # Safety
 /// If `obj` is non-null, the caller must transfer one owned strong claim on `obj`.
 #[unsafe(no_mangle)]
-// KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+// KANI: proof_arc_partial_unlink
 pub unsafe extern "C" fn rt_rc_dec_cyclic(obj: *mut ObjHeader) {
     // SAFETY: Forwarded from caller contract.
-    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+    // KANI: proof_arc_partial_unlink
     unsafe { rc_dec_impl(obj, true) };
 }
 

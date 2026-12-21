@@ -42,6 +42,21 @@
     "actor-check-first-candidate-only",
     "actor-leak-validation"
   ],
+  "kani_proofs::allocation::proof_arc_object_rollback": [
+    "arc-actor-starts-local",
+    "arc-rollback-live-claim",
+    "arc-rollback-repeats-fields"
+  ],
+  "kani_proofs::allocation::proof_arc_partial_unlink": [
+    "arc-cycle-release-not-queued",
+    "arc-rollback-keeps-suspect"
+  ],
+  "kani_proofs::allocation::proof_arc_release_dispatch": [
+    "arc-acyclic-release-final-only"
+  ],
+  "kani_proofs::allocation::proof_arc_variable_storage": [
+    "arc-variable-free-by-flags"
+  ],
   "kani_proofs::arc::proof_actor_graph_lifetime": [
     "actor-accept-excess-edges",
     "actor-admit-limit",

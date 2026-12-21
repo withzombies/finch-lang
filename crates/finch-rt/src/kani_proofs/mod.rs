@@ -14,6 +14,7 @@ pub(crate) mod kani {
 }
 
 pub mod actor_edges;
+pub mod allocation;
 pub mod arc;
 pub mod array;
 pub mod array_claims;
@@ -52,6 +53,7 @@ pub mod worklist;
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub fn run_all_kani_smoke_proofs() {
     actor_edges::smoke();
+    allocation::smoke();
     arc::run_smoke_proofs();
     array::run_smoke_proofs();
     array_claims::smoke();
