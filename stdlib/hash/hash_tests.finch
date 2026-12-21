@@ -49,6 +49,18 @@ func blake3OfficialVectors() {
     #expect(blake3Hex("abc".utf8.toArray()) == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85")
 }
 
+// Long enough to exercise the four-chunk arm64 path on a fresh task.
+// Expected values come from running the Rust blake3 crate on its OS stack.
+@Test
+func blake3ParallelChunksOnSmallTaskStacks() {
+    let data = repeatByte(UInt8(65), count: 8192)
+    let key = repeatByte(UInt8(66), count: 32)
+    par let digest = blake3Hex(data)
+    par let mac = blake3KeyedHex(key: key, data: data)
+    #expect(digest == "a2ac6a35446591bfbeab75cd355d30623955d43899a9b47013865b22ed4b8a71")
+    #expect(mac == .ok("e3adc3d8fd8fbdf16be80528c841e64cd6752fed2c066d6463a16634663194f2"))
+}
+
 @Test
 func hmacSha256Rfc4231TestCase1() {
     let key = repeatByte(UInt8(0x0B), count: 20)

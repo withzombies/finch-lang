@@ -32,6 +32,8 @@ pub(crate) unsafe fn prepare_slot<T: Copy + Default>(slot: &mut *mut T) -> Optio
 // enter the unsafe expression. The handler call is always checked as safe Rust.
 // bytes and text are borrowed views. input lets a handler validate scalars or
 // select a branch before decoding or copying a potentially large argument.
+// Mark a synchronous, stack-heavy handler with `, worker`. Do not use this
+// for any handler that can suspend, call Finch, or invoke user callbacks.
 macro_rules! buffer_export {
     ($(#[$doc:meta])* fn $export:ident($($name:ident: $kind:ident),+ $(,)?)
         out($($out:ident: $out_ty:ty),+ $(,)?) -> $ret:ty => $handler:path, $missing:expr;) => {
@@ -59,7 +61,7 @@ macro_rules! buffer_export {
             $handler($($crate::batteries::input::buffer_export!(@get $kind $name),)+ $($out),+)
         }
     };
-    ($(#[$doc:meta])* fn $export:ident($($name:ident: $kind:ident),* $(,)?) -> $ret:ty => $handler:path;) => {
+    ($(#[$doc:meta])* fn $export:ident($($name:ident: $kind:ident),* $(,)?) -> $ret:ty => $handler:path $(, $stack:ident)?;) => {
         $(#[$doc])*
         ///
         /// # Safety
@@ -73,9 +75,13 @@ macro_rules! buffer_export {
         pub unsafe extern "C" fn $export(
             $($name: $crate::batteries::input::buffer_export!(@raw $kind)),*
         ) -> $ret {
-            $handler($($crate::batteries::input::buffer_export!(@get $kind $name)),*)
+            $crate::batteries::input::buffer_export!(@run $($stack)?;
+                $handler($($crate::batteries::input::buffer_export!(@get $kind $name)),*)
+            )
         }
     };
+    (@run ; $work:expr) => { $work };
+    (@run worker; $work:expr) => { $crate::sched::native::on_worker(|| $work) };
     (@raw u8) => { u8 };
     (@raw u64) => { u64 };
     (@raw i64) => { i64 };

@@ -86,7 +86,7 @@ buffer_export! {
     /// Wire response (`[UInt8]`):
     /// `[1, group_count_u32_be, ...(has_name_u8, name_len_u16_be, name_utf8)...]`
     /// or `[0, err_code, ..utf8_msg]`.
-    fn rt_regex_validate(pattern: input, flags: i64) -> *mut ObjHeader => regex_validate;
+    fn rt_regex_validate(pattern: input, flags: i64) -> *mut ObjHeader => regex_validate, worker;
 }
 
 fn regex_validate(pattern: Input<'_>, flags: i64) -> *mut ObjHeader {
@@ -112,7 +112,7 @@ buffer_export! {
     /// Tests whether `pattern` (with `flags`) matches anywhere in `text`.
     ///
     /// Returns `1` on match, `0` on non-match, or `-1` on invalid flags/UTF-8/pattern.
-    fn rt_regex_is_match(pattern: input, flags: i64, text: input) -> i64 => regex_is_match;
+    fn rt_regex_is_match(pattern: input, flags: i64, text: input) -> i64 => regex_is_match, worker;
 }
 
 fn regex_is_match(pattern: Input<'_>, flags: i64, text: Input<'_>) -> i64 {
@@ -140,7 +140,7 @@ buffer_export! {
         flags: i64,
         text: input,
         max_matches: i64,
-    ) -> *mut ObjHeader => regex_find_all;
+    ) -> *mut ObjHeader => regex_find_all, worker;
 }
 
 fn regex_find_all(
@@ -196,7 +196,7 @@ buffer_export! {
         pattern: input,
         flags: i64,
         text: input,
-    ) -> *mut ObjHeader => regex_captures;
+    ) -> *mut ObjHeader => regex_captures, worker;
 }
 
 fn regex_captures(pattern: Input<'_>, flags: i64, text: Input<'_>) -> *mut ObjHeader {
@@ -241,7 +241,7 @@ buffer_export! {
         text: input,
         replacement: input,
         limit: i64,
-    ) -> *mut ObjHeader => regex_replace;
+    ) -> *mut ObjHeader => regex_replace, worker;
 }
 
 fn regex_replace(
@@ -292,7 +292,7 @@ buffer_export! {
         flags: i64,
         text: input,
         limit: i64,
-    ) -> *mut ObjHeader => regex_split;
+    ) -> *mut ObjHeader => regex_split, worker;
 }
 
 fn regex_split(pattern: Input<'_>, flags: i64, text: Input<'_>, limit: i64) -> *mut ObjHeader {

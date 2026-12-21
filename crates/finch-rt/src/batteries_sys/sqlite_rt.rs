@@ -898,10 +898,7 @@ fn sqlite_open(path: Input<'_>, flags: i64) -> *mut ObjHeader {
         Ok(p) => p,
         Err(msg) => return alloc_err_wire(SQL_BRIDGE_FAILURE, msg),
     };
-    let result = {
-        let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
-        os_impl::open_db(resolved, open_flags)
-    };
+    let result = crate::sched::native::foreign(|| os_impl::open_db(resolved, open_flags));
     match result {
         Ok(db_id) => alloc_ok_wire(&db_id.to_be_bytes()),
         Err((code, msg)) => alloc_err_wire(code, &msg),
@@ -917,10 +914,7 @@ fn sqlite_open(path: Input<'_>, flags: i64) -> *mut ObjHeader {
 #[unsafe(no_mangle)]
 // KANI: proof_batt_sys_sqlite_tlv_and_flags
 pub unsafe extern "C" fn rt_sqlite_close(db_id: i64) -> *mut ObjHeader {
-    let result = {
-        let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
-        os_impl::close_db(db_id)
-    };
+    let result = crate::sched::native::foreign(|| os_impl::close_db(db_id));
     match result {
         Ok(()) => alloc_ok_wire(&[]),
         Err((code, msg)) => alloc_err_wire(code, &msg),
@@ -968,10 +962,8 @@ fn sqlite_query(db_id: i64, sql: Input<'_>, params_wire: Input<'_>) -> *mut ObjH
             Err(msg) => return alloc_err_wire(SQL_BRIDGE_INPUT, msg),
         },
     };
-    let result = {
-        let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
-        os_impl::query_db(db_id, &sql_s, params.as_deref())
-    };
+    let result =
+        crate::sched::native::foreign(|| os_impl::query_db(db_id, &sql_s, params.as_deref()));
     match result {
         Ok(wire) => alloc_u8_array_handle(&wire),
         Err((code, msg)) => alloc_err_wire(code, &msg),

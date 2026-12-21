@@ -1,7 +1,7 @@
 //! Reuse one guarded worker stack for synchronous, stack-heavy Rust kernels.
 //! No queue, thread hop or copy of a live task frame is involved. Do not use
-//! this for waiting, polling a future or running user code. Foreign calls
-//! use the same exclusive lease and have their own blocking protocol.
+//! this for parking a green task, polling a future or running user code.
+//! Blocking functions also need the scheduler’s foreign-call protocol.
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -80,6 +80,15 @@ pub(crate) fn on_worker<R>(work: impl FnOnce() -> R) -> R {
         // single-call ABI. There is no second copy of an FnOnce to retry.
         reply.unwrap_or_else(|| std::process::abort())
     })
+}
+
+/// A native library may block the OS thread or use large internal frames.
+/// The guard lets another worker take over while the call is blocked.
+/// The lease ends before reclaiming the worker permit. The function must
+/// return synchronously without parking the task or calling Finch code.
+pub(crate) fn foreign<R>(work: impl FnOnce() -> R) -> R {
+    let _foreign = super::worker::WorkerForeignGuard::enter();
+    on_worker(work)
 }
 
 #[cfg(test)]

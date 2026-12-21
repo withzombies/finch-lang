@@ -5,7 +5,6 @@
 use crate::batteries::input::buffer_export;
 use std::io::{Read, Write};
 
-use crate::sched::native::on_worker;
 use finch_abi::ObjHeader;
 use flate2::Compression;
 use flate2::read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
@@ -25,7 +24,7 @@ buffer_export! {
     /// with compression `level` in `0..=9`.
     ///
     /// Wire response (`[UInt8]`): `[1, ..compressed]` or `[0, err_code, ..utf8_msg]`.
-    fn rt_compress(alg: i64, level: i64, input: bytes) -> *mut ObjHeader => compress;
+    fn rt_compress(alg: i64, level: i64, input: bytes) -> *mut ObjHeader => compress, worker;
 }
 
 fn compress(alg: i64, level: i64, bytes: &[u8]) -> *mut ObjHeader {
@@ -39,7 +38,7 @@ fn compress(alg: i64, level: i64, bytes: &[u8]) -> *mut ObjHeader {
     };
     let comp = Compression::new(level_u32);
 
-    let compressed = on_worker(|| match alg_id {
+    let compressed = match alg_id {
         0 => {
             let mut enc = GzEncoder::new(Vec::new(), comp);
             enc.write_all(bytes).and_then(|()| enc.finish())
@@ -52,7 +51,7 @@ fn compress(alg: i64, level: i64, bytes: &[u8]) -> *mut ObjHeader {
             let mut enc = DeflateEncoder::new(Vec::new(), comp);
             enc.write_all(bytes).and_then(|()| enc.finish())
         }
-    });
+    };
 
     match compressed {
         Ok(out) => wire_ok(&out),
@@ -91,7 +90,7 @@ buffer_export! {
     /// Enforces `max_out` strictly via `.take(max_out + 1)` to protect against zip bombs.
     ///
     /// Wire response (`[UInt8]`): `[1, ..decompressed]` or `[0, err_code, ..utf8_msg]`.
-    fn rt_decompress(alg: i64, max_out: i64, input: bytes) -> *mut ObjHeader => decompress;
+    fn rt_decompress(alg: i64, max_out: i64, input: bytes) -> *mut ObjHeader => decompress, worker;
 }
 
 fn decompress(alg: i64, max_out: i64, bytes: &[u8]) -> *mut ObjHeader {
@@ -104,13 +103,13 @@ fn decompress(alg: i64, max_out: i64, bytes: &[u8]) -> *mut ObjHeader {
         Err((code, msg)) => return wire_err(code, msg),
     };
 
-    let res = on_worker(|| match alg_id {
+    let res = match alg_id {
         // RFC 1952 permits multiple consecutive members. Keep the byte
         // budget outside the decoder so it covers the complete file.
         0 => read_bounded(MultiGzDecoder::new(bytes), limit, take_limit),
         1 => read_bounded(ZlibDecoder::new(bytes), limit, take_limit),
         _ => read_bounded(DeflateDecoder::new(bytes), limit, take_limit),
-    });
+    };
 
     match res {
         Ok(out) => wire_ok(&out),

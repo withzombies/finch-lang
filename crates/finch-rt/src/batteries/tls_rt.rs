@@ -159,7 +159,7 @@ buffer_export! {
     fn rt_tls_client_new(
         server_name: text,
         config_wire: bytes,
-    ) -> *mut ObjHeader => tls_client_new;
+    ) -> *mut ObjHeader => tls_client_new, worker;
 }
 
 fn tls_client_new(
@@ -290,7 +290,7 @@ buffer_export! {
         cert_pem: bytes,
         key_pem: bytes,
         alpn_wire: bytes,
-    ) -> *mut ObjHeader => tls_server_new;
+    ) -> *mut ObjHeader => tls_server_new, worker;
 }
 
 fn tls_server_new(cert_bytes: &[u8], key_bytes: &[u8], alpn_bytes: &[u8]) -> *mut ObjHeader {
@@ -358,7 +358,7 @@ fn with_session(id: i64, action: impl FnOnce(&mut TlsSession) -> *mut ObjHeader)
 }
 
 buffer_export! {
-    fn rt_tls_feed_ciphertext(id: i64, data: bytes) -> *mut ObjHeader => feed_ciphertext;
+    fn rt_tls_feed_ciphertext(id: i64, data: bytes) -> *mut ObjHeader => feed_ciphertext, worker;
 }
 
 fn feed_ciphertext(id: i64, in_bytes: &[u8]) -> *mut ObjHeader {
@@ -428,7 +428,7 @@ fn feed_ciphertext(id: i64, in_bytes: &[u8]) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_tls_write_plaintext(id: i64, data: bytes) -> *mut ObjHeader => write_plaintext;
+    fn rt_tls_write_plaintext(id: i64, data: bytes) -> *mut ObjHeader => write_plaintext, worker;
 }
 
 fn write_plaintext(id: i64, in_bytes: &[u8]) -> *mut ObjHeader {
@@ -446,7 +446,7 @@ fn write_plaintext(id: i64, in_bytes: &[u8]) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_tls_send_close_notify(id: i64) -> *mut ObjHeader => send_close_notify;
+    fn rt_tls_send_close_notify(id: i64) -> *mut ObjHeader => send_close_notify, worker;
 }
 
 fn send_close_notify(id: i64) -> *mut ObjHeader {
@@ -460,7 +460,7 @@ fn send_close_notify(id: i64) -> *mut ObjHeader {
 }
 
 buffer_export! {
-    fn rt_tls_session_info(id: i64) -> *mut ObjHeader => session_info;
+    fn rt_tls_session_info(id: i64) -> *mut ObjHeader => session_info, worker;
 }
 
 fn session_info(id: i64) -> *mut ObjHeader {
@@ -521,7 +521,7 @@ buffer_export! {
     /// or `[0, err_code, ..utf8_msg]`.
     fn rt_tls_self_signed_cert(
         hostnames_csv: input,
-    ) -> *mut ObjHeader => tls_self_signed_cert;
+    ) -> *mut ObjHeader => tls_self_signed_cert, worker;
 }
 
 fn tls_self_signed_cert(hostnames_csv: Input<'_>) -> *mut ObjHeader {

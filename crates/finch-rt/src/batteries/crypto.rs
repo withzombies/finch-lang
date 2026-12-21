@@ -69,6 +69,9 @@ pub unsafe extern "C" fn rt_crypto_random_bytes(count: i64) -> *mut ObjHeader {
     wire_ok(&buf)
 }
 
+// The dependency's stack use varies by target, build and input length.
+// For example, the arm64 debug BLAKE3 four-chunk path needs over 80 KiB.
+// These kernels finish synchronously and never invoke Finch callbacks.
 buffer_export! {
     /// Computes a cryptographic digest over `data`:
     /// - `alg == 0`: SHA-256 (32 bytes)
@@ -77,7 +80,7 @@ buffer_export! {
     /// - `alg == 3`: BLAKE3 (32 bytes)
     ///
     /// Returns raw digest `[UInt8]` directly, or empty `[UInt8]` (`null`) for unknown `alg`.
-    fn rt_hash_digest(alg: i64, data: bytes) -> *mut ObjHeader => hash_digest;
+    fn rt_hash_digest(alg: i64, data: bytes) -> *mut ObjHeader => hash_digest, worker;
 }
 
 fn hash_digest(alg: i64, bytes: &[u8]) -> *mut ObjHeader {
@@ -109,7 +112,7 @@ buffer_export! {
     /// - `alg == 2`: keyed BLAKE3 (requires 32-byte key; outputs 32 bytes)
     ///
     /// Wire response (`[UInt8]`): `[1, ..mac]` or `[0, err_code, ..utf8_msg]`.
-    fn rt_hash_hmac(alg: i64, key: bytes, data: bytes) -> *mut ObjHeader => hash_hmac;
+    fn rt_hash_hmac(alg: i64, key: bytes, data: bytes) -> *mut ObjHeader => hash_hmac, worker;
 }
 
 fn hash_hmac(alg: i64, key_bytes: &[u8], data_bytes: &[u8]) -> *mut ObjHeader {
@@ -150,7 +153,7 @@ buffer_export! {
         salt: bytes,
         info: bytes,
         out_len: i64,
-    ) -> *mut ObjHeader => crypto_hkdf_sha256;
+    ) -> *mut ObjHeader => crypto_hkdf_sha256, worker;
 }
 
 fn crypto_hkdf_sha256(
@@ -188,7 +191,7 @@ buffer_export! {
         nonce: bytes,
         aad: bytes,
         plaintext: bytes,
-    ) -> *mut ObjHeader => crypto_aead_seal;
+    ) -> *mut ObjHeader => crypto_aead_seal, worker;
 }
 
 fn crypto_aead_seal(
@@ -240,7 +243,7 @@ buffer_export! {
         nonce: bytes,
         aad: bytes,
         ciphertext: bytes,
-    ) -> *mut ObjHeader => crypto_aead_open;
+    ) -> *mut ObjHeader => crypto_aead_open, worker;
 }
 
 fn crypto_aead_open(
@@ -284,7 +287,7 @@ buffer_export! {
     /// Derives the 32-byte Ed25519 verifying (public) key from a 32-byte secret seed.
     ///
     /// Wire response (`[UInt8]`): `[1, ..32b_verifying_key]` or `[0, err_code, ..utf8_msg]`.
-    fn rt_crypto_ed25519_pubkey(seed32: bytes) -> *mut ObjHeader => crypto_ed25519_pubkey;
+    fn rt_crypto_ed25519_pubkey(seed32: bytes) -> *mut ObjHeader => crypto_ed25519_pubkey, worker;
 }
 
 fn crypto_ed25519_pubkey(seed_bytes: &[u8]) -> *mut ObjHeader {
@@ -302,7 +305,7 @@ buffer_export! {
     fn rt_crypto_ed25519_sign(
         seed32: bytes,
         msg: bytes,
-    ) -> *mut ObjHeader => crypto_ed25519_sign;
+    ) -> *mut ObjHeader => crypto_ed25519_sign, worker;
 }
 
 fn crypto_ed25519_sign(seed_bytes: &[u8], msg_bytes: &[u8]) -> *mut ObjHeader {
@@ -323,7 +326,7 @@ buffer_export! {
         pubkey32: bytes,
         msg: bytes,
         sig64: bytes,
-    ) -> i64 => crypto_ed25519_verify;
+    ) -> i64 => crypto_ed25519_verify, worker;
 }
 
 fn crypto_ed25519_verify(pk_bytes: &[u8], msg_bytes: &[u8], sig_bytes: &[u8]) -> i64 {
@@ -348,7 +351,7 @@ buffer_export! {
     /// Derives the 32-byte X25519 public key from a 32-byte static secret key.
     ///
     /// Wire response (`[UInt8]`): `[1, ..32b_public]` or `[0, err_code, ..utf8_msg]`.
-    fn rt_crypto_x25519_pubkey(secret32: bytes) -> *mut ObjHeader => crypto_x25519_pubkey;
+    fn rt_crypto_x25519_pubkey(secret32: bytes) -> *mut ObjHeader => crypto_x25519_pubkey, worker;
 }
 
 fn crypto_x25519_pubkey(secret_bytes: &[u8]) -> *mut ObjHeader {
@@ -368,7 +371,7 @@ buffer_export! {
     fn rt_crypto_x25519_dh(
         secret32: bytes,
         peer_pub32: bytes,
-    ) -> *mut ObjHeader => crypto_x25519_dh;
+    ) -> *mut ObjHeader => crypto_x25519_dh, worker;
 }
 
 fn crypto_x25519_dh(secret_bytes: &[u8], peer_bytes: &[u8]) -> *mut ObjHeader {
@@ -401,7 +404,7 @@ buffer_export! {
         m_cost_kib: i64,
         t_cost: i64,
         p_cost: i64,
-    ) -> *mut ObjHeader => crypto_argon2id_hash;
+    ) -> *mut ObjHeader => crypto_argon2id_hash, worker;
 }
 
 fn crypto_argon2id_hash(
@@ -437,7 +440,7 @@ buffer_export! {
     fn rt_crypto_argon2id_verify(
         password: bytes,
         phc_str: text,
-    ) -> i64 => crypto_argon2id_verify;
+    ) -> i64 => crypto_argon2id_verify, worker;
 }
 
 fn crypto_argon2id_verify(pw_bytes: &[u8], phc_res: Result<&str, core::str::Utf8Error>) -> i64 {
