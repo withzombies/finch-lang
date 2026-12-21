@@ -99,6 +99,8 @@ if [[ "$group" == all || "$group" == compiler ]]; then
         contracts::proof_grouped_len \
         contracts::proof_grouped_padding
     verify_batch finch-sema \
+        ownership::single_use::contracts::proof_callback_invocation_limit_contract \
+        ownership::single_use::contracts::proof_forwarded_callback_limit \
         kani_proofs::proof_type_facts_send_reference_requires_isolation_or_immutable_storage \
         kani_proofs::proof_type_facts_weak_edges_excluded_from_strong_cycles \
         kani_proofs::proof_copy_requirements \
@@ -111,6 +113,8 @@ if [[ "$group" == all || "$group" == compiler ]]; then
         kani_proofs::proof_max_invocations_seq_and_branch_algebra \
         kani_proofs::proof_floor_pair
     verify_batch finch-mir \
+        verify::slot_contracts::proof_mir_slot_join_contract \
+        verify::slot_contracts::proof_mir_predecessor_slot_update \
         kani_proofs::proof_cursor_result_slot_identity \
         kani_proofs::proof_cursor_call_escape \
         kani_proofs::grants::proof_grant_before_poll_or_call \
@@ -121,7 +125,10 @@ if [[ "$group" == all || "$group" == compiler ]]; then
         kani_proofs::handoff::proof_handoff_promotion_modes \
         kani_proofs::handoff::proof_handoff_sender_state \
         kani_proofs::handoff::proof_handoff_verifier_suffix
-    verify_batch finch-interp frame::proof_consuming_one_alias_preserves_the_other
+    verify_batch finch-interp \
+        heap::budget::proofs::proof_interp_charge_contract \
+        heap::budget::proofs::proof_interp_heap_reservation \
+        frame::proof_consuming_one_alias_preserves_the_other
     verify_batch finch-codegen \
         kani_proofs::proof_align_up_invariants_and_overflow_behavior \
         kani_proofs::proof_struct_packing_two_and_three_fields \

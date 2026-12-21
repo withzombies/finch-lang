@@ -1,6 +1,7 @@
 //! Simulated ARC. There are no Rc/Arc references between objects on the
 //! Rust side. A missing retain must be visible to the interpreter even if
 //! the host could have kept the object alive.
+pub(crate) mod budget;
 mod collections;
 mod keys;
 pub(crate) use keys::{Lookup, LookupStep, Probe};
@@ -105,12 +106,9 @@ impl<'m> Heap<'m> {
     }
 
     fn alloc(&mut self, data: Data) -> Eval<Value> {
-        let slots = 1 + data.values().len();
-        if slots > MAX_VALUES - self.values || data.bytes() > MAX_BYTES - self.bytes {
-            return Err(limit("live heap storage limit reached"));
-        }
-        self.values += slots;
-        self.bytes += data.bytes();
+        (self.values, self.bytes) =
+            budget::allocation(self.values, self.bytes, data.values().len(), data.bytes())
+                .ok_or_else(|| limit("live heap storage limit reached"))?;
         self.allocations += 1;
         let id = Id(self.allocations);
         self.objects.insert(id, Object { data, strong: 1 });

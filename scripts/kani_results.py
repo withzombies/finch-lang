@@ -7,6 +7,10 @@ import sys
 # A misplaced cfg or deleted cover! can otherwise turn "all reached" into zero
 # obligations. These are minimum counts. Every additional goal must pass too.
 REQUIRED = {
+    "finch-interp": {
+        "heap::budget::proofs::proof_interp_heap_reservation": 5,
+        "heap::budget::proofs::proof_interp_charge_contract": 5,
+    },
     "finch-pkg": {
         "workspace::contracts::proof_library_scope_difference": 3,
         "workspace::contracts::proof_directory_scope_contract": 5,
@@ -147,6 +151,8 @@ REQUIRED = {
         "kani_proofs::tbb_engine::proof_pool_slot_quota_and_sibling_decision": 5,
     },
     "finch-mir": {
+        "verify::slot_contracts::proof_mir_predecessor_slot_update": 4,
+        "verify::slot_contracts::proof_mir_slot_join_contract": 5,
         "kani_proofs::grants::proof_actor_grant": 4,
         "kani_proofs::grants::proof_grant_replacement": 3,
         "kani_proofs::grants::proof_grant_join": 3,
@@ -158,6 +164,8 @@ REQUIRED = {
         "kani_proofs::proof_cursor_call_escape": 5,
     },
     "finch-sema": {
+        "ownership::single_use::contracts::proof_forwarded_callback_limit": 5,
+        "ownership::single_use::contracts::proof_callback_invocation_limit_contract": 5,
         "kani_proofs::proof_max_invocations_seq_and_branch_algebra": 5,
         "kani_proofs::proof_int_kind_width_signedness_bounds_invariants": 3,
         "kani_proofs::proof_int_literal_magnitude_and_sign": 5,

@@ -18,6 +18,13 @@
     "lint-skip-adjacent-edit",
     "lint-split-utf8-edit"
   ],
+  "heap::budget::proofs::proof_interp_charge_contract": [
+    "interp-reject-last-slot"
+  ],
+  "heap::budget::proofs::proof_interp_heap_reservation": [
+    "interp-free-object-identity",
+    "interp-mix-slot-and-byte-limits"
+  ],
   "kani_proofs::arc::proof_actor_graph_lifetime": [
     "actor-accept-excess-edges",
     "actor-admit-limit",
@@ -472,11 +479,25 @@
   "lexer::contracts::proof_raw_string_opener": [
     "syntax-accept-bare-hashes"
   ],
+  "ownership::single_use::contracts::proof_callback_invocation_limit_contract": [
+    "callback-forget-structured-child"
+  ],
+  "ownership::single_use::contracts::proof_forwarded_callback_limit": [
+    "callback-count-summaries-twice",
+    "callback-drop-direct-limit"
+  ],
   "scanner::contracts::proof_closing_hashes": [
     "fmt-miss-first-hash"
   ],
   "scanner::contracts::proof_raw_body_boundary": [
     "fmt-require-one-extra-hash"
+  ],
+  "verify::slot_contracts::proof_mir_predecessor_slot_update": [
+    "slot-forget-worklist-notification",
+    "slot-stop-after-first-change"
+  ],
+  "verify::slot_contracts::proof_mir_slot_join_contract": [
+    "slot-read-partial-init"
   ],
   "workspace::contracts::proof_directory_scope_contract": [
     "pkg-include-target",

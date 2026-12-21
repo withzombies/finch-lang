@@ -2088,6 +2088,87 @@
     "expect": "|selected: &bool| *selected == contracts::in_scope(name, library_root)"
   },
   {
+    "id": "callback-count-summaries-twice",
+    "path": "crates/finch-sema/src/ownership/single_use.rs",
+    "before": "through_fields.map_or(direct, |calls| direct.branch_max(calls))",
+    "after": "through_fields.map_or(direct, |calls| direct.seq(calls))",
+    "harness": "ownership::single_use::contracts::proof_forwarded_callback_limit",
+    "expect": "preserve the stronger invocation bound without double counting"
+  },
+  {
+    "id": "callback-drop-direct-limit",
+    "path": "crates/finch-sema/src/ownership/single_use.rs",
+    "before": "through_fields.map_or(direct, |calls| direct.branch_max(calls))",
+    "after": "through_fields.unwrap_or(direct)",
+    "harness": "ownership::single_use::contracts::proof_forwarded_callback_limit",
+    "expect": "preserve the stronger invocation bound without double counting"
+  },
+  {
+    "id": "slot-stop-after-first-change",
+    "path": "crates/finch-mir/src/verify.rs",
+    "before": "*slot = next;\n            changed = true;",
+    "after": "*slot = next;\n            return true;",
+    "harness": "verify::slot_contracts::proof_mir_predecessor_slot_update",
+    "expect": "a change in the first local must not skip the second"
+  },
+  {
+    "id": "slot-forget-worklist-notification",
+    "path": "crates/finch-mir/src/verify.rs",
+    "before": "*slot = next;\n            changed = true;",
+    "after": "*slot = next;\n            changed = false;",
+    "harness": "verify::slot_contracts::proof_mir_predecessor_slot_update",
+    "expect": "requeue exactly the blocks whose locals changed"
+  },
+  {
+    "id": "interp-free-object-identity",
+    "path": "crates/finch-interp/src/heap/budget.rs",
+    "before": "let slots = payload.checked_add(1)?;",
+    "after": "let slots = payload;",
+    "harness": "heap::budget::proofs::proof_interp_heap_reservation",
+    "expect": "charge one object slot and its entire payload within both budgets"
+  },
+  {
+    "id": "interp-mix-slot-and-byte-limits",
+    "path": "crates/finch-interp/src/heap/budget.rs",
+    "before": "charged(bytes, text, MAX_BYTES)?",
+    "after": "charged(bytes, text, MAX_VALUES)?",
+    "harness": "heap::budget::proofs::proof_interp_heap_reservation",
+    "expect": "charge one object slot and its entire payload within both budgets"
+  },
+  {
+    "id": "callback-forget-structured-child",
+    "path": "crates/finch-sema/src/ownership/single_use.rs",
+    "before": ".filter(|s| !s.escapes || s.crosses_task || s.retains_env_in_return)",
+    "after": ".filter(|s| !s.escapes || s.retains_env_in_return)",
+    "harness": "ownership::single_use::contracts::proof_callback_invocation_limit_contract",
+    "expect": "|bound| contracts::valid(usage, *bound)",
+    "related": [
+      "account for future calls through independently stored callbacks"
+    ]
+  },
+  {
+    "id": "slot-read-partial-init",
+    "path": "crates/finch-mir/src/verify.rs",
+    "before": "(Self::Init, Self::Init) => Self::Init,",
+    "after": "(Self::Init, Self::Init) | (Self::Init, Self::Uninit) => Self::Init,",
+    "harness": "verify::slot_contracts::proof_mir_slot_join_contract",
+    "expect": "|result| slot_contracts::valid(self, other, *result)",
+    "related": [
+      "preserve read permission and outstanding claims"
+    ]
+  },
+  {
+    "id": "interp-reject-last-slot",
+    "path": "crates/finch-interp/src/heap/budget.rs",
+    "before": "used.checked_add(extra).filter(|&total| total <= limit)",
+    "after": "used.checked_add(extra).filter(|&total| total < limit)",
+    "harness": "heap::budget::proofs::proof_interp_charge_contract",
+    "expect": "|next| { let sum = used as u128 + extra as u128; match *next { Some(total) => total <= limit && total as u128 == sum, None => sum > limit as u128, } }",
+    "related": [
+      "accept exactly the remaining capacity"
+    ]
+  },
+  {
     "id": "lsp-use-byte-width",
     "path": "crates/finch-lsp/src/position.rs",
     "before": "remaining.checked_sub(ch.len_utf16())",
