@@ -192,3 +192,62 @@ func main() {
         "E0410",
     );
 }
+
+#[test]
+fn a_method_result_can_reach_a_child_without_its_receiver() {
+    let source = r#"
+enum Message { case text(String)
+    case done }
+class Channel { var left: Int }
+impl Channel {
+    func receive() -> Result<Message, String> {
+        self.left -= 1
+        return .ok(if self.left > 0 { .text("hi") } else { .done })
+    }
+    func name() -> String { "birds" }
+}
+func post(_ line: String) {
+    withScope { scope in scope.spawn { precondition(!line.isEmpty) } }
+}
+func relay(_ channel: Channel) -> Result<Void, String> {
+    post(channel.name())
+    while case let .text(line) = channel.receive()? { post(line) }
+    if let next = channel.receive().ok(), case let .text(line) = next { post(line) }
+    return .ok(())
+}
+func forward(_ channel: Channel) -> Result<Void, String> { relay(channel) }
+func main() {
+    let channel = Channel(left: 3)
+    precondition(forward(channel).isOk)
+    precondition(channel.left < 3)
+}
+"#;
+    let output = check_source("relay.finch", source);
+    assert!(output.is_ok(), "{:#?}", output.diagnostics.diagnostics());
+    // The child would call `name` on the parent's channel.
+    rejects(
+        &source.replace(
+            "post(channel.name())",
+            "par let sent = post(channel.name())",
+        ),
+        "E0421",
+    );
+}
+
+#[test]
+fn a_method_result_that_reaches_private_state_still_stays_with_its_owner() {
+    let source = r#"
+class Buffer { var count: Int }
+enum Found { case buffer(Buffer)
+    case none }
+class Owner { let buffer: Buffer }
+impl Owner { func find() -> Found { .buffer(self.buffer) } }
+func use(_ owner: Owner) {
+    if case let .buffer(b) = owner.find() {
+        withScope { scope in scope.spawn { b.count += 1 } }
+    }
+}
+func main() { use(Owner(buffer: Buffer(count: 0))) }
+"#;
+    rejects(source, "E0423");
+}

@@ -513,7 +513,10 @@ impl<'a> Summary<'a> {
                             self.require(origin, &r.ty, ShareRequirement::Elements);
                         }
                     }
-                    result_origins.extend(r_origins);
+                    // As with a field, a Send result leaves its receiver behind.
+                    if !is_ty_send(self.ctx, &expr.ty, self.where_env) {
+                        result_origins.extend(r_origins);
+                    }
                 }
 
                 let contract = self.calls.resolve(self.ctx, target, callee, args);

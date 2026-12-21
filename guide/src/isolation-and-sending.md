@@ -108,6 +108,37 @@ func main() {
 }
 ```
 
+### Values returned by a method
+
+A shareable result can go to another task even when the object that
+produced it cannot. Here `Inbox` stays with its owner. Each line is a
+`String` and carries no reference back to the inbox.
+
+```finch
+class Inbox { var lines: [String] }
+
+impl Inbox {
+    func next() -> String? {
+        let line = self.lines.first
+        self.lines = self.lines.dropFirst(1)
+        return line
+    }
+}
+
+func announce(_ line: String, _ count: Atomic<Int>) {
+    withScope { scope in
+        scope.spawn { _ = count.add(line.utf8.count) }
+    }
+}
+
+func main() {
+    let inbox = Inbox(lines: ["hi", "bye"])
+    let count = Atomic(0)
+    while let line = inbox.next() { announce(line, count) }
+    precondition(count.read() == 5)
+}
+```
+
 ## Handing ownership to a child
 
 For a **private** mutable inventory, write `move` on the argument. A

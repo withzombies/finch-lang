@@ -243,14 +243,23 @@ pub(super) fn assigned_local(mut expr: &HirExpr) -> Option<LocalId> {
 }
 
 /// In `post(box.x)` the caller reads `box.x` before `post` can spawn.
-/// A callee that shares this result needs no access to `box`. A surrounding
-/// `par let` still moves evaluation of the entire call into the child.
+/// A callee that shares this result needs no access to `box`. The same holds
+/// for a method result in `post(box.read())` or `post(box.read()?)`. A
+/// surrounding `par let` still moves evaluation of the entire call into the child.
 fn is_send_projection(ctx: &SemaContext, env: &WhereEnv, arg: &HirExpr) -> bool {
+    let mut source = arg;
+    while let HirExprKind::Propagate(inner) | HirExprKind::ForceUnwrap(inner) = &source.kind {
+        source = inner;
+    }
     matches!(
-        arg.kind,
+        source.kind,
         HirExprKind::FieldAccess { .. }
             | HirExprKind::ComputedPropAccess { .. }
             | HirExprKind::TupleIndex { .. }
+            | HirExprKind::Call {
+                receiver: Some(_),
+                ..
+            }
     ) && is_ty_send(ctx, &arg.ty, env)
 }
 
