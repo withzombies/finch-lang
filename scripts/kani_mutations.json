@@ -613,7 +613,7 @@
     "before": "*last = last.checked_add(1)?;",
     "after": "*last = last.checked_add(1)?.saturating_add(1);",
     "harness": "kani_proofs::proof_callback_keys_never_wrap",
-    "expect": "registration must issue the next key"
+    "expect": "|issued: &Option<u64>| transition(old(*last), *last, *issued)"
   },
   {
     "id": "callback-key-wrap",
@@ -621,7 +621,7 @@
     "before": "*last = last.checked_add(1)?;",
     "after": "*last = last.wrapping_add(1);",
     "harness": "kani_proofs::proof_callback_keys_never_wrap",
-    "expect": "exhausted keys must refuse registration"
+    "expect": "|issued: &Option<u64>| transition(old(*last), *last, *issued)"
   },
   {
     "id": "reply-forget-waiter",
@@ -2191,5 +2191,13 @@
     "after": "offset",
     "harness": "kani_proofs::proof_native_alignment",
     "expect": "|end| *end >= offset && *end - offset < align && *end & (align - 1) == 0"
+  },
+  {
+    "id": "sdk-unretired-key",
+    "path": "crates/finch-runtime/src/state.rs",
+    "before": "    Some(*last)",
+    "after": "    let id = *last;\n    *last -= 1;\n    Some(id)",
+    "harness": "kani_proofs::proof_callback_key_transition",
+    "expect": "|issued: &Option<u64>| transition(old(*last), *last, *issued)"
   }
 ]

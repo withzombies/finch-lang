@@ -132,6 +132,7 @@ REQUIRED = {
         "kani_proofs::proof_three_exit_outcome_header_layout": 5,
     },
     "finch-runtime": {
+        "kani_proofs::proof_callback_key_transition": 3,
         "kani_proofs::host::proof_host_registration": 7,
         "kani_proofs::host::proof_current_task_cancellation": 3,
         "kani_proofs::proof_callback_keys_never_wrap": 3,

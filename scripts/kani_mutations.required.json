@@ -230,6 +230,9 @@
   "kani_proofs::proof_call_status_discriminant_bijection": [
     "abi-swap-status-predicates"
   ],
+  "kani_proofs::proof_callback_key_transition": [
+    "sdk-unretired-key"
+  ],
   "kani_proofs::proof_callback_keys_never_wrap": [
     "callback-key-skip",
     "callback-key-wrap"
