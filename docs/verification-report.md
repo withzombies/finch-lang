@@ -52,6 +52,60 @@ two aliasing models. Neither establishes that every thread schedule,
 kernel event or program compiled by Finch is correct. The historical
 coverage percentages below count annotations in an earlier checkout.
 
+## Would these proofs catch a mistake?
+
+Suppose we accidentally change the compiler so that a weak field keeps its
+target alive. A proof could build a graph with the weak edges already
+removed and check its cycle detector. That proof would still pass. We tried
+this change and the old proof did pass. The revised proof starts with the
+field declarations and calls the same filter as the compiler. Removing the
+filter now fails the assertion that a weak back edge must let go of its
+target. A second mutation checks the opposite mistake, dropping a strong
+edge just because the field can change.
+
+Try the experiment in a checkout with Kani installed.
+
+```sh
+python3 -I scripts/kani_mutations.py --list
+python3 -I scripts/kani_mutations.py --case weak-back-edge-retained
+python3 -I scripts/kani_mutations.py
+```
+
+The [catalog](../scripts/kani_mutations.json) pairs each edit to production
+code with one proof and the exact failure it must produce. The
+[runner](../scripts/kani_mutations.py) copies the source into a temporary
+directory and uses a separate build directory. It checks the clean proofs
+for a crate, makes one change at a time and then verifies the restored
+source. The working tree stays untouched. The clean checks must reach
+their cover goals both times.
+
+| Result | What to inspect |
+| --- | --- |
+| `caught` | The intended proof reached the expected failing assertion. Check its log for other consequences of the same change. |
+| `survived` | Kani accepted the changed implementation. Check whether the change affects the contract, whether the input can reach it and whether the assertion observes it. |
+| `inconclusive` | A build, timeout, unwinding check, unexpected failure or incomplete result prevented a verdict. Resolve the cause before counting the case. |
+
+The command fails unless every change is caught and all the clean checks
+pass. It prints a directory under `target/`. Pass `--output` to choose a
+new directory. Read `results.json` alongside each named log. The final
+`summary.json` is written only after the restored proofs pass. The Linux
+x64 toolchain workflow keeps these files in the `kani-mutations` artifact.
+
+For a new regression, first reproduce the observable failure in a native
+test. Find the smallest operation that decides it and add an independent
+assertion with a witness for that path. Restore the bad operation in the
+catalog. Keep the proof and its inputs unchanged during the experiment.
+For example, the integer tests calculate the limits independently from
+Finch's declared widths, and the cursor test places an escape **after** an
+ordinary argument. Reusing the compiler's own width calculation or testing
+only the first argument would miss those mistakes.
+
+A clean run measures the listed mistakes. It gives no percentage for
+unexamined code. The permit proof checks updates under a lock. The string
+and ARC leaf proofs check allocation, ownership and destruction without
+the operating system's thread-local destructor registration. Native
+tests and Miri still have to exercise that integration.
+
 ## Linux x64 and the current checks
 
 The [toolchain workflow](../.github/workflows/toolchains.yml) builds

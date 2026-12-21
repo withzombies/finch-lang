@@ -10,6 +10,7 @@ esac
 
 source scripts/runtime_traces/safety-lock.sh
 python3 -I scripts/test-kani-results.py
+python3 -I scripts/test-kani-mutations.py
 work=$(mktemp -d "${TMPDIR:-/tmp}/finch-kani.XXXXXXXX")
 trap 'rm -r "$work"' EXIT
 

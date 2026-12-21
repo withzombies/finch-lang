@@ -204,6 +204,10 @@ user-facing names. Keep target triples and external tool identifiers intact.
   [the checker](scripts/kani_results.py). Confirm that a deliberately
   broken version fails the intended assertion in a disposable copy.
   Report any unavailable tool or skipped check explicitly.
+- When strengthening a proof, add a production edit and expected assertion
+  to [the mutation catalog](scripts/kani_mutations.json). Run
+  `python3 -I scripts/kani_mutations.py --case NAME`. Check both the
+  [fault and the restored source](docs/verification-report.md#would-these-proofs-catch-a-mistake).
 - For assembly or context switches, [verify both architectures](scripts/verify-asm.sh).
   Run the decoder checks and optimized native register and stack tests
   (`sched::context_arm64` or `sched::context_x64`). Keep the macOS

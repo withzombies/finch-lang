@@ -1,0 +1,338 @@
+[
+  {
+    "id": "weak-back-edge-retained",
+    "path": "crates/finch-sema/src/isolation.rs",
+    "before": "fields.iter().filter(|field| !field.is_weak)",
+    "after": "fields.iter()",
+    "harness": "kani_proofs::proof_type_facts_weak_edges_excluded_from_strong_cycles",
+    "expect": "weak back edge must not retain its target"
+  },
+  {
+    "id": "mutable-strong-edge-lost",
+    "path": "crates/finch-sema/src/isolation.rs",
+    "before": "fields.iter().filter(|field| !field.is_weak)",
+    "after": "fields.iter().filter(|field| !field.is_var)",
+    "harness": "kani_proofs::proof_type_facts_weak_edges_excluded_from_strong_cycles",
+    "expect": "first strong back edge must survive"
+  },
+  {
+    "id": "actor-checked-as-class",
+    "path": "crates/finch-sema/src/isolation.rs",
+    "before": "Self::Isolated => true,",
+    "after": "Self::Isolated => fields_are_send(),",
+    "harness": "kani_proofs::proof_type_facts_send_reference_requires_isolation_or_immutable_storage",
+    "expect": "only fixed ordinary references inspect their fields"
+  },
+  {
+    "id": "share-fixed-cursor",
+    "path": "crates/finch-sema/src/isolation.rs",
+    "before": "Self::Mutable(_) | Self::Cursor => false,",
+    "after": "Self::Mutable(_) => false, Self::Cursor => true,",
+    "harness": "kani_proofs::proof_type_facts_send_reference_requires_isolation_or_immutable_storage",
+    "expect": "sharing requires isolation or fixed shareable fields"
+  },
+  {
+    "id": "skip-first-storage-field",
+    "path": "crates/finch-sema/src/noncopyable.rs",
+    "before": "types.into_iter().find(|ty| ty.is_noncopyable())",
+    "after": "types.into_iter().skip(1).find(|ty| ty.is_noncopyable())",
+    "harness": "kani_proofs::proof_copy_requirements",
+    "expect": "one raw synchronization field forbids copying"
+  },
+  {
+    "id": "child-entry-run-cancelled",
+    "path": "crates/finch-rt/src/scope/scope.rs",
+    "before": "if self.cancelled || admission == Admission::Cancelled {",
+    "after": "if admission == Admission::Cancelled {",
+    "harness": "kani_proofs::scope_and_sync::proof_scope_child_entry_and_publication",
+    "expect": "assertion failed: entered == !cancelled_at_entry"
+  },
+  {
+    "id": "child-entry-reject-drain",
+    "path": "crates/finch-rt/src/scope/scope.rs",
+    "before": "if self.cancelled || admission == Admission::Cancelled {",
+    "after": "if self.cancelled || !admission.is_open() {",
+    "harness": "kani_proofs::scope_and_sync::proof_scope_child_entry_and_publication",
+    "expect": "assertion failed: entered == !cancelled_at_entry"
+  },
+  {
+    "id": "child-entry-miss-interrupt",
+    "path": "crates/finch-rt/src/scope/scope.rs",
+    "before": "(self.cancelled || admission == Admission::Cancelled) && !self.finished",
+    "after": "admission == Admission::Cancelled && !self.finished",
+    "harness": "kani_proofs::scope_and_sync::proof_scope_child_entry_and_publication",
+    "expect": "assertion failed: notify == cancelled_at_publication && !finished"
+  },
+  {
+    "id": "child-entry-interrupt-finished",
+    "path": "crates/finch-rt/src/scope/scope.rs",
+    "before": "(self.cancelled || admission == Admission::Cancelled) && !self.finished",
+    "after": "self.cancelled || admission == Admission::Cancelled",
+    "harness": "kani_proofs::scope_and_sync::proof_scope_child_entry_and_publication",
+    "expect": "assertion failed: notify == cancelled_at_publication && !finished"
+  },
+  {
+    "id": "child-entry-forget-cancel",
+    "path": "crates/finch-rt/src/scope/scope.rs",
+    "before": "if self.is_open() {\n            *self = Self::Draining;\n        }",
+    "after": "*self = Self::Draining;",
+    "harness": "kani_proofs::scope_and_sync::proof_scope_child_entry_and_publication",
+    "expect": "scope cancellation must close child admission"
+  },
+  {
+    "id": "timeout-no-ran",
+    "path": "crates/finch-rt/src/scope/timeout.rs",
+    "before": "c.ran = true;",
+    "after": "c.ran = false;",
+    "harness": "kani_proofs::scope_and_sync::proof_timeout_three_exit_env_cleanup_and_trampoline",
+    "expect": "assertion failed: remaining == if has_env { 2 } else { 3 }"
+  },
+  {
+    "id": "timeout-no-release",
+    "path": "crates/finch-rt/src/scope/timeout.rs",
+    "before": "unsafe { crate::arc::header::rt_rc_dec(env_ptr.cast()) };",
+    "after": "let _ = env_ptr;",
+    "harness": "kani_proofs::scope_and_sync::proof_timeout_three_exit_env_cleanup_and_trampoline",
+    "expect": "assertion failed: remaining == if has_env { 2 } else { 3 }"
+  },
+  {
+    "id": "timeout-on-err",
+    "path": "crates/finch-rt/src/scope/timeout.rs",
+    "before": "if should_release_uninvoked_env(ctx.ran, env_ptr) {",
+    "after": "if should_release_uninvoked_env(ctx.ran && status != CallStatus::Err.as_u8(), env_ptr) {",
+    "harness": "kani_proofs::scope_and_sync::proof_timeout_three_exit_env_cleanup_and_trampoline",
+    "expect": "assertion failed: remaining == if has_env { 2 } else { 3 }"
+  },
+  {
+    "id": "timeout-on-cancel",
+    "path": "crates/finch-rt/src/scope/timeout.rs",
+    "before": "if should_release_uninvoked_env(ctx.ran, env_ptr) {",
+    "after": "if should_release_uninvoked_env(ctx.ran && status != CallStatus::Cancel.as_u8(), env_ptr) {",
+    "harness": "kani_proofs::scope_and_sync::proof_timeout_three_exit_env_cleanup_and_trampoline",
+    "expect": "assertion failed: remaining == if has_env { 2 } else { 3 }"
+  },
+  {
+    "id": "print-no-file-msg",
+    "path": "crates/finch-rt/src/core_io.rs",
+    "before": "if !msg.is_empty() {",
+    "after": "if !msg.is_empty() && !file.is_empty() {",
+    "harness": "kani_proofs::codec_and_core_io::proof_core_io_print_c_abi_null_and_primitives",
+    "expect": "assertion failed: text.len() == expected.len()"
+  },
+  {
+    "id": "print-same-length",
+    "path": "crates/finch-rt/src/core_io.rs",
+    "before": "text.push_str(\": \");",
+    "after": "text.push_str(\", \");",
+    "harness": "kani_proofs::codec_and_core_io::proof_core_io_print_c_abi_null_and_primitives",
+    "expect": "assertion failed: text.as_bytes()[index] == expected.as_bytes()[index]"
+  },
+  {
+    "id": "stack-guard-wraps",
+    "path": "crates/finch-rt/src/sched/stack.rs",
+    "before": "let total_size = guard_size.checked_add(usable_size)?;",
+    "after": "let total_size = guard_size.wrapping_add(usable_size);",
+    "harness": "kani_proofs::sched::proof_guarded_stack_layout_and_alignment",
+    "expect": "assertion failed: layout.is_some() == req <= last_usable"
+  },
+  {
+    "id": "queue-lost-batch",
+    "path": "crates/finch-rt/src/sched/worker/queues.rs",
+    "before": "self.stealable.extend(rest);",
+    "after": "drop(rest);",
+    "harness": "kani_proofs::sched::proof_worker_local_dispatch_and_stealing",
+    "expect": "assertion failed: run(peer.pop_local(0)) == pinned_first.then_some(4)"
+  },
+  {
+    "id": "queue-no-alternation",
+    "path": "crates/finch-rt/src/sched/worker/queues.rs",
+    "before": "if !self.pinned.is_empty() && (tick.is_multiple_of(2) || self.stealable.is_empty()) {",
+    "after": "if !self.pinned.is_empty() {",
+    "harness": "kani_proofs::sched::proof_worker_local_dispatch_and_stealing",
+    "expect": "assertion failed: run(owner.pop_local(tick)) == Some(if pinned_first { 1 } else { 3 })"
+  },
+  {
+    "id": "queue-no-rotation",
+    "path": "crates/finch-rt/src/sched/worker/queues.rs",
+    "before": "let start = (thief + seed % workers) % workers;",
+    "after": "let start = thief;",
+    "harness": "kani_proofs::sched::proof_worker_local_dispatch_and_stealing",
+    "expect": "assertion failed: order.next() == Some(if far_first { far } else { near })"
+  },
+  {
+    "id": "queue-pinned-debit",
+    "path": "crates/finch-rt/src/sched/worker/queues.rs",
+    "before": "return self.pinned.pop_front().map(Dispatch::Pinned);",
+    "after": "return self.pinned.pop_front().map(Dispatch::Fresh);",
+    "harness": "kani_proofs::sched::proof_worker_local_dispatch_and_stealing",
+    "expect": "assertion failed: unstarted.load(Ordering::Acquire) == if pinned_first { 3 } else { 2 }"
+  },
+  {
+    "id": "queue-wrong-lane",
+    "path": "crates/finch-rt/src/sched/worker/queues.rs",
+    "before": "let first = self.stealable.pop_back()?;",
+    "after": "let first = self.pinned.pop_back()?;",
+    "harness": "kani_proofs::sched::proof_worker_local_dispatch_and_stealing",
+    "expect": "assertion failed: first.into_task(&unstarted) == 5"
+  },
+  {
+    "id": "pin-wrong-return",
+    "path": "crates/finch-rt/src/sched/task.rs",
+    "before": "Err(existing) => existing,",
+    "after": "Err(_) => worker,",
+    "harness": "kani_proofs::sched::proof_task_exclusive_ownership_and_send_sync",
+    "expect": "assertion failed: claim_worker(&pinned, second) == first"
+  },
+  {
+    "id": "pin-wrong-store",
+    "path": "crates/finch-rt/src/sched/task.rs",
+    "before": "Err(existing) => existing,",
+    "after": "Err(existing) => {\n            pinned.store(worker, Ordering::Release);\n            existing\n        }",
+    "harness": "kani_proofs::sched::proof_task_exclusive_ownership_and_send_sync",
+    "expect": "assertion failed: pinned.load(Ordering::Acquire) == first"
+  },
+  {
+    "id": "mask-ignore-entry",
+    "path": "crates/finch-rt/src/sched/park.rs",
+    "before": "self.cancel_mask_depth = self.cancel_mask_depth.saturating_add(1);",
+    "after": "self.cancel_mask_depth = 0;",
+    "harness": "kani_proofs::mega_sched_arm64::proof_scope_cancel_mask_depth_nesting",
+    "expect": "pending cancellation stays masked until exit"
+  },
+  {
+    "id": "mask-clear-all-on-exit",
+    "path": "crates/finch-rt/src/sched/park.rs",
+    "before": "self.cancel_mask_depth = self.cancel_mask_depth.saturating_sub(1);",
+    "after": "self.cancel_mask_depth = 0;",
+    "harness": "kani_proofs::mega_sched_arm64::proof_scope_cancel_mask_depth_nesting",
+    "expect": "only the outermost mask exit may expose cancellation"
+  },
+  {
+    "id": "arc-promotion-loses-count",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "hdr.count.store(-cur, Ordering::Release);",
+    "after": "hdr.count.store(-1, Ordering::Release);",
+    "harness": "kani_proofs::mega_arc_weak::proof_arc_real_local_shared_lifecycle_zero_leak",
+    "expect": "promotion must preserve every strong claim"
+  },
+  {
+    "id": "arc-shared-starts-local",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "hdr.write(ObjHeader::new_shared(desc));",
+    "after": "hdr.write(ObjHeader::new_local(desc));",
+    "harness": "kani_proofs::mega_arc_weak::proof_arc_real_alloc_shared_starts_negative_one",
+    "expect": "shared allocation must start with one shared claim"
+  },
+  {
+    "id": "semaphore-phantom-grant",
+    "path": "crates/finch-rt/src/sync/semaphore.rs",
+    "before": "self.permits.release(granted.is_some());",
+    "after": "self.permits.release(true);",
+    "harness": "kani_proofs::mega_sync_protocols::proof_real_semaphore_try_acquire_release_conservation",
+    "expect": "no permit remains in transit without a waiter"
+  },
+  {
+    "id": "string-missed-deallocation",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "        record_deallocation();",
+    "after": "        // Omit the string deallocation debit.",
+    "harness": "kani_proofs::mega_utf8_codec::proof_utf8_real_rt_string_slice_utf8_soundness",
+    "expect": "assertion failed: crate::arc::header::live_allocations() == 0"
+  },
+  {
+    "id": "string-length-only-equality",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "    a == b\n}",
+    "after": "    a.len() == b.len()\n}",
+    "harness": "kani_proofs::mega_utf8_codec::proof_utf8_exact_byte_equality_non_normalizing",
+    "expect": "equal length cannot substitute for comparing bytes"
+  },
+  {
+    "id": "utf8-accepts-surrogate",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "    let s = core::str::from_utf8(bytes)?;",
+    "after": "    if bytes == [0xED, 0xA0, 0x80] { return Ok(EMPTY_BUFFER_HANDLE); }\n    let s = core::str::from_utf8(bytes)?;",
+    "harness": "kani_proofs::mega_utf8_codec::proof_utf8_real_string_from_utf8_roundtrip_zero_leak",
+    "expect": "accepted bytes must be valid UTF-8"
+  },
+  {
+    "id": "poller-wraps-generation",
+    "path": "crates/finch-rt/src/sched/poller_kqueue.rs",
+    "before": "if slot.open_gen < u32::MAX - 1 {\n            slot.open_gen += 1;\n            self.free_list.push(token.slot_index);\n        }",
+    "after": "slot.open_gen = if slot.open_gen == u32::MAX - 1 { 1 } else { slot.open_gen + 1 };\n        self.free_list.push(token.slot_index);",
+    "harness": "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling",
+    "expect": "assertion failed: next.slot_index != original.slot_index"
+  },
+  {
+    "id": "poller-recycles-twice",
+    "path": "crates/finch-rt/src/sched/poller_kqueue.rs",
+    "before": "self.free_list.push(token.slot_index);",
+    "after": "self.free_list.push(token.slot_index);\n            self.free_list.push(token.slot_index);",
+    "harness": "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling",
+    "expect": "assertion failed: peer.slot_index != next.slot_index"
+  },
+  {
+    "id": "poller-reuses-descriptor",
+    "path": "crates/finch-rt/src/sched/poller_kqueue.rs",
+    "before": "slot.fd = fd;",
+    "after": "// Keep the old descriptor on reuse.",
+    "harness": "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling",
+    "expect": "assertion failed: table.close(next) == Some((replacement_fd, None, Some(42)))"
+  },
+  {
+    "id": "poller-swaps-waiters",
+    "path": "crates/finch-rt/src/sched/poller_kqueue.rs",
+    "before": "Some((fd, read_w, write_w))\n    }\n\n    fn active_waiter_count",
+    "after": "Some((fd, write_w, read_w))\n    }\n\n    fn active_waiter_count",
+    "harness": "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling",
+    "expect": "assertion failed: table.close(current) == Some((10, reader, writer))"
+  },
+  {
+    "id": "poller-accepts-stale",
+    "path": "crates/finch-rt/src/sched/poller_kqueue.rs",
+    "before": "if slot.open_gen == token.open_gen && !slot.closing {",
+    "after": "if !slot.closing {",
+    "harness": "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling",
+    "expect": "assertion failed: table.slot_mut(stale).is_none()"
+  },
+  {
+    "id": "poller-advances-twice",
+    "path": "crates/finch-rt/src/sched/poller_kqueue.rs",
+    "before": "slot.open_gen += 1;",
+    "after": "slot.open_gen += 2;",
+    "harness": "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling",
+    "expect": "assertion failed: next.open_gen == generation + 1"
+  },
+  {
+    "id": "poller-all-ones-generation",
+    "path": "crates/finch-rt/src/sched/poller_kqueue.rs",
+    "before": "if slot.open_gen < u32::MAX - 1 {",
+    "after": "if slot.open_gen < u32::MAX {",
+    "harness": "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling",
+    "expect": "assertion failed: highest.to_u64() != u64::MAX"
+  },
+  {
+    "id": "narrow-int32",
+    "path": "crates/finch-sema/src/ty.rs",
+    "before": "Self::Int32 | Self::UInt32 => 32,",
+    "after": "Self::Int32 | Self::UInt32 => 16,",
+    "harness": "kani_proofs::proof_int_kind_width_signedness_bounds_invariants",
+    "expect": "integer width must agree with its declared type"
+  },
+  {
+    "id": "cap-uint64-at-signed-max",
+    "path": "crates/finch-sema/src/ty.rs",
+    "before": "Self::UInt | Self::UInt64 => u64::MAX as i128,",
+    "after": "Self::UInt | Self::UInt64 => i64::MAX as i128,",
+    "harness": "kani_proofs::proof_int_literal_magnitude_and_sign",
+    "expect": "literal acceptance must agree with the declared integer range"
+  },
+  {
+    "id": "cursor-only-first-argument",
+    "path": "crates/finch-mir/src/passes/cursor_sroa.rs",
+    "before": "|| args.any(escapes)",
+    "after": "|| args.next().is_some_and(escapes)",
+    "harness": "kani_proofs::proof_cursor_call_escape",
+    "expect": "cursor escape through a call must inspect every argument"
+  }
+]

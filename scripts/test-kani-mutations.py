@@ -1,0 +1,124 @@
+"""A failed build or unrelated proof failure must never count as a caught fault."""
+
+from contextlib import redirect_stdout
+from dataclasses import replace
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from kani_mutations import FAILED, cases, classify, clean_result, minimum, run
+
+
+class MutationGate(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.case = cases()[0]
+        name = cls.case.harness
+        goals = minimum(name)
+        cls.clean = f"""Checking harness {name}...
+VERIFICATION RESULT:
+ ** 0 of 18 failed (1 unreachable)
+ ** {goals} of {goals} cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Manual Harness Summary:
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+"""
+        cls.failed = f"""Checking harness {name}...
+VERIFICATION RESULT:
+ ** 1 of 18 failed (1 unreachable)
+Failed Checks: "{cls.case.expect}"
+VERIFICATION:- FAILED
+Manual Harness Summary:
+Verification failed for - {name}
+{FAILED}
+"""
+
+    def test_same_harness_clean_fault_clean(self):
+        expected = [self.case.harness]
+        self.assertEqual(clean_result(self.clean, expected), (1, minimum(expected[0])))
+        self.assertEqual(classify(self.case, 1, self.failed), "caught")
+        self.assertEqual(classify(self.case, 0, self.clean), "survived")
+
+    def test_wrong_fault_or_wrong_proof_is_inconclusive(self):
+        for output in [
+            self.failed.replace(self.case.harness, "other_proof"),
+            self.failed.replace(self.case.expect, "arithmetic overflow"),
+            self.failed.replace("1 of 18", "2 of 18"),
+            self.failed.replace(FAILED, ""),
+            self.failed.replace("1 of 18", "1 of 1"),
+            self.failed.replace("VERIFICATION RESULT:", ""),
+            self.failed + "CBMC timed out.\n",
+            self.failed + self.failed,
+            self.failed.replace("1 of 18", "2 of 18").replace(
+                "Failed Checks:", "Failed Checks: unwinding assertion loop 1\nFailed Checks:"
+            ),
+        ]:
+            with self.subTest(log=output), self.assertRaises(ValueError):
+                classify(self.case, 1, output)
+
+    def test_exit_status_alone_never_counts(self):
+        for status, output in [
+            (1, "error: cannot compile"),
+            (1, "CBMC timed out.\n" + FAILED),
+            (101, self.failed),
+            (-9, self.failed),
+            (0, self.failed),
+            (1, self.clean),
+            # Kani 0.68 old output can print a successful summary on timeout.
+            (0, self.clean.split("VERIFICATION RESULT:")[0] + self.clean.splitlines()[-1]),
+        ]:
+            with self.subTest(status=status, log=output), self.assertRaises(ValueError):
+                classify(self.case, status, output)
+
+    def test_positive_controls_must_retain_required_cover_goals(self):
+        without_goals = "\n".join(
+            line for line in self.clean.splitlines() if "cover properties" not in line
+        )
+        with self.assertRaisesRegex(ValueError, "expected at least"):
+            clean_result(without_goals, [self.case.harness])
+
+    def test_caught_fault_requires_a_passing_restored_control(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkout, work, logs = (root / name for name in ("src", "work", "logs"))
+            for path in (checkout, work, logs, checkout / "stdlib"):
+                path.mkdir()
+            for name in ("Cargo.toml", "Cargo.lock", "clippy.toml"):
+                (checkout / name).touch()
+            source = checkout / self.case.path
+            source.parent.mkdir(parents=True)
+            source.write_text(self.case.before)
+            seen = []
+
+            def fake_proof(work, package, names, log, timeout):
+                self.assertEqual(names, [self.case.harness])
+                seen.append((work / self.case.path).read_text())
+                return [(0, self.clean), (1, self.failed), (1, self.failed)][len(seen) - 1]
+
+            with patch("kani_mutations.ROOT", checkout), patch("kani_mutations.prove", fake_proof):
+                with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "restored"):
+                    run(work, [self.case], logs, 1)
+            self.assertEqual(seen, [self.case.before, self.case.after, self.case.before])
+            self.assertEqual(source.read_text(), self.case.before)
+            self.assertEqual(json.loads((logs / "results.json").read_text())[0]["result"], "caught")
+            self.assertFalse((logs / "summary.json").exists())
+
+    def test_no_op_ambiguous_and_stale_edits_are_invalid(self):
+        edit = replace(self.case, before="old", after="new")
+        self.assertEqual(edit.apply("the old condition"), "the new condition")
+        for source, change in [
+            ("stale", edit),
+            ("old+old", edit),
+            ("old", replace(edit, after="old")),
+        ]:
+            with self.assertRaisesRegex(ValueError, "unambiguous"):
+                change.apply(source)
+
+
+if __name__ == "__main__":
+    unittest.main()
