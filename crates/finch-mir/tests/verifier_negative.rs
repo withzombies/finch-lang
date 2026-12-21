@@ -384,6 +384,57 @@ fn reject_unconsumed_double_arm_double_consume_exit_action_and_undrained_scope()
 }
 
 #[test]
+fn scheduler_calls_must_separate_cancellation_from_normal_return() {
+    let m = MirModule::new("scheduler_edges");
+    for symbol in [
+        symbols::RT_POLL_CHECK,
+        symbols::RT_YIELD_NOW,
+        symbols::RT_SLEEP_MS,
+    ] {
+        let mut b =
+            MirBuilder::new_function(FuncId::new(0), "wait", vec![], MirType::Void, Span::DUMMY);
+        b.func_mut().is_cancellable = true;
+        let mut args = vec![Operand::Const(finch_mir::MirConst::NullPtr)];
+        if symbol == symbols::RT_SLEEP_MS {
+            args.push(Operand::const_i64(1));
+        }
+        let ok = b.new_block();
+        let cancelled = b.new_block();
+        b.call(
+            MirCallee::runtime(symbol),
+            args,
+            None,
+            ok,
+            None,
+            Some(cancelled),
+            false,
+            Span::DUMMY,
+        );
+        b.switch_to_block(ok);
+        b.ret(Span::DUMMY);
+        b.switch_to_block(cancelled);
+        b.propagate_cancel(Span::DUMMY);
+        let mut func = b.finish();
+        verify_function(&m, &func).expect("the scheduler can stop a task at this call");
+
+        for edge in [None, Some(ok)] {
+            let entry = func.blocks[0].terminator.as_mut().unwrap();
+            let finch_mir::TerminatorKind::Call { cancel, .. } = &mut entry.kind else {
+                unreachable!()
+            };
+            *cancel = edge;
+            assert_rejects(
+                &m,
+                &func,
+                VerifyErrorKind::InvalidStructure(format!(
+                    "{symbol} requires a cancellation edge distinct from normal return"
+                )),
+            );
+        }
+    }
+}
+
+#[test]
 fn reject_poll_between_committed_grant_and_arm_exit_action() {
     // `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit` (historical design archive `book/plan.md`): Reject MIR with a cancellation poll / edge that
     // abandons a committed grant before arming cleanup!

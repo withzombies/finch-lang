@@ -13,6 +13,7 @@
 //!   or discarded by `StorageDead`.
 //! - Unconsumed armed `ExitAction`s, double-arming, or double-consumption.
 //! - Undrained runtime child scopes (`rt_scope_begin` without `rt_scope_drain`).
+//! - Scheduler calls that discard cancellation or continue down the success edge.
 //! - `PollCheck`, parking calls, or exits placed between a `commits_grant: true`
 //!   acquisition call and `ArmExitAction` (`guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`; historical design archive: `book/plan.md`).
 //! - Displaced `RcDec` executed before destination writes complete
@@ -921,11 +922,33 @@ fn check_structure(module: &MirModule, func: &MirFunction, errors: &mut Vec<Veri
                     callee,
                     args,
                     handoff,
+                    ok,
                     err,
                     cancel,
                     ..
                 } = &term.kind
                 {
+                    // These scheduler calls return a status even without a
+                    // result slot. A missing edge silently discards a stop.
+                    // The grant handoff uses a separate PollCheck statement
+                    // followed by an explicit test after cleanup is armed.
+                    if let Some(
+                        symbol @ (symbols::RT_POLL_CHECK
+                        | symbols::RT_YIELD_NOW
+                        | symbols::RT_SLEEP_MS),
+                    ) = callee.runtime_name()
+                        && cancel.is_none_or(|target| target == *ok)
+                    {
+                        push_struct_err(
+                            errors,
+                            bb,
+                            None,
+                            term.span,
+                            format!(
+                                "{symbol} requires a cancellation edge distinct from normal return"
+                            ),
+                        );
+                    }
                     if let Err(message) = closures::call(
                         module,
                         func,
