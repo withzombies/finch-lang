@@ -68,5 +68,21 @@ class DriverTests(unittest.TestCase):
             driver["check_results"]("test.log", "", set(), 0)
 
 
+class NativePrograms(unittest.TestCase):
+    def test_real_programs_have_distinct_logs(self):
+        programs = driver["native_programs"]()
+        names = {source.stem for source in programs}
+        self.assertEqual(len(names), len(programs))
+        self.assertTrue({"transfer_cycles", "local_cycles", "collection_cycles",
+                         "resource_lifetimes", "actor_cycles"} <= names)
+
+    def test_missing_or_duplicate_workload_stops_the_run(self):
+        programs = driver["native_programs"]
+        for entries in [("absent_case",), ("local_cycles", "local_cycles")]:
+            with patch.dict(programs.__globals__, OWNERSHIP_CASES=entries):
+                with self.assertRaises(RuntimeError):
+                    programs()
+
+
 if __name__ == "__main__":
     unittest.main()

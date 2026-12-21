@@ -26,8 +26,12 @@ and the compiler's native execution doctest. `--compiler` adds the other
 compiler library tests. The driver compares Rust test names and totals
 with each executable's `--list` output. The bindgen archive cache test
 runs under the selected sanitizer and builds its standalone sample with
-ordinary Cargo settings. The driver also runs every [stack program](../../stress/stacks)
-with default and heavy inputs, then both the ordinary and burst
+ordinary Cargo settings. The driver runs every [stack program](../../stress/stacks)
+and the [ownership and cancellation cases](../test-sanitizers.py) with both
+default and heavy inputs. These include cycles that cross closures, task
+results and collection buffers, as well as actor mailboxes, failed service
+startup, resource cleanup and socket handoffs. Each run must produce the
+expected single summary line. The driver then runs the ordinary and burst
 [runtime workloads](../runtime_traces/README.md) without tracing.
 
 The runtime and the generated Rust callback archive use the same dev

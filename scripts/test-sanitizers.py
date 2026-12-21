@@ -199,11 +199,32 @@ def rust_tests(args, flags, runtime_flags, env, link, logs, work):
     return system_leak
 
 
-def stack_tests(args, env, link, logs, work):
-    programs = sorted((ROOT / "stress/stacks").glob("*.finch"))
+# Each program checks an observable result. A clean process exit alone
+# would miss a skipped destructor, lost callback or undelivered error.
+OWNERSHIP_CASES = (
+    "actor_cycles", "actor_mailbox", "actor_withdraw", "cancellation_boundaries",
+    "collection_cycles", "local_cycles", "parcel_handoff", "resource_lifetimes",
+    "scope_exits", "service_cancel", "service_lifecycle", "socket_handoff",
+    "transfer_cycles",
+)
+
+
+def native_programs():
+    stress = ROOT / "stress"
+    programs = sorted((stress / "stacks").glob("*.finch"))
     if not programs:
         raise RuntimeError("No Finch stack tests found")
+    programs.extend(stress / f"{case}.finch" for case in OWNERSHIP_CASES)
+    if len({p.stem for p in programs}) != len(programs):
+        raise RuntimeError("Duplicate native workload name would overwrite the evidence")
     for source in programs:
+        if not source.is_file():
+            raise RuntimeError(f"Missing native workload {source}")
+    return programs
+
+
+def native_tests(args, env, link, logs, work):
+    for source in native_programs():
         binary = work / source.stem
         command(logs / f"{source.stem}-build.log", [
             args.finchc, "build", source, "--no-cache", "--release",
@@ -302,7 +323,7 @@ def run_sanitizer(args):
     with tempfile.TemporaryDirectory(prefix="fixtures-", dir=target) as temp:
         work = Path(temp)
         finding = rust_tests(args, flags, runtime_flags, env, link, logs, work)
-        stack_tests(args, env, link, logs, work)
+        native_tests(args, env, link, logs, work)
         profile_tests(args, host, env, link, logs)
     result = "with a matching macOS libcurl finding" if finding else "without sanitizer findings"
     print(f"{name} checks finished {result}. Evidence in {logs}.")
