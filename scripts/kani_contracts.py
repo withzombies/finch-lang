@@ -77,6 +77,9 @@ CALLER_CHECKS = {
         "kani_proofs::shims::spans::text",
     },
     "finch-rt": {
+        "collections::pin::FfiBorrowGuard::<'owner>::pin",
+        "collections::pin::rt_buffer_borrow_pin",
+        "collections::pin::rt_buffer_borrow_unpin",
         "stream::pipe::ArrayBuilder::push",
         "stream::pipe::finish_array",
         "codec::decoder",

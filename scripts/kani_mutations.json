@@ -2986,5 +2986,40 @@
     "after": "error_bytes.unwrap_or(0).min(u32::MAX as usize);",
     "harness": "kani_proofs::proof_forwarded_outcome_contract",
     "expect": "|ranges| crate::kani_proofs::preserves_outcome_capacity(ranges, error_bytes, caller_capacity)"
+  },
+  {
+    "id": "ffi-pin-early-drop",
+    "path": "crates/finch-rt/src/collections/pin.rs",
+    "before": "core::mem::forget(pin);",
+    "after": "drop(pin);",
+    "harness": "kani_proofs::collections::proof_collections_buffer_borrow_pin_conservation",
+    "expect": "a manual pin must survive the entry point"
+  },
+  {
+    "id": "ffi-pin-skip-manual-release",
+    "path": "crates/finch-rt/src/collections/pin.rs",
+    "before": "release(unsafe { buf.as_ref() });",
+    "after": "if buf.is_null() { release(unsafe { buf.as_ref() }); }",
+    "harness": "kani_proofs::collections::proof_collections_buffer_borrow_pin_conservation",
+    "expect": "unpin must surrender exactly one manual pin"
+  },
+  {
+    "id": "ffi-pin-miss-acquire",
+    "path": "crates/finch-rt/src/collections/pin.rs",
+    "before": "header.acquire_foreign_borrow();",
+    "after": "let _ = header;",
+    "harness": "kani_proofs::ffi_and_io::proof_ffi_borrow_guard_pin_and_release",
+    "expect": "a raw guard must own one pin"
+  },
+  {
+    "id": "ffi-pin-skip-guard-release",
+    "path": "crates/finch-rt/src/collections/pin.rs",
+    "before": "release(self.header);",
+    "after": "let _ = self.header;",
+    "harness": "kani_proofs::ffi_and_io::proof_ffi_borrow_guard_pin_and_release",
+    "expect": "guard drop must release only its own pin",
+    "related": [
+      "the outer guard must restore the original pin count"
+    ]
   }
 ]

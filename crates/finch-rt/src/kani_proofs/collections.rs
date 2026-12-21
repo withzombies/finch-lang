@@ -139,37 +139,72 @@ pub(super) fn proof_collection_ownership_descriptors() {
     }
 }
 
-/// Proves `rt_buffer_borrow_pin` and `rt_buffer_borrow_unpin` conserve
-/// `foreign_borrows`, handle null safely, and block `is_uniquely_owned()` while pinned.
+/// A pin is independent of the strong count and pins already held by a
+/// different caller. Include the last possible increment before overflow.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(8))]
 pub(super) fn proof_collections_buffer_borrow_pin_conservation() {
-    let depth: usize = kani::any();
-    let ok = depth <= 4;
-    kani::assume(ok);
-    if !ok {
+    let depth = usize::from(kani::any::<u8>() % 5);
+    let base: usize = kani::any();
+    kani::assume(base <= usize::MAX - depth);
+    if base > usize::MAX - depth {
         return;
     }
-
-    let mut buf = BufferHeader::new_local(&KANI_BUF_DESC, 1, 4);
-    let ptr = core::ptr::addr_of_mut!(buf);
-
-    // SAFETY: Null is a no-op; `ptr` points to a live stack `BufferHeader`.
+    let shared: bool = kani::any();
+    let buf = if shared {
+        BufferHeader::new_shared(&KANI_BUF_DESC, 1, 4)
+    } else {
+        BufferHeader::new_local(&KANI_BUF_DESC, 1, 4)
+    };
+    let ptr = (&raw const buf).cast_mut();
+    buf.foreign_borrows.store(base, Ordering::Relaxed);
+    let strong = buf.header.raw_count_word(Ordering::Acquire);
+    #[cfg(kani)]
+    {
+        use super::ffi_and_io::{can_pin, can_unpin};
+        assert_eq!(can_pin(ptr), base != usize::MAX);
+        assert_eq!(can_unpin(ptr), base != 0);
+    }
+    // SAFETY: Null has no storage. The stack header stays live while we
+    // acquire up to four pins and surrender exactly those pins in reverse.
     unsafe {
         rt_buffer_borrow_pin(EMPTY_BUFFER_HANDLE);
         rt_buffer_borrow_unpin(EMPTY_BUFFER_HANDLE);
-
         for i in 0..depth {
             rt_buffer_borrow_pin(ptr);
-            assert_eq!(buf.foreign_borrows.load(Ordering::Acquire), i + 1);
+            assert!(
+                buf.foreign_borrows.load(Ordering::Acquire) == base + i + 1,
+                "a manual pin must survive the entry point"
+            );
             assert!(!buf.is_uniquely_owned());
         }
         for i in (0..depth).rev() {
             rt_buffer_borrow_unpin(ptr);
-            assert_eq!(buf.foreign_borrows.load(Ordering::Acquire), i);
+            assert!(
+                buf.foreign_borrows.load(Ordering::Acquire) == base + i,
+                "unpin must surrender exactly one manual pin"
+            );
         }
     }
-    assert!(buf.is_uniquely_owned());
+    assert_eq!(buf.header.raw_count_word(Ordering::Acquire), strong);
+    assert_eq!(buf.is_uniquely_owned(), base == 0);
+    #[cfg(kani)]
+    {
+        kani::cover!(depth == 0 && base == 0, "only the empty buffer");
+        kani::cover!(
+            shared && base == 0 && depth == 4,
+            "last pin on shared storage"
+        );
+        kani::cover!(
+            !shared && base == 1 && depth > 0,
+            "another caller still holds a pin"
+        );
+        kani::cover!(
+            base == usize::MAX - 1 && depth == 1,
+            "last representable pin"
+        );
+        kani::cover!(base == usize::MAX, "saturated count accepts no new pin");
+    }
 }
 
 /// Proves `next_growth_cap` overflow safety across ALL `usize` inputs AND

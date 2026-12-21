@@ -163,6 +163,10 @@
     "dictionary-require-two-cycles",
     "dictionary-share-private"
   ],
+  "kani_proofs::collections::proof_collections_buffer_borrow_pin_conservation": [
+    "ffi-pin-early-drop",
+    "ffi-pin-skip-manual-release"
+  ],
   "kani_proofs::cycles::proof_cycle_dispatch": [
     "cycle-drop-actor-total"
   ],
@@ -241,6 +245,10 @@
   ],
   "kani_proofs::dictionary::proof_dict_visit_children": [
     "dict-unvisited-value"
+  ],
+  "kani_proofs::ffi_and_io::proof_ffi_borrow_guard_pin_and_release": [
+    "ffi-pin-miss-acquire",
+    "ffi-pin-skip-guard-release"
   ],
   "kani_proofs::grants::proof_actor_grant": [
     "grant-actor-merge-denial",
