@@ -34,6 +34,7 @@ DIRECT = {
         "workspace::contracts::proof_directory_scope_contract": "crate::workspace::include_source_dir",
     },
     "finch-rt": {
+        "kani_proofs::array_claims::proof_array_chunk_contract": "crate::collections::array_par::chunk_range",
         "kani_proofs::actor_edges::proof_actor_edges_count_contract": "crate::arc::actors::exclusively_internal",
         "kani_proofs::retire::proof_retire_pin_contract": "crate::arc::retire::reserve_teardown",
         "kani_proofs::weak::proof_weak_invalidation": "crate::arc::weak::weak_state_invalidate",

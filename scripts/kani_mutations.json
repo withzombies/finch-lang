@@ -2559,5 +2559,48 @@
     "after": "params.iter().all(|p| p.required.is_some())",
     "harness": "ownership::forwarding::proof_forwarded_moves",
     "expect": "a function value cannot hide a move in either input"
+  },
+  {
+    "id": "array-claim-short-tail",
+    "path": "crates/finch-rt/src/collections/array_par.rs",
+    "before": "Some((start, if end < len { end } else { len }))",
+    "after": "Some((start, if end < len { end } else { len - 1 }))",
+    "harness": "kani_proofs::array_claims::proof_array_chunk_contract",
+    "expect": "|range| crate::kani_proofs::array_claims::exact_chunk(start, grain, len, *range)",
+    "related": [
+      "a chunk ends at the full grain or the end of the array"
+    ]
+  },
+  {
+    "id": "array-claim-skip-one",
+    "path": "crates/finch-rt/src/collections/array_par.rs",
+    "before": "cursor.fetch_add(grain, Ordering::AcqRel)",
+    "after": "cursor.fetch_add(grain.saturating_add(1), Ordering::AcqRel)",
+    "harness": "kani_proofs::array_claims::proof_array_chunk_claims",
+    "expect": "the next worker resumes at the exact boundary or stops"
+  },
+  {
+    "id": "array-claim-ignore-failure",
+    "path": "crates/finch-rt/src/collections/array_par.rs",
+    "before": "if failed.load(Ordering::Acquire) {",
+    "after": "if failed.load(Ordering::Acquire) && len == 0 {",
+    "harness": "kani_proofs::array_claims::proof_array_chunk_claims",
+    "expect": "a worker observing failure must leave the cursor untouched"
+  },
+  {
+    "id": "array-claim-wrap-tail",
+    "path": "crates/finch-rt/src/collections/array_par.rs",
+    "before": "if len > isize::MAX as usize {",
+    "after": "if len == 0 {",
+    "harness": "kani_proofs::array_claims::proof_array_chunk_claims",
+    "expect": "the next worker resumes at the exact boundary or stops"
+  },
+  {
+    "id": "array-claim-stuck-wide-cursor",
+    "path": "crates/finch-rt/src/collections/array_par.rs",
+    "before": "cursor.compare_exchange(start, range.1, Ordering::AcqRel, Ordering::Relaxed)",
+    "after": "cursor.compare_exchange(start, start, Ordering::AcqRel, Ordering::Relaxed)",
+    "harness": "kani_proofs::array_claims::proof_array_chunk_claims",
+    "expect": "the next worker resumes at the exact boundary or stops"
   }
 ]

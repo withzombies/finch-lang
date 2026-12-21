@@ -28,7 +28,7 @@ use crate::arc::rt_handle::{
     read_payload_word, write_payload_word,
 };
 use crate::collections::array::{ElemOps, rt_array_get, rt_array_len};
-use crate::collections::array_par::{auto_grain, chunk_range, helper_count, rt_array_par_map};
+use crate::collections::array_par::{auto_grain, claim_chunk, helper_count, rt_array_par_map};
 use crate::scope::cancellation::{
     rt_cancellation_cancel, rt_cancellation_is_cancelled, rt_cancellation_new,
     with_cancellation_code,
@@ -1629,32 +1629,15 @@ pub(super) fn proof_array_par_grain_and_cursor() {
         assert_eq!(hc, chunks.min(hworkers) - 1);
     }
 
-    // Symbolic start / grain chunk claim.
-    let start: usize = kani::any();
-    let cg: usize = kani::any();
-    let cl: usize = kani::any();
-    match chunk_range(start, cg, cl) {
-        Some((lo, hi)) => {
-            assert_eq!(lo, start);
-            assert!(lo < cl);
-            assert!(hi <= cl);
-            assert!(lo <= hi);
-            assert!(hi - lo <= cg);
-        }
-        None => {
-            assert!(start >= cl);
-        }
-    }
-
-    // Partition: repeated fetch-add claims cover `0..len` exactly once.
+    // Drive the same atomic claims as Job::work. Exact full-width bounds
+    // and transitions after a failed callback are checked in array_claims.
     let plen = bounded(6);
     let pgrain = 1 + bounded(2);
-    let mut cursor = 0usize;
+    let cursor = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
     let mut covered = 0usize;
     for _ in 0..8 {
-        let s = cursor;
-        cursor += pgrain;
-        match chunk_range(s, pgrain, plen) {
+        match claim_chunk(&cursor, &failed, pgrain, plen) {
             Some((lo, hi)) => {
                 assert_eq!(lo, covered);
                 covered = hi;

@@ -77,6 +77,15 @@
     "array-skip-child-release",
     "array-skip-strong-child"
   ],
+  "kani_proofs::array_claims::proof_array_chunk_claims": [
+    "array-claim-ignore-failure",
+    "array-claim-skip-one",
+    "array-claim-stuck-wide-cursor",
+    "array-claim-wrap-tail"
+  ],
+  "kani_proofs::array_claims::proof_array_chunk_contract": [
+    "array-claim-short-tail"
+  ],
   "kani_proofs::batteries_crypto_regex::proof_endian_word_offset": [
     "wire-read-swap",
     "wire-truncate-offset",

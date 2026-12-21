@@ -37,8 +37,9 @@ pub(crate) const fn auto_grain(len: usize, workers: usize) -> usize {
     }
 }
 
-/// Pure chunk claim: given the cursor value returned by `fetch_add(grain)`,
-/// returns the half-open index range to process (`None` once exhausted).
+/// The claim has exactly one grain or all remaining elements, whichever
+/// is smaller. A caller with work remaining must use a nonzero grain.
+#[cfg_attr(kani, kani::ensures(|range| crate::kani_proofs::array_claims::exact_chunk(start, grain, len, *range)))]
 pub(crate) const fn chunk_range(start: usize, grain: usize, len: usize) -> Option<(usize, usize)> {
     if start >= len {
         return None;
@@ -55,6 +56,47 @@ pub(crate) const fn helper_count(len: usize, grain: usize, workers: usize) -> us
     let cap = if chunks < w { chunks } else { w };
     cap.saturating_sub(1)
 }
+
+/// Claim one chunk for an active worker. A failed operation stops new
+/// claims, but already-running helpers may still finish their ranges.
+#[inline]
+pub(crate) fn claim_chunk(
+    cursor: &AtomicUsize,
+    failed: &AtomicBool,
+    grain: usize,
+    len: usize,
+) -> Option<(usize, usize)> {
+    if failed.load(Ordering::Acquire) {
+        return None;
+    }
+    // Every worker stops at its first miss. For unit grain there are at
+    // most len workers and len hits, hence at most 2 * len increments.
+    // Otherwise auto_grain gives workers * grain <= len / 8. The last
+    // hit can overshoot by less than one grain, then each worker can
+    // miss once. Neither case wraps for lengths through isize::MAX.
+    if len > isize::MAX as usize {
+        return claim_wide(cursor, grain, len);
+    }
+    let start = cursor.fetch_add(grain, Ordering::AcqRel);
+    chunk_range(start, grain, len)
+}
+
+/// Only zero-sized elements can fit more than isize::MAX slots. Stop
+/// their cursor at len so an exhausted job never revisits earlier work.
+#[cold]
+fn claim_wide(cursor: &AtomicUsize, grain: usize, len: usize) -> Option<(usize, usize)> {
+    let mut start = cursor.load(Ordering::Relaxed);
+    loop {
+        let range = chunk_range(start, grain, len)?;
+        match cursor.compare_exchange(start, range.1, Ordering::AcqRel, Ordering::Relaxed) {
+            Ok(_) => return Some(range),
+            Err(next) => start = next,
+        }
+    }
+}
+
+#[cfg(test)]
+mod claim_tests;
 
 enum JobKind {
     Map { f: Closure, out_ops: ElemOps },
@@ -82,14 +124,6 @@ struct Job {
 }
 
 impl Job {
-    fn claim(&self) -> Option<(usize, usize)> {
-        if self.failed.load(Ordering::Acquire) {
-            return None;
-        }
-        let start = self.cursor.fetch_add(self.grain, Ordering::AcqRel);
-        chunk_range(start, self.grain, self.len)
-    }
-
     fn fail(&self) {
         self.failed.store(true, Ordering::Release);
     }
@@ -97,7 +131,7 @@ impl Job {
     /// Processes chunks until the cursor is exhausted or the job failed.
     fn work(&self) {
         let mut acc: Option<ElemBox> = None;
-        while let Some((lo, hi)) = self.claim() {
+        while let Some((lo, hi)) = claim_chunk(&self.cursor, &self.failed, self.grain, self.len) {
             let mut out = Vec::new();
             for i in lo..hi {
                 let x = self.src.get(i);
