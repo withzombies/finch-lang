@@ -927,15 +927,22 @@ pub(super) fn proof_worker_tls_null_and_field_access_safety() {
     #[cfg(kani)]
     {
         let running: bool = kani::any();
+        // An already matching state must stay put. Always starting from
+        // !holds would let a setter that simply toggles the bit pass.
+        let prior: bool = kani::any();
         let holds: bool = kani::any();
-        check_tls_fields(running, holds);
-        kani::cover!(running && !holds);
-        kani::cover!(!running && holds);
+        check_tls_fields(running, prior, holds);
+        kani::cover!(running && prior && !holds);
+        kani::cover!(!running && !prior && holds);
+        kani::cover!(running && prior && holds);
+        kani::cover!(!running && !prior && !holds);
     }
     #[cfg(not(kani))]
     for running in [false, true] {
-        for holds in [false, true] {
-            check_tls_fields(running, holds);
+        for prior in [false, true] {
+            for holds in [false, true] {
+                check_tls_fields(running, prior, holds);
+            }
         }
     }
 }

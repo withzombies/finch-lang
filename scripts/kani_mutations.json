@@ -1198,5 +1198,37 @@
     "before": "self.timer.get_or_insert(value);",
     "after": "self.timer = Some(value);",
     "expect": "duplicate timeout cannot replace the first result"
+  },
+  {
+    "id": "worker-toggle-permit",
+    "path": "crates/finch-rt/src/sched/worker.rs",
+    "harness": "kani_proofs::sched::proof_worker_tls_null_and_field_access_safety",
+    "before": "(*tls_ptr).holds_permit = holds;",
+    "after": "(*tls_ptr).holds_permit = !(*tls_ptr).holds_permit;",
+    "expect": "assign requested permit state"
+  },
+  {
+    "id": "worker-keep-permit",
+    "path": "crates/finch-rt/src/sched/worker.rs",
+    "harness": "kani_proofs::sched::proof_worker_tls_null_and_field_access_safety",
+    "before": "(*tls_ptr).holds_permit = holds;",
+    "after": "(*tls_ptr).holds_permit = true;",
+    "expect": "assign requested permit state"
+  },
+  {
+    "id": "worker-no-task",
+    "path": "crates/finch-rt/src/sched/worker.rs",
+    "harness": "kani_proofs::sched::proof_worker_tls_null_and_field_access_safety",
+    "before": "unsafe { (*tls_ptr).current_task }",
+    "after": "std::ptr::null()",
+    "expect": "read current worker task"
+  },
+  {
+    "id": "worker-clear-task",
+    "path": "crates/finch-rt/src/sched/worker.rs",
+    "harness": "kani_proofs::sched::proof_worker_tls_null_and_field_access_safety",
+    "before": "(*tls_ptr).holds_permit = holds;",
+    "after": "(*tls_ptr).holds_permit = holds;\n        (*tls_ptr).current_task = std::ptr::null();",
+    "expect": "permit update preserves task"
   }
 ]

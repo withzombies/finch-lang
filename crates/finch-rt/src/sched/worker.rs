@@ -181,13 +181,14 @@ pub(crate) unsafe fn set_tls_holds_permit(tls_ptr: *mut WorkerTls, holds: bool) 
 
 /// Exercise the two raw field accesses without starting an OS worker or
 /// mapping a stack. Keep the fields private to this module.
-#[cfg(any(kani, feature = "kani-check"))]
-pub(crate) fn check_tls_fields(running: bool, holds: bool) {
+#[cfg(any(test, kani, feature = "kani-check"))]
+pub(crate) fn check_tls_fields(running: bool, prior: bool, holds: bool) {
     let mut storage = std::mem::MaybeUninit::<WorkerTls>::uninit();
     let ptr = storage.as_mut_ptr();
-    // Only the pointer value is copied. Its target is never read.
+    // Compare the address of a real slot without initializing or reading a task.
+    let slot = std::mem::MaybeUninit::<Task>::uninit();
     let task = if running {
-        std::ptr::dangling::<Task>()
+        slot.as_ptr()
     } else {
         std::ptr::null()
     };
@@ -197,11 +198,20 @@ pub(crate) fn check_tls_fields(running: bool, holds: bool) {
     // KANI: proof_worker_tls_null_and_field_access_safety
     unsafe {
         (&raw mut (*ptr).current_task).write(task);
-        (&raw mut (*ptr).holds_permit).write(!holds);
-        assert!(read_tls_current_task_ptr(ptr) == task);
-        assert!(set_tls_holds_permit(ptr, holds));
-        assert_eq!((*ptr).holds_permit, holds);
-        assert!((*ptr).current_task == task);
+        (&raw mut (*ptr).holds_permit).write(prior);
+        assert!(
+            read_tls_current_task_ptr(ptr) == task,
+            "read current worker task"
+        );
+        assert!(
+            set_tls_holds_permit(ptr, holds),
+            "live worker accepts permit update"
+        );
+        assert!(
+            (*ptr).holds_permit == holds,
+            "assign requested permit state"
+        );
+        assert!((*ptr).current_task == task, "permit update preserves task");
     }
 }
 
@@ -1706,6 +1716,15 @@ pub unsafe extern "C" fn rt_cancel_is_requested(_task: *mut c_void) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assigning_the_same_permit_twice_preserves_the_task() {
+        for running in [false, true] {
+            for holds in [false, true] {
+                check_tls_fields(running, holds, holds);
+            }
+        }
+    }
 
     #[cfg(not(any(miri, kani)))]
     #[test]

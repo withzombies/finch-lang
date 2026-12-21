@@ -47,7 +47,7 @@ REQUIRED = {
         "kani_proofs::scope_and_sync::proof_timeout_three_exit_env_cleanup_and_trampoline": 7,
         "kani_proofs::scope_and_sync::proof_scope_child_entry_and_publication": 5,
         "kani_proofs::sched::proof_task_exclusive_ownership_and_send_sync": 2,
-        "kani_proofs::sched::proof_worker_tls_null_and_field_access_safety": 2,
+        "kani_proofs::sched::proof_worker_tls_null_and_field_access_safety": 4,
         "kani_proofs::sched::proof_sleep_millis_conversion": 2,
     },
     "finch-codegen": {
