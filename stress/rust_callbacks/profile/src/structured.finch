@@ -121,6 +121,24 @@ func cancelBusyParent(_ counts: Counts) -> Result<Int, Refusal> {
     return .ok(refused)
 }
 
+// The predicate never yields a value. A cancellation check only in
+// the consumer's for loop would never run. Try it on the caller and
+// on a producer while the caller waits on the empty buffer.
+func cancelDuringFilter(_ counts: Counts, buffered: Bool) -> Result<Int, Refusal> {
+    par let refused = refuseWhenWaiting(counts)?
+    let source = (0..<Int.max).stream().filter { _ in
+        _ = counts.entered.add(1)
+        return false
+    }
+    if buffered {
+        _ = source.buffer(capacity: 1).toArray()
+    } else {
+        _ = source.toArray()
+    }
+    _ = counts.resumed.add(1)
+    return .ok(refused)
+}
+
 func stopLoop() {
     let counts = Counts()
     guard case .err(.closed) = cancelBusyChild(counts) else { precondition(false); return }
@@ -129,6 +147,14 @@ func stopLoop() {
     let parent = Counts()
     guard case .err(.closed) = cancelBusyParent(parent) else { precondition(false); return }
     precondition(parent.resumed.read() == 0)
+    for buffered in [false, true] {
+        let filter = Counts()
+        guard case .err(.closed) = cancelDuringFilter(filter, buffered: buffered) else {
+            precondition(false)
+            return
+        }
+        precondition(filter.entered.read() > 0 && filter.resumed.read() == 0)
+    }
     tasks.yieldNow()
 }
 

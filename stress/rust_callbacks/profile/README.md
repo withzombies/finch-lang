@@ -22,7 +22,7 @@ any code after the cancelled wait ran. The watchdog catches a missing wake.
 | [`permits`](src/pressure.finch) | Cancel 32 clients before, during and after a semaphore handoff. Check that the one permit is usable exactly once and both locked values are unchanged. |
 | [`mixed`](src/mixed.finch) | Cancel a scope with a TCP read, a UDP receive, a child waiting for output and a pending Rust future. Drain all four before returning. |
 | `sibling` | A child fails through `?` while the parent joins a sleeping sibling. The parent gets the original error after cleanup. |
-| `loop` | First the sibling and then the parent spins without sleeping or yielding. On one CPU, polls must give the failing child a turn, stop the loop and deliver its error. |
+| `loop` | Interrupt a busy sibling, a busy parent and a filter that accepts nothing from `0..<Int.max`. Try the filter inline and in a buffered producer. Even on one CPU the failing child must get a turn and its error must reach the caller. |
 | `race` | Alternate which side wins `parRace`. The loser must finish cleanup before the caller sees the winner. |
 | `timeouts` | Retire 256 long deadlines on early success. Use short deadlines for a long sleep and a busy loop. Both report `.expired` and the parent regains its original budget. |
 | `late` | Cancel a Rust timer after registration. Drop its borrowed input on the original worker and fire its old waker twice during a new wait. The new future should only be polled twice. |

@@ -93,6 +93,32 @@ or without a delay.
 also puts a busy loop next to a failing `par let` sibling. The loop must
 stop and run cleanup even when both tasks share one CPU.
 
+### A cancelled filter kept searching for a match
+
+An array predicate cancelled its token and returned `false`. A
+four-element `firstIndex(where:)` still made four calls. A stream that
+filtered out every value visited all 4,096 inputs. Checking only when
+the consumer receives an item cannot stop a filter that never emits one.
+
+The [compiler tests](../crates/finchc/tests/structured_drain.rs) check
+that 14 searches, comparisons and formatting operations stop after one
+callback each. They also cancel partway through four stream traversals.
+All 16 objects must be released before the caller sees cancellation,
+including objects in an unfinished batch.
+
+The [stream runtime](../crates/finch-rt/src/stream/mod.rs) checks for
+interruption between pulls and keeps the pending value until the
+traversal's children finish. A pull can run Finch code, park and resume
+on another worker. It must release the native lock before doing so.
+[Kani](../crates/finch-rt/src/kani_proofs/tbb_engine.rs) checks which
+operation owns cleanup when a close happens before, during or after a
+pull. Miri runs a cursor that closes itself inside the callback.
+
+The [native workload](../stress/rust_callbacks/profile/src/structured.finch)
+includes a filter over `0..<Int.max`. A sibling waits for the predicate
+to run, then fails through `?`. Both an inline filter and a buffered
+producer must stop and let the original error reach the caller.
+
 ### Checking a loop without taking a lock every iteration
 
 The worker borrows the running task to check for cancellation. If the
