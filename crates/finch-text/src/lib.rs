@@ -4,6 +4,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(any(kani, test))]
+mod contracts;
+
 use core::fmt::Write as _;
 use finch_abi::formatting::FormatFlags;
 use unicode_segmentation::UnicodeSegmentation;
@@ -195,23 +198,17 @@ impl<'a> Field<'a> {
         };
         let group = if radix.is_empty() { 3 } else { 4 };
         let (integer, rest) = digits.split_at_checked(len)?;
-        let mut digit_count = len;
-        if self.fill == "0"
+        let minimum = if self.fill == "0"
             && (self.flags.align == b'=' || self.flags.zero && self.flags.align == 0)
         {
-            let desired = self
-                .width
+            self.width
                 .saturating_sub(prefix.len())
-                .saturating_sub(rest.len());
-            // Grouped length D + (D-1)/group jumps over some widths.
-            // Pick the smallest D whose rendered length reaches the minimum.
-            digit_count = digit_count.max(desired - desired / (group + 1));
-            if grouped_len(digit_count, group)? < desired {
-                digit_count += 1;
-            }
-        }
-        let mut grouped =
-            self.reserve(grouped_len(digit_count, group)?.checked_add(rest.len())?)?;
+                .saturating_sub(rest.len())
+        } else {
+            0
+        };
+        let (digit_count, bytes) = grouped_layout(len, minimum, group, rest.len())?;
+        let mut grouped = self.reserve(bytes)?;
         let leading = digit_count - integer.len();
         let chars = core::iter::repeat_n('0', leading).chain(integer.chars());
         for (index, ch) in chars.enumerate() {
@@ -250,8 +247,28 @@ pub fn unsigned_decimal(mut value: u64) -> ([u8; 20], usize) {
 }
 
 /// Count digits and separators, rejecting a zero group size or overflow.
+#[cfg_attr(kani, kani::ensures(|out: &Option<usize>| contracts::exact_grouping(digits, group, *out)))]
 pub fn grouped_len(digits: usize, group: usize) -> Option<usize> {
     digits.checked_add(digits.saturating_sub(1).checked_div(group)?)
+}
+
+// Grouped lengths jump over some widths. Find the fewest digits that
+// reach the requested minimum, then budget for the ungrouped suffix.
+fn grouped_layout(
+    digits: usize,
+    minimum: usize,
+    group: usize,
+    suffix: usize,
+) -> Option<(usize, usize)> {
+    let mut count = digits;
+    if minimum > 0 {
+        count = count.max(minimum - minimum / group.checked_add(1)?);
+        if grouped_len(count, group)? < minimum {
+            count = count.checked_add(1)?;
+        }
+    }
+    let bytes = grouped_len(count, group)?.checked_add(suffix)?;
+    Some((count, bytes))
 }
 
 fn reserved(size: usize) -> Option<String> {

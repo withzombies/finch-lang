@@ -6,10 +6,10 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use finch_abi::{CallStatus, ObjHeader, TypeDesc};
+use finch_abi::{CallStatus, ObjHeader};
 
 use crate::arc::header::rt_rc_dec_acyclic;
-use crate::arc::rt_handle::{destroy_boxed, handle_desc, handle_ref, new_handle};
+use crate::arc::rt_handle::{HandleDesc, handle_ref, new_handle};
 
 use crate::sync::bridge::{CancelMaskGuard, Interruption, TaskId, WaiterHandle, scheduler_hooks};
 
@@ -365,7 +365,7 @@ impl Semaphore {
 /// Each owner keeps the semaphore alive independently of permit grants.
 pub type RtSemaphore = ObjHeader;
 
-static SEMAPHORE_DESC: TypeDesc = handle_desc(0x4649_4E43_485F_5350, destroy_boxed::<Semaphore>);
+static SEMAPHORE_DESC: HandleDesc<Semaphore> = HandleDesc::new(0x4649_4E43_485F_5350);
 
 /// # Safety
 /// The caller keeps a live semaphore claim throughout the borrow.

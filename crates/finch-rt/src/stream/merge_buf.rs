@@ -225,11 +225,14 @@ pub unsafe extern "C" fn rt_stream_merge_two(
     right: *mut ObjHeader,
     elem_ops: *const ElemOps,
 ) -> *mut ObjHeader {
-    // SAFETY: Caller guarantees `elem_ops` is valid.
+    // SAFETY: The caller lends a valid ops table and two streams or null.
     // KANI: proof_stream_merge_rotation
-    let _ = unsafe { read_ops(elem_ops, "rt_stream_merge_two") };
+    let (left, right) = unsafe {
+        read_ops(elem_ops, "rt_stream_merge_two");
+        (source_of(left), source_of(right))
+    };
     new_stream(Arc::new(MergeSource {
-        sources: vec![source_of(left), source_of(right)],
+        sources: vec![left, right],
     }))
 }
 
@@ -254,14 +257,19 @@ pub unsafe extern "C" fn rt_stream_merge_array(
     let mut sources = Vec::with_capacity(len);
     for i in 0..len {
         let mut slot = ElemBox::new_uninit(rc_ops);
-        // SAFETY: `i < len`; `slot` fits one stream handle (retained copy).
+        // SAFETY: `i < len` and the slot owns the retained stream claim
+        // until we have taken an independent claim for the merged edge.
         // KANI: proof_stream_merge_rotation
-        unsafe {
+        let source = unsafe {
             rt_array_get(streams_arr, i, slot.as_mut_ptr());
             slot.assume_init();
-        }
-        let handle = slot.read_pod::<usize>().unwrap_or(0) as *mut ObjHeader;
-        sources.push(source_of(handle));
+            // Copy the actual pointer, preserving the array element's provenance.
+            let handle = slot
+                .read_prefix::<*mut ObjHeader>()
+                .unwrap_or(core::ptr::null_mut());
+            source_of(handle)
+        };
+        sources.push(source);
         drop(slot);
     }
     new_stream(Arc::new(MergeSource { sources }))
@@ -273,8 +281,29 @@ mod tests {
     use crate::stream::elem_box::I64_OPS;
     use crate::sync::bridge::{CancelMaskGuard, Interruption, ScopeId};
 
+    #[test]
+    fn merged_source_keeps_the_array_element_alive() {
+        use crate::arc::rt_rc_dec;
+        use crate::collections::array::rt_array_push;
+        use core::sync::atomic::Ordering::Relaxed;
+
+        let stream = crate::stream::lazy::rt_stream_empty();
+        let ops = array_elem_ops_rc();
+        // SAFETY: The array copies one live stream handle. Its original
+        // owner remains live until both containers release their claims.
+        unsafe {
+            let array = rt_array_push(core::ptr::null_mut(), (&raw const stream).cast(), &ops);
+            let merged = rt_stream_merge_array(array, &I64_OPS);
+            rt_rc_dec(array.cast());
+            assert_eq!((*stream).strong_count(Relaxed), 2);
+            rt_rc_dec(merged);
+            assert_eq!((*stream).strong_count(Relaxed), 1);
+            rt_rc_dec(stream);
+        }
+    }
+
     fn sample(n: i64) -> ElemBox {
-        ElemBox::from_pod(n, I64_OPS)
+        ElemBox::scalar(n)
     }
 
     // A masked producer needs an explicit wake even when the stage stops.
@@ -297,7 +326,10 @@ mod tests {
         let hooks = scheduler_hooks();
         let (other, peer) = masked_peer(&merge);
         let first = merge.publish(0, sample(11)).unwrap();
-        assert!(matches!(cur.next(), Pull::Item(x) if x.read_pod::<i64>() == Some(11)));
+        // SAFETY: The merge fixture publishes only initialized i64 values.
+        assert!(
+            matches!(cur.next(), Pull::Item(x) if unsafe { x.read_prefix::<i64>() } == Some(11))
+        );
         assert!(hooks.wait_is_pending(other));
         assert!(!hooks.wait_is_pending(first));
         assert!(merge.wait_for_take(first));
@@ -323,7 +355,10 @@ mod tests {
         assert!(!hooks.wait_is_pending(other));
         assert!(!peer.join().unwrap());
         for expected in [11, 22] {
-            assert!(matches!(cur.next(), Pull::Item(x) if x.read_pod::<i64>() == Some(expected)));
+            // SAFETY: The merge fixture publishes only initialized i64 values.
+            assert!(
+                matches!(cur.next(), Pull::Item(x) if unsafe { x.read_prefix::<i64>() } == Some(expected))
+            );
         }
         assert!(matches!(cur.next(), Pull::Cancel));
     }

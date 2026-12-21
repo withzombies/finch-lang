@@ -7,9 +7,46 @@ import sys
 # A misplaced cfg or deleted cover! can otherwise turn "all reached" into zero
 # obligations. These are minimum counts. Every additional goal must pass too.
 REQUIRED = {
+    "finchc": {
+        "doctest::fence::proof_fence_pair": 3,
+        "doctest::fence::proof_fence_end": 5,
+    },
+    "finch-diagnostics": {
+        "kani_proofs::proof_span_new_len_and_merge_invariants": 4,
+        "kani_proofs::proof_span_construction": 3,
+    },
+    "finch-interp": {
+        "heap::budget::proofs::proof_interp_heap_reservation": 5,
+        "heap::budget::proofs::proof_interp_charge_contract": 5,
+    },
+    "finch-pkg": {
+        "workspace::contracts::proof_library_scope_difference": 3,
+        "workspace::contracts::proof_directory_scope_contract": 5,
+    },
+    "finch-lint": {
+        "fixes::contracts::proof_following_edit_preserves_unicode": 3,
+        "fixes::contracts::proof_edit_span_contract": 5,
+    },
+    "finch-lsp": {
+        "contracts::proof_incremental_edit_coordinates": 4,
+        "contracts::proof_line_column_contract": 5,
+    },
+    "finch-fmt": {
+        "scanner::contracts::proof_raw_body_boundary": 3,
+        "scanner::contracts::proof_closing_hashes": 4,
+    },
+    "finch-syntax": {
+        "lexer::contracts::proof_raw_string_opener": 3,
+        "lexer::contracts::proof_cursor_byte_offset": 4,
+    },
+    "finch-text": {
+        "contracts::proof_grouped_padding": 3,
+        "contracts::proof_grouped_len": 4,
+    },
     # The ABI crate runs without a filter. Include new harnesses automatically
     # and check that dropping an existing proof cannot turn the job green.
     "finch-abi": {
+        "kani_proofs::proof_buffer_dimensions": 4,
         "kani_proofs::proof_witness_table_read_only_lookup": 8,
         "kani_proofs::proof_type_flags_bitfield_predicates": 4,
         "kani_proofs::proof_supported_target_triple_roundtrip": 3,
@@ -22,6 +59,35 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
+        "kani_proofs::cycles::proof_cycle_purple_pass": 2,
+        "kani_proofs::retire::proof_retire_variable_fields": 2,
+        "kani_proofs::retire::proof_retire_group_fields": 2,
+        "kani_proofs::retire::proof_retire_pin_contract": 5,
+        "kani_proofs::cycles::proof_cycle_trace_root": 2,
+        "kani_proofs::cycles::proof_cycle_reachable_child": 2,
+        "kani_proofs::cycles::proof_cycle_task_unlink": 2,
+        "kani_proofs::cycles::proof_cycle_task_barriers": 2,
+        "kani_proofs::cycles::proof_cycle_dispatch": 2,
+        "kani_proofs::cycles::proof_cycle_last_owner": 2,
+        "kani_proofs::cycles::proof_cycle_root_survives": 2,
+        "kani_proofs::cycles::proof_cycle_trace": 2,
+        "kani_proofs::cycles::proof_cycle_flush_survivor": 2,
+        "kani_proofs::cycles::proof_cycle_suspect_swap": 2,
+        "kani_proofs::cycles::proof_cycle_suspect_membership": 2,
+        "kani_proofs::actor_edges::proof_actor_edges_pin_return": 2,
+        "kani_proofs::worklist::proof_worklist_queue_drain": 2,
+        "kani_proofs::actor_edges::proof_actor_edges_recheck": 3,
+        "kani_proofs::actor_edges::proof_actor_edges_count_contract": 3,
+        "kani_proofs::actor_edges::proof_actor_edges_alias_accounting": 3,
+        "kani_proofs::worklist::proof_worklist_leaf_drop": 2,
+        "kani_proofs::worklist::proof_worklist_visitor_release": 2,
+        "kani_proofs::weak::proof_weak_invalidation": 2,
+        "kani_proofs::weak::proof_weak_slot_retarget": 2,
+        "kani_proofs::weak::proof_weak_actor_pins": 4,
+        "kani_proofs::weak::proof_weak_upgrade_order": 3,
+        "kani_proofs::weak::proof_weak_slot_claims": 2,
+        "kani_proofs::claims::proof_string_cursor_claim": 2,
+        "kani_proofs::claims::proof_arc_claim_handoffs": 7,
         "kani_proofs::array::proof_array_temporary_storage": 2,
         "kani_proofs::array::proof_array_slice_claims": 2,
         "kani_proofs::array::proof_array_pop_transfer": 2,
@@ -90,12 +156,14 @@ REQUIRED = {
         "kani_proofs::sched::proof_sleep_millis_conversion": 2,
     },
     "finch-codegen": {
+        "kani_proofs::proof_native_alignment": 4,
         "kani_proofs::proof_align_up_invariants_and_overflow_behavior": 3,
         "kani_proofs::proof_struct_packing_two_and_three_fields": 3,
         "kani_proofs::proof_tagged_enum_layout_invariants": 4,
         "kani_proofs::proof_three_exit_outcome_header_layout": 5,
     },
     "finch-runtime": {
+        "kani_proofs::proof_callback_key_transition": 3,
         "kani_proofs::host::proof_host_registration": 7,
         "kani_proofs::host::proof_current_task_cancellation": 3,
         "kani_proofs::proof_callback_keys_never_wrap": 3,
@@ -116,9 +184,15 @@ REQUIRED = {
         "kani_proofs::proof_async_future_slot": 4,
     },
     "streams": {
+        "kani_proofs::tbb_engine::proof_stream_pull_factory": 2,
+        "kani_proofs::tbb_engine::proof_stream_predicate_result": 3,
+        "kani_proofs::tbb_engine::proof_stream_array_capture": 2,
+        "kani_proofs::tbb_engine::proof_rt_handle_payload_roundtrip": 4,
         "kani_proofs::tbb_engine::proof_pool_slot_quota_and_sibling_decision": 5,
     },
     "finch-mir": {
+        "verify::slot_contracts::proof_mir_predecessor_slot_update": 4,
+        "verify::slot_contracts::proof_mir_slot_join_contract": 5,
         "kani_proofs::grants::proof_actor_grant": 4,
         "kani_proofs::grants::proof_grant_replacement": 3,
         "kani_proofs::grants::proof_grant_join": 3,
@@ -130,6 +204,8 @@ REQUIRED = {
         "kani_proofs::proof_cursor_call_escape": 5,
     },
     "finch-sema": {
+        "ownership::single_use::contracts::proof_forwarded_callback_limit": 5,
+        "ownership::single_use::contracts::proof_callback_invocation_limit_contract": 5,
         "kani_proofs::proof_max_invocations_seq_and_branch_algebra": 5,
         "kani_proofs::proof_int_kind_width_signedness_bounds_invariants": 3,
         "kani_proofs::proof_int_literal_magnitude_and_sign": 5,

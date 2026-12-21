@@ -9,7 +9,7 @@ use finch_abi::{BufferHeader, ObjHeader, RtAcceptThunk};
 use crate::arc::rt_handle::OwnedHandle;
 use crate::collections::array::{ElemOps, rt_array_get, rt_array_len};
 use crate::collections::set::{SetOps, rt_set_to_array};
-use crate::stream::elem_box::{ElemBox, I64_OPS, read_ops};
+use crate::stream::elem_box::{ElemBox, read_ops};
 use crate::stream::inline::{Op, stage};
 use crate::stream::pipe::Pull;
 use crate::stream::thunk::Closure;
@@ -57,17 +57,12 @@ impl ArraySource {
     ///
     /// # Safety
     /// `arr` must be null or a live `Array<T>` buffer of `ops` elements.
-    // KANI: proof_stream_lazy_sources
+    // KANI: proof_stream_array_capture
     pub(crate) unsafe fn retain(arr: *const BufferHeader, ops: ElemOps) -> Self {
         let obj = arr.cast_mut().cast::<ObjHeader>();
         // SAFETY: Caller guarantees `arr` is null or live and owned by this task.
-        // KANI: proof_stream_lazy_sources
-        let held = unsafe { OwnedHandle::retain(obj) };
-        if let Some(h) = &held {
-            // SAFETY: We hold a claim; promoting before cross-task reads.
-            // KANI: proof_stream_lazy_sources
-            unsafe { crate::arc::header::rt_make_shared(h.as_ptr()) };
-        }
+        // KANI: proof_stream_array_capture
+        let held = unsafe { OwnedHandle::capture(obj) };
         Self { arr: held, ops }
     }
 
@@ -80,7 +75,7 @@ impl ArraySource {
     /// Number of elements in the snapshot.
     pub(crate) fn len(&self) -> usize {
         // SAFETY: `buf()` is null or our retained live array.
-        // KANI: proof_stream_lazy_sources
+        // KANI: proof_stream_array_capture
         unsafe { rt_array_len(self.buf()) }
     }
 
@@ -88,7 +83,7 @@ impl ArraySource {
     pub(crate) fn get(&self, idx: usize) -> ElemBox {
         let mut b = ElemBox::new_uninit(self.ops);
         // SAFETY: `idx < len` (callers check) and `b` fits one element.
-        // KANI: proof_stream_lazy_sources
+        // KANI: proof_stream_array_capture
         unsafe {
             rt_array_get(self.buf(), idx, b.as_mut_ptr());
             b.assume_init();
@@ -212,7 +207,7 @@ impl Cursor for RangeCursor {
         match range_step(self.next, self.end, self.inclusive) {
             Some((v, following)) => {
                 self.next = following;
-                Pull::Item(ElemBox::from_pod(v, I64_OPS))
+                Pull::Item(ElemBox::scalar(v))
             }
             None => {
                 self.next = None;
@@ -274,12 +269,15 @@ pub unsafe extern "C" fn rt_stream_map(
             read_ops(out_ops, "rt_stream_map"),
         )
     };
-    // SAFETY: Caller guarantees `fn_ptr`/`env_ptr` validity.
+    // SAFETY: The caller lends a valid closure and a live stream or null.
     // KANI: proof_stream_lazy_sources
-    let Some(f) = (unsafe { Closure::capture(fn_ptr, env_ptr) }) else {
-        return empty_stream();
+    let (f, up) = unsafe {
+        let Some(f) = Closure::capture(fn_ptr, env_ptr) else {
+            return empty_stream();
+        };
+        (f, source_of(upstream))
     };
-    stage(source_of(upstream), Op::Map(Arc::new(f), out_ops))
+    stage(up, Op::Map(Arc::new(f), out_ops))
 }
 
 /// `stream.filter { ... }` (lazy). The predicate thunk receives a `+1` copy
@@ -298,12 +296,15 @@ pub unsafe extern "C" fn rt_stream_filter(
     // SAFETY: Caller guarantees `elem_ops` is valid.
     // KANI: proof_stream_lazy_sources
     let _ = unsafe { read_ops(elem_ops, "rt_stream_filter") };
-    // SAFETY: Caller guarantees `fn_ptr`/`env_ptr` validity.
+    // SAFETY: The caller lends a valid closure and a live stream or null.
     // KANI: proof_stream_lazy_sources
-    let Some(f) = (unsafe { Closure::capture(fn_ptr, env_ptr) }) else {
-        return empty_stream();
+    let (f, up) = unsafe {
+        let Some(f) = Closure::capture(fn_ptr, env_ptr) else {
+            return empty_stream();
+        };
+        (f, source_of(upstream))
     };
-    stage(source_of(upstream), Op::Filter(Arc::new(f)))
+    stage(up, Op::Filter(Arc::new(f)))
 }
 
 // ---------------------------------------------------------------------------
@@ -321,10 +322,13 @@ pub unsafe extern "C" fn rt_stream_chain(
     second: *mut ObjHeader,
     elem_ops: *const ElemOps,
 ) -> *mut ObjHeader {
-    // SAFETY: Caller guarantees `elem_ops` is valid.
+    // SAFETY: The caller lends a valid ops table and two streams or null.
     // KANI: proof_stream_lazy_sources
-    let _ = unsafe { read_ops(elem_ops, "rt_stream_chain") };
-    stage(source_of(first), Op::Chain(source_of(second)))
+    let (first, second) = unsafe {
+        read_ops(elem_ops, "rt_stream_chain");
+        (source_of(first), source_of(second))
+    };
+    stage(first, Op::Chain(second))
 }
 
 /// `first.zip(second)`: pairs `(A, B)` laid out per `pair_ops` with `B` at
@@ -360,10 +364,10 @@ pub unsafe extern "C" fn rt_stream_zip(
         eprintln!("finch runtime trap: rt_stream_zip pair layout does not fit both elements");
         std::process::abort();
     }
-    stage(
-        source_of(first),
-        Op::Zip(source_of(second), pair, pair_b_offset),
-    )
+    // SAFETY: Both input streams are borrowed live or null.
+    // KANI: proof_stream_lazy_sources
+    let (first, second) = unsafe { (source_of(first), source_of(second)) };
+    stage(first, Op::Zip(second, pair, pair_b_offset))
 }
 
 // ---------------------------------------------------------------------------
@@ -391,11 +395,10 @@ pub unsafe extern "C" fn rt_stream_batched(
     elem_ops: *const ElemOps,
     arr_desc_is_cyclic: bool,
 ) -> *mut ObjHeader {
-    // SAFETY: Caller guarantees `elem_ops` is valid.
+    // SAFETY: The caller lends the ops table and a live stream or null.
     // KANI: proof_stream_lazy_sources
-    let ops = unsafe { read_ops(elem_ops, "rt_stream_batched") };
+    let (ops, up) = unsafe { (read_ops(elem_ops, "rt_stream_batched"), source_of(upstream)) };
     let max = usize::try_from(max_size.max(1)).unwrap_or(usize::MAX);
-    let up = source_of(upstream);
     if flush_after_ms > 0 {
         let flush_ns = u64::try_from(flush_after_ms)
             .unwrap_or(u64::MAX)
@@ -482,12 +485,7 @@ pub unsafe extern "C" fn rt_listener_connections_stream(
     let out_ops = unsafe { read_ops(out_ops, "rt_listener_connections_stream") };
     // SAFETY: Caller guarantees `listener` is null or live.
     // KANI: proof_stream_lazy_sources
-    let held = unsafe { OwnedHandle::retain(listener) };
-    if let Some(h) = &held {
-        // SAFETY: Promote before the listener may be pulled from another task.
-        // KANI: proof_stream_lazy_sources
-        unsafe { crate::arc::header::rt_make_shared(h.as_ptr()) };
-    }
+    let held = unsafe { OwnedHandle::capture(listener) };
     new_stream(Arc::new(ListenerSource {
         listener: held,
         accept: accept_thunk,

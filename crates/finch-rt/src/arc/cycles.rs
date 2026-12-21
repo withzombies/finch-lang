@@ -16,7 +16,10 @@
 //!    remains pinned. Acyclic resources can run Drop here. Free raw storage
 //!    only after the entire group has released its fields.
 
-use std::collections::HashMap;
+#[cfg(kani)]
+use crate::kani_proofs::bounded::{Entry, Map as HashMap};
+#[cfg(not(kani))]
+use std::collections::{HashMap, hash_map::Entry};
 use std::sync::atomic::Ordering;
 
 use finch_abi::{CycleColor, ObjHeader};
@@ -166,13 +169,13 @@ impl TaskSuspectList {
     ///
     /// # Safety
     /// `obj` must be a valid, live, `Local` `ObjHeader`.
-    // KANI: proof_arc_cycle_collector_transitions_and_traversability
+    // KANI: proof_cycle_suspect_membership
     pub unsafe fn record_suspect(&mut self, obj: *mut ObjHeader) {
         if obj.is_null() {
             return;
         }
         // SAFETY: Caller guarantees `obj` is live and local.
-        // KANI: proof_arc_cycle_collector_transitions_and_traversability
+        // KANI: proof_cycle_suspect_membership
         if unsafe { suspect_mark_purple_if_local(obj) } {
             let addr = obj.addr();
             let pos = self.entries.len();
@@ -185,22 +188,16 @@ impl TaskSuspectList {
     /// its `buffered` bit and `Purple` color.
     ///
     /// # Safety
-    /// If `obj` is non-null, its `ObjHeader` must still be readable/writable.
-    // KANI: proof_arc_cycle_collector_transitions_and_traversability
+    /// If `obj` is non-null, its header must still be live storage and any
+    /// existing registration must belong to this list.
+    // KANI: proof_cycle_suspect_membership
     pub unsafe fn unlink(&mut self, obj: *mut ObjHeader) {
         if obj.is_null() {
             return;
         }
-        let addr = obj.addr();
-        if let Some(pos) = self.index.remove(&addr) {
-            self.entries.swap_remove(pos);
-            if pos < self.entries.len() {
-                let moved_addr = self.entries[pos].addr();
-                self.index.insert(moved_addr, pos);
-            }
-        }
+        remove_suspect(&mut self.entries, &mut self.index, obj.addr());
         // SAFETY: Caller guarantees `obj` header is still valid.
-        // KANI: proof_arc_cycle_collector_transitions_and_traversability
+        // KANI: proof_cycle_suspect_membership
         unsafe {
             suspect_clear_unlinked_header(obj);
         }
@@ -212,9 +209,11 @@ impl TaskSuspectList {
     /// Returns the number of dead cyclic objects reclaimed during this pass.
     ///
     /// # Safety
-    /// Every buffered pointer in this list must refer to a live, task-local
-    /// `ObjHeader` belonging to the currently executing task (exclusive access).
-    // KANI: proof_arc_cycle_collector_transitions_and_traversability
+    /// All buffered objects belong to this task. They and their local
+    /// descendants are live, fully initialized and exclusively owned. Each
+    /// visitor reports every strong claim once, including repeated fields.
+    /// Each fixed-size field destructor consumes exactly those claims.
+    // KANI: proof_cycle_flush_survivor
     pub unsafe fn collect_once(&mut self) -> usize {
         if self.sweeping {
             return 0;
@@ -224,12 +223,12 @@ impl TaskSuspectList {
         }
 
         // SAFETY: Forwarded from caller contract.
-        // KANI: proof_arc_cycle_collector_transitions_and_traversability
+        // KANI: proof_cycle_flush_survivor
         let retired = unsafe { self.sweep() };
         let reclaimed = retired.len();
         // SAFETY: The entire unreachable group is now pinned and weak links
         // are invalid. No field destructor runs during the sweep.
-        // KANI: proof_arc_cycle_collector_transitions_and_traversability
+        // KANI: proof_cycle_flush_survivor
         unsafe { release_group(retired) };
         reclaimed
     }
@@ -241,12 +240,12 @@ impl TaskSuspectList {
     ///
     /// # Safety
     /// Same exclusive task-local preconditions as [`Self::collect_once`].
-    // KANI: proof_arc_cycle_collector_transitions_and_traversability
+    // KANI: proof_cycle_flush_survivor
     pub unsafe fn flush_all(&mut self) -> usize {
         let mut total = 0usize;
         while !self.entries.is_empty() {
             // SAFETY: Forwarded from caller contract.
-            // KANI: proof_arc_cycle_collector_transitions_and_traversability
+            // KANI: proof_cycle_flush_survivor
             let reclaimed = unsafe { self.collect_once() };
             total += reclaimed;
             // Safety guard: surviving candidates are never requeued, so if a
@@ -256,6 +255,21 @@ impl TaskSuspectList {
             }
         }
         total
+    }
+}
+
+/// Repair the moved entry's position after swap removal. This operation
+/// only compares addresses. It never reads a candidate header.
+pub(crate) fn remove_suspect(
+    entries: &mut Vec<*mut ObjHeader>,
+    index: &mut HashMap<usize, usize>,
+    addr: usize,
+) {
+    if let Some(pos) = index.remove(&addr) {
+        entries.swap_remove(pos);
+        if let Some(moved) = entries.get(pos) {
+            index.insert(moved.addr(), pos);
+        }
     }
 }
 
@@ -285,17 +299,20 @@ pub(crate) unsafe fn is_traversable_gray_node(obj: *mut ObjHeader) -> bool {
     true
 }
 
+/// Used only as the visitor callback with a collector-owned edge vector.
+/// The visitor must call back synchronously and preserve the context pointer.
 pub(crate) extern "C" fn collect_child_edge(child: *mut ObjHeader, ctx: *mut u8) {
     if child.is_null() {
         return;
     }
     // SAFETY: `ctx` is a valid `&mut Vec<*mut ObjHeader>` passed by `collect_once`.
-    // KANI: proof_arc_cycle_collector_transitions_and_traversability
+    // KANI: proof_cycle_trace
     let edges = unsafe { &mut *ctx.cast::<Vec<*mut ObjHeader>>() };
     edges.push(child);
 }
 
 mod current;
+mod trial;
 pub(crate) use current::{
     before_join, collect_if_due, finish_task, record_suspect_current, unlink_suspect_current,
 };
@@ -303,13 +320,14 @@ pub use current::{
     collect_cycles_current, flush_suspects_current, is_sweeping_current, suspect_count_current,
     with_current_suspects,
 };
+pub(crate) use trial::Trial;
 
 impl TaskSuspectList {
     /// Retire unreachable nodes as one group without running user code.
     ///
     /// # Safety
     /// Same exclusive task-local preconditions as [`Self::collect_once`].
-    // KANI: proof_arc_cycle_collector_transitions_and_traversability
+    // KANI: proof_cycle_flush_survivor
     unsafe fn sweep(&mut self) -> Vec<Retired> {
         self.sweeping = true;
         let roots = core::mem::take(&mut self.entries);
@@ -321,7 +339,7 @@ impl TaskSuspectList {
                 continue;
             }
             // SAFETY: Every buffered suspect is live until unlinked.
-            // KANI: proof_arc_cycle_collector_transitions_and_traversability
+            // KANI: proof_cycle_flush_survivor
             let hdr = unsafe { &*root };
             hdr.set_buffered(false);
             if hdr.count.load(Ordering::Acquire) > 0 && hdr.cycle_color() == CycleColor::Purple {
@@ -330,127 +348,19 @@ impl TaskSuspectList {
         }
 
         let mut retired = Vec::new();
-
         if !purple_roots.is_empty() {
-            let mut scratch_rc: HashMap<usize, usize> = HashMap::new();
-            let mut gray_nodes: Vec<*mut ObjHeader> = Vec::new();
-            let mut edges: HashMap<usize, Vec<*mut ObjHeader>> = HashMap::new();
-            let mut work: Vec<*mut ObjHeader> = Vec::new();
-
-            for root in purple_roots {
-                // SAFETY: `root` is live and local.
-                // KANI: proof_arc_cycle_collector_transitions_and_traversability
-                if unsafe { is_traversable_gray_node(root) } {
-                    let addr = root.addr();
-                    if let std::collections::hash_map::Entry::Vacant(e) = scratch_rc.entry(addr) {
-                        // SAFETY: `root` is live and local.
-                        // KANI: proof_arc_cycle_collector_transitions_and_traversability
-                        let rc = unsafe { (*root).count.load(Ordering::Relaxed) as usize };
-                        e.insert(rc);
-                        // SAFETY: `root` is live.
-                        // KANI: proof_arc_cycle_collector_transitions_and_traversability
-                        unsafe { (*root).set_cycle_color(CycleColor::Gray) };
-                        gray_nodes.push(root);
-                        work.push(root);
-                    }
-                }
+            // SAFETY: This task owns the roots and every traversable child.
+            // All counts and fields stay stable until all white nodes are pinned.
+            // KANI: proof_cycle_purple_pass
+            unsafe {
+                let trial = Trial::trace(purple_roots);
+                trial.mark_reachable();
+                let visited = trial.counts.len();
+                retired = trial.retire_unreachable();
+                self.survivors = visited - retired.len();
             }
-
-            while let Some(x) = work.pop() {
-                let x_addr = x.addr();
-                let mut children: Vec<*mut ObjHeader> = Vec::new();
-                // SAFETY: `x` carries a valid `'static` `TypeDesc`.
-                // KANI: proof_arc_cycle_collector_transitions_and_traversability
-                let desc = unsafe { (*x).desc() };
-                // SAFETY: `desc.payload_offset` is within `x`.
-                // KANI: proof_arc_cycle_collector_transitions_and_traversability
-                let payload = unsafe { x.cast::<u8>().add(desc.payload_offset) };
-                if let Some(visit) = desc.visit_strong {
-                    visit(
-                        payload,
-                        collect_child_edge,
-                        core::ptr::addr_of_mut!(children).cast::<u8>(),
-                    );
-                }
-
-                for &child in &children {
-                    if child.is_null() {
-                        continue;
-                    }
-                    // SAFETY: `child` is a live strong child of `x`.
-                    // KANI: proof_arc_cycle_collector_transitions_and_traversability
-                    if !unsafe { is_traversable_gray_node(child) } {
-                        continue;
-                    }
-                    let c_addr = child.addr();
-                    if let std::collections::hash_map::Entry::Vacant(e) = scratch_rc.entry(c_addr) {
-                        // SAFETY: `child` is live and local.
-                        // KANI: proof_arc_cycle_collector_transitions_and_traversability
-                        let rc = unsafe { (*child).count.load(Ordering::Relaxed) as usize };
-                        e.insert(rc);
-                        // SAFETY: `child` is live.
-                        // KANI: proof_arc_cycle_collector_transitions_and_traversability
-                        unsafe { (*child).set_cycle_color(CycleColor::Gray) };
-                        gray_nodes.push(child);
-                        work.push(child);
-                    }
-                    if let Some(rem) = scratch_rc.get_mut(&c_addr) {
-                        debug_assert!(
-                            *rem > 0,
-                            "cycle collector trial-deletion scratch count underflow"
-                        );
-                        *rem = rem.saturating_sub(1);
-                    }
-                }
-
-                edges.insert(x_addr, children);
-            }
-
-            let mut black_work: Vec<*mut ObjHeader> = Vec::new();
-            for &x in &gray_nodes {
-                let addr = x.addr();
-                if scratch_rc.get(&addr).copied().unwrap_or(0) > 0 {
-                    // SAFETY: `x` is live.
-                    // KANI: proof_arc_cycle_collector_transitions_and_traversability
-                    unsafe { (*x).set_cycle_color(CycleColor::Black) };
-                    black_work.push(x);
-                }
-            }
-
-            while let Some(x) = black_work.pop() {
-                let x_addr = x.addr();
-                if let Some(children) = edges.get(&x_addr) {
-                    for &child in children {
-                        let c_addr = child.addr();
-                        if scratch_rc.contains_key(&c_addr) {
-                            // SAFETY: `child` is live in `gray_nodes`.
-                            // KANI: proof_arc_cycle_collector_transitions_and_traversability
-                            let c_hdr = unsafe { &*child };
-                            if c_hdr.cycle_color() != CycleColor::Black {
-                                c_hdr.set_cycle_color(CycleColor::Black);
-                                black_work.push(child);
-                            }
-                        }
-                    }
-                }
-            }
-
-            for x in gray_nodes {
-                // SAFETY: Every node is still live. Any remaining gray
-                // node has only internal incoming claims.
-                // KANI: proof_arc_cycle_collector_transitions_and_traversability
-                if let Some(incoming) = unsafe { suspect_classify_white_header(x) } {
-                    let children = edges.remove(&x.addr()).unwrap_or_default();
-                    // SAFETY: This task exclusively owns the entire group.
-                    // No release runs until every member has been pinned.
-                    // KANI: proof_arc_cycle_collector_transitions_and_traversability
-                    retired.push(unsafe { retire(x, incoming, children) });
-                }
-            }
-            self.survivors = scratch_rc.len() - retired.len();
             self.reclaimed_count += retired.len();
         }
-
         self.sweeping = false;
         retired
     }
@@ -466,15 +376,15 @@ impl TaskSuspectList {
 /// If `suspects` is non-null, it must point to an exclusively owned
 /// [`TaskSuspectList`] belonging to the current task.
 #[unsafe(no_mangle)]
-// KANI: proof_arc_cycle_collector_transitions_and_traversability
+// KANI: proof_cycle_dispatch
 pub unsafe extern "C" fn rt_collect_cycles(suspects: *mut TaskSuspectList) -> usize {
     if suspects.is_null() {
         // SAFETY: Current thread has exclusive access to its task-local suspects.
-        // KANI: proof_arc_cycle_collector_transitions_and_traversability
+        // KANI: proof_cycle_dispatch
         (unsafe { collect_cycles_current() }) + super::actors::collect()
     } else {
         // SAFETY: Caller guarantees exclusive access to `*suspects`.
-        // KANI: proof_arc_cycle_collector_transitions_and_traversability
+        // KANI: proof_cycle_dispatch
         unsafe { (*suspects).collect_once() }
     }
 }
@@ -488,15 +398,15 @@ pub unsafe extern "C" fn rt_collect_cycles(suspects: *mut TaskSuspectList) -> us
 /// If `suspects` is non-null, it must point to an exclusively owned
 /// [`TaskSuspectList`] belonging to the current task.
 #[unsafe(no_mangle)]
-// KANI: proof_arc_cycle_collector_transitions_and_traversability
+// KANI: proof_cycle_dispatch
 pub unsafe extern "C" fn rt_flush_suspects(suspects: *mut TaskSuspectList) -> usize {
     if suspects.is_null() {
         // SAFETY: Current thread has exclusive access to its task-local suspects.
-        // KANI: proof_arc_cycle_collector_transitions_and_traversability
+        // KANI: proof_cycle_dispatch
         (unsafe { flush_suspects_current() }) + super::actors::collect()
     } else {
         // SAFETY: Caller guarantees exclusive access to `*suspects`.
-        // KANI: proof_arc_cycle_collector_transitions_and_traversability
+        // KANI: proof_cycle_dispatch
         unsafe { (*suspects).flush_all() }
     }
 }

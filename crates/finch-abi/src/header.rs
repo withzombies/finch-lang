@@ -213,6 +213,10 @@ impl ObjHeader {
     /// that remains immutable and valid for shared reads throughout `'a`.
     // SAFETY: The caller provides a live descriptor for the returned borrow.
     // KANI: proof_obj_header_3bit_tag_roundtrip
+    // Kani 0.68 cannot validate the optional function pointers in TypeDesc.
+    // Check alignment and allocation bounds here. The caller still owes
+    // initialized, immutable metadata and the lifetime of every callback.
+    #[cfg_attr(kani, kani::requires(self.desc_ptr().is_aligned() && kani::mem::is_inbounds(self.desc_ptr())))]
     pub unsafe fn desc<'a>(&self) -> &'a TypeDesc {
         let ptr = self.desc_ptr();
         // SAFETY: Caller guarantees `ptr` is non-null, aligned, and points to a
@@ -344,6 +348,26 @@ pub fn is_empty_buffer_handle(ptr: *const BufferHeader) -> bool {
     ptr.is_null()
 }
 
+/// Read both dimensions at the one raw metadata boundary. Inlining lets a
+/// caller that only needs a length or capacity discard the other load.
+///
+/// # Safety
+/// A non-null pointer must denote an initialized, readable buffer header.
+/// The caller must exclude concurrent changes to its dimensions.
+// SAFETY: The caller supplies the borrow for this metadata snapshot.
+// KANI: proof_buffer_dimensions
+#[inline]
+#[cfg_attr(kani, kani::requires(ptr.is_null() || kani::mem::can_dereference(ptr)))]
+#[cfg_attr(kani, kani::ensures(|out| crate::kani_proofs::headers::same_dimensions(ptr, *out)))]
+pub(crate) unsafe fn buffer_dimensions(ptr: *const BufferHeader) -> (usize, usize) {
+    if ptr.is_null() {
+        return (0, 0);
+    }
+    // SAFETY: The header is live for both reads. No borrow escapes.
+    // KANI: proof_buffer_dimensions
+    unsafe { ((*ptr).len, (*ptr).cap) }
+}
+
 /// Reads the logical length of a CoW buffer handle, returning `0` for the null
 /// empty-buffer handle.
 ///
@@ -352,13 +376,11 @@ pub fn is_empty_buffer_handle(ptr: *const BufferHeader) -> bool {
 /// readable for the duration of the call.
 // SAFETY: The caller permits a metadata read unless this is the null sentinel.
 // KANI: proof_buffer_header_uniqueness_and_borrow_pinning
+#[inline]
 pub unsafe fn buffer_len(ptr: *const BufferHeader) -> usize {
-    if ptr.is_null() {
-        return 0;
-    }
-    // SAFETY: Caller guarantees non-null `ptr` points to a valid `BufferHeader`.
+    // SAFETY: The caller supplies the same read permission for the header.
     // KANI: proof_buffer_header_uniqueness_and_borrow_pinning
-    unsafe { (*ptr).len }
+    unsafe { buffer_dimensions(ptr).0 }
 }
 
 /// Reads the allocated capacity of a CoW buffer handle, returning `0` for the
@@ -369,13 +391,11 @@ pub unsafe fn buffer_len(ptr: *const BufferHeader) -> usize {
 /// readable for the duration of the call.
 // SAFETY: The caller permits a metadata read unless this is the null sentinel.
 // KANI: proof_buffer_header_uniqueness_and_borrow_pinning
+#[inline]
 pub unsafe fn buffer_cap(ptr: *const BufferHeader) -> usize {
-    if ptr.is_null() {
-        return 0;
-    }
-    // SAFETY: Caller guarantees non-null `ptr` points to a valid `BufferHeader`.
+    // SAFETY: The caller supplies the same read permission for the header.
     // KANI: proof_buffer_header_uniqueness_and_borrow_pinning
-    unsafe { (*ptr).cap }
+    unsafe { buffer_dimensions(ptr).1 }
 }
 
 /// Computes the element data pointer for a CoW buffer handle.

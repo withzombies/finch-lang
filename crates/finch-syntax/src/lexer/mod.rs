@@ -1,5 +1,7 @@
 //! Lexical analysis for Finch source files.
 
+#[cfg(any(kani, test))]
+mod contracts;
 pub mod cursor;
 mod fields;
 pub mod newlines;

@@ -402,6 +402,7 @@ pub(crate) unsafe fn try_inc_nonzero(obj: *mut ObjHeader) -> Option<isize> {
 /// If `obj` is non-null, the caller must hold a live strong reference to `obj`.
 #[unsafe(no_mangle)]
 // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
+#[cfg_attr(kani, kani::requires(crate::kani_proofs::arc::live_or_empty(obj)))]
 pub unsafe extern "C" fn rt_rc_inc(obj: *mut ObjHeader) {
     if obj.is_null() {
         return;
@@ -476,6 +477,10 @@ pub(crate) enum RcDecStep {
 /// If `obj` is non-null, the caller transfers one owned strong claim on `obj`.
 // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
 #[inline]
+#[cfg_attr(
+    kani,
+    kani::requires(crate::kani_proofs::arc::releasable_or_empty(obj))
+)]
 pub(crate) unsafe fn rc_dec_step_kernel(obj: *mut ObjHeader, check_cyclic: bool) -> RcDecStep {
     if obj.is_null() {
         return RcDecStep::KeepAlive;

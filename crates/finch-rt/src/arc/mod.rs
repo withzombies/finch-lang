@@ -16,6 +16,7 @@ macro_rules! acquire_final_release {
 }
 
 pub(crate) mod actors;
+pub(crate) mod claim;
 pub mod cycles;
 pub mod header;
 pub mod outcome;
