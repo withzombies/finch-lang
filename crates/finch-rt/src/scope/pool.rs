@@ -30,7 +30,7 @@
 //! one quota.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -46,16 +46,12 @@ static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
 // Slot quota with downstream-first hand-off
 // ---------------------------------------------------------------------------
 
-struct WaitCell {
-    waiter: WaiterHandle,
-    granted: bool,
-}
-
 #[derive(Default)]
 struct WaitQueue {
-    /// Max-heap of `(stage_depth, Reverse(seq))`: deepest stage first, FIFO ties.
-    heap: BinaryHeap<(u32, Reverse<u64>)>,
-    cells: HashMap<u64, WaitCell>,
+    // Remove from the same index on grant and cancellation. A long-lived
+    // holder must not retain a priority entry for every abandoned wait.
+    // pop_last selects the deepest stage, then the oldest ticket.
+    waiters: BTreeMap<(u32, Reverse<u64>), WaiterHandle>,
     next_seq: u64,
 }
 
@@ -159,56 +155,40 @@ impl PoolInner {
     }
 
     /// Acquires one slot, parking (prioritized by `depth`) while the pool is full.
-    fn acquire_raw(&self, depth: u32, respect_cancel: bool) -> Result<(), Interruption> {
+    fn acquire_raw(&self, depth: u32) -> Result<(), Interruption> {
         if self.try_acquire_raw() {
             return Ok(());
         }
         let hooks = scheduler_hooks();
-        let seq = {
+        let (key, mut waiter) = {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
             if self.try_claim() {
                 return Ok(());
             }
-            let seq = q.next_seq;
+            let key = (depth, Reverse(q.next_seq));
             q.next_seq += 1;
             let waiter = hooks.create_waiter();
-            q.cells.insert(
-                seq,
-                WaitCell {
-                    waiter,
-                    granted: false,
-                },
-            );
-            q.heap.push((depth, Reverse(seq)));
+            q.waiters.insert(key, waiter);
             self.waiting.fetch_add(1, Ordering::AcqRel);
-            seq
+            (key, waiter)
         };
         loop {
-            let waiter = {
-                let q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-                match q.cells.get(&seq) {
-                    Some(c) => c.waiter,
-                    None => return Ok(()),
-                }
-            };
-            let res = hooks.park_waiter(&waiter, respect_cancel);
+            let res = hooks.park_waiter(&waiter, true);
             hooks.retire_waiter(&waiter);
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            let granted = q.cells.get(&seq).is_some_and(|c| c.granted);
-            if granted {
-                q.cells.remove(&seq);
+            let Some(registered) = q.waiters.get_mut(&key) else {
+                // The releaser removed this ticket and committed the grant.
+                // The caller now owns that slot even if a stop raced the wake.
                 return Ok(());
-            }
-            if respect_cancel && let WaitResult::Interrupted(intr) = res {
-                q.cells.remove(&seq);
+            };
+            if let WaitResult::Interrupted(intr) = res {
+                q.waiters.remove(&key);
                 self.waiting.fetch_sub(1, Ordering::AcqRel);
                 return Err(intr);
             }
-            // Spurious wake: re-arm a fresh waiter generation.
-            let fresh = hooks.create_waiter();
-            if let Some(c) = q.cells.get_mut(&seq) {
-                c.waiter = fresh;
-            }
+            // A spurious wake changes the generation, never the priority.
+            waiter = hooks.create_waiter();
+            *registered = waiter;
         }
     }
 
@@ -219,21 +199,13 @@ impl PoolInner {
         }
         let wake = {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            let mut wake = None;
-            while let Some((_, Reverse(seq))) = q.heap.pop() {
-                if let Some(cell) = q.cells.get_mut(&seq)
-                    && !cell.granted
-                {
-                    cell.granted = true;
-                    self.waiting.fetch_sub(1, Ordering::AcqRel);
-                    wake = Some(cell.waiter);
-                    break;
-                }
-            }
-            if wake.is_none() {
+            if let Some((_, waiter)) = q.waiters.pop_last() {
+                self.waiting.fetch_sub(1, Ordering::AcqRel);
+                Some(waiter)
+            } else {
                 self.active.fetch_sub(1, Ordering::AcqRel);
+                None
             }
-            wake
         };
         if let Some(w) = wake {
             let _ = scheduler_hooks().wake_waiter(&w);
@@ -277,7 +249,7 @@ pub fn acquire_slot(pool: &Arc<PoolInner>, depth: u32) -> Result<Option<PoolSlot
     if task_owns_slot(pool.id) {
         return Ok(try_acquire_slot(pool));
     }
-    pool.acquire_raw(depth, true)?;
+    pool.acquire_raw(depth)?;
     Ok(Some(PoolSlot::marked(Arc::clone(pool))))
 }
 
@@ -590,7 +562,7 @@ fn admit_sibling() -> (SiblingAdmission, *mut ObjHeader) {
     let free = pool.try_acquire_raw();
     let owns = !free && task_owns_slot(pool.id);
     let wait = !free && !owns;
-    let claimed = free || (wait && pool.acquire_raw(current_depth(), true).is_ok());
+    let claimed = free || (wait && pool.acquire_raw(current_depth()).is_ok());
     let interrupted = wait && scheduler_hooks().check_interruption().is_some();
     let decision = sibling_decision(claimed, owns, interrupted);
     if claimed {
@@ -676,6 +648,25 @@ mod tests {
     use crate::sync::bridge::run_in_fresh_task;
 
     #[test]
+    fn cancelling_waiters_reclaims_queue_storage_before_the_owner_finishes() {
+        let pool = PoolInner::new(1);
+        let held = acquire_slot(&pool, 0).unwrap().unwrap();
+        // Keep the same owner throughout. Each client is interrupted at
+        // its first park, after it has joined the pool's wait queue.
+        for depth in 0..256 {
+            run_in_fresh_task(|task| {
+                scheduler_hooks().notify_task_interrupted(task, Interruption::Cancelled);
+                assert_eq!(pool.acquire_raw(depth), Err(Interruption::Cancelled));
+            });
+        }
+        assert_eq!(pool.active(), 1);
+        assert_eq!(pool.waiting(), 0);
+        assert_eq!(pool.queue.lock().unwrap().waiters.len(), 0);
+        drop(held);
+        assert_eq!(pool.active(), 0);
+    }
+
+    #[test]
     fn quota_never_exceeds_limit_under_contention() {
         let pool = PoolInner::new(3);
         let peak = Arc::new(AtomicUsize::new(0));
@@ -709,12 +700,12 @@ mod tests {
         let order = Arc::new(Mutex::new(Vec::new()));
         let held = acquire_slot(&pool, 0).unwrap().unwrap();
         let mut ts = Vec::new();
-        for depth in [1u32, 3, 2] {
+        for (client, depth) in [1u32, 3, 2, 3, 1].into_iter().enumerate() {
             let p = Arc::clone(&pool);
             let order = Arc::clone(&order);
             ts.push(std::thread::spawn(move || {
                 let s = acquire_slot(&p, depth).unwrap().unwrap();
-                order.lock().unwrap().push(depth);
+                order.lock().unwrap().push(client);
                 drop(s);
             }));
             while pool.waiting() < ts.len() {
@@ -725,7 +716,7 @@ mod tests {
         for t in ts {
             t.join().unwrap();
         }
-        assert_eq!(*order.lock().unwrap(), vec![3, 2, 1]);
+        assert_eq!(*order.lock().unwrap(), vec![1, 3, 2, 0, 4]);
     }
 
     #[test]
