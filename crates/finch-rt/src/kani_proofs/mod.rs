@@ -32,6 +32,7 @@ pub mod dictionary;
 pub mod ffi_and_io;
 pub mod foreign_slots;
 pub mod formatting;
+pub mod io_calls;
 #[cfg(kani)]
 mod leaf;
 pub mod mega_arc_weak;
@@ -74,6 +75,7 @@ pub fn run_all_kani_smoke_proofs() {
     ffi_and_io::run_smoke_proofs();
     foreign_slots::smoke();
     formatting::run_smoke_proofs();
+    io_calls::smoke();
     network::run_smoke_proofs();
     publication::smoke();
     text::run_smoke_proofs();

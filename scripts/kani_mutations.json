@@ -3091,5 +3091,85 @@
     "related": [
       "submitted address must keep the IPv4 prefix and length"
     ]
+  },
+  {
+    "id": "io-empty-socket-before-lookup",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "let Some((resource, reply)) = (unsafe { call::request(&sock, &SOCKET, &out_ok, &out_err_msg) })\n    else {\n        return IOERR_CLOSED;\n    };\n    let cap = clamp_finch_io_cap(max_bytes);",
+    "after": "if max_bytes == 0 { return STATUS_OK; }\n    let Some((resource, reply)) = (unsafe { call::request(&sock, &SOCKET, &out_ok, &out_err_msg) })\n    else {\n        return IOERR_CLOSED;\n    };\n    let cap = clamp_finch_io_cap(max_bytes);",
+    "harness": "kani_proofs::io_calls::proof_io_absent_socket",
+    "expect": "missing socket takes priority over an empty read"
+  },
+  {
+    "id": "io-reader-created-from-missing-file",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "return IOERR_CLOSED;\n    };\n    if !reply.requested() {\n        return IOERR_OTHER;\n    }\n    reply.finish(resource.reader(),",
+    "after": "return IOERR_OTHER;\n    };\n    if !reply.requested() {\n        return IOERR_OTHER;\n    }\n    reply.finish(resource.reader(),",
+    "harness": "kani_proofs::io_calls::proof_io_absent_file",
+    "expect": "a missing file cannot create an independent reader"
+  },
+  {
+    "id": "io-empty-reader-stale-slot",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "return reply.success(|| EMPTY_BUFFER_HANDLE);\n    }\n    with_reader(resource,",
+    "after": "return STATUS_OK;\n    }\n    with_reader(resource,",
+    "harness": "kani_proofs::io_calls::proof_io_reader_limits",
+    "expect": "only a requested empty result can clear its slot"
+  },
+  {
+    "id": "io-accept-validates-recipient-first",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "let Some((resource, reply)) =\n        (unsafe { call::request(&listener, &LISTENER, &out_ok, &out_err_msg) })",
+    "after": "if out_ok.is_null() { return IOERR_OTHER; }\n    let Some((resource, reply)) =\n        (unsafe { call::request(&listener, &LISTENER, &out_ok, &out_err_msg) })",
+    "harness": "kani_proofs::io_calls::acquisition::proof_io_absent_listener",
+    "expect": "missing listener takes priority over a missing result"
+  },
+  {
+    "id": "io-bind-without-recipient",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "return IOERR_OTHER;\n    };\n    let result = dial::bind_target(text)",
+    "after": "return STATUS_OK;\n    };\n    let result = dial::bind_target(text)",
+    "harness": "kani_proofs::io_calls::acquisition::proof_io_missing_destinations",
+    "expect": "a bound listener must have a recipient"
+  },
+  {
+    "id": "io-missing-open-recipient-misclassified",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "return IOERR_OTHER;\n    };\n    reply.finish(File::open(text, libc::O_RDONLY, 0),",
+    "after": "return IOERR_NOT_FOUND;\n    };\n    reply.finish(File::open(text, libc::O_RDONLY, 0),",
+    "harness": "kani_proofs::io_calls::acquisition::proof_io_file_open",
+    "expect": "read-only open requires a recipient and reports missing paths"
+  },
+  {
+    "id": "io-write-count-instead-of-void",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "reply.finish(write_all(resource, input.bytes()), |()| 0)",
+    "after": "reply.finish(write_all(resource, input.bytes()), |()| input.bytes().len() as u64)",
+    "harness": "kani_proofs::io_calls::file::proof_io_file_write",
+    "expect": "write publishes Void only"
+  },
+  {
+    "id": "io-declined-read-skips-consumption",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "reply.finish(resource.read_line(), |line| {",
+    "after": "if !reply.requested() { return STATUS_OK; }\n    reply.finish(resource.read_line(), |line| {",
+    "harness": "kani_proofs::io_calls::file::proof_io_file_delivery",
+    "expect": "declining a line still advances the file offset"
+  },
+  {
+    "id": "io-wrong-reader-diagnostic",
+    "path": "crates/finch-rt/src/io/finch_io.rs",
+    "before": "IoError::WouldBlock => \"WouldBlock\",",
+    "after": "IoError::WouldBlock => \"BrokenPipe\",",
+    "harness": "kani_proofs::io_calls::proof_io_reader_error",
+    "expect": "the diagnostic names the actual reader error"
+  },
+  {
+    "id": "io-inverted-close-test",
+    "path": "crates/finch-rt/src/io/file.rs",
+    "before": "if self.closed.swap(true, Ordering::AcqRel) {",
+    "after": "if !self.closed.swap(true, Ordering::AcqRel) {",
+    "harness": "kani_proofs::io_calls::file::proof_io_file_close",
+    "expect": "explicit close retires the descriptor immediately"
   }
 ]

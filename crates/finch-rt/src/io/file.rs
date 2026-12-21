@@ -13,7 +13,7 @@
 use core::ffi::c_void;
 use std::borrow::Cow;
 use std::ffi::CString;
-use std::os::fd::RawFd;
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -242,26 +242,11 @@ impl FileInner {
         }
         let raw_fd = self.fd.write().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(fd) = raw_fd {
-            #[cfg(all(target_os = "linux", not(any(miri, kani))))]
-            {
-                if uring_fs::is_available() {
-                    let _ = uring_fs::close_fd(fd);
-                } else {
-                    // SAFETY: `fd` was owned exclusively by this `FileInner` and is closed once here.
-                    // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
-                    unsafe {
-                        let _ = libc::close(fd);
-                    }
-                }
-            }
-            #[cfg(not(all(target_os = "linux", not(any(miri, kani)))))]
-            {
-                // SAFETY: `fd` was owned exclusively by this `FileInner` and is closed once here.
-                // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
-                unsafe {
-                    let _ = libc::close(fd);
-                }
-            }
+            // SAFETY: Taking the only descriptor while holding the write
+            // lock drained all in-flight borrows. The descriptor came
+            // from a successful open or the owning from_raw_fd API.
+            // KANI: proof_io_file_close
+            close_descriptor(unsafe { OwnedFd::from_raw_fd(fd) });
             self.native_closes.fetch_add(1, Ordering::AcqRel);
         }
     }
@@ -269,6 +254,18 @@ impl FileInner {
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
+}
+
+/// Consume the descriptor exactly once. On Linux, transfer ownership
+/// to the ring when available. Otherwise use the platform close in Drop.
+fn close_descriptor(fd: OwnedFd) {
+    #[cfg(all(target_os = "linux", not(any(miri, kani))))]
+    if uring_fs::is_available() {
+        use std::os::fd::IntoRawFd;
+        let _ = uring_fs::close_fd(fd.into_raw_fd());
+        return;
+    }
+    drop(fd);
 }
 
 impl Drop for FileInner {
@@ -325,7 +322,7 @@ impl File {
     ///
     /// # Safety
     /// `fd` must be a valid, uniquely owned open file descriptor.
-    // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
+    // KANI: proof_io_file_close
     pub unsafe fn from_raw_fd(fd: RawFd) -> Self {
         Self {
             inner: FileInner::new(fd),
@@ -655,7 +652,7 @@ impl File {
         self.inner.is_closed()
     }
 
-    /// Returns the count of native `libc::close()` calls executed (`0` while open, `1` once closed).
+    /// Counts native close operations (`0` while open, `1` once closed).
     pub fn native_close_count(&self) -> usize {
         self.inner.native_closes.load(Ordering::Acquire)
     }
