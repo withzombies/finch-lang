@@ -37,8 +37,8 @@ pub const MAX_HKDF_SHA256_LEN: i64 = 255 * 32;
 /// Minimum raw salt length in bytes accepted by `rt_crypto_argon2id_hash`.
 pub const MIN_ARGON2_SALT_LEN: usize = 8;
 
-/// Maximum decompressed output cap accepted by `rt_decompress` (avoid `u64::MAX` overflow on `+ 1`).
-pub const MAX_DECOMPRESS_LIMIT: i64 = i64::MAX - 1;
+/// Every nonnegative Finch `Int` is a valid decompressed output limit.
+pub const MAX_DECOMPRESS_LIMIT: i64 = i64::MAX;
 
 /// Decoded regex option flags (`bit0=case_insensitive, bit1=multi_line, bit2=dot_matches_newline`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,17 +277,10 @@ pub(crate) fn validate_compress_level(level: i64) -> Result<u32, (u8, &'static s
 /// Validates `max_out` for `rt_decompress`, returning `(limit, limit + 1)` without overflow.
 #[inline]
 pub(crate) fn validate_decompress_max_out(max_out: i64) -> Result<(u64, u64), (u8, &'static str)> {
-    if max_out < 0 {
-        return Err((ERR_INVALID_INPUT, "decompress max_out must be non-negative"));
-    }
-    if max_out > MAX_DECOMPRESS_LIMIT {
-        return Err((ERR_LIMIT_EXCEEDED, "decompress max_out too large"));
-    }
-    let limit = max_out as u64;
-    let take_limit = limit
-        .checked_add(1)
-        .ok_or((ERR_LIMIT_EXCEEDED, "decompress max_out overflow"))?;
-    Ok((limit, take_limit))
+    let limit = u64::try_from(max_out)
+        .map_err(|_| (ERR_INVALID_INPUT, "decompress max_out must be non-negative"))?;
+    // Read::take counts in u64, so even i64::MAX leaves room for a probe.
+    Ok((limit, limit + 1))
 }
 
 /// Returns `true` when `decompressed_len` strictly exceeds `max_out`.

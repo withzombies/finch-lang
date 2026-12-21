@@ -88,6 +88,10 @@ func roundTripGzip(_ data: [UInt8]) -> Result<[UInt8], compress.CompressError> {
 }
 ```
 
+You can set `maxOutputBytes` anywhere from zero through `Int.max`.
+The decoder allocates space as it produces bytes. A limit of zero
+accepts only empty output.
+
 One gzip file can contain several independently compressed parts, called
 members. `gunzip` reads all of them in order. The limit counts their
 **combined** output. A corrupt final member fails the whole call, even

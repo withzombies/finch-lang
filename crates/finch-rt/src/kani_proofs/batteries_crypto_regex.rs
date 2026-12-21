@@ -428,16 +428,21 @@ pub(super) fn proof_batteries_compress_param_and_limit_guards() {
     }
 
     let max_out: i64 = kani::any();
+    assert_eq!(MAX_DECOMPRESS_LIMIT, i64::MAX);
+    assert_eq!(
+        validate_decompress_max_out(i64::MAX),
+        Ok((i64::MAX as u64, 1_u64 << 63))
+    );
     match validate_decompress_max_out(max_out) {
         Ok((limit, take_limit)) => {
-            assert!((0..=MAX_DECOMPRESS_LIMIT).contains(&max_out));
+            assert!(max_out >= 0);
             assert_eq!(limit, max_out as u64);
             assert_eq!(take_limit, limit + 1);
             assert!(take_limit > limit);
         }
         Err((code, _)) => {
             assert!(code != 0);
-            assert!(!(0..=MAX_DECOMPRESS_LIMIT).contains(&max_out));
+            assert!(max_out < 0);
         }
     }
 

@@ -353,6 +353,18 @@ func zipBombProtectionEnforcedForZlibAndDeflateToo() {
 }
 
 @Test
+func largestOutputLimitAcceptsSmallPayloads() {
+    let data: [UInt8] = [0, 255]
+    let gz = gzip(data).unwrapOr([])
+    let zlib = zlibCompress(data).unwrapOr([])
+    let raw = deflate(data).unwrapOr([])
+    #expect(gunzip(gz, maxOutputBytes: Int.max) == .ok(data))
+    #expect(gunzipWithLimit(gz, maxOutputBytes: Int.max) == .ok(data))
+    #expect(zlibDecompress(zlib, maxOutputBytes: Int.max) == .ok(data))
+    #expect(inflate(raw, maxOutputBytes: Int.max) == .ok(data))
+}
+
+@Test
 func negativeMaxOutputBytesRejected() {
     match gzip("hi".utf8.toArray()) {
         case let .ok(c) => #expect(gunzip(c, maxOutputBytes: -1) == .err(.outputLimitExceeded(-1)))
