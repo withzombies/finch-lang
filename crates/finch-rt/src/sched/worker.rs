@@ -409,16 +409,20 @@ impl RuntimeInner {
             }
         }
 
-        // Unstarted stealable task: place in current worker's local stealable lane if on a
-        // Finch worker, otherwise in the global stealable queue.
+        // A Rust host may spawn on a different runtime from a Finch worker.
+        // Only use the local queue if that worker belongs to this runtime.
         let pushed_local = ACTIVE_WORKER_TLS.with(|cell| {
             let ptr = cell.get();
             if ptr.is_null() {
                 return None;
             }
-            // SAFETY: `ptr` is valid on the active worker thread.
+            // SAFETY: The worker and runtime handles live for the entire
+            // worker loop and never change while the TLS pointer is installed.
             // KANI: proof_worker_tls_null_and_field_access_safety
-            let worker = unsafe { &(*ptr).worker };
+            let (runtime, worker) = unsafe { (&(*ptr).runtime, &(*ptr).worker) };
+            if !Arc::ptr_eq(runtime, self) {
+                return None;
+            }
             worker
                 .local
                 .lock()
@@ -658,8 +662,11 @@ impl RuntimeInner {
         if n <= 1 {
             return None;
         }
-        for offset in 1..n {
-            let victim_idx = (thief.index + seed + offset) % n;
+        // Rotate the starting point, then exclude the thief by index. An
+        // offset of zero can point to the only other worker after rotation.
+        let start = (thief.index + seed % n) % n;
+        for offset in 0..n {
+            let victim_idx = (start + offset) % n;
             if victim_idx == thief.index {
                 continue;
             }
@@ -1725,6 +1732,63 @@ pub unsafe extern "C" fn rt_cancel_is_requested(_task: *mut c_void) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(any(miri, kani)))]
+    #[test]
+    fn spawning_from_another_runtime_preserves_the_target_worker_pool() -> io::Result<()> {
+        let config = RuntimeConfig {
+            worker_permits: 1,
+            max_spare_workers: 0,
+            ..RuntimeConfig::default()
+        };
+        let a = Runtime::with_config(config.clone())?;
+        let b = Runtime::with_config(config)?;
+        let target = Arc::clone(&b.inner);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let parent = a.spawn(move || {
+            let expected = Arc::clone(&target);
+            target
+                .spawn_task(move || {
+                    let correct =
+                        active_runtime_inner().is_some_and(|rt| Arc::ptr_eq(&rt, &expected));
+                    tx.send(correct).unwrap();
+                })
+                .unwrap();
+        })?;
+        assert_eq!(parent.join_blocking(), TaskTerminal::Completed);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        a.wait_idle();
+        b.wait_idle();
+        Ok(())
+    }
+
+    #[cfg(not(any(miri, kani)))]
+    #[test]
+    fn stealing_considers_every_peer_on_each_dispatch() -> io::Result<()> {
+        let runtime = RuntimeInner::new(RuntimeConfig::default())?;
+        let thief = Arc::new(WorkerSlot::new(0));
+        let peer = Arc::new(WorkerSlot::new(1));
+        runtime
+            .workers
+            .lock()
+            .unwrap()
+            .extend([Arc::clone(&thief), Arc::clone(&peer)]);
+        for seed in [0, 1, 2, usize::MAX] {
+            let task = Task::new(Box::new(|| {}), finch_task_entry_trampoline)?;
+            peer.local
+                .lock()
+                .unwrap()
+                .stealable
+                .push_back(Arc::clone(&task));
+            let stolen = runtime.steal_from_peer(&thief, seed);
+            assert!(
+                stolen.is_some_and(|found| Arc::ptr_eq(&found, &task)),
+                "seed {seed}"
+            );
+        }
+        runtime.shutdown();
+        Ok(())
+    }
 
     #[cfg(not(any(miri, kani)))]
     #[test]
