@@ -11,6 +11,7 @@ use std::{
     future::poll_fn,
     io,
     marker::PhantomData,
+    num::NonZeroU64,
     rc::Rc,
     sync::{Arc, Mutex, MutexGuard},
     task::Waker,
@@ -56,7 +57,8 @@ pub(crate) enum Service {
 
 struct Registration<T> {
     key: u64,
-    timer: Option<u64>,
+    timer: Option<NonZeroU64>,
+    completed: bool,
     reply: Arc<Mutex<Reply<T, Waker>>>,
     // Register and disarm on the same worker. Only the job is Send.
     owner: PhantomData<Rc<()>>,
@@ -64,10 +66,16 @@ struct Registration<T> {
 
 impl<T> Drop for Registration<T> {
     fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
         let job = take(self.key);
         let old = lock(&self.reply).close();
-        if let Some(timer) = self.timer {
-            host::cancel_timer(timer);
+        // Missing means dispatch already claimed this one-shot callback.
+        if job.is_some()
+            && let Some(timer) = self.timer
+        {
+            host::cancel_timer(timer.get());
         }
         drop((old, job));
     }
@@ -89,15 +97,15 @@ pub(crate) async fn schedule<T: Send + 'static>(
     let mut registration = Registration {
         key,
         timer: None,
+        completed: false,
         reply,
         owner: PhantomData,
     };
     match service {
         Service::Timer(nanos) => {
-            let id = host::timer(nanos, key, dispatch);
-            if id == 0 {
+            let Some(id) = NonZeroU64::new(host::timer(nanos, key, dispatch)) else {
                 return Err(io::Error::other("Finch timer unavailable"));
-            }
+            };
             registration.timer = Some(id);
         }
         Service::Pool => match host::submit(key, dispatch) {
@@ -114,5 +122,8 @@ pub(crate) async fn schedule<T: Send + 'static>(
         poll
     })
     .await;
+    // Dispatch removed the key before publishing the reply. A successful
+    // poll already closed it, so there is nothing left to revoke.
+    registration.completed = true;
     Ok(result)
 }

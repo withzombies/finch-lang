@@ -91,9 +91,11 @@ pub async fn timers(text: &str, count: usize) -> Result<usize, String> {
 ```
 
 `spawn` stores each child. The first poll of `join` starts them.
-Every pass polls each unfinished child at most once. A child that wakes
-itself must give its siblings a turn. The children can share a borrow or
-an `Rc` because they stay in **one Finch task** on the owning worker.
+A single child is awaited directly. With several children, later passes
+poll only those whose wakers have fired. Repeated wakes coalesce, and a
+child that wakes itself waits for the next pass so its siblings get a
+turn. The children can share a borrow or an `Rc` because they stay in
+**one Finch task** on the owning worker.
 
 If each child returns `Result<T, E>`, joining gives `Vec<Result<T, E>>`.
 The group waits for all the children, including those that return errors.

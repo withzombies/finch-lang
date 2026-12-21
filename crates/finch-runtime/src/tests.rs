@@ -176,3 +176,186 @@ fn local_children_can_borrow_and_drain_in_spawn_order() {
     assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
     assert_eq!(poll(join.as_mut(), &wakes), Poll::Ready(vec![42, 43]));
 }
+
+#[test]
+fn staggered_completions_poll_only_the_notified_children() {
+    const N: usize = 64;
+    let polls = std::cell::Cell::new(0);
+    let parent = Arc::<Counter>::default();
+    let mut group = TaskGroup::new();
+    for index in 0..N {
+        let polls = &polls;
+        group.spawn(async move {
+            let mut timer = std::pin::pin!(sleep(Duration::from_secs(1)));
+            poll_fn(|cx| {
+                polls.set(polls.get() + 1);
+                timer.as_mut().poll(cx)
+            })
+            .await
+            .unwrap();
+            index
+        });
+    }
+    let mut join = Box::pin(group.join());
+    assert!(poll(join.as_mut(), &parent).is_pending());
+    let mut callbacks: Vec<_> = (0..N).map(|_| host::next()).collect();
+    while let Some((key, fire)) = callbacks.pop() {
+        fire(key);
+        if callbacks.is_empty() {
+            assert_eq!(poll(join.as_mut(), &parent), Poll::Ready((0..N).collect()));
+        } else {
+            assert!(poll(join.as_mut(), &parent).is_pending());
+        }
+    }
+    assert_eq!(polls.get(), 2 * N);
+}
+
+#[test]
+fn self_wakes_wait_for_the_next_pass_and_coalesce() {
+    let trace = std::cell::RefCell::new(Vec::new());
+    let parent = Arc::<Counter>::default();
+    let mut group = TaskGroup::new();
+    for index in 0..3 {
+        let trace = &trace;
+        let mut visits = 0;
+        group.spawn(poll_fn(move |cx| {
+            trace.borrow_mut().push(index);
+            visits += 1;
+            if visits == 3 {
+                return Poll::Ready(index);
+            }
+            cx.waker().wake_by_ref();
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }));
+    }
+    let mut join = Box::pin(group.join());
+    for pass in 1..=2 {
+        assert!(poll(join.as_mut(), &parent).is_pending());
+        assert_eq!(*trace.borrow(), [0, 1, 2].repeat(pass));
+        assert_eq!(parent.0.load(Ordering::SeqCst), pass);
+    }
+    assert_eq!(poll(join.as_mut(), &parent), Poll::Ready(vec![0, 1, 2]));
+    assert_eq!(*trace.borrow(), [0, 1, 2].repeat(3));
+}
+
+#[test]
+fn foreign_wakes_follow_the_latest_parent_and_expire_on_drop() {
+    let original = Arc::<Counter>::default();
+    let replacement = Arc::<Counter>::default();
+    let drops = Arc::<Counter>::default();
+    let (send, recv) = mpsc::channel();
+    let mut group = TaskGroup::new();
+    for _ in 0..2 {
+        let send = send.clone();
+        let token = Watched(drops.clone());
+        let mut first = true;
+        group.spawn(async move {
+            poll_fn(move |cx| {
+                if first {
+                    first = false;
+                    send.send(cx.waker().clone()).unwrap();
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            })
+            .await;
+            token
+        });
+    }
+    let mut join = Box::pin(group.join());
+    assert!(poll(join.as_mut(), &original).is_pending());
+    let complete = recv.try_recv().unwrap();
+    let cancelled = recv.try_recv().unwrap();
+    assert!(poll(join.as_mut(), &replacement).is_pending());
+    assert_eq!(Arc::strong_count(&original), 1);
+    let late = complete.clone();
+    thread::spawn(move || {
+        complete.wake_by_ref();
+        complete.wake();
+    })
+    .join()
+    .unwrap();
+    assert_eq!(replacement.0.load(Ordering::SeqCst), 1);
+    assert!(poll(join.as_mut(), &replacement).is_pending());
+    late.wake();
+    assert_eq!(replacement.0.load(Ordering::SeqCst), 1);
+    assert_eq!(drops.0.load(Ordering::SeqCst), 0);
+    drop(join);
+    cancelled.wake();
+    assert_eq!(drops.0.load(Ordering::SeqCst), 2);
+    assert_eq!(replacement.0.load(Ordering::SeqCst), 1);
+    assert_eq!(Arc::strong_count(&replacement), 1);
+}
+
+#[test]
+fn a_fired_timer_does_not_need_cancellation() {
+    host::STOPPED.set(0);
+    let parent = Arc::<Counter>::default();
+    let mut early = Box::pin(sleep(Duration::from_nanos(1)));
+    assert!(matches!(poll(early.as_mut(), &parent), Poll::Ready(Ok(()))));
+    let mut timer = Box::pin(sleep(Duration::from_secs(1)));
+    assert!(poll(timer.as_mut(), &parent).is_pending());
+    let (key, fire) = host::next();
+    fire(key);
+    drop(timer);
+    assert_eq!(host::STOPPED.get(), 0);
+}
+
+#[test]
+fn a_wake_during_completion_does_not_poll_a_finished_child_again() {
+    let parent = Arc::<Counter>::default();
+    let mut group = TaskGroup::new();
+    group.spawn(poll_fn(|cx| {
+        cx.waker().wake_by_ref();
+        Poll::Ready(1)
+    }));
+    group.spawn(async {
+        yield_now().await;
+        yield_now().await;
+        2
+    });
+    let mut join = Box::pin(group.join());
+    assert!(poll(join.as_mut(), &parent).is_pending());
+    assert!(poll(join.as_mut(), &parent).is_pending());
+    assert_eq!(poll(join.as_mut(), &parent), Poll::Ready(vec![1, 2]));
+}
+
+#[test]
+fn cancelling_retires_the_parent_before_child_destructors_run() {
+    struct NotifyOnDrop(Waker);
+    impl Drop for NotifyOnDrop {
+        fn drop(&mut self) {
+            self.0.wake_by_ref();
+        }
+    }
+    let parent = Arc::<Counter>::default();
+    let mut group = TaskGroup::new();
+    group.spawn(async {
+        let _guard = poll_fn(|cx| Poll::Ready(NotifyOnDrop(cx.waker().clone()))).await;
+        std::future::pending::<()>().await;
+    });
+    group.spawn(async {});
+    let mut join = Box::pin(group.join());
+    assert!(poll(join.as_mut(), &parent).is_pending());
+    drop(join);
+    assert_eq!(parent.0.load(Ordering::SeqCst), 0);
+    assert_eq!(Arc::strong_count(&parent), 1);
+}
+
+#[test]
+fn empty_and_single_child_groups_complete_directly() {
+    let parent = Arc::<Counter>::default();
+    let mut empty = Box::pin(TaskGroup::<usize>::new().join());
+    assert_eq!(poll(empty.as_mut(), &parent), Poll::Ready(Vec::new()));
+    let mut group = TaskGroup::new();
+    group.spawn(async {
+        yield_now().await;
+        42
+    });
+    let mut join = Box::pin(group.join());
+    assert!(poll(join.as_mut(), &parent).is_pending());
+    assert_eq!(parent.0.load(Ordering::SeqCst), 1);
+    assert_eq!(poll(join.as_mut(), &parent), Poll::Ready(vec![42]));
+}
