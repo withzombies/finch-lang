@@ -7,10 +7,10 @@
     clippy::unreachable
 )]
 #![allow(dead_code)]
-//! Exhaustive symbolic Kani proof harnesses for `finch-rt` work-stealing
-//! Chase–Lev deque arithmetic, structured concurrency `Scope` invariants
-//! (including regression proof for `f234523`), and AArch64 AAPCS64 ABI /
-//! guarded stack / `CpuContext` / `OutcomeHeader` layout proofs (26 harnesses).
+//! Supplementary models and layout checks. The Chase–Lev deque and scope
+//! models explore algorithms in isolation. The current scheduler uses two
+//! mutex-protected queues. The cancellation mask check calls the real park
+//! state machine. The layout checks use the runtime and ABI definitions.
 
 #[cfg(not(kani))]
 use core::cell::Cell;
@@ -687,27 +687,37 @@ pub fn proof_scope_nested_cancellation_downward_only() {
     }
 }
 
-/// 12. Cancel mask depth balances cleanly (`enter` / `exit`) and only exposes cancellation when `depth == 0`.
+/// 12. A cancellation during nested cleanup becomes active only when the
+///     last mask is removed. Releasing an extra mask cannot erase cancellation.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(6))]
 pub fn proof_scope_cancel_mask_depth_nesting() {
     let depth = any_u8_range(1, 4);
-    let pending_cancel = any_bool();
-
-    let mut mask = 0u32;
-    let mut i = 0;
-    while i < depth {
-        mask += 1;
-        let visible = pending_cancel && mask == 0;
-        check(!visible);
-        i += 1;
+    let pending = any_bool();
+    // The OS mutex is outside the solver boundary. Model one serialized
+    // sequence on its real contents. Native and Miri runs take the lock.
+    #[cfg(kani)]
+    let mut park = crate::sched::park::ParkInner::new_running();
+    #[cfg(not(kani))]
+    let park = crate::sched::park::ParkStateMachine::new_running();
+    for n in 0..depth {
+        check(park.set_cancel_masked(true) == (n != 0));
     }
-    while mask > 0 {
-        mask -= 1;
-        let visible = pending_cancel && mask == 0;
-        check(visible == (pending_cancel && mask == 0));
+    if pending {
+        let _ = park.request_cancel(0);
     }
-    check(mask == 0);
-    check((pending_cancel && mask == 0) == pending_cancel);
+    check(!park.is_cancel_active());
+    for n in 1..=depth {
+        check(park.set_cancel_masked(false));
+        check(park.is_cancel_active() == (pending && n == depth));
+    }
+    check(!park.set_cancel_masked(false));
+    check(park.is_cancel_active() == pending);
+    #[cfg(kani)]
+    {
+        kani::cover!(depth == 4 && pending && park.is_cancel_active());
+        kani::cover!(depth == 2 && !pending && !park.is_cancel_active());
+    }
 }
 
 /// 13. AArch64 SP alignment: downward alignment `hi & !0xF` always satisfies `sp & 0xF == 0`
