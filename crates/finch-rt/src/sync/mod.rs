@@ -13,6 +13,17 @@ pub mod mutex;
 pub mod semaphore;
 pub mod service;
 
+/// Process-wide scheduler tables can outlive the last runtime. Keep
+/// space for repeated bursts while it runs. At shutdown release unused
+/// buckets without moving or dropping another runtime's live entries.
+pub(crate) fn release_empty_map<K: Eq + std::hash::Hash, V>(
+    map: &mut std::collections::HashMap<K, V>,
+) {
+    if map.is_empty() {
+        map.shrink_to_fit();
+    }
+}
+
 pub use actor::{rt_actor_enter, rt_actor_exit, rt_actor_inline_enter, rt_actor_inline_exit};
 pub use atomic::{
     AtomicInt, AtomicOverflowError, RtAtomic, rt_atomic_add, rt_atomic_fetch_add, rt_atomic_free,

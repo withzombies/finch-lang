@@ -184,6 +184,23 @@ pub(crate) fn unregister_green_task(id: SchedTaskId) {
     GREEN_HOOKS.remove_green_task(id);
 }
 
+pub(crate) fn release_idle_storage() {
+    // Hold only one registry lock at a time. Another runtime may
+    // register a task or retire a timer during this shutdown.
+    crate::sync::release_empty_map(
+        &mut GREEN_HOOKS
+            .green_tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+    );
+    crate::sync::release_empty_map(
+        &mut GREEN_HOOKS
+            .kqueue_timers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+    );
+}
+
 impl SchedulerHooks for GreenThreadSchedulerHooks {
     fn current_task_id(&self) -> SyncTaskId {
         if let Some((sync_id, _, _)) = self.current_green_context() {
@@ -538,6 +555,13 @@ mod tests {
             .unwrap();
 
         let (old, current, weak) = receive.recv_timeout(Duration::from_secs(10)).unwrap();
+        // Shutting down a second runtime must preserve this registration.
+        Runtime::with_config(RuntimeConfig {
+            worker_permits: 1,
+            ..RuntimeConfig::default()
+        })
+        .unwrap()
+        .shutdown();
         assert_eq!(old.task_id, current.task_id);
         assert_ne!(old.generation, current.generation);
         assert!(!GREEN_HOOKS.wake_waiter(&old));

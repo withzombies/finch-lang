@@ -826,6 +826,8 @@ impl RuntimeInner {
         }
         *self.spare_roots.lock().unwrap_or_else(|e| e.into_inner()) = SparePool::new();
         self.blocking_pool.shutdown();
+        crate::sched_bridge::release_idle_storage();
+        crate::sync::actor::waits::release_idle_storage();
     }
 }
 

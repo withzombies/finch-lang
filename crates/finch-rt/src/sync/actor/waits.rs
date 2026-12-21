@@ -151,6 +151,10 @@ pub(crate) fn check_mutex_wait(task: TaskId) {
     turns().check_wait_cycle(task);
 }
 
+pub(crate) fn release_idle_storage() {
+    turns().release_idle_storage();
+}
+
 // A graph walk borrows the locked records. Only a confirmed deadlock needs
 // site strings or a scan to distinguish admission from a wait for a turn.
 enum Edge<'a> {
@@ -201,6 +205,16 @@ impl fmt::Display for Edge<'_> {
 }
 
 impl Turns {
+    fn release_idle_storage(&mut self) {
+        use crate::sync::release_empty_map;
+        release_empty_map(&mut self.queued);
+        release_empty_map(&mut self.dependencies.requests);
+        release_empty_map(&mut self.dependencies.joins);
+        release_empty_map(&mut self.dependencies.interruptible);
+        release_empty_map(&mut self.fallible.parents);
+        release_empty_map(&mut self.fallible.sources);
+    }
+
     /// A new dependency may complete a cycle, or it may block the only
     /// remaining source of cancellation for a cycle we already found.
     pub(super) fn check_wait_cycle(&mut self, start: TaskId) {
@@ -432,6 +446,20 @@ impl MandatoryWaits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_only_empty_registries_after_a_burst() {
+        let mut state = Turns::default();
+        state.dependencies.joins.reserve(256);
+        state.dependencies.interruptible.reserve(256);
+        state.fallible.parents.insert(TaskId(2), TaskId(1));
+        state.release_idle_storage();
+        assert_eq!(state.dependencies.joins.capacity(), 0);
+        assert_eq!(state.dependencies.interruptible.capacity(), 0);
+        assert_eq!(state.fallible.parents.remove(&TaskId(2)), Some(TaskId(1)));
+        state.release_idle_storage();
+        assert_eq!(state.fallible.parents.capacity(), 0);
+    }
 
     #[test]
     fn mandatory_waits_match_reachability_on_all_three_task_graphs() {
