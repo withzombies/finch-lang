@@ -1,0 +1,53 @@
+import json
+
+struct JsonErrorPort: Decode, Debug, Equatable {
+    let port: Int
+}
+
+enum JsonErrorWrapper: Debug {
+    case json(JsonError)
+}
+
+func jsonErrorFor(_ text: String) -> JsonError? {
+    let decoded: Result<JsonErrorPort, JsonError> = json.decode(text)
+    return decoded.err()
+}
+
+func jsonErrorTexts(_ text: String) -> (String, String) {
+    guard let error = jsonErrorFor(text) else { return ("decoded", "decoded") }
+    return (f"{error}", f"{error!r}")
+}
+
+@Test
+func decodeErrorsDescribeTheKeyOrPosition() {
+    #expect(jsonErrorTexts("{\"port\":}") == ("invalid JSON: unexpected character '}' at offset 8", "JsonError.invalidSyntax(\"unexpected character '}' at offset 8\")"))
+    #expect(jsonErrorTexts("{}") == ("missing JSON key \"port\"", "JsonError.missingKey(\"port\")"))
+    #expect(jsonErrorTexts("{\"port\":1,\"x\":2}") == ("unknown JSON key \"x\"", "JsonError.unknownKey(\"x\")"))
+    #expect(jsonErrorTexts("{\"port\":1,\"port\":2}") == ("duplicate JSON key \"port\"", "JsonError.duplicateKey(\"port\")"))
+    #expect(jsonErrorTexts("{\"port\":\"a\"}") == ("invalid JSON value: Int", "JsonError.invalidValue(\"Int\")"))
+    #expect(jsonErrorTexts("{\"port\":1}") == ("decoded", "decoded"))
+}
+
+@Test
+func encodeErrorsHaveText() {
+    let nested: Int?? = .some(nil)
+    let error = json.encode(nested).err()
+    #expect(error.map { e in f"{e}" } == .some("nested optional has no unambiguous JSON form"))
+    #expect(error.map { e in f"{e!r}" } == .some("JsonError.ambiguousNull"))
+    let notFinite = json.encode(0.0 / 0.0).err()
+    #expect(notFinite.map { e in f"{e}" } == .some("invalid JSON value: non-finite Float64"))
+}
+
+@Test
+func anUntrustedKeyStaysOnOneLine() {
+    let error = jsonErrorFor("{\"port\":1,\"a\\nb\":2}")
+    #expect(error.map { e in f"{e}" } == .some("unknown JSON key \"a\\nb\""))
+}
+
+@Test
+func containersAndWrappersOfJsonErrorCanBePrinted() {
+    let failed: Result<JsonErrorPort, JsonError> = json.decode("{}")
+    #expect(f"{failed!r}".contains("JsonError.missingKey(\"port\")"))
+    let wrapped = JsonErrorWrapper.json(.unknownKey("x"))
+    #expect(f"{wrapped!r}" == "JsonErrorWrapper.json(JsonError.unknownKey(\"x\"))")
+}

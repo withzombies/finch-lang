@@ -9,7 +9,7 @@ use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use crate::assoc::{WhereEnv, infer_assoc_bindings};
 use crate::collect::{FuncSig, ImplInfo, SemaContext};
 use crate::hir::HirConformance;
-use crate::ids::{CallableKey, ConformanceId, DefId, TypeParamId, WellKnown};
+use crate::ids::{CallableKey, ConformanceId, DefId, PackageId, TypeParamId, WellKnown};
 use crate::isolation::StoredFields;
 use crate::ty::{TupleFieldTy, Ty};
 
@@ -97,8 +97,20 @@ pub fn check_traits_and_coherence(ctx: &mut SemaContext, bag: &mut DiagnosticBag
         // The package defining EITHER the trait OR the nominal target type may write `impl Trait for Type`.
         let trait_pkg = ctx.def_package(trait_def);
         let target_pkg = imp.target_nominal.and_then(|d| ctx.def_package(d));
-        let owns_trait = trait_pkg == Some(imp.package_id);
-        let owns_target = target_pkg == Some(imp.package_id);
+        // Checking a standard library directory loads it as the root package.
+        // Its verified sources still own the prelude's traits and types.
+        let implementing_pkg = if ctx
+            .modules
+            .get(&imp.module_id)
+            .is_some_and(|m| !m.trusted_toolchain.is_empty())
+        {
+            PackageId::STD
+        } else {
+            imp.package_id
+        };
+        let owns_package = |pkg| pkg == Some(implementing_pkg) || pkg == Some(imp.package_id);
+        let owns_trait = owns_package(trait_pkg);
+        let owns_target = owns_package(target_pkg);
         if !owns_trait && !owns_target {
             bag.emit(
                 Diagnostic::error(format!(

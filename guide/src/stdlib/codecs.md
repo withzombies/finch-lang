@@ -221,7 +221,21 @@ pub enum JsonError {
 }
 ```
 
-All three error enums are derived `Send`.
+All three error enums are derived `Send`. `JsonError` also has `Display`
+and `Debug`, so an error can go straight into a message or a derived
+`Debug` type.
+
+```finch
+import json
+
+func main() {
+    let port: Result<Int, JsonError> = json.decode(#""http""#)
+    if let error = port.err() {
+        precondition(f"could not read the port: {error}" == "could not read the port: invalid JSON value: Int")
+        precondition(f"{error!r}" == #"JsonError.invalidValue("Int")"#)
+    }
+}
+```
 
 ---
 
