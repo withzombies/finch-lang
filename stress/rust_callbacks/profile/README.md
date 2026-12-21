@@ -25,7 +25,7 @@ any code after the cancelled wait ran. The watchdog catches a missing wake.
 | `loop` | Interrupt a busy sibling, a busy parent and a filter that accepts nothing from `0..<Int.max`. Try the filter inline and in a buffered producer. Even on one CPU the failing child must get a turn and its error must reach the caller. |
 | `race` | Alternate which side wins `parRace`. The loser must finish cleanup before the caller sees the winner. |
 | `timeouts` | Retire 256 long deadlines on early success. Use short deadlines for a long sleep and a busy loop. Both report `.expired` and the parent regains its original budget. |
-| `late` | Cancel a Rust timer after registration. Drop its borrowed input on the original worker and fire its old waker twice during a new wait. The new future should only be polled twice. |
+| `late` | Cancel a Rust timer after registration. Drop its borrowed input on the original worker and fire its old waker twice during a new wait. The fresh timer must reach its deadline. It can finish during registration or after one pending poll. |
 | `groupcancel` | Cancel a Rust `TaskGroup` with 32 completed values and 32 waiting timers. Check all 64 borrowed inputs on drop and fire every old child waker twice during a fresh wait. Repeat 32 times. |
 | [`prefix`](src/prefix.finch) | Take four ordered values from a huge range with two items in flight and one pool slot. Check both results and the upper bound on work after stopping. |
 
@@ -49,6 +49,12 @@ process reports that it is ready. This includes the startup handshake's
 final read. It excludes startup before attachment and child processes.
 Two wrappers can call one another. Adding their counts can double-count
 one syscall. Compare the same operation within one tracing method.
+
+On Linux, `--check` also reruns `late` and `groupcancel` when selected
+with the default backend. After the kernel writes to the wake descriptor,
+`strace` holds the calling thread for 12 ms. This gives the reactor time
+to finish the new 3 ms timer before the worker checks for a reply.
+These extra runs stay out of the syscall counts.
 
 The JSON file contains raw counts. `--check` allows headroom above `idle`
 for scheduling differences. For example, a large jump in `mmap` for

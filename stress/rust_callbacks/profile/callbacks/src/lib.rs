@@ -172,7 +172,9 @@ pub async fn late(grouped: bool) -> bool {
     if old.is_empty() || DROPPED.load(Ordering::Acquire) != expected {
         return false;
     }
-    let mut timer = std::pin::pin!(sleep(Duration::from_millis(3)));
+    let delay = Duration::from_millis(3);
+    let start = Instant::now();
+    let mut timer = std::pin::pin!(sleep(delay));
     let mut polls = 0;
     let result = poll_fn(|cx| {
         polls += 1;
@@ -184,5 +186,7 @@ pub async fn late(grouped: bool) -> bool {
         result
     })
     .await;
-    polls == 2 && result.is_ok()
+    // The reactor can deliver the reply before registration returns.
+    // Otherwise only the fresh timer may cause a second poll.
+    polls <= 2 && result.is_ok() && start.elapsed() >= delay
 }

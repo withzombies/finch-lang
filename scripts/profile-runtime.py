@@ -92,6 +92,17 @@ def linux_trace(command, folder, epoll):
     return counts
 
 
+def delayed_registration(command):
+    # The reactor can finish a 3 ms timer while the registering thread is
+    # still returning from its eventfd write. Delay the return, not delivery.
+    print(f"Checking {command[1]} with delayed timer registration", flush=True)
+    tracer = [
+        "strace", "-f", "-qq", "-o", os.devnull,
+        "-e", "trace=write", "-e", "inject=write:delay_exit=12ms",
+    ]
+    run_checked([*tracer, *command], command[1])
+
+
 def drain(fd, timeout):
     if not select.select([fd], [], [], timeout)[0]:
         return b""
@@ -310,6 +321,8 @@ def profile(args, folder):
         if not counts:
             raise RuntimeError(f"{mode} recorded no events")
         results[mode] = counts
+        if linux and args.check and not args.epoll and mode in ("late", "groupcancel"):
+            delayed_registration(command)
     if args.no_trace:
         print(f"Passed {len(selection) + 1} workloads × {args.repeat} run(s).")
         return
