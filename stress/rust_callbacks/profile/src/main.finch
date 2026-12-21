@@ -59,22 +59,22 @@ func bufferedLines(_ path: String) -> Result<Void, IOError> {
     }
 }
 
-// A timer owns a borrowed string. Cancel after registration, then fire
-// its old waker twice while the same task is waiting on a different timer.
-func cancelRust() {
+// Cancel after every pending timer registers. Fire its old waker twice
+// while the same task waits on a new timer.
+func cancelRust(grouped: Bool) {
     for _ in 0..<32 {
         let stop = tasks.Cancellation()
         let result = withScope { scope in
             scope.spawn {
-                while !callback.entered() { tasks.yieldNow() }
+                while !callback.entered(grouped) { tasks.yieldNow() }
                 stop.cancel()
             }
             return tasks.withCancellation(stop) { () -> Result<Bool, Never> in
-                return .ok(callback.suspend("finch🐦"))
+                return .ok(callback.suspend("finch🐦", grouped))
             }
         }
         guard case .err(.cancelled) = result else { precondition(false); return }
-        precondition(callback.late())
+        precondition(callback.late(grouped))
     }
 }
 
@@ -126,7 +126,8 @@ func main() -> Result<Void, IOError> {
         case "timer" => { precondition(callback.timer()) }
         case "group" => { precondition(callback.timers()) }
         case "external" => { precondition(callback.external("finch🐦")) }
-        case "late" => cancelRust()
+        case "late" => cancelRust(grouped: false)
+        case "groupcancel" => cancelRust(grouped: true)
         case "slow" => { precondition(callback.slow()) }
         case "blocking" => {
             for _ in 0..<128 { precondition(callback.offWorker()) }

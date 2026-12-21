@@ -2,7 +2,7 @@
 use finch_runtime::{TaskGroup, blocking, sleep};
 use std::future::poll_fn;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 use std::thread;
@@ -105,42 +105,71 @@ pub fn slow() -> bool {
     !off_worker()
 }
 
-static SAVED: Mutex<Option<Waker>> = Mutex::new(None);
-static DROPPED: AtomicBool = AtomicBool::new(false);
+// Each process runs one cancellation experiment at a time. The group
+// alternates completed values with pending timers. Both own borrowed
+// text which must stay valid until the group is dropped on its worker.
+const WIDTH: usize = u64::BITS as usize;
+static SAVED: Mutex<Vec<Waker>> = Mutex::new(Vec::new());
+static DROPPED: AtomicU64 = AtomicU64::new(0);
 
-struct Borrowed<'a>(&'a str, thread::ThreadId);
+struct Borrowed<'a> {
+    text: &'a str,
+    owner: thread::ThreadId,
+    bit: u64,
+}
 
 impl Drop for Borrowed<'_> {
     fn drop(&mut self) {
-        DROPPED.store(
-            self.0 == "finch🐦" && self.1 == thread::current().id(),
-            Ordering::Release,
-        );
+        if direct(self.text) && self.owner == thread::current().id() {
+            DROPPED.fetch_or(self.bit, Ordering::Release);
+        }
     }
 }
 
-pub fn entered() -> bool {
-    SAVED.lock().unwrap().is_some()
+pub fn entered(grouped: bool) -> bool {
+    SAVED.lock().unwrap().len() == if grouped { WIDTH / 2 } else { 1 }
 }
 
-pub async fn suspend(text: &str) -> bool {
-    DROPPED.store(false, Ordering::Release);
-    let _borrow = Borrowed(text, thread::current().id());
-    let mut timer = std::pin::pin!(sleep(Duration::from_secs(60)));
-    poll_fn(|cx| {
-        let result = timer.as_mut().poll(cx);
-        if result.is_pending() {
-            *SAVED.lock().unwrap() = Some(cx.waker().clone());
+async fn request(text: &str, index: usize, waits: bool) -> Borrowed<'_> {
+    let input = Borrowed {
+        text,
+        owner: thread::current().id(),
+        bit: 1 << index,
+    };
+    if waits {
+        let mut timer = std::pin::pin!(sleep(Duration::from_secs(60)));
+        let mut saved = false;
+        let _ = poll_fn(|cx| {
+            let result = timer.as_mut().poll(cx);
+            if !saved && result.is_pending() {
+                SAVED.lock().unwrap().push(cx.waker().clone());
+                saved = true;
+            }
+            result
+        })
+        .await;
+    }
+    input
+}
+
+pub async fn suspend(text: &str, grouped: bool) -> bool {
+    DROPPED.store(0, Ordering::Release);
+    if grouped {
+        let mut group = TaskGroup::new();
+        for index in 0..WIDTH {
+            group.spawn(request(text, index, index % 2 == 1));
         }
-        result
-    })
-    .await
-    .is_ok()
+        drop(group.join().await);
+    } else {
+        drop(request(text, 0, true).await);
+    }
+    false // the Finch caller expects cancellation, never a return
 }
 
-pub async fn late() -> bool {
-    let mut old = SAVED.lock().unwrap().take();
-    if old.is_none() || !DROPPED.load(Ordering::Acquire) {
+pub async fn late(grouped: bool) -> bool {
+    let mut old = std::mem::take(&mut *SAVED.lock().unwrap());
+    let expected = if grouped { u64::MAX } else { 1 };
+    if old.is_empty() || DROPPED.load(Ordering::Acquire) != expected {
         return false;
     }
     let mut timer = std::pin::pin!(sleep(Duration::from_millis(3)));
@@ -148,7 +177,7 @@ pub async fn late() -> bool {
     let result = poll_fn(|cx| {
         polls += 1;
         let result = timer.as_mut().poll(cx);
-        if let Some(old) = old.take() {
+        for old in old.drain(..) {
             old.wake_by_ref();
             old.wake();
         }

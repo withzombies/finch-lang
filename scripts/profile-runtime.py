@@ -32,6 +32,7 @@ SUITES = {
         "race",
         "timeouts",
         "late",
+        "groupcancel",
         "prefix",
     ),
     "futures": ("direct", "ready", "wake", "external", "timer", "group"),
@@ -228,6 +229,7 @@ def check_counts(results, linux):
             "timeouts",
             "prefix",
             "late",
+            "groupcancel",
             "actor",
             "mailbox",
             "permits",
@@ -241,7 +243,7 @@ def check_counts(results, linux):
     limit(("tasks", "stacks", "direct", "ready", "wake", "skipped"), ("mmap",), 96)
     # Each round joins its children before the next. A large stream limit
     # cannot justify creating 128 workers for a window of two.
-    limit(("race", "sibling", "prefix", "timeouts", "late"), ("mmap",), 96)
+    limit(("race", "sibling", "prefix", "timeouts", "late", "groupcancel"), ("mmap",), 96)
     limit(("cancel", "mailbox"), ("mmap",), 160)
     limit(("shared",), ("mmap",), 384)
     limit(("permits",), ("mmap",), 512)

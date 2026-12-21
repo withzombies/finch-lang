@@ -26,6 +26,7 @@ any code after the cancelled wait ran. The watchdog catches a missing wake.
 | `race` | Alternate which side wins `parRace`. The loser must finish cleanup before the caller sees the winner. |
 | `timeouts` | Retire 256 long deadlines on early success. Use short deadlines for a long sleep and a busy loop. Both report `.expired` and the parent regains its original budget. |
 | `late` | Cancel a Rust timer after registration. Drop its borrowed input on the original worker and fire its old waker twice during a new wait. The new future should only be polled twice. |
+| `groupcancel` | Cancel a Rust `TaskGroup` with 32 completed values and 32 waiting timers. Check all 64 borrowed inputs on drop and fire every old child waker twice during a fresh wait. Repeat 32 times. |
 | [`prefix`](src/prefix.finch) | Take four ordered values from a huge range with two items in flight and one pool slot. Check both results and the upper bound on work after stopping. |
 
 ## Other suites
