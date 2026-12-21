@@ -3171,5 +3171,194 @@
     "after": "if !self.closed.swap(true, Ordering::AcqRel) {",
     "harness": "kani_proofs::io_calls::file::proof_io_file_close",
     "expect": "explicit close retires the descriptor immediately"
+  },
+  {
+    "id": "string-omit-terminator-space",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "data_offset.checked_add(cap)?.checked_add(1)?",
+    "after": "data_offset.checked_add(cap)?",
+    "harness": "kani_proofs::string::proof_string_layout_contract",
+    "expect": "|layout| crate::kani_proofs::string::exact_layout(cap, *layout)",
+    "related": [
+      "string layout must include exactly one terminator"
+    ]
+  },
+  {
+    "id": "string-slice-ignores-start",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "Some(&s[start..end])",
+    "after": "Some(&s[..end])",
+    "harness": "kani_proofs::string::proof_string_slice_contract",
+    "expect": "|part| crate::kani_proofs::string::exact_slice(s, start, end, *part)",
+    "related": [
+      "slice must borrow the exact UTF-8 range"
+    ]
+  },
+  {
+    "id": "string-empty-as-error",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "    text.is_some()\n}",
+    "after": "    text.is_some_and(|s| !s.is_empty())\n}",
+    "harness": "kani_proofs::string::proof_string_raw_input",
+    "expect": "raw UTF-8 status must distinguish empty from invalid"
+  },
+  {
+    "id": "string-invalid-array-as-empty",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "publish_utf8(out, input.text().ok())",
+    "after": "publish_utf8(out, Some(input.text().unwrap_or_default()))",
+    "harness": "kani_proofs::string::proof_string_array_decoding",
+    "expect": "strict decoding must reject a malformed final byte"
+  },
+  {
+    "id": "string-lossy-truncates-nul",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "return string_from_str(prefix);",
+    "after": "return string_from_str(prefix.trim_end_matches(char::from(0u8)));",
+    "harness": "kani_proofs::string::proof_string_lossy_decoding",
+    "expect": "owned string must preserve the exact bytes"
+  },
+  {
+    "id": "string-reverse-concat",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "    copy_string_parts(a, b, None)",
+    "after": "    copy_string_parts(b, a, None)",
+    "harness": "kani_proofs::string::proof_string_concat_ownership",
+    "expect": "owned string must preserve the exact bytes"
+  },
+  {
+    "id": "string-missing-nul",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "*data.add(len) = 0;",
+    "after": "*data.add(len) = 1;",
+    "harness": "kani_proofs::string::proof_string_concat_ownership",
+    "expect": "owned string needs a trailing NUL"
+  },
+  {
+    "id": "string-concat-consumes-borrow",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "Claim::<true>::retain(other.cast_mut().cast())",
+    "after": "Claim::<true>::take(other.cast_mut().cast())",
+    "harness": "kani_proofs::string::proof_string_concat_ownership",
+    "expect": "concatenation must retain the surviving string",
+    "related": [
+      "a borrowed string still has an owner",
+      "preserve the caller's original string claim"
+    ]
+  },
+  {
+    "id": "string-cursor-loses-position",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "*offset += part.len();",
+    "after": "*offset = part.len();",
+    "harness": "kani_proofs::string::proof_string_cursor_step",
+    "expect": "advance exactly past the final cluster"
+  },
+  {
+    "id": "string-cursor-leaves-stale-result",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "    publish_utf8(out, cluster)",
+    "after": "    cluster.is_some() && publish_utf8(out, cluster)",
+    "harness": "kani_proofs::string::proof_string_cursor_step",
+    "expect": "exhaustion clears only the result"
+  },
+  {
+    "id": "string-crlf-as-two-clusters",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": ".filter(|pair| *pair == b\"\\r\\n\")",
+    "after": ".filter(|pair| *pair == b\"\\n\\r\")",
+    "harness": "kani_proofs::string::proof_string_crlf_counts",
+    "expect": "count CRLF as one cluster"
+  },
+  {
+    "id": "string-incorrect-missing-offset",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "slot.write(found.unwrap_or_default() as i64);",
+    "after": "slot.write(found.map_or(-1, |offset| offset as i64));",
+    "harness": "kani_proofs::string::proof_string_search",
+    "expect": "search must publish the first UTF-8 byte offset or clear the slot"
+  },
+  {
+    "id": "string-uppercase-as-lowercase",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "Some(AsciiCase::Upper) => payload.make_ascii_uppercase(),",
+    "after": "Some(AsciiCase::Upper) => payload.make_ascii_lowercase(),",
+    "harness": "kani_proofs::string::proof_string_case_and_trim",
+    "expect": "owned string must preserve the exact bytes"
+  },
+  {
+    "id": "string-only-trim-leading",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "string_from_str(s.trim())",
+    "after": "string_from_str(s.trim_start())",
+    "harness": "kani_proofs::string::proof_string_case_and_trim",
+    "expect": "owned string must preserve the exact bytes"
+  },
+  {
+    "id": "string-normalize-loses-case",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "if s.is_ascii() {\n        return string_from_str(s);",
+    "after": "if s.is_ascii() {\n        return string_from_str(&s.to_ascii_uppercase());",
+    "harness": "kani_proofs::string::proof_string_normalization",
+    "expect": "owned string must preserve the exact bytes"
+  },
+  {
+    "id": "string-empty-target-as-replacement",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "if t.is_empty() {\n        return string_from_str(s);",
+    "after": "if t.is_empty() {\n        return string_from_str(r);",
+    "harness": "kani_proofs::string::proof_string_replacement",
+    "expect": "owned string must preserve the exact bytes"
+  },
+  {
+    "id": "string-ignore-repeat-count",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "string_from_str(&s.repeat(count as usize))",
+    "after": "string_from_str(s)",
+    "harness": "kani_proofs::string::proof_string_repeating",
+    "expect": "owned string must preserve the exact bytes"
+  },
+  {
+    "id": "string-drop-continuation",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "crate::batteries::wire::alloc_u8_array(bytes).cast()",
+    "after": "crate::batteries::wire::alloc_u8_array(bytes.get(..1).unwrap_or_default()).cast()",
+    "harness": "kani_proofs::string::proof_string_units",
+    "expect": "UTF-8 array keeps the byte length"
+  },
+  {
+    "id": "string-drop-empty-piece",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "string_array(s.split(sep))",
+    "after": "string_array(s.split_terminator(sep))",
+    "harness": "kani_proofs::string::proof_string_split",
+    "expect": "empty split has one empty piece"
+  },
+  {
+    "id": "string-truncate-scalar",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "let scalar = ch as u32;",
+    "after": "let scalar = (ch as u32) & 0x7f;",
+    "harness": "kani_proofs::string::proof_string_scalar_units",
+    "expect": "scalar array uses the decoded code point"
+  },
+  {
+    "id": "string-skip-first-separator",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "if i > 0 {\n            out.push_str(sep);",
+    "after": "if i > 1 {\n            out.push_str(sep);",
+    "harness": "kani_proofs::string::proof_string_join",
+    "expect": "empty adjacent parts require their separator"
+  },
+  {
+    "id": "string-lines-keeps-extra-owner",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "crate::arc::header::rt_rc_dec(elem.cast());",
+    "after": "let _ = elem;",
+    "harness": "kani_proofs::string::proof_string_parts",
+    "expect": "the array must own exactly one string claim",
+    "related": [
+      "a string result must have exactly one surviving claim"
+    ]
   }
 ]

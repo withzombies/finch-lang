@@ -664,6 +664,64 @@
     "storage-skip-cyclic-array",
     "storage-swap-key-layouts"
   ],
+  "kani_proofs::string::proof_string_array_decoding": [
+    "string-invalid-array-as-empty"
+  ],
+  "kani_proofs::string::proof_string_case_and_trim": [
+    "string-only-trim-leading",
+    "string-uppercase-as-lowercase"
+  ],
+  "kani_proofs::string::proof_string_concat_ownership": [
+    "string-concat-consumes-borrow",
+    "string-missing-nul",
+    "string-reverse-concat"
+  ],
+  "kani_proofs::string::proof_string_crlf_counts": [
+    "string-crlf-as-two-clusters"
+  ],
+  "kani_proofs::string::proof_string_cursor_step": [
+    "string-cursor-leaves-stale-result",
+    "string-cursor-loses-position"
+  ],
+  "kani_proofs::string::proof_string_join": [
+    "string-skip-first-separator"
+  ],
+  "kani_proofs::string::proof_string_layout_contract": [
+    "string-omit-terminator-space"
+  ],
+  "kani_proofs::string::proof_string_lossy_decoding": [
+    "string-lossy-truncates-nul"
+  ],
+  "kani_proofs::string::proof_string_normalization": [
+    "string-normalize-loses-case"
+  ],
+  "kani_proofs::string::proof_string_parts": [
+    "string-lines-keeps-extra-owner"
+  ],
+  "kani_proofs::string::proof_string_raw_input": [
+    "string-empty-as-error"
+  ],
+  "kani_proofs::string::proof_string_repeating": [
+    "string-ignore-repeat-count"
+  ],
+  "kani_proofs::string::proof_string_replacement": [
+    "string-empty-target-as-replacement"
+  ],
+  "kani_proofs::string::proof_string_scalar_units": [
+    "string-truncate-scalar"
+  ],
+  "kani_proofs::string::proof_string_search": [
+    "string-incorrect-missing-offset"
+  ],
+  "kani_proofs::string::proof_string_slice_contract": [
+    "string-slice-ignores-start"
+  ],
+  "kani_proofs::string::proof_string_split": [
+    "string-drop-empty-piece"
+  ],
+  "kani_proofs::string::proof_string_units": [
+    "string-drop-continuation"
+  ],
   "kani_proofs::tbb_engine::proof_module_handle_publication": [
     "module-keep-losing-handle"
   ],

@@ -37,6 +37,8 @@ DIRECT = {
         "workspace::contracts::proof_directory_scope_contract": "crate::workspace::include_source_dir",
     },
     "finch-rt": {
+        "kani_proofs::string::proof_string_layout_contract": "crate::collections::string::string_buffer_layout",
+        "kani_proofs::string::proof_string_slice_contract": "crate::collections::string::validate_utf8_slice_range",
         "kani_proofs::ffi_and_io::proof_socket_address_contract": "crate::io::socket::native::connect_address",
         "kani_proofs::array_claims::proof_array_chunk_contract": "crate::collections::array_par::chunk_range",
         "kani_proofs::actor_edges::proof_actor_edges_count_contract": "crate::arc::actors::exclusively_internal",
@@ -79,6 +81,12 @@ CALLER_CHECKS = {
         "kani_proofs::shims::spans::text",
     },
     "finch-rt": {
+        "collections::string::rt_string_byte_offset_of",
+        "collections::string::rt_string_concat",
+        "collections::string::rt_string_from_utf8",
+        "collections::string::rt_string_from_utf8_array",
+        "collections::string::rt_string_next_cluster",
+        "collections::string::rt_string_slice_utf8",
         "ffi::buffer::write_out_slot",
         "ffi::buffer::write_out_slot_with",
         "collections::pin::FfiBorrowGuard::<'owner>::pin",
