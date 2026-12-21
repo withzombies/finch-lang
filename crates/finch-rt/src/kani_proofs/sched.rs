@@ -414,9 +414,8 @@ pub(super) fn proof_cli_flags_parse_c_argv_null_and_bounds() {
     assert!(flags.is_ok());
 }
 
-/// Proves `checked_align_up` and `compute_guarded_stack_layout` are completely
-/// overflow-free across all `usize` requests and produce valid page-aligned guard
-/// and usable stack spans (`guard_size < total_size`).
+/// Every request that fits must succeed with the smallest possible page-aligned
+/// allocation. A guarded stack needs at least one usable page and one guard.
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_guarded_stack_layout_and_alignment() {
     let req: usize = kani::any();
@@ -426,22 +425,53 @@ pub(super) fn proof_guarded_stack_layout_and_alignment() {
     } else {
         GUARD_PAGE_BYTES_LINUX
     };
-    let min_guard = page_size;
+    // The largest page boundary leaves page_size - 1 unaddressed bytes.
+    // A guard consumes one further page from the usable limit.
+    let last_aligned = usize::MAX - (page_size - 1);
+    let last_usable = last_aligned - page_size;
 
     // Invalid page sizes (0 or non-power-of-two) are rejected.
     assert_eq!(checked_align_up(req, 0), None);
     assert_eq!(checked_align_up(req, 3), None);
+    let aligned = checked_align_up(req, page_size);
+    assert_eq!(aligned.is_some(), req <= last_aligned);
+    if let Some(size) = aligned {
+        assert_eq!(size % page_size, 0);
+        assert!(size >= req && size - req < page_size);
+    }
 
-    if let Some((guard, usable, total)) = compute_guarded_stack_layout(req, page_size, min_guard) {
-        assert_eq!(guard % page_size, 0);
+    let layout = compute_guarded_stack_layout(req, page_size, page_size);
+    assert_eq!(layout.is_some(), req <= last_usable);
+    if let Some((guard, usable, total)) = layout {
+        assert_eq!(guard, page_size);
         assert_eq!(usable % page_size, 0);
         assert_eq!(total % page_size, 0);
-        assert!(guard >= min_guard);
-        assert!(usable >= page_size);
-        assert!(usable >= req);
+        let minimum = req.max(page_size);
+        assert!(usable >= minimum && usable - minimum < page_size);
         assert_eq!(total, guard + usable);
         assert!(guard < total);
         assert_eq!(total % STACK_ALIGNMENT_BYTES, 0);
+    }
+
+    #[cfg(kani)]
+    {
+        kani::cover!(req == finch_abi::DEFAULT_TASK_STACK_BYTES && layout.is_some());
+        kani::cover!(req == last_usable + 1 && aligned.is_some() && layout.is_none());
+    }
+}
+
+#[cfg(all(test, not(kani)))]
+#[test]
+fn guarded_stack_layout_at_default_and_overflow_boundaries() {
+    let default = finch_abi::DEFAULT_TASK_STACK_BYTES;
+    for page in [GUARD_PAGE_BYTES_LINUX, GUARD_PAGE_BYTES_MACOS_ARM64] {
+        let last = usize::MAX - usize::MAX % page;
+        let layout = |size| compute_guarded_stack_layout(size, page, page);
+        assert_eq!(layout(default), Some((page, default, default + page)));
+        assert_eq!(layout(last - page), Some((page, last - page, last)));
+        assert_eq!(layout(last - page + 1), None);
+        assert_eq!(checked_align_up(last, page), Some(last));
+        assert_eq!(checked_align_up(last + 1, page), None);
     }
 }
 
