@@ -18,7 +18,9 @@ use super::stack::GuardedStack;
 // unoptimized Rust frames. A bounded entry may run before its own check.
 pub(crate) const RESERVE: usize = 32 * 1024 + STACK_ENTRY_RESERVE;
 pub(crate) const SEGMENT_BYTES: usize = 128 * 1024;
-const _: () = assert!(DEFAULT_TASK_STACK_BYTES > RESERVE + STACK_ENTRY_RESERVE);
+const _: () = {
+    assert!(DEFAULT_TASK_STACK_BYTES > RESERVE + STACK_ENTRY_RESERVE);
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Bounds {
