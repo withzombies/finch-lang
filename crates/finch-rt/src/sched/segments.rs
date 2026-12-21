@@ -51,9 +51,9 @@ thread_local! {
     static MAPPINGS: Cell<usize> = const { Cell::new(0) };
 }
 
-/// A fixed number of empty, ordinary segments per OS worker. A task
-/// owns its live segments even when suspended. No borrow of the pool
-/// survives a call to the adapter or a context switch.
+/// Each pool holds a single size of empty stack. Roots can be reused by
+/// any worker in the runtime. A worker keeps its extensions separately.
+/// No borrow of a pool survives a call to the adapter or a context switch.
 pub(crate) struct SparePool<T>([Option<T>; 2]);
 
 impl<T> SparePool<T> {
@@ -65,10 +65,13 @@ impl<T> SparePool<T> {
         self.0.iter_mut().find_map(Option::take)
     }
 
-    pub(crate) fn put(&mut self, value: T) {
-        if let Some(slot) = self.0.iter_mut().find(|slot| slot.is_none()) {
-            *slot = Some(value);
-        }
+    /// Return overflow to the caller so it can unmap outside any lock.
+    pub(crate) fn put(&mut self, value: T) -> Option<T> {
+        let Some(slot) = self.0.iter_mut().find(|slot| slot.is_none()) else {
+            return Some(value);
+        };
+        *slot = Some(value);
+        None
     }
 }
 
@@ -144,7 +147,7 @@ pub unsafe extern "C" fn rt_stack_call(needed: usize, thunk: NativeThunkFn, pack
     }
     // Keep ordinary segments for repeated crossings. Release large ones.
     if stack.usable_size() == SEGMENT_BYTES {
-        SPARES.with_borrow_mut(|pool| pool.put(stack));
+        drop(SPARES.with_borrow_mut(|pool| pool.put(stack)));
     }
 }
 

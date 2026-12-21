@@ -123,7 +123,22 @@ impl Task {
         entry: Box<dyn FnOnce() + Send + 'static>,
         trampoline_entry: TaskEntryFn,
     ) -> std::io::Result<Arc<Self>> {
-        let stack = GuardedStack::allocate_default()?;
+        Ok(Self::on_stack(
+            id,
+            entry,
+            trampoline_entry,
+            GuardedStack::allocate_default()?,
+        ))
+    }
+
+    /// Only the empty mapping can be recycled. Registers, completion, park
+    /// state, entry and task identity are initialized afresh on every spawn.
+    pub(super) fn on_stack(
+        id: TaskId,
+        entry: Box<dyn FnOnce() + Send + 'static>,
+        trampoline_entry: TaskEntryFn,
+        stack: GuardedStack,
+    ) -> Arc<Self> {
         let task = Arc::new(Self {
             id,
             park: ParkStateMachine::new_runnable(),
@@ -154,7 +169,7 @@ impl Task {
             }
         }
 
-        Ok(task)
+        task
     }
 
     /// Returns `Some(worker_idx)` if this task's stack is already active and pinned,
@@ -256,10 +271,22 @@ impl Task {
     /// permanently switched out and will never resume again.
     // KANI: proof_task_take_once_slot_and_context_ptr
     pub unsafe fn reclaim_stack_on_scheduler(&self) {
+        // SAFETY: The caller guarantees this task can never run again.
+        // KANI: proof_task_take_once_slot_and_context_ptr
+        drop(unsafe { self.take_completed_stack() });
+    }
+
+    /// Detach a completed task's root, even if a join handle outlives it.
+    ///
+    /// # Safety
+    /// The caller must be back on the scheduler stack after the final
+    /// context switch and must have permanently disabled task resumption.
+    // KANI: proof_task_take_once_slot_and_context_ptr
+    pub(super) unsafe fn take_completed_stack(&self) -> Option<GuardedStack> {
         // SAFETY: Task has completed and switched back onto the scheduler stack;
         // no thread will ever access this stack again.
         // KANI: proof_task_take_once_slot_and_context_ptr
-        let _stack = unsafe { take_once_slot(&self.stack) };
+        unsafe { take_once_slot(&self.stack) }
     }
 
     /// Publishes the task's single terminal outcome and wakes any OS-thread joiners.

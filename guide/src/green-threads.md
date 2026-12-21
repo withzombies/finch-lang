@@ -58,6 +58,11 @@ across a boundary still pay for a stack switch, but can skip allocating
 and freeing memory each time. A very large frame gets a segment sized
 for that call, which the runtime releases when it empties.
 
+Short-lived tasks can also reuse their starting stacks. After a task
+finishes and its worker switches back to the scheduler, the runtime
+can keep its empty 64 KiB stack for the next task. It keeps at most two
+of these across all workers. Parked tasks keep their own stacks.
+
 These checks cover Finch calls. Native Rust code has its own stack
 requirements. For example, Finch runs compression on a separate stack
 shared by successive calls on the same OS worker. A thousand tasks can

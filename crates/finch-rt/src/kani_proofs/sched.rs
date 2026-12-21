@@ -806,14 +806,18 @@ pub(super) fn proof_guarded_segment_handoff() {
         assert!(request > (isize::MAX as usize) - RESERVE);
     }
     let mut pool = SparePool::new();
-    pool.put(7);
-    pool.put(8);
-    pool.put(9);
+    assert_eq!(pool.put(7), None);
+    assert_eq!(pool.put(8), None);
+    assert_eq!(pool.put(9), Some(9));
     let one = pool.take();
     let two = pool.take();
     assert_eq!(one, Some(7));
     assert_eq!(two, Some(8));
     assert!(pool.take().is_none());
+    // The same production pool is used separately for recycled task roots.
+    assert_eq!(pool.put(9), None);
+    assert_eq!(pool.take(), Some(9));
+    assert_eq!(pool.take(), None);
     let outer = Bounds {
         lo: 16,
         hi: 16 + SEGMENT_BYTES,
