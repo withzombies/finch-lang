@@ -14,11 +14,41 @@ use std::time::Duration;
 
 use crate::sched::poller_io_uring::{
     CqeAction, EpollUpdate, InFlightPhase, LinkedReadOutcome, PAYLOAD_MASK, UringTag, WaiterAction,
-    clamp_io_len, classify_linked_read_outcome, cqe_result_to_errno, deadline_to_epoll_timeout_ms,
-    duration_to_poll_timespec_parts, duration_to_timer_timespec_parts, epoll_mask_flags,
-    epoll_update, is_uring_unavailable_errno, pack_user_data, transition_inflight_on_cqe,
-    transition_inflight_on_waiter_resume, unpack_user_data,
+    WakePending, clamp_io_len, classify_linked_read_outcome, cqe_result_to_errno,
+    deadline_to_epoll_timeout_ms, duration_to_poll_timespec_parts,
+    duration_to_timer_timespec_parts, epoll_mask_flags, epoll_update, is_uring_unavailable_errno,
+    pack_user_data, transition_inflight_on_cqe, transition_inflight_on_waiter_resume,
+    unpack_user_data,
 };
+
+/// Model eight producer requests or reactor acknowledgements in any order.
+/// One write covers each nonempty batch. The first request after an
+/// acknowledgement must write again. Real eventfd delivery needs Linux.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
+pub(super) fn proof_uring_wake_coalescing_and_rearm() {
+    check_wake_sequence(kani::any());
+}
+
+fn check_wake_sequence(ops: u8) {
+    let pending = WakePending::default();
+    let mut batch = 0;
+    for bit in 0..8 {
+        if ops & (1 << bit) == 0 {
+            let write = pending.request();
+            assert_eq!(write, batch == 0);
+            batch += 1;
+        } else if batch > 0 {
+            pending.acknowledge();
+            batch = 0;
+        }
+    }
+    if batch > 0 {
+        pending.acknowledge();
+    }
+    assert!(pending.request());
+    assert!(!pending.request());
+}
 
 /// Proves 64-bit `io_uring` `user_data` packing/unpacking is a lossless bijection for all
 /// 7 [`UringTag`] variants and any 60-bit payload (`<= PAYLOAD_MASK`), and that out-of-range
@@ -307,6 +337,8 @@ pub(super) fn proof_uring_epoll_mask_and_deadline_bounds() {
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
     proof_uring_user_data_tag_roundtrip();
+    proof_uring_wake_coalescing_and_rearm();
+    check_wake_sequence(0b1010_0100);
     proof_uring_inflight_buffer_ownership_lifecycle();
     // Explicitly exercise both branches in concrete smoke mode.
     let (p1, wa) = transition_inflight_on_waiter_resume(InFlightPhase::Pending);

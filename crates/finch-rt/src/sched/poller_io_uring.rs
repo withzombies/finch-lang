@@ -28,7 +28,26 @@
     allow(dead_code)
 )]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+/// At most one eventfd write per batch. A producer publishes its work
+/// before requesting a wake. The reactor drains the counter *before*
+/// acknowledging, then revisits the work queues and shutdown state.
+/// Requests through the acknowledgement are part of this batch.
+/// Later requests must signal the next batch, even on a second CQE.
+#[derive(Default)]
+pub(crate) struct WakePending(AtomicBool);
+
+impl WakePending {
+    pub(crate) fn request(&self) -> bool {
+        !self.0.swap(true, Ordering::AcqRel)
+    }
+
+    pub(crate) fn acknowledge(&self) {
+        self.0.swap(false, Ordering::AcqRel);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // OS-independent pure kernels (verified by Kani & Miri on all targets)
@@ -340,10 +359,10 @@ mod linux_impl {
     use io_uring::{IoUring, opcode};
 
     use super::{
-        CqeAction, EpollUpdate, InFlightPhase, PAYLOAD_MASK, UringTag, WaiterAction, clamp_io_len,
-        cqe_result_to_errno, deadline_to_epoll_timeout_ms, duration_to_poll_timespec_parts,
-        duration_to_timer_timespec_parts, epoll_mask_flags, epoll_update,
-        is_uring_unavailable_errno, pack_user_data, transition_inflight_on_cqe,
+        CqeAction, EpollUpdate, InFlightPhase, PAYLOAD_MASK, UringTag, WaiterAction, WakePending,
+        clamp_io_len, cqe_result_to_errno, deadline_to_epoll_timeout_ms,
+        duration_to_poll_timespec_parts, duration_to_timer_timespec_parts, epoll_mask_flags,
+        epoll_update, is_uring_unavailable_errno, pack_user_data, transition_inflight_on_cqe,
         transition_inflight_on_waiter_resume, unpack_user_data,
     };
     use crate::sched::park::WakeReason;
@@ -376,22 +395,29 @@ mod linux_impl {
 
     fn signal_eventfd(fd: RawFd) {
         let one: u64 = 1;
-        // SAFETY: `fd` is a valid non-blocking `eventfd` and `&one` is a readable 8-byte integer.
-        // KANI: proof_uring_user_data_tag_roundtrip
-        unsafe {
-            let _ = libc::write(
-                fd,
-                (&one as *const u64).cast::<libc::c_void>(),
-                core::mem::size_of::<u64>(),
-            );
+        loop {
+            // SAFETY: `fd` is a valid non-blocking `eventfd` and `&one` is a readable 8-byte integer.
+            // KANI: proof_uring_wake_coalescing_and_rearm
+            let rc = unsafe {
+                libc::write(
+                    fd,
+                    (&one as *const u64).cast::<libc::c_void>(),
+                    core::mem::size_of::<u64>(),
+                )
+            };
+            // A saturated counter is already readable. A signal that
+            // interrupts the write before delivery needs a retry.
+            if rc >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                return;
+            }
         }
     }
 
-    fn drain_eventfd(fd: RawFd) {
+    fn finish_wake(fd: RawFd, pending: &WakePending) {
         let mut buf: u64 = 0;
         loop {
             // SAFETY: `fd` is a valid non-blocking `eventfd` and `&mut buf` is a writable 8-byte integer.
-            // KANI: proof_uring_user_data_tag_roundtrip
+            // KANI: proof_uring_wake_coalescing_and_rearm
             let n = unsafe {
                 libc::read(
                     fd,
@@ -399,10 +425,14 @@ mod linux_impl {
                     core::mem::size_of::<u64>(),
                 )
             };
-            if n <= 0 {
+            // One eventfd read drains the entire accumulated counter.
+            if n >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
                 break;
             }
         }
+        // Observe state published by any overlapping, coalesced notifications
+        // before returning control to the reactor loop.
+        pending.acknowledge();
     }
 
     fn close_raw_fd(fd: RawFd) {
@@ -595,7 +625,7 @@ mod linux_impl {
         /// all pending kernel references) BEFORE any `OwnedOpBuffer` in `in_flight` is freed.
         ring_state: Mutex<RingState>,
         wake_fd: RawFd,
-        wake_pending: AtomicBool,
+        wake_pending: WakePending,
         pending_sqes: Mutex<VecDeque<PendingSqe>>,
         poll_registry: Mutex<PollRegistry>,
         in_flight: Mutex<HashMap<u64, InFlightOp>>,
@@ -623,7 +653,7 @@ mod linux_impl {
             Ok(Self {
                 ring_state: Mutex::new(ring_state),
                 wake_fd,
-                wake_pending: AtomicBool::new(false),
+                wake_pending: WakePending::default(),
                 pending_sqes: Mutex::new(VecDeque::new()),
                 poll_registry: Mutex::new(PollRegistry::default()),
                 in_flight: Mutex::new(HashMap::new()),
@@ -642,7 +672,7 @@ mod linux_impl {
         }
 
         fn wake(&self) {
-            if !self.wake_pending.swap(true, Ordering::SeqCst) {
+            if self.wake_pending.request() {
                 signal_eventfd(self.wake_fd);
             }
         }
@@ -809,7 +839,7 @@ mod linux_impl {
     struct EpollBackend {
         epfd: RawFd,
         wake_fd: RawFd,
-        wake_pending: AtomicBool,
+        wake_pending: WakePending,
         deadlines: Mutex<HashMap<u64, Instant>>,
     }
 
@@ -844,13 +874,13 @@ mod linux_impl {
             Ok(Self {
                 epfd,
                 wake_fd,
-                wake_pending: AtomicBool::new(false),
+                wake_pending: WakePending::default(),
                 deadlines: Mutex::new(HashMap::new()),
             })
         }
 
         fn wake(&self) {
-            if !self.wake_pending.swap(true, Ordering::SeqCst) {
+            if self.wake_pending.request() {
                 signal_eventfd(self.wake_fd);
             }
         }
@@ -1245,7 +1275,6 @@ mod linux_impl {
                         return Err(err);
                     }
                 } else {
-                    uring.wake_pending.store(false, Ordering::SeqCst);
                     let has_more_pending = !uring
                         .pending_sqes
                         .lock()
@@ -1307,8 +1336,7 @@ mod linux_impl {
                 }
 
                 if wake_triggered {
-                    drain_eventfd(uring.wake_fd);
-                    uring.wake_pending.store(false, Ordering::SeqCst);
+                    finish_wake(uring.wake_fd, &uring.wake_pending);
                     uring.drain_pending_sqes(&mut rs)?;
                     let _ = rs.ring.submit();
                     let start_extra = cqes.len();
@@ -1320,7 +1348,7 @@ mod linux_impl {
                             rs.timer_timespecs.remove(&timer_id);
                         } else if matches!(unpack_user_data(ud), Some((UringTag::Wake, _))) {
                             rs.wake_armed = false;
-                            drain_eventfd(uring.wake_fd);
+                            finish_wake(uring.wake_fd, &uring.wake_pending);
                         }
                     }
                 }
@@ -1489,8 +1517,7 @@ mod linux_impl {
             let mut dispatched = 0usize;
             for ev in &events[..(n as usize)] {
                 if ev.u64 == EPOLL_WAKE_UDATA {
-                    drain_eventfd(epoll.wake_fd);
-                    epoll.wake_pending.store(false, Ordering::SeqCst);
+                    finish_wake(epoll.wake_fd, &epoll.wake_pending);
                     continue;
                 }
                 let token = PollToken::from_u64(ev.u64);

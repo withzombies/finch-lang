@@ -13,6 +13,31 @@ fn epoll_poller() -> io::Result<Arc<IoUringPoller>> {
     ))))
 }
 
+#[test]
+fn wake_bursts_rearm_on_both_linux_backends() -> io::Result<()> {
+    for poller in [epoll_poller()?, Arc::new(IoUringPoller::new()?)] {
+        let pending = match &poller.backend {
+            Backend::IoUring(ring) => &ring.wake_pending,
+            Backend::Epoll(epoll) => &epoll.wake_pending,
+        };
+        // Each burst must interrupt a fresh wait, including a wake sent
+        // before the reactor has submitted the next PollAdd.
+        for _ in 0..64 {
+            for _ in 0..128 {
+                poller.wake();
+            }
+            assert!(pending.0.load(Ordering::Acquire));
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while pending.0.load(Ordering::Acquire) {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                assert!(!remaining.is_zero(), "wake not consumed by reactor");
+                assert_eq!(poller.poll_once(Some(remaining))?, 0);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn running_task() -> io::Result<Arc<Task>> {
     extern "C" fn never_entered(_: *mut std::ffi::c_void) -> ! {
         std::process::abort()

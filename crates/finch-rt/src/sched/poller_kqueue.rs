@@ -601,17 +601,22 @@ impl KqueuePoller {
             data: 0,
             udata: std::ptr::null_mut(),
         };
-        // SAFETY: `self.kq` is valid while `self` is alive; `trigger` is a valid `kevent`.
-        // KANI: proof_poller_kqueue_token_and_kevent_invariants
-        unsafe {
-            let _ = libc::kevent(
-                self.kq,
-                &trigger,
-                1,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null(),
-            );
+        loop {
+            // SAFETY: `self.kq` is live and `trigger` is a valid `kevent`.
+            // KANI: proof_poller_kqueue_token_and_kevent_invariants
+            let rc = unsafe {
+                libc::kevent(
+                    self.kq,
+                    &trigger,
+                    1,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            if rc >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                return;
+            }
         }
     }
 

@@ -29,7 +29,10 @@ If every task is waiting, idle workers sleep until work arrives. A separate
 monitor checks running tasks for fairness and detects workers stuck in
 native calls. It sleeps too when no task needs either check. For example,
 one thousand tasks waiting for the same timer do not need one thousand
-threads waking up to check the clock.
+threads waking up to check the clock. The I/O thread sleeps until the OS
+reports an event or a timer expires. While a process signal listener is
+active, it also checks for signals every 50 milliseconds so that the
+signal handler only needs to update atomic counters.
 
 ## Deep inputs and the call stack
 

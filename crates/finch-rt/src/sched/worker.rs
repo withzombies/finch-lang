@@ -358,8 +358,9 @@ impl RuntimeInner {
         let poller_handle = thread::Builder::new()
             .name(poller_thread_name.to_owned())
             .spawn(move || {
+                let signals = crate::scope::signals::SignalWatch::attach(&rt_poller.poller);
                 while !rt_poller.shutdown.load(Ordering::Acquire) {
-                    let _ = rt_poller.poller.poll_once(Some(Duration::from_millis(50)));
+                    let _ = rt_poller.poller.poll_once(signals.timeout());
                     crate::scope::signals::dispatch_pending();
                 }
             })?;

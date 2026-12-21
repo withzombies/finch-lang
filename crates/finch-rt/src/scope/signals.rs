@@ -8,13 +8,48 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 
 use super::Cancellation;
+use crate::sched::OsPoller;
 
 const LIMIT: usize = 32;
 static GENERATIONS: [AtomicU64; LIMIT] = [const { AtomicU64::new(0) }; LIMIT];
 static PENDING: AtomicBool = AtomicBool::new(false);
+static SUBSCRIBED: AtomicBool = AtomicBool::new(false);
+
+/// Only process signals need a periodic check. Other sources, including
+/// Finch and Rust timers, register a wake directly with the OS reactor.
+pub(crate) struct SignalWatch(Weak<OsPoller>);
+
+impl SignalWatch {
+    pub(crate) fn attach(poller: &Arc<OsPoller>) -> Self {
+        let watch = Self(Arc::downgrade(poller));
+        registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pollers
+            .push(watch.0.clone());
+        watch
+    }
+
+    pub(crate) fn timeout(&self) -> Option<Duration> {
+        SUBSCRIBED
+            .load(Ordering::Acquire)
+            .then_some(Duration::from_millis(50))
+    }
+}
+
+impl Drop for SignalWatch {
+    fn drop(&mut self) {
+        registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pollers
+            .retain(|poller| !poller.ptr_eq(&self.0));
+    }
+}
 
 #[cfg(any(test, not(any(miri, kani))))]
 extern "C" fn notify(code: i32) {
@@ -141,6 +176,9 @@ struct Registry {
     next: i64,
     listeners: BTreeMap<i64, Listener>,
     handlers: BTreeMap<i32, os::Installed>,
+    // A process can host more than one runtime. No subscription should
+    // keep a runtime alive, including during shutdown of a foreign host.
+    pollers: Vec<Weak<OsPoller>>,
 }
 
 impl Registry {
@@ -170,6 +208,15 @@ impl Registry {
             },
         );
         self.next = id;
+        if self.listeners.len() == 1 {
+            // A reactor attaches under this lock before reading SUBSCRIBED.
+            // If it already chose an indefinite wait, interrupt that wait.
+            // This runs on the registering thread, never in the OS callback.
+            SUBSCRIBED.store(true, Ordering::Release);
+            for poller in self.pollers.iter().filter_map(Weak::upgrade) {
+                poller.wake();
+            }
+        }
         Ok(id)
     }
 
@@ -177,6 +224,9 @@ impl Registry {
         let Some(mut listener) = self.listeners.remove(&id) else {
             return false;
         };
+        if self.listeners.is_empty() {
+            SUBSCRIBED.store(false, Ordering::Release);
+        }
         let active = self.listeners.values().fold(0, |mask, v| mask | v.mask);
         self.handlers
             .retain(|&code, _| active & (1_u32 << code) != 0);
