@@ -7,6 +7,18 @@ import sys
 # A misplaced cfg or deleted cover! can otherwise turn "all reached" into zero
 # obligations. These are minimum counts. Every additional goal must pass too.
 REQUIRED = {
+    "finch-pkg": {
+        "workspace::contracts::proof_library_scope_difference": 3,
+        "workspace::contracts::proof_directory_scope_contract": 5,
+    },
+    "finch-lint": {
+        "fixes::contracts::proof_following_edit_preserves_unicode": 3,
+        "fixes::contracts::proof_edit_span_contract": 5,
+    },
+    "finch-lsp": {
+        "contracts::proof_incremental_edit_coordinates": 4,
+        "contracts::proof_line_column_contract": 5,
+    },
     "finch-fmt": {
         "scanner::contracts::proof_raw_body_boundary": 3,
         "scanner::contracts::proof_closing_hashes": 4,

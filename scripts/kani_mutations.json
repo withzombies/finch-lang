@@ -2038,5 +2038,61 @@
     "related": [
       "metadata reads preserve the dimensions supplied to the constructor"
     ]
+  },
+  {
+    "id": "lsp-split-surrogate",
+    "path": "crates/finch-lsp/src/position.rs",
+    "before": "return offset;",
+    "after": "return offset + remaining;",
+    "harness": "contracts::proof_incremental_edit_coordinates",
+    "expect": "incorrect UTF-16 edit boundary"
+  },
+  {
+    "id": "lsp-include-crlf",
+    "path": "crates/finch-lsp/src/position.rs",
+    "before": "\n                nl_idx - 1\n",
+    "after": "\n                nl_idx\n",
+    "harness": "contracts::proof_incremental_edit_coordinates",
+    "expect": "incorrect UTF-16 edit boundary"
+  },
+  {
+    "id": "lint-skip-adjacent-edit",
+    "path": "crates/finch-lint/src/fixes.rs",
+    "before": "if start < cursor {",
+    "after": "if start <= cursor {",
+    "harness": "fixes::contracts::proof_edit_span_contract",
+    "expect": "|result: &EditAction| contracts::valid_decision(text, cursor, start, end, *result)"
+  },
+  {
+    "id": "lint-split-utf8-edit",
+    "path": "crates/finch-lint/src/fixes.rs",
+    "before": "text.get(start..end).is_some()",
+    "after": "start <= end && end <= text.len()",
+    "harness": "fixes::contracts::proof_edit_span_contract",
+    "expect": "|result: &EditAction| contracts::valid_decision(text, cursor, start, end, *result)"
+  },
+  {
+    "id": "pkg-skip-nested-bin",
+    "path": "crates/finch-pkg/src/workspace.rs",
+    "before": "(!library_root || name != b\"bin\")",
+    "after": "name != b\"bin\"",
+    "harness": "workspace::contracts::proof_directory_scope_contract",
+    "expect": "|selected: &bool| *selected == contracts::in_scope(name, library_root)"
+  },
+  {
+    "id": "pkg-include-target",
+    "path": "crates/finch-pkg/src/workspace.rs",
+    "before": "name != b\"target\"",
+    "after": "name != b\"targets\"",
+    "harness": "workspace::contracts::proof_directory_scope_contract",
+    "expect": "|selected: &bool| *selected == contracts::in_scope(name, library_root)"
+  },
+  {
+    "id": "lsp-use-byte-width",
+    "path": "crates/finch-lsp/src/position.rs",
+    "before": "remaining.checked_sub(ch.len_utf16())",
+    "after": "remaining.checked_sub(ch.len_utf8())",
+    "harness": "contracts::proof_line_column_contract",
+    "expect": "|next: &Option<usize>| *next == remaining.checked_sub(if ch as u32 > 0xffff { 2 } else { 1 })"
   }
 ]

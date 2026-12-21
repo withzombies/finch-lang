@@ -19,6 +19,17 @@ use crate::manifest::{
     canonicalize_best_effort, find_enclosing_workspace, locate_manifest,
 };
 
+#[cfg(any(kani, test))]
+mod contracts;
+
+/// Walk individual components after file-name decoding. The library pass
+/// reserves `src/bin` for binaries. A nested `bin` is an ordinary module.
+/// The formatter and all-source pass include both kinds of `bin`.
+#[cfg_attr(kani, kani::ensures(|selected: &bool| *selected == contracts::in_scope(name, library_root)))]
+pub(crate) fn include_source_dir(name: &[u8], library_root: bool) -> bool {
+    !name.starts_with(b".") && name != b"target" && (!library_root || name != b"bin")
+}
+
 /// Default shared cache directory name under the workspace or package root.
 pub const CACHE_DIR_NAME: &str = ".finch-cache";
 
@@ -1106,7 +1117,7 @@ fn collect_module_tree(
             continue;
         };
         if path.is_dir() {
-            if name.starts_with('.') || name == "target" || (is_src_root && name == "bin") {
+            if !include_source_dir(name.as_bytes(), is_src_root) {
                 continue;
             }
             subdirs.push((path, name));
@@ -1161,7 +1172,7 @@ fn collect_non_bin_inner(
             continue;
         };
         if path.is_dir() {
-            if name.starts_with('.') || name == "target" || (is_src_root && name == "bin") {
+            if !include_source_dir(name.as_bytes(), is_src_root) {
                 continue;
             }
             collect_non_bin_inner(&path, false, out)?;
@@ -1180,7 +1191,7 @@ fn collect_finch_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(
             continue;
         };
         if path.is_dir() {
-            if name.starts_with('.') || name == "target" {
+            if !include_source_dir(name.as_bytes(), false) {
                 continue;
             }
             collect_finch_files_recursive(&path, out)?;

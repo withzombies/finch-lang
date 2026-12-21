@@ -7,6 +7,17 @@
     "text-short-suffix-budget",
     "text-stale-padded-count"
   ],
+  "contracts::proof_incremental_edit_coordinates": [
+    "lsp-include-crlf",
+    "lsp-split-surrogate"
+  ],
+  "contracts::proof_line_column_contract": [
+    "lsp-use-byte-width"
+  ],
+  "fixes::contracts::proof_edit_span_contract": [
+    "lint-skip-adjacent-edit",
+    "lint-split-utf8-edit"
+  ],
   "kani_proofs::arc::proof_actor_graph_lifetime": [
     "actor-accept-excess-edges",
     "actor-admit-limit",
@@ -466,5 +477,9 @@
   ],
   "scanner::contracts::proof_raw_body_boundary": [
     "fmt-require-one-extra-hash"
+  ],
+  "workspace::contracts::proof_directory_scope_contract": [
+    "pkg-include-target",
+    "pkg-skip-nested-bin"
   ]
 }

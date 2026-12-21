@@ -4,6 +4,8 @@
 //! `finch-sema`, `finch-diagnostics`, and `finch-bindgen`.
 
 pub mod analysis;
+#[cfg(any(kani, test))]
+mod contracts;
 #[cfg(any(kani, feature = "kani-check"))]
 pub mod kani_proofs;
 pub mod position;

@@ -138,7 +138,7 @@ def classify(case, code, output):
 
 
 def prove(work, package, names, log, timeout, *, output="terse"):
-    args = ["cargo", "kani", "-p", package, "--output-format", output, "--exact",
+    args = ["cargo", "kani", "-p", package, "--lib", "--output-format", output, "--exact",
             "-Z", "unstable-options", "--harness-timeout", str(timeout),
             "-Z", "stubbing", "-Z", "function-contracts", "-Z", "mem-predicates"]
     if package == "finch-rt":

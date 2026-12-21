@@ -30,7 +30,10 @@ verify_batch() {
     case "$batch" in
         runtime|streams|scheduler) package=finch-rt ;;
     esac
-    local args=(-p "$package" --output-format terse -Z stubbing -Z function-contracts -Z mem-predicates)
+    # Proofs live in library modules. Do not recompile their dependencies
+    # for the CLI binaries in finch-pkg, finch-lsp and finchc.
+    local args=(-p "$package" --lib --output-format terse
+                -Z stubbing -Z function-contracts -Z mem-predicates)
     if [[ "$package" == finch-rt ]]; then
         args+=(--no-default-features)
     fi
@@ -77,6 +80,15 @@ fi
 
 if [[ "$group" == all || "$group" == compiler ]]; then
     verify_selected finch-abi
+    verify_batch finch-pkg \
+        workspace::contracts::proof_directory_scope_contract \
+        workspace::contracts::proof_library_scope_difference
+    verify_batch finch-lint \
+        fixes::contracts::proof_edit_span_contract \
+        fixes::contracts::proof_following_edit_preserves_unicode
+    verify_batch finch-lsp \
+        contracts::proof_line_column_contract \
+        contracts::proof_incremental_edit_coordinates
     verify_batch finch-fmt \
         scanner::contracts::proof_closing_hashes \
         scanner::contracts::proof_raw_body_boundary
