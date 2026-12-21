@@ -31,6 +31,7 @@ pub mod network;
 pub mod sched;
 pub mod sched_x64;
 pub mod scope_and_sync;
+pub mod set;
 pub mod tbb_engine;
 pub mod text;
 pub mod uring;
@@ -51,6 +52,7 @@ pub fn run_all_kani_smoke_proofs() {
     sched::run_smoke_proofs();
     sched_x64::run_smoke_proofs();
     scope_and_sync::run_smoke_proofs();
+    set::run_smoke_proofs();
     tbb_engine::run_smoke_proofs();
     uring::run_smoke_proofs();
 }

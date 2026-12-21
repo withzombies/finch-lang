@@ -1596,5 +1596,125 @@
     "after": "drop(v);",
     "harness": "kani_proofs::shims::proof_shim_output",
     "expect": "wrong option payload"
+  },
+  {
+    "id": "set-ignore-integer-rhs",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "let b = unsafe { core::ptr::read(rhs.cast::<i64>()) };",
+    "after": "let b = unsafe { core::ptr::read(lhs.cast::<i64>()) };",
+    "harness": "kani_proofs::set::proof_set_key_adapters",
+    "expect": "compare all bits of both integer keys"
+  },
+  {
+    "id": "set-reject-equal-size-subset",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "if len > unsafe { buffer_len(rhs) }",
+    "after": "if len >= unsafe { buffer_len(rhs) }",
+    "harness": "kani_proofs::set::proof_set_relations",
+    "expect": "match every member for subset"
+  },
+  {
+    "id": "set-ignore-overlap",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "if unsafe { rt_set_contains(rhs, kptr) } {\n                return false;",
+    "after": "if unsafe { rt_set_contains(rhs, kptr) } {\n                return true;",
+    "harness": "kani_proofs::set::proof_set_relations",
+    "expect": "reject overlap at either bucket"
+  },
+  {
+    "id": "set-under-reserve",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "let buckets = capacity_for_elements(cap);",
+    "after": "let buckets = capacity_for_elements(cap.saturating_sub(1));",
+    "harness": "kani_proofs::set::proof_set_reserve",
+    "expect": "reserve across the growth boundary"
+  },
+  {
+    "id": "set-leak-owned-duplicate",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "release_k(key_bytes);",
+    "after": "let _ = (release_k, key_bytes);",
+    "harness": "kani_proofs::set::proof_set_owned_duplicate",
+    "expect": "release the redundant owned key"
+  },
+  {
+    "id": "set-omit-visit",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "visit_k(k, cb, ctx);",
+    "after": "let _ = (visit_k, k, cb, ctx);",
+    "harness": "kani_proofs::set::proof_set_key_lifetime",
+    "expect": "enumerate the retained child"
+  },
+  {
+    "id": "set-omit-release",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "release_k(k);",
+    "after": "let _ = (release_k, k);",
+    "harness": "kani_proofs::set::proof_set_key_lifetime",
+    "expect": "release one occupied key at destruction"
+  },
+  {
+    "id": "set-discard-borrowed-duplicate",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "set_probe(buf, &meta, key_ptr).is_ok() } {\n            return buf;",
+    "after": "set_probe(buf, &meta, key_ptr).is_ok() } {\n            return EMPTY_BUFFER_HANDLE;",
+    "harness": "kani_proofs::set::proof_set_unique_edit",
+    "expect": "duplicate preserves the original handle"
+  },
+  {
+    "id": "set-keep-singleton-claim",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "rt_rc_dec(buf.cast::<ObjHeader>());\n            }\n            return EMPTY_BUFFER_HANDLE;",
+    "after": "rt_rc_dec(core::ptr::null_mut());\n            }\n            return EMPTY_BUFFER_HANDLE;",
+    "harness": "kani_proofs::set::proof_set_shared_singleton",
+    "expect": "only a match consumes one claim"
+  },
+  {
+    "id": "set-copy-removed-key",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "if slot == found_slot {",
+    "after": "if slot != found_slot {",
+    "harness": "kani_proofs::set::proof_set_shared_remove",
+    "expect": "copy only the surviving key"
+  },
+  {
+    "id": "set-keep-old-insert-claim",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "rt_rc_dec(buf.cast::<ObjHeader>());\n                new_buf",
+    "after": "rt_rc_dec(core::ptr::null_mut());\n                new_buf",
+    "harness": "kani_proofs::set::proof_set_shared_insert",
+    "expect": "consume the old set once on insertion"
+  },
+  {
+    "id": "set-ignore-right-input",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "for src in [lhs, rhs] {",
+    "after": "for src in [lhs, lhs] {",
+    "harness": "kani_proofs::set::proof_set_union",
+    "expect": "union emits all keys"
+  },
+  {
+    "id": "set-invert-intersection",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "if rt_set_contains(rhs, kptr) {",
+    "after": "if !rt_set_contains(rhs, kptr) {",
+    "harness": "kani_proofs::set::proof_set_intersection",
+    "expect": "intersection emits common keys"
+  },
+  {
+    "id": "set-invert-subtraction",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "if !rt_set_contains(rhs, kptr) {",
+    "after": "if rt_set_contains(rhs, kptr) {",
+    "harness": "kani_proofs::set::proof_set_subtracting",
+    "expect": "subtraction emits left-exclusive keys"
+  },
+  {
+    "id": "set-keep-common-members",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "if !rt_set_contains(other, kptr) {",
+    "after": "if rt_set_contains(other, kptr) {",
+    "harness": "kani_proofs::set::proof_set_symmetric_difference",
+    "expect": "symmetric difference emits only exclusive keys"
   }
 ]

@@ -282,6 +282,47 @@
     "timeout-on-cancel",
     "timeout-on-err"
   ],
+  "kani_proofs::set::proof_set_intersection": [
+    "set-invert-intersection"
+  ],
+  "kani_proofs::set::proof_set_key_adapters": [
+    "set-ignore-integer-rhs"
+  ],
+  "kani_proofs::set::proof_set_key_lifetime": [
+    "set-omit-release",
+    "set-omit-visit"
+  ],
+  "kani_proofs::set::proof_set_owned_duplicate": [
+    "set-leak-owned-duplicate"
+  ],
+  "kani_proofs::set::proof_set_relations": [
+    "set-ignore-overlap",
+    "set-reject-equal-size-subset"
+  ],
+  "kani_proofs::set::proof_set_reserve": [
+    "set-under-reserve"
+  ],
+  "kani_proofs::set::proof_set_shared_insert": [
+    "set-keep-old-insert-claim"
+  ],
+  "kani_proofs::set::proof_set_shared_remove": [
+    "set-copy-removed-key"
+  ],
+  "kani_proofs::set::proof_set_shared_singleton": [
+    "set-keep-singleton-claim"
+  ],
+  "kani_proofs::set::proof_set_subtracting": [
+    "set-invert-subtraction"
+  ],
+  "kani_proofs::set::proof_set_symmetric_difference": [
+    "set-keep-common-members"
+  ],
+  "kani_proofs::set::proof_set_union": [
+    "set-ignore-right-input"
+  ],
+  "kani_proofs::set::proof_set_unique_edit": [
+    "set-discard-borrowed-duplicate"
+  ],
   "kani_proofs::shims::proof_shim_handle": [
     "ffi-discard-arc-payload",
     "ffi-forget-final-handle"
