@@ -81,8 +81,9 @@ Three different checks help here.
    below. It clears the count in the caller just before the retain. Kani
    must reject the call at the precondition. A live count alone cannot
    prove that a caller has a reference it is entitled to give away.
-   The [handoff proofs](../crates/finch-rt/src/kani_proofs/arc.rs) also
-   track who owns each claim and when destruction happens.
+   The [handoff proof](../crates/finch-rt/src/kani_proofs/claims.rs) also
+   tracks each claim and rejects a final release while the caller
+   still holds its own reference.
 2. **Check the implementation.** A `proof_for_contract` harness assumes
    the function's stated preconditions at entry and checks what it
    promises on return. For example, the [actor collector](../crates/finch-rt/src/arc/actors.rs)
