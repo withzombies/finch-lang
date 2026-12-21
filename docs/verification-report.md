@@ -1,5 +1,57 @@
 # Verifying Finch with Kani, Miri and native assembly checks
 
+## How to read a Kani result
+
+A green job means that the assertions held for the executions admitted
+by its harnesses. To judge a result, pick a failure the harness should
+catch and trace it from input to observable effect.
+
+1. **Find the operation.** A `// KANI:` tag names a
+   [scheduled proof](../crates/finch-rt/tests/unsafe_kani_coverage.rs).
+   Read the call and any stubs. For example, the
+   [worker proof](../crates/finch-rt/src/kani_proofs/sched.rs) puts opaque
+   task IDs through the [real queue operations](../crates/finch-rt/src/sched/worker/queues.rs).
+   It checks where work goes and when the pending count drops. It models
+   operations under a lock. The [native scheduler tests](../crates/finch-rt/tests/sched_and_io.rs)
+   exercise competing workers.
+2. **Check the domain.** Read the input types, assumptions and loop
+   bounds. Ask which branches have a witness. In a disposable copy we
+   restricted a descriptor slot to generation 1. Kani reported success
+   with only **one of four** cover goals reached. This excluded the
+   case where reusing a slot could revive a stale event. The
+   [result checker](../scripts/kani_results.py) rejects that run. The
+   [slot table](../crates/finch-rt/src/sched/poller_kqueue.rs) now retires
+   an exhausted slot and keeps the all-ones generation reserved.
+3. **Challenge the assertion.** Change one operation in a disposable
+   copy, run the same proof and check *why* it fails. Our first timeout
+   test reached all six of its goals yet missed a double release when a
+   closure entered and returned an error. The
+   [revised proof](../crates/finch-rt/src/kani_proofs/scope_and_sync.rs)
+   drives the production trampoline, checks the remaining strong count
+   and requires that seventh case. It detects the extra release. Restore
+   the operation and check that the proof passes again.
+
+Run the groups independently to inspect the results.
+
+```sh
+./scripts/verify-kani.sh runtime
+./scripts/verify-kani.sh scheduler
+./scripts/verify-kani.sh compiler
+```
+
+Each group checks the harness names, solver results and cover totals.
+Review unreachable checks in the detailed output when changing a proof.
+An unreachable allocation failure inside a bounded fixture and an
+unreachable assertion in Finch deserve different conclusions.
+[Kani's coverage guide](https://model-checking.github.io/kani-verifier-blog/2023/01/30/reachability-and-sanity-checking-with-kani-cover.html)
+explains the distinction between a witness and a universal claim.
+
+The `kani-check` feature runs concrete examples, including supplementary
+models outside these groups. Miri checks executed Rust operations under
+two aliasing models. Neither establishes that every thread schedule,
+kernel event or program compiled by Finch is correct. The historical
+coverage percentages below count annotations in an earlier checkout.
+
 ## Linux x64 and the current checks
 
 The [toolchain workflow](../.github/workflows/toolchains.yml) builds

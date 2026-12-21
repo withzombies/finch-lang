@@ -10,7 +10,7 @@ answer different questions.
 
 - Run `cargo test --workspace` for compiler diagnostics, generated programs,
   real files, child processes, sockets, actors and the standard library.
-- Run `./scripts/verify-unsafe.sh` for unsafe-site coverage, the ARM64
+- Run `./scripts/verify-unsafe.sh` for runtime tag checks, native
   switch checks, Miri under both borrow models and selected Kani proofs.
   These include the storage rules for actors and classes, variadic labels,
   noncopyable fields, cursor cleanup and mutex handoff.
@@ -201,10 +201,10 @@ such as an in-place wipe behind their own exclusive-access checks.
 | [Typed output slots](../crates/finch-rt/src/kani_proofs/batteries_crypto_regex.rs) | `proof_battery_output_adapter` checks the actual macro with absent and present slots, initialization and the success and failure paths. |
 | [Big-number validation](../crates/finch-rt/src/kani_proofs/batteries_crypto_regex.rs) | Checks argument guards. [Native tests](../crates/finch-rt/tests/wave2_tls_bignum_mem_test.rs) compare the [20 direct operations](runtime-builtins.md#retire-both-big-number-switches) against small-integer oracles and round-trip large magnitudes in every base. |
 
-Run the repository checks from the root. The script runs both Miri
-borrow models and the selected Kani proofs when Kani is installed.
-Check the log for actual solver results. Compiling a proof with
-`kani-check` alone only establishes that the harness builds.
+Run the repository checks from the root. The full script requires Miri
+and Kani. Use `--native-miri` to run just the native and Miri stages.
+Read the [proof review guide](verification-report.md#how-to-read-a-kani-result)
+before interpreting the solver results.
 
 ```sh
 cargo test -p finch-rt --test unsafe_kani_coverage

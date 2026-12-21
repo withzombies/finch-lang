@@ -197,7 +197,12 @@ user-facing names. Keep target triples and external tool identifiers intact.
   **run `./scripts/verify-unsafe.sh`**. It checks coverage, `kani-check`,
   smoke tests, assembly and Miri with Stacked and Tree Borrows. Preserve
   strict provenance, symbolic alignment, preemption and leak checks.
-  Install Kani for bounded proofs. Smoke tests alone do not prove them.
+  The full script requires Kani. Use `--native-miri` only for the separate
+  native and Miri stages. [Review the proof](docs/verification-report.md#how-to-read-a-kani-result)
+  against a concrete failure. Exercise the production operation, require
+  a witness for important branches and record the minimum cover count in
+  [the checker](scripts/kani_results.py). Confirm that a deliberately
+  broken version fails the intended assertion in a disposable copy.
   Report any unavailable tool or skipped check explicitly.
 - For assembly or context switches, [verify both architectures](scripts/verify-asm.sh).
   Run the decoder checks and optimized native register and stack tests
