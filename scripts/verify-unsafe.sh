@@ -11,12 +11,19 @@ fi
 
 source scripts/runtime_traces/safety-lock.sh
 
+if [[ "${1:-}" != --native-miri ]] && ! cargo kani --version >/dev/null 2>&1; then
+    echo "ERROR: the full safety check requires Kani." >&2
+    echo "Install with: cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup" >&2
+    echo "Use --native-miri only to run the native and Miri portion separately." >&2
+    exit 1
+fi
+
 has_kani_check() {
     local crate="$1"
     [[ -f "crates/${crate}/Cargo.toml" ]] && grep -q '^kani-check[[:space:]]*=' "crates/${crate}/Cargo.toml"
 }
 
-echo "==> [1/5] Native tests, kani-check Clippy/smoke proofs, and 100% rt unsafe coverage gate"
+echo "==> [1/5] Native tests, kani-check Clippy/smoke tests and runtime unsafe tags"
 cargo test -p finch-abi -p finch-rt
 cargo test -p finch-rt --test unsafe_kani_coverage
 
@@ -99,9 +106,7 @@ if cargo "+$toolchain" miri --version >/dev/null 2>&1; then
 else
     echo "ERROR: cargo +$toolchain miri is not installed." >&2
     echo "Install with: rustup toolchain install $toolchain --component miri rust-src" >&2
-    if [[ "${ALLOW_NO_MIRI:-0}" != "1" ]]; then
-        exit 1
-    fi
+    exit 1
 fi
 
 if [[ "${1:-}" == --native-miri ]]; then
@@ -110,12 +115,6 @@ if [[ "${1:-}" == --native-miri ]]; then
 fi
 
 echo "==> [5/5] Kani bounded model-checking proofs"
-if cargo kani --version >/dev/null 2>&1; then
-    ./scripts/verify-kani.sh
-else
-    echo "INFO: cargo-kani is not installed; skipping Kani solver run."
-    echo "      All Kani harnesses were compile-checked and smoke-tested via --features kani-check."
-    echo "      Install with: cargo install --locked kani-verifier && cargo kani setup"
-fi
+./scripts/verify-kani.sh
 
 echo "==> All unsafe verification checks passed!"

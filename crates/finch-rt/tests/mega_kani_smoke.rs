@@ -1,11 +1,6 @@
-//! Smoke & Miri verification suite executing ALL 142 symbolic Kani proof
-//! harnesses across the 5 `crates/finch-rt/src/kani_proofs/mega_*.rs` modules
-//! without modifying `Cargo.toml` or `src/lib.rs`.
-//!
-//! Re-exports `finch_rt::{arc, codec, collections, sched, scope, sync}` at the
-//! test-crate root so `crate::...` imports inside each `mega_*.rs` module
-//! resolve identically both here and once `@unify-integrator` wires them into
-//! `crates/finch-rt/src/kani_proofs/mod.rs`.
+//! Concrete, seeded checks for the extended runtime models under native
+//! tests and Miri. Import the runtime modules at the crate root so each
+//! model resolves the same production helpers as it does under Kani.
 
 #[allow(unused_imports)]
 use finch_rt::{arc, codec, collections, sched, scope, sync};
@@ -26,7 +21,7 @@ mod mega_sched_arm64;
 mod mega_utf8_codec;
 
 /// Number of seeded iterations per proof harness under `cargo test` / Miri.
-/// Kept compact under Miri so the entire 142-harness suite executes rapidly.
+/// Kept compact under Miri to keep the extended suite quick.
 const SMOKE_SEEDS: &[u64] = if cfg!(miri) {
     &[0, 1, 42, 0xDEAD_BEEF]
 } else {

@@ -1,9 +1,6 @@
-//! Bounded Kani model-checking proofs (`#[cfg(any(kani, feature = "kani-check"))]`)
-//! covering every `unsafe` invariant in `finch-rt`.
-//!
-//! Run with:
-//! - `cargo kani -Z unstable-options --ignore-global-asm -p finch-rt` (full symbolic CBMC)
-//! - `cargo test -p finch-rt --features kani-check` (compile-checked + Miri smoke run)
+//! Bounded runtime checks. Run `scripts/verify-kani.sh` for the selected
+//! symbolic proofs. The `kani-check` feature exercises concrete inputs.
+//! Neither a tag nor a passing smoke test establishes a symbolic result.
 
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(crate) mod kani {

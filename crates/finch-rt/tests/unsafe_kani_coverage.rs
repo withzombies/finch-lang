@@ -1,21 +1,11 @@
-//! Mechanical verification gate enforcing **100% Kani proof coverage** for
-//! every non-test `unsafe` block, `unsafe fn`, and `unsafe impl` in `finch-rt`.
+//! Check runtime unsafe-site traceability and supply the symbolic proof list.
 //!
-//! For every non-test `unsafe` site in `crates/finch-rt/src/**` (excluding
-//! `kani_proofs/**` and `#[cfg(test)]` blocks), this test asserts:
-//! 1. A nearby `// KANI: proof_<name>` traceability tag exists alongside its
-//!    `// SAFETY:` invariant.
-//! 2. Every tagged `proof_<name>` resolves to a real `#[cfg_attr(kani, kani::proof)]`
-//!    (or `#[kani::proof]`) function in `crates/finch-rt/src/kani_proofs/**`.
-//!
-//! While Slice A (`verify/miri-kani-rt`) and Slice B (`verify/kani-rt-sched-sync`)
-//! are developed on disjoint branches, this test checks all Slice A files and
-//! automatically expands to 100% of `crates/finch-rt/src/**` as soon as
-//! `crates/finch-rt/src/kani_proofs/ffi_and_io.rs` is present on `main`.
+//! A tag links an unsafe operation to a scheduled proof. It cannot tell us
+//! whether the proof exercises this operation or states the right invariant.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -32,36 +22,93 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Collects all defined Kani proof harness names (`proof_*`) from `kani_proofs/**`
-/// that are annotated with `#[cfg_attr(kani, kani::proof)]` or `#[kani::proof]`.
+/// Keep the stream proofs in a separate process to release their working set.
+/// The extra mega suites run with seeded inputs, except for proofs explicitly
+/// promoted to symbolic checks. A smoke-only proof cannot justify an unsafe tag.
+fn batch(module: &str, name: &str) -> Option<&'static str> {
+    match module {
+        "tbb_engine" => Some("streams"),
+        "sched" | "sched_x64" | "scope_and_sync" | "uring" => Some("scheduler"),
+        // Keep historical deque and scope sketches out of the release gate.
+        "mega_sched_arm64"
+            if name.starts_with("proof_arm64_")
+                || name == "proof_scope_cancel_mask_depth_nesting" =>
+        {
+            Some("scheduler")
+        }
+        "mega_sync_protocols"
+            if name == "proof_mutex_committed_grant_mutual_exclusion_and_once_unlock" =>
+        {
+            Some("scheduler")
+        }
+        other if other.starts_with("mega_") => None,
+        _ => Some("runtime"),
+    }
+}
+
 fn collect_kani_proof_names(kani_dir: &Path) -> BTreeSet<String> {
     let mut files = Vec::new();
     collect_rs_files(kani_dir, &mut files);
-    let mut names = BTreeSet::new();
-
+    let mut proofs = BTreeMap::new();
     for path in files {
         let src = fs::read_to_string(&path).unwrap();
         let file = syn::parse_file(&src)
             .unwrap_or_else(|e| panic!("failed to parse {}: {e}", path.display()));
-        collect_annotated_proofs(&file.items, &mut names);
+        let module = path.file_stem().unwrap().to_str().unwrap();
+        collect_annotated_proofs(&file.items, module, &mut proofs);
     }
-    names
+
+    let mut inventory = String::new();
+    let mut selected = BTreeSet::new();
+    for (name, module) in &proofs {
+        let root = module.split("::").next().unwrap();
+        if let Some(group) = batch(root, name) {
+            inventory.push_str(&format!("{group}\tkani_proofs::{module}::{name}\n"));
+            selected.insert(name.clone());
+        }
+    }
+    if let Some(path) = std::env::var_os("FINCH_KANI_INVENTORY") {
+        fs::write(path, inventory).unwrap();
+    }
+    eprintln!(
+        "{} runtime harnesses selected for Kani, {} reserved for smoke tests",
+        selected.len(),
+        proofs.len() - selected.len()
+    );
+    selected
 }
 
 /// Inspect the declaration's own attributes. A fixed lookback window
 /// misses multiline stubs and can accidentally accept a preceding proof.
-fn collect_annotated_proofs(items: &[syn::Item], names: &mut BTreeSet<String>) {
+fn collect_annotated_proofs(
+    items: &[syn::Item],
+    module: &str,
+    proofs: &mut BTreeMap<String, String>,
+) {
     for item in items {
         match item {
             syn::Item::Fn(f) => {
                 let name = f.sig.ident.to_string();
-                if name.starts_with("proof_") && f.attrs.iter().any(is_proof_attribute) {
-                    names.insert(name);
+                if !f.attrs.iter().any(is_proof_attribute) {
+                    assert!(
+                        !name.starts_with("proof_"),
+                        "missing Kani annotation on {module}::{name}"
+                    );
+                    continue;
                 }
+                assert!(
+                    name.starts_with("proof_"),
+                    "unexpected Kani harness name {name}"
+                );
+                let previous = proofs.insert(name.clone(), module.to_owned());
+                assert!(
+                    previous.is_none(),
+                    "ambiguous Kani tag {name} in {previous:?} and {module}"
+                );
             }
             syn::Item::Mod(m) => {
                 if let Some((_, items)) = &m.content {
-                    collect_annotated_proofs(items, names);
+                    collect_annotated_proofs(items, &format!("{module}::{}", m.ident), proofs);
                 }
             }
             _ => {}
@@ -105,16 +152,16 @@ fn proof_recognition_follows_attributes_across_stubs_but_never_between_items() {
             kani::stub(crate::two, second)
         )]
         pub(super) fn proof_wrapped() {}
-        fn proof_unannotated() {}
+        fn unannotated() {}
         // #[kani::proof]
-        fn proof_commented() {}
+        fn commented() {}
         #[cfg_attr(not(kani), kani::proof)]
-        fn proof_wrong_condition() {}
+        fn wrong_condition() {}
         #[cfg_attr(kani, kani::proof_like)]
-        fn proof_wrong_name() {}
+        fn wrong_name() {}
         #[kani::proof]
         fn proof_previous() {}
-        fn proof_neighbor() {}
+        fn neighbor() {}
         mod inner {
             #[kani::proof]
             fn proof_nested() {}
@@ -122,16 +169,33 @@ fn proof_recognition_follows_attributes_across_stubs_but_never_between_items() {
     "#,
     )
     .unwrap();
-    let mut names = BTreeSet::new();
-    collect_annotated_proofs(&file.items, &mut names);
+    let mut names = BTreeMap::new();
+    collect_annotated_proofs(&file.items, "example", &mut names);
     assert_eq!(
         names,
-        BTreeSet::from([
-            "proof_nested".to_owned(),
-            "proof_previous".to_owned(),
-            "proof_wrapped".to_owned(),
+        BTreeMap::from([
+            ("proof_nested".into(), "example::inner".into()),
+            ("proof_previous".into(), "example".into()),
+            ("proof_wrapped".into(), "example".into()),
         ])
     );
+}
+
+#[test]
+#[should_panic(expected = "missing Kani annotation")]
+fn removing_an_annotation_cannot_silently_shrink_the_gate() {
+    let file = syn::parse_file("fn proof_unmarked() {}").unwrap();
+    collect_annotated_proofs(&file.items, "example", &mut BTreeMap::new());
+}
+
+#[test]
+#[should_panic(expected = "ambiguous Kani tag")]
+fn distinct_modules_cannot_justify_the_same_tag() {
+    let file = syn::parse_file(
+        "#[kani::proof] fn proof_one() {} mod nested { #[kani::proof] fn proof_one() {} }",
+    )
+    .unwrap();
+    collect_annotated_proofs(&file.items, "example", &mut BTreeMap::new());
 }
 
 /// Strips line comments (`//...`) and double-quoted string literals from a single
@@ -247,19 +311,8 @@ fn every_non_test_unsafe_in_finch_rt_has_valid_kani_proof_tag() {
         kani_dir.display()
     );
 
-    let full_rt_mode = kani_dir.join("ffi_and_io.rs").exists();
     let mut files_to_scan = Vec::new();
-    if full_rt_mode {
-        collect_rs_files(&src_dir, &mut files_to_scan);
-    } else {
-        // Slice A scope before Slice B (`kani_proofs/ffi_and_io.rs`) merges onto `main`.
-        for sub in ["arc", "collections"] {
-            collect_rs_files(&src_dir.join(sub), &mut files_to_scan);
-        }
-        for file in ["codec.rs", "core_io.rs", "trap.rs"] {
-            files_to_scan.push(src_dir.join(file));
-        }
-    }
+    collect_rs_files(&src_dir, &mut files_to_scan);
     files_to_scan.sort();
 
     let mut total_unsafe_sites = 0usize;
@@ -340,7 +393,7 @@ fn every_non_test_unsafe_in_finch_rt_has_valid_kani_proof_tag() {
                 for tag in found_tags {
                     if !known_proofs.contains(&tag) {
                         unknown_proofs.push(format!(
-                            "{}:{}: references unknown Kani proof `{tag}`",
+                            "{}:{}: references an unknown or unscheduled Kani proof `{tag}`",
                             rel.display(),
                             idx + 1
                         ));
@@ -355,6 +408,7 @@ fn every_non_test_unsafe_in_finch_rt_has_valid_kani_proof_tag() {
         "expected to find unsafe sites in finch-rt"
     );
 
+    eprintln!("Scanned {total_unsafe_sites} runtime unsafe sites");
     if !missing_tags.is_empty() || !unknown_proofs.is_empty() {
         let mut msg = String::new();
         if !missing_tags.is_empty() {
