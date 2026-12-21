@@ -162,11 +162,12 @@ impl RedisStream {
     }
 
     /// Reads one complete RESP value, reassembling it across partial reads.
+    /// A peer can leave at most 64 nested aggregate frames open.
     pub func readValue() -> Result<RespValue, RedisError> {
         if self.isClosed() { return .err(.closed) }
         while true {
             let snapshot = self.rbuf.read()
-            match parseResp(snapshot, from: 0) {
+            match parseFrame(snapshot, from: 0, depthLimit: .some(RESP_STREAM_MAX_DEPTH)) {
                 case let .complete(value, used) => {
                     _ = self.rbuf.update { items in items.slice(used..<items.count) }
                     return .ok(value)
@@ -306,6 +307,9 @@ impl RedisTransport for MemoryTransport {
 func socketWriteBytes(_ socket: Socket, _ bytes: [UInt8]) -> Result<Void, IOError> {
     socket.writeBytes(bytes)
 }
+
+// Bound partial replies from peers independently of the in-memory parser.
+let RESP_STREAM_MAX_DEPTH = 64
 
 func indexOf(_ haystack: [UInt8], _ needle: [UInt8]) -> Int {
     if needle.isEmpty || haystack.count < needle.count {

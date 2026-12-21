@@ -274,6 +274,7 @@ standard_modules! {
         "redis/store",
         "redis/session",
         "redis/resp",
+        "redis/walk",
         "redis/parser",
         "redis/numbers",
         "redis/transport",

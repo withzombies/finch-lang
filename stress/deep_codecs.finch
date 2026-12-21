@@ -3,6 +3,7 @@
 import asn1
 import json
 import process
+import redis
 import toml
 
 struct Header: Decode, Equatable {
@@ -45,11 +46,21 @@ func checkToml(_ depth: Int) -> Bool {
     return roundTrip("a=" + "[{x=".repeating(depth) + "1" + "}]".repeating(depth))
 }
 
+func checkResp(_ depth: Int) -> Bool {
+    let bytes = ("*1\r\n".repeating(depth) + ":42\r\n").utf8.toArray()
+    guard case let .complete(tree, used) = redis.parseResp(bytes, from: 0) else { return false }
+    precondition(used == bytes.count)
+    precondition(redis.encodeResp(tree) == .ok(bytes))
+    precondition(tree.description().contains("(integer) 42"))
+    return redis.parseResp(bytes, from: 0) == .complete(tree, used)
+}
+
 func main() {
     let depth = if process.args().contains("--heavy") { 100_000 } else { 4_096 }
     par let skipped = checkJson(depth)
     par let binary = checkAsn1(depth)
     par let config = checkToml(depth)
-    precondition(skipped && binary && config)
+    par let redisReply = checkResp(depth)
+    precondition(skipped && binary && config && redisReply)
     print(f"ok deep_codecs depth={depth}")
 }

@@ -1,0 +1,149 @@
+// One cursor drives encoding, display, debug and equality. Visit map keys
+// before values and preserve the received order of sets and maps.
+//
+// ```finch
+// import redis
+// let reply: redis.RespValue = .array([.set([]), .integer(42)])
+// precondition(reply.description() == "[~[], (integer) 42]")
+// precondition(redis.encodeResp(reply) == .ok("*2\r\n~0\r\n:42\r\n".utf8.toArray()))
+// ```
+
+// A token has no recursive payload. Equality compares types as well as
+// contents. In particular, bulk and simple strings stay distinct.
+enum RespStep: Equatable {
+    case simpleString(String)
+    case serverError(String)
+    case integer(Int)
+    case bulkString(String)
+    case nullValue
+    case boolean(Bool)
+    case double(Float64)
+    case bigNumber(String)
+    case verbatim(String, String)
+    case array(Int)
+    case set(Int)
+    case push(Int)
+    case map(Int)
+    case comma
+    case beginEntry
+    case between
+    case endEntry
+    case endList
+    case endMap
+}
+
+enum RespItems {
+    case list([RespValue])
+    case pairs([RespEntry])
+}
+
+enum EntryStep {
+    case begin
+    case key
+    case between
+    case value
+    case end
+}
+
+class RespLevel {
+    let items: RespItems
+    let parent: RespLevel?
+    var index: Int = 0
+    var comma: Bool = false
+    var entry: EntryStep = .begin
+}
+
+class RespWalk {
+    var level: RespLevel
+}
+
+func walkResp(_ value: RespValue) -> RespWalk {
+    RespWalk(level: RespLevel(items: .list([value]), parent: nil))
+}
+
+impl RespWalk {
+    func next() -> RespStep? {
+        let level = self.level
+        let i = level.index
+        match level.items {
+            case let .list(items) => {
+                if i == items.count {
+                    guard let parent = level.parent else { return nil }
+                    self.level = parent
+                    return .some(.endList)
+                }
+                if level.comma {
+                    level.comma = false
+                    return .some(.comma)
+                }
+                level.index += 1
+                level.comma = true
+                return .some(self.visit(items[i]))
+            }
+            case let .pairs(entries) => {
+                if i == entries.count {
+                    guard let parent = level.parent else { return nil }
+                    self.level = parent
+                    return .some(.endMap)
+                }
+                if level.comma {
+                    level.comma = false
+                    return .some(.comma)
+                }
+                return .some(self.visitEntry(entries[i]))
+            }
+        }
+    }
+
+    // Update the parent before descending. Either the key or the value
+    // can itself be a map.
+    func visitEntry(_ pair: RespEntry) -> RespStep {
+        match self.level.entry {
+            case .begin => {
+                self.level.entry = .key
+                return .beginEntry
+            }
+            case .key => {
+                self.level.entry = .between
+                return self.visit(pair.key)
+            }
+            case .between => {
+                self.level.entry = .value
+                return .between
+            }
+            case .value => {
+                self.level.entry = .end
+                return self.visit(pair.value)
+            }
+            case .end => {
+                self.level.index += 1
+                self.level.comma = true
+                self.level.entry = .begin
+                return .endEntry
+            }
+        }
+    }
+
+    func visit(_ value: RespValue) -> RespStep {
+        return match value {
+            case let .simpleString(s) => .simpleString(s)
+            case let .serverError(s) => .serverError(s)
+            case let .integer(n) => .integer(n)
+            case let .bulkString(s) => .bulkString(s)
+            case .nullValue => .nullValue
+            case let .boolean(b) => .boolean(b)
+            case let .double(d) => .double(d)
+            case let .bigNumber(s) => .bigNumber(s)
+            case let .verbatim(f, s) => .verbatim(f, s)
+            case let .array(items) => self.descend(.list(items), .array(items.count))
+            case let .set(items) => self.descend(.list(items), .set(items.count))
+            case let .push(items) => self.descend(.list(items), .push(items.count))
+            case let .map(entries) => self.descend(.pairs(entries), .map(entries.count))
+        }
+    }
+
+    func descend(_ items: RespItems, _ step: RespStep) -> RespStep {
+        self.level = RespLevel(items: items, parent: .some(self.level))
+        return step
+    }
+}

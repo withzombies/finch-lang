@@ -231,7 +231,32 @@ or a trigger body belongs to the original statement.
 
 ## Redis RESP2/RESP3 Client & Pool (`import redis`)
 
-`redis` implements an iterative stack-safe RESP2 & RESP3 streaming parser/serializer, the 18-command **`KvStore`** trait (`ping`, `get`, `set`, `setEx`, `setNx`, `del`, `exists`, `incrBy`, `hset`, `hget`, `hgetall`, `lpush`, `rpush`, `lpop`, `rpop`, `lrange`, `sadd`, `smembers`), `InMemoryKvStore`, `RedisConn` (`AUTH`, `SELECT`, `HELLO 3`, single-roundtrip `pipeline`), and `Send` `RedisPool` over pluggable `RedisDialer` (`tcp`, `socks5`, `httpConnect`, `memory`).
+Use `redis.parseResp` to read one RESP2 or RESP3 value from a buffer.
+On success it returns the offset immediately after the value. Keep any
+remaining bytes for the next call. A partial frame returns `.incomplete`.
+A malformed frame returns `.invalid`.
+
+```finch
+import redis
+
+let value: redis.RespValue = .array([.integer(7), .boolean(true)])
+let wire = "*2\r\n:7\r\n#t\r\n".utf8.toArray()
+precondition(redis.encodeResp(value) == .ok(wire))
+precondition(redis.parseResp(wire.removingLast(), from: 0) == .incomplete)
+precondition(redis.parseResp(wire, from: 0) == .complete(value, wire.count))
+```
+
+Parsing a supplied buffer, encoding, comparing and displaying values use
+heap storage for nested aggregates. A `RedisStream` reads from a peer
+and keeps the existing limit of 64 unfinished aggregates per reply.
+A reply that would open another frame returns a protocol error. The
+stream can assemble one reply across many reads.
+
+Use `KvStore` for the same operations against `InMemoryKvStore` and a
+real server. `RedisConn` supports authentication, database selection,
+RESP3 negotiation and single-roundtrip pipelines. Share a `RedisPool`
+across tasks. Its dialer can use TCP, SOCKS5, HTTP `CONNECT` or an
+in-memory transport.
 
 ```finch
 import redis

@@ -210,17 +210,15 @@ func testRespParserIncrementalByteByByte() {
         #expect(false)
         return
     }
-    var i = 0
-    while i < wire.count {
+    for i in 0..<wire.count {
         #expect(parseResp(wire.slice(0..<i), from: 0) == .incomplete)
-        i += 1
     }
     #expect(parseResp(wire, from: 0) == .complete(expected, wire.count))
 
     // Also stream two back-to-back values through a 1-byte-at-a-time transport.
-    let pair = memoryTransportPair()
-    let left: any RedisTransport & Send = pair.0
-    let rightChunked: any RedisTransport & Send = ChunkedMemoryTransport(inner: pair.1, chunkSize: 1)
+    let (sender, receiver) = memoryTransportPair()
+    let left: any RedisTransport & Send = sender
+    let rightChunked: any RedisTransport & Send = ChunkedMemoryTransport(inner: receiver, chunkSize: 1)
     let writer = RedisStream.wrap(left)
     let reader = RedisStream.wrap(rightChunked)
     let payload = wire.appending(contentsOf: "+DONE\r\n".utf8.toArray())
@@ -256,20 +254,65 @@ func testRespParserInvalidInputRejection() {
         }
         #expect(isInvalid)
     }
+}
 
-    // Nesting beyond RESP_MAX_DEPTH (64) must be rejected cleanly.
-    var deep = ""
-    var d = 0
-    while d < 70 {
-        deep = deep + "*1\r\n"
-        d += 1
+@Test
+func boundedNetworkFramesAndLocalValues() {
+    for depth in [64, 65] {
+        let bytes = ("*1\r\n".repeating(depth) + ":7\r\n").utf8.toArray()
+        let (sender, receiver) = memoryStreamPair()
+        #expect(sender.writeAll(bytes).isOk)
+        let reply = receiver.readValue()
+        #expect(reply.isOk == (depth == 64))
+        if depth == 65 {
+            #expect(reply == .err(.protocolError("RESP nesting exceeds 64 levels")))
+        }
+        guard case let .complete(value, used) = parseResp(bytes, from: 0) else {
+            #expect(false)
+            return
+        }
+        #expect(used == bytes.count)
+        #expect(encodeResp(value) == .ok(bytes))
+        sender.close()
+        receiver.close()
     }
-    deep = deep + ":1\r\n"
-    let tooDeep = match parseResp(deep.utf8.toArray(), from: 0) {
-        case .invalid(_) => true
-        case _ => false
+}
+
+@Test
+func nestedValuesAndKeysRoundTripOnAGreenThread() {
+    par let result = checkNestedReplies(4096)
+    #expect(result)
+}
+
+func checkNestedReplies(_ depth: Int) -> Bool {
+    var value: RespValue = .integer(42)
+    var different: RespValue = .integer(43)
+    for _ in 0..<depth {
+        value = .map([RespEntry(key: .array([.set([.push([value])])]), value: .nullValue)])
+        different = .map([RespEntry(key: .array([.set([.push([different])])]), value: .nullValue)])
     }
-    #expect(tooDeep)
+    let wire = ("%1\r\n*1\r\n~1\r\n>1\r\n".repeating(depth) + ":42\r\n" + "_\r\n".repeating(depth)).utf8.toArray()
+    let legacy = ("*2\r\n*1\r\n*1\r\n*1\r\n".repeating(depth) + ":42\r\n" + "$-1\r\n".repeating(depth)).utf8.toArray()
+    precondition(encodeResp(value, protocolVersion: 2) == .ok(legacy))
+    precondition(encodeResp(value) == .ok(wire))
+    precondition(parseResp(wire.removingLast(), from: 0) == .incomplete)
+    guard case let .complete(back, used) = parseResp(wire, from: 0) else { return false }
+    return back == value && used == wire.count && back != different &&
+        back.description()
+        .contains("(integer) 42") && back.debugDescription().contains("RespValue.integer(42)")
+}
+
+@Test
+func nestedReplyPunctuationAndAttributeFrames() {
+    let entry = RespEntry(key: .simpleString("k"), value: .array([.integer(1), .nullValue]))
+    let value = RespValue.push([.map([entry, entry]), .set([])])
+    let pair = #"RespEntry(key: RespValue.simpleString("k"), value: RespValue.array([RespValue.integer(1), RespValue.nullValue]))"#
+    #expect(value.description() == ">[{k: [(integer) 1, (nil)], k: [(integer) 1, (nil)]}, ~[]]")
+    #expect(value.debugDescription() == "RespValue.push([RespValue.map([" + pair + ", " + pair + "]), RespValue.set([])])")
+    #expect(RespValue.array([]) != .push([]))
+    #expect(RespValue.bulkString("k") != .simpleString("k"))
+    let bytes = ("|1\r\n+x\r\n+y\r\n".repeating(2048) + "+OK\r\n").utf8.toArray()
+    #expect(parseResp(bytes, from: 0) == .complete(.simpleString("OK"), bytes.count))
 }
 
 @Test

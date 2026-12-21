@@ -9,7 +9,7 @@
 // ```
 
 /// One RESP2 or RESP3 value.
-pub enum RespValue: Equatable, Debug {
+pub enum RespValue {
     /// `+text`
     case simpleString(String)
     /// `-ERR text` or RESP3 blob error `!len`.
@@ -106,46 +106,94 @@ pub func encodeResp(_ value: RespValue) -> Result<[UInt8], RedisError> {
 /// downgrades RESP3-only types the way Redis does (maps flatten to arrays, booleans
 /// become integers, doubles and big numbers become bulk strings, null becomes `$-1`).
 pub func encodeResp(_ value: RespValue, protocolVersion: Int) -> Result<[UInt8], RedisError> {
-    let text = respText(value, protocolVersion)?
-    return .ok(text.utf8.toArray())
+    let cursor = walkResp(value)
+    var parts: [String] = []
+    while let step = cursor.next() {
+        let text = respText(step, protocolVersion)?
+        if !text.isEmpty { parts = parts.appending(text) }
+    }
+    return .ok(parts.join("").utf8.toArray())
+}
+
+impl Equatable for RespValue {
+    func equals(_ other: RespValue) -> Bool {
+        let left = walkResp(self)
+        let right = walkResp(other)
+        while let a = left.next() {
+            guard let b = right.next(), a == b else { return false }
+        }
+        return right.next().isNone
+    }
 }
 
 impl Display for RespValue {
     func description() -> String {
-        return match self {
-            case let .simpleString(s) => s
-            case let .serverError(s) => "(error) " + s
-            case let .integer(n) => "(integer) \(n)"
-            case let .bulkString(s) => "\"" + s + "\""
-            case .nullValue => "(nil)"
-            case let .array(items) => "[" + describeAll(items) + "]"
-            case let .boolean(b) => if b { "(true)" } else { "(false)" }
-            case let .double(d) => "(double) " + formatDouble(d)
-            case let .bigNumber(s) => "(big number) " + s
-            case let .verbatim(_, s) => s
-            case let .map(entries) => "{" + describeEntries(entries) + "}"
-            case let .set(items) => "~[" + describeAll(items) + "]"
-            case let .push(items) => ">[" + describeAll(items) + "]"
-        }
+        renderResp(self, debug: false)
     }
 }
 
-// Private helpers
-
-func describeAll(_ items: [RespValue]) -> String {
-    var parts: [String] = []
-    for item in items {
-        parts = parts.appending(item.description())
+impl Debug for RespValue {
+    func debugDescription() -> String {
+        renderResp(self, debug: true)
     }
-    return parts.join(", ")
 }
 
-func describeEntries(_ entries: [RespEntry]) -> String {
+func renderResp(_ value: RespValue, debug: Bool) -> String {
+    let cursor = walkResp(value)
     var parts: [String] = []
-    for entry in entries {
-        parts = parts.appending(entry.key.description() + ": " + entry.value.description())
+    while let step = cursor.next() {
+        let text = if debug { debugStep(step) } else { displayStep(step) }
+        parts = parts.appending(text)
     }
-    return parts.join(", ")
+    return parts.join("")
+}
+
+func displayStep(_ step: RespStep) -> String {
+    return match step {
+        case let .simpleString(s) => s
+        case let .serverError(s) => "(error) " + s
+        case let .integer(n) => "(integer) \(n)"
+        case let .bulkString(s) => "\"" + s + "\""
+        case .nullValue => "(nil)"
+        case let .boolean(b) => if b { "(true)" } else { "(false)" }
+        case let .double(d) => "(double) " + formatDouble(d)
+        case let .bigNumber(s) => "(big number) " + s
+        case let .verbatim(_, s) => s
+        case .array(_) => "["
+        case .map(_) => "{"
+        case .set(_) => "~["
+        case .push(_) => ">["
+        case .comma => ", "
+        case .beginEntry => ""
+        case .between => ": "
+        case .endEntry => ""
+        case .endList => "]"
+        case .endMap => "}"
+    }
+}
+
+func debugStep(_ step: RespStep) -> String {
+    return match step {
+        case let .simpleString(s) => "RespValue.simpleString(" + s.debugDescription() + ")"
+        case let .serverError(s) => "RespValue.serverError(" + s.debugDescription() + ")"
+        case let .integer(n) => "RespValue.integer(\(n))"
+        case let .bulkString(s) => "RespValue.bulkString(" + s.debugDescription() + ")"
+        case .nullValue => "RespValue.nullValue"
+        case let .boolean(b) => "RespValue.boolean(\(b))"
+        case let .double(d) => "RespValue.double(" + d.debugDescription() + ")"
+        case let .bigNumber(s) => "RespValue.bigNumber(" + s.debugDescription() + ")"
+        case let .verbatim(f, s) => "RespValue.verbatim(" + f.debugDescription() + ", " + s.debugDescription() + ")"
+        case .array(_) => "RespValue.array(["
+        case .map(_) => "RespValue.map(["
+        case .set(_) => "RespValue.set(["
+        case .push(_) => "RespValue.push(["
+        case .comma => ", "
+        case .beginEntry => "RespEntry(key: "
+        case .between => ", value: "
+        case .endEntry => ")"
+        case .endList => "])"
+        case .endMap => "])"
+    }
 }
 
 func respCrlf() -> String {
@@ -159,19 +207,11 @@ func checkLine(_ text: String, _ what: String) -> Result<String, RedisError> {
     return .ok(text)
 }
 
-func respSequence(_ marker: String, _ items: [RespValue], _ version: Int) -> Result<String, RedisError> {
-    var parts: [String] = [marker + "\(items.count)\r\n"]
-    for item in items {
-        parts = parts.appending(respText(item, version)?)
-    }
-    return .ok(parts.join(""))
-}
-
 func respBulk(_ text: String) -> String {
     "$\(text.utf8.count)\r\n" + text + "\r\n"
 }
 
-func respText(_ value: RespValue, _ version: Int) -> Result<String, RedisError> {
+func respText(_ value: RespStep, _ version: Int) -> Result<String, RedisError> {
     let resp3 = version >= 3
     return match value {
         case let .simpleString(s) => .ok("+" + checkLine(s, "simple string")? + "\r\n")
@@ -179,7 +219,7 @@ func respText(_ value: RespValue, _ version: Int) -> Result<String, RedisError> 
         case let .integer(n) => .ok(":\(n)\r\n")
         case let .bulkString(s) => .ok(respBulk(s))
         case .nullValue => if resp3 { .ok("_\r\n") } else { .ok("$-1\r\n") }
-        case let .array(items) => respSequence("*", items, version)
+        case let .array(n) => .ok("*\(n)\r\n")
         case let .boolean(b) => if resp3 {
             if b {
                 .ok("#t\r\n")
@@ -214,35 +254,12 @@ func respText(_ value: RespValue, _ version: Int) -> Result<String, RedisError> 
         } else {
             .ok(respBulk(text))
         }
-        case let .map(entries) => respMap(entries, version)
-        case let .set(items) => if resp3 {
-            respSequence("~", items, version)
-        } else {
-            respSequence("*", items, version)
-        }
-        case let .push(items) => if resp3 {
-            respSequence(">", items, version)
-        } else {
-            respSequence("*", items, version)
-        }
+        case let .map(n) => if resp3 { .ok("%\(n)\r\n") } else { .ok("*\(n * 2)\r\n") }
+        case let .set(n) => if resp3 { .ok("~\(n)\r\n") } else { .ok("*\(n)\r\n") }
+        case let .push(n) => if resp3 { .ok(">\(n)\r\n") } else { .ok("*\(n)\r\n") }
+        // RESP carries item counts, so punctuation only belongs in text displays.
+        case _ => .ok("")
     }
-}
-
-func respMap(_ entries: [RespEntry], _ version: Int) -> Result<String, RedisError> {
-    if version >= 3 {
-        var parts: [String] = ["%\(entries.count)\r\n"]
-        for entry in entries {
-            parts = parts.appending(respText(entry.key, version)?)
-            parts = parts.appending(respText(entry.value, version)?)
-        }
-        return .ok(parts.join(""))
-    }
-    var parts: [String] = ["*\(entries.count * 2)\r\n"]
-    for entry in entries {
-        parts = parts.appending(respText(entry.key, version)?)
-        parts = parts.appending(respText(entry.value, version)?)
-    }
-    return .ok(parts.join(""))
 }
 
 func isBigNumberText(_ text: String) -> Bool {
