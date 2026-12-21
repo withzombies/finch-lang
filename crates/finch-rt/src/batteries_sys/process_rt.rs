@@ -403,6 +403,8 @@ mod os_impl;
 mod owner;
 #[cfg(all(test, not(any(miri, kani))))]
 mod tests;
+#[cfg(not(any(miri, kani)))]
+mod wait;
 
 buffer_export! {
     /// Runs a single command or native multi-stage pipeline with optional timeout,
@@ -472,7 +474,7 @@ buffer_export! {
     fn rt_process_next_chunk(id: i64) -> *mut ObjHeader => process_next_chunk;
 }
 fn process_next_chunk(id: i64) -> *mut ObjHeader {
-    response(|| os_impl::next_chunk(id))
+    encode(os_impl::next_chunk(id))
 }
 
 buffer_export! {
@@ -521,6 +523,12 @@ fn response(operation: impl FnOnce() -> WireResult) -> *mut ObjHeader {
         let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
         operation()
     };
+    encode(result)
+}
+
+// A call that can park must stay in the scheduler's Running state until
+// it switches. Never hold a WorkerForeignGuard across a green-thread wait.
+fn encode(result: WireResult) -> *mut ObjHeader {
     crate::batteries_sys::wire_sys::alloc_u8_array_handle(&result.unwrap_or_else(Fault::wire))
 }
 
@@ -545,7 +553,7 @@ buffer_export! {
 }
 
 fn read_stdout(id: i64, limit: i64) -> *mut ObjHeader {
-    response(|| os_impl::read_stdout(id, limit))
+    encode(os_impl::read_stdout(id, limit))
 }
 
 buffer_export! {
@@ -553,7 +561,7 @@ buffer_export! {
 }
 
 fn read_stdout_line(id: i64) -> *mut ObjHeader {
-    response(|| os_impl::read_stdout_line(id))
+    encode(os_impl::read_stdout_line(id))
 }
 
 buffer_export! {
@@ -561,7 +569,7 @@ buffer_export! {
 }
 
 fn read_stderr(id: i64, limit: i64) -> *mut ObjHeader {
-    response(|| os_impl::read_stderr(id, limit))
+    encode(os_impl::read_stderr(id, limit))
 }
 
 buffer_export! {
@@ -569,7 +577,7 @@ buffer_export! {
 }
 
 fn read_stderr_line(id: i64) -> *mut ObjHeader {
-    response(|| os_impl::read_stderr_line(id))
+    encode(os_impl::read_stderr_line(id))
 }
 
 buffer_export! {
@@ -585,7 +593,7 @@ buffer_export! {
 }
 
 fn wait(id: i64) -> *mut ObjHeader {
-    response(|| os_impl::wait(id))
+    encode(os_impl::wait(id))
 }
 
 buffer_export! {
@@ -593,7 +601,7 @@ buffer_export! {
 }
 
 fn wait_timeout(id: i64, timeout_ms: i64) -> *mut ObjHeader {
-    response(|| os_impl::wait_timeout(id, timeout_ms))
+    encode(os_impl::wait_timeout(id, timeout_ms))
 }
 
 buffer_export! {

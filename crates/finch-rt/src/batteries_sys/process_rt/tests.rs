@@ -351,3 +351,105 @@ fn one_permit_full_streams_cancel_and_reap_without_blocking_other_tasks() {
     assert!(advanced.is_ok());
     runtime.shutdown();
 }
+#[test]
+fn process_waits_leave_the_only_worker_free_for_the_cancelling_peer() {
+    use crate::sched::park::ParkState;
+    use crate::sched::worker::active_runtime_inner;
+    use crate::sched::{Runtime, RuntimeConfig, TaskTerminal};
+
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        max_spare_workers: 0,
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+
+    // A silent child cannot make the read or wait succeed before the
+    // cancelling peer runs. The host's timeout bounds a regression.
+    for operation in 0..5 {
+        let run = spec(stage("sleep", &["15"]));
+        let start = if operation == 4 {
+            os_impl::stream_spec(run)
+        } else {
+            os_impl::spawn_spec(run)
+        }
+        .unwrap();
+        let id = i64::from_be_bytes(start[1..9].try_into().unwrap());
+        let pid = u32::from_be_bytes(start[9..13].try_into().unwrap());
+        let (entered, ready) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let reader = rt
+            .spawn(move || {
+                entered.send(()).unwrap();
+                let result = match operation {
+                    0 => os_impl::read_stdout_line(id),
+                    1 => os_impl::read_stderr(id, 1),
+                    2 => os_impl::wait(id),
+                    3 => os_impl::wait_timeout(id, 10_000),
+                    _ => os_impl::next_chunk(id),
+                };
+                tx.send(result).unwrap();
+            })
+            .unwrap();
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        let task = reader.task().clone();
+        let peer = rt
+            .spawn(move || {
+                assert!(matches!(task.park.state(), ParkState::Parked { .. }));
+                active_runtime_inner().unwrap().cancel_task(&task, 0);
+            })
+            .unwrap();
+        let result = rx.recv_timeout(Duration::from_secs(2));
+        // Always clean up the child, even if a blocked worker missed the deadline.
+        rt.cancel(&reader, 0);
+        os_impl::finish_child(id).unwrap();
+        reaped(pid);
+        assert_eq!(reader.join_blocking(), TaskTerminal::Completed);
+        assert_eq!(peer.join_blocking(), TaskTerminal::Completed);
+        assert!(
+            matches!(result, Ok(Err(Fault::System(_, message))) if message == "task cancelled")
+        );
+    }
+    rt.shutdown();
+}
+
+#[test]
+fn child_timeout_retires_the_old_wait_before_a_reply_and_eof() {
+    use crate::sched::{Runtime, RuntimeConfig, TaskTerminal};
+
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        max_spare_workers: 0,
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+    let mut run = spec(stage("cat", &[]));
+    run.stdin_mode = STDIN_MODE_INTERACTIVE;
+    let start = os_impl::spawn_spec(run).unwrap();
+    let id = i64::from_be_bytes(start[1..9].try_into().unwrap());
+    let pid = u32::from_be_bytes(start[9..13].try_into().unwrap());
+    let task = rt
+        .spawn(move || {
+            // Wait-timeout does not stop a child or invalidate its pipes.
+            for _ in 0..8 {
+                assert_eq!(
+                    os_impl::wait_timeout(id, 2).unwrap(),
+                    encode_process_wait_wire(1, 0, 0)
+                );
+                os_impl::write_stdin(id, b"ready\n").unwrap();
+                assert_eq!(&os_impl::read_stdout_line(id).unwrap()[2..], b"ready");
+            }
+            os_impl::close_stdin(id).unwrap();
+            assert_eq!(os_impl::read_stdout_line(id).unwrap(), [WIRE_OK, 0]);
+            assert_eq!(
+                os_impl::wait_timeout(id, 3_000).unwrap(),
+                encode_process_wait_wire(0, 0, 0)
+            );
+        })
+        .unwrap();
+    let terminal = task.join_blocking();
+    os_impl::finish_child(id).unwrap();
+    reaped(pid);
+    assert_eq!(terminal, TaskTerminal::Completed);
+    rt.shutdown();
+}

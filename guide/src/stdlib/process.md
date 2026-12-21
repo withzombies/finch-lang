@@ -288,6 +288,11 @@ child even on that path.
 the child that no more requests are coming. An empty line is `.some("")`,
 a final line without a newline still counts, and clean EOF returns `nil`.
 
+When you wait for output or an exit status, Finch parks the calling task.
+Other tasks on the same worker can keep running, including a sibling
+that cancels the operation. A `waitWithTimeout` that runs out of time
+leaves both pipes and the child available for your next call.
+
 ```finch
 import process
 

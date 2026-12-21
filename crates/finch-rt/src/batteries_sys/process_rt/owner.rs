@@ -50,6 +50,7 @@ pub(super) type Status = (u8, i32);
 
 #[derive(Default)]
 pub(super) struct State {
+    pub waiters: Vec<crate::sched::poller_kqueue::RegisteredWaiter>,
     pub interactive: Option<Arc<File>>,
     pub stdout: VecDeque<u8>,
     pub stderr: VecDeque<u8>,
@@ -86,7 +87,7 @@ impl Shared {
         state.done = Some(result);
         state.eof = [true, true];
         state.interactive = None;
-        self.changed.notify_all();
+        self.notify(state);
     }
 }
 
@@ -225,7 +226,7 @@ impl Job {
                 Target::Stderr(_) => state.stderr.extend(data),
             }
         }
-        self.shared.changed.notify_all();
+        self.shared.notify(state);
         Ok(())
     }
 
@@ -252,8 +253,9 @@ impl Job {
             match self.pipes[i].reader.read(&mut scratch[..cap]) {
                 Ok(0) => {
                     self.pipes.swap_remove(i);
-                    self.shared.lock().eof[target.slot()] = true;
-                    self.shared.changed.notify_all();
+                    let mut state = self.shared.lock();
+                    state.eof[target.slot()] = true;
+                    self.shared.notify(state);
                     progress = true;
                     continue;
                 }

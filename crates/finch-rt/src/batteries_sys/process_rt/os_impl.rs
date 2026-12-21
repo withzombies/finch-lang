@@ -12,7 +12,7 @@ use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, poll};
 use nix::sys::signal::Signal;
 
-use super::owner::{CHUNK, Job, Mode, Shared, State};
+use super::owner::{CHUNK, Job, Mode, Shared};
 use super::*;
 
 struct Managed {
@@ -100,25 +100,6 @@ pub(super) fn finish_child(id: i64) -> WireResult {
         }
     }
     Ok(vec![WIRE_OK])
-}
-
-fn wait_for<'a>(
-    shared: &'a Shared,
-    state: MutexGuard<'a, State>,
-    end: Option<Instant>,
-) -> Result<MutexGuard<'a, State>, Fault> {
-    if crate::sched::current_task().is_some_and(|t| t.park.is_cancel_active()) {
-        return Err(Fault::cancelled());
-    }
-    let slice = Duration::from_millis(10);
-    let duration = end.map_or(slice, |end| {
-        end.saturating_duration_since(Instant::now()).min(slice)
-    });
-    Ok(shared
-        .changed
-        .wait_timeout(state, duration)
-        .unwrap_or_else(|e| e.into_inner())
-        .0)
 }
 
 pub(super) fn write_stdin(id: i64, bytes: &[u8]) -> WireResult {
@@ -217,7 +198,7 @@ fn read(id: i64, slot: usize, bytes: Option<i64>) -> WireResult {
         if eof {
             return Ok(vec![WIRE_OK, 0]);
         }
-        state = wait_for(&shared, state, None)?;
+        state = shared.wait(state, None)?;
     }
 }
 
@@ -251,7 +232,7 @@ pub(super) fn next_chunk(id: i64) -> WireResult {
         if state.done.is_some() {
             return Ok(vec![WIRE_OK, 0]);
         }
-        state = wait_for(&shared, state, None)?;
+        state = shared.wait(state, None)?;
     }
 }
 
@@ -266,7 +247,7 @@ fn status(id: i64, poll: bool, end: Option<Instant>) -> WireResult {
         if poll || end.is_some_and(|limit| Instant::now() >= limit) {
             return Ok(encode_process_wait_wire(u8::from(!poll), 0, 0));
         }
-        state = wait_for(&shared, state, end)?;
+        state = shared.wait(state, end)?;
     }
 }
 
