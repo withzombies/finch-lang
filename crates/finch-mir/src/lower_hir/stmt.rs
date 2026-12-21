@@ -2,6 +2,8 @@
 //! tuple swaps, `guard`, `while`, `for` (direct `Range`/`Array` SROA cursors +
 //! general `Iterable.cursor(in:)`), `break`, `continue`, `return`.
 
+use std::collections::BTreeSet;
+
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::{
@@ -219,7 +221,15 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
         // Evaluate the entire expression on the child. In particular, a
         // projection like book(flight).isSome must not run book on the parent.
-        let captures = self.par_captures(init);
+        let mut retired = BTreeSet::new();
+        let mut captures = self.par_captures(init, &mut retired);
+        // If the child also reads an invalidated alias, it must receive
+        // that claim intact and retire it at the move inside its own body.
+        for (id, mode) in &mut captures {
+            if retired.remove(id) {
+                *mode = HandoffMode::Transfer;
+            }
+        }
         let mut args = Vec::with_capacity(captures.len());
         let mut arg_tys = Vec::with_capacity(captures.len());
         let mut handoff_args = Vec::new();
@@ -234,12 +244,19 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 handoff_args.push(HandoffArg {
                     arg_index: args.len(),
                     mode,
+                    // Use StorageDead below so ARC can guard each release.
+                    // A raw handoff alias would decrement an empty slot too.
                     aliases: Vec::new(),
                     relies_on_drain: false,
                 });
             }
             args.push(arg);
             arg_tys.push(mty);
+        }
+        if self.retire_aliases(retired.into_iter().rev(), span) {
+            for arg in &mut handoff_args {
+                arg.relies_on_drain = true;
+            }
         }
         let callee = self.par_initializer(init, &source_ty, &init_ty, &captures, &arg_tys);
 
@@ -267,7 +284,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
     /// Capture parent locals once, in source order. Variables introduced by
     /// a block, pattern, or lambda inside the initializer belong to the child.
-    fn par_captures(&self, init: &HirExpr) -> Vec<(SemaLocalId, HandoffMode)> {
+    fn par_captures(
+        &self,
+        init: &HirExpr,
+        retired: &mut BTreeSet<SemaLocalId>,
+    ) -> Vec<(SemaLocalId, HandoffMode)> {
         let mut captures: Vec<(SemaLocalId, HandoffMode)> = Vec::new();
         let mut add = |id, moved| {
             if !self.locals.contains_key(&id) {
@@ -291,10 +312,20 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         finch_sema::visit::visit_expr(init, &mut |expr: &HirExpr| {
             match &expr.kind {
                 HirExprKind::Local(id) => add(*id, false),
-                HirExprKind::Move { local, .. } => add(*local, true),
+                HirExprKind::Move { local, aliases, .. } => {
+                    add(*local, true);
+                    retired.extend(aliases);
+                }
                 HirExprKind::Closure { captures, .. } => {
                     for cap in captures {
-                        add(cap.local, cap.mode == CaptureMode::ConsumingSend);
+                        if let Some(aliases) = &cap.transfer_aliases {
+                            retired.extend(aliases);
+                        }
+                        add(
+                            cap.local,
+                            cap.mode == CaptureMode::ConsumingSend
+                                || cap.transfer_aliases.is_some(),
+                        );
                     }
                     return false;
                 }

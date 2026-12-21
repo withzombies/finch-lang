@@ -633,10 +633,50 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// join its child, then move the resolved slot just like an ordinary let.
     /// Reads through a box or capture already produce an owned temporary.
     pub(super) fn take_local(&mut self, id: SemaLocalId, span: Span) -> Operand {
-        match self.read_local(id, span) {
+        let value = self.read_local(id, span);
+        // A projected read owns a copy. The old mutable capture cell is
+        // itself a sender alias. Sema also invalidates all closures still
+        // holding that cell and marks subsequent assignments as fresh.
+        if let Some(LocalBinding::MutableBox { box_local, .. }) = self.locals.get(&id)
+            && self
+                .hir_locals_meta
+                .get(&id)
+                .is_some_and(|local| local.cell_rebindings.is_some())
+        {
+            self.b.storage_dead(*box_local, span);
+        }
+        match value {
             Operand::Copy(place) if place.is_local() => Operand::Move(place),
             owned => owned,
         }
+    }
+
+    /// Route invalidated aliases through normal ARC elaboration. At a
+    /// control-flow join, a sender slot can be empty on only some paths.
+    /// StorageDead uses its drop flag and also prevents another release at
+    /// the binding's original lexical exit. Never force a lazy join here.
+    pub(super) fn retire_aliases(
+        &mut self,
+        aliases: impl IntoIterator<Item = SemaLocalId>,
+        span: Span,
+    ) -> bool {
+        let mut cyclic = false;
+        for alias in aliases {
+            let slot = match self.locals.get(&alias) {
+                Some(LocalBinding::Direct(slot))
+                | Some(LocalBinding::MutableBox {
+                    box_local: slot, ..
+                }) => *slot,
+                Some(LocalBinding::ParLet { slot }) => slot.value_local,
+                _ => continue,
+            };
+            let ty = &self.b.func().locals[slot.index()].ty;
+            if ty.needs_arc(&self.ctx.module) {
+                cyclic |= ty.reaches_cycle(&self.ctx.module);
+                self.b.storage_dead(slot, span);
+            }
+        }
+        cyclic
     }
 
     pub fn load_captured_box(
@@ -1192,11 +1232,15 @@ pub(crate) fn mark_shared_mutable_captures_in_block(
         if let HirExprKind::Closure { captures, .. } = &expr.kind {
             for cap in captures {
                 if cap.mode == CaptureMode::SharedMutableBox
+                    && cap.transfer_aliases.is_none()
                     && let Some(hl) = meta.get_mut(&cap.local)
                 {
                     hl.needs_mutable_box = true;
                 }
             }
+            // Inference records the enclosing capture on each frame.
+            // A consuming frame owns any further boxes in its children.
+            return false;
         }
         true
     });

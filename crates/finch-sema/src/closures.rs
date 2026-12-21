@@ -152,6 +152,23 @@ pub fn analyze_closures_and_callbacks(
     }
 }
 
+/// Moving an alias of a captured object is a consuming use too. These
+/// captures only become known after region analysis. Reuse the ordinary
+/// call-count and callback-alias checks for just the affected bodies.
+pub(crate) fn check_indirect_consumers(
+    ctx: &SemaContext,
+    modules: &mut BTreeMap<ModuleId, HirModule>,
+    consumers: &std::collections::BTreeSet<DefId>,
+    bag: &mut DiagnosticBag,
+) {
+    let factories = factories::infer(ctx, modules);
+    for f in modules.values_mut().flat_map(HirModule::callables_mut) {
+        if consumers.contains(&f.def_id) {
+            check_fn_closures(ctx, &factories, f, bag);
+        }
+    }
+}
+
 /// The same resolved identity drives dependency tracking, inference,
 /// and the use-site checks for callback arguments.
 fn callback_def(target: &CallTarget) -> Option<DefId> {
@@ -781,6 +798,7 @@ impl<'a> ClosureEnforcer<'a> {
                 forced_par_joins,
                 ..
             } => {
+                forced_par_joins.clear();
                 *escapes = ctx_escapes;
                 *crosses_task = ctx_crosses_task;
                 if let Some(summaries) = self.calls.literal(*id) {
@@ -810,7 +828,7 @@ impl<'a> ClosureEnforcer<'a> {
                 // Inference records moves on every enclosing capture frame,
                 // including moves inside condition guards and nested calls.
                 for cap in captures.iter_mut() {
-                    if cap.is_consumed {
+                    if cap.is_consumed || cap.transfer_aliases.is_some() {
                         consumes_outer = Some((cap.name.clone(), cap.span));
                         if ctx_max_inv == MaxInvocations::ZeroOrOne
                             && !cap.is_mutated

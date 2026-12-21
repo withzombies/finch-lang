@@ -214,6 +214,44 @@ that gives away a captured object cannot run twice. When a helper needs
 a callback it can repeat, create a fresh object inside each invocation or
 pass a shareable actor.
 
+The rule follows the object even when the closure gives it a new name.
+Here `box` and `parcel` identify one object. Moving `box` uses up the
+capture. The caller can invoke `open` once.
+
+```finch
+class Parcel { var count: Int }
+
+func unpack(_ parcel: Parcel) -> Int { parcel.count }
+
+func main() {
+    let parcel = Parcel(count: 3)
+    let open = {
+        let box = parcel
+        return unpack(move box)
+    }
+    precondition(open() == 3)
+}
+```
+
+**Reject.** Copying the closure gives it a second name. Both names still
+use the same capture. Finch reports `E0424` at `again()` and points to
+`open()` as the call that already consumed the parcel.
+
+```finch,compile_fail
+# class Parcel { var count: Int }
+# func unpack(_ parcel: Parcel) -> Int { parcel.count }
+func main() {
+    let parcel = Parcel(count: 3)
+    let open = {
+        let box = parcel
+        return unpack(move box)
+    }
+    let again = open
+    print(open())
+    print(again())
+}
+```
+
 Moving a value consumes the named binding. Other independent value
 copies survive. A move of an object requires exclusive control of its
 identity, including any outstanding uses by children. Reading a copy

@@ -12,6 +12,7 @@ use super::keys::uses_runtime_key_ops;
 use crate::ir::{LocalId, MirConst, MirType, Operand, Place, Projection, Rvalue, StatementKind};
 
 enum Target {
+    FreshCell(finch_sema::LocalId),
     Store(Place),
     Weak(Place),
     Dictionary { container: Place, key: LocalId },
@@ -178,6 +179,16 @@ impl FnLowerer<'_, '_> {
                     .map(|part| self.prepare_target(part, span, receivers))
                     .collect::<Option<_>>()?,
             ),
+            HirAssignTarget::Local(id)
+                if self
+                    .hir_locals_meta
+                    .get(id)
+                    .and_then(|local| local.cell_rebindings.as_ref())
+                    .is_some_and(|sites| sites.contains(&span))
+                    && matches!(self.locals.get(id), Some(LocalBinding::MutableBox { .. })) =>
+            {
+                Target::FreshCell(*id)
+            }
             HirAssignTarget::Local(id) => Target::Store(self.local_place(*id, span)),
             HirAssignTarget::Field {
                 receiver,
@@ -317,6 +328,10 @@ impl FnLowerer<'_, '_> {
                     self.store_target(part, Operand::move_local(element), span);
                 }
                 self.release_assignment_snapshot(tuple, span);
+                return;
+            }
+            Target::FreshCell(id) => {
+                self.init_local(id, value, span);
                 return;
             }
             Target::Weak(dest) => {

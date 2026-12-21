@@ -5,14 +5,19 @@
 //! escape/handoff, and synthesizes `{ fn_ptr, env_ptr }` closure objects whose
 //! environment layout matches `finch-codegen`'s `closure_env_layout`!
 
+use std::collections::BTreeSet;
+
 use finch_diagnostics::Span;
 use finch_sema::{
     CaptureMode, ClosureId, DefId, HirBlock, HirClosureCapture, HirExpr, HirExprKind, HirLocal,
     HirParam, LocalId as SemaLocalId, Ty, WellKnown,
 };
 
+use super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
 use crate::builder::MirBuilder;
-use crate::ir::{FuncId, LocalId, MirType, Operand, Rvalue};
+use crate::ir::{
+    AggregateKind, EnumId, FuncId, LocalId, MirType, Operand, Place, Rvalue, TrapReason,
+};
 
 use super::LowerCtx;
 use super::fn_lower::{FnLowerer, LocalBinding};
@@ -43,11 +48,26 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let mut cap_operands = Vec::with_capacity(captures.len());
         let mut cap_mir_tys = Vec::with_capacity(captures.len());
         let mut cap_bindings_meta = Vec::with_capacity(captures.len());
+        let mut retired = BTreeSet::new();
 
         for cap in captures {
             let resolved_ty = self.resolve_ty(&cap.ty);
-            let (operand, boxed) = match cap.mode {
-                CaptureMode::SharedMutableBox => match self.ensure_local(cap.local, cap.span) {
+            if let Some(aliases) = &cap.transfer_aliases {
+                retired.extend(aliases.iter().copied());
+            }
+            let consuming =
+                cap.mode == CaptureMode::ConsumingSend || cap.transfer_aliases.is_some();
+            let (operand, boxed) = if cap.transfer_aliases.is_some()
+                && let Some(LocalBinding::MutableBox { box_local, .. }) =
+                    self.locals.get(&cap.local)
+            {
+                // A second captured closure may still write the same cell.
+                // Move their shared storage together, preserving that alias.
+                (Operand::move_local(*box_local), true)
+            } else if consuming {
+                (self.take_local(cap.local, cap.span), false)
+            } else if cap.mode == CaptureMode::SharedMutableBox {
+                match self.ensure_local(cap.local, cap.span) {
                     LocalBinding::MutableBox { box_local, .. } => {
                         (Operand::copy_local(box_local), true)
                     }
@@ -60,21 +80,43 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         (Operand::move_local(slot), true)
                     }
                     _ => (self.read_local(cap.local, cap.span), false),
-                },
-                CaptureMode::LazyParLetJoin { par_local } => {
-                    (self.read_local(par_local, cap.span), false)
                 }
-                CaptureMode::ConsumingSend => (self.take_local(cap.local, cap.span), false),
-                CaptureMode::ByValueSnapshot => (self.read_local(cap.local, cap.span), false),
-            };
-            let ty = self.ctx.lower_ty(&resolved_ty);
-            cap_mir_tys.push(if boxed {
-                MirType::Class(self.ctx.ensure_mutable_box_class(ty))
             } else {
-                ty
-            });
+                (self.read_local(cap.local, cap.span), false)
+            };
+            let mut ty = self.ctx.lower_ty(&resolved_ty);
+            let cell = boxed.then(|| self.ctx.ensure_mutable_box_class(ty.clone()));
+            if let Some(cell) = cell {
+                ty = MirType::Class(cell);
+            }
+            let mut transfer = None;
+            let (ty, operand) = if consuming && ty.needs_arc(&self.ctx.module) {
+                let optional = if let Some(cell) = cell {
+                    self.ctx.optional_mutable_box(cell)
+                } else {
+                    self.ctx.ensure_optional_enum(&resolved_ty)
+                };
+                let storage = MirType::Enum(optional);
+                let slot = self.b.new_temp(storage.clone(), None, cap.span);
+                self.b.assign(
+                    slot,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Enum {
+                            enum_id: optional,
+                            tag: OPT_SOME_TAG,
+                        },
+                        operands: vec![operand],
+                    },
+                    cap.span,
+                );
+                transfer = Some((optional, ty));
+                (storage, Operand::move_local(slot))
+            } else {
+                (ty, operand)
+            };
+            cap_mir_tys.push(ty);
             cap_operands.push(operand);
-            cap_bindings_meta.push((cap.local, boxed, resolved_ty));
+            cap_bindings_meta.push((cap.local, boxed, resolved_ty, transfer));
         }
 
         // 3. Build closure MIR function signature: `(_env, params...) -> ret`.
@@ -119,19 +161,41 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 let rty = cfl.resolve_ty(&hl.ty);
                 cfl.local_tys.insert(hl.id, rty);
             }
+            // A consumed variable is owned by the new frame. Only nested
+            // closures in this frame can still require a shared cell.
+            for (id, boxed, _, transfer) in &cap_bindings_meta {
+                if transfer.is_some()
+                    && let Some(mut local) = self.hir_locals_meta.get(id).cloned()
+                {
+                    local.needs_mutable_box = *boxed;
+                    cfl.hir_locals_meta.insert(*id, local);
+                }
+            }
             super::fn_lower::mark_shared_mutable_captures_in_block(body, &mut cfl.hir_locals_meta);
 
             let env_local = LocalId::new(1);
-            for (idx, (sema_lid, is_boxed, rty)) in cap_bindings_meta.into_iter().enumerate() {
-                cfl.locals.insert(
-                    sema_lid,
-                    LocalBinding::CapturedField {
-                        env_local,
-                        field_idx: idx,
-                        is_boxed,
-                    },
-                );
+            for (idx, (sema_lid, is_boxed, rty, transfer)) in
+                cap_bindings_meta.into_iter().enumerate()
+            {
                 cfl.local_tys.insert(sema_lid, rty);
+                if let Some(slot) = transfer {
+                    cfl.take_capture(
+                        sema_lid,
+                        slot,
+                        Place::local(env_local).class_field(idx),
+                        is_boxed,
+                        span,
+                    );
+                } else {
+                    cfl.locals.insert(
+                        sema_lid,
+                        LocalBinding::CapturedField {
+                            env_local,
+                            field_idx: idx,
+                            is_boxed,
+                        },
+                    );
+                }
             }
 
             for (i, hp) in params.iter().enumerate() {
@@ -158,7 +222,49 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             },
             span,
         );
+        if self.retire_aliases(retired.into_iter().rev(), span) {
+            self.b.flush_suspects(span);
+        }
         Operand::move_local(dest)
+    }
+
+    /// The caller can hold the closure until after the child drains.
+    /// A one-shot invocation must take the capture out of that environment
+    /// before its body can pass the value on to another task. An inline
+    /// Optional leaves valid empty storage for the eventual environment drop.
+    fn take_capture(
+        &mut self,
+        id: SemaLocalId,
+        (optional, ty): (EnumId, MirType),
+        field: Place,
+        boxed: bool,
+        span: Span,
+    ) {
+        let saved = self.read_projected_place(field.clone(), MirType::Enum(optional), None, span);
+        let (full, empty) = self.branch_on_tag(saved, OPT_SOME_TAG, span);
+        self.b.switch_to_block(empty);
+        self.b.trap(
+            TrapReason::Custom("consuming closure already invoked".to_owned()),
+            span,
+        );
+        self.b.switch_to_block(full);
+        let value = self.take_payload(saved, OPT_SOME_TAG, ty, span);
+        if boxed && let LocalBinding::MutableBox { box_local, .. } = self.ensure_local(id, span) {
+            self.b.assign(box_local, Rvalue::Use(value), span);
+        } else {
+            self.init_local(id, value, span);
+        }
+        self.b.assign(
+            field,
+            Rvalue::Aggregate {
+                kind: AggregateKind::Enum {
+                    enum_id: optional,
+                    tag: OPT_NONE_TAG,
+                },
+                operands: Vec::new(),
+            },
+            span,
+        );
     }
 
     /// Lowers a function or bound-method value reference (`FuncRef`) into a `MirType::Closure`.

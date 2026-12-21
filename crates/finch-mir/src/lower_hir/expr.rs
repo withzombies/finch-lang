@@ -72,7 +72,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             HirExprKind::InterpolatedString(parts) => self.lower_interpolated_string(parts, span),
 
             HirExprKind::Local(lid) => self.read_local(*lid, span),
-            HirExprKind::Move { local, .. } => self.take_local(*local, span),
+            HirExprKind::Move { local, aliases, .. } => {
+                let value = self.take_local(*local, span);
+                if self.retire_aliases(aliases.iter().rev().copied(), span) {
+                    self.b.flush_suspects(span);
+                }
+                value
+            }
 
             HirExprKind::ModuleLet(def_id) => self.lower_module_let(*def_id, &expr.ty, span),
 
@@ -1153,7 +1159,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.branch_on_tag(res_tmp, RES_OK_TAG, span)
     }
 
-    fn branch_on_tag(&mut self, slot: LocalId, tag: u32, span: Span) -> (BlockId, BlockId) {
+    pub(super) fn branch_on_tag(
+        &mut self,
+        slot: LocalId,
+        tag: u32,
+        span: Span,
+    ) -> (BlockId, BlockId) {
         let discr = self.b.new_temp(MirType::i64(), None, span);
         self.b
             .assign(discr, Rvalue::Discriminant(Place::local(slot)), span);

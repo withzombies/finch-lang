@@ -510,6 +510,25 @@ impl<'pkg> LowerCtx<'pkg> {
         self.ensure_enum(WellKnown::Optional.def_id(), std::slice::from_ref(inner))
     }
 
+    /// A mutable capture cell is a synthesized class with no source-level
+    /// Ty. Use the same optional layout for its single-use environment slot.
+    pub fn optional_mutable_box(&mut self, cell: ClassId) -> EnumId {
+        *self.mutable_box_option.entry(cell).or_insert_with(|| {
+            let ty = MirType::Class(cell);
+            self.module.add_enum(
+                format!("Optional<MutableBox_{}>", cell.index()),
+                vec![
+                    EnumVariantDef::new(OPT_NONE_TAG, "none", Vec::new()),
+                    EnumVariantDef::new(OPT_SOME_TAG, "some", vec![ty.clone()]),
+                ],
+                false,
+                false,
+                ty.reaches_cycle(&self.module),
+                Span::DUMMY,
+            )
+        })
+    }
+
     pub fn ensure_result_enum(&mut self, ok: &Ty, err: &Ty) -> EnumId {
         self.specialize_enum(WellKnown::Result.def_id(), vec![ok.clone(), err.clone()])
     }

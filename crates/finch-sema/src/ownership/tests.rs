@@ -15,7 +15,8 @@ fn full_sweeps(ctx: &SemaContext, bodies: &[(&HirFunction, WhereEnv)]) -> Summar
         let mut changed = false;
         for (func, env) in bodies {
             let mut discarded = DiagnosticBag::new();
-            let pass = Pass::Diagnose(&mut discarded);
+            let mut transfers = Retirements::default();
+            let pass = Pass::Diagnose(&mut discarded, &mut transfers);
             let effects = analyze(ctx, &references, func, env, &summaries, pass);
             if let Some(old) = summaries.get_mut(&func.def_id) {
                 changed |= old.merge(&effects);

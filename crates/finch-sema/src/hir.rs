@@ -654,6 +654,9 @@ pub struct HirLocal {
     pub par_let_propagates: bool,
     /// True if an escaping same-task closure mutably captures this `var` slot.
     pub needs_mutable_box: bool,
+    /// An exclusive transfer may retire this local's mutable capture cell.
+    /// The listed assignments start a fresh lifetime if the cell is boxed.
+    pub cell_rebindings: Option<Vec<Span>>,
     pub span: Span,
 }
 
@@ -851,6 +854,9 @@ pub struct HirClosureCapture {
     pub mode: CaptureMode,
     pub is_mutated: bool,
     pub is_consumed: bool,
+    /// Capturing this binding consumes the owner's claim. Also end the
+    /// other listed bindings after installing their captured values.
+    pub transfer_aliases: Option<Vec<LocalId>>,
     pub span: Span,
 }
 
@@ -1028,6 +1034,8 @@ pub enum HirExprKind {
     Move {
         local: LocalId,
         marker: Span,
+        /// Other sender bindings invalidated by this exclusive transfer.
+        aliases: Vec<LocalId>,
     },
     ModuleLet(DefId),
     /// Reference to a named function or method selector as a value (`scoped(_:onExit:)`, `makeCache`).

@@ -744,6 +744,7 @@ impl<'a> FnChecker<'a> {
             is_par_let,
             par_let_propagates,
             needs_mutable_box: false,
+            cell_rebindings: None,
             span,
         });
         id
@@ -786,6 +787,7 @@ impl<'a> FnChecker<'a> {
                         mode,
                         is_mutated,
                         is_consumed,
+                        transfer_aliases: None,
                         span,
                     });
                 }
@@ -3491,7 +3493,11 @@ impl<'a> FnChecker<'a> {
                 && self.locals.get(local.index()).is_some_and(|l| !l.is_self)
             {
                 self.record_capture(local, false, true, marker);
-                value.kind = HirExprKind::Move { local, marker };
+                value.kind = HirExprKind::Move {
+                    local,
+                    marker,
+                    aliases: Vec::new(),
+                };
             } else if !value.ty.is_error() {
                 self.bag.emit(
                     Diagnostic::error("`move` requires a whole local binding or parameter")

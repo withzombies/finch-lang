@@ -8,6 +8,7 @@
 //! for loops, recursion and conditional aliases.
 
 mod references;
+mod retire;
 mod rust_calls;
 mod scope_loans;
 
@@ -16,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use finch_syntax::ast::{AssignOp, BinaryOp};
 use references::References;
+use retire::Retirements;
 use scope_loans::ScopeLoan;
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +28,7 @@ use crate::hir::{
     HirExprKind, HirFunction, HirLocal, HirModule, HirPattern, HirPatternKind, HirStmt,
     HirStmtKind, Vis,
 };
-use crate::ids::{DefId, LocalId, ModuleId, WellKnown};
+use crate::ids::{ClosureId, DefId, LocalId, ModuleId, WellKnown};
 use crate::isolation::StoredFields;
 use crate::traits::is_ty_send;
 use crate::ty::Ty;
@@ -305,7 +307,7 @@ enum Pass<'a> {
         caller: usize,
         readers: &'a mut Readers,
     },
-    Diagnose(&'a mut DiagnosticBag),
+    Diagnose(&'a mut DiagnosticBag, &'a mut Retirements),
 }
 
 /// Preserve the source-order sweep and the separate witness phase. When two
@@ -409,11 +411,29 @@ pub fn check_region_isolation(
     let references = References::new(ctx);
     infer_summaries(ctx, &references, &bodies, &mut summaries);
     // Diagnose all bodies exactly once, in declaration order, after convergence.
+    let mut retirements = HashMap::new();
     for (func, env) in &bodies {
-        analyze(ctx, &references, func, env, &summaries, Pass::Diagnose(bag));
+        let mut sites = Retirements::default();
+        analyze(
+            ctx,
+            &references,
+            func,
+            env,
+            &summaries,
+            Pass::Diagnose(bag, &mut sites),
+        );
+        if !sites.is_empty() {
+            retirements.insert(func.def_id, sites);
+        }
     }
+    let mut indirect_consumers = BTreeSet::new();
     for module in modules.values_mut() {
         for f in module.callables_mut() {
+            if let Some(sites) = retirements.remove(&f.def_id)
+                && sites.apply(f)
+            {
+                indirect_consumers.insert(f.def_id);
+            }
             let Some(effects) = summaries.get(&f.def_id) else {
                 continue;
             };
@@ -471,6 +491,9 @@ pub fn check_region_isolation(
         }
     }
     ctx.ownership_summaries = summaries;
+    if !indirect_consumers.is_empty() && !bag.has_errors() {
+        crate::closures::check_indirect_consumers(ctx, modules, &indirect_consumers, bag);
+    }
 }
 
 #[derive(Default)]
@@ -615,7 +638,7 @@ impl<'a> Checker<'a> {
     }
 
     fn emit(&mut self, span: Span, code: &'static str, diagnostic: Diagnostic) {
-        if let Pass::Diagnose(bag) = &mut self.pass
+        if let Pass::Diagnose(bag, _) = &mut self.pass
             && self.reported.insert((span, code))
         {
             bag.emit(diagnostic.with_code(code));
@@ -912,6 +935,36 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Record exactly the bindings rejected by the ownership checker. A
+    /// loop can reach one transfer with different aliases on successive
+    /// iterations. ARC will check which slots are still initialized.
+    fn invalidate_aliases(
+        &mut self,
+        id: LocalId,
+        span: Span,
+        roots: &Roots,
+        capture: Option<ClosureId>,
+        state: &mut State,
+    ) {
+        let mut aliases = match &mut self.pass {
+            Pass::Infer { .. } => None,
+            Pass::Diagnose(_, sites) => Some(match capture {
+                Some(closure) => sites.captures.entry((closure, id)).or_default(),
+                None => sites.moves.entry((span, id)).or_default(),
+            }),
+        };
+        for (&alias, other) in &state.values {
+            if !roots.is_disjoint(other) {
+                state.moved.entry(alias).or_insert(span);
+                if alias != id
+                    && let Some(locals) = &mut aliases
+                {
+                    locals.insert(alias);
+                }
+            }
+        }
+    }
+
     fn transfer(&mut self, id: LocalId, span: Span, state: &mut State) -> Roots {
         self.check_read(id, span, state);
         let roots = state.roots(id);
@@ -982,11 +1035,7 @@ impl<'a> Checker<'a> {
                 }
             }
             self.check_loans(id, span, state);
-            for (&alias, other) in &state.values {
-                if !roots.is_disjoint(other) {
-                    state.moved.entry(alias).or_insert(span);
-                }
-            }
+            self.invalidate_aliases(id, span, &roots, None, state);
         }
         state.moved.insert(id, span);
         roots
@@ -1219,6 +1268,14 @@ impl<'a> Checker<'a> {
                     self.check_read(*id, span, state);
                     value.extend(state.roots(*id));
                 }
+                if state.moved.contains_key(id)
+                    && let Pass::Diagnose(_, sites) = &mut self.pass
+                {
+                    let spans = sites.rebindings.entry(*id).or_default();
+                    if !spans.contains(&span) {
+                        spans.push(span);
+                    }
+                }
                 self.assign_cell(*id, &value, span, state);
                 state.bind(*id, value);
             }
@@ -1304,7 +1361,7 @@ impl<'a> Checker<'a> {
             );
         }
         let mut roots = match &expr.kind {
-            HirExprKind::Move { local, marker } => {
+            HirExprKind::Move { local, marker, .. } => {
                 if self.child.is_some() {
                     self.check_destination(&expr.ty, expr.span, "child argument");
                 }
@@ -1389,6 +1446,7 @@ impl<'a> Checker<'a> {
                 state,
             ),
             HirExprKind::Closure {
+                id: closure_id,
                 params,
                 captures,
                 body,
@@ -1527,13 +1585,21 @@ impl<'a> Checker<'a> {
                         .copied()
                         .or_else(|| cap.is_consumed.then_some(cap.span))
                     {
-                        let region = state.roots(cap.local);
                         if self.identity(&cap.ty) {
-                            for (&id, value) in &state.values {
-                                if !value.is_disjoint(&region) {
-                                    state.moved.entry(id).or_insert(span);
-                                }
-                            }
+                            let region = state.roots(cap.local);
+                            self.invalidate_aliases(
+                                cap.local,
+                                span,
+                                &region,
+                                Some(*closure_id),
+                                state,
+                            );
+                        } else if !cap.is_consumed
+                            && let Pass::Diagnose(_, sites) = &mut self.pass
+                        {
+                            // A shareable aggregate may itself hold a moved
+                            // class. Evacuate just this invalidated capture.
+                            sites.captures.entry((*closure_id, cap.local)).or_default();
                         }
                         state.moved.insert(cap.local, span);
                     }
