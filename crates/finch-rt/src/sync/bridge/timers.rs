@@ -1,7 +1,7 @@
 //! Timers for Rust callers outside a running Finch scheduler.
 //! The normal green-thread path uses the reactor on its own worker set.
 
-use super::TimerHandle;
+use super::{TimerHandle, run_timer_callback};
 use crate::sched::timers::Deadlines;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -78,7 +78,7 @@ impl HostTimers {
             let now = self.epoch.elapsed();
             if let Some(callback) = state.deadlines.take_due(now) {
                 drop(state);
-                callback();
+                run_timer_callback(callback);
                 state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             } else {
                 (state, _) = self
@@ -96,6 +96,9 @@ impl HostTimers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::bridge::{
+        CURRENT_TASK_ID, Interruption, SchedulerHooks, default_scheduler_hooks, run_in_fresh_task,
+    };
     use std::sync::mpsc;
 
     fn receive<T>(rx: &mpsc::Receiver<T>) -> T {
@@ -122,6 +125,13 @@ mod tests {
         tx
     }
 
+    // A panic in a timer is isolated. Check cancellation on the test thread.
+    fn late_timer(timers: &Arc<HostTimers>) -> (TimerHandle, mpsc::Receiver<()>) {
+        let (send, recv) = mpsc::channel();
+        let handle = timers.schedule(60_000_000_000, Box::new(move || send.send(()).unwrap()));
+        (handle, recv)
+    }
+
     fn wait_for_exit(timers: &Arc<HostTimers>) {
         let start = Instant::now();
         while Arc::strong_count(timers) > 1 {
@@ -140,10 +150,11 @@ mod tests {
     fn last_cancellation_retires_the_worker_and_a_new_deadline_restarts_it() {
         let timers = HostTimers::new();
         let running = hold_worker(&timers);
-        let late = timers.schedule(60_000_000_000, Box::new(|| panic!("cancelled timer ran")));
+        let (late, fired) = late_timer(&timers);
         timers.cancel(late);
         drop(running);
         wait_for_exit(&timers);
+        assert_eq!(fired.try_recv(), Err(mpsc::TryRecvError::Disconnected));
         let (send, recv) = mpsc::channel();
         let current = timers.schedule(0, Box::new(move || send.send(42).unwrap()));
         assert_ne!(current, late);
@@ -156,7 +167,7 @@ mod tests {
     #[test]
     fn earlier_deadline_interrupts_an_os_wait() {
         let timers = HostTimers::new();
-        let late = timers.schedule(60_000_000_000, Box::new(|| panic!("late timer ran")));
+        let (late, fired) = late_timer(&timers);
         let (tx, rx) = mpsc::channel();
         let early = timers.now_ns() + 5_000_000;
         timers.schedule(early, Box::new(move || tx.send(()).unwrap()));
@@ -164,6 +175,7 @@ mod tests {
         assert!(timers.now_ns() >= early);
         timers.cancel(late);
         wait_for_exit(&timers);
+        assert_eq!(fired.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     #[test]
@@ -189,6 +201,86 @@ mod tests {
     }
 
     #[test]
+    fn a_panicking_timer_cannot_strand_queued_or_future_callbacks() {
+        struct Reenter(Arc<HostTimers>, mpsc::Sender<&'static str>);
+        impl Drop for Reenter {
+            fn drop(&mut self) {
+                let send = self.1.clone();
+                self.0
+                    .schedule(0, Box::new(move || send.send("reentered").unwrap()));
+                panic!("panic while dropping the original payload");
+            }
+        }
+
+        let timers = HostTimers::new();
+        let running = hold_worker(&timers);
+        let (send, recv) = mpsc::channel();
+        let payload = Reenter(Arc::clone(&timers), send.clone());
+        timers.schedule(0, Box::new(move || std::panic::panic_any(payload)));
+        let queued = send.clone();
+        timers.schedule(0, Box::new(move || queued.send("queued").unwrap()));
+        drop(running);
+        assert_eq!(receive(&recv), "queued");
+        assert_eq!(receive(&recv), "reentered");
+        wait_for_exit(&timers);
+
+        timers.schedule(0, Box::new(move || send.send("restarted").unwrap()));
+        assert_eq!(receive(&recv), "restarted");
+        wait_for_exit(&timers);
+    }
+
+    #[test]
+    fn callbacks_retire_their_waiters_and_cannot_cancel_the_next_callback() {
+        let timers = HostTimers::new();
+        let running = hold_worker(&timers);
+        let hooks = default_scheduler_hooks();
+        let (send, recv) = mpsc::channel();
+        for panic_after in [true, false] {
+            let send = send.clone();
+            timers.schedule(
+                0,
+                Box::new(move || {
+                    let waiter = hooks.create_waiter();
+                    send.send((waiter, hooks.check_interruption(), hooks.is_cancel_masked()))
+                        .unwrap();
+                    hooks.notify_task_interrupted(waiter.task_id, Interruption::Cancelled);
+                    hooks.set_cancel_masked(true);
+                    if panic_after {
+                        panic!("interrupted timer");
+                    }
+                }),
+            );
+        }
+        drop(running);
+        let first = receive(&recv);
+        let second = receive(&recv);
+        wait_for_exit(&timers);
+
+        assert_ne!(first.0.task_id, second.0.task_id);
+        for (waiter, signal, masked) in [first, second] {
+            assert_eq!(signal, None);
+            assert!(!masked);
+            assert!(!hooks.wake_waiter(&waiter));
+            assert!(hooks.lookup_tcb(waiter.task_id).is_none());
+            hooks.notify_task_interrupted(waiter.task_id, Interruption::Cancelled);
+            assert!(hooks.lookup_tcb(waiter.task_id).is_none());
+        }
+    }
+
+    #[test]
+    fn a_plain_callback_needs_no_registration_and_preserves_the_callers_task() {
+        run_in_fresh_task(|parent| {
+            let hooks = default_scheduler_hooks();
+            hooks.notify_task_interrupted(parent, Interruption::Cancelled);
+            let (send, recv) = mpsc::channel();
+            run_timer_callback(Box::new(move || send.send(CURRENT_TASK_ID.get()).unwrap()));
+            assert_eq!(receive(&recv), None);
+            assert_eq!(hooks.current_task_id(), parent);
+            assert_eq!(hooks.check_interruption(), Some(Interruption::Cancelled));
+        });
+    }
+
+    #[test]
     fn a_cancelled_capture_can_cancel_the_last_timer() {
         struct Cancel(Arc<HostTimers>, TimerHandle);
         impl Drop for Cancel {
@@ -198,11 +290,12 @@ mod tests {
         }
         let timers = HostTimers::new();
         let running = hold_worker(&timers);
-        let first = timers.schedule(60_000_000_000, Box::new(|| panic!("child ran")));
+        let (first, fired) = late_timer(&timers);
         let guard = Cancel(Arc::clone(&timers), first);
         let second = timers.schedule(90_000_000_000, Box::new(move || drop(guard)));
         timers.cancel(second);
         drop(running);
         wait_for_exit(&timers);
+        assert_eq!(fired.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 }

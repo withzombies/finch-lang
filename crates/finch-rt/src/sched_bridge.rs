@@ -30,7 +30,7 @@ use crate::sched::task::{Task, TaskId as SchedTaskId};
 use crate::sched::worker::{RuntimeInner, active_runtime_inner, current_task, park_current_task};
 use crate::sync::bridge::{
     Interruption, SchedulerHooks, ScopeId, TaskId as SyncTaskId, TimerHandle, WaitResult,
-    WaiterHandle, default_scheduler_hooks, register_scheduler_hooks,
+    WaiterHandle, default_scheduler_hooks, register_scheduler_hooks, run_timer_callback,
 };
 
 /// High-bit namespace tag distinguishing green-thread `TaskId`s from fallback OS-thread `TaskId`s.
@@ -463,7 +463,7 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
                         }
                     }
                 }
-                callback();
+                run_timer_callback(callback);
             });
 
             match rt.poller.schedule_callback_timer(dur, wrapped_cb) {
@@ -524,6 +524,67 @@ mod tests {
     use super::*;
     use crate::sched::{Runtime, RuntimeConfig, yield_current_task};
     use std::sync::mpsc;
+
+    #[test]
+    fn a_panicking_clock_callback_cannot_stop_reactor_timers_or_socket_wakes() {
+        use crate::io::Socket;
+        use crate::sched::{ParkState, TaskTerminal};
+        use crate::sync::{Clock, RuntimeClock};
+        use std::time::Instant;
+
+        const WAIT: Duration = Duration::from_secs(5);
+        let runtime = Runtime::with_config(RuntimeConfig {
+            worker_permits: 1,
+            max_spare_workers: 0,
+            ..RuntimeConfig::default()
+        })
+        .unwrap();
+        let (socket, peer) = mpsc::channel();
+        let (read, byte) = mpsc::channel();
+        let reader = runtime
+            .spawn(move || {
+                let (input, output) = Socket::pair().unwrap();
+                socket.send(output).unwrap();
+                read.send(input.read_byte()).unwrap();
+            })
+            .unwrap();
+        let peer = peer.recv_timeout(WAIT).unwrap();
+        // Make the read depend on a reactor wake, even on a fast machine.
+        let start = Instant::now();
+        while !matches!(reader.task().park.state(), ParkState::Parked { .. }) {
+            assert!(start.elapsed() < WAIT, "reader never parked");
+            std::thread::yield_now();
+        }
+
+        let (send, recv) = mpsc::channel();
+        let submit = runtime
+            .spawn(move || {
+                for panic_after in [true, false] {
+                    let send = send.clone();
+                    let handle = RuntimeClock.schedule_timer(
+                        0,
+                        Box::new(move || {
+                            let id = GREEN_HOOKS.current_task_id();
+                            send.send((id, GREEN_HOOKS.check_interruption())).unwrap();
+                            if panic_after {
+                                GREEN_HOOKS.notify_task_interrupted(id, Interruption::Cancelled);
+                                panic!("unwinding a Rust clock callback");
+                            }
+                        }),
+                    );
+                    assert!(is_kqueue_timer(handle));
+                }
+            })
+            .unwrap();
+        let first = recv.recv_timeout(WAIT).unwrap();
+        let second = recv.recv_timeout(WAIT).unwrap();
+        assert_ne!(first.0, second.0);
+        assert_eq!(second.1, None);
+        peer.write_all(&[42]).unwrap();
+        assert_eq!(byte.recv_timeout(WAIT).unwrap().unwrap(), 42);
+        assert_eq!(submit.join_blocking(), TaskTerminal::Completed);
+        assert_eq!(reader.join_blocking(), TaskTerminal::Completed);
+    }
 
     #[test]
     fn cached_registration_matches_remote_wakes_and_expires_before_task_handle() {

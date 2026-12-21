@@ -11,6 +11,7 @@
 use super::interruptions::PendingInterruptions;
 use crate::sched::park::WaitPolicy;
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::thread;
@@ -169,6 +170,10 @@ pub trait Clock: Send + Sync {
 }
 
 /// Default clock delegating to the active [`SchedulerHooks`].
+///
+/// Finch runs callbacks on a shared timer or reactor thread. Keep callbacks
+/// short and nonblocking. They may add or cancel other timers. An unwinding
+/// Rust panic ends that callback without stopping delivery to other callers.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RuntimeClock;
 
@@ -380,22 +385,9 @@ pub(crate) fn default_scheduler_hooks() -> &'static DefaultSchedulerHooks {
 /// runner thread.
 pub fn run_in_fresh_task<R, F: FnOnce(TaskId) -> R>(f: F) -> R {
     let hooks = &*DEFAULT_HOOKS;
-    let prev = CURRENT_TASK_ID.with(|cell| cell.get());
     let fresh = hooks.allocate_task_id();
     hooks.ensure_tcb(fresh);
-    CURRENT_TASK_ID.with(|cell| cell.set(Some(fresh)));
-
-    struct RestoreGuard {
-        prev: Option<TaskId>,
-        fresh: TaskId,
-    }
-    impl Drop for RestoreGuard {
-        fn drop(&mut self) {
-            CURRENT_TASK_ID.with(|cell| cell.set(self.prev));
-            DEFAULT_HOOKS.remove_tcb(self.fresh);
-        }
-    }
-    let _guard = RestoreGuard { prev, fresh };
+    let _task = HostTaskGuard::enter(Some(fresh));
     f(fresh)
 }
 
@@ -405,6 +397,36 @@ pub fn run_in_fresh_task<R, F: FnOnce(TaskId) -> R>(f: F) -> R {
 
 thread_local! {
     static CURRENT_TASK_ID: std::cell::Cell<Option<TaskId>> = const { std::cell::Cell::new(None) };
+}
+
+/// Restore any enclosing host task and retire only this invocation's
+/// registration. Timer callbacks need a task only if they use scheduler hooks.
+struct HostTaskGuard(Option<TaskId>);
+
+impl HostTaskGuard {
+    fn enter(id: Option<TaskId>) -> Self {
+        Self(CURRENT_TASK_ID.replace(id))
+    }
+}
+
+impl Drop for HostTaskGuard {
+    fn drop(&mut self) {
+        if let Some(id) = CURRENT_TASK_ID.replace(self.0) {
+            DEFAULT_HOOKS.remove_tcb(id);
+        }
+    }
+}
+
+/// The host timer worker and the reactor each serve many independent callers.
+/// Invoke only after releasing the queue and handle locks. A Rust callback
+/// can unwind, and the panic payload's destructor can reenter the scheduler
+/// or itself unwind. Both must finish before retiring the callback's task.
+pub(crate) fn run_timer_callback(callback: Box<dyn FnOnce() + Send + 'static>) {
+    let _task = HostTaskGuard::enter(None);
+    let mut result = catch_unwind(AssertUnwindSafe(callback));
+    while let Err(payload) = result {
+        result = catch_unwind(AssertUnwindSafe(|| drop(payload)));
+    }
 }
 
 struct TaskState {
@@ -484,7 +506,9 @@ impl DefaultSchedulerHooks {
 
     fn remove_tcb(&self, id: TaskId) {
         let mut map = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-        map.remove(&id);
+        let retired = map.remove(&id);
+        drop(map);
+        drop(retired);
     }
 
     fn current_tcb(&self) -> (TaskId, Arc<TaskControlBlock>) {
@@ -514,15 +538,7 @@ impl SchedulerHooks for DefaultSchedulerHooks {
         let spawn_result = thread::Builder::new()
             .name(format!("finch-task-{}", child_id.0))
             .spawn(move || {
-                CURRENT_TASK_ID.with(|cell| cell.set(Some(child_id)));
-                struct CleanupTask(TaskId);
-                impl Drop for CleanupTask {
-                    fn drop(&mut self) {
-                        CURRENT_TASK_ID.with(|cell| cell.set(None));
-                        DEFAULT_HOOKS.remove_tcb(self.0);
-                    }
-                }
-                let _cleanup = CleanupTask(child_id);
+                let _task = HostTaskGuard::enter(Some(child_id));
                 work(child_id);
             });
         if let Err(err) = spawn_result {
@@ -637,7 +653,11 @@ impl SchedulerHooks for DefaultSchedulerHooks {
     }
 
     fn notify_task_interrupted(&self, task_id: TaskId, cause: Interruption) {
-        let tcb = self.ensure_tcb(task_id);
+        // Task IDs are published only after registration. A late cancel
+        // must not recreate a retired task with no owner to release it.
+        let Some(tcb) = self.lookup_tcb(task_id) else {
+            return;
+        };
         let mut st = tcb.state.lock().unwrap_or_else(|e| e.into_inner());
         st.signals.record(cause);
         tcb.condvar.notify_all();
