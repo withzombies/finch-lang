@@ -13,7 +13,8 @@
 //!    outgoing ARC releases. The teardown claims prevent recursive destruction
 //!    inside the group, in any order. No user hook runs under a collector lock.
 
-use std::collections::{HashMap, HashSet};
+pub(crate) mod graph;
+
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -72,12 +73,6 @@ impl Drop for Validation {
 }
 
 type Object = *mut ObjHeader;
-
-struct Node {
-    edges: Vec<Object>,
-    incoming: usize,
-    live: bool,
-}
 
 /// A temporary root pin is internal to this collection. A mismatch in either
 /// direction leaves the node live. Never overflow when reserving teardown.
@@ -138,76 +133,30 @@ pub(crate) unsafe fn validate_candidates(
 }
 
 /// # Safety
-/// Every member of pins has a live, owned strong reference. The closure
+/// Every member of pins has a distinct live, owned strong reference. The closure
 /// reports idleness under the same registry lock used by turn admission.
 // SAFETY: collect holds pins and the turn registry until all retirements commit.
-// KANI: proof_actor_edges_alias_accounting
+// KANI: proof_actor_edges_identify
 pub(crate) unsafe fn identify(
     pins: &mut Vec<Object>,
     idle: &dyn Fn(usize) -> bool,
 ) -> Vec<Retired> {
-    let mut graph = HashMap::<Object, Node>::new();
-    let mut seen = HashSet::new();
-    let mut work = pins.clone();
-    while let Some(obj) = work.pop() {
-        if !seen.insert(obj) {
-            continue;
-        }
-        // SAFETY: Pinned roots or stable outgoing edges of pinned idle actors.
-        // KANI: proof_actor_edges_alias_accounting
-        if let Some(edges) = unsafe { visit_edges(obj, idle) } {
-            work.extend_from_slice(&edges);
-            graph.insert(
-                obj,
-                Node {
-                    edges,
-                    incoming: 0,
-                    live: false,
-                },
-            );
-        }
-    }
-    if graph.is_empty() {
-        return Vec::new();
-    }
-
-    let mut incoming = HashMap::<Object, usize>::new();
-    for node in graph.values() {
-        for &child in &node.edges {
-            *incoming.entry(child).or_default() += 1;
-        }
-    }
-
-    let pinned: HashSet<Object> = pins.iter().copied().collect();
-    for (&obj, node) in &mut graph {
-        node.incoming = incoming.get(&obj).copied().unwrap_or_default();
-        // SAFETY: Every object is still held by the root or an immutable edge.
-        // KANI: proof_actor_edges_alias_accounting
-        let count = unsafe { (*obj).count.load(Ordering::Acquire) };
-        if !exclusively_internal(count, node.incoming, pinned.contains(&obj)) {
-            work.push(obj);
-        }
-    }
-    // The optimistic scan may race with a client moving a claim. It only
-    // chooses candidates. The definitive recheck below excludes retains.
-    while let Some(obj) = work.pop() {
-        if let Some(node) = graph.get_mut(&obj)
-            && !node.live
-        {
-            node.live = true;
-            work.extend_from_slice(&node.edges);
-        }
-    }
-
-    graph.retain(|_, node| !node.live);
+    // SAFETY: Every object is a pinned root or is held through a chain
+    // of stable strong fields. Busy actors are never traversed.
+    // KANI: proof_actor_edges_identify
+    let visit = |obj| unsafe { visit_edges(obj, idle) };
+    // SAFETY: The same pins protect every object through the entire scan.
+    // KANI: proof_actor_edges_identify
+    let read = |obj: Object| unsafe { (*obj).count.load(Ordering::Acquire) };
+    let graph = graph::isolated(pins, visit, read);
     if graph.is_empty() {
         return Vec::new();
     }
     let candidates = graph
         .iter()
-        .map(|(&obj, node)| (obj, node.incoming, pinned.contains(&obj)));
+        .map(|(&obj, node)| (obj, node.incoming, node.pinned));
     // SAFETY: Root pins and stable outgoing edges outlive the validation.
-    // KANI: proof_actor_edges_recheck
+    // KANI: proof_actor_edges_identify
     let Some(_validation) = (unsafe { validate_candidates(candidates) }) else {
         return Vec::new();
     };
@@ -216,7 +165,7 @@ pub(crate) unsafe fn identify(
     for (obj, node) in graph {
         // SAFETY: No external edge, admission or upgrade can reach this
         // group. Existing collector pins become the teardown claims.
-        // KANI: proof_actor_edges_recheck
+        // KANI: proof_actor_edges_identify
         retired.push(unsafe { retire(obj, node.incoming, node.edges) });
     }
     retired

@@ -35,12 +35,19 @@
   "kani_proofs::actor_edges::proof_actor_edges_alias_accounting": [
     "actor-collapse-alias-edges"
   ],
+  "kani_proofs::actor_edges::proof_actor_edges_identify": [
+    "actor-ignore-refused-validation",
+    "actor-keep-retired-pin"
+  ],
   "kani_proofs::actor_edges::proof_actor_edges_pin_return": [
     "actor-leak-collector-pin"
   ],
   "kani_proofs::actor_edges::proof_actor_edges_recheck": [
     "actor-check-first-candidate-only",
     "actor-leak-validation"
+  ],
+  "kani_proofs::actor_edges::proof_actor_edges_singleton": [
+    "actor-discard-external-claim"
   ],
   "kani_proofs::allocation::proof_arc_object_rollback": [
     "arc-actor-starts-local",

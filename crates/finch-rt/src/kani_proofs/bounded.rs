@@ -103,20 +103,26 @@ impl<K: Eq, V> Map<K, V> {
     }
 
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
-        for slot in [&mut self.0, &mut self.1] {
+        let mut filter = |slot: &mut Option<(K, V)>| {
             if let Some((k, v)) = slot
                 && !keep(k, v)
             {
                 *slot = None;
             }
-        }
+        };
+        filter(&mut self.0);
+        filter(&mut self.1);
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.into_iter()
+    }
+
     pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
-        self.into_iter().map(|(_, v)| v)
+        self.iter().map(|(_, v)| v)
     }
 
     pub(crate) fn len(&self) -> usize {

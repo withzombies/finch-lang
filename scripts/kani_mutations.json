@@ -2765,5 +2765,29 @@
     "after": "Storage::Array => if (*obj).is_shared(Ordering::Relaxed) { array::array_free_storage_only(obj); },",
     "harness": "kani_proofs::allocation::proof_arc_variable_storage",
     "expect": "release the allocation exactly once"
+  },
+  {
+    "id": "actor-keep-retired-pin",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "pins.retain(|ptr| !graph.contains_key(ptr));",
+    "after": "let _ = pins;",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_identify",
+    "expect": "transfer the pin to the retired group"
+  },
+  {
+    "id": "actor-ignore-refused-validation",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "let Some(_validation) = (unsafe { validate_candidates(candidates) }) else {\n        return Vec::new();\n    };",
+    "after": "let _validation = unsafe { validate_candidates(candidates) };",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_identify",
+    "expect": "only retire the isolated actor after successful validation"
+  },
+  {
+    "id": "actor-discard-external-claim",
+    "path": "crates/finch-rt/src/arc/actors/graph.rs",
+    "before": "if !node.live && !exclusively_internal(count(obj), node.incoming, node.pinned) {",
+    "after": "if !node.live && !exclusively_internal(-1, node.incoming, node.pinned) {",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_singleton",
+    "expect": "only the isolated pin is a candidate"
   }
 ]

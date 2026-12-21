@@ -59,6 +59,8 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
+        "kani_proofs::actor_edges::proof_actor_edges_identify": 3,
+        "kani_proofs::actor_edges::proof_actor_edges_singleton": 2,
         "kani_proofs::storage::proof_buffer_storage_contract": 6,
         "kani_proofs::publication::proof_publication_shared_leaves": 1,
         "kani_proofs::publication::proof_publication_ancestors": 1,

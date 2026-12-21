@@ -1,7 +1,7 @@
-//! Keep the allocator, host maps and scheduler outside the symbolic checks.
-//! Prove the physical edge visitor, last count recheck and return of a
-//! surviving temporary pin independently. Native and Miri run full graph
-//! discovery and retirement on the same actor shape with standard maps.
+//! Check self edges and aliases in the real visitor. Check a single pinned
+//! actor with empty fields through discovery and retirement. Kani bounds the
+//! graph to that single candidate and uses a checked weak registry.
+//! Native and Miri run the visitor and teardown together on real cycles.
 use crate::arc::actors::exclusively_internal;
 #[cfg(not(kani))]
 use crate::arc::alloc_obj_shared;
@@ -206,6 +206,145 @@ pub(super) fn proof_actor_edges_recheck() {
         assert!(!validate_pair(false, true).0);
     }
 }
+
+// The candidate set passed to retirement must agree with the production
+// graph on the entire domain of the single-actor replacement. Check both
+// the root identity and the metadata used during detachment.
+fn compare_graph(client: bool) {
+    use crate::arc::actors::graph::{isolated, singleton};
+    let actor = core::ptr::dangling_mut::<ObjHeader>();
+    let visit = |_: Object| Some(Vec::new());
+    let count = |_: Object| -1 - isize::from(client);
+    let actual = isolated(&[actor], visit, count);
+    let model = singleton(&[actor], visit, count);
+    for graph in [actual, model] {
+        assert!(
+            graph.len() == usize::from(!client),
+            "only the isolated pin is a candidate"
+        );
+        let member = graph.get(&actor);
+        assert!(member.is_some() != client);
+        if let Some(node) = member {
+            assert!(node.pinned && node.incoming == 0 && node.edges.is_empty());
+        }
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(!client, "isolated candidate");
+        kani::cover!(client, "externally held");
+    }
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+pub(super) fn proof_actor_edges_singleton() {
+    #[cfg(kani)]
+    compare_graph(kani::any());
+    #[cfg(not(kani))]
+    for client in [false, true] {
+        compare_graph(client);
+    }
+}
+
+// This actor has no weak observers. At the registry boundary check both
+// the teardown reservation and exclusion of a second validation.
+#[cfg(kani)]
+unsafe fn unobserved(obj: Object) {
+    use crate::arc::actors::validate_candidates;
+    // SAFETY: The fixture holds the live actor through the collector pin.
+    unsafe {
+        assert_eq!((*obj).raw_count_word(Ordering::Acquire), -1);
+        assert!(
+            validate_candidates([]).is_none(),
+            "hold the validation gate through retirement"
+        );
+    }
+}
+
+/// The last client can leave after the collector takes a pin. Only an idle
+/// actor with no remaining client and no retain in progress can retire.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(2))]
+#[cfg_attr(kani, kani::stub(crate::arc::weak::invalidate_weak_for, unobserved))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::actors::graph::isolated,
+        crate::arc::actors::graph::singleton
+    )
+)]
+pub(super) fn proof_actor_edges_identify() {
+    #[cfg(kani)]
+    identify_one(kani::any(), kani::any());
+    #[cfg(not(kani))]
+    for (client, ongoing) in [(false, false), (false, true), (true, false), (true, true)] {
+        identify_one(client, ongoing);
+    }
+}
+
+fn identify_one(client: bool, ongoing: bool) {
+    use crate::arc::actors::{identify, retain_guard};
+    let mut actor = Slot::new(true);
+    actor
+        .header
+        .count
+        .store(-1 - isize::from(client), Ordering::Release);
+    let obj = (&raw mut actor).cast::<ObjHeader>();
+    let mut pins = vec![obj];
+    let guard = ongoing.then(retain_guard);
+    let eligible = !client && !ongoing;
+    // SAFETY: Only this task can use the idle actor. The fields are null.
+    // Its pin and any client claim remain live across discovery.
+    let scan = |pins: &mut Vec<Object>| unsafe { identify(pins, &|_| true) };
+    let retired = scan(&mut pins);
+    #[cfg(not(kani))]
+    let retired = {
+        // A concurrent native test may be briefly holding the retain gate.
+        let mut result = retired;
+        for _ in 0..99 {
+            if !eligible || !result.is_empty() {
+                break;
+            }
+            assert_eq!(pins.as_slice(), &[obj]);
+            std::thread::yield_now();
+            result = scan(&mut pins);
+        }
+        result
+    };
+    drop(guard);
+    assert!(
+        retired.len() == usize::from(eligible),
+        "only retire the isolated actor after successful validation"
+    );
+    if eligible {
+        assert!(pins.is_empty(), "transfer the pin to the retired group");
+        // SAFETY: The teardown claim preserves the fixture with no outward
+        // edges. Storage belongs to this stack frame.
+        unsafe {
+            assert_eq!((*obj).raw_count_word(Ordering::Acquire), -1);
+        }
+    } else {
+        assert_eq!(pins.as_slice(), &[obj]);
+        // SAFETY: A failed scan leaves the pin and every field untouched.
+        assert_eq!(
+            unsafe { (*obj).raw_count_word(Ordering::Acquire) },
+            -1 - isize::from(client)
+        );
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(eligible && retired.len() == 1, "retire an isolated actor");
+        kani::cover!(
+            ongoing && !client && retired.is_empty(),
+            "retry an active retain"
+        );
+        kani::cover!(
+            client && !ongoing && retired.is_empty(),
+            "keep the client pin"
+        );
+    }
+}
+
 #[cfg(kani)]
 mod boundary {
     use super::*;
@@ -356,5 +495,7 @@ pub(super) fn smoke() {
     proof_actor_edges_count_contract();
     proof_actor_edges_alias_accounting();
     proof_actor_edges_recheck();
+    proof_actor_edges_singleton();
+    proof_actor_edges_identify();
     proof_actor_edges_pin_return();
 }
