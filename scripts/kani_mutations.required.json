@@ -482,6 +482,28 @@
     "uring-return-error-as-success",
     "uring-skip-late-release"
   ],
+  "kani_proofs::weak::proof_weak_actor_pins": [
+    "weak-leaked-actor-observation",
+    "weak-pin-ordinary-class",
+    "weak-skip-actor-pin"
+  ],
+  "kani_proofs::weak::proof_weak_invalidation": [
+    "weak-tombstone-not-dead"
+  ],
+  "kani_proofs::weak::proof_weak_slot_claims": [
+    "weak-duplicate-alias-claim",
+    "weak-forgotten-box",
+    "weak-lost-displaced-claim",
+    "weak-registration-extra-claim"
+  ],
+  "kani_proofs::weak::proof_weak_slot_retarget": [
+    "weak-skip-retarget-release"
+  ],
+  "kani_proofs::weak::proof_weak_upgrade_order": [
+    "weak-keep-expired-target",
+    "weak-purple-keep",
+    "weak-return-dead-target"
+  ],
   "lexer::contracts::proof_cursor_byte_offset": [
     "syntax-byte-offset-wrap"
   ],

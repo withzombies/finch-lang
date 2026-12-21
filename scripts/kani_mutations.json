@@ -2196,5 +2196,101 @@
     "after": "    let id = *last;\n    *last -= 1;\n    Some(id)",
     "harness": "kani_proofs::proof_callback_key_transition",
     "expect": "|issued: &Option<u64>| transition(old(*last), *last, *issued)"
+  },
+  {
+    "id": "weak-registration-extra-claim",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "WeakControlBlock::allocate(target, 2, false)",
+    "after": "WeakControlBlock::allocate(target, 3, false)",
+    "harness": "kani_proofs::weak::proof_weak_slot_claims",
+    "expect": "registration gives one table and one slot claim"
+  },
+  {
+    "id": "weak-duplicate-alias-claim",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "(*existing).weak_refs.fetch_add(1, Ordering::Relaxed)",
+    "after": "(*existing).weak_refs.fetch_add(2, Ordering::Relaxed)",
+    "harness": "kani_proofs::weak::proof_weak_slot_claims",
+    "expect": "aliased slots share one registration"
+  },
+  {
+    "id": "weak-lost-displaced-claim",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "release_control_block(prev)",
+    "after": "let _ = prev;",
+    "harness": "kani_proofs::weak::proof_weak_slot_claims",
+    "expect": "same-target replacement balances the displaced claim"
+  },
+  {
+    "id": "weak-tombstone-not-dead",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "state.dead = true;",
+    "after": "state.dead = false;",
+    "harness": "kani_proofs::weak::proof_weak_invalidation",
+    "expect": "|_: &()| state.dead && state.target.is_null()"
+  },
+  {
+    "id": "weak-forgotten-box",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "drop(Box::from_raw(block));",
+    "after": "core::mem::forget(Box::from_raw(block));",
+    "harness": "kani_proofs::weak::proof_weak_slot_claims",
+    "expect": "each control block must run its destructor once"
+  },
+  {
+    "id": "weak-purple-keep",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "hdr.set_cycle_color(CycleColor::Black);",
+    "after": "hdr.set_cycle_color(CycleColor::Purple);",
+    "harness": "kani_proofs::weak::proof_weak_upgrade_order",
+    "expect": "a successful local upgrade clears purple"
+  },
+  {
+    "id": "weak-return-dead-target",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "weak_state_invalidate(state);\n            core::ptr::null_mut()",
+    "after": "weak_state_invalidate(state);\n            target",
+    "harness": "kani_proofs::weak::proof_weak_upgrade_order",
+    "expect": "zero strong count cannot be resurrected"
+  },
+  {
+    "id": "weak-keep-expired-target",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "weak_state_invalidate(&mut state);",
+    "after": "let _ = &mut state;",
+    "harness": "kani_proofs::weak::proof_weak_upgrade_order",
+    "expect": "address reuse must not revive an expired slot"
+  },
+  {
+    "id": "weak-skip-actor-pin",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "if block.actor {",
+    "after": "if false {",
+    "harness": "kani_proofs::weak::proof_weak_actor_pins",
+    "expect": "repeat registrations give exactly one strong pin"
+  },
+  {
+    "id": "weak-leaked-actor-observation",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "ACTOR_OBSERVATIONS.fetch_sub(1, Ordering::Release);",
+    "after": "ACTOR_OBSERVATIONS.fetch_sub(0, Ordering::Release);",
+    "harness": "kani_proofs::weak::proof_weak_actor_pins",
+    "expect": "actor observation ends at invalidation"
+  },
+  {
+    "id": "weak-skip-retarget-release",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "if !prev.is_null() {",
+    "after": "if !prev.is_null() && (block.is_null() || prev == block) {",
+    "harness": "kani_proofs::weak::proof_weak_slot_retarget",
+    "expect": "retarget must release the old expired block"
+  },
+  {
+    "id": "weak-pin-ordinary-class",
+    "path": "crates/finch-rt/src/arc/weak.rs",
+    "before": "if block.actor {",
+    "after": "if true {",
+    "harness": "kani_proofs::weak::proof_weak_actor_pins",
+    "expect": "a class weak slot cannot become an actor pin"
   }
 ]

@@ -38,6 +38,7 @@ pub mod set;
 pub mod tbb_engine;
 pub mod text;
 pub mod uring;
+pub mod weak;
 
 /// Executes all `finch-rt` Kani harnesses on default inputs for compile-time
 /// type checking, Clippy linting, and Miri smoke verification under `--features kani-check`.
@@ -61,6 +62,7 @@ pub fn run_all_kani_smoke_proofs() {
     set::run_smoke_proofs();
     tbb_engine::run_smoke_proofs();
     uring::run_smoke_proofs();
+    weak::smoke();
 }
 
 #[cfg(all(test, feature = "kani-check", not(kani)))]

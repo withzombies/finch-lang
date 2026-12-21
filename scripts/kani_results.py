@@ -55,6 +55,11 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
+        "kani_proofs::weak::proof_weak_invalidation": 2,
+        "kani_proofs::weak::proof_weak_slot_retarget": 2,
+        "kani_proofs::weak::proof_weak_actor_pins": 4,
+        "kani_proofs::weak::proof_weak_upgrade_order": 3,
+        "kani_proofs::weak::proof_weak_slot_claims": 2,
         "kani_proofs::claims::proof_string_cursor_claim": 2,
         "kani_proofs::claims::proof_arc_claim_handoffs": 7,
         "kani_proofs::array::proof_array_temporary_storage": 2,
