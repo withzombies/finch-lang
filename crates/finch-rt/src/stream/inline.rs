@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use finch_abi::ObjHeader;
 
-use super::elem_box::{BOOL_OPS, ElemBox};
+use super::elem_box::ElemBox;
 use super::lazy::batch_full;
 use super::pipe::{ArrayBuilder, Pull};
 use super::thunk::Closure;
@@ -260,11 +260,9 @@ impl Step {
             },
             Self::Filter(up, predicate) => {
                 match input {
-                    Some(Item(x)) => match predicate.call1(x.clone_value(), BOOL_OPS) {
-                        Ok(keep) if keep.read_pod::<u8>().unwrap_or(0) != 0 => {
-                            return Emit(Item(x));
-                        }
-                        Ok(_) => {}
+                    Some(Item(x)) => match predicate.call_predicate(x.clone_value()) {
+                        Ok(true) => return Emit(Item(x)),
+                        Ok(false) => {}
                         Err(_) => return Emit(Cancel),
                     },
                     Some(other) => return Emit(other),

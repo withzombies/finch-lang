@@ -302,7 +302,11 @@ impl ArrayBuilder {
             ownership: self.ops.ownership,
             ..array_elem_ops_rc()
         };
-        ElemBox::from_pod(self.finish(), ops)
+        let buffer = self.finish();
+        // SAFETY: The finished array transfers its sole buffer claim (or
+        // null) to the matching ARC slot, preserving the pointer itself.
+        // KANI: proof_stream_pipe_and_array_builder
+        unsafe { ElemBox::from_owned((&raw const buffer).cast(), ops) }
     }
 }
 
@@ -325,11 +329,13 @@ mod tests {
     fn a_finished_batch_retains_its_buffer_pointer_until_final_release() {
         let ops = array_elem_ops_copy::<i64>();
         let mut batch = ArrayBuilder::new(ops, false, 2);
-        batch.push(ElemBox::from_pod(42_i64, ops));
+        batch.push(ElemBox::scalar(42_i64));
         let item = batch.finish_item();
         let copy = item.clone_value();
         drop(item);
-        let buffer = copy.read_pod::<*mut BufferHeader>().unwrap();
+        // SAFETY: finish_item produced a buffer slot. The read borrows
+        // the copy's claim until the next length check completes.
+        let buffer = unsafe { copy.read_prefix::<*mut BufferHeader>() }.unwrap();
         // SAFETY: The copy still owns a populated array.
         assert_eq!(unsafe { rt_array_len(buffer) }, 1);
         drop(copy);
@@ -340,7 +346,7 @@ mod tests {
         let ops = array_elem_ops_copy::<i64>();
         assert_eq!(initial_batch_capacity(usize::MAX), 4);
         let mut batch = ArrayBuilder::new(ops, true, 64);
-        batch.push(ElemBox::from_pod(7_i64, ops));
+        batch.push(ElemBox::scalar(7_i64));
         let first = batch.finish();
         // SAFETY: The builder transfers a live array and its only claim.
         let cap = unsafe {

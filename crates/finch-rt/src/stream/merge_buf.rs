@@ -265,7 +265,7 @@ pub unsafe extern "C" fn rt_stream_merge_array(
             slot.assume_init();
             // Copy the actual pointer, preserving the array element's provenance.
             let handle = slot
-                .read_pod::<*mut ObjHeader>()
+                .read_prefix::<*mut ObjHeader>()
                 .unwrap_or(core::ptr::null_mut());
             source_of(handle)
         };
@@ -303,7 +303,7 @@ mod tests {
     }
 
     fn sample(n: i64) -> ElemBox {
-        ElemBox::from_pod(n, I64_OPS)
+        ElemBox::scalar(n)
     }
 
     // A masked producer needs an explicit wake even when the stage stops.
@@ -326,7 +326,10 @@ mod tests {
         let hooks = scheduler_hooks();
         let (other, peer) = masked_peer(&merge);
         let first = merge.publish(0, sample(11)).unwrap();
-        assert!(matches!(cur.next(), Pull::Item(x) if x.read_pod::<i64>() == Some(11)));
+        // SAFETY: The merge fixture publishes only initialized i64 values.
+        assert!(
+            matches!(cur.next(), Pull::Item(x) if unsafe { x.read_prefix::<i64>() } == Some(11))
+        );
         assert!(hooks.wait_is_pending(other));
         assert!(!hooks.wait_is_pending(first));
         assert!(merge.wait_for_take(first));
@@ -352,7 +355,10 @@ mod tests {
         assert!(!hooks.wait_is_pending(other));
         assert!(!peer.join().unwrap());
         for expected in [11, 22] {
-            assert!(matches!(cur.next(), Pull::Item(x) if x.read_pod::<i64>() == Some(expected)));
+            // SAFETY: The merge fixture publishes only initialized i64 values.
+            assert!(
+                matches!(cur.next(), Pull::Item(x) if unsafe { x.read_prefix::<i64>() } == Some(expected))
+            );
         }
         assert!(matches!(cur.next(), Pull::Cancel));
     }

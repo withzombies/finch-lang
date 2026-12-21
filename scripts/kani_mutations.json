@@ -2500,5 +2500,21 @@
     "after": "if purple_roots.is_empty() {",
     "harness": "kani_proofs::cycles::proof_cycle_purple_pass",
     "expect": "recheck a still-purple candidate with an outside owner"
+  },
+  {
+    "id": "stream-filter-inverted",
+    "path": "crates/finch-rt/src/stream/thunk.rs",
+    "before": "Ok(flag.unwrap_or(0) != 0)",
+    "after": "Ok(flag.unwrap_or(0) == 0)",
+    "harness": "kani_proofs::tbb_engine::proof_stream_predicate_result",
+    "expect": "a filter must preserve true, false and cancellation"
+  },
+  {
+    "id": "stream-tag-demands-exact-size",
+    "path": "crates/finch-rt/src/stream/elem_box.rs",
+    "before": "if !self.live || self.ops.elem_size < core::mem::size_of::<T>() {",
+    "after": "if !self.live || self.ops.elem_size != core::mem::size_of::<T>() {",
+    "harness": "kani_proofs::tbb_engine::proof_stream_pull_factory",
+    "expect": "the tag must be readable at the start of a larger optional"
   }
 ]

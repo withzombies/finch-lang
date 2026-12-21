@@ -9,7 +9,7 @@ use finch_abi::{CallStatus, OUTCOME_HEADER_SIZE, RtBinaryThunk, RtNullaryThunk, 
 
 use crate::arc::claim::Claim;
 use crate::collections::array::ElemOps;
-use crate::stream::elem_box::ElemBox;
+use crate::stream::elem_box::{BOOL_OPS, ElemBox};
 
 /// Marker error: the thunk reported cancellation (or an unsupported status).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +54,7 @@ impl Closure {
     /// `Shared` for cross-task use. Returns `None` if `fn_ptr` is null.
     ///
     /// # Safety
-    /// `fn_ptr` must be null or a valid thunk of the arity later invoked;
+    /// `fn_ptr` must match the arity and slot types used at invocation or be null;
     /// `env` must be null or a live ARC closure environment owned by the
     /// calling task.
     // KANI: proof_stream_thunk_env_claims
@@ -143,6 +143,15 @@ impl Closure {
         });
         drop(arg);
         r
+    }
+
+    /// A successful filter predicate returns exactly one Finch Bool byte.
+    pub(crate) fn call_predicate(&self, arg: ElemBox) -> Result<bool, Cancelled> {
+        let result = self.call1(arg, BOOL_OPS)?;
+        // SAFETY: The filter ABI requires an initialized byte on success.
+        // KANI: proof_stream_predicate_result
+        let flag = unsafe { result.read_prefix::<u8>() };
+        Ok(flag.unwrap_or(0) != 0)
     }
 
     /// Invokes a two-argument thunk, moving both claims into the callee.

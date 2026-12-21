@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use finch_abi::ObjHeader;
 
-use super::elem_box::{ElemBox, I64_OPS, read_ops};
+use super::elem_box::{ElemBox, read_ops};
 use super::pipe::Pull;
 use super::thunk::Closure;
 use super::{Cursor, OpenCtx, Source, new_stream};
@@ -41,7 +41,9 @@ impl OptionalLayout {
     /// `self`. Only a `.some` variant contains initialized payload bytes.
     // KANI: proof_stream_pull_factory
     pub(crate) unsafe fn unpack(self, mut value: ElemBox) -> Pull {
-        match value.read_pod::<u32>() {
+        // SAFETY: Every variant starts with an initialized u32 tag.
+        // KANI: proof_stream_pull_factory
+        match unsafe { value.read_prefix::<u32>() } {
             Some(0) => Pull::Eof,
             Some(1) => {
                 // SAFETY: The checked range fits the optional, and the tag
@@ -77,7 +79,7 @@ struct Traversal {
 impl Source for Recipe {
     fn open(&self, ctx: &OpenCtx) -> Box<dyn Cursor> {
         let scope = Arc::new(RtScope::from_arc(Arc::clone(&ctx.scope)));
-        let handle = ElemBox::from_pod(Arc::as_ptr(&scope), I64_OPS);
+        let handle = ElemBox::scalar(Arc::as_ptr(&scope));
         let cursor = self.open.call1(handle, self.cursor).ok();
         Box::new(Traversal {
             cancelled: cursor.is_none(),
@@ -169,6 +171,7 @@ pub unsafe extern "C" fn rt_stream_from_pull(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stream::elem_box::I64_OPS;
     use crate::stream::{source_of, with_internal_scope};
     use core::sync::atomic::{AtomicUsize, Ordering};
     use finch_abi::{CallStatus, OUTCOME_HEADER_SIZE};
@@ -253,7 +256,8 @@ mod tests {
             let mut first = source.open(&ctx);
             assert_eq!(STEPS.load(Ordering::SeqCst), 0);
             let first_item = match first.next() {
-                Pull::Item(value) => value.read_pod::<i64>(),
+                // SAFETY: step writes a complete i64 on a successful pull.
+                Pull::Item(value) => unsafe { value.read_prefix::<i64>() },
                 _ => None,
             };
             assert_eq!(first_item, Some(73));

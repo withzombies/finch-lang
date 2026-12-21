@@ -184,6 +184,8 @@ REQUIRED = {
         "kani_proofs::proof_async_future_slot": 4,
     },
     "streams": {
+        "kani_proofs::tbb_engine::proof_stream_pull_factory": 2,
+        "kani_proofs::tbb_engine::proof_stream_predicate_result": 3,
         "kani_proofs::tbb_engine::proof_stream_array_capture": 2,
         "kani_proofs::tbb_engine::proof_rt_handle_payload_roundtrip": 4,
         "kani_proofs::tbb_engine::proof_pool_slot_quota_and_sibling_decision": 5,

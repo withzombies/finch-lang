@@ -431,7 +431,7 @@ mod tests {
             assert!(matches!(owner.pull(), Pull::Eof));
             owner.close();
             owner.close();
-            Pull::Item(elem_box::ElemBox::from_pod(42_i64, elem_box::I64_OPS))
+            Pull::Item(elem_box::ElemBox::scalar(42_i64))
         }
 
         fn close(&mut self) {

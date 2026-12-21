@@ -9,7 +9,7 @@ use finch_abi::{BufferHeader, ObjHeader, RtAcceptThunk};
 use crate::arc::rt_handle::OwnedHandle;
 use crate::collections::array::{ElemOps, rt_array_get, rt_array_len};
 use crate::collections::set::{SetOps, rt_set_to_array};
-use crate::stream::elem_box::{ElemBox, I64_OPS, read_ops};
+use crate::stream::elem_box::{ElemBox, read_ops};
 use crate::stream::inline::{Op, stage};
 use crate::stream::pipe::Pull;
 use crate::stream::thunk::Closure;
@@ -207,7 +207,7 @@ impl Cursor for RangeCursor {
         match range_step(self.next, self.end, self.inclusive) {
             Some((v, following)) => {
                 self.next = following;
-                Pull::Item(ElemBox::from_pod(v, I64_OPS))
+                Pull::Item(ElemBox::scalar(v))
             }
             None => {
                 self.next = None;
