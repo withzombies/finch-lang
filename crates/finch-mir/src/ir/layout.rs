@@ -199,7 +199,7 @@ pub enum ClassKind {
     /// Grapheme or UTF-8 byte traversal over a retained string snapshot.
     /// Both store a byte offset and a byte length.
     StringCursor,
-    /// Heap-allocated shared mutable closure capture environment.
+    /// Compiler-owned closure environment or shared mutable capture cell.
     ClosureEnv,
     /// Shared lazy first-read `par let` join slot.
     JoinSlot {

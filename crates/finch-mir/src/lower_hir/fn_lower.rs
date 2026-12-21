@@ -627,11 +627,23 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     }
 
     fn capture_place(&mut self, env: LocalId, field: usize, boxed: bool, span: Span) -> Place {
-        if boxed {
-            Place::local(self.load_captured_box(env, field, span)).class_field(0)
-        } else {
-            Place::local(env).class_field(field)
+        let capture = Place::local(env).class_field(field);
+        if !boxed {
+            return capture;
         }
+        // The environment owns this immutable link for the entire call.
+        // Read and write a plain value through it without acquiring another
+        // claim on the cell at every access, including across a suspended RHS.
+        let value = capture.class_field(0);
+        if self
+            .ctx
+            .module
+            .place_ty_ref(self.b.func(), &value)
+            .is_some_and(MirType::is_plain_scalar)
+        {
+            return value;
+        }
+        Place::local(self.load_captured_box(env, field, span)).class_field(0)
     }
 
     /// Resolve storage once for reads, writes and compound updates.
@@ -1220,7 +1232,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 }
 
 /// Walks an HIR block and marks every local captured with `CaptureMode::SharedMutableBox`
-/// in any nested closure so MIR allocates a shared heap `MutableBox` even for non-escaping
+/// in any nested closure so MIR preserves a shared cell even for non-escaping
 /// closures (such as `Array.forEach`).
 pub(crate) fn mark_shared_mutable_captures_in_block(
     block: &HirBlock,

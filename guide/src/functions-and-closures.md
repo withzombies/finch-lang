@@ -343,6 +343,47 @@ When a Rust library takes a callback, keep the Finch closure on a Finch
 task. [Closures and callbacks](rust-closures.md) shows how to offer a
 trailing closure over a Rust reader and how to answer a Rust worker.
 
+### Sharing a local variable without a heap allocation
+
+A callback can refer directly to storage in the function that created it.
+Here `forward` passes the callback to `twice`. The task can yield between
+calls and both calls still update the same `ticks`.
+
+```finch
+import tasks
+
+func twice(_ body: () -> Void) {
+    body()
+    tasks.yieldNow()
+    body()
+}
+
+func forward(_ body: () -> Void) {
+    twice(body)
+}
+
+func main() {
+    var ticks = 0
+    forward { ticks += 1 }
+    print(ticks) // 2
+}
+```
+
+The native compiler can keep the variable and its callbacks in the
+creating function's stack frame when all their captures are integers,
+`Bool` or `Float64`. It follows local aliases and direct calls to Finch
+helpers. Every callback sharing the variable must stay in the same task
+and finish before the creating function returns. A callback can run many
+times, including across waits.
+
+If one callback escapes through a return or stored value, all callbacks
+sharing the variable keep heap storage. The compiler also uses the heap
+when a nested closure captures the variable again, a loop can create the
+same callback or variable repeatedly, or the callback passes through an
+indirect or foreign call. If the compiler estimates that the extra storage
+would exceed 4 KiB in one frame, it keeps the captures on the heap.
+These choices leave the sharing rules unchanged.
+
 ### Returning a closure for use by child tasks
 
 A function can hand back a closure to run in several tasks. Finch checks

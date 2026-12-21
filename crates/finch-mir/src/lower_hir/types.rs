@@ -371,7 +371,7 @@ impl<'pkg> LowerCtx<'pkg> {
         cid
     }
 
-    /// Ensures a 1-field task-local heap box `ClassKind::ClosureEnv` for a shared mutable `var`.
+    /// Ensures a one-field task-local cell for a shared mutable `var`.
     pub fn ensure_mutable_box_class(&mut self, inner_ty: MirType) -> ClassId {
         if let Some(&cid) = self.mutable_box_class.get(&inner_ty) {
             return cid;

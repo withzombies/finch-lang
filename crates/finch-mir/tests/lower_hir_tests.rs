@@ -855,6 +855,28 @@ func main() {
 }
 
 #[test]
+fn scalar_updates_use_the_environments_cell_without_an_extra_arc_claim() {
+    let (_, dump) = lower_ok(
+        r#"
+func main() {
+    var x = 10
+    let step: () -> Void = { x += 1 }
+    step()
+    print(x)
+}
+"#,
+    );
+    assert!(
+        dump.contains("->0->0 = "),
+        "expected direct cell write:\n{dump}"
+    );
+    assert!(
+        !dump.contains("RcInc(_1->0)"),
+        "unexpected cell retain:\n{dump}"
+    );
+}
+
+#[test]
 fn t20_func_ref_and_bound_method_values() {
     use finch_mir::{Rvalue, StatementKind};
 

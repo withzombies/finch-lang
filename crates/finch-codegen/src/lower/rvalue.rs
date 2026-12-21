@@ -7,14 +7,50 @@ use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{InstBuilder, MemFlagsData, TrapCode, Value, types};
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::Module;
-use finch_abi::symbols;
+use finch_abi::{ObjHeader, symbols};
 use finch_diagnostics::Span;
 use finch_mir::{AggregateKind, BinaryOp, MirType, Operand, Place, Rvalue, UnaryOp};
 
 use crate::error::CodegenError;
-use crate::layout::{PTR_CLIF_TYPE, PTR_SIZE};
+use crate::layout::{ClassLayout, PTR_CLIF_TYPE, PTR_SIZE};
 use crate::lower::func::{FuncLowering, LoweredValue, ResolvedPlace, emit_memcpy};
 use crate::lower::stmt::extract_weak_target_ptr;
+
+/// A helper takes the same closure ABI for borrowed and escaping callers.
+/// Keep its ordinary retains and releases balanced with the MIR claim.
+/// The creator's frame holds one additional claim until the whole group
+/// vanishes together. All outgoing references stay inside that group, so
+/// retirement needs no destructor, heap free or collector registration.
+fn allocate_object(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    dest: &Place,
+    descriptor: Value,
+    layout: &ClassLayout,
+) -> Result<Value, CodegenError> {
+    if !fl.cg.frame_captures.contains(fl.mir_fn.id, dest) {
+        let alloc = fl.runtime_func_ref(fb, symbols::RT_ALLOC_OBJ)?;
+        let call = fb.ins().call(alloc, &[descriptor]);
+        return Ok(fb.inst_results(call)[0]);
+    }
+
+    let (_, address) = FuncLowering::alloc_temp_slot(fb, layout.alloc_size, layout.alloc_align);
+    let claims = fb.ins().iconst(types::I64, 2);
+    // Same local, black, unbuffered header as ObjHeader::new_local.
+    fb.ins().store(
+        MemFlagsData::trusted(),
+        claims,
+        address,
+        std::mem::offset_of!(ObjHeader, count) as i32,
+    );
+    fb.ins().store(
+        MemFlagsData::trusted(),
+        descriptor,
+        address,
+        std::mem::offset_of!(ObjHeader, tagged_desc) as i32,
+    );
+    Ok(address)
+}
 
 /// Lowers `rvalue` and writes its result into `dest`.
 pub fn lower_assign_rvalue(
@@ -52,11 +88,8 @@ pub fn lower_assign_rvalue(
             })?;
             let gv = fl.cg.object_module.declare_data_in_func(desc_id, fb.func);
             let desc_ptr = fb.ins().symbol_value(PTR_CLIF_TYPE, gv);
-            let alloc_ref = fl.runtime_func_ref(fb, symbols::RT_ALLOC_OBJ)?;
-            let call = fb.ins().call(alloc_ref, &[desc_ptr]);
-            let obj_ptr = fb.inst_results(call)[0];
-
             let class_layout = fl.cg.layouts.class_layout(fl.cg.mir, *class_id).clone();
+            let obj_ptr = allocate_object(fl, fb, dest, desc_ptr, &class_layout)?;
             for (idx, field_op) in fields.iter().enumerate() {
                 let field_layout =
                     class_layout
@@ -134,9 +167,7 @@ pub fn lower_assign_rvalue(
                 let env_layout = fl.cg.layouts.closure_env_layout(fl.cg.mir, &cap_tys);
                 let gv = fl.cg.object_module.declare_data_in_func(desc_id, fb.func);
                 let desc_ptr = fb.ins().symbol_value(PTR_CLIF_TYPE, gv);
-                let alloc_ref = fl.runtime_func_ref(fb, symbols::RT_ALLOC_OBJ)?;
-                let call = fb.ins().call(alloc_ref, &[desc_ptr]);
-                let obj_ptr = fb.inst_results(call)[0];
+                let obj_ptr = allocate_object(fl, fb, dest, desc_ptr, &env_layout)?;
 
                 for (field_layout, val) in env_layout.fields.iter().zip(cap_vals) {
                     let faddr = fb.ins().iadd_imm_s(

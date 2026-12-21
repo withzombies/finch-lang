@@ -9,6 +9,7 @@
 
 mod actor;
 mod builtins;
+mod captures;
 mod debug;
 pub(crate) mod emit;
 pub mod func;
@@ -136,6 +137,7 @@ pub struct ModuleCodegen<'a> {
     pub func_ids: HashMap<FuncId, ClifFuncId>,
     actor_bodies: HashMap<FuncId, ClifFuncId>,
     frame_costs: stack::FrameCosts,
+    frame_captures: captures::FrameCaptures,
     /// Process-lifetime cells keyed by declaration, including distinct
     /// globals with the same spelling or initial value.
     module_slots: HashMap<i128, DataId>,
@@ -184,6 +186,7 @@ impl<'a> ModuleCodegen<'a> {
             func_ids: HashMap::new(),
             actor_bodies: HashMap::new(),
             frame_costs: stack::FrameCosts::default(),
+            frame_captures: captures::FrameCaptures::infer(mir),
             module_slots: HashMap::new(),
             source_map: options.source_map.as_ref(),
             debug: options

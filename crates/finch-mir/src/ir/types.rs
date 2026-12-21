@@ -272,6 +272,20 @@ impl MirType {
         Self::Stream(Box::new(elem))
     }
 
+    /// Plain values with no address, identity or cleanup obligation.
+    /// Several managed handles also use scalar machine registers.
+    pub const fn is_plain_scalar(&self) -> bool {
+        matches!(
+            self,
+            Self::Bool
+                | Self::Int {
+                    bits: 8 | 16 | 32 | 64,
+                    ..
+                }
+                | Self::Float64
+        )
+    }
+
     /// Returns `true` if values of this type own one or more ARC heap claims
     /// that must be retained on copy and released on overwrite/scope exit.
     pub fn needs_arc(&self, module: &MirModule) -> bool {
