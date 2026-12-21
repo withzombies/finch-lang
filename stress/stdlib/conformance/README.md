@@ -38,7 +38,7 @@ to locate the input. A batch-only failure still fails the check.
   input columns on all 20,171 lines. Each input is counted once.
 
 The upstream cases complement the [module tests](../reference/README.md).
-For example, the [JSON regression](../reference/json.finch) checks an
+For example, the [JSON regression](../../../stdlib/codec/codecs_tests.finch) checks an
 ignored value 100,000 levels deep and the [TOML tests](../../../stdlib/toml/toml_tests.finch)
 combine dotted paths, arrays and sections at the nesting limit.
 
