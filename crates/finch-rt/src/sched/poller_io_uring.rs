@@ -1266,6 +1266,16 @@ mod linux_impl {
                 }
             }
 
+            Ok(self.dispatch_uring_completions(uring, cqes))
+        }
+
+        // A Cancel CQE acknowledges the request to cancel. Only the original
+        // AsyncOp CQE can retire an abandoned buffer, in either delivery order.
+        fn dispatch_uring_completions(
+            &self,
+            uring: &IoUringBackend,
+            cqes: impl IntoIterator<Item = (u64, i32)>,
+        ) -> usize {
             let mut dispatched = 0usize;
             for (ud, res) in cqes {
                 let Some((tag, payload)) = unpack_user_data(ud) else {
@@ -1343,7 +1353,7 @@ mod linux_impl {
                     }
                 }
             }
-            Ok(dispatched)
+            dispatched
         }
 
         // Publish the replacement interest before releasing the table.
@@ -1660,7 +1670,8 @@ mod linux_impl {
     #[cfg(all(test, not(miri)))]
     mod epoll_tests;
 
-    // These three tests exercise the ring API directly, including SQEs.
+    #[cfg(all(test, not(miri), not(feature = "test-epoll")))]
+    mod completion_tests;
     #[cfg(all(test, not(miri), not(feature = "test-epoll")))]
     mod tests {
         use super::*;
