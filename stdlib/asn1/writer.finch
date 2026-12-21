@@ -16,6 +16,26 @@
 
 import strings
 
+func encodeDerValue(_ value: Asn1Value, depth: Int) -> Result<[UInt8], Asn1Error> {
+    return match value {
+        case let .boolean(b) => wrapTlv(Asn1Tag.boolean(), [if b { UInt8(255) } else { UInt8(0) }])
+        case let .integer(bytes) => encodeIntegerDer(bytes)
+        case let .bitString(unused, bytes) => encodeBitStringDer(unused, bytes)
+        case let .octetString(bytes) => wrapTlv(Asn1Tag.octetString(), bytes)
+        case .nullValue => wrapTlv(Asn1Tag.nullTag(), [])
+        case let .oid(o) => encodeOidDer(o)
+        case let .utf8String(s) => wrapTlv(Asn1Tag.utf8String(), s.utf8.toArray())
+        case let .printableString(s) => encodePrintableDer(s)
+        case let .ia5String(s) => encodeIa5Der(s)
+        case let .utcTime(s) => wrapTlv(Asn1Tag.utcTime(), s.utf8.toArray())
+        case let .generalizedTime(s) => wrapTlv(Asn1Tag.generalizedTime(), s.utf8.toArray())
+        case let .sequence(items) => encodeSequenceDer(items, Asn1Tag.sequence(), depth: depth + 1)
+        case let .set(items) => encodeSetDer(items, depth: depth + 1)
+        case let .explicitContext(num, items) => encodeSequenceDer(items, Asn1Tag.context(num, constructed: true), depth: depth + 1)
+        case let .rawTlv(tag, body) => wrapTlv(tag, body)
+    }
+}
+
 func isPrintableByte(_ b: Int) -> Bool {
     if b >= 65 && b <= 90 {
         return true
@@ -133,34 +153,25 @@ func wrapTlv(_ tag: Asn1Tag, _ body: [UInt8]) -> Result<[UInt8], Asn1Error> {
     return .ok(out)
 }
 
-func encodeSequenceDer(_ items: [Asn1Value], _ tag: Asn1Tag) -> Result<[UInt8], Asn1Error> {
+func encodeSequenceDer(_ items: [Asn1Value], _ tag: Asn1Tag, depth: Int) -> Result<[UInt8], Asn1Error> {
+    checkAsn1Depth(depth)?
     var body: [UInt8] = []
     for item in items {
-        let enc = encodeDer(item)?
+        let enc = encodeDerValue(item, depth: depth)?
         body = body.appending(contentsOf: enc)
     }
     return wrapTlv(tag, body)
 }
 
-func encodeSetDer(_ items: [Asn1Value]) -> Result<[UInt8], Asn1Error> {
+func encodeSetDer(_ items: [Asn1Value], depth: Int) -> Result<[UInt8], Asn1Error> {
+    checkAsn1Depth(depth)?
     var encodedItems: [[UInt8]] = []
     for item in items {
-        let enc = encodeDer(item)?
+        let enc = encodeDerValue(item, depth: depth)?
         encodedItems = encodedItems.appending(enc)
     }
-    // Canonical DER SET ordering (X.690 §11.6): sort encoded element byte sequences lexicographically.
-    var sorted = encodedItems
-    var i = 1
-    while i < sorted.count {
-        let key = sorted[i]
-        var j = i - 1
-        while j >= 0 && compareBytesLex(sorted[j], key) > 0 {
-            sorted = sorted.replacing(at: j + 1, with: sorted[j])
-            j -= 1
-        }
-        sorted = sorted.replacing(at: j + 1, with: key)
-        i += 1
-    }
+    // Compare the entire encodings, including each tag and length.
+    let sorted = encodedItems.sorted(by: { a, b in compareBytesLex(a, b) < 0 })
     var body: [UInt8] = []
     for elem in sorted {
         body = body.appending(contentsOf: elem)

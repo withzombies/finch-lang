@@ -1,0 +1,68 @@
+// Build the wire bytes independently of the writer. At depth 64, the
+// outermost SEQUENCE contains 126 bytes and still has a short length.
+func sixtyFourSequences() -> [UInt8] {
+    var bytes: [UInt8] = []
+    for i in 0..<64 {
+        let header: [UInt8] = [0x30, UInt8(i * 2)]
+        bytes = header.appending(contentsOf: bytes)
+    }
+    return bytes
+}
+
+func indefiniteSequences(_ depth: Int) -> [UInt8] {
+    var bytes: [UInt8] = []
+    for _ in 0..<depth { bytes = bytes.appending(contentsOf: [0x30, 0x80]) }
+    for _ in 0..<depth { bytes = bytes.appending(contentsOf: [0, 0]) }
+    return bytes
+}
+
+func reencodeBer(_ bytes: [UInt8]) -> Result<[UInt8], Asn1Error> {
+    encodeDer(parseBer(bytes)?)
+}
+
+@Test
+func constructedValuesShareOneDepthLimit() {
+    let wire = sixtyFourSequences()
+    let limit = Asn1Error.codec(.invalidValue("ASN.1 nesting exceeds 64 levels"))
+    par let canonical = reencodeBer(indefiniteSequences(64))
+    #expect(canonical == .ok(wire))
+    #expect(parseDer(wire).isOk)
+    // A SET, a SEQUENCE or a context-specific wrapper takes one more level.
+    let tags: [UInt8] = [0x31, 0x30, 0xA0]
+    for tag in tags {
+        let header: [UInt8] = [tag, 0x81, 0x80]
+        #expect(parseDer(header.appending(contentsOf: wire)) == .err(limit))
+    }
+    #expect(parseBer(indefiniteSequences(65)) == .err(limit))
+    #expect(parseBer(indefiniteSequences(512)) == .err(limit))
+}
+
+@Test
+func constructedChildStaysInsideItsParent() {
+    // Bytes after a definite SEQUENCE cannot complete an inner length,
+    // payload or end-of-contents marker.
+    #expect(parseDer([0x30, 1, 4, 0]) == .err(.truncated(3)))
+    #expect(parseDer([0x30, 3, 4, 2, 65, 66]) == .err(.truncated(4)))
+    #expect(parseBer([0x30, 2, 0x30, 0x80, 0, 0]) == .err(.truncated(4)))
+    let wire: [UInt8] = [0x30, 6, 0x30, 0x80, 0, 0, 5, 0]
+    #expect(parseBer(wire) == .ok(.sequence([.sequence([]), .nullValue])))
+}
+
+@Test
+func encodingCountsParentsAndAllowsWideValues() {
+    var value: Asn1Value = .sequence([])
+    for _ in 1..<64 { value = .sequence([value]) }
+    #expect(encodeDer(value) == .ok(sixtyFourSequences()))
+    #expect(encodeDer(.set([value])).isErr)
+    #expect(encodeDer(.explicitContext(0, [value])).isErr)
+    for _ in 64..<512 { value = .sequence([value]) }
+    #expect(encodeDer(value).isErr)
+    var items: [Asn1Value] = []
+    for _ in 0..<256 { items = items.appending(.nullValue) }
+    let wide: Asn1Value = .sequence(items)
+    guard let wire = encodeDer(wide).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(parseDer(wire) == .ok(wide))
+}

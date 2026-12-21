@@ -283,12 +283,7 @@ impl ObjectIdentifier {
         } else {
             arcs = [2, head - 80]
         }
-        var i = 1
-        while i < subids.count {
-            arcs = arcs.appending(subids[i])
-            i += 1
-        }
-        return .ok(ObjectIdentifier(arcs: arcs))
+        return .ok(ObjectIdentifier(arcs: arcs.appending(contentsOf: subids.dropFirst())))
     }
 
     /// Well-known OID: SHA-256 with RSA Encryption (`1.2.840.113549.1.1.11`).

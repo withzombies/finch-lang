@@ -464,22 +464,56 @@ func main() -> Result<Void, toml.CodecError> {
 
 ---
 
-## ASN.1 DER & PEM (`import asn1`)
+## ASN.1 values in DER and BER (`import asn1`)
 
-`asn1` implements pure-Finch **ASN.1 DER** (ITU-T X.690) encoding/decoding, `ObjectIdentifier` (`1.3.101.112`), strict canonical length validation, and RFC 7468 PEM block armor (`PemBlock`):
-
-| API | Description |
-| :--- | :--- |
-| `DerValue`, `DerTag`, `asn1.encodeDer(_:)`, `asn1.decodeDer(_:)` | Strict DER TLV serialization and parsing (rejecting non-minimal lengths and trailing bytes). |
-| `ObjectIdentifier.parse(_:)`, `.encodeDer()`, `.toString()` | OID parsing, base-128 sub-identifier encoding, and comparison. |
-| `PemBlock`, `asn1.encodePem(_:)`, `asn1.decodePem(_:)` | RFC 7468 PEM framing for certificates and cryptographic keys. |
+An ASN.1 value has a tag, a length and some content. For example,
+`[0x02, 0x01, 0x2A]` is an integer with one byte of content, the number
+42. Use `parseDer` to read one value and `encodeDer` to write it.
+`parseBer` also accepts some alternative encodings. All three operations
+return a `Result`, so you can use `?` to return an `Asn1Error` to the caller.
 
 ```finch
 import asn1
 
-func ed25519Oid() -> Result<String, asn1.Asn1Error> {
-    let oid = asn1.ObjectIdentifier.parse("1.3.101.112")?
-    return .ok(oid.toString())
+func main() -> Result<Void, asn1.Asn1Error> {
+    let answer = asn1.Asn1Value.fromInt(42)
+    let wire = asn1.encodeDer(answer)?
+    precondition(wire == [0x02, 0x01, 0x2A])
+    let restored = asn1.parseDer(wire)?
+    precondition(restored.toInt() == .ok(42))
+
+    // BER can mark the end of a sequence with two zero bytes.
+    let message: [UInt8] = [0x30, 0x80, 0x02, 0x01, 0x2A, 0, 0]
+    let parsed = asn1.parseBer(message)?
+    precondition(parsed == .sequence([answer]))
+    precondition(asn1.parseDer(message).isErr)
+    let definite = asn1.encodeDer(parsed)?
+    precondition(definite == [0x30, 0x03, 0x02, 0x01, 0x2A])
+    return .ok(())
+}
+```
+
+Sequences, sets and explicit context tags can nest up to 64 levels.
+The reader and writer count only the containers on the way to a value.
+For example, a sequence with 100 integers uses one level. A child must
+fit inside its parent, even if more input follows. A `rawTlv` keeps its
+payload as opaque bytes.
+
+Use `ObjectIdentifier.parse` to turn a dotted name into arcs and
+`.oid` to put that identifier in a value. For typed records,
+`encodeRecordDer` and `decodeRecordDer` use Finch's representation of a
+record as a sequence of field names and values. See the
+[ASN.1 reference](../api/asn1.md) for the supported types.
+
+```finch
+import asn1
+
+func main() -> Result<Void, asn1.Asn1Error> {
+    let oid = asn1.ObjectIdentifier.parse("2.5.4.3")?
+    let encoded = asn1.encodeDer(.oid(oid))?
+    precondition(asn1.parseDer(encoded) == .ok(.oid(oid)))
+    precondition(oid.toString() == "2.5.4.3")
+    return .ok(())
 }
 ```
 

@@ -15,54 +15,25 @@
 
 import encoding
 
-/// Encodes an `Asn1Value` into canonical DER bytes.
+/// Encodes an `Asn1Value` as DER. Sequences, sets and explicit context
+/// tags share a limit of 64 nested containers. Raw payloads stay opaque.
 pub func encodeDer(_ value: Asn1Value) -> Result<[UInt8], Asn1Error> {
-    return match value {
-        case let .boolean(b) => wrapTlv(Asn1Tag.boolean(), [if b { UInt8(255) } else { UInt8(0) }])
-        case let .integer(bytes) => encodeIntegerDer(bytes)
-        case let .bitString(unused, bytes) => encodeBitStringDer(unused, bytes)
-        case let .octetString(bytes) => wrapTlv(Asn1Tag.octetString(), bytes)
-        case .nullValue => wrapTlv(Asn1Tag.nullTag(), [])
-        case let .oid(o) => encodeOidDer(o)
-        case let .utf8String(s) => wrapTlv(Asn1Tag.utf8String(), s.utf8.toArray())
-        case let .printableString(s) => encodePrintableDer(s)
-        case let .ia5String(s) => encodeIa5Der(s)
-        case let .utcTime(s) => wrapTlv(Asn1Tag.utcTime(), s.utf8.toArray())
-        case let .generalizedTime(s) => wrapTlv(Asn1Tag.generalizedTime(), s.utf8.toArray())
-        case let .sequence(items) => encodeSequenceDer(items, Asn1Tag.sequence())
-        case let .set(items) => encodeSetDer(items)
-        case let .explicitContext(num, items) => encodeSequenceDer(items, Asn1Tag.context(num, constructed: true))
-        case let .rawTlv(tag, body) => wrapTlv(tag, body)
-    }
+    encodeDerValue(value, depth: 0)
 }
 
 /// Strictly parses a single canonical DER TLV from `bytes`, rejecting non-minimal
 /// lengths/integers, indefinite lengths, non-canonical booleans, invalid UTF-8,
-/// invalid `BIT STRING` unused bits, and trailing garbage bytes.
+/// invalid `BIT STRING` unused bits and trailing bytes. Accepts up to
+/// 64 nested sequences, sets and explicit context tags.
 pub func parseDer(_ bytes: [UInt8]) -> Result<Asn1Value, Asn1Error> {
-    if bytes.isEmpty {
-        return .err(.truncated(0))
-    }
-    let cursor = DerCursor(bytes: bytes, pos: 0, strictDer: true)
-    let value = cursor.readValue()?
-    if cursor.remaining() > 0 {
-        return .err(.trailingBytes(cursor.remaining()))
-    }
-    return .ok(value)
+    parseDocument(bytes, strictDer: true)
 }
 
 /// Leniently parses a BER TLV from `bytes`, accepting non-minimal definite lengths,
-/// indefinite-length constructed TLVs, non-`0xFF` nonzero booleans, and non-minimal integers.
+/// indefinite-length containers, non-`0xFF` nonzero booleans and non-minimal
+/// integers. The same nesting limit applies as for `parseDer`.
 pub func parseBer(_ bytes: [UInt8]) -> Result<Asn1Value, Asn1Error> {
-    if bytes.isEmpty {
-        return .err(.truncated(0))
-    }
-    let cursor = DerCursor(bytes: bytes, pos: 0, strictDer: false)
-    let value = cursor.readValue()?
-    if cursor.remaining() > 0 {
-        return .err(.trailingBytes(cursor.remaining()))
-    }
-    return .ok(value)
+    parseDocument(bytes, strictDer: false)
 }
 
 /// Encodes any Finch `Encode` value (synthesized or handwritten) as canonical ASN.1 DER
@@ -329,10 +300,15 @@ impl Debug for Asn1Value {
 
 // Private helpers
 
-// Private class box used internally during collection construction so recursive
-// `Asn1Value` arrays never trigger recursive `ty_has_drop` traversal.
-class Asn1ValueBox {
-    let value: Asn1Value
+// Count containers on a single path. Check each one before descending
+// so that even an empty container at level 65 fails in both directions.
+let ASN1_MAX_DEPTH = 64
+
+func checkAsn1Depth(_ depth: Int) -> Result<Void, Asn1Error> {
+    if depth > ASN1_MAX_DEPTH {
+        return .err(.codec(.invalidValue(f"ASN.1 nesting exceeds {ASN1_MAX_DEPTH} levels")))
+    }
+    return .ok(())
 }
 
 func formatAsn1ListDebug(_ name: String, _ items: [Asn1Value]) -> String {

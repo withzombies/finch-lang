@@ -12,9 +12,19 @@
 // }
 // ```
 
+func parseDocument(_ bytes: [UInt8], strictDer: Bool) -> Result<Asn1Value, Asn1Error> {
+    let cursor = DerCursor(bytes: bytes, pos: 0, end: bytes.count, strictDer: strictDer)
+    let value = cursor.readValue(depth: 0)?
+    if cursor.remaining() > 0 {
+        return .err(.trailingBytes(cursor.remaining()))
+    }
+    return .ok(value)
+}
+
 class DerCursor {
     let bytes: [UInt8]
     var pos: Int
+    let end: Int
     let strictDer: Bool
 }
 
@@ -25,11 +35,11 @@ enum DecodedLength {
 
 impl DerCursor {
     func remaining() -> Int {
-        self.bytes.count - self.pos
+        self.end - self.pos
     }
 
     func readByte() -> Result<Int, Asn1Error> {
-        if self.pos >= self.bytes.count {
+        if self.pos >= self.end {
             return .err(.truncated(self.pos))
         }
         let b = Int(self.bytes[self.pos])
@@ -38,7 +48,7 @@ impl DerCursor {
     }
 
     func readBytes(_ count: Int) -> Result<[UInt8], Asn1Error> {
-        if count < 0 || self.pos + count > self.bytes.count {
+        if count < 0 || count > self.remaining() {
             return .err(.truncated(self.pos))
         }
         let slice = self.bytes.slice(self.pos..<(self.pos + count))
@@ -109,56 +119,57 @@ impl DerCursor {
         return .ok(.definite(len))
     }
 
-    func readConstructedChildren(_ length: DecodedLength) -> Result<[Asn1Value], Asn1Error> {
-        var boxes: [Asn1ValueBox] = []
+    func readConstructedChildren(_ length: DecodedLength, depth: Int) -> Result<[Asn1Value], Asn1Error> {
+        checkAsn1Depth(depth)?
+        var children: [Asn1Value] = []
         match length {
-            case let .definite(byteLen) => {
-                if self.pos + byteLen > self.bytes.count {
+            case let .definite(size) => {
+                if size > self.remaining() {
                     return .err(.truncated(self.pos))
                 }
-                let endPos = self.pos + byteLen
-                while self.pos < endPos {
-                    let child = self.readValue()?
-                    boxes = boxes.appending(Asn1ValueBox(value: child))
+                // Share the input, but never read a child's tag, length,
+                // payload or BER end marker past the enclosing value.
+                let body = DerCursor(bytes: self.bytes, pos: self.pos, end: self.pos + size, strictDer: self.strictDer)
+                while body.remaining() > 0 {
+                    let child = body.readValue(depth: depth)?
+                    children = children.appending(child)
                 }
-                if self.pos != endPos {
-                    return .err(.truncated(self.pos))
-                }
+                self.pos = body.end
             }
             case .indefinite => {
                 while true {
-                    if self.pos + 2 > self.bytes.count {
+                    if self.remaining() < 2 {
                         return .err(.truncated(self.pos))
                     }
-                    if Int(self.bytes[self.pos]) == 0 && Int(self.bytes[self.pos + 1]) == 0 {
+                    if self.bytes[self.pos] == 0 && self.bytes[self.pos + 1] == 0 {
                         self.pos += 2
                         break
                     }
-                    let child = self.readValue()?
-                    boxes = boxes.appending(Asn1ValueBox(value: child))
+                    let child = self.readValue(depth: depth)?
+                    children = children.appending(child)
                 }
             }
         }
-        return .ok(boxes.map { b in b.value })
+        return .ok(children)
     }
 
-    func readValue() -> Result<Asn1Value, Asn1Error> {
+    func readValue(depth: Int) -> Result<Asn1Value, Asn1Error> {
         let tag = self.readTag()?
         let length = self.readLength()?
 
         // Context-specific constructed -> `.explicitContext(number, children)`
         if tag.tagClass == .contextSpecific && tag.constructed {
-            let children = self.readConstructedChildren(length)?
+            let children = self.readConstructedChildren(length, depth: depth + 1)?
             return .ok(.explicitContext(tag.number, children))
         }
 
         // Universal constructed SEQUENCE / SET
         if tag.tagClass == .universal && tag.constructed && tag.number == TAG_SEQUENCE {
-            let children = self.readConstructedChildren(length)?
+            let children = self.readConstructedChildren(length, depth: depth + 1)?
             return .ok(.sequence(children))
         }
         if tag.tagClass == .universal && tag.constructed && tag.number == TAG_SET {
-            let children = self.readConstructedChildren(length)?
+            let children = self.readConstructedChildren(length, depth: depth + 1)?
             return .ok(.set(children))
         }
 

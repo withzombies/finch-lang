@@ -102,6 +102,7 @@ standard_modules! {
         "asn1/reader",
         "asn1/codec",
         "asn1/asn1_tests",
+        "asn1/nesting_tests",
     ],
     "encoding" => STD_ENCODING [
         "encoding/encoding",

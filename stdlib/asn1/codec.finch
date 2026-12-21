@@ -61,7 +61,7 @@ impl Encoder for Asn1Encoder {
         }
         top.keys = top.keys.appending(name)
         let pair: Asn1Value = .sequence([.utf8String(name), encoded])
-        top.pairs = top.pairs.appending(Asn1ValueBox(value: pair))
+        top.pairs = top.pairs.appending(pair)
         self.lastValue = nil
         return .ok(())
     }
@@ -72,7 +72,7 @@ impl Encoder for Asn1Encoder {
         }
         let top = self.frames[self.frames.count - 1]
         self.frames = self.frames.removingLast()
-        self.lastValue = .some(.sequence(top.pairs.map { b in b.value }))
+        self.lastValue = .some(.sequence(top.pairs))
         return .ok(())
     }
 
@@ -185,7 +185,7 @@ func mapAsn1Error(_ err: Asn1Error) -> CodecError {
 }
 
 class Asn1RecordFrame {
-    var pairs: [Asn1ValueBox]
+    var pairs: [Asn1Value]
     var keys: [String]
 }
 
