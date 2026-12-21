@@ -224,3 +224,96 @@ func testStreamReadUntilAndChunkedSession() {
         }
     }
 }
+
+@Test
+func testStreamBoundedReadsAcrossFragments() {
+    for size in [1, 2, 3, 65536] {
+        let (writer, reader) = memoryTransportPair()
+        let stream = RedisStream.wrap(ChunkedMemoryTransport(inner: reader, chunkSize: size))
+        let alias = stream
+        #expect(writer.writeAll("OK\r\nTAIL".utf8.toArray()).isOk)
+        writer.close()
+        #expect(stream.readUntil([13, 10], limit: 4) == .ok("OK\r\n".utf8.toArray()))
+        #expect(alias.readExact(0) == .ok([]))
+        #expect(alias.readAvailable(0) == .err(.connection("read size must be positive")))
+        #expect(stream.readAvailable(-1).isErr)
+        #expect(alias.readAvailable(1) == .ok([84]))
+        #expect(stream.readExact(3) == .ok("AIL".utf8.toArray()))
+        #expect(stream.readAvailable(1) == .err(.closed))
+    }
+}
+
+@Test
+func testStreamBoundedDelimiterRejectsOverLimitWithoutDiscardingData() {
+    for size in [1, 2, 3, 65536] {
+        let (writer, reader) = memoryTransportPair()
+        let stream = RedisStream.wrap(ChunkedMemoryTransport(inner: reader, chunkSize: size))
+        #expect(writer.writeAll("abc\r\nTAIL".utf8.toArray()).isOk)
+        writer.close()
+        #expect(stream.readUntil([13, 10], limit: 4) == .err(.protocolError("delimiter not found within 4 bytes")))
+        #expect(stream.readUntil([13, 10], limit: 5) == .ok("abc\r\n".utf8.toArray()))
+        #expect(stream.readAvailable(1) == .ok([84]))
+        #expect(stream.readExact(3) == .ok("AIL".utf8.toArray()))
+    }
+}
+
+@Test
+func testStreamBoundedMemoryReadsPreserveBytes() {
+    let (writer, reader) = memoryTransportPair()
+    #expect(writer.writeAll([9, 8, 7]).isOk)
+    writer.close()
+    #expect(reader.readSome(0) == .err(.other("read size must be positive")))
+    let stream = RedisStream.wrap(reader)
+    #expect(stream.readUntil([8], limit: 0) == .err(.protocolError("delimiter not found within 0 bytes")))
+    #expect(stream.readUntil([8], limit: Int.max) == .ok([9, 8]))
+    #expect(stream.readAvailable(Int.max) == .ok([7]))
+}
+
+@Test
+func testStreamBoundedDelimiterSpansChunksAndPipelinedValues() {
+    let line = "Z".repeating(65532) + "\r\n\r\n"
+    let frame = "!" + line + ":3\r\n:5\r\nEND"
+    let (writer, reader) = memoryStreamPair()
+    #expect(writer.writeAll(frame.utf8.toArray()).isOk)
+    writer.close()
+    #expect(reader.readExact(1) == .ok([33]))
+    // The last LF is the first byte of the next 64 KiB transport read.
+    #expect(reader.readUntil([13, 10, 13, 10], limit: 65536) == .ok(line.utf8.toArray()))
+    #expect(reader.readValue() == .ok(.integer(3)))
+    #expect(reader.readValue() == .ok(.integer(5)))
+    #expect(reader.readAvailable(2) == .ok([69, 78]))
+    #expect(reader.readExact(1) == .ok([68]))
+}
+
+@Test
+func testStreamBoundedDelimiterPreservesEarlyEofPrefix() {
+    let (writer, reader) = memoryStreamPair()
+    #expect(writer.writeAll([13, 13, 13]).isOk)
+    writer.close()
+    #expect(reader.readUntil([13, 10], limit: 4) == .err(.closed))
+    #expect(reader.readUntil([13, 10], limit: 3) == .err(.protocolError("delimiter not found within 3 bytes")))
+    #expect(reader.readExact(3) == .ok([13, 13, 13]))
+}
+
+@Test
+func testStreamBoundedAvailableNeverDrainsAnEntirePrefetchedTail() {
+    let (writer, reader) = memoryStreamPair()
+    #expect(writer.writeAll([1, 2, 3, 4, 5]).isOk)
+    writer.close()
+    #expect(reader.readExact(1) == .ok([1]))
+    #expect(reader.readAvailable(1) == .ok([2]))
+    #expect(reader.readAvailable(2) == .ok([3, 4]))
+    #expect(reader.readAvailable(Int.max) == .ok([5]))
+}
+
+@Test
+func testStreamBoundedDelimiterFindsFirstOverlappingCandidate() {
+    for size in [1, 2, 4, 65536] {
+        let (writer, reader) = memoryTransportPair()
+        let stream = RedisStream.wrap(ChunkedMemoryTransport(inner: reader, chunkSize: size))
+        #expect(writer.writeAll("aaabaaba".utf8.toArray()).isOk)
+        writer.close()
+        #expect(stream.readUntil("aaba".utf8.toArray(), limit: 5) == .ok("aaaba".utf8.toArray()))
+        #expect(stream.readExact(3) == .ok("aba".utf8.toArray()))
+    }
+}

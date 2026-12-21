@@ -13,7 +13,7 @@ import tasks
 /// A duplex byte transport. Implementations must be `Send` structs so pooled
 /// connections can move between green threads.
 pub trait WireTransport {
-    /// Reads up to `maxBytes` bytes, returning `[]` at end of stream.
+    /// Requires a positive limit. Reads up to `maxBytes` bytes, returning `[]` at end of stream.
     func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError>
     /// Writes every byte of `bytes`.
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError>
@@ -29,15 +29,14 @@ pub struct TcpWireTransport {
 
 /// One direction of an in-memory duplex connection.
 pub class MemoryPipe {
-    let buffer: Mutex<[UInt8]>
+    let buffer: Mutex<WireBytes>
     let closedFlag: Atomic<Int>
 }
 
 impl MemoryPipe {
     /// Creates an empty open pipe.
     pub static func create() -> MemoryPipe {
-        let empty: [UInt8] = []
-        return MemoryPipe(buffer: Mutex(empty), closedFlag: Atomic(0))
+        MemoryPipe(buffer: Mutex(WireBytes()), closedFlag: Atomic(0))
     }
 
     /// Signal end of input on every exit. Previously queued bytes remain readable.
@@ -80,24 +79,20 @@ pub struct WireStream {
 impl WireStream {
     /// Wraps any custom `Send` transport with an empty read buffer.
     pub static func wrap(_ transport: any WireTransport & Send) -> WireStream {
-        let empty: [UInt8] = []
-        return WireStream(backend: .custom(transport), xorKey: 0, pending: WireReadBuffer(bytes: Mutex(empty)))
+        WireStream(backend: .custom(transport), xorKey: 0, pending: WireReadBuffer())
     }
 
     /// Wraps a connected TCP socket.
     pub static func tcp(_ socket: Socket) -> WireStream {
-        let empty: [UInt8] = []
-        return WireStream(backend: .tcp(socket), xorKey: 0, pending: WireReadBuffer(bytes: Mutex(empty)))
+        WireStream(backend: .tcp(socket), xorKey: 0, pending: WireReadBuffer())
     }
 
     /// Creates two connected in-memory endpoints (`(client, server)`).
     pub static func memoryPair() -> (WireStream, WireStream) {
         let a = MemoryPipe.create()
         let b = MemoryPipe.create()
-        let e1: [UInt8] = []
-        let e2: [UInt8] = []
-        let left = WireStream(backend: .memory(a, b), xorKey: 0, pending: WireReadBuffer(bytes: Mutex(e1), endpoint: .some(MemoryWireTransport(inbox: a, outbox: b))))
-        let right = WireStream(backend: .memory(b, a), xorKey: 0, pending: WireReadBuffer(bytes: Mutex(e2), endpoint: .some(MemoryWireTransport(inbox: b, outbox: a))))
+        let left = WireStream(backend: .memory(a, b), xorKey: 0, pending: WireReadBuffer(endpoint: .some(MemoryWireTransport(inbox: a, outbox: b))))
+        let right = WireStream(backend: .memory(b, a), xorKey: 0, pending: WireReadBuffer(endpoint: .some(MemoryWireTransport(inbox: b, outbox: a))))
         return (left, right)
     }
 
@@ -108,44 +103,28 @@ impl WireStream {
 
     /// Number of bytes already buffered locally.
     pub func bufferedCount() -> Int {
-        self.pending.bytes.read().count
+        self.pending.bytes.read().remaining()
     }
 
-    /// Returns up to `maxBytes` bytes, preferring buffered data; `[]` at end of stream.
+    /// Read up to a positive limit, preferring buffered data. An empty read signals EOF.
     pub func readBytes(maxBytes: Int) -> Result<[UInt8], IOError> {
         if self.isClosed() { return .err(.closed) }
-        let cap = if maxBytes <= 0 { 1 } else { maxBytes }
-        let buffered: [UInt8] = self.pending.bytes.withLock { items in
-            if items.count <= cap {
-                let empty: [UInt8] = []
-                return (empty, items)
-            }
-            return (items.slice(cap..<items.count), items.slice(0..<cap))
-        }
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        let buffered = self.pending.bytes.withLock { items in items.take(maxBytes) }
         if !buffered.isEmpty {
             return .ok(self.decodeBytes(buffered))
         }
-        let raw = self.rawReadSome(cap)?
-        return .ok(self.decodeBytes(raw))
+        return .ok(self.decodeBytes(self.rawReadSome(maxBytes)?))
     }
 
     /// Reads exactly `count` bytes or fails with `.closed` at end of stream.
     pub func readExact(_ count: Int) -> Result<[UInt8], IOError> {
         if self.isClosed() { return .err(.closed) }
-        if count <= 0 {
-            let empty: [UInt8] = []
-            return .ok(empty)
+        if count <= 0 { return .ok([]) }
+        while self.bufferedCount() < count {
+            self.fill()?
         }
-        while self.pending.bytes.read().count < count {
-            let more = self.rawReadSome(16384)?
-            if more.isEmpty {
-                return .err(.closed)
-            }
-            _ = self.pending.bytes.update { items in items.appending(contentsOf: more) }
-        }
-        let out: [UInt8] = self.pending.bytes.withLock { items in
-            (items.slice(count..<items.count), items.slice(0..<count))
-        }
+        let out = self.pending.bytes.withLock { items in items.take(count) }
         return .ok(self.decodeBytes(out))
     }
 
@@ -155,23 +134,32 @@ impl WireStream {
         return .ok(one[0])
     }
 
-    /// Reads one `\n`-terminated line (stripping `\r\n` / `\n`) as UTF-8 text.
+    /// Reads a line as lossy UTF-8 and strips CRLF or LF. At most 64 KiB may precede LF.
     pub func readLine() -> Result<String, IOError> {
+        let limit = 65536
+        let newline = UInt8(10) ^ self.xorKey
         var line: [UInt8] = []
         while true {
-            let b = self.readByte()?
-            if b == 10 {
-                break
+            if self.isClosed() { return .err(.closed) }
+            // Stop at the encoded LF or the first excess byte. The next view
+            // of the stream may use a different key for the unread suffix.
+            let room = limit + 1 - line.count
+            let part = self.pending.bytes.withLock { items in items.take(room, through: .some(newline)) }
+            if part.isEmpty {
+                self.fill()?
+                continue
             }
-            line = line.appending(b)
-            if line.count > 65536 {
-                return .err(.other("line exceeds 64 KiB"))
+            if line.isEmpty {
+                line = part
+            } else {
+                line = line.appending(contentsOf: part)
             }
+            if line.last == .some(newline) { break }
+            if line.count > limit { return .err(.other("line exceeds 64 KiB")) }
         }
-        if !line.isEmpty && line[line.count - 1] == 13 {
-            line = line.slice(0..<(line.count - 1))
-        }
-        return .ok(decodeUtf8Lossy(line))
+        var end = line.count - 1
+        if end > 0 && line[end - 1] == (UInt8(13) ^ self.xorKey) { end -= 1 }
+        return .ok(decodeUtf8Lossy(self.decodeBytes(line.prefix(end))))
     }
 
     /// Writes every byte.
@@ -244,6 +232,13 @@ impl WireStream {
         upgrader.upgradeStream(self, serverName: serverName)
     }
 
+    func fill() -> Result<Void, IOError> {
+        let more = self.rawReadSome(16384)?
+        if more.isEmpty { return .err(.closed) }
+        _ = self.pending.bytes.update { items in items.appending(more) }
+        return .ok(())
+    }
+
     func rawReadSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         if self.isClosed() { return .err(.closed) }
         let raw = match self.backend {
@@ -279,7 +274,8 @@ impl WireStream {
 
 impl WireTransport for TcpWireTransport {
     func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
-        self.socket.read(maxBytes: maxBytes)
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        return self.socket.read(maxBytes: maxBytes)
     }
 
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
@@ -311,6 +307,7 @@ impl WireTransport for MemoryWireTransport {
 
 impl WireTransport for XorWireTransport {
     func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
         let raw = self.inner.readSome(maxBytes)?
         return .ok(xorBytes(raw, self.key))
     }
@@ -360,9 +357,41 @@ enum WireBackend {
     case custom(any WireTransport & Send)
 }
 
+// A small read advances the offset instead of copying every unread byte.
+// Compact on refill and release a large backing array as it drains.
+struct WireBytes {
+    let bytes: [UInt8] = []
+    let start: Int = 0
+}
+
+impl WireBytes {
+    func remaining() -> Int { self.bytes.count - self.start }
+
+    func appending(_ more: [UInt8]) -> WireBytes {
+        if self.remaining() == 0 { return WireBytes(bytes: more) }
+        let tail = if self.start == 0 { self.bytes } else { self.bytes.slice(self.start..<self.bytes.count) }
+        return WireBytes(bytes: tail.appending(contentsOf: more))
+    }
+
+    func take(_ maxBytes: Int, through marker: UInt8? = nil) -> (WireBytes, [UInt8]) {
+        let n = if maxBytes < self.remaining() { maxBytes } else { self.remaining() }
+        var end = self.start + n
+        if let stop = marker, let i = self.bytes.firstIndex(of: stop, in: self.start..<end) {
+            end = i + 1
+        }
+        if self.start == 0 && end == self.bytes.count { return (WireBytes(), self.bytes) }
+        let out = self.bytes.slice(self.start..<end)
+        if end == self.bytes.count { return (WireBytes(), out) }
+        if end >= 16384 && end >= self.bytes.count - end {
+            return (WireBytes(bytes: self.bytes.slice(end..<self.bytes.count)), out)
+        }
+        return (WireBytes(bytes: self.bytes, start: end), out)
+    }
+}
+
 // Views with a different XOR key still consume the same read buffer.
 class WireReadBuffer {
-    let bytes: Mutex<[UInt8]>
+    let bytes: Mutex<WireBytes> = Mutex(WireBytes())
     let closed: Atomic<Int> = Atomic(0)
     let endpoint: MemoryWireTransport? = nil
 }
@@ -379,18 +408,12 @@ impl Drop for WireReadBuffer {
 }
 
 func memoryPipeRead(_ inbox: MemoryPipe, _ maxBytes: Int) -> Result<[UInt8], IOError> {
-    let cap = if maxBytes <= 0 { 1 } else { maxBytes }
+    guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
     while true {
         // Observe close before draining. Sampling it after an empty read can
         // lose the last write if the peer appends and closes in between.
         let closed = inbox.isClosed()
-        let got: [UInt8] = inbox.buffer.withLock { items in
-            if items.count <= cap {
-                let empty: [UInt8] = []
-                return (empty, items)
-            }
-            return (items.slice(cap..<items.count), items.slice(0..<cap))
-        }
+        let got = inbox.buffer.withLock { items in items.take(maxBytes) }
         if !got.isEmpty || closed {
             return .ok(got)
         }
@@ -407,7 +430,7 @@ func memoryPipeWrite(_ outbox: MemoryPipe, _ bytes: [UInt8]) -> Result<Void, IOE
         if outbox.isClosed() {
             return (items, false)
         }
-        return (items.appending(contentsOf: bytes), true)
+        return (items.appending(bytes), true)
     }
     if !accepted {
         return .err(.closed)

@@ -140,6 +140,7 @@ func sqlPipeUseEndsInputEvenWhenTheProducerFails() {
     }
     #expect(failure == .err(.limitExceeded))
     #expect(pipe.isClosed())
+    #expect(memoryPipeRead(pipe, 0) == .err(.other("read size must be positive")))
     #expect(memoryPipeRead(pipe, 4) == .ok([7]))
     #expect(memoryPipeRead(pipe, 4) == .ok([]))
 }
@@ -196,4 +197,78 @@ func sqlListenerUseReleasesNameIncludingAfterCancellation() {
         #expect(network.connect("db").isOk)
         #expect(live.accept().isOk)
     }
+}
+
+struct ChunkedWireTransport {
+    let inner: WireStream
+    let chunkSize: Int
+}
+
+impl WireTransport for ChunkedWireTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let cap = if maxBytes < self.chunkSize { maxBytes } else { self.chunkSize }
+        return self.inner.readBytes(maxBytes: cap)
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
+        self.inner.writeAll(bytes)
+    }
+
+    func close() { self.inner.close() }
+}
+
+@Test
+func sqlWireBoundedLineAcrossViewsAndFragments() {
+    for size in [1, 2, 16384] {
+        let (writer, reader) = WireStream.memoryPair()
+        let plain = WireStream.wrap(ChunkedWireTransport(inner: reader, chunkSize: size))
+        let decoded = plain.withXorKey(0x5A)
+        // The encoded P is a raw LF. Only the decoded LF terminates this line.
+        let line = xorBytes("Péché\r\n".utf8.toArray(), 0x5A)
+        #expect(writer.writeAll(line.appending(contentsOf: [0, 255, 10])).isOk)
+        writer.close()
+        #expect(decoded.readBytes(maxBytes: 0) == .err(.other("read size must be positive")))
+        #expect(decoded.readExact(0) == .ok([]))
+        #expect(decoded.readLine() == .ok("Péché"))
+        #expect(plain.readBytes(maxBytes: -1).isErr)
+        #expect(plain.readExact(3) == .ok([0, 255, 10]))
+        #expect(decoded.bufferedCount() == 0)
+        #expect(plain.readLine() == .err(.closed))
+    }
+}
+
+@Test
+func sqlWireBoundedLineAtLimitAndOnOverflow() {
+    let payload = "a".repeating(65536)
+    let (writer, reader) = WireStream.memoryPair()
+    #expect(writer.writeText(payload + "\n" + payload + "x\nTAIL").isOk)
+    writer.close()
+    #expect(reader.readLine() == .ok(payload))
+    #expect(reader.readLine() == .err(.other("line exceeds 64 KiB")))
+    #expect(reader.readLine() == .ok(""))
+    #expect(reader.readExact(4) == .ok("TAIL".utf8.toArray()))
+}
+
+@Test
+func sqlWireBoundedLineLossyTextAndPartialEof() {
+    let (writer, reader) = WireStream.memoryPair()
+    #expect(writer.writeAll([255, 10, 65, 66]).isOk)
+    writer.close()
+    #expect(reader.readLine() == .ok("�"))
+    #expect(reader.readLine() == .err(.closed))
+    #expect(reader.bufferedCount() == 0)
+    #expect(reader.readByte() == .err(.closed))
+}
+
+@Test
+func sqlWireBoundedLineSplitCrlfAndPartialExact() {
+    let (writer, reader) = WireStream.memoryPair()
+    let payload = "z".repeating(16383)
+    #expect(writer.writeText(payload + "\r\nLAST").isOk)
+    writer.close()
+    #expect(reader.readLine() == .ok(payload))
+    #expect(reader.readExact(Int.max) == .err(.closed))
+    #expect(reader.bufferedCount() == 4)
+    #expect(reader.readBytes(maxBytes: Int.max) == .ok("LAST".utf8.toArray()))
+    #expect(reader.readBytes(maxBytes: 1) == .ok([]))
 }
