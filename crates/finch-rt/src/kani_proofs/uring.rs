@@ -197,6 +197,166 @@ fn check_inflight(events: u8, first: i32, duplicate: i32) {
     }
 }
 
+/// A private file ring accepts an ordered prefix of one or two entries.
+/// Check two arbitrary CQEs, including duplicates, before deciding whether
+/// the borrow can end. Only a matching completion releases accepted work.
+/// No assumptions about successful submits or order of completion.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_file_worker_completion() {
+    use crate::sched::file_completion::{Batch, Cache, Command, Next, Pending};
+    use std::io::ErrorKind;
+
+    let linked: bool = kani::any();
+    let queued: usize = kani::any();
+    let first: u64 = kani::any();
+    let second: u64 = kani::any();
+    let a: i32 = kani::any();
+    let b: i32 = kani::any();
+    let interrupted: bool = kani::any();
+    let failed: bool = kani::any();
+    let error = if interrupted {
+        Some(ErrorKind::Interrupted)
+    } else {
+        failed.then_some(ErrorKind::Other)
+    };
+
+    let mut pending = Pending::new(if linked {
+        Batch::TimedRead
+    } else {
+        Batch::Single
+    });
+    pending.observe_queue(queued);
+    pending.record(first, a);
+    pending.record(second, b);
+    let step = pending.next(Command::Enter, error);
+
+    // Independent oracle: File SQE IDs are 1 (single), 2 (read), 3 (timer).
+    // A single unsubmitted entry in a linked batch must be the timer.
+    let value = |tag| {
+        if first == tag {
+            Some(a)
+        } else {
+            (second == tag).then_some(b)
+        }
+    };
+    let sent = queued == 0 || (linked && queued == 1);
+    let owes_timer = linked && queued == 0;
+    let data = value(if linked { 2 } else { 1 });
+    let timer = value(3);
+    let ready = sent && data.is_some() && (!owes_timer || timer.is_some());
+    assert!(
+        matches!(step, Next::Complete { .. }) == ready,
+        "wait for every accepted file completion"
+    );
+    if let Next::Complete {
+        result,
+        timer: actual,
+    } = step
+    {
+        assert!(
+            Some(result) == data,
+            "deliver the first matching file result"
+        );
+        assert!(
+            actual == if owes_timer { timer } else { None },
+            "pair the first timeout with its read"
+        );
+    }
+    assert!(
+        (step == Next::Reject) == (!sent && failed && !interrupted),
+        "only an unsubmitted batch can fail without a completion"
+    );
+    let split = linked && queued == 1 && data.is_none();
+    assert!(
+        (step == Next::Wait(Command::CancelRead)) == split,
+        "cancel a read left without a submitted timer"
+    );
+    assert!(
+        (step == Next::Wait(Command::Drain))
+            == (!ready && sent && !split && failed && !interrupted),
+        "drain accepted work after an enter error"
+    );
+    if let Next::Wait(cmd @ (Command::CancelRead | Command::Drain)) = step {
+        assert!(
+            pending.next(cmd, error) == Next::Wait(Command::Drain),
+            "never restart a draining file request"
+        );
+    }
+
+    if owes_timer && first == 3 && second == 3 {
+        pending.record(2, b);
+        assert!(
+            pending.next(Command::Enter, None)
+                == Next::Complete {
+                    result: b,
+                    timer: Some(a)
+                },
+            "duplicate timeout cannot replace the first result"
+        );
+    }
+
+    // The real worker uses this cache wrapper around the entire call.
+    let mut slot = Cache::Ready(0usize);
+    let result = slot.access(
+        |ring| {
+            *ring = queued;
+            a
+        },
+        |ring| *ring,
+    );
+    assert_eq!(result, Some(a));
+    assert!(
+        matches!(slot, Cache::Ready(_)) == (queued == 0),
+        "retire a ring with unsubmitted file pointers"
+    );
+    let mut offline = Cache::<usize>::Unavailable;
+    assert!(offline.access(|_| 1, |_| 0).is_none());
+
+    #[cfg(kani)]
+    {
+        kani::cover!(
+            interrupted && !linked && queued == 1 && step == Next::Wait(Command::Enter),
+            "retry before acceptance"
+        );
+        kani::cover!(
+            linked && queued == 2 && step == Next::Reject,
+            "reject an untouched queue"
+        );
+        kani::cover!(
+            step == Next::Wait(Command::Drain),
+            "wait error after acceptance"
+        );
+        kani::cover!(
+            step == Next::Wait(Command::CancelRead),
+            "only the read was submitted"
+        );
+        kani::cover!(
+            linked && queued == 1 && ready && data == Some(-ECANCELED),
+            "cancelled partial read"
+        );
+        kani::cover!(
+            !linked && first > 3 && second == 1 && ready,
+            "unrelated CQE before the file result"
+        );
+        kani::cover!(
+            owes_timer && first == 2 && second == 3 && ready,
+            "read before timer"
+        );
+        kani::cover!(
+            owes_timer && first == 3 && second == 2 && ready,
+            "timer before read"
+        );
+        kani::cover!(
+            !linked && first == 1 && second == 1 && a != b && ready,
+            "conflicting duplicate result"
+        );
+        kani::cover!(
+            owes_timer && first == 2 && second == 2 && !ready,
+            "two reads cannot replace a timer"
+        );
+    }
+}
+
 /// Proves `Timespec` clamping, `i32::MIN`-safe CQE errno conversion, `clamp_io_len`, and
 /// `is_uring_unavailable_errno` never overflow or panic for any input.
 #[cfg_attr(kani, kani::proof)]
@@ -392,6 +552,7 @@ pub(super) fn run_smoke_proofs() {
     proof_uring_wake_coalescing_and_rearm();
     check_wake_sequence(0b1010_0100);
     proof_uring_inflight_buffer_ownership_lifecycle();
+    proof_file_worker_completion();
     for events in 0..16 {
         check_inflight(events, -ECANCELED, 7);
         check_inflight(events, 7, -ECANCELED);

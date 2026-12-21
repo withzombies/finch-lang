@@ -7,7 +7,7 @@
 //! `libc::read` for [`read_with_timeout`]).
 //!
 //! [`read_with_timeout`] submits an `IOSQE_IO_LINK` pair (`opcode::Read` linked with
-//! `opcode::LinkTimeout`) and always reaps **both** CQEs before returning (retrying on
+//! `opcode::LinkTimeout`) and reaps every accepted SQE before returning (retrying on
 //! `EINTR`) so caller buffers and the stack `Timespec` remain valid for the entire kernel
 //! lifetime of the request.
 
@@ -15,30 +15,27 @@ use core::cell::RefCell;
 use core::ffi::CStr;
 use std::ffi::CString;
 use std::io;
-use std::os::fd::RawFd;
+use std::os::fd::{AsFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Duration;
 
 use io_uring::squeue::{self, Flags};
-use io_uring::types::{Fd, Timespec};
+use io_uring::types::{CancelBuilder, Fd, Timespec};
 use io_uring::{IoUring, opcode};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
+use crate::sched::file_completion::{
+    self, Batch, Cache, Command, LINK_READ_UDATA, LINK_TIMEOUT_UDATA, SINGLE_OP_UDATA,
+};
 use crate::sched::poller_io_uring::{
     LinkedReadOutcome, clamp_io_len, classify_linked_read_outcome, cqe_result_to_errno,
     duration_to_timer_timespec_parts, is_uring_unavailable_errno, open_ring,
 };
 
 const TLS_RING_ENTRIES: u32 = 64;
-const SINGLE_OP_UDATA: u64 = 1;
-const LINK_READ_UDATA: u64 = 2;
-const LINK_TIMEOUT_UDATA: u64 = 3;
 
-enum TlsUring {
-    Uninitialized,
-    Ready(Box<IoUring>),
-    Unavailable,
-}
+type TlsUring = Cache<Box<IoUring>>;
 
 thread_local! {
     static TLS_URING: RefCell<TlsUring> = const { RefCell::new(TlsUring::Uninitialized) };
@@ -60,10 +57,7 @@ where
                 Ok(None) | Err(_) => TlsUring::Unavailable,
             };
         }
-        match &mut *guard {
-            TlsUring::Ready(ring) => Some(f(ring)),
-            TlsUring::Uninitialized | TlsUring::Unavailable => None,
-        }
+        guard.access(|ring| f(ring), |ring| ring.submission().len())
     })
 }
 
@@ -72,46 +66,46 @@ pub fn is_available() -> bool {
     with_ring(|_| true).unwrap_or(false)
 }
 
-/// Pushes a single SQE with `SINGLE_OP_UDATA` and waits until its CQE is reaped (retrying `EINTR`).
-///
-/// # Safety
-/// Caller guarantees all pointers referenced by `entry` remain valid for the entire duration
-/// of this call until the matching CQE is reaped.
-// KANI: proof_uring_inflight_buffer_ownership_lifecycle
-unsafe fn submit_one(ring: &mut IoUring, entry: &squeue::Entry) -> io::Result<usize> {
-    // SAFETY: Caller guarantees every pointer inside `entry` stays alive until CQE completion.
-    // KANI: proof_uring_inflight_buffer_ownership_lifecycle
-    let pushed = unsafe { ring.submission().push(entry) };
-    if pushed.is_err() {
-        ring.submit()?;
-        // SAFETY: Same lifetime invariant as above after flushing a full SQ.
-        // KANI: proof_uring_inflight_buffer_ownership_lifecycle
-        unsafe {
-            ring.submission()
-                .push(entry)
-                .map_err(|_| io::Error::from_raw_os_error(libc::EAGAIN))?;
-        }
-    }
-
-    loop {
-        if let Err(err) = ring.submit_and_wait(1)
-            && err.kind() != io::ErrorKind::Interrupted
-        {
-            // Keep polling if the CQE might already be pending; otherwise surface the error.
-            if ring.completion().is_empty() {
-                return Err(err);
+/// Our ring has no submission polling thread. An SQE still in the queue
+/// after enter was never accepted. Entries consumed by the kernel cannot be
+/// released on a wait error. Poll the ring fd for their matching CQEs.
+fn finish_batch(ring: &mut IoUring, batch: Batch) -> io::Result<(i32, Option<i32>)> {
+    file_completion::finish(batch, |command, pending| {
+        let status = if command == Command::Enter {
+            ring.submit_and_wait(1).map(|_| ())
+        } else {
+            if command == Command::CancelRead {
+                // A short submission split the pair. Try to stop the read
+                // on kernels with synchronous cancellation (Linux 6.0+).
+                // Even a successful cancellation is not the read's CQE.
+                let _ = ring
+                    .submitter()
+                    .register_sync_cancel(None, CancelBuilder::user_data(LINK_READ_UDATA));
             }
-        }
-        let mut found = None;
+            let mut fds = [PollFd::new(ring.as_fd(), PollFlags::POLLIN)];
+            poll(&mut fds, PollTimeout::NONE)
+                .map(|_| ())
+                .map_err(io::Error::from)
+        };
+        pending.observe_queue(ring.submission().len());
         for cqe in ring.completion() {
-            if cqe.user_data() == SINGLE_OP_UDATA {
-                found = Some(cqe.result());
-            }
+            pending.record(cqe.user_data(), cqe.result());
         }
-        if let Some(res) = found {
-            return cqe_result_to_errno(res).map_err(io::Error::from_raw_os_error);
-        }
-    }
+        status
+    })
+}
+
+/// # Safety
+/// Caller keeps every pointer in `entry` valid until this worker reaps its
+/// completion or discards the unsubmitted request before reusing the ring.
+// KANI: proof_file_worker_completion
+unsafe fn submit_one(ring: &mut IoUring, entry: &squeue::Entry) -> io::Result<usize> {
+    // SAFETY: Each operation borrows its data across the synchronous wait.
+    // KANI: proof_file_worker_completion
+    unsafe { ring.submission().push(entry) }
+        .map_err(|_| io::Error::from_raw_os_error(libc::EAGAIN))?;
+    let (result, _) = finish_batch(ring, Batch::Single)?;
+    cqe_result_to_errno(result).map_err(io::Error::from_raw_os_error)
 }
 
 #[inline]
@@ -144,7 +138,7 @@ pub fn pread(fd: RawFd, buf: &mut [u8], offset: u64) -> io::Result<usize> {
             .build()
             .user_data(SINGLE_OP_UDATA);
         // SAFETY: `buf` is exclusively borrowed and stays live until `submit_one` reaps the CQE.
-        // KANI: proof_uring_inflight_buffer_ownership_lifecycle
+        // KANI: proof_file_worker_completion
         unsafe { submit_one(ring, &entry) }
     }) {
         return res;
@@ -181,7 +175,7 @@ pub fn pwrite(fd: RawFd, buf: &[u8], offset: u64) -> io::Result<usize> {
             .build()
             .user_data(SINGLE_OP_UDATA);
         // SAFETY: `buf` is borrowed and stays live until `submit_one` reaps the CQE.
-        // KANI: proof_uring_inflight_buffer_ownership_lifecycle
+        // KANI: proof_file_worker_completion
         unsafe { submit_one(ring, &entry) }
     }) {
         return res;
@@ -211,7 +205,7 @@ pub fn read_stream(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
             .build()
             .user_data(SINGLE_OP_UDATA);
         // SAFETY: `buf` is exclusively borrowed and stays live until `submit_one` reaps the CQE.
-        // KANI: proof_uring_inflight_buffer_ownership_lifecycle
+        // KANI: proof_file_worker_completion
         unsafe { submit_one(ring, &entry) }
     }) {
         return res;
@@ -239,7 +233,7 @@ pub fn write_stream(fd: RawFd, buf: &[u8]) -> io::Result<usize> {
             .build()
             .user_data(SINGLE_OP_UDATA);
         // SAFETY: `buf` is borrowed and stays live until `submit_one` reaps the CQE.
-        // KANI: proof_uring_inflight_buffer_ownership_lifecycle
+        // KANI: proof_file_worker_completion
         unsafe { submit_one(ring, &entry) }
     }) {
         return res;
@@ -262,7 +256,7 @@ pub fn fsync(fd: RawFd) -> io::Result<()> {
             .build()
             .user_data(SINGLE_OP_UDATA);
         // SAFETY: `Fsync` takes no user-space memory pointers.
-        // KANI: proof_uring_timespec_and_errno_conversion
+        // KANI: proof_file_worker_completion
         unsafe { submit_one(ring, &entry) }
     }) {
         return res.map(|_| ());
@@ -287,7 +281,7 @@ pub fn open_at(c_path: &CStr, flags: i32, mode: libc::mode_t) -> io::Result<RawF
             .build()
             .user_data(SINGLE_OP_UDATA);
         // SAFETY: `c_path` is a valid NUL-terminated string kept alive until `submit_one` returns.
-        // KANI: proof_uring_timespec_and_errno_conversion
+        // KANI: proof_file_worker_completion
         unsafe { submit_one(ring, &entry) }
     }) {
         return res.map(|fd| fd as RawFd);
@@ -310,7 +304,7 @@ pub fn close_fd(fd: RawFd) -> io::Result<()> {
             .build()
             .user_data(SINGLE_OP_UDATA);
         // SAFETY: `Close` takes no user-space memory pointers.
-        // KANI: proof_uring_timespec_and_errno_conversion
+        // KANI: proof_file_worker_completion
         unsafe { submit_one(ring, &entry) }
     }) {
         return res.map(|_| ());
@@ -349,7 +343,7 @@ pub fn statx_path(c_path: &CStr, follow_symlinks: bool) -> io::Result<libc::stat
         .build()
         .user_data(SINGLE_OP_UDATA);
         // SAFETY: `c_path` and `stx` stay alive until `submit_one` reaps the CQE.
-        // KANI: proof_uring_timespec_and_errno_conversion
+        // KANI: proof_file_worker_completion
         unsafe { submit_one(ring, &entry) }
     }) {
         return res.map(|_| stx);
@@ -373,7 +367,7 @@ pub fn mkdir_at(c_path: &CStr, mode: libc::mode_t) -> io::Result<()> {
             .build()
             .user_data(SINGLE_OP_UDATA);
         // SAFETY: `c_path` stays alive until `submit_one` reaps the CQE.
-        // KANI: proof_uring_timespec_and_errno_conversion
+        // KANI: proof_file_worker_completion
         unsafe { submit_one(ring, &entry) }
     }) {
         return res.map(|_| ());
@@ -397,7 +391,7 @@ pub fn unlink_at(c_path: &CStr, flags: i32) -> io::Result<()> {
             .build()
             .user_data(SINGLE_OP_UDATA);
         // SAFETY: `c_path` stays alive until `submit_one` reaps the CQE.
-        // KANI: proof_uring_timespec_and_errno_conversion
+        // KANI: proof_file_worker_completion
         unsafe { submit_one(ring, &entry) }
     }) {
         return res.map(|_| ());
@@ -425,7 +419,7 @@ pub fn rename_at(old_c: &CStr, new_c: &CStr) -> io::Result<()> {
         .build()
         .user_data(SINGLE_OP_UDATA);
         // SAFETY: `old_c` and `new_c` stay alive until `submit_one` reaps the CQE.
-        // KANI: proof_uring_timespec_and_errno_conversion
+        // KANI: proof_file_worker_completion
         unsafe { submit_one(ring, &entry) }
     }) {
         return res.map(|_| ());
@@ -515,13 +509,6 @@ pub fn read_with_timeout(fd: RawFd, buf: &mut [u8], timeout_ms: u64) -> io::Resu
     let ts = Timespec::new().sec(secs).nsec(nanos);
 
     if let Some(res) = try_uring(|ring| {
-        let need_flush = {
-            let sq = ring.submission();
-            sq.len() + 2 > sq.capacity()
-        };
-        if need_flush {
-            ring.submit()?;
-        }
         let read_entry = opcode::Read::new(Fd(fd), buf.as_mut_ptr(), len)
             .offset(u64::MAX)
             .build()
@@ -531,48 +518,20 @@ pub fn read_with_timeout(fd: RawFd, buf: &mut [u8], timeout_ms: u64) -> io::Resu
             .build()
             .user_data(LINK_TIMEOUT_UDATA);
 
-        {
-            let mut sq = ring.submission();
-            // SAFETY: Both `buf` and `ts` stay pinned on this stack frame until both
-            // `LINK_READ_UDATA` and `LINK_TIMEOUT_UDATA` CQEs are reaped below.
-            // KANI: proof_uring_linked_read_timeout_classification
-            unsafe {
-                sq.push(&read_entry)
-                    .map_err(|_| io::Error::from_raw_os_error(libc::EAGAIN))?;
-                sq.push(&timeout_entry)
-                    .map_err(|_| io::Error::from_raw_os_error(libc::EAGAIN))?;
-            }
+        // SAFETY: push_multiple stages both entries or neither. finish_batch
+        // keeps buf and ts borrowed through every accepted completion.
+        // KANI: proof_file_worker_completion
+        unsafe {
+            ring.submission()
+                .push_multiple(&[read_entry, timeout_entry])
         }
-
-        let mut read_res: Option<i32> = None;
-        let mut timeout_res: Option<i32> = None;
-        let mut submitted = false;
-        while read_res.is_none() || timeout_res.is_none() {
-            let need = usize::from(read_res.is_none()) + usize::from(timeout_res.is_none());
-            match ring.submit_and_wait(need) {
-                Ok(_) => submitted = true,
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {
-                    // Retry without returning early so `buf` and `ts` remain valid!
-                }
-                Err(err) if !submitted && should_fallback_on_err(&err) => {
-                    return Err(err);
-                }
-                Err(_) if submitted => {
-                    // Both SQEs were already submitted; keep reaping CQEs before unwinding stack.
-                }
-                Err(err) => return Err(err),
-            }
-            for cqe in ring.completion() {
-                match cqe.user_data() {
-                    LINK_READ_UDATA => read_res = Some(cqe.result()),
-                    LINK_TIMEOUT_UDATA => timeout_res = Some(cqe.result()),
-                    _ => {}
-                }
-            }
-        }
-
-        let r = read_res.unwrap_or(-libc::EIO);
-        let t = timeout_res.unwrap_or(-libc::ECANCELED);
+        .map_err(|_| io::Error::from_raw_os_error(libc::EAGAIN))?;
+        let (r, timer) = finish_batch(ring, Batch::TimedRead)?;
+        let Some(t) = timer else {
+            // The timer was not submitted. A cancelled read in this case
+            // is not evidence that the requested deadline elapsed.
+            return cqe_result_to_errno(r).map_err(io::Error::from_raw_os_error);
+        };
         match classify_linked_read_outcome(r, t, libc::ECANCELED, libc::ETIME) {
             LinkedReadOutcome::Bytes(n) => Ok(n),
             LinkedReadOutcome::TimedOut => Err(io::Error::from_raw_os_error(libc::ETIMEDOUT)),
@@ -659,6 +618,38 @@ mod tests {
 
         unlink_at(&f2_c, 0).expect("unlink_at file");
         unlink_at(&base_c, libc::AT_REMOVEDIR).expect("unlink_at dir");
+    }
+
+    #[cfg(not(feature = "test-epoll"))]
+    #[test]
+    fn failed_read_and_nested_fallback_leave_the_file_ring_reusable() -> io::Result<()> {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        let (reader, mut writer) = io::pipe()?;
+        let fd = reader.as_raw_fd();
+        let mut data = [0u8; 1];
+        assert!(is_available());
+        assert_eq!(
+            read_stream(-1, &mut data).unwrap_err().raw_os_error(),
+            Some(libc::EBADF)
+        );
+        writer.write_all(b"abc")?;
+        assert_eq!(read_with_timeout(fd, &mut data, 500)?, 1);
+        assert_eq!(data, *b"a");
+        // A nested file operation cannot borrow the thread-local ring twice.
+        let nested = with_ring(|_| {
+            assert!(!is_available());
+            read_stream(fd, &mut data)
+        });
+        assert_eq!(nested.unwrap()?, 1);
+        assert_eq!(data, *b"b");
+        assert_eq!(read_stream(fd, &mut data)?, 1);
+        assert_eq!(data, *b"c");
+        assert_eq!(
+            with_ring(|ring| ring.submission().is_empty() && ring.completion().is_empty()),
+            Some(true)
+        );
+        Ok(())
     }
 
     #[test]

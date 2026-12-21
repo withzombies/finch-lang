@@ -1134,5 +1134,69 @@
     "after": "(\"macos\" | \"darwin\", _) => Ok(Self::MacOsArm64)",
     "harness": "kani_proofs::proof_supported_target_triple_roundtrip",
     "expect": "exclude unsupported macOS processors"
+  },
+  {
+    "id": "file-ring-keep-unsent",
+    "path": "crates/finch-rt/src/sched/file_completion.rs",
+    "harness": "kani_proofs::uring::proof_file_worker_completion",
+    "before": "if queued(ring) != 0 {",
+    "after": "if queued(ring) > 1 {",
+    "expect": "retire a ring with unsubmitted file pointers"
+  },
+  {
+    "id": "file-ring-reject-interrupt",
+    "path": "crates/finch-rt/src/sched/file_completion.rs",
+    "harness": "kani_proofs::uring::proof_file_worker_completion",
+    "before": "None | Some(ErrorKind::Interrupted) => Next::Wait(Command::Enter),",
+    "after": "None => Next::Wait(Command::Enter),\n            Some(ErrorKind::Interrupted) if self.accepted > 0 => Next::Wait(Command::Enter),",
+    "expect": "only an unsubmitted batch can fail without a completion"
+  },
+  {
+    "id": "file-ring-reenter-after-error",
+    "path": "crates/finch-rt/src/sched/file_completion.rs",
+    "harness": "kani_proofs::uring::proof_file_worker_completion",
+    "before": "Some(_) => Next::Wait(Command::Drain),",
+    "after": "Some(_) => Next::Wait(Command::Enter),",
+    "expect": "drain accepted work after an enter error"
+  },
+  {
+    "id": "file-ring-submit-orphan-timer",
+    "path": "crates/finch-rt/src/sched/file_completion.rs",
+    "harness": "kani_proofs::uring::proof_file_worker_completion",
+    "before": "return Next::Wait(Command::CancelRead);",
+    "after": "return Next::Wait(Command::Enter);",
+    "expect": "cancel a read left without a submitted timer"
+  },
+  {
+    "id": "file-ring-release-before-timer",
+    "path": "crates/finch-rt/src/sched/file_completion.rs",
+    "harness": "kani_proofs::uring::proof_file_worker_completion",
+    "before": "(self.accepted == 1 || self.timer.is_some())",
+    "after": "(self.accepted >= 1 || self.timer.is_some())",
+    "expect": "wait for every accepted file completion"
+  },
+  {
+    "id": "file-ring-recancel-read",
+    "path": "crates/finch-rt/src/sched/file_completion.rs",
+    "harness": "kani_proofs::uring::proof_file_worker_completion",
+    "before": "if command != Command::Enter {",
+    "after": "if command == Command::Drain {",
+    "expect": "never restart a draining file request"
+  },
+  {
+    "id": "file-ring-overwrite-result",
+    "path": "crates/finch-rt/src/sched/file_completion.rs",
+    "harness": "kani_proofs::uring::proof_file_worker_completion",
+    "before": "self.result.get_or_insert(value);",
+    "after": "self.result = Some(value);",
+    "expect": "deliver the first matching file result"
+  },
+  {
+    "id": "file-ring-overwrite-timeout",
+    "path": "crates/finch-rt/src/sched/file_completion.rs",
+    "harness": "kani_proofs::uring::proof_file_worker_completion",
+    "before": "self.timer.get_or_insert(value);",
+    "after": "self.timer = Some(value);",
+    "expect": "duplicate timeout cannot replace the first result"
   }
 ]

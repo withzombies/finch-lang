@@ -19,6 +19,8 @@ pub(crate) mod native;
 pub use context_arm64 as context;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 pub use context_x64 as context;
+#[cfg(any(target_os = "linux", test, kani, feature = "kani-check"))]
+pub(crate) mod file_completion;
 pub mod park;
 pub mod poller_io_uring;
 pub mod poller_kqueue;
