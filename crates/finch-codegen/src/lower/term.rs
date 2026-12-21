@@ -8,6 +8,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch};
 use cranelift_module::{DataDescription, FuncId as ClifFuncId, Linkage, Module};
+use finch_abi::tbb::SiblingAdmission;
 use finch_abi::{
     CallStatus, OBJ_HEADER_SIZE, OUTCOME_FLAG_PAYLOAD_INITIALIZED, OUTCOME_FLAGS_OFFSET,
     OUTCOME_HEADER_SIZE, OUTCOME_PAYLOAD_SIZE_OFFSET, OUTCOME_STATUS_OFFSET, TypeFlags, symbols,
@@ -1429,25 +1430,29 @@ fn lower_specialized_runtime_call(
                 )),
             );
 
-            // A worker that already owns a slot can run a nested child
-            // inline. The runtime waits for a slot for other callers.
+            // Only an existing slot owner can run inline. An interrupted
+            // waiter must discard its captures without starting a child.
             let (_, tok_slot) = FuncLowering::alloc_temp_slot(fb, PTR_SIZE, PTR_ALIGN);
             let zero_ptr = fb.ins().iconst(PTR_CLIF_TYPE, 0);
             fb.ins()
                 .store(MemFlagsData::trusted(), zero_ptr, tok_slot, 0);
-            let should_ref = fl.runtime_func_ref(fb, symbols::RT_POOL_SHOULD_SPAWN_SIBLING)?;
-            let should_call = fb.ins().call(should_ref, &[tok_slot]);
-            let should_i8 = fb.inst_results(should_call)[0];
+            let admit = fl.runtime_func_ref(fb, symbols::RT_POOL_ADMIT_SIBLING)?;
+            let admission = fb.ins().call(admit, &[tok_slot]);
+            let decision = fb.inst_results(admission)[0];
+            let bb_pack = fb.create_block();
+            let bb_abandon = fb.create_block();
             let bb_spawn = fb.create_block();
             let bb_inline = fb.create_block();
             let bb_done = fb.create_block();
             fb.append_block_param(bb_done, PTR_CLIF_TYPE);
-            let is_spawn = fb.ins().icmp_imm_s(IntCC::NotEqual, should_i8, 0);
-            fb.ins().brif(is_spawn, bb_spawn, &[], bb_inline, &[]);
+            let inline =
+                fb.ins()
+                    .icmp_imm_s(IntCC::Equal, decision, SiblingAdmission::Inline as i64);
+            fb.ins().brif(inline, bb_inline, &[], bb_pack, &[]);
 
-            fb.switch_to_block(bb_spawn);
-            // Only a scheduled child can outlive this call. Transfer its
-            // arguments and the pool token to the owned, cancellable pack.
+            fb.switch_to_block(bb_pack);
+            // Use the same typed destructor for cancellation on either
+            // side of the handoff. The success payload is still uninitialized.
             let ctx_sz_val = fb.ins().iconst(types::I64, entry_info.ctx_size as i64);
             let ctx_call = fb.ins().call(alloc_ref, &[ctx_sz_val]);
             let ctx_ptr = fb.inst_results(ctx_call)[0];
@@ -1478,6 +1483,18 @@ fn lower_specialized_runtime_call(
             fb.ins()
                 .store(MemFlagsData::trusted(), tok_ptr, ctx_ptr, PTR_SIZE as i32);
 
+            let spawn = fb
+                .ins()
+                .icmp_imm_s(IntCC::Equal, decision, SiblingAdmission::Spawn as i64);
+            fb.ins().brif(spawn, bb_spawn, &[], bb_abandon, &[]);
+
+            fb.switch_to_block(bb_abandon);
+            fb.set_cold_block(bb_abandon);
+            fb.ins().call(abandon, &[ctx_ptr]);
+            fb.ins()
+                .jump(bb_done, &[cranelift_codegen::ir::BlockArg::Value(zero_ptr)]);
+
+            fb.switch_to_block(bb_spawn);
             let spawn_ref = fl.runtime_func_ref(fb, "rt_par_spawn_owned")?;
             let call_inst = fb.ins().call(
                 spawn_ref,
@@ -1497,8 +1514,7 @@ fn lower_specialized_runtime_call(
             );
 
             fb.switch_to_block(bb_inline);
-            // Both inline cases (a full pool or an interrupted wait) have
-            // no token. The thunk consumes the same argument claims directly.
+            // The inline thunk consumes the same argument claims directly.
             // Its prologue copies indirect parameters before running user code.
             // Leave the outcome owned until the first read or scope teardown.
             let thunk = fl.func_ref(fb, fl.cg.func_ids[&thunk_fid]);
@@ -1533,6 +1549,15 @@ fn lower_specialized_runtime_call(
 
             fb.switch_to_block(bb_done);
             let final_task = fb.block_params(bb_done)[0];
+            // A closed scope can also refuse a scheduled child. A failed
+            // inline child has already published its error to this scope.
+            // Take the MIR cleanup path even if the binding is never read.
+            if let Some(cancel) = cancel_bb {
+                let accepted = fb.create_block();
+                let refused = fb.ins().icmp_imm_s(IntCC::Equal, final_task, 0);
+                fb.ins().brif(refused, cancel, &[], accepted, &[]);
+                fb.switch_to_block(accepted);
+            }
             write_direct_call_dest(fl, fb, dest, dest_layout, &[final_task], None, span)?;
             fb.ins().jump(ok_bb, &[]);
             Ok(true)

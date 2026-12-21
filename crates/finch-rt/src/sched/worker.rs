@@ -269,7 +269,7 @@ pub fn current_task_id() -> Option<TaskId> {
     read_current_task(|task| task.id)
 }
 
-fn current_task_cancelled() -> bool {
+pub(crate) fn current_task_cancelled() -> bool {
     read_current_task(|task| task.park.is_cancel_active()).unwrap_or(false)
 }
 

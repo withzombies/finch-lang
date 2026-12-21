@@ -16,6 +16,7 @@ use super::kani;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use finch_abi::tbb::SiblingAdmission;
 use finch_abi::{
     BufferHeader, CallStatus, OBJ_HEADER_SIZE, OUTCOME_HEADER_SIZE, ObjHeader, RtBinaryThunk,
     RtNullaryThunk, RtUnaryThunk, TypeDesc, TypeFlags,
@@ -761,23 +762,20 @@ pub(super) fn proof_pool_slot_quota_and_sibling_decision() {
     }
 
     // 3. Sibling decision table (exhaustive over symbolic inputs).
-    let bounded: bool = kani::any();
     let claimed: bool = kani::any();
     let owns: bool = kani::any();
-    match sibling_decision(bounded, claimed, owns) {
-        Some(true) => {
-            assert!(!bounded || claimed);
-        }
-        Some(false) => {
-            assert!(bounded && !claimed && owns);
-        }
-        None => {
-            assert!(bounded && !claimed && !owns);
-        }
+    let interrupted: bool = kani::any();
+    let action = sibling_decision(claimed, owns, interrupted);
+    match action {
+        SiblingAdmission::Spawn => assert!(!interrupted && claimed),
+        SiblingAdmission::Inline => assert!(!interrupted && !claimed && owns),
+        SiblingAdmission::Cancelled => assert!(interrupted || (!claimed && !owns)),
     }
-    if owns {
-        assert!(sibling_decision(bounded, claimed, owns).is_some());
-    }
+    assert_eq!(action == SiblingAdmission::Spawn, claimed && !interrupted);
+    assert_eq!(
+        action == SiblingAdmission::Inline,
+        !claimed && owns && !interrupted
+    );
 
     // 4. C ABI shims on null and foreign handles.
     assert!(pool_inner_of(core::ptr::null()).is_none());

@@ -55,13 +55,14 @@ fn check_packet_allocation(source: &std::path::Path, release: bool) {
             .unwrap_or_else(|| panic!("missing call to {name}"))
     };
     let allocate = call("rt_alloc_raw");
-    let dispatch = block("rt_pool_should_spawn_sibling");
+    let dispatch = block("rt_pool_admit_sibling");
     let worker = block("rt_par_spawn_owned");
     let inline = block("rt_par_inline_owned");
-    // Only the outcome is common. A scheduled worker needs a separate
-    // argument pack with an abandonment callback for pre-entry cancellation.
+    // Only the outcome is common. The scheduled and cancelled paths
+    // share one owned pack. Running inline still skips that allocation.
     assert_eq!(dispatch.matches(&allocate).count(), 1);
-    assert_eq!(worker.matches(&allocate).count(), 1);
+    assert_eq!(body.matches(&allocate).count(), 2);
+    assert!(!worker.contains(&allocate));
     assert!(!inline.contains(&allocate));
     let mut tail = inline;
     for name in [
@@ -140,6 +141,7 @@ import tasks
 let dropped = Atomic(0)
 let cleaned = Atomic(0)
 let ready = Atomic(0)
+let ran = Atomic(0)
 
 class Ticket { let id: Int }
 impl Drop for Ticket {
@@ -197,7 +199,7 @@ func hold(_ stop: tasks.Cancellation) -> Int {
 }
 
 func use(_ item: Ticket) -> Int {
-    tasks.sleep(milliseconds: 1)
+    _ = ran.add(1)
     return item.id
 }
 
@@ -224,9 +226,10 @@ func main() {
     print(dropped.read())
     interruptAdmission()
     print(dropped.read())
+    print(ran.read())
 }
 "#;
-    run("inline_cancel", source, "42\n1\n1\n2\n3\n", |_, _| {});
+    run("inline_cancel", source, "42\n1\n1\n2\n3\n0\n", |_, _| {});
 }
 
 #[test]
@@ -263,4 +266,85 @@ func main() {
         assert!(error.contains("inline_actor.finch:7:25"), "{error}");
         assert!(error.contains("inline_actor.finch:15:25"), "{error}");
     }
+}
+
+#[test]
+fn a_cancelled_waiter_cannot_borrow_another_clients_pool_slot() {
+    let source = r#"import tasks
+
+let drops = Atomic(0)
+
+class Ticket { let id: Int }
+impl Drop for Ticket {
+    func drop() { _ = drops.add(1) }
+}
+
+class Gate {
+    let busy: Atomic<Int> = Atomic(0)
+    let release: Atomic<Int> = Atomic(0)
+    let waiting: Atomic<Int> = Atomic(0)
+    let ran: Atomic<Int> = Atomic(0)
+    let continued: Atomic<Int> = Atomic(0)
+    let cleaned: Atomic<Int> = Atomic(0)
+}
+
+func hold(_ gate: Gate) -> Int {
+    _ = gate.busy.add(1)
+    while gate.release.read() == 0 { tasks.yieldNow() }
+    return 11
+}
+
+func run(_ gate: Gate, _ ticket: Ticket, _ names: [String]) -> Int {
+    _ = gate.ran.add(1)
+    return ticket.id + names.count
+}
+
+func compete(_ gate: Gate, _ pool: tasks.Pool) -> Result<Int, Never> {
+    return tasks.withPool(pool) { () -> Result<Int, Never> in
+        return scoped {
+            let ticket = Ticket(id: 41)
+            let names = ["finch"]
+            _ = gate.waiting.add(1)
+            par let child = run(gate, move ticket, names)
+            _ = gate.continued.add(1)
+            return .ok(child)
+        } onExit: { _ = gate.cleaned.add(1) }
+    }
+}
+
+func main() {
+    let gate = Gate()
+    let pool = tasks.Pool(limit: 1)
+    let stop = tasks.Cancellation()
+    withScope { outer in
+        // A separate request owns the only slot until we see cancellation.
+        outer.spawn {
+            let value = tasks.withPool(pool) {
+                par let child = hold(gate)
+                return child
+            }
+            precondition(value == 11)
+        }
+        while gate.busy.read() == 0 { tasks.yieldNow() }
+        outer.spawn {
+            while gate.waiting.read() == 0 { tasks.yieldNow() }
+            stop.cancel()
+        }
+        let result = tasks.withCancellation(stop) { compete(gate, pool) }
+        guard case .err(.cancelled) = result else { precondition(false); return }
+        let deadline = tasks.withTimeout(milliseconds: 100) { compete(gate, pool) }
+        guard case .err(.expired) = deadline else { precondition(false); return }
+        print("ran=\(gate.ran.read()) continued=\(gate.continued.read()) cleaned=\(gate.cleaned.read()) drops=\(drops.read())")
+        _ = gate.release.add(1)
+    }
+    precondition(compete(gate, pool).ok() == .some(42))
+    print("fresh=\(gate.ran.read()) continued=\(gate.continued.read()) cleaned=\(gate.cleaned.read()) drops=\(drops.read())")
+}
+"#;
+    run(
+        "pool_wait_cancel",
+        source,
+        "ran=0 continued=0 cleaned=2 drops=2\nfresh=1 continued=1 cleaned=3 drops=3\n",
+        |_, _| {},
+    );
 }

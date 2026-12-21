@@ -45,6 +45,19 @@
 //! A captureless or zero-parameter compiled `ThreeExit` closure
 //! (`(outcome, env) -> u8`) is already a valid [`RtNullaryThunk`].
 
+/// Whether a `par let` initializer may start. An interrupted waiter never
+/// owns a slot and must discard its captures without invoking the child.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiblingAdmission {
+    /// Transfer the captures and any new pool slot to a scheduled child.
+    Spawn,
+    /// Run on the slot the parent already owns.
+    Inline,
+    /// Take the enclosing scope's cancellation edge.
+    Cancelled,
+}
+
 /// `type_id` of the `tasks.Pool` runtime handle (`"FINCH_PO"`).
 pub const POOL_TYPE_ID: u64 = 0x4649_4E43_485F_504F;
 /// `type_id` of the `Stream<T>` runtime handle (`"FINCH_SM"`).

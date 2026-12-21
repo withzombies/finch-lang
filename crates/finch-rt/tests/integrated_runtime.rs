@@ -512,8 +512,8 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
             finch_rt::scope::pool::rt_pool_pop_ambient as *const () as usize,
         ),
         (
-            symbols::RT_POOL_SHOULD_SPAWN_SIBLING,
-            finch_rt::scope::pool::rt_pool_should_spawn_sibling as *const () as usize,
+            symbols::RT_POOL_ADMIT_SIBLING,
+            finch_rt::scope::pool::rt_pool_admit_sibling as *const () as usize,
         ),
         (
             symbols::RT_POOL_TRY_ACQUIRE_SIBLING,

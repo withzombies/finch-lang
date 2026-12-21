@@ -34,6 +34,7 @@ use std::collections::{BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use finch_abi::tbb::SiblingAdmission;
 use finch_abi::{ObjHeader, POOL_TYPE_ID, TypeDesc};
 
 use crate::arc::rt_handle::{OwnedHandle, destroy_boxed, handle_desc, handle_ref, new_handle};
@@ -78,22 +79,21 @@ pub(crate) const fn slot_claim_step(current: usize, limit: usize) -> Option<usiz
     }
 }
 
-/// Pure decision for the nested `par let` sibling helper.
-///
-/// Returns `Some(true)` to spawn with a freshly claimed slot, `Some(false)` to
-/// run the sibling inline, and `None` when the caller holds no slot and
-/// must wait for one.
+/// Decide after a bounded pool has offered a slot or finished a wait.
+/// A caller with no slot of its own can never run the initializer inline.
 pub(crate) const fn sibling_decision(
-    bounded: bool,
-    claimed_free_slot: bool,
-    caller_owns_slot: bool,
-) -> Option<bool> {
-    if !bounded || claimed_free_slot {
-        Some(true)
-    } else if caller_owns_slot {
-        Some(false)
+    claimed: bool,
+    owns: bool,
+    interrupted: bool,
+) -> SiblingAdmission {
+    if interrupted {
+        SiblingAdmission::Cancelled
+    } else if claimed {
+        SiblingAdmission::Spawn
+    } else if owns {
+        SiblingAdmission::Inline
     } else {
-        None
+        SiblingAdmission::Cancelled
     }
 }
 
@@ -571,78 +571,65 @@ pub unsafe extern "C" fn rt_pool_pop_ambient(prev: *mut ObjHeader) {
     drop(pop_ambient());
 }
 
-/// Nested `par let` sibling decision.
-///
-/// - No bounded ambient pool: writes null and returns `true` (spawn).
-/// - A free slot is claimed: writes a `+1` pool token and returns `true`; the
-///   child calls `rt_pool_sibling_enter(token)` on entry and
-///   `rt_pool_release_sibling(token)` on exit.
-/// - Pool full and the caller already owns a slot: writes null and returns
-///   `false` — run the sibling inline on the existing slot.
-/// - Pool full and the caller owns no slot: parks (downstream-first) for a
-///   slot, then returns `true` with a token; returns `false` if interrupted.
-///
-/// # Safety
-/// `out_pool_token` must be null or writable.
-// KANI: proof_pool_slot_quota_and_sibling_decision
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_pool_should_spawn_sibling(out_pool_token: *mut *mut ObjHeader) -> bool {
-    let write = |v: *mut ObjHeader| {
-        if !out_pool_token.is_null() {
-            // SAFETY: Caller guarantees non-null `out_pool_token` is writable.
-            // KANI: proof_pool_slot_quota_and_sibling_decision
-            unsafe { *out_pool_token = v };
-        } else if !v.is_null() {
-            // SAFETY: Nobody receives the token; drop its claim.
-            // KANI: proof_pool_slot_quota_and_sibling_decision
-            unsafe { crate::arc::header::rt_rc_dec(v) };
-        }
-    };
+fn admit_sibling() -> (SiblingAdmission, *mut ObjHeader) {
+    use SiblingAdmission::{Cancelled, Spawn};
+    let null = core::ptr::null_mut();
+    if crate::sched::worker::current_task_cancelled() {
+        return (Cancelled, null);
+    }
     let Some(handle) = current_pool_handle() else {
-        write(core::ptr::null_mut());
-        return true;
+        return (Spawn, null);
     };
     let Some(pool) = pool_inner_of(handle.as_ptr()) else {
-        write(core::ptr::null_mut());
-        return true;
+        return (Spawn, null);
     };
-    let claimed = pool.is_bounded() && pool.try_acquire_raw();
-    match sibling_decision(pool.is_bounded(), claimed, task_owns_slot(pool.id)) {
-        Some(true) if pool.is_bounded() => {
-            write(handle.into_raw());
-            true
-        }
-        Some(true) => {
-            write(core::ptr::null_mut());
-            true
-        }
-        Some(false) => {
-            write(core::ptr::null_mut());
-            false
-        }
-        None => match pool.acquire_raw(current_depth(), true) {
-            Ok(()) => {
-                write(handle.into_raw());
-                true
-            }
-            Err(_) => {
-                write(core::ptr::null_mut());
-                false
-            }
-        },
+    if !pool.is_bounded() {
+        return (Spawn, null);
     }
+
+    let free = pool.try_acquire_raw();
+    let owns = !free && task_owns_slot(pool.id);
+    let wait = !free && !owns;
+    let claimed = free || (wait && pool.acquire_raw(current_depth(), true).is_ok());
+    let interrupted = wait && scheduler_hooks().check_interruption().is_some();
+    let decision = sibling_decision(claimed, owns, interrupted);
+    if claimed {
+        if decision == Spawn {
+            return (Spawn, handle.into_raw());
+        }
+        // A grant commits before its waiter runs. If cancellation raced
+        // that grant, return this slot without unmarking any earlier one.
+        pool.release_raw();
+    }
+    (decision, null)
 }
 
-/// Acquires a sibling slot token (`+1`) using the same rules as
-/// [`rt_pool_should_spawn_sibling`]; returns null when no bounded ambient pool
-/// is active **or** the sibling must run inline.
+/// Admit a `par let` initializer. Only a scheduled child can receive a
+/// `+1` pool token. The inline and cancelled paths both receive null.
+///
+/// # Safety
+/// `out_pool_token` must be null or writable. A null destination refuses
+/// admission before a slot can be claimed.
+// KANI: proof_pool_slot_quota_and_sibling_decision
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_pool_admit_sibling(
+    out_pool_token: *mut *mut ObjHeader,
+) -> SiblingAdmission {
+    // SAFETY: The caller supplies exclusive writable storage or null.
+    // KANI: proof_pool_slot_quota_and_sibling_decision
+    let Some(out) = (unsafe { out_pool_token.as_mut() }) else {
+        return SiblingAdmission::Cancelled;
+    };
+    let (decision, token) = admit_sibling();
+    *out = token;
+    decision
+}
+
+/// Acquires only the `+1` token for a bounded sibling. Callers deciding
+/// whether to run a child must use [`rt_pool_admit_sibling`] instead.
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_pool_try_acquire_sibling() -> *mut ObjHeader {
-    let mut token: *mut ObjHeader = core::ptr::null_mut();
-    // SAFETY: `token` is a valid writable local.
-    // KANI: proof_pool_slot_quota_and_sibling_decision
-    let _ = unsafe { rt_pool_should_spawn_sibling(&raw mut token) };
-    token
+    admit_sibling().1
 }
 
 /// Marks the current (child) task as owning the sibling slot behind `token`
@@ -756,12 +743,13 @@ mod tests {
 
     #[test]
     fn sibling_decision_table() {
-        assert_eq!(sibling_decision(false, false, false), Some(true));
-        assert_eq!(sibling_decision(true, true, true), Some(true));
-        assert_eq!(sibling_decision(true, false, true), Some(false));
-        assert_eq!(sibling_decision(true, false, false), None);
-        assert_eq!(slot_claim_step(0, 1), Some(1));
-        assert_eq!(slot_claim_step(1, 1), None);
+        use SiblingAdmission::{Cancelled, Inline, Spawn};
+        assert_eq!(sibling_decision(true, false, false), Spawn);
+        assert_eq!(sibling_decision(true, true, false), Spawn);
+        assert_eq!(sibling_decision(false, true, false), Inline);
+        assert_eq!(sibling_decision(false, false, false), Cancelled);
+        assert_eq!(sibling_decision(true, false, true), Cancelled);
+        assert_eq!(sibling_decision(false, true, true), Cancelled);
     }
 
     #[test]
@@ -779,12 +767,15 @@ mod tests {
                 crate::arc::header::rt_rc_dec(cur);
 
                 let mut tok = core::ptr::null_mut();
-                assert!(rt_pool_should_spawn_sibling(&raw mut tok));
+                assert_eq!(rt_pool_admit_sibling(&raw mut tok), SiblingAdmission::Spawn);
                 assert_eq!(tok, pool);
                 rt_pool_sibling_enter(tok);
                 // Caller (now marked as owning) must inline the next sibling.
                 let mut tok2 = core::ptr::null_mut();
-                assert!(!rt_pool_should_spawn_sibling(&raw mut tok2));
+                assert_eq!(
+                    rt_pool_admit_sibling(&raw mut tok2),
+                    SiblingAdmission::Inline
+                );
                 assert!(tok2.is_null());
                 rt_pool_release_sibling(tok);
                 crate::arc::header::rt_rc_dec(tok);
@@ -792,7 +783,10 @@ mod tests {
                 rt_pool_pop_ambient(prev);
                 assert!(rt_pool_current().is_null());
                 let mut tok3 = core::ptr::null_mut();
-                assert!(rt_pool_should_spawn_sibling(&raw mut tok3));
+                assert_eq!(
+                    rt_pool_admit_sibling(&raw mut tok3),
+                    SiblingAdmission::Spawn
+                );
                 assert!(tok3.is_null());
                 crate::arc::header::rt_rc_dec(pool);
             }

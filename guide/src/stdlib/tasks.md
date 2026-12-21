@@ -344,6 +344,7 @@ func main() {
 - **`Send`**: `Pool` is `Send` and cheap to share across green threads.
 - **Downstream-first priority**: When multiple stages compete for slots in the same pool, downstream stages are prioritized so completed items drain before new upstream items are fetched.
 - **When the pool is full**, a worker that already holds a slot runs nested `par let` work inline on that slot. A caller without a slot waits for one. Entering `withPool` alone does not claim a slot.
+- **Cancelling a wait** skips the initializer. Finch releases its captures, runs the caller's cleanup and returns any slot granted during cancellation. Other requests using the same pool can continue.
 - **Local captures in `withPool`**: The outer `body` closure of `tasks.withPool` executes synchronously on the calling task and does not escape, so it may freely capture non-`Send` local variables (while parallel tasks spawned inside it still enforce `Send`).
 
 Suppose a parent starts three `par let` socket reads in a fresh pool

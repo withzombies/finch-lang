@@ -227,7 +227,7 @@ pub const RT_POOL_LIMIT: &str = "rt_pool_limit";
 pub const RT_POOL_CURRENT: &str = "rt_pool_current";
 pub const RT_POOL_PUSH_AMBIENT: &str = "rt_pool_push_ambient";
 pub const RT_POOL_POP_AMBIENT: &str = "rt_pool_pop_ambient";
-pub const RT_POOL_SHOULD_SPAWN_SIBLING: &str = "rt_pool_should_spawn_sibling";
+pub const RT_POOL_ADMIT_SIBLING: &str = "rt_pool_admit_sibling";
 pub const RT_POOL_TRY_ACQUIRE_SIBLING: &str = "rt_pool_try_acquire_sibling";
 pub const RT_POOL_SIBLING_ENTER: &str = "rt_pool_sibling_enter";
 pub const RT_POOL_RELEASE_SIBLING: &str = "rt_pool_release_sibling";
@@ -1094,7 +1094,7 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
         may_trap: false,
     },
     RuntimeSymbol {
-        name: RT_POOL_SHOULD_SPAWN_SIBLING,
+        name: RT_POOL_ADMIT_SIBLING,
         category: SymbolCategory::Parallel,
         may_park: true,
         may_trap: false,
