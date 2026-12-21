@@ -357,7 +357,7 @@ pub fn current_pool() -> Option<Arc<PoolInner>> {
 /// Returns the quota state of a pool handle.
 pub(crate) fn pool_inner_of(obj: *const ObjHeader) -> Option<Arc<PoolInner>> {
     // SAFETY: Callers pass null or a live handle they hold a claim on.
-    // KANI: proof_pool_slot_quota_and_sibling_decision
+    // KANI: proof_pool_handle_projection
     unsafe { handle_ref::<PoolData>(obj, &POOL_DESC) }.map(|d| Arc::clone(&d.inner))
 }
 
@@ -502,7 +502,7 @@ pub extern "C" fn rt_pool_new(limit: i64) -> *mut ObjHeader {
 ///
 /// # Safety
 /// `pool` must be null or a live pool handle (borrowed `+0`).
-// KANI: proof_pool_slot_quota_and_sibling_decision
+// KANI: proof_pool_handle_projection
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_pool_limit(pool: *const ObjHeader) -> i64 {
     pool_inner_of(pool).map_or(-1, |p| i64::try_from(p.limit).unwrap_or(i64::MAX))

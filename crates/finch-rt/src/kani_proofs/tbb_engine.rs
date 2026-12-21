@@ -693,26 +693,9 @@ pub(super) fn proof_stream_thunk_env_claims() {
 // scope/pool.rs
 // ---------------------------------------------------------------------------
 
-/// Proves the slot CAS step never exceeds the limit, a symbolic sequence of
-/// acquire/release/hand-off operations conserves `active == holders <= limit`,
-/// the nested `par let` sibling decision never waits while the caller owns a
-/// slot (deadlock freedom), and `pool_inner_of` / `rt_pool_limit` are total
-/// on null and foreign handles (sibling enter/release: Miri lifecycle).
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
-        kani_destroy_object_model
-    )
-)]
-#[cfg_attr(
-    kani,
-    kani::stub(crate::arc::cycles::record_suspect_current, kani_record_suspect_model)
-)]
-#[cfg_attr(
-    kani,
-    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
-)]
+/// The CAS step respects the limit. Six symbolic acquire, release or handoff
+/// operations conserve `active == holders <= limit`. A sibling can only run
+/// inline if its caller already owns a slot and is still active.
 #[cfg_attr(kani, kani::unwind(7))]
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_pool_slot_quota_and_sibling_decision() {
@@ -776,8 +759,29 @@ pub(super) fn proof_pool_slot_quota_and_sibling_decision() {
         action == SiblingAdmission::Inline,
         !claimed && owns && !interrupted
     );
+}
 
-    // 4. C ABI shims on null and foreign handles.
+/// Neither a null nor a foreign handle projects to a pool. Keep this direct
+/// check separate so the quota model's six iterations do not also unroll
+/// unrelated pool teardown paths. Miri exercises the live pool lifecycle.
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        kani_destroy_object_model
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, kani_record_suspect_model)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+#[cfg_attr(kani, kani::unwind(2))]
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_pool_handle_projection() {
     assert!(pool_inner_of(core::ptr::null()).is_none());
     let foreign = new_handle(&TBB_OTHER_DESC, 5u64);
     // SAFETY: Null and the live foreign handle are valid inputs.
@@ -1907,6 +1911,7 @@ pub(super) fn run_smoke_proofs() {
     proof_stream_elem_box_kernels();
     proof_stream_thunk_env_claims();
     proof_pool_slot_quota_and_sibling_decision();
+    proof_pool_handle_projection();
     proof_stream_cursor_lifecycle();
     proof_cursor_cancel_during_pull();
     proof_stream_pipe_and_array_builder();

@@ -75,6 +75,18 @@ index while the slot is still busy. Removing 256 waiters previously left
 removes the ticket on either cancellation or grant. The [trace workload](../stress/rust_callbacks/profile/src/slots.finch)
 repeats this pattern with real green threads and then reuses the slot.
 
+Cancellation can also arrive after the child has a slot but before it
+starts. The child has no ownership record yet. Returning its reservation
+must leave the parent's slot intact. Miri runs this case with a live pool.
+
+Two [Kani checks](../crates/finch-rt/src/kani_proofs/tbb_engine.rs) cover
+smaller questions. `proof_pool_slot_quota_and_sibling_decision` checks
+the claim step, six symbolic quota operations and every combination of
+the three inputs to the sibling decision. `proof_pool_handle_projection`
+checks that a null or unrelated handle cannot give access to a pool.
+Keeping the checks separate avoids applying the six-operation bound to
+the handle check. Both run with loop unwinding assertions enabled.
+
 ### What stays allocated after a burst?
 
 The [large cancellation case](../stress/cancellation_boundaries.finch)
