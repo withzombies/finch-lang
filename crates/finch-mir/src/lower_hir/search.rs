@@ -388,6 +388,30 @@ impl Scan<'_, '_, '_> {
         )
     }
 
+    /// A direct scalar comparison cannot call Finch code. Check once
+    /// per small block in that case, keeping every callback and custom
+    /// equality on the ordinary per-iteration cancellation path. The
+    /// cursor advances by one in either direction, even for subranges.
+    fn next_comparison(&mut self, index: LocalId, header: BlockId) {
+        const SCALARS_PER_POLL: i64 = 64;
+        if self.item.has_scalar_equality() && self.f.b.func().is_cancellable {
+            let offset = self.arithmetic(
+                BinaryOp::BitAnd,
+                Operand::copy_local(index),
+                Operand::const_i64(SCALARS_PER_POLL - 1),
+            );
+            let poll = self.f.b.new_block();
+            self.f.b.switch_int(
+                Operand::move_local(offset),
+                vec![(0, poll)],
+                header,
+                self.span,
+            );
+            self.f.b.switch_to_block(poll);
+        }
+        self.f.poll_loop_back_edge(header, self.span);
+    }
+
     fn cluster(&mut self, offset: LocalId, reverse: bool) -> (LocalId, LocalId) {
         let target = if reverse {
             MirCallee::Builtin(BuiltinId::rt_text_previous_cluster)
@@ -545,7 +569,10 @@ impl Scan<'_, '_, '_> {
                 span,
             );
         }
-        self.f.poll_loop_back_edge(header, span);
+        match result {
+            Match::IndexOf | Match::Split => self.next_comparison(index, header),
+            Match::IndexWhere | Match::Element => self.f.poll_loop_back_edge(header, span),
+        }
         self.f.b.switch_to_block(done);
         Operand::move_local(out)
     }
@@ -680,7 +707,7 @@ impl Scan<'_, '_, '_> {
             },
             span,
         );
-        self.f.poll_loop_back_edge(header, span);
+        self.next_comparison(i, header);
         self.f.b.switch_to_block(success);
         self.f
             .b

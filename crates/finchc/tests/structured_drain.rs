@@ -205,6 +205,52 @@ func main() {
     check_both_profiles("scans", source, b"called 14 cleaned 14 resumed 0\n");
 }
 
+// Direct scalar comparisons can share a poll across a block. A range
+// need not start or end on a block boundary, in either direction.
+#[test]
+fn scalar_scans_poll_in_both_directions_and_preserve_subrange_indices() {
+    let source = r#"import tasks
+
+let cleaned = Atomic(0)
+let resumed = Atomic(0)
+
+func check(_ scan: () -> Void) {
+    let stop = tasks.Cancellation()
+    let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+        scoped {
+            stop.cancel()
+            scan()
+            _ = resumed.add(1)
+        } onExit: { _ = cleaned.add(1) }
+        return .ok(0)
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+}
+
+func main() {
+    let numbers = (0..<1025).stream().toArray()
+    let text = "x".repeating(64) + "Z" + "x".repeating(960)
+    let bounds = 1..<1023
+    precondition(numbers.firstIndex(of: 64, in: bounds) == .some(64))
+    precondition(numbers.lastIndex(of: 63, in: bounds) == .some(63))
+    precondition(text.utf8.firstIndex(of: 90, in: bounds) == .some(64))
+    precondition(text.utf8.lastIndex(of: 90, in: bounds) == .some(64))
+    precondition(numbers.firstIndex(of: 0, in: bounds) == nil)
+    precondition(numbers.lastIndex(of: 1023, in: bounds) == nil)
+    check { _ = numbers.firstIndex(of: -1, in: 1..<65) }
+    check { _ = numbers.lastIndex(of: -1, in: 63..<127) }
+    check { _ = text.utf8.firstIndex(of: 33, in: bounds) }
+    check { _ = text.utf8.lastIndex(of: 33, in: bounds) }
+    check { _ = numbers.splitOnce(separator: -1) }
+    check { _ = numbers.splitLast(separator: -1) }
+    check { _ = numbers.hasPrefix(numbers) }
+    check { _ = numbers.hasSuffix(numbers) }
+    print("cleaned \(cleaned.read()) resumed \(resumed.read())")
+}
+"#;
+    check_both_profiles("scalar_scans", source, b"cleaned 8 resumed 0\n");
+}
+
 // Cancel after three live values have accumulated. A rejected element
 // never reaches the caller, so the filter itself must check for a stop.
 #[test]

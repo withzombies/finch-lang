@@ -157,9 +157,11 @@ another iteration. A blocking native call may have to finish first.
 Finch waits for children to finish and for armed `onExit` actions to
 run before returning to the caller.
 
-Collection searches also check between iterations. Here the predicate
-returns `false` after cancelling its own request. The search would
-normally try the next element. Finch stops at the first one.
+Searches check for cancellation between calls to a predicate or custom
+equality function. A search that only compares primitive values can
+check a block at a time. Here the predicate returns `false` after
+cancelling its own request. The search would normally try the next
+element. Finch stops at the first one.
 
 ```finch
 import tasks
