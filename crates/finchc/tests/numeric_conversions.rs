@@ -284,13 +284,17 @@ fn checked_conversions_trap_before_losing_bits_in_both_profiles() {
             panic!("checked addition must trap, release={release}: {overflow:?}")
         });
         assert!(
-            overflow.stdout.is_empty() && overflow.stderr.is_empty(),
+            overflow.stdout.is_empty()
+                && String::from_utf8_lossy(&overflow.stderr)
+                    .starts_with("finch runtime trap: integer overflow at "),
             "checked addition release={release}: {overflow:?}"
         );
         for (index, expression) in expressions.iter().enumerate() {
             let out = run(&format!("case{index}"));
             assert!(
-                out.status.signal() == Some(trap) && out.stdout.is_empty() && out.stderr.is_empty(),
+                out.status.signal() == Some(trap)
+                    && out.stdout.is_empty()
+                    && out.stderr.starts_with(b"finch runtime trap: "),
                 "{expression} release={release}: {out:?}"
             );
         }

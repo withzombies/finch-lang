@@ -821,7 +821,7 @@ func main() {
         "expected lazy ?? lowering:\n{dump}"
     );
     assert!(
-        dump.contains("force unwrap of nil"),
+        dump.contains("force_unwrap_nil"),
         "expected ! force-unwrap trap:\n{dump}"
     );
 }

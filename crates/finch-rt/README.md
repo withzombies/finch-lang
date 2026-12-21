@@ -20,6 +20,10 @@ can reuse an empty segment. Use the [worker stack](src/sched/native.rs)
 for synchronous operations with large native frames only when they can
 finish without parking or invoking a suspending callback.
 
+Checked arithmetic stops at an illegal instruction. The compiler lists each
+one in a [table](../finch-abi/src/traps.rs), and a [signal handler](src/sched/traps.rs)
+prints its cause and source line before the process ends.
+
 For a lifetime problem, follow the [ARC operations](src/arc/),
 [copy-on-write collections](src/collections/) and
 [shared object layouts](../finch-abi/README.md). Native standard library

@@ -191,6 +191,10 @@ pub enum TrapReason {
     PreconditionFailed,
     /// Unreachable branch reached at runtime.
     Unreachable,
+    /// `value!` found `nil`.
+    ForceUnwrapNil,
+    /// A checked integer conversion would lose bits.
+    ConversionOutOfRange,
     /// Custom diagnostic trap reason.
     Custom(String),
 }

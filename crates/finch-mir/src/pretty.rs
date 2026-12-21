@@ -596,6 +596,8 @@ pub fn format_terminator(module: &MirModule, term: &Terminator) -> String {
                 TrapReason::AssertionFailed => "assertion_failed".to_owned(),
                 TrapReason::PreconditionFailed => "precondition_failed".to_owned(),
                 TrapReason::Unreachable => "unreachable".to_owned(),
+                TrapReason::ForceUnwrapNil => "force_unwrap_nil".to_owned(),
+                TrapReason::ConversionOutOfRange => "conversion_out_of_range".to_owned(),
                 TrapReason::Custom(msg) => format!("{msg:?}"),
             };
             format!("trap({r})")

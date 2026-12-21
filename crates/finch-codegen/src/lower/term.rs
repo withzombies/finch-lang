@@ -37,6 +37,8 @@ pub const TRAP_ASSERTION_FAILED: TrapCode = TrapCode::unwrap_user(2);
 pub const TRAP_PRECONDITION_FAILED: TrapCode = TrapCode::unwrap_user(3);
 pub const TRAP_UNREACHABLE: TrapCode = TrapCode::unwrap_user(4);
 pub const TRAP_CUSTOM: TrapCode = TrapCode::unwrap_user(5);
+pub const TRAP_NIL: TrapCode = TrapCode::unwrap_user(6);
+pub const TRAP_CONVERSION: TrapCode = TrapCode::unwrap_user(7);
 
 /// Maps a MIR [`TrapReason`] to a Cranelift [`TrapCode`].
 pub const fn trap_code_for_reason(reason: &TrapReason) -> TrapCode {
@@ -48,6 +50,8 @@ pub const fn trap_code_for_reason(reason: &TrapReason) -> TrapCode {
         TrapReason::AssertionFailed => TRAP_ASSERTION_FAILED,
         TrapReason::PreconditionFailed => TRAP_PRECONDITION_FAILED,
         TrapReason::Unreachable => TRAP_UNREACHABLE,
+        TrapReason::ForceUnwrapNil => TRAP_NIL,
+        TrapReason::ConversionOutOfRange => TRAP_CONVERSION,
         TrapReason::Custom(_) => TRAP_CUSTOM,
     }
 }

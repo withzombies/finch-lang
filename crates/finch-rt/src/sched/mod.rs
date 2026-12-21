@@ -29,6 +29,7 @@ pub mod stack;
 pub mod sysmon;
 pub mod task;
 pub(crate) mod timers;
+pub(crate) mod traps;
 #[cfg(target_os = "linux")]
 pub mod uring_fs;
 pub mod worker;

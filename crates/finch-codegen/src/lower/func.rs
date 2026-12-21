@@ -234,7 +234,7 @@ pub(super) fn emit_function(
             }
 
             for s in &mir_block.statements {
-                if fl.cg.debug.is_some() {
+                if fl.cg.source_map.is_some() {
                     locations.mark(&mut fb, s.span);
                 }
                 stmt::lower_statement(&mut fl, &mut fb, s)?;
@@ -249,7 +249,7 @@ pub(super) fn emit_function(
                         message: format!("basic block bb{bb_idx} is missing a terminator"),
                         span: mir_fn.span,
                     })?;
-            if fl.cg.debug.is_some() {
+            if fl.cg.source_map.is_some() {
                 locations.mark(&mut fb, mir_term.span);
             }
             term::lower_terminator(&mut fl, &mut fb, mir_term)?;
@@ -271,6 +271,9 @@ pub(super) fn emit_function(
     )?;
     if let Some(debug) = &mut cg.debug {
         debug.record(mir_fn, body, &ctx, &locations, cg.object_module.isa());
+    }
+    if let Some(sources) = cg.source_map {
+        cg.traps.record(sources, mir_fn, body, &ctx, &locations);
     }
     Ok(())
 }

@@ -18,6 +18,7 @@ pub mod rvalue;
 mod stack;
 pub mod stmt;
 pub mod term;
+mod traps;
 
 use std::collections::{HashMap, HashSet};
 
@@ -143,6 +144,7 @@ pub struct ModuleCodegen<'a> {
     module_slots: HashMap<i128, DataId>,
     source_map: Option<&'a finch_diagnostics::SourceMap>,
     debug: Option<debug::DebugInfo<'a>>,
+    traps: traps::TrapTable,
     pub func_abis: HashMap<FuncId, FuncAbi>,
     // Cranelift owns the signature and checks redeclarations. Keep only
     // the ID needed to reference an import while emitting function bodies.
@@ -194,6 +196,7 @@ impl<'a> ModuleCodegen<'a> {
                 .as_ref()
                 .filter(|_| options.opt_level == OptLevel::None)
                 .map(debug::DebugInfo::new),
+            traps: traps::TrapTable::default(),
             func_abis: HashMap::new(),
             extern_funcs: HashMap::new(),
             rust_thunks: HashMap::new(),
@@ -269,6 +272,7 @@ impl<'a> ModuleCodegen<'a> {
         if let Some(debug) = cg.debug {
             debug.emit(&mut product)?;
         }
+        cg.traps.emit(&mut product)?;
         let object_bytes = product
             .emit()
             .map_err(|e| CodegenError::Module(e.to_string()))?;
