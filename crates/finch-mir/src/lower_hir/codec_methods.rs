@@ -12,7 +12,7 @@ use crate::ir::{AggregateKind, EnumId, LocalId, MirCallee, MirType, Operand, Pla
 
 pub(super) enum DefaultMethod {
     UnsupportedEncoding(&'static str),
-    UnsupportedBoolean,
+    UnsupportedDecoding(&'static str),
     RequiredField,
 }
 
@@ -21,7 +21,9 @@ pub(super) fn default_method(method: DefId) -> Option<DefaultMethod> {
         WellKnown::EncoderStringMethod => DefaultMethod::UnsupportedEncoding("String"),
         WellKnown::EncoderBooleanMethod => DefaultMethod::UnsupportedEncoding("Bool"),
         WellKnown::EncoderNullMethod => DefaultMethod::UnsupportedEncoding("null"),
-        WellKnown::DecoderBooleanMethod => DefaultMethod::UnsupportedBoolean,
+        WellKnown::EncoderFloatMethod => DefaultMethod::UnsupportedEncoding("Float64"),
+        WellKnown::DecoderBooleanMethod => DefaultMethod::UnsupportedDecoding("Bool"),
+        WellKnown::DecoderFloatMethod => DefaultMethod::UnsupportedDecoding("Float64"),
         WellKnown::RecordDecoderRequiredMethod => DefaultMethod::RequiredField,
         _ => return None,
     })
@@ -75,12 +77,12 @@ impl LowerCtx<'_> {
             (Some(DefaultMethod::UnsupportedEncoding(kind)), []) => {
                 self.reject_encoding(b, kind, span);
             }
-            (Some(DefaultMethod::UnsupportedBoolean), []) => {
+            (Some(DefaultMethod::UnsupportedDecoding(kind)), []) => {
                 self.codec_error(
                     b,
                     WellKnown::DecodeError,
                     "invalidValue",
-                    Operand::const_str("Bool"),
+                    Operand::const_str(kind),
                     span,
                 );
             }

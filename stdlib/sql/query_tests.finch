@@ -399,3 +399,28 @@ func sqlFloatTextKeepsAllBinary64Digits() {
         #expect(parseFloat64(invalid).isNone)
     }
 }
+
+struct SqlReading: Decode, Debug, Equatable {
+    let celsius: Float64
+    let offset: Float64?
+}
+
+@Test
+func decodedRowsReadFloatingPointColumns() {
+    let db = MockSqlDb.create()
+    let columns = ["celsius", "offset"]
+    db.expectQuery("FROM readings", columns: columns, rows: [
+        [.float(-1.5), .nullValue], [.int(3), .float(0.25)], [.text("warm"), .nullValue],
+    ])
+    let rows = db.query("SELECT * FROM readings", params: [])
+    let decoded = rows.map { result in
+        result.rows.map { row -> Result<SqlReading, SqlError> in decodeRow(row) }
+    }
+    guard let readings = decoded.ok() else {
+        #expect(false)
+        return
+    }
+    #expect(readings[0] == .ok(SqlReading(celsius: -1.5, offset: nil)))
+    #expect(readings[1] == .ok(SqlReading(celsius: 3.0, offset: .some(0.25))))
+    #expect(readings[2].isErr)
+}

@@ -272,6 +272,18 @@ impl SemaContext {
         self.register_builtin(
             Owner::DefaultMethod(WellKnown::Encoder),
             signature(
+                WellKnown::EncoderFloatMethod,
+                "float",
+                vec![arg("value", Ty::Float64)],
+                Ty::result(
+                    Ty::Void,
+                    Ty::well_known_enum(WellKnown::EncodeError, vec![]),
+                ),
+            ),
+        );
+        self.register_builtin(
+            Owner::DefaultMethod(WellKnown::Encoder),
+            signature(
                 WellKnown::EncoderNullMethod,
                 "null",
                 vec![],
@@ -319,6 +331,18 @@ impl SemaContext {
                 vec![],
                 Ty::result(
                     Ty::String,
+                    Ty::well_known_enum(WellKnown::DecodeError, vec![]),
+                ),
+            ),
+        );
+        self.register_builtin(
+            Owner::DefaultMethod(WellKnown::Decoder),
+            signature(
+                WellKnown::DecoderFloatMethod,
+                "float",
+                vec![],
+                Ty::result(
+                    Ty::Float64,
                     Ty::well_known_enum(WellKnown::DecodeError, vec![]),
                 ),
             ),

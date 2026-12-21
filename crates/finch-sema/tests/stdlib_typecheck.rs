@@ -79,10 +79,8 @@ fn every_stdlib_source_has_one_owner_and_matches_the_embedded_text() {
     let mut unregistered: BTreeSet<_> = files.into_iter().collect();
     for &(name, owner) in STDLIB_MODULES {
         assert_eq!(stdlib_module_id(name), Some(owner));
-        let Some((module, sources)) = embedded_stdlib_sources(owner) else {
-            assert_eq!(name, "json", "unexpected native-only module");
-            continue;
-        };
+        let (module, sources) =
+            embedded_stdlib_sources(owner).unwrap_or_else(|| panic!("{name} has no Finch sources"));
         assert_eq!(module, name);
         for &(relative, embedded) in sources {
             let path = stdlib.parent().unwrap().join(relative);
@@ -262,6 +260,8 @@ fn well_known_abi_discriminants_preserved_and_new_ids_above_200() {
         WellKnown::DecoderIntegerMethod,
         WellKnown::DecoderStringMethod,
         WellKnown::DecoderBooleanMethod,
+        WellKnown::EncoderFloatMethod,
+        WellKnown::DecoderFloatMethod,
         WellKnown::DecoderOptionalMethod,
         WellKnown::RecordDecoderFieldMethod,
         WellKnown::RecordDecoderRequiredMethod,

@@ -24,7 +24,8 @@ to see edge cases and failure paths.
 A few imports share a directory. `math`, `strings` and `collections` each
 own a different group of files under `core/`. For `time`, start in
 [duration.finch](time/duration.finch). The compiler supplies `json.encode`
-and `json.decode`. [Codec helpers](codec/codecs.finch) and
+and `json.decode`, and [json.finch](json/json.finch) describes their errors.
+[Codec helpers](codec/codecs.finch) and
 [round-trip tests](codec/codecs_tests.finch) show how Finch code uses them.
 
 ## Publishing an API

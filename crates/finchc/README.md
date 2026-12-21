@@ -46,7 +46,8 @@ is built from Finch declarations, examples, and native exports. Use
 
 The [driver](src/driver.rs) invokes the [backend](src/backend.rs).
 The [runtime locator](src/runtime_locator.rs) first honors `--runtime-lib`,
-then `FINCH_RT_LIB`, then installed or development layouts. A missing
+then `FINCH_RT_LIB`, then installed or development layouts. After `cargo
+install`, it falls back to the checkout that built the compiler. A missing
 explicit override fails the build. If a link fails after the runtime
 changed, reinstall from the same revision with `./scripts/install-finch.sh`.
 

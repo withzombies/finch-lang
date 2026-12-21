@@ -20,7 +20,7 @@ macro_rules! standard_modules {
         }
 
         /// The compiler embeds Finch sources, then parses only imported modules.
-        /// A native-only module such as `json` has no source files to load.
+        /// A module without Finch sources has no files to load.
         pub fn embedded_stdlib_sources(
             mid: ModuleId,
         ) -> Option<(&'static str, &'static [(&'static str, &'static str)])> {
@@ -47,7 +47,7 @@ standard_modules! {
         "sync/concurrent_tests",
     ],
     "streams" => STD_STREAMS ["streams/streams"],
-    "json" => STD_JSON [],
+    "json" => STD_JSON ["json/json", "json/json_tests"],
     "path" => STD_PATH ["path/path"],
     "shlex" => STD_SHLEX ["shlex/shlex"],
     "io" => STD_IO [
@@ -266,6 +266,7 @@ standard_modules! {
         "http/redirect_tests",
         "http/upload_tests",
         "http/server_tests",
+        "http/server_limits_tests",
         "http/upgrade_tests",
         "http/http2_tests",
         "http/http3_tests",

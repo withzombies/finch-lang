@@ -1,0 +1,63 @@
+// Client addresses and the time a client can hold a worker.
+
+func withLimitedServer<T>(
+    readTimeoutMs: Int, _ body: (String) -> Result<T, IOError>
+) -> Result<T, IOError> {
+    let router = Router.builder()
+        .get("/peer") { route in
+            Response.ok(route.request.peer.map { peer in peer.address().description() } ?? "none")
+        }
+        .post("/size") { route in Response.ok(f"{route.request.body.count}") }
+        .build().mapError { e in IOError.other(e.description()) }?
+    let server = Server.bind("127.0.0.1:0", maxInFlight: 1, readTimeoutMs: readTimeoutMs)
+        .mapError { e in IOError.other(e.description()) }?
+    let stop = tasks.Cancellation()
+    par let serving = server.serve(router, until: stop)
+    let result = body(f"127.0.0.1:{server.localPort()}")
+    stop.cancel()
+    #expect(serving.isOk)
+    return result
+}
+
+@Test
+func handlersSeeTheClientAddress() {
+    let reply = withLimitedServer(readTimeoutMs: 2000) { address in
+        let client = clientWithTransport(GreenHttp1Transport.direct())
+        return .ok(client.get(f"http://{address}/peer").ok().map { r in r.text().unwrapOr("") })
+    }
+    #expect(reply == .ok(.some("127.0.0.1")))
+    #expect(Request.get("/").peer.isNone)
+    guard let address = ip.SocketAddress.parse("10.0.0.7:80").ok() else {
+        #expect(false)
+        return
+    }
+    #expect(Request.get("/").withPeer(address).peer == .some(address))
+}
+
+@Test
+func aSilentClientGivesUpItsWorker() {
+    // The only worker is held by a client that sends half a request line.
+    let replies = withLimitedServer(readTimeoutMs: 100) { address in
+        let silent = Socket.connect(address)?
+        silent.writeAll("GET /pe")?
+        let told = readUntilClosed(silent)?
+        let client = clientWithTransport(GreenHttp1Transport.direct())
+        return .ok((told.hasPrefix("HTTP/1.1 408"), client.get(f"http://{address}/peer").isOk))
+    }
+    #expect(replies == .ok((true, true)))
+}
+
+@Test
+func aSlowUploadKeepsItsWorkerWhileItMakesProgress() {
+    // 20 parts arrive over about 400 ms, twice the initial allowance.
+    let reply = withLimitedServer(readTimeoutMs: 200) { address in
+        let socket = Socket.connect(address)?
+        socket.writeAll("POST /size HTTP/1.1\r\nHost: test\r\nContent-Length: 20000\r\n\r\n")?
+        for _ in 0..<20 {
+            tasks.sleep(milliseconds: 20)
+            socket.writeAll("x".repeating(1000))?
+        }
+        return readUntilClosed(socket)
+    }
+    #expect(reply.unwrapOr("").hasSuffix("20000"))
+}

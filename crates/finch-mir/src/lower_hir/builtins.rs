@@ -1639,8 +1639,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             WellKnown::Display => {
                 if matches!(
                     concrete_self,
-                    Ty::Int(_) | Ty::Bool | Ty::String | Ty::Float64
-                ) && let Some(arg0) = call_args.first()
+                    Ty::Int(_) | Ty::Bool | Ty::String | Ty::Float64 | Ty::Opaque { .. }
+                ) && (concrete_self.is_unicode_scalar()
+                    || !matches!(concrete_self, Ty::Opaque { .. }))
+                    && let Some(arg0) = call_args.first()
                 {
                     let s = self.emit_to_string(arg0.clone(), concrete_self, span);
                     return Some(Operand::move_local(s));

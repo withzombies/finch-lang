@@ -937,6 +937,7 @@ pub fn run_doctests(opts: &DoctestOptions, color: ColorMode) -> Result<DoctestRe
             env_override: None,
             exe_path_override: None,
             workspace_search_start: None,
+            source_checkout_override: None,
             release: opts.release,
             allow_cargo_build: true,
         })?)

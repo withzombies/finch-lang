@@ -223,6 +223,10 @@ impl LowerCtx<'_> {
                 options.flags.quote = true;
                 options.emit(b, op, ty, span)
             }
+            _ if ty.is_unicode_scalar() => {
+                let text = self.emit_to_string_with_cancel(b, op, ty, cancel, span);
+                self.emit_debug_with_cancel(b, Operand::move_local(text), &Ty::String, cancel, span)
+            }
             Ty::Array(element) | Ty::Set(element) => {
                 self.debug_collection(b, op, ty, element, None, cancel, span)
             }

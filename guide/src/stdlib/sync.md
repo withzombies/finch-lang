@@ -273,7 +273,7 @@ func transfer(_ from: Mutex<Int>, _ to: Mutex<Int>, amount: Int) -> Transfer {
 
 Counting semaphore for bounding concurrent access to pools, rate-limited backends, or external resources.
 
-- **Construction**: `Semaphore(permits)` or `sync.Semaphore(permits)`.
+- **Construction**: `Semaphore(permits)` or `sync.Semaphore(permits)`, with at least one permit. A semaphore is not a signal. Zero permits, or releasing more than were acquired, traps. To wake another task, cancel a `tasks.Cancellation`.
 - **`Send`**: Always `Send`.
 - **Committed grants**: Just like `Mutex`, a permit granted while waking is committed and released once via cleanup even if cancellation fires before the body runs.
 

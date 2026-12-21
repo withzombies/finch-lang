@@ -14,6 +14,7 @@
 import bytes
 import compress
 import encoding
+import ip
 import json
 
 /// Immutable HTTP request specification with fluent value builders.
@@ -34,6 +35,10 @@ pub struct Request: Equatable, Debug {
     pub let followRedirects: Bool
     /// Optional response body limit in bytes. Transports can impose tighter limits.
     pub let maxResponseBytes: Int? = nil
+    /// The address that connected to the server, or `nil` on a request you
+    /// built. Behind a proxy this is the proxy. Trust `X-Forwarded-For` only
+    /// when this address is one of your own proxies.
+    pub let peer: ip.SocketAddress? = nil
 }
 
 impl Request {
@@ -48,6 +53,11 @@ impl Request {
             timeoutMs: 30_000,
             followRedirects: true
         )
+    }
+
+    /// Set the client address, for testing a handler that reads `peer`.
+    pub func withPeer(_ address: ip.SocketAddress) -> Request {
+        self.copy(peer: .some(address))
     }
 
     /// Creates a `GET` request for `url`.

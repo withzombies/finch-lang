@@ -59,7 +59,15 @@ func countsVisits() {
 
 - In a real program, stop on a signal with
   `process.withSignalCancel([.terminate, .interrupt]) { stop in server.serve(router, until: stop) }`.
-- `maxInFlight` bounds open connections. Requests get `graceMs` to finish
+  Its error is `process.SignalError<http.HttpError>`, so return that from
+  `main` or use `mapError`.
+- Read a body with `route.request.bodyText()`. In a test, send one with
+  `http.Request.post("/orders").withText(body)`.
+- `route.request.peer` is the client's address. Behind a proxy it is the
+  proxy, so trust `X-Forwarded-For` only from a peer you run.
+- `maxInFlight` bounds open connections. Keep it well below `ulimit -n`.
+  A client has `readTimeoutMs` to send its request, 30 seconds by default,
+  and longer while it makes progress. Requests get `graceMs` to finish
   after a stop, 5 seconds by default.
 - `http.Server` has no TLS. Put a proxy in front for `https://` and `wss://`.
 
@@ -67,6 +75,7 @@ func countsVisits() {
 
 ```finch
 import http
+import tasks
 import websocket
 
 actor Room {
@@ -84,9 +93,17 @@ impl Room {
     func everyone() -> [websocket.Sender] { self.members.values() }
 }
 
+func share(_ text: String, in room: Room) {
+    withScope { scope in
+        for member in room.everyone() {
+            scope.spawn { _ = tasks.withTimeout(milliseconds: 1000) { member.send(text) } }
+        }
+    }
+}
+
 func relay(_ channel: websocket.Connection, in room: Room) -> Result<Void, websocket.WebSocketError> {
     while case let .text(text) = channel.receive()? {
-        for member in room.everyone() { _ = member.send(text) }
+        share(text, in: room)
     }
     return .ok(())
 }
@@ -115,13 +132,85 @@ func main() -> Result<Void, http.HttpError> {
   through `channel.sender()`.
 - Each open connection holds a `maxInFlight` slot. Size it for clients
   that stay connected.
-- With many members, send to each in its own task under
-  `tasks.withTimeout`, so a slow one cannot hold up the rest.
+- Send to each member in its own task under `tasks.withTimeout`, as above.
+  In a plain loop, one client that stops reading stalls the whole room. A
+  timeout that interrupts a partly written message ends that connection.
+- This loop ends at the first binary message. Match `.binary` to accept them.
+- To decline an upgrade, return `.refused(http.Response.statusOnly(404))`.
 - Browsers may connect only from the server's own origin. Pass
   `websocket.AcceptOptions(allowedOrigins: [...])` for other sites. Check
-  credentials too, since other programs can omit `Origin`.
+  credentials too, since other programs can omit `Origin`. A proxy must
+  keep the public `Host`, or the origin check answers 403.
 - An `HttpHandler` that wraps a router must forward `upgrade` as well as
   `handle`.
 
+## Push changes to viewers
+
+A request that changes something should not send to viewers itself, because
+its scope waits for the slowest one. Give each viewer one sending task that
+waits for a signal. A `Cancellation` works as a one-shot signal. Return it
+with the value in one actor turn, so no change is missed.
+
+```finch
+import tasks
+
+struct Snapshot {
+    let value: Int
+    let changed: tasks.Cancellation
+}
+
+actor Feed {
+    var value: Int = 0
+    var changed: tasks.Cancellation = tasks.Cancellation()
+}
+
+impl Feed {
+    func publish(_ value: Int) {
+        self.value = value
+        self.changed.cancel()
+        self.changed = tasks.Cancellation()
+    }
+    func read() -> Snapshot { Snapshot(value: self.value, changed: self.changed) }
+}
+
+func wait(for changed: tasks.Cancellation) {
+    let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(changed) {
+        while true { tasks.sleep(milliseconds: 3_600_000) }
+    }
+}
+
+func main() {
+    let feed = Feed()
+    let before = feed.read()
+    withScope { scope in
+        scope.spawn { feed.publish(7) }
+        wait(for: before.changed)
+    }
+    precondition(feed.read().value == 7)
+}
+```
+
+This keeps only the newest value. To deliver every change, keep a bounded
+queue per viewer in the actor. In the connection block, spawn the sending
+task and keep calling `receive()`. When either ends, cancel the other.
+
+## Connect to a WebSocket
+
+```finch
+import websocket
+
+func follow(_ url: String) -> Result<Void, websocket.WebSocketError> {
+    return (websocket.connect(url)?).use { channel in
+        while case let .text(text) = channel.receive()? { print(text) }
+        return .ok(())
+    }
+}
+
+func main() { precondition(follow("not a url").isErr) }
+```
+
+`receive` returns `.text`, `.binary` or `.closed`. When the server stops,
+clients get close code 1001.
+
 [The chat example](https://github.com/withzombies/finch-lang/tree/main/examples/websocket_chat)
-has a server, a client and a test that runs both.
+has a server, a client and a test that talks to the server over real sockets.
