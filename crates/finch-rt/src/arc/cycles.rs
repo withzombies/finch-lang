@@ -11,26 +11,19 @@
 //!    acyclic `Drop`-bearing resources (`has_drop && !reaches_cycle`).
 //! 2. **Black**: any gray node with a positive residual scratch count is an
 //!    external root; mark it and all locally reachable gray nodes `Black`.
-//! 3. **White**: remaining gray nodes form the dead cycle set. Mark all of them
-//!    `White` and dead (`count = 0`), then invalidate **all** weak links to the
-//!    entire white set before freeing any member (`guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`).
-//! 4. **Sweep**: collect every outgoing edge leaving the white set (including
-//!    edges to `Shared` objects, live `Black` nodes, and acyclic `Drop`
-//!    resources) into `pending_releases`, free every white node's raw storage,
-//!    discard scratch state, and exit the sweeping state.
-//! 5. **Post-sweep releases**: release every queued outgoing claim through
-//!    ordinary `rt_rc_dec` **after** the sweep has finished, ensuring **zero
-//!    user code (`Drop.drop`) ever executes during the collector sweep**
-//!    (`guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop`).
+//! 3. **White**: reserve one teardown reference to every unreachable
+//!    allocation and invalidate all weak links to the dead group.
+//! 4. **Teardown**: outside the sweep, release fields while every member
+//!    remains pinned. Acyclic resources can run Drop here. Free raw storage
+//!    only after the entire group has released its fields.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 use finch_abi::{CycleColor, ObjHeader};
 
-use crate::arc::header::{dealloc_raw_storage_only, rt_rc_dec};
-use crate::arc::weak::invalidate_weak_for;
+use super::retire::{Retired, release_group, retire};
 
 /// Pure kernel: marks a live `Local` header `Purple` and sets `buffered = true`
 /// if not already buffered, returning `true` iff the caller must insert `obj`
@@ -77,25 +70,23 @@ pub(crate) unsafe fn suspect_clear_unlinked_header(obj: *mut ObjHeader) {
     }
 }
 
-/// Pure kernel: classifies a remaining non-Black gray node into the dead `White`
-/// cycle set (`color = White`, `count = 0`, `buffered = false`), returning `true`
-/// iff the node became white.
+/// Mark an unreachable local node white and return the number of internal
+/// claims to preserve during teardown. A live node retains its count.
 ///
 /// # Safety
-/// `obj` must be a valid, non-null `ObjHeader` in the current gray graph.
+/// `obj` belongs to the exclusively owned gray graph after black propagation.
 // KANI: proof_arc_cycle_collector_transitions_and_traversability
-pub(crate) unsafe fn suspect_classify_white_header(obj: *mut ObjHeader) -> bool {
-    // SAFETY: Caller guarantees `obj` is live in `gray_nodes`.
+pub(crate) unsafe fn suspect_classify_white_header(obj: *mut ObjHeader) -> Option<usize> {
+    // SAFETY: The collector owns the live header throughout classification.
     // KANI: proof_arc_cycle_collector_transitions_and_traversability
     let hdr = unsafe { &*obj };
-    if hdr.cycle_color() != CycleColor::Black {
-        hdr.set_cycle_color(CycleColor::White);
-        hdr.count.store(0, Ordering::Release);
-        hdr.set_buffered(false);
-        true
-    } else {
-        false
+    let count = hdr.count.load(Ordering::Relaxed);
+    if count <= 0 || hdr.cycle_color() == CycleColor::Black {
+        return None;
     }
+    hdr.set_cycle_color(CycleColor::White);
+    hdr.set_buffered(false);
+    Some(count as usize)
 }
 
 /// Default suspect buffer threshold suggesting a safe-point collection sweep
@@ -110,7 +101,6 @@ pub const DEFAULT_CYCLE_THRESHOLD: usize = 128;
 pub struct TaskSuspectList {
     entries: Vec<*mut ObjHeader>,
     index: HashMap<usize, usize>,
-    pending_releases: Vec<*mut ObjHeader>,
     sweeping: bool,
     threshold: usize,
     reclaimed_count: usize,
@@ -133,7 +123,6 @@ impl TaskSuspectList {
         Self {
             entries: Vec::new(),
             index: HashMap::new(),
-            pending_releases: Vec::new(),
             sweeping: false,
             threshold: threshold.max(1),
             reclaimed_count: 0,
@@ -145,9 +134,9 @@ impl TaskSuspectList {
         self.entries.len()
     }
 
-    /// Returns `true` if there are no buffered suspects and no pending releases.
+    /// Returns `true` if there are no buffered suspects.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.pending_releases.is_empty()
+        self.entries.is_empty()
     }
 
     /// Returns `true` if the suspect buffer has reached or exceeded its threshold.
@@ -228,25 +217,18 @@ impl TaskSuspectList {
         if self.sweeping {
             return 0;
         }
-        if self.entries.is_empty() && self.pending_releases.is_empty() {
+        if self.entries.is_empty() {
             return 0;
         }
 
         // SAFETY: Forwarded from caller contract.
         // KANI: proof_arc_cycle_collector_transitions_and_traversability
-        let (reclaimed, pending) = unsafe { self.sweep_without_post_releases() };
-
-        // Phase 5: execute queued outgoing releases strictly OUTSIDE the sweep.
-        // Any `Drop.drop` hooks (e.g. an acyclic resource owned by the dead cycle)
-        // execute here with `self.sweeping == false` and clean collector state.
-        for target in pending {
-            // SAFETY: Each queued target represents one outgoing strong claim
-            // previously held by a freed white object.
-            unsafe {
-                rt_rc_dec(target);
-            }
-        }
-
+        let retired = unsafe { self.sweep() };
+        let reclaimed = retired.len();
+        // SAFETY: The entire unreachable group is now pinned and weak links
+        // are invalid. No field destructor runs during the sweep.
+        // KANI: proof_arc_cycle_collector_transitions_and_traversability
+        unsafe { release_group(retired) };
         reclaimed
     }
 
@@ -260,7 +242,7 @@ impl TaskSuspectList {
     // KANI: proof_arc_cycle_collector_transitions_and_traversability
     pub unsafe fn flush_all(&mut self) -> usize {
         let mut total = 0usize;
-        while !self.entries.is_empty() || !self.pending_releases.is_empty() {
+        while !self.entries.is_empty() {
             // SAFETY: Forwarded from caller contract.
             let reclaimed = unsafe { self.collect_once() };
             total += reclaimed;
@@ -388,12 +370,10 @@ pub unsafe fn collect_cycles_current() -> usize {
             return None;
         }
         // Take entries & pending releases while leaving an active sweeping flag
-        // inside the RefCell so `is_sweeping_current()` accurately returns `true`
-        // during Phases 1-4!
+        // inside the RefCell so `is_sweeping_current()` stays true until retirement.
         let taken = TaskSuspectList {
             entries: core::mem::take(&mut borrow.entries),
             index: core::mem::take(&mut borrow.index),
-            pending_releases: core::mem::take(&mut borrow.pending_releases),
             sweeping: false,
             threshold: borrow.threshold,
             reclaimed_count: 0,
@@ -406,38 +386,30 @@ pub unsafe fn collect_cycles_current() -> usize {
         return 0;
     };
 
-    // Run Phases 1–4 inside `collect_phases_1_to_4` with `CURRENT_SUSPECTS.sweeping == true`,
-    // then clear `CURRENT_SUSPECTS.sweeping = false` BEFORE running Phase 5 (`rt_rc_dec`)!
-    // SAFETY: Caller guarantees exclusive task-local access to buffered suspects.
+    // SAFETY: The caller has exclusive access to this task's suspects.
     // KANI: proof_arc_cycle_collector_transitions_and_traversability
-    let (reclaimed, pending) = unsafe { local.sweep_without_post_releases() };
-
+    let retired = unsafe { local.sweep() };
+    let reclaimed = retired.len();
     CURRENT_SUSPECTS.with(|cell| {
         let mut borrow = cell.borrow_mut();
         borrow.sweeping = false;
         borrow.reclaimed_count += reclaimed;
     });
 
-    // Phase 5: run outgoing releases strictly outside the sweep with no RefCell borrow held!
-    for target in pending {
-        // SAFETY: Each target is one outgoing strong claim from the freed white set.
-        unsafe {
-            rt_rc_dec(target);
-        }
-    }
-
+    // SAFETY: All nodes are retired. No borrow of the local list survives
+    // into field teardown, which may enqueue new candidates.
+    // KANI: proof_arc_cycle_collector_transitions_and_traversability
+    unsafe { release_group(retired) };
     reclaimed
 }
 
 impl TaskSuspectList {
-    /// Executes Phases 1–4 of trial deletion (Gray, Black, White, weak invalidation,
-    /// white storage free) and returns `(reclaimed_count, pending_outgoing_releases)`
-    /// without executing any user code (`rt_rc_dec` / `Drop.drop`).
+    /// Retire unreachable nodes as one group without running user code.
     ///
     /// # Safety
     /// Same exclusive task-local preconditions as [`Self::collect_once`].
     // KANI: proof_arc_cycle_collector_transitions_and_traversability
-    unsafe fn sweep_without_post_releases(&mut self) -> (usize, Vec<*mut ObjHeader>) {
+    unsafe fn sweep(&mut self) -> Vec<Retired> {
         self.sweeping = true;
         let roots = core::mem::take(&mut self.entries);
         self.index.clear();
@@ -456,7 +428,7 @@ impl TaskSuspectList {
             }
         }
 
-        let mut reclaimed_this_pass = 0usize;
+        let mut retired = Vec::new();
 
         if !purple_roots.is_empty() {
             let mut scratch_rc: HashMap<usize, usize> = HashMap::new();
@@ -558,56 +530,23 @@ impl TaskSuspectList {
                 }
             }
 
-            let mut white_nodes: Vec<*mut ObjHeader> = Vec::new();
-            let mut white_set: HashSet<usize> = HashSet::new();
-            for &x in &gray_nodes {
-                // SAFETY: `x` is live in `gray_nodes`.
+            for x in gray_nodes {
+                // SAFETY: Every node is still live. Any remaining gray
+                // node has only internal incoming claims.
                 // KANI: proof_arc_cycle_collector_transitions_and_traversability
-                if unsafe { suspect_classify_white_header(x) } {
-                    white_nodes.push(x);
-                    white_set.insert(x.addr());
+                if let Some(incoming) = unsafe { suspect_classify_white_header(x) } {
+                    let children = edges.remove(&x.addr()).unwrap_or_default();
+                    // SAFETY: This task exclusively owns the entire group.
+                    // No release runs until every member has been pinned.
+                    // KANI: proof_arc_cycle_collector_transitions_and_traversability
+                    retired.push(unsafe { retire(x, incoming, children) });
                 }
             }
-
-            for &x in &white_nodes {
-                // SAFETY: `x` is dead (`count == 0`) inside the white set.
-                // KANI: proof_arc_cycle_collector_transitions_and_traversability
-                unsafe {
-                    invalidate_weak_for(x);
-                }
-            }
-
-            for &x in &white_nodes {
-                let x_addr = x.addr();
-                if let Some(children) = edges.get(&x_addr) {
-                    for &child in children {
-                        if !child.is_null() && !white_set.contains(&child.addr()) {
-                            self.pending_releases.push(child);
-                        }
-                    }
-                }
-            }
-
-            reclaimed_this_pass = white_nodes.len();
-            self.reclaimed_count += reclaimed_this_pass;
-
-            drop(edges);
-            drop(scratch_rc);
-            drop(white_set);
-            drop(gray_nodes);
-
-            for x in white_nodes {
-                // SAFETY: White set storage free after weak invalidation & outgoing capture.
-                // KANI: proof_arc_cycle_collector_transitions_and_traversability
-                unsafe {
-                    dealloc_raw_storage_only(x);
-                }
-            }
+            self.reclaimed_count += retired.len();
         }
 
         self.sweeping = false;
-        let pending = core::mem::take(&mut self.pending_releases);
-        (reclaimed_this_pass, pending)
+        retired
     }
 }
 

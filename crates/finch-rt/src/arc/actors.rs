@@ -20,8 +20,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use finch_abi::{MAX_STRONG_COUNT, ObjHeader};
 
 use super::cycles::collect_child_edge;
-use super::header::{dealloc_raw_storage_only, rt_rc_dec};
-use super::weak::{has_actor_observations, invalidate_weak_for, pin_observed_actors};
+use super::header::rt_rc_dec;
+use super::retire::{Retired, release_group, retire};
+use super::weak::{has_actor_observations, pin_observed_actors};
 
 static COLLECTOR: Mutex<()> = Mutex::new(());
 // A collector never waits for a concurrent retain. It defers the scan if
@@ -111,29 +112,6 @@ pub(crate) unsafe fn visit_edges(obj: Object, idle: &dyn Fn(usize) -> bool) -> O
     Some(edges)
 }
 
-/// Reserve one teardown claim on a proven unreachable allocation. Normalize
-/// the sign so a post-sweep internal release cannot rebuffer a local suspect.
-///
-/// # Safety
-/// The object is unreachable outside the group, is not buffered, and has
-/// exactly incoming internal references plus any collector pin.
-// SAFETY: All counts and weak upgrades were rechecked under the validation gate.
-// KANI: proof_actor_graph_lifetime
-pub(crate) unsafe fn reserve_teardown(obj: Object, incoming: usize) {
-    // SAFETY: The caller established exclusive ownership of the graph.
-    // KANI: proof_actor_graph_lifetime
-    unsafe {
-        (*obj)
-            .count
-            .store(-((incoming + 1) as isize), Ordering::Release)
-    };
-}
-
-struct Retired {
-    obj: Object,
-    edges: Vec<Object>,
-}
-
 /// # Safety
 /// Every member of pins has a live, owned strong reference. The closure
 /// reports idleness under the same registry lock used by turn admission.
@@ -214,55 +192,9 @@ unsafe fn identify(pins: &mut Vec<Object>, idle: &dyn Fn(usize) -> bool) -> Vec<
         // SAFETY: No external edge, admission or upgrade can reach this
         // group. Existing collector pins become the teardown claims.
         // KANI: proof_actor_graph_lifetime
-        unsafe {
-            reserve_teardown(obj, node.incoming);
-            invalidate_weak_for(obj);
-        }
-        retired.push(Retired {
-            obj,
-            edges: node.edges,
-        });
+        retired.push(unsafe { retire(obj, node.incoming, node.edges) });
     }
     retired
-}
-
-/// # Safety
-/// Every node in retired is exclusively owned here and has one teardown
-/// claim in addition to its group-internal incoming edges.
-// SAFETY: identify removed all weak links and the complete group from use.
-// KANI: proof_actor_graph_lifetime
-unsafe fn release_group(retired: Vec<Retired>) {
-    for node in &retired {
-        // SAFETY: Static descriptor of an allocation held by its teardown pin.
-        // KANI: proof_actor_graph_lifetime
-        let desc = unsafe { (*node.obj).desc() };
-        if !desc.flags.is_variable_size()
-            && let Some(destroy) = desc.destroy_fields
-        {
-            // SAFETY: The generated field destructor consumes its claims once.
-            // KANI: proof_actor_graph_lifetime
-            destroy(unsafe { node.obj.cast::<u8>().add(desc.payload_offset) });
-        } else {
-            // Variable-size destructors free their own backing storage. Use
-            // the same captured-edge release as the local cycle collector.
-            for &child in &node.edges {
-                // SAFETY: Each captured edge represents one owned strong claim.
-                // KANI: proof_actor_graph_lifetime
-                unsafe { rt_rc_dec(child) };
-            }
-        }
-    }
-    for node in retired {
-        // SAFETY: The pin must be the last claim after tearing down all fields.
-        // KANI: proof_actor_graph_lifetime
-        let last = unsafe { (*node.obj).count.swap(0, Ordering::AcqRel) };
-        if last != -1 {
-            crate::trap::actor_invariant("unbalanced actor graph teardown");
-        }
-        // SAFETY: All strong and weak edges were retired exactly once.
-        // KANI: proof_actor_graph_lifetime
-        unsafe { dealloc_raw_storage_only(node.obj) };
-    }
 }
 
 /// Opportunistic safe point. Concurrent collectors never wait for one another.

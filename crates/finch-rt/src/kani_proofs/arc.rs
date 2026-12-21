@@ -536,14 +536,25 @@ pub(super) fn proof_arc_cycle_collector_transitions_and_traversability() {
         let c = cycle_color_from_u8(kani::any());
         hdr.set_cycle_color(c);
         hdr.set_buffered(true);
-        let became_white = suspect_classify_white_header(ptr);
-        if c == CycleColor::Black {
-            assert!(!became_white);
+        let incoming = suspect_classify_white_header(ptr);
+        if count_word <= 0 || c == CycleColor::Black {
+            assert_eq!(incoming, None);
+            assert_eq!(hdr.raw_count_word(Ordering::Acquire), count_word);
         } else {
-            assert!(became_white);
+            assert_eq!(incoming, Some(count_word as usize));
             assert_eq!(hdr.cycle_color(), CycleColor::White);
-            assert_eq!(hdr.raw_count_word(Ordering::Acquire), 0);
             assert!(!hdr.is_buffered());
+            crate::arc::retire::reserve_teardown(ptr, count_word as usize);
+            assert_eq!(hdr.raw_count_word(Ordering::Acquire), -count_word - 1);
+            for _ in 0..count_word {
+                assert!(matches!(
+                    crate::arc::header::rc_dec_step_kernel(ptr, true),
+                    crate::arc::header::RcDecStep::KeepAlive
+                ));
+            }
+            assert_eq!(hdr.raw_count_word(Ordering::Acquire), -1);
+            #[cfg(kani)]
+            kani::cover!(count_word == 2 && c == CycleColor::Gray);
         }
     }
 }
@@ -566,8 +577,9 @@ pub(super) fn run_smoke_proofs() {
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(6))]
 pub(super) fn proof_actor_graph_lifetime() {
-    use crate::arc::actors::{exclusively_internal, reserve_teardown, visit_edges};
+    use crate::arc::actors::{exclusively_internal, visit_edges};
     use crate::arc::header::rt_alloc_obj;
+    use crate::arc::retire::reserve_teardown;
     static DESC: TypeDesc = TypeDesc {
         flags: TypeFlags::SHAREABLE.union(TypeFlags::IS_ACTOR),
         visit_strong: Some(finch_abi::descriptor::noop_visit_strong),

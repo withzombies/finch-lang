@@ -63,7 +63,7 @@ if cargo "+$toolchain" miri --version >/dev/null 2>&1; then
         "${miri[@]}" -p finch-interp --lib --test checked_execution --ignore-rust-version
         "${miri[@]}" -p finch-rt --no-default-features --features kani-check --lib --ignore-rust-version -- --skip io::
         "${miri[@]}" -p finch-rt --no-default-features --test miri_and_model_check --ignore-rust-version
-        "${miri[@]}" -p finch-rt --no-default-features --test memory_and_collections --ignore-rust-version
+        "${miri[@]}" -p finch-rt --no-default-features --test memory_and_collections --test local_cycles --ignore-rust-version
         "${miri[@]}" -p finch-rt --no-default-features --test batteries_sys_test --ignore-rust-version
         # The suite uses deterministic scheduler hooks. Its real-time case
         # opts out under Miri, so run every remaining test in both models.

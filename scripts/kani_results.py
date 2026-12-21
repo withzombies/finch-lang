@@ -21,6 +21,7 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 0,
     },
     "runtime": {
+        "kani_proofs::arc::proof_arc_cycle_collector_transitions_and_traversability": 1,
         "kani_proofs::mega_arc_weak::proof_arc_real_local_shared_lifecycle_zero_leak": 2,
         "kani_proofs::mega_arc_weak::proof_arc_real_alloc_shared_starts_negative_one": 2,
         "kani_proofs::mega_utf8_codec::proof_utf8_real_rt_string_slice_utf8_soundness": 2,

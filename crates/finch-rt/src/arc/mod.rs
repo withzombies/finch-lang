@@ -19,6 +19,7 @@ pub(crate) mod actors;
 pub mod cycles;
 pub mod header;
 pub mod outcome;
+pub(crate) mod retire;
 pub mod rt_handle;
 pub mod weak;
 pub mod worklist;
