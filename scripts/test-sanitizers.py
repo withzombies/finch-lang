@@ -14,6 +14,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from runtime_traces.host_lock import macos_run
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SUPPORT = ROOT / "scripts/sanitizers"
@@ -261,6 +264,11 @@ def main():
         if not program.is_file() or not os.access(program, os.X_OK):
             parser.error(f"Build the checkout tools or provide an executable path for {program}")
     args.finch, args.finchc = args.finch.resolve(), args.finchc.resolve()
+    with macos_run():
+        run_sanitizer(args)
+
+
+def run_sanitizer(args):
     name = args.sanitizer + ("-epoll" if args.epoll else "")
     target = (args.target_dir or ROOT / "target/sanitizers" / name).resolve()
     target.mkdir(parents=True, exist_ok=True)

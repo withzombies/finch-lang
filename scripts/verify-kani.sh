@@ -8,6 +8,8 @@ case "$group" in
     *) echo "Usage: $0 [runtime|scheduler|compiler|all]" >&2; exit 2 ;;
 esac
 
+source scripts/runtime_traces/safety-lock.sh
+
 if [[ "$group" == all || "$group" == runtime ]]; then
     # Codec null-output proofs fail if they reach the string allocator.
     # Enable their checked stubs to keep the OS free-hook registry out of CBMC.

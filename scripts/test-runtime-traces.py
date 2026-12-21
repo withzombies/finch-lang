@@ -1,18 +1,75 @@
 #!/usr/bin/env python3
 """Check the trace readers without kernel privileges or a Finch installation."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import os
 from pathlib import Path
 import runpy
+import signal
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 profiler = runpy.run_path(str(Path(__file__).with_name("profile-runtime.py")))
+from runtime_traces import finish_tracer, host_lock
 from runtime_traces.stacks import PAGE, SIZES, check_stacks, linux_counts
 
 ROOT = SIZES["ROOT_BYTES"]
 EXTRA = SIZES["GROWTH_BYTES"]
+
+
+class TraceIsolationTests(unittest.TestCase):
+    def test_traces_exclude_other_traces_and_safety_jobs_in_both_orders(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home), \
+                patch.object(sys, "platform", "darwin"):
+            with host_lock.macos_run(), host_lock.macos_run():
+                with self.assertRaisesRegex(SystemExit, "safety check"):
+                    with host_lock.macos_run(tracing=True):
+                        self.fail("trace overlapped two safety checks")
+            with host_lock.macos_run(tracing=True):
+                for tracing in [True, False]:
+                    with self.assertRaisesRegex(SystemExit, "DTrace"):
+                        with host_lock.macos_run(tracing=tracing):
+                            self.fail("second job started during a trace")
+            with host_lock.macos_run():
+                pass
+
+    def test_shell_lock_survives_helper_exit_and_releases_on_failure(self):
+        # No DTrace invocation, sudo or actual compiler work. The shell and
+        # Python helpers must agree even if started from different processes.
+        root = Path(__file__).resolve().parents[1]
+        probe = (
+            "import runpy,sys; sys.platform='darwin'; "
+            "lock=runpy.run_path('scripts/runtime_traces/host_lock.py'); "
+            "guard=lock['macos_run'](tracing=True); guard.__enter__()"
+        )
+        command = [
+            "/bin/bash", "-ec",
+            'OSTYPE=darwin-test; source scripts/runtime_traces/safety-lock.sh; "$1" -I -c "$2"',
+            "test", sys.executable, probe,
+        ]
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, HOME=home)
+            result = subprocess.run(command, cwd=root, env=env, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("safety check is active", result.stderr)
+            subprocess.run([sys.executable, "-I", "-c", probe], cwd=root, env=env, check=True)
+
+    def test_stuck_tracer_does_not_replace_the_attachment_error(self):
+        trace = Mock(pid=123)
+        trace.poll.return_value = None
+        trace.wait.side_effect = subprocess.TimeoutExpired("tracer", 5)
+        errors = StringIO()
+        with redirect_stderr(errors), self.assertRaisesRegex(RuntimeError, "attach"):
+            try:
+                raise RuntimeError("attach failed")
+            finally:
+                finish_tracer(trace, "permits")
+        trace.send_signal.assert_called_once_with(signal.SIGINT)
+        self.assertIn("permits: tracer process 123 did not exit", errors.getvalue())
 
 
 class StackTests(unittest.TestCase):

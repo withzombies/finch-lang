@@ -17,6 +17,9 @@ default each sanitizer and backend gets its own directory under
 `target/sanitizers`. Override the tools with `--finch`, `--finchc` or
 `--toolchain`. Set `CARGO_BUILD_JOBS` to change the default of three.
 
+On macOS run the [DTrace checks](../runtime_traces/README.md#macos)
+separately. The scripts check for overlap on the destination machine.
+
 Each run rebuilds Rust's standard library as needed for the host target.
 It runs the ABI, SDK and runtime library tests, runtime integration tests
 and the compiler's native execution doctest. `--compiler` adds the other

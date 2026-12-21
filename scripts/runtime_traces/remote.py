@@ -61,7 +61,8 @@ exit "$status"
                     archive.add(file, "runtime_traces/" + file.name)
         upload.seek(0)
         result = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectionAttempts=3",
+            ["ssh", "-S", "none", "-o", "BatchMode=yes", "-o", "ConnectionAttempts=3",
+             "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
              "--", args.ssh, "sh -c " + shlex.quote(shell)],
             stdin=upload, stdout=subprocess.PIPE,
         )

@@ -2,6 +2,7 @@
 """Count Linux syscalls or macOS library calls, syscalls and Mach traps."""
 
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from runtime_traces import delayed_registration, linux_trace, mac_trace, run_checked
 from runtime_traces import remote
+from runtime_traces.host_lock import macos_run
 from runtime_traces.stacks import SIZES, check_stacks, linux_stacks
 
 
@@ -347,7 +349,9 @@ def main():
         parser.error("this profiler supports macOS and Linux")
     elif os.geteuid() == 0:
         parser.error("run as a normal user, optionally with --sudo for DTrace")
-    with tempfile.TemporaryDirectory() as folder:
+    # For --ssh this runs on the destination, before launching any probe.
+    guard = nullcontext() if args.no_trace else macos_run(tracing=True)
+    with guard, tempfile.TemporaryDirectory() as folder:
         profile(args, Path(folder))
 
 

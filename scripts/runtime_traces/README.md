@@ -61,6 +61,19 @@ runs on the ordinary build to check the transition after a failed setup.
 
 ## macOS
 
+Run DTrace by itself on a test Mac. During one kernel trace, the host
+stopped responding and its watchdog restarted it. A safety suite was
+compiling at the same time. The trace failed to attach before the
+selected Finch workload began. The cause of the stall is unresolved.
+Use `--no-trace` when checking the programs on a working Mac.
+
+The profiler takes an exclusive lock on the Mac running DTrace. A second
+trace, `verify-unsafe.sh`, `verify-kani.sh` and `test-sanitizers.py` decline
+to start while that lock is held. A safety run also prevents a trace
+from starting. The lock covers these scripts across checkouts under one
+account. It cannot prevent stalls inside macOS or see unrelated commands.
+If a tracer stops responding, check the host before starting another run.
+
 The [library probes](library.d) attach after the fixture reports ready.
 On a host with the syscall and Mach trap providers, [kernel probes](kernel.d)
 can observe the same interval. To include startup and subprocesses, use

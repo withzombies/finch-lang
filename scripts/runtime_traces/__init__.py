@@ -90,6 +90,20 @@ sys.exit(os.spawnv(os.P_WAIT, sys.argv[1], sys.argv[1:]))
 """
 
 
+def finish_tracer(trace, mode):
+    # The normal path already waited for the trace. On an attachment or
+    # fixture failure, keep the original exception even if cleanup times out.
+    if trace.poll() is not None:
+        return
+    with suppress(ProcessLookupError, PermissionError):
+        trace.send_signal(signal.SIGINT)
+    try:
+        trace.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        print(f"{mode}: tracer process {trace.pid} did not exit. Check the host before retrying.",
+              file=sys.stderr)
+
+
 def mac_trace(command, sudo, kernel=False, *, timer_race=False, stack_sizes=None, from_exec=False):
     if timer_race:
         # Restrict -w to our one bounded, opt-in timing experiment.
@@ -142,9 +156,12 @@ def mac_trace(command, sudo, kernel=False, *, timer_race=False, stack_sizes=None
                 deadline = time.monotonic() + 20
                 while b"attached" not in report.splitlines():
                     report.extend(drain(master, 0.2))
-                    if trace.poll() is not None or time.monotonic() > deadline:
+                    status = trace.poll()
+                    if status is not None or time.monotonic() > deadline:
+                        cause = "timed out" if status is None else f"exited with status {status}"
                         raise RuntimeError(
-                            "DTrace failed to attach\n" + report.decode(errors="replace")
+                            f"{command[1]}: DTrace {cause} before the workload started\n"
+                            + report.decode(errors="replace")
                         )
                 output, _ = child.communicate(b"go\n", timeout=60)
                 deadline = time.monotonic() + 15
@@ -180,8 +197,7 @@ def mac_trace(command, sudo, kernel=False, *, timer_race=False, stack_sizes=None
                 return counts
             finally:
                 stop_group(child)
-                if trace.poll() is None:
-                    trace.wait(timeout=15)
+                finish_tracer(trace, command[1])
         finally:
             stop_group(child)
             if slave is not None:

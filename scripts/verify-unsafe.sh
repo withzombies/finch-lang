@@ -9,6 +9,8 @@ if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --native-miri ) ]]; then
     exit 2
 fi
 
+source scripts/runtime_traces/safety-lock.sh
+
 has_kani_check() {
     local crate="$1"
     [[ -f "crates/${crate}/Cargo.toml" ]] && grep -q '^kani-check[[:space:]]*=' "crates/${crate}/Cargo.toml"
