@@ -251,6 +251,12 @@ rebuilt release compiler. The [edit suite](stress/README.md#incomplete-editor-in
 preserves failing inputs for replay. Keep a small regression test for
 every fix, including an accepted case when adding a diagnostic.
 
+For scheduler, task cancellation, I/O or Rust bridge changes, also run
+`python3 -I scripts/profile-runtime.py --no-trace` with the matching
+release tools. Use the [runtime traces](stress/README.md#trace-the-runtime)
+to check thread creation, stack reuse and polling. Compare each workload
+with its idle baseline on the same host.
+
 Before landing, run the workspace gates. Record what passed, any failures
 and what remains unverified.
 

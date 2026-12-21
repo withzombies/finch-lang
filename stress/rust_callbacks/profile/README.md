@@ -1,0 +1,54 @@
+# Finch runtime workloads
+
+Run the [trace commands](../../README.md#trace-the-runtime) from the repository
+root. Use `--suite scopes` for cancellation or repeat `--case` to select
+individual workloads. Every selection includes `idle`. To compare two
+builds, save each executable separately and use `--executable PATH` with
+the same choices and tracer on the same host.
+
+## Check progress and cleanup first
+
+The [scope tests](src/structured.finch) use counters to wait for a task
+to enter its body. A task that never started cannot prove that cancellation
+interrupted a wait. The tests check the result, cleanup count and whether
+any code after the cancelled wait ran. The watchdog catches a missing wake.
+
+| Case | What must happen |
+| --- | --- |
+| `skipped` | An already cancelled token skips the body on all 2,000 attempts. |
+| `cancel` | Eight branches each start eight sleeping children. Each inherits the branch's scoped value. Cancelling the root twice drains all 64 leaves, interrupts the parent at the join and leaves the next wait usable. |
+| `shared` | Four callers cancel the same token after all 64 independent boundaries enter. Every body cleans up once. Each caller can still use a fresh token. Repeat four times. |
+| [`mixed`](src/mixed.finch) | Cancel a scope with a TCP read, a UDP receive, a child waiting for output and a pending Rust future. Drain all four before returning. |
+| `sibling` | A child fails through `?` while the parent joins a sleeping sibling. The parent gets the original error after cleanup. |
+| `race` | Alternate which side wins `parRace`. The loser must finish cleanup before the caller sees the winner. |
+| `timeouts` | Retire 256 long deadlines on early success. A short deadline then interrupts a long sleep and reports `.expired`. |
+| `late` | Cancel a Rust timer after registration. Drop the future while its input is valid on the original worker and fire its old waker twice during a new wait. The new future should only be polled twice. |
+| [`prefix`](src/prefix.finch) | Take four ordered values from a huge range with two items in flight and one pool slot. Check both results and the upper bound on work after stopping. |
+
+## Other suites
+
+| Suite | Workloads |
+| --- | --- |
+| `workers` | `tasks` joins 2,000 short children. `stacks` yields at depth 1,024 on 128 descents. `actor` counts 2,048 turns from eight clients. `sleep` waits a second. `signals` waits with an active signal subscription and then without it. |
+| `futures` | Compare a Rust function (`direct`), an immediately ready future (`ready`) and two notifications in one poll (`wake`). `external` asks a dedicated Rust thread to wake the original worker. `timer` and `group` check one long timer and 128 grouped timers. |
+| `pool` | `slow` deliberately sleeps inside a synchronous call. `blocking` declares the call blocking in the manifest. `pool` submits work from a Rust future. `rustfile` checks the contents of 128 reads through the Rust SDK. |
+| `io` | `file` alternates aliases on one shared cursor across a UTF-8 boundary. `reader` reads 2,048 buffered lines. `socket` reads 2,048 TCP lines. `udp` exchanges 256 datagrams in each direction. `process` sends 64 requests to `cat`. [`pipes`](src/mixed.finch) cancels a writer with a full pipe and a capture with no output. |
+
+See the [Finch entry point](src/main.finch), [transport cases](src/transport.finch)
+and [Rust adapter](callbacks/README.md).
+
+## Read the counts
+
+Linux uses `strace -f -c`. Counts include startup, workers and subprocesses.
+macOS uses DTrace entries in `libsystem_kernel.dylib` after the Finch
+process reports that it is ready. This includes the startup handshake's
+final read. It excludes startup before attachment and child processes.
+Two wrappers can call one another. Adding their counts can double-count
+one syscall. Compare the same operation within one tracing method.
+
+The JSON file contains raw counts. `--check` allows headroom above `idle`
+for scheduling differences. For example, a large jump in `mmap` for
+`tasks` can reveal a lost stack cache. A large increase in `futex` or
+`kevent` during `timer` can reveal workers polling for work. A failure
+retains the counts for review. Treat elapsed time under a tracer as
+instrumentation overhead. Measure throughput in separate, untraced runs.

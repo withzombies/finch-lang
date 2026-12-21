@@ -1,0 +1,50 @@
+import io
+import process
+import tasks
+
+// Wait for each reply before sending the next request.
+func echoDatagram(_ client: io.UdpSocket, _ server: io.UdpSocket) -> Result<Void, IOError> {
+    client.send([0, 255])?
+    let packet = server.receive(maxBytes: 2)?
+    server.send(packet.bytes, to: packet.source)?
+    precondition((client.receive(maxBytes: 2)?).bytes == [0, 255])
+    return .ok(())
+}
+
+func datagrams() -> Result<Void, IOError> {
+    io.withUdpSocket("127.0.0.1:0") { server in
+        let client = io.UdpSocket.connect(address: server.localAddress()?)?
+        for _ in 0..<256 {
+            echoDatagram(client, server)?
+        }
+        return .ok(())
+    }
+}
+
+func echoProcess() -> Result<Void, process.ProcessError> {
+    let command = process.Command.new("cat").clearEnv()
+        .env("PATH", "/dev/null/a:/dev/null/b:/dev/null/c:/bin")
+        .timeoutMs(10_000)
+    let status = process.withChild(command) { child in
+        for n in 0..<64 {
+            let line = f"ping {n}"
+            child.writeStdinLine(line)?
+            precondition(child.readStdoutLine()? == .some(line))
+        }
+        child.closeStdin()
+        precondition(child.readStdoutLine()? == nil)
+        precondition(child.readStderrLine()? == nil)
+        return child.wait()
+    }?
+    precondition(status.success())
+    return .ok(())
+}
+
+func signalScope() {
+    let observed = process.withSignalCancel([.terminate]) { stop -> Result<Bool, Never> in
+        tasks.sleep(milliseconds: 250)
+        return .ok(stop.isCancelled())
+    }
+    precondition(observed.ok() == .some(false))
+    tasks.sleep(milliseconds: 250)
+}

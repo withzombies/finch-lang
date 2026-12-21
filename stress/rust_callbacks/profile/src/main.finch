@@ -1,0 +1,141 @@
+// Run via scripts/profile-runtime.py. No external service is involved.
+import callback
+import io
+import process
+import tasks
+
+func increment(_ previous: Int) -> Int { previous + 1 }
+
+func step(_ previous: Int) -> Int {
+    par let answer = increment(previous)
+    return answer
+}
+
+func shortTasks() {
+    var total = 0
+    for _ in 0..<2_000 {
+        total = step(total)
+    }
+    precondition(total == 2_000)
+}
+
+func socketLines() -> Result<Void, IOError> {
+    io.withListener("127.0.0.1:0") { listener in
+        let client = io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+        let server = listener.accept()?
+        let line = "b".repeating(511)
+        let packet = (line + "\n").repeating(32)
+        for _ in 0..<64 {
+            server.writeAll(packet)?
+            for _ in 0..<32 {
+                let got = client.readLine()?
+                precondition(got == line)
+            }
+        }
+        return .ok(())
+    }
+}
+
+func sharedPosition(_ path: String) -> Result<Void, IOError> {
+    let file = io.File.openReadOnly(path)?
+    let alias = file
+    let line = alias.readLine()?
+    precondition(line == "x".repeating(16_383) + "🪶")
+    precondition(file.readLine()? == "")
+    precondition(alias.readLine()? == "cr\r")
+    precondition(file.readLine().isErr)
+    precondition(alias.readAll()? == "remaining\r")
+    precondition(file.readLine()? == "")
+    return .ok(())
+}
+
+func bufferedLines(_ path: String) -> Result<Void, IOError> {
+    io.withReader(path) { reader in
+        for _ in 0..<2_048 {
+            precondition(reader.readLine()? == "value")
+        }
+        precondition(reader.readLine()? == "")
+        return .ok(())
+    }
+}
+
+// A timer owns a borrowed string. Cancel after registration, then fire
+// its old waker twice while the same task is waiting on a different timer.
+func cancelRust() {
+    for _ in 0..<32 {
+        let stop = tasks.Cancellation()
+        let result = withScope { scope in
+            scope.spawn {
+                while !callback.entered() { tasks.yieldNow() }
+                stop.cancel()
+            }
+            return tasks.withCancellation(stop) { () -> Result<Bool, Never> in
+                return .ok(callback.suspend("finch🐦"))
+            }
+        }
+        guard case .err(.cancelled) = result else { precondition(false); return }
+        precondition(callback.late())
+    }
+}
+
+func main() -> Result<Void, IOError> {
+    let args = process.args()
+    if args.contains("--attach") {
+        // Keep the process unprivileged while the tracer attaches.
+        let input = io.File.openReadOnly("/dev/stdin")?
+        print("ready")
+        precondition(input.readLine()? == "go")
+    }
+    let mode = args[1]
+    match mode {
+        case "idle" => {}
+        case "tasks" => shortTasks()
+        case "socket" => { socketLines()? }
+        case "file" => { sharedPosition(args[2])? }
+        case "reader" => { bufferedLines(args[2])? }
+        case "udp" => { datagrams()? }
+        case "process" => { precondition(echoProcess().isOk) }
+        case "signals" => signalScope()
+        case "stacks" => deepCalls()
+        case "actor" => shareGate()
+        case "cancel" => cancelTree()
+        case "shared" => sharedToken()
+        case "mixed" => mixedCancellation()
+        case "pipes" => {
+            stopProcess(true)
+            stopProcess(false)
+        }
+        case "race" => raceAndDrain()
+        case "prefix" => streamPrefix()
+        case "skipped" => alreadyCancelled()
+        case "sibling" => failedSibling()
+        case "timeouts" => discardTimeouts()
+        case "sleep" => { tasks.sleep(milliseconds: 1_000) }
+        case "direct" => {
+            for _ in 0..<2_000 { precondition(callback.direct("finch🐦")) }
+        }
+        case "ready" => {
+            for _ in 0..<2_000 { precondition(callback.ready("finch🐦")) }
+        }
+        case "wake" => {
+            for _ in 0..<2_000 { precondition(callback.notify("finch🐦")) }
+        }
+        case "timer" => { precondition(callback.timer()) }
+        case "group" => { precondition(callback.timers()) }
+        case "external" => { precondition(callback.external("finch🐦")) }
+        case "late" => cancelRust()
+        case "slow" => { precondition(callback.slow()) }
+        case "blocking" => {
+            for _ in 0..<128 { precondition(callback.offWorker()) }
+        }
+        case "pool" => {
+            for _ in 0..<128 { precondition(callback.pooled()) }
+        }
+        case "rustfile" => {
+            for _ in 0..<128 { precondition(callback.read(args[2])) }
+        }
+        case _ => { precondition(false) }
+    }
+    print(f"ok {mode}")
+    return .ok(())
+}

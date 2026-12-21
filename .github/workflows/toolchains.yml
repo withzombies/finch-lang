@@ -48,7 +48,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsqlite3-dev libcurl4-openssl-dev zlib1g-dev
+          sudo apt-get install -y libsqlite3-dev libcurl4-openssl-dev zlib1g-dev strace
       - name: Select Rust
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component clippy,rustfmt
@@ -70,6 +70,26 @@ jobs:
         run: cargo build --release --locked -p finch-pkg -p finchc -p finch-lsp -p finch-rt
       - name: Verify register preservation and machine code
         run: ./scripts/verify-asm.sh
+      - name: Exercise cancellation, Rust futures, stacks and I/O
+        run: |
+          export PATH="$PWD/target/release:$PATH"
+          finch fmt --check stress/rust_callbacks/profile/src
+          finch lint --manifest-path stress/rust_callbacks/profile/finch.toml --extended --deny-warnings
+          python3 -I scripts/profile-runtime.py --no-trace
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cpu=$(python3 -I -c 'import os; print(min(os.sched_getaffinity(0)))')
+            fixture=stress/rust_callbacks/profile/target/release/runtime_profile
+            taskset -c "$cpu" python3 -I scripts/profile-runtime.py --executable "$fixture" \
+              --no-trace --suite scopes --repeat 5
+            python3 -I scripts/profile-runtime.py --executable "$fixture" --check --json target/runtime-trace.json
+          fi
+      - name: Keep runtime syscall counts
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime-trace-${{ matrix.platform }}
+          path: target/runtime-trace.json
+          if-no-files-found: ignore
       - name: Check diagnostics and code generation for incomplete editor input
         if: matrix.platform == 'linux-x64'
         run: |

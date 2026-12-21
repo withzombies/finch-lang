@@ -1,0 +1,12 @@
+[package]
+name = "runtime_profile"
+version = "0.1.0"
+
+[rust.callback]
+crate = "callbacks"
+path = "callbacks"
+exports = [
+    "direct", "ready", "notify", "timer", "timers", "external",
+    "off_worker", "pooled", "read", "entered", "suspend", "late", "slow",
+]
+blocking = ["off_worker"]

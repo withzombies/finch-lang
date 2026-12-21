@@ -310,6 +310,39 @@ script stops before starting the agent.
 See [Calling Rust async functions from Finch](../guide/src/rust-futures.md)
 for the polling and cancellation rules.
 
+## Trace the runtime
+
+Build the [release tools and matching runtime](../AGENTS.md#build-and-test-from-the-repository-root).
+The [profiler](../scripts/profile-runtime.py) builds one Finch program
+with a real Rust adapter. Each case starts a fresh process, checks its
+own result and has a 60-second watchdog. No remote service is involved.
+
+```sh
+python3 -I scripts/profile-runtime.py --no-trace
+python3 -I scripts/profile-runtime.py --no-trace --suite scopes --repeat 20
+python3 -I scripts/profile-runtime.py --check --json target/runtime-trace.json
+```
+
+On Linux, install `strace` and run as the normal build user. To make
+progress depend on a single available CPU, repeat the cancellation tests
+under `taskset`. Select a CPU the current process can actually use.
+
+```sh
+cpu=$(python3 -I -c 'import os; print(min(os.sched_getaffinity(0)))')
+taskset -c "$cpu" python3 -I scripts/profile-runtime.py --no-trace --suite scopes --repeat 5
+```
+
+On macOS, the tracing run needs permission to attach DTrace to the test
+program. If required, pass `--sudo` to use `sudo -n` for DTrace alone.
+Run the build and the program as your normal user. If attaching is
+unavailable, use `--no-trace` for the same functional assertions.
+
+Read the [case list and measurement notes](rust_callbacks/profile/README.md)
+before comparing runs. For example, `--case mixed --case pipes` isolates
+two ways a blocked child can prevent a sibling from cancelling it.
+Toolchain CI runs the functional checks on all three hosts. The two Linux
+jobs also run the single-CPU checks and upload `runtime-trace-<platform>`.
+
 ## Measure parked green threads
 
 Build `finchc` and `finch-rt` in release mode. Then run the

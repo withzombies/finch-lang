@@ -1,0 +1,114 @@
+// One cancellation crosses four different wait mechanisms. Make the
+// TCP and UDP ports private to this test and keep both pipes of cat open.
+import callback
+import io
+import process
+import tasks
+
+func silentTcp(_ counts: Counts) -> Result<Void, IOError> {
+    io.withListener("127.0.0.1:0") { listener in
+        let client = io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+        let server = listener.accept()?
+        _ = counts.entered.add(1)
+        _ = client.readLine()
+        server.close()
+        return .ok(())
+    }
+}
+
+func silentUdp(_ counts: Counts) -> Result<Void, IOError> {
+    io.withUdpSocket("127.0.0.1:0") { socket in
+        _ = counts.entered.add(1)
+        _ = socket.receive(maxBytes: 16)
+        return .ok(())
+    }
+}
+
+func silentProcess(_ counts: Counts) -> Result<Void, process.ProcessError> {
+    process.withChild(process.Command.new("cat").timeoutMs(15_000)) { child in
+        _ = counts.entered.add(1)
+        _ = child.readStdoutLine()
+        return .ok(())
+    }
+}
+
+func mixedWait(_ index: Int, _ counts: Counts) {
+    scoped {
+        match index {
+            case 0 => { _ = silentTcp(counts) }
+            case 1 => { _ = silentUdp(counts) }
+            case 2 => { _ = silentProcess(counts) }
+            case _ => { _ = callback.suspend("finch🐦") }
+        }
+        _ = counts.resumed.add(1)
+    } onExit: {
+        _ = counts.cleaned.add(1)
+    }
+}
+
+func waitForChildren(_ counts: Counts) {
+    withScope { children in
+        for index in 0..<4 {
+            children.spawn { mixedWait(index, counts) }
+        }
+    }
+}
+
+func mixedCancellation() {
+    let counts = Counts()
+    let stop = tasks.Cancellation()
+    let result = withScope { parent in
+        parent.spawn {
+            while counts.entered.read() != 3 || !callback.entered() { tasks.yieldNow() }
+            stop.cancel()
+        }
+        return tasks.withCancellation(stop) { () -> Result<Void, Never> in
+            waitForChildren(counts)
+            _ = counts.resumed.add(1)
+            return .ok(())
+        }
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    precondition(counts.cleaned.read() == 4 && counts.resumed.read() == 0)
+    precondition(callback.late())
+}
+
+// sleep never consumes stdin. One operation fills its input pipe, the
+// other waits for an entire captured command with no output.
+func blockOnProcess(_ writing: Bool, _ counts: Counts) -> Result<Void, process.ProcessError> {
+    let cmd = process.Command.new("sleep").arg("15").timeoutMs(10_000)
+    if writing {
+        let bytes = "x".repeating(16_384).utf8.toArray()
+        return process.withChild(cmd) { child in
+            _ = counts.entered.add(1)
+            for _ in 0..<256 { child.writeStdin(bytes)? }
+            return .ok(())
+        }
+    }
+    _ = counts.entered.add(1)
+    _ = process.runCommand(cmd)?
+    return .ok(())
+}
+
+func stopProcess(_ writing: Bool) {
+    let stop = tasks.Cancellation()
+    let counts = Counts()
+    let result = withScope { peers in
+        peers.spawn {
+            while counts.entered.read() == 0 { tasks.yieldNow() }
+            tasks.sleep(milliseconds: 20)
+            stop.cancel()
+        }
+        return tasks.withCancellation(stop) {
+            scoped {
+                let outcome = blockOnProcess(writing, counts)
+                _ = counts.resumed.add(1)
+                return outcome
+            } onExit: {
+                _ = counts.cleaned.add(1)
+            }
+        }
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    precondition(counts.cleaned.read() == 1 && counts.resumed.read() == 0)
+}

@@ -1,0 +1,218 @@
+// A cancellation must reach all descendants, release everything they own,
+// and leave unrelated work in the enclosing scope runnable.
+import tasks
+
+class Counts {
+    let entered: Atomic<Int> = Atomic(0)
+    let cleaned: Atomic<Int> = Atomic(0)
+    let resumed: Atomic<Int> = Atomic(0)
+}
+
+func waitForStop(_ counts: Counts) -> Int {
+    scoped {
+        _ = counts.entered.add(1)
+        tasks.sleep(milliseconds: 60_000)
+        _ = counts.resumed.add(1)
+    } onExit: {
+        _ = counts.cleaned.add(1)
+    }
+    return 0
+}
+
+func waitForLeaves(_ counts: Counts, _ trace: tasks.Scoped<Int>, _ branch: Int, _ leaves: Int) {
+    withScope { grandchildren in
+        for _ in 0..<leaves {
+            grandchildren.spawn {
+                precondition(trace.value() == branch)
+                _ = waitForStop(counts)
+            }
+        }
+    }
+}
+
+func startBranches(_ counts: Counts, _ trace: tasks.Scoped<Int>, _ branches: Int, _ leaves: Int) {
+    withScope { children in
+        for branch in 0..<branches {
+            trace.withValue(branch) {
+                children.spawn {
+                    waitForLeaves(counts, trace, branch, leaves)
+                }
+            }
+        }
+    }
+}
+
+func cancelTree() {
+    let counts = Counts()
+    let stop = tasks.Cancellation()
+    let trace = tasks.Scoped<Int>(default: -1)
+    let branches = 8
+    let leaves = 8
+    let result = withScope { outer in
+        outer.spawn {
+            while counts.entered.read() != branches * leaves { tasks.yieldNow() }
+            stop.cancel()
+            stop.cancel()
+        }
+        return tasks.withCancellation(stop) { () -> Result<Int, Never> in
+            startBranches(counts, trace, branches, leaves)
+            _ = counts.resumed.add(1)
+            return .ok(1)
+        }
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    precondition(counts.cleaned.read() == branches * leaves)
+    precondition(counts.resumed.read() == 0 && trace.value() == -1)
+    // No cancellation should follow the parent into a fresh wait.
+    tasks.sleep(milliseconds: 1)
+    precondition(!tasks.Cancellation().isCancelled())
+}
+
+enum Refusal { case closed }
+
+func refuseWhenWaiting(_ counts: Counts) -> Result<Int, Refusal> {
+    while counts.entered.read() == 0 { tasks.yieldNow() }
+    return .err(.closed)
+}
+
+func failOneChild(_ counts: Counts) -> Result<Int, Refusal> {
+    par let slow = waitForStop(counts)
+    par let refused = refuseWhenWaiting(counts)?
+    // The failing child's result is never read before the join on slow.
+    return .ok(slow + refused)
+}
+
+func failedSibling() {
+    for _ in 0..<64 {
+        let counts = Counts()
+        guard case .err(.closed) = failOneChild(counts) else { precondition(false); return }
+        precondition(counts.entered.read() == 1)
+        precondition(counts.cleaned.read() == 1 && counts.resumed.read() == 0)
+    }
+}
+
+func alreadyCancelled() {
+    let stop = tasks.Cancellation()
+    stop.cancel()
+    for _ in 0..<2_000 {
+        let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+            precondition(false)
+            return .ok(1)
+        }
+        guard case .err(.cancelled) = result else { precondition(false); return }
+    }
+}
+
+func discardTimeouts() {
+    for i in 0..<256 {
+        let result = tasks.withTimeout(milliseconds: 60_000) { () -> Result<Int, Never> in
+            return .ok(i)
+        }
+        precondition(result.ok() == .some(i))
+    }
+    let expired = tasks.withTimeout(milliseconds: 10) { () -> Result<Int, Never> in
+        tasks.sleep(milliseconds: 60_000)
+        precondition(false)
+        return .ok(1)
+    }
+    guard case .err(.expired) = expired else { precondition(false); return }
+}
+
+actor Gate { var turns: Int }
+
+impl Gate {
+    func visit() {
+        self.turns += 1
+    }
+
+    func total() -> Int { self.turns }
+}
+
+func shareGate() {
+    let gate = Gate(turns: 0)
+    withScope { scope in
+        for _ in 0..<8 {
+            scope.spawn {
+                for _ in 0..<256 { gate.visit() }
+            }
+        }
+    }
+    precondition(gate.total() == 2_048)
+}
+
+// Repeatedly cross a stack segment boundary, with live caller state.
+func descend(_ n: Int) -> Int {
+    if n == 0 {
+        tasks.yieldNow()
+        return 0
+    }
+    return descend(n - 1) + n
+}
+
+func deepCalls() {
+    for _ in 0..<128 {
+        precondition(descend(1_024) == 524_800)
+    }
+}
+
+// Every task has its own cancellation boundary on the same token. Wait
+// for all 64 bodies to enter before letting four aliases race to cancel.
+func sharedToken() {
+    for _ in 0..<4 { cancelGroup(64) }
+}
+
+func cancelGroup(_ width: Int) {
+    let counts = Counts()
+    let stop = tasks.Cancellation()
+    let completed = Atomic(0)
+    withScope { scope in
+        for index in 0..<width {
+            scope.spawn {
+                let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+                    return .ok(waitForStop(counts))
+                }
+                guard case .err(.cancelled) = result else { precondition(false); return }
+                precondition(stop.isCancelled())
+                let fresh = tasks.Cancellation()
+                let value = tasks.withCancellation(fresh) { () -> Result<Int, Never> in
+                    tasks.yieldNow()
+                    return .ok(index)
+                }
+                precondition(value.ok() == .some(index))
+                _ = completed.add(1)
+            }
+        }
+        for _ in 0..<4 {
+            scope.spawn {
+                while counts.entered.read() != width { tasks.yieldNow() }
+                stop.cancel()
+            }
+        }
+    }
+    precondition(completed.read() == width)
+    precondition(counts.cleaned.read() == width && counts.resumed.read() == 0)
+}
+
+func winner(_ counts: Counts) -> Int {
+    while counts.entered.read() == 0 { tasks.yieldNow() }
+    return 42
+}
+
+// A winning result is observable only after the losing task's cleanup.
+func raceAndDrain() {
+    for i in 0..<64 {
+        let counts = Counts()
+        let result = tasks.parRace(
+            {
+                if i % 2 == 0 { return winner(counts) }
+                return waitForStop(counts)
+            },
+            {
+                if i % 2 == 0 { return waitForStop(counts) }
+                return winner(counts)
+            }
+        )
+        precondition(result == 42)
+        precondition(counts.cleaned.read() == 1 && counts.resumed.read() == 0)
+    }
+}

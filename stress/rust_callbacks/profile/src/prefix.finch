@@ -1,0 +1,23 @@
+// Consume a finite prefix of a long stream. A two-slot window should
+// need very few workers, even if the caller permits hundreds.
+import streams
+import tasks
+
+class Visits {
+    let count: Atomic<Int> = Atomic(0)
+}
+
+func streamPrefix() {
+    for _ in 0..<32 {
+        tasks.withPool(limit: 1) {
+            let visits = Visits()
+            let mapped = (0..<Int.max).stream().parMapOrdered(limit: 128, maxInFlight: 2) { n in
+                _ = visits.count.add(1)
+                return n + 1
+            }
+            let prefix = streams.takeStream(mapped, count: 4)
+            precondition(prefix == [1, 2, 3, 4])
+            precondition(visits.count.read() >= 4 && visits.count.read() <= 6)
+        }
+    }
+}
