@@ -63,8 +63,21 @@ fn reaped(pid: u32) {
 fn launch_uses_child_directory_absolute_search_and_no_shell_retry() {
     let dir = tempfile::tempdir().unwrap();
     let tool = dir.path().join("tool with spaces");
-    fs::write(&tool, b"#!/bin/sh\nprintf '%s' \"$1\"").unwrap();
-    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    // A sibling test can fork while fs::write holds a writable descriptor.
+    // On Linux that child can keep the executable busy until exec (ETXTBSY).
+    // Only the short-lived copy process ever opens the executable for writing.
+    let install = |contents: &[u8]| {
+        let source = dir.path().join("source");
+        fs::write(&source, contents).unwrap();
+        let status = std::process::Command::new("/bin/cp")
+            .arg(source)
+            .arg(&tool)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    install(b"#!/bin/sh\nprintf '%s' \"$1\"");
     let word = "a b; $(literal) && x";
     let mut cmd = stage("tool with spaces", &[word]);
     cmd.clear_env = true;
@@ -87,7 +100,7 @@ fn launch_uses_child_directory_absolute_search_and_no_shell_retry() {
     cmd.program = "./tool with spaces".to_owned();
     assert_eq!(single(&run(&cmd).unwrap()).0, word.as_bytes());
     // An executable text file with no interpreter must fail to start.
-    fs::write(&tool, b"printf unexpected > implicit-shell").unwrap();
+    install(b"printf unexpected > implicit-shell");
     assert!(matches!(run(&cmd), Err(Fault::Launch(0, _, _))));
     assert!(!dir.path().join("implicit-shell").exists());
 }
