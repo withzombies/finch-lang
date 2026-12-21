@@ -463,7 +463,12 @@
     "pool-token-on-inline"
   ],
   "kani_proofs::tbb_engine::proof_rt_handle_payload_roundtrip": [
-    "claim-zero-before-retain"
+    "claim-zero-before-retain",
+    "handle-retains-new-claim",
+    "handle-trusts-duplicate-id"
+  ],
+  "kani_proofs::tbb_engine::proof_stream_array_capture": [
+    "handle-skip-snapshot-promotion"
   ],
   "kani_proofs::uring::proof_file_worker_completion": [
     "file-ring-keep-unsent",

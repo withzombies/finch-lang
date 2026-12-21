@@ -2292,5 +2292,29 @@
     "after": "if true {",
     "harness": "kani_proofs::weak::proof_weak_actor_pins",
     "expect": "a class weak slot cannot become an actor pin"
+  },
+  {
+    "id": "handle-trusts-duplicate-id",
+    "path": "crates/finch-rt/src/arc/rt_handle.rs",
+    "before": "if !core::ptr::eq(actual, &desc.raw) {",
+    "after": "if actual.type_id != desc.raw.type_id {",
+    "harness": "kani_proofs::tbb_engine::proof_rt_handle_payload_roundtrip",
+    "expect": "a duplicate ID must not admit the wrong payload"
+  },
+  {
+    "id": "handle-retains-new-claim",
+    "path": "crates/finch-rt/src/arc/rt_handle.rs",
+    "before": "OwnedHandle(unsafe { Claim::take(obj) })",
+    "after": "OwnedHandle(unsafe { Claim::retain(obj) })",
+    "harness": "kani_proofs::tbb_engine::proof_rt_handle_payload_roundtrip",
+    "expect": "a fresh handle must transfer exactly its initial claim"
+  },
+  {
+    "id": "handle-skip-snapshot-promotion",
+    "path": "crates/finch-rt/src/arc/rt_handle.rs",
+    "before": "let held = unsafe { Claim::capture(obj) };",
+    "after": "let held = unsafe { Claim::retain(obj) };",
+    "harness": "kani_proofs::tbb_engine::proof_stream_array_capture",
+    "expect": "assertion failed: crate::kani_proofs::arc::shared_or_empty(held.as_ptr())"
   }
 ]

@@ -456,10 +456,10 @@ fn weak_slots_and_upgrade_order() {
 #[cfg(all(feature = "kani-check", test, not(kani)))]
 #[test]
 fn replacing_the_only_weak_slot_races_final_release() {
-    use crate::arc::rt_handle::{destroy_boxed, handle_desc, new_owned_handle};
+    use crate::arc::rt_handle::{HandleDesc, new_owned_handle};
     use std::sync::{Arc, Barrier};
 
-    static DESC: TypeDesc = handle_desc(0x5745_414B_0003, destroy_boxed::<Arc<()>>);
+    static DESC: HandleDesc<Arc<()>> = HandleDesc::new(0x5745_414B_0003);
     for _ in 0..if cfg!(miri) { 4 } else { 128 } {
         let old = Arc::new(());
         let new = Arc::new(());

@@ -24,7 +24,7 @@ use finch_abi::{
 
 use crate::arc::header::{alloc_obj_local, rt_rc_dec};
 use crate::arc::rt_handle::{
-    HANDLE_OBJ_SIZE, OwnedHandle, borrow_from_slot, destroy_boxed, handle_desc, new_handle,
+    HANDLE_OBJ_SIZE, HandleDesc, OwnedHandle, borrow_from_slot, new_handle, new_owned_handle,
     read_payload_word, write_payload_word,
 };
 use crate::collections::array::{ElemOps, rt_array_get, rt_array_len};
@@ -68,6 +68,7 @@ static ELEM_VISITS: AtomicUsize = AtomicUsize::new(0);
 static CURSOR_CLOSES: AtomicUsize = AtomicUsize::new(0);
 
 /// Boxed payload whose drop is counted (at-most-once destruction).
+#[repr(transparent)]
 struct Probe(u64);
 
 impl Drop for Probe {
@@ -76,8 +77,9 @@ impl Drop for Probe {
     }
 }
 
-static TBB_PROBE_DESC: TypeDesc = handle_desc(0x4B41_4E49_7BB0_0001, destroy_boxed::<Probe>);
-static TBB_OTHER_DESC: TypeDesc = handle_desc(0x4B41_4E49_7BB0_0002, destroy_boxed::<u64>);
+static TBB_PROBE_DESC: HandleDesc<Probe> = HandleDesc::new(0x4B41_4E49_7BB0_0001);
+static TBB_SAME_ID: HandleDesc<u64> = HandleDesc::new(0x4B41_4E49_7BB0_0001);
+static TBB_OTHER_DESC: HandleDesc<u64> = HandleDesc::new(0x4B41_4E49_7BB0_0002);
 
 /// Plain ARC object used as a closure environment / promotable child.
 static TBB_PLAIN_DESC: TypeDesc = TypeDesc {
@@ -334,16 +336,28 @@ pub(super) fn proof_rt_handle_payload_roundtrip() {
     };
     assert_eq!(back.addr(), addr);
 
-    // 2. `destroy_boxed` drops exactly once and clears the word.
+    // 2. Use the actual destruction hook installed on a fresh handle.
+    let handle = new_owned_handle(&TBB_PROBE_DESC, Probe(value));
+    let obj = handle.into_raw();
+    assert!(!obj.is_null());
+    // SAFETY: The handle transferred its live claim to us.
+    let desc = unsafe { (*obj).desc() };
+    assert_eq!(desc.size, HANDLE_OBJ_SIZE);
+    assert_eq!(desc.payload_offset, OBJ_HEADER_SIZE);
+    assert!(desc.flags.is_shareable());
+    assert!(desc.destroy_fields.is_some(), "a handle needs a destructor");
+    let Some(destroy) = desc.destroy_fields else {
+        return;
+    };
     let before = PROBE_DROPS.load(Ordering::SeqCst);
     let mut slot: *mut Probe = Box::into_raw(Box::new(Probe(value)));
     let sp = (&raw mut slot).cast::<u8>();
-    destroy_boxed::<Probe>(sp);
+    destroy(sp);
     assert_eq!(PROBE_DROPS.load(Ordering::SeqCst), before + 1);
     // SAFETY: `sp` still points to the live stack word.
     assert!(unsafe { read_payload_word::<Probe>(sp) }.is_null());
-    destroy_boxed::<Probe>(sp);
-    destroy_boxed::<Probe>(core::ptr::null_mut());
+    destroy(sp);
+    destroy(core::ptr::null_mut());
     assert_eq!(PROBE_DROPS.load(Ordering::SeqCst), before + 1);
 
     // 3. Full ARC handle lifecycle.
@@ -352,17 +366,22 @@ pub(super) fn proof_rt_handle_payload_roundtrip() {
         OBJ_HEADER_SIZE + core::mem::size_of::<usize>()
     );
     let before = PROBE_DROPS.load(Ordering::SeqCst);
-    let obj = new_handle(&TBB_PROBE_DESC, Probe(value));
-    assert!(!obj.is_null());
     // SAFETY: `obj` is a live handle we own (`+1`).
     unsafe {
         assert!((*obj).is_shared(Ordering::Acquire));
-        assert_eq!((*obj).strong_count(Ordering::Acquire), 1);
+        assert!(
+            (*obj).strong_count(Ordering::Acquire) == 1,
+            "a fresh handle must transfer exactly its initial claim"
+        );
         assert!(
             borrow_from_slot::<Probe>(&obj.cast_const(), &TBB_PROBE_DESC)
                 .is_some_and(|p| p.0 == value)
         );
-        assert!(borrow_from_slot::<u64>(&obj.cast_const(), &TBB_OTHER_DESC).is_none());
+        assert!(borrow_from_slot(&obj.cast_const(), &TBB_OTHER_DESC).is_none());
+        assert!(
+            borrow_from_slot(&obj.cast_const(), &TBB_SAME_ID).is_none(),
+            "a duplicate ID must not admit the wrong payload"
+        );
         assert!(borrow_from_slot::<Probe>(&core::ptr::null(), &TBB_PROBE_DESC).is_none());
         assert!(OwnedHandle::retain(core::ptr::null_mut()).is_none());
     }
@@ -1054,10 +1073,92 @@ pub(super) fn proof_stream_pipe_and_array_builder() {
 // stream/lazy.rs
 // ---------------------------------------------------------------------------
 
+#[cfg(kani)]
+unsafe fn reject_snapshot_destroy(_: *mut ObjHeader) {
+    assert!(false, "the caller still owns the array snapshot");
+}
+
+/// Retaining a stream snapshot promotes a local array or keeps a shared
+/// array shared. The original owner outlives the read and the source.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        reject_snapshot_destroy
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
+)]
+pub(super) fn proof_stream_array_capture() {
+    #[cfg(kani)]
+    check_array_capture(kani::any(), kani::any());
+    #[cfg(not(kani))]
+    for shared in [false, true] {
+        check_array_capture(shared, 42);
+    }
+}
+
+// A caller-owned one-element buffer. The independent claim keeps the
+// stack storage alive. Its scalar element has no children to promote.
+fn check_array_capture(shared: bool, value: i64) {
+    use crate::collections::array::{ARRAY_ACYCLIC_DESC, ArrayMeta};
+    #[repr(C)]
+    struct One {
+        header: BufferHeader,
+        meta: ArrayMeta,
+        value: i64,
+    }
+    let array = One {
+        header: if shared {
+            BufferHeader::new_shared(&ARRAY_ACYCLIC_DESC, 1, 1)
+        } else {
+            BufferHeader::new_local(&ARRAY_ACYCLIC_DESC, 1, 1)
+        },
+        meta: ArrayMeta {
+            ops: I64_OPS,
+            data_offset: core::mem::offset_of!(One, value),
+            total_alloc_size: core::mem::size_of::<One>(),
+            alloc_align: core::mem::align_of::<One>(),
+        },
+        value,
+    };
+    let header = &array.header.header;
+    // SAFETY: The complete initialized array stays live through source
+    // destruction. Only this task accesses its initial local claim.
+    let source = unsafe { ArraySource::retain((&raw const array).cast(), I64_OPS) };
+    assert!(
+        header.raw_count_word(Ordering::Acquire) == -2,
+        "capture must retain and promote the borrowed array"
+    );
+    assert_eq!(source.len(), 1);
+    assert_eq!(source.get(0).read_pod::<i64>(), Some(value));
+    drop(source);
+    assert!(
+        header.raw_count_word(Ordering::Acquire) == -1,
+        "dropping the source must leave the caller's shared claim"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(!shared, "promote a local snapshot");
+        kani::cover!(shared, "retain an already shared snapshot");
+    }
+}
+
 /// Proves `range_step` yields only in-range values, advances by exactly one,
 /// never overflows (including at `i64::MAX`), and terminates; `batch_full` is
-/// the `>=` boundary. Check the empty array and the field order and ownership
-/// of a zipped pair. Nonempty array sources run in the Miri lifecycle tests.
+/// the `>=` boundary. Check the empty array source and the field order
+/// and ownership of a zipped pair.
 #[cfg_attr(
     kani,
     kani::stub(
@@ -1128,9 +1229,7 @@ pub(super) fn proof_stream_lazy_sources() {
     let max: usize = kani::any();
     assert_eq!(batch_full(len, max), len >= max);
 
-    // 4. Null array source (non-empty `ArraySource` / `rt_stream_from_array`
-    // reach `Once`-gated `ensure_array_free_hooks_registered` / `Arc<dyn Source>`
-    // and run in the Miri lifecycle suite).
+    // 4. Empty sources have no claim to retain or release.
     // SAFETY: Null arrays are explicitly supported.
     let empty = unsafe { ArraySource::retain(core::ptr::null(), I64_OPS) };
     assert_eq!(empty.len(), 0);
@@ -1975,6 +2074,7 @@ pub(super) fn run_smoke_proofs() {
     proof_stream_cursor_lifecycle();
     proof_cursor_cancel_during_pull();
     proof_stream_pipe_and_array_builder();
+    proof_stream_array_capture();
     proof_stream_lazy_sources();
     proof_task_scoped_slots();
     proof_stream_pull_factory();

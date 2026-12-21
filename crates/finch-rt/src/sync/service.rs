@@ -7,10 +7,10 @@ use std::collections::VecDeque;
 use std::sync::atomic::AtomicPtr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use finch_abi::{CallStatus, ObjHeader, TypeDesc};
+use finch_abi::{CallStatus, ObjHeader};
 
 use crate::arc::header::rt_rc_dec_acyclic;
-use crate::arc::rt_handle::{destroy_boxed, handle_desc, handle_ref, module_handle, new_handle};
+use crate::arc::rt_handle::{HandleDesc, handle_ref, module_handle, new_handle};
 use crate::scope::scope::{RtScope, Scope};
 use crate::stream::elem_box::ElemBox;
 
@@ -893,8 +893,7 @@ impl Drop for OwnedWord {
 /// hold their own mailbox references until scope shutdown.
 pub type RtService = ObjHeader;
 
-static SERVICE_DESC: TypeDesc =
-    handle_desc(0x4649_4E43_485F_5356, destroy_boxed::<Service<RawState>>);
+static SERVICE_DESC: HandleDesc<Service<RawState>> = HandleDesc::new(0x4649_4E43_485F_5356);
 
 /// # Safety
 /// The caller holds a live service claim for the duration of the borrow.

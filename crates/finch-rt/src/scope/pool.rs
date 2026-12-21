@@ -35,9 +35,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use finch_abi::tbb::SiblingAdmission;
-use finch_abi::{ObjHeader, POOL_TYPE_ID, TypeDesc};
+use finch_abi::{ObjHeader, POOL_TYPE_ID};
 
-use crate::arc::rt_handle::{OwnedHandle, destroy_boxed, handle_desc, handle_ref, new_handle};
+use crate::arc::rt_handle::{HandleDesc, OwnedHandle, handle_ref, new_handle};
 use crate::sync::bridge::{Interruption, WaitResult, WaiterHandle, scheduler_hooks};
 
 static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
@@ -486,7 +486,7 @@ pub(crate) struct PoolData {
 }
 
 /// Static descriptor of `tasks.Pool` handles.
-pub(crate) static POOL_DESC: TypeDesc = handle_desc(POOL_TYPE_ID, destroy_boxed::<PoolData>);
+pub(crate) static POOL_DESC: HandleDesc<PoolData> = HandleDesc::new(POOL_TYPE_ID);
 
 /// Rust-side constructor returning a `+1` pool handle.
 pub fn new_pool_handle(limit: i64) -> *mut ObjHeader {

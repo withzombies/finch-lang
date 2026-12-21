@@ -11,8 +11,8 @@
 
 use super::dial;
 
-use crate::arc::rt_handle::{destroy_boxed, handle_desc, handle_ref, new_handle};
-use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader, TypeDesc};
+use crate::arc::rt_handle::{HandleDesc, handle_ref, new_handle};
+use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 use std::sync::Mutex;
 
 use crate::batteries::wire::alloc_u8_array;
@@ -25,11 +25,11 @@ use crate::io::socket::{IoError, Listener, Socket};
 // Each handle owns a native value. Explicit close is observable through
 // all aliases and consumes no claim. Final ARC release drops the wrapper
 // and closes any descriptor still open.
-static LISTENER: TypeDesc = handle_desc(0x4649_4E43_494F_0001, destroy_boxed::<Listener>);
-static SOCKET: TypeDesc = handle_desc(0x4649_4E43_494F_0002, destroy_boxed::<Socket>);
-static FILE: TypeDesc = handle_desc(0x4649_4E43_494F_0003, destroy_boxed::<File>);
+static LISTENER: HandleDesc<Listener> = HandleDesc::new(0x4649_4E43_494F_0001);
+static SOCKET: HandleDesc<Socket> = HandleDesc::new(0x4649_4E43_494F_0002);
+static FILE: HandleDesc<File> = HandleDesc::new(0x4649_4E43_494F_0003);
 type ReaderSlot = Mutex<Option<FileReader>>;
-static READER: TypeDesc = handle_desc(0x4649_4E43_494F_0004, destroy_boxed::<ReaderSlot>);
+static READER: HandleDesc<ReaderSlot> = HandleDesc::new(0x4649_4E43_494F_0004);
 
 /// Readers are task-local. Transfer the cursor temporarily to this stack
 /// so no lock or mutable borrow into the handle spans a suspension.

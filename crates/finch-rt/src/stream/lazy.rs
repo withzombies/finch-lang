@@ -57,11 +57,11 @@ impl ArraySource {
     ///
     /// # Safety
     /// `arr` must be null or a live `Array<T>` buffer of `ops` elements.
-    // KANI: proof_stream_lazy_sources
+    // KANI: proof_stream_array_capture
     pub(crate) unsafe fn retain(arr: *const BufferHeader, ops: ElemOps) -> Self {
         let obj = arr.cast_mut().cast::<ObjHeader>();
         // SAFETY: Caller guarantees `arr` is null or live and owned by this task.
-        // KANI: proof_stream_lazy_sources
+        // KANI: proof_stream_array_capture
         let held = unsafe { OwnedHandle::capture(obj) };
         Self { arr: held, ops }
     }
@@ -75,7 +75,7 @@ impl ArraySource {
     /// Number of elements in the snapshot.
     pub(crate) fn len(&self) -> usize {
         // SAFETY: `buf()` is null or our retained live array.
-        // KANI: proof_stream_lazy_sources
+        // KANI: proof_stream_array_capture
         unsafe { rt_array_len(self.buf()) }
     }
 
@@ -83,7 +83,7 @@ impl ArraySource {
     pub(crate) fn get(&self, idx: usize) -> ElemBox {
         let mut b = ElemBox::new_uninit(self.ops);
         // SAFETY: `idx < len` (callers check) and `b` fits one element.
-        // KANI: proof_stream_lazy_sources
+        // KANI: proof_stream_array_capture
         unsafe {
             rt_array_get(self.buf(), idx, b.as_mut_ptr());
             b.assume_init();

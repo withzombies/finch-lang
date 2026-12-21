@@ -17,11 +17,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use finch_abi::{BufferHeader, FEEDER_TYPE_ID, ObjHeader, TypeDesc};
+use finch_abi::{BufferHeader, FEEDER_TYPE_ID, ObjHeader};
 
-use crate::arc::rt_handle::{
-    OwnedHandle, destroy_boxed, handle_desc, handle_ref, new_owned_handle,
-};
+use crate::arc::rt_handle::{HandleDesc, OwnedHandle, handle_ref, new_owned_handle};
 use crate::collections::array::{ElemOps, array_elem_ops_rc, rt_array_get, rt_array_len};
 use crate::collections::dict::{DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1};
 use crate::collections::set::SetOps;
@@ -142,7 +140,7 @@ pub(crate) struct FeederData {
 }
 
 /// Static descriptor of `streams.Feeder<T>` handles.
-pub(crate) static FEEDER_DESC: TypeDesc = handle_desc(FEEDER_TYPE_ID, destroy_boxed::<FeederData>);
+pub(crate) static FEEDER_DESC: HandleDesc<FeederData> = HandleDesc::new(FEEDER_TYPE_ID);
 
 fn feeder_shared(feeder: *const ObjHeader) -> Option<Arc<WorklistShared>> {
     // SAFETY: Callers pass null or a live feeder handle they hold a claim on.

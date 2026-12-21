@@ -28,13 +28,9 @@ pub mod worklist;
 
 use std::sync::{Arc, Mutex};
 
-use finch_abi::{
-    BufferHeader, CallStatus, ObjHeader, STREAM_CURSOR_TYPE_ID, STREAM_TYPE_ID, TypeDesc,
-};
+use finch_abi::{BufferHeader, CallStatus, ObjHeader, STREAM_CURSOR_TYPE_ID, STREAM_TYPE_ID};
 
-use crate::arc::rt_handle::{
-    OwnedHandle, destroy_boxed, handle_desc, handle_ref, new_handle, new_owned_handle,
-};
+use crate::arc::rt_handle::{HandleDesc, OwnedHandle, handle_ref, new_handle, new_owned_handle};
 use crate::collections::array::ElemOps;
 use crate::scope::scope::{RtScope, Scope, ScopeExitOutcome};
 use crate::stream::elem_box::read_ops;
@@ -135,7 +131,7 @@ impl SourceRef {
 }
 
 /// Static descriptor of `Stream<T>` handles.
-pub(crate) static STREAM_DESC: TypeDesc = handle_desc(STREAM_TYPE_ID, destroy_boxed::<StreamData>);
+pub(crate) static STREAM_DESC: HandleDesc<StreamData> = HandleDesc::new(STREAM_TYPE_ID);
 
 /// Wraps a recipe in a new `+1` stream handle.
 pub(crate) fn new_stream(src: Arc<dyn Source>) -> *mut ObjHeader {
@@ -231,8 +227,7 @@ impl Drop for CursorData {
 }
 
 /// Static descriptor of stream cursor handles.
-pub(crate) static CURSOR_DESC: TypeDesc =
-    handle_desc(STREAM_CURSOR_TYPE_ID, destroy_boxed::<CursorData>);
+pub(crate) static CURSOR_DESC: HandleDesc<CursorData> = HandleDesc::new(STREAM_CURSOR_TYPE_ID);
 
 /// Opens a traversal of `src` in `scope` and wraps it in a `+1` cursor handle.
 pub(crate) fn open_cursor_handle(src: &SourceRef, scope: &Arc<Scope>) -> *mut ObjHeader {

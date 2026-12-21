@@ -1,5 +1,5 @@
 use super::*;
-use crate::arc::rt_handle::{destroy_boxed, handle_desc, new_handle};
+use crate::arc::rt_handle::{HandleDesc, new_handle};
 use crate::collections::array::{array_elem_ops_copy, array_elem_ops_rc};
 use crate::stream::elem_box::I64_OPS;
 use crate::stream::with_internal_scope;
@@ -81,7 +81,7 @@ fn zip_opens_in_order_and_chain_closes_each_input_before_opening_the_next() {
     .unwrap();
 }
 
-static TRACKED: finch_abi::TypeDesc = handle_desc(0x5003_0001, destroy_boxed::<Arc<()>>);
+static TRACKED: HandleDesc<Arc<()>> = HandleDesc::new(0x5003_0001);
 
 fn tracked(owner: &Arc<()>) -> Option<Pull> {
     Some(Pull::Item(ElemBox::from_pod(
