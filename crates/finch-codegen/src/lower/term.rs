@@ -4,7 +4,7 @@
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
-    AbiParam, Block, InstBuilder, MemFlagsData, Signature, TrapCode, Value, types,
+    AbiParam, Block, FuncRef, InstBuilder, MemFlagsData, Signature, TrapCode, Value, types,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch};
 use cranelift_module::{DataDescription, FuncId as ClifFuncId, Linkage, Module};
@@ -1389,10 +1389,6 @@ fn lower_specialized_runtime_call(
             let scope_ptr = fl.expect_scalar(lowered_args[0].0, "par_let spawn scope", span)?;
 
             let alloc_ref = fl.runtime_func_ref(fb, "rt_alloc_raw")?;
-            let ctx_sz_val = fb.ins().iconst(types::I64, entry_info.ctx_size as i64);
-            let ctx_call = fb.ins().call(alloc_ref, &[ctx_sz_val]);
-            let ctx_ptr = fb.inst_results(ctx_call)[0];
-
             let out_sz_val = fb.ins().iconst(types::I64, entry_info.outcome_size as i64);
             let out_call = fb.ins().call(alloc_ref, &[out_sz_val]);
             let outcome_ptr = fb.inst_results(out_call)[0];
@@ -1408,28 +1404,20 @@ fn lower_specialized_runtime_call(
                 outcome_ptr,
                 OUTCOME_PAYLOAD_SIZE_OFFSET as i32,
             );
-            fb.ins()
-                .store(MemFlagsData::trusted(), outcome_ptr, ctx_ptr, 0);
-
-            for ((off, layout), (arg_val, _)) in
-                entry_info.arg_offsets.iter().zip(&lowered_args[2..])
-            {
-                let dst = fb.ins().iadd_imm_s(ctx_ptr, *off as i64);
-                match *arg_val {
-                    LoweredValue::ZeroSized => {}
-                    LoweredValue::Scalar(v) => {
-                        fb.ins().store(MemFlagsData::trusted(), v, dst, 0);
-                    }
-                    LoweredValue::Addr { addr, .. } => {
-                        emit_memcpy(fb, dst, addr, layout.size, layout.align);
-                    }
+            // Waiting for a pool slot may park. Ordinary captures are already
+            // local snapshots. Copy projected memory now so both branches see
+            // the value that was evaluated before the wait.
+            let mut captures = Vec::with_capacity(entry_info.arg_offsets.len());
+            for (op, (value, ty)) in mir_args[2..].iter().zip(&lowered_args[2..]) {
+                let mut capture = *value;
+                if let LoweredValue::Addr { addr, .. } = &mut capture
+                    && op.place().is_some_and(|p| !p.is_local())
+                {
+                    *addr = spill_value_to_ptr(fl, fb, *value, ty);
                 }
+                captures.push(capture);
             }
 
-            let entry_fref = fl.func_ref(fb, entry_info.entry_clif_id);
-            let entry_addr = fb.ins().func_addr(PTR_CLIF_TYPE, entry_fref);
-            let abandon = fl.func_ref(fb, entry_info.abandon_clif_id);
-            let abandon_addr = fb.ins().func_addr(PTR_CLIF_TYPE, abandon);
             let discard = fl.func_ref(fb, entry_info.discard_clif_id);
             let discard_addr = fb.ins().func_addr(PTR_CLIF_TYPE, discard);
             let propagates_err = fb.ins().iconst(
@@ -1448,12 +1436,6 @@ fn lower_specialized_runtime_call(
             let should_ref = fl.runtime_func_ref(fb, symbols::RT_POOL_SHOULD_SPAWN_SIBLING)?;
             let should_call = fb.ins().call(should_ref, &[tok_slot]);
             let should_i8 = fb.inst_results(should_call)[0];
-            let tok_ptr = fb
-                .ins()
-                .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), tok_slot, 0);
-            fb.ins()
-                .store(MemFlagsData::trusted(), tok_ptr, ctx_ptr, PTR_SIZE as i32);
-
             let bb_spawn = fb.create_block();
             let bb_inline = fb.create_block();
             let bb_done = fb.create_block();
@@ -1462,6 +1444,38 @@ fn lower_specialized_runtime_call(
             fb.ins().brif(is_spawn, bb_spawn, &[], bb_inline, &[]);
 
             fb.switch_to_block(bb_spawn);
+            // Only a scheduled child can outlive this call. Transfer its
+            // arguments and the pool token to the owned, cancellable pack.
+            let ctx_sz_val = fb.ins().iconst(types::I64, entry_info.ctx_size as i64);
+            let ctx_call = fb.ins().call(alloc_ref, &[ctx_sz_val]);
+            let ctx_ptr = fb.inst_results(ctx_call)[0];
+
+            fb.ins()
+                .store(MemFlagsData::trusted(), outcome_ptr, ctx_ptr, 0);
+
+            for ((off, layout), arg_val) in entry_info.arg_offsets.iter().zip(&captures) {
+                let dst = fb.ins().iadd_imm_s(ctx_ptr, *off as i64);
+                match *arg_val {
+                    LoweredValue::ZeroSized => {}
+                    LoweredValue::Scalar(v) => {
+                        fb.ins().store(MemFlagsData::trusted(), v, dst, 0);
+                    }
+                    LoweredValue::Addr { addr, .. } => {
+                        emit_memcpy(fb, dst, addr, layout.size, layout.align);
+                    }
+                }
+            }
+
+            let entry_fref = fl.func_ref(fb, entry_info.entry_clif_id);
+            let entry_addr = fb.ins().func_addr(PTR_CLIF_TYPE, entry_fref);
+            let abandon = fl.func_ref(fb, entry_info.abandon_clif_id);
+            let abandon_addr = fb.ins().func_addr(PTR_CLIF_TYPE, abandon);
+            let tok_ptr = fb
+                .ins()
+                .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), tok_slot, 0);
+            fb.ins()
+                .store(MemFlagsData::trusted(), tok_ptr, ctx_ptr, PTR_SIZE as i32);
+
             let spawn_ref = fl.runtime_func_ref(fb, "rt_par_spawn_owned")?;
             let call_inst = fb.ins().call(
                 spawn_ref,
@@ -1481,26 +1495,34 @@ fn lower_specialized_runtime_call(
             );
 
             fb.switch_to_block(bb_inline);
-            let (_, inline_out_word) = FuncLowering::alloc_temp_slot(fb, PTR_SIZE, PTR_ALIGN);
-            let zero_id = fb.ins().iconst(types::I64, 0);
+            // Both inline cases (a full pool or an interrupted wait) have
+            // no token. The thunk consumes the same argument claims directly.
+            // Its prologue copies indirect parameters before running user code.
+            // Leave the outcome owned until the first read or scope teardown.
+            let thunk = fl.func_ref(fb, fl.cg.func_ids[&thunk_fid]);
+            let args = captures.iter().filter_map(|capture| match *capture {
+                LoweredValue::ZeroSized => None,
+                LoweredValue::Scalar(v) => Some(v),
+                LoweredValue::Addr { addr, .. } => Some(addr),
+            });
             // A same-stack child is still a distinct logical task. It cannot
             // inherit permission to enter its parent's actor directly.
             let suspend = fl.runtime_func_ref(fb, symbols::RT_ACTOR_INLINE_ENTER)?;
             let restore = fl.runtime_func_ref(fb, symbols::RT_ACTOR_INLINE_EXIT)?;
             fb.ins().call(suspend, &[]);
-            let inline_call = fb
-                .ins()
-                .call(entry_fref, &[ctx_ptr, scope_ptr, zero_id, inline_out_word]);
-            let inline_st = fb.inst_results(inline_call)[0];
-            fb.ins().call(restore, &[]);
-            let inline_out_ptr =
-                fb.ins()
-                    .load(PTR_CLIF_TYPE, MemFlagsData::trusted(), inline_out_word, 0);
-            let register = fl.runtime_func_ref(fb, "rt_par_inline_owned")?;
-            let registered = fb.ins().call(
-                register,
-                &[scope_ptr, inline_st, inline_out_ptr, discard_addr],
+            let inline_st = call_par_thunk(
+                fb,
+                thunk,
+                fl.cg.func_abis[&thunk_fid].mode,
+                outcome_ptr,
+                scope_ptr,
+                args,
             );
+            fb.ins().call(restore, &[]);
+            let register = fl.runtime_func_ref(fb, "rt_par_inline_owned")?;
+            let registered = fb
+                .ins()
+                .call(register, &[scope_ptr, inline_st, outcome_ptr, discard_addr]);
             let inline_ptr = fb.inst_results(registered)[0];
             fb.ins().jump(
                 bb_done,
@@ -2211,6 +2233,37 @@ fn emit_par_cleanup(
     )
 }
 
+/// Both worker entry and inline calls must set the status before handing
+/// the outcome to its destructor, even when no success value was written.
+fn call_par_thunk(
+    fb: &mut FunctionBuilder<'_>,
+    thunk: FuncRef,
+    mode: FuncAbiMode,
+    outcome: Value,
+    scope: Value,
+    captures: impl IntoIterator<Item = Value>,
+) -> Value {
+    let mut args = Vec::new();
+    if mode == FuncAbiMode::ThreeExit {
+        args.push(outcome);
+    }
+    args.push(scope);
+    args.extend(captures);
+    let call = fb.ins().call(thunk, &args);
+    let status = if mode == FuncAbiMode::ThreeExit {
+        fb.inst_results(call)[0]
+    } else {
+        fb.ins().iconst(types::I8, CallStatus::Ok.as_u8() as i64)
+    };
+    fb.ins().store(
+        MemFlagsData::trusted(),
+        status,
+        outcome,
+        OUTCOME_STATUS_OFFSET as i32,
+    );
+    status
+}
+
 /// Emits and caches a C ABI `RtChildEntryFn` wrapper `(ctx, scope, child_id, out_payload) -> u8`
 /// for a `par let` child thunk `MirFunction`.
 fn ensure_par_thunk_entry(
@@ -2293,37 +2346,26 @@ fn ensure_par_thunk_entry(
         let thunk_fref = cg
             .object_module
             .declare_func_in_func(thunk_clif_id, fb.func);
-        let mut call_args = Vec::new();
-        if thunk_abi.mode == FuncAbiMode::ThreeExit {
-            call_args.push(outcome_ptr);
-        }
-        call_args.push(scope_ptr);
+        let mut captures = Vec::with_capacity(arg_offsets.len());
         for (off, layout) in &arg_offsets {
             let arg_addr = fb.ins().iadd_imm_s(ctx_ptr, *off as i64);
             match layout.repr {
                 StorageRepr::ZeroSized => {}
                 StorageRepr::Scalar(clif_ty) => {
                     let v = fb.ins().load(clif_ty, MemFlagsData::trusted(), arg_addr, 0);
-                    call_args.push(v);
+                    captures.push(v);
                 }
-                StorageRepr::Memory { .. } => {
-                    call_args.push(arg_addr);
-                }
+                StorageRepr::Memory { .. } => captures.push(arg_addr),
             }
         }
 
-        let call_inst = fb.ins().call(thunk_fref, &call_args);
-        let status = if thunk_abi.mode == FuncAbiMode::ThreeExit {
-            fb.inst_results(call_inst)[0]
-        } else {
-            fb.ins().iconst(types::I8, CallStatus::Ok.as_u8() as i64)
-        };
-
-        fb.ins().store(
-            MemFlagsData::trusted(),
-            status,
+        let status = call_par_thunk(
+            &mut fb,
+            thunk_fref,
+            thunk_abi.mode,
             outcome_ptr,
-            OUTCOME_STATUS_OFFSET as i32,
+            scope_ptr,
+            captures,
         );
         let release_fref = cg.object_module.declare_func_in_func(release_id, fb.func);
         fb.ins().call(release_fref, &[pool_tok]);
