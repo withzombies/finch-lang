@@ -1,7 +1,7 @@
 //! Fixed guarded task stacks allocated via `mmap` with a `PROT_NONE` guard page.
 //!
-//! Per `guide/src/green-threads.md` and `guide/src/green-threads.md`:
-//! - Default usable stack size is 64 KiB (`finch_abi::DEFAULT_TASK_STACK_BYTES`).
+//! Per `guide/src/green-threads.md`:
+//! - The default usable reservation is `finch_abi::DEFAULT_TASK_STACK_BYTES`.
 //! - On macOS arm64 (Apple Silicon), hardware page size is 16 KiB
 //!   (`finch_abi::GUARD_PAGE_BYTES_MACOS_ARM64`), placed as a `PROT_NONE` guard page
 //!   at the low end of the downward-growing stack.
@@ -21,7 +21,7 @@ use finch_abi::{GUARD_PAGE_BYTES_LINUX, GUARD_PAGE_BYTES_MACOS_ARM64, STACK_ALIG
 /// consumes zero physical RAM, while providing generous headroom for native
 /// runtime batteries (`flate2`/`miniz_oxide`, `rustls`, `argon2`, `regex`,
 /// `sqlite3`, `libcurl`) in both debug and release builds.
-pub const DEFAULT_RUNTIME_TASK_STACK_BYTES: usize = 1024 * 1024;
+pub const DEFAULT_RUNTIME_TASK_STACK_BYTES: usize = finch_abi::DEFAULT_TASK_STACK_BYTES;
 
 /// Default reserved native-call stack size (256 KiB) for `rt_ffi_call`.
 pub const DEFAULT_NATIVE_CALL_STACK_BYTES: usize = 256 * 1024;
@@ -268,16 +268,14 @@ mod tests {
     fn allocates_guarded_stack_with_alignment_and_reclaims() {
         let stack = GuardedStack::allocate_default().expect("mmap stack");
         assert!(live_stack_count() >= 1);
-        assert!(stack.usable_size() >= DEFAULT_TASK_STACK_BYTES);
+        assert_eq!(stack.usable_size(), DEFAULT_TASK_STACK_BYTES);
         if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             assert_eq!(stack.guard_size(), GUARD_PAGE_BYTES_MACOS_ARM64);
-            assert_eq!(stack.usable_size(), DEFAULT_RUNTIME_TASK_STACK_BYTES);
         }
-        if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        if cfg!(target_os = "linux") {
             let expected_guard = host_page_size().max(GUARD_PAGE_BYTES_LINUX);
             assert_eq!(stack.guard_size(), expected_guard);
             assert_eq!(stack.guard_size() % host_page_size(), 0);
-            assert_eq!(stack.usable_size(), DEFAULT_RUNTIME_TASK_STACK_BYTES);
         }
         let sp = stack.initial_sp();
         assert_eq!(sp.addr() % STACK_ALIGNMENT_BYTES, 0);

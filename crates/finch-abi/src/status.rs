@@ -25,8 +25,9 @@ pub const REGISTER_PAYLOAD_MAX_BYTES: usize = 16;
 /// 64-bit targets (arm64 and x64 System V).
 pub const STACK_ALIGNMENT_BYTES: usize = 16;
 
-/// Default fixed green-thread stack size (64 KiB, `guide/src/green-threads.md`).
-pub const DEFAULT_TASK_STACK_BYTES: usize = 64 * 1024;
+/// Usable virtual reservation for a default green thread, excluding the guard.
+/// The OS backs pages on demand. See `guide/src/green-threads.md`.
+pub const DEFAULT_TASK_STACK_BYTES: usize = 1024 * 1024;
 
 /// Default guard-page size on macOS arm64 (Apple Silicon 16 KiB hardware page).
 pub const GUARD_PAGE_BYTES_MACOS_ARM64: usize = 16 * 1024;

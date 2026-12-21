@@ -1,7 +1,7 @@
 //! M:N green-thread scheduler runtime, worker loops, work stealing, and C ABI entry points.
 //!
-//! Design invariants (`guide/src/green-threads.md`, `guide/src/green-threads.md`, historical design archive: `book/plan.md` Section 2):
-//! - Fixed 64 KiB guarded stacks reclaimed ONLY from the worker's scheduler stack on exit.
+//! Design invariants (`guide/src/green-threads.md`):
+//! - Reclaim each fixed guarded stack from the worker's scheduler stack on exit.
 //! - Each worker has two synchronized local lanes:
 //!   - `stealable`: never-started tasks eligible for work stealing and `sysmon` rescue.
 //!   - `pinned`: active suspended stack continuations pinned to their starting OS worker

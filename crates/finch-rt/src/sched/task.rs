@@ -107,7 +107,7 @@ unsafe impl Send for Task {}
 unsafe impl Sync for Task {}
 
 impl Task {
-    /// Allocates a fresh stealable green thread with its own 64 KiB guarded stack.
+    /// Allocates a fresh stealable green thread with a default guarded stack.
     pub fn new(
         entry: Box<dyn FnOnce() + Send + 'static>,
         trampoline_entry: TaskEntryFn,

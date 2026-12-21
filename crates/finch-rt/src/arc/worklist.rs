@@ -1,7 +1,7 @@
 //! Heap-backed iterative destruction worklist (`guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`).
 //!
-//! Dropping deeply nested object graphs (such as a 100,000-node linked list on
-//! a 64 KiB green-thread stack) must never overflow the native call stack.
+//! Dropping deeply nested object graphs (such as a 100,000-node linked list)
+//! must never grow the native call stack in proportion to their depth.
 //! When an object's final strong release occurs while this thread is already
 //! draining the worklist, the newly dead object is pushed onto the heap queue
 //! instead of recursing.
