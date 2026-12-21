@@ -134,7 +134,12 @@ impl SupportedTarget {
     fn platform(os: &str, arch: &str) -> Result<Self, &'static str> {
         let os = os.trim().to_ascii_lowercase();
         let arch = arch.trim().to_ascii_lowercase();
-        match (os.as_str(), arch.as_str()) {
+        Self::normalized_platform(&os, &arch)
+    }
+
+    /// Both names have already been trimmed and converted to ASCII lowercase.
+    pub(crate) fn normalized_platform(os: &str, arch: &str) -> Result<Self, &'static str> {
+        match (os, arch) {
             ("macos" | "darwin", "arm64" | "aarch64") => Ok(Self::MacOsArm64),
             ("linux", "arm64" | "aarch64") => Ok(Self::LinuxArm64),
             ("linux", "x64" | "x86_64" | "x86-64" | "amd64") => Ok(Self::LinuxX64),
@@ -247,6 +252,8 @@ mod tests {
         }
         for name in [
             "linux-x86_64",
+            " \tLiNuX-X64\n",
+            "   X86_64-unknown-LINUX-gnu ",
             "x64-unknown-linux-gnu",
             "x86_64-unknown-linux-gnu",
         ] {

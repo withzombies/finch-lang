@@ -944,5 +944,195 @@
     "after": "let start = usize::try_from(offset as i32).ok()?;\n    let (prefix, rest)",
     "harness": "kani_proofs::batteries_crypto_regex::proof_endian_word_offset",
     "expect": "replacement accepts exactly a complete range"
+  },
+  {
+    "id": "abi-lose-buffered-on-recolor",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "(addr & !DESC_COLOR_MASK) | color.as_bits()",
+    "after": "(addr & !DESC_TAG_MASK) | color.as_bits()",
+    "harness": "kani_proofs::proof_obj_header_3bit_tag_roundtrip",
+    "expect": "recoloring preserves suspect membership"
+  },
+  {
+    "id": "abi-leave-buffered",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "addr & !DESC_BUFFERED_BIT",
+    "after": "addr",
+    "harness": "kani_proofs::proof_obj_header_3bit_tag_roundtrip",
+    "expect": "set or clear suspect membership"
+  },
+  {
+    "id": "abi-lose-purple",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "_ => Self::Purple,",
+    "after": "_ => Self::Black,",
+    "harness": "kani_proofs::proof_obj_header_3bit_tag_roundtrip",
+    "expect": "decode all four cycle colors",
+    "related": [
+      "recolor the existing descriptor"
+    ]
+  },
+  {
+    "id": "abi-hide-buffered-tag",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "self.tagged_desc.load(Ordering::Relaxed).addr() & DESC_TAG_MASK",
+    "after": "self.tagged_desc.load(Ordering::Relaxed).addr() & DESC_COLOR_MASK",
+    "harness": "kani_proofs::proof_obj_header_3bit_tag_roundtrip",
+    "expect": "read all three tag bits"
+  },
+  {
+    "id": "abi-shared-starts-local",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "count: AtomicIsize::new(-1),",
+    "after": "count: AtomicIsize::new(1),",
+    "harness": "kani_proofs::proof_rc_mode_word_classification",
+    "expect": "start with one claim in the requested mode"
+  },
+  {
+    "id": "abi-erase-shared-sign",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "self.count.load(order)\n    }",
+    "after": "self.count.load(order).wrapping_abs()\n    }",
+    "harness": "kani_proofs::proof_rc_mode_word_classification",
+    "expect": "preserve the signed count word"
+  },
+  {
+    "id": "abi-skip-short-header",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "(header_size + mask) & !mask",
+    "after": "if header_size < OBJ_HEADER_SIZE { header_size } else { (header_size + mask) & !mask }",
+    "harness": "kani_proofs::proof_aligned_payload_offset_bounds_and_alignment",
+    "expect": "honor the requested payload alignment"
+  },
+  {
+    "id": "abi-cap-alignment",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "let mask = payload_align - 1;",
+    "after": "let mask = (payload_align - 1) & 4095;",
+    "harness": "kani_proofs::proof_aligned_payload_offset_bounds_and_alignment",
+    "expect": "honor the requested payload alignment",
+    "related": [
+      "honor the buffer element alignment"
+    ]
+  },
+  {
+    "id": "abi-shared-buffer-local",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "header: ObjHeader::new_shared(desc),",
+    "after": "header: ObjHeader::new_local(desc),",
+    "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
+    "expect": "preserve the requested buffer mode"
+  },
+  {
+    "id": "abi-truncate-pin-count",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "self.foreign_borrows.load(Ordering::Acquire) == 0",
+    "after": "self.foreign_borrows.load(Ordering::Acquire) as u8 == 0",
+    "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
+    "expect": "every live pin blocks unique access"
+  },
+  {
+    "id": "abi-truncate-remaining-borrows",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "prev - 1\n    }",
+    "after": "(prev - 1) as u16 as usize\n    }",
+    "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
+    "expect": "report all remaining pins"
+  },
+  {
+    "id": "abi-truncate-length",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "unsafe { (*ptr).len }",
+    "after": "unsafe { (*ptr).len as u16 as usize }",
+    "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
+    "expect": "preserve the full buffer length"
+  },
+  {
+    "id": "abi-ignore-large-empty-alignment",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "without_provenance_mut(elem_align)",
+    "after": "without_provenance_mut(elem_align.min(16))",
+    "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
+    "expect": "honor empty slice alignment"
+  },
+  {
+    "id": "abi-actor-aliases-class",
+    "path": "crates/finch-abi/src/descriptor.rs",
+    "before": "pub const IS_ACTOR: Self = Self(1 << 6);",
+    "after": "pub const IS_ACTOR: Self = Self(1 << 4);",
+    "harness": "kani_proofs::proof_type_flags_bitfield_predicates",
+    "expect": "actor bit is distinct from class identity"
+  },
+  {
+    "id": "abi-any-requested-bit",
+    "path": "crates/finch-abi/src/descriptor.rs",
+    "before": "(self.0 & other.0) == other.0",
+    "after": "other.0 == 0 || (self.0 & other.0) != 0",
+    "harness": "kani_proofs::proof_type_flags_bitfield_predicates",
+    "expect": "contain every requested flag"
+  },
+  {
+    "id": "abi-overwrite-flags",
+    "path": "crates/finch-abi/src/descriptor.rs",
+    "before": "self.0 |= rhs.0;",
+    "after": "self.0 = rhs.0;",
+    "harness": "kani_proofs::proof_type_flags_bitfield_predicates",
+    "expect": "adding flags preserves previous bits"
+  },
+  {
+    "id": "abi-ignore-cancel-status",
+    "path": "crates/finch-abi/src/status.rs",
+    "before": "self.status == CallStatus::Cancel.as_u8()\n            && (self.flags & OUTCOME_FLAG_TARGETED_CANCEL) != 0",
+    "after": "(self.flags & OUTCOME_FLAG_TARGETED_CANCEL) != 0",
+    "harness": "kani_proofs::proof_outcome_header_16b_payload_alignment",
+    "expect": "targeted cancellation requires both status and flag"
+  },
+  {
+    "id": "abi-payload-never-ready",
+    "path": "crates/finch-abi/src/status.rs",
+    "before": "(self.flags & OUTCOME_FLAG_PAYLOAD_INITIALIZED) != 0",
+    "after": "false",
+    "harness": "kani_proofs::proof_outcome_header_16b_payload_alignment",
+    "expect": "only the payload flag marks an initialized value"
+  },
+  {
+    "id": "abi-discard-unpaired-payload",
+    "path": "crates/finch-abi/src/descriptor.rs",
+    "before": "Self { payload, witness }",
+    "after": "Self { payload: if witness.is_null() { core::ptr::null_mut() } else { payload }, witness }",
+    "harness": "kani_proofs::proof_existential_box_inline_vs_heap_layout",
+    "expect": "retain the supplied payload pointer"
+  },
+  {
+    "id": "abi-omit-linux-x64",
+    "path": "crates/finch-abi/src/target.rs",
+    "before": "[Self::MacOsArm64, Self::LinuxArm64, Self::LinuxX64]",
+    "after": "[Self::MacOsArm64, Self::LinuxArm64, Self::LinuxArm64]",
+    "harness": "kani_proofs::proof_supported_target_triple_roundtrip",
+    "expect": "enumerate each supported target once in ABI order"
+  },
+  {
+    "id": "abi-swap-status-predicates",
+    "path": "crates/finch-abi/src/status.rs",
+    "before": "matches!(self, Self::Ok)\n    }\n\n    /// Returns `true` when `self` is `CallStatus::Err`.\n    pub const fn is_err(self) -> bool {\n        matches!(self, Self::Err)",
+    "after": "matches!(self, Self::Err)\n    }\n\n    /// Returns `true` when `self` is `CallStatus::Err`.\n    pub const fn is_err(self) -> bool {\n        matches!(self, Self::Ok)",
+    "harness": "kani_proofs::proof_call_status_discriminant_bijection",
+    "expect": "report success only for status zero"
+  },
+  {
+    "id": "abi-misroute-linux-x64",
+    "path": "crates/finch-abi/src/target.rs",
+    "before": "(\"linux\", \"x64\" | \"x86_64\" | \"x86-64\" | \"amd64\") => Ok(Self::LinuxX64)",
+    "after": "(\"linux\", \"x64\" | \"x86_64\" | \"x86-64\" | \"amd64\") => Ok(Self::LinuxArm64)",
+    "harness": "kani_proofs::proof_supported_target_triple_roundtrip",
+    "expect": "resolve name and toolchain pair to the same target"
+  },
+  {
+    "id": "abi-accept-macos-x64",
+    "path": "crates/finch-abi/src/target.rs",
+    "before": "(\"macos\" | \"darwin\", _) => Err(\"macOS is only supported on arm64\")",
+    "after": "(\"macos\" | \"darwin\", _) => Ok(Self::MacOsArm64)",
+    "harness": "kani_proofs::proof_supported_target_triple_roundtrip",
+    "expect": "exclude unsupported macOS processors"
   }
 ]
