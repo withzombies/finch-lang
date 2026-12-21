@@ -64,7 +64,7 @@ pub(super) fn lower(
         (symbols::RT_SERVICE_CALL, [client, work]) => (None, client, work),
         _ => return Err(invalid()),
     };
-    let MirType::Closure { params, ret } = &callback.1 else {
+    let MirType::Closure { params, ret, .. } = &callback.1 else {
         return Err(invalid());
     };
     if params.len() != usize::from(scope.is_none()) {

@@ -187,6 +187,7 @@ impl<'pkg> LowerCtx<'pkg> {
                 let mparams = params.iter().map(|p| self.lower_ty(p)).collect();
                 let mret = self.lower_ty(ret);
                 MirType::Closure {
+                    abi: crate::ClosureAbi::Outcome(None),
                     params: mparams,
                     ret: Box::new(mret),
                 }

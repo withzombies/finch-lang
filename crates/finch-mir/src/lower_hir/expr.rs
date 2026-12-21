@@ -16,6 +16,20 @@ use super::fn_lower::FnLowerer;
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
+    /// Source closures always take an outcome pointer, including when
+    /// cancellation is masked inside `Drop.drop`.
+    pub(super) fn closure_cancel_block(&mut self, span: Span) -> BlockId {
+        if self.b.func().is_cancellable {
+            return self.make_cancel_block(span);
+        }
+        let saved = self.b.current_block();
+        let unreachable = self.b.new_block();
+        self.b.switch_to_block(unreachable);
+        self.b.trap(TrapReason::Unreachable, span);
+        self.b.switch_to_block(saved);
+        unreachable
+    }
+
     pub(super) fn lower_nil(&mut self, ty: &Ty, span: Span) -> Operand {
         let MirType::Enum(eid) = self.lower_ty(ty) else {
             return Operand::Const(MirConst::NullPtr);
@@ -1654,18 +1668,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     Some(self.b.new_temp(ret_mty, Some("ind_res".into()), span))
                 };
                 let bb_ok = self.b.new_block();
-                let bb_cancel = if self.b.func().is_cancellable {
-                    self.make_cancel_block(span)
-                } else {
-                    // All lowered closures use ThreeExit ABI; inside non-cancellable
-                    // contexts (`Drop.drop`) cancellation is masked so the cancel edge traps.
-                    let saved = self.b.current_block();
-                    let bb_unreach = self.b.new_block();
-                    self.b.switch_to_block(bb_unreach);
-                    self.b.trap(TrapReason::Unreachable, span);
-                    self.b.switch_to_block(saved);
-                    bb_unreach
-                };
+                let bb_cancel = self.closure_cancel_block(span);
                 self.b.call(
                     MirCallee::Closure(Place::local(callee_local)),
                     call_args,

@@ -14,7 +14,7 @@ use finch_abi::{
 };
 use finch_diagnostics::Span;
 use finch_mir::{
-    BlockId, FuncId, LocalId, MirCallee, MirConst, MirType, Operand, Place, Terminator,
+    BlockId, ClosureAbi, FuncId, LocalId, MirCallee, MirConst, MirType, Operand, Place, Terminator,
     TerminatorKind, TrapReason,
 };
 
@@ -551,7 +551,7 @@ fn lower_call(
 
         MirCallee::Closure(place) => {
             let (resolved, ty) = fl.resolve_place(fb, place, span)?;
-            let MirType::Closure { params, ret } = ty else {
+            let MirType::Closure { abi, params, ret } = ty else {
                 return Err(CodegenError::InvalidMir {
                     function: fl.mir_fn.symbol.clone(),
                     message: format!("Closure callee place has non-closure type {ty:?}"),
@@ -579,10 +579,12 @@ fn lower_call(
             let rc_inc_ref = fl.runtime_func_ref(fb, symbols::RT_RC_INC)?;
             fb.ins().call(rc_inc_ref, &[env_ptr]);
 
-            let mode = if err_bb.is_some() || cancel_bb.is_some() {
-                FuncAbiMode::ThreeExit
-            } else {
-                FuncAbiMode::Direct
+            let (mode, err_size) = match abi {
+                ClosureAbi::Direct => (FuncAbiMode::Direct, 0),
+                ClosureAbi::Outcome(error) => (
+                    FuncAbiMode::ThreeExit,
+                    error.as_deref().map_or(0, |ty| fl.type_layout(ty).size),
+                ),
             };
             let (sig, has_sret) = compute_indirect_sig(
                 fl.cg.mir,
@@ -609,7 +611,7 @@ fn lower_call(
                     Ok(())
                 }
                 FuncAbiMode::ThreeExit => {
-                    let payload_sz = ret_layout.size.max(fl.abi.err_size);
+                    let payload_sz = ret_layout.size.max(err_size);
                     let total_sz = align_up(OUTCOME_HEADER_SIZE + payload_sz, 16);
                     let (outcome_ptr, is_heap) =
                         alloc_outcome_record(fl, fb, payload_sz, total_sz)?;
@@ -623,7 +625,7 @@ fn lower_call(
                         status,
                         outcome_ptr,
                         is_heap,
-                        fl.abi.err_size,
+                        err_size,
                         dest,
                         &ret_layout,
                         ok_bb,
@@ -3068,7 +3070,12 @@ fn pack_slot_closure(
     capture: Capture,
     span: Span,
 ) -> Result<(Value, Value, Option<Value>), CodegenError> {
-    let MirType::Closure { params, ret } = cl_ty else {
+    let MirType::Closure {
+        abi: ClosureAbi::Outcome(None),
+        params,
+        ret,
+    } = cl_ty
+    else {
         return Err(CodegenError::InvalidMir {
             function: fl.mir_fn.symbol.clone(),
             message: format!("expected runtime callback, got {cl_ty:?}"),
@@ -3488,10 +3495,12 @@ fn lower_tbb_runtime_call(
                 MirType::Closure {
                     params: open_params,
                     ret: cursor,
+                    ..
                 },
                 MirType::Closure {
                     params: step_params,
                     ret: optional,
+                    ..
                 },
             ) = (&lowered_args[0].1, &lowered_args[1].1)
             else {

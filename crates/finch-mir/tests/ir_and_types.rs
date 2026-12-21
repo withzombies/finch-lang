@@ -193,6 +193,7 @@ fn mir_type_ownership_queries_cover_all_variants() {
 
     // Closure & Existential
     let closure_ty = MirType::Closure {
+        abi: finch_mir::ClosureAbi::Outcome(None),
         params: vec![MirType::i64()],
         ret: Box::new(MirType::Void),
     };

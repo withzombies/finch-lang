@@ -193,6 +193,7 @@ fn concrete_machine_layouts_for_structs_enums_classes_closures_and_existentials(
     let closure_l = cache.type_layout(
         &m,
         &MirType::Closure {
+            abi: finch_mir::ClosureAbi::Outcome(None),
             params: vec![MirType::i64()],
             ret: Box::new(MirType::i64()),
         },

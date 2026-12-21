@@ -901,6 +901,7 @@ fn native_closure_capture_and_witness_table_dispatch() {
     );
     b_main.func_mut().is_cancellable = false;
     let closure_ty = MirType::Closure {
+        abi: finch_mir::ClosureAbi::Direct,
         params: vec![MirType::i64()],
         ret: Box::new(MirType::i64()),
     };
@@ -983,6 +984,101 @@ fn native_closure_capture_and_witness_table_dispatch() {
     );
     assert_eq!(code, Some(0), "stderr: {stderr}");
     assert_eq!(stdout, "42\nlive=0\n");
+}
+
+#[test]
+fn native_fallible_closure_reserves_its_own_error_payload() {
+    let span = Span::DUMMY;
+    let mut m = MirModule::new("fallible_callback");
+    let wide = MirType::Tuple(vec![MirType::i64(); 5]);
+    let mut entry = MirBuilder::new_function(
+        m.next_func_id(),
+        "fail",
+        vec![(None, MirType::RawPtr, span)],
+        MirType::Void,
+        span,
+    );
+    entry.func_mut().is_cancellable = false;
+    entry.func_mut().error_ty = Some(wide.clone());
+    let payload = entry.new_temp(wide.clone(), None, span);
+    entry.assign(
+        payload,
+        Rvalue::Aggregate {
+            kind: AggregateKind::Tuple,
+            operands: vec![Operand::const_i64(42); 5],
+        },
+        span,
+    );
+    entry.propagate_error(Some(Operand::move_local(payload)), span);
+    let func = m.add_function(entry.finish());
+
+    // The caller handles the error locally. It has no outcome record itself.
+    let mut caller = MirBuilder::new_function(m.next_func_id(), "run", vec![], MirType::Void, span);
+    caller.func_mut().is_cancellable = false;
+    let cb = caller.new_temp(
+        MirType::Closure {
+            abi: finch_mir::ClosureAbi::Outcome(Some(Box::new(wide))),
+            params: vec![],
+            ret: Box::new(MirType::Void),
+        },
+        None,
+        span,
+    );
+    caller.assign(
+        cb,
+        Rvalue::AllocClosure {
+            func,
+            captures: vec![],
+        },
+        span,
+    );
+    let ok = caller.new_block();
+    let err = caller.new_block();
+    let end = caller.new_block();
+    caller.call(
+        MirCallee::Closure(Place::local(cb)),
+        vec![],
+        None,
+        ok,
+        Some(err),
+        None,
+        false,
+        span,
+    );
+    caller.switch_to_block(ok);
+    caller.trap(finch_mir::TrapReason::Unreachable, span);
+    caller.switch_to_block(err);
+    caller.rc_dec(cb, false, span);
+    caller.call(
+        MirCallee::runtime(symbols::RT_PRINT_I64),
+        vec![Operand::const_i64(42)],
+        None,
+        end,
+        None,
+        None,
+        false,
+        span,
+    );
+    caller.switch_to_block(end);
+    caller.ret(span);
+    m.entry_fn = Some(m.add_function(caller.finish()));
+
+    let clif = finch_codegen::dump_clif(&m).expect("fallible closure");
+    let caller = clif.split_once("; === run ===").expect("caller").1;
+    assert!(
+        caller.contains("explicit_slot 64"),
+        "missing 40-byte payload and header: {caller}"
+    );
+    let rt_dir = TempDir::new().unwrap();
+    let mock_rt = build_mock_runtime_archive(rt_dir.path());
+    for allocation in [OutcomeAllocation::StackSlot, OutcomeAllocation::Heap] {
+        let options = CodegenOptions::host()
+            .unwrap()
+            .with_outcome_allocation(allocation);
+        let (code, stdout, stderr) = compile_link_and_run(&m, options, &mock_rt);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert_eq!(stdout, "42\n");
+    }
 }
 
 #[test]

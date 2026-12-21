@@ -440,7 +440,14 @@ impl DescriptorTable {
                         collect_collection_types(e, arrays, dicts, sets);
                     }
                 }
-                MirType::Closure { params, ret } | MirType::FnPtr { params, ret } => {
+                MirType::Closure { params, ret, .. } | MirType::FnPtr { params, ret } => {
+                    if let MirType::Closure {
+                        abi: finch_mir::ClosureAbi::Outcome(Some(error)),
+                        ..
+                    } = ty
+                    {
+                        collect_collection_types(error, arrays, dicts, sets);
+                    }
                     for p in params {
                         collect_collection_types(p, arrays, dicts, sets);
                     }

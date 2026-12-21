@@ -21,6 +21,6 @@ pub use place::{MirConst, Operand, Place, Projection};
 pub use stmt::{AggregateKind, BinaryOp, Rvalue, Statement, StatementKind, UnaryOp};
 pub use term::{MirCallee, Terminator, TerminatorKind, TrapReason};
 pub use types::{
-    BlockId, ClassId, EnumId, ExitActionId, FuncId, LocalId, MirType, OpaqueId, ScopeId, StructId,
-    TraitId, WitnessTableId,
+    BlockId, ClassId, ClosureAbi, EnumId, ExitActionId, FuncId, LocalId, MirType, OpaqueId,
+    ScopeId, StructId, TraitId, WitnessTableId,
 };

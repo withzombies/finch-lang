@@ -292,6 +292,11 @@ fn discarded_aggregate_still_gets_a_full_result_slot() {
             ret: Box::new(wide.clone()),
         };
         let closure = MirType::Closure {
+            abi: if cancellable {
+                finch_mir::ClosureAbi::Outcome(None)
+            } else {
+                finch_mir::ClosureAbi::Direct
+            },
             params: vec![MirType::i64()],
             ret: Box::new(wide),
         };

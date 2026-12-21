@@ -295,9 +295,16 @@ pub fn format_type(module: &MirModule, ty: &MirType) -> String {
             let ps: Vec<String> = params.iter().map(|p| format_type(module, p)).collect();
             format!("fn({}) -> {}", ps.join(", "), format_type(module, ret))
         }
-        MirType::Closure { params, ret } => {
+        MirType::Closure { abi, params, ret } => {
             let ps: Vec<String> = params.iter().map(|p| format_type(module, p)).collect();
-            format!("({}) -> {}", ps.join(", "), format_type(module, ret))
+            let signature = format!("({}) -> {}", ps.join(", "), format_type(module, ret));
+            match abi {
+                crate::ClosureAbi::Direct => format!("direct {signature}"),
+                crate::ClosureAbi::Outcome(None) => signature,
+                crate::ClosureAbi::Outcome(Some(error)) => {
+                    format!("{signature} throws {}", format_type(module, error))
+                }
+            }
         }
         MirType::Existential { traits, is_send } => {
             let mut ts: Vec<String> = traits.iter().map(|t| t.to_string()).collect();

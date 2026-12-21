@@ -180,7 +180,14 @@ pub(super) fn lower(
     };
     let [
         arg,
-        (LoweredValue::Addr { addr, .. }, MirType::Closure { params, ret }),
+        (
+            LoweredValue::Addr { addr, .. },
+            MirType::Closure {
+                abi: finch_mir::ClosureAbi::Outcome(None),
+                params,
+                ret,
+            },
+        ),
     ] = args
     else {
         return Err(invalid());

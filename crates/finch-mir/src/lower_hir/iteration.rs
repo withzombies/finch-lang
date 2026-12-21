@@ -636,6 +636,7 @@ impl FnLowerer<'_, '_> {
         let result = self.lower_ty(ret);
         let callback = self.b.new_temp(
             MirType::Closure {
+                abi: crate::ClosureAbi::Outcome(None),
                 params: vec![cursor_mty],
                 ret: Box::new(result.clone()),
             },
@@ -646,11 +647,7 @@ impl FnLowerer<'_, '_> {
         let dest =
             (!result.is_void()).then(|| self.b.new_temp(result, Some("with_cursor".into()), span));
         let ready = self.b.new_block();
-        let cancel = self
-            .b
-            .func()
-            .is_cancellable
-            .then(|| self.make_cancel_block(span));
+        let cancel = Some(self.closure_cancel_block(span));
         self.b.call(
             MirCallee::Closure(Place::local(callback)),
             vec![Operand::copy_local(cur)],

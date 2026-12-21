@@ -1884,7 +1884,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
     /// Lowers `withScope { scope in ... }`: `rt_scope_begin` -> body -> `rt_scope_cancel` + masked `rt_scope_drain` + `rt_scope_end`.
     fn lower_with_scope(&mut self, args: &[HirExpr], ret_ty: &Ty, span: Span) -> Operand {
-        let scope_local = self.b.new_temp(MirType::RawPtr, Some("scope".into()), span);
+        let scope_ty = self.lower_ty(&Ty::well_known_opaque(WellKnown::Scope, vec![]));
+        let scope_local = self.b.new_temp(scope_ty, Some("scope".into()), span);
         self.emit_runtime_call(
             symbols::RT_SCOPE_BEGIN,
             vec![Operand::Const(MirConst::NullPtr)],

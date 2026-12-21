@@ -6,6 +6,7 @@
 //!
 //! Runs structural and forward abstract-interpretation checks over the CFG
 //! before Cranelift lowering, rejecting:
+//! - Closure entries, arguments and call edges with incompatible calling conventions.
 //! - A call that writes its result into a slot with an incompatible type.
 //! - Uninitialized or post-move reads (`Use`, `Copy`, `Move`, `RcInc`, `RcDec`).
 //! - Live owned ARC slots leaked at `Return`, `PropagateError`, `PropagateCancel`,
@@ -19,6 +20,8 @@
 //! - Missing `FlushSuspects` before cross-task publication of a `reaches_cycle`
 //!   or `relies_on_drain` payload, candidate-producing `RcDec` after
 //!   `FlushSuspects`, or live sender-side aliases at handoff (`guide/src/isolation-and-sending.md#exclusive-ownership-transfer-with-sending`; historical design archive: `book/handoff.md`).
+
+mod closures;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -526,6 +529,23 @@ fn check_publication(
     if !publication.accepts(args) {
         return Err(format!("invalid publication argument count for {callee:?}"));
     }
+    let payload = publication.payload();
+    if publication.shared_callback(payload)
+        && let Some(MirType::Closure { abi, params, ret }) = args
+            .get(payload)
+            .and_then(Operand::place)
+            .and_then(|p| module.place_ty_ref(func, p))
+    {
+        if !matches!(abi, crate::ClosureAbi::Outcome(None)) {
+            return Err(
+                "runtime callback requires a cancellable closure without a separate error payload"
+                    .into(),
+            );
+        }
+        if matches!(publication, Publication::Spawn) && (!params.is_empty() || !ret.is_void()) {
+            return Err("spawn callback must take no arguments and return Void".into());
+        }
+    }
     // The parent packs these values using the child's layout. The child
     // reads every declared capture, including ones with no ARC metadata.
     if let (Publication::Spawn, [_, Operand::Const(MirConst::FnPtr(id)), captures @ ..]) =
@@ -745,6 +765,9 @@ fn check_structure(module: &MirModule, func: &MirFunction, errors: &mut Vec<Veri
                 StatementKind::Assign { dest, value } => {
                     check_place(dest, bb, Some(s_idx), stmt.span, errors);
                     value.for_each_place(|p| check_place(p, bb, Some(s_idx), stmt.span, errors));
+                    if let Err(message) = closures::assignment(module, func, dest, value) {
+                        push_struct_err(errors, bb, Some(s_idx), stmt.span, message.into());
+                    }
                     match value {
                         Rvalue::SameBuffer(a, b) => {
                             let ty = module.place_ty_ref(func, a);
@@ -879,14 +902,39 @@ fn check_structure(module: &MirModule, func: &MirFunction, errors: &mut Vec<Veri
                         check_place(p, bb, None, term.span, errors);
                     }
                 });
+                // An outcome's payload space is determined by the declared
+                // signature, even when the closure is passed through a helper.
+                if let TerminatorKind::PropagateError { error: Some(op) } = &term.kind
+                    && let Some(actual) = module.operand_ty(func, op)
+                    && !compatible_value(func.error_ty.as_ref().unwrap_or(&MirType::Void), &actual)
+                {
+                    push_struct_err(
+                        errors,
+                        bb,
+                        None,
+                        term.span,
+                        "error payload does not match the declared error type".into(),
+                    );
+                }
                 if let TerminatorKind::Call {
                     dest,
                     callee,
                     args,
                     handoff,
+                    err,
+                    cancel,
                     ..
                 } = &term.kind
                 {
+                    if let Err(message) = closures::call(
+                        module,
+                        func,
+                        callee,
+                        args,
+                        err.is_some() || cancel.is_some(),
+                    ) {
+                        push_struct_err(errors, bb, None, term.span, message.into());
+                    }
                     if let MirCallee::DynamicWitness { slot, requirement } = callee
                         && let Err(message) = check_dynamic_witness(
                             module,
