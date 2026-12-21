@@ -56,6 +56,24 @@ These bounded checks cover individual decisions. The [runtime tests](../crates/f
 exercise races between tasks, including an outer cancellation during
 child cleanup.
 
+### Two cancellations on the same task
+
+A scope can receive its own cancellation and one meant for an outer
+scope before it resumes. While resolving the local result, the runtime
+must look past its own signal. A second list of signals in the scheduler
+bridge used to copy only the first target from `Runtime::cancel`. This
+could hide the outer signal during cleanup.
+
+The [scheduler bridge regression](../crates/finch-rt/src/sched_bridge.rs)
+sends a local signal, an outer signal and a duplicate of the first while
+the task masks cancellation. Ordinary waits respect the mask. The drain
+still sees the outer signal. Retiring both leaves the next wait clean.
+[`proof_nested_boundary_interrupt_precedence`](../crates/finch-rt/src/kani_proofs/sched.rs)
+checks the production signal list with arbitrary IDs, duplicate delivery,
+task cancellation and retirement. The [native stack test](../stress/recursive_stacks.finch)
+checks the generated cleanup code with one token shared by all the
+nested boundaries.
+
 ### The second socket read could sleep forever
 
 The TCP example sends `ping`, waits for a reply, then sends `hello finch`

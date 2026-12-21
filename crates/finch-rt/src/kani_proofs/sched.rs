@@ -493,14 +493,23 @@ pub(super) fn proof_guarded_stack_bounds_and_initial_sp() {
 #[cfg_attr(kani, kani::unwind(4))]
 pub(super) fn proof_nested_boundary_interrupt_precedence() {
     use crate::sync::bridge::{Interruption, ScopeId};
+    use crate::sync::interruptions::PendingInterruptions;
 
     let first = ScopeId(kani::any());
     let second = ScopeId(kani::any());
     let local = ScopeId(kani::any());
     let cancelled: bool = kani::any();
-    let targets = [first, second];
-    let ordinary = Interruption::pending(cancelled, &targets, None);
-    let outer = Interruption::pending(cancelled, &targets, Some(local));
+    let mut signals = PendingInterruptions::default();
+    assert_eq!(signals.pending(Some(local)), None);
+    signals.record(Interruption::Targeted(first));
+    assert_eq!(signals.pending(Some(first)), None);
+    signals.record(Interruption::Targeted(second));
+    signals.record(Interruption::Targeted(first));
+    if cancelled {
+        signals.record(Interruption::Cancelled);
+    }
+    let ordinary = signals.pending(None);
+    let outer = signals.pending(Some(local));
     if cancelled {
         assert_eq!(ordinary, Some(Interruption::Cancelled));
         assert_eq!(outer, ordinary);
@@ -515,8 +524,16 @@ pub(super) fn proof_nested_boundary_interrupt_precedence() {
             );
         }
     }
-    assert_eq!(Interruption::pending(false, &[local], Some(local)), None);
-    assert_eq!(Interruption::pending(false, &[], Some(local)), None);
+    assert!(signals.consume(first));
+    assert!(!signals.consume(first));
+    let next = if cancelled {
+        Some(Interruption::Cancelled)
+    } else {
+        (second != first).then_some(Interruption::Targeted(second))
+    };
+    assert_eq!(signals.pending(None), next);
+    assert_eq!(signals.consume(second), second != first);
+    assert_eq!(signals.any(), cancelled);
 }
 
 /// A masked drain must wake once to forward a pending failure, whether it

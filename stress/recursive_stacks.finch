@@ -85,6 +85,40 @@ func checkCancellation(_ depth: Int) {
     precondition(closed.read() == depth)
 }
 
+// All these boundaries share one token. Only the outermost may recover.
+// Every inner signal must be retired before the next ordinary wait.
+let retired = Atomic(0)
+
+func nestedStop(_ n: Int, _ token: tasks.Cancellation) -> Int {
+    if n == 0 {
+        token.cancel()
+        tasks.yieldNow()
+        precondition(false)
+        return 0
+    }
+    let result = tasks.withCancellation(token) { () -> Result<Int, Never> in
+        scoped {
+            let value = nestedStop(n - 1, token)
+            precondition(false)
+            return .ok(value)
+        } onExit: {
+            precondition(retired.add(1) == n)
+        }
+    }
+    precondition(false)
+    return result.ok() ?? -1
+}
+
+func checkNestedStop(_ depth: Int) {
+    let token = tasks.Cancellation()
+    let outcome = tasks.withCancellation(token) { () -> Result<Int, Never> in
+        return .ok(nestedStop(depth, token))
+    }
+    guard case .err(.cancelled) = outcome else { precondition(false); return }
+    precondition(retired.read() == depth)
+    tasks.sleep(milliseconds: 1)
+}
+
 // Each child parks partway down a different call chain. It will need
 // more segments after other children have run on the same workers.
 let children = 32
@@ -147,6 +181,7 @@ func main() {
     precondition(shorter.cells == [sum - depth, expected - depth * depth])
     checkResumes(if heavy { 8192 } else { 1024 })
     checkCancellation(depth)
+    checkNestedStop(if heavy { 8192 } else { 512 })
     precondition(mixed(9000, 1, 2, 3, 4, 5, 6, 7, 8, 9, 255, 0.625, true) == 45_000)
     print(f"ok recursive_stacks depth={depth} sum={sum} squares={squares}")
 }

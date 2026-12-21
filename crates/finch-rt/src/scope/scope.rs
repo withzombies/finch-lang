@@ -926,11 +926,15 @@ impl Scope {
     /// Marks the scope inactive on its owner task and unlinks it from its
     /// parent's child-scope table.
     pub fn end(&self) {
-        {
+        // A completed drain already consumed this signal after closing
+        // delivery. Only a boundary that skipped the body can still own it.
+        let was_active = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.owner_active = false;
+            std::mem::replace(&mut inner.owner_active, false)
+        };
+        if was_active {
+            scheduler_hooks().consume_targeted_interrupt(self.id);
         }
-        scheduler_hooks().consume_targeted_interrupt(self.id);
         if let Some(ref p) = self.parent {
             let mut p_inner = p.inner.lock().unwrap_or_else(|e| e.into_inner());
             p_inner

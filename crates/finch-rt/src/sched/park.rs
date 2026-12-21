@@ -19,6 +19,8 @@
 //! Committed grants (`WakeReason::Grant { payload }`) are stored independently of
 //! wake/cancellation flags so simultaneous cancellation and grant preserve BOTH facts.
 
+use crate::sync::bridge::{Interruption, ScopeId};
+use crate::sync::interruptions::PendingInterruptions;
 use std::sync::Mutex;
 
 /// When a pending cancellation should wake a parked task. A drain can
@@ -150,10 +152,7 @@ pub(crate) struct ParkInner {
     pending_wake: bool,
     pending_reasons: WakeReasons,
     committed_grant: Option<usize>,
-    unconditional_cancel: bool,
-    targeted_scopes: Vec<u64>,
-    cancel_requested: bool,
-    targeted_cancel_scope: u64,
+    signals: PendingInterruptions,
     cancel_mask_depth: u32,
     wait_policy: WaitPolicy,
     total_enqueues: usize,
@@ -175,10 +174,7 @@ impl ParkInner {
             pending_wake: false,
             pending_reasons: WakeReasons::EMPTY,
             committed_grant: None,
-            unconditional_cancel: false,
-            targeted_scopes: Vec::new(),
-            cancel_requested: false,
-            targeted_cancel_scope: 0,
+            signals: PendingInterruptions::default(),
             cancel_mask_depth: 0,
             wait_policy: WaitPolicy::FollowMask,
             total_enqueues: 0,
@@ -215,17 +211,11 @@ impl ParkInner {
     }
 
     fn record_cancel(&mut self, scope_id: u64) {
-        if scope_id == 0 {
-            self.unconditional_cancel = true;
-        } else if !self.targeted_scopes.contains(&scope_id) {
-            self.targeted_scopes.push(scope_id);
-        }
-        self.recompute_cancel_flags();
-    }
-
-    fn recompute_cancel_flags(&mut self) {
-        self.cancel_requested = self.unconditional_cancel || !self.targeted_scopes.is_empty();
-        self.targeted_cancel_scope = self.targeted_scopes.first().copied().unwrap_or(0);
+        self.signals.record(if scope_id == 0 {
+            Interruption::Cancelled
+        } else {
+            Interruption::Targeted(ScopeId(scope_id))
+        });
     }
 
     pub(crate) fn total_enqueues(&self) -> usize {
@@ -233,11 +223,11 @@ impl ParkInner {
     }
 
     pub(crate) fn is_cancel_active(&self) -> bool {
-        self.cancel_requested && self.cancel_mask_depth == 0
+        self.signals.any() && self.cancel_mask_depth == 0
     }
 
     pub(crate) fn is_cancel_sticky(&self) -> bool {
-        self.cancel_requested
+        self.signals.any()
     }
 
     pub(crate) fn set_cancel_masked(&mut self, masked: bool) -> bool {
@@ -346,7 +336,7 @@ impl ParkInner {
             "commit_park_after_switch requires Parking({expected_gen}), found {:?}",
             self.state
         );
-        let wake_for_cancel = self.cancel_requested && self.cancel_wakes_waiter();
+        let wake_for_cancel = self.signals.any() && self.cancel_wakes_waiter();
         if self.pending_wake || wake_for_cancel {
             if wake_for_cancel {
                 self.pending_reasons.insert(WakeReasons::CANCELLED);
@@ -373,8 +363,8 @@ impl ParkInner {
         let outcome = WaitOutcome {
             reasons: self.pending_reasons,
             committed_grant: self.committed_grant.take(),
-            cancel_requested: self.cancel_requested && self.cancel_mask_depth == 0,
-            targeted_cancel_scope: self.targeted_cancel_scope,
+            cancel_requested: self.is_cancel_active(),
+            targeted_cancel_scope: self.signals.first_target(),
         };
         self.generation = self.generation.wrapping_add(1);
         self.pending_wake = false;
@@ -436,7 +426,7 @@ impl ParkStateMachine {
 
     /// Returns the targeted cancellation scope ID (`0` if untargeted or not cancelled).
     pub fn targeted_cancel_scope(&self) -> u64 {
-        self.lock().targeted_cancel_scope
+        self.lock().signals.first_target()
     }
 
     /// Sets or clears cancellation masking (supports nested `scoped` cleanup masks).
@@ -453,7 +443,7 @@ impl ParkStateMachine {
 
     /// Returns `true` if unconditional (ancestor/task) cancellation has been requested.
     pub fn has_unconditional_cancel(&self) -> bool {
-        self.lock().unconditional_cancel
+        self.lock().signals.cancelled()
     }
 
     /// Removes a targeted scope cancellation once its owning scope has drained.
@@ -463,13 +453,20 @@ impl ParkStateMachine {
         if scope_id == 0 {
             return false;
         }
-        let mut inner = self.lock();
-        if let Some(pos) = inner.targeted_scopes.iter().position(|&id| id == scope_id) {
-            inner.targeted_scopes.remove(pos);
-            inner.recompute_cancel_flags();
-            true
+        self.lock().signals.consume(ScopeId(scope_id))
+    }
+
+    /// Scope waits and descriptor waits observe the same pending signals.
+    pub(crate) fn interruption(
+        &self,
+        policy: WaitPolicy,
+        local: Option<ScopeId>,
+    ) -> Option<Interruption> {
+        let inner = self.lock();
+        if policy.wakes_on_cancel(inner.cancel_mask_depth > 0) {
+            inner.signals.pending(local)
         } else {
-            false
+            None
         }
     }
 

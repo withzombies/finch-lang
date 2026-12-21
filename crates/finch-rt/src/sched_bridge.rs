@@ -60,8 +60,6 @@ fn is_kqueue_timer(handle: TimerHandle) -> bool {
 }
 
 struct GreenWaitState {
-    ancestor_cancelled: bool,
-    targeted_interrupts: Vec<ScopeId>,
     next_waiter_gen: u64,
     active_waiter_gen: Option<u64>,
     woken_waiter_gen: Option<u64>,
@@ -72,34 +70,11 @@ struct GreenWaitState {
 impl GreenWaitState {
     fn new() -> Self {
         Self {
-            ancestor_cancelled: false,
-            targeted_interrupts: Vec::new(),
             next_waiter_gen: 0,
             active_waiter_gen: None,
             woken_waiter_gen: None,
             parked_sched_gen: None,
         }
-    }
-
-    fn sync_from_sched_park(&mut self, task: &Task) {
-        if !self.ancestor_cancelled && task.park.has_unconditional_cancel() {
-            self.ancestor_cancelled = true;
-        }
-        let sched_scope = task.park.targeted_cancel_scope();
-        if sched_scope != 0 {
-            let sid = ScopeId(sched_scope);
-            if !self.targeted_interrupts.contains(&sid) {
-                self.targeted_interrupts.push(sid);
-            }
-        }
-    }
-
-    fn interruption(&mut self, task: &Task, policy: WaitPolicy) -> Option<Interruption> {
-        if !policy.wakes_on_cancel(task.park.is_cancel_masked()) {
-            return None;
-        }
-        self.sync_from_sched_park(task);
-        Interruption::pending(self.ancestor_cancelled, &self.targeted_interrupts, None)
     }
 }
 
@@ -282,16 +257,16 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
                 if st.woken_waiter_gen == Some(waiter.generation) {
                     return WaitResult::Woken;
                 }
-                if let Some(intr) = st.interruption(&task, policy) {
+                if let Some(intr) = task.park.interruption(policy, None) {
                     return WaitResult::Interrupted(intr);
                 }
                 if st.active_waiter_gen != Some(waiter.generation) {
                     return WaitResult::Woken;
                 }
 
-                // Transition `Running -> Parking(sched_gen)` while still holding `slot.state`
-                // so any concurrent `wake_waiter` or `notify_task_interrupted` observes
-                // `parked_sched_gen` and delivers `RecordedPending` / `EnqueueOnce`.
+                // Keep the waiter lock through registration so a matching
+                // wake sees parked_sched_gen. Cancellation is sticky in the
+                // park state and is checked again at the context switch.
                 let sched_gen = task.park.prepare_with_policy(policy);
                 st.parked_sched_gen = Some(sched_gen);
                 sched_gen
@@ -371,45 +346,32 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
         let Some(task) = slot.task.upgrade() else {
             return false;
         };
-        let mut state = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.sync_from_sched_park(&task);
+        let state = slot.state.lock().unwrap_or_else(|e| e.into_inner());
         state.active_waiter_gen == Some(waiter.generation)
             && state.woken_waiter_gen != Some(waiter.generation)
-            && !state.ancestor_cancelled
-            && state.targeted_interrupts.is_empty()
+            && !task.park.is_cancel_sticky()
     }
 
     fn check_interruption(&self) -> Option<Interruption> {
-        if let Some((_, task, slot)) = self.current_green_context() {
-            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.interruption(&task, WaitPolicy::FollowMask)
+        if let Some(task) = current_task() {
+            task.park.interruption(WaitPolicy::FollowMask, None)
         } else {
             default_scheduler_hooks().check_interruption()
         }
     }
 
     fn outer_interruption(&self, local: ScopeId) -> Option<Interruption> {
-        if let Some((_, task, slot)) = self.current_green_context() {
-            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.sync_from_sched_park(&task);
-            Interruption::pending(st.ancestor_cancelled, &st.targeted_interrupts, Some(local))
+        if let Some(task) = current_task() {
+            task.park
+                .interruption(WaitPolicy::ForwardToChildren, Some(local))
         } else {
             default_scheduler_hooks().outer_interruption(local)
         }
     }
 
     fn consume_targeted_interrupt(&self, scope_id: ScopeId) -> bool {
-        if let Some((_, task, slot)) = self.current_green_context() {
-            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-            let removed_bridge =
-                if let Some(pos) = st.targeted_interrupts.iter().position(|&id| id == scope_id) {
-                    st.targeted_interrupts.remove(pos);
-                    true
-                } else {
-                    false
-                };
-            let removed_sched = task.park.consume_targeted_cancel(scope_id.0);
-            removed_bridge || removed_sched
+        if let Some(task) = current_task() {
+            task.park.consume_targeted_cancel(scope_id.0)
         } else {
             default_scheduler_hooks().consume_targeted_interrupt(scope_id)
         }
@@ -441,36 +403,15 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
             return;
         };
 
-        let mut to_enqueue: Option<(Arc<RuntimeInner>, Arc<Task>)> = None;
-        {
-            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-            let sched_scope_id = match cause {
-                Interruption::Cancelled => {
-                    st.ancestor_cancelled = true;
-                    0
-                }
-                Interruption::Targeted(scope_id) => {
-                    if !st.targeted_interrupts.contains(&scope_id) {
-                        st.targeted_interrupts.push(scope_id);
-                    }
-                    scope_id.0
-                }
+        // A direct Runtime::cancel and an interruption from an enclosing
+        // scope must update the same state, including when an earlier
+        // targeted interruption is already pending.
+        if let (Some(rt), Some(task)) = (slot.runtime.upgrade(), slot.task.upgrade()) {
+            let target = match cause {
+                Interruption::Cancelled => 0,
+                Interruption::Targeted(scope) => scope.0,
             };
-
-            if let Some(task) = slot.task.upgrade() {
-                // Propagate into `task.park` so BOTH `park_waiter` waits AND direct
-                // `kqueue` waits (`Socket::read`, `sleep_current_task`) wake immediately!
-                let decision = task.park.request_cancel(sched_scope_id);
-                if decision == WakeDecision::EnqueueOnce
-                    && let Some(rt) = slot.runtime.upgrade()
-                {
-                    to_enqueue = Some((rt, task));
-                }
-            }
-        }
-
-        if let Some((rt, task)) = to_enqueue {
-            rt.enqueue_task(task);
+            rt.cancel_task(&task, target);
         }
     }
 
@@ -607,6 +548,46 @@ mod tests {
         assert!(weak.upgrade().is_none());
         assert!(!GREEN_HOOKS.wake_waiter(&current));
         assert_eq!(handle.terminal_count(), 1);
+    }
+
+    #[test]
+    fn a_pending_local_signal_cannot_hide_a_second_runtime_cancellation() {
+        let runtime = Runtime::with_config(RuntimeConfig {
+            worker_permits: 1,
+            ..RuntimeConfig::default()
+        })
+        .unwrap();
+        let local = ScopeId(27);
+        let outer = ScopeId(9);
+        let (ready, started) = mpsc::channel();
+        let (signal, signalled) = mpsc::channel();
+        let (send, receive) = mpsc::channel();
+        let handle = runtime
+            .spawn(move || {
+                GREEN_HOOKS.set_cancel_masked(true);
+                ready.send(()).unwrap();
+                signalled.recv_timeout(Duration::from_secs(5)).unwrap();
+                let masked = GREEN_HOOKS.check_interruption();
+                let forwarded = GREEN_HOOKS.outer_interruption(local);
+                GREEN_HOOKS.set_cancel_masked(false);
+                let first = GREEN_HOOKS.check_interruption();
+                GREEN_HOOKS.consume_targeted_interrupt(local);
+                let next = GREEN_HOOKS.check_interruption();
+                GREEN_HOOKS.consume_targeted_interrupt(outer);
+                let after = GREEN_HOOKS.check_interruption();
+                send.send((masked, forwarded, first, next, after)).unwrap();
+            })
+            .unwrap();
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        runtime.cancel(&handle, local.0);
+        runtime.cancel(&handle, outer.0);
+        runtime.cancel(&handle, local.0);
+        signal.send(()).unwrap();
+        let result = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        runtime.wait_idle();
+        let outer = Some(Interruption::Targeted(outer));
+        let local = Some(Interruption::Targeted(local));
+        assert_eq!(result, (None, outer, local, outer, None));
     }
 
     #[test]

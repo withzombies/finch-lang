@@ -8,6 +8,7 @@
 //! every scope, cancellation, timeout, mutex, semaphore, channel, and service
 //! invariant runs for real.
 
+use super::interruptions::PendingInterruptions;
 use crate::sched::park::WaitPolicy;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -47,25 +48,6 @@ pub enum Interruption {
     /// Targeted interruption aimed at a specific scope (`par let ...?`
     /// sibling failure, `withTimeout` expiry, or `withCancellation` handle).
     Targeted(ScopeId),
-}
-
-impl Interruption {
-    /// Task cancellation always wins. A boundary resolving its outcome
-    /// skips its own signal, even when that signal arrived first.
-    pub(crate) fn pending(
-        cancelled: bool,
-        targets: &[ScopeId],
-        local: Option<ScopeId>,
-    ) -> Option<Self> {
-        if cancelled {
-            return Some(Self::Cancelled);
-        }
-        targets
-            .iter()
-            .copied()
-            .find(|id| Some(*id) != local)
-            .map(Self::Targeted)
-    }
 }
 
 /// Outcome of parking a task on a [`WaiterHandle`].
@@ -418,8 +400,7 @@ thread_local! {
 }
 
 struct TaskState {
-    ancestor_cancelled: bool,
-    targeted_interrupts: Vec<ScopeId>,
+    signals: PendingInterruptions,
     cancel_mask_depth: u32,
     next_generation: u64,
     active_waiter_gen: Option<u64>,
@@ -429,8 +410,7 @@ struct TaskState {
 impl TaskState {
     fn new() -> Self {
         Self {
-            ancestor_cancelled: false,
-            targeted_interrupts: Vec::new(),
+            signals: PendingInterruptions::default(),
             cancel_mask_depth: 0,
             next_generation: 0,
             active_waiter_gen: None,
@@ -442,7 +422,7 @@ impl TaskState {
         if !policy.wakes_on_cancel(self.cancel_mask_depth > 0) {
             return None;
         }
-        Interruption::pending(self.ancestor_cancelled, &self.targeted_interrupts, None)
+        self.signals.pending(None)
     }
 }
 
@@ -746,8 +726,7 @@ impl SchedulerHooks for DefaultSchedulerHooks {
         let state = tcb.state.lock().unwrap_or_else(|e| e.into_inner());
         state.active_waiter_gen == Some(waiter.generation)
             && state.woken_gen != Some(waiter.generation)
-            && !state.ancestor_cancelled
-            && state.targeted_interrupts.is_empty()
+            && !state.signals.any()
     }
 
     fn check_interruption(&self) -> Option<Interruption> {
@@ -759,18 +738,13 @@ impl SchedulerHooks for DefaultSchedulerHooks {
     fn outer_interruption(&self, local: ScopeId) -> Option<Interruption> {
         let (_, tcb) = self.current_tcb();
         let st = tcb.state.lock().unwrap_or_else(|e| e.into_inner());
-        Interruption::pending(st.ancestor_cancelled, &st.targeted_interrupts, Some(local))
+        st.signals.pending(Some(local))
     }
 
     fn consume_targeted_interrupt(&self, scope_id: ScopeId) -> bool {
         let (_, tcb) = self.current_tcb();
         let mut st = tcb.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pos) = st.targeted_interrupts.iter().position(|&id| id == scope_id) {
-            st.targeted_interrupts.remove(pos);
-            true
-        } else {
-            false
-        }
+        st.signals.consume(scope_id)
     }
 
     fn set_cancel_masked(&self, masked: bool) -> bool {
@@ -794,16 +768,7 @@ impl SchedulerHooks for DefaultSchedulerHooks {
     fn notify_task_interrupted(&self, task_id: TaskId, cause: Interruption) {
         let tcb = self.ensure_tcb(task_id);
         let mut st = tcb.state.lock().unwrap_or_else(|e| e.into_inner());
-        match cause {
-            Interruption::Cancelled => {
-                st.ancestor_cancelled = true;
-            }
-            Interruption::Targeted(scope_id) => {
-                if !st.targeted_interrupts.contains(&scope_id) {
-                    st.targeted_interrupts.push(scope_id);
-                }
-            }
-        }
+        st.signals.record(cause);
         tcb.condvar.notify_all();
     }
 
