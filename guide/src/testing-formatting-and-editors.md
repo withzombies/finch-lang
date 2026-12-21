@@ -197,6 +197,35 @@ finchc test ports.finch
 
 In a multi-package workspace, each package's `@Test` functions run strictly inside their owning package (upstream library tests are never duplicated when testing downstream binaries).
 
+### Testing the standard library
+
+To test the library that ships with your compiler, use its public API.
+Save this example as `powers.finch` and run `finchc test powers.finch`.
+Shifting the only set bit 130 places left gives a number with 131 bits.
+
+```finch
+import bignum
+
+@Test
+func shiftingPastOneWord() {
+    let value = bignum.BigUInt.one().shl(130)
+    #expect(value.bitLength() == 131)
+}
+```
+
+To work on Finch itself, build the compiler and runtime in the same
+checkout as the source files. Only that compiler can supply the private
+runtime calls used by `stdlib/bignum`.
+
+```sh
+cargo build --release --locked -p finchc -p finch-rt
+target/release/finchc test stdlib/bignum --no-cache
+```
+
+**Reject** `finchc test stdlib/bignum` with a downloaded compiler.
+For an unchanged copy, `E0206` points to the first private call it
+cannot resolve. Run the commands above from the repository root.
+
 ### Verifying Markdown examples with `finch doctest`
 
 Run `finch doctest` on a Markdown file or a directory. It checks the

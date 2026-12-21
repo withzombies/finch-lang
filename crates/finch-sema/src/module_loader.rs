@@ -322,6 +322,77 @@ pub(crate) fn unlisted_toolchain_source(
     Some((extra?, owners))
 }
 
+/// A downloaded compiler can check public clients, but a copy of the
+/// implementation lacks its private runtime declarations and native imports.
+/// Explain the failed lookup only when the entire input matches the embedded
+/// sources. This must never grant trust or mask errors in an edited file.
+pub(crate) fn copied_stdlib_diagnostic(
+    loaded: &LoadedPackage,
+    bag: &DiagnosticBag,
+) -> Option<Diagnostic> {
+    let module = loaded.modules.get(&loaded.root_module)?;
+    if !module.trusted_toolchain.is_empty() {
+        return None;
+    }
+    let cause = bag.diagnostics().iter().find(|error| {
+        // A native import resolves to the module itself, or a private
+        // function is missing. Other failures keep their own diagnostics.
+        error
+            .code
+            .is_some_and(|code| matches!(code.0, "E0202" | "E0233"))
+    })?;
+    let span = cause.primary_span()?;
+    let source = loaded.source_map.get(span.file)?;
+    let directory = Path::new(source.name()).parent()?;
+    let absolute = std::path::absolute(directory).ok()?;
+    if absolute.parent()?.file_name()? != "stdlib" || absolute.file_name()?.to_str()? != module.name
+    {
+        return None;
+    }
+    // Some directories (notably core) contain several logical modules.
+    // Require a complete directory, with no missing or duplicate members.
+    let relative = Path::new("stdlib").join(&module.name);
+    let mut expected = HashMap::new();
+    for &(_, id) in STDLIB_MODULES {
+        if let Some((owner, entries)) = embedded_stdlib_sources(id) {
+            for &(name, contents) in entries {
+                let path = Path::new(name);
+                if path.parent() == Some(&relative) {
+                    expected.insert(path.file_name()?, (owner, contents));
+                }
+            }
+        }
+    }
+    if expected.len() != module.files.len() {
+        return None;
+    }
+    let mut members = HashMap::new();
+    for file in &module.files {
+        let source = loaded.source_map.get(file.file)?;
+        let path = Path::new(source.name());
+        if path.parent()? != directory {
+            return None;
+        }
+        let (owner, embedded) = expected.remove(path.file_name()?)?;
+        if source.source() != embedded {
+            return None;
+        }
+        members.insert(file.file, owner);
+    }
+    // Preserve diagnostics from an import or from the compiler itself.
+    for diagnostic in bag.diagnostics() {
+        if diagnostic.code.is_none() || !members.contains_key(&diagnostic.primary_span()?.file) {
+            return None;
+        }
+    }
+    let owner = members.get(&span.file)?;
+    Some(Diagnostic::error("these standard library sources are outside the compiler's checkout")
+        .with_code("E0206")
+        .with_primary_label(span, "this module needs private declarations from its own checkout")
+        .with_note(format!("Use `import {owner}` to call the installed library from your program."))
+        .with_help("To test these sources, run `cargo build --release --locked -p finchc -p finch-rt` in this checkout and retry with `target/release/finchc`."))
+}
+
 fn toolchain_entry(file: &Path) -> Option<(ModuleId, &'static str, &'static str)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")

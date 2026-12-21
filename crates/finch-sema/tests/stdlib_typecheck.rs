@@ -1142,6 +1142,81 @@ func forged() -> Float64 { rt_math_sqrt(4.0) }
     }
 }
 
+fn copied_library(name: &str) -> finch_sema::PackageInput {
+    let dir = workspace_stdlib_dir().join(name);
+    let mut input = finch_sema::load_directory_input(&dir, name).unwrap();
+    // A downloaded compiler embeds the same files with a different root.
+    for (path, _) in &mut input.modules[0].files {
+        let file = Path::new(path).file_name().unwrap().to_str().unwrap();
+        *path = format!("other/stdlib/{name}/{file}");
+    }
+    input
+}
+
+#[test]
+fn a_second_checkout_reports_one_failed_lookup_with_a_rebuild_command() {
+    for (name, location) in [("bignum", "rt_bignum_"), ("streams", "import streams")] {
+        let input = copied_library(name);
+        let copy = finch_sema::check_package(&input, SemaConfig::default());
+        let errors = copy.diagnostics.diagnostics();
+        assert_eq!(errors.len(), 1, "{name}: expected one checkout diagnostic");
+        assert_eq!(errors[0].code.unwrap().0, "E0206");
+        let span = errors[0].primary_span().unwrap();
+        let text = copy.source_map.snippet(span).unwrap();
+        assert!(text.starts_with(location), "{name}: {text}");
+        let message = render_plain(&copy.source_map, &errors[0]);
+        assert!(message.contains(&format!("`import {name}`")), "{message}");
+        assert!(message.contains("target/release/finchc"), "{message}");
+    }
+}
+
+#[test]
+fn a_library_path_alone_cannot_hide_user_errors_or_grant_private_calls() {
+    let mut input = copied_library("bignum");
+    let files = &mut input.modules[0].files;
+    let edited = "\nfunc myValue() -> Int { missingUserFunction() }\n";
+    files[0].1.push_str(edited);
+    let checked = finch_sema::check_package(&input, SemaConfig::default());
+    let errors = checked.diagnostics.diagnostics();
+    for name in ["missingUserFunction", "rt_bignum_add"] {
+        assert!(errors.iter().any(|d| d.message.contains(name)), "{name}");
+    }
+    assert!(
+        !errors
+            .iter()
+            .any(|d| d.code.is_some_and(|code| code.0 == "E0206"))
+    );
+}
+
+#[test]
+fn an_incomplete_library_or_unrelated_package_keeps_its_own_errors() {
+    let mut partial = copied_library("bignum");
+    partial.modules[0]
+        .files
+        .retain(|(path, _)| !path.ends_with("/bignum_tests.finch"));
+    let checked = finch_sema::check_package(&partial, SemaConfig::default());
+    assert!(
+        checked
+            .diagnostics
+            .diagnostics()
+            .iter()
+            .any(|d| d.message.contains("mustInt"))
+    );
+
+    let mut alias = copied_library("ranges");
+    alias.package_name = "iter".into();
+    alias.root_module_name = "iter".into();
+    alias.modules[0].name = "iter".into();
+    let checked = finch_sema::check_package(&alias, SemaConfig::default());
+    assert!(
+        checked
+            .diagnostics
+            .diagnostics()
+            .iter()
+            .any(|d| d.code.is_some_and(|code| code.0 == "E0202"))
+    );
+}
+
 #[test]
 fn bare_toolchain_directories_keep_their_own_native_imports() {
     let directory = workspace_stdlib_dir().join("io");

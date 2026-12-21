@@ -56,8 +56,10 @@ the examples with the current workspace toolchain, run
 Build the compiler in the checkout you are testing. The compiler embeds
 the library and recognizes its private `rt_*` calls only in registered
 sources from that checkout. A downloaded compiler can run programs that
-import `bignum`, for example. If you ask it to compile a separate copy of
-the `bignum` source, those private functions will appear undefined.
+import `bignum`, for example. A downloaded compiler cannot supply private
+declarations to a second copy of the implementation. If an unchanged
+copy fails to resolve those calls or its own native import, `E0206` points
+to the first failed lookup. An edited copy gets ordinary diagnostics.
 
 After editing a module, rebuild the tools and pass any of the module's
 registered files to `finchc test`. Run these commands at the repository root.
