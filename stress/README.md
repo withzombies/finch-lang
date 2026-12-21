@@ -310,6 +310,32 @@ script stops before starting the agent.
 See [Calling Rust async functions from Finch](../guide/src/rust-futures.md)
 for the polling and cancellation rules.
 
+## Structured concurrency and cancellation
+
+An operation can report `.cancelled` even if it did unnecessary work or
+left a child running. Check what the caller can observe at the join.
+Count entries, side effects and releases as well as the final result.
+
+| Guarantee | Start with | What the test observes |
+| --- | --- | --- |
+| A plain `par let` keeps an error as data. Adding `?` interrupts siblings. | [Scope tests](../crates/finch-rt/tests/sync_and_scopes.rs) and [`sibling`](rust_callbacks/profile/src/structured.finch) | A failed right child wakes a parent joining the left. The left child's cleanup finishes before the error is returned. |
+| `withScope` waits for the whole tree. | [Generated executables](../crates/finchc/tests/structured_drain.rs) and [`cancel`](rust_callbacks/profile/src/structured.finch) | Stop the parent during the join. All 64 grandchildren clean up, their inherited values are correct, the saved reply is discarded and no code past that join runs. |
+| A token is permanent and copies share a request. | [`skipped` and `shared`](rust_callbacks/profile/src/structured.finch), [deep nesting](recursive_stacks.finch) | Skip an already cancelled body, race four callers on one token and unwind 8,192 nested boundaries. A fresh token still works. |
+| A deadline or a failed child can interrupt CPU work. | [`loop` and `timeouts`](rust_callbacks/profile/src/structured.finch), [retries](../stdlib/tasks/tasks_tests.finch) and [loop exits](cancellation_boundaries.finch) | A busy parent and a busy sibling both stop. Immediate retries stop after one call. The caller regains its previous deadline. |
+| A grant is released even if the body never runs. | [`mailbox` and `permits`](rust_callbacks/profile/src/pressure.finch), [partial lock acquisition](../crates/finch-rt/tests/sync_and_scopes.rs) | Withdraw queued turns, cancel during a handoff and reacquire the only permit. Check both protected values. |
+| Cleanup outlives a cancelled wait. | [`mixed` and `pipes`](rust_callbacks/profile/src/mixed.finch), [`groupcancel`](rust_callbacks/profile/callbacks/src/lib.rs) and [Rust wake tests](../crates/finch-runtime/src/tests.rs) | Interrupt a socket, pipe and Rust future together. Drop all 64 borrowed inputs in a cancelled Rust group. Old wakeups cannot complete a later wait. |
+
+Run the deterministic runtime tests, then the native compiler regressions.
+The [trace workloads](#trace-the-runtime) also run without a tracer.
+
+```sh
+cargo build --locked -p finch-rt
+cargo test --locked -p finch-rt --test sync_and_scopes --test sched_and_io
+cargo test --locked -p finchc --test structured_drain --test inline_par_let --test actor_cancel_cycles
+```
+
+For the limits of each check, see [how cancellation is verified](../docs/verification-report.md#cancellation-during-a-join).
+
 ## Trace the runtime
 
 Build the [release tools and matching runtime](../AGENTS.md#build-and-test-from-the-repository-root).

@@ -35,6 +35,9 @@ exercises it offline. The hosted x64 runner also tests on native hardware.
 
 ### Cancellation during a join
 
+The [coverage map](../stress/README.md#structured-concurrency-and-cancellation)
+links the guarantees to small tests and their native stress workloads.
+
 A parent can prepare a return value while a child is still running.
 Cancelling the child must also stop ordinary execution in the parent
 when the enclosing operation has been cancelled. Checking just the final
@@ -89,6 +92,26 @@ or without a delay.
 [runtime profile](../stress/rust_callbacks/profile/src/structured.finch)
 also puts a busy loop next to a failing `par let` sibling. The loop must
 stop and run cleanup even when both tasks share one CPU.
+
+### Checking a loop without taking a lock every iteration
+
+The worker borrows the running task to check for cancellation. If the
+task yields, the worker checks again on return. A sibling can cancel it
+while it is off the CPU. The [one-worker test](../crates/finch-rt/tests/sched_and_io.rs)
+forces that ordering and checks the return value of the yielding poll.
+
+The [parking state machine](../crates/finch-rt/src/sched/park.rs) publishes
+one bit under its lock when adding or retiring signals. A clear bit lets
+the loop continue without taking the lock. A set bit means the worker
+must check the pending signals and the cleanup mask under the lock.
+
+* [Kani](../crates/finch-rt/src/kani_proofs/sched.rs) checks the serialized
+  updates for stale and current wakes, two scope IDs and an optional
+  task cancellation. The harness varies whether cleanup is masked.
+* The native and Miri tests use the real mutex, race two deliveries
+  against retirement, and check that a stale wake cannot revive a
+  request. These tests sample schedules. They cannot cover every
+  interleaving.
 
 ### The second socket read could sleep forever
 
