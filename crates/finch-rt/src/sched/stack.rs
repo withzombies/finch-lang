@@ -154,6 +154,13 @@ impl GuardedStack {
                 || io::Error::new(io::ErrorKind::InvalidInput, "stack size overflow"),
             )?;
 
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
+        // Mark stack reservations as such on Linux. The allocator can map
+        // the exact same number of bytes for unrelated data. The guard
+        // remains an explicit mprotect on every platform.
+        #[cfg(target_os = "linux")]
+        let flags = flags | libc::MAP_STACK;
+
         // SAFETY: Anonymous private mapping of `total_size > 0` bytes with `fd = -1` and
         // `offset = 0` is safe; we check for `MAP_FAILED` before using the pointer.
         // KANI: proof_guarded_stack_layout_and_alignment
@@ -162,7 +169,7 @@ impl GuardedStack {
                 std::ptr::null_mut(),
                 total_size,
                 libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANON,
+                flags,
                 -1,
                 0,
             )
