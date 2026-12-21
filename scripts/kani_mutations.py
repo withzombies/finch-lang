@@ -55,6 +55,18 @@ class Mutation:
         return original.replace(self.before, self.after)
 
 
+def production_source(path):
+    # Keep the target inside a workspace source tree. Proof and test modules
+    # are observations of a fault, never candidates for the injected edit.
+    if not re.fullmatch(r"crates/(finchc|finch-[a-z]+)/src/(?:\w+/)*\w+\.rs", path):
+        return False
+    source = Path(path)
+    if any(part in {"kani_proofs", "contracts", "tests", "test", "benches"}
+           or part.endswith("_tests") for part in source.with_suffix("").parts[3:]):
+        return False
+    return (ROOT / source.parts[0] / source.parts[1] / "Cargo.toml").is_file()
+
+
 def cases():
     entries = [Mutation(**row) for row in json.loads(CATALOG.read_text())]
     seen = {}
@@ -64,8 +76,7 @@ def cases():
             raise ValueError(f"invalid or duplicate case {case.id}")
         seen[case.id] = case.harness
         path = Path(case.path)
-        if (not re.fullmatch(r"crates/finch-(abi|rt|sema|mir|codegen|runtime|bindgen)/src/[\w/]+\.rs", case.path)
-                or "kani_proofs" in path.with_suffix("").parts):
+        if not production_source(case.path):
             raise ValueError(f"{case.id} must change a production source file")
         changed = case.apply((ROOT / path).read_text())
         edit = (case.path, hashlib.sha256(changed.encode()).digest())
@@ -128,11 +139,10 @@ def classify(case, code, output):
 
 def prove(work, package, names, log, timeout, *, output="terse"):
     args = ["cargo", "kani", "-p", package, "--output-format", output, "--exact",
-            "-Z", "unstable-options", "--harness-timeout", str(timeout)]
+            "-Z", "unstable-options", "--harness-timeout", str(timeout),
+            "-Z", "stubbing", "-Z", "function-contracts", "-Z", "mem-predicates"]
     if package == "finch-rt":
         args += ["--no-default-features"]
-    if package in {"finch-rt", "finch-runtime"}:
-        args += ["-Z", "stubbing"]
     for name in names:
         args += ["--harness", name]
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"),

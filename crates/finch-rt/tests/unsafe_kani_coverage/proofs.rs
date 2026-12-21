@@ -157,13 +157,20 @@ fn collect_annotated_proofs(
 
 fn is_proof_attribute(attr: &syn::Attribute) -> bool {
     use syn::{Meta, Token, punctuated::Punctuated};
-    let is_proof = |path: &syn::Path| {
-        path.segments.len() == 2
-            && path.segments[0].ident == "kani"
-            && path.segments[1].ident == "proof"
+    let is_proof = |meta: &Meta| {
+        let path = meta.path();
+        if path.segments.len() != 2 || path.segments[0].ident != "kani" {
+            return false;
+        }
+        let name = &path.segments[1].ident;
+        match meta {
+            Meta::Path(_) => name == "proof",
+            Meta::List(args) => name == "proof_for_contract" && !args.tokens.is_empty(),
+            Meta::NameValue(_) => false,
+        }
     };
-    if let Meta::Path(path) = &attr.meta {
-        return is_proof(path);
+    if is_proof(&attr.meta) {
+        return true;
     }
     if !attr.path().is_ident("cfg_attr") {
         return false;
@@ -172,8 +179,7 @@ fn is_proof_attribute(attr: &syn::Attribute) -> bool {
         return false;
     };
     let mut args = args.iter();
-    matches!(args.next(), Some(Meta::Path(path)) if path.is_ident("kani"))
-        && args.any(|arg| matches!(arg, Meta::Path(path) if is_proof(path)))
+    matches!(args.next(), Some(Meta::Path(path)) if path.is_ident("kani")) && args.any(is_proof)
 }
 
 #[test]
@@ -201,6 +207,16 @@ fn proof_recognition_follows_attributes_across_stubs_but_never_between_items() {
         #[kani::proof]
         fn proof_previous() {}
         fn neighbor() {}
+        #[cfg_attr(kani, kani::proof_for_contract(crate::narrow))]
+        fn proof_narrow() {}
+        #[kani::proof_for_contract(crate::widen)]
+        fn proof_widen() {}
+        #[cfg_attr(kani, kani::requires(value != 0))]
+        fn requires_only() {}
+        #[cfg_attr(kani, kani::stub_verified(crate::widen))]
+        fn caller_only() {}
+        #[kani::proof_for_contract()]
+        fn missing_target() {}
         mod inner {
             #[kani::proof]
             fn proof_nested() {}
@@ -215,6 +231,8 @@ fn proof_recognition_follows_attributes_across_stubs_but_never_between_items() {
         BTreeMap::from([
             ("proof_nested".into(), "example::inner".into()),
             ("proof_previous".into(), "example".into()),
+            ("proof_narrow".into(), "example".into()),
+            ("proof_widen".into(), "example".into()),
             ("proof_wrapped".into(), "example".into()),
         ])
     );

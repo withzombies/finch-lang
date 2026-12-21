@@ -30,13 +30,9 @@ verify_batch() {
     case "$batch" in
         runtime|streams|scheduler) package=finch-rt ;;
     esac
-    local args=(-p "$package" --output-format terse)
+    local args=(-p "$package" --output-format terse -Z stubbing -Z function-contracts -Z mem-predicates)
     if [[ "$package" == finch-rt ]]; then
         args+=(--no-default-features)
-    fi
-    # Replace external host calls and trap unexpected allocator calls.
-    if [[ "$package" == finch-rt || "$package" == finch-runtime ]]; then
-        args+=(-Z stubbing)
     fi
     if [[ $# -eq 0 ]]; then
         echo "Missing Kani harnesses for $batch" >&2
