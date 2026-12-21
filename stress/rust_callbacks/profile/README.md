@@ -15,16 +15,16 @@ any code after the cancelled wait ran. The watchdog catches a missing wake.
 
 | Case | What must happen |
 | --- | --- |
-| `skipped` | An already cancelled token skips the body on all 2,000 attempts. |
+| `skipped` | An already cancelled token skips the body on all 2,000 attempts. Separately, let `acquire` cancel its caller. The body must never run and cleanup must receive the handle exactly once. |
 | `cancel` | Eight branches each start eight sleeping children. Each inherits the branch's scoped value. Cancelling the root twice drains all 64 leaves, interrupts the parent at the join and leaves the next wait usable. |
 | `shared` | Four callers cancel the same token after all 64 independent boundaries enter. Every body cleans up once. Each caller can still use a fresh token. Repeat four times. |
 | [`mailbox`](src/pressure.finch) | Hold one actor turn. Cancel 96 clients competing for 64 waiting slots, then cancel the holder. Its earlier write must remain and no cancelled request may enter. |
 | [`permits`](src/pressure.finch) | Cancel 32 clients before, during and after a semaphore handoff. Check that the one permit is usable exactly once and both locked values are unchanged. |
 | [`mixed`](src/mixed.finch) | Cancel a scope with a TCP read, a UDP receive, a child waiting for output and a pending Rust future. Drain all four before returning. |
 | `sibling` | A child fails through `?` while the parent joins a sleeping sibling. The parent gets the original error after cleanup. |
-| `loop` | The losing sibling spins without sleeping or yielding. Loop polls must let the failing sibling run on one CPU and then stop the loop. |
+| `loop` | First the sibling and then the parent spins without sleeping or yielding. On one CPU, polls must give the failing child a turn, stop the loop and deliver its error. |
 | `race` | Alternate which side wins `parRace`. The loser must finish cleanup before the caller sees the winner. |
-| `timeouts` | Retire 256 long deadlines on early success. A short deadline then interrupts a long sleep and reports `.expired`. |
+| `timeouts` | Retire 256 long deadlines on early success. Use short deadlines for a long sleep and a busy loop. Both report `.expired` and the parent regains its original budget. |
 | `late` | Cancel a Rust timer after registration. Drop its borrowed input on the original worker and fire its old waker twice during a new wait. The new future should only be polled twice. |
 | [`prefix`](src/prefix.finch) | Take four ordered values from a huge range with two items in flight and one pool slot. Check both results and the upper bound on work after stopping. |
 
