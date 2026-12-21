@@ -79,12 +79,13 @@ pub trait Encoder {
     func integer(_ value: Int) -> Result<Void, EncodeError>
     func string(_ value: String) -> Result<Void, EncodeError>    // default provided
     func boolean(_ value: Bool) -> Result<Void, EncodeError>     // default provided
+    func float(_ value: Float64) -> Result<Void, EncodeError>    // default provided
     func null() -> Result<Void, EncodeError>                     // default provided
 }
 ```
 
 An encoder must implement the record operations and `integer(_:)`.
-The defaults for `string(_:)`, `boolean(_:)` and `null()` return
+The defaults for `string(_:)`, `boolean(_:)`, `float(_:)` and `null()` return
 `.err(.failed(...))`. Override each operation your format supports.
 An unsupported field fails the enclosing record when the writer
 propagates the error with `?`.
@@ -112,6 +113,7 @@ pub trait Decoder {
     func integer() -> Result<Int, DecodeError>
     func string() -> Result<String, DecodeError>
     func boolean() -> Result<Bool, DecodeError>                  // default provided
+    func float() -> Result<Float64, DecodeError>                 // default provided
     func optional<T: Decode>() -> Result<T?, DecodeError>
 }
 
@@ -121,7 +123,8 @@ pub trait RecordDecoder {
 }
 ```
 
-The default `Decoder.boolean()` returns `.err(.invalidValue("Bool"))`.
+The defaults for `Decoder.boolean()` and `Decoder.float()` return
+`.err(.invalidValue("Bool"))` and `.err(.invalidValue("Float64"))`.
 The default `RecordDecoder.required(_:)` calls `field(_:)` once. It
 returns the field's value, propagates a decoding error, or reports
 `.missingKey(name)` if the key is absent. A key can be required even
@@ -221,7 +224,21 @@ pub enum JsonError {
 }
 ```
 
-All three error enums are derived `Send`.
+All three error enums are derived `Send`. `JsonError` also has `Display`
+and `Debug`, so an error can go straight into a message or a derived
+`Debug` type.
+
+```finch
+import json
+
+func main() {
+    let port: Result<Int, JsonError> = json.decode(#""http""#)
+    if let error = port.err() {
+        precondition(f"could not read the port: {error}" == "could not read the port: invalid JSON value: Int")
+        precondition(f"{error!r}" == #"JsonError.invalidValue("Int")"#)
+    }
+}
+```
 
 ---
 

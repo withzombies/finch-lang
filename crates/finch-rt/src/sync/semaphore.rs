@@ -388,7 +388,7 @@ pub(crate) unsafe fn semaphore<'a>(sem: *const RtSemaphore) -> &'a Semaphore {
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_semaphore_new(capacity: usize) -> *mut RtSemaphore {
     if capacity == 0 {
-        std::process::abort();
+        crate::trap::semaphore_without_permits();
     }
     new_handle(&SEMAPHORE_DESC, Semaphore::new(capacity))
 }

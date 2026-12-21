@@ -53,8 +53,11 @@ save it, or print it later. Building the string writes nothing to the
 terminal.
 
 You may also see `"Sent \(sent) of \(total) files"`. This form of
-interpolation works in ordinary strings. Use `f"…"` when you want to
-control how the values look. To include literal braces in an f-string,
+interpolation works in ordinary strings and accepts any value. An array,
+dictionary, set or `Result` shows its contents, and a `UnicodeScalar`
+shows its character. A type with neither `Display` nor `Debug` shows only
+its name. Use `f"…"` to have the compiler reject such a value, or when you
+want to control how the values look. To include literal braces in an f-string,
 double them. For example, `f"{{done}}"` produces `{done}`.
 
 **Reject** a call with two arguments. `print` takes a single value.

@@ -69,6 +69,7 @@ DecodeError.case.unknownKey	The input contains a field that the destination type
 Decoder	Reads typed values and named records from an input format.
 Decoder.Record	The reader returned by `record` for the fields of one record.
 Decoder.boolean	Reads one Boolean. A decoder that uses the default implementation reports `.invalidValue("Bool")`.
+Decoder.float	Reads a `Float64`. The default rejects the value.
 Decoder.integer	Reads an integer representable as a Finch `Int`.
 Decoder.optional	Decodes an explicit null as `nil` and a non-null value as the requested type.
 Decoder.record	Opens a named record for field-by-field decoding.
@@ -99,6 +100,7 @@ Encoder.beginRecord	Starts a named record. Write its fields before calling `endR
 Encoder.boolean	Writes one Boolean value.
 Encoder.endRecord	Finishes the current record after its fields have been written.
 Encoder.field	Encodes a value under the given field name in the current record.
+Encoder.float	Writes a `Float64`. The default reports that this format does not support it.
 Encoder.integer	Writes a Finch `Int` using the output format's integer representation.
 Encoder.null	Writes an explicit null value.
 Encoder.string	Writes one string, leaving any required escaping to the encoder.
@@ -219,7 +221,7 @@ ScalarView.toArray	Collects the Unicode scalars in text order.
 Scope	Owns a group of child tasks and waits for them to finish before leaving the scope.
 Scope.serve	Starts an owner task for a service and waits for its state factory to succeed or fail.
 Scope.spawn	Starts a child in this scope. The scope waits for it even if the parent returns early.
-Semaphore	Limits concurrent access with a shared count of available permits.
+Semaphore	Limits concurrent access with a shared count of available permits. Start with at least one permit. Releasing more than were acquired traps.
 Semaphore.acquire	Waits for one permit. The caller must release it after use.
 Semaphore.release	Returns one permit and lets a waiting task proceed when possible.
 Semaphore.tryAcquire	Takes a permit immediately if available and reports `.busy` otherwise.

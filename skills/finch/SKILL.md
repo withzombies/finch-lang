@@ -13,24 +13,30 @@ compiler over habits from other languages, and check early.
 
 ```sh
 finch new my_app          # or: finch new --lib my_lib
-finch check               # fastest: types, sharing and cleanup rules
+finch check               # fastest: types, sharing and cleanup, not tests
 finch test                # unit tests in src/, integration tests in tests/
 finch lint --deny-warnings
-finch fmt                 # always run last
+finch fmt                 # rewrites files in place
 finch run -- arg1 arg2
 ```
 
-- Run `finch check` after each small step. Fix the first error first,
-  since later ones often follow from it.
+- Run `finch check` after each small step. Fix syntax errors (`E00xx` and
+  `E01xx`) first, even when they are listed second. A type error above one
+  is often a side effect. Then work from the top.
+- `finch check` skips `@Test` functions and `tests/`. Run `finch test`
+  after editing a test.
 - For one file without a package use `finchc run file.finch`,
   `finchc check file.finch` or `finchc test file.finch`.
 - Never guess a standard library name. Look it up in the
   [standard library source](https://github.com/withzombies/finch-lang/tree/main/stdlib)
   or the [guide](https://github.com/withzombies/finch-lang/tree/main/guide/src).
   Each `stdlib/<module>/*.finch` file opens with a working example, and
-  public declarations have `///` comments.
-- After updating Finch, rerun its install script. The compiler embeds the
-  standard library and needs its matching runtime.
+  public declarations have `///` comments. The compiler supplies
+  `json.encode` and `json.decode`, so read the
+  [codec chapter](https://github.com/withzombies/finch-lang/blob/main/guide/src/stdlib/codecs.md)
+  for those.
+- After updating a Finch checkout, rerun `./scripts/install-finch.sh`. The
+  compiler embeds the standard library and needs its matching runtime.
 
 ## Lay out a project
 
@@ -38,15 +44,21 @@ finch run -- arg1 arg2
 my_app/
 ├── finch.toml              [package] name and version
 ├── src/main.finch          one program, with func main()
-├── src/lib.finch           or a library, imported by its package name
+├── src/lib.finch           a library, imported by its package name
 ├── src/bin/server.finch    more programs, run with finch run --bin server
-└── tests/api.finch         integration tests, public API only
+└── tests/api.finch         integration tests of src/lib.finch
 ```
 
-A directory is a module. Its files share private names. `pub` exports a
-declaration, and fields need their own `pub`. Put logic in `src/lib.finch`
-and keep each program in `src/bin` thin, so tests can reach the logic.
-A dependency on another local package goes in `finch.toml`:
+A package can have a program, a library or both.
+
+A directory is a module. Its files share private names and imports. `pub`
+exports a declaration, and fields need their own `pub`.
+
+When `src/lib.finch` exists, `src/main.finch`, `src/bin/` and `tests/` are
+separate clients. They `import my_app`, call `my_app.name` and see only
+`pub` names. Import the directory `src/store/` as `import my_app.store` and
+call `store.name`. Put logic in the library and keep programs thin, so tests
+can reach it. A dependency on another local package goes in `finch.toml`:
 
 ```toml
 [dependencies]
@@ -65,11 +77,20 @@ metrics = { path = "../metrics" }
 | `mutating func` | Return a replacement with `self.copy(field: value)` |
 | `extension Type: P` | `impl P for Type {}`, methods in `impl Type {}` |
 | `protocol`, `some P` | `trait`, generics such as `<T: P>`, or `any P` |
-| `array.append(x)` | `items = items.appending(x)` |
+| `array.append(x)`, `a + b` | `items = items.appending(x)`, `a.appending(contentsOf: b)` |
+| `names.joined(separator: ", ")` | `names.join(", ")` |
+| `rows.sorted { $0.n > $1.n }` | `rows.sorted(by: { a, b in a.n > b.n })` |
+| `counts[key] += 1` | `counts[key] = (counts[key] ?? 0) + 1` |
 | `text[0]`, `text.count` as bytes | No integer indexing. `text.utf8.count` for bytes |
 | `{ $0 + 1 }` | `{ n in n + 1 }` |
+| `Double`, `let x: Double = 3` | `Float64`, `let x: Float64 = 3.0`. Convert with `Float64(n)` |
+| `let ids: Set<Int> = [1, 2]` | `Set.from([1, 2])` |
+| A field or method without `self` | Always `self.field` and `self.method()` |
+| `case 0...5:` | `case let n if (0...5).contains(n) =>` |
+| `case .moved(to: let n)` | `case let .moved(n) =>`, without labels |
+| Global `var`, `static let` | A constant, an `Atomic` or state passed in |
 | `return x` into `T?` | `.some(x)`. A value is not wrapped for you |
-| `user?.address().city` | `?.` guards one member. Bind with `if let` before going on |
+| `user?.address().city` | Repeat it at each step: `user?.address()?.city` |
 | Subclassing | None. Use traits and composition |
 
 ```finch
@@ -120,16 +141,26 @@ Details that commonly cost a compile:
 
 - `?` never converts errors. Give each layer an error enum and use
   `.mapError { e in AppError.io(e) }?`.
-- A default argument must be a compile-time constant. For anything else,
-  add a second function that supplies it.
+- An ignored `Result` compiles. Only `finch lint` reports it.
+- Default arguments, struct field defaults and module constants must be
+  compile-time constants. `[:]`, `[1]` and any call are rejected. Pass the
+  value when you build it. Class and actor fields accept them.
+- Writing an `init` for a struct removes its generated initializer and
+  `copy`. Prefer a `static func` that builds the value.
+- Join patterns with `|`, as in `case .a | .b => 1`. A comma is an error.
+- A `match` arm holds an expression. Put a statement in braces:
+  `case .err(_) => { return 0 }`.
 - Labels are part of a name. `func f(_ x: Int, at y: Int)` is called
   `f(1, at: 2)`. There is no overloading by type.
 - The first trailing closure has no label. Later ones keep theirs. In an
-  `if` or `guard` condition, wrap a call with a trailing closure in
-  parentheses or bind it first.
+  `if`, `guard`, `while`, `for` or `match` header, bind a call with a
+  trailing closure first. Otherwise you may see a false error about a
+  missing method or wrong labels.
 - Arithmetic traps on overflow. Use `&+`, `&-` and `&*` to wrap. Convert
   number types explicitly with `Int(x)`.
-- `f"{price:.2f}"` formats. `"\(value)"` interpolates in a plain string.
+- `f"{price:.2f}"` formats and `f"{name:<{width}}"` pads. `f"{items!r}"`
+  prints collections and `Debug` types. Avoid `"\(value)"`, which prints
+  only the type name when a value has neither `Display` nor `Debug`.
 - Strings compare by bytes and iterate by visible character.
 - The generated initializer of a public type is private to its module if a
   field without a default is private, and for every class and actor. Offer
@@ -140,7 +171,8 @@ Details that commonly cost a compile:
 ## Return errors from main
 
 `main` can return a `Result`. An error prints to stderr and exits 1. Give
-the error a `Display` implementation, or users see a bare type name.
+the error a `Display` implementation to choose the message. Otherwise users
+see its `Debug` text, or just the type name if it has neither.
 
 ```finch
 import fs
@@ -165,9 +197,33 @@ func main() -> Result<Void, AppError> {
 ```
 
 Use `Result` for anything input, I/O or timing can cause. Keep
-`precondition` for programmer mistakes. Use `parseProcess()` on a
-[`cli.Command`](https://github.com/withzombies/finch-lang/blob/main/guide/src/stdlib/cli.md)
-to read arguments.
+`precondition` for programmer mistakes. Overflow and `value!` on `nil` can
+trap without a message, so suspect them first after a silent crash.
+
+## Read arguments
+
+```finch
+import cli
+
+func command() -> cli.Command {
+    cli.Command.new("count")
+        .option(cli.Opt.int("top", default: 5, nonNegative: true))
+        .flag(cli.Flag.bool("json"))
+        .arg(cli.Arg.required("file"))
+        .allowRest()
+}
+
+func main() -> Result<Void, cli.CliError> {
+    let args = command().parseArgs(["--top", "2", "a.log", "b.log"])?
+    precondition(args.int("top") == 2 && !args.bool("json"))
+    precondition([args.arg("file")].appending(contentsOf: args.rest) == ["a.log", "b.log"])
+    return .ok(())
+}
+```
+
+Call `parseProcess()` in a real program. When `helpRequested` is true, print
+`command().helpText()`. The [cli chapter](https://github.com/withzombies/finch-lang/blob/main/guide/src/stdlib/cli.md)
+covers subcommands.
 
 ## Overlap work
 
@@ -207,14 +263,21 @@ func main() {
 }
 ```
 
-Limit large fan-out with `Semaphore.withPermit` or `tasks.withPool(limit:)`.
+With `?` on a `par let`, the first failure cancels the other calls and
+returns. Without it, you get each `Result` to inspect.
+
+To transform a collection, use `items.parMap(limit: 8) { ... }`. Results
+arrive in completion order. `parMapOrdered` keeps the input order. For one
+limit across several stages, use `tasks.withPool(limit:)`. To guard a scarce
+resource, use `Semaphore.withPermit`.
 
 ## Choose what to share
 
 | Need | Use |
 | --- | --- |
 | Data, messages, configuration | `struct` |
-| One count or flag | `Atomic<Int>` |
+| A counter | `Atomic<Int>` |
+| One value with a short update | `Mutex<T>` and `withLock`, owned by a class |
 | A decision and its update together | `actor` |
 | A shared client made of fixed, shareable fields | `class` with `let` fields |
 | Private mutable state in one task | `class` with `var` fields |
@@ -248,12 +311,19 @@ The compiler rejects unsafe sharing. Do not work around it. Pick the fix
 that matches the intent:
 
 - **`E0421` or `E0423`, cannot share across tasks.** The value reaches a
-  `var` field or a handle owned by one task. Send a copy of the data, turn
-  the class into an actor, or open the handle inside the task.
-- **`E0410` or `E0424`, used after a move.** `move x` gave the object away.
-  Return it from the child or create a fresh one.
-- **`E0412`, moved while another task can use it.** Share it or wait for
-  that task first.
+  `var` field, a stored closure or a handle owned by one task. Send a copy
+  of the data, turn the class into an actor, or open the handle inside the
+  task. If one child needs the object, or the message says `requires move`,
+  write `move x`.
+- **`E0422`, writing a captured `var` from another task.** Use an `Atomic`,
+  or return each result with `par let` or `parMap` and combine them after.
+- **`E0410`, used after a move.** `move x` gave the object away, and its
+  aliases with it. Return it from the child or create a fresh one.
+- **`E0424`, a closure that moves a capture may run twice.** Create the
+  object inside the closure, or call the closure once.
+- **`E0412`, moved while something else can still use it.** If a child is
+  using it, move it after that scope ends. If another object stores it, move
+  that object instead. Otherwise share it.
 
 ```finch,compile_fail
 class Counter { var count: Int }
@@ -271,12 +341,19 @@ func main() {
 }
 ```
 
-## Let blocks close resources
+## Let the library close resources
 
-Use the form that takes a block: `io.withReader`, `socket.use`,
-`sql.withTransaction`, `semaphore.withPermit`. It cleans up on return,
-error and cancellation. A handle cannot leave its block. Write
-`scoped { ... } onExit: { ... }` only for cleanup no library call covers.
+- For just the result, call `fs.readString(path)`, `http.get` or
+  `process.run`. Nothing stays open.
+- A handle opened in a function closes when its last reference goes away,
+  including on an early `?`. Reading a file and returning needs no cleanup.
+- When the end point matters, use a block such as `io.withReader` or
+  `socket.use`. It closes the handle on return, error and cancellation. A
+  reference kept after the block returns `.err(.closed)`.
+- `sql.withTransaction` commits when its block returns `.ok` and rolls back
+  after an error.
+- Write `scoped { ... } onExit: { ... }` only for cleanup that no library
+  call covers.
 
 ## Encode JSON
 
@@ -297,8 +374,12 @@ func main() {
 }
 ```
 
-Unknown and duplicate keys are errors. A field may be missing only if it
-has a default, and that includes optionals. State the result type.
+Unknown and duplicate keys are errors. For another service's responses, pass
+`ignoringUnknownKeys: true`. A field may be missing only if it has a default,
+and that includes optionals. `f"{error}"` describes a `JsonError`.
+
+Name the result type before chaining. `json.decode(text).mapError { ... }`
+cannot infer it, so bind `let read: Result<Profile, JsonError>` first.
 
 ## Test
 
@@ -312,7 +393,9 @@ func clampsPorts(_ given: Int, _ expected: Int) {
 ```
 
 - Put a test beside the code it covers. Use `@Test import` for modules only
-  tests need. Run one test with `finch test name`.
+  tests need. `finch test name` runs every test whose name contains `name`,
+  and succeeds when none do.
+- For files, use `tempfile.withTempDir { dir in ... }`.
 - For a server, bind port 0, read `localPort()`, talk to it and wrap the
   exchange in `tasks.withTimeout`. Never sleep to wait for readiness.
 - For an HTTP client, use `http.mockClient`. For a route, call

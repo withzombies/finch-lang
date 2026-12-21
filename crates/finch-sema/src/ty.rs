@@ -306,11 +306,15 @@ impl Ty {
         matches!(self, Self::Int(_))
     }
 
+    /// A validated Unicode code point, as opposed to a visible character.
+    pub fn is_unicode_scalar(&self) -> bool {
+        matches!(self, Self::Opaque { def, .. } if *def == WellKnown::UnicodeScalar.def_id())
+    }
+
     /// These values use a single primitive comparison, including the
     /// validated code point stored in a UnicodeScalar.
     pub fn has_scalar_equality(&self) -> bool {
-        matches!(self, Self::Bool | Self::Int(_) | Self::Float64)
-            || matches!(self, Self::Opaque { def, .. } if *def == WellKnown::UnicodeScalar.def_id())
+        matches!(self, Self::Bool | Self::Int(_) | Self::Float64) || self.is_unicode_scalar()
     }
 
     /// Prelude enums have compiler-assigned identities, independent of source spelling.

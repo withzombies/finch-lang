@@ -20,6 +20,16 @@ pub(crate) fn string_index(index: i64, len: usize) -> ! {
     std::process::abort();
 }
 
+/// A semaphore cannot start empty and act as a signal between tasks.
+#[cold]
+#[inline(never)]
+pub(crate) fn semaphore_without_permits() -> ! {
+    eprintln!(
+        "finch runtime trap: Semaphore needs at least one permit. To signal another task, cancel a tasks.Cancellation"
+    );
+    std::process::abort();
+}
+
 /// Traps on checked `Atomic<Int>` signed 64-bit integer overflow without
 /// storing a wrapped value.
 // INTENTIONAL FINCH TRAP: checked Atomic<Int> signed 64-bit arithmetic overflow

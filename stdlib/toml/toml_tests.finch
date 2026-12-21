@@ -437,3 +437,21 @@ func debugOutputPreservesKeysAndScalarTypes() {
     #expect(TomlValue.table([("a", .integer(1))]) != .table([("b", .integer(1))]))
     #expect(TomlValue.array([.integer(1), .integer(2)]) != .array([.array([.integer(1)]), .integer(2)]))
 }
+
+struct TomlSampling: Encode, Decode, Debug, Equatable {
+    let rate: Float64
+    let limit: Float64? = nil
+}
+
+@Test
+func recordsRoundTripFloatingPointFields() {
+    let read: Result<TomlSampling, CodecError> = decode("rate = 0.25\n")
+    #expect(read == .ok(TomlSampling(rate: 0.25, limit: nil)))
+    let sampling = TomlSampling(rate: -2.5, limit: .some(1e30))
+    let again: Result<TomlSampling, CodecError> = decode(encode(sampling).unwrapOr(""))
+    #expect(again == .ok(sampling))
+    let whole: Result<TomlSampling, CodecError> = decode("rate = 1\n")
+    #expect(whole == .ok(TomlSampling(rate: 1.0)))
+    let text: Result<TomlSampling, CodecError> = decode("rate = \"1\"\n")
+    #expect(text.isErr)
+}

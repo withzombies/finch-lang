@@ -10,6 +10,8 @@
 //! 4. Inside a Finch compiler Cargo workspace (`crates/finch-rt/Cargo.toml`):
 //!    reuses `target/<profile>/libfinch_rt.a` or builds it via `cargo build -p finch-rt`.
 //!    Linux cross builds add `--target <triple>` and search `target/<triple>/<profile>/`.
+//! 5. After `cargo install`, which copies executables only: the checkout that
+//!    built this compiler. Reuses or builds its release archive as in step 4.
 
 mod archive;
 
@@ -38,6 +40,8 @@ pub struct RuntimeSearchConfig {
     pub exe_path_override: Option<PathBuf>,
     /// Override for the Finch compiler workspace root search start directory.
     pub workspace_search_start: Option<PathBuf>,
+    /// Override for the checkout that built this compiler (for unit testing).
+    pub source_checkout_override: Option<PathBuf>,
     /// Prefer release profile (`target/release/libfinch_rt.a`).
     pub release: bool,
     /// Allow invoking `cargo build -p finch-rt` when inside the Finch workspace.
@@ -241,11 +245,8 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
                 .and_then(find_finch_workspace_root)
         });
 
-    if let Some(root) = ws_root {
-        let mut target_dir = root.join("target");
-        if let Some(triple) = cross {
-            target_dir.push(triple);
-        }
+    if let Some(root) = &ws_root {
+        let target_dir = workspace_target_dir(root, cross);
         let primary = target_dir.join(profile).join(RUNTIME_LIB_NAME);
         if usable(&primary) {
             return Ok(primary);
@@ -258,42 +259,93 @@ pub fn locate_runtime_lib(config: &RuntimeSearchConfig) -> Result<PathBuf, Runti
         }
 
         if config.allow_cargo_build {
-            let mut cmd = Command::new("cargo");
-            cmd.arg("build")
-                .arg("-p")
-                .arg("finch-rt")
-                .arg("--target-dir")
-                .arg(root.join("target"))
-                .current_dir(&root);
-            if let Some(triple) = cross {
-                cmd.arg("--target").arg(triple);
-            }
-            if config.release {
-                cmd.arg("--release");
-            }
-            let output = cmd
-                .output()
-                .map_err(|err| RuntimeLocateError::CargoBuildFailed {
-                    workspace_root: root.clone(),
-                    status_code: None,
-                    stderr: format!("failed to spawn `cargo`: {err}"),
-                })?;
-
-            if !output.status.success() {
-                return Err(RuntimeLocateError::CargoBuildFailed {
-                    workspace_root: root,
-                    status_code: output.status.code(),
-                    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-                });
-            }
-
+            build_runtime(root, cross, config.release)?;
             if primary.is_file() {
                 return checked(&primary);
             }
         }
     }
 
+    // 5. `cargo install` cannot copy a static library. Go back to the checkout
+    // it compiled. A packaged toolchain has no Cargo record, so it still
+    // reports a missing file instead of depending on its build machine.
+    if exe_path.as_deref().is_some_and(installed_by_cargo)
+        && let Some(root) = source_checkout(config)
+        && ws_root.as_ref() != Some(&root)
+    {
+        let archive = workspace_target_dir(&root, cross)
+            .join("release")
+            .join(RUNTIME_LIB_NAME);
+        if usable(&archive) {
+            return Ok(archive);
+        }
+        searched.push(archive.clone());
+        if config.allow_cargo_build {
+            eprintln!("    Building the Finch runtime in {}", root.display());
+            build_runtime(&root, cross, true)?;
+            if archive.is_file() {
+                return checked(&archive);
+            }
+        }
+    }
+
     Err(stale.unwrap_or(RuntimeLocateError::NotFound { searched }))
+}
+
+fn workspace_target_dir(root: &Path, cross: Option<&str>) -> PathBuf {
+    let mut target_dir = root.join("target");
+    if let Some(triple) = cross {
+        target_dir.push(triple);
+    }
+    target_dir
+}
+
+fn build_runtime(
+    root: &Path,
+    cross: Option<&str>,
+    release: bool,
+) -> Result<(), RuntimeLocateError> {
+    let failed = |status_code, stderr| RuntimeLocateError::CargoBuildFailed {
+        workspace_root: root.to_path_buf(),
+        status_code,
+        stderr,
+    };
+    let mut cmd = Command::new("cargo");
+    cmd.args(["build", "-p", "finch-rt", "--target-dir"])
+        .arg(root.join("target"))
+        .current_dir(root);
+    if let Some(triple) = cross {
+        cmd.arg("--target").arg(triple);
+    }
+    if release {
+        cmd.arg("--release");
+    }
+    let output = cmd
+        .output()
+        .map_err(|err| failed(None, format!("failed to spawn `cargo`: {err}")))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(failed(
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    ))
+}
+
+/// Cargo records every `cargo install` in `.crates.toml` next to `bin/`.
+fn installed_by_cargo(exe: &Path) -> bool {
+    exe.parent()
+        .filter(|dir| dir.ends_with("bin"))
+        .and_then(Path::parent)
+        .is_some_and(|prefix| prefix.join(".crates.toml").is_file())
+}
+
+fn source_checkout(config: &RuntimeSearchConfig) -> Option<PathBuf> {
+    let start = config
+        .source_checkout_override
+        .as_deref()
+        .unwrap_or(Path::new(env!("CARGO_MANIFEST_DIR")));
+    find_finch_workspace_root(start)
 }
 
 /// Walks ancestors from `start` looking for the Finch compiler Cargo workspace
@@ -340,6 +392,7 @@ mod tests {
             env_override: Some(None),
             exe_path_override: Some(sibling_dir.join("finchc")),
             workspace_search_start: None,
+            source_checkout_override: None,
             release: false,
             allow_cargo_build: false,
         })
@@ -398,6 +451,7 @@ mod tests {
             env_override: Some(None),
             exe_path_override: Some(bin_dir.join("finchc")),
             workspace_search_start: Some(tmp.path().to_path_buf()),
+            source_checkout_override: None,
             release: false,
             allow_cargo_build: false,
         })
@@ -414,6 +468,7 @@ mod tests {
             env_override: Some(None),
             exe_path_override: Some(tmp.path().join("bin/finchc")),
             workspace_search_start: Some(tmp.path().to_path_buf()),
+            source_checkout_override: None,
             release: false,
             allow_cargo_build: false,
         })
@@ -424,6 +479,43 @@ mod tests {
             }
             other => panic!("expected NotFound, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn cargo_installed_compilers_use_the_runtime_from_their_checkout() {
+        let tmp = TempDir::new().expect("tempdir");
+        let checkout = tmp.path().join("finch");
+        let manifest = checkout.join("crates/finch-rt/Cargo.toml");
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        fs::write(&manifest, "").unwrap();
+        fs::write(checkout.join("Cargo.toml"), "").unwrap();
+        let built = checkout.join("target/release").join(RUNTIME_LIB_NAME);
+        fs::create_dir_all(built.parent().unwrap()).unwrap();
+        fs::write(&built, archive::test_archive("", "")).unwrap();
+
+        // The library left by an older install lacks a symbol.
+        let prefix = tmp.path().join("cargo");
+        let old = prefix.join("lib").join(RUNTIME_LIB_NAME);
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(&old, b"!<arch>\n").unwrap();
+        let config = RuntimeSearchConfig {
+            env_override: Some(None),
+            exe_path_override: Some(prefix.join("bin/finch")),
+            workspace_search_start: Some(tmp.path().to_path_buf()),
+            source_checkout_override: Some(checkout),
+            ..Default::default()
+        };
+
+        // Without Cargo's record this is a packaged toolchain. Name its file.
+        let error = locate_runtime_lib(&config).expect_err("packaged toolchain");
+        assert!(matches!(&error, RuntimeLocateError::Incompatible { path, .. } if *path == old));
+
+        fs::write(prefix.join(".crates.toml"), "[v1]\n").unwrap();
+        assert_eq!(locate_runtime_lib(&config).as_ref(), Ok(&built));
+
+        // A matching installed library still comes first.
+        fs::write(&old, archive::test_archive("", "")).unwrap();
+        assert_eq!(locate_runtime_lib(&config).as_ref(), Ok(&old));
     }
 
     #[test]

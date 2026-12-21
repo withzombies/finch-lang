@@ -400,6 +400,7 @@ impl NativeLibraries {
                     env_override: None,
                     exe_path_override: None,
                     workspace_search_start: None,
+                    source_checkout_override: None,
                     release: config.release,
                     allow_cargo_build: true,
                 })?),

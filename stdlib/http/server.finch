@@ -21,26 +21,29 @@ pub class Server {
     let maxHeaderBytes: Int
     let maxBodyBytes: Int
     let graceMs: Int
+    let readTimeoutMs: Int
     let started: Atomic<Int> = Atomic(0)
 }
 
 impl Server {
     /// Open a listening socket with a bounded number of active handlers. Header and
     /// body limits are in bytes. Set `graceMs` to zero to skip the shutdown grace
-    /// period.
+    /// period. A client has `readTimeoutMs` to send its request, extended while
+    /// it sends at least 500 bytes a second. Zero waits without a limit.
     pub static func bind(
         _ address: String,
         maxInFlight: Int,
         maxHeaderBytes: Int = 65536,
         maxBodyBytes: Int = 16777216,
-        graceMs: Int = 5000
+        graceMs: Int = 5000,
+        readTimeoutMs: Int = 30_000
     ) -> Result<Server, HttpError> {
-        if maxInFlight <= 0 || maxHeaderBytes <= 0 || maxBodyBytes < 0 || graceMs < 0 {
+        if maxInFlight <= 0 || maxHeaderBytes <= 0 || maxBodyBytes < 0 || graceMs < 0 || readTimeoutMs < 0 {
             return .err(.protocolError("invalid server limits"))
         }
         let listener = Listener.bind(address).mapError { e in HttpError.transport(io.errorMessage(e)) }?
         return .ok(Server(listener: listener, maxInFlight: maxInFlight,
-            maxHeaderBytes: maxHeaderBytes, maxBodyBytes: maxBodyBytes, graceMs: graceMs))
+            maxHeaderBytes: maxHeaderBytes, maxBodyBytes: maxBodyBytes, graceMs: graceMs, readTimeoutMs: readTimeoutMs))
     }
 
     /// Return the bound port. Use this after binding to port zero to discover the
@@ -52,7 +55,9 @@ impl Server {
 
     /// Accept until stop is requested or the listener fails. Close the
     /// listener first, allow active handlers their grace period, then
-    /// cancel and drain all remaining workers before returning.
+    /// cancel and drain all remaining workers before returning. A temporary
+    /// failure, such as running out of file descriptors, delays accepting
+    /// instead of ending the server.
     pub func serve<H: HttpHandler>(_ handler: H, until stop: tasks.Cancellation) -> Result<Void, HttpError> {
         if self.started.fetchAdd(1) != 0 { return .err(.transport("server already started")) }
         let run = ServerRun()
@@ -94,15 +99,21 @@ impl Server {
     }
 
     func worker<H: HttpHandler>(_ handler: H, _ run: ServerRun, _ stop: tasks.Cancellation) {
+        var retryMs = 5
         while !stop.isCancelled() && !run.stopping.isCancelled() {
-            match httpAcceptSocket(self.listener) {
+            match self.listener.accept() {
                 case let .err(error) => {
                     if stop.isCancelled() || run.stopping.isCancelled() { return }
-                    recordServerError(run.error, error)
-                    run.failed.cancel()
-                    return
+                    if httpListenerEnded(error) {
+                        recordServerError(run.error, .transport(io.errorMessage(error)))
+                        run.failed.cancel()
+                        return
+                    }
+                    httpPause(retryMs, unless: run.stopping)
+                    retryMs = if retryMs < 500 { retryMs * 2 } else { 1000 }
                 }
                 case let .ok(socket) => {
+                    retryMs = 5
                     socket.use { connection in
                         if stop.isCancelled() || run.stopping.isCancelled() { return }
                         self.exchange(connection, handler, run.stopping)
@@ -113,15 +124,17 @@ impl Server {
     }
 
     func exchange<H: HttpHandler>(_ socket: Socket, _ handler: H, _ stopping: tasks.Cancellation) {
-        let reader = HttpBufReader.create({ n in socket.read(maxBytes: n) })
+        let clock = RequestClock(startedAt: rt_monotonic_micros() / 1000, limitMs: self.readTimeoutMs)
+        let reader = HttpBufReader.create({ n in clock.read(socket, n) })
         reader.headerBytesLeft = self.maxHeaderBytes
         reader.maxBodyBytes = self.maxBodyBytes
         match http1ReadRequestFromReader(reader) {
             case let .ok(req) => {
-                _ = answerRequest(socket, reader, req, handler, stopping)
+                _ = answerRequest(socket, reader, httpRequestFrom(socket, req), handler, stopping)
             }
             case let .err(e) => {
                 let status = match e {
+                    case _ if clock.expired => 408
                     case let .protocolError(message) => if message == "body limit exceeded" {
                         413
                     } else if message == "header limit exceeded" {
@@ -140,7 +153,7 @@ impl Server {
 /// Reads and parses a single HTTP/1.1 request from `socket`.
 pub func readHttp1Request(_ socket: Socket) -> Result<Request, HttpError> {
     let reader = HttpBufReader.create({ n in socket.read(maxBytes: n) })
-    return http1ReadRequestFromReader(reader)
+    return .ok(httpRequestFrom(socket, http1ReadRequestFromReader(reader)?))
 }
 
 /// Serializes and writes a single HTTP/1.1 response onto `socket` (using `Transfer-Encoding: chunked`
@@ -233,6 +246,59 @@ pub func serveConcurrent<H: HttpHandler>(
 
 // Private helpers
 
+func httpRequestFrom(_ socket: Socket, _ request: Request) -> Request {
+    request.copy(peer: socket.peerAddress().ok())
+}
+
+// A listener that is closed or was never listening cannot recover. Other
+// errors describe one lost connection or a resource that can be freed.
+func httpListenerEnded(_ error: IOError) -> Bool {
+    match error {
+        case .closed | .unsupported => true
+        case let .other(message) => message == "InvalidInput"
+        case _ => false
+    }
+}
+
+func httpPause(_ milliseconds: Int, unless stopping: tasks.Cancellation) {
+    let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(stopping) {
+        tasks.sleep(milliseconds: milliseconds)
+        return .ok(())
+    }
+}
+
+// Bound the time a client can hold a worker before its request is complete.
+// Progress earns time, so a large upload is not cut off at a fixed limit and
+// one byte every few seconds is not enough to stay.
+class RequestClock {
+    let startedAt: Int
+    let limitMs: Int
+    var received: Int = 0
+    var expired: Bool = false
+}
+
+impl RequestClock {
+    func read(_ socket: Socket, _ maxBytes: Int) -> Result<[UInt8], IOError> {
+        if self.limitMs == 0 { return socket.read(maxBytes: maxBytes) }
+        let left = self.limitMs + self.received * 2 - (rt_monotonic_micros() / 1000 - self.startedAt)
+        if left > 0 {
+            let read: Result<[UInt8], TimeoutError<IOError>> = tasks.withTimeout(milliseconds: left) {
+                socket.read(maxBytes: maxBytes)
+            }
+            match read {
+                case let .ok(bytes) => {
+                    self.received += bytes.count
+                    return .ok(bytes)
+                }
+                case let .err(.operation(error)) => { return .err(error) }
+                case .err(.expired) => {}
+            }
+        }
+        self.expired = true
+        return .err(.other("request timed out"))
+    }
+}
+
 func serveAccepted(_ socket: Socket, _ handler: (Request) -> Response) -> Result<Void, HttpError> {
     socket.use { connection in
         let request = readHttp1Request(connection)
@@ -252,7 +318,8 @@ func serveWorker<H: HttpHandler>(_ socket: Socket, _ handler: H, _ failure: Mute
         if case let .err(error) = request {
             _ = writeHttp1Response(connection, Response.text(400, error.description()))
         }
-        return answerRequest(connection, reader, request?, handler, tasks.Cancellation())
+        let parsed = httpRequestFrom(connection, request?)
+        return answerRequest(connection, reader, parsed, handler, tasks.Cancellation())
     }
     if case let .err(error) = result { recordServerError(failure, error) }
 }
