@@ -30,20 +30,26 @@ use std::sync::Mutex as StateLock;
 
 const NUM_SHARDS: usize = 64;
 
-/// Number of targets currently registered in `WeakTable` (fast-path skip for
-/// objects when no weak targets exist in the process).
-static ACTIVE_WEAK_TARGETS: AtomicUsize = AtomicUsize::new(0);
+/// Statistics for one process-wide registry. The first two counters
+/// also let the release and collection paths skip an empty table.
+/// Use a single backing allocation as for ARC telemetry. With Kani 0.68
+/// on arm64 macOS separate zero-valued atomic statics can share storage
+/// with the zero in an empty Vec in the verification model.
+struct WeakCounts {
+    targets: AtomicUsize,
+    actors: AtomicUsize,
+    blocks: AtomicUsize,
+}
 
-/// A non-owning observation of a potentially cyclic actor uses the same
-/// lifetime handshake as a weak slot. No source-level weak actor is exposed.
-static ACTOR_OBSERVATIONS: AtomicUsize = AtomicUsize::new(0);
-
-/// Telemetry count of currently live `WeakControlBlock` allocations.
-static LIVE_WEAK_BLOCKS: AtomicUsize = AtomicUsize::new(0);
+static COUNTS: WeakCounts = WeakCounts {
+    targets: AtomicUsize::new(0),
+    actors: AtomicUsize::new(0),
+    blocks: AtomicUsize::new(0),
+};
 
 /// Returns the number of currently live [`WeakControlBlock`] allocations.
 pub fn live_weak_blocks() -> usize {
-    LIVE_WEAK_BLOCKS.load(Ordering::Acquire)
+    COUNTS.blocks.load(Ordering::Acquire)
 }
 
 /// Computes the shard index in `0..NUM_SHARDS` for a target heap address.
@@ -188,10 +194,10 @@ impl WeakControlBlock {
                 dead: false,
             }),
         });
-        LIVE_WEAK_BLOCKS.fetch_add(1, Ordering::Relaxed);
-        ACTIVE_WEAK_TARGETS.fetch_add(1, Ordering::Release);
+        COUNTS.blocks.fetch_add(1, Ordering::Relaxed);
+        COUNTS.targets.fetch_add(1, Ordering::Release);
         if actor {
-            ACTOR_OBSERVATIONS.fetch_add(1, Ordering::Release);
+            COUNTS.actors.fetch_add(1, Ordering::Release);
         }
         Box::into_raw(block)
     }
@@ -272,7 +278,7 @@ unsafe fn release_control_block(block: *mut WeakControlBlock) {
     // KANI: proof_weak_slot_claims
     let is_final = unsafe { weak_ref_dec_is_final(&(*block).weak_refs) };
     if is_final {
-        let live_prev = LIVE_WEAK_BLOCKS.fetch_sub(1, Ordering::Release);
+        let live_prev = COUNTS.blocks.fetch_sub(1, Ordering::Release);
         debug_assert!(live_prev > 0, "LIVE_WEAK_BLOCKS underflow");
         // SAFETY: `prev == 1` with acquire ordering guarantees this thread holds
         // the final reference to `block`, originally created via `Box::into_raw`.
@@ -308,12 +314,12 @@ pub(crate) unsafe fn invalidate_weak_for(target: *mut ObjHeader) {
 #[inline]
 #[cfg_attr(kani, kani::requires(target.is_null() || kani::mem::can_dereference(target)))]
 unsafe fn invalidate_weak_for_inner(target: *mut ObjHeader) {
-    if target.is_null() || ACTIVE_WEAK_TARGETS.load(Ordering::Acquire) == 0 {
+    if target.is_null() || COUNTS.targets.load(Ordering::Acquire) == 0 {
         return;
     }
 
     if let Some(block) = unregister(target.addr()) {
-        ACTIVE_WEAK_TARGETS.fetch_sub(1, Ordering::Release);
+        COUNTS.targets.fetch_sub(1, Ordering::Release);
         // Lock ordering: shard lock is already dropped before acquiring `state`.
         {
             // SAFETY: The table entry owned a `weak_refs` claim keeping `block` alive.
@@ -322,7 +328,7 @@ unsafe fn invalidate_weak_for_inner(target: *mut ObjHeader) {
             // SAFETY: The shard transferred its live control-block claim here.
             // KANI: proof_weak_upgrade_order
             if unsafe { (*block).actor } {
-                ACTOR_OBSERVATIONS.fetch_sub(1, Ordering::Release);
+                COUNTS.actors.fetch_sub(1, Ordering::Release);
             }
             weak_state_invalidate(&mut state);
         }
@@ -499,7 +505,7 @@ pub(crate) unsafe fn observe_actor(target: *mut ObjHeader) {
 }
 
 pub(crate) fn has_actor_observations() -> bool {
-    ACTOR_OBSERVATIONS.load(Ordering::Acquire) != 0
+    COUNTS.actors.load(Ordering::Acquire) != 0
 }
 
 /// Each returned root has one owned strong claim, acquired with the same

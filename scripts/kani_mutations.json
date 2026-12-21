@@ -2272,8 +2272,8 @@
   {
     "id": "weak-leaked-actor-observation",
     "path": "crates/finch-rt/src/arc/weak.rs",
-    "before": "ACTOR_OBSERVATIONS.fetch_sub(1, Ordering::Release);",
-    "after": "ACTOR_OBSERVATIONS.fetch_sub(0, Ordering::Release);",
+    "before": "COUNTS.actors.fetch_sub(1, Ordering::Release);",
+    "after": "COUNTS.actors.fetch_sub(0, Ordering::Release);",
     "harness": "kani_proofs::weak::proof_weak_actor_pins",
     "expect": "actor observation ends at invalidation"
   },

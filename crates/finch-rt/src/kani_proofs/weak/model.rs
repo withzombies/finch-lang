@@ -21,48 +21,61 @@ impl<T> StateLock<T> {
     }
 }
 
-static KEY: AtomicUsize = AtomicUsize::new(0);
-static BLOCK: AtomicPtr<WeakControlBlock> = AtomicPtr::new(null_mut());
-static LOCKED: AtomicBool = AtomicBool::new(false);
+// Keep the shard state in one allocation. A standalone zero-valued
+// atomic must not share the backing object of a constant in the solver.
+struct Registry {
+    key: AtomicUsize,
+    block: AtomicPtr<WeakControlBlock>,
+    locked: AtomicBool,
+    drops: AtomicUsize,
+}
 
-// Observe the destructor of a real field inside each Box. This catches
-// mem::forget even when the live-block metric was decremented. Miri checks
-// the native allocator for leaks independently.
-static DROPS: AtomicUsize = AtomicUsize::new(0);
+static STATE: Registry = Registry {
+    key: AtomicUsize::new(0),
+    block: AtomicPtr::new(null_mut()),
+    locked: AtomicBool::new(false),
+    drops: AtomicUsize::new(0),
+};
 
+// Count real StateLock destruction so forgetting the owning Box cannot
+// pass just by decrementing the live-block counter. Native Miri checks
+// the actual allocator independently.
 impl<T> Drop for StateLock<T> {
     fn drop(&mut self) {
         assert!(
             self.0.try_borrow_mut().is_ok(),
             "drop requires the target lock to be free"
         );
-        DROPS.fetch_add(1, Relaxed);
+        STATE.drops.fetch_add(1, Relaxed);
     }
 }
 
 pub(super) fn start() {
-    KEY.store(0, Relaxed);
-    BLOCK.store(null_mut(), Relaxed);
-    LOCKED.store(false, Relaxed);
-    DROPS.store(0, Relaxed);
+    STATE.key.store(0, Relaxed);
+    STATE.block.store(null_mut(), Relaxed);
+    STATE.locked.store(false, Relaxed);
+    STATE.drops.store(0, Relaxed);
 }
 
 pub(super) fn drops() -> usize {
-    DROPS.load(Relaxed)
+    STATE.drops.load(Relaxed)
 }
 
 struct Shard;
 
 impl Shard {
     fn acquire() -> Self {
-        assert!(!LOCKED.swap(true, Relaxed), "nested registry operation");
+        assert!(
+            !STATE.locked.swap(true, Relaxed),
+            "nested registry operation"
+        );
         Self
     }
 }
 
 impl Drop for Shard {
     fn drop(&mut self) {
-        LOCKED.store(false, Relaxed);
+        STATE.locked.store(false, Relaxed);
     }
 }
 
@@ -72,15 +85,19 @@ pub(super) fn register(
     existing: impl FnOnce(*mut WeakControlBlock),
 ) -> *mut WeakControlBlock {
     let _guard = Shard::acquire();
-    let ptr = BLOCK.load(Relaxed);
+    let ptr = STATE.block.load(Relaxed);
     if ptr.is_null() {
         let allocated = create();
         assert!(!allocated.is_null());
-        KEY.store(addr, Relaxed);
-        BLOCK.store(allocated, Relaxed);
+        STATE.key.store(addr, Relaxed);
+        STATE.block.store(allocated, Relaxed);
         allocated
     } else {
-        assert_eq!(KEY.load(Relaxed), addr, "registry model needs another key");
+        assert_eq!(
+            STATE.key.load(Relaxed),
+            addr,
+            "registry model needs another key"
+        );
         existing(ptr);
         ptr
     }
@@ -88,21 +105,21 @@ pub(super) fn register(
 
 pub(super) fn unregister(addr: usize) -> Option<*mut WeakControlBlock> {
     let _guard = Shard::acquire();
-    if KEY.load(Relaxed) != addr {
+    if STATE.key.load(Relaxed) != addr {
         return None;
     }
-    let ptr = BLOCK.swap(null_mut(), Relaxed);
+    let ptr = STATE.block.swap(null_mut(), Relaxed);
     (!ptr.is_null()).then_some(ptr)
 }
 
 pub(super) fn visit(mut visit: impl FnMut(*mut WeakControlBlock)) {
     let _guard = Shard::acquire();
-    let ptr = BLOCK.load(Relaxed);
+    let ptr = STATE.block.load(Relaxed);
     if !ptr.is_null() {
         visit(ptr);
     }
 }
 
 pub(super) fn empty() -> bool {
-    BLOCK.load(Relaxed).is_null() && !LOCKED.load(Relaxed)
+    STATE.block.load(Relaxed).is_null() && !STATE.locked.load(Relaxed)
 }
