@@ -320,6 +320,7 @@ Count entries, side effects and releases as well as the final result.
 | --- | --- | --- |
 | A plain `par let` keeps an error as data. Adding `?` interrupts siblings. | [Scope tests](../crates/finch-rt/tests/sync_and_scopes.rs) and [`sibling`](rust_callbacks/profile/src/structured.finch) | A failed right child wakes a parent joining the left. The left child's cleanup finishes before the error is returned. |
 | `withScope` waits for the whole tree. | [Generated executables](../crates/finchc/tests/structured_drain.rs) and [`cancel`](rust_callbacks/profile/src/structured.finch) | Stop the parent during the join. All 64 grandchildren clean up, their inherited values are correct, the saved reply is discarded and no code past that join runs. |
+| A child borrows until its own scope joins. | [Borrow checks](../crates/finch-sema/tests/noncopyable_storage.rs), [scope lifetimes](../crates/finch-sema/tests/scope_escape.rs) and [two join points](../crates/finchc/tests/structured_drain.rs) | Pass two counters through helpers. Keep the outer child waiting while moving the inner counter. Reject moving the outer counter too early, including across a module boundary. |
 | A token is permanent and copies share a request. | [`skipped` and `shared`](rust_callbacks/profile/src/structured.finch), [deep nesting](recursive_stacks.finch) | Skip an already cancelled body, race four callers on one token and unwind 8,192 nested boundaries. A fresh token still works. |
 | A token stops only its own group. | [Selective cancellation](cancellation_boundaries.finch) | Start 32 clients and their children in one scope, then stop 16 clients. Their peers finish normally. All children clean up and each client recovers its original scoped value. |
 | A fresh request can wait after mass cancellation. | [`cancelEveryone`](cancellation_boundaries.finch) | In the heavy run four aliases cancel 5,000 clients, each with its own sleeping child. Every client must join its child and finish a new timed wait with its original task-local value. |
@@ -337,6 +338,7 @@ The [trace workloads](#trace-the-runtime) also run without a tracer.
 cargo build --locked -p finch-rt
 cargo test --locked -p finch-rt --lib -- sched::timers:: sched::poller_io_uring::
 cargo test --locked -p finch-rt --test sync_and_scopes --test sched_and_io
+cargo test --locked -p finch-sema --test scope_escape --test noncopyable_storage
 cargo test --locked -p finchc --test structured_drain --test inline_par_let --test actor_cancel_cycles
 FINCH_STRESS_CASE=cancellation_boundaries cargo test --locked --release -p finchc --test stress heavy_stress -- --ignored --exact --nocapture
 ```

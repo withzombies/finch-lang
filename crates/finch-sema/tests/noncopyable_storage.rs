@@ -58,6 +58,179 @@ func test(_ choose: Bool) -> Totals {{
 }
 
 #[test]
+fn forwarded_children_borrow_until_their_own_supervisor_drains() {
+    let program = |body: &str| {
+        format!(
+            r#"{START}
+func forward(_ group: Scope, _ value: Atomic<Int>) {{
+    schedule(value, on: group)
+}}
+func schedule(_ value: Atomic<Int>, on group: Scope) {{
+    group.spawn {{ _ = value.add(1) }}
+}}
+func before(_ g: Scope, _ n: Atomic<Int>) {{ run(g) {{ _ = n.add(1) }} }}
+func run(_ group: Scope, _ work: () -> Void) {{ group.spawn(work) }}
+func after(_ g: Scope, _ n: Atomic<Int>) {{ run(g) {{ _ = n.add(1) }} }}
+func test() -> Totals {{
+    let c = Atomic(0)
+    withScope {{ outer in
+        withScope {{ inner in
+            {body}
+        }}
+        return keep(move c)
+    }}
+}}
+"#
+        )
+    };
+    for call in [
+        "schedule(c, on: GROUP)",
+        "forward(GROUP, c)",
+        "before(GROUP, c)",
+        "after(GROUP, c)",
+        "run(GROUP) { _ = c.add(1) }",
+    ] {
+        reject(&program(&call.replace("GROUP", "outer")), "E0412");
+        accept(&program(&call.replace("GROUP", "inner")));
+    }
+}
+
+#[test]
+fn starting_a_child_does_not_permit_keeping_its_callback_after_the_join() {
+    let source = r#"
+class Box { var saved: () -> Void }
+func submit(_ work: () -> Void, to group: Scope, box: Box) {
+    group.spawn(work)
+    box.saved = work
+}
+func main() {
+    let box = Box(saved: {})
+    let c = Atomic(0)
+    withScope { scope in submit({ _ = c.add(1) }, to: scope, box: box) }
+    box.saved()
+}
+"#;
+    reject(source, "E0443");
+    reject(
+        r#"
+func submit(_ work: () -> Void, to group: Scope) -> () -> Void {
+    group.spawn(work)
+    return work
+}
+func main() {
+    let c = Atomic(0)
+    let action = withScope { group in submit({ _ = c.add(1) }, to: group) }
+    action()
+}
+"#,
+        "E0443",
+    );
+}
+
+#[test]
+fn scope_parameter_and_borrowed_argument_survive_an_export()
+-> Result<(), finch_sema::meta::MetaError> {
+    use finch_sema::meta::{MetaError, ModuleSummary};
+    use finch_sema::{PackageInput, SemaConfig, check_package};
+    let module = accept(
+        r#"
+pub func submit(_ a: Scope, _ b: Scope, _ x: Atomic<Int>, _ y: Atomic<Int>) {
+    b.spawn { _ = x.add(1) }
+    a.spawn { _ = y.add(1) }
+}
+"#,
+    );
+    let target = SemaConfig::default().target;
+    let exported = module
+        .emit_module_summary(module.package.root_module, target)
+        .ok_or_else(|| MetaError::Serialization("missing public summary".into()))?;
+    let summary = ModuleSummary::from_json(&exported.to_json()?)?;
+    summary.verify_compatibility(target)?;
+    let mut external = summary.to_external_module_summary();
+    external.module_name = "batch".into();
+    let client = |moving: &str| {
+        let source = format!(
+            r#"import batch
+{START}
+func test() -> Totals {{
+    let x = Atomic(0)
+    let y = Atomic(0)
+    withScope {{ outer in
+        withScope {{ inner in batch.submit(outer, inner, x, y) }}
+        return keep(move {moving})
+    }}
+}}
+"#
+        );
+        let mut input = PackageInput::single_file("client.finch", &source);
+        input.external_modules.push(external.clone());
+        check_package(&input, SemaConfig::default())
+    };
+    let released = client("x");
+    assert!(
+        released.is_ok(),
+        "{:#?}",
+        released.diagnostics.diagnostics()
+    );
+    let pending = client("y");
+    let errors = pending.diagnostics.diagnostics();
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert_eq!(errors[0].code.map(|c| c.as_str()), Some("E0412"));
+    assert!(
+        errors[0]
+            .labels
+            .iter()
+            .any(|l| l.message.as_deref().is_some_and(|m| m.contains("outer")))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_child_can_borrow_the_receiver_but_joining_does_not_clear_a_stored_alias() {
+    let method = |group: &str| {
+        format!(
+            r#"{START}
+impl Totals {{
+    func start(_ group: Scope) {{ group.spawn {{ _ = self.count.add(1) }} }}
+}}
+func consume(_ t: Totals) -> Int {{ t.count.read() }}
+func test() {{
+    let t = Totals(count: Atomic(0))
+    withScope {{ outer in
+        withScope {{ inner in t.start({group}) }}
+        print(consume(move t))
+    }}
+}}
+"#
+        )
+    };
+    accept(&method("inner"));
+    reject(&method("outer"), "E0412");
+    let bound = |group| method(group).replace("t.start(", "let start = t.start\nstart(");
+    accept(&bound("inner"));
+    reject(&bound("outer"), "E0412");
+    reject(
+        &format!(
+            r#"{START}
+class Box {{ var saved: Totals? = nil }}
+func start(_ scope: Scope, _ t: Totals, _ box: Box) {{
+    scope.spawn {{ _ = t.count.add(1) }}
+    box.saved = .some(t)
+}}
+func consume(_ t: Totals) -> Int {{ t.count.read() }}
+func test() {{
+    let t = Totals(count: Atomic(0))
+    let box = Box()
+    withScope {{ inner in start(inner, t, box) }}
+    print(consume(move t))
+}}
+"#
+        ),
+        "E0412",
+    );
+}
+
+#[test]
 fn reject_stored_handles_after_alias_resolution_and_generic_substitution() {
     for decl in [
         "struct Desk { let m: Lock }",

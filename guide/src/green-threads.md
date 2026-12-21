@@ -202,20 +202,25 @@ work can open its own `withScope`.
 
 ### Which scope waits for a child?
 
-Look at the name before `.spawn`. Here the two tasks start in the same
-block. The inner scope waits for the counter update. We can then
+Look at the scope that receives `.spawn`. Here `submit` borrows a scope
+and a counter. When `submit` returns, the update may still be running.
+The caller passes `inner`, so the inner block waits for the update. We can then
 [move the counter](stdlib/sync.md#owning-and-borrowing-synchronization-storage)
 into `Totals`, even if the outer task is still printing.
 
 ```finch
 class Totals { let count: Atomic<Int> }
 
+func submit(_ count: Atomic<Int>, on group: Scope) {
+    group.spawn { _ = count.add(1) }
+}
+
 func main() {
     let count = Atomic(0)
     withScope { outer in
         withScope { inner in
             outer.spawn { print("processing") }
-            inner.spawn { _ = count.add(1) }
+            submit(count, on: inner)
         }
         let totals = Totals(count: move count)
         precondition(totals.count.read() == 1)
@@ -223,24 +228,30 @@ func main() {
 }
 ```
 
-**Reject** the move below. This time `outer.spawn` starts the counter
-update. Closing `inner` leaves that child free to use `count`. Finch
+**Reject** the move below. This time we give `submit` the outer scope.
+Closing `inner` leaves that child free to use `count`. Finch
 reports `E0412` at `move` and names the scope you must wait for.
 Move the counter after the outer block or start the update on `inner`.
 
 ```finch,compile_fail
 # class Totals { let count: Atomic<Int> }
+# func submit(_ count: Atomic<Int>, on group: Scope) { group.spawn { _ = count.add(1) } }
 # func main() {
 let count = Atomic(0)
 withScope { outer in
     withScope { inner in
-        outer.spawn { _ = count.add(1) }
+        submit(count, on: outer)
     }
     let totals = Totals(count: move count)
     print(totals.count.read())
 }
 # }
 ```
+
+The rule follows a helper through another call or an imported module.
+A method value such as `let submit = counter.submit` also keeps its
+receiver. When you call it with a scope, Finch assumes a child may
+borrow that receiver until the scope finishes.
 
 ## Cancellation boundaries with `tasks.Cancellation`
 

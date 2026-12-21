@@ -9,12 +9,14 @@
 
 mod references;
 mod rust_calls;
+mod scope_loans;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use finch_syntax::ast::{AssignOp, BinaryOp};
 use references::References;
+use scope_loans::ScopeLoan;
 use serde::{Deserialize, Serialize};
 
 use crate::assoc::WhereEnv;
@@ -175,6 +177,8 @@ struct InputEffect {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnershipSummary {
     params: Vec<InputEffect>,
+    #[serde(default)]
+    scope_loans: BTreeSet<ScopeLoan>,
     returns_receiver: bool,
     retains_receiver: bool,
     receiver_crosses_task: bool,
@@ -216,7 +220,9 @@ impl OwnershipSummary {
     }
 
     fn merge(&mut self, more: &Self) -> bool {
-        let mut changed = false;
+        let before = self.scope_loans.len();
+        self.scope_loans.extend(&more.scope_loans);
+        let mut changed = self.scope_loans.len() != before;
         for (input, new) in self.params.iter_mut().zip(&more.params) {
             let before = *input;
             input.required = input.required.or(new.required);
@@ -1779,7 +1785,17 @@ impl<'a> Checker<'a> {
             && !with_cursor;
         let cursor_next = def == Some(WellKnown::CursorNextMethod.def_id());
         let spawn = def == Some(WellKnown::ScopeSpawnMethod.def_id());
-        let with_scope = def == Some(WellKnown::WithScope.def_id());
+        let draining = match (def, args.first().map(|a| &a.kind)) {
+            (Some(id), Some(HirExprKind::Closure { params, .. }))
+                if id == WellKnown::WithScope.def_id() =>
+            {
+                params.first().map(|p| p.local_id)
+            }
+            _ => None,
+        };
+        if let Some(scope) = draining {
+            state.spawned.entry(scope).or_default();
+        }
         let saved_cleanup = state.cleanup.clone();
         let saved_arguments = state.arguments.clone();
         let scoped = def.is_some_and(|id| {
@@ -1797,12 +1813,15 @@ impl<'a> Checker<'a> {
             }
         }
         let mut result = self.references.roots(&expr.ty, fresh(expr.span));
-        if let Some(c) = callee {
+        let captures = if let Some(c) = callee {
             self.callback = CallbackUse::Immediate;
             let captures = self.expr(c, state);
             state.arguments.extend(&captures);
-            result.extend(captures);
-        }
+            result.extend(&captures);
+            captures
+        } else {
+            Roots::new()
+        };
         let mut rust = rust_calls::RustCall::new(self.ctx, target);
         let rec = match (receiver, &mut rust) {
             (Some(r), Some(binding)) => binding.receiver(self, r, state),
@@ -1920,6 +1939,10 @@ impl<'a> Checker<'a> {
         );
         let mut supplied = if elements { rec.clone() } else { Roots::new() };
         let mut consumed = Roots::new();
+        let loans = summary
+            .map(|s| &s.scope_loans)
+            .filter(|loans| !loans.is_empty());
+        let mut actuals = BTreeMap::new();
         for (index, arg) in args.iter().enumerate() {
             let i = mapping
                 .as_ref()
@@ -1957,7 +1980,15 @@ impl<'a> Checker<'a> {
                 }
             } else if def == Some(WellKnown::StreamFromPull.def_id()) && i == 0 {
                 self.callback = CallbackUse::CursorFactory;
-            } else if spawn {
+            } else if spawn
+                || (!aggregate
+                    && matches!(arg.ty, Ty::Fn { .. })
+                    && cb.is_some_and(|p| p.crosses_task)
+                    && effect.is_some_and(|p| !p.retained && !p.returned))
+            {
+                // A child callback can outlive the helper call without
+                // escaping the scope. Infer retention separately from the
+                // loan. A later pass can discover either relationship.
                 self.callback = CallbackUse::Spawn;
             } else if cb.is_some_and(|p| !p.escapes) && !aggregate {
                 self.callback = CallbackUse::Immediate;
@@ -2080,24 +2111,29 @@ impl<'a> Checker<'a> {
             // value. An opened cursor has a separate traversal loan.
             let borrows_scope =
                 arg.ty.is_scope() && (opens_cursor || matches!(target, CallTarget::Indirect));
+            if arg.ty.is_scope() && matches!(target, CallTarget::Indirect) {
+                // A bound method can start work on this scope even though
+                // its receiver is hidden in the function value.
+                self.borrow_for_scope(&roots, &captures, arg.span, state);
+            }
             if spawn {
-                let mut known = false;
-                for owner in &rec {
-                    if let Origin::Borrow(BorrowKind::Supervisor, id) = owner {
-                        state.spawned.entry(*id).or_default().extend(&roots);
-                        known = true;
-                    }
-                }
-                if !known {
-                    self.retain(&roots, arg.span, state);
-                }
+                self.borrow_for_scope(&rec, &roots, arg.span, state);
             } else if actor || channel || effect.is_some_and(|e| e.published) {
                 self.publish(&roots, arg.span, state);
             } else if !borrows_scope
-                && (retained || cb.is_some_and(|c| c.escapes && c.crosses_task))
+                && (retained
+                    || (effect.is_none() && cb.is_some_and(|c| c.escapes && c.crosses_task)))
             {
+                // With an ownership summary, a task crossing alone says
+                // nothing about retention after the last join.
                 self.retain(&roots, arg.span, state);
             }
+            if loans.is_some() {
+                actuals.insert(i, roots);
+            }
+        }
+        if let Some(loans) = loans {
+            self.forward_scope_loans(loans, &actuals, &rec, expr.span, state);
         }
         if private_source {
             result.insert(Origin::LocalRecipe(
@@ -2121,11 +2157,8 @@ impl<'a> Checker<'a> {
         }
         state.arguments = saved_arguments;
         state.cleanup = saved_cleanup;
-        if with_scope
-            && let Some(HirExprKind::Closure { params, .. }) = args.first().map(|a| &a.kind)
-            && let Some(scope) = params.first()
-        {
-            state.spawned.remove(&scope.local_id);
+        if let Some(scope) = draining {
+            state.spawned.remove(&scope);
         }
         // A mutex owns its storage. The protected snapshot was passed by
         // value, so a borrow of the mutex cannot borrow that source binding.

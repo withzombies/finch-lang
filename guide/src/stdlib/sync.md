@@ -32,7 +32,10 @@ A mutex or an atomic has one owner. Both implement `Send`, so several
 tasks can borrow the same storage at once. An ordinary call borrows it
 until the call returns. A child started by `par let` can keep borrowing
 until you read its result or leave the block. A child started by
-`scope.spawn` can borrow until that scope drains.
+`scope.spawn` can borrow until that scope drains. A helper can take a
+`Scope` parameter and start a child for its caller. The borrow ends
+when the [scope that received the child](../green-threads.md#which-scope-waits-for-a-child)
+finishes, even when another scope closes first.
 
 ```finch
 class Totals {

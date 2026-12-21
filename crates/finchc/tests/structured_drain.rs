@@ -134,6 +134,55 @@ fn check_both_profiles(name: &str, source: &str, expected: &[u8]) {
 // Every callback requests cancellation and returns an ordinary value.
 // Each operation would visit another element if its loop ignored the poll.
 #[test]
+fn callers_can_move_the_drained_input_while_another_child_is_still_waiting() {
+    check_both_profiles(
+        "two_join_points",
+        r#"
+import tasks
+
+class Gate {
+    let started: Atomic<Int>
+    let resume: Atomic<Int>
+}
+
+class Totals { let count: Atomic<Int> }
+
+func submit(_ value: Atomic<Int>, on group: Scope, gate: Gate) {
+    group.spawn {
+        _ = gate.started.add(1)
+        while gate.resume.read() == 0 { tasks.yieldNow() }
+        _ = value.add(1)
+    }
+}
+
+func forward(_ group: Scope, _ work: () -> Void) { group.spawn(work) }
+
+func main() {
+    for _ in 0..<16 {
+        let gate = Gate(started: Atomic(0), resume: Atomic(0))
+        let first = Atomic(0)
+        let second = Atomic(0)
+        withScope { outer in
+            withScope { inner in
+                submit(first, on: outer, gate: gate)
+                forward(inner) { _ = second.add(2) }
+            }
+            while gate.started.read() == 0 { tasks.yieldNow() }
+            let quick = Totals(count: move second)
+            precondition(quick.count.read() == 2 && first.read() == 0)
+            _ = gate.resume.add(1)
+        }
+        let slow = Totals(count: move first)
+        precondition(slow.count.read() == 1)
+    }
+    print("both joined")
+}
+"#,
+        b"both joined\n",
+    );
+}
+
+#[test]
 fn generated_scans_stop_before_the_next_callback() {
     let source = r#"import tasks
 

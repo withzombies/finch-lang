@@ -27,10 +27,9 @@ use crate::module_loader::{
 };
 use crate::ty::Ty;
 
-/// Version 3 extends the function fingerprint with ownership effects,
-/// including references a method stores through its receiver. Recompile
-/// older modules rather than relying on a missing retention summary.
-pub const META_FORMAT_VERSION: u32 = 3;
+/// Version 4 records which inputs a child borrows from the caller until
+/// a particular scope drains. Older summaries lack these dependencies.
+pub const META_FORMAT_VERSION: u32 = 4;
 /// Compiler version string embedded in `.meta` files.
 pub const COMPILER_VERSION: &str = finch_abi::TOOLCHAIN_VERSION;
 
