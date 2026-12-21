@@ -1,0 +1,53 @@
+// The writer, equality and debug formatting visit a value in wire order.
+// `begin` and `end` keep empty and nested containers distinguishable.
+//
+// ```finch
+// import asn1
+// let nested: asn1.Asn1Value = .sequence([.set([]), .nullValue])
+// precondition(nested != .sequence([.set([.nullValue])]))
+// precondition(asn1.encodeDer(nested) == .ok([0x30, 4, 0x31, 0, 5, 0]))
+// ```
+
+enum Asn1Step {
+    case begin(Asn1Tag)
+    case leaf(Asn1Value)
+    case end
+}
+
+class Siblings {
+    let items: [Asn1Value]
+    let parent: Siblings?
+    var index: Int = 0
+}
+
+class Asn1Walk {
+    var level: Siblings
+}
+
+func walk(_ root: Asn1Value) -> Asn1Walk {
+    Asn1Walk(level: Siblings(items: [root], parent: nil))
+}
+
+impl Asn1Walk {
+    func next() -> Asn1Step? {
+        let level = self.level
+        if level.index == level.items.count {
+            guard let parent = level.parent else { return nil }
+            self.level = parent
+            return .some(.end)
+        }
+        let value = level.items[level.index]
+        level.index += 1
+        return match value {
+            case let .sequence(items) => self.descend(Asn1Tag.sequence(), items)
+            case let .set(items) => self.descend(Asn1Tag.set(), items)
+            case let .explicitContext(tag, items) => self.descend(Asn1Tag.context(tag), items)
+            case _ => .some(.leaf(value))
+        }
+    }
+
+    func descend(_ tag: Asn1Tag, _ items: [Asn1Value]) -> Asn1Step? {
+        self.level = Siblings(items: items, parent: .some(self.level))
+        return .some(.begin(tag))
+    }
+}

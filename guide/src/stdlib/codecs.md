@@ -493,11 +493,12 @@ func main() -> Result<Void, asn1.Asn1Error> {
 }
 ```
 
-Sequences, sets and explicit context tags can nest up to 64 levels.
-The reader and writer count only the containers on the way to a value.
-For example, a sequence with 100 integers uses one level. A child must
-fit inside its parent, even if more input follows. A `rawTlv` keeps its
-payload as opaque bytes.
+The reader keeps unfinished sequences, sets and explicit context tags
+on the heap. The writer computes lengths from the leaves outward and
+copies the encoded chunks into the output once. Neither operation has
+a fixed nesting limit. Memory use grows with the document. A child
+must fit entirely inside its parent, even when more input follows.
+A `rawTlv` keeps its payload as opaque bytes.
 
 Use `ObjectIdentifier.parse` to turn a dotted name into arcs and
 `.oid` to put that identifier in a value. For typed records,

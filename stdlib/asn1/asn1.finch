@@ -15,23 +15,23 @@
 
 import encoding
 
-/// Encodes an `Asn1Value` as DER. Sequences, sets and explicit context
-/// tags share a limit of 64 nested containers. Raw payloads stay opaque.
+/// Encodes an `Asn1Value` as DER. Traverses nested containers iteratively
+/// and leaves raw payloads opaque.
 pub func encodeDer(_ value: Asn1Value) -> Result<[UInt8], Asn1Error> {
-    encodeDerValue(value, depth: 0)
+    encodeDerValue(value)
 }
 
 /// Strictly parses a single canonical DER TLV from `bytes`, rejecting non-minimal
 /// lengths/integers, indefinite lengths, non-canonical booleans, invalid UTF-8,
-/// invalid `BIT STRING` unused bits and trailing bytes. Accepts up to
-/// 64 nested sequences, sets and explicit context tags.
+/// invalid `BIT STRING` unused bits and trailing bytes. Each child must
+/// fit entirely inside its enclosing value.
 pub func parseDer(_ bytes: [UInt8]) -> Result<Asn1Value, Asn1Error> {
     parseDocument(bytes, strictDer: true)
 }
 
 /// Leniently parses a BER TLV from `bytes`, accepting non-minimal definite lengths,
 /// indefinite-length containers, non-`0xFF` nonzero booleans and non-minimal
-/// integers. The same nesting limit applies as for `parseDer`.
+/// integers. Nested containers use the same iterative reader as `parseDer`.
 pub func parseBer(_ bytes: [UInt8]) -> Result<Asn1Value, Asn1Error> {
     parseDocument(bytes, strictDer: false)
 }
@@ -207,116 +207,91 @@ impl Asn1Value {
 
 impl Equatable for Asn1Value {
     func equals(_ other: Asn1Value) -> Bool {
-        return match self {
-            case let .boolean(a) => match other {
-                case let .boolean(b) => a == b
-                case _ => false
-            }
-            case let .integer(a) => match other {
-                case let .integer(b) => a == b
-                case _ => false
-            }
-            case let .bitString(ua, ba) => match other {
-                case let .bitString(ub, bb) => ua == ub && ba == bb
-                case _ => false
-            }
-            case let .octetString(a) => match other {
-                case let .octetString(b) => a == b
-                case _ => false
-            }
-            case .nullValue => match other {
-                case .nullValue => true
-                case _ => false
-            }
-            case let .oid(a) => match other {
-                case let .oid(b) => a == b
-                case _ => false
-            }
-            case let .utf8String(a) => match other {
-                case let .utf8String(b) => a == b
-                case _ => false
-            }
-            case let .printableString(a) => match other {
-                case let .printableString(b) => a == b
-                case _ => false
-            }
-            case let .ia5String(a) => match other {
-                case let .ia5String(b) => a == b
-                case _ => false
-            }
-            case let .utcTime(a) => match other {
-                case let .utcTime(b) => a == b
-                case _ => false
-            }
-            case let .generalizedTime(a) => match other {
-                case let .generalizedTime(b) => a == b
-                case _ => false
-            }
-            case let .sequence(a) => match other {
-                case let .sequence(b) => a == b
-                case _ => false
-            }
-            case let .set(a) => match other {
-                case let .set(b) => a == b
-                case _ => false
-            }
-            case let .explicitContext(ta, va) => match other {
-                case let .explicitContext(tb, vb) => ta == tb && va == vb
-                case _ => false
-            }
-            case let .rawTlv(ta, ba) => match other {
-                case let .rawTlv(tb, bb) => ta == tb && ba == bb
-                case _ => false
+        let left = walk(self)
+        let right = walk(other)
+        while let a = left.next() {
+            guard let b = right.next() else { return false }
+            match (a, b) {
+                case let (.begin(x), .begin(y)) => if x != y { return false }
+                case let (.leaf(x), .leaf(y)) => if !equalLeaves(x, y) { return false }
+                case (.end, .end) => {}
+                case _ => { return false }
             }
         }
+        return right.next().isNone
     }
 }
 
 impl Debug for Asn1Value {
     func debugDescription() -> String {
-        return match self {
-            case let .boolean(b) => if b {
-                "Asn1Value.boolean(true)"
-            } else {
-                "Asn1Value.boolean(false)"
+        let cursor = walk(self)
+        var parts: [String] = []
+        var comma = false
+        while let step = cursor.next() {
+            if case .end = step {
+                parts = parts.appending("])")
+                comma = true
+                continue
             }
-            case let .integer(bs) => "Asn1Value.integer(0x" + encoding.encodeHexUpper(bs) + ")"
-            case let .bitString(u, bs) => "Asn1Value.bitString(unused:\(u), 0x" + encoding.encodeHexUpper(bs) + ")"
-            case let .octetString(bs) => "Asn1Value.octetString(0x" + encoding.encodeHexUpper(bs) + ")"
-            case .nullValue => "Asn1Value.nullValue"
-            case let .oid(o) => "Asn1Value.oid(" + o.toString() + ")"
-            case let .utf8String(s) => "Asn1Value.utf8String(\"" + s + "\")"
-            case let .printableString(s) => "Asn1Value.printableString(\"" + s + "\")"
-            case let .ia5String(s) => "Asn1Value.ia5String(\"" + s + "\")"
-            case let .utcTime(s) => "Asn1Value.utcTime(" + s + ")"
-            case let .generalizedTime(s) => "Asn1Value.generalizedTime(" + s + ")"
-            case let .sequence(items) => formatAsn1ListDebug("Asn1Value.sequence", items)
-            case let .set(items) => formatAsn1ListDebug("Asn1Value.set", items)
-            case let .explicitContext(tag, items) => formatAsn1ListDebug("Asn1Value.explicitContext[\(tag)]", items)
-            case let .rawTlv(tag, bs) => "Asn1Value.rawTlv(" + tag.debugDescription() + ", 0x" + encoding.encodeHexUpper(bs) + ")"
+            if comma { parts = parts.appending(", ") }
+            if case let .begin(tag) = step {
+                parts = parts.appending(containerName(tag) + "([")
+                comma = false
+            } else if case let .leaf(value) = step {
+                parts = parts.appending(debugLeaf(value))
+                comma = true
+            }
         }
+        return parts.join("")
     }
 }
 
-// Private helpers
-
-// Count containers on a single path. Check each one before descending
-// so that even an empty container at level 65 fails in both directions.
-let ASN1_MAX_DEPTH = 64
-
-func checkAsn1Depth(_ depth: Int) -> Result<Void, Asn1Error> {
-    if depth > ASN1_MAX_DEPTH {
-        return .err(.codec(.invalidValue(f"ASN.1 nesting exceeds {ASN1_MAX_DEPTH} levels")))
+// Only compare the payload of a leaf. Array equality on the containers
+// would re-enter Asn1Value.equals for every level.
+func equalLeaves(_ left: Asn1Value, _ right: Asn1Value) -> Bool {
+    return match (left, right) {
+        case let (.boolean(a), .boolean(b)) => a == b
+        case let (.integer(a), .integer(b)) => a == b
+        case let (.bitString(i, a), .bitString(j, b)) => i == j && a == b
+        case let (.octetString(a), .octetString(b)) => a == b
+        case (.nullValue, .nullValue) => true
+        case let (.oid(a), .oid(b)) => a == b
+        case let (.utf8String(a), .utf8String(b)) => a == b
+        case let (.printableString(a), .printableString(b)) => a == b
+        case let (.ia5String(a), .ia5String(b)) => a == b
+        case let (.utcTime(a), .utcTime(b)) => a == b
+        case let (.generalizedTime(a), .generalizedTime(b)) => a == b
+        case let (.rawTlv(x, a), .rawTlv(y, b)) => x == y && a == b
+        case _ => false
     }
-    return .ok(())
 }
 
-func formatAsn1ListDebug(_ name: String, _ items: [Asn1Value]) -> String {
-    var parts: [String] = []
-    for item in items {
-        parts = parts.appending(item.debugDescription())
+func containerName(_ tag: Asn1Tag) -> String {
+    if tag.tagClass == .contextSpecific { return "Asn1Value.explicitContext[\(tag.number)]" }
+    if tag.number == TAG_SET { return "Asn1Value.set" }
+    return "Asn1Value.sequence"
+}
+
+func debugLeaf(_ value: Asn1Value) -> String {
+    return match value {
+        case let .boolean(b) => if b {
+            "Asn1Value.boolean(true)"
+        } else {
+            "Asn1Value.boolean(false)"
+        }
+        case let .integer(bs) => "Asn1Value.integer(0x" + encoding.encodeHexUpper(bs) + ")"
+        case let .bitString(u, bs) => "Asn1Value.bitString(unused:\(u), 0x" + encoding.encodeHexUpper(bs) + ")"
+        case let .octetString(bs) => "Asn1Value.octetString(0x" + encoding.encodeHexUpper(bs) + ")"
+        case .nullValue => "Asn1Value.nullValue"
+        case let .oid(o) => "Asn1Value.oid(" + o.toString() + ")"
+        case let .utf8String(s) => "Asn1Value.utf8String(\"" + s + "\")"
+        case let .printableString(s) => "Asn1Value.printableString(\"" + s + "\")"
+        case let .ia5String(s) => "Asn1Value.ia5String(\"" + s + "\")"
+        case let .utcTime(s) => "Asn1Value.utcTime(" + s + ")"
+        case let .generalizedTime(s) => "Asn1Value.generalizedTime(" + s + ")"
+        case let .rawTlv(tag, bs) => "Asn1Value.rawTlv(" + tag.debugDescription() + ", 0x" + encoding.encodeHexUpper(bs) + ")"
+        case _ => "<container>"
     }
-    return name + "([" + parts.join(", ") + "])"
 }
 
 func decodeIntBytes(_ bytes: [UInt8]) -> Result<Int, Asn1Error> {

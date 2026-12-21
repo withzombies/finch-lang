@@ -21,20 +21,54 @@ func reencodeBer(_ bytes: [UInt8]) -> Result<[UInt8], Asn1Error> {
 }
 
 @Test
-func constructedValuesShareOneDepthLimit() {
+func longLengthsAndIndefiniteSequences() {
     let wire = sixtyFourSequences()
-    let limit = Asn1Error.codec(.invalidValue("ASN.1 nesting exceeds 64 levels"))
     par let canonical = reencodeBer(indefiniteSequences(64))
     #expect(canonical == .ok(wire))
-    #expect(parseDer(wire).isOk)
-    // A SET, a SEQUENCE or a context-specific wrapper takes one more level.
+    // Each enclosing tag takes the size from short to long form.
     let tags: [UInt8] = [0x31, 0x30, 0xA0]
     for tag in tags {
         let header: [UInt8] = [tag, 0x81, 0x80]
-        #expect(parseDer(header.appending(contentsOf: wire)) == .err(limit))
+        let extended = header.appending(contentsOf: wire)
+        #expect(reencodeBer(extended) == .ok(extended))
+        #expect(parseDer(extended).isOk)
     }
-    #expect(parseBer(indefiniteSequences(65)) == .err(limit))
-    #expect(parseBer(indefiniteSequences(512)) == .err(limit))
+    let deep = indefiniteSequences(4096)
+    guard let der = reencodeBer(deep).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(parseDer(der) == parseBer(deep))
+    #expect(parseBer(deep.removingLast()) == .err(.truncated(deep.count - 2)))
+}
+
+@Test
+func nestedDerOnAGreenThread() {
+    par let result = walkDeepDer(4096)
+    #expect(result)
+}
+
+func walkDeepDer(_ depth: Int) -> Bool {
+    var value: Asn1Value = .nullValue
+    var other: Asn1Value = .boolean(false)
+    for i in 0..<depth {
+        value = .sequence([.set([.explicitContext(i, [value])])])
+        other = .sequence([.set([.explicitContext(i, [other])])])
+    }
+    guard let wire = encodeDer(value).ok() else { return false }
+    guard let read = parseDer(wire).ok() else { return false }
+    return read == value && read != other && read.debugDescription().contains("Asn1Value.nullValue")
+}
+
+@Test
+func canonicalOrderComparesValuesAcrossChunkBoundaries() {
+    let raw: Asn1Value = .rawTlv(Asn1Tag.sequence(), [2, 1, 3])
+    let nested: Asn1Value = .sequence([Asn1Value.fromInt(2)])
+    let bytes: [UInt8] = [0x31, 10, 0x30, 3, 2, 1, 2, 0x30, 3, 2, 1, 3]
+    #expect(encodeDer(.set([raw, nested])) == .ok(bytes))
+    #expect(encodeDer(.set([nested, raw])) == .ok(bytes))
+    #expect(nested != raw)
+    #expect(nested.debugDescription() == "Asn1Value.sequence([Asn1Value.integer(0x02)])")
 }
 
 @Test
@@ -49,14 +83,7 @@ func constructedChildStaysInsideItsParent() {
 }
 
 @Test
-func encodingCountsParentsAndAllowsWideValues() {
-    var value: Asn1Value = .sequence([])
-    for _ in 1..<64 { value = .sequence([value]) }
-    #expect(encodeDer(value) == .ok(sixtyFourSequences()))
-    #expect(encodeDer(.set([value])).isErr)
-    #expect(encodeDer(.explicitContext(0, [value])).isErr)
-    for _ in 64..<512 { value = .sequence([value]) }
-    #expect(encodeDer(value).isErr)
+func encodingAllowsWideValues() {
     var items: [Asn1Value] = []
     for _ in 0..<256 { items = items.appending(.nullValue) }
     let wide: Asn1Value = .sequence(items)

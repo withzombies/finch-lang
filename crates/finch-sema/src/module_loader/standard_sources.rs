@@ -98,6 +98,7 @@ standard_modules! {
     "asn1" => STD_ASN1 [
         "asn1/asn1",
         "asn1/tags",
+        "asn1/walk",
         "asn1/writer",
         "asn1/reader",
         "asn1/codec",

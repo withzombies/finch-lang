@@ -16,7 +16,35 @@
 
 import strings
 
-func encodeDerValue(_ value: Asn1Value, depth: Int) -> Result<[UInt8], Asn1Error> {
+// A DER header needs the full length of its children. Finish each
+// container bottom up, then copy the chunks into the result just once.
+// Rebuilding a byte array at every level would make a chain quadratic.
+func encodeDerValue(_ value: Asn1Value) -> Result<[UInt8], Asn1Error> {
+    let cursor = walk(value)
+    var open: WriteContainer? = nil
+    while let step = cursor.next() {
+        match step {
+            case let .begin(tag) => {
+                open = .some(WriteContainer(tag: tag, parent: open))
+            }
+            case let .leaf(item) => {
+                let bytes = encodeLeaf(item)?
+                guard let parent = open else { return .ok(bytes) }
+                parent.append(chunk(bytes))
+            }
+            case .end => {
+                guard let frame = open else { break }
+                let result = frame.finish()?
+                open = frame.parent
+                guard let parent = open else { return .ok(result.bytes()) }
+                parent.append(result)
+            }
+        }
+    }
+    return .err(.codec(.invalidValue("incomplete ASN.1 value")))
+}
+
+func encodeLeaf(_ value: Asn1Value) -> Result<[UInt8], Asn1Error> {
     return match value {
         case let .boolean(b) => wrapTlv(Asn1Tag.boolean(), [if b { UInt8(255) } else { UInt8(0) }])
         case let .integer(bytes) => encodeIntegerDer(bytes)
@@ -29,10 +57,8 @@ func encodeDerValue(_ value: Asn1Value, depth: Int) -> Result<[UInt8], Asn1Error
         case let .ia5String(s) => encodeIa5Der(s)
         case let .utcTime(s) => wrapTlv(Asn1Tag.utcTime(), s.utf8.toArray())
         case let .generalizedTime(s) => wrapTlv(Asn1Tag.generalizedTime(), s.utf8.toArray())
-        case let .sequence(items) => encodeSequenceDer(items, Asn1Tag.sequence(), depth: depth + 1)
-        case let .set(items) => encodeSetDer(items, depth: depth + 1)
-        case let .explicitContext(num, items) => encodeSequenceDer(items, Asn1Tag.context(num, constructed: true), depth: depth + 1)
         case let .rawTlv(tag, body) => wrapTlv(tag, body)
+        case _ => .err(.codec(.invalidValue("expected an ASN.1 leaf")))
     }
 }
 
@@ -123,29 +149,6 @@ func isMinimalIntegerBytes(_ bytes: [UInt8]) -> Bool {
     return true
 }
 
-func compareBytesLex(_ a: [UInt8], _ b: [UInt8]) -> Int {
-    let limit = if a.count < b.count { a.count } else { b.count }
-    var i = 0
-    while i < limit {
-        let av = Int(a[i])
-        let bv = Int(b[i])
-        if av < bv {
-            return -1
-        }
-        if av > bv {
-            return 1
-        }
-        i += 1
-    }
-    if a.count < b.count {
-        return -1
-    }
-    if a.count > b.count {
-        return 1
-    }
-    return 0
-}
-
 func wrapTlv(_ tag: Asn1Tag, _ body: [UInt8]) -> Result<[UInt8], Asn1Error> {
     var out = encodeTag(tag)?
     out = out.appending(contentsOf: encodeDerLength(body.count))
@@ -153,30 +156,85 @@ func wrapTlv(_ tag: Asn1Tag, _ body: [UInt8]) -> Result<[UInt8], Asn1Error> {
     return .ok(out)
 }
 
-func encodeSequenceDer(_ items: [Asn1Value], _ tag: Asn1Tag, depth: Int) -> Result<[UInt8], Asn1Error> {
-    checkAsn1Depth(depth)?
-    var body: [UInt8] = []
-    for item in items {
-        let enc = encodeDerValue(item, depth: depth)?
-        body = body.appending(contentsOf: enc)
-    }
-    return wrapTlv(tag, body)
+// Each run owns a disjoint chain of nonempty chunks. A child is linked
+// exactly once, after any SET ordering comparisons have finished.
+class DerChunk {
+    let data: [UInt8]
+    var next: DerChunk? = nil
 }
 
-func encodeSetDer(_ items: [Asn1Value], depth: Int) -> Result<[UInt8], Asn1Error> {
-    checkAsn1Depth(depth)?
-    var encodedItems: [[UInt8]] = []
-    for item in items {
-        let enc = encodeDerValue(item, depth: depth)?
-        encodedItems = encodedItems.appending(enc)
+struct DerRun {
+    let first: DerChunk
+    let last: DerChunk
+    let size: Int
+}
+
+func chunk(_ bytes: [UInt8]) -> DerRun {
+    let part = DerChunk(data: bytes)
+    return DerRun(first: part, last: part, size: bytes.count)
+}
+
+impl DerRun {
+    func bytes() -> [UInt8] {
+        var out: [UInt8] = []
+        var current: DerChunk? = .some(self.first)
+        while let part = current {
+            out = out.appending(contentsOf: part.data)
+            current = part.next
+        }
+        return out
     }
-    // Compare the entire encodings, including each tag and length.
-    let sorted = encodedItems.sorted(by: { a, b in compareBytesLex(a, b) < 0 })
-    var body: [UInt8] = []
-    for elem in sorted {
-        body = body.appending(contentsOf: elem)
+
+    // Compare the complete encodings. A raw TLV can cross a chunk
+    // boundary in the other encoding, so advance each side separately.
+    func precedes(_ other: DerRun) -> Bool {
+        var left = self.first
+        var right = other.first
+        var i = 0
+        var j = 0
+        while true {
+            if left.data[i] != right.data[j] { return left.data[i] < right.data[j] }
+            i += 1
+            j += 1
+            if i == left.data.count {
+                guard let next = left.next else { return self.size < other.size }
+                left = next
+                i = 0
+            }
+            guard j == right.data.count else { continue }
+            guard let next = right.next else { return false }
+            right = next
+            j = 0
+        }
     }
-    return wrapTlv(Asn1Tag.set(), body)
+}
+
+class WriteContainer {
+    let tag: Asn1Tag
+    let parent: WriteContainer?
+    var children: [DerRun] = []
+    var size: Int = 0
+}
+
+impl WriteContainer {
+    func append(_ run: DerRun) {
+        self.size += run.size
+        self.children = self.children.appending(run)
+    }
+
+    func finish() -> Result<DerRun, Asn1Error> {
+        let tag = encodeTag(self.tag)?
+        let header = DerChunk(data: tag.appending(contentsOf: encodeDerLength(self.size)))
+        let runs = if self.children.count > 1 && self.tag == Asn1Tag.set() {
+            self.children.sorted(by: { a, b in a.precedes(b) })
+        } else { self.children }
+        var tail = header
+        for run in runs {
+            tail.next = .some(run.first)
+            tail = run.last
+        }
+        return .ok(DerRun(first: header, last: tail, size: header.data.count + self.size))
+    }
 }
 
 func encodeBitStringDer(_ unusedBits: Int, _ bytes: [UInt8]) -> Result<[UInt8], Asn1Error> {
