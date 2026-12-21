@@ -1,7 +1,7 @@
 //! Scope links can be deeper than the native stack of a task or timer
 //! thread. Traverse in both directions without recursive calls.
 
-use super::{Scope, ScopeInner};
+use super::{Scope, ScopeInner, run_cancel_hook};
 use crate::sync::bridge::{Interruption, TaskId, WaiterHandle, scheduler_hooks};
 use std::sync::{Arc, Weak};
 
@@ -100,7 +100,7 @@ impl Scope {
             )
         };
         for hook in hooks {
-            hook();
+            run_cancel_hook(hook);
         }
         Some(cancellation)
     }
@@ -124,6 +124,77 @@ mod tests {
     use std::thread;
 
     const DEPTH: usize = if cfg!(miri) { 8 } else { 8192 };
+
+    #[test]
+    fn a_panicking_hook_cannot_strand_the_timeout_owner_or_skip_nested_scopes() {
+        use crate::scope::{BodyOutcome, TimeoutError, WithTimeoutOutcome, with_timeout_on_clock};
+        use crate::sync::{FakeClock, WaitResult};
+
+        let clock = FakeClock::new(0);
+        let hooks = scheduler_hooks();
+        let (send, recv) = std::sync::mpsc::channel();
+        let result = with_timeout_on_clock(10, &clock, None, |scope| {
+            let nested = Scope::begin(Some(Arc::clone(scope)));
+            scope.register_on_cancel(Arc::new(|| panic!("first cancellation hook")));
+            scope.register_on_cancel(Arc::new(move || {
+                send.send(hooks.current_task_id()).unwrap()
+            }));
+
+            let waiter = hooks.create_waiter();
+            assert_eq!(clock.advance_and_fire_ms(10), 1);
+            assert_eq!(recv.try_recv(), Ok(waiter.task_id));
+            assert!(nested.is_cancelled());
+            let cause = Interruption::Targeted(scope.id());
+            // Verify delivery before parking so a missed wake cannot hang the test.
+            assert_eq!(hooks.check_interruption(), Some(cause));
+            assert_eq!(
+                hooks.park_waiter(&waiter, true),
+                WaitResult::Interrupted(cause)
+            );
+            hooks.retire_waiter(&waiter);
+            nested.drain();
+            nested.end();
+            BodyOutcome::<(), ()>::Interrupted(cause)
+        });
+        assert_eq!(
+            result,
+            WithTimeoutOutcome::Result(Err(TimeoutError::Expired))
+        );
+        assert_eq!(hooks.check_interruption(), None);
+    }
+
+    #[test]
+    fn drain_runs_later_hooks_after_reentrant_release_and_hook_panics() {
+        struct Reenter(Weak<Scope>, std::sync::mpsc::Sender<&'static str>);
+        impl Drop for Reenter {
+            fn drop(&mut self) {
+                let send = self.1.clone();
+                self.0
+                    .upgrade()
+                    .unwrap()
+                    .register_on_cancel(Arc::new(move || {
+                        send.send("late").unwrap();
+                        panic!("hook registered during drain");
+                    }));
+                self.1.send("released").unwrap();
+                panic!("dropping hook capture");
+            }
+        }
+        let scope = Scope::begin(None);
+        let (send, recv) = std::sync::mpsc::channel();
+        let capture = Reenter(Arc::downgrade(&scope), send.clone());
+        scope.register_on_cancel(Arc::new(move || {
+            capture.1.send("first").unwrap();
+            panic!("drain hook");
+        }));
+        scope.register_on_cancel(Arc::new(move || send.send("last").unwrap()));
+        scope.drain();
+        scope.end();
+        assert_eq!(
+            recv.try_iter().collect::<Vec<_>>(),
+            ["first", "late", "released", "last"]
+        );
+    }
 
     #[test]
     fn cancellation_closes_nested_scopes_once_in_registration_order() {

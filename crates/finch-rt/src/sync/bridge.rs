@@ -417,16 +417,25 @@ impl Drop for HostTaskGuard {
     }
 }
 
-/// The host timer worker and the reactor each serve many independent callers.
-/// Invoke only after releasing the queue and handle locks. A Rust callback
-/// can unwind, and the panic payload's destructor can reenter the scheduler
-/// or itself unwind. Both must finish before retiring the callback's task.
+/// Run outside runtime locks. The Rust panic hook observes unwinding as
+/// usual, but cleanup must continue even if the panic payload's destructor
+/// reenters the runtime or itself unwinds.
+pub(crate) fn try_callback<T>(callback: impl FnOnce() -> T) -> Option<T> {
+    let mut payload = match catch_unwind(AssertUnwindSafe(callback)) {
+        Ok(value) => return Some(value),
+        Err(payload) => payload,
+    };
+    while let Err(next) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+        payload = next;
+    }
+    None
+}
+
+/// Timer workers and reactors serve many independent callers. Retire the
+/// callback's task only after releasing any panic payload.
 pub(crate) fn run_timer_callback(callback: Box<dyn FnOnce() + Send + 'static>) {
     let _task = HostTaskGuard::enter(None);
-    let mut result = catch_unwind(AssertUnwindSafe(callback));
-    while let Err(payload) = result {
-        result = catch_unwind(AssertUnwindSafe(|| drop(payload)));
-    }
+    let _ = try_callback(callback);
 }
 
 struct TaskState {

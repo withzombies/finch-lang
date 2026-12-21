@@ -17,6 +17,7 @@ use crate::sched::park::WaitPolicy;
 use crate::sync::actor::waits;
 use crate::sync::bridge::{
     CancelMaskGuard, Interruption, ScopeId, TaskId, WaitResult, WaiterHandle, scheduler_hooks,
+    try_callback,
 };
 
 static NEXT_SCOPE_ID: AtomicU64 = AtomicU64::new(1);
@@ -158,6 +159,14 @@ struct ChildSlot {
     outcome_taken: bool,
     outcome: ChildOutcome,
     join_waiters: Vec<WaiterHandle>,
+}
+
+// Both operations can run user code. Catch the call before releasing the
+// final reference so a second panic in a capture's destructor cannot abort
+// the cancellation walk. Synchronous hooks retain the calling task's mask.
+fn run_cancel_hook(hook: Arc<dyn Fn() + Send + Sync>) {
+    let _ = try_callback(|| hook());
+    let _ = try_callback(|| drop(hook));
 }
 
 struct ScopeInner {
@@ -328,21 +337,18 @@ impl Scope {
         inner.secondary_errors.clone()
     }
 
-    /// Registers a non-parking callback invoked (outside the scope lock) when
-    /// this scope begins cancelling or draining (used by `Service::serve` to
-    /// close admission immediately upon scope exit).
+    /// Registers a non-parking callback for cancellation or drain. If
+    /// admission is already closed, the callback runs immediately. It always
+    /// runs outside the scope lock. An unwinding Rust panic is reported to
+    /// the panic hook and does not propagate to the caller or skip later
+    /// callbacks, child cancellation or waiter notifications.
     pub fn register_on_cancel(&self, hook: Arc<dyn Fn() + Send + Sync>) {
-        let already_closed = {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.cancelled || !inner.admission_open {
-                true
-            } else {
-                inner.cancel_hooks.push(Arc::clone(&hook));
-                false
-            }
-        };
-        if already_closed {
-            hook();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.cancelled || !inner.admission_open {
+            drop(inner);
+            run_cancel_hook(hook);
+        } else {
+            inner.cancel_hooks.push(hook);
         }
     }
 
@@ -765,7 +771,7 @@ impl Scope {
             std::mem::take(&mut inner.cancel_hooks)
         };
         for hook in cancel_hooks {
-            hook();
+            run_cancel_hook(hook);
         }
         let hooks = scheduler_hooks();
 
