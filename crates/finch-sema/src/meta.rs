@@ -27,9 +27,9 @@ use crate::module_loader::{
 };
 use crate::ty::Ty;
 
-/// Version 4 records which inputs a child borrows from the caller until
-/// a particular scope drains. Older summaries lack these dependencies.
-pub const META_FORMAT_VERSION: u32 = 4;
+/// Version 5 records which arguments a callee stores in another argument.
+/// Older summaries lack these alias edges at a subsequent transfer.
+pub const META_FORMAT_VERSION: u32 = 5;
 /// Compiler version string embedded in `.meta` files.
 pub const COMPILER_VERSION: &str = finch_abi::TOOLCHAIN_VERSION;
 

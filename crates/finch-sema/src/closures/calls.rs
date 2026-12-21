@@ -293,7 +293,7 @@ impl Visitor for AccumulatorReturns<'_> {
 }
 
 pub(crate) struct Contract<'a> {
-    pub(super) def: Option<DefId>,
+    pub(crate) def: Option<DefId>,
     params: Option<&'a [ParamSummary]>,
     indices: Option<Vec<usize>>,
     fallback: Option<ParamSummary>,

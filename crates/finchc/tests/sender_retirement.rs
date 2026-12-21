@@ -188,7 +188,8 @@ func main() {
         let callback = { consume(move item) }
         let both = (callback, callback)
         let stored = [pass(both.0)]
-        precondition(once(stored[0]) == i)
+        let call = once
+        precondition(call(stored[0]) == i)
         print(f"inside {drops.read()}")
     }
     let last = Item(value: 42)

@@ -12,6 +12,7 @@ mod retire;
 mod rust_calls;
 mod scope_loans;
 mod single_use;
+mod stores;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -168,7 +169,7 @@ fn merge_origins(into: &mut Origins, from: Origins) {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct InputEffect {
     // A declaration records its ownership requirement on the parameter.
     // Source spans in the defining package do not identify client files.
@@ -177,7 +178,17 @@ struct InputEffect {
     returned: bool,
     retained: bool,
     published: bool,
+    /// A write through another parameter attaches this input to that
+    /// particular owner. A call can resolve the owner to a fresh local.
+    #[serde(default)]
+    stored_in: BTreeSet<usize>,
     crosses_task: bool,
+}
+
+impl InputEffect {
+    fn may_retain(&self) -> bool {
+        self.retained || !self.stored_in.is_empty()
+    }
 }
 
 /// Ownership facts exported with an inferred function signature. A call
@@ -234,7 +245,8 @@ impl OwnershipSummary {
         self.scope_loans.extend(&more.scope_loans);
         let mut changed = self.scope_loans.len() != before;
         for (input, new) in self.params.iter_mut().zip(&more.params) {
-            let before = *input;
+            let before = input.clone();
+            input.stored_in.extend(&new.stored_in);
             input.required = input.required.or(new.required);
             input.returned |= new.returned;
             input.retained |= new.retained;
@@ -453,7 +465,7 @@ pub fn check_region_isolation(
                     .and_then(|v| v.get_mut(i))
                 {
                     summary.returns_reference = effect.returned;
-                    summary.retains_reference = effect.retained;
+                    summary.retains_reference = effect.may_retain();
                 }
                 let actor_input = env
                     .as_ref()
@@ -526,6 +538,7 @@ struct Checker<'a> {
     pass: Pass<'a>,
     reported: HashSet<(Span, &'static str)>,
     child: Option<LocalId>,
+    shared_classes: Roots,
     in_closure: bool,
     /// An early return ends the closure, while execution in its caller
     /// continues. Preserve writes and moves from every such exit.
@@ -569,6 +582,7 @@ fn analyze(
         effects: OwnershipSummary::empty(func.params.len()),
         reported: HashSet::new(),
         child: None,
+        shared_classes: Roots::new(),
         in_closure: false,
         closure_returns: None,
         turn: func.owner_ty.as_ref().is_some_and(|ty| ctx.is_actor(ty))
@@ -583,10 +597,9 @@ fn analyze(
     };
     for local in &func.locals {
         if local.is_param || local.is_self {
-            state.bind(
-                local.id,
-                references.roots(&local.ty, Origin::parameter(local.id, &local.ty)),
-            );
+            let origin = Origin::parameter(local.id, &local.ty);
+            checker.note_shared_class(&local.ty, origin);
+            state.bind(local.id, references.roots(&local.ty, origin));
             if local.is_self && checker.turn {
                 state.turn_names.insert(local.id);
             }
@@ -717,7 +730,10 @@ impl<'a> Checker<'a> {
     }
 
     fn check_loans(&mut self, id: LocalId, span: Span, state: &State) {
-        let roots = state.roots(id);
+        let all = state.roots(id);
+        let roots = self
+            .local(id)
+            .map_or_else(|| all.clone(), |l| self.owner_region(&l.ty, &all));
         let name = self.name(id);
         if let Some((&scope, _)) = state.spawned.iter().find(|(_, r)| !roots.is_disjoint(r)) {
             self.emit(
@@ -884,7 +900,8 @@ impl<'a> Checker<'a> {
         if self.in_closure {
             return;
         }
-        self.effects.published_result |= roots.iter().any(|r| state.published.contains_key(r));
+        let owners = self.owner_region(&self.func.ret_ty, roots);
+        self.effects.published_result |= owners.iter().any(|r| state.published.contains_key(r));
         self.effects.local_recipe |= roots.iter().any(|r| matches!(r, Origin::LocalRecipe(..)));
         self.effects.private_capture |= roots.iter().any(|r| matches!(r, Origin::LocalCapture(..)));
         for &r in roots {
@@ -895,7 +912,9 @@ impl<'a> Checker<'a> {
                     self.effects.returns_receiver = true;
                 }
             }
-            if matches!(r, Origin::ActorState | Origin::Global) || state.retained.contains_key(&r) {
+            if matches!(r, Origin::ActorState | Origin::Global)
+                || (owners.contains(&r) && state.retained.contains_key(&r))
+            {
                 self.effects.shared_result = true;
             }
         }
@@ -978,10 +997,11 @@ impl<'a> Checker<'a> {
 
     fn transfer(&mut self, id: LocalId, span: Span, state: &mut State) -> Roots {
         self.check_read(id, span, state);
-        let roots = state.roots(id);
+        let all = state.roots(id);
         let Some(local) = self.local(id) else {
-            return roots;
+            return all;
         };
+        let roots = self.owner_region(&local.ty, &all);
         let name = local.name.clone();
         let exclusive = self.identity(&local.ty);
         if local.ty.is_scope() {
@@ -1052,7 +1072,14 @@ impl<'a> Checker<'a> {
             self.invalidate_aliases(id, span, &roots, None, state);
         }
         state.moved.insert(id, span);
-        roots
+        if let Some(child) = self.child
+            && all.len() != roots.len()
+        {
+            let shared = all.difference(&roots).copied().collect();
+            self.check_task_boundary(&shared, span);
+            state.borrowed.entry(child).or_default().extend(&shared);
+        }
+        all
     }
 
     fn overlap(&mut self, span: Span, both: bool) {
@@ -1319,13 +1346,8 @@ impl<'a> Checker<'a> {
                 } else if self.ctx.is_actor(&receiver.ty) || owners.contains(&Origin::ActorState) {
                     self.publish(roots, span, state);
                 } else {
-                    if owners
-                        .iter()
-                        .any(|r| matches!(r, Origin::Input(_) | Origin::Global))
-                    {
-                        self.publish(roots, span, state);
-                    }
-                    self.connect(&owners, roots, span, state);
+                    let owners = self.owner_region(&receiver.ty, &owners);
+                    self.store_field(&owners, roots, span, state);
                 }
             }
             HirAssignTarget::Tuple(parts) => {
@@ -1609,7 +1631,7 @@ impl<'a> Checker<'a> {
                             self.begin_callback(*closure_id, state);
                         }
                         if self.identity(&cap.ty) {
-                            let region = state.roots(cap.local);
+                            let region = self.owner_region(&cap.ty, &state.roots(cap.local));
                             self.invalidate_aliases(
                                 cap.local,
                                 span,
@@ -1868,7 +1890,25 @@ impl<'a> Checker<'a> {
         args: &[HirExpr],
         state: &mut State,
     ) -> Roots {
-        let def = target_def(target);
+        // An immutable alias of a free function keeps its ownership
+        // summary. A bound method also has a hidden receiver, and an
+        // unknown callback may retain any argument.
+        let def = target_def(target).or_else(|| {
+            if !matches!(target, CallTarget::Indirect) {
+                return None;
+            }
+            let body = self.func.body.as_ref()?;
+            let targets = self.callback_targets.get_or_insert_with(|| {
+                crate::closures::CallTargets::collect(self.ctx, self.func, body, self.env)
+            });
+            let def = targets.resolve(self.ctx, target, callee, args).def?;
+            let sig = self.ctx.funcs.get(&def)?;
+            (sig.kind == FuncKind::Free
+                && WellKnown::from_def_id(def).is_none()
+                && sig.params.len() == args.len()
+                && self.summaries.contains_key(&def))
+            .then_some(def)
+        });
         let sig = def.and_then(|d| self.ctx.funcs.get(&d));
         let summary = def.and_then(|d| self.summary(d));
         let imported = def.and_then(|d| self.ctx.callback_summaries.get(&d));
@@ -1906,6 +1946,7 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
+        self.note_shared_class(&expr.ty, fresh(expr.span));
         let mut result = self.references.roots(&expr.ty, fresh(expr.span));
         let captures = if let Some(c) = callee {
             self.callback = CallbackUse::Immediate;
@@ -2037,6 +2078,7 @@ impl<'a> Checker<'a> {
         let loans = summary
             .map(|s| &s.scope_loans)
             .filter(|loans| !loans.is_empty());
+        let stores = summary.filter(|s| s.params.iter().any(|p| !p.stored_in.is_empty()));
         let mut actuals = BTreeMap::new();
         for (index, arg) in args.iter().enumerate() {
             let i = mapping
@@ -2061,7 +2103,7 @@ impl<'a> Checker<'a> {
                     HirExprKind::FuncRef { def_id, .. } => self
                         .summary(def_id)
                         .and_then(|s| s.params.get(loan))
-                        .is_some_and(|p| !p.returned && !p.retained && p.required.is_none()),
+                        .is_some_and(|p| !p.returned && !p.may_retain() && p.required.is_none()),
                     _ => false,
                 };
                 if !safe && with_body {
@@ -2079,7 +2121,7 @@ impl<'a> Checker<'a> {
                 || (!aggregate
                     && matches!(arg.ty, Ty::Fn { .. })
                     && cb.is_some_and(|p| p.crosses_task)
-                    && effect.is_some_and(|p| !p.retained && !p.returned))
+                    && effect.is_some_and(|p| !p.may_retain() && !p.returned))
             {
                 // A child callback can outlive the helper call without
                 // escaping the scope. Infer retention separately from the
@@ -2097,7 +2139,7 @@ impl<'a> Checker<'a> {
                     HirExprKind::FuncRef { def_id, .. }
                         if self
                             .summary(def_id)
-                            .is_some_and(|s| s.params.iter().all(|p| !p.retained)) => {}
+                            .is_some_and(|s| s.params.iter().all(|p| !p.may_retain())) => {}
                     // A stored callback or an opaque forwarding parameter
                     // may keep an element. Export that fact to its callers.
                     _ => self.retain(&supplied, arg.span, state),
@@ -2214,7 +2256,8 @@ impl<'a> Checker<'a> {
             let retained = wk == Some(WellKnown::Mutex)
                 || (lock_write && matches!(arg.ty, Ty::Fn { .. }))
                 || effect.is_some_and(|e| e.retained)
-                || cb.is_some_and(|c| c.retains_reference)
+                || (cb.is_some_and(|c| c.retains_reference)
+                    && effect.is_none_or(|e| e.stored_in.is_empty()))
                 || missing_witness
                 || (unknown && cb.is_none());
             // Every Scope parameter is borrowed. Its implementation cannot
@@ -2239,9 +2282,17 @@ impl<'a> Checker<'a> {
                 // nothing about retention after the last join.
                 self.retain(&roots, arg.span, state);
             }
-            if loans.is_some() {
-                actuals.insert(i, roots);
+            // A field can outlive a traversal or response callback even
+            // when its owner is a local in the surrounding function.
+            if effect.is_some_and(|e| !e.stored_in.is_empty()) {
+                self.check_borrow_escape(&roots, arg.span);
             }
+            if loans.is_some() || stores.is_some() {
+                actuals.entry(i).or_insert_with(Roots::new).extend(roots);
+            }
+        }
+        if let Some(stores) = stores {
+            self.forward_stores(stores, &mut actuals, &mut result, expr.span, state);
         }
         if let Some(loans) = loans {
             self.forward_scope_loans(loans, &actuals, &rec, expr.span, state);

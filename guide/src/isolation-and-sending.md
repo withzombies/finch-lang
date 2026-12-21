@@ -161,6 +161,41 @@ inside the child. If a helper starts requiring ownership, callers must
 supply it. Assigning that helper to an ordinary callback type would hide
 this obligation, so Finch rejects the assignment.
 
+### Sharing a counter while moving a private object
+
+A job can carry a reference to a shared counter. Each worker owns its
+job and can change it. The caller keeps reading the counter. Constructing
+the job in a helper leaves that distinction intact.
+
+```finch
+class Progress { let finished: Atomic<Int> = Atomic(0) }
+class Job {
+    let progress: Progress
+    var remaining: Int
+}
+
+func makeJob(_ progress: Progress) -> Job {
+    Job(progress: progress, remaining: 1)
+}
+
+func finish(_ job: Job) -> Int {
+    job.remaining -= 1
+    return job.progress.finished.add(1)
+}
+
+func main() {
+    let progress = Progress()
+    let job = makeJob(progress)
+    par let count = finish(move job)
+    precondition(count == 1)
+    precondition(progress.finished.read() == 1)
+}
+```
+
+An explicit `move progress` would require exclusive ownership of the
+counter itself. Finch reports `E0412` if you attempt that handoff while
+the child can still use it.
+
 ### Sender-side alias invalidation
 
 The returned flight has a new binding. Old names stay invalid, even after
@@ -180,6 +215,10 @@ func main() {
     print(alias.bytes.count)
 }
 ```
+
+If a helper stores one private object in a field of another, moving the
+owner also invalidates aliases of the stored object. Finch records which
+argument receives the reference, even across module boundaries.
 
 The same rule applies when a callback saves an element of a collection.
 The array contains a reference to the original buffer. Reading an element
