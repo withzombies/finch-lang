@@ -73,6 +73,9 @@ CALLER_CHECKS = {
         "kani_proofs::shims::spans::text",
     },
     "finch-rt": {
+        "codec::decoder",
+        "codec::publish_parse",
+        "codec::rt_codec_dec_free",
         "arc::publication::publish",
         "arc::actors::visit_edges",
         "arc::claim::Claim::<ACYCLIC>::take",

@@ -2789,5 +2789,69 @@
     "after": "if !node.live && !exclusively_internal(-1, node.incoming, node.pinned) {",
     "harness": "kani_proofs::actor_edges::proof_actor_edges_singleton",
     "expect": "only the isolated pin is a candidate"
+  },
+  {
+    "id": "codec-child-keeps-root",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "Self::Child(Arc::downgrade(doc))",
+    "after": "Self::Root(Arc::clone(doc))",
+    "harness": "kani_proofs::codec_handles::proof_codec_borrowed_values",
+    "expect": "the child must not retain the root document"
+  },
+  {
+    "id": "codec-replace-active-alias",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "slot.get_or_insert_with(|| create(index))",
+    "after": "slot.insert(create(index))",
+    "harness": "kani_proofs::codec_handles::proof_codec_borrowed_values",
+    "expect": "the same value must reuse its original handle"
+  },
+  {
+    "id": "codec-child-wrong-node",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "create(index)",
+    "after": "create(index.saturating_add(1))",
+    "harness": "kani_proofs::codec_handles::proof_codec_borrowed_values",
+    "expect": "the original handle must name its own node"
+  },
+  {
+    "id": "codec-index-truncates",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "items.get(usize::try_from(index).ok()?)",
+    "after": "items.get(index as u32 as usize)",
+    "harness": "kani_proofs::codec_handles::proof_codec_list_bounds",
+    "expect": "a lookup may return only the requested node"
+  },
+  {
+    "id": "codec-null-record-succeeds",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "write_err_msg(out_err_msg, \"null decoder\") };\n        return DEC_ERR_INVALID_VALUE;",
+    "after": "write_err_msg(out_err_msg, \"null decoder\") };\n        return DEC_OK;",
+    "harness": "kani_proofs::codec_handles::proof_codec_null_outputs",
+    "expect": "absent input must not open a record"
+  },
+  {
+    "id": "codec-empty-parse-success",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "ParseErr::Syntax(msg) => (PARSE_ERR_SYNTAX, msg),",
+    "after": "ParseErr::Syntax(msg) => (PARSE_OK, msg),",
+    "harness": "kani_proofs::codec_handles::proof_codec_empty_input",
+    "expect": "empty JSON must leave the decoder slot untouched"
+  },
+  {
+    "id": "codec-scalar-truncates",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "Some(CodecNode::Int(n)) => Some(*n),",
+    "after": "Some(CodecNode::Int(n)) => Some(i128::from(*n as i32)),",
+    "harness": "kani_proofs::codec_handles::proof_codec_integer_root",
+    "expect": "the parsed integer must reach the output slot intact"
+  },
+  {
+    "id": "codec-root-retained",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "unsafe { drop(Box::from_raw(root_dec)) };",
+    "after": "unsafe { std::mem::forget(Box::from_raw(root_dec)) };",
+    "harness": "kani_proofs::codec_handles::proof_codec_integer_root",
+    "expect": "free must release the last document owner"
   }
 ]

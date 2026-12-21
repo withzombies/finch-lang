@@ -125,6 +125,24 @@
     "print-no-file-msg",
     "print-same-length"
   ],
+  "kani_proofs::codec_handles::proof_codec_borrowed_values": [
+    "codec-child-keeps-root",
+    "codec-child-wrong-node",
+    "codec-replace-active-alias"
+  ],
+  "kani_proofs::codec_handles::proof_codec_empty_input": [
+    "codec-empty-parse-success"
+  ],
+  "kani_proofs::codec_handles::proof_codec_integer_root": [
+    "codec-root-retained",
+    "codec-scalar-truncates"
+  ],
+  "kani_proofs::codec_handles::proof_codec_list_bounds": [
+    "codec-index-truncates"
+  ],
+  "kani_proofs::codec_handles::proof_codec_null_outputs": [
+    "codec-null-record-succeeds"
+  ],
   "kani_proofs::collections::proof_collection_ownership_descriptors": [
     "dictionary-require-two-cycles",
     "dictionary-share-private"

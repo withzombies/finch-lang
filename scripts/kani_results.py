@@ -59,6 +59,11 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
+        "kani_proofs::codec_handles::proof_codec_null_outputs": 2,
+        "kani_proofs::codec_handles::proof_codec_list_bounds": 4,
+        "kani_proofs::codec_handles::proof_codec_borrowed_values": 1,
+        "kani_proofs::codec_handles::proof_codec_empty_input": 1,
+        "kani_proofs::codec_handles::proof_codec_integer_root": 2,
         "kani_proofs::actor_edges::proof_actor_edges_identify": 3,
         "kani_proofs::actor_edges::proof_actor_edges_singleton": 2,
         "kani_proofs::storage::proof_buffer_storage_contract": 6,

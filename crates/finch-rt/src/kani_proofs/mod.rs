@@ -24,6 +24,7 @@ pub mod batteries_sys;
 pub(crate) mod bounded;
 pub mod claims;
 pub mod codec_and_core_io;
+pub mod codec_handles;
 pub mod collections;
 pub mod cycles;
 pub mod dictionary;
@@ -66,6 +67,7 @@ pub fn run_all_kani_smoke_proofs() {
     cycles::run_smoke_proofs();
     dictionary::run_smoke_proofs();
     codec_and_core_io::run_smoke_proofs();
+    codec_handles::smoke();
     ffi_and_io::run_smoke_proofs();
     formatting::run_smoke_proofs();
     network::run_smoke_proofs();
