@@ -1117,14 +1117,16 @@ pub(super) fn proof_signal_subscription() {
 #[cfg_attr(kani, kani::unwind(6))]
 pub(super) fn proof_trap_site_lookup() {
     use crate::sched::traps::find;
-    use finch_abi::traps::Row;
+    use finch_abi::traps::{CALL, Row};
     let code = [0_u8; 16];
     let a: u32 = kani::any();
     let b: u32 = kani::any();
     kani::assume(a < b && b < 16);
     let path = u32::from_ne_bytes(*b"m.fi");
     // Two sites and a path that ends exactly at the end of the record.
-    let words = [2, 4, a, 11, 1, 1, b, 12, 2, 2, path];
+    let call: bool = kani::any();
+    let reason = if call { CALL } else { 1 };
+    let words = [2, 4, a, 11, 1, reason, b, 12, 2, reason, path];
     let rows = [Row {
         function: code.as_ptr(),
         sites: words.as_ptr(),
@@ -1133,15 +1135,19 @@ pub(super) fn proof_trap_site_lookup() {
     let start = code.as_ptr().addr();
     // SAFETY: The array holds two complete sites and four path bytes.
     // KANI: proof_trap_site_lookup
-    match unsafe { find(&rows, pc) } {
+    let wanted: bool = kani::any();
+    match unsafe { find(&rows, pc, wanted) } {
         Some((site, path)) => {
             assert_eq!(pc, start + site.offset as usize);
+            assert_eq!(wanted, call);
             assert_eq!(site.line, if site.offset == a { 11 } else { 12 });
             assert_eq!(path, b"m.fi");
             kani::cover!(site.offset == b, "second site found");
         }
         None => {
-            assert!(pc.wrapping_sub(start) != a as usize && pc.wrapping_sub(start) != b as usize);
+            let offset = pc.wrapping_sub(start);
+            assert!(wanted != call || (offset != a as usize && offset != b as usize));
+            kani::cover!(offset == a as usize, "other kind of site skipped");
             kani::cover!(pc < start, "before the function");
         }
     }

@@ -12,22 +12,37 @@ pub(crate) fn format_size() -> ! {
     std::process::abort();
 }
 
+/// Print the mistake before looking for its line. If the lookup fails, the
+/// message is still complete.
+#[cold]
+#[inline(never)]
+pub(crate) fn at_caller(message: std::fmt::Arguments<'_>) -> ! {
+    use std::io::Write;
+    let mut error = std::io::stderr().lock();
+    let _ = write!(error, "finch runtime trap: {message}");
+    if let Some(line) = crate::sched::traps::caller() {
+        let _ = error.write_all(line.text());
+    }
+    let _ = error.write_all(b"\n");
+    std::process::abort();
+}
+
 /// A UTF-8 view uses the same bounds contract as an array.
 #[cold]
 #[inline(never)]
 pub(crate) fn string_index(index: i64, len: usize) -> ! {
-    eprintln!("finch runtime trap: UTF-8 index {index} out of bounds for length {len}");
-    std::process::abort();
+    at_caller(format_args!(
+        "UTF-8 index {index} out of bounds for length {len}"
+    ))
 }
 
 /// A semaphore cannot start empty and act as a signal between tasks.
 #[cold]
 #[inline(never)]
 pub(crate) fn semaphore_without_permits() -> ! {
-    eprintln!(
-        "finch runtime trap: Semaphore needs at least one permit. To signal another task, cancel a tasks.Cancellation"
-    );
-    std::process::abort();
+    at_caller(format_args!(
+        "Semaphore needs at least one permit. To signal another task, cancel a tasks.Cancellation"
+    ))
 }
 
 /// Traps on checked `Atomic<Int>` signed 64-bit integer overflow without

@@ -273,7 +273,12 @@ pub(super) fn emit_function(
         debug.record(mir_fn, body, &ctx, &locations, cg.object_module.isa());
     }
     if let Some(sources) = cg.source_map {
-        cg.traps.record(sources, mir_fn, body, &ctx, &locations);
+        let checked: Vec<_> = finch_abi::traps::CALLS
+            .iter()
+            .filter_map(|name| cg.extern_funcs.get(*name).copied())
+            .collect();
+        cg.traps
+            .record(sources, mir_fn, body, &ctx, &locations, &checked);
     }
     Ok(())
 }

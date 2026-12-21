@@ -1,8 +1,12 @@
-//! The table that explains a trap instruction after it stops a program.
+//! The table that finds the source line after a trap stops a program.
 //!
 //! Generated code checks arithmetic with a single illegal instruction. The
 //! compiler records what each one means in an object-file section, and the
 //! runtime reads that section only while the process is already dying.
+//!
+//! A function that uses one of [`CALLS`] also lists its return addresses. Those
+//! runtime functions detect a mistake themselves, such as an array index out
+//! of bounds, and look up their caller to name its line.
 //!
 //! Each function with traps adds one [`Row`]. It points at `u32` words in
 //! native byte order: the number of sites, the path length in bytes, four
@@ -22,11 +26,13 @@ pub struct Row {
     pub sites: *const u32,
 }
 
-/// One trap instruction. Line zero means that the source is unknown.
+/// One trap instruction, or one call with reason [`CALL`]. Line zero means
+/// that the source is unknown.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Site {
-    /// Distance from the start of the function.
+    /// Distance from the start of the function to the instruction, or to the
+    /// return address of a call.
     pub offset: u32,
     pub line: u32,
     pub column: u32,
@@ -46,6 +52,16 @@ pub const ASSERTION: u32 = 7;
 pub const PRECONDITION: u32 = 8;
 pub const UNREACHABLE: u32 = 9;
 pub const CALL_STATUS: u32 = 10;
+/// A return address. It explains no signal by itself.
+pub const CALL: u32 = 11;
+
+/// Runtime functions that stop the program when their caller made a mistake.
+pub const CALLS: [&str; 4] = [
+    crate::symbols::RT_ARRAY_GET,
+    crate::symbols::RT_ARRAY_SET,
+    crate::symbols::RT_SEMAPHORE_NEW,
+    "rt_string_byte_at",
+];
 
 /// The text after `finch runtime trap: `.
 #[must_use]

@@ -1,11 +1,12 @@
-//! Record the source line and meaning of every trap instruction.
+//! Record the source line and meaning of every trap instruction, and the
+//! line of each runtime call that can stop the program.
 //!
 //! Cranelift knows the final offset of each trap after it compiles a body.
 //! The rows go in one named section, which the linker joins across objects.
 //! `finch-rt` reads it when a program stops. No generated code refers to it.
 
 use cranelift_codegen::{Context, ir::TrapCode};
-use cranelift_module::FuncId;
+use cranelift_module::{FuncId, ModuleReloc, ModuleRelocTarget};
 use cranelift_object::ObjectProduct;
 use finch_abi::traps;
 use finch_diagnostics::SourceMap;
@@ -51,6 +52,7 @@ impl TrapTable {
         id: FuncId,
         ctx: &Context,
         locations: &Locations,
+        checked: &[FuncId],
     ) {
         let Some(code) = ctx.compiled_code() else {
             return;
@@ -59,21 +61,29 @@ impl TrapTable {
             return;
         };
         let regions = code.buffer.get_srclocs_sorted();
+        let traps = code.buffer.traps().iter();
+        let traps = traps.filter_map(|trap| Some((trap.offset, trap.offset, reason(trap.code)?)));
+        // Imports are often called through a register, which hides the target
+        // of each call. Keep every call in a function that names one of them.
+        let stops = code.buffer.relocs().iter().any(|reloc| {
+            let target = ModuleReloc::from_mach_reloc(reloc, &ctx.func, id).name;
+            matches!(target, ModuleRelocTarget::User { namespace: 0, index }
+                if checked.contains(&FuncId::from_u32(index)))
+        });
+        let calls = code.buffer.call_sites().filter(|_| stops);
+        let calls = calls.map(|call| (call.ret_addr - 1, call.ret_addr, traps::CALL));
         let mut sites = Vec::new();
-        for trap in code.buffer.traps() {
-            let Some(reason) = reason(trap.code) else {
-                continue;
-            };
-            let next = regions.partition_point(|region| region.start <= trap.offset);
+        for (instruction, offset, reason) in traps.chain(calls) {
+            let next = regions.partition_point(|region| region.start <= instruction);
             let position = next
                 .checked_sub(1)
                 .and_then(|index| regions.get(index))
-                .filter(|region| trap.offset < region.end)
+                .filter(|region| instruction < region.end)
                 .and_then(|region| locations.get(region.loc))
                 .filter(|span| span.file == function.span.file)
                 .map(|span| source.line_col(span.start));
             let (line, column) = position.map_or((0, 0), |p| (p.line as u32, p.col as u32));
-            sites.push([trap.offset, line, column, reason]);
+            sites.push([offset, line, column, reason]);
         }
         if sites.is_empty() {
             return;

@@ -9,7 +9,7 @@
 //! The handler may interrupt any code. It reads immutable tables, formats
 //! into a fixed buffer and calls `write` once. It never allocates or locks.
 
-use finch_abi::traps::{HEADER_WORDS, Row, SITE_WORDS, Site, message};
+use finch_abi::traps::{CALL, HEADER_WORDS, Row, SITE_WORDS, Site, message};
 
 const LIMIT: usize = 1024;
 
@@ -59,27 +59,35 @@ pub(crate) fn describe(site: Site, path: &[u8]) -> Line {
     let mut line = Line::new();
     line.push(b"finch runtime trap: ");
     line.push(message(site.reason).as_bytes());
-    line.push(if site.line == 0 { b" in " } else { b" at " });
-    // Leave room for the longest message, both numbers and punctuation.
-    let tail = path.len().saturating_sub(LIMIT - 128);
-    line.push(path.get(tail..).unwrap_or_default());
-    if site.line > 0 {
-        line.push(b":");
-        line.number(site.line);
-        line.push(b":");
-        line.number(site.column);
-    }
+    line.place(site, path);
     line.push(b"\n");
     line
 }
 
-/// Find the trap instruction at `pc`.
+impl Line {
+    fn place(&mut self, site: Site, path: &[u8]) {
+        let line = self;
+        line.push(if site.line == 0 { b" in " } else { b" at " });
+        // Leave room for the longest message, both numbers and punctuation.
+        let tail = path.len().saturating_sub(LIMIT - 128);
+        line.push(path.get(tail..).unwrap_or_default());
+        if site.line > 0 {
+            line.push(b":");
+            line.number(site.line);
+            line.push(b":");
+            line.number(site.column);
+        }
+    }
+}
+
+/// Find the trap instruction at `pc`, or the checked call that returns there.
+/// A call can end where a trap instruction begins, so the caller says which.
 ///
 /// # Safety
 /// Every row must point to a live record in the format that
 /// `finch_abi::traps` defines, and stay unchanged for the returned path.
 // KANI: proof_trap_site_lookup
-pub(crate) unsafe fn find(rows: &[Row], pc: usize) -> Option<(Site, &[u8])> {
+pub(crate) unsafe fn find(rows: &[Row], pc: usize, call: bool) -> Option<(Site, &[u8])> {
     for row in rows {
         let Some(offset) = pc.checked_sub(row.function.addr()) else {
             continue;
@@ -97,7 +105,10 @@ pub(crate) unsafe fn find(rows: &[Row], pc: usize) -> Option<(Site, &[u8])> {
                 std::slice::from_raw_parts(path, bytes),
             )
         };
-        if let Some(site) = sites.iter().find(|site| site.offset as usize == offset) {
+        if let Some(site) = sites
+            .iter()
+            .find(|site| site.offset as usize == offset && (site.reason == CALL) == call)
+        {
             return Some((*site, path));
         }
     }
@@ -105,11 +116,17 @@ pub(crate) unsafe fn find(rows: &[Row], pc: usize) -> Option<(Site, &[u8])> {
 }
 
 #[cfg(not(any(miri, kani)))]
-pub(crate) use os::{AltStack, install};
+pub(crate) use os::{AltStack, caller, install};
+
+/// The model checkers have no native frames to read.
+#[cfg(any(miri, kani))]
+pub(crate) fn caller() -> Option<Line> {
+    None
+}
 
 #[cfg(not(any(miri, kani)))]
 mod os {
-    use super::{Row, describe, find};
+    use super::{Line, Row, describe, find};
     use nix::sys::signal::{self, SaFlags, SigAction, SigHandler, SigSet, Signal};
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -152,7 +169,10 @@ mod os {
         // is the instruction. The linker built the table from compiler
         // output, and it stays mapped for the life of the process.
         // KANI: proof_trap_site_lookup
-        let found = unsafe { info.as_ref().and_then(|i| find(rows(), i.si_addr().addr())) };
+        let found = unsafe {
+            info.as_ref()
+                .and_then(|i| find(rows(), i.si_addr().addr(), false))
+        };
         if let Some((site, path)) = found {
             let line = describe(site, path);
             let text = line.text();
@@ -165,6 +185,66 @@ mod os {
         // return the same instruction runs again and stops the process.
         // KANI: proof_trap_site_lookup
         unsafe { libc::signal(libc::SIGILL, libc::SIG_DFL) };
+    }
+
+    /// Name the Finch line that called the current runtime function. Generated
+    /// code has no unwind records, but only its first return address is
+    /// needed, and the frames above that belong to this Rust library.
+    pub(crate) fn caller() -> Option<Line> {
+        const DEPTH: usize = 24;
+        struct Walk {
+            left: usize,
+            found: Option<Line>,
+        }
+        // SAFETY: These declarations match the Itanium unwinder that std links.
+        // KANI: proof_trap_site_lookup
+        unsafe extern "C" {
+            fn _Unwind_Backtrace(
+                step: extern "C" fn(*mut libc::c_void, *mut libc::c_void) -> i32,
+                data: *mut libc::c_void,
+            ) -> i32;
+            fn _Unwind_GetIP(context: *mut libc::c_void) -> usize;
+            #[cfg(target_os = "macos")]
+            fn _Unwind_GetGR(context: *mut libc::c_void, register: i32) -> usize;
+        }
+        extern "C" fn step(context: *mut libc::c_void, data: *mut libc::c_void) -> i32 {
+            const CONTINUE: i32 = 0;
+            const STOP: i32 = 4;
+            // SAFETY: The unwinder passes back the exclusive Walk below and a
+            // live context. The table is immutable compiler output.
+            // KANI: proof_trap_site_lookup
+            unsafe {
+                let walk = &mut *data.cast::<Walk>();
+                let found = find(rows(), _Unwind_GetIP(context), true);
+                // The macOS unwinder stops before a frame without records.
+                // Its ABI keeps the caller's x29 and return address at x29.
+                #[cfg(target_os = "macos")]
+                let found = found.or_else(|| {
+                    let frame =
+                        std::ptr::with_exposed_provenance::<[usize; 2]>(_Unwind_GetGR(context, 29));
+                    find(rows(), frame.as_ref()?[1], true)
+                });
+                if let Some((site, path)) = found {
+                    let mut line = Line::new();
+                    line.place(site, path);
+                    walk.found = Some(line);
+                }
+                walk.left -= 1;
+                if walk.left == 0 || walk.found.is_some() {
+                    STOP
+                } else {
+                    CONTINUE
+                }
+            }
+        }
+        let mut walk = Walk {
+            left: DEPTH,
+            found: None,
+        };
+        // SAFETY: `step` never unwinds and `walk` outlives the call.
+        // KANI: proof_trap_site_lookup
+        unsafe { _Unwind_Backtrace(step, (&raw mut walk).cast()) };
+        walk.found
     }
 
     #[cfg(target_os = "macos")]
@@ -307,7 +387,7 @@ mod tests {
         let base = code.as_ptr().addr();
         let at = |offset: usize| {
             // SAFETY: Both records and the rows outlive the lookup.
-            unsafe { find(&rows, base + offset) }.map(|(site, path)| {
+            unsafe { find(&rows, base + offset, false) }.map(|(site, path)| {
                 String::from_utf8_lossy(describe(site, path).text()).into_owned()
             })
         };

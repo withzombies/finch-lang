@@ -114,8 +114,8 @@ line to standard error first, in debug and release builds:
 finch runtime trap: integer overflow at src/main.finch:12:20
 ```
 
-Division by zero, `value!` on `nil` and a conversion such as `UInt8(256)`
-report in the same form.
+Division by zero, `value!` on `nil`, a conversion such as `UInt8(256)` and an
+array index out of bounds report in the same form.
 
 ```finch
 var title = "Finch"
