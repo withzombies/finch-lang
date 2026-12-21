@@ -7,6 +7,9 @@
 //! directives, strings (including multiline, raw, and interpolated strings),
 //! and numeric literals completely intact.
 
+#[cfg(any(kani, test))]
+mod contracts;
+
 use finch_syntax::lexer::token::Keyword;
 
 /// Punctuation and operator kinds in longest-match order matching `finch-syntax`.
@@ -343,6 +346,7 @@ fn count_raw_string_hashes(cursor: &ScanCursor<'_>) -> usize {
     }
 }
 
+#[cfg_attr(kani, kani::ensures(|result: &bool| *result == contracts::closing_suffix(cursor, quote_bytes, hash_count)))]
 fn has_closing_hashes(cursor: &ScanCursor<'_>, quote_bytes: usize, hash_count: usize) -> bool {
     for i in 0..hash_count {
         if cursor.peek_byte_at(quote_bytes.saturating_add(i)) != Some(b'#') {

@@ -1963,5 +1963,69 @@
       "dropping both cursors must preserve the caller's claim",
       "crate::kani_proofs::arc::live_or_empty(obj)"
     ]
+  },
+  {
+    "id": "syntax-byte-offset-wrap",
+    "path": "crates/finch-syntax/src/lexer/cursor.rs",
+    "before": "self.pos\n            .checked_add(offset)",
+    "after": "Some(self.pos.wrapping_add(offset))",
+    "harness": "lexer::contracts::proof_cursor_byte_offset",
+    "expect": "|value: &Option<u8>| super::contracts::byte_matches(self, offset, *value)"
+  },
+  {
+    "id": "syntax-accept-bare-hashes",
+    "path": "crates/finch-syntax/src/lexer/mod.rs",
+    "before": "if i > 0 && cursor.peek_byte_at(i) == Some(b'\"') {",
+    "after": "if i > 0 {",
+    "harness": "lexer::contracts::proof_raw_string_opener",
+    "expect": "only consecutive hashes followed by a quote open a raw string"
+  },
+  {
+    "id": "fmt-miss-first-hash",
+    "path": "crates/finch-fmt/src/scanner.rs",
+    "before": "cursor.peek_byte_at(quote_bytes.saturating_add(i))",
+    "after": "cursor.peek_byte_at(quote_bytes.saturating_add(i).saturating_add(1))",
+    "harness": "scanner::contracts::proof_closing_hashes",
+    "expect": "|result: &bool| *result == contracts::closing_suffix(cursor, quote_bytes, hash_count)"
+  },
+  {
+    "id": "fmt-require-one-extra-hash",
+    "path": "crates/finch-fmt/src/scanner.rs",
+    "before": "has_closing_hashes(cursor, 1, hash_count)",
+    "after": "has_closing_hashes(cursor, 1, hash_count.saturating_add(1))",
+    "harness": "scanner::contracts::proof_raw_body_boundary",
+    "expect": "stop after a complete terminator or before the newline"
+  },
+  {
+    "id": "text-leading-group-separator",
+    "path": "crates/finch-text/src/lib.rs",
+    "before": "digits.saturating_sub(1).checked_div(group)?",
+    "after": "digits.checked_div(group)?",
+    "harness": "contracts::proof_grouped_len",
+    "expect": "|out: &Option<usize>| contracts::exact_grouping(digits, group, *out)"
+  },
+  {
+    "id": "text-short-grouped-padding",
+    "path": "crates/finch-text/src/lib.rs",
+    "before": "count = count.checked_add(1)?;",
+    "after": "count = count.checked_add(0)?;",
+    "harness": "contracts::proof_grouped_padding",
+    "expect": "reserve the smallest attainable width and the full suffix"
+  },
+  {
+    "id": "text-short-suffix-budget",
+    "path": "crates/finch-text/src/lib.rs",
+    "before": "grouped_len(count, group)?.checked_add(suffix)?",
+    "after": "grouped_len(count, group)?.checked_add(suffix.saturating_sub(1))?",
+    "harness": "contracts::proof_grouped_padding",
+    "expect": "reserve the smallest attainable width and the full suffix"
+  },
+  {
+    "id": "text-stale-padded-count",
+    "path": "crates/finch-text/src/lib.rs",
+    "before": "Some((count, bytes))",
+    "after": "Some((digits, bytes))",
+    "harness": "contracts::proof_grouped_padding",
+    "expect": "return enough digits to fill the grouped byte budget"
   }
 ]

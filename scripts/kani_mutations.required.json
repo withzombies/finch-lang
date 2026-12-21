@@ -1,4 +1,12 @@
 {
+  "contracts::proof_grouped_len": [
+    "text-leading-group-separator"
+  ],
+  "contracts::proof_grouped_padding": [
+    "text-short-grouped-padding",
+    "text-short-suffix-budget",
+    "text-stale-padded-count"
+  ],
   "kani_proofs::arc::proof_actor_graph_lifetime": [
     "actor-accept-excess-edges",
     "actor-admit-limit",
@@ -443,5 +451,17 @@
     "uring-resubmit-cancel",
     "uring-return-error-as-success",
     "uring-skip-late-release"
+  ],
+  "lexer::contracts::proof_cursor_byte_offset": [
+    "syntax-byte-offset-wrap"
+  ],
+  "lexer::contracts::proof_raw_string_opener": [
+    "syntax-accept-bare-hashes"
+  ],
+  "scanner::contracts::proof_closing_hashes": [
+    "fmt-miss-first-hash"
+  ],
+  "scanner::contracts::proof_raw_body_boundary": [
+    "fmt-require-one-extra-hash"
   ]
 }

@@ -7,6 +7,18 @@ import sys
 # A misplaced cfg or deleted cover! can otherwise turn "all reached" into zero
 # obligations. These are minimum counts. Every additional goal must pass too.
 REQUIRED = {
+    "finch-fmt": {
+        "scanner::contracts::proof_raw_body_boundary": 3,
+        "scanner::contracts::proof_closing_hashes": 4,
+    },
+    "finch-syntax": {
+        "lexer::contracts::proof_raw_string_opener": 3,
+        "lexer::contracts::proof_cursor_byte_offset": 4,
+    },
+    "finch-text": {
+        "contracts::proof_grouped_padding": 3,
+        "contracts::proof_grouped_len": 4,
+    },
     # The ABI crate runs without a filter. Include new harnesses automatically
     # and check that dropping an existing proof cannot turn the job green.
     "finch-abi": {

@@ -77,6 +77,15 @@ fi
 
 if [[ "$group" == all || "$group" == compiler ]]; then
     verify_selected finch-abi
+    verify_batch finch-fmt \
+        scanner::contracts::proof_closing_hashes \
+        scanner::contracts::proof_raw_body_boundary
+    verify_batch finch-syntax \
+        lexer::contracts::proof_cursor_byte_offset \
+        lexer::contracts::proof_raw_string_opener
+    verify_batch finch-text \
+        contracts::proof_grouped_len \
+        contracts::proof_grouped_padding
     verify_batch finch-sema \
         kani_proofs::proof_type_facts_send_reference_requires_isolation_or_immutable_storage \
         kani_proofs::proof_type_facts_weak_edges_excluded_from_strong_cycles \
