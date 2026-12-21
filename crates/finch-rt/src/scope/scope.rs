@@ -5,6 +5,8 @@
 //! Implements the runtime semantics specified in `guide/src/stdlib/tasks.md`,
 //! `guide/src/green-threads.md#structured-parallelism-with-par-let`, and historical design archive: `book/plan.md`.
 
+mod tree;
+
 use std::any::Any;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -171,14 +173,6 @@ struct ScopeInner {
     cancel_hooks: Vec<Arc<dyn Fn() + Send + Sync>>,
 }
 
-/// Mark children under the scope lock, then notify them after releasing it.
-/// Sending a notification or closing a nested scope can itself run cleanup.
-struct ChildCancellation {
-    tasks: Vec<TaskId>,
-    nested: Vec<Arc<Scope>>,
-    join_waiters: Vec<WaiterHandle>,
-}
-
 impl ScopeInner {
     // The vector is append-only, including after join and cancellation.
     // Child IDs are one-based. Zero identifies the parent at the ABI.
@@ -192,46 +186,6 @@ impl ScopeInner {
 
     fn child_mut(&mut self, id: u64) -> Option<&mut ChildSlot> {
         self.children.get_mut(Self::child_index(id)?)
-    }
-
-    fn cancel_children(&mut self, except: Option<u64>) -> ChildCancellation {
-        self.admission_open = false;
-        let mut tasks = Vec::new();
-        let mut join_waiters = Vec::new();
-        let except = except.and_then(Self::child_index);
-        for (index, slot) in self.children.iter_mut().enumerate() {
-            if Some(index) != except && !slot.finished {
-                slot.cancelled = true;
-                if let Some(tid) = slot.task_id {
-                    tasks.push(tid);
-                }
-            }
-            // A parent can be joining a different child from the one that failed.
-            join_waiters.append(&mut slot.join_waiters);
-        }
-        ChildCancellation {
-            tasks,
-            nested: self.child_scopes.iter().filter_map(Weak::upgrade).collect(),
-            join_waiters,
-        }
-    }
-}
-
-impl ChildCancellation {
-    fn notify(self, failed_scope: Option<&Scope>) {
-        let hooks = scheduler_hooks();
-        for nested in self.nested {
-            nested.cancel();
-        }
-        for task in self.tasks {
-            hooks.notify_task_interrupted(task, Interruption::Cancelled);
-        }
-        if let Some(scope) = failed_scope {
-            scope.notify_owner_targeted();
-        }
-        for waiter in self.join_waiters {
-            hooks.wake_waiter(&waiter);
-        }
     }
 }
 
@@ -301,16 +255,14 @@ impl Scope {
         let id = ScopeId(NEXT_SCOPE_ID.fetch_add(1, Ordering::Relaxed));
         let owner_task_id = scheduler_hooks().current_task_id();
 
-        let parent_cancelled = parent.as_ref().is_some_and(|p| p.is_cancelled());
-
         let scope = Arc::new(Self {
             id,
             owner_task_id,
-            parent: parent.clone(),
+            parent,
             inner: Mutex::new(ScopeInner {
                 owner_active: true,
-                admission_open: !parent_cancelled,
-                cancelled: parent_cancelled,
+                admission_open: true,
+                cancelled: false,
                 live_count: 0,
                 children: Vec::new(),
                 first_error: None,
@@ -321,7 +273,9 @@ impl Scope {
             }),
         });
 
-        if let Some(ref p) = parent {
+        // Publish the weak link or inherit cancellation under one lock.
+        // Until then only this constructor can observe the new scope.
+        if let Some(p) = &scope.parent {
             let mut p_inner = p.inner.lock().unwrap_or_else(|e| e.into_inner());
             if p_inner.cancelled {
                 drop(p_inner);
@@ -796,23 +750,6 @@ impl Scope {
             },
             other => Err(other),
         }
-    }
-
-    /// Closes admission and requests cancellation on all unfinished children
-    /// and nested child scopes without waiting for them to exit.
-    pub fn cancel(&self) {
-        let (cancellation, hooks) = {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.cancelled = true;
-            (
-                inner.cancel_children(None),
-                std::mem::take(&mut inner.cancel_hooks),
-            )
-        };
-        for hook in hooks {
-            hook();
-        }
-        cancellation.notify(None);
     }
 
     /// Close admission and wait for every child to finish cleanup. A normal
