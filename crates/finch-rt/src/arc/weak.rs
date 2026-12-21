@@ -14,7 +14,7 @@
 //! recycled object addresses can never revive an expired weak slot.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering, fence};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use finch_abi::{CycleColor, ObjHeader};
@@ -88,6 +88,9 @@ pub(crate) fn weak_state_invalidate(state: &mut WeakTargetState) {
 pub(crate) fn weak_ref_dec_is_final(weak_refs: &AtomicUsize) -> bool {
     let prev = weak_refs.fetch_sub(1, Ordering::Release);
     debug_assert!(prev > 0, "WeakControlBlock weak_refs underflow");
+    if prev == 1 {
+        acquire_final_release!(weak_refs);
+    }
     prev == 1
 }
 
@@ -212,10 +215,9 @@ unsafe fn release_control_block(block: *mut WeakControlBlock) {
     // KANI: proof_arc_weak_control_block_state_machine
     let is_final = unsafe { weak_ref_dec_is_final(&(*block).weak_refs) };
     if is_final {
-        fence(Ordering::Acquire);
         let live_prev = LIVE_WEAK_BLOCKS.fetch_sub(1, Ordering::Release);
         debug_assert!(live_prev > 0, "LIVE_WEAK_BLOCKS underflow");
-        // SAFETY: `prev == 1` with Acquire fence guarantees this thread holds
+        // SAFETY: `prev == 1` with acquire ordering guarantees this thread holds
         // the final reference to `block`, originally created via `Box::into_raw`.
         unsafe {
             drop(Box::from_raw(block));

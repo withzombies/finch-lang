@@ -4,7 +4,7 @@
 
 use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering, fence};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use finch_abi::{
@@ -499,7 +499,7 @@ pub(crate) unsafe fn rc_dec_step_kernel(obj: *mut ObjHeader, check_cyclic: bool)
         }
         if prev == -1 {
             // Final shared release won: synchronize with all prior releases.
-            fence(Ordering::Acquire);
+            acquire_final_release!(hdr.count);
             RcDecStep::DestroyNow
         } else {
             RcDecStep::KeepAlive

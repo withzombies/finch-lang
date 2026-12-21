@@ -2,6 +2,19 @@
 //! destruction worklist, publication promotion, lazy CoW demotion, per-task
 //! Bacon–Rajan cycle collection, and heap outcome records.
 
+// Only the last owner calls this, immediately after its release RMW
+// changed the count to zero. ThreadSanitizer cannot see a standalone
+// acquire fence. As in Rust's Arc, acquire the same release sequence
+// with a load of the zero count in instrumented builds.
+macro_rules! acquire_final_release {
+    ($counter:expr) => {{
+        #[cfg(finch_sanitize = "thread")]
+        let _ = $counter.load(std::sync::atomic::Ordering::Acquire);
+        #[cfg(not(finch_sanitize = "thread"))]
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+    }};
+}
+
 pub(crate) mod actors;
 pub mod cycles;
 pub mod header;
