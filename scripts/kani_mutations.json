@@ -2938,5 +2938,53 @@
     "after": "self.ops.elem_align >= ops.elem_align",
     "harness": "kani_proofs::array_output::proof_array_item_storage",
     "expect": "a byte array lacks word alignment"
+  },
+  {
+    "id": "forward-overwrite-capacity",
+    "path": "crates/finch-codegen/src/abi.rs",
+    "before": "OUTCOME_STATUS_OFFSET..OUTCOME_PAYLOAD_SIZE_OFFSET,",
+    "after": "OUTCOME_STATUS_OFFSET..OUTCOME_SCOPE_ID_OFFSET,",
+    "harness": "kani_proofs::proof_forwarded_outcome_bytes",
+    "expect": "|ranges| crate::kani_proofs::preserves_outcome_capacity(ranges, error_bytes, caller_capacity)"
+  },
+  {
+    "id": "forward-truncate-control",
+    "path": "crates/finch-codegen/src/abi.rs",
+    "before": "OUTCOME_STATUS_OFFSET..OUTCOME_PAYLOAD_SIZE_OFFSET,",
+    "after": "OUTCOME_STATUS_OFFSET..OUTCOME_STATUS_OFFSET + 1,",
+    "harness": "kani_proofs::proof_forwarded_outcome_contract",
+    "expect": "|ranges| crate::kani_proofs::preserves_outcome_capacity(ranges, error_bytes, caller_capacity)"
+  },
+  {
+    "id": "forward-drop-target",
+    "path": "crates/finch-codegen/src/abi.rs",
+    "before": "OUTCOME_SCOPE_ID_OFFSET..OUTCOME_HEADER_SIZE + payload,",
+    "after": "OUTCOME_HEADER_SIZE..OUTCOME_HEADER_SIZE + payload,",
+    "harness": "kani_proofs::proof_forwarded_outcome_bytes",
+    "expect": "|ranges| crate::kani_proofs::preserves_outcome_capacity(ranges, error_bytes, caller_capacity)"
+  },
+  {
+    "id": "forward-cancel-payload",
+    "path": "crates/finch-codegen/src/abi.rs",
+    "before": "error_bytes.unwrap_or(0).min(caller_capacity);",
+    "after": "error_bytes.unwrap_or(caller_capacity).min(caller_capacity);",
+    "harness": "kani_proofs::proof_forwarded_outcome_contract",
+    "expect": "|ranges| crate::kani_proofs::preserves_outcome_capacity(ranges, error_bytes, caller_capacity)"
+  },
+  {
+    "id": "forward-miss-error-tail",
+    "path": "crates/finch-codegen/src/abi.rs",
+    "before": "error_bytes.unwrap_or(0).min(caller_capacity);",
+    "after": "error_bytes.unwrap_or(0).min(caller_capacity).saturating_sub(1);",
+    "harness": "kani_proofs::proof_forwarded_outcome_contract",
+    "expect": "|ranges| crate::kani_proofs::preserves_outcome_capacity(ranges, error_bytes, caller_capacity)"
+  },
+  {
+    "id": "forward-ignore-capacity",
+    "path": "crates/finch-codegen/src/abi.rs",
+    "before": "error_bytes.unwrap_or(0).min(caller_capacity);",
+    "after": "error_bytes.unwrap_or(0).min(u32::MAX as usize);",
+    "harness": "kani_proofs::proof_forwarded_outcome_contract",
+    "expect": "|ranges| crate::kani_proofs::preserves_outcome_capacity(ranges, error_bytes, caller_capacity)"
   }
 ]

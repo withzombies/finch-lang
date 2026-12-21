@@ -139,6 +139,8 @@ if [[ "$group" == all || "$group" == compiler ]]; then
         frame::proof_consuming_one_alias_preserves_the_other
     verify_batch finch-codegen \
         kani_proofs::proof_native_alignment \
+        kani_proofs::proof_forwarded_outcome_contract \
+        kani_proofs::proof_forwarded_outcome_bytes \
         kani_proofs::proof_align_up_invariants_and_overflow_behavior \
         kani_proofs::proof_struct_packing_two_and_three_fields \
         kani_proofs::proof_tagged_enum_layout_invariants \

@@ -1,12 +1,16 @@
 //! Calling conventions, Cranelift signature construction, runtime import
 //! prototypes, and process entry-point (`main`) emission.
 
+use core::ops::Range;
 use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlagsData, Signature, types};
 use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId as ClifFuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
-use finch_abi::{CallStatus, OUTCOME_HEADER_SIZE, SupportedTarget, symbols};
+use finch_abi::{
+    CallStatus, OUTCOME_HEADER_SIZE, OUTCOME_PAYLOAD_SIZE_OFFSET, OUTCOME_SCOPE_ID_OFFSET,
+    OUTCOME_STATUS_OFFSET, SupportedTarget, symbols,
+};
 use finch_mir::{MirFunction, MirModule, MirType};
 
 use crate::error::CodegenError;
@@ -93,6 +97,25 @@ pub(crate) fn outcome_layout(ok_size: usize, err_size: usize) -> (usize, usize) 
     let capacity = ok_size.max(err_size);
     let stride = align_up(OUTCOME_HEADER_SIZE + capacity, 16);
     (capacity, stride)
+}
+
+/// Copy a propagated exit between records at the same byte offsets.
+/// The status and flags travel with the exit, as does the scope ID.
+/// The capacity belongs to the caller, which may eventually free the
+/// record using that size. Cancellation (`None`) carries no payload.
+#[cfg_attr(kani, kani::requires(caller_capacity <= u32::MAX as usize))]
+#[cfg_attr(kani, kani::ensures(|ranges| crate::kani_proofs::preserves_outcome_capacity(
+    ranges, error_bytes, caller_capacity
+)))]
+pub(crate) fn forwarded_ranges(
+    error_bytes: Option<usize>,
+    caller_capacity: usize,
+) -> [Range<usize>; 2] {
+    let payload = error_bytes.unwrap_or(0).min(caller_capacity);
+    [
+        OUTCOME_STATUS_OFFSET..OUTCOME_PAYLOAD_SIZE_OFFSET,
+        OUTCOME_SCOPE_ID_OFFSET..OUTCOME_HEADER_SIZE + payload,
+    ]
 }
 
 /// Computes the complete [`FuncAbi`] for a [`MirFunction`].

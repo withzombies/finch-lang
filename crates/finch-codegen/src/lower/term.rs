@@ -19,7 +19,9 @@ use finch_mir::{
     TerminatorKind, TrapReason,
 };
 
-use crate::abi::{FuncAbiMode, OutcomeAllocation, compute_indirect_sig, outcome_layout};
+use crate::abi::{
+    FuncAbiMode, OutcomeAllocation, compute_indirect_sig, forwarded_ranges, outcome_layout,
+};
 use crate::descriptors::{WITNESS_METHOD_COUNT_OFFSET, WITNESS_METHODS_OFFSET};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
@@ -2631,6 +2633,23 @@ fn alloc_outcome_record(
     }
 }
 
+/// Preserve the capacity written by the allocator, including the size
+/// of any tail padding reserved by a parallel task.
+fn forward_exit(
+    fb: &mut FunctionBuilder<'_>,
+    caller: Value,
+    callee: Value,
+    error_bytes: Option<usize>,
+    capacity: usize,
+) {
+    for bytes in forwarded_ranges(error_bytes, capacity) {
+        let offset = bytes.start as i64;
+        let dst = fb.ins().iadd_imm_s(caller, offset);
+        let src = fb.ins().iadd_imm_s(callee, offset);
+        emit_memcpy(fb, dst, src, bytes.len(), 8);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dispatch_three_exit(
     fl: &mut FuncLowering<'_, '_, '_>,
@@ -2704,14 +2723,12 @@ fn dispatch_three_exit(
     // Err landing block: forward error header + payload into our own `outcome_ptr`, free heap record, jump to `err_bb`.
     fb.switch_to_block(bb_err_take);
     if let Some(caller_outcome) = fl.outcome_ptr {
-        // Copy 16-byte OutcomeHeader + min(callee_err_size, caller_err_size) payload bytes.
-        let copy_payload = callee_err_size.min(fl.abi.outcome_payload_size);
-        emit_memcpy(
+        forward_exit(
             fb,
             caller_outcome,
             outcome_ptr,
-            OUTCOME_HEADER_SIZE + copy_payload,
-            8,
+            Some(callee_err_size),
+            fl.abi.outcome_payload_size,
         );
     }
     if is_heap_outcome {
@@ -2738,7 +2755,13 @@ fn dispatch_three_exit(
     // Cancel landing block: preserve targeted cancel header (`scope_id`, `flags`) into caller's outcome.
     fb.switch_to_block(bb_cancel_take);
     if let Some(caller_outcome) = fl.outcome_ptr {
-        emit_memcpy(fb, caller_outcome, outcome_ptr, OUTCOME_HEADER_SIZE, 8);
+        forward_exit(
+            fb,
+            caller_outcome,
+            outcome_ptr,
+            None,
+            fl.abi.outcome_payload_size,
+        );
     }
     if is_heap_outcome {
         let free_ref = fl.runtime_func_ref(fb, symbols::RT_OUTCOME_FREE)?;

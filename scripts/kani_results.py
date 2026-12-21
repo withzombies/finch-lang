@@ -177,6 +177,8 @@ REQUIRED = {
         "kani_proofs::sched::proof_sleep_millis_conversion": 2,
     },
     "finch-codegen": {
+        "kani_proofs::proof_forwarded_outcome_bytes": 5,
+        "kani_proofs::proof_forwarded_outcome_contract": 5,
         "kani_proofs::proof_native_alignment": 4,
         "kani_proofs::proof_align_up_invariants_and_overflow_behavior": 3,
         "kani_proofs::proof_struct_packing_two_and_three_fields": 3,

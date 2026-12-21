@@ -177,15 +177,30 @@ void rt_make_shared(void *raw) {
 void rt_make_shared_leaves(void *raw) { rt_make_shared(raw); }
 size_t rt_flush_suspects(void *suspects) { (void)suspects; return 0; }
 
+// The Rust allocator requires the same Layout at deallocation. Plain
+// free() would hide a caller overwriting its capacity with the callee's.
+typedef struct {
+    uint32_t allocated;
+    _Alignas(16) OutcomeHeader header;
+} MockOutcome;
+
 void *rt_outcome_new(uint32_t payload_size) {
-    OutcomeHeader *hdr = (OutcomeHeader *)calloc(1, sizeof(OutcomeHeader) + payload_size);
-    if (!hdr) abort();
-    hdr->payload_size = payload_size;
-    return hdr;
+    MockOutcome *record = calloc(1, sizeof(MockOutcome) + payload_size);
+    if (!record) abort();
+    record->allocated = payload_size;
+    record->header.payload_size = payload_size;
+    return &record->header;
 }
 
 void rt_outcome_free(void *outcome) {
-    free(outcome);
+    if (!outcome) return;
+    MockOutcome *record = (MockOutcome *)((uint8_t *)outcome - offsetof(MockOutcome, header));
+    if (record->header.payload_size != record->allocated) {
+        fprintf(stderr, "outcome capacity changed from %u to %u (status %u)\n",
+            record->allocated, record->header.payload_size, record->header.status);
+        exit(91);
+    }
+    free(record);
 }
 
 typedef struct {
@@ -1266,18 +1281,20 @@ fn native_typedesc_arc_drop_hook_and_destroy_fields_cascade() {
 }
 
 /// Builds a 3-frame `ThreeExit` call chain (`finch_main -> middle -> leaf(mode)`):
-/// - `mode == 0`: leaf returns `Ok(42)` -> middle returns `Ok(42)` -> main prints `42` and exits `0`
+/// - `mode == 0`: middle extracts `42` from the leaf tuple -> main prints `42` and exits `0`
 /// - `mode == 1`: leaf `PropagateError(99)` -> middle runs err cleanup (prints `701`) and forwards error -> main exits `1`
 /// - `mode == 2`: leaf `PropagateCancel` -> middle runs cancel cleanup (prints `702`) and propagates cancel -> main exits `2`
 fn build_three_exit_chain_module(mode: i64) -> MirModule {
     let mut m = MirModule::new("three_exit_chain");
 
-    // leaf(mode: Int) -> Int throws Int (cancellable)
+    // Leaf needs 24 payload bytes, middle only 8. Neither error forwarding
+    // nor cancellation may transfer leaf's allocation size to middle.
+    let wide = MirType::Tuple(vec![MirType::i64(); 3]);
     let mut b_leaf = MirBuilder::new_function(
         FuncId::new(0),
         "leaf",
         vec![(Some("mode".into()), MirType::i64(), Span::DUMMY)],
-        MirType::i64(),
+        wide.clone(),
         Span::DUMMY,
     );
     b_leaf.func_mut().is_cancellable = true;
@@ -1294,7 +1311,10 @@ fn build_three_exit_chain_module(mode: i64) -> MirModule {
     b_leaf.switch_to_block(bb_ok);
     b_leaf.assign(
         LocalId::RETURN_PLACE,
-        Rvalue::Use(Operand::const_i64(42)),
+        Rvalue::Aggregate {
+            kind: AggregateKind::Tuple,
+            operands: vec![Operand::const_i64(42); 3],
+        },
         Span::DUMMY,
     );
     b_leaf.ret(Span::DUMMY);
@@ -1320,10 +1340,11 @@ fn build_three_exit_chain_module(mode: i64) -> MirModule {
     let m_cancel = b_mid.new_block();
     let m_cancel_done = b_mid.new_block();
 
+    let result = b_mid.new_temp(wide, None, Span::DUMMY);
     b_mid.call(
         MirCallee::Direct(leaf_fid),
         vec![Operand::copy_local(LocalId::new(1))],
-        Some(Place::local(LocalId::RETURN_PLACE)),
+        Some(Place::local(result)),
         m_ok,
         Some(m_err),
         Some(m_cancel),
@@ -1331,6 +1352,11 @@ fn build_three_exit_chain_module(mode: i64) -> MirModule {
         Span::DUMMY,
     );
     b_mid.switch_to_block(m_ok);
+    b_mid.assign(
+        LocalId::RETURN_PLACE,
+        Rvalue::Use(Operand::Copy(Place::local(result).field(0))),
+        Span::DUMMY,
+    );
     b_mid.ret(Span::DUMMY);
 
     b_mid.switch_to_block(m_err);

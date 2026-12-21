@@ -422,6 +422,22 @@ can discover the error directly, without an interrupt. After draining,
 `attempt` returns `.err(.soldOut)`
 as a normal value to its own caller. The outer initializer has no `?`.
 
+One field in that header belongs to the caller. Suppose a child can
+return a tuple of three `Int` values, while its parent returns one `Int`.
+Both can propagate an eight-byte error. The child needs 24 bytes of
+payload space and the parent needs eight. On error, Finch forwards the
+status, flags, scope ID and error bytes. The parent keeps its own
+capacity. On cancellation it keeps the same capacity and copies no
+payload. Copying the whole header would make the parent later ask the
+allocator to free an eight-byte payload as if it held 24 bytes.
+
+The [layout checks](https://github.com/withzombies/finch-lang/blob/main/crates/finch-codegen/src/kani_proofs.rs)
+ask which bytes should cross that boundary for arbitrary return sizes.
+A [native test](https://github.com/withzombies/finch-lang/blob/main/crates/finch-codegen/tests/native_exec.rs)
+also runs all three exits and compares each heap record's capacity at
+release with its original allocation. Equal-sized test values used to
+hide this bug.
+
 ### Why verify MIR before generating machine code?
 
 Imagine a cancellation request arriving as a semaphore grants a

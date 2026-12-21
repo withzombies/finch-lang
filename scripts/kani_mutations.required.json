@@ -365,6 +365,16 @@
     "ffi-accept-null-span",
     "ffi-reject-last-span"
   ],
+  "kani_proofs::proof_forwarded_outcome_bytes": [
+    "forward-drop-target",
+    "forward-overwrite-capacity"
+  ],
+  "kani_proofs::proof_forwarded_outcome_contract": [
+    "forward-cancel-payload",
+    "forward-ignore-capacity",
+    "forward-miss-error-tail",
+    "forward-truncate-control"
+  ],
   "kani_proofs::proof_free_buf_guard_invariants": [
     "ffi-accept-oversized-capacity",
     "ffi-release-overfull-buffer",

@@ -21,7 +21,10 @@ DIRECT = {
         "kani_proofs::proof_ffi_slice_parts_guard_invariants": "classify_ffi_slice_parts",
         "kani_proofs::proof_free_buf_guard_invariants": "classify_free_buf_args",
     },
-    "finch-codegen": {"kani_proofs::proof_native_alignment": "align_up"},
+    "finch-codegen": {
+        "kani_proofs::proof_native_alignment": "align_up",
+        "kani_proofs::proof_forwarded_outcome_contract": "crate::abi::forwarded_ranges",
+    },
     "finch-diagnostics": {"kani_proofs::proof_span_construction": "Span::new"},
     "finch-fmt": {"scanner::contracts::proof_closing_hashes": "super::has_closing_hashes"},
     "finch-interp": {
