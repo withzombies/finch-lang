@@ -327,7 +327,7 @@ pub fn proof_witness_table_read_only_lookup() {
     #[cfg(kani)]
     witness::lookup(kani::any(), kani::any(), kani::any());
     #[cfg(not(kani))]
-    for selection in 0..4 {
+    for selection in 0..6 {
         for slot in [0, 1, 2, usize::MAX] {
             witness::lookup(selection, slot, u64::MAX);
         }

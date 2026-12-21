@@ -2853,5 +2853,13 @@
     "after": "unsafe { std::mem::forget(Box::from_raw(root_dec)) };",
     "harness": "kani_proofs::codec_handles::proof_codec_integer_root",
     "expect": "free must release the last document owner"
+  },
+  {
+    "id": "abi-witness-null-slot-is-absent",
+    "path": "crates/finch-abi/src/descriptor.rs",
+    "before": "Some(unsafe { *self.methods.add(slot) })",
+    "after": "Some(unsafe { *self.methods.add(slot) }).filter(|entry| !entry.is_null())",
+    "harness": "kani_proofs::proof_witness_table_read_only_lookup",
+    "expect": "return only the method in the requested slot"
   }
 ]

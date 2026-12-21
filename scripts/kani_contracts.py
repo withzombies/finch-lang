@@ -56,7 +56,7 @@ DIRECT = {
 # themselves. Pin the presence of the contracts without counting them as
 # independently verified implementations.
 CALLER_CHECKS = {
-    "finch-abi": {"header::ObjHeader::desc"},
+    "finch-abi": {"descriptor::WitnessTable::method_ptr", "header::ObjHeader::desc"},
     "finch-bindgen": {
         "kani_proofs::__finch_future::frame",
         "kani_proofs::__finch_future::poll",

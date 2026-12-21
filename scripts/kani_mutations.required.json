@@ -426,6 +426,7 @@
     "abi-witness-loses-last",
     "abi-witness-narrow-id",
     "abi-witness-null-as-method",
+    "abi-witness-null-slot-is-absent",
     "abi-witness-wrong-count"
   ],
   "kani_proofs::publication::proof_publication_ancestors": [
