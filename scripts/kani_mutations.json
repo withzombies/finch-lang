@@ -2492,5 +2492,13 @@
     "after": "header.set_cycle_color(CycleColor::Black);",
     "harness": "kani_proofs::cycles::proof_cycle_trace_root",
     "expect": "queue one local root and mark it gray"
+  },
+  {
+    "id": "cycle-skip-purple-root",
+    "path": "crates/finch-rt/src/arc/cycles.rs",
+    "before": "if !purple_roots.is_empty() {",
+    "after": "if purple_roots.is_empty() {",
+    "harness": "kani_proofs::cycles::proof_cycle_purple_pass",
+    "expect": "recheck a still-purple candidate with an outside owner"
   }
 ]

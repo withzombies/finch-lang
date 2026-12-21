@@ -104,6 +104,9 @@
   "kani_proofs::cycles::proof_cycle_flush_survivor": [
     "cycle-stale-root-index"
   ],
+  "kani_proofs::cycles::proof_cycle_purple_pass": [
+    "cycle-skip-purple-root"
+  ],
   "kani_proofs::cycles::proof_cycle_reachable_child": [
     "cycle-skip-live-child"
   ],

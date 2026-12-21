@@ -59,6 +59,7 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
+        "kani_proofs::cycles::proof_cycle_purple_pass": 2,
         "kani_proofs::retire::proof_retire_variable_fields": 2,
         "kani_proofs::retire::proof_retire_group_fields": 2,
         "kani_proofs::retire::proof_retire_pin_contract": 5,

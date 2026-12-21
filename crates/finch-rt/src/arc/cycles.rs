@@ -351,7 +351,7 @@ impl TaskSuspectList {
         if !purple_roots.is_empty() {
             // SAFETY: This task owns the roots and every traversable child.
             // All counts and fields stay stable until all white nodes are pinned.
-            // KANI: proof_cycle_flush_survivor
+            // KANI: proof_cycle_purple_pass
             unsafe {
                 let trial = Trial::trace(purple_roots);
                 trial.mark_reachable();

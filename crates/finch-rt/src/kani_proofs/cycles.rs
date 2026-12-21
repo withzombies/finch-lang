@@ -147,6 +147,7 @@ pub(super) fn run_smoke_proofs() {
     proof_cycle_suspect_membership();
     proof_cycle_suspect_swap();
     proof_cycle_flush_survivor();
+    proof_cycle_purple_pass();
     proof_cycle_trace_root();
     proof_cycle_trace();
     proof_cycle_root_survives();
@@ -552,5 +553,53 @@ pub(super) fn proof_cycle_trace_root() {
     {
         graph::trace_root(false);
         graph::trace_root(true);
+    }
+}
+
+/// One live, still-Purple root enters all three phases. There are no
+/// children and no other candidates. Its owner must survive the pass.
+fn purple_pass(extra: bool) {
+    let mut list = TaskSuspectList::new();
+    let mut root = ObjHeader::new_local(&EMPTY);
+    let count = 1 + usize::from(extra);
+    root.count.store(count as isize, Ordering::Relaxed);
+    let obj = &raw mut root;
+    // SAFETY: The task owns every physical claim on this fieldless root.
+    unsafe {
+        list.record_suspect(obj);
+        assert!((*obj).is_buffered() && (*obj).cycle_color() == CycleColor::Purple);
+        assert!(list.collect_once() == 0);
+    }
+    assert!(
+        root.cycle_color() == CycleColor::Black,
+        "recheck a still-purple candidate with an outside owner"
+    );
+    assert!(!root.is_buffered() && list.is_empty() && !list.contains(obj));
+    let claims = root.raw_count_word(Ordering::Acquire);
+    assert!(
+        claims == count as isize,
+        "a live trial preserves every client claim"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(!extra && claims == 1, "one owner protects the candidate");
+        kani::cover!(extra && claims == 2, "two owners protect the candidate");
+    }
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(2))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::weak::invalidate_weak_for, reject_retirement)
+)]
+#[cfg_attr(kani, kani::stub(crate::arc::retire::release_group, survivors_only))]
+pub(super) fn proof_cycle_purple_pass() {
+    #[cfg(kani)]
+    purple_pass(kani::any());
+    #[cfg(not(kani))]
+    {
+        purple_pass(true);
+        purple_pass(false);
     }
 }
