@@ -1,7 +1,7 @@
 //! One allocation per proof. Exercise the exported entry points and
 //! actual allocator and deallocators. Kani replaces the registry and queue
 //! boundaries in `boundary`. Native smoke uses the task list, weak slots,
-//! storage hook registration and iterative queue with descriptor hooks.
+//! storage dispatch and iterative queue with descriptor hooks.
 #[cfg(kani)]
 mod boundary;
 
@@ -181,10 +181,6 @@ fn constructor(actor: bool) {
     kani,
     kani::stub(crate::arc::weak::invalidate_weak_for, boundary::invalidate)
 )]
-#[cfg_attr(
-    kani,
-    kani::stub(crate::arc::header::variable_storage_hook, boundary::storage_hook)
-)]
 pub(super) fn proof_arc_object_rollback() {
     #[cfg(kani)]
     constructor(kani::any());
@@ -244,10 +240,6 @@ fn partial(generic: bool) {
 #[cfg_attr(
     kani,
     kani::stub(crate::arc::weak::invalidate_weak_for, boundary::invalidate)
-)]
-#[cfg_attr(
-    kani,
-    kani::stub(crate::arc::header::variable_storage_hook, boundary::storage_hook)
 )]
 #[cfg_attr(
     kani,
@@ -380,17 +372,6 @@ fn storage(spare: bool) {
 
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(3))]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::array::alloc_array_buffer,
-        crate::collections::array::alloc_array_buffer_raw
-    )
-)]
-#[cfg_attr(
-    kani,
-    kani::stub(crate::arc::header::variable_storage_hook, boundary::storage_hook)
-)]
 pub(super) fn proof_arc_variable_storage() {
     #[cfg(kani)]
     storage(kani::any());

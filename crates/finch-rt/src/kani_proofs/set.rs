@@ -1,6 +1,4 @@
-//! Direct checks of the set ABI. In Kani allocations use the normal buffer
-//! kernels without registering the process-wide free hook. Every heap buffer
-//! has explicit cleanup. Only the native smoke tests run the registry.
+//! Exercise the set ABI with real allocations and explicit cleanup.
 
 use core::sync::atomic::Ordering::Relaxed;
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
@@ -9,7 +7,7 @@ use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 use super::kani;
 mod fixtures;
 use crate::collections::set::*;
-use crate::collections::string::{alloc_string_buffer_raw, siphash_1_3, string_free_storage_only};
+use crate::collections::string::{siphash_1_3, string_free_storage_only, string_from_str};
 use fixtures::*;
 
 #[cfg_attr(kani, kani::proof)]
@@ -27,9 +25,9 @@ pub(super) fn proof_set_key_adapters() {
     let a: i64 = kani::any();
     let b: i64 = kani::any();
     let strings = set_ops_string();
-    let left = alloc_string_buffer_raw("é");
+    let left = string_from_str("é");
     let equal: bool = kani::any();
-    let right = alloc_string_buffer_raw(if equal { "é" } else { "e\u{301}" });
+    let right = string_from_str(if equal { "é" } else { "e\u{301}" });
     // SAFETY: Both adapters read naturally aligned keys of the declared type.
     // Each allocated string is live through the last lookup and freed once.
     unsafe {
@@ -177,7 +175,7 @@ pub(super) fn proof_set_symmetric_difference() {
     kani::stub(crate::arc::cycles::record_suspect_current, unexpected_arc_path)
 )]
 pub(super) fn proof_set_key_lifetime() {
-    let child = alloc_string_buffer_raw("a");
+    let child = string_from_str("a");
     let aliased: bool = kani::any();
     let owners = if aliased { 2 } else { 1 };
     // SAFETY: Local header for an immutable string. One claim transfers to
@@ -237,10 +235,6 @@ pub(super) fn proof_set_key_lifetime() {
 
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(3))]
-#[cfg_attr(
-    kani,
-    kani::stub(crate::collections::set::alloc_set_buffer, alloc_set_buffer_raw)
-)]
 pub(super) fn proof_set_reserve() {
     let x: u8 = kani::any();
     // SAFETY: OPS describes plain bytes. Newly reserved tables have no
@@ -366,10 +360,6 @@ pub(super) fn proof_set_shared_singleton() {
 #[cfg_attr(kani, kani::unwind(10))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::collections::set::alloc_set_buffer, alloc_set_buffer_raw)
-)]
-#[cfg_attr(
-    kani,
     kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_arc_path)
 )]
 #[cfg_attr(
@@ -464,13 +454,6 @@ pub(super) fn proof_set_iteration() {
 #[cfg_attr(kani, kani::unwind(10))]
 #[cfg_attr(
     kani,
-    kani::stub(
-        crate::collections::array::alloc_array_buffer,
-        crate::collections::array::alloc_array_buffer_raw
-    )
-)]
-#[cfg_attr(
-    kani,
     kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_arc_path)
 )]
 #[cfg_attr(
@@ -505,10 +488,6 @@ pub(super) fn proof_set_to_array() {
 /// consume exactly one of its two original claims.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(10))]
-#[cfg_attr(
-    kani,
-    kani::stub(crate::collections::set::alloc_set_buffer, alloc_set_buffer_raw)
-)]
 #[cfg_attr(
     kani,
     kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_arc_path)

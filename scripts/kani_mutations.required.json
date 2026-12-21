@@ -55,7 +55,7 @@
     "arc-acyclic-release-final-only"
   ],
   "kani_proofs::allocation::proof_arc_variable_storage": [
-    "arc-variable-free-by-flags"
+    "storage-skip-zero-count"
   ],
   "kani_proofs::arc::proof_actor_graph_lifetime": [
     "actor-accept-excess-edges",
@@ -547,6 +547,12 @@
     "ffi-expand-empty-text",
     "ffi-leading-nul-truncates-text",
     "ffi-short-byte-span"
+  ],
+  "kani_proofs::storage::proof_buffer_storage_contract": [
+    "arc-variable-free-by-flags",
+    "storage-guess-unknown-layout",
+    "storage-skip-cyclic-array",
+    "storage-swap-key-layouts"
   ],
   "kani_proofs::tbb_engine::proof_module_handle_publication": [
     "module-keep-losing-handle"

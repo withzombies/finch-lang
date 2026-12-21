@@ -59,6 +59,7 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
+        "kani_proofs::storage::proof_buffer_storage_contract": 6,
         "kani_proofs::publication::proof_publication_shared_leaves": 1,
         "kani_proofs::publication::proof_publication_ancestors": 1,
         "kani_proofs::publication::proof_publication_transfer": 2,

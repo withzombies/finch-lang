@@ -3,9 +3,7 @@
 //! (`guide/src/stdlib/intro.md#value-vs-reference-semantics`, `guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 
 use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
 
 use finch_abi::{
     BufferHeader, CycleColor, MAX_STRONG_COUNT, OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, ObjHeader,
@@ -131,26 +129,6 @@ pub(crate) fn record_drop_hook() {
 }
 
 // ---------------------------------------------------------------------------
-// Variable-size storage-only free hooks (used by cycle collector white sweep)
-// ---------------------------------------------------------------------------
-
-/// Hook type releasing only the backing allocation of a `VARIABLE_SIZE` buffer
-/// without releasing its elements (used during cycle-collector white sweep).
-pub type VariableStorageFreeFn = unsafe fn(*mut ObjHeader);
-
-static VAR_FREE_HOOKS: OnceLock<Mutex<HashMap<u64, VariableStorageFreeFn>>> = OnceLock::new();
-
-fn var_free_hooks() -> &'static Mutex<HashMap<u64, VariableStorageFreeFn>> {
-    VAR_FREE_HOOKS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Registers a storage-only deallocator for a `VARIABLE_SIZE` `TypeDesc::type_id`.
-pub fn register_variable_storage_free_hook(type_id: u64, hook: VariableStorageFreeFn) {
-    let mut guard = var_free_hooks().lock().unwrap_or_else(|e| e.into_inner());
-    guard.insert(type_id, hook);
-}
-
-// ---------------------------------------------------------------------------
 // Allocation & Deallocation
 // ---------------------------------------------------------------------------
 
@@ -254,13 +232,7 @@ pub(crate) unsafe fn dealloc_fixed_object(obj: *mut ObjHeader, desc: &TypeDesc) 
     }
 }
 
-/// Copy the registered hook so cleanup runs after releasing the lock.
-fn variable_storage_hook(type_id: u64) -> Option<VariableStorageFreeFn> {
-    let guard = var_free_hooks().lock().unwrap_or_else(|e| e.into_inner());
-    guard.get(&type_id).copied()
-}
-
-/// Frees raw storage for any object (fixed-size or registered `VARIABLE_SIZE`)
+/// Frees raw storage for a fixed-size object or built-in collection buffer
 /// without running `drop_hook` or `destroy_fields`. Used by the cycle
 /// collector's white sweep after outgoing edges have been queued.
 ///
@@ -276,18 +248,30 @@ pub(crate) unsafe fn dealloc_raw_storage_only(obj: *mut ObjHeader) {
     // KANI: proof_arc_object_rollback
     let desc = unsafe { (*obj).desc() };
     if desc.flags.is_variable_size() {
-        if let Some(free_fn) = variable_storage_hook(desc.type_id) {
-            // SAFETY: Registered hook matches `desc.type_id` and frees only raw storage.
-            // KANI: proof_arc_variable_storage
-            unsafe {
-                free_fn(obj);
-            }
-        } else {
+        use crate::collections::{
+            array, dict, set,
+            storage::{self, Storage},
+            string,
+        };
+        let Some(layout) = storage::for_descriptor(desc) else {
             eprintln!(
-                "finch runtime trap: missing variable storage free hook for type_id={}",
+                "finch runtime trap: unknown variable buffer type_id={}",
                 desc.type_id
             );
             std::process::abort();
+        };
+        // SAFETY: Each built-in ID chooses the corresponding allocation
+        // layout. Every element has been released or moved already.
+        // KANI: proof_arc_variable_storage
+        unsafe {
+            match layout {
+                Storage::Array => array::array_free_storage_only(obj),
+                Storage::Dictionary => dict::dict_free_storage_only(obj),
+                Storage::Set => set::set_free_storage_only(obj),
+                Storage::String => string::string_free_storage_only(obj),
+                #[cfg(all(feature = "kani-check", not(kani)))]
+                Storage::Probe => crate::kani_proofs::retire::free(obj),
+            }
         }
     } else {
         // SAFETY: Fixed-size object allocated via `fixed_object_layout(desc)`.

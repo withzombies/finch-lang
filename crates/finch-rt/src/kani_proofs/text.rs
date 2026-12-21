@@ -5,7 +5,7 @@ use super::kani;
 
 use crate::batteries::text_rt::{initialize_utf16, valid_scalar, word_bytes};
 use crate::collections::array::{
-    alloc_array_buffer_raw, array_elem_ops_copy, array_elem_ptr, array_free_storage_only,
+    alloc_array_buffer, array_elem_ops_copy, array_elem_ptr, array_free_storage_only,
     array_meta_ptr,
 };
 
@@ -37,8 +37,8 @@ pub(super) fn proof_unicode_scalar() {
 pub(super) fn proof_unicode_units_adapter() {
     let words = [kani::any::<u16>(), kani::any::<u16>()];
     let value = kani::any::<u32>();
-    let short = alloc_array_buffer_raw(2, array_elem_ops_copy::<u16>());
-    let long = alloc_array_buffer_raw(1, array_elem_ops_copy::<u32>());
+    let short = alloc_array_buffer(2, array_elem_ops_copy::<u16>());
+    let long = alloc_array_buffer(1, array_elem_ops_copy::<u32>());
     assert!(!short.is_null() && !long.is_null());
     // SAFETY: Both fresh buffers use the exact indicated primitive sizes.
     // Each is initialized before reading and freed after the final borrow.

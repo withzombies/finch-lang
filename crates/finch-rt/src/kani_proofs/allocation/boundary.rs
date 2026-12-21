@@ -4,7 +4,6 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use finch_abi::ObjHeader;
 
 use crate::arc::{cycles, header, weak};
-use crate::collections::array::{ARRAY_CYCLIC_TYPE_ID, array_free_storage_only};
 
 struct Registry {
     buffered: AtomicBool,
@@ -74,14 +73,6 @@ pub(super) unsafe fn destroy_leaf(obj: *mut ObjHeader) {
         assert!(core::ptr::eq((*obj).desc_ptr(), &super::CLASS));
         header::dealloc_fixed_object(obj, &super::CLASS);
     }
-}
-
-pub(super) fn storage_hook(type_id: u64) -> Option<header::VariableStorageFreeFn> {
-    assert!(
-        type_id == ARRAY_CYCLIC_TYPE_ID,
-        "look up the cyclic array storage hook by its descriptor ID"
-    );
-    Some(array_free_storage_only)
 }
 
 pub(super) fn finished(rollback: bool) {

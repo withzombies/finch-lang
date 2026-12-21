@@ -1,7 +1,6 @@
 //! Direct array ownership checks. A live child has an independent owner,
 //! so neither the destruction worklist nor cycle detection should run.
-//! Bypass only the once-per-process registration of array cleanup hooks
-//! when allocating under Kani. The element callbacks, ARC counts, layout,
+//! The element callbacks, ARC counts, layout,
 //! allocation, pointer operations and deallocation all run in the proofs.
 //! See `fixtures::specialize` for the checked metadata projection on erased callbacks.
 mod fixtures;
@@ -80,13 +79,6 @@ extern "C" fn record(child: *mut ObjHeader, ctx: *mut u8) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::collections::array::alloc_array_buffer,
-        crate::collections::array::alloc_array_buffer_raw
-    )
-)]
-#[cfg_attr(
-    kani,
-    kani::stub(
         crate::arc::worklist::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
@@ -149,13 +141,6 @@ fn check_edges(present: bool) {
 /// Visit reports the live child once. Destruction drops the array claim once.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(2))]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::array::alloc_array_buffer,
-        crate::collections::array::alloc_array_buffer_raw
-    )
-)]
 #[cfg_attr(
     kani,
     kani::stub(
@@ -239,13 +224,6 @@ fn check_walk(present: bool) {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::collections::array::alloc_array_buffer,
-        crate::collections::array::alloc_array_buffer_raw
-    )
-)]
-#[cfg_attr(
-    kani,
-    kani::stub(
         crate::arc::worklist::destroy_object_iterative,
         fixtures::reject_nested_drop
     )
@@ -282,13 +260,6 @@ pub(super) fn proof_array_push_first() {
 /// A unique tail moves. A shared one needs a claim for both it and the copied prefix.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(2))]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::array::alloc_array_buffer,
-        crate::collections::array::alloc_array_buffer_raw
-    )
-)]
 #[cfg_attr(
     kani,
     kani::stub(
@@ -350,13 +321,6 @@ fn check_pop(value: u8, copy: bool) {
 /// A one-slot assignment can overwrite itself. Retain the input before releasing the displaced value.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(2))]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::array::alloc_array_buffer,
-        crate::collections::array::alloc_array_buffer_raw
-    )
-)]
 #[cfg_attr(
     kani,
     kani::stub(
@@ -436,13 +400,6 @@ fn check_set(value: u8, copy: bool, aliases: bool) {
 /// A borrowed range gets independent storage and a claim for its selected slot.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(2))]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::array::alloc_array_buffer,
-        crate::collections::array::alloc_array_buffer_raw
-    )
-)]
 #[cfg_attr(
     kani,
     kani::stub(crate::collections::array::read_array_meta, fixtures::byte_meta)

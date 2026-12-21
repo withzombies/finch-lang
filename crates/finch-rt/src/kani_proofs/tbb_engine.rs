@@ -1168,18 +1168,6 @@ pub(super) fn proof_stream_cursor_lifecycle() {
     }
 }
 
-#[cfg(kani)]
-fn kani_array_new_cyclic_stub(_cap: usize, _ops: ElemOps) -> *mut BufferHeader {
-    // Only used when `cyclic == false` so `ArrayBuilder::new` does not pull
-    // `Once`-gated `ensure_array_free_hooks_registered` into Kani 0.68's
-    // reachability pass.
-    assert!(
-        false,
-        "cyclic branch must be unreachable in empty Kani harness"
-    );
-    core::ptr::null_mut()
-}
-
 // ---------------------------------------------------------------------------
 // stream/pipe.rs (ArrayBuilder)
 // ---------------------------------------------------------------------------
@@ -1202,19 +1190,10 @@ fn kani_array_new_cyclic_stub(_cap: usize, _ops: ElemOps) -> *mut BufferHeader {
     kani,
     kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
 )]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::array::array_new_cyclic,
-        kani_array_new_cyclic_stub
-    )
-)]
 #[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_stream_pipe_and_array_builder() {
     // A noncyclic empty builder finishes to null.
-    // (Non-empty `ArrayBuilder::push` and `cyclic: true` reach `Once`-gated
-    // `ensure_array_free_hooks_registered` and run in Miri lifecycle checks.)
     let finish_builder: bool = kani::any();
     let cap_hint: usize = kani::any();
     let initial = initial_batch_capacity(cap_hint);

@@ -6,6 +6,7 @@ pub mod array_par;
 pub mod dict;
 mod ownership;
 pub mod set;
+pub(crate) mod storage;
 pub mod string;
 
 use finch_abi::BufferHeader;

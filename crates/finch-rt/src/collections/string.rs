@@ -26,9 +26,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::arc::claim::Claim;
-use crate::arc::header::{
-    record_allocation, record_deallocation, register_variable_storage_free_hook,
-};
+use crate::arc::header::{record_allocation, record_deallocation};
 
 /// Unique static `TypeDesc::type_id` for Finch UTF-8 `String` CoW buffers.
 pub const STRING_TYPE_ID: u64 = 0x4649_4E43_485F_5354; // "FINCH_ST"
@@ -88,7 +86,7 @@ extern "C" fn string_destroy_and_dealloc(payload: *mut u8) {
     }
 }
 
-/// Storage-only deallocator registered for `STRING_TYPE_ID`.
+/// Storage-only deallocator for `STRING_TYPE_ID`.
 ///
 /// # Safety
 /// `obj` must be a valid `String` `BufferHeader` ready to be deallocated.
@@ -110,15 +108,8 @@ pub static STRING_TYPE_DESC: TypeDesc = TypeDesc {
     promote_children: None,
 };
 
-fn ensure_string_free_hook_registered() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        register_variable_storage_free_hook(STRING_TYPE_ID, string_free_storage_only);
-    });
-}
-
-/// Pure `Once`-free raw allocation kernel for a `Local(1)` Finch `String` buffer.
-pub(crate) fn alloc_string_buffer_raw(s: &str) -> *mut BufferHeader {
+/// Copy validated UTF-8 into a new local buffer. Empty strings use the null sentinel.
+pub fn string_from_str(s: &str) -> *mut BufferHeader {
     if s.is_empty() {
         return EMPTY_BUFFER_HANDLE;
     }
@@ -146,16 +137,6 @@ pub(crate) fn alloc_string_buffer_raw(s: &str) -> *mut BufferHeader {
     }
     record_allocation();
     hdr
-}
-
-/// Allocates a new `Local(1)` Finch `String` buffer initialized from validated
-/// UTF-8 `bytes`. Returns `EMPTY_BUFFER_HANDLE` (`null`) when `bytes` is empty.
-pub fn string_from_str(s: &str) -> *mut BufferHeader {
-    if s.is_empty() {
-        return EMPTY_BUFFER_HANDLE;
-    }
-    ensure_string_free_hook_registered();
-    alloc_string_buffer_raw(s)
 }
 
 /// Validates a raw C-ABI `(ptr, len)` UTF-8 byte input without constructing a
@@ -451,7 +432,6 @@ pub unsafe extern "C" fn rt_string_concat(
             .cast();
     }
 
-    ensure_string_free_hook_registered();
     let Some(total_len) = a.len().checked_add(b.len()) else {
         eprintln!("finch runtime trap: string concatenation length overflow");
         std::process::abort();

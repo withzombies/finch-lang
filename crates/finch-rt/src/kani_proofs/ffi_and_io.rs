@@ -458,10 +458,10 @@ pub(super) fn proof_socket_c_abi_handle_and_slice_guards() {
 /// mapping across all `IoError` variants, and `EMPTY_BUFFER_HANDLE` null-sentinel invariants.
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_finch_io_string_and_error_encoding() {
-    use crate::collections::string::{alloc_string_buffer_raw, string_free_storage_only};
+    use crate::collections::string::{string_free_storage_only, string_from_str};
 
     let text = if kani::any() { "A\0" } else { "é" };
-    let buffer = alloc_string_buffer_raw(text);
+    let buffer = string_from_str(text);
     assert!(!buffer.is_null());
     // SAFETY: The empty handle and the immutable live Finch string are valid.
     // Free the only reference before examining the independent Rust copy.

@@ -15,7 +15,7 @@ use crate::codec::{
     rt_codec_enc_field_end, rt_codec_enc_float, rt_codec_enc_free, rt_codec_enc_list_elem,
     rt_codec_enc_new, rt_codec_enc_null,
 };
-use crate::collections::string::{alloc_string_buffer_raw, string_free_storage_only};
+use crate::collections::string::{string_free_storage_only, string_from_str};
 use crate::core_io::decode_diag_str;
 use crate::ffi::{borrow_finch_string, write_out_slot};
 
@@ -147,7 +147,7 @@ pub(super) fn proof_codec_string_helpers_and_null_guards() {
     unsafe {
         assert!(borrow_finch_string(&EMPTY_BUFFER_HANDLE.cast_const()).is_empty());
 
-        let handle = alloc_string_buffer_raw(s);
+        let handle = string_from_str(s);
         let slot = handle.cast_const();
         let read_back = borrow_finch_string(&slot);
         assert_eq!(read_back.len(), 1);
@@ -181,7 +181,6 @@ pub(super) fn proof_codec_tiny_ident_and_json_escape() {
 
 // A missing output slot never needs an owned Finch string. Make that
 // a checked property: reaching this replacement is a proof failure.
-// This keeps the process-wide Once registry out of CBMC's call graph.
 // Real string allocations are verified by the collections harnesses.
 #[cfg(kani)]
 #[allow(dead_code)]

@@ -2664,11 +2664,11 @@
   },
   {
     "id": "arc-variable-free-by-flags",
-    "path": "crates/finch-rt/src/arc/header.rs",
-    "before": "variable_storage_hook(desc.type_id)",
-    "after": "variable_storage_hook(u64::from(desc.flags.bits()))",
-    "harness": "kani_proofs::allocation::proof_arc_variable_storage",
-    "expect": "look up the cyclic array storage hook by its descriptor ID"
+    "path": "crates/finch-rt/src/collections/storage.rs",
+    "before": "match desc.type_id {",
+    "after": "match u64::from(desc.flags.bits()) {",
+    "harness": "kani_proofs::storage::proof_buffer_storage_contract",
+    "expect": "|result: &Option<Storage>| crate::kani_proofs::storage::matches_descriptor(desc.type_id, *result)"
   },
   {
     "id": "publication-promote-only-root",
@@ -2733,5 +2733,37 @@
     "after": "unsafe { write(core::ptr::null_mut(), v) };",
     "harness": "kani_proofs::shims::proof_shim_output",
     "expect": "kani::mem::can_write(out)"
+  },
+  {
+    "id": "storage-skip-cyclic-array",
+    "path": "crates/finch-rt/src/collections/storage.rs",
+    "before": "array::ARRAY_ACYCLIC_TYPE_ID | array::ARRAY_CYCLIC_TYPE_ID",
+    "after": "array::ARRAY_ACYCLIC_TYPE_ID",
+    "harness": "kani_proofs::storage::proof_buffer_storage_contract",
+    "expect": "|result: &Option<Storage>| crate::kani_proofs::storage::matches_descriptor(desc.type_id, *result)"
+  },
+  {
+    "id": "storage-swap-key-layouts",
+    "path": "crates/finch-rt/src/collections/storage.rs",
+    "before": "set::SET_TYPE_ID => Some(Storage::Set)",
+    "after": "set::SET_TYPE_ID => Some(Storage::Dictionary)",
+    "harness": "kani_proofs::storage::proof_buffer_storage_contract",
+    "expect": "|result: &Option<Storage>| crate::kani_proofs::storage::matches_descriptor(desc.type_id, *result)"
+  },
+  {
+    "id": "storage-guess-unknown-layout",
+    "path": "crates/finch-rt/src/collections/storage.rs",
+    "before": "_ => None,",
+    "after": "_ => Some(Storage::String),",
+    "harness": "kani_proofs::storage::proof_buffer_storage_contract",
+    "expect": "|result: &Option<Storage>| crate::kani_proofs::storage::matches_descriptor(desc.type_id, *result)"
+  },
+  {
+    "id": "storage-skip-zero-count",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "Storage::Array => array::array_free_storage_only(obj),",
+    "after": "Storage::Array => if (*obj).is_shared(Ordering::Relaxed) { array::array_free_storage_only(obj); },",
+    "harness": "kani_proofs::allocation::proof_arc_variable_storage",
+    "expect": "release the allocation exactly once"
   }
 ]

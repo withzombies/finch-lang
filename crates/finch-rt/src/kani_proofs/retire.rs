@@ -248,16 +248,18 @@ static NODE: TypeDesc = TypeDesc {
     ..HEADER
 };
 
+pub(crate) const PROBE_STORAGE_ID: u64 = 0x4B41_4E49_5245_5403;
+
 static VARIABLE: TypeDesc = TypeDesc {
-    type_id: 0x4B41_4E49_5245_5403,
+    type_id: PROBE_STORAGE_ID,
     flags: NODE.flags.union(TypeFlags::VARIABLE_SIZE),
     ..NODE
 };
 
 /// All fixture objects have one complete Fields payload, including the
 /// variable-size test instance. In native runs only VARIABLE uses this hook.
-/// Kani substitutes the registry dispatch and still frees the real object.
-pub(super) unsafe fn free(obj: Object) {
+/// In Kani the fixture replaces only the raw storage release and frees the real object.
+pub(crate) unsafe fn free(obj: Object) {
     // SAFETY: The production collector calls the hook while storage is live.
     unsafe {
         assert!(
@@ -299,10 +301,6 @@ pub(super) unsafe fn unexpected_final(_: Object) {
 /// SAFETY: Keep the provided probe alive and at a stable address until the
 /// group is gone. All incoming counts and fields are installed before use.
 pub(super) unsafe fn allocate(probe: *mut Probe, variable: bool) -> Object {
-    #[cfg(not(kani))]
-    if variable {
-        crate::arc::register_variable_storage_free_hook(VARIABLE.type_id, free);
-    }
     // SAFETY: The static descriptors both have the same fixture layout.
     unsafe {
         let obj = alloc_obj_local(&NODE);
