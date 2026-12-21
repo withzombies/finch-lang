@@ -64,6 +64,29 @@ kernel calls.
 cargo test --locked -p finch-rt --lib epoll_tests::
 ```
 
+### Growing a small task stack
+
+The [current stack design](../guide/src/green-threads.md#deep-inputs-and-the-call-stack)
+supersedes the 1 MiB per-task workaround in finding 19 below. A task
+starts with 64 KiB and a guard page. A call that needs more space links
+a guarded segment. Its caller stays in place.
+
+* [Code generation tests](../crates/finch-codegen/src/lower/stack/tests.rs)
+  check which call chains fit one reservation, using the actual machine
+  frames and call sites. Unknown and recursive calls keep a check.
+* [Kani](../crates/finch-rt/src/kani_proofs/sched.rs) checks request
+  arithmetic, available space, restoration of the active bounds and
+  the two-slot pool. It models the handoff without executing assembly.
+* [Native tests](../crates/finch-rt/src/sched/segments.rs) park nested
+  calls on one worker, check caller addresses and count new mappings over
+  10,000 repeated crossings. [Finch stress tests](../stress/recursive_stacks.finch)
+  exercise linked calls, mixed arguments and cleanup on cancellation.
+* The compiler cannot measure the frames inside linked Rust or C code.
+  Test both runtime profiles. For example, hashing an 8 KiB input selects
+  a routine with a frame larger than the entire initial task stack on an
+  unoptimized arm64 build. [The regression](../stdlib/hash/hash_tests.finch)
+  checks the results of both parallel calls on the worker's native stack.
+
 ## First verification campaign
 
 > This report records the first verification campaign. Its counts describe

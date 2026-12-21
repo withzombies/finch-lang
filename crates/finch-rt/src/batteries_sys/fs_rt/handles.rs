@@ -32,7 +32,7 @@ pub(super) fn finish(file: File) -> io::Result<()> {
 }
 
 /// Bounded transfers allow cancellation even for multi-gigabyte files.
-/// The scratch buffer stays off the green thread's fixed stack.
+/// The scratch buffer stays off the green thread's stack.
 pub(super) fn transfer(input: &mut impl Read, output: &mut impl Write) -> io::Result<u64> {
     let mut buffer = vec![0u8; 64 * 1024];
     let mut total = 0_u64;

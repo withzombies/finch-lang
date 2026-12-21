@@ -132,6 +132,44 @@ fn compare_profiles(name: &str, source: &str, suite: Suite, runs: usize) {
     }
 }
 
+// One frame can skip an entire guard page if a check runs after its
+// prologue. Construct a 256 KiB value, suspend and read both ends.
+#[test]
+fn a_single_oversized_frame_grows_before_the_native_prologue() {
+    let mut source = String::from("import tasks\nstruct Chunk0 { let word: Int }\n");
+    let mut build = String::from("    let x0 = Chunk0(word: seed)\n");
+    for i in 1..=15 {
+        let prior = i - 1;
+        writeln!(
+            source,
+            "struct Chunk{i} {{ let left: Chunk{prior}; let right: Chunk{prior} }}"
+        )
+        .expect("write wide type");
+        writeln!(
+            build,
+            "    let x{i} = Chunk{i}(left: x{prior}, right: x{prior})"
+        )
+        .expect("write wide value");
+    }
+    let left = ".left".repeat(15);
+    let right = ".right".repeat(15);
+    writeln!(
+        source,
+        r#"func wide(_ seed: Int) -> Int {{
+{build}    tasks.yieldNow()
+    return x15{left}.word + x15{right}.word
+}}
+func main() {{
+    par let first = wide(21)
+    par let second = wide(42)
+    precondition(first == 42 && second == 84)
+    print("ok wide_frame 262144")
+}}"#
+    )
+    .expect("write test");
+    compare_profiles("wide_frame", &source, Suite::Normal, 1);
+}
+
 /// Scale the source as well as the data. Selecting the right overload after
 /// skipping dozens of labels must not require enumerating their power set.
 /// Neither should checking the present and absent paths of a long chain.

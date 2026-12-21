@@ -13,6 +13,13 @@ event wakes it. [Scopes](src/scope/) coordinate children and cancellation.
 these mechanisms to the platform. See [green threads](../../guide/src/green-threads.md)
 for the programmer's view.
 
+Each task starts with a [guarded stack](src/sched/stack.rs).
+[Segment handoff](src/sched/segments.rs) links extra space as needed.
+A parked task owns the entire chain until its calls return. The worker
+can reuse an empty segment. Use the [worker stack](src/sched/native.rs)
+for synchronous operations with large native frames only when they can
+finish without parking or invoking a suspending callback.
+
 For a lifetime problem, follow the [ARC operations](src/arc/),
 [copy-on-write collections](src/collections/) and
 [shared object layouts](../finch-abi/README.md). Native standard library

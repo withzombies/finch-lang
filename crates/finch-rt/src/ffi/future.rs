@@ -1,5 +1,5 @@
 //! Drive a Rust future from its owning Finch task. A poll uses the worker's
-//! native stack. Waiting always happens back on the fixed green stack, so
+//! native stack. Waiting always happens back on the task stack, so
 //! another task can reuse the native stack while this one is suspended.
 
 use core::ffi::c_void;

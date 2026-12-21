@@ -10,6 +10,12 @@ provide runtime type information. [Instruction lowering](src/lower/)
 translates blocks, and the [linker](src/link.rs) combines objects and
 archives for the selected [target](src/isa.rs).
 
+[Stack checks](src/lower/stack.rs) use Cranelift's final frame layout.
+A call with a known small upper bound can share its caller's check.
+The remaining entries check for space before the body allocates its
+frame. On a new [segment](../finch-rt/src/sched/segments.rs), an adapter
+reads arguments from the caller and writes back the result.
+
 ```sh
 finchc dump-mir examples/hello_42.finch
 finchc dump-clif examples/hello_42.finch

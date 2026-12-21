@@ -17,7 +17,7 @@
 //!
 //! Joined calls (`rt_ffi_call_joined`) use the same bounded pool but cannot detach.
 //! The call record can contain borrows, exclusive handles and output slots on
-//! the suspended task's fixed stack. Cancellation stays pending until the join.
+//! the suspended task's original stack segment. Cancellation stays pending until the join.
 
 use core::ffi::c_void;
 use std::sync::Arc;

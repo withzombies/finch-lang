@@ -30,7 +30,7 @@ pub enum FuncAbiMode {
 /// How callers allocate `OutcomeHeader` records when calling [`FuncAbiMode::ThreeExit`] functions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OutcomeAllocation {
-    /// Caller allocates a 16-byte-aligned stack slot (valid on fixed guarded stacks, zero heap overhead).
+    /// Caller allocates a 16-byte-aligned stack slot on its stable stack segment.
     #[default]
     StackSlot,
     /// Caller allocates via `rt_outcome_new(payload_size)` and frees via `rt_outcome_free(outcome)`
@@ -295,6 +295,8 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         symbols::RT_RUNTIME_MAIN => {
             make(&[types::I32, PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I32])
         }
+        symbols::RT_STACK_REMAINING => make(&[], &[PTR_CLIF_TYPE]),
+        symbols::RT_STACK_CALL => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[]),
         symbols::RT_POLL_CHECK | symbols::RT_YIELD_NOW | symbols::RT_CANCEL_IS_REQUESTED => {
             make(&[PTR_CLIF_TYPE], &[types::I8])
         }

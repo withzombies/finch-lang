@@ -1,7 +1,7 @@
 //! M:N green-thread scheduler runtime, worker loops, work stealing, and C ABI entry points.
 //!
 //! Design invariants (`guide/src/green-threads.md`):
-//! - Reclaim each fixed guarded stack from the worker's scheduler stack on exit.
+//! - Reclaim each guarded root stack from the worker's scheduler stack on exit.
 //! - Each worker has two synchronized local lanes:
 //!   - `stealable`: never-started tasks eligible for work stealing and `sysmon` rescue.
 //!   - `pinned`: active suspended stack continuations pinned to their starting OS worker
@@ -942,6 +942,7 @@ unsafe extern "C" fn finch_task_entry_trampoline(arg: *mut c_void) -> ! {
     // until after this trampoline switches back to the scheduler.
     // KANI: proof_worker_context_switch_and_stack_reclaim_state
     let task: &Task = unsafe { &*task_ptr };
+    super::segments::install(task.root_bounds);
 
     // SAFETY: This is the task's first and only launch; take the entry closure once.
     // KANI: proof_task_take_once_slot_and_context_ptr
@@ -1012,10 +1013,14 @@ fn switch_to_scheduler(action: TaskExitAction) {
         }
     });
 
+    // Carry the current segment through this task's suspended frame. The
+    // worker may run many other tasks before this invocation resumes.
+    let active = super::segments::install(super::segments::Bounds::default());
     // SAFETY: `task_ctx` is owned exclusively by this worker (`executing_workers == 1`),
     // `sched_ctx` is the worker's live scheduler context, and no locks are held across switch.
     // KANI: proof_asm_context_switch_roundtrip_and_aapcs64_preservation
     unsafe { context_switch(task_ctx, sched_ctx) };
+    super::segments::install(active);
 }
 
 /// Cooperatively yields the currently executing green thread back to its worker's run queue.

@@ -27,30 +27,47 @@ when you write the binding.
 
 ## Deep inputs and the call stack
 
-Finch reserves 1 MiB of **address space** and a guard page for each
-green thread. The operating system supplies **physical memory** a page
-at a time as the task touches that space. A task that uses only one
-page pays for one page of stack memory, plus its runtime bookkeeping.
-The reservation stays fixed. Parking a task preserves the addresses of
-its locals, and a page it touched earlier can still be resident.
+A green thread starts with **64 KiB of usable address space** and one
+inaccessible guard page. The operating system supplies physical memory
+as the task touches those pages. For example, 5,000 new tasks reserve
+about 313 MiB of usable stack space in total. The guard pages, task
+records and OS workers are separate.
 
-For example, imagine 1,000 tasks that each compress a short message and
-then wait for a reply. A compression library can use far more stack
-space than the message itself. Finch runs the gzip, zlib and deflate
-work on a separate stack shared by successive calls on the same OS
-worker. Each call finishes before another task can use that stack.
-The 1,000 waiting tasks keep their own Finch frames. Only the workers
-need space for the compression library's temporary frames.
+A call needs space for arguments, saved registers and local variables.
+The compiler measures native frames after register allocation. It can
+check a short chain of calls together. When a call needs more room,
+Finch links a new guarded segment to the current one. All earlier frames
+stay at the same addresses, even when a task parks.
 
-The size of a Finch call frame depends on its local variables,
-arguments and build settings. The stack cannot currently grow beyond
-its reservation.
+```finch
+func sum(_ n: Int) -> Int {
+    if n == 0 { return 0 }
+    return n + sum(n - 1)
+}
 
-A recursive call keeps the previous call's work on the stack. Reading
-one bracket per call can exhaust the stack even when the input fits
-comfortably in memory. An overflow can terminate the program. For
-input of unknown depth, use a loop and keep any unfinished work in
-heap storage. If all you need is the next link, a single local suffices.
+func main() {
+    par let total = sum(100_000)
+    precondition(total == 5_000_050_000)
+}
+```
+
+Each call to `sum` keeps its own `n` until the next call returns. As
+calls finish, Finch resumes the callers on their original segments.
+A worker can keep two empty 128 KiB segments for reuse. Repeated calls
+across a boundary still pay for a stack switch, but can skip allocating
+and freeing memory each time. A very large frame gets a segment sized
+for that call, which the runtime releases when it empties.
+
+These checks cover Finch calls. Native Rust code has its own stack
+requirements. For example, Finch runs compression on a separate stack
+shared by successive calls on the same OS worker. A thousand tasks can
+each compress a short message and wait for a reply without keeping a
+thousand copies of the compression library's temporary frames.
+
+Deep recursion still uses memory, and unchecked native recursion can
+overflow a stack. For input of unknown depth, prefer a loop. When a
+traversal needs to remember unfinished work, store it on the heap.
+If all you need is the next link, a single local suffices.
 
 ```finch
 class Link {

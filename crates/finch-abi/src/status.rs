@@ -27,7 +27,11 @@ pub const STACK_ALIGNMENT_BYTES: usize = 16;
 
 /// Usable virtual reservation for a default green thread, excluding the guard.
 /// The OS backs pages on demand. See `guide/src/green-threads.md`.
-pub const DEFAULT_TASK_STACK_BYTES: usize = 1024 * 1024;
+pub const DEFAULT_TASK_STACK_BYTES: usize = 64 * 1024;
+
+/// Space for a generated entry before it can check its own body.
+/// The compiler verifies this bound against each final machine frame.
+pub const STACK_ENTRY_RESERVE: usize = 8 * 1024;
 
 /// Default guard-page size on macOS arm64 (Apple Silicon 16 KiB hardware page).
 pub const GUARD_PAGE_BYTES_MACOS_ARM64: usize = 16 * 1024;

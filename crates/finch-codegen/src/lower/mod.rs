@@ -1,6 +1,6 @@
 //! MIR-to-Cranelift lowering orchestrator (`mod.rs`, `func.rs`, `rvalue.rs`, `stmt.rs`, `term.rs`).
 //!
-//! Lowering proceeds in declaration order to keep symbols and dumps stable.
+//! Declaration order fixes symbol ids before deterministic callee-first lowering.
 //! 1. Declare all MIR functions, runtime imports, foreign imports, and static
 //!    descriptors (`TypeDesc`, `WitnessTable`, closure envs, `ElemOps`) upfront.
 //! 2. Lower each `MirFunction` with `FunctionBuilder`, verify its CLIF IR with
@@ -14,6 +14,7 @@ pub(crate) mod emit;
 pub mod func;
 mod rust_bridge;
 pub mod rvalue;
+mod stack;
 pub mod stmt;
 pub mod term;
 
@@ -134,6 +135,7 @@ pub struct ModuleCodegen<'a> {
     pub layouts: LayoutCache,
     pub func_ids: HashMap<FuncId, ClifFuncId>,
     actor_bodies: HashMap<FuncId, ClifFuncId>,
+    frame_costs: stack::FrameCosts,
     /// Process-lifetime cells keyed by declaration, including distinct
     /// globals with the same spelling or initial value.
     module_slots: HashMap<i128, DataId>,
@@ -181,6 +183,7 @@ impl<'a> ModuleCodegen<'a> {
             layouts,
             func_ids: HashMap::new(),
             actor_bodies: HashMap::new(),
+            frame_costs: stack::FrameCosts::default(),
             module_slots: HashMap::new(),
             source_map: options.source_map.as_ref(),
             debug: options
@@ -229,8 +232,8 @@ impl<'a> ModuleCodegen<'a> {
         )?;
 
         // Phase 4: Lower, verify, and define every MIR function body.
-        for mir_fn in &cg.mir.functions {
-            func::emit_function(&mut cg, mir_fn, &mut output)?;
+        for index in stack::callee_first(cg.mir) {
+            func::emit_function(&mut cg, &mir.functions[index], &mut output)?;
         }
 
         // Phase 5: Emit C process entry point (`main` + `__finch_entry_trampoline`) when requested.

@@ -1,0 +1,152 @@
+import process
+import tasks
+
+// Take two terms at multiples of three so both call sites recur.
+func sumOfSquares(_ n: Int) -> Int {
+    if n == 0 {
+        tasks.sleep(milliseconds: 1)
+        return 0
+    }
+    if n % 3 == 0 {
+        let subtotal = sumOfSquares(n - 2)
+        return subtotal + (n - 1) * (n - 1) + n * n
+    }
+    return sumOfSquares(n - 1) + n * n
+}
+
+struct Row {
+    let label: String
+    let cells: [Int]
+}
+
+class Ledger {
+    var closed: Int = 0
+}
+
+// The caller owns the result slot. Each frame must keep its own captures
+// and row alive until the next row has returned and its cleanup has run.
+func readRows(_ n: Int, ledger: Ledger) -> Row {
+    if n == 0 {
+        tasks.sleep(milliseconds: 1)
+        return Row(label: "row-0", cells: [0, 0])
+    }
+    let row = Row(label: f"row-{n}", cells: [n, n * n])
+    var visits = 0
+    let append: (Row) -> Row = { previous in
+        visits += 1
+        precondition(previous.label == f"row-{n - 1}")
+        let sum = previous.cells[0] + row.cells[0]
+        let squares = previous.cells[1] + row.cells[1]
+        return row.copy(cells: [sum, squares])
+    }
+    return scoped {
+        if n % 127 == 0 { tasks.yieldNow() }
+        let previous = readRows(n - 1, ledger: ledger)
+        if n % 113 == 0 { tasks.yieldNow() }
+        return append(previous)
+    } onExit: {
+        precondition(visits == 1 && ledger.closed + 1 == n)
+        ledger.closed = n
+    }
+}
+
+func checkRows(_ depth: Int) -> Row {
+    let ledger = Ledger()
+    let last = readRows(depth, ledger: ledger)
+    precondition(ledger.closed == depth && last.label == f"row-{depth}")
+    return last
+}
+
+let closed = Atomic(0)
+
+func descend(_ n: Int, stop: Cancellation) -> Result<Int, Never> {
+    if n == 0 {
+        tasks.sleep(milliseconds: 1)
+        stop.cancel()
+        tasks.yieldNow()
+        precondition(false)
+        return .ok(0)
+    }
+    return scoped {
+        let previous = descend(n - 1, stop: stop)?
+        precondition(false)
+        return .ok(previous + n)
+    } onExit: {
+        precondition(closed.add(1) == n)
+    }
+}
+
+// Once the deepest timer fires, cancellation must stop every addition
+// but still run the exit actions, including ones on earlier segments.
+func checkCancellation(_ depth: Int) {
+    let stop = tasks.Cancellation()
+    let result = tasks.withCancellation(stop) { descend(depth, stop: stop) }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    precondition(closed.read() == depth)
+}
+
+// Each child parks partway down a different call chain. It will need
+// more segments after other children have run on the same workers.
+let children = 32
+let waiting = Atomic(0)
+
+func walk(_ n: Int, lane: Int, midpoint: Int) -> Int {
+    if n == 0 { return 0 }
+    let saved = [n, lane]
+    if n == midpoint {
+        _ = waiting.add(1)
+        while waiting.read() < children { tasks.yieldNow() }
+        tasks.sleep(milliseconds: 1)
+    }
+    let subtotal = walk(n - 1, lane: lane, midpoint: midpoint)
+    return subtotal + saved[0] + saved[1]
+}
+
+func checkResumes(_ depth: Int) {
+    let finished = Atomic(0)
+    withScope { scope in
+        for lane in 0..<children {
+            scope.spawn {
+                let n = depth - lane % 4
+                let total = walk(n, lane: lane, midpoint: depth / 2)
+                precondition(total == n * (n + 1) / 2 + lane * n)
+                _ = finished.add(1)
+            }
+        }
+    }
+    precondition(waiting.read() == children && finished.read() == children)
+}
+
+// Spill arguments beyond the register limits on arm64 and x64. Check
+// every argument on both sides of a return across a segment boundary.
+// finch-lint: allow(too-many-parameters)
+func mixed(
+    _ n: Int, _ a: Int, _ b: Int, _ c: Int, _ d: Int, _ e: Int,
+    _ f: Int, _ g: Int, _ h: Int, _ i: Int, _ byte: UInt8,
+    _ fraction: Float64, _ flag: Bool
+) -> Int {
+    precondition(a == (9000 - n) % 9 + 1)
+    precondition(b == a % 9 + 1 && c == b % 9 + 1 && d == c % 9 + 1)
+    precondition(e == d % 9 + 1 && f == e % 9 + 1 && g == f % 9 + 1)
+    precondition(h == g % 9 + 1 && i == h % 9 + 1)
+    precondition(byte == 255 && fraction == 0.625 && flag == (n % 2 == 0))
+    if n == 0 { return 0 }
+    let rest = mixed(n - 1, b, c, d, e, f, g, h, i, a, byte, fraction, !flag)
+    return rest + a
+}
+
+func main() {
+    let heavy = process.args().contains("--heavy")
+    let depth = if heavy { 32_768 } else { 4096 }
+    par let squares = sumOfSquares(depth)
+    par let rows = checkRows(depth)
+    par let shorter = checkRows(depth - 1)
+    let sum = depth * (depth + 1) / 2
+    let expected = sum * (2 * depth + 1) / 3
+    precondition(squares == expected && rows.cells == [sum, expected])
+    precondition(shorter.cells == [sum - depth, expected - depth * depth])
+    checkResumes(if heavy { 8192 } else { 1024 })
+    checkCancellation(depth)
+    precondition(mixed(9000, 1, 2, 3, 4, 5, 6, 7, 8, 9, 255, 0.625, true) == 45_000)
+    print(f"ok recursive_stacks depth={depth} sum={sum} squares={squares}")
+}

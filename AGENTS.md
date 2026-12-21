@@ -175,9 +175,12 @@ user-facing names. Keep target triples and external tool identifiers intact.
   and unwinding out of the ABI. Use the [runtime bridge](guide/src/rust-runtime.md)
   for supported futures and callbacks.
 - Schedule green threads over OS workers. Preserve work stealing during a
-  blocked native call. Keep guarded stacks and account for saved registers,
-  frame links and all native pointers before relocating stacks. Keep
-  atomic ARC as the concurrent baseline. Demote eligible buffers only at
+  blocked native call. Start each task on a guarded 64 KiB stack. Grow
+  by linking guarded segments before entering a frame that will not fit.
+  Keep live frames at stable addresses across calls and suspension. Pool
+  at most two empty ordinary segments per worker. Measure machine frames
+  after register allocation and include every unchecked callee in the bound.
+  Keep atomic ARC as the concurrent baseline. Demote eligible buffers only at
   proven exclusive mutation. Promote before sharing and treat descendants
   independently.
 - Keep non-test code panic-free under workspace Clippy lints. Isolate

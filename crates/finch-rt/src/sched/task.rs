@@ -75,6 +75,8 @@ pub struct Task {
     terminal_count: AtomicUsize,
     /// Saved CPU context (only mutated while exclusively owned by one worker).
     context: UnsafeCell<CpuContext>,
+    /// Installed on first entry. Each suspended continuation saves the active bounds.
+    pub(super) root_bounds: super::segments::Bounds,
     /// Owned guarded stack (taken and dropped ONLY on the scheduler stack on completion).
     stack: UnsafeCell<Option<GuardedStack>>,
     /// Entry closure (taken once by the task trampoline on first start).
@@ -134,6 +136,7 @@ impl Task {
             executing_workers: AtomicUsize::new(0),
             terminal_count: AtomicUsize::new(0),
             context: UnsafeCell::new(CpuContext::default()),
+            root_bounds: super::segments::Bounds::of(&stack),
             stack: UnsafeCell::new(Some(stack)),
             entry: UnsafeCell::new(Some(entry)),
             completion: Mutex::new(CompletionSlot { terminal: None }),

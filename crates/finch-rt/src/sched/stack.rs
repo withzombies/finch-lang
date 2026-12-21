@@ -1,4 +1,4 @@
-//! Fixed guarded task stacks allocated via `mmap` with a `PROT_NONE` guard page.
+//! Guarded task stack segments allocated via `mmap` with a `PROT_NONE` guard page.
 //!
 //! Per `guide/src/green-threads.md`:
 //! - The default usable reservation is `finch_abi::DEFAULT_TASK_STACK_BYTES`.
@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use finch_abi::{GUARD_PAGE_BYTES_LINUX, GUARD_PAGE_BYTES_MACOS_ARM64, STACK_ALIGNMENT_BYTES};
 
-/// Default virtual reservation for green-thread guarded stacks (1 MiB).
+/// Default virtual reservation for the first segment of a green thread (64 KiB).
 ///
 /// Anonymous pages get physical backing on demand. Task frames stay at
 /// stable addresses, including while parked. Leave headroom for generated
@@ -102,7 +102,7 @@ pub(crate) unsafe fn stack_bounds_from_base(
     (stack_lo, stack_hi, initial_sp)
 }
 
-/// A fixed-size downward-growing stack with an inaccessible `PROT_NONE` guard page at base.
+/// A fixed-size downward-growing stack segment with an inaccessible `PROT_NONE` guard page at base.
 ///
 /// Layout in virtual memory (low address to high address):
 /// ```text
@@ -124,7 +124,7 @@ pub struct GuardedStack {
 unsafe impl Send for GuardedStack {}
 
 impl GuardedStack {
-    /// Allocates a guarded stack with the default usable virtual size (1 MiB,
+    /// Allocates a guarded stack with the default usable virtual size (64 KiB,
     /// demand-paged) and one hardware guard page (16 KiB on macOS arm64).
     pub fn allocate_default() -> io::Result<Self> {
         Self::allocate(DEFAULT_RUNTIME_TASK_STACK_BYTES)

@@ -22,9 +22,9 @@ pub(super) fn compute(
 ) -> String {
     let mut hash = Fingerprint::default();
     hash.update_str(if config.release {
-        "finch-build-v3-production"
+        "finch-build-v5-checked-stack-production"
     } else {
-        "finch-build-v4-dwarf"
+        "finch-build-v5-checked-stack-dwarf"
     });
     hash.update_str(COMPILER_VERSION);
     hash.update_u64(u64::from(ABI_VERSION));

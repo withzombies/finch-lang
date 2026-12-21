@@ -16,7 +16,7 @@ use finch_mir::{BlockId, MirFunction, MirType, Operand, Place, Projection};
 use crate::abi::{FuncAbi, FuncAbiMode};
 use crate::error::CodegenError;
 use crate::layout::{PTR_CLIF_TYPE, StorageRepr, TypeLayout};
-use crate::lower::emit::{ClifOutput, define_checked};
+use crate::lower::emit::{ClifOutput, define_body};
 use crate::lower::{ModuleCodegen, stmt, term};
 
 /// Storage backing one MIR local slot (`_N`) inside a Cranelift function.
@@ -261,15 +261,16 @@ pub(super) fn emit_function(
         fb.finalize(target_cfg);
     }
 
-    define_checked(
+    let body = define_body(
         &mut cg.object_module,
         clif_id,
         &mir_fn.symbol,
         &mut ctx,
         output,
+        &mut cg.frame_costs,
     )?;
     if let Some(debug) = &mut cg.debug {
-        debug.record(mir_fn, clif_id, &ctx, &locations, cg.object_module.isa());
+        debug.record(mir_fn, body, &ctx, &locations, cg.object_module.isa());
     }
     Ok(())
 }

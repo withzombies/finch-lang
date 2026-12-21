@@ -765,7 +765,7 @@ pub fn proof_arm64_apple_silicon_16k_page_rounding() {
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_arm64_linux_4k_page_and_default_stack_multiples() {
     check(GUARD_PAGE_BYTES_LINUX == 4_096);
-    check(DEFAULT_TASK_STACK_BYTES == 1024 * 1024);
+    check(DEFAULT_TASK_STACK_BYTES == 64 * 1024);
     check(DEFAULT_TASK_STACK_BYTES.is_multiple_of(GUARD_PAGE_BYTES_MACOS_ARM64));
     check(DEFAULT_TASK_STACK_BYTES.is_multiple_of(GUARD_PAGE_BYTES_LINUX));
     check(DEFAULT_TASK_STACK_BYTES.is_multiple_of(STACK_ALIGNMENT_BYTES));

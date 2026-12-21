@@ -24,6 +24,25 @@ pub(crate) fn define_checked(
     ctx: &mut Context,
     output: &mut ClifOutput<'_>,
 ) -> Result<FuncId, CodegenError> {
+    define_body(
+        module,
+        id,
+        symbol,
+        ctx,
+        output,
+        &mut super::stack::FrameCosts::default(),
+    )?;
+    Ok(id)
+}
+
+pub(super) fn define_body(
+    module: &mut ObjectModule,
+    id: FuncId,
+    symbol: impl Display,
+    ctx: &mut Context,
+    output: &mut ClifOutput<'_>,
+    costs: &mut super::stack::FrameCosts,
+) -> Result<FuncId, CodegenError> {
     verify_function(&ctx.func, module.isa()).map_err(|err| CodegenError::ClifVerify {
         symbol: symbol.to_string(),
         details: err.to_string(),
@@ -38,12 +57,7 @@ pub(crate) fn define_checked(
             dumps.push((symbol.to_string(), ctx.func.display().to_string()))
         }
     }
-    module
-        .define_function(id, ctx)
-        .map_err(|e| CodegenError::Module(e.to_string()))?;
-    // The caller can inspect final machine locations until this local
-    // context is dropped. Each generated function has a fresh context.
-    Ok(id)
+    super::stack::define(module, id, ctx, costs)
 }
 
 #[cfg(test)]

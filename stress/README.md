@@ -13,7 +13,7 @@ cargo test --locked -p finchc --test stress -- --nocapture
 cargo test --locked -p finchc --test actor_cancel_cycles
 ```
 
-The [runner](../crates/finchc/tests/stress.rs) reads all 31 stand-alone
+The [runner](../crates/finchc/tests/stress.rs) reads all 32 stand-alone
 `.finch` programs once at startup. A generated program also exercises large
 call graphs and long chains of optional calls. The runner disables the build
 cache, compiles each input with and without Finch optimizations and launches
@@ -355,8 +355,9 @@ cargo test --locked --release -p finchc --test stress native_leaks -- --ignored 
 
 To run all three suites against the same inputs in one test process, use
 `cargo test --locked --release -p finchc --test stress -- --include-ignored --nocapture --test-threads=1`.
-The defaults give 62 ordinary runs, 186 heavy runs and, on macOS,
-62 reference runs paired with 62 scans. Each suite builds 31 programs in two modes.
+The defaults give 66 ordinary runs, 198 heavy runs and, on macOS,
+66 reference runs paired with 66 scans. Each suite builds 33 programs in two modes.
+A separate test creates a 256 KiB frame, yields and checks both ends in each profile.
 The timeout regression also checks that a timed-out program leaves no worker
 process holding the test's output pipes open.
 
@@ -382,6 +383,7 @@ process holding the test's output pipes open.
 | [Nested writes](nested_updates.finch) | Edit 16,384 spreadsheet pages. Evaluate the base and each index once, keep aliases intact, and preserve sibling cells when the right-hand side also edits the sheet. |
 | [Numeric conversions](numeric_conversions.finch) | Exercise 4,194,304 values. Compare checked and low-bit conversions with arithmetic on a wider integer and check that inputs are evaluated once. |
 | [Optional orders](optional_orders.finch) | Trace 163,840 checkouts. Verify which arguments run, whether the quote succeeds, how `?` propagates an error, and all 131,072 releases. |
+| [Recursive calls](recursive_stacks.finch) | Keep closures and return slots live across 32,768 recursive calls, park and resume 32 sibling tasks mid-descent, check mixed arguments and unwind cancellation in order. |
 | [Parcel handoff](parcel_handoff.finch) | Move two parcels through 16,384 nested handoffs with one worker and four. Read each reply twice while a sibling checks the original labels. Verify both final releases and all 2,048 receipt drops, including the unread half. |
 | [Resource lifetimes](resource_lifetimes.finch) | 300,000 final releases invalidate weak references before `Drop`. Check 600,000 cleanup actions across success and early exits. |
 | [Scope fan-out](scope_fanout.finch) | Start 16,384 children in one scope with at most 64 jobs outstanding. Verify every job's identity and its own visit count after the scope drains. Use `--batches` to run the same jobs in 128 smaller scopes. |

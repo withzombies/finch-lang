@@ -789,6 +789,60 @@ pub(super) fn proof_worker_context_switch_and_stack_reclaim_state() {
     assert!(pm.claim_runnable().is_err());
 }
 
+/// The native instruction proofs cover SP and the cross-segment frame
+/// link. Verify the production bounds, pool ownership and reply path here.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(5))]
+pub(super) fn proof_guarded_segment_handoff() {
+    use crate::sched::segments::{
+        Bounds, RESERVE, SEGMENT_BYTES, SparePool, install, segment_size, with_bounds,
+    };
+    let request: usize = kani::any();
+    if let Some(capacity) = segment_size(request) {
+        assert!(capacity >= SEGMENT_BYTES);
+        assert!(capacity <= isize::MAX as usize);
+        assert!(capacity - RESERVE >= request);
+    } else {
+        assert!(request > (isize::MAX as usize) - RESERVE);
+    }
+    let mut pool = SparePool::new();
+    pool.put(7);
+    pool.put(8);
+    pool.put(9);
+    let one = pool.take();
+    let two = pool.take();
+    assert_eq!(one, Some(7));
+    assert_eq!(two, Some(8));
+    assert!(pool.take().is_none());
+    let outer = Bounds {
+        lo: 16,
+        hi: 16 + SEGMENT_BYTES,
+    };
+    let inner = Bounds {
+        lo: outer.hi + 16,
+        hi: outer.hi + 16 + SEGMENT_BYTES,
+    };
+    let old = install(outer);
+    let reply: i32 = kani::any();
+    let status = with_bounds(inner, || {
+        let saved = install(Bounds::default());
+        assert_eq!(saved, inner);
+        assert_eq!(install(saved), Bounds::default());
+        reply
+    });
+    assert_eq!(status, reply);
+    assert_eq!(install(old), outer);
+    let sp: usize = kani::any();
+    let free = outer.remaining(sp);
+    if sp < outer.lo || sp > outer.hi {
+        assert_eq!(free, usize::MAX);
+    } else if sp < outer.lo + RESERVE {
+        assert_eq!(free, 0);
+    } else {
+        assert_eq!(free + RESERVE, sp - outer.lo);
+    }
+}
+
 /// The assembly model separately checks stack restoration. Exercise the
 /// real Rust call record here, including a rejected second invocation.
 #[cfg_attr(kani, kani::proof)]
@@ -841,6 +895,7 @@ pub(super) fn proof_worker_c_abi_entry_and_poll_guards() {
 /// Runs every Kani proof harness in this module as a concrete smoke test under `kani-check`.
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
+    proof_guarded_segment_handoff();
     proof_native_stack_borrowed_call();
     proof_asm_context_switch_roundtrip_and_aapcs64_preservation();
     proof_asm_context_switch_self_alias_safety();

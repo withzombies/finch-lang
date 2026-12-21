@@ -87,6 +87,8 @@ pub const RT_OUTCOME_FREE: &str = "rt_outcome_free";
 // ---------------------------------------------------------------------------
 
 pub const RT_RUNTIME_MAIN: &str = "rt_runtime_main";
+pub const RT_STACK_REMAINING: &str = "rt_stack_remaining";
+pub const RT_STACK_CALL: &str = "rt_stack_call";
 pub const RT_POLL_CHECK: &str = "rt_poll_check";
 pub const RT_YIELD_NOW: &str = "rt_yield_now";
 pub const RT_SLEEP_MS: &str = "rt_sleep_ms";
@@ -429,6 +431,18 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
         name: RT_RUNTIME_MAIN,
         category: SymbolCategory::Scheduler,
         may_park: false,
+        may_trap: true,
+    },
+    RuntimeSymbol {
+        name: RT_STACK_REMAINING,
+        category: SymbolCategory::Scheduler,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_STACK_CALL,
+        category: SymbolCategory::Scheduler,
+        may_park: true,
         may_trap: true,
     },
     RuntimeSymbol {
@@ -1361,6 +1375,8 @@ mod tests {
             RT_WEAK_LOAD,
             RT_WEAK_CLEAR,
             RT_RUNTIME_MAIN,
+            RT_STACK_REMAINING,
+            RT_STACK_CALL,
             RT_POLL_CHECK,
             RT_SCOPE_BEGIN,
             RT_SCOPE_SPAWN,
