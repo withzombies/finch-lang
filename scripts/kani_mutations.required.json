@@ -110,6 +110,20 @@
   "kani_proofs::array_claims::proof_array_chunk_contract": [
     "array-claim-short-tail"
   ],
+  "kani_proofs::array_output::proof_array_builder_publication": [
+    "array-builder-discard-export",
+    "array-builder-leak-declined",
+    "array-builder-skip-cancel-status"
+  ],
+  "kani_proofs::array_output::proof_array_item_storage": [
+    "array-builder-accept-oversize",
+    "array-builder-accept-unaligned",
+    "array-builder-ignore-ownership"
+  ],
+  "kani_proofs::array_output::proof_array_output_contract": [
+    "array-builder-accept-cancellation",
+    "array-builder-skip-cancellation-write"
+  ],
   "kani_proofs::batteries_crypto_regex::proof_endian_word_offset": [
     "wire-read-swap",
     "wire-truncate-offset",

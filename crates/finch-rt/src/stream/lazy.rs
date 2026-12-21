@@ -379,6 +379,17 @@ pub(crate) const fn batch_full(len: usize, max_size: usize) -> bool {
     len >= max_size
 }
 
+/// Created only when `rt_stream_batched` binds a trusted element table
+/// to the corresponding source. Neither stage exposes the token again.
+#[derive(Clone, Copy)]
+pub(super) struct BatchLayout(ElemOps);
+
+impl BatchLayout {
+    pub(super) fn ops(self) -> ElemOps {
+        self.0
+    }
+}
+
 /// `stream.batched(size:flushAfterMs:)`: yields `+1` owned `Array<T>` chunks
 /// of `1..=max_size` elements. With `flush_after_ms > 0` a producer task
 /// pulls upstream concurrently and a partial chunk is flushed once
@@ -399,6 +410,7 @@ pub unsafe extern "C" fn rt_stream_batched(
     // KANI: proof_stream_lazy_sources
     let (ops, up) = unsafe { (read_ops(elem_ops, "rt_stream_batched"), source_of(upstream)) };
     let max = usize::try_from(max_size.max(1)).unwrap_or(usize::MAX);
+    let layout = BatchLayout(ops);
     if flush_after_ms > 0 {
         let flush_ns = u64::try_from(flush_after_ms)
             .unwrap_or(u64::MAX)
@@ -407,11 +419,11 @@ pub unsafe extern "C" fn rt_stream_batched(
             up,
             max,
             flush_ns,
-            ops,
+            layout,
             cyclic: arr_desc_is_cyclic,
         }))
     } else {
-        stage(up, Op::Batch(max, ops, arr_desc_is_cyclic))
+        stage(up, Op::Batch(max, layout, arr_desc_is_cyclic))
     }
 }
 

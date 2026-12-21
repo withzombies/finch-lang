@@ -18,6 +18,7 @@ pub mod allocation;
 pub mod arc;
 pub mod array;
 pub mod array_claims;
+pub mod array_output;
 pub mod batteries_crypto_regex;
 pub mod batteries_sys;
 #[cfg(any(kani, test))]
@@ -60,6 +61,7 @@ pub fn run_all_kani_smoke_proofs() {
     arc::run_smoke_proofs();
     array::run_smoke_proofs();
     array_claims::smoke();
+    array_output::smoke();
     batteries_crypto_regex::run_smoke_proofs();
     batteries_sys::run_smoke_proofs();
     claims::smoke();

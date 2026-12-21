@@ -59,6 +59,9 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
+        "kani_proofs::array_output::proof_array_item_storage": 2,
+        "kani_proofs::array_output::proof_array_builder_publication": 4,
+        "kani_proofs::array_output::proof_array_output_contract": 3,
         "kani_proofs::codec_handles::proof_codec_null_outputs": 2,
         "kani_proofs::codec_handles::proof_codec_list_bounds": 4,
         "kani_proofs::codec_handles::proof_codec_borrowed_values": 1,

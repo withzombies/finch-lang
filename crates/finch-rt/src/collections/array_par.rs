@@ -12,7 +12,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use finch_abi::{BufferHeader, CallStatus, ObjHeader};
+use finch_abi::{BufferHeader, CallStatus};
 
 use crate::collections::array::ElemOps;
 use crate::scope::Scope;
@@ -22,7 +22,7 @@ use crate::scope::pool::{
 use crate::stream::elem_box::{ElemBox, read_ops};
 use crate::stream::lazy::ArraySource;
 use crate::stream::par_stage::{Reducer, default_limit, finish_reduce, stage_sizing};
-use crate::stream::pipe::ArrayBuilder;
+use crate::stream::pipe::{ArrayBuilder, finish_array};
 use crate::stream::thunk::Closure;
 use crate::sync::bridge::{Interruption, TaskId, scheduler_hooks};
 
@@ -284,25 +284,6 @@ fn take_job(job: Arc<Job>) -> Option<Job> {
     Arc::try_unwrap(job).ok()
 }
 
-/// Writes `arr` to `out` (or releases it) and returns `Ok`.
-///
-/// # Safety
-/// `out` must be null or writable.
-// KANI: proof_array_par_grain_and_cursor
-unsafe fn write_out_arr(out: *mut *mut BufferHeader, arr: *mut BufferHeader) {
-    if out.is_null() {
-        if !arr.is_null() {
-            // SAFETY: Nobody receives the array; release its claim.
-            // KANI: proof_array_par_grain_and_cursor
-            unsafe { crate::arc::header::rt_rc_dec(arr.cast::<ObjHeader>()) };
-        }
-    } else {
-        // SAFETY: Caller guarantees `out` is writable.
-        // KANI: proof_array_par_grain_and_cursor
-        unsafe { *out = arr };
-    }
-}
-
 /// `array.parMap(limit:)` / `array.parMapOrdered(limit:)`.
 ///
 /// Writes a `+1` owned result array to `*out_arr`: input order when
@@ -311,9 +292,9 @@ unsafe fn write_out_arr(out: *mut *mut BufferHeader, arr: *mut BufferHeader) {
 /// `CallStatus::Ok` or `CallStatus::Cancel` (writing null).
 ///
 /// # Safety
-/// `arr` must be null or a live `Array<T>` of `in_ops`; `fn_ptr` must be a
-/// valid [`finch_abi::RtUnaryThunk`] `T -> U` with `out_ops`; `env_ptr` null or
-/// live (borrowed `+0`); `out_arr` writable.
+/// `arr` is null or a live `Array<T>` of `in_ops`. A non-null `fn_ptr` is a
+/// valid [`finch_abi::RtUnaryThunk`] `T -> U` with `out_ops` and a null or
+/// borrowed live environment. A non-null `out_arr` must accept one pointer.
 // KANI: proof_array_par_grain_and_cursor
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_array_par_map(
@@ -337,35 +318,28 @@ pub unsafe extern "C" fn rt_array_par_map(
     };
     // SAFETY: Caller guarantees closure validity.
     // KANI: proof_array_par_grain_and_cursor
-    let Some(f) = (unsafe { Closure::capture(fn_ptr, env_ptr) }) else {
-        // SAFETY: Caller guarantees `out_arr` validity.
-        // KANI: proof_array_par_grain_and_cursor
-        unsafe { write_out_arr(out_arr, core::ptr::null_mut()) };
-        return CallStatus::Cancel.as_u8();
-    };
-    let job = run_job(arr, in_ops, limit, JobKind::Map { f, out_ops })
-        .ok()
+    let job = unsafe { Closure::capture(fn_ptr, env_ptr) }
+        .and_then(|f| run_job(arr, in_ops, limit, JobKind::Map { f, out_ops }).ok())
         .and_then(take_job);
-    let Some(job) = job else {
-        // SAFETY: Caller guarantees `out_arr` validity.
-        // KANI: proof_array_par_grain_and_cursor
-        unsafe { write_out_arr(out_arr, core::ptr::null_mut()) };
-        return CallStatus::Cancel.as_u8();
-    };
-    let mut chunks = job.chunks.into_inner().unwrap_or_else(|e| e.into_inner());
-    if ordered {
-        chunks.sort_by_key(|(lo, _)| *lo);
-    }
-    let mut b = ArrayBuilder::new(out_ops, is_cyclic, job.len);
-    for (_, items) in chunks {
-        for y in items {
-            b.push(y);
+    let result = job.ok_or(()).map(|job| {
+        let mut chunks = job.chunks.into_inner().unwrap_or_else(|e| e.into_inner());
+        if ordered {
+            chunks.sort_by_key(|(lo, _)| *lo);
         }
-    }
-    // SAFETY: Caller guarantees `out_arr` validity.
+        let mut batch = ArrayBuilder::new(out_ops, is_cyclic, job.len);
+        for (_, items) in chunks {
+            for item in items {
+                // SAFETY: Each completed map thunk wrote a U using this
+                // job's out_ops. Sorting chunks does not change the type.
+                // KANI: proof_array_builder_publication
+                unsafe { batch.push(item) };
+            }
+        }
+        batch
+    });
+    // SAFETY: The caller supplies a writable output slot or declines it.
     // KANI: proof_array_par_grain_and_cursor
-    unsafe { write_out_arr(out_arr, b.finish()) };
-    CallStatus::Ok.as_u8()
+    unsafe { finish_array(result, out_arr) }
 }
 
 /// `array.parEach(limit:) { ... }`.

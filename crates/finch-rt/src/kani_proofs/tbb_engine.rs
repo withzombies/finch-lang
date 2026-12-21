@@ -240,7 +240,8 @@ fn free_env(env: *mut u8) {
 fn build_i64_array(vals: &[i64], cyclic: bool) -> *mut BufferHeader {
     let mut b = ArrayBuilder::new(I64_OPS, cyclic, 0);
     for v in vals {
-        b.push(ElemBox::scalar(*v));
+        // SAFETY: Both sides use the i64 scalar operations.
+        unsafe { b.push(ElemBox::scalar(*v)) };
     }
     b.finish()
 }
@@ -1931,9 +1932,11 @@ fn lifecycle_merge_worklist_par_race() {
     ] {
         let mut b = ArrayBuilder::new(I64_OPS, cyclic, usize::MAX);
         for v in vals {
-            b.push(ElemBox::scalar(*v));
+            // SAFETY: Both sides use the i64 scalar operations.
+            unsafe { b.push(ElemBox::scalar(*v)) };
         }
-        b.push(ElemBox::new_uninit(I64_OPS));
+        // SAFETY: The vacant i64 slot has no live value.
+        unsafe { b.push(ElemBox::new_uninit(I64_OPS)) };
         let built = b.finish();
         assert!(!built.is_null());
         // SAFETY: `built` is our live array.
@@ -1949,7 +1952,7 @@ fn lifecycle_merge_worklist_par_race() {
     let mut cb = ArrayBuilder::new(COUNTED16_OPS, false, 0);
     for _ in 0..3 {
         // SAFETY: `raw` holds 16 initialized bytes.
-        cb.push(unsafe { ElemBox::from_borrowed(raw.as_ptr(), COUNTED16_OPS) });
+        unsafe { cb.push(ElemBox::from_borrowed(raw.as_ptr(), COUNTED16_OPS)) };
     }
     drop(cb);
     assert_eq!(retains() - r0, releases() - l0);

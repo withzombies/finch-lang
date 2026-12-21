@@ -14,6 +14,14 @@ use super::header::{rt_make_shared, rt_rc_dec, rt_rc_dec_acyclic, rt_rc_inc};
 #[repr(transparent)]
 pub(crate) struct Claim<const ACYCLIC: bool = false>(*mut ObjHeader);
 
+// An empty slot owns no claim. Growth can now take the current claim
+// before transferring it to the consuming array operation.
+impl<const ACYCLIC: bool> Default for Claim<ACYCLIC> {
+    fn default() -> Self {
+        Self(core::ptr::null_mut())
+    }
+}
+
 impl<const ACYCLIC: bool> Claim<ACYCLIC> {
     /// Adopt a transferred claim without incrementing the count.
     ///

@@ -5,7 +5,10 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use finch_abi::{BufferHeader, ObjHeader};
+use core::mem::MaybeUninit;
+use finch_abi::{BufferHeader, CallStatus};
+
+use crate::arc::claim::Claim;
 
 use crate::collections::array::{
     ElemOps, array_elem_ops_rc, array_new_cyclic, next_growth_cap, rt_array_push,
@@ -252,12 +255,13 @@ where
 
 /// Incrementally builds an owned Finch `Array<T>` from [`ElemBox`] values.
 pub(crate) struct ArrayBuilder {
-    buf: *mut BufferHeader,
+    buf: Claim,
     ops: ElemOps,
 }
 
-// SAFETY: The builder exclusively owns its `Local` buffer and is only moved
-// between tasks as a whole (never aliased).
+// SAFETY: A partial batch moves with its exclusive task-local cursor.
+// The buffer is never lent to another task. Published elements arrive
+// from an upstream producer only after promotion.
 // KANI: proof_stream_pipe_and_array_builder
 unsafe impl Send for ArrayBuilder {}
 
@@ -275,24 +279,43 @@ impl ArrayBuilder {
         } else {
             core::ptr::null_mut()
         };
+        // SAFETY: The new array transfers its only claim, or is empty.
+        // KANI: proof_stream_pipe_and_array_builder
+        let buf = unsafe { Claim::take(buf.cast()) };
         Self { buf, ops }
     }
 
-    /// Appends `item` (the array retains its own copy; `item` is released).
-    pub(crate) fn push(&mut self, item: ElemBox) {
+    /// Append a copy and release the incoming claim. Ignore vacant slots.
+    ///
+    /// # Safety
+    /// A live item must be the same concrete Finch element type as the
+    /// builder. Size and alignment alone cannot distinguish Int from a
+    /// handle or identify the ARC fields of a record.
+    // KANI: proof_array_builder_publication
+    #[cfg_attr(kani, kani::requires(!item.is_live() || item.compatible_storage(&self.ops)))]
+    pub(crate) unsafe fn push(&mut self, item: ElemBox) {
         if !item.is_live() {
             return;
         }
-        // SAFETY: `self.buf` is null or our owned array of `self.ops` elements;
-        // `item` holds a live value of the same type, borrowed for the push.
-        // KANI: proof_stream_pipe_and_array_builder
-        self.buf = unsafe { rt_array_push(self.buf, item.as_ptr(), &raw const self.ops) };
-        drop(item);
+        debug_assert!(item.compatible_storage(&self.ops));
+        let old = core::mem::take(&mut self.buf).into_raw().cast();
+        // SAFETY: The builder supplies one owned buffer of this type.
+        // The caller supplies a matching live value through the copy.
+        // KANI: proof_array_builder_publication
+        let grown = unsafe { rt_array_push(old, item.as_ptr(), &raw const self.ops) };
+        // SAFETY: Push consumed old and returned one replacement claim.
+        // KANI: proof_array_builder_publication
+        self.buf = unsafe { Claim::take(grown.cast()) };
+    }
+
+    #[cfg(any(kani, feature = "kani-check"))]
+    pub(crate) fn buffer(&self) -> *mut BufferHeader {
+        self.buf.as_ptr().cast()
     }
 
     /// Transfers the finished `+1` array to the caller.
-    pub(crate) fn finish(mut self) -> *mut BufferHeader {
-        core::mem::replace(&mut self.buf, core::ptr::null_mut())
+    pub(crate) fn finish(self) -> *mut BufferHeader {
+        self.buf.into_raw().cast()
     }
 
     /// Keep the owning pointer intact. Storing just its address in a
@@ -310,26 +333,65 @@ impl ArrayBuilder {
     }
 }
 
-impl Drop for ArrayBuilder {
-    fn drop(&mut self) {
-        if !self.buf.is_null() {
-            // SAFETY: We own exactly one claim on the unfinished array.
-            // KANI: proof_stream_pipe_and_array_builder
-            unsafe { crate::arc::header::rt_rc_dec(self.buf.cast::<ObjHeader>()) };
+/// Commit a completion to one output slot. Empty success and cancellation
+/// both write null, but their statuses must remain distinct.
+#[cfg_attr(kani, kani::modifies(slot))]
+#[cfg_attr(kani, kani::ensures(|status| crate::kani_proofs::array_output::committed(
+    old(crate::kani_proofs::array_output::identity(&result)), slot, *status
+)))]
+pub(crate) fn write_array_result(
+    result: Result<Claim, ()>,
+    slot: &mut MaybeUninit<*mut BufferHeader>,
+) -> u8 {
+    match result {
+        Ok(array) => {
+            slot.write(array.into_raw().cast());
+            CallStatus::Ok.as_u8()
+        }
+        Err(()) => {
+            slot.write(core::ptr::null_mut());
+            CallStatus::Cancel.as_u8()
         }
     }
 }
+
+/// Both stream collection and parallel map transfer the completed array
+/// once. If the caller declines the output, the builder releases it.
+///
+/// # Safety
+/// A non-null output must be writable for one pointer. Its previous
+/// contents need not be initialized and convey no claim to the runtime.
+// KANI: proof_array_builder_publication
+#[cfg_attr(kani, kani::requires(out.is_null() || kani::mem::can_write(out)))]
+pub(crate) unsafe fn finish_array(
+    result: Result<ArrayBuilder, ()>,
+    out: *mut *mut BufferHeader,
+) -> u8 {
+    // SAFETY: The caller lends an optional, exclusively writable slot.
+    // KANI: proof_array_builder_publication
+    let slot = unsafe { out.cast::<MaybeUninit<_>>().as_mut() };
+    match slot {
+        Some(slot) => write_array_result(result.map(|builder| builder.buf), slot),
+        None if result.is_ok() => CallStatus::Ok.as_u8(),
+        None => CallStatus::Cancel.as_u8(),
+    }
+}
+
+#[cfg(test)]
+mod array_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::collections::array::{array_elem_ops_copy, rt_array_len};
+    use finch_abi::ObjHeader;
 
     #[test]
     fn a_finished_batch_retains_its_buffer_pointer_until_final_release() {
         let ops = array_elem_ops_copy::<i64>();
         let mut batch = ArrayBuilder::new(ops, false, 2);
-        batch.push(ElemBox::scalar(42_i64));
+        // SAFETY: The item and batch use the same i64 layout and operations.
+        unsafe { batch.push(ElemBox::scalar(42_i64)) };
         let item = batch.finish_item();
         let copy = item.clone_value();
         drop(item);
@@ -346,7 +408,8 @@ mod tests {
         let ops = array_elem_ops_copy::<i64>();
         assert_eq!(initial_batch_capacity(usize::MAX), 4);
         let mut batch = ArrayBuilder::new(ops, true, 64);
-        batch.push(ElemBox::scalar(7_i64));
+        // SAFETY: The item and batch use the same i64 layout and operations.
+        unsafe { batch.push(ElemBox::scalar(7_i64)) };
         let first = batch.finish();
         // SAFETY: The builder transfers a live array and its only claim.
         let cap = unsafe {

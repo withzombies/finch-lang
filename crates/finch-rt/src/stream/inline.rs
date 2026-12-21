@@ -26,7 +26,7 @@ pub(super) enum Op {
     Filter(Arc<Closure>),
     Chain(SourceRef),
     Zip(SourceRef, ElemOps, usize),
-    Batch(usize, ElemOps, bool),
+    Batch(usize, super::lazy::BatchLayout, bool),
 }
 
 pub(crate) struct Layer {
@@ -140,11 +140,11 @@ impl Traversal {
                         }),
                     )
                 }
-                Op::Batch(max, ops, cyclic) => Step::Batch(
+                Op::Batch(max, layout, cyclic) => Step::Batch(
                     first,
                     Box::new(Batch {
                         max: *max,
-                        ops: *ops,
+                        ops: layout.ops(),
                         cyclic: *cyclic,
                         items: None,
                         done: false,
@@ -354,7 +354,10 @@ impl Batch {
                 let (builder, len) = self
                     .items
                     .get_or_insert_with(|| (ArrayBuilder::new(self.ops, self.cyclic, self.max), 0));
-                builder.push(x);
+                // SAFETY: The input frame and its operations come from
+                // the same rt_stream_batched call, without a transform.
+                // KANI: proof_array_builder_publication
+                unsafe { builder.push(x) };
                 *len += 1;
                 if batch_full(*len, self.max) {
                     return self.flush();

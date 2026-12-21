@@ -225,6 +225,16 @@ impl ElemBox {
         self.live
     }
 
+    /// Necessary checks only. Two records of the same size can still
+    /// store references at different offsets. The producer establishes
+    /// the exact element type independently of these checks.
+    pub(crate) fn compatible_storage(&self, ops: &ElemOps) -> bool {
+        self.ops.elem_size == ops.elem_size
+            && self.ops.elem_align == ops.elem_align
+            && self.ops.retain.is_some() == ops.retain.is_some()
+            && self.ops.release.is_some() == ops.release.is_some()
+    }
+
     /// Read pointer to the value storage.
     pub(crate) fn as_ptr(&self) -> *const u8 {
         match &self.store {

@@ -298,12 +298,12 @@ pub unsafe extern "C" fn rt_stream_latest(
 // timed batched(size:flushAfterMs:)
 // ---------------------------------------------------------------------------
 
-pub(crate) struct TimedBatchSource {
-    pub(crate) up: SourceRef,
-    pub(crate) max: usize,
-    pub(crate) flush_ns: u64,
-    pub(crate) ops: ElemOps,
-    pub(crate) cyclic: bool,
+pub(super) struct TimedBatchSource {
+    pub(super) up: SourceRef,
+    pub(super) max: usize,
+    pub(super) flush_ns: u64,
+    pub(super) layout: super::lazy::BatchLayout,
+    pub(super) cyclic: bool,
 }
 
 struct TimedBatchCursor {
@@ -329,12 +329,17 @@ impl Cursor for TimedBatchCursor {
         };
         let deadline = scheduler_hooks().now_ns().saturating_add(self.flush_ns);
         let mut b = ArrayBuilder::new(self.ops, self.cyclic, self.max);
-        b.push(first);
+        // SAFETY: rt_stream_batched binds the operations to the source.
+        // The producer sends each item unchanged through this pipe.
+        // KANI: proof_array_builder_publication
+        unsafe { b.push(first) };
         let mut n = 1usize;
         while !crate::stream::lazy::batch_full(n, self.max) {
             match self.inner.pipe.pop_until(Some(deadline)) {
                 TimedPull::Ready(Pull::Item(x)) => {
-                    b.push(x);
+                    // SAFETY: The same pipe supplies all subsequent items.
+                    // KANI: proof_array_builder_publication
+                    unsafe { b.push(x) };
                     n += 1;
                 }
                 TimedPull::Ready(Pull::Eof) => {
@@ -366,7 +371,7 @@ impl Source for TimedBatchSource {
             inner: spawn_pipe_producer(&self.up, ctx, self.max, self.depth()),
             max: self.max,
             flush_ns: self.flush_ns,
-            ops: self.ops,
+            ops: self.layout.ops(),
             cyclic: self.cyclic,
             done: false,
         })

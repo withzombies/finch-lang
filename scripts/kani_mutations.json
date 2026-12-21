@@ -2874,5 +2874,69 @@
     "after": "if delta < 0 { Some(pins.wrapping_sub(1)) } else { pins.checked_add_signed(delta) }",
     "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
     "expect": "an unmatched release must leave the count at zero"
+  },
+  {
+    "id": "array-builder-accept-cancellation",
+    "path": "crates/finch-rt/src/stream/pipe.rs",
+    "before": "slot.write(core::ptr::null_mut());\n            CallStatus::Cancel.as_u8()",
+    "after": "slot.write(core::ptr::null_mut());\n            CallStatus::Ok.as_u8()",
+    "harness": "kani_proofs::array_output::proof_array_output_contract",
+    "expect": "|status| crate::kani_proofs::array_output::committed(old(crate::kani_proofs::array_output::identity(&result)), slot, *status)"
+  },
+  {
+    "id": "array-builder-skip-cancellation-write",
+    "path": "crates/finch-rt/src/stream/pipe.rs",
+    "before": "slot.write(core::ptr::null_mut());\n            CallStatus::Cancel.as_u8()",
+    "after": "CallStatus::Cancel.as_u8()",
+    "harness": "kani_proofs::array_output::proof_array_output_contract",
+    "expect": "|status| crate::kani_proofs::array_output::committed(old(crate::kani_proofs::array_output::identity(&result)), slot, *status)"
+  },
+  {
+    "id": "array-builder-discard-export",
+    "path": "crates/finch-rt/src/stream/pipe.rs",
+    "before": "write_array_result(result.map(|builder| builder.buf), slot)",
+    "after": "write_array_result(result.map(|_| Claim::default()), slot)",
+    "harness": "kani_proofs::array_output::proof_array_builder_publication",
+    "expect": "publication must honor the caller's slot"
+  },
+  {
+    "id": "array-builder-leak-declined",
+    "path": "crates/finch-rt/src/stream/pipe.rs",
+    "before": "None if result.is_ok() => CallStatus::Ok.as_u8(),",
+    "after": "None if result.is_ok() => { core::mem::forget(result); CallStatus::Ok.as_u8() },",
+    "harness": "kani_proofs::array_output::proof_array_builder_publication",
+    "expect": "only a published array may have a second owner"
+  },
+  {
+    "id": "array-builder-skip-cancel-status",
+    "path": "crates/finch-rt/src/stream/pipe.rs",
+    "before": "None => CallStatus::Cancel.as_u8(),",
+    "after": "None => CallStatus::Ok.as_u8(),",
+    "harness": "kani_proofs::array_output::proof_array_builder_publication",
+    "expect": "omitting the slot must preserve completion status"
+  },
+  {
+    "id": "array-builder-ignore-ownership",
+    "path": "crates/finch-rt/src/stream/elem_box.rs",
+    "before": "\n            && self.ops.retain.is_some() == ops.retain.is_some()\n            && self.ops.release.is_some() == ops.release.is_some()",
+    "after": "",
+    "harness": "kani_proofs::array_output::proof_array_item_storage",
+    "expect": "a scalar cannot supply a handle claim"
+  },
+  {
+    "id": "array-builder-accept-oversize",
+    "path": "crates/finch-rt/src/stream/elem_box.rs",
+    "before": "self.ops.elem_size == ops.elem_size",
+    "after": "self.ops.elem_size <= ops.elem_size",
+    "harness": "kani_proofs::array_output::proof_array_item_storage",
+    "expect": "different sizes must be rejected"
+  },
+  {
+    "id": "array-builder-accept-unaligned",
+    "path": "crates/finch-rt/src/stream/elem_box.rs",
+    "before": "self.ops.elem_align == ops.elem_align",
+    "after": "self.ops.elem_align >= ops.elem_align",
+    "harness": "kani_proofs::array_output::proof_array_item_storage",
+    "expect": "a byte array lacks word alignment"
   }
 ]

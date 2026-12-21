@@ -34,7 +34,7 @@ use crate::arc::rt_handle::{HandleDesc, OwnedHandle, handle_ref, new_handle, new
 use crate::collections::array::ElemOps;
 use crate::scope::scope::{RtScope, Scope, ScopeExitOutcome};
 use crate::stream::elem_box::read_ops;
-use crate::stream::pipe::{ArrayBuilder, Pull};
+use crate::stream::pipe::{ArrayBuilder, Pull, finish_array};
 
 /// Context for instantiating a pipeline traversal.
 #[derive(Clone)]
@@ -348,38 +348,13 @@ pub unsafe extern "C" fn rt_stream_cursor_close(cursor: *mut ObjHeader) {
     }
 }
 
-/// Collects a source into an owned array on the calling task.
-pub(crate) fn collect_source(
-    src: &SourceRef,
-    ops: ElemOps,
-    cyclic: bool,
-) -> Result<*mut BufferHeader, ()> {
-    with_internal_scope(|scope| {
-        let mut cur = src.open(&OpenCtx {
-            scope: Arc::clone(scope),
-        });
-        let mut b = ArrayBuilder::new(ops, cyclic, 0);
-        let r = loop {
-            match cur.poll_next() {
-                Pull::Item(x) => b.push(x),
-                Pull::Eof => break Ok(()),
-                Pull::Cancel => break Err(()),
-            }
-        };
-        cur.close();
-        drop(cur);
-        r.map(|()| b)
-    })
-    .map(ArrayBuilder::finish)
-}
-
 /// Drains `stream` (borrowed `+0`) into a `+1` owned `Array<T>` written to
 /// `*out_arr`. Returns `CallStatus::Ok`, or `CallStatus::Cancel` (writing
 /// null) if interrupted.
 ///
 /// # Safety
 /// `stream` must be null or a live stream handle; `elem_ops` must describe its
-/// element type; `out_arr` must be writable.
+/// element type. A non-null `out_arr` must accept one pointer.
 // KANI: proof_stream_cursor_lifecycle
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_stream_to_array(
@@ -391,22 +366,31 @@ pub unsafe extern "C" fn rt_stream_to_array(
     // SAFETY: The caller lends the ops table and a live stream or null.
     // KANI: proof_stream_cursor_lifecycle
     let (ops, src) = unsafe { (read_ops(elem_ops, "rt_stream_to_array"), source_of(stream)) };
-    let (arr, status) = match collect_source(&src, ops, is_cyclic) {
-        Ok(arr) => (arr, CallStatus::Ok),
-        Err(()) => (core::ptr::null_mut(), CallStatus::Cancel),
-    };
-    if out_arr.is_null() {
-        if !arr.is_null() {
-            // SAFETY: Nobody receives the array; drop its claim.
-            // KANI: proof_stream_cursor_lifecycle
-            unsafe { crate::arc::header::rt_rc_dec(arr.cast::<ObjHeader>()) };
-        }
-    } else {
-        // SAFETY: Caller guarantees `out_arr` is writable.
-        // KANI: proof_stream_cursor_lifecycle
-        unsafe { *out_arr = arr };
-    }
-    status.as_u8()
+    let result = with_internal_scope(|scope| {
+        let mut cur = src.open(&OpenCtx {
+            scope: Arc::clone(scope),
+        });
+        let mut batch = ArrayBuilder::new(ops, is_cyclic, 0);
+        let result = loop {
+            match cur.poll_next() {
+                Pull::Item(item) => {
+                    // SAFETY: The ABI pairs this exact source with its element
+                    // operations. This loop collects without transforming.
+                    // KANI: proof_stream_cursor_lifecycle
+                    unsafe { batch.push(item) };
+                }
+                Pull::Eof => break Ok(batch),
+                Pull::Cancel => break Err(()),
+            }
+        };
+        cur.close();
+        drop(cur);
+        result
+    });
+    // SAFETY: The ABI provides a writable optional result slot. Keep the
+    // batch owned until all producers drain, including on cancellation.
+    // KANI: proof_stream_cursor_lifecycle
+    unsafe { finish_array(result, out_arr) }
 }
 #[cfg(test)]
 mod tests {
