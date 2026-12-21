@@ -149,16 +149,86 @@ enum FirstErrorSlot {
     },
 }
 
-struct ChildSlot {
-    task_id: Option<TaskId>,
+/// Only Open accepts new children. Normal drain closes admission but leaves
+/// admitted work runnable. Failure also closes it and marks the affected
+/// children individually. Explicit cancellation applies to the whole scope
+/// and remains in force through any later drain or failure.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Admission {
+    Open,
+    Draining,
+    Cancelled,
+}
+
+impl Admission {
+    pub(crate) fn is_open(self) -> bool {
+        self == Self::Open
+    }
+
+    pub(crate) fn close(&mut self) {
+        if self.is_open() {
+            *self = Self::Draining;
+        }
+    }
+
+    pub(crate) fn cancel(&mut self) -> bool {
+        std::mem::replace(self, Self::Cancelled) != Self::Cancelled
+    }
+}
+
+pub(crate) struct ChildSlot {
+    pub(crate) task_id: Option<TaskId>,
     propagates_err: bool,
-    started: bool,
+    pub(crate) started: bool,
     cancelled: bool,
     signalled_err: bool,
-    finished: bool,
+    pub(crate) finished: bool,
     outcome_taken: bool,
     outcome: ChildOutcome,
     join_waiters: Vec<WaiterHandle>,
+}
+
+impl ChildSlot {
+    pub(crate) fn new(propagates_err: bool) -> Self {
+        Self {
+            task_id: None,
+            propagates_err,
+            started: false,
+            cancelled: false,
+            signalled_err: false,
+            finished: false,
+            outcome_taken: false,
+            outcome: ChildOutcome::Pending,
+            join_waiters: Vec::new(),
+        }
+    }
+
+    // The worker can reach entry before the parent receives the task ID.
+    pub(crate) fn enter(&mut self, admission: Admission, task: TaskId) -> bool {
+        if self.task_id.is_none() {
+            self.task_id = Some(task);
+        }
+        if self.cancelled || admission == Admission::Cancelled {
+            return false;
+        }
+        self.started = true;
+        true
+    }
+
+    // Cancellation may have missed the child while its task ID was unknown.
+    // Notify after unlocking, unless the child already finished.
+    pub(crate) fn publish_task(&mut self, admission: Admission, task: TaskId) -> bool {
+        self.task_id = Some(task);
+        (self.cancelled || admission == Admission::Cancelled) && !self.finished
+    }
+
+    pub(crate) fn cancel(&mut self) -> Option<TaskId> {
+        if self.finished {
+            return None;
+        }
+        self.cancelled = true;
+        self.task_id
+    }
 }
 
 // Both operations can run user code. Catch the call before releasing the
@@ -171,8 +241,7 @@ fn run_cancel_hook(hook: Arc<dyn Fn() + Send + Sync>) {
 
 struct ScopeInner {
     owner_active: bool,
-    admission_open: bool,
-    cancelled: bool,
+    admission: Admission,
     live_count: usize,
     children: Vec<ChildSlot>,
     first_error: Option<FirstErrorSlot>,
@@ -270,8 +339,7 @@ impl Scope {
             parent,
             inner: Mutex::new(ScopeInner {
                 owner_active: true,
-                admission_open: true,
-                cancelled: false,
+                admission: Admission::Open,
                 live_count: 0,
                 children: Vec::new(),
                 first_error: None,
@@ -286,7 +354,7 @@ impl Scope {
         // Until then only this constructor can observe the new scope.
         if let Some(p) = &scope.parent {
             let mut p_inner = p.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if p_inner.cancelled {
+            if p_inner.admission == Admission::Cancelled {
                 drop(p_inner);
                 scope.cancel();
             } else {
@@ -316,13 +384,13 @@ impl Scope {
     /// Returns `true` if cancellation has been requested on this scope.
     pub fn is_cancelled(&self) -> bool {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.cancelled
+        inner.admission == Admission::Cancelled
     }
 
     /// Returns `true` if admission is still open.
     pub fn is_admission_open(&self) -> bool {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.admission_open
+        inner.admission.is_open()
     }
 
     /// Returns the current number of live (unfinished) children in this scope.
@@ -344,7 +412,7 @@ impl Scope {
     /// callbacks, child cancellation or waiter notifications.
     pub fn register_on_cancel(&self, hook: Arc<dyn Fn() + Send + Sync>) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.cancelled || !inner.admission_open {
+        if !inner.admission.is_open() {
             drop(inner);
             run_cancel_hook(hook);
         } else {
@@ -390,7 +458,8 @@ impl Scope {
 
     fn is_child_cancelled(&self, child_id: u64) -> bool {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.cancelled || inner.child(child_id).is_some_and(|c| c.cancelled)
+        inner.admission == Admission::Cancelled
+            || inner.child(child_id).is_some_and(|c| c.cancelled)
     }
 
     /// Spawns a dynamic child task (`withScope` / `scope.spawn`).
@@ -447,7 +516,7 @@ impl Scope {
     {
         let (child_id, source) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if !inner.admission_open || inner.cancelled {
+            if !inner.admission.is_open() {
                 drop(inner);
                 drop(work);
                 return None;
@@ -456,17 +525,7 @@ impl Scope {
             inner.live_count += 1;
             let source = propagates_err
                 .then(|| waits::register_fallible(self.id, child_id, self.owner_task_id));
-            inner.children.push(ChildSlot {
-                task_id: None,
-                propagates_err,
-                started: false,
-                cancelled: false,
-                signalled_err: false,
-                finished: false,
-                outcome_taken: false,
-                outcome: ChildOutcome::Pending,
-                join_waiters: Vec::new(),
-            });
+            inner.children.push(ChildSlot::new(propagates_err));
             (child_id, source)
         };
 
@@ -477,28 +536,17 @@ impl Scope {
         let task_id = scheduler_hooks().spawn_child_task(Box::new(move |tid| {
             let _task = waits::child_started(scope_for_child.owner_task_id, tid, source.as_ref());
             let _external_wake = interruptible.then(waits::interruptible);
-            // Check if cancelled before entering user code (0 invocations!).
-            let cancelled_before_entry = {
+            let enter = {
                 let mut inner = scope_for_child
                     .inner
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                let scope_cancelled = inner.cancelled;
-                if let Some(slot) = inner.child_mut(child_id) {
-                    if slot.task_id.is_none() {
-                        slot.task_id = Some(tid);
-                    }
-                    let cancelled = slot.cancelled || scope_cancelled;
-                    if !cancelled {
-                        slot.started = true;
-                    }
-                    cancelled
-                } else {
-                    true
-                }
+                let admission = inner.admission;
+                inner
+                    .child_mut(child_id)
+                    .is_some_and(|slot| slot.enter(admission, tid))
             };
-
-            if cancelled_before_entry {
+            if !enter {
                 drop(work);
                 scope_for_child.finish_child(child_id, ChildOutcome::Cancelled, source);
                 return;
@@ -518,13 +566,10 @@ impl Scope {
         // Record task_id and catch any cancellation that raced with spawning.
         let need_cancel_notify = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let scope_cancelled = inner.cancelled;
-            if let Some(slot) = inner.child_mut(child_id) {
-                slot.task_id = Some(task_id);
-                (slot.cancelled || scope_cancelled) && !slot.finished
-            } else {
-                false
-            }
+            let admission = inner.admission;
+            inner
+                .child_mut(child_id)
+                .is_some_and(|slot| slot.publish_task(admission, task_id))
         };
         if need_cancel_notify {
             scheduler_hooks().notify_task_interrupted(task_id, Interruption::Cancelled);
@@ -707,7 +752,7 @@ impl Scope {
                     return JoinOutcome::Interrupted(Interruption::Targeted(self.id));
                 }
 
-                let cancelled = inner.cancelled;
+                let cancelled = inner.admission == Admission::Cancelled;
                 let Some(slot) = inner.child_mut(handle.child_id) else {
                     return JoinOutcome::Cancelled;
                 };
@@ -767,7 +812,7 @@ impl Scope {
         // the children, including any pending task registration in spawn.
         let cancel_hooks = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.admission_open = false;
+            inner.admission.close();
             std::mem::take(&mut inner.cancel_hooks)
         };
         for hook in cancel_hooks {
@@ -789,7 +834,7 @@ impl Scope {
                 }
                 let w = hooks.create_waiter();
                 inner.drain_waiters.push(w);
-                if inner.cancelled || inner.first_error.is_some() {
+                if inner.admission == Admission::Cancelled || inner.first_error.is_some() {
                     (w, Vec::new(), WaitPolicy::IgnoreCancellation)
                 } else {
                     let dependencies = inner
@@ -887,8 +932,8 @@ impl Scope {
     }
 }
 
-/// Executes `body` inside a structured `withScope` boundary, ensuring all
-/// spawned children are cancelled and drained before returning.
+/// Executes `body` inside a structured `withScope` boundary and waits for all
+/// admitted children before returning.
 pub fn with_scope<R, F>(parent: Option<Arc<Scope>>, body: F) -> Result<R, ScopeExitOutcome>
 where
     F: FnOnce(&Arc<Scope>) -> R,
@@ -1432,6 +1477,34 @@ mod tests {
             }
         });
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn closed_admission_rejects_new_work_and_preserves_cancellation() {
+        let normal = Scope::begin(None);
+        assert!(matches!(normal.drain(), ScopeExitOutcome::Normal));
+        assert!(!normal.is_cancelled());
+        assert!(normal.spawn(|_| {}).is_none());
+        normal.end();
+
+        for cancel_first in [false, true] {
+            let scope = Scope::begin(None);
+            if cancel_first {
+                scope.cancel();
+            }
+            assert!(scope.signal_parent_err(Payload::Empty));
+            assert_eq!(scope.is_cancelled(), cancel_first);
+            assert!(scope.spawn(|_| {}).is_none());
+            scope.cancel();
+            assert!(scope.is_cancelled());
+            assert!(matches!(
+                scope.drain(),
+                ScopeExitOutcome::Error(Payload::Empty)
+            ));
+            assert!(scope.is_cancelled());
+            assert!(scope.spawn(|_| {}).is_none());
+            scope.end();
+        }
     }
 
     #[test]

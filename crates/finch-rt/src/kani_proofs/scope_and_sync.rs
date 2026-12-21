@@ -173,6 +173,87 @@ pub(super) fn proof_par_result_ownership() {
     assert_eq!(DISCARDED.load(Ordering::Relaxed), usize::from(!read));
 }
 
+/// Run the two locked transitions in both orders. A normal drain closes
+/// admission, while an error can cancel this child or the entire scope.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_scope_child_entry_and_publication() {
+    use crate::scope::scope::{Admission, ChildSlot};
+    use crate::sync::TaskId;
+
+    let mut admission = Admission::Open;
+    assert!(admission.is_open());
+    let mut child = ChildSlot::new(kani::any());
+    assert!(child.task_id.is_none() && !child.started && !child.finished);
+    let task = TaskId(kani::any::<u64>().max(1));
+    let draining = !kani::any::<bool>();
+    if draining {
+        admission.close();
+        assert!(admission == Admission::Draining);
+        assert!(!admission.is_open());
+    }
+
+    let publish_first: bool = kani::any();
+    let before: bool = kani::any();
+    let between: bool = kani::any();
+    let cancel_before: bool = kani::any();
+    let cancel_between: bool = kani::any();
+    let finished = !publish_first && kani::any::<bool>();
+    // Each interruption can be an individual failure or explicit scope
+    // cancellation. Repeated explicit cancellation skips a second fanout.
+    let interrupt = |admission: &mut Admission, child: &mut ChildSlot, whole: bool| {
+        let was_cancelled = *admission == Admission::Cancelled;
+        if whole {
+            let first = admission.cancel();
+            assert_eq!(first, !was_cancelled);
+            if !first {
+                assert!(*admission == Admission::Cancelled);
+                return;
+            }
+        }
+        admission.close();
+        assert!(!admission.is_open());
+        assert_eq!(*admission == Admission::Cancelled, was_cancelled || whole);
+        let known = child.task_id;
+        assert!(child.cancel() == known);
+    };
+    if before {
+        interrupt(&mut admission, &mut child, cancel_before);
+    }
+    let first = if publish_first {
+        child.publish_task(admission, task)
+    } else {
+        child.enter(admission, task)
+    };
+    assert!(child.task_id == Some(task));
+    if between {
+        interrupt(&mut admission, &mut child, cancel_between);
+    }
+    child.finished = finished;
+    let (entered, notify) = if publish_first {
+        (child.enter(admission, task), first)
+    } else {
+        (first, child.publish_task(admission, task))
+    };
+    let cancelled_at_entry = before || (publish_first && between);
+    let cancelled_at_publication = before || (!publish_first && between);
+    assert_eq!(entered, !cancelled_at_entry);
+    assert_eq!(notify, cancelled_at_publication && !finished);
+    assert_eq!(child.started, entered);
+    assert!(child.task_id == Some(task));
+    assert_eq!(child.finished, finished);
+    if finished {
+        assert!(child.cancel().is_none());
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(draining && !before && !between && entered && !admission.is_open());
+        kani::cover!(publish_first && !before && between && cancel_between && !entered);
+        kani::cover!(publish_first && before && notify);
+        kani::cover!(before && !cancel_before && between && cancel_between && !entered);
+        kani::cover!(cancelled_at_publication && finished && !notify);
+    }
+}
+
 /// Proves `invoke_opt_drop_u8` invokes `drop_ctx` exactly once when `Some` and zero times
 /// when `None`, matching rejected `rt_scope_spawn` / `rt_par_spawn_raw` cleanup semantics.
 #[cfg_attr(kani, kani::proof)]
@@ -771,6 +852,7 @@ unsafe fn unexpected_service_destruction(_: *mut ObjHeader) {
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
     proof_signal_subscription();
+    proof_scope_child_entry_and_publication();
     proof_actor_static_site_and_mailbox();
     proof_actor_registry_transitions();
     proof_scope_c_abi_handle_and_null_guards();

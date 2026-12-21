@@ -15,16 +15,15 @@ pub(super) struct ChildCancellation {
 
 impl ScopeInner {
     pub(super) fn cancel_children(&mut self, except: Option<u64>) -> ChildCancellation {
-        self.admission_open = false;
+        self.admission.close();
         let mut tasks = Vec::new();
         let mut join_waiters = Vec::new();
         let except = except.and_then(Self::child_index);
         for (index, slot) in self.children.iter_mut().enumerate() {
-            if Some(index) != except && !slot.finished {
-                slot.cancelled = true;
-                if let Some(tid) = slot.task_id {
-                    tasks.push(tid);
-                }
+            if Some(index) != except
+                && let Some(tid) = slot.cancel()
+            {
+                tasks.push(tid);
             }
             // A parent can be joining a different child from the one that failed.
             join_waiters.append(&mut slot.join_waiters);
@@ -90,10 +89,9 @@ impl Scope {
     fn begin_cancellation(&self) -> Option<ChildCancellation> {
         let (cancellation, hooks) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.cancelled {
+            if !inner.admission.cancel() {
                 return None;
             }
-            inner.cancelled = true;
             (
                 inner.cancel_children(None),
                 std::mem::take(&mut inner.cancel_hooks),
