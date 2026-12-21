@@ -133,6 +133,117 @@ fn finite_input_large_duplex_output_and_split_scalar() {
 }
 
 #[test]
+fn interactive_writes_and_eof_reach_the_child_before_the_owner_polls() {
+    let mut run = spec(script("cat; printf done >&2"));
+    run.stdin_mode = STDIN_MODE_INTERACTIVE;
+    let job = Job::begin(run, Mode::Interactive).unwrap();
+    let shared = job.shared.clone();
+    let writer = shared.clone();
+    let (tx, rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        for text in [b"hello".as_slice(), b" ", b"world"] {
+            os_impl::write_input(&writer, text).unwrap();
+        }
+        os_impl::close_input(&writer).unwrap();
+        tx.send(()).unwrap();
+    });
+    // Deliberately hold the owner at its poll boundary. No output drain is
+    // needed to fit this whole conversation in the kernel's stdin pipe.
+    let completed = rx.recv_timeout(Duration::from_secs(2));
+    job.monitor();
+    thread.join().unwrap();
+    completed.expect("writing waited for the owner to poll");
+    let state = shared.lock();
+    assert!(matches!(state.done, Some(Ok((0, 0)))));
+    assert_eq!(state.stdout, b"hello world".as_slice());
+    assert_eq!(state.stderr, b"done".as_slice());
+}
+
+#[test]
+fn interactive_backpressure_drains_both_outputs_and_closes_once() {
+    let mut run = spec(script(
+        "dd if=/dev/zero bs=16384 count=16 >&2 2>/dev/null\ncat",
+    ));
+    run.stdin_mode = STDIN_MODE_INTERACTIVE;
+    let start = os_impl::spawn_spec(run).unwrap();
+    let id = i64::from_be_bytes(start[1..9].try_into().unwrap());
+    let data = vec![31; 16 * owner::CHUNK + 1];
+    os_impl::write_stdin(id, &data).unwrap();
+    os_impl::close_stdin(id).unwrap();
+    os_impl::close_stdin(id).unwrap();
+    assert!(matches!(
+        os_impl::write_stdin(id, b"late"),
+        Err(Fault::System(PROC_ERR_CLOSED, _))
+    ));
+    os_impl::wait(id).unwrap();
+    let stdout = os_impl::read_stdout(id, i64::MAX).unwrap();
+    let stderr = os_impl::read_stderr(id, i64::MAX).unwrap();
+    os_impl::finish_child(id).unwrap();
+    assert_eq!(&stdout[2..], &data);
+    assert_eq!(&stderr[2..], vec![0; 16 * 16384]);
+}
+
+#[test]
+fn full_interactive_pipe_observes_cancellation_and_close_during_poll() {
+    use crate::sched::sysmon::RuntimeConfig;
+    use crate::sched::task::TaskTerminal;
+    use crate::sched::worker::{Runtime, WorkerForeignGuard};
+    use std::sync::Arc;
+
+    let runtime = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        max_spare_workers: 2,
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+    for cancel in [true, false] {
+        let mut run = spec(stage("sleep", &["10"]));
+        run.stdin_mode = STDIN_MODE_INTERACTIVE;
+        let job = Job::begin(run, Mode::Interactive).unwrap();
+        let pid = job.pid();
+        let writer = job.shared.clone();
+        let (tx, rx) = mpsc::channel();
+        let task = runtime
+            .spawn(move || {
+                let _guard = WorkerForeignGuard::enter();
+                // Linux arm64 pipes can hold 16 pages of 64 KiB each.
+                let data = vec![42; owner::CHUNK];
+                let result =
+                    (0..256).try_for_each(|_| os_impl::write_input(&writer, &data).map(drop));
+                tx.send(result).unwrap();
+            })
+            .unwrap();
+        // Only a parked writer holds a second descriptor claim.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Arc::strong_count(job.shared.lock().interactive.as_ref().unwrap()) == 1 {
+            assert!(
+                Instant::now() < deadline,
+                "writer did not reach backpressure"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if cancel {
+            runtime.cancel(&task, 0);
+        } else {
+            os_impl::close_input(&job.shared).unwrap();
+        }
+        let result = rx.recv_timeout(Duration::from_secs(2));
+        drop(job);
+        assert_eq!(task.join_blocking(), TaskTerminal::Completed);
+        reaped(pid);
+        let Err(Fault::System(code, message)) = result.unwrap() else {
+            panic!("expected an interrupted write")
+        };
+        if cancel {
+            assert_eq!(message, "task cancelled");
+        } else {
+            assert_eq!(code, PROC_ERR_CLOSED);
+        }
+    }
+    runtime.shutdown();
+}
+
+#[test]
 fn completed_input_is_acknowledged_even_after_the_child_quits() {
     for _ in 0..10 {
         let mut run = spec(stage("head", &["-n", "1"]));

@@ -1,5 +1,6 @@
-//! One owner drives all pipes and waitpid calls for a job. Only parent
-//! endpoints are nonblocking. A slow consumer exerts bounded backpressure.
+//! One owner drains output, feeds finite input and reaps the job. An
+//! interactive caller writes its own input. Only parent endpoints are
+//! nonblocking. A slow consumer exerts bounded backpressure.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -49,12 +50,7 @@ pub(super) type Status = (u8, i32);
 
 #[derive(Default)]
 pub(super) struct State {
-    pub stdin: VecDeque<u8>,
-    pub accepting: bool,
-    pub closed: bool,
-    // A fast child can exit before the waiting writer is rescheduled.
-    // Distinguish a fully delivered write from discarded pending input.
-    pub input_lost: bool,
+    pub interactive: Option<Arc<File>>,
     pub stdout: VecDeque<u8>,
     pub stderr: VecDeque<u8>,
     pub eof: [bool; 2],
@@ -85,23 +81,11 @@ impl Shared {
         self.data.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn close_input(&self) {
-        let mut state = self.lock();
-        state.accepting = false;
-        state.closed = true;
-        state.input_lost |= !state.stdin.is_empty();
-        state.stdin.clear();
-        self.changed.notify_all();
-    }
-
     fn publish(&self, result: Result<Status, Fault>) {
         let mut state = self.lock();
         state.done = Some(result);
         state.eof = [true, true];
-        state.accepting = false;
-        state.closed = true;
-        state.input_lost |= !state.stdin.is_empty();
-        state.stdin.clear();
+        state.interactive = None;
         self.changed.notify_all();
     }
 }
@@ -114,6 +98,7 @@ struct Stage {
 
 pub(super) struct Job {
     pub(super) input: Option<File>,
+    pending: VecDeque<u8>,
     pub(super) pipes: Vec<Pipe>,
     stages: Vec<Stage>,
     stdout: Vec<u8>,
@@ -161,6 +146,7 @@ impl Job {
         }
         let mut job = Self {
             input: None,
+            pending: std::mem::take(&mut spec.stdin_bytes).into(),
             pipes: Vec::new(),
             stages: Vec::with_capacity(spec.stages.len()),
             stdout: Vec::new(),
@@ -174,8 +160,6 @@ impl Job {
         };
         {
             let mut state = job.shared.lock();
-            state.stdin = std::mem::take(&mut spec.stdin_bytes).into();
-            state.accepting = spec.stdin_mode == STDIN_MODE_INTERACTIVE;
             state.eof = [
                 spec.stdout_mode != STDOUT_MODE_PIPED,
                 spec.stages[0].stderr_mode != STDERR_MODE_PIPED,
@@ -184,6 +168,9 @@ impl Job {
         if let Err(e) = launch::pipeline(&mut job, &spec) {
             job.terminate();
             return Err(e);
+        }
+        if spec.stdin_mode == STDIN_MODE_INTERACTIVE {
+            job.shared.lock().interactive = job.input.take().map(Arc::new);
         }
         Ok(job)
     }
@@ -290,14 +277,12 @@ impl Job {
         let Some(input) = &mut self.input else {
             return Ok(false);
         };
-        let mut state = self.shared.lock();
-        if !state.stdin.is_empty() {
-            let data = state.stdin.as_slices().0;
+        if !self.pending.is_empty() {
+            let data = self.pending.as_slices().0;
             match input.write(&data[..data.len().min(CHUNK)]) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => {
-                    state.stdin.drain(..n);
-                    self.shared.changed.notify_all();
+                    self.pending.drain(..n);
                     return Ok(true);
                 }
                 Err(e)
@@ -311,12 +296,8 @@ impl Job {
                 Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {}
                 Err(e) => return Err(e.into()),
             }
-        } else if state.accepting {
-            return Ok(false);
         }
-        drop(state);
         self.input = None;
-        self.shared.close_input();
         Ok(true)
     }
 
@@ -379,7 +360,7 @@ impl Job {
     fn terminate(&mut self) {
         self.input = None;
         self.pipes.clear();
-        self.shared.close_input();
+        self.shared.lock().interactive = None;
         if self.stages.iter().all(|s| s.status.is_some()) {
             return;
         }
@@ -427,9 +408,7 @@ impl Job {
             .iter()
             .map(|p| PollFd::new(p.reader.as_fd(), PollFlags::POLLIN))
             .collect();
-        if let Some(input) = &self.input
-            && !self.shared.lock().stdin.is_empty()
-        {
+        if let Some(input) = &self.input {
             fds.push(PollFd::new(input.as_fd(), PollFlags::POLLOUT));
         }
         match poll(&mut fds, ms) {

@@ -1,11 +1,15 @@
-//! Interaction with a running owner. State locks never span an OS wait,
-//! callback or pipe operation. Only the owner signals and reaps PIDs.
+//! Interaction with a running owner. State locks never span an OS wait
+//! or callback. Only the owner signals and reaps PIDs.
 
 use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use nix::errno::Errno;
+use nix::poll::{PollFd, PollFlags, poll};
 use nix::sys::signal::Signal;
 
 use super::owner::{CHUNK, Job, Mode, Shared, State};
@@ -118,33 +122,57 @@ fn wait_for<'a>(
 }
 
 pub(super) fn write_stdin(id: i64, bytes: &[u8]) -> WireResult {
-    let shared = get(id)?;
-    let mut state = shared.lock();
-    state.error()?;
-    if !state.accepting {
-        return Err(Fault::closed());
-    }
-    for chunk in bytes.chunks(CHUNK) {
-        if state.closed {
-            return Err(Fault::closed());
+    write_input(get(id)?.as_ref(), bytes)
+}
+
+pub(super) fn write_input(shared: &Shared, mut bytes: &[u8]) -> WireResult {
+    loop {
+        if crate::sched::current_task().is_some_and(|t| t.park.is_cancel_active()) {
+            return Err(Fault::cancelled());
         }
-        state.stdin.extend(chunk);
-        while !state.stdin.is_empty() && !state.closed {
-            state = wait_for(&shared, state, None)?;
-        }
+        // Serialize one bounded, nonblocking write with close. The owner
+        // can be polling for output, so waiting for it to relay each chunk
+        // would cost a poll timeout on every request.
+        let mut state = shared.lock();
         state.error()?;
-        if state.input_lost {
-            return Err(Fault::closed());
+        let input = state.interactive.as_ref().ok_or_else(Fault::closed)?;
+        if bytes.is_empty() {
+            break;
+        }
+        match input.as_ref().write(&bytes[..bytes.len().min(CHUNK)]) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) if n == bytes.len() => break,
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                // Keep the descriptor alive only for this bounded poll.
+                // The next write rechecks closure and cancellation.
+                let waiting = Arc::clone(input);
+                drop(state);
+                let mut fds = [PollFd::new(waiting.as_fd(), PollFlags::POLLOUT)];
+                if let Err(e) = poll(&mut fds, 5_u16)
+                    && e != Errno::EINTR
+                {
+                    return Err(io::Error::from(e).into());
+                }
+            }
+            Err(e) => {
+                state.interactive = None;
+                return Err(e.into());
+            }
         }
     }
     Ok(vec![WIRE_OK])
 }
 
 pub(super) fn close_stdin(id: i64) -> WireResult {
-    let shared = get(id)?;
+    close_input(get(id)?.as_ref())
+}
+
+pub(super) fn close_input(shared: &Shared) -> WireResult {
     let mut state = shared.lock();
     state.error()?;
-    state.accepting = false;
+    state.interactive = None;
     Ok(vec![WIRE_OK])
 }
 

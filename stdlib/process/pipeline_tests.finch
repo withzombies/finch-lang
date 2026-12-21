@@ -194,6 +194,22 @@ func processInteractivePreservesExplicitModesLinesAndWaitTimeouts() {
 }
 
 @Test
+func childClosingInputStillAllowsBothOutputsToDrain() {
+    let cmd = Command.shell("exec 0<&-; printf 'ready\\n'; printf 'done\\n' >&2").timeoutMs(3000)
+    let status = withChild(cmd) { child in
+        #expect(child.readStdoutLine() == .ok(.some("ready")))
+        #expect(child.writeStdinLine("late") == .err(.closed))
+        child.closeStdin()
+        child.closeStdin()
+        #expect(child.readStderrLine() == .ok(.some("done")))
+        #expect(child.readStdoutLine() == .ok(nil))
+        #expect(child.readStderrLine() == .ok(nil))
+        return child.wait()
+    }
+    #expect(status == .ok(ExitStatus.exited(0)))
+}
+
+@Test
 func processFieldLengthIsCheckedBeforeNarrowing() {
     #expect(!fitsProcessField(-1))
     #expect(fitsProcessField(0))
