@@ -260,6 +260,8 @@ fn well_known_abi_discriminants_preserved_and_new_ids_above_200() {
         WellKnown::DecoderIntegerMethod,
         WellKnown::DecoderStringMethod,
         WellKnown::DecoderBooleanMethod,
+        WellKnown::EncoderFloatMethod,
+        WellKnown::DecoderFloatMethod,
         WellKnown::DecoderOptionalMethod,
         WellKnown::RecordDecoderFieldMethod,
         WellKnown::RecordDecoderRequiredMethod,

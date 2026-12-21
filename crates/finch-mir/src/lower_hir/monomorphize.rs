@@ -669,6 +669,13 @@ impl<'pkg> LowerCtx<'pkg> {
                         (Some("self".into()), mtarget, Span::DUMMY),
                         (Some("value".into()), MirType::Bool, Span::DUMMY),
                     ],
+                    Some(WellKnown::EncoderFloatMethod) => {
+                        let value = self.lower_ty(&Ty::Float64);
+                        vec![
+                            (Some("self".into()), mtarget, Span::DUMMY),
+                            (Some("value".into()), value, Span::DUMMY),
+                        ]
+                    }
                     _ => vec![(Some("self".into()), mtarget, Span::DUMMY)],
                 };
                 (params, MirType::Enum(enc_res_eid))
@@ -696,6 +703,13 @@ impl<'pkg> LowerCtx<'pkg> {
                     }
                     Some(WellKnown::DecoderStringMethod) => {
                         let res_eid = self.ensure_result_enum(&Ty::String, &dec_err);
+                        (
+                            vec![(Some("self".into()), mtarget, Span::DUMMY)],
+                            MirType::Enum(res_eid),
+                        )
+                    }
+                    Some(WellKnown::DecoderFloatMethod) => {
+                        let res_eid = self.ensure_result_enum(&Ty::Float64, &dec_err);
                         (
                             vec![(Some("self".into()), mtarget, Span::DUMMY)],
                             MirType::Enum(res_eid),
@@ -1701,6 +1715,7 @@ impl<'pkg> LowerCtx<'pkg> {
         let prim_method = match target_ty {
             Ty::String => Some(WellKnown::EncoderStringMethod.def_id()),
             Ty::Bool => Some(WellKnown::EncoderBooleanMethod.def_id()),
+            Ty::Float64 => Some(WellKnown::EncoderFloatMethod.def_id()),
             _ => None,
         };
         if let Some(mdef) = prim_method
@@ -1733,27 +1748,6 @@ impl<'pkg> LowerCtx<'pkg> {
             enc_ty,
             Ty::Opaque { def, .. } if *def == WellKnown::Encoder.def_id()
         );
-
-        // `Float64` on the runtime JSON/Tiny encoder.
-        if *target_ty == Ty::Float64 && is_rt_enc {
-            let bb_ok = b.new_block();
-            b.call(
-                MirCallee::runtime("rt_codec_enc_float"),
-                vec![
-                    Operand::copy_local(enc_local),
-                    Operand::copy_local(self_local),
-                ],
-                Some(Place::local(LocalId::RETURN_PLACE)),
-                bb_ok,
-                None,
-                None,
-                false,
-                span,
-            );
-            b.switch_to_block(bb_ok);
-            b.ret(span);
-            return;
-        }
 
         // `[T]` on the runtime JSON/Tiny encoder.
         if let Ty::Array(elem_ty) = target_ty
@@ -2244,7 +2238,6 @@ impl<'pkg> LowerCtx<'pkg> {
         // The public Encoder trait has no operations for these shapes.
         // Succeeding without writing a value would corrupt the enclosing record.
         let kind = match target_ty {
-            Ty::Float64 => "Float64",
             Ty::Array(_) => "array",
             Ty::Dict(_, _) => "dictionary",
             _ => "value",
@@ -2264,6 +2257,7 @@ impl<'pkg> LowerCtx<'pkg> {
         let prim_method = match target_ty {
             Ty::String => Some(WellKnown::DecoderStringMethod.def_id()),
             Ty::Bool => Some(WellKnown::DecoderBooleanMethod.def_id()),
+            Ty::Float64 => Some(WellKnown::DecoderFloatMethod.def_id()),
             _ => None,
         };
         if let Some(mdef) = prim_method
@@ -2293,24 +2287,6 @@ impl<'pkg> LowerCtx<'pkg> {
             dec_ty,
             Ty::Opaque { def, .. } if *def == WellKnown::Decoder.def_id()
         );
-
-        // `Float64` on the runtime JSON/Tiny decoder.
-        if *target_ty == Ty::Float64 && is_rt_dec {
-            let bb_ok = b.new_block();
-            b.call(
-                MirCallee::runtime("rt_codec_dec_float"),
-                vec![Operand::copy_local(dec_local)],
-                Some(Place::local(LocalId::RETURN_PLACE)),
-                bb_ok,
-                None,
-                None,
-                false,
-                span,
-            );
-            b.switch_to_block(bb_ok);
-            b.ret(span);
-            return;
-        }
 
         // `[T]` on the runtime JSON/Tiny decoder.
         if let Ty::Array(elem_ty) = target_ty
@@ -2843,6 +2819,24 @@ impl<'pkg> LowerCtx<'pkg> {
                 b.switch_to_block(bb_ok);
                 b.ret(span);
             }
+            Some(WellKnown::EncoderFloatMethod) => {
+                let bb_ok = b.new_block();
+                b.call(
+                    MirCallee::runtime("rt_codec_enc_float"),
+                    vec![
+                        Operand::copy_local(enc_local),
+                        Operand::copy_local(LocalId::new(2)),
+                    ],
+                    Some(Place::local(LocalId::RETURN_PLACE)),
+                    bb_ok,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_ok);
+                b.ret(span);
+            }
             Some(WellKnown::EncoderBooleanMethod) => {
                 let bb_ok = b.new_block();
                 b.call(
@@ -2939,6 +2933,21 @@ impl<'pkg> LowerCtx<'pkg> {
                 let bb_ok = b.new_block();
                 b.call(
                     MirCallee::runtime("rt_codec_dec_string"),
+                    vec![Operand::copy_local(dec_local)],
+                    Some(Place::local(LocalId::RETURN_PLACE)),
+                    bb_ok,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_ok);
+                b.ret(span);
+            }
+            Some(WellKnown::DecoderFloatMethod) => {
+                let bb_ok = b.new_block();
+                b.call(
+                    MirCallee::runtime("rt_codec_dec_float"),
                     vec![Operand::copy_local(dec_local)],
                     Some(Place::local(LocalId::RETURN_PLACE)),
                     bb_ok,

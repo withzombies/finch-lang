@@ -593,6 +593,8 @@ well_known! {
     TaskScopedRead = 485,
     SignalRegister = 486,
     JsonDecodeIgnoringUnknownKeys = 487,
+    EncoderFloatMethod = 488,
+    DecoderFloatMethod = 489,
 }
 
 impl WellKnown {
