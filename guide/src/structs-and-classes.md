@@ -318,6 +318,19 @@ Here the window never owns a ticket. Saving `window.current` in a variable
 outside the loop would keep that ticket alive until the saved reference
 also goes away. Reading just its number leaves no extra owner.
 
+If both directions are strong, the last outside reference can disappear
+while the objects still keep each other alive. Finch collects unreachable
+groups. A task checks batches of possible cycles as it runs and drains
+pending checks before handing a result back to its parent. A parked
+task keeps its own list. An earlier check may leave a group alive because
+a local binding, a return value or another object still reaches it.
+
+This makes two timing guarantees worth separating. A weak reference
+becomes `nil` when its target is reclaimed. Losing the last outside
+reference to a cycle need not reclaim it on that line. Use a weak link
+for an observer and a [managed operation](stdlib/resource-lifetimes.md)
+when cleanup must finish at a particular point.
+
 ## Deterministic final cleanup with `Drop`
 
 When a class owns a resource that must be released when its last strong reference goes away, the defining module can implement the `Drop` trait:

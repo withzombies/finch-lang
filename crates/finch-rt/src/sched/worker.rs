@@ -966,6 +966,7 @@ unsafe extern "C" fn finch_task_entry_trampoline(arg: *mut c_void) -> ! {
     // An ordinary Finch safe point. Reclaim unreachable actors even when
     // the program never explicitly requests a cycle-collection pass.
     crate::arc::actors::collect();
+    crate::arc::cycles::finish_task();
     crate::batteries_sys::dispose::flush(true);
     task.publish_terminal(terminal);
 
@@ -1613,6 +1614,7 @@ pub unsafe extern "C" fn rt_runtime_main(
 // KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_poll_check(_task: *mut c_void) -> u8 {
+    crate::arc::cycles::collect_if_due();
     poll_call_status(interrupted_at_poll())
 }
 

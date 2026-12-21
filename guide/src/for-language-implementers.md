@@ -297,6 +297,21 @@ The second row explains why zero alone cannot decide the result.
 count as live. In the first row no such starting point exists. The
 remaining group can be reclaimed.
 
+**When should a task try this?** Imagine building a linked list by
+prepending one node at a time. Moving the head drops the old binding,
+but the new node still points to the entire list. Scanning after every
+128 candidates would walk the same tail over and over. Finch starts at
+128 and raises the next threshold to at least a quarter of the live
+nodes visited on the last pass. The work to grow a live chain is then
+spread across progressively larger batches. A pass that finds mostly
+garbage can lower the threshold again.
+
+Each task has its own candidates. Otherwise a worker switching tasks
+could trace another task's partially updated graph. The child drains
+its list before publishing completion. During this last pass a returned
+object is still rooted by the result, even if the parent will run on
+a different worker.
+
 The local walk stops at shared objects. Before freeing any member of
 a dead group, the runtime invalidates weak references to the entire
 group. Releases to outside objects run after the sweep, so a final

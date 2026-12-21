@@ -493,6 +493,7 @@ process holding the test's output pipes open.
 
 | Workload | What must hold on a large run |
 | --- | --- |
+| [Task-local cycles](local_cycles.finch) | Check progress in a loop that abandons rings with weak observers and mutexes. Retain a live ring through a child return, then count all final releases after propagation of an unread error. |
 | [Actor cycles](actor_cycles.finch) | Walk two paths around each visiting ring. Verify it can be collected while the home ring it points to stays usable. Check 8,192 individual final releases across 512 rings. |
 | [Independent actors](actor_independent.finch) | Eight actors make 640,000 increments. Each caller checks every result against its own sequence. |
 | [Crowded mailbox](actor_mailbox.finch) | 320 callers compete in each of 24 waves. Each issued ticket must point back to its unique owner, even after yielding in a turn. |

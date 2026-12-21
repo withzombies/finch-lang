@@ -1,0 +1,69 @@
+// A private ring can outlive its last client even when the task creates
+// no more children. Check progress in the loop and exact cleanup at join.
+import process
+
+class Counter { let drops: Atomic<Int> = Atomic(0) }
+class Ticket { let counter: Counter }
+
+impl Drop for Ticket {
+    func drop() { _ = self.counter.drops.add(1) }
+}
+
+class Node {
+    let ticket: Ticket
+    var next: Node? = nil
+    weak var observer: Node? = nil
+    let visits: Mutex<Int> = Mutex(0)
+}
+
+func abandon(_ counter: Counter) {
+    let a = Node(ticket: Ticket(counter: counter))
+    let b = Node(ticket: Ticket(counter: counter))
+    a.next = .some(b)
+    b.next = .some(a)
+    a.observer = .some(b)
+    b.observer = .some(a)
+}
+
+func build(_ counter: Counter, pairs: Int) -> Node {
+    let live = Node(ticket: Ticket(counter: counter))
+    live.next = .some(live)
+    for _ in 0..<pairs {
+        abandon(counter)
+    }
+    // This check is deliberately before any return or task handoff.
+    precondition(counter.drops.read() > 0)
+    abandon(counter)
+    return live
+}
+
+func receive(_ counter: Counter, pairs: Int) {
+    par let result = build(counter, pairs: pairs)
+    precondition(result.next.isSome)
+    precondition(counter.drops.read() == 2 * (pairs + 1))
+    result.next = nil
+}
+
+func reject(_ counter: Counter) -> Result<Int, Int> {
+    abandon(counter)
+    return .err(17)
+}
+
+func firstError(_ counter: Counter) -> Result<Int, Int> {
+    par let unread = reject(counter)?
+    return .ok(0)
+}
+
+func main() {
+    let pairs = if process.args().contains("--heavy") { 16_384 } else { 513 }
+    let counter = Counter()
+    receive(counter, pairs: pairs)
+    let expected = 2 * (pairs + 1) + 1
+    precondition(counter.drops.read() == expected)
+    guard case .err(17) = firstError(counter) else {
+        precondition(false)
+        return
+    }
+    precondition(counter.drops.read() == expected + 2)
+    print("ok local_cycles pairs=\(pairs) releases=\(counter.drops.read())")
+}

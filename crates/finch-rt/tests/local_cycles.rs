@@ -81,3 +81,119 @@ fn retired_ring_releases_its_own_weak_slots_and_invalidates_outside_observers() 
         );
     }
 }
+#[cfg(not(miri))]
+#[test]
+fn pinned_tasks_never_flush_a_parked_neighbours_cycles() {
+    use finch_rt::arc::suspect_count_current;
+    use finch_rt::sched::{
+        Runtime, RuntimeConfig, TaskTerminal, current_worker_index, yield_current_task,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    static RELEASES: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn count_release(payload: *mut u8) {
+        destroy(payload);
+        RELEASES.fetch_add(1, Ordering::SeqCst);
+    }
+    static RING: TypeDesc = TypeDesc {
+        type_id: 0xCA_1102,
+        destroy_fields: Some(count_release),
+        ..NODE
+    };
+
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        max_spare_workers: 0,
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+    let (ready, waiting) = mpsc::channel();
+    let resume = Arc::new(AtomicBool::new(false));
+    let allowed = Arc::clone(&resume);
+    let owner = rt
+        .spawn(move || {
+            // SAFETY: The initial local claim and one self edge keep the
+            // node alive until the owner relinquishes both to the collector.
+            unsafe {
+                let node = rt_alloc_obj(&RING);
+                rt_rc_inc(node);
+                let fields = node.cast::<u8>().add(OBJ_HEADER_SIZE).cast::<Fields>();
+                fields.write(Fields {
+                    next: node,
+                    observer: ptr::null_mut(),
+                });
+                rt_rc_dec_cyclic(node);
+            }
+            ready.send(current_worker_index()).unwrap();
+            while !allowed.load(Ordering::Acquire) {
+                yield_current_task();
+            }
+            assert_eq!(suspect_count_current(), 1);
+            assert_eq!(RELEASES.load(Ordering::SeqCst), 0);
+            // The only pending candidate is below threshold at task exit.
+        })
+        .unwrap();
+    let worker = waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    let neighbour = rt
+        .spawn(move || {
+            assert_eq!(current_worker_index(), worker);
+            assert_eq!(suspect_count_current(), 0);
+            // SAFETY: This task has no local candidates.
+            assert_eq!(unsafe { flush_suspects_current() }, 0);
+        })
+        .unwrap();
+    let other = neighbour.join_blocking();
+    resume.store(true, Ordering::Release);
+    let finished = owner.join_blocking();
+    rt.shutdown();
+    assert_eq!(other, TaskTerminal::Completed);
+    assert_eq!(finished, TaskTerminal::Completed);
+    assert_eq!(RELEASES.load(Ordering::SeqCst), 1);
+}
+#[test]
+#[cfg(not(miri))]
+fn growing_a_rooted_chain_takes_linear_tracing_work() {
+    use finch_rt::arc::{collect_cycles_current, with_current_suspects};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static VISITS: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn count_visit(payload: *mut u8, callback: VisitCallbackFn, ctx: *mut u8) {
+        VISITS.fetch_add(1, Ordering::Relaxed);
+        visit(payload, callback, ctx);
+    }
+    static CHAIN: TypeDesc = TypeDesc {
+        visit_strong: Some(count_visit),
+        ..NODE
+    };
+    const N: usize = 4096;
+    // SAFETY: One root owns an increasingly long chain. Each old head
+    // loses its original claim after the new link has retained it.
+    unsafe {
+        let mut head = ptr::null_mut();
+        for _ in 0..N {
+            let node = rt_alloc_obj(&CHAIN);
+            let fields = node.cast::<u8>().add(OBJ_HEADER_SIZE).cast::<Fields>();
+            rt_rc_inc(head);
+            fields.write(Fields {
+                next: head,
+                observer: ptr::null_mut(),
+            });
+            rt_rc_dec_cyclic(head);
+            head = node;
+            if with_current_suspects(|list| list.should_collect()) {
+                assert_eq!(collect_cycles_current(), 0);
+            }
+        }
+        assert_eq!(flush_suspects_current(), 0);
+        rt_rc_dec_cyclic(head);
+        assert_eq!(flush_suspects_current(), 0);
+    }
+    // Assert work, independent of processor speed or allocator timing.
+    let visited = VISITS.load(Ordering::Relaxed);
+    assert!(
+        (N - 1..=8 * N).contains(&visited),
+        "visited {visited} nodes"
+    );
+}

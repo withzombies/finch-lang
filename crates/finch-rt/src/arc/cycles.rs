@@ -1,7 +1,6 @@
 //! Per-task Bacon–Rajan trial-deletion cycle collector (`guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`).
 //!
-//! Each task owns a [`TaskSuspectList`] (embeddable directly in a `Task` struct
-//! or accessed via the thread-local default). Non-final local releases of
+//! Each task owns a [`TaskSuspectList`]. Non-final local releases of
 //! `CAN_CYCLE` objects mark them `CycleColor::Purple` and buffer them in O(1)
 //! without modifying reference counts or running user code.
 //!
@@ -17,7 +16,6 @@
 //!    remains pinned. Acyclic resources can run Drop here. Free raw storage
 //!    only after the entire group has released its fields.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
@@ -95,14 +93,14 @@ pub const DEFAULT_CYCLE_THRESHOLD: usize = 128;
 
 /// Per-task suspect buffer and trial-deletion cycle collector state.
 ///
-/// Embeddable directly inside a scheduler `Task` record so suspects follow the
-/// task across worker migrations, or driven via the thread-local default.
+/// Worker-local storage keeps a distinct list for each pinned task.
 #[derive(Debug)]
 pub struct TaskSuspectList {
     entries: Vec<*mut ObjHeader>,
     index: HashMap<usize, usize>,
     sweeping: bool,
     threshold: usize,
+    survivors: usize,
     reclaimed_count: usize,
 }
 
@@ -125,6 +123,7 @@ impl TaskSuspectList {
             index: HashMap::new(),
             sweeping: false,
             threshold: threshold.max(1),
+            survivors: 0,
             reclaimed_count: 0,
         }
     }
@@ -139,9 +138,12 @@ impl TaskSuspectList {
         self.entries.is_empty()
     }
 
-    /// Returns `true` if the suspect buffer has reached or exceeded its threshold.
+    /// Rewalking a growing live chain after each fixed batch costs quadratic
+    /// work. Wait for a quarter of the last live graph in new candidates.
+    /// Garbage-heavy passes return to the small batch size. A handoff or
+    /// task exit always drains the list regardless of this scheduling hint.
     pub fn should_collect(&self) -> bool {
-        self.entries.len() >= self.threshold
+        self.entries.len() >= self.threshold.max(self.survivors.div_ceil(4))
     }
 
     /// Returns `true` while a collector sweep is actively executing.
@@ -291,117 +293,14 @@ pub(crate) extern "C" fn collect_child_edge(child: *mut ObjHeader, ctx: *mut u8)
     edges.push(child);
 }
 
-// ---------------------------------------------------------------------------
-// Thread-local default suspect list & C ABI entry points
-// ---------------------------------------------------------------------------
-
-thread_local! {
-    static CURRENT_SUSPECTS: RefCell<TaskSuspectList> = RefCell::new(TaskSuspectList::new());
-}
-
-/// Runs `f` with mutable access to the current thread's default [`TaskSuspectList`].
-pub fn with_current_suspects<R>(f: impl FnOnce(&mut TaskSuspectList) -> R) -> R {
-    CURRENT_SUSPECTS.with(|cell| f(&mut cell.borrow_mut()))
-}
-
-/// Returns the number of suspects currently buffered on the current task/thread.
-pub fn suspect_count_current() -> usize {
-    CURRENT_SUSPECTS.with(|cell| cell.borrow().len())
-}
-
-/// Returns `true` if the current thread's cycle collector is currently inside a sweep.
-///
-/// Useful in `Drop.drop` hooks and tests to assert zero user code runs during sweep!
-pub fn is_sweeping_current() -> bool {
-    CURRENT_SUSPECTS.with(|cell| {
-        cell.try_borrow()
-            .map(|list| list.is_sweeping())
-            .unwrap_or(true)
-    })
-}
-
-/// Records `obj` as a purple suspect on the current thread's suspect list.
-///
-/// # Safety
-/// `obj` must be a live, local, potentially cyclic `ObjHeader`.
-// KANI: proof_arc_cycle_collector_transitions_and_traversability
-pub(crate) unsafe fn record_suspect_current(obj: *mut ObjHeader) {
-    CURRENT_SUSPECTS.with(|cell| {
-        // SAFETY: Forwarded from caller contract.
-        unsafe {
-            cell.borrow_mut().record_suspect(obj);
-        }
-    });
-}
-
-/// Unlinks `obj` from the current thread's suspect list if present.
-///
-/// # Safety
-/// `obj` must still have a valid header.
-// KANI: proof_arc_cycle_collector_transitions_and_traversability
-pub(crate) unsafe fn unlink_suspect_current(obj: *mut ObjHeader) {
-    CURRENT_SUSPECTS.with(|cell| {
-        if let Ok(mut list) = cell.try_borrow_mut() {
-            // SAFETY: Forwarded from caller contract.
-            unsafe {
-                list.unlink(obj);
-            }
-        }
-    });
-}
-
-/// Runs one cycle-collection sweep on the current thread's suspect list.
-///
-/// Notice that `CURRENT_SUSPECTS` is NOT held borrowed across post-sweep
-/// `rt_rc_dec` calls (which may unlink or buffer newly created suspects)!
-///
-/// # Safety
-/// All suspects buffered on the current thread must be live, task-local objects
-/// owned exclusively by the current task.
-// KANI: proof_arc_cycle_collector_transitions_and_traversability
-pub unsafe fn collect_cycles_current() -> usize {
-    // Move the suspect list out of the `RefCell` while sweeping/releasing so
-    // post-sweep `rt_rc_dec` calls (which may call `record_suspect_current` or
-    // `unlink_suspect_current` or query `is_sweeping_current`) never hit a
-    // `RefCell` borrow conflict!
-    let mut list = CURRENT_SUSPECTS.with(|cell| {
-        let mut borrow = cell.borrow_mut();
-        if borrow.sweeping {
-            return None;
-        }
-        // Take entries & pending releases while leaving an active sweeping flag
-        // inside the RefCell so `is_sweeping_current()` stays true until retirement.
-        let taken = TaskSuspectList {
-            entries: core::mem::take(&mut borrow.entries),
-            index: core::mem::take(&mut borrow.index),
-            sweeping: false,
-            threshold: borrow.threshold,
-            reclaimed_count: 0,
-        };
-        borrow.sweeping = true;
-        Some(taken)
-    });
-
-    let Some(ref mut local) = list else {
-        return 0;
-    };
-
-    // SAFETY: The caller has exclusive access to this task's suspects.
-    // KANI: proof_arc_cycle_collector_transitions_and_traversability
-    let retired = unsafe { local.sweep() };
-    let reclaimed = retired.len();
-    CURRENT_SUSPECTS.with(|cell| {
-        let mut borrow = cell.borrow_mut();
-        borrow.sweeping = false;
-        borrow.reclaimed_count += reclaimed;
-    });
-
-    // SAFETY: All nodes are retired. No borrow of the local list survives
-    // into field teardown, which may enqueue new candidates.
-    // KANI: proof_arc_cycle_collector_transitions_and_traversability
-    unsafe { release_group(retired) };
-    reclaimed
-}
+mod current;
+pub(crate) use current::{
+    before_join, collect_if_due, finish_task, record_suspect_current, unlink_suspect_current,
+};
+pub use current::{
+    collect_cycles_current, flush_suspects_current, is_sweeping_current, suspect_count_current,
+    with_current_suspects,
+};
 
 impl TaskSuspectList {
     /// Retire unreachable nodes as one group without running user code.
@@ -542,6 +441,7 @@ impl TaskSuspectList {
                     retired.push(unsafe { retire(x, incoming, children) });
                 }
             }
+            self.survivors = scratch_rc.len() - retired.len();
             self.reclaimed_count += retired.len();
         }
 
@@ -550,29 +450,9 @@ impl TaskSuspectList {
     }
 }
 
-/// Repeatedly collects cycles on the current thread until no suspects or pending
-/// releases remain (`guide/src/stdlib/prelude.md#scoped`).
-///
-/// # Safety
-/// Same exclusive task-local preconditions as [`collect_cycles_current`].
-// KANI: proof_arc_cycle_collector_transitions_and_traversability
-pub unsafe fn flush_suspects_current() -> usize {
-    let mut total = 0usize;
-    loop {
-        let empty = CURRENT_SUSPECTS.with(|cell| cell.borrow().is_empty());
-        if empty {
-            break;
-        }
-        // SAFETY: Forwarded from caller contract.
-        // KANI: proof_arc_cycle_collector_transitions_and_traversability
-        total += unsafe { collect_cycles_current() };
-    }
-    total
-}
-
 /// C ABI entry point running a single trial-deletion cycle collection sweep on
 /// either the explicitly provided `suspects` list or (when null) the current
-/// thread's default suspect list.
+/// task's default suspect list.
 ///
 /// Returns the number of cyclic objects reclaimed.
 ///

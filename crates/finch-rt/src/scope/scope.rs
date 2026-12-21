@@ -673,6 +673,9 @@ impl Scope {
         mut outcome: ChildOutcome,
         source: Option<waits::FallibleChild>,
     ) {
+        // A join may return a local graph to another worker as soon as
+        // the slot is marked finished. Drain before taking the scope lock.
+        crate::arc::cycles::before_join();
         let (join_waiters, drain_waiters) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
