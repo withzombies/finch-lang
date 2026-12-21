@@ -3087,6 +3087,70 @@ func main() {
     }
 }
 
+/// A generated program enters through the C ABI and bypasses the Rust
+/// executable startup that normally fills holes in the descriptor table.
+/// In particular, the event loop must never reuse stdout as a poller.
+#[cfg(unix)]
+#[test]
+fn closed_standard_streams_cannot_become_runtime_descriptors() {
+    let source = r#"
+import io
+import process
+
+func main() -> Result<Void, IOError> {
+    for path in ["/dev/fd/0", "/dev/fd/1", "/dev/fd/2"] {
+        if !process.args().contains(path) { continue }
+        let file = io.File.openReadOnly(path)?
+        let line = file.readLine()?
+        precondition(line.isEmpty)
+    }
+    print("discarded")
+    let command = process.Command.new("/bin/echo").arg("kept").stdinInherit().stderrInherit()
+    let text = process.runCommand(command).andThen { out in out.stdoutText() }
+    precondition(text == .ok("kept\n"))
+    return .ok(())
+}
+"#;
+    for release in [false, true] {
+        let (_dir, exe) = build_finch_profile("standard_streams", source, release);
+        for mask in 1..8 {
+            let mut launch = Command::new("/bin/sh");
+            launch
+                .args([
+                    "-c",
+                    r#"
+                case "$2" in 1|3|5|7) exec 0<&- ;; esac
+                case "$2" in 2|3|6|7) exec 1>&- ;; esac
+                case "$2" in 4|5|6|7) exec 2>&- ;; esac
+                program=$1
+                shift 2
+                exec "$program" "$@"
+            "#,
+                    "finch",
+                ])
+                .arg(&exe)
+                .arg(mask.to_string());
+            for fd in 0..3 {
+                if mask & (1 << fd) != 0 {
+                    launch.arg(format!("/dev/fd/{fd}"));
+                }
+            }
+            let output = run_bounded(&mut launch, std::time::Duration::from_secs(15));
+            assert!(
+                output.status.success(),
+                "closed {mask:03b}, release={release}: {:?}, {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if mask & 2 == 0 {
+                assert_eq!(output.stdout, b"discarded\n");
+            } else {
+                assert!(output.stdout.is_empty());
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn process_early_stdin_close_does_not_signal_the_finch_writer() {

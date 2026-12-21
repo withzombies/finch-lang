@@ -11,6 +11,7 @@ esac
 source scripts/runtime_traces/safety-lock.sh
 python3 -I scripts/test-kani-results.py
 python3 -I scripts/test-kani-mutations.py
+python3 -I scripts/test-kani-reach.py
 # A shared Cargo target can reuse a different checkout's proof when an
 # archive preserves older mtimes. Start empty for the inventory and solver.
 # Keep intermediates on the requested volume and share only within this run.
@@ -31,44 +32,55 @@ verify_batch() {
     esac
     local args=(-p "$package" --output-format terse)
     if [[ "$package" == finch-rt ]]; then
-        # Codec null-output stubs must fail if they reach the string allocator.
-        args+=(--no-default-features -Z stubbing)
+        args+=(--no-default-features)
     fi
-    if [[ $# -gt 0 ]]; then
-        args+=(--exact)
-        for proof in "$@"; do args+=(--harness "$proof"); done
-    elif [[ "$package" != finch-abi ]]; then
+    # Replace external host calls and trap unexpected allocator calls.
+    if [[ "$package" == finch-rt || "$package" == finch-runtime ]]; then
+        args+=(-Z stubbing)
+    fi
+    if [[ $# -eq 0 ]]; then
         echo "Missing Kani harnesses for $batch" >&2
         exit 1
+    fi
+    # Run the full ABI crate, then compare Kani's list with the declarations.
+    if [[ "$package" != finch-abi ]]; then
+        args+=(--exact)
+        for proof in "$@"; do args+=(--harness "$proof"); done
     fi
     cargo kani "${args[@]}" 2>&1 | tee "$work/results"
     python3 -I scripts/kani_results.py "$work/results" "$batch" "$@"
 }
 
-verify_runtime() {
+verify_selected() {
     local batch proof
     local proofs=()
     while read -r batch proof; do
         if [[ "$batch" == "$1" ]]; then proofs+=("$proof"); fi
-    done < "$work/runtime"
+    done < "$work/selection"
     verify_batch "$1" "${proofs[@]}"
 }
 
-if [[ "$group" != compiler ]]; then
-    FINCH_KANI_INVENTORY="$work/runtime" cargo test --locked -p finch-rt \
-        --test unsafe_kani_coverage -- --nocapture
+# Inspect the actual generated code with the same parser used for source.
+# Keep the emitted test program and every solver sidecar in this run's directory.
+unset FINCH_BINDGEN_AUDIT_DIR
+if [[ "$group" == all || "$group" == compiler ]]; then
+    export FINCH_BINDGEN_AUDIT_DIR="$work/shims"
+    mkdir "$FINCH_BINDGEN_AUDIT_DIR"
+    cargo test --locked -p finch-bindgen --test audit_generated -- audit_generated_shims --exact
 fi
+FINCH_KANI_INVENTORY="$work/selection" cargo test --locked -p finch-rt \
+    --test unsafe_kani_coverage -- --nocapture
+
 if [[ "$group" == all || "$group" == runtime ]]; then
-    verify_runtime runtime
+    verify_selected runtime
 fi
 if [[ "$group" == all || "$group" == scheduler ]]; then
-    verify_runtime streams
-    verify_runtime scheduler
+    verify_selected streams
+    verify_selected scheduler
 fi
 
 if [[ "$group" == all || "$group" == compiler ]]; then
-    # Run all ABI proofs, and exact selections in the other crates.
-    verify_batch finch-abi
+    verify_selected finch-abi
     verify_batch finch-sema \
         kani_proofs::proof_type_facts_send_reference_requires_isolation_or_immutable_storage \
         kani_proofs::proof_type_facts_weak_edges_excluded_from_strong_cycles \
@@ -98,12 +110,19 @@ if [[ "$group" == all || "$group" == compiler ]]; then
         kani_proofs::proof_struct_packing_two_and_three_fields \
         kani_proofs::proof_tagged_enum_layout_invariants \
         kani_proofs::proof_three_exit_outcome_header_layout
-    verify_batch finch-runtime \
-        kani_proofs::proof_single_delivery_and_waker_replacement \
-        kani_proofs::proof_callback_keys_never_wrap
-    verify_batch finch-bindgen \
-        kani_proofs::proof_async_future_slot \
-        kani_proofs::proof_ffi_slice_parts_guard_invariants \
-        kani_proofs::proof_free_buf_guard_invariants
+    verify_selected finch-runtime
+    verify_selected finch-bindgen
     verify_batch finch-diagnostics kani_proofs::proof_span_new_len_and_merge_invariants
+
+    # Check the emitted standalone entry points too. The Kani fixture takes
+    # the normal return through catch_unwind, so always run Rust natively.
+    cat "$FINCH_BINDGEN_AUDIT_DIR/standalone.rs" \
+        crates/finch-bindgen/tests/fixtures/audit_target.rs \
+        crates/finch-bindgen/tests/fixtures/audit_calls.rs > "$work/generated_audit.rs"
+    rustc --edition=2024 -Dwarnings --test "$work/generated_audit.rs" -o "$work/generated_test"
+    "$work/generated_test"
+    RUSTFLAGS=--edition=2024 kani "$work/generated_audit.rs" -Z stubbing \
+        --output-format terse 2>&1 | tee "$work/results"
+    python3 -I scripts/kani_results.py "$work/results" generated-shims \
+        proof_generated_handle_calls proof_generated_spans_and_outputs proof_generated_async_entry
 fi

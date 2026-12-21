@@ -11,6 +11,7 @@ use std::boxed::Box;
 /// the same T, with a live owner for every borrow in T. Visits never race
 /// or re-enter, and the caller must finish before releasing those owners.
 // SAFETY: Bindgen instantiates this with exactly one concrete future per export.
+// KANI: proof_async_future_slot
 pub(super) unsafe fn visit<T>(
     slot: &mut *mut c_void,
     create: impl FnOnce() -> T,
@@ -22,6 +23,7 @@ pub(super) unsafe fn visit<T>(
     let ptr = slot.cast::<T>();
     // SAFETY: The slot owns a live Box<T>. There is only one poll at a time.
     // This allocation stays at the same address until it is dropped in place.
+    // KANI: proof_async_future_slot
     let pinned = unsafe { Pin::new_unchecked(&mut *ptr) };
     if !finish(pinned) {
         return false;
@@ -29,6 +31,7 @@ pub(super) unsafe fn visit<T>(
     *slot = core::ptr::null_mut();
     // SAFETY: The pin's borrow ended above. Reclaim this exact allocation
     // once. Box drops its contents in place, including for !Unpin futures.
+    // KANI: proof_async_future_slot
     unsafe { drop(Box::from_raw(ptr)) };
     true
 }

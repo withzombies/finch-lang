@@ -14,10 +14,12 @@ pub(crate) mod kani {
 }
 
 pub mod arc;
+pub mod array;
 pub mod batteries_crypto_regex;
 pub mod batteries_sys;
 pub mod codec_and_core_io;
 pub mod collections;
+pub mod dictionary;
 pub mod ffi_and_io;
 pub mod formatting;
 #[cfg(kani)]
@@ -31,6 +33,7 @@ pub mod network;
 pub mod sched;
 pub mod sched_x64;
 pub mod scope_and_sync;
+pub mod set;
 pub mod tbb_engine;
 pub mod text;
 pub mod uring;
@@ -40,9 +43,11 @@ pub mod uring;
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub fn run_all_kani_smoke_proofs() {
     arc::run_smoke_proofs();
+    array::run_smoke_proofs();
     batteries_crypto_regex::run_smoke_proofs();
     batteries_sys::run_smoke_proofs();
     collections::run_smoke_proofs();
+    dictionary::run_smoke_proofs();
     codec_and_core_io::run_smoke_proofs();
     ffi_and_io::run_smoke_proofs();
     formatting::run_smoke_proofs();
@@ -51,6 +56,7 @@ pub fn run_all_kani_smoke_proofs() {
     sched::run_smoke_proofs();
     sched_x64::run_smoke_proofs();
     scope_and_sync::run_smoke_proofs();
+    set::run_smoke_proofs();
     tbb_engine::run_smoke_proofs();
     uring::run_smoke_proofs();
 }

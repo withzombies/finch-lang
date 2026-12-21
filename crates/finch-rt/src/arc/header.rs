@@ -191,6 +191,7 @@ pub unsafe fn alloc_obj_local(desc: *const TypeDesc) -> *mut ObjHeader {
     let desc_ref = unsafe { &*desc };
     let layout = fixed_object_layout(desc_ref);
     // SAFETY: `layout.size() >= OBJ_HEADER_SIZE > 0` and alignment is a valid power of two.
+    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
     let raw = unsafe { alloc_zeroed(layout) };
     if raw.is_null() {
         handle_alloc_error(layout);
@@ -222,6 +223,7 @@ pub unsafe fn alloc_obj_shared(desc: *const TypeDesc) -> *mut ObjHeader {
     let desc_ref = unsafe { &*desc };
     let layout = fixed_object_layout(desc_ref);
     // SAFETY: `layout.size() >= OBJ_HEADER_SIZE > 0` and alignment is a valid power of two.
+    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
     let raw = unsafe { alloc_zeroed(layout) };
     if raw.is_null() {
         handle_alloc_error(layout);
@@ -246,6 +248,7 @@ pub(crate) unsafe fn dealloc_fixed_object(obj: *mut ObjHeader, desc: &TypeDesc) 
     let layout = fixed_object_layout(desc);
     record_deallocation();
     // SAFETY: `obj` was allocated with `layout` via the global allocator.
+    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
     unsafe {
         dealloc(obj.cast::<u8>(), layout);
     }
@@ -273,6 +276,7 @@ pub(crate) unsafe fn dealloc_raw_storage_only(obj: *mut ObjHeader) {
         };
         if let Some(free_fn) = hook {
             // SAFETY: Registered hook matches `desc.type_id` and frees only raw storage.
+            // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
             unsafe {
                 free_fn(obj);
             }
@@ -333,6 +337,7 @@ pub unsafe extern "C" fn rt_dealloc_obj(obj: *mut ObjHeader) {
     // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
     if unsafe { (*obj).is_buffered() } {
         // SAFETY: `obj` is buffered in the current task's suspect list.
+        // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
         unsafe {
             unlink_suspect_current(obj);
         }
@@ -362,6 +367,7 @@ pub unsafe extern "C" fn rt_dealloc_obj(obj: *mut ObjHeader) {
 // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
 pub(crate) unsafe fn try_inc_nonzero(obj: *mut ObjHeader) -> Option<isize> {
     // SAFETY: Caller guarantees `obj` is readable and not deallocated concurrently.
+    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
     let hdr = unsafe { &*obj };
     let res = hdr
         .count
@@ -553,6 +559,7 @@ unsafe fn rc_dec_impl(obj: *mut ObjHeader, check_cyclic: bool) {
 // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
 pub unsafe extern "C" fn rt_rc_dec(obj: *mut ObjHeader) {
     // SAFETY: Forwarded from caller contract.
+    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
     unsafe { rc_dec_impl(obj, true) };
 }
 
@@ -565,6 +572,7 @@ pub unsafe extern "C" fn rt_rc_dec(obj: *mut ObjHeader) {
 // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
 pub unsafe extern "C" fn rt_rc_dec_acyclic(obj: *mut ObjHeader) {
     // SAFETY: Forwarded from caller contract.
+    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
     unsafe { rc_dec_impl(obj, false) };
 }
 
@@ -578,6 +586,7 @@ pub unsafe extern "C" fn rt_rc_dec_acyclic(obj: *mut ObjHeader) {
 // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
 pub unsafe extern "C" fn rt_rc_dec_cyclic(obj: *mut ObjHeader) {
     // SAFETY: Forwarded from caller contract.
+    // KANI: proof_arc_bimodal_inc_dec_and_alloc_conservation
     unsafe { rc_dec_impl(obj, true) };
 }
 
@@ -776,6 +785,7 @@ pub unsafe extern "C" fn rt_make_shared(root: *mut ObjHeader) {
         // KANI: proof_arc_publication_promotion_monotonicity
         let desc = unsafe { (*x).desc() };
         // SAFETY: `desc.payload_offset` is within `x`.
+        // KANI: proof_arc_publication_promotion_monotonicity
         let payload = unsafe { x.cast::<u8>().add(desc.payload_offset) };
         if let Some(visit) = desc.visit_strong {
             visit(

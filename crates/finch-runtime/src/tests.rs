@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
+use crate::test_host as host;
 use std::{
     future::Future,
     pin::Pin,
@@ -12,50 +13,6 @@ use std::{
     task::{Context, Wake, Waker},
     thread,
 };
-
-// Deterministic host for Miri. The real callback, registration, ownership
-// and cancellation paths are shared with the native Finch program.
-pub(crate) mod host {
-    use crate::host::Callback;
-    use std::cell::{Cell, RefCell};
-
-    thread_local! {
-        static QUEUE: RefCell<Vec<(u64, Callback)>> = const { RefCell::new(Vec::new()) };
-        pub(super) static STOPPED: Cell<u64> = const { Cell::new(0) };
-        pub(super) static FULL: Cell<bool> = const { Cell::new(false) };
-    }
-
-    pub(crate) fn timer(nanos: u64, key: u64, fire: Callback) -> u64 {
-        if nanos == 1 {
-            fire(key);
-        } else if FULL.get() {
-            return 0;
-        } else {
-            QUEUE.with_borrow_mut(|q| q.push((key, fire)));
-        }
-        key
-    }
-
-    pub(crate) fn cancel_timer(id: u64) {
-        STOPPED.set(id);
-    }
-
-    pub(crate) fn submit(key: u64, run: Callback) -> i32 {
-        if FULL.get() {
-            return 1;
-        }
-        QUEUE.with_borrow_mut(|q| q.push((key, run)));
-        0
-    }
-
-    pub(crate) fn cancelled() -> bool {
-        false
-    }
-
-    pub(super) fn next() -> (u64, Callback) {
-        QUEUE.with_borrow_mut(|q| q.remove(0))
-    }
-}
 
 #[derive(Default)]
 struct Counter(AtomicUsize);
@@ -77,6 +34,40 @@ impl Drop for Watched {
 }
 
 #[test]
+fn only_positive_representable_durations_reach_the_host() {
+    let wakes = Arc::<Counter>::default();
+    let largest = Duration::from_nanos(u64::MAX);
+    host::TIMER.set(None);
+    let mut zero = std::pin::pin!(sleep(Duration::ZERO));
+    assert!(matches!(poll(zero.as_mut(), &wakes), Poll::Ready(Ok(()))));
+    for invalid in [largest + Duration::from_nanos(1), Duration::MAX] {
+        let mut timer = std::pin::pin!(sleep(invalid));
+        assert!(
+            matches!(poll(timer.as_mut(), &wakes), Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::InvalidInput)
+        );
+    }
+    assert!(host::TIMER.get().is_none());
+
+    host::TOKEN.set(u64::MAX);
+    let mut timer = Box::pin(sleep(largest));
+    assert!(poll(timer.as_mut(), &wakes).is_pending());
+    let (key, fire) = host::next().expect("maximum duration registered");
+    assert_eq!(host::TIMER.get(), Some((u64::MAX, key)));
+    drop(timer);
+    assert_eq!(host::STOPPED.get(), Some(u64::MAX));
+    fire(key);
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
+
+    host::TOKEN.set(0);
+    let mut refused = std::pin::pin!(sleep(Duration::from_secs(1)));
+    assert!(
+        matches!(poll(refused.as_mut(), &wakes), Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::Other)
+    );
+    assert!(host::next().is_none());
+    assert_eq!(host::STOPS.get(), 1);
+}
+
+#[test]
 fn timer_handles_early_replaced_duplicate_and_late_wakes() {
     let first = Arc::<Counter>::default();
     let second = Arc::<Counter>::default();
@@ -85,7 +76,7 @@ fn timer_handles_early_replaced_duplicate_and_late_wakes() {
     let mut normal = Box::pin(sleep(Duration::from_millis(1)));
     assert!(poll(normal.as_mut(), &first).is_pending());
     assert!(poll(normal.as_mut(), &second).is_pending());
-    let (key, fire) = host::next();
+    let (key, fire) = host::next().expect("queued callback");
     thread::spawn(move || {
         fire(key);
         fire(key);
@@ -98,11 +89,13 @@ fn timer_handles_early_replaced_duplicate_and_late_wakes() {
         poll(normal.as_mut(), &second),
         Poll::Ready(Ok(()))
     ));
+    let token = host::TOKEN.get();
     let mut cancelled = Box::pin(sleep(Duration::from_secs(60)));
     assert!(poll(cancelled.as_mut(), &first).is_pending());
-    let (next, fire) = host::next();
+    let (next, fire) = host::next().expect("queued callback");
     drop(cancelled);
-    assert_eq!(host::STOPPED.get(), next);
+    assert_ne!(token, next);
+    assert_eq!(host::STOPPED.get(), Some(token));
     fire(next);
     assert_eq!(first.0.load(Ordering::SeqCst), 0);
     assert_eq!(Arc::strong_count(&first), 1);
@@ -112,27 +105,31 @@ fn timer_handles_early_replaced_duplicate_and_late_wakes() {
 fn refusal_and_queued_cancellation_drop_the_closure_without_running_it() {
     let wakes = Arc::<Counter>::default();
     let drops = Arc::<Counter>::default();
-    for full in [false, true] {
-        host::FULL.set(full);
+    for (status, error) in [
+        (0, None),
+        (1, Some(io::ErrorKind::WouldBlock)),
+        (-1, Some(io::ErrorKind::Other)),
+        (2, Some(io::ErrorKind::Other)),
+    ] {
+        host::STATUS.set(status);
         let captured = Watched(drops.clone());
         let mut job = Box::pin(blocking(move || -> io::Result<()> {
             drop(captured);
             panic!("revoked job ran")
         }));
         let first = poll(job.as_mut(), &wakes);
-        if full {
-            assert!(matches!(first, Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::WouldBlock));
-            let mut timer = Box::pin(sleep(Duration::from_secs(1)));
-            assert!(matches!(poll(timer.as_mut(), &wakes), Poll::Ready(Err(_))));
+        if let Some(kind) = error {
+            assert!(matches!(first, Poll::Ready(Err(e)) if e.kind() == kind));
+            assert!(host::next().is_none());
         } else {
             assert!(first.is_pending());
             drop(job);
-            let (key, run) = host::next();
+            let (key, run) = host::next().expect("queued callback");
             run(key);
         }
     }
-    host::FULL.set(false);
-    assert_eq!(drops.0.load(Ordering::SeqCst), 2);
+    host::STATUS.set(0);
+    assert_eq!(drops.0.load(Ordering::SeqCst), 4);
     assert_eq!(Arc::strong_count(&wakes), 1);
 }
 
@@ -149,7 +146,7 @@ fn cancellation_of_running_work_discards_the_owned_result_once() {
         Ok(output)
     }));
     assert!(poll(job.as_mut(), &wakes).is_pending());
-    let (key, run) = host::next();
+    let (key, run) = host::next().expect("queued callback");
     let worker = thread::spawn(move || run(key));
     started.recv().unwrap();
     drop(job);
@@ -198,7 +195,9 @@ fn staggered_completions_poll_only_the_notified_children() {
     }
     let mut join = Box::pin(group.join());
     assert!(poll(join.as_mut(), &parent).is_pending());
-    let mut callbacks: Vec<_> = (0..N).map(|_| host::next()).collect();
+    let mut callbacks: Vec<_> = (0..N)
+        .map(|_| host::next().expect("queued callback"))
+        .collect();
     while let Some((key, fire)) = callbacks.pop() {
         fire(key);
         if callbacks.is_empty() {
@@ -291,16 +290,16 @@ fn foreign_wakes_follow_the_latest_parent_and_expire_on_drop() {
 
 #[test]
 fn a_fired_timer_does_not_need_cancellation() {
-    host::STOPPED.set(0);
+    host::STOPPED.set(None);
     let parent = Arc::<Counter>::default();
     let mut early = Box::pin(sleep(Duration::from_nanos(1)));
     assert!(matches!(poll(early.as_mut(), &parent), Poll::Ready(Ok(()))));
     let mut timer = Box::pin(sleep(Duration::from_secs(1)));
     assert!(poll(timer.as_mut(), &parent).is_pending());
-    let (key, fire) = host::next();
+    let (key, fire) = host::next().expect("queued callback");
     fire(key);
     drop(timer);
-    assert_eq!(host::STOPPED.get(), 0);
+    assert_eq!(host::STOPPED.get(), None);
 }
 
 #[test]

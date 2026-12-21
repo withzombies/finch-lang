@@ -49,7 +49,7 @@ impl Drop for Local<'_> {
 // all polls, including the terminal visit. The ABI never unwinds.
 unsafe extern "C" fn step(ptr: *mut c_void) -> i32 {
     // SAFETY: The runtime lends the frame exclusively for this poll.
-    let frame = unsafe { &mut *ptr.cast::<FutureStep>() };
+    let frame = unsafe { __finch_future::frame(ptr.cast::<FutureStep>()) };
     let args = frame.args.cast::<Call>();
     let create = move || async move {
         // SAFETY: The creator runs once and the green caller cannot touch
@@ -175,7 +175,7 @@ fn a_self_waking_future_makes_room_for_an_already_ready_peer() {
     // SAFETY: The caller holds one Progress record alive until Ready.
     unsafe extern "C" fn spin(ptr: *mut c_void) -> i32 {
         // SAFETY: Step has exclusive use of this runtime frame.
-        let frame = unsafe { &mut *ptr.cast::<FutureStep>() };
+        let frame = unsafe { __finch_future::frame(ptr.cast::<FutureStep>()) };
         let args = frame.args.cast::<Progress>();
         let create = move || async move {
             // SAFETY: The caller cannot inspect the record until return.

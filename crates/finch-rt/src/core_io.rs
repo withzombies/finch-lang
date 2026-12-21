@@ -11,6 +11,27 @@ use finch_abi::BufferHeader;
 
 use crate::collections::string::string_as_str;
 
+/// Finch binaries enter through a C main, bypassing Rust's usual startup
+/// check for closed standard streams. Before workers can open a poller or
+/// pipe, fill any holes with /dev/null. POSIX open takes the lowest free
+/// descriptor, so a descriptor above 2 proves all three slots are occupied.
+/// Keep only the replacements alive until the runtime shuts down.
+#[cfg(not(any(miri, kani)))]
+pub(crate) fn reserve_standard_streams() -> io::Result<[Option<std::fs::File>; 3]> {
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
+
+    let mut streams = [None, None, None];
+    for slot in &mut streams {
+        let file = File::options().read(true).write(true).open("/dev/null")?;
+        if file.as_raw_fd() > libc::STDERR_FILENO {
+            break;
+        }
+        *slot = Some(file);
+    }
+    Ok(streams)
+}
+
 thread_local! {
     static TEST_OUTPUT_SINK: RefCell<Option<String>> = const { RefCell::new(None) };
 }
@@ -154,6 +175,7 @@ pub unsafe extern "C" fn rt_print_f64(val: f64) {
 pub unsafe extern "C" fn rt_print_str(handle: *const BufferHeader) {
     // SAFETY: Caller guarantees `handle` is either null or a valid Finch `String`
     // `BufferHeader` containing validated UTF-8 bytes.
+    // KANI: proof_core_io_print_c_abi_null_and_primitives
     let text = unsafe { string_as_str(handle) };
     write_line(text);
 }
@@ -241,8 +263,10 @@ pub unsafe extern "C" fn rt_assert_fail(
     line: u32,
 ) -> ! {
     // SAFETY: Caller guarantees both byte slices are readable when non-empty.
+    // KANI: proof_core_io_decode_diag_str_null_and_bounds
     let msg = unsafe { decode_diag_str(msg_ptr, msg_len) };
     // SAFETY: Caller guarantees `file_ptr` is readable for `file_len` bytes when non-empty.
+    // KANI: proof_core_io_decode_diag_str_null_and_bounds
     let file = unsafe { decode_diag_str(file_ptr, file_len) };
     let formatted = format_trap_message("assertion", msg, file, line);
     let _ = writeln!(io::stderr(), "{formatted}");
@@ -266,8 +290,10 @@ pub unsafe extern "C" fn rt_precondition_fail(
     line: u32,
 ) -> ! {
     // SAFETY: Caller guarantees both byte slices are readable when non-empty.
+    // KANI: proof_core_io_decode_diag_str_null_and_bounds
     let msg = unsafe { decode_diag_str(msg_ptr, msg_len) };
     // SAFETY: Caller guarantees `file_ptr` is readable for `file_len` bytes when non-empty.
+    // KANI: proof_core_io_decode_diag_str_null_and_bounds
     let file = unsafe { decode_diag_str(file_ptr, file_len) };
     let formatted = format_trap_message("precondition", msg, file, line);
     let _ = writeln!(io::stderr(), "{formatted}");

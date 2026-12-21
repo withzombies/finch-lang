@@ -11,6 +11,29 @@
     "cycle-retire-live",
     "cycle-retire-shared"
   ],
+  "kani_proofs::array::proof_array_owned_edges": [
+    "array-get-skips-retain"
+  ],
+  "kani_proofs::array::proof_array_pop_transfer": [
+    "array-pop-stale-length",
+    "array-pop-tail-claim"
+  ],
+  "kani_proofs::array::proof_array_push_first": [
+    "array-lose-first-length"
+  ],
+  "kani_proofs::array::proof_array_set_snapshot": [
+    "array-skip-set-replacement-retain"
+  ],
+  "kani_proofs::array::proof_array_slice_claims": [
+    "array-slice-omits-retain"
+  ],
+  "kani_proofs::array::proof_array_temporary_storage": [
+    "array-bad-temp-slot"
+  ],
+  "kani_proofs::array::proof_array_visit_and_destroy": [
+    "array-skip-child-release",
+    "array-skip-strong-child"
+  ],
   "kani_proofs::batteries_crypto_regex::proof_endian_word_offset": [
     "wire-read-swap",
     "wire-truncate-offset",
@@ -24,6 +47,54 @@
   "kani_proofs::collections::proof_collection_ownership_descriptors": [
     "dictionary-require-two-cycles",
     "dictionary-share-private"
+  ],
+  "kani_proofs::dictionary::proof_dict_allocation_wrappers": [
+    "dict-round-up-at-threshold"
+  ],
+  "kani_proofs::dictionary::proof_dict_live_entries": [
+    "dict-entry-pairs-two-keys"
+  ],
+  "kani_proofs::dictionary::proof_dict_lookup_wrappers": [
+    "dict-skip-wrapped-key"
+  ],
+  "kani_proofs::dictionary::proof_dict_merge_right_wins": [
+    "dict-merge-key-as-value"
+  ],
+  "kani_proofs::dictionary::proof_dict_owned_insertion": [
+    "dict-uncounted-insertion"
+  ],
+  "kani_proofs::dictionary::proof_dict_projection_arrays": [
+    "dict-project-wrong-column"
+  ],
+  "kani_proofs::dictionary::proof_dict_release_children": [
+    "dict-unreleased-key"
+  ],
+  "kani_proofs::dictionary::proof_dict_replace_children": [
+    "dict-unreleased-displaced-value"
+  ],
+  "kani_proofs::dictionary::proof_dict_retained_lookup": [
+    "dict-unretained-output"
+  ],
+  "kani_proofs::dictionary::proof_dict_scalar_key_adapters": [
+    "dict-truncate-byte-key"
+  ],
+  "kani_proofs::dictionary::proof_dict_shared_insert": [
+    "dict-shared-insert-owner-leak"
+  ],
+  "kani_proofs::dictionary::proof_dict_shared_remove": [
+    "dict-copy-removed-slot"
+  ],
+  "kani_proofs::dictionary::proof_dict_shared_singleton": [
+    "dict-singleton-owner-leak"
+  ],
+  "kani_proofs::dictionary::proof_dict_string_key_adapters": [
+    "dict-string-identity-only"
+  ],
+  "kani_proofs::dictionary::proof_dict_unique_edit": [
+    "dict-wrapped-bucket-stays-live"
+  ],
+  "kani_proofs::dictionary::proof_dict_visit_children": [
+    "dict-unvisited-value"
   ],
   "kani_proofs::grants::proof_actor_grant": [
     "grant-actor-merge-denial",
@@ -60,6 +131,20 @@
   "kani_proofs::handoff::proof_handoff_verifier_suffix": [
     "mir-promotion-projection-lost",
     "mir-stale-promotion-accepted"
+  ],
+  "kani_proofs::host::proof_current_task_cancellation": [
+    "sdk-invert-cancellation",
+    "sdk-skip-task-query"
+  ],
+  "kani_proofs::host::proof_host_registration": [
+    "sdk-accept-unavailable-pool",
+    "sdk-accept-zero-timer-token",
+    "sdk-callback-key-as-token",
+    "sdk-disarm-claimed-timer",
+    "sdk-disarm-twice",
+    "sdk-lose-queue-pressure",
+    "sdk-pool-truncate-key",
+    "sdk-timer-swap-arguments"
   ],
   "kani_proofs::mega_arc_weak::proof_arc_real_alloc_shared_starts_negative_one": [
     "arc-shared-starts-local"
@@ -98,6 +183,8 @@
     "future-wrong-wait-generation"
   ],
   "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning": [
+    "abi-capacity-reports-length",
+    "abi-fixed-payload-alignment",
     "abi-ignore-large-empty-alignment",
     "abi-shared-buffer-local",
     "abi-truncate-length",
@@ -192,6 +279,13 @@
     "abi-any-requested-bit",
     "abi-overwrite-flags"
   ],
+  "kani_proofs::proof_witness_table_read_only_lookup": [
+    "abi-witness-first-method",
+    "abi-witness-loses-last",
+    "abi-witness-narrow-id",
+    "abi-witness-null-as-method",
+    "abi-witness-wrong-count"
+  ],
   "kani_proofs::sched::proof_guarded_segment_handoff": [
     "segment-expose-reserve",
     "segment-grow-ordinary",
@@ -258,6 +352,63 @@
     "timeout-no-release",
     "timeout-on-cancel",
     "timeout-on-err"
+  ],
+  "kani_proofs::set::proof_set_intersection": [
+    "set-invert-intersection"
+  ],
+  "kani_proofs::set::proof_set_key_adapters": [
+    "set-ignore-integer-rhs"
+  ],
+  "kani_proofs::set::proof_set_key_lifetime": [
+    "set-omit-release",
+    "set-omit-visit"
+  ],
+  "kani_proofs::set::proof_set_owned_duplicate": [
+    "set-leak-owned-duplicate"
+  ],
+  "kani_proofs::set::proof_set_relations": [
+    "set-ignore-overlap",
+    "set-reject-equal-size-subset"
+  ],
+  "kani_proofs::set::proof_set_reserve": [
+    "set-under-reserve"
+  ],
+  "kani_proofs::set::proof_set_shared_insert": [
+    "set-keep-old-insert-claim"
+  ],
+  "kani_proofs::set::proof_set_shared_remove": [
+    "set-copy-removed-key"
+  ],
+  "kani_proofs::set::proof_set_shared_singleton": [
+    "set-keep-singleton-claim"
+  ],
+  "kani_proofs::set::proof_set_subtracting": [
+    "set-invert-subtraction"
+  ],
+  "kani_proofs::set::proof_set_symmetric_difference": [
+    "set-keep-common-members"
+  ],
+  "kani_proofs::set::proof_set_union": [
+    "set-ignore-right-input"
+  ],
+  "kani_proofs::set::proof_set_unique_edit": [
+    "set-discard-borrowed-duplicate"
+  ],
+  "kani_proofs::shims::proof_shim_handle": [
+    "ffi-discard-arc-payload",
+    "ffi-forget-final-handle"
+  ],
+  "kani_proofs::shims::proof_shim_output": [
+    "ffi-missing-some-payload",
+    "ffi-none-marked-present"
+  ],
+  "kani_proofs::shims::proof_shim_owned_buffer": [
+    "ffi-reclaim-as-empty",
+    "ffi-transfer-length-as-capacity"
+  ],
+  "kani_proofs::shims::proof_shim_spans": [
+    "ffi-leading-nul-truncates-text",
+    "ffi-short-byte-span"
   ],
   "kani_proofs::tbb_engine::proof_pool_slot_quota_and_sibling_decision": [
     "pool-inline-without-slot",

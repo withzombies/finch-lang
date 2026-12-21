@@ -40,11 +40,20 @@ pub(super) fn tags(raw: usize, next: usize, count: isize) {
 
     // Start with a live descriptor in any prior state. Observe each update
     // before the next operation can hide a lost bit.
-    let header = ObjHeader::new_local(&ABI_KANI_DESC);
+    static SECOND: crate::TypeDesc = crate::TypeDesc {
+        type_id: 0xBBCC_DDEE,
+        ..ABI_KANI_DESC
+    };
+    let selected = if raw & 8 != 0 {
+        &SECOND
+    } else {
+        &ABI_KANI_DESC
+    };
+    let header = ObjHeader::new_local(selected);
     header.count.store(count, Relaxed);
     header
         .tagged_desc
-        .store(pack_tagged_desc(&ABI_KANI_DESC, initial, buffered), Relaxed);
+        .store(pack_tagged_desc(selected, initial, buffered), Relaxed);
     header.set_cycle_color(color(next));
     assert_eq!(
         header.is_buffered(),
@@ -56,7 +65,7 @@ pub(super) fn tags(raw: usize, next: usize, count: isize) {
         color(next),
         "recolor the existing descriptor"
     );
-    assert_eq!(header.desc_ptr(), &raw const ABI_KANI_DESC);
+    assert_eq!(header.desc_ptr(), selected as *const _);
 
     header.set_buffered(next & 4 != 0);
     assert_eq!(
@@ -75,12 +84,20 @@ pub(super) fn tags(raw: usize, next: usize, count: isize) {
         count,
         "tags cannot change the reference count"
     );
-    assert_eq!(header.desc_ptr(), &raw const ABI_KANI_DESC);
+    assert_eq!(header.desc_ptr(), selected as *const _);
     // SAFETY: The tagged pointer is derived from a live, aligned static.
     let desc = unsafe { header.desc() };
-    assert_eq!(desc.type_id, ABI_KANI_DESC.type_id);
+    assert!(ptr::eq(desc, selected), "borrow the selected descriptor");
+    assert_eq!(
+        desc.type_id, selected.type_id,
+        "read through the untagged pointer"
+    );
     #[cfg(kani)]
     {
+        kani::cover!(
+            desc.type_id == SECOND.type_id && next & 7 == 7,
+            "read through all three tags"
+        );
         kani::cover!(
             raw & 7 == 7 && header.tag_bits() == 0,
             "clear a buffered purple suspect"
@@ -302,7 +319,19 @@ fn check_handles(buf: &BufferHeader, len: usize, cap: usize, align: usize) {
         assert!(!empty.is_null());
         assert_eq!(empty.addr() & (align - 1), 0, "honor empty slice alignment");
         assert_eq!(buffer_len(buf), len, "preserve the full buffer length");
-        assert_eq!(buffer_cap(buf), cap, "preserve the full buffer capacity");
+        let capacity = buffer_cap(buf);
+        assert_eq!(capacity, cap, "preserve the full buffer capacity");
+        #[cfg(kani)]
+        {
+            kani::cover!(
+                capacity > u32::MAX as usize && len < capacity,
+                "long spare capacity"
+            );
+            kani::cover!(
+                align > 16 && empty.addr() & (align - 1) == 0,
+                "over-aligned empty handle"
+            );
+        }
     }
 
     // The same storage can model a small element at byte 40 or a
@@ -324,12 +353,21 @@ fn check_handles(buf: &BufferHeader, len: usize, cap: usize, align: usize) {
     // both initialized fields. The allocation is aligned to 16 bytes.
     let data = unsafe { buffer_data_ptr(base, element_align) };
     if element_align == 16 {
-        assert_eq!(data, (&raw mut inline.wide).cast::<u8>());
+        let start = (&raw mut inline.wide).cast::<u8>();
+        assert_eq!(data, start, "honor padding before the wide element");
+        #[cfg(kani)]
+        kani::cover!(data == start, "first padded element");
         // SAFETY: The initialized u128 field was identified above.
         assert_eq!(unsafe { *data.cast::<u128>() }, 0x1122_3344_5566_7788);
     } else {
-        assert_eq!(data, (&raw mut inline.bytes).cast::<u8>());
+        let start = (&raw mut inline.bytes).cast::<u8>();
+        assert_eq!(data, start, "avoid padding before narrow elements");
+        #[cfg(kani)]
+        kani::cover!(
+            element_align == 8 && data == start,
+            "first unpadded element"
+        );
         // SAFETY: The field has eight initialized bytes.
-        assert_eq!(unsafe { *data }, 42);
+        assert_eq!(unsafe { *data }, 42, "read the first initialized byte");
     }
 }

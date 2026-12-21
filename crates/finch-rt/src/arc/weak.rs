@@ -219,6 +219,7 @@ unsafe fn release_control_block(block: *mut WeakControlBlock) {
         debug_assert!(live_prev > 0, "LIVE_WEAK_BLOCKS underflow");
         // SAFETY: `prev == 1` with acquire ordering guarantees this thread holds
         // the final reference to `block`, originally created via `Box::into_raw`.
+        // KANI: proof_arc_weak_control_block_state_machine
         unsafe {
             drop(Box::from_raw(block));
         }
@@ -299,6 +300,7 @@ pub unsafe extern "C" fn rt_weak_store(slot: *mut *mut WeakControlBlock, target:
     // KANI: proof_arc_weak_control_block_state_machine
     if unsafe { (*target).raw_count_word(Ordering::Acquire) } == 0 {
         // SAFETY: `slot` is valid per caller contract.
+        // KANI: proof_arc_weak_control_block_state_machine
         unsafe { rt_weak_clear(slot) };
         return;
     }
@@ -333,6 +335,7 @@ pub unsafe extern "C" fn rt_weak_store(slot: *mut *mut WeakControlBlock, target:
     let prev = unsafe { weak_slot_replace(slot, block) };
     if !prev.is_null() {
         // SAFETY: `prev` was an owned control-block claim stored in `slot`.
+        // KANI: proof_arc_weak_control_block_state_machine
         unsafe {
             release_control_block(prev);
         }
@@ -385,6 +388,7 @@ pub unsafe extern "C" fn rt_weak_clear(slot: *mut *mut WeakControlBlock) {
     let prev = unsafe { weak_slot_replace(slot, core::ptr::null_mut()) };
     if !prev.is_null() {
         // SAFETY: `prev` was an owned control-block claim stored in `slot`.
+        // KANI: proof_arc_weak_control_block_state_machine
         unsafe {
             release_control_block(prev);
         }
@@ -401,6 +405,7 @@ pub unsafe extern "C" fn rt_weak_clear(slot: *mut *mut WeakControlBlock) {
 pub unsafe extern "C" fn rt_weak_destroy(slot: *mut *mut WeakControlBlock) {
     // SAFETY: Clearing and releasing the slot satisfies teardown semantics and
     // leaves the slot defensively nulled.
+    // KANI: proof_arc_weak_control_block_state_machine
     unsafe {
         rt_weak_clear(slot);
     }

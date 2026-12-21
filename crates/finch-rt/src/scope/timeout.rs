@@ -309,6 +309,8 @@ pub(crate) unsafe fn run_timeout_closure(
         ran: bool,
     }
 
+    // SAFETY: The timeout driver may invoke this at most once, before it
+    // returns, with the original live context and exclusive use of its payload.
     // KANI: proof_timeout_three_exit_env_cleanup_and_trampoline
     unsafe extern "C" fn trampoline(
         ctx: *mut u8,

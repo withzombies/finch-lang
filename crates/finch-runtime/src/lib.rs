@@ -130,5 +130,8 @@ pub async fn read(path: impl Into<PathBuf>) -> io::Result<Vec<u8>> {
 
 #[cfg(any(kani, all(test, feature = "kani-check")))]
 mod kani_proofs;
+#[cfg(any(kani, test))]
+#[path = "tests/host.rs"]
+mod test_host;
 #[cfg(test)]
 mod tests;

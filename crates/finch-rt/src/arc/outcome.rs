@@ -30,6 +30,7 @@ pub unsafe fn outcome_payload_ptr(header: *mut OutcomeHeader) -> *mut u8 {
     // SAFETY: `rt_outcome_new` allocates `OUTCOME_HEADER_SIZE + payload_size`
     // bytes aligned to 16 bytes; offset `OUTCOME_HEADER_SIZE` (16) is within the
     // same allocation and 16-byte aligned.
+    // KANI: proof_arc_outcome_layout_and_lifecycle
     unsafe { header.cast::<u8>().add(OUTCOME_HEADER_SIZE) }
 }
 
@@ -46,6 +47,7 @@ pub unsafe extern "C" fn rt_outcome_new(payload_size: u32) -> *mut OutcomeHeader
         std::process::abort();
     };
     // SAFETY: `layout.size() >= OUTCOME_HEADER_SIZE == 16 > 0` and alignment is 16.
+    // KANI: proof_arc_outcome_layout_and_lifecycle
     let raw = unsafe { alloc_zeroed(layout) };
     if raw.is_null() {
         handle_alloc_error(layout);
@@ -86,6 +88,7 @@ pub unsafe extern "C" fn rt_outcome_free(outcome: *mut OutcomeHeader) {
     debug_assert!(prev > 0, "outcome free underflow");
     // SAFETY: `outcome` was allocated with `outcome_layout(payload_size)` via
     // the global allocator and is no longer accessed after this call.
+    // KANI: proof_arc_outcome_layout_and_lifecycle
     unsafe {
         dealloc(outcome.cast::<u8>(), layout);
     }

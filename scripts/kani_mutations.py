@@ -126,14 +126,17 @@ def classify(case, code, output):
     return "caught"
 
 
-def prove(work, package, names, log, timeout):
-    args = ["cargo", "kani", "-p", package, "--output-format", "terse", "--exact",
+def prove(work, package, names, log, timeout, *, output="terse"):
+    args = ["cargo", "kani", "-p", package, "--output-format", output, "--exact",
             "-Z", "unstable-options", "--harness-timeout", str(timeout)]
     if package == "finch-rt":
-        args += ["--no-default-features", "-Z", "stubbing"]
+        args += ["--no-default-features"]
+    if package in {"finch-rt", "finch-runtime"}:
+        args += ["-Z", "stubbing"]
     for name in names:
         args += ["--harness", name]
-    env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"), CARGO_INCREMENTAL="0",
+    env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"),
+               CARGO_BUILD_BUILD_DIR=str(work / "target"), CARGO_INCREMENTAL="0",
                CARGO_PROFILE_DEV_STRIP="none")
     with log.open("x", encoding="utf-8") as out:
         print(f"Host {platform.system()} {platform.machine()}", file=out)
@@ -239,12 +242,16 @@ def replay(out, selected):
     return True
 
 
-def run(work, selected, out, timeout):
-    # Never edit or compile against the caller's working tree or target.
+def copy_build_inputs(work):
+    """Use an isolated source copy and never reuse the caller's build output."""
     for file in COPY_FILES:
         shutil.copyfile(ROOT / file, work / file)
     for folder in COPY_DIRS:
         shutil.copytree(ROOT / folder, work / folder, ignore=IGNORE)
+
+
+def run(work, selected, out, timeout):
+    copy_build_inputs(work)
     digest = source_digest(work)
     records = []
     controls = []

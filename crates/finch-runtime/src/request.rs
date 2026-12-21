@@ -55,6 +55,29 @@ pub(crate) enum Service {
     Pool,
 }
 
+impl Service {
+    /// Keep the host timer token distinct from our callback key.
+    pub(crate) fn register(self, key: u64, run: host::Callback) -> io::Result<Option<NonZeroU64>> {
+        match self {
+            Self::Timer(nanos) => NonZeroU64::new(host::timer(nanos, key, run))
+                .map(Some)
+                .ok_or_else(|| io::Error::other("Finch timer unavailable")),
+            Self::Pool => match host::submit(key, run) {
+                0 => Ok(None),
+                1 => Err(io::ErrorKind::WouldBlock.into()),
+                _ => Err(io::Error::other("Finch blocking pool unavailable")),
+            },
+        }
+    }
+}
+
+/// If dispatch already claimed the job, the timer has already fired.
+pub(crate) fn cancel_if_revoked(timer: Option<NonZeroU64>, revoked: bool) {
+    if revoked && let Some(timer) = timer {
+        host::cancel_timer(timer.get());
+    }
+}
+
 struct Registration<T> {
     key: u64,
     timer: Option<NonZeroU64>,
@@ -71,12 +94,7 @@ impl<T> Drop for Registration<T> {
         }
         let job = take(self.key);
         let old = lock(&self.reply).close();
-        // Missing means dispatch already claimed this one-shot callback.
-        if job.is_some()
-            && let Some(timer) = self.timer
-        {
-            host::cancel_timer(timer.get());
-        }
+        cancel_if_revoked(self.timer, job.is_some());
         drop((old, job));
     }
 }
@@ -101,19 +119,7 @@ pub(crate) async fn schedule<T: Send + 'static>(
         reply,
         owner: PhantomData,
     };
-    match service {
-        Service::Timer(nanos) => {
-            let Some(id) = NonZeroU64::new(host::timer(nanos, key, dispatch)) else {
-                return Err(io::Error::other("Finch timer unavailable"));
-            };
-            registration.timer = Some(id);
-        }
-        Service::Pool => match host::submit(key, dispatch) {
-            0 => {}
-            1 => return Err(io::ErrorKind::WouldBlock.into()),
-            _ => return Err(io::Error::other("Finch blocking pool unavailable")),
-        },
-    }
+    registration.timer = service.register(key, dispatch)?;
     // The callback may already have completed. Check for a result and
     // replace the previous poll's waker under one lock to avoid lost wakes.
     let result = poll_fn(|cx| {

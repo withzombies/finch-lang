@@ -42,5 +42,7 @@ For any new unsafe operation, document the invariant with `// SAFETY:`,
 link it to a bounded harness with `// KANI: proof_…` and exercise the
 production operation using [Miri tests](tests/miri_and_model_check.rs)
 and [Kani harnesses](src/kani_proofs/). The [coverage test](tests/unsafe_kani_coverage.rs)
-checks those links. The [verification report](../../docs/verification-report.md)
-covers the scope of the checks.
+checks each operation separately. Use the
+[entry audit](../../docs/verification-report.md#does-the-proof-enter-the-operation)
+to see whether a named proof runs the operation. Then change the operation
+in a temporary copy and check that the intended assertion fails.

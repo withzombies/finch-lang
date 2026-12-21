@@ -161,10 +161,6 @@ pub struct TypeDesc {
     pub promote_children: Option<PromoteChildrenFn>,
 }
 
-// SAFETY: `TypeDesc` contains only plain integers, flags, and `extern "C"`
-// function pointers representing immutable static runtime metadata.
-unsafe impl Sync for TypeDesc {}
-
 /// No-op field destructor for callers that prefer a non-null function pointer.
 pub extern "C" fn noop_destroy_fields(_payload: *mut u8) {}
 
@@ -180,8 +176,10 @@ pub extern "C" fn noop_promote_children(_payload: *mut u8) {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MethodPtr(pub *const ());
 
-// SAFETY: `MethodPtr` points exclusively to immutable code/function entry
-// addresses in static program text.
+// SAFETY: Sharing a MethodPtr permits copying an opaque address. No safe
+// operation dereferences it or invokes it as a function. The proof checks
+// the representation and static reads. Sync itself relies on this API rule.
+// KANI: proof_witness_table_read_only_lookup
 unsafe impl Sync for MethodPtr {}
 
 /// Static dispatch table for a concrete type's conformance to a Finch trait.
@@ -198,8 +196,10 @@ pub struct WitnessTable {
     pub methods: *const *const (),
 }
 
-// SAFETY: `WitnessTable` is immutable static metadata pointing to static
-// `TypeDesc` and static read-only method pointer arrays emitted by codegen.
+// SAFETY: A shared table only exposes numbers and opaque addresses. Reading
+// through an address requires the unsafe caller to ensure stable storage.
+// Kani checks bounded reads. Native and Miri tests exercise shared readers.
+// KANI: proof_witness_table_read_only_lookup
 unsafe impl Sync for WitnessTable {}
 
 impl WitnessTable {
@@ -223,12 +223,16 @@ impl WitnessTable {
     /// # Safety
     /// If `self.methods` is non-null, it must point to a valid, properly aligned
     /// array of at least `self.method_count` initialized `*const ()` pointers.
+    /// No other thread may modify the selected slot during this read.
+    // SAFETY: The caller guarantees a stable method array for this lookup.
+    // KANI: proof_witness_table_read_only_lookup
     pub unsafe fn method_ptr(&self, slot: usize) -> Option<*const ()> {
         if slot >= self.method_count || self.methods.is_null() {
             return None;
         }
         // SAFETY: Caller guarantees `self.methods` points to at least
         // `self.method_count` initialized pointers and `slot < self.method_count`.
+        // KANI: proof_witness_table_read_only_lookup
         Some(unsafe { *self.methods.add(slot) })
     }
 }
@@ -294,6 +298,31 @@ mod tests {
     static TEST_WITNESS: WitnessTable = WitnessTable::from_static(&TEST_DESC, 99, &TEST_METHODS);
 
     #[test]
+    fn shared_readers_observe_the_same_immutable_method_table() {
+        fn require_sync<T: Sync>() {}
+        require_sync::<TypeDesc>();
+        require_sync::<MethodPtr>();
+        require_sync::<WitnessTable>();
+
+        let table = WitnessTable::from_static(&TEST_DESC, u64::MAX, &TEST_METHODS);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    assert_eq!(table.type_desc, &raw const TEST_DESC);
+                    assert_eq!(table.trait_id, u64::MAX);
+                    // SAFETY: The borrowed table points at a read-only static
+                    // array of one method throughout both readers' lifetimes.
+                    unsafe {
+                        assert_eq!(table.method_ptr(0), Some(TEST_METHODS[0].0));
+                        assert_eq!(table.method_ptr(1), None);
+                        assert_eq!(table.method_ptr(usize::MAX), None);
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
     fn type_flags_operations() {
         let mut flags = TypeFlags::empty();
         assert!(!flags.is_shareable());
@@ -328,7 +357,7 @@ mod tests {
 
         // SAFETY: `TEST_WITNESS` was created from static `TEST_METHODS`.
         let slot0 = unsafe { TEST_WITNESS.method_ptr(0) };
-        assert_eq!(slot0, Some(dummy_method as *const ()));
+        assert_eq!(slot0, Some(TEST_METHODS[0].0));
         // SAFETY: `TEST_WITNESS` was created from static `TEST_METHODS`.
         let slot1 = unsafe { TEST_WITNESS.method_ptr(1) };
         assert_eq!(slot1, None);
