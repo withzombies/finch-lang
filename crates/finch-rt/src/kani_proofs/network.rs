@@ -73,6 +73,24 @@ pub(super) fn proof_ip_mask() {
 
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_resolver_dispatch_once() {
+    use crate::sched::blocking_pool::{Dispatch, needs_worker};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let workers: usize = kani::any();
+    let active: usize = kani::any();
+    let queued: usize = kani::any();
+    let limit: usize = kani::any();
+    let demand = active as u128 + queued as u128 + 1;
+    assert_eq!(
+        needs_worker(workers, active, queued, limit),
+        workers < limit && demand > workers as u128
+    );
+    let busy = AtomicUsize::new(0);
+    let lease = Dispatch::new(&busy);
+    assert!(needs_worker(1, busy.load(Ordering::Acquire), 0, 2));
+    drop(lease);
+    assert!(!needs_worker(1, busy.load(Ordering::Acquire), 0, 2));
+
     let state = AtomicU8::new(JOB_QUEUED);
     let first = kani::any::<bool>();
     assert!(claim_pending(&state, first));

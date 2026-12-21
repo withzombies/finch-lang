@@ -169,7 +169,31 @@ impl<T: Send + 'static> BlockingJobHandle<T> {
     }
 }
 
-type BoxedJob = Box<dyn FnOnce() + Send + 'static>;
+/// Count a worker from dequeue until just before completion is published.
+/// Counting only inside the user closure could hide a dispatched job from
+/// a concurrent submitter and strand two mutually dependent jobs.
+pub(crate) struct Dispatch<'a>(&'a AtomicUsize);
+
+impl<'a> Dispatch<'a> {
+    pub(crate) fn new(active: &'a AtomicUsize) -> Self {
+        active.fetch_add(1, Ordering::AcqRel);
+        Self(active)
+    }
+}
+
+impl Drop for Dispatch<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Decide before adding the next job. Queued jobs already have first
+/// claim on idle workers. Avoid summing potentially large caller limits.
+pub(crate) fn needs_worker(workers: usize, active: usize, queued: usize, limit: usize) -> bool {
+    workers < limit && queued >= workers.saturating_sub(active)
+}
+
+type BoxedJob = Box<dyn FnOnce(Option<Dispatch<'_>>) + Send + 'static>;
 
 struct QueuedJob {
     ticket: Option<Arc<()>>,
@@ -222,6 +246,7 @@ impl<W> Admissions<W> {
 
 struct PoolQueue {
     jobs: VecDeque<QueuedJob>,
+    workers: Vec<JoinHandle<()>>,
     waiting: Admissions<JobWaiter>,
     shutdown: bool,
     max_queue: usize,
@@ -297,7 +322,6 @@ impl Drop for Admission<'_> {
 /// Bounded thread pool for blocking foreign calls and filesystem operations.
 pub struct BlockingPool {
     queue: Arc<(Mutex<PoolQueue>, Condvar)>,
-    workers: Mutex<Vec<JoinHandle<()>>>,
     max_threads: usize,
     active_jobs: Arc<AtomicUsize>,
     completed_jobs: Arc<AtomicUsize>,
@@ -312,6 +336,7 @@ impl BlockingPool {
         let queue = Arc::new((
             Mutex::new(PoolQueue {
                 jobs: VecDeque::with_capacity(max_queue.min(64)),
+                workers: Vec::new(),
                 waiting: Admissions::new(),
                 shutdown: false,
                 max_queue,
@@ -324,7 +349,6 @@ impl BlockingPool {
 
         Self {
             queue,
-            workers: Mutex::new(Vec::new()),
             max_threads,
             active_jobs,
             completed_jobs,
@@ -379,7 +403,7 @@ impl BlockingPool {
         // the arguments and closes completion exactly once. If a worker
         // already dequeued it, the worker runs that branch instead.
         if let Some(entry) = cancelled {
-            (entry.run)();
+            (entry.run)(None);
         }
     }
 
@@ -394,23 +418,22 @@ impl BlockingPool {
     {
         let handle = BlockingJobHandle::<T>::new(ticket.clone());
         let handle_for_worker = Arc::clone(&handle);
-        let active_counter = Arc::clone(&self.active_jobs);
         let completed_counter = Arc::clone(&self.completed_jobs);
         let skipped_counter = Arc::clone(&self.skipped_cancelled_jobs);
 
-        let boxed: BoxedJob = Box::new(move || {
+        let boxed: BoxedJob = Box::new(move |dispatch| {
             // Atomically claim Queued -> Running. If cancelled before start, drop `job` once
             // without running it!
             if !claim_pending(&handle_for_worker.state, true) {
                 skipped_counter.fetch_add(1, Ordering::Relaxed);
                 drop(job);
+                drop(dispatch);
                 handle_for_worker.finish(None);
                 return;
             }
 
-            active_counter.fetch_add(1, Ordering::AcqRel);
             let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-            active_counter.fetch_sub(1, Ordering::AcqRel);
+            drop(dispatch);
             completed_counter.fetch_add(1, Ordering::Relaxed);
 
             match output {
@@ -419,7 +442,7 @@ impl BlockingPool {
             }
         });
 
-        let should_spawn = {
+        {
             let (lock, cv) = &*self.queue;
             let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
             if q.shutdown {
@@ -428,27 +451,32 @@ impl BlockingPool {
             if q.jobs.len() >= q.max_queue || !q.waiting.owns(ticket.as_ref()) {
                 return Err(BlockingError::QueueFull);
             }
+            // Register the handle under the same lock as dequeue and
+            // shutdown. A failed first start must never orphan a job.
+            if needs_worker(
+                q.workers.len(),
+                self.active_jobs(),
+                q.jobs.len(),
+                self.max_threads,
+            ) {
+                match self.spawn_worker(q.workers.len()) {
+                    Ok(worker) => q.workers.push(worker),
+                    Err(_) if q.workers.is_empty() => return Err(BlockingError::QueueFull),
+                    Err(_) => {} // The existing workers can still drain the queue.
+                }
+            }
             q.jobs.push_back(QueuedJob { ticket, run: boxed });
             cv.notify_one();
-            q.jobs.len()
-        };
-
-        if should_spawn > 0 {
-            self.maybe_spawn_worker();
         }
 
         Ok(handle)
     }
 
-    fn maybe_spawn_worker(&self) {
-        let mut workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-        if workers.len() >= self.max_threads {
-            return;
-        }
-        let idx = workers.len();
+    fn spawn_worker(&self, idx: usize) -> std::io::Result<JoinHandle<()>> {
+        let active = Arc::clone(&self.active_jobs);
         let queue = Arc::clone(&self.queue);
         let builder = thread::Builder::new().name(format!("finch-blocking-{idx}"));
-        if let Ok(handle) = builder.spawn(move || {
+        builder.spawn(move || {
             let (lock, cv) = &*queue;
             loop {
                 let (next_job, wake) = {
@@ -456,19 +484,18 @@ impl BlockingPool {
                     while q.jobs.is_empty() && !q.shutdown {
                         q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
                     }
-                    (q.jobs.pop_front(), q.next_waiter())
+                    let next = q.jobs.pop_front().map(|job| (job, Dispatch::new(&active)));
+                    (next, q.next_waiter())
                 };
                 if let Some(waiter) = wake {
                     waiter.wake();
                 }
                 match next_job {
-                    Some(job) => (job.run)(),
+                    Some((job, dispatch)) => (job.run)(Some(dispatch)),
                     None => break,
                 }
             }
-        }) {
-            workers.push(handle);
-        }
+        })
     }
 
     #[cfg(all(test, not(any(miri, kani))))]
@@ -482,7 +509,7 @@ impl BlockingPool {
             .len()
     }
 
-    #[cfg(all(test, not(any(miri, kani))))]
+    #[cfg(test)]
     pub(crate) fn queued_jobs(&self) -> usize {
         self.queue
             .0
@@ -509,22 +536,21 @@ impl BlockingPool {
 
     /// Shuts down the pool and joins all spawned blocking OS threads.
     pub fn shutdown(&self) {
-        let waiting = {
+        let (waiting, handles) = {
             let (lock, cv) = &*self.queue;
             let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
             q.shutdown = true;
             cv.notify_all();
-            std::mem::take(&mut q.waiting.0)
+            (
+                std::mem::take(&mut q.waiting.0),
+                std::mem::take(&mut q.workers),
+            )
         };
         for (_, waiter) in waiting {
             if let Some(waiter) = waiter {
                 waiter.wake();
             }
         }
-        let handles: Vec<_> = {
-            let mut workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-            std::mem::take(&mut *workers)
-        };
         for handle in handles {
             let _ = handle.join();
         }
@@ -541,6 +567,55 @@ impl Drop for BlockingPool {
 mod tests {
     use super::*;
     use std::sync::Barrier;
+
+    #[test]
+    fn serial_jobs_reuse_one_thread_even_when_the_pool_can_grow() {
+        let pool = BlockingPool::new(8, 8);
+        for n in 0..32 {
+            let job = pool.submit(move || n).unwrap();
+            assert_eq!(job.wait_blocking(), Some(n));
+            assert_eq!(pool.active_jobs(), 0);
+        }
+        assert_eq!(pool.queue.0.lock().unwrap().workers.len(), 1);
+        assert_eq!(pool.completed_jobs(), 32);
+        pool.shutdown();
+    }
+
+    #[test]
+    fn concurrent_jobs_grow_to_the_bound_before_reusing_workers() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let pool = BlockingPool::new(3, 4);
+        let (started, starts) = mpsc::channel();
+        let mut jobs = Vec::new();
+        for n in 0..3 {
+            let (release, wait) = mpsc::channel();
+            let send = started.clone();
+            let job = pool
+                .submit(move || {
+                    send.send(n).unwrap();
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    n
+                })
+                .unwrap();
+            jobs.push((job, release));
+        }
+        for _ in 0..3 {
+            starts.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        assert_eq!(pool.active_jobs(), 3);
+        let queued = pool.submit(|| 99).unwrap();
+        assert_eq!(pool.queued_jobs(), 1);
+        for (n, (job, release)) in jobs.into_iter().enumerate() {
+            release.send(()).unwrap();
+            assert_eq!(job.wait_blocking(), Some(n));
+        }
+        assert_eq!(queued.wait_blocking(), Some(99));
+        assert_eq!(pool.active_jobs(), 0);
+        assert_eq!(pool.completed_jobs(), 4);
+        pool.shutdown();
+    }
 
     #[test]
     fn cancels_queued_job_before_dispatch_and_retains_running_job_inputs() {
