@@ -1,12 +1,31 @@
-//! Find runtime operations and their nearby proof references.
+//! Find production unsafe operations, their safety contracts and their proof tags.
+//! Record a byte offset immediately inside executable bodies for the optional
+//! reachability audit. A trait implementation or extern declaration has no entry.
+
+use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use std::collections::BTreeSet;
 use syn::{spanned::Spanned, visit};
 
-/// Only operations in the same item may share a nearby proof tag.
+#[derive(Debug)]
+pub(super) struct Site {
+    pub line: usize,
+    pub column: usize,
+    pub kind: &'static str,
+    pub entry: Option<usize>,
+    pub safety: bool,
+    pub proofs: Vec<String>,
+}
+
+struct Operation {
+    span: Span,
+    kind: &'static str,
+    entry: Option<Span>,
+    floor: usize,
+}
+
 #[derive(Default)]
 struct Sites {
-    // Zero-based line offsets into the source, with an exclusive end.
-    ranges: Vec<std::ops::Range<usize>>,
+    operations: Vec<Operation>,
     floor: usize,
     literal_lines: BTreeSet<usize>,
 }
@@ -30,51 +49,76 @@ fn test_only(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
-/// In a macro, `unsafe(...)` marks an attribute and `unsafe fn(...)`
-/// denotes a pointer type. A function definition has a name before `(`.
-fn macro_operation(tail: impl Iterator<Item = proc_macro2::TokenTree>) -> bool {
-    use proc_macro2::{Delimiter, TokenTree};
-    for token in tail {
-        match token {
-            TokenTree::Ident(word) if word == "extern" || word == "fn" => {}
-            TokenTree::Literal(_) => {} // ABI name
-            TokenTree::Group(g) => return g.delimiter() != Delimiter::Parenthesis,
-            _ => return true,
+impl Sites {
+    fn record(&mut self, span: Span, kind: &'static str, entry: Option<Span>) {
+        self.operations.push(Operation {
+            span,
+            kind,
+            entry,
+            floor: self.floor,
+        });
+        // A justification belongs to this operation alone. In particular
+        // an unsafe function's contract cannot justify a block in its body.
+        self.floor = span.start().line;
+    }
+
+    fn signature(&mut self, sig: &syn::Signature, body: Option<&syn::Block>) {
+        if let syn::Safety::Unsafe(token) = &sig.safety {
+            let entry = body
+                .filter(|_| sig.constness.is_none())
+                .map(|b| b.brace_token.span.open());
+            self.record(token.span, "fn", entry);
         }
     }
-    true
-}
 
-impl Sites {
-    fn record(&mut self, span: proc_macro2::Span) {
-        let line = span.start().line - 1;
-        self.ranges
-            .push(self.floor.max(line.saturating_sub(14)).min(line)..line);
-    }
-
-    fn literal(&mut self, span: proc_macro2::Span) {
+    fn literal(&mut self, span: Span) {
         // A raw string can contain a line that looks like a standalone tag.
         self.literal_lines
             .extend(span.start().line..span.end().line);
     }
 
-    /// Macro definitions and invocations contain token trees, so syn cannot
-    /// walk them as regular Rust items. Keep their unsafe operations visible.
-    fn macro_sites(&mut self, tokens: proc_macro2::TokenStream) {
-        use proc_macro2::{Delimiter, TokenTree};
+    /// In a macro, `unsafe(...)` marks an attribute and `unsafe fn(...)`
+    /// denotes a pointer type. A definition has a name before the parameters.
+    fn macro_unsafe(&mut self, span: Span, rest: impl Iterator<Item = TokenTree>) {
+        let mut signature = false;
+        let mut named = false;
+        let mut external = false;
+        for token in rest {
+            match token {
+                TokenTree::Ident(i) if i == "fn" => signature = true,
+                TokenTree::Ident(i) if i == "extern" => external = true,
+                TokenTree::Literal(_) => {} // ABI
+                TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis && !named => return,
+                TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+                    let body = Some(g.span_open());
+                    if signature {
+                        self.record(span, "macro-fn", body);
+                    } else if external || named {
+                        self.record(span, "macro-decl", None);
+                    } else {
+                        self.record(span, "macro-block", body);
+                    }
+                    return;
+                }
+                TokenTree::Punct(p) if p.as_char() == ';' => break,
+                _ => named = true,
+            }
+        }
+        self.record(span, "macro-decl", None);
+    }
+
+    fn macro_sites(&mut self, tokens: TokenStream) {
         let mut tokens = tokens.into_iter();
         while let Some(token) = tokens.next() {
             match token {
-                TokenTree::Group(group) => {
-                    self.macro_sites(group.stream());
-                    if group.delimiter() == Delimiter::Brace {
-                        self.floor = group.span_close().end().line;
+                TokenTree::Group(g) => {
+                    self.macro_sites(g.stream());
+                    if g.delimiter() == Delimiter::Brace {
+                        self.floor = g.span_close().end().line;
                     }
                 }
-                TokenTree::Ident(ident) if ident == "unsafe" && macro_operation(tokens.clone()) => {
-                    self.record(ident.span());
-                }
-                TokenTree::Literal(literal) => self.literal(literal.span()),
+                TokenTree::Ident(i) if i == "unsafe" => self.macro_unsafe(i.span(), tokens.clone()),
+                TokenTree::Literal(lit) => self.literal(lit.span()),
                 _ => {}
             }
         }
@@ -84,18 +128,23 @@ impl Sites {
 impl<'ast> visit::Visit<'ast> for Sites {
     fn visit_item(&mut self, item: &'ast syn::Item) {
         use syn::Item;
-        let (attrs, qualifier) = match item {
-            Item::Fn(f) => (&f.attrs[..], None),
-            Item::Mod(m) => (&m.attrs[..], m.unsafety.as_ref()),
-            Item::Impl(i) => (&i.attrs[..], i.unsafety.as_ref()),
-            Item::Trait(t) => (&t.attrs[..], t.unsafety.as_ref()),
-            Item::ForeignMod(m) => (&m.attrs[..], m.unsafety.as_ref()),
-            Item::Macro(m) => (&m.attrs[..], None),
-            _ => (&[][..], None),
+        let (attrs, qualifier, kind) = match item {
+            Item::Fn(f) => (&f.attrs[..], None, "fn"),
+            Item::Mod(m) => (&m.attrs[..], m.unsafety.as_ref(), "mod"),
+            Item::Impl(i) => (&i.attrs[..], i.unsafety.as_ref(), "impl"),
+            Item::Trait(t) => (&t.attrs[..], t.unsafety.as_ref(), "trait"),
+            Item::ForeignMod(m) => (&m.attrs[..], m.unsafety.as_ref(), "extern"),
+            Item::Macro(m) => (&m.attrs[..], None, "macro"),
+            Item::Const(c) => (&c.attrs[..], None, "const"),
+            Item::Static(s) => (&s.attrs[..], None, "static"),
+            _ => (&[][..], None, ""),
         };
         if !test_only(attrs) {
             if let Some(token) = qualifier {
-                self.record(token.span);
+                self.record(token.span, kind, None);
+            }
+            if let Item::Fn(f) = item {
+                self.signature(&f.sig, Some(&f.block));
             }
             visit::visit_item(self, item);
         }
@@ -104,26 +153,28 @@ impl<'ast> visit::Visit<'ast> for Sites {
 
     fn visit_impl_item(&mut self, item: &'ast syn::ImplItem) {
         if !matches!(item, syn::ImplItem::Fn(m) if test_only(&m.attrs)) {
+            if let syn::ImplItem::Fn(f) = item {
+                self.signature(&f.sig, Some(&f.block));
+            }
             visit::visit_impl_item(self, item);
         }
         self.floor = item.span().end().line;
     }
 
     fn visit_trait_item(&mut self, item: &'ast syn::TraitItem) {
+        if let syn::TraitItem::Fn(f) = item {
+            self.signature(&f.sig, f.default.as_ref());
+        }
         visit::visit_trait_item(self, item);
         self.floor = item.span().end().line;
     }
 
     fn visit_foreign_item(&mut self, item: &'ast syn::ForeignItem) {
+        if let syn::ForeignItem::Fn(f) = item {
+            self.signature(&f.sig, None);
+        }
         visit::visit_foreign_item(self, item);
         self.floor = item.span().end().line;
-    }
-
-    fn visit_signature(&mut self, sig: &'ast syn::Signature) {
-        if let syn::Safety::Unsafe(token) = &sig.safety {
-            self.record(token.span);
-        }
-        visit::visit_signature(self, sig);
     }
 
     fn visit_block(&mut self, block: &'ast syn::Block) {
@@ -142,7 +193,11 @@ impl<'ast> visit::Visit<'ast> for Sites {
     }
 
     fn visit_expr_unsafe(&mut self, expr: &'ast syn::ExprUnsafe) {
-        self.record(expr.unsafe_token.span);
+        self.record(
+            expr.unsafe_token.span,
+            "block",
+            Some(expr.block.brace_token.span.open()),
+        );
         visit::visit_expr_unsafe(self, expr);
     }
 
@@ -151,30 +206,58 @@ impl<'ast> visit::Visit<'ast> for Sites {
     }
 }
 
-pub(super) fn tagged_sites(src: &str) -> Result<Vec<(usize, Vec<String>)>, syn::Error> {
+pub(super) fn tagged_sites(src: &str) -> Result<Vec<Site>, syn::Error> {
     use visit::Visit;
     let mut sites = Sites::default();
-    sites.visit_file(&syn::parse_file(src)?);
+    let file = syn::parse_file(src)?;
+    if !test_only(&file.attrs) {
+        sites.visit_file(&file);
+    }
     let lines: Vec<_> = src.lines().collect();
-    Ok(sites
-        .ranges
-        .into_iter()
-        .map(|range| {
-            let idx = range.end;
-            let tags = range
-                .rev()
-                .filter(|line| !sites.literal_lines.contains(line))
-                .map(|line| lines[line].trim())
-                .take_while(|line| *line != "}")
-                .find_map(|line| line.strip_prefix("// KANI:"))
-                .unwrap_or_default()
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .filter(|part| part.starts_with("proof_"))
-                .map(str::to_owned)
-                .collect();
-            (idx, tags)
-        })
-        .collect())
+    let mut result = Vec::new();
+    for op in sites.operations {
+        let start = op.span.start();
+        let end = start.line - 1;
+        let floor = op.floor.max(end.saturating_sub(14));
+        let notes = (floor..end)
+            .rev()
+            .filter(|line| !sites.literal_lines.contains(line))
+            .map(|line| lines[line].trim())
+            .take_while(|line| *line != "}");
+        let proofs = notes
+            .clone()
+            .find_map(|line| line.strip_prefix("// KANI:"))
+            .unwrap_or_default()
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let mut detail = false;
+        let mut safety = false;
+        for line in notes {
+            if let Some(note) = line.strip_prefix("// SAFETY:") {
+                safety = !note.trim().is_empty();
+                break;
+            }
+            if let Some(doc) = line.strip_prefix("///") {
+                let doc = doc.trim();
+                if doc == "# Safety" {
+                    safety = detail;
+                    break;
+                }
+                detail |= !doc.is_empty();
+            }
+        }
+        result.push(Site {
+            line: start.line,
+            column: start.column + 1,
+            kind: op.kind,
+            entry: op.entry.map(|s| s.byte_range().end),
+            safety,
+            proofs,
+        });
+    }
+    Ok(result)
 }
 
 #[test]
@@ -269,6 +352,61 @@ fn tags(src: &str) -> Vec<String> {
     tagged_sites(src)
         .unwrap()
         .into_iter()
-        .map(|(_, tags)| tags.join(","))
+        .map(|site| site.proofs.join(","))
         .collect()
+}
+
+#[test]
+fn a_safety_contract_and_a_proof_reference_are_separate_obligations() {
+    let src = r#"
+        /// # Safety
+        /// The pointer must be live on entry.
+        // KANI: proof_enter
+        unsafe fn transfer() {
+            // SAFETY: The caller owns the buffer.
+            unsafe { first() };
+            // KANI: proof_last
+            unsafe { last() };
+            // SAFETY:
+            // KANI: proof_blank
+            unsafe { empty() };
+        }
+    "#;
+    let sites = tagged_sites(src).unwrap();
+    assert_eq!(
+        sites.iter().map(|s| s.safety).collect::<Vec<_>>(),
+        [true, true, false, false]
+    );
+    assert_eq!(tags(src), ["proof_enter", "", "proof_last", "proof_blank"]);
+}
+
+#[test]
+fn probes_target_body_entries_even_after_unicode_and_multiline_signatures() {
+    let src = r#"
+        unsafe impl Send for View {}
+        unsafe extern "C" { fn dispatch(); }
+        // 🐦
+        unsafe fn next(
+            current: Option<unsafe extern "C" fn()>
+        ) { enter(); let _ = unsafe { load() }; }
+        macro_rules! read {
+            ($name:ident) => { unsafe fn $name() { run(unsafe { fetch() }) } };
+        }
+    "#;
+    let sites = tagged_sites(src).unwrap();
+    let after: Vec<_> = sites
+        .iter()
+        .map(|s| s.entry.map(|n| src[n..].split_whitespace().next().unwrap()))
+        .collect();
+    assert_eq!(
+        after,
+        [
+            None,
+            None,
+            Some("enter();"),
+            Some("load()"),
+            Some("run(unsafe"),
+            Some("fetch()")
+        ]
+    );
 }

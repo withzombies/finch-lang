@@ -141,6 +141,7 @@ pub unsafe extern "C" fn rt_codec_enc_begin_record(
     if e.is_tiny {
         if !is_valid_tiny_ident(rec_name) {
             // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+            // KANI: proof_codec_string_helpers_and_null_guards
             unsafe { write_err_msg(out_err_msg, rec_name) };
             return ENC_ERR_UNSUPPORTED_NAME;
         }
@@ -178,6 +179,7 @@ pub unsafe extern "C" fn rt_codec_enc_field_key(
     if e.is_tiny {
         if !is_valid_tiny_ident(field_name) {
             // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+            // KANI: proof_codec_string_helpers_and_null_guards
             unsafe { write_err_msg(out_err_msg, field_name) };
             return ENC_ERR_UNSUPPORTED_NAME;
         }
@@ -648,6 +650,7 @@ pub unsafe extern "C" fn rt_codec_dec_record(
 ) -> i32 {
     if dec.is_null() {
         // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+        // KANI: proof_codec_decoder_null_guards_and_handle_ownership
         unsafe { write_err_msg(out_err_msg, "null decoder") };
         return DEC_ERR_INVALID_VALUE;
     }
@@ -779,6 +782,7 @@ pub unsafe extern "C" fn rt_codec_dec_string(
 ) -> i32 {
     if dec.is_null() {
         // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+        // KANI: proof_codec_decoder_null_guards_and_handle_ownership
         unsafe { write_err_msg(out_err_msg, "String") };
         return DEC_ERR_INVALID_VALUE;
     }
@@ -819,6 +823,7 @@ pub unsafe extern "C" fn rt_codec_dec_boolean(
 ) -> i32 {
     if dec.is_null() {
         // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+        // KANI: proof_codec_decoder_null_guards_and_handle_ownership
         unsafe { write_err_msg(out_err_msg, "Bool") };
         return DEC_ERR_INVALID_VALUE;
     }
@@ -1180,6 +1185,7 @@ pub unsafe extern "C" fn rt_codec_dec_free(root_dec: *mut RtCodecHandle) {
     for child in children {
         // SAFETY: Every pointer in `child_handles` was created by `Box::into_raw`
         // for this document arena and is reclaimed exactly once here.
+        // KANI: proof_codec_decoder_null_guards_and_handle_ownership
         unsafe { drop(Box::from_raw(child.0)) };
     }
     drop(root);

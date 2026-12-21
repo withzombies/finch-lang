@@ -23,7 +23,7 @@ has_kani_check() {
     [[ -f "crates/${crate}/Cargo.toml" ]] && grep -q '^kani-check[[:space:]]*=' "crates/${crate}/Cargo.toml"
 }
 
-echo "==> [1/5] Native tests, kani-check Clippy/smoke tests and runtime unsafe tags"
+echo "==> [1/5] Native tests, kani-check Clippy/smoke tests and production unsafe tags"
 cargo test -p finch-abi -p finch-rt
 cargo test -p finch-rt --test unsafe_kani_coverage
 

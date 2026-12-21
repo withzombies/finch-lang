@@ -34,8 +34,10 @@ pub use finch_abi::collections::SetOps;
 // KANI: proof_set_capacity_layout_and_cow_operations
 unsafe extern "C" fn set_string_hash(key_ptr: *const u8, seed0: u64, seed1: u64) -> u64 {
     // SAFETY: Caller guarantees `key_ptr` points to a readable `*const BufferHeader`.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     let handle = unsafe { core::ptr::read(key_ptr.cast::<*const BufferHeader>()) };
     // SAFETY: `handle` is null or a valid Finch `String` buffer.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     unsafe { rt_string_hash(handle, seed0, seed1) }
 }
 
@@ -44,10 +46,13 @@ unsafe extern "C" fn set_string_hash(key_ptr: *const u8, seed0: u64, seed1: u64)
 // KANI: proof_set_capacity_layout_and_cow_operations
 unsafe extern "C" fn set_string_eq(lhs: *const u8, rhs: *const u8) -> bool {
     // SAFETY: Caller guarantees both pointers point to readable `*const BufferHeader`.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     let a = unsafe { core::ptr::read(lhs.cast::<*const BufferHeader>()) };
     // SAFETY: Caller guarantees `rhs` points to a readable `*const BufferHeader`.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     let b = unsafe { core::ptr::read(rhs.cast::<*const BufferHeader>()) };
     // SAFETY: Both handles are null or valid Finch `String` buffers.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     unsafe { rt_string_eq(a, b) }
 }
 
@@ -56,6 +61,7 @@ unsafe extern "C" fn set_string_eq(lhs: *const u8, rhs: *const u8) -> bool {
 // KANI: proof_set_capacity_layout_and_cow_operations
 unsafe extern "C" fn set_i64_hash(key_ptr: *const u8, seed0: u64, seed1: u64) -> u64 {
     // SAFETY: Caller guarantees `key_ptr` points to a readable `i64`.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     let v = unsafe { core::ptr::read(key_ptr.cast::<i64>()) };
     siphash_1_3(&v.to_le_bytes(), seed0, seed1)
 }
@@ -65,8 +71,10 @@ unsafe extern "C" fn set_i64_hash(key_ptr: *const u8, seed0: u64, seed1: u64) ->
 // KANI: proof_set_capacity_layout_and_cow_operations
 unsafe extern "C" fn set_i64_eq(lhs: *const u8, rhs: *const u8) -> bool {
     // SAFETY: Caller guarantees both pointers point to readable `i64`s.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     let a = unsafe { core::ptr::read(lhs.cast::<i64>()) };
     // SAFETY: Caller guarantees `rhs` points to a readable `i64`.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     let b = unsafe { core::ptr::read(rhs.cast::<i64>()) };
     a == b
 }
@@ -155,6 +163,7 @@ pub(crate) fn compute_set_layout(cap: usize, ops: SetOps) -> Option<(usize, usiz
 // KANI: proof_set_capacity_layout_and_cow_operations
 pub(crate) unsafe fn set_meta_ptr(buf: *mut BufferHeader) -> *mut SetMeta {
     // SAFETY: `SetMeta` is placed at `BUFFER_HEADER_SIZE` (40), 8-byte aligned.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     unsafe { buf.cast::<u8>().add(SET_META_OFFSET).cast::<SetMeta>() }
 }
 
@@ -164,6 +173,7 @@ pub(crate) unsafe fn set_meta_ptr(buf: *mut BufferHeader) -> *mut SetMeta {
 // KANI: proof_set_capacity_layout_and_cow_operations
 pub(crate) unsafe fn set_state_ptr(buf: *mut BufferHeader, meta: &SetMeta, slot: usize) -> *mut u8 {
     // SAFETY: `slot < cap` within `states` region.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     unsafe { buf.cast::<u8>().add(meta.states_offset + slot) }
 }
 
@@ -173,6 +183,7 @@ pub(crate) unsafe fn set_state_ptr(buf: *mut BufferHeader, meta: &SetMeta, slot:
 // KANI: proof_set_capacity_layout_and_cow_operations
 pub(crate) unsafe fn set_key_ptr(buf: *mut BufferHeader, meta: &SetMeta, slot: usize) -> *mut u8 {
     // SAFETY: `slot < cap` within aligned `keys` region.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     unsafe {
         buf.cast::<u8>()
             .add(meta.keys_offset + slot * meta.ops.key.elem_size)
@@ -196,6 +207,7 @@ pub(crate) unsafe fn set_free_storage_only(obj: *mut ObjHeader) {
     };
     record_deallocation();
     // SAFETY: `bh` was allocated with `layout` via the global allocator.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     unsafe {
         dealloc(obj.cast::<u8>(), layout);
     }
@@ -212,10 +224,13 @@ extern "C" fn set_destroy_and_dealloc(payload: *mut u8) {
     if let Some(release_k) = meta.ops.key.release {
         for slot in 0..cap {
             // SAFETY: `slot < cap`.
+            // KANI: proof_set_capacity_layout_and_cow_operations
             if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
                 // SAFETY: Occupied slot holds an initialized key.
+                // KANI: proof_set_capacity_layout_and_cow_operations
                 let k = unsafe { set_key_ptr(bh, &meta, slot) };
                 // SAFETY: Release owned key once.
+                // KANI: proof_set_capacity_layout_and_cow_operations
                 unsafe {
                     release_k(k);
                 }
@@ -240,10 +255,13 @@ extern "C" fn set_visit_strong(payload: *mut u8, cb: VisitCallbackFn, ctx: *mut 
     if let Some(visit_k) = meta.ops.key.visit_strong {
         for slot in 0..cap {
             // SAFETY: `slot < cap`.
+            // KANI: proof_set_capacity_layout_and_cow_operations
             if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
                 // SAFETY: Occupied slot holds an initialized key.
+                // KANI: proof_set_capacity_layout_and_cow_operations
                 let k = unsafe { set_key_ptr(bh, &meta, slot) };
                 // SAFETY: Visit strong element.
+                // KANI: proof_set_capacity_layout_and_cow_operations
                 unsafe {
                     visit_k(k, cb, ctx);
                 }
@@ -337,13 +355,16 @@ pub(crate) unsafe fn set_probe(
     key_ptr: *const u8,
 ) -> Result<usize, usize> {
     // SAFETY: `buf` is non-null and `cap` is a power of two >= 8.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     let cap = unsafe { (*buf).cap };
     let mask = cap - 1;
     // SAFETY: Caller guarantees `key_ptr` is a valid key.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     let hash = unsafe { (meta.ops.hash)(key_ptr, meta.seed0, meta.seed1) };
     let mut slot = (hash as usize) & mask;
     loop {
         // SAFETY: `slot < cap`.
+        // KANI: proof_set_capacity_layout_and_cow_operations
         let state = unsafe { *set_state_ptr(buf, meta, slot) };
         if state == SLOT_EMPTY {
             return Err(slot);
@@ -352,6 +373,7 @@ pub(crate) unsafe fn set_probe(
         // KANI: proof_set_capacity_layout_and_cow_operations
         let existing_key = unsafe { set_key_ptr(buf, meta, slot) };
         // SAFETY: Both keys are valid.
+        // KANI: proof_set_capacity_layout_and_cow_operations
         if unsafe { (meta.ops.eq)(existing_key, key_ptr) } {
             return Ok(slot);
         }
@@ -373,11 +395,13 @@ pub(crate) unsafe fn set_insert_with_meta(
 ) {
     let ops = meta.ops;
     // SAFETY: `dst` has spare capacity and `key_bytes` is a valid key.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     match unsafe { set_probe(dst, meta, key_bytes) } {
         Ok(_) => {
             // Already present: release the redundant owned incoming key.
             if let Some(release_k) = ops.key.release {
                 // SAFETY: `key_bytes` holds one redundant owned claim.
+                // KANI: proof_set_capacity_layout_and_cow_operations
                 unsafe {
                     release_k(key_bytes);
                 }
@@ -410,8 +434,10 @@ pub(crate) unsafe fn set_insert_with_meta(
 // KANI: proof_set_capacity_layout_and_cow_operations
 pub(crate) unsafe fn set_insert_owned_in_place(dst: *mut BufferHeader, key_bytes: *mut u8) {
     // SAFETY: `dst` is a live `Set` buffer.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     let meta = unsafe { *set_meta_ptr(dst) };
     // SAFETY: `dst` matches `meta` and has spare capacity.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     unsafe {
         set_insert_with_meta(dst, &meta, key_bytes);
     }
@@ -433,8 +459,10 @@ pub unsafe fn set_elements(buf: *const BufferHeader) -> Vec<*const u8> {
     let mut out = Vec::with_capacity(len);
     for slot in 0..cap {
         // SAFETY: `slot < cap`.
+        // KANI: proof_set_capacity_layout_and_cow_operations
         if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
             // SAFETY: Occupied slot holds an initialized key.
+            // KANI: proof_set_capacity_layout_and_cow_operations
             out.push(unsafe { set_key_ptr(bh, &meta, slot).cast_const() });
         }
     }
@@ -476,6 +504,7 @@ pub unsafe extern "C" fn rt_set_new(cap: usize, ops: *const SetOps) -> *mut Buff
 // KANI: proof_set_capacity_layout_and_cow_operations
 pub unsafe extern "C" fn rt_set_len(buf: *const BufferHeader) -> usize {
     // SAFETY: `buffer_len` safely handles null.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     unsafe { buffer_len(buf) }
 }
 
@@ -500,6 +529,7 @@ pub unsafe extern "C" fn rt_set_contains(buf: *const BufferHeader, key_ptr: *con
     // KANI: proof_set_capacity_layout_and_cow_operations
     let meta = unsafe { *set_meta_ptr(bh) };
     // SAFETY: `bh` is live and `key_ptr` is a valid key.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     unsafe { set_probe(bh, &meta, key_ptr).is_ok() }
 }
 
@@ -531,8 +561,10 @@ pub unsafe extern "C" fn rt_set_insert(
     // Fast path: if already present, return `buf` untouched (zero alloc/copy!).
     if !buf.is_null() {
         // SAFETY: `buf` is live and `key_ptr` is valid.
+        // KANI: proof_set_capacity_layout_and_cow_operations
         let meta = unsafe { *set_meta_ptr(buf) };
         // SAFETY: `buf` is live and `key_ptr` is valid.
+        // KANI: proof_set_capacity_layout_and_cow_operations
         if unsafe { (*buf).len > 0 && set_probe(buf, &meta, key_ptr).is_ok() } {
             return buf;
         }
@@ -685,8 +717,10 @@ pub unsafe extern "C" fn rt_set_remove(
     let ops = meta.ops;
 
     // SAFETY: Caller transferred exclusive claim on `buf`.
+    // KANI: proof_set_capacity_layout_and_cow_operations
     if unsafe { try_demote_unique_cow_buffer(buf) } {
         // SAFETY: Valid layout and `found_slot` is occupied.
+        // KANI: proof_set_capacity_layout_and_cow_operations
         unsafe {
             with_aligned_temp(ops.key.elem_size, ops.key.elem_align, |old_k| {
                 if ops.key.elem_size > 0 {
@@ -730,6 +764,7 @@ pub unsafe extern "C" fn rt_set_remove(
             // KANI: proof_set_capacity_layout_and_cow_operations
             if unsafe { *set_state_ptr(buf, &meta, slot) } == SLOT_OCCUPIED {
                 // SAFETY: Occupied slot holds an initialized key.
+                // KANI: proof_set_capacity_layout_and_cow_operations
                 unsafe {
                     let src_k = set_key_ptr(buf, &meta, slot);
                     with_aligned_temp(ops.key.elem_size, ops.key.elem_align, |ck| {
@@ -776,6 +811,7 @@ pub unsafe extern "C" fn rt_set_to_array(buf: *const BufferHeader) -> *mut Buffe
         // KANI: proof_set_capacity_layout_and_cow_operations
         if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
             // SAFETY: Occupied slot holds a valid key matching `meta.ops.key`.
+            // KANI: proof_set_capacity_layout_and_cow_operations
             unsafe {
                 let kptr = set_key_ptr(bh, &meta, slot);
                 arr = crate::collections::array::rt_array_push(arr, kptr, &meta.ops.key);
@@ -806,8 +842,10 @@ pub unsafe extern "C" fn rt_set_union(
         let (cap, meta) = unsafe { ((*bh).cap, *set_meta_ptr(bh)) };
         for slot in 0..cap {
             // SAFETY: `slot < cap`.
+            // KANI: proof_set_capacity_layout_and_cow_operations
             if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
                 // SAFETY: Occupied slot holds a valid key matching `meta.ops`.
+                // KANI: proof_set_capacity_layout_and_cow_operations
                 unsafe {
                     let kptr = set_key_ptr(bh, &meta, slot);
                     out = rt_set_insert(out, kptr, &meta.ops);
@@ -838,8 +876,10 @@ pub unsafe extern "C" fn rt_set_intersection(
     let mut out = EMPTY_BUFFER_HANDLE;
     for slot in 0..cap {
         // SAFETY: `slot < cap`.
+        // KANI: proof_set_capacity_layout_and_cow_operations
         if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
             // SAFETY: Occupied slot holds a valid key matching `meta.ops`.
+            // KANI: proof_set_capacity_layout_and_cow_operations
             unsafe {
                 let kptr = set_key_ptr(bh, &meta, slot);
                 if rt_set_contains(rhs, kptr) {
@@ -871,8 +911,10 @@ pub unsafe extern "C" fn rt_set_subtracting(
     let mut out = EMPTY_BUFFER_HANDLE;
     for slot in 0..cap {
         // SAFETY: `slot < cap`.
+        // KANI: proof_set_capacity_layout_and_cow_operations
         if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
             // SAFETY: Occupied slot holds a valid key matching `meta.ops`.
+            // KANI: proof_set_capacity_layout_and_cow_operations
             unsafe {
                 let kptr = set_key_ptr(bh, &meta, slot);
                 if !rt_set_contains(rhs, kptr) {
@@ -905,8 +947,10 @@ pub unsafe extern "C" fn rt_set_symmetric_difference(
         let (cap, meta) = unsafe { ((*bh).cap, *set_meta_ptr(bh)) };
         for slot in 0..cap {
             // SAFETY: `slot < cap`.
+            // KANI: proof_set_capacity_layout_and_cow_operations
             if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
                 // SAFETY: Occupied slot holds a valid key matching `meta.ops`.
+                // KANI: proof_set_capacity_layout_and_cow_operations
                 unsafe {
                     let kptr = set_key_ptr(bh, &meta, slot);
                     if !rt_set_contains(other, kptr) {
@@ -949,8 +993,10 @@ pub unsafe extern "C" fn rt_set_is_subset(
         // KANI: proof_set_capacity_layout_and_cow_operations
         if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
             // SAFETY: Occupied slot holds a valid key.
+            // KANI: proof_set_capacity_layout_and_cow_operations
             let kptr = unsafe { set_key_ptr(bh, &meta, slot) };
             // SAFETY: `rhs` and `kptr` are valid.
+            // KANI: proof_set_capacity_layout_and_cow_operations
             if !unsafe { rt_set_contains(rhs, kptr) } {
                 return false;
             }
@@ -978,10 +1024,13 @@ pub unsafe extern "C" fn rt_set_is_disjoint(
     let (cap, meta) = unsafe { ((*bh).cap, *set_meta_ptr(bh)) };
     for slot in 0..cap {
         // SAFETY: `slot < cap`.
+        // KANI: proof_set_capacity_layout_and_cow_operations
         if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
             // SAFETY: Occupied slot holds a valid key.
+            // KANI: proof_set_capacity_layout_and_cow_operations
             let kptr = unsafe { set_key_ptr(bh, &meta, slot) };
             // SAFETY: `rhs` and `kptr` are valid.
+            // KANI: proof_set_capacity_layout_and_cow_operations
             if unsafe { rt_set_contains(rhs, kptr) } {
                 return false;
             }

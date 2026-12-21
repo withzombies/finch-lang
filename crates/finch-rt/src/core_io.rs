@@ -154,6 +154,7 @@ pub unsafe extern "C" fn rt_print_f64(val: f64) {
 pub unsafe extern "C" fn rt_print_str(handle: *const BufferHeader) {
     // SAFETY: Caller guarantees `handle` is either null or a valid Finch `String`
     // `BufferHeader` containing validated UTF-8 bytes.
+    // KANI: proof_core_io_print_c_abi_null_and_primitives
     let text = unsafe { string_as_str(handle) };
     write_line(text);
 }
@@ -241,8 +242,10 @@ pub unsafe extern "C" fn rt_assert_fail(
     line: u32,
 ) -> ! {
     // SAFETY: Caller guarantees both byte slices are readable when non-empty.
+    // KANI: proof_core_io_decode_diag_str_null_and_bounds
     let msg = unsafe { decode_diag_str(msg_ptr, msg_len) };
     // SAFETY: Caller guarantees `file_ptr` is readable for `file_len` bytes when non-empty.
+    // KANI: proof_core_io_decode_diag_str_null_and_bounds
     let file = unsafe { decode_diag_str(file_ptr, file_len) };
     let formatted = format_trap_message("assertion", msg, file, line);
     let _ = writeln!(io::stderr(), "{formatted}");
@@ -266,8 +269,10 @@ pub unsafe extern "C" fn rt_precondition_fail(
     line: u32,
 ) -> ! {
     // SAFETY: Caller guarantees both byte slices are readable when non-empty.
+    // KANI: proof_core_io_decode_diag_str_null_and_bounds
     let msg = unsafe { decode_diag_str(msg_ptr, msg_len) };
     // SAFETY: Caller guarantees `file_ptr` is readable for `file_len` bytes when non-empty.
+    // KANI: proof_core_io_decode_diag_str_null_and_bounds
     let file = unsafe { decode_diag_str(file_ptr, file_len) };
     let formatted = format_trap_message("precondition", msg, file, line);
     let _ = writeln!(io::stderr(), "{formatted}");

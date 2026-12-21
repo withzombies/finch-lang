@@ -63,6 +63,11 @@ REQUIRED = {
         "kani_proofs::proof_callback_keys_never_wrap": 3,
         "kani_proofs::proof_single_delivery_and_waker_replacement": 6,
     },
+    "generated-shims": {
+        "proof_generated_handle_calls": 4,
+        "proof_generated_spans_and_outputs": 3,
+        "proof_generated_async_entry": 2,
+    },
     "finch-bindgen": {
         "kani_proofs::shims::proof_shim_output": 4,
         "kani_proofs::shims::proof_shim_handle": 4,

@@ -229,8 +229,10 @@ pub unsafe fn string_as_bytes<'a>(handle: *const BufferHeader) -> &'a [u8] {
 // KANI: proof_string_utf8_validation_and_slice_bounds
 pub unsafe fn string_as_str<'a>(handle: *const BufferHeader) -> &'a str {
     // SAFETY: All Finch `String` buffers are UTF-8 validated on creation.
+    // KANI: proof_string_utf8_validation_and_slice_bounds
     let bytes = unsafe { string_as_bytes(handle) };
     // SAFETY: `bytes` came from a validated Finch `String` (or empty slice).
+    // KANI: proof_string_utf8_validation_and_slice_bounds
     unsafe { core::str::from_utf8_unchecked(bytes) }
 }
 
@@ -241,6 +243,7 @@ pub unsafe fn string_as_str<'a>(handle: *const BufferHeader) -> &'a str {
 // KANI: proof_string_concat_cmp_and_c_abi_null_guards
 pub unsafe fn string_scalar_count(handle: *const BufferHeader) -> usize {
     // SAFETY: Forwarded from caller contract.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let s = unsafe { string_as_str(handle) };
     s.chars().count()
 }
@@ -321,6 +324,7 @@ impl StringGraphemeCursor {
     pub unsafe fn new(handle: *mut BufferHeader) -> Self {
         if !handle.is_null() {
             // SAFETY: Caller guarantees `handle` is live; retain it for cursor lifetime.
+            // KANI: proof_string_concat_cmp_and_c_abi_null_guards
             unsafe {
                 rt_rc_inc(handle.cast::<ObjHeader>());
             }
@@ -414,6 +418,7 @@ pub unsafe extern "C" fn rt_string_from_utf8(
 // KANI: proof_string_utf8_validation_and_slice_bounds
 pub unsafe extern "C" fn rt_string_byte_len(handle: *const BufferHeader) -> usize {
     // SAFETY: `buffer_len` explicitly handles null and reads `(*handle).len`.
+    // KANI: proof_string_utf8_validation_and_slice_bounds
     unsafe { buffer_len(handle) }
 }
 
@@ -428,6 +433,7 @@ pub unsafe extern "C" fn rt_string_byte_len(handle: *const BufferHeader) -> usiz
 // KANI: proof_string_utf8_validation_and_slice_bounds
 pub unsafe extern "C" fn rt_string_bytes_ptr(handle: *const BufferHeader) -> *const u8 {
     // SAFETY: `buffer_data_ptr` handles null safely and computes offset 40 for non-null.
+    // KANI: proof_string_utf8_validation_and_slice_bounds
     unsafe { buffer_data_ptr(handle.cast_mut(), 1).cast_const() }
 }
 
@@ -443,8 +449,10 @@ pub unsafe extern "C" fn rt_string_concat(
     rhs: *const BufferHeader,
 ) -> *mut BufferHeader {
     // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let a = unsafe { string_as_bytes(lhs) };
     // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let b = unsafe { string_as_bytes(rhs) };
 
     if a.is_empty() && b.is_empty() {
@@ -517,6 +525,7 @@ pub unsafe extern "C" fn rt_string_eq(lhs: *const BufferHeader, rhs: *const Buff
     // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let a = unsafe { string_as_bytes(lhs) };
     // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let b = unsafe { string_as_bytes(rhs) };
     a == b
 }
@@ -536,6 +545,7 @@ pub unsafe extern "C" fn rt_string_cmp(lhs: *const BufferHeader, rhs: *const Buf
     // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let a = unsafe { string_as_bytes(lhs) };
     // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let b = unsafe { string_as_bytes(rhs) };
     match a.cmp(b) {
         CmpOrdering::Less => -1,
@@ -557,6 +567,7 @@ pub unsafe extern "C" fn rt_string_hash(
     seed1: u64,
 ) -> u64 {
     // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let bytes = unsafe { string_as_bytes(handle) };
     siphash_1_3(bytes, seed0, seed1)
 }
@@ -569,6 +580,7 @@ pub unsafe extern "C" fn rt_string_hash(
 // KANI: proof_string_concat_cmp_and_c_abi_null_guards
 pub unsafe extern "C" fn rt_string_cluster_count(handle: *const BufferHeader) -> usize {
     // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let s = unsafe { string_as_str(handle) };
     s.graphemes(true).count()
 }
@@ -732,9 +744,11 @@ pub unsafe extern "C" fn rt_string_next_cluster(
     // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let s = unsafe { string_as_str(handle) };
     // SAFETY: Caller guarantees `byte_offset` is readable and writable.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let offset = unsafe { *byte_offset };
     if offset >= s.len() || !s.is_char_boundary(offset) {
         // SAFETY: Caller guarantees `out_cluster` is writable.
+        // KANI: proof_string_concat_cmp_and_c_abi_null_guards
         unsafe {
             *out_cluster = EMPTY_BUFFER_HANDLE;
         }
@@ -925,6 +939,7 @@ pub unsafe extern "C" fn rt_string_from_bool(val: bool) -> *mut BufferHeader {
 // KANI: proof_string_concat_cmp_and_c_abi_null_guards
 pub unsafe extern "C" fn rt_string_scalar_count(handle: *const BufferHeader) -> usize {
     // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     unsafe { string_scalar_count(handle) }
 }
 
@@ -939,6 +954,7 @@ pub unsafe extern "C" fn rt_string_has_prefix(
     prefix: *const BufferHeader,
 ) -> bool {
     // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let (s, p) = unsafe { (string_as_str(handle), string_as_str(prefix)) };
     s.starts_with(p)
 }
@@ -954,6 +970,7 @@ pub unsafe extern "C" fn rt_string_has_suffix(
     suffix: *const BufferHeader,
 ) -> bool {
     // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let (s, p) = unsafe { (string_as_str(handle), string_as_str(suffix)) };
     s.ends_with(p)
 }
@@ -969,6 +986,7 @@ pub unsafe extern "C" fn rt_string_contains(
     needle: *const BufferHeader,
 ) -> bool {
     // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let (s, n) = unsafe { (string_as_str(handle), string_as_str(needle)) };
     s.contains(n)
 }
@@ -995,6 +1013,7 @@ pub unsafe extern "C" fn rt_string_byte_offset_of(
     let (s, n) = unsafe { (string_as_str(handle), string_as_str(needle)) };
     if let Some(off) = s.find(n) {
         // SAFETY: Caller guarantees `out_offset` is writable.
+        // KANI: proof_string_concat_cmp_and_c_abi_null_guards
         unsafe {
             *out_offset = off as i64;
         }
@@ -1017,6 +1036,7 @@ pub unsafe extern "C" fn rt_string_byte_offset_of(
 // KANI: proof_string_concat_cmp_and_c_abi_null_guards
 pub unsafe extern "C" fn rt_string_trimmed(handle: *const BufferHeader) -> *mut BufferHeader {
     // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let s = unsafe { string_as_str(handle) };
     string_from_str(s.trim())
 }
@@ -1029,6 +1049,7 @@ pub unsafe extern "C" fn rt_string_trimmed(handle: *const BufferHeader) -> *mut 
 // KANI: proof_string_concat_cmp_and_c_abi_null_guards
 pub unsafe extern "C" fn rt_string_lowercased(handle: *const BufferHeader) -> *mut BufferHeader {
     // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let s = unsafe { string_as_str(handle) };
     string_from_str(&s.to_lowercase())
 }
@@ -1041,6 +1062,7 @@ pub unsafe extern "C" fn rt_string_lowercased(handle: *const BufferHeader) -> *m
 // KANI: proof_string_concat_cmp_and_c_abi_null_guards
 pub unsafe extern "C" fn rt_string_uppercased(handle: *const BufferHeader) -> *mut BufferHeader {
     // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let s = unsafe { string_as_str(handle) };
     string_from_str(&s.to_uppercase())
 }
@@ -1057,6 +1079,7 @@ pub unsafe extern "C" fn rt_string_replacing(
     replacement: *const BufferHeader,
 ) -> *mut BufferHeader {
     // SAFETY: Caller guarantees all handles are null or live `String` buffers.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let (s, t, r) = unsafe {
         (
             string_as_str(handle),
@@ -1100,6 +1123,7 @@ pub unsafe extern "C" fn rt_string_split(
     separator: *const BufferHeader,
 ) -> *mut BufferHeader {
     // SAFETY: Caller guarantees both handles are null or live `String` buffers.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let (s, sep) = unsafe { (string_as_str(handle), string_as_str(separator)) };
     let ops = crate::collections::array::array_elem_ops_string();
     let mut arr = EMPTY_BUFFER_HANDLE;
@@ -1136,6 +1160,7 @@ pub unsafe extern "C" fn rt_string_split(
 // KANI: proof_string_concat_cmp_and_c_abi_null_guards
 pub unsafe extern "C" fn rt_string_lines(handle: *const BufferHeader) -> *mut BufferHeader {
     // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let s = unsafe { string_as_str(handle) };
     let ops = crate::collections::array::array_elem_ops_string();
     let mut arr = EMPTY_BUFFER_HANDLE;
@@ -1143,6 +1168,7 @@ pub unsafe extern "C" fn rt_string_lines(handle: *const BufferHeader) -> *mut Bu
         let elem = string_from_str(line);
         // SAFETY: `arr` is empty or a valid `Array<String>`; `elem` matches `ops`.
         // `rt_array_push` retains `elem` internally, so release our local claim.
+        // KANI: proof_string_concat_cmp_and_c_abi_null_guards
         unsafe {
             arr = crate::collections::array::rt_array_push(
                 arr,
@@ -1165,11 +1191,13 @@ pub unsafe extern "C" fn rt_string_lines(handle: *const BufferHeader) -> *mut Bu
 // KANI: proof_string_concat_cmp_and_c_abi_null_guards
 pub unsafe extern "C" fn rt_string_utf8_to_array(handle: *const BufferHeader) -> *mut BufferHeader {
     // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let bytes = unsafe { string_as_bytes(handle) };
     let ops = crate::collections::array::array_elem_ops_copy::<u8>();
     let mut arr = EMPTY_BUFFER_HANDLE;
     for &b in bytes {
         // SAFETY: `b` matches `u8` layout in `ops`.
+        // KANI: proof_string_concat_cmp_and_c_abi_null_guards
         arr = unsafe {
             crate::collections::array::rt_array_push(arr, (&b as *const u8).cast::<u8>(), &ops)
         };
@@ -1187,12 +1215,14 @@ pub unsafe extern "C" fn rt_string_scalars_to_array(
     handle: *const BufferHeader,
 ) -> *mut BufferHeader {
     // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let s = unsafe { string_as_str(handle) };
     let ops = crate::collections::array::array_elem_ops_copy::<u32>();
     let mut arr = EMPTY_BUFFER_HANDLE;
     for ch in s.chars() {
         let scalar = ch as u32;
         // SAFETY: `scalar` matches `u32` layout in `ops`.
+        // KANI: proof_string_concat_cmp_and_c_abi_null_guards
         arr = unsafe {
             crate::collections::array::rt_array_push(
                 arr,
@@ -1216,6 +1246,7 @@ pub unsafe extern "C" fn rt_array_join_strings(
     separator: *const BufferHeader,
 ) -> *mut BufferHeader {
     // SAFETY: Caller guarantees `arr` and `separator` are valid buffer handles.
+    // KANI: proof_string_concat_cmp_and_c_abi_null_guards
     let len = unsafe { crate::collections::array::rt_array_len(arr) };
     if len == 0 {
         return EMPTY_BUFFER_HANDLE;

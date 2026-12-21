@@ -246,6 +246,7 @@ impl TaskSuspectList {
         let mut total = 0usize;
         while !self.entries.is_empty() {
             // SAFETY: Forwarded from caller contract.
+            // KANI: proof_arc_cycle_collector_transitions_and_traversability
             let reclaimed = unsafe { self.collect_once() };
             total += reclaimed;
             // Safety guard: surviving candidates are never requeued, so if a
@@ -270,6 +271,7 @@ impl TaskSuspectList {
 // KANI: proof_arc_cycle_collector_transitions_and_traversability
 pub(crate) unsafe fn is_traversable_gray_node(obj: *mut ObjHeader) -> bool {
     // SAFETY: Caller guarantees `obj` is valid and non-null.
+    // KANI: proof_arc_cycle_collector_transitions_and_traversability
     let hdr = unsafe { &*obj };
     if hdr.count.load(Ordering::Acquire) <= 0 {
         return false;
@@ -342,9 +344,11 @@ impl TaskSuspectList {
                     let addr = root.addr();
                     if let std::collections::hash_map::Entry::Vacant(e) = scratch_rc.entry(addr) {
                         // SAFETY: `root` is live and local.
+                        // KANI: proof_arc_cycle_collector_transitions_and_traversability
                         let rc = unsafe { (*root).count.load(Ordering::Relaxed) as usize };
                         e.insert(rc);
                         // SAFETY: `root` is live.
+                        // KANI: proof_arc_cycle_collector_transitions_and_traversability
                         unsafe { (*root).set_cycle_color(CycleColor::Gray) };
                         gray_nodes.push(root);
                         work.push(root);
@@ -359,6 +363,7 @@ impl TaskSuspectList {
                 // KANI: proof_arc_cycle_collector_transitions_and_traversability
                 let desc = unsafe { (*x).desc() };
                 // SAFETY: `desc.payload_offset` is within `x`.
+                // KANI: proof_arc_cycle_collector_transitions_and_traversability
                 let payload = unsafe { x.cast::<u8>().add(desc.payload_offset) };
                 if let Some(visit) = desc.visit_strong {
                     visit(
@@ -384,6 +389,7 @@ impl TaskSuspectList {
                         let rc = unsafe { (*child).count.load(Ordering::Relaxed) as usize };
                         e.insert(rc);
                         // SAFETY: `child` is live.
+                        // KANI: proof_arc_cycle_collector_transitions_and_traversability
                         unsafe { (*child).set_cycle_color(CycleColor::Gray) };
                         gray_nodes.push(child);
                         work.push(child);
@@ -464,9 +470,11 @@ impl TaskSuspectList {
 pub unsafe extern "C" fn rt_collect_cycles(suspects: *mut TaskSuspectList) -> usize {
     if suspects.is_null() {
         // SAFETY: Current thread has exclusive access to its task-local suspects.
+        // KANI: proof_arc_cycle_collector_transitions_and_traversability
         (unsafe { collect_cycles_current() }) + super::actors::collect()
     } else {
         // SAFETY: Caller guarantees exclusive access to `*suspects`.
+        // KANI: proof_arc_cycle_collector_transitions_and_traversability
         unsafe { (*suspects).collect_once() }
     }
 }
@@ -484,9 +492,11 @@ pub unsafe extern "C" fn rt_collect_cycles(suspects: *mut TaskSuspectList) -> us
 pub unsafe extern "C" fn rt_flush_suspects(suspects: *mut TaskSuspectList) -> usize {
     if suspects.is_null() {
         // SAFETY: Current thread has exclusive access to its task-local suspects.
+        // KANI: proof_arc_cycle_collector_transitions_and_traversability
         (unsafe { flush_suspects_current() }) + super::actors::collect()
     } else {
         // SAFETY: Caller guarantees exclusive access to `*suspects`.
+        // KANI: proof_arc_cycle_collector_transitions_and_traversability
         unsafe { (*suspects).flush_all() }
     }
 }
