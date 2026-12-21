@@ -39,18 +39,17 @@ pub(crate) fn word_at<const N: usize>(bytes: &[u8], offset: i64) -> Option<[u8; 
     bytes.get(start..)?.first_chunk().copied()
 }
 
-fn replace(bytes: &[u8], offset: i64, word: &[u8], out: &mut Handle) -> u8 {
-    let Ok(start) = usize::try_from(offset) else {
-        return 0;
-    };
-    let Some((prefix, rest)) = bytes.split_at_checked(start) else {
-        return 0;
-    };
-    let Some(suffix) = rest.get(word.len()..) else {
-        return 0;
-    };
-    *out = alloc_u8_array_parts([prefix, word, suffix]);
-    1
+/// A fixed-width replacement preserves the length of the original frame.
+/// Validate the entire range before allocating or publishing a result.
+pub(crate) fn replacement_parts<'a>(
+    bytes: &'a [u8],
+    offset: i64,
+    word: &'a [u8],
+) -> Option<[&'a [u8]; 3]> {
+    let start = usize::try_from(offset).ok()?;
+    let (prefix, rest) = bytes.split_at_checked(start)?;
+    let suffix = rest.get(word.len()..)?;
+    Some([prefix, word, suffix])
 }
 
 // Each width has its own typed entry points. Finch has already checked
@@ -95,7 +94,7 @@ macro_rules! word {
     };
 }
 
-trait Word {
+pub(crate) trait Word {
     type Bytes: AsRef<[u8]>;
     fn read(data: &[u8], offset: i64, little: u8, value: &mut u64) -> u8;
     fn encode(value: u64, little: u8) -> Self::Bytes;
@@ -104,7 +103,12 @@ trait Word {
         alloc_u8_array_from_parts(data, Self::encode(value, little).as_ref())
     }
     fn write(data: &[u8], offset: i64, value: u64, little: u8, out: &mut Handle) -> u8 {
-        replace(data, offset, Self::encode(value, little).as_ref(), out)
+        let encoded = Self::encode(value, little);
+        let Some(parts) = replacement_parts(data, offset, encoded.as_ref()) else {
+            return 0;
+        };
+        *out = alloc_u8_array_parts(parts);
+        1
     }
 }
 

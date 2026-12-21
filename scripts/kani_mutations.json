@@ -909,5 +909,40 @@
     "after": "(Inline, Some(token))\n    } else {",
     "harness": "kani_proofs::tbb_engine::proof_pool_slot_quota_and_sibling_decision",
     "expect": "only a spawned child receives the pool token"
+  },
+  {
+    "id": "wire-read-swap",
+    "path": "crates/finch-rt/src/batteries/endian_rt.rs",
+    "before": "Self::from_be_bytes(bytes)",
+    "after": "Self::from_le_bytes(bytes)",
+    "harness": "kani_proofs::batteries_crypto_regex::proof_endian_word_offset",
+    "expect": "word read uses requested order and offset"
+  },
+  {
+    "id": "wire-write-swap",
+    "path": "crates/finch-rt/src/batteries/endian_rt.rs",
+    "before": "word.to_le_bytes()",
+    "after": "word.to_be_bytes()",
+    "harness": "kani_proofs::batteries_crypto_regex::proof_endian_word_offset",
+    "expect": "encoded byte at selected significance"
+  },
+  {
+    "id": "wire-write-inserts",
+    "path": "crates/finch-rt/src/batteries/endian_rt.rs",
+    "before": "let suffix = rest.get(word.len()..)?;",
+    "after": "let suffix = rest;",
+    "harness": "kani_proofs::batteries_crypto_regex::proof_endian_word_offset",
+    "expect": "replacement skips the original word",
+    "related": [
+      "replacement accepts exactly a complete range"
+    ]
+  },
+  {
+    "id": "wire-truncate-offset",
+    "path": "crates/finch-rt/src/batteries/endian_rt.rs",
+    "before": "let start = usize::try_from(offset).ok()?;\n    let (prefix, rest)",
+    "after": "let start = usize::try_from(offset as i32).ok()?;\n    let (prefix, rest)",
+    "harness": "kani_proofs::batteries_crypto_regex::proof_endian_word_offset",
+    "expect": "replacement accepts exactly a complete range"
   }
 ]

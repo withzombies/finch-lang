@@ -21,6 +21,7 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 0,
     },
     "runtime": {
+        "kani_proofs::batteries_crypto_regex::proof_endian_word_offset": 7,
         "kani_proofs::arc::proof_arc_cycle_collector_transitions_and_traversability": 3,
         "kani_proofs::arc::proof_actor_graph_lifetime": 8,
         "kani_proofs::collections::proof_collection_ownership_descriptors": 4,

@@ -179,7 +179,7 @@ pub(super) fn proof_battery_input_adapter() {
 /// Check the production load with every signed offset, including both
 /// unaligned starts and offsets too large for offset + width.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(10))]
+#[cfg_attr(kani, kani::unwind(12))]
 pub(super) fn proof_endian_word_offset() {
     let data: [u8; 10] = kani::any();
     let at: i64 = kani::any();
@@ -187,6 +187,90 @@ pub(super) fn proof_endian_word_offset() {
     check_word_at::<2>(&data, at);
     check_word_at::<4>(&data, at);
     check_word_at::<8>(&data, at);
+    // The raw load above checks every width on the full frame. Check the
+    // typed operations on a variable-length prefix as well. No alignment
+    // assumption is needed and a failed read leaves the private slot alone.
+    let len = usize::from(kani::any::<u8>() % 11);
+    let input = &data[..len];
+    let little: bool = kani::any();
+    let value: u64 = kani::any();
+    let width = match kani::any::<u8>() % 3 {
+        0 => check_wire_word::<u16>(input, at, little, value),
+        1 => check_wire_word::<u32>(input, at, little, value),
+        _ => check_wire_word::<u64>(input, at, little, value),
+    };
+    #[cfg(kani)]
+    {
+        kani::cover!(at == i64::MIN && len == 0);
+        kani::cover!(at == i64::MAX && len == 10);
+        kani::cover!(width == 2 && at == 0 && len == 2 && little);
+        kani::cover!(width == 4 && at == 1 && len == 4);
+        kani::cover!(width == 4 && at == 1 && len == 5 && !little);
+        kani::cover!(width == 8 && at == 1 && len == 10 && little);
+        kani::cover!(width == 8 && at == 1 && len == 9 && !little);
+    }
+    #[cfg(not(kani))]
+    let _ = width;
+}
+
+/// Check both directions against positional arithmetic. A round trip alone
+/// would accept a reader and a writer that both used the wrong byte order.
+fn check_wire_word<T: crate::batteries::endian_rt::Word>(
+    input: &[u8],
+    at: i64,
+    little: bool,
+    value: u64,
+) -> usize {
+    use crate::batteries::endian_rt::replacement_parts;
+    let width = size_of::<T>();
+    let fits = at >= 0 && i128::from(at) + width as i128 <= input.len() as i128;
+    let mut result = u64::MAX;
+    let read = T::read(input, at, u8::from(little), &mut result);
+    assert!(
+        read == u8::from(fits),
+        "word read accepts exactly a complete range"
+    );
+    let encoded = T::encode(value, u8::from(little));
+    let word = encoded.as_ref();
+    assert!(word.len() == width, "encoding uses the requested width");
+    let parts = replacement_parts(input, at, word);
+    assert!(
+        parts.is_some() == fits,
+        "replacement accepts exactly a complete range"
+    );
+    let mut expected = 0_u64;
+    for i in 0..width {
+        let shift = if little { i } else { width - 1 - i } * 8;
+        assert!(
+            word[i] == (value >> shift) as u8,
+            "encoded byte at selected significance"
+        );
+        if fits {
+            expected |= u64::from(input[at as usize + i]) << shift;
+        }
+    }
+    if let Some([prefix, replacement, suffix]) = parts {
+        let start = at as usize;
+        assert!(
+            result == expected,
+            "word read uses requested order and offset"
+        );
+        assert!(
+            prefix == &input[..start],
+            "replacement preserves leading bytes"
+        );
+        assert!(replacement == word, "replacement inserts the encoded word");
+        assert!(
+            suffix == &input[start + width..],
+            "replacement skips the original word"
+        );
+    } else {
+        assert!(
+            result == u64::MAX,
+            "failed typed read preserves the private slot"
+        );
+    }
+    width
 }
 
 fn check_word_at<const N: usize>(data: &[u8; 10], at: i64) {
