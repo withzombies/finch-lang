@@ -20,6 +20,8 @@ pub mod codec_and_core_io;
 pub mod collections;
 pub mod ffi_and_io;
 pub mod formatting;
+#[cfg(kani)]
+mod leaf;
 pub mod mega_arc_weak;
 pub mod mega_collections_cow;
 pub mod mega_sched_arm64;

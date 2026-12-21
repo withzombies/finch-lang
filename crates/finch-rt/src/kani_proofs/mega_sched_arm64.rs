@@ -706,10 +706,16 @@ pub fn proof_scope_cancel_mask_depth_nesting() {
     if pending {
         let _ = park.request_cancel(0);
     }
-    check(!park.is_cancel_active());
+    assert!(
+        !park.is_cancel_active(),
+        "pending cancellation stays masked until exit"
+    );
     for n in 1..=depth {
         check(park.set_cancel_masked(false));
-        check(park.is_cancel_active() == (pending && n == depth));
+        assert!(
+            park.is_cancel_active() == (pending && n == depth),
+            "only the outermost mask exit may expose cancellation"
+        );
     }
     check(!park.set_cancel_masked(false));
     check(park.is_cancel_active() == pending);

@@ -513,6 +513,25 @@ pub fn proof_utf8_checked_slice_soundness() {
 /// 7. Real runtime `rt_string_slice_utf8` returns `1` iff `start <= end <= len` on char boundaries
 ///    and frees all allocations cleanly without leaking.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::worklist::destroy_object_iterative, super::leaf::destroy)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::string::string_from_str,
+        crate::collections::string::alloc_string_buffer_raw
+    )
+)]
+#[cfg_attr(kani, kani::unwind(8))]
 pub fn proof_utf8_real_rt_string_slice_utf8_soundness() {
     let sample = "a\u{00E9}\u{1F980}"; // bytes: [0..1] 'a', [1..3] 'é', [3..7] '🦀'
     let start = any_usize_range(0, 8);
@@ -542,6 +561,15 @@ pub fn proof_utf8_real_rt_string_slice_utf8_soundness() {
     }
     // SAFETY: Releases owned `handle`.
     unsafe { rt_rc_dec(handle.cast()) };
+    #[cfg(kani)]
+    {
+        assert_eq!(crate::arc::header::live_allocations(), 0);
+        kani::cover!(ok && start == 3 && end == 7, "extract a four-byte scalar");
+        kani::cover!(
+            !ok && start == 1 && end == 2,
+            "reject a split two-byte scalar"
+        );
+    }
 }
 
 /// 7b. Real runtime `rt_string_from_utf8_array` and `rt_string_from_utf8_lossy_array`
@@ -618,11 +646,35 @@ pub fn proof_utf8_real_rt_string_from_utf8_array_soundness() {
 /// 8. Exact UTF-8 byte equality (`rt_string_eq`) never normalizes implicitly:
 ///    composed `"\u{E9}"` != decomposed `"e\u{301}"`, while equality is reflexive & symmetric.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::worklist::destroy_object_iterative, super::leaf::destroy)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::string::string_from_str,
+        crate::collections::string::alloc_string_buffer_raw
+    )
+)]
+#[cfg_attr(kani, kani::unwind(3))]
 pub fn proof_utf8_exact_byte_equality_non_normalizing() {
     let composed = string_from_str("\u{00E9}");
     let decomposed = string_from_str("e\u{0301}");
 
-    // SAFETY: Both handles are live Finch strings.
+    // Compare separate allocations of equal byte length. The other cases
+    // take the identity fast path or differ in length.
+    let same = any_bool();
+    let other = string_from_str(if same { "\u{00E9}" } else { "\u{00E8}" });
+
+    // SAFETY: All three handles are live Finch strings.
     unsafe {
         check(rt_string_eq(composed, composed));
         check(rt_string_eq(decomposed, decomposed));
@@ -630,8 +682,20 @@ pub fn proof_utf8_exact_byte_equality_non_normalizing() {
         check(!rt_string_eq(decomposed, composed));
         check(rt_string_eq(EMPTY_BUFFER_HANDLE, EMPTY_BUFFER_HANDLE));
         check(!rt_string_eq(composed, EMPTY_BUFFER_HANDLE));
+        assert!(
+            rt_string_eq(composed, other) == same,
+            "equal length cannot substitute for comparing bytes"
+        );
+        check(rt_string_eq(other, composed) == same);
+        rt_rc_dec(other.cast());
         rt_rc_dec(composed.cast());
         rt_rc_dec(decomposed.cast());
+    }
+    #[cfg(kani)]
+    {
+        assert_eq!(crate::arc::header::live_allocations(), 0);
+        kani::cover!(same, "equal bytes in separate allocations");
+        kani::cover!(!same, "different bytes at equal length");
     }
 }
 
@@ -682,6 +746,25 @@ pub fn proof_utf8_normalization_form_u8_bijection() {
 /// 12. Real `string_from_utf8` validates arbitrary 3-byte buffers identically to `core::str::from_utf8`
 ///     and preserves exact bytes when valid with zero ARC leaks.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::worklist::destroy_object_iterative, super::leaf::destroy)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::string::string_from_str,
+        crate::collections::string::alloc_string_buffer_raw
+    )
+)]
+#[cfg_attr(kani, kani::unwind(4))]
 pub fn proof_utf8_real_string_from_utf8_roundtrip_zero_leak() {
     let len = any_usize_range(0, 3);
     let raw = [any_u8(), any_u8(), any_u8()];
@@ -689,7 +772,10 @@ pub fn proof_utf8_real_string_from_utf8_roundtrip_zero_leak() {
 
     match string_from_utf8(slice) {
         Ok(handle) => {
-            check(core::str::from_utf8(slice).is_ok());
+            assert!(
+                core::str::from_utf8(slice).is_ok(),
+                "accepted bytes must be valid UTF-8"
+            );
             // SAFETY: `handle` is null (for empty) or a live `String` buffer.
             let got = unsafe { string_as_bytes(handle) };
             check(got == slice);
@@ -701,6 +787,12 @@ pub fn proof_utf8_real_string_from_utf8_roundtrip_zero_leak() {
         Err(_) => {
             check(core::str::from_utf8(slice).is_err());
         }
+    }
+    #[cfg(kani)]
+    {
+        assert_eq!(crate::arc::header::live_allocations(), 0);
+        kani::cover!(slice == [0xE2, 0x82, 0xAC], "preserve a three-byte scalar");
+        kani::cover!(slice == [0xED, 0xA0, 0x80], "reject a surrogate");
     }
 }
 

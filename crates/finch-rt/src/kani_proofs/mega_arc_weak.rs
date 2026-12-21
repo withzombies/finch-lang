@@ -177,7 +177,7 @@ fn check(cond: bool) {
 // Shared descriptors and algebraic models
 // ---------------------------------------------------------------------------
 
-static MEGA_ARC_DESC: TypeDesc = TypeDesc {
+pub(super) static MEGA_ARC_DESC: TypeDesc = TypeDesc {
     type_id: 0x4D45_4741_4152_4301,
     size: OBJ_HEADER_SIZE,
     align: OBJ_HEADER_ALIGN,
@@ -685,6 +685,25 @@ pub fn proof_arc_rc_mode_classification_exhaustive() {
 /// 16. Real runtime `alloc_obj_local`, `rt_rc_inc`, `rt_rc_is_unique`, `rt_make_shared`, `rt_rc_dec`
 ///     balance allocations with zero leaks and exact uniqueness transitions.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::worklist::destroy_object_iterative, super::leaf::destroy)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::unlink_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(kani, kani::unwind(5))]
 pub fn proof_arc_real_local_shared_lifecycle_zero_leak() {
     let extra_inc = any_usize_range(0, 3);
     let promote = any_bool();
@@ -707,7 +726,10 @@ pub fn proof_arc_real_local_shared_lifecycle_zero_leak() {
         unsafe { rt_make_shared(obj) };
         // SAFETY: `obj` is live after promotion.
         let raw = unsafe { (*obj).raw_count_word(Ordering::Acquire) };
-        check(raw == -((1 + extra_inc) as isize));
+        assert!(
+            raw == -((1 + extra_inc) as isize),
+            "promotion must preserve every strong claim"
+        );
         // SAFETY: `obj` is live.
         check(unsafe { rt_rc_is_unique(obj) } == (extra_inc == 0));
     }
@@ -716,17 +738,38 @@ pub fn proof_arc_real_local_shared_lifecycle_zero_leak() {
         // SAFETY: Each decrement matches one owned strong claim.
         unsafe { rt_rc_dec(obj) };
     }
+    #[cfg(kani)]
+    {
+        assert_eq!(crate::arc::header::live_allocations(), 0);
+        kani::cover!(promote && extra_inc == 3, "promote all four claims");
+        kani::cover!(!promote && extra_inc == 0, "release a unique local object");
+    }
 }
 
 /// 17. Real runtime `alloc_obj_shared` starts in `Shared(1)` (`-1`) and frees cleanly on final release.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::worklist::destroy_object_iterative, super::leaf::destroy)
+)]
+#[cfg_attr(kani, kani::unwind(5))]
 pub fn proof_arc_real_alloc_shared_starts_negative_one() {
     let clones = any_usize_range(0, 3);
     // SAFETY: `MEGA_ARC_DESC` is a valid `'static` `TypeDesc`.
     let obj = unsafe { alloc_obj_shared(&MEGA_ARC_DESC) };
     check(!obj.is_null());
     // SAFETY: `obj` is live with count `-1`.
-    check(unsafe { (*obj).raw_count_word(Ordering::Acquire) } == -1);
+    assert!(
+        unsafe { (*obj).raw_count_word(Ordering::Acquire) } == -1,
+        "shared allocation must start with one shared claim"
+    );
     // SAFETY: `obj` is live.
     check(unsafe { rt_rc_is_unique(obj) });
 
@@ -740,6 +783,12 @@ pub fn proof_arc_real_alloc_shared_starts_negative_one() {
     for _ in 0..=clones {
         // SAFETY: Releases each owned strong claim exactly once.
         unsafe { rt_rc_dec(obj) };
+    }
+    #[cfg(kani)]
+    {
+        assert_eq!(crate::arc::header::live_allocations(), 0);
+        kani::cover!(clones == 3, "release all four shared claims");
+        kani::cover!(clones == 0, "release a unique shared object");
     }
 }
 

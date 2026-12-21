@@ -47,9 +47,54 @@ struct SemWaiter {
     state: SemWaiterState,
 }
 
-struct SemaphoreState {
+pub(crate) struct SemaphoreState {
     permits: PermitCounts,
     waiters: VecDeque<Arc<Mutex<SemWaiter>>>,
+}
+
+impl SemaphoreState {
+    pub(crate) fn new(capacity: usize) -> Self {
+        assert!(capacity > 0, "Semaphore capacity must be positive");
+        Self {
+            permits: PermitCounts::new(capacity),
+            waiters: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn stats(&self) -> SemaphoreStats {
+        self.permits.assert_conserved();
+        let queued_waiters = self
+            .waiters
+            .iter()
+            .filter(|w| w.lock().unwrap_or_else(|e| e.into_inner()).state == SemWaiterState::Queued)
+            .count();
+        SemaphoreStats {
+            capacity: self.permits.capacity,
+            available: self.permits.available,
+            held: self.permits.held,
+            in_transit: self.permits.in_transit,
+            queued_waiters,
+        }
+    }
+
+    pub(crate) fn try_acquire(&mut self) -> PermitAttempt {
+        self.permits.try_take()
+    }
+
+    /// Commit the grant under the mutex. The caller wakes the waiter after unlocking.
+    pub(crate) fn release(&mut self) -> Option<WaiterHandle> {
+        let mut granted: Option<WaiterHandle> = None;
+        while let Some(front) = self.waiters.pop_front() {
+            let mut w = front.lock().unwrap_or_else(|e| e.into_inner());
+            if w.state == SemWaiterState::Queued {
+                w.state = SemWaiterState::Granted;
+                granted = Some(w.waiter);
+                break;
+            }
+        }
+        self.permits.release(granted.is_some());
+        granted
+    }
 }
 
 /// All transitions run while the semaphore mutex is held. Keeping the
@@ -133,31 +178,15 @@ impl Semaphore {
     ///
     /// Panics if `capacity == 0`.
     pub fn new(capacity: usize) -> Self {
-        assert!(capacity > 0, "Semaphore capacity must be positive");
         Self {
-            inner: Arc::new(Mutex::new(SemaphoreState {
-                permits: PermitCounts::new(capacity),
-                waiters: VecDeque::new(),
-            })),
+            inner: Arc::new(Mutex::new(SemaphoreState::new(capacity))),
         }
     }
 
     /// Returns a consistent snapshot of conservation counters.
     pub fn stats(&self) -> SemaphoreStats {
         let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        st.permits.assert_conserved();
-        let queued_waiters = st
-            .waiters
-            .iter()
-            .filter(|w| w.lock().unwrap_or_else(|e| e.into_inner()).state == SemWaiterState::Queued)
-            .count();
-        SemaphoreStats {
-            capacity: st.permits.capacity,
-            available: st.permits.available,
-            held: st.permits.held,
-            in_transit: st.permits.in_transit,
-            queued_waiters,
-        }
+        st.stats()
     }
 
     /// Immediate nonblocking permit attempt (`rt_semaphore_try_acquire`).
@@ -165,7 +194,7 @@ impl Semaphore {
     /// Never parks and never looks like cancellation.
     pub fn try_acquire(&self) -> PermitAttempt {
         let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        st.permits.try_take()
+        st.try_acquire()
     }
 
     /// Blocking (cancellably parking) permit acquisition with committed-grant
@@ -263,17 +292,7 @@ impl Semaphore {
     pub fn release(&self) {
         let next_wake = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let mut granted: Option<WaiterHandle> = None;
-            while let Some(front) = st.waiters.pop_front() {
-                let mut w = front.lock().unwrap_or_else(|e| e.into_inner());
-                if w.state == SemWaiterState::Queued {
-                    w.state = SemWaiterState::Granted;
-                    granted = Some(w.waiter);
-                    break;
-                }
-            }
-            st.permits.release(granted.is_some());
-            granted
+            st.release()
         };
 
         if let Some(waiter) = next_wake {

@@ -20,7 +20,7 @@ use crate::sched::park::{
     ParkCommit, ParkState, ParkStateMachine, WakeDecision, WakeReason, WakeReasons,
 };
 use crate::sync::atomic::AtomicInt;
-use crate::sync::semaphore::{PermitAttempt, Semaphore};
+use crate::sync::semaphore::PermitAttempt;
 
 // ---------------------------------------------------------------------------
 // Panic-free symbolic & smoke-test primitives
@@ -767,10 +767,16 @@ pub fn proof_mutex_committed_grant_mutual_exclusion_and_once_unlock() {
 
 /// 10. Real `Semaphore` `try_acquire` / `release` maintains exact conservation across symbolic counts.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_real_semaphore_try_acquire_release_conservation() {
     let cap = any_usize_range(1, 6);
     let attempts = any_usize_range(0, 8);
-    let sem = Semaphore::new(cap);
+    // Kani cannot initialize a pthread mutex. Hold exclusive access to the
+    // same state that each native operation locks. No waiter is published.
+    #[cfg(kani)]
+    let mut sem = crate::sync::semaphore::SemaphoreState::new(cap);
+    #[cfg(not(kani))]
+    let sem = crate::sync::semaphore::Semaphore::new(cap);
 
     let mut acquired = 0usize;
     let mut i = 0;
@@ -789,6 +795,9 @@ pub fn proof_real_semaphore_try_acquire_release_conservation() {
     check(acquired == expected_acq);
 
     while acquired > 0 {
+        #[cfg(kani)]
+        check(sem.release().is_none());
+        #[cfg(not(kani))]
         sem.release();
         acquired -= 1;
         let st = sem.stats();
@@ -797,7 +806,19 @@ pub fn proof_real_semaphore_try_acquire_release_conservation() {
     }
 
     let final_st = sem.stats();
-    check(final_st.available == cap && final_st.held == 0 && final_st.in_transit == 0);
+    assert!(
+        final_st.available == cap && final_st.held == 0 && final_st.in_transit == 0,
+        "no permit remains in transit without a waiter"
+    );
+    check(final_st.queued_waiters == 0);
+    #[cfg(kani)]
+    {
+        kani::cover!(
+            cap == 6 && attempts == 8,
+            "exhaust all permits and reject two attempts"
+        );
+        kani::cover!(attempts == 0, "leave all permits available");
+    }
 }
 
 /// 11. Symbolic multi-step `Semaphore` trace preserves `available + held + in_transit == capacity`.

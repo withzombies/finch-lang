@@ -212,7 +212,11 @@ pub(super) fn proof_scope_child_entry_and_publication() {
         }
         admission.close();
         assert!(!admission.is_open());
-        assert_eq!(*admission == Admission::Cancelled, was_cancelled || whole);
+        assert_eq!(
+            *admission == Admission::Cancelled,
+            was_cancelled || whole,
+            "scope cancellation must close child admission"
+        );
         let known = child.task_id;
         assert!(child.cancel() == known);
     };

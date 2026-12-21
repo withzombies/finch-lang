@@ -21,9 +21,15 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 0,
     },
     "runtime": {
+        "kani_proofs::mega_arc_weak::proof_arc_real_local_shared_lifecycle_zero_leak": 2,
+        "kani_proofs::mega_arc_weak::proof_arc_real_alloc_shared_starts_negative_one": 2,
+        "kani_proofs::mega_utf8_codec::proof_utf8_real_rt_string_slice_utf8_soundness": 2,
+        "kani_proofs::mega_utf8_codec::proof_utf8_exact_byte_equality_non_normalizing": 2,
+        "kani_proofs::mega_utf8_codec::proof_utf8_real_string_from_utf8_roundtrip_zero_leak": 2,
         "kani_proofs::codec_and_core_io::proof_core_io_print_c_abi_null_and_primitives": 4,
     },
     "scheduler": {
+        "kani_proofs::mega_sync_protocols::proof_real_semaphore_try_acquire_release_conservation": 2,
         "kani_proofs::sched::proof_worker_local_dispatch_and_stealing": 3,
         "kani_proofs::mega_sched_arm64::proof_scope_cancel_mask_depth_nesting": 2,
         "kani_proofs::sched::proof_guarded_stack_layout_and_alignment": 2,
@@ -34,7 +40,15 @@ REQUIRED = {
         "kani_proofs::sched::proof_worker_tls_null_and_field_access_safety": 2,
         "kani_proofs::sched::proof_sleep_millis_conversion": 2,
     },
+    "finch-mir": {
+        "kani_proofs::proof_cursor_call_escape": 5,
+    },
     "finch-sema": {
+        "kani_proofs::proof_int_kind_width_signedness_bounds_invariants": 3,
+        "kani_proofs::proof_int_literal_magnitude_and_sign": 5,
+        "kani_proofs::proof_type_facts_weak_edges_excluded_from_strong_cycles": 4,
+        "kani_proofs::proof_type_facts_send_reference_requires_isolation_or_immutable_storage": 5,
+        "kani_proofs::proof_copy_requirements": 3,
         "kani_proofs::proof_uniform_offset": 2,
         "kani_proofs::proof_random_signed_bounds": 2,
         "kani_proofs::proof_endian_offset_and_bytes": 2,

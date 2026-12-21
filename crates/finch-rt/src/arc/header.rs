@@ -740,7 +740,18 @@ pub unsafe extern "C" fn rt_make_shared(root: *mut ObjHeader) {
 
     // Phase 1: complete iterative DFS discovery before flipping any header.
     let mut work: Vec<*mut ObjHeader> = Vec::with_capacity(16);
+    #[cfg(not(kani))]
     let mut visited: HashSet<usize> = HashSet::with_capacity(16);
+    // The single-object proof never needs the OS entropy used by RandomState.
+    // Keep the same set and insertion logic with a reproducible hash seed.
+    #[cfg(kani)]
+    let mut visited = {
+        use std::hash::{BuildHasherDefault, DefaultHasher};
+        HashSet::<usize, BuildHasherDefault<DefaultHasher>>::with_capacity_and_hasher(
+            16,
+            Default::default(),
+        )
+    };
     let mut ordered: Vec<*mut ObjHeader> = Vec::with_capacity(16);
     work.push(root);
 

@@ -36,11 +36,22 @@ fn batch(module: &str, name: &str) -> Option<&'static str> {
         {
             Some("scheduler")
         }
-        "mega_sync_protocols"
-            if name == "proof_mutex_committed_grant_mutual_exclusion_and_once_unlock" =>
-        {
-            Some("scheduler")
-        }
+        "mega_sync_protocols" => match name {
+            "proof_mutex_committed_grant_mutual_exclusion_and_once_unlock"
+            | "proof_real_semaphore_try_acquire_release_conservation" => Some("scheduler"),
+            _ => None,
+        },
+        "mega_arc_weak" => match name {
+            "proof_arc_real_local_shared_lifecycle_zero_leak"
+            | "proof_arc_real_alloc_shared_starts_negative_one" => Some("runtime"),
+            _ => None,
+        },
+        "mega_utf8_codec" => match name {
+            "proof_utf8_real_rt_string_slice_utf8_soundness"
+            | "proof_utf8_exact_byte_equality_non_normalizing"
+            | "proof_utf8_real_string_from_utf8_roundtrip_zero_leak" => Some("runtime"),
+            _ => None,
+        },
         other if other.starts_with("mega_") => None,
         _ => Some("runtime"),
     }
