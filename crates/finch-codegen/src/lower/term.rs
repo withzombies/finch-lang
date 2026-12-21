@@ -19,7 +19,7 @@ use finch_mir::{
     TerminatorKind, TrapReason,
 };
 
-use crate::abi::{FuncAbiMode, OutcomeAllocation, compute_indirect_sig};
+use crate::abi::{FuncAbiMode, OutcomeAllocation, compute_indirect_sig, outcome_layout};
 use crate::descriptors::{WITNESS_METHOD_COUNT_OFFSET, WITNESS_METHODS_OFFSET};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
@@ -449,8 +449,7 @@ fn lower_call(
             sig.returns.push(AbiParam::new(types::I8));
             let sig_ref = fb.import_signature(sig);
 
-            let payload_sz = dest_layout.size.max(fl.abi.err_size).max(8);
-            let total_sz = align_up(OUTCOME_HEADER_SIZE + payload_sz, 16);
+            let (payload_sz, total_sz) = outcome_layout(dest_layout.size.max(8), fl.abi.err_size);
             let (outcome_ptr, is_heap) = alloc_outcome_record(fl, fb, payload_sz, total_sz)?;
             let mut clif_args = vec![outcome_ptr, payload_obj_ptr];
             push_marshaled_args(fl, fb, &lowered_args[1..], &mut clif_args);
@@ -612,8 +611,7 @@ fn lower_call(
                     Ok(())
                 }
                 FuncAbiMode::ThreeExit => {
-                    let payload_sz = ret_layout.size.max(err_size);
-                    let total_sz = align_up(OUTCOME_HEADER_SIZE + payload_sz, 16);
+                    let (payload_sz, total_sz) = outcome_layout(ret_layout.size, err_size);
                     let (outcome_ptr, is_heap) =
                         alloc_outcome_record(fl, fb, payload_sz, total_sz)?;
                     let mut clif_args = vec![outcome_ptr, env_ptr];
@@ -676,8 +674,7 @@ fn lower_call(
                     Ok(())
                 }
                 FuncAbiMode::ThreeExit => {
-                    let payload_sz = ret_layout.size.max(fl.abi.err_size);
-                    let total_sz = align_up(OUTCOME_HEADER_SIZE + payload_sz, 16);
+                    let (payload_sz, total_sz) = outcome_layout(ret_layout.size, fl.abi.err_size);
                     let (outcome_ptr, is_heap) =
                         alloc_outcome_record(fl, fb, payload_sz, total_sz)?;
                     let mut clif_args = vec![outcome_ptr];
@@ -2330,10 +2327,7 @@ fn ensure_par_thunk_entry(
     }
     let ctx_size = align_up(ctx_off.max(16), 16);
     let ret_layout = cg.layouts.type_layout(cg.mir, &thunk_fn.return_ty);
-    let outcome_size = align_up(
-        OUTCOME_HEADER_SIZE + ret_layout.size.max(thunk_abi.err_size).max(8),
-        16,
-    );
+    let (_, outcome_size) = outcome_layout(ret_layout.size.max(8), thunk_abi.err_size);
 
     let call_conv = default_call_conv(cg.target);
     let mut sig = Signature::new(call_conv);

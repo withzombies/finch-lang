@@ -1,0 +1,83 @@
+// The largest variant comes first. Consecutive array elements must keep
+// the same stride even when the active case is empty. Cross a task boundary
+// with the larger value on both the success and error paths.
+import process
+import tasks
+
+struct Entry {
+    let valid: Bool
+    let sequence: Int
+    let end: UInt8
+}
+
+enum Frame {
+    case full(Entry, String, UInt8)
+    case byte(UInt8)
+    case empty
+}
+
+func frame(_ i: Int) -> Frame {
+    .full(Entry(valid: true, sequence: i, end: 255), f"row-{i}", 91)
+}
+
+func rows(_ i: Int) -> [Frame] {
+    [frame(i), .byte(17), .empty, frame(i + 1)]
+}
+
+func check(_ x: Frame, _ i: Int) {
+    guard case let .full(entry, label, code) = x else {
+        precondition(false)
+        return
+    }
+    precondition(entry.valid && entry.sequence == i && entry.end == 255)
+    precondition(label == f"row-{i}" && code == 91)
+}
+
+func success(_ i: Int) -> Result<Frame, UInt8> {
+    tasks.yieldNow()
+    return .ok(frame(i))
+}
+
+func failure(_ i: Int) -> Result<UInt8, Frame> {
+    tasks.yieldNow()
+    return .err(frame(i))
+}
+
+func send(_ i: Int) -> Result<Frame, UInt8> {
+    par let value = success(i)?
+    return .ok(value)
+}
+
+func reject(_ i: Int) -> Result<UInt8, Frame> {
+    par let value = failure(i)?
+    return .ok(value)
+}
+
+func main() {
+    let rounds = if process.args().contains("--heavy") { 4096 } else { 64 }
+    for i in 0..<rounds {
+        let batch = rows(i)
+        check(batch[0], i)
+        guard case let .byte(byte) = batch[1] else {
+            precondition(false)
+            return
+        }
+        precondition(byte == 17)
+        guard case .empty = batch[2] else {
+            precondition(false)
+            return
+        }
+        check(batch[3], i + 1)
+        guard case let .ok(first) = send(i) else {
+            precondition(false)
+            return
+        }
+        check(first, i)
+        guard case let .err(last) = reject(i + 1) else {
+            precondition(false)
+            return
+        }
+        check(last, i + 1)
+    }
+    print(f"ok record_layout rounds={rounds}")
+}

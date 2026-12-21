@@ -7,8 +7,8 @@ use super::{
     Block, CallStatus, CodegenError, FuncLowering, FunctionBuilder, InstBuilder, IntCC,
     LoweredValue, MemFlagsData, MirType, OUTCOME_FLAG_PAYLOAD_INITIALIZED, OUTCOME_FLAGS_OFFSET,
     OUTCOME_HEADER_SIZE, OUTCOME_STATUS_OFFSET, PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, Place, Span,
-    Switch, TRAP_INVALID_CALL_STATUS, TypeLayout, Value, align_up, emit_memcpy,
-    ensure_tbb_cancel_body_thunk, stack_outcome, symbols, types,
+    Switch, TRAP_INVALID_CALL_STATUS, TypeLayout, Value, emit_memcpy, ensure_tbb_cancel_body_thunk,
+    outcome_layout, stack_outcome, symbols, types,
 };
 use crate::layout::FieldLayout;
 use finch_abi::tbb::with_cancellation_status::{
@@ -212,7 +212,8 @@ pub(super) fn lower(
 
     let arg = fl.expect_scalar(arg.0, name, span)?;
     let size = fl.type_layout(ret).size;
-    let outcome = stack_outcome(fb, size, align_up(OUTCOME_HEADER_SIZE + size, 16));
+    let (_, stride) = outcome_layout(size, 0);
+    let outcome = stack_outcome(fb, size, stride);
     let code = invoke(fl, fb, timeout, arg, *addr, outcome)?;
     let flags = MemFlagsData::trusted();
     let payload = fb.ins().iadd_imm_s(outcome, OUTCOME_HEADER_SIZE as i64);

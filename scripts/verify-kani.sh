@@ -77,7 +77,11 @@ if [[ "$group" == all || "$group" == compiler ]]; then
         kani_proofs::proof_cursor_result_slot_identity \
         kani_proofs::proof_cursor_call_escape
     verify_batch finch-interp frame::proof_consuming_one_alias_preserves_the_other
-    verify_batch finch-codegen kani_proofs::proof_align_up_invariants_and_overflow_behavior
+    verify_batch finch-codegen \
+        kani_proofs::proof_align_up_invariants_and_overflow_behavior \
+        kani_proofs::proof_struct_packing_two_and_three_fields \
+        kani_proofs::proof_tagged_enum_layout_invariants \
+        kani_proofs::proof_three_exit_outcome_header_layout
     verify_batch finch-runtime \
         kani_proofs::proof_single_delivery_and_waker_replacement \
         kani_proofs::proof_callback_keys_never_wrap

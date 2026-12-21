@@ -44,6 +44,12 @@ REQUIRED = {
         "kani_proofs::sched::proof_worker_tls_null_and_field_access_safety": 2,
         "kani_proofs::sched::proof_sleep_millis_conversion": 2,
     },
+    "finch-codegen": {
+        "kani_proofs::proof_align_up_invariants_and_overflow_behavior": 3,
+        "kani_proofs::proof_struct_packing_two_and_three_fields": 3,
+        "kani_proofs::proof_tagged_enum_layout_invariants": 4,
+        "kani_proofs::proof_three_exit_outcome_header_layout": 5,
+    },
     "finch-mir": {
         "kani_proofs::proof_cursor_call_escape": 5,
     },

@@ -470,5 +470,101 @@
     "after": "desc.flags.is_actor() && desc.flags.reaches_cycle() && desc.visit_strong.is_some()",
     "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
     "expect": "only an actor that can belong to a cycle needs a collector pin"
+  },
+  {
+    "id": "alignment-allows-three",
+    "path": "crates/finch-codegen/src/layout.rs",
+    "before": "if align == 0 || !align.is_power_of_two() {",
+    "after": "if align == 0 {",
+    "harness": "kani_proofs::proof_align_up_invariants_and_overflow_behavior",
+    "expect": "invalid alignment was accepted"
+  },
+  {
+    "id": "alignment-wraps-overflow",
+    "path": "crates/finch-codegen/src/layout.rs",
+    "before": "None => None,",
+    "after": "None => Some(0),",
+    "harness": "kani_proofs::proof_align_up_invariants_and_overflow_behavior",
+    "expect": "unrepresentable offset was accepted"
+  },
+  {
+    "id": "field-skips-alignment",
+    "path": "crates/finch-codegen/src/layout/packing.rs",
+    "before": "let offset = align_up(self.end, align);",
+    "after": "let offset = self.end;",
+    "harness": "kani_proofs::proof_struct_packing_two_and_three_fields",
+    "expect": "a field starts at a misaligned address"
+  },
+  {
+    "id": "field-ignores-size",
+    "path": "crates/finch-codegen/src/layout/packing.rs",
+    "before": "self.end = offset + size;",
+    "after": "self.end = offset;",
+    "harness": "kani_proofs::proof_struct_packing_two_and_three_fields",
+    "expect": "a field overlaps its predecessor"
+  },
+  {
+    "id": "field-forgets-max",
+    "path": "crates/finch-codegen/src/layout/packing.rs",
+    "before": "self.align = self.align.max(align);",
+    "after": "self.align = align;",
+    "harness": "kani_proofs::proof_struct_packing_two_and_three_fields",
+    "expect": "pair dropped a field alignment"
+  },
+  {
+    "id": "enum-payload-covers-tag",
+    "path": "crates/finch-codegen/src/layout/packing.rs",
+    "before": "payload_offset: align_up(Self::TAG_SIZE, payload_align),",
+    "after": "payload_offset: 0,",
+    "harness": "kani_proofs::proof_tagged_enum_layout_invariants",
+    "expect": "enum payload overlaps the tag"
+  },
+  {
+    "id": "enum-forgets-tag-align",
+    "path": "crates/finch-codegen/src/layout/packing.rs",
+    "before": "align: align_of::<u32>().max(payload_align),",
+    "after": "align: payload_align,",
+    "harness": "kani_proofs::proof_tagged_enum_layout_invariants",
+    "expect": "enum lost tag or payload alignment"
+  },
+  {
+    "id": "enum-last-variant-wins",
+    "path": "crates/finch-codegen/src/layout/packing.rs",
+    "before": "self.end = self.end.max(end);",
+    "after": "self.end = end;",
+    "harness": "kani_proofs::proof_tagged_enum_layout_invariants",
+    "expect": "aggregate stride truncates a payload"
+  },
+  {
+    "id": "enum-empty-uses-payload",
+    "path": "crates/finch-codegen/src/layout/packing.rs",
+    "before": "fields.map_or(Self::TAG_SIZE, |fields| fields.end)",
+    "after": "fields.map_or(self.payload_offset, |fields| fields.end)",
+    "harness": "kani_proofs::proof_tagged_enum_layout_invariants",
+    "expect": "empty case extends beyond the tag"
+  },
+  {
+    "id": "abi-ignores-cancellation",
+    "path": "crates/finch-codegen/src/abi.rs",
+    "before": "if cancellable || fallible {",
+    "after": "if fallible {",
+    "harness": "kani_proofs::proof_three_exit_outcome_header_layout",
+    "expect": "wrong call mode for the possible exits"
+  },
+  {
+    "id": "abi-ignores-error-size",
+    "path": "crates/finch-codegen/src/abi.rs",
+    "before": "let capacity = ok_size.max(err_size);",
+    "after": "let capacity = ok_size;",
+    "harness": "kani_proofs::proof_three_exit_outcome_header_layout",
+    "expect": "outcome truncates the error value"
+  },
+  {
+    "id": "abi-misses-header",
+    "path": "crates/finch-codegen/src/abi.rs",
+    "before": "let stride = align_up(OUTCOME_HEADER_SIZE + capacity, 16);",
+    "after": "let stride = align_up(capacity, 16);",
+    "harness": "kani_proofs::proof_three_exit_outcome_header_layout",
+    "expect": "aggregate stride truncates a payload"
   }
 ]

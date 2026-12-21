@@ -1,6 +1,9 @@
 //! Concrete machine layouts, field offsets, enum tag/union geometry, and
 //! scalar lane decomposition for MIR types on 64-bit Finch targets.
 
+mod packing;
+
+pub(crate) use packing::{Packing, TaggedUnion};
 use std::collections::HashMap;
 
 use cranelift_codegen::ir::types;
@@ -301,7 +304,7 @@ impl LayoutCache {
                 }
             }
             MirType::Tuple(elems) => {
-                let layout = self.compute_fields_layout(module, elems);
+                let layout = self.tuple_layout(module, elems);
                 self.composite_type_layout(layout.size, layout.align)
             }
             MirType::Struct(sid) => {
@@ -339,34 +342,29 @@ impl LayoutCache {
 
     /// Computes field offsets for an anonymous tuple of types.
     pub fn tuple_layout(&mut self, module: &MirModule, elems: &[MirType]) -> StructLayout {
-        self.compute_fields_layout(module, elems)
+        self.compute_fields_layout(module, elems.iter().map(|ty| (ty, false)))
     }
 
-    fn compute_fields_layout(
+    fn compute_fields_layout<'a>(
         &mut self,
         module: &MirModule,
-        types_list: &[MirType],
+        definitions: impl ExactSizeIterator<Item = (&'a MirType, bool)>,
     ) -> StructLayout {
-        let mut offset = 0usize;
-        let mut max_align = 1usize;
-        let mut fields = Vec::with_capacity(types_list.len());
-        for ty in types_list {
+        let mut packing = Packing::at(0);
+        let mut fields = Vec::with_capacity(definitions.len());
+        for (ty, is_weak) in definitions {
             let fl = self.type_layout(module, ty);
-            offset = align_up(offset, fl.align);
             fields.push(FieldLayout {
-                offset,
+                offset: packing.place(fl.size, fl.align),
                 ty: ty.clone(),
                 size: fl.size,
                 align: fl.align,
-                is_weak: false,
+                is_weak,
             });
-            offset += fl.size;
-            max_align = max_align.max(fl.align);
         }
-        let size = align_up(offset, max_align);
         StructLayout {
-            size,
-            align: max_align,
+            size: packing.size(),
+            align: packing.align,
             fields,
         }
     }
@@ -374,35 +372,12 @@ impl LayoutCache {
     /// Computes and caches the layout of `StructId`.
     pub fn struct_layout(&mut self, module: &MirModule, id: StructId) -> &StructLayout {
         if !self.structs.contains_key(&id) {
-            let def_fields = module
+            let fields = module
                 .struct_def(id)
-                .map(|d| d.fields.clone())
-                .unwrap_or_default();
-            let mut offset = 0usize;
-            let mut max_align = 1usize;
-            let mut fields = Vec::with_capacity(def_fields.len());
-            for f in &def_fields {
-                let fl = self.type_layout(module, &f.ty);
-                offset = align_up(offset, fl.align);
-                fields.push(FieldLayout {
-                    offset,
-                    ty: f.ty.clone(),
-                    size: fl.size,
-                    align: fl.align,
-                    is_weak: f.is_weak,
-                });
-                offset += fl.size;
-                max_align = max_align.max(fl.align);
-            }
-            let size = align_up(offset, max_align);
-            self.structs.insert(
-                id,
-                StructLayout {
-                    size,
-                    align: max_align,
-                    fields,
-                },
-            );
+                .map_or(&[][..], |def| def.fields.as_slice());
+            let layout =
+                self.compute_fields_layout(module, fields.iter().map(|f| (&f.ty, f.is_weak)));
+            self.structs.insert(id, layout);
         }
         &self.structs[&id]
     }
@@ -444,30 +419,21 @@ impl LayoutCache {
                     variant_field_layouts.push((v.tag, v_fields));
                 }
 
-                // Tag is stored as a `u32` at offset 0.
-                let tag_size = 4usize;
-                let tag_align = 4usize;
-                let payload_offset = align_up(tag_size, max_payload_align);
-                let enum_align = tag_align.max(max_payload_align);
-
-                let mut max_end = tag_size;
+                let mut union = TaggedUnion::new(max_payload_align);
                 let mut variants = Vec::with_capacity(variant_field_layouts.len());
                 for (tag, v_fields) in variant_field_layouts {
-                    let mut cur = payload_offset;
+                    let mut packing = Packing::at(union.payload_offset);
                     let mut fields = Vec::with_capacity(v_fields.len());
                     for (fty, fsize, falign) in v_fields {
-                        cur = align_up(cur, falign);
                         fields.push(FieldLayout {
-                            offset: cur,
+                            offset: packing.place(fsize, falign),
                             ty: fty,
                             size: fsize,
                             align: falign,
                             is_weak: false,
                         });
-                        cur += fsize;
                     }
-                    let end_offset = if fields.is_empty() { tag_size } else { cur };
-                    max_end = max_end.max(end_offset);
+                    let end_offset = union.add_variant((!fields.is_empty()).then_some(packing));
                     variants.push(EnumVariantLayout {
                         tag,
                         fields,
@@ -475,15 +441,14 @@ impl LayoutCache {
                     });
                 }
 
-                let total_size = align_up(max_end, enum_align);
                 self.enums.insert(
                     id,
                     EnumLayout {
-                        size: total_size,
-                        align: enum_align,
+                        size: union.size(),
+                        align: union.align,
                         tag_offset: 0,
                         has_tag: true,
-                        payload_offset,
+                        payload_offset: union.payload_offset,
                         variants,
                     },
                 );
@@ -503,8 +468,7 @@ impl LayoutCache {
                 .map(|d| d.fields.clone())
                 .unwrap_or_default();
 
-            let mut offset = 0usize;
-            let mut payload_align = 1usize;
+            let mut packing = Packing::at(0);
             let mut fields = Vec::with_capacity(def_fields.len());
             for f in &def_fields {
                 let (fsize, falign) = if f.is_weak {
@@ -513,19 +477,17 @@ impl LayoutCache {
                     let fl = self.type_layout(module, &f.ty);
                     (fl.size, fl.align)
                 };
-                offset = align_up(offset, falign);
                 fields.push(FieldLayout {
-                    offset,
+                    offset: packing.place(fsize, falign),
                     ty: f.ty.clone(),
                     size: fsize,
                     align: falign,
                     is_weak: f.is_weak,
                 });
-                offset += fsize;
-                payload_align = payload_align.max(falign);
             }
 
-            let payload_size = align_up(offset, payload_align);
+            let payload_size = packing.size();
+            let payload_align = packing.align;
             let alloc_align = OBJ_HEADER_ALIGN.max(payload_align);
             let payload_offset = aligned_payload_offset(OBJ_HEADER_SIZE, payload_align);
             let alloc_size = align_up(payload_offset + payload_size, alloc_align);
@@ -576,7 +538,7 @@ impl LayoutCache {
         module: &MirModule,
         capture_tys: &[MirType],
     ) -> ClassLayout {
-        let sl = self.compute_fields_layout(module, capture_tys);
+        let sl = self.tuple_layout(module, capture_tys);
         let payload_align = sl.align.max(1);
         let payload_size = sl.size;
         let alloc_align = OBJ_HEADER_ALIGN.max(payload_align);

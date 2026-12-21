@@ -58,7 +58,7 @@ def cases():
             raise ValueError(f"invalid or duplicate case {case.id}")
         seen.add(case.id)
         path = Path(case.path)
-        if (not re.fullmatch(r"crates/finch-(abi|rt|sema|mir)/src/[\w/]+\.rs", case.path)
+        if (not re.fullmatch(r"crates/finch-(abi|rt|sema|mir|codegen|runtime|bindgen)/src/[\w/]+\.rs", case.path)
                 or "kani_proofs" in path.with_suffix("").parts):
             raise ValueError(f"{case.id} must change a production source file")
         case.apply((ROOT / path).read_text())

@@ -76,11 +76,23 @@ pub struct FuncAbi {
 
 /// Determines the ABI mode for a [`MirFunction`].
 pub const fn func_abi_mode(func: &MirFunction) -> FuncAbiMode {
-    if func.is_cancellable || func.error_ty.is_some() {
+    call_mode(func.is_cancellable, func.error_ty.is_some())
+}
+
+pub(crate) const fn call_mode(cancellable: bool, fallible: bool) -> FuncAbiMode {
+    if cancellable || fallible {
         FuncAbiMode::ThreeExit
     } else {
         FuncAbiMode::Direct
     }
+}
+
+/// The status selects one payload. All three exits share the same header.
+/// Return (payload capacity, stride including header and any tail padding).
+pub(crate) fn outcome_layout(ok_size: usize, err_size: usize) -> (usize, usize) {
+    let capacity = ok_size.max(err_size);
+    let stride = align_up(OUTCOME_HEADER_SIZE + capacity, 16);
+    (capacity, stride)
 }
 
 /// Computes the complete [`FuncAbi`] for a [`MirFunction`].
@@ -124,9 +136,7 @@ pub fn compute_func_abi(
             // Returns `CallStatus` (`u8` -> `I8`).
             sig.returns.push(AbiParam::new(types::I8));
             let err_sz = err_layout.as_ref().map_or(0, |l| l.size);
-            let payload_sz = ret_layout.size.max(err_sz);
-            let total_sz = align_up(OUTCOME_HEADER_SIZE + payload_sz, 16);
-            (payload_sz, total_sz)
+            outcome_layout(ret_layout.size, err_sz)
         }
     };
 
