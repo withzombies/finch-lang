@@ -836,10 +836,11 @@ pub unsafe extern "C" fn rt_finch_reader_read_line(
     let Some(reader_mut) = (unsafe { handle_ref::<ReaderSlot>(reader, &READER) }) else {
         return IOERR_CLOSED;
     };
-    match with_reader(reader_mut, FileReader::read_line) {
-        Ok(opt_line) => {
-            let line = opt_line.unwrap_or_default();
-            let s = alloc_finch_string(&line);
+    match with_reader(reader_mut, |reader| {
+        let line = reader.read_line_view()?;
+        Ok(alloc_finch_string(line.as_deref().unwrap_or_default()))
+    }) {
+        Ok(s) => {
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
             unsafe { write_out_slot(out_ok, s as u64) };
@@ -879,10 +880,8 @@ pub unsafe extern "C" fn rt_finch_reader_read_bytes(
     let Some(reader_mut) = (unsafe { handle_ref::<ReaderSlot>(reader, &READER) }) else {
         return IOERR_CLOSED;
     };
-    let mut buf = vec![0u8; cap];
-    match with_reader(reader_mut, |r| r.read(&mut buf)) {
-        Ok(n) => {
-            let arr = alloc_finch_u8_array(&buf[..n]);
+    match with_reader(reader_mut, |r| r.read_chunk(cap).map(alloc_finch_u8_array)) {
+        Ok(arr) => {
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
             unsafe { write_out_slot(out_ok, arr as u64) };

@@ -11,6 +11,7 @@
 //!   every alias and every `FileReader` (even with unread buffered bytes!) report `IoError::Closed`.
 
 use core::ffi::c_void;
+use std::borrow::Cow;
 use std::ffi::CString;
 use std::os::fd::RawFd;
 use std::path::Path;
@@ -156,6 +157,9 @@ fn supports_positional_read(fd: RawFd) -> Result<bool, IoError> {
 struct FileInner {
     fd: RwLock<Option<RawFd>>,
     closed: AtomicBool,
+    positional_supported: AtomicBool,
+    #[cfg(test)]
+    positional_probes: AtomicUsize,
     native_closes: AtomicUsize,
     /// Serializes shared stream-offset operations (`read`, `read_line`, `write`).
     stream_lock: Mutex<()>,
@@ -166,9 +170,28 @@ impl FileInner {
         Arc::new(Self {
             fd: RwLock::new(Some(fd)),
             closed: AtomicBool::new(false),
+            positional_supported: AtomicBool::new(false),
+            #[cfg(test)]
+            positional_probes: AtomicUsize::new(0),
             native_closes: AtomicUsize::new(0),
             stream_lock: Mutex::new(()),
         })
+    }
+
+    /// Call under the fd read lock. This file never replaces its descriptor,
+    /// so a successful probe applies to every reader and refill. The lock
+    /// still protects descriptor lifetime. A racing first probe can repeat.
+    fn require_positional_read(&self, fd: RawFd) -> Result<(), IoError> {
+        if self.positional_supported.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        #[cfg(test)]
+        self.positional_probes.fetch_add(1, Ordering::Relaxed);
+        if !supports_positional_read(fd)? {
+            return Err(IoError::Unsupported);
+        }
+        self.positional_supported.store(true, Ordering::Relaxed);
+        Ok(())
     }
 
     fn close_once(&self) {
@@ -386,9 +409,7 @@ impl File {
                 let Some(fd) = *fd_guard else {
                     return Err(IoError::Closed);
                 };
-                if !supports_positional_read(fd)? {
-                    return Err(IoError::Unsupported);
-                }
+                self.inner.require_positional_read(fd)?;
                 fd
             };
             if buf.is_empty() {
@@ -419,9 +440,7 @@ impl File {
             let Some(raw_fd) = *fd_guard else {
                 return Err(IoError::Closed);
             };
-            if !supports_positional_read(raw_fd)? {
-                return Err(IoError::Unsupported);
-            }
+            inner.require_positional_read(raw_fd)?;
             if max_len == 0 {
                 return Ok(Vec::new());
             }
@@ -610,9 +629,7 @@ impl File {
             let Some(raw_fd) = *fd_guard else {
                 return Err(IoError::Closed);
             };
-            if !supports_positional_read(raw_fd)? {
-                return Err(IoError::Unsupported);
-            }
+            self.inner.require_positional_read(raw_fd)?;
         }
         Ok(FileReader {
             file: self.clone(),
@@ -671,27 +688,33 @@ impl FileReader {
     /// Explicitly closing the parent `File` makes this return `Err(IoError::Closed)` even when
     /// unread bytes remain buffered (`guide/src/files-and-networking.md#independent-positional-readers`).
     pub fn read(&mut self, out: &mut [u8]) -> Result<usize, IoError> {
+        let chunk = self.read_chunk(out.len())?;
+        out[..chunk.len()].copy_from_slice(chunk);
+        Ok(chunk.len())
+    }
+
+    /// Advance by at most one buffered chunk. Borrow it until the caller
+    /// copies it into its own storage, even for an arbitrarily large limit.
+    pub(super) fn read_chunk(&mut self, limit: usize) -> Result<&[u8], IoError> {
         if self.file.is_closed() {
             return Err(IoError::Closed);
         }
-        if out.is_empty() {
-            return Ok(0);
+        if limit == 0 || (self.pos == self.len && self.refill()? == 0) {
+            return Ok(&[]);
         }
-        if self.pos == self.len && self.refill()? == 0 {
-            return Ok(0);
-        }
-        let avail = self.len - self.pos;
-        let take = avail.min(out.len());
-        out[..take].copy_from_slice(&self.buf[self.pos..self.pos + take]);
-        self.pos += take;
-        Ok(take)
+        let start = self.pos;
+        self.pos += limit.min(self.len - start);
+        Ok(&self.buf[start..self.pos])
     }
 
     /// Reads the next `\n`-terminated UTF-8 line using this reader's independent position.
     pub fn read_line(&mut self) -> Result<Option<String>, IoError> {
-        if self.file.is_closed() {
-            return Err(IoError::Closed);
-        }
+        Ok(self.read_line_view()?.map(Cow::into_owned))
+    }
+
+    /// A complete line in one buffer can go straight to the caller. Keep
+    /// bytes across refills until the entire line is ready to validate.
+    pub(super) fn read_line_view(&mut self) -> Result<Option<Cow<'_, str>>, IoError> {
         let mut line = Vec::new();
         loop {
             if self.file.is_closed() {
@@ -707,15 +730,20 @@ impl FileReader {
                 .iter()
                 .position(|&b| b == b'\n')
             {
-                line.extend_from_slice(&self.buf[self.pos..self.pos + rel_nl]);
+                let tail = &self.buf[self.pos..self.pos + rel_nl];
                 self.pos += rel_nl + 1;
+                if line.is_empty() {
+                    let text = std::str::from_utf8(tail).map_err(|_| IoError::InvalidInput)?;
+                    return Ok(Some(Cow::Borrowed(text)));
+                }
+                line.extend_from_slice(tail);
                 break;
             }
             line.extend_from_slice(&self.buf[self.pos..self.len]);
             self.pos = self.len;
         }
         String::from_utf8(line)
-            .map(Some)
+            .map(|text| Some(Cow::Owned(text)))
             .map_err(|_| IoError::InvalidInput)
     }
 }
@@ -850,6 +878,56 @@ pub unsafe extern "C" fn rt_file_close(handle: *mut c_void) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(any(miri, kani)))]
+    fn reader_borrows_complete_lines_and_validates_split_utf8_once() {
+        let path = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(path.path(), b"a\n\n\xf0\x9f\xaa\xb6\n\xff\nb\nz").unwrap();
+        let file = File::open(path.path(), libc::O_RDONLY, 0).unwrap();
+        let mut reader = file.reader_with_capacity(4).unwrap();
+        assert!(matches!(
+            reader.read_line_view(),
+            Ok(Some(Cow::Borrowed("a")))
+        ));
+        assert!(matches!(
+            reader.read_line_view(),
+            Ok(Some(Cow::Borrowed("")))
+        ));
+        assert_eq!(reader.read_line().unwrap().as_deref(), Some("🪶"));
+        assert_eq!(reader.read_line_view(), Err(IoError::InvalidInput));
+        assert_eq!(reader.read_line().unwrap().as_deref(), Some("b"));
+        assert_eq!(reader.read_line().unwrap().as_deref(), Some("z"));
+        assert_eq!(reader.read_line_view().unwrap(), None);
+    }
+
+    #[test]
+    #[cfg(not(any(miri, kani)))]
+    fn readers_share_one_positional_probe_across_refills() {
+        let path = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(path.path(), b"abc\ndefgh").unwrap();
+        let file = File::open(path.path(), libc::O_RDONLY, 0).unwrap();
+        let mut reader = file.reader_with_capacity(3).unwrap();
+        let mut other = file.reader_with_capacity(2).unwrap();
+        assert_eq!(file.inner.positional_probes.load(Ordering::Relaxed), 1);
+
+        let buffer = reader.buf.as_ptr();
+        assert_eq!(reader.read_chunk(0), Ok(&[][..]));
+        let first = reader.read_chunk(2).unwrap();
+        assert_eq!(first.as_ptr(), buffer);
+        assert_eq!(first, b"ab");
+        assert_eq!(reader.read_line().unwrap().as_deref(), Some("c"));
+        assert_eq!(reader.logical_offset(), 4);
+        assert_eq!(reader.read_chunk(usize::MAX).unwrap(), b"de");
+        assert_eq!(reader.read_chunk(usize::MAX).unwrap(), b"fgh");
+        assert!(reader.read_chunk(usize::MAX).unwrap().is_empty());
+        assert_eq!(other.read_chunk(1).unwrap(), b"a");
+        assert_eq!(file.pread(7, &mut [0; 2]), Ok(2));
+        assert_eq!(file.inner.positional_probes.load(Ordering::Relaxed), 1);
+
+        file.close();
+        assert_eq!(other.read_chunk(usize::MAX), Err(IoError::Closed));
+    }
 
     #[test]
     fn file_rejects_nul_bytes_invalid_utf8_and_null_c_abi_args_without_panicking() {

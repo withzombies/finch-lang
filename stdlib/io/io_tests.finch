@@ -171,6 +171,21 @@ func ioFileIndependentPositionalReaders() {
 }
 
 @Test
+func readerTreatsMaxBytesAsAnUpperBound() {
+    let result: Result<[UInt8], IOError> = withReader("stdlib/finch.toml") { reader in
+        let alias = reader
+        let first = reader.readBytes(maxBytes: 1)?
+        #expect(first == "[".utf8.toArray())
+        #expect(alias.readLine() == .ok("package]"))
+        let rest = reader.readBytes(maxBytes: Int.max)?
+        #expect(!rest.isEmpty)
+        #expect((alias.readBytes(maxBytes: Int.max)?).isEmpty)
+        return .ok(first)
+    }
+    #expect(result == .ok("[".utf8.toArray()))
+}
+
+@Test
 func ioWithListenerBindsEphemeralPortAndClosesOnExit() {
     let portRes: Result<Int, IOError> = withListener("127.0.0.1:0", body: { listener in
         let port = listener.localPort()
