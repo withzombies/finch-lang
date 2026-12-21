@@ -1550,10 +1550,10 @@ func main() {
         "expected masked onExit:\n{dump}"
     );
     assert!(
-        dump.contains("$scoped_indirect_"),
+        dump.contains("$builtin_ref_Scoped_"),
         "indirect scoped FuncRef must keep scoped cleanup on its callable entry:\n{dump}"
     );
-    // Every `MirCallee::Closure` call (including masked `onExit:` and `$scoped_indirect_*`)
+    // Every `MirCallee::Closure` call (including masked `onExit:` and `$builtin_ref_Scoped_*`)
     // MUST carry `err.is_some() || cancel.is_some()` so Cranelift emits `FuncAbiMode::ThreeExit`!
     for func in &m.functions {
         for blk in &func.blocks {

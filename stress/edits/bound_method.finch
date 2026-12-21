@@ -1,0 +1,10 @@
+import io
+
+func main() -> Result<Void, IOError> {
+    return io.withListener("127.0.0.1:0") { listener in
+        let readPort = listener.localPort
+        let address = "127.0.0.1:\(listener.localPort())"
+        precondition(address == f"127.0.0.1:{readPort()}")
+        return .ok(())
+    }
+}

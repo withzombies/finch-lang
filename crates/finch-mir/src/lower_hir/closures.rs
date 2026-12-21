@@ -7,14 +7,16 @@
 
 use finch_diagnostics::Span;
 use finch_sema::{
-    CaptureMode, ClosureId, DefId, HirBlock, HirClosureCapture, HirExpr, HirLocal, HirParam,
-    LocalId as SemaLocalId, Ty,
+    CaptureMode, ClosureId, DefId, HirBlock, HirClosureCapture, HirExpr, HirExprKind, HirLocal,
+    HirParam, LocalId as SemaLocalId, Ty, WellKnown,
 };
 
 use crate::builder::MirBuilder;
-use crate::ir::{LocalId, MirType, Operand, Place, Rvalue};
+use crate::ir::{FuncId, LocalId, MirType, Operand, Rvalue};
 
+use super::LowerCtx;
 use super::fn_lower::{FnLowerer, LocalBinding};
+use super::monomorphize::{MonoKey, PendingMono};
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// Lowers a `HirExprKind::Closure` into a synthesized closure function in `MirModule`
@@ -168,169 +170,134 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         expr_ty: &Ty,
         span: Span,
     ) -> Operand {
-        let resolved_targs: Vec<Ty> = type_args.iter().map(|t| self.resolve_ty(t)).collect();
-        let closure_mty = self.lower_ty(expr_ty);
-
-        if let Some(rec_expr) = receiver {
-            // The adapter is shared. Each closure still captures its own receiver.
-            let rec_op = self.lower_expr(rec_expr);
-            let rec_ty = self.resolve_ty(&rec_expr.ty);
-            let rec_mty = self.ctx.lower_ty(&rec_ty);
+        let resolved_targs = type_args.iter().map(|ty| self.resolve_ty(ty)).collect();
+        let captures = receiver.into_iter().map(|r| self.lower_expr(r)).collect();
+        if !self.is_live() {
+            return Operand::const_void();
+        }
+        let receiver_ty = receiver.map(|r| self.resolve_ty(&r.ty));
+        let func = if let Some(builtin) = WellKnown::from_def_id(def_id) {
+            let Ty::Fn { params, ret, .. } = self.resolve_ty(expr_ty) else {
+                return self.internal_error_operand(
+                    "expected built-in function type",
+                    expr_ty,
+                    span,
+                );
+            };
+            self.ctx.request_builtin_adapter(
+                builtin,
+                receiver_ty,
+                resolved_targs,
+                params,
+                *ret,
+                span,
+            )
+        } else {
+            let env = receiver_ty.as_ref().map(|ty| self.ctx.lower_ty(ty));
             let target = self
                 .ctx
-                .request_function(def_id, Some(rec_ty), resolved_targs);
-            let wrap_fid = self
-                .ctx
-                .request_func_ref_wrapper(target, Some(rec_mty), span);
-            let dest = self.b.new_temp(closure_mty, Some("bound_fn".into()), span);
-            self.b.assign(
-                dest,
-                Rvalue::AllocClosure {
-                    func: wrap_fid,
-                    captures: vec![rec_op],
-                },
-                span,
-            );
-            return Operand::move_local(dest);
-        }
-
-        // Special callable entry for indirect `scoped(_:onExit:)` / `scoped(acquire:_:onExit:)`
-        // (`guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`; historical design archive `book/mir.md#scoped-operations`: keep cleanup paths on the standard declaration's callable entry!).
-        if let Some(wk) = finch_sema::WellKnown::from_def_id(def_id)
-            && matches!(
-                wk,
-                finch_sema::WellKnown::Scoped | finch_sema::WellKnown::ScopedAcquire
-            )
-        {
-            let is_acq = wk == finch_sema::WellKnown::ScopedAcquire;
-            let (param_tys, ret_mty) = match &closure_mty {
-                MirType::Closure { params, ret } => (params.clone(), (**ret).clone()),
-                _ => (Vec::new(), MirType::Void),
-            };
-            let mut wrap_params = vec![(Some("_env".into()), MirType::RawPtr, span)];
-            for (i, pty) in param_tys.iter().enumerate() {
-                wrap_params.push((Some(format!("arg{i}")), pty.clone(), span));
-            }
-            let sym = format!("$scoped_indirect_{}", self.ctx.fresh_synthetic_id());
-            let wrap_fid = self
-                .ctx
-                .reserve_func(sym, wrap_params, ret_mty.clone(), span);
-            let mut wb = MirBuilder::new(self.ctx.module.functions[wrap_fid.index()].clone());
-            wb.func_mut().is_cancellable = true;
-
-            let (acq_spec, body_param, exit_param) = if is_acq && param_tys.len() >= 3 {
-                let res_ty = match &param_tys[0] {
-                    MirType::Closure { ret, .. } => (**ret).clone(),
-                    _ => MirType::Void,
-                };
-                (
-                    Some(crate::builder::AcquireSpec {
-                        callee: crate::ir::MirCallee::Closure(Place::local(LocalId::new(2))),
-                        args: Vec::new(),
-                        resource_ty: res_ty,
-                        commits_grant: true,
-                    }),
-                    LocalId::new(3),
-                    LocalId::new(4),
-                )
-            } else {
-                (None, LocalId::new(2), LocalId::new(3))
-            };
-
-            let sres = wb.lower_scoped(
-                crate::builder::ScopedSpec {
-                    acquire: acq_spec,
-                    result_ty: ret_mty.clone(),
-                    child_scope_local: None,
-                    outer_err: None,
-                    outer_cancel: None,
-                    span,
-                },
-                |b, rloc, targets| {
-                    let mut cargs = Vec::new();
-                    if let Some(rl) = rloc {
-                        cargs.push(Operand::copy_local(rl));
-                    }
-                    let dest = if ret_mty.is_void() {
-                        None
-                    } else {
-                        Some(Place::local(targets.result_local))
-                    };
-                    b.call(
-                        crate::ir::MirCallee::Closure(Place::local(body_param)),
-                        cargs,
-                        dest,
-                        targets.ok_block,
-                        Some(targets.err_block),
-                        Some(targets.cancel_block),
-                        false,
-                        span,
-                    );
-                },
-                |b, rloc| {
-                    let mut eargs = Vec::new();
-                    if let Some(rl) = rloc {
-                        eargs.push(Operand::copy_local(rl));
-                    }
-                    let bb_after = b.new_block();
-                    let bb_unreach_cancel = b.new_block();
-                    b.call(
-                        crate::ir::MirCallee::Closure(Place::local(exit_param)),
-                        eargs,
-                        None,
-                        bb_after,
-                        None,
-                        Some(bb_unreach_cancel),
-                        false,
-                        span,
-                    );
-                    b.switch_to_block(bb_unreach_cancel);
-                    b.trap(crate::ir::TrapReason::Unreachable, span);
-                    b.switch_to_block(bb_after);
-                },
-            );
-            if ret_mty.is_void() {
-                wb.assign(
-                    LocalId::RETURN_PLACE,
-                    Rvalue::Use(Operand::const_void()),
-                    span,
-                );
-            } else {
-                wb.assign(
-                    LocalId::RETURN_PLACE,
-                    Rvalue::Use(Operand::move_local(sres.result_local)),
-                    span,
-                );
-            }
-            wb.ret(span);
-            self.ctx.module.functions[wrap_fid.index()] = wb.finish();
-
-            let dest = self
-                .b
-                .new_temp(closure_mty, Some("scoped_fn_ref".into()), span);
-            self.b.assign(
-                dest,
-                Rvalue::AllocClosure {
-                    func: wrap_fid,
-                    captures: Vec::new(),
-                },
-                span,
-            );
-            return Operand::move_local(dest);
-        }
-
-        // Unbound free function or static method reference.
-        let target = self.ctx.request_function(def_id, None, resolved_targs);
-        let wrap_fid = self.ctx.request_func_ref_wrapper(target, None, span);
-        let dest = self.b.new_temp(closure_mty, Some("fn_ref".into()), span);
-        self.b.assign(
-            dest,
-            Rvalue::AllocClosure {
-                func: wrap_fid,
-                captures: Vec::new(),
-            },
-            span,
-        );
+                .request_function(def_id, receiver_ty, resolved_targs);
+            self.ctx.request_func_ref_wrapper(target, env, span)
+        };
+        let ty = self.lower_ty(expr_ty);
+        let dest = self.b.new_temp(ty, Some("fn_ref".into()), span);
+        self.b
+            .assign(dest, Rvalue::AllocClosure { func, captures }, span);
         Operand::move_local(dest)
+    }
+}
+
+impl LowerCtx<'_> {
+    /// The adapter is shared across references with the same concrete
+    /// signature. Its environment belongs to just one reference.
+    fn request_builtin_adapter(
+        &mut self,
+        builtin: WellKnown,
+        receiver: Option<Ty>,
+        type_args: Vec<Ty>,
+        params: Vec<Ty>,
+        ret: Ty,
+        span: Span,
+    ) -> FuncId {
+        let key = MonoKey::BuiltinRef {
+            builtin,
+            receiver: receiver.clone(),
+            type_args,
+            params: params.clone(),
+            ret: ret.clone(),
+        };
+        if let Some(&id) = self.mono_funcs.get(&key) {
+            return id;
+        }
+        let env = if let Some(ty) = receiver {
+            let ty = self.lower_ty(&ty);
+            MirType::Class(self.ensure_closure_env_class(&[ty]))
+        } else {
+            MirType::RawPtr
+        };
+        let mut inputs = vec![(Some("_env".into()), env, span)];
+        for (i, param) in params.iter().enumerate() {
+            inputs.push((Some(format!("arg{i}")), self.lower_ty(param), span));
+        }
+        let output = self.lower_ty(&ret);
+        let symbol = format!("$builtin_ref_{builtin:?}_{}", self.fresh_synthetic_id());
+        let func_id = self.reserve_func(symbol, inputs, output, span);
+        self.mono_funcs.insert(key.clone(), func_id);
+        self.worklist.push_back(PendingMono { func_id, key });
+        func_id
+    }
+
+    /// Bind the closure ABI to typed locals, then use exactly the same call
+    /// lowering as `receiver.method(args)`, including its cancellation edges.
+    pub(super) fn lower_builtin_adapter(
+        &mut self,
+        id: FuncId,
+        builtin: WellKnown,
+        receiver: Option<Ty>,
+        type_args: &[Ty],
+        params: Vec<Ty>,
+        ret: Ty,
+    ) {
+        let template = self.module.functions[id.index()].clone();
+        let span = template.span;
+        let mut fl = FnLowerer::new(
+            self,
+            MirBuilder::new(template),
+            Default::default(),
+            None,
+            ret.clone(),
+            false,
+        );
+        fl.b.func_mut().is_cancellable = true;
+        let recv = receiver.map(|ty| {
+            let local = SemaLocalId::new(0);
+            fl.locals.insert(
+                local,
+                LocalBinding::CapturedField {
+                    env_local: LocalId::new(1),
+                    field_idx: 0,
+                    is_boxed: false,
+                },
+            );
+            fl.local_tys.insert(local, ty.clone());
+            (fl.read_local(local, span), ty)
+        });
+        let mut args = Vec::with_capacity(params.len());
+        for (i, ty) in params.into_iter().enumerate() {
+            let local = SemaLocalId::new((i + 1) as u32);
+            let slot = LocalId::new((i + 2) as u32);
+            fl.locals.insert(local, LocalBinding::Direct(slot));
+            fl.local_tys.insert(local, ty.clone());
+            args.push(HirExpr {
+                kind: HirExprKind::Local(local),
+                ty,
+                span,
+            });
+        }
+        let result = fl.lower_well_known_call(builtin, recv, &args, type_args, &ret, span);
+        if fl.is_live() {
+            fl.emit_return(Some(result), span);
+        }
+        self.module.functions[id.index()] = fl.finish();
     }
 }

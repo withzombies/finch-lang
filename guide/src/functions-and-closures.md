@@ -188,6 +188,44 @@ assert(price(0) == 0 && price(4) == 14)
 **Reject** `let price: (Int) -> Int = { n in if n > 0 { return n } }`.
 A call with zero would finish without producing an `Int`.
 
+### Saving a method for later
+
+Use `listener.localPort()` to read the port now. Leave off the parentheses
+to save the operation. The resulting function remembers which listener to
+use, even when you pass it to a helper. Finch evaluates the receiver once
+when you save the method.
+
+```finch
+import io
+
+func describe(_ readPort: () -> Int) -> String {
+    f"port {readPort()}"
+}
+
+func main() -> Result<Void, IOError> {
+    return io.withListener("127.0.0.1:0") { listener in
+        let port = listener.localPort
+        precondition(describe(port) == f"port {listener.localPort()}")
+        return .ok(())
+    }
+}
+```
+
+Saving a method keeps its receiver alive. A method such as `file.readLine`
+still observes the same cursor and any explicit `close()` on that file.
+
+**Reject** `counter.read` below. A saved method would retain the
+[noncopyable storage](stdlib/sync.md). The compiler points to the
+method reference. Use `let count = counter.read()` for a snapshot.
+
+```finch,compile_fail
+func main() {
+    let counter = Atomic<Int>(0)
+    let read = counter.read
+    print(read())
+}
+```
+
 ### Trailing closures
 
 If the last parameter of a function is a closure, you can write it outside the closing parenthesis — and omit empty `()` altogether when it is the only argument:

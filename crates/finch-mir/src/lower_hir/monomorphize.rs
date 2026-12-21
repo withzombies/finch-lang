@@ -49,6 +49,15 @@ pub enum MonoKey {
         receiver_env: Option<ClassId>,
         actor_site: Option<Span>,
     },
+    /// A built-in has a signature in the checker but no ordinary Finch
+    /// function body. Its closure must perform the operation itself.
+    BuiltinRef {
+        builtin: WellKnown,
+        receiver: Option<Ty>,
+        type_args: Vec<Ty>,
+        params: Vec<Ty>,
+        ret: Ty,
+    },
 }
 
 /// Where a forwarding adapter obtains its first argument.
@@ -999,6 +1008,20 @@ impl<'pkg> LowerCtx<'pkg> {
                     };
                     self.lower_forwarding_call(item.func_id, MirCallee::Direct(target), receiver);
                 }
+                MonoKey::BuiltinRef {
+                    builtin,
+                    receiver,
+                    type_args,
+                    params,
+                    ret,
+                } => self.lower_builtin_adapter(
+                    item.func_id,
+                    builtin,
+                    receiver,
+                    &type_args,
+                    params,
+                    ret,
+                ),
             }
         }
     }
