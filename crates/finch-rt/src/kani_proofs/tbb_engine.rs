@@ -1508,8 +1508,10 @@ fn lifecycle_pool_sibling_shims() {
     unsafe {
         rt_pool_sibling_enter(core::ptr::null_mut());
         rt_pool_release_sibling(core::ptr::null_mut());
+        crate::scope::pool::rt_pool_abandon_sibling(core::ptr::null_mut());
         rt_pool_sibling_enter(foreign);
         rt_pool_release_sibling(foreign);
+        crate::scope::pool::rt_pool_abandon_sibling(foreign);
         assert_eq!((*foreign).strong_count(Ordering::Acquire), 1);
         rt_rc_dec(foreign);
     }

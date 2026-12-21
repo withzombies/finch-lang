@@ -619,22 +619,33 @@ pub unsafe extern "C" fn rt_pool_sibling_enter(token: *mut ObjHeader) {
     }
 }
 
-/// Releases the sibling slot behind `token` (borrowed `+0`; the caller still
-/// drops its own claim), unmarking it on the current task if it was entered.
-/// Never parks. Null is a no-op.
+/// Return a grant when a child never started. A pack can be discarded
+/// by its parent, which may already hold a different slot in this pool.
+/// Only a task that entered the child should change its ownership count.
 ///
 /// # Safety
-/// `token` must be null or a live pool handle obtained from a sibling grant,
-/// released exactly once.
+/// `token` must be null or a live, unentered sibling grant, returned once.
+/// The caller drops its own ARC claim after this call.
+// KANI: proof_pool_slot_quota_and_sibling_decision
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_pool_abandon_sibling(token: *mut ObjHeader) {
+    if let Some(pool) = pool_inner_of(token) {
+        pool.release_raw();
+    }
+}
+
+/// Return the executing child's slot and unmark it on this task.
+/// The caller still drops its own ARC claim. Null is a no-op.
+///
+/// # Safety
+/// `token` must be null or a live grant entered on this task, released once.
 // KANI: proof_pool_slot_quota_and_sibling_decision
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_pool_release_sibling(token: *mut ObjHeader) {
     if let Some(pool) = pool_inner_of(token)
         && pool.is_bounded()
     {
-        if task_owns_slot(pool.id) {
-            mark_owned(pool.id, false);
-        }
+        mark_owned(pool.id, false);
         pool.release_raw();
     }
 }
@@ -741,6 +752,41 @@ mod tests {
         assert_eq!(sibling_decision(false, false, false), Cancelled);
         assert_eq!(sibling_decision(true, false, true), Cancelled);
         assert_eq!(sibling_decision(false, true, true), Cancelled);
+    }
+
+    #[test]
+    fn abandoning_an_unstarted_sibling_preserves_the_parents_slot() {
+        run_in_fresh_task(|_| {
+            let pool = rt_pool_new(2);
+            // SAFETY: The pool and both grants remain live through their
+            // unique releases. The second grant never entered a child.
+            unsafe {
+                let prev = rt_pool_push_ambient(pool);
+                let inner = pool_inner_of(pool).unwrap();
+                let mut first = core::ptr::null_mut();
+                let mut child = core::ptr::null_mut();
+                assert_eq!(
+                    rt_pool_admit_sibling(&raw mut first),
+                    SiblingAdmission::Spawn
+                );
+                rt_pool_sibling_enter(first);
+                assert_eq!(
+                    rt_pool_admit_sibling(&raw mut child),
+                    SiblingAdmission::Spawn
+                );
+                assert_eq!(inner.active(), 2);
+                rt_pool_abandon_sibling(child);
+                crate::arc::header::rt_rc_dec(child);
+                assert_eq!(inner.active(), 1);
+                assert!(task_owns_slot(inner.id()));
+                rt_pool_release_sibling(first);
+                crate::arc::header::rt_rc_dec(first);
+                assert_eq!(inner.active(), 0);
+                assert!(!task_owns_slot(inner.id()));
+                rt_pool_pop_ambient(prev);
+                crate::arc::header::rt_rc_dec(pool);
+            }
+        });
     }
 
     #[test]

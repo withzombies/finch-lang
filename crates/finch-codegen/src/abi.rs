@@ -485,6 +485,7 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         symbols::RT_POOL_POP_AMBIENT
         | symbols::RT_POOL_SIBLING_ENTER
         | symbols::RT_POOL_RELEASE_SIBLING
+        | symbols::RT_POOL_ABANDON_SIBLING
         | symbols::RT_STREAM_CURSOR_CLOSE
         | symbols::RT_FEEDER_CLOSE
         | symbols::RT_CANCELLATION_CANCEL => make(&[PTR_CLIF_TYPE], &[]),

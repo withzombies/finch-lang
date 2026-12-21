@@ -231,6 +231,7 @@ pub const RT_POOL_ADMIT_SIBLING: &str = "rt_pool_admit_sibling";
 pub const RT_POOL_TRY_ACQUIRE_SIBLING: &str = "rt_pool_try_acquire_sibling";
 pub const RT_POOL_SIBLING_ENTER: &str = "rt_pool_sibling_enter";
 pub const RT_POOL_RELEASE_SIBLING: &str = "rt_pool_release_sibling";
+pub const RT_POOL_ABANDON_SIBLING: &str = "rt_pool_abandon_sibling";
 pub const RT_STREAM_OPEN_CURSOR: &str = "rt_stream_open_cursor";
 pub const RT_STREAM_CURSOR_NEXT: &str = "rt_stream_cursor_next";
 pub const RT_STREAM_CURSOR_CLOSE: &str = "rt_stream_cursor_close";
@@ -1114,6 +1115,12 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
     },
     RuntimeSymbol {
         name: RT_POOL_RELEASE_SIBLING,
+        category: SymbolCategory::Parallel,
+        may_park: false,
+        may_trap: false,
+    },
+    RuntimeSymbol {
+        name: RT_POOL_ABANDON_SIBLING,
         category: SymbolCategory::Parallel,
         may_park: false,
         may_trap: false,

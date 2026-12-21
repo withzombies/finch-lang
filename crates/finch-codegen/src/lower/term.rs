@@ -2177,7 +2177,7 @@ fn emit_par_cleanup(
         .declare_anonymous_function(&sig)
         .map_err(|e| CodegenError::Module(e.to_string()))?;
     let free = cg.ensure_known_runtime_import("rt_free_raw")?;
-    let release = cg.ensure_known_runtime_import(symbols::RT_POOL_RELEASE_SIBLING)?;
+    let abandon_slot = cg.ensure_known_runtime_import(symbols::RT_POOL_ABANDON_SIBLING)?;
     let dec = cg.ensure_known_runtime_import(symbols::RT_RC_DEC)?;
     let acyclic = cg.ensure_known_runtime_import(symbols::RT_RC_DEC_ACYCLIC)?;
     let mut ctx = cg.object_module.make_context();
@@ -2240,7 +2240,7 @@ fn emit_par_cleanup(
                 base,
                 PTR_SIZE as i32,
             );
-            let release = cg.object_module.declare_func_in_func(release, fb.func);
+            let release = cg.object_module.declare_func_in_func(abandon_slot, fb.func);
             fb.ins().call(release, &[token]);
             fb.ins().call(acyclic, &[token]);
             let outcome = fb

@@ -528,6 +528,10 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
             finch_rt::scope::pool::rt_pool_release_sibling as *const () as usize,
         ),
         (
+            symbols::RT_POOL_ABANDON_SIBLING,
+            finch_rt::scope::pool::rt_pool_abandon_sibling as *const () as usize,
+        ),
+        (
             symbols::RT_STREAM_OPEN_CURSOR,
             finch_rt::stream::rt_stream_open_cursor as *const () as usize,
         ),
