@@ -225,11 +225,14 @@ pub unsafe extern "C" fn rt_stream_merge_two(
     right: *mut ObjHeader,
     elem_ops: *const ElemOps,
 ) -> *mut ObjHeader {
-    // SAFETY: Caller guarantees `elem_ops` is valid.
+    // SAFETY: The caller lends a valid ops table and two streams or null.
     // KANI: proof_stream_merge_rotation
-    let _ = unsafe { read_ops(elem_ops, "rt_stream_merge_two") };
+    let (left, right) = unsafe {
+        read_ops(elem_ops, "rt_stream_merge_two");
+        (source_of(left), source_of(right))
+    };
     new_stream(Arc::new(MergeSource {
-        sources: vec![source_of(left), source_of(right)],
+        sources: vec![left, right],
     }))
 }
 
@@ -254,17 +257,19 @@ pub unsafe extern "C" fn rt_stream_merge_array(
     let mut sources = Vec::with_capacity(len);
     for i in 0..len {
         let mut slot = ElemBox::new_uninit(rc_ops);
-        // SAFETY: `i < len`; `slot` fits one stream handle (retained copy).
+        // SAFETY: `i < len` and the slot owns the retained stream claim
+        // until we have taken an independent claim for the merged edge.
         // KANI: proof_stream_merge_rotation
-        unsafe {
+        let source = unsafe {
             rt_array_get(streams_arr, i, slot.as_mut_ptr());
             slot.assume_init();
-        }
-        // Copy the actual pointer, preserving the array element's provenance.
-        let handle = slot
-            .read_pod::<*mut ObjHeader>()
-            .unwrap_or(core::ptr::null_mut());
-        sources.push(source_of(handle));
+            // Copy the actual pointer, preserving the array element's provenance.
+            let handle = slot
+                .read_pod::<*mut ObjHeader>()
+                .unwrap_or(core::ptr::null_mut());
+            source_of(handle)
+        };
+        sources.push(source);
         drop(slot);
     }
     new_stream(Arc::new(MergeSource { sources }))

@@ -269,12 +269,15 @@ pub unsafe extern "C" fn rt_stream_map(
             read_ops(out_ops, "rt_stream_map"),
         )
     };
-    // SAFETY: Caller guarantees `fn_ptr`/`env_ptr` validity.
+    // SAFETY: The caller lends a valid closure and a live stream or null.
     // KANI: proof_stream_lazy_sources
-    let Some(f) = (unsafe { Closure::capture(fn_ptr, env_ptr) }) else {
-        return empty_stream();
+    let (f, up) = unsafe {
+        let Some(f) = Closure::capture(fn_ptr, env_ptr) else {
+            return empty_stream();
+        };
+        (f, source_of(upstream))
     };
-    stage(source_of(upstream), Op::Map(Arc::new(f), out_ops))
+    stage(up, Op::Map(Arc::new(f), out_ops))
 }
 
 /// `stream.filter { ... }` (lazy). The predicate thunk receives a `+1` copy
@@ -293,12 +296,15 @@ pub unsafe extern "C" fn rt_stream_filter(
     // SAFETY: Caller guarantees `elem_ops` is valid.
     // KANI: proof_stream_lazy_sources
     let _ = unsafe { read_ops(elem_ops, "rt_stream_filter") };
-    // SAFETY: Caller guarantees `fn_ptr`/`env_ptr` validity.
+    // SAFETY: The caller lends a valid closure and a live stream or null.
     // KANI: proof_stream_lazy_sources
-    let Some(f) = (unsafe { Closure::capture(fn_ptr, env_ptr) }) else {
-        return empty_stream();
+    let (f, up) = unsafe {
+        let Some(f) = Closure::capture(fn_ptr, env_ptr) else {
+            return empty_stream();
+        };
+        (f, source_of(upstream))
     };
-    stage(source_of(upstream), Op::Filter(Arc::new(f)))
+    stage(up, Op::Filter(Arc::new(f)))
 }
 
 // ---------------------------------------------------------------------------
@@ -316,10 +322,13 @@ pub unsafe extern "C" fn rt_stream_chain(
     second: *mut ObjHeader,
     elem_ops: *const ElemOps,
 ) -> *mut ObjHeader {
-    // SAFETY: Caller guarantees `elem_ops` is valid.
+    // SAFETY: The caller lends a valid ops table and two streams or null.
     // KANI: proof_stream_lazy_sources
-    let _ = unsafe { read_ops(elem_ops, "rt_stream_chain") };
-    stage(source_of(first), Op::Chain(source_of(second)))
+    let (first, second) = unsafe {
+        read_ops(elem_ops, "rt_stream_chain");
+        (source_of(first), source_of(second))
+    };
+    stage(first, Op::Chain(second))
 }
 
 /// `first.zip(second)`: pairs `(A, B)` laid out per `pair_ops` with `B` at
@@ -355,10 +364,10 @@ pub unsafe extern "C" fn rt_stream_zip(
         eprintln!("finch runtime trap: rt_stream_zip pair layout does not fit both elements");
         std::process::abort();
     }
-    stage(
-        source_of(first),
-        Op::Zip(source_of(second), pair, pair_b_offset),
-    )
+    // SAFETY: Both input streams are borrowed live or null.
+    // KANI: proof_stream_lazy_sources
+    let (first, second) = unsafe { (source_of(first), source_of(second)) };
+    stage(first, Op::Zip(second, pair, pair_b_offset))
 }
 
 // ---------------------------------------------------------------------------
@@ -386,11 +395,10 @@ pub unsafe extern "C" fn rt_stream_batched(
     elem_ops: *const ElemOps,
     arr_desc_is_cyclic: bool,
 ) -> *mut ObjHeader {
-    // SAFETY: Caller guarantees `elem_ops` is valid.
+    // SAFETY: The caller lends the ops table and a live stream or null.
     // KANI: proof_stream_lazy_sources
-    let ops = unsafe { read_ops(elem_ops, "rt_stream_batched") };
+    let (ops, up) = unsafe { (read_ops(elem_ops, "rt_stream_batched"), source_of(upstream)) };
     let max = usize::try_from(max_size.max(1)).unwrap_or(usize::MAX);
-    let up = source_of(upstream);
     if flush_after_ms > 0 {
         let flush_ns = u64::try_from(flush_after_ms)
             .unwrap_or(u64::MAX)

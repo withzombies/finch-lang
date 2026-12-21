@@ -241,7 +241,8 @@ mod tests {
                 8,
             )
         };
-        let source = source_of(handle);
+        // SAFETY: `handle` carries the fresh claim returned above.
+        let source = unsafe { source_of(handle) };
         // SAFETY: The new stream returned one claim and source_of cloned it.
         unsafe { crate::arc::header::rt_rc_dec(handle) };
         assert_eq!(OPENED.load(Ordering::SeqCst), 0);

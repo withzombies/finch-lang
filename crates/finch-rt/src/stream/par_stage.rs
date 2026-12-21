@@ -164,11 +164,14 @@ pub unsafe extern "C" fn rt_stream_buffer(
     capacity: i64,
     elem_ops: *const ElemOps,
 ) -> *mut ObjHeader {
-    // SAFETY: Caller guarantees `elem_ops` is valid.
+    // SAFETY: The caller lends the ops table and a live stream or null.
     // KANI: proof_stream_par_stage_sizing
-    let _ = unsafe { read_ops(elem_ops, "rt_stream_buffer") };
+    let up = unsafe {
+        read_ops(elem_ops, "rt_stream_buffer");
+        source_of(upstream)
+    };
     new_stream(Arc::new(BufferSource {
-        up: source_of(upstream),
+        up,
         cap: usize::try_from(capacity.max(1)).unwrap_or(usize::MAX),
     }))
 }
@@ -282,12 +285,13 @@ pub unsafe extern "C" fn rt_stream_latest(
     upstream: *mut ObjHeader,
     elem_ops: *const ElemOps,
 ) -> *mut ObjHeader {
-    // SAFETY: Caller guarantees `elem_ops` is valid.
+    // SAFETY: The caller lends the ops table and a live stream or null.
     // KANI: proof_stream_par_stage_sizing
-    let _ = unsafe { read_ops(elem_ops, "rt_stream_latest") };
-    new_stream(Arc::new(LatestSource {
-        up: source_of(upstream),
-    }))
+    let up = unsafe {
+        read_ops(elem_ops, "rt_stream_latest");
+        source_of(upstream)
+    };
+    new_stream(Arc::new(LatestSource { up }))
 }
 
 // ---------------------------------------------------------------------------
@@ -721,12 +725,14 @@ pub unsafe extern "C" fn rt_stream_par_map(
             read_ops(out_ops, "rt_stream_par_map"),
         )
     };
-    // SAFETY: Caller guarantees `fn_ptr`/`env_ptr` validity.
+    // SAFETY: The caller lends a valid closure and a live stream or null.
     // KANI: proof_stream_par_stage_sizing
-    let Some(f) = (unsafe { Closure::capture(fn_ptr, env_ptr) }) else {
-        return crate::stream::lazy::rt_stream_empty();
+    let (f, up) = unsafe {
+        let Some(f) = Closure::capture(fn_ptr, env_ptr) else {
+            return crate::stream::lazy::rt_stream_empty();
+        };
+        (f, source_of(upstream))
     };
-    let up = source_of(upstream);
     let depth = up.depth().saturating_add(1);
     new_stream(Arc::new(ParMapSource {
         up,
@@ -780,12 +786,14 @@ pub unsafe extern "C" fn rt_stream_par_each(
     // SAFETY: Caller guarantees `in_ops` is valid.
     // KANI: proof_stream_par_stage_sizing
     let _ = unsafe { read_ops(in_ops, "rt_stream_par_each") };
-    // SAFETY: Caller guarantees `fn_ptr`/`env_ptr` validity.
+    // SAFETY: The caller lends a valid closure and a live stream or null.
     // KANI: proof_stream_par_stage_sizing
-    let Some(f) = (unsafe { Closure::capture(fn_ptr, env_ptr) }) else {
-        return CallStatus::Ok.as_u8();
+    let (f, up) = unsafe {
+        let Some(f) = Closure::capture(fn_ptr, env_ptr) else {
+            return CallStatus::Ok.as_u8();
+        };
+        (f, source_of(stream))
     };
-    let up = source_of(stream);
     let depth = up.depth().saturating_add(1);
     let src = SourceRef::new(Arc::new(ParMapSource {
         up,
@@ -1027,19 +1035,20 @@ pub unsafe extern "C" fn rt_stream_par_reduce(
             read_ops(acc_ops, "rt_stream_par_reduce"),
         )
     };
-    // SAFETY: Caller guarantees closure validity.
+    // SAFETY: The caller lends valid closures and a live stream or null.
     // KANI: proof_stream_par_stage_sizing
-    let Some(red) = (unsafe {
-        Reducer::capture(
+    let (red, up) = unsafe {
+        let Some(red) = Reducer::capture(
             (id_fn, id_env),
             (fold_fn, fold_env),
             (merge_fn, merge_env),
             acc_ops,
-        )
-    }) else {
-        return CallStatus::Cancel.as_u8();
+        ) else {
+            return CallStatus::Cancel.as_u8();
+        };
+        (red, source_of(stream))
     };
-    let r = stream_reduce(source_of(stream), limit, Arc::new(red));
+    let r = stream_reduce(up, limit, Arc::new(red));
     // SAFETY: Caller guarantees `out_acc` validity.
     // KANI: proof_stream_par_stage_sizing
     unsafe { finish_reduce(r, out_acc) }

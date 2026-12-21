@@ -390,6 +390,7 @@ pub(super) fn proof_rt_handle_payload_roundtrip() {
     assert!(held.is_some());
     if let Some(held) = held {
         assert_eq!(held.as_ptr(), obj);
+        assert!(held.payload(&TBB_PROBE_DESC).is_some_and(|p| p.0 == value));
         // SAFETY: `obj` is live while `held` exists.
         assert_eq!(unsafe { (*obj).strong_count(Ordering::Acquire) }, 2);
         let cloned = if extra_clone {
@@ -813,9 +814,25 @@ pub(super) fn proof_pool_slot_quota_and_sibling_decision() {
     }
 }
 
+#[cfg(kani)]
+fn reject_slot_update(_: u64, _: bool) {
+    panic!("a null sibling token cannot change task ownership");
+}
+
+#[cfg(kani)]
+fn reject_slot_release(_: &crate::scope::pool::PoolInner) {
+    panic!("a null sibling token has no quota slot to release");
+}
+
 /// Neither a null nor a foreign handle projects to a pool. Keep this direct
 /// check separate so the quota model's six iterations do not also unroll
-/// unrelated pool teardown paths. Miri exercises the live pool lifecycle.
+/// unrelated pool teardown paths. A null sibling token must not touch
+/// either task-local state or a slot. Miri exercises the live pool lifecycle.
+#[cfg_attr(kani, kani::stub(crate::scope::pool::mark_owned, reject_slot_update))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::scope::pool::PoolInner::release_raw, reject_slot_release)
+)]
 #[cfg_attr(
     kani,
     kani::stub(
@@ -834,10 +851,13 @@ pub(super) fn proof_pool_slot_quota_and_sibling_decision() {
 #[cfg_attr(kani, kani::unwind(2))]
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_pool_handle_projection() {
-    assert!(pool_inner_of(core::ptr::null()).is_none());
     let foreign = new_handle(&TBB_OTHER_DESC, 5u64);
     // SAFETY: Null and the live foreign handle are valid inputs.
     unsafe {
+        assert!(pool_inner_of(core::ptr::null()).is_none());
+        rt_pool_sibling_enter(core::ptr::null_mut());
+        crate::scope::pool::rt_pool_abandon_sibling(core::ptr::null_mut());
+        rt_pool_release_sibling(core::ptr::null_mut());
         assert_eq!(rt_pool_limit(core::ptr::null()), -1);
         assert_eq!(rt_pool_limit(foreign), -1);
         assert!(pool_inner_of(foreign).is_none());
@@ -985,8 +1005,13 @@ pub(super) fn proof_stream_cursor_lifecycle() {
 
     let foreign = new_handle(&TBB_OTHER_DESC, kani::any::<u64>());
     has = 9;
-    // SAFETY: `foreign` is a live handle of a different type.
+    // SAFETY: `foreign` is a live shared handle of a different type.
     unsafe {
+        drop(source_of(core::ptr::null()));
+        let edge = source_of(foreign);
+        assert_eq!((*foreign).strong_count(Ordering::Acquire), 2);
+        drop(edge);
+        assert_eq!((*foreign).strong_count(Ordering::Acquire), 1);
         assert_eq!(
             rt_stream_cursor_next(foreign, &raw mut has, out_ptr),
             CallStatus::Ok.as_u8()
@@ -1701,7 +1726,8 @@ fn lifecycle_stream_cursor(
         let mut has: u8;
         let mut out: i64 = 0;
         let out_ptr = (&raw mut out).cast::<u8>();
-        let cur = open_cursor_handle(&source_of(stream), scope);
+        // SAFETY: The stream owner below keeps the shared recipe live.
+        let cur = open_cursor_handle(&unsafe { source_of(stream) }, scope);
         for v in vals.iter().take(n) {
             has = 0;
             let o = if null_out {

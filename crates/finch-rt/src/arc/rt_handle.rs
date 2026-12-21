@@ -251,6 +251,14 @@ impl OwnedHandle {
         Some(Self(held))
     }
 
+    /// Borrow a matching boxed payload for at most the life of this claim.
+    pub(crate) fn payload<T>(&self, desc: &'static HandleDesc<T>) -> Option<&T> {
+        // SAFETY: The guard keeps the object live. Descriptor identity
+        // establishes the exact boxed type before any payload access.
+        // KANI: proof_rt_handle_payload_roundtrip
+        unsafe { handle_ref(self.as_ptr(), desc) }
+    }
+
     /// Borrow the handle while keeping the reference alive.
     #[inline]
     pub(crate) fn as_ptr(&self) -> *mut ObjHeader {
