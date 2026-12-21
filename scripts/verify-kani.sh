@@ -25,11 +25,10 @@ if [[ "$group" == all || "$group" == runtime ]]; then
 fi
 
 if [[ "$group" == all || "$group" == scheduler ]]; then
-    # Release the verifier's working set between the stream model and the
-    # register proofs. Both use the same production runtime as the other group.
+    # Include the stream, task group, cancellation and pool harnesses.
+    # Release their working set before the register and scheduler proofs.
     cargo kani -p finch-rt --no-default-features -Z stubbing \
-        --harness proof_stream_cursor_lifecycle \
-        --harness proof_stream_merge_rotation \
+        --harness 'kani_proofs::tbb_engine::' \
         --output-format terse
     cargo kani -p finch-rt --no-default-features -Z stubbing \
         --harness proof_mutex_committed_grant_mutual_exclusion_and_once_unlock \

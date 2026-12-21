@@ -33,6 +33,29 @@ the x64 package checks with Docker, run [the x64 script](../scripts/test-linux-x
 It builds with `--platform linux/amd64`, checks the release archive and
 exercises it offline. The hosted x64 runner also tests on native hardware.
 
+### Cancellation during a join
+
+A parent can prepare a return value while a child is still running.
+Cancelling the child must also stop ordinary execution in the parent
+when the enclosing operation has been cancelled. Checking just the final
+`.cancelled` result missed a bug here. The parent resumed for one more
+statement after `withScope` drained its children.
+
+The [native test](../crates/finchc/tests/structured_drain.rs) uses a child
+that waits for the parent to prepare a reply, then cancels the operation.
+It counts child cleanup, parent side effects and final releases of the
+saved reply. The child must clean up once, the next statement must never
+run and the reply must be released once. The test covers explicit and
+implicit returns, an unread `par let` and a fallible return.
+
+The scheduler verification group runs [the stream and task
+harnesses](../crates/finch-rt/src/kani_proofs/tbb_engine.rs), including
+the single-winner decision in `parRace`, the cancellation status passed
+to compiled code and the upper bounds on workers for a pipeline.
+These bounded checks cover individual decisions. The [runtime tests](../crates/finch-rt/tests/sync_and_scopes.rs)
+exercise races between tasks, including an outer cancellation during
+child cleanup.
+
 ### The second socket read could sleep forever
 
 The TCP example sends `ping`, waits for a reply, then sends `hello finch`
