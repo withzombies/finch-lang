@@ -10,12 +10,13 @@
 
 use super::interruptions::PendingInterruptions;
 use crate::sched::park::WaitPolicy;
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+
+mod timers;
+use timers::HostTimers;
 
 /// Unique non-zero identifier for a Finch task (green thread or OS test thread).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -313,7 +314,14 @@ impl Clock for FakeClock {
 
     fn cancel_timer(&self, handle: TimerHandle) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.timers.retain(|e| e.id != handle);
+        // A capture may cancel another timer when it is dropped.
+        let removed = st
+            .timers
+            .iter()
+            .position(|e| e.id == handle)
+            .map(|i| st.timers.swap_remove(i));
+        drop(st);
+        drop(removed);
     }
 }
 
@@ -440,149 +448,12 @@ impl TaskControlBlock {
     }
 }
 
-struct RealTimerEntry {
-    deadline_ns: u64,
-    id: TimerHandle,
-}
-
-impl PartialEq for RealTimerEntry {
-    fn eq(&self, other: &Self) -> bool {
-        self.deadline_ns == other.deadline_ns && self.id == other.id
-    }
-}
-impl Eq for RealTimerEntry {}
-impl PartialOrd for RealTimerEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for RealTimerEntry {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.deadline_ns
-            .cmp(&other.deadline_ns)
-            .then_with(|| self.id.cmp(&other.id))
-    }
-}
-
-struct TimerWheelState {
-    heap: BinaryHeap<Reverse<RealTimerEntry>>,
-    callbacks: HashMap<TimerHandle, Box<dyn FnOnce() + Send + 'static>>,
-}
-
-struct TimerWheel {
-    epoch: Instant,
-    next_id: AtomicU64,
-    state: Mutex<TimerWheelState>,
-    condvar: Condvar,
-    started: OnceLock<()>,
-}
-
-impl TimerWheel {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            epoch: Instant::now(),
-            next_id: AtomicU64::new(1),
-            state: Mutex::new(TimerWheelState {
-                heap: BinaryHeap::new(),
-                callbacks: HashMap::new(),
-            }),
-            condvar: Condvar::new(),
-            started: OnceLock::new(),
-        })
-    }
-
-    fn ensure_started(self: &Arc<Self>) {
-        self.started.get_or_init(|| {
-            let bg = Arc::clone(self);
-            let _ = thread::Builder::new()
-                .name("finch-rt-timer".to_string())
-                .spawn(move || bg.run_loop());
-        });
-    }
-
-    fn now_ns(&self) -> u64 {
-        let elapsed = self.epoch.elapsed();
-        elapsed.as_nanos().min(u64::MAX as u128) as u64
-    }
-
-    fn schedule(
-        self: &Arc<Self>,
-        deadline_ns: u64,
-        callback: Box<dyn FnOnce() + Send + 'static>,
-    ) -> TimerHandle {
-        self.ensure_started();
-        let id = TimerHandle(self.next_id.fetch_add(1, Ordering::Relaxed));
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.callbacks.insert(id, callback);
-        st.heap.push(Reverse(RealTimerEntry { deadline_ns, id }));
-        self.condvar.notify_one();
-        id
-    }
-
-    fn cancel(&self, handle: TimerHandle) {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.callbacks.remove(&handle);
-    }
-
-    fn run_loop(&self) {
-        loop {
-            let due_callbacks = {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                loop {
-                    // Discard cancelled entries at the top of the heap.
-                    while let Some(Reverse(top)) = st.heap.peek() {
-                        if !st.callbacks.contains_key(&top.id) {
-                            st.heap.pop();
-                        } else {
-                            break;
-                        }
-                    }
-
-                    let now = self.now_ns();
-                    match st.heap.peek() {
-                        None => {
-                            st = self.condvar.wait(st).unwrap_or_else(|e| e.into_inner());
-                        }
-                        Some(Reverse(top)) if top.deadline_ns <= now => {
-                            let mut ready = Vec::new();
-                            while st
-                                .heap
-                                .peek()
-                                .is_some_and(|Reverse(entry)| entry.deadline_ns <= now)
-                            {
-                                if let Some(Reverse(entry)) = st.heap.pop()
-                                    && let Some(cb) = st.callbacks.remove(&entry.id)
-                                {
-                                    ready.push(cb);
-                                }
-                            }
-                            break ready;
-                        }
-                        Some(Reverse(top)) => {
-                            let wait_ns = top.deadline_ns.saturating_sub(now);
-                            let (guard, _) = self
-                                .condvar
-                                .wait_timeout(st, Duration::from_nanos(wait_ns))
-                                .unwrap_or_else(|e| e.into_inner());
-                            st = guard;
-                        }
-                    }
-                }
-            };
-
-            for cb in due_callbacks {
-                cb();
-            }
-        }
-    }
-}
-
 /// Default multi-threaded OS-thread + `Condvar` + timer-thread implementation
 /// of [`SchedulerHooks`].
 pub struct DefaultSchedulerHooks {
     next_task_id: AtomicU64,
     tasks: Mutex<HashMap<TaskId, Arc<TaskControlBlock>>>,
-    timers: Arc<TimerWheel>,
+    timers: Arc<HostTimers>,
 }
 
 impl DefaultSchedulerHooks {
@@ -590,7 +461,7 @@ impl DefaultSchedulerHooks {
         Self {
             next_task_id: AtomicU64::new(1),
             tasks: Mutex::new(HashMap::new()),
-            timers: TimerWheel::new(),
+            timers: HostTimers::new(),
         }
     }
 

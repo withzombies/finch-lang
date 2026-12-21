@@ -65,26 +65,52 @@ impl Wait {
 
 #[derive(Default)]
 struct Timers {
-    next_id: u64,
     wait: Wait,
+    deadlines: Deadlines<TimerAction>,
+}
+
+/// Shared ordering for the native reactor and the standalone Rust host.
+/// The owner supplies the lock and delivers or drops actions after unlocking.
+pub(crate) struct Deadlines<A> {
+    next_id: u64,
     // The identifier breaks ties and lets cancellation remove an
     // arbitrary entry immediately, without leaving a dead heap node.
     ordered: BTreeSet<(Duration, u64)>,
-    actions: HashMap<u64, (Duration, TimerAction)>,
+    actions: HashMap<u64, (Duration, A)>,
 }
 
-impl Timers {
-    fn earliest(&self) -> Option<Duration> {
+impl<A> Default for Deadlines<A> {
+    fn default() -> Self {
+        Self {
+            next_id: 0,
+            ordered: BTreeSet::new(),
+            actions: HashMap::new(),
+        }
+    }
+}
+
+impl<A> Deadlines<A> {
+    pub(crate) fn insert(&mut self, at: Duration, action: A) -> Result<u64, A> {
+        let Some(id) = self.next_id.checked_add(1) else {
+            return Err(action);
+        };
+        self.next_id = id;
+        self.actions.insert(id, (at, action));
+        self.ordered.insert((at, id));
+        Ok(id)
+    }
+
+    pub(crate) fn earliest(&self) -> Option<Duration> {
         self.ordered.first().map(|&(at, _)| at)
     }
 
-    fn take(&mut self, id: u64) -> Option<TimerAction> {
+    pub(crate) fn take(&mut self, id: u64) -> Option<A> {
         let (when, action) = self.actions.remove(&id)?;
         self.ordered.remove(&(when, id));
         Some(action)
     }
 
-    fn take_due(&mut self, now: Duration) -> Option<TimerAction> {
+    pub(crate) fn take_due(&mut self, now: Duration) -> Option<A> {
         let &(at, id) = self.ordered.first()?;
         if at > now {
             return None;
@@ -120,13 +146,14 @@ impl TimerQueue {
     ) -> Result<TimerToken, PollError> {
         let at = self.start.elapsed().saturating_add(delay);
         let mut timers = self.lock();
-        let id = timers
-            .next_id
-            .checked_add(1)
-            .ok_or_else(|| std::io::Error::from_raw_os_error(libc::EOVERFLOW))?;
-        timers.next_id = id;
-        timers.actions.insert(id, (at, action));
-        timers.ordered.insert((at, id));
+        let id = match timers.deadlines.insert(at, action) {
+            Ok(id) => id,
+            Err(action) => {
+                drop(timers);
+                drop(action);
+                return Err(std::io::Error::from_raw_os_error(libc::EOVERFLOW).into());
+            }
+        };
         let interrupt = timers.wait.interrupt_for(at);
         drop(timers);
         if interrupt {
@@ -139,14 +166,14 @@ impl TimerQueue {
         // Removing a timer can only postpone the next deadline. A poll
         // already in progress may return early once. Drop captures after
         // unlocking, since a destructor can cancel a second timer.
-        let removed = self.lock().take(token.id);
+        let removed = self.lock().deadlines.take(token.id);
         drop(removed);
     }
 
     pub(super) fn prepare_wait(&self, timeout: Option<Duration>) -> Option<Duration> {
         let mut timers = self.lock();
         let now = self.start.elapsed();
-        timers.wait = Wait::prepare(timers.earliest(), now, timeout);
+        timers.wait = Wait::prepare(timers.deadlines.earliest(), now, timeout);
         timers.wait.remaining(now)
     }
 
@@ -157,7 +184,7 @@ impl TimerQueue {
         while fired < limit {
             // A callback can take long enough for the next timer to
             // become ready. Avoid a zero-time kernel poll between them.
-            let action = self.lock().take_due(self.start.elapsed());
+            let action = self.lock().deadlines.take_due(self.start.elapsed());
             match action {
                 Some(TimerAction::Wake(waiter)) => {
                     waiter.deliver(WakeReason::TimedOut);
@@ -212,7 +239,7 @@ pub(super) mod tests {
         );
         queue.cancel(last);
         assert_eq!(queue.prepare_wait(None), None);
-        assert!(queue.lock().actions.is_empty());
+        assert!(queue.lock().deadlines.actions.is_empty());
     }
 
     #[test]
@@ -262,7 +289,7 @@ pub(super) mod tests {
         let queue = TimerQueue::new();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut timers = queue.lock();
-        timers.next_id = u64::MAX - 3;
+        timers.deadlines.next_id = u64::MAX - 3;
         drop(timers);
         for value in 0..3 {
             let result = calls.clone();
@@ -274,11 +301,12 @@ pub(super) mod tests {
         assert!(
             queue
                 .lock()
+                .deadlines
                 .take_due(Duration::MAX - Duration::from_nanos(1))
                 .is_none()
         );
         for _ in 0..3 {
-            let action = queue.lock().take_due(Duration::MAX);
+            let action = queue.lock().deadlines.take_due(Duration::MAX);
             let Some(TimerAction::Callback(cb)) = action else {
                 panic!("missing tied timer")
             };

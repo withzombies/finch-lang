@@ -36,7 +36,7 @@ use crate::sync::bridge::{
 /// High-bit namespace tag distinguishing green-thread `TaskId`s from fallback OS-thread `TaskId`s.
 const GREEN_TASK_ID_BIT: u64 = 1u64 << 63;
 
-/// High-bit namespace tag distinguishing `kqueue`-backed `TimerHandle`s from fallback `TimerWheel` handles.
+/// High bit distinguishing native reactor handles from fallback host timers.
 const KQUEUE_TIMER_BIT: u64 = 1u64 << 63;
 
 #[inline]
