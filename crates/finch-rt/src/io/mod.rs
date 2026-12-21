@@ -1,7 +1,7 @@
 //! Nonblocking TCP and UDP sockets and reference-counted files and readers.
 
 pub mod address;
-mod deadline;
+pub(crate) mod deadline;
 mod dial;
 pub mod file;
 pub mod finch_io;

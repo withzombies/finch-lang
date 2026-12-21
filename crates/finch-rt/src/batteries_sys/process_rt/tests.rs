@@ -199,12 +199,12 @@ fn interactive_backpressure_drains_both_outputs_and_closes_once() {
 fn full_interactive_pipe_observes_cancellation_and_close_during_poll() {
     use crate::sched::sysmon::RuntimeConfig;
     use crate::sched::task::TaskTerminal;
-    use crate::sched::worker::{Runtime, WorkerForeignGuard};
+    use crate::sched::worker::Runtime;
     use std::sync::Arc;
 
     let runtime = Runtime::with_config(RuntimeConfig {
         worker_permits: 1,
-        max_spare_workers: 2,
+        max_spare_workers: 0,
         ..RuntimeConfig::default()
     })
     .unwrap();
@@ -217,7 +217,6 @@ fn full_interactive_pipe_observes_cancellation_and_close_during_poll() {
         let (tx, rx) = mpsc::channel();
         let task = runtime
             .spawn(move || {
-                let _guard = WorkerForeignGuard::enter();
                 // Linux arm64 pipes can hold 16 pages of 64 KiB each.
                 let data = vec![42; owner::CHUNK];
                 let result =
@@ -234,14 +233,24 @@ fn full_interactive_pipe_observes_cancellation_and_close_during_poll() {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
-        if cancel {
-            runtime.cancel(&task, 0);
-        } else {
-            os_impl::close_input(&job.shared).unwrap();
-        }
+        let target = task.task().clone();
+        let input = job.shared.clone();
+        let peer = runtime
+            .spawn(move || {
+                if cancel {
+                    crate::sched::worker::active_runtime_inner()
+                        .unwrap()
+                        .cancel_task(&target, 0);
+                } else {
+                    os_impl::close_input(&input).unwrap();
+                }
+            })
+            .unwrap();
         let result = rx.recv_timeout(Duration::from_secs(2));
+        runtime.cancel(&task, 0);
         drop(job);
         assert_eq!(task.join_blocking(), TaskTerminal::Completed);
+        assert_eq!(peer.join_blocking(), TaskTerminal::Completed);
         reaped(pid);
         let Err(Fault::System(code, message)) = result.unwrap() else {
             panic!("expected an interrupted write")
@@ -451,5 +460,42 @@ fn child_timeout_retires_the_old_wait_before_a_reply_and_eof() {
     os_impl::finish_child(id).unwrap();
     reaped(pid);
     assert_eq!(terminal, TaskTerminal::Completed);
+    rt.shutdown();
+}
+
+#[test]
+fn waiting_for_a_silent_pipeline_yields_to_a_peer_before_the_child_exits() {
+    use crate::sched::{Runtime, RuntimeConfig, TaskTerminal};
+
+    let rt = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        max_spare_workers: 0,
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+    let (started, waiting) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    let handle = rt
+        .spawn(move || {
+            let job = Job::begin(spec(stage("sleep", &["15"])), Mode::Capture).unwrap();
+            started.send(job.pid()).unwrap();
+            tx.send(job.collect()).unwrap();
+        })
+        .unwrap();
+    let pid = waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+    let target = handle.task().clone();
+    let peer = rt
+        .spawn(move || {
+            crate::sched::worker::active_runtime_inner()
+                .unwrap()
+                .cancel_task(&target, 0);
+        })
+        .unwrap();
+    let result = rx.recv_timeout(Duration::from_secs(2));
+    rt.cancel(&handle, 0);
+    assert_eq!(handle.join_blocking(), TaskTerminal::Completed);
+    assert_eq!(peer.join_blocking(), TaskTerminal::Completed);
+    reaped(pid);
+    assert!(matches!(result, Ok(Err(Fault::System(_, message))) if message == "task cancelled"));
     rt.shutdown();
 }

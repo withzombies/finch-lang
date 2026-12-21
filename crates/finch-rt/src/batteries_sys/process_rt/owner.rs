@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
-use nix::poll::{PollFd, PollFlags, poll};
+use nix::poll::{PollFd, PollFlags};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use rustix::process::{Pid as ChildPid, WaitOptions, waitpid};
@@ -413,10 +413,7 @@ impl Job {
         if let Some(input) = &self.input {
             fds.push(PollFd::new(input.as_fd(), PollFlags::POLLOUT));
         }
-        match poll(&mut fds, ms) {
-            Ok(_) | Err(Errno::EINTR) => Ok(()),
-            Err(e) => Err(io::Error::from(e).into()),
-        }
+        super::wait::pipes(&mut fds, ms)
     }
 
     fn drive(&mut self) -> Result<Status, Fault> {
@@ -424,6 +421,9 @@ impl Job {
         let mut draining = Duration::ZERO;
         let mut scratch = vec![0u8; CHUNK];
         loop {
+            if self.mode == Mode::Capture {
+                super::wait::yield_if_requested();
+            }
             self.check()?;
             let signal = {
                 let mut state = self.shared.lock();
@@ -469,6 +469,8 @@ impl Job {
 
     pub(super) fn collect(mut self) -> WireResult {
         if let Err(error) = self.drive() {
+            // Reaping still runs to completion on a failed collection.
+            let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
             self.terminate();
             return Err(error);
         }

@@ -288,10 +288,15 @@ child even on that path.
 the child that no more requests are coming. An empty line is `.some("")`,
 a final line without a newline still counts, and clean EOF returns `nil`.
 
-When you wait for output or an exit status, Finch parks the calling task.
-Other tasks on the same worker can keep running, including a sibling
-that cancels the operation. A `waitWithTimeout` that runs out of time
-leaves both pipes and the child available for your next call.
+Finch parks the calling task while it waits for output, an exit status or
+room in a full input pipe. A sibling on the same worker can still cancel
+that wait. A `waitWithTimeout` that runs out of time leaves both pipes and
+the child available for your next call.
+
+If the child stops reading, a write can wait indefinitely. Set a deadline
+on the command. When you know the whole input in advance, prefer
+`process.runCommand(cmd.stdinText(text))`. It drains the output while
+feeding the input, even when the child writes before it reads.
 
 ```finch
 import process

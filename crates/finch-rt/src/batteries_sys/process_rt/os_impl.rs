@@ -8,8 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use nix::errno::Errno;
-use nix::poll::{PollFd, PollFlags, poll};
+use nix::poll::{PollFd, PollFlags};
 use nix::sys::signal::Signal;
 
 use super::owner::{CHUNK, Job, Mode, Shared};
@@ -42,7 +41,11 @@ fn get(id: i64) -> Result<Arc<Shared>, Fault> {
 }
 
 pub(super) fn run_spec(spec: ParsedProcessSpec) -> WireResult {
-    Job::begin(spec, Mode::Capture)?.collect()
+    let job = {
+        let _foreign = crate::sched::worker::WorkerForeignGuard::enter();
+        Job::begin(spec, Mode::Capture)?
+    };
+    job.collect()
 }
 
 pub(super) fn spawn_spec(spec: ParsedProcessSpec) -> WireResult {
@@ -108,9 +111,7 @@ pub(super) fn write_stdin(id: i64, bytes: &[u8]) -> WireResult {
 
 pub(super) fn write_input(shared: &Shared, mut bytes: &[u8]) -> WireResult {
     loop {
-        if crate::sched::current_task().is_some_and(|t| t.park.is_cancel_active()) {
-            return Err(Fault::cancelled());
-        }
+        super::wait::check_writer()?;
         // Serialize one bounded, nonblocking write with close. The owner
         // can be polling for output, so waiting for it to relay each chunk
         // would cost a poll timeout on every request.
@@ -131,11 +132,7 @@ pub(super) fn write_input(shared: &Shared, mut bytes: &[u8]) -> WireResult {
                 let waiting = Arc::clone(input);
                 drop(state);
                 let mut fds = [PollFd::new(waiting.as_fd(), PollFlags::POLLOUT)];
-                if let Err(e) = poll(&mut fds, 5_u16)
-                    && e != Errno::EINTR
-                {
-                    return Err(io::Error::from(e).into());
-                }
+                super::wait::pipes(&mut fds, 5)?;
             }
             Err(e) => {
                 state.interactive = None;

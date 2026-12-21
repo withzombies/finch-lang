@@ -419,7 +419,7 @@ fn process_run(spec_wire: Input<'_>) -> *mut ObjHeader {
     };
     #[cfg(not(any(miri, kani)))]
     {
-        response(|| os_impl::run_spec(spec))
+        encode(os_impl::run_spec(spec))
     }
     #[cfg(any(miri, kani))]
     {
@@ -537,7 +537,7 @@ buffer_export! {
 }
 
 fn write_stdin(id: i64, data: &[u8]) -> *mut ObjHeader {
-    response(|| os_impl::write_stdin(id, data))
+    encode(os_impl::write_stdin(id, data))
 }
 
 buffer_export! {
