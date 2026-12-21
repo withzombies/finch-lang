@@ -20,12 +20,13 @@ use finch_abi::{
     VisitCallbackFn, aligned_payload_offset, buffer_len,
 };
 
+use super::ownership::{BufferDescriptors, CYCLIC_FLAGS};
 use crate::arc::header::{
     record_allocation, record_deallocation, register_variable_storage_free_hook, rt_rc_dec,
     try_demote_unique_cow_buffer,
 };
 use crate::collections::array::{
-    ElemOps, array_elem_ops_copy, array_elem_ops_rc, with_aligned_temp,
+    ElemOps, array_elem_ops_copy, array_elem_ops_string, with_aligned_temp,
 };
 use crate::collections::string::{rt_string_eq, rt_string_hash, siphash_1_3};
 
@@ -40,21 +41,7 @@ const MIN_DICT_CAP: usize = 8;
 pub const DEFAULT_HASH_SEED0: u64 = 0x0706_0504_0302_0100;
 pub const DEFAULT_HASH_SEED1: u64 = 0x0f0e_0d0c_0b0a_0908;
 
-/// Key hash hook producing a 64-bit hash for `*key_ptr` with `(seed0, seed1)`.
-pub type KeyHashFn = unsafe extern "C" fn(key_ptr: *const u8, seed0: u64, seed1: u64) -> u64;
-
-/// Key equality hook comparing `*lhs` and `*rhs`.
-pub type KeyEqFn = unsafe extern "C" fn(lhs: *const u8, rhs: *const u8) -> bool;
-
-/// Runtime operations table for a concrete `Dictionary<K, V>`.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct DictOps {
-    pub key: ElemOps,
-    pub val: ElemOps,
-    pub hash: KeyHashFn,
-    pub eq: KeyEqFn,
-}
+pub use finch_abi::collections::{DictOps, KeyEqFn, KeyHashFn};
 
 /// # Safety
 /// `key_ptr` must point to a readable `*const BufferHeader` Finch `String` handle.
@@ -102,7 +89,7 @@ unsafe extern "C" fn i64_key_eq(lhs: *const u8, rhs: *const u8) -> bool {
 /// paired with arbitrary value [`ElemOps`].
 pub const fn dict_ops_string_key(val: ElemOps) -> DictOps {
     DictOps {
-        key: array_elem_ops_rc(),
+        key: array_elem_ops_string(),
         val,
         hash: string_key_hash,
         eq: string_key_eq,
@@ -330,7 +317,7 @@ extern "C" fn dict_visit_strong(payload: *mut u8, cb: VisitCallbackFn, ctx: *mut
     }
 }
 
-/// Static runtime descriptor for CoW `Dictionary` buffers.
+/// Descriptor for shareable, acyclic CoW `Dictionary` buffers.
 pub static DICT_TYPE_DESC: TypeDesc = TypeDesc {
     type_id: DICT_TYPE_ID,
     size: DICT_PREFIX_SIZE,
@@ -342,6 +329,13 @@ pub static DICT_TYPE_DESC: TypeDesc = TypeDesc {
     visit_strong: Some(dict_visit_strong),
     promote_children: None,
 };
+
+static DICT_CYCLIC_DESC: TypeDesc = TypeDesc {
+    flags: CYCLIC_FLAGS,
+    ..DICT_TYPE_DESC
+};
+
+static DESCRIPTORS: BufferDescriptors = BufferDescriptors::new(&DICT_TYPE_DESC, &DICT_CYCLIC_DESC);
 
 fn ensure_dict_free_hook_registered() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -372,7 +366,11 @@ pub(crate) fn alloc_dict_buffer_raw(
     // SAFETY: `bh` is aligned and large enough for header, meta, and `cap` state bytes.
     // KANI: proof_dict_cow_insert_get_and_remove
     unsafe {
-        bh.write(BufferHeader::new_local(&DICT_TYPE_DESC, 0, cap));
+        bh.write(BufferHeader::new_local(
+            DESCRIPTORS.select(ops.key.ownership.pair(ops.val.ownership)),
+            0,
+            cap,
+        ));
         dict_meta_ptr(bh).write(DictMeta {
             ops,
             seed0,
@@ -724,7 +722,7 @@ pub unsafe extern "C" fn rt_dict_insert(
                     } else {
                         // Unique grow: move existing entries without extra retain/release.
                         let new_cap = (cap * 2).max(MIN_DICT_CAP);
-                        let new_buf = alloc_dict_buffer(new_cap, ops_val, meta.seed0, meta.seed1);
+                        let new_buf = alloc_dict_buffer(new_cap, meta.ops, meta.seed0, meta.seed1);
                         for slot in 0..cap {
                             if *dict_state_ptr(buf, &meta, slot) == SLOT_OCCUPIED {
                                 let k = dict_key_ptr(buf, &meta, slot);
@@ -745,7 +743,7 @@ pub unsafe extern "C" fn rt_dict_insert(
                     } else {
                         cap
                     };
-                    let new_buf = alloc_dict_buffer(new_cap, ops_val, meta.seed0, meta.seed1);
+                    let new_buf = alloc_dict_buffer(new_cap, meta.ops, meta.seed0, meta.seed1);
                     for slot in 0..cap {
                         if *dict_state_ptr(buf, &meta, slot) == SLOT_OCCUPIED {
                             let src_k = dict_key_ptr(buf, &meta, slot);

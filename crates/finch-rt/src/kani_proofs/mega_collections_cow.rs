@@ -1026,7 +1026,7 @@ pub fn proof_dict_single_alloc_layout_disjoint_and_aligned() {
     let key_size = key_align * any_usize_range(1, 4);
     let val_size = val_align * any_usize_range(1, 4);
 
-    let prefix = BUFFER_HEADER_SIZE + 64; // Header + Meta
+    let prefix = crate::collections::dict::DICT_TYPE_DESC.size;
     let states_off = prefix;
     let after_states = states_off + cap;
     let keys_off = aligned_payload_offset(after_states, key_align);

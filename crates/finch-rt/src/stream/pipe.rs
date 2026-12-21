@@ -268,7 +268,8 @@ pub(crate) fn initial_batch_capacity(limit: usize) -> usize {
 }
 
 impl ArrayBuilder {
-    pub(crate) fn new(ops: ElemOps, cyclic: bool, cap_hint: usize) -> Self {
+    pub(crate) fn new(mut ops: ElemOps, cyclic: bool, cap_hint: usize) -> Self {
+        ops.ownership.reaches_cycle |= cyclic;
         let buf = if cyclic {
             array_new_cyclic(initial_batch_capacity(cap_hint), ops)
         } else {
@@ -297,7 +298,11 @@ impl ArrayBuilder {
     /// Keep the owning pointer intact. Storing just its address in a
     /// machine word loses the provenance needed by the array release hook.
     pub(crate) fn finish_item(self) -> ElemBox {
-        ElemBox::from_pod(self.finish(), array_elem_ops_rc())
+        let ops = ElemOps {
+            ownership: self.ops.ownership,
+            ..array_elem_ops_rc()
+        };
+        ElemBox::from_pod(self.finish(), ops)
     }
 }
 

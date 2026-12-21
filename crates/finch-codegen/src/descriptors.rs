@@ -13,6 +13,7 @@ use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, DataId, FuncId as ClifFuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
+use finch_abi::collections::{DictOps, ElemOps, SetOps};
 use finch_abi::{
     CallStatus, OUTCOME_FLAG_PAYLOAD_INITIALIZED, OUTCOME_FLAGS_OFFSET, OUTCOME_HEADER_SIZE,
     OUTCOME_STATUS_OFFSET, SupportedTarget, TypeDesc, TypeFlags, WitnessTable, symbols,
@@ -24,7 +25,9 @@ use finch_mir::{
 use crate::abi::{FuncAbi, FuncAbiMode, known_runtime_signature};
 use crate::error::CodegenError;
 use crate::isa::default_call_conv;
-use crate::layout::{ClassLayout, FieldLayout, LayoutCache, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr};
+use crate::layout::{
+    ClassLayout, FieldLayout, LayoutCache, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr, TypeLayout,
+};
 use crate::lower::emit::{ClifOutput, define_checked};
 use crate::lower::func::emit_memcpy;
 
@@ -644,30 +647,21 @@ impl DescriptorTable {
                 (None, None, None)
             };
 
-            // `ElemOps` layout (matches `finch-rt/src/collections/array.rs`):
-            // { elem_size: usize (0), elem_align: usize (8), retain (16), release (24), visit_strong (32) }
             let ops_data_id = object_module
                 .declare_data(&sym_base, Linkage::Local, false, false)
                 .map_err(|e| CodegenError::Module(e.to_string()))?;
-            let mut ops_bytes = vec![0u8; 40];
-            ops_bytes[0..8].copy_from_slice(&(elem_layout.size as u64).to_le_bytes());
-            ops_bytes[8..16].copy_from_slice(&(elem_layout.align as u64).to_le_bytes());
+            let mut ops_bytes = vec![0u8; size_of::<ElemOps>()];
+            write_elem_layout(&mut ops_bytes, 0, &elem_layout, &elem_ty, mir_module);
 
             let mut ops_desc = DataDescription::new();
-            ops_desc.set_align(8);
+            ops_desc.set_align(align_of::<ElemOps>() as u64);
             ops_desc.define(ops_bytes.into_boxed_slice());
-            if let Some(f) = retain_fn {
-                let fref = object_module.declare_func_in_data(f, &mut ops_desc);
-                ops_desc.write_function_addr(16, fref);
-            }
-            if let Some(f) = release_fn {
-                let fref = object_module.declare_func_in_data(f, &mut ops_desc);
-                ops_desc.write_function_addr(24, fref);
-            }
-            if let Some(f) = visit_fn {
-                let fref = object_module.declare_func_in_data(f, &mut ops_desc);
-                ops_desc.write_function_addr(32, fref);
-            }
+            write_elem_hooks(
+                object_module,
+                &mut ops_desc,
+                0,
+                (retain_fn, release_fn, visit_fn),
+            );
             object_module
                 .define_data(ops_data_id, &ops_desc)
                 .map_err(|e| CodegenError::Module(e.to_string()))?;
@@ -744,7 +738,7 @@ impl DescriptorTable {
             Ok((hash_id, eq_id))
         };
 
-        // 5. Emit static `DictOps` descriptors (96 bytes: key ElemOps [0..40], val ElemOps [40..80], hash [80..88], eq [88..96]).
+        // 5. Emit static `DictOps` descriptors.
         for (idx, (k_ty, v_ty)) in dict_kv_tys.into_iter().enumerate() {
             let k_layout = layouts.type_layout(mir_module, &k_ty);
             let v_layout = layouts.type_layout(mir_module, &v_ty);
@@ -826,29 +820,23 @@ impl DescriptorTable {
             let ops_data_id = object_module
                 .declare_data(&sym_base, Linkage::Local, false, false)
                 .map_err(|e| CodegenError::Module(e.to_string()))?;
-            let mut ops_bytes = vec![0u8; 96];
-            ops_bytes[0..8].copy_from_slice(&(k_layout.size as u64).to_le_bytes());
-            ops_bytes[8..16].copy_from_slice(&(k_layout.align as u64).to_le_bytes());
-            ops_bytes[40..48].copy_from_slice(&(v_layout.size as u64).to_le_bytes());
-            ops_bytes[48..56].copy_from_slice(&(v_layout.align as u64).to_le_bytes());
+            let mut ops_bytes = vec![0u8; size_of::<DictOps>()];
+            let key = offset_of!(DictOps, key);
+            write_elem_layout(&mut ops_bytes, key, &k_layout, &k_ty, mir_module);
+            let val = offset_of!(DictOps, val);
+            write_elem_layout(&mut ops_bytes, val, &v_layout, &v_ty, mir_module);
 
             let mut ops_desc = DataDescription::new();
-            ops_desc.set_align(8);
+            ops_desc.set_align(align_of::<DictOps>() as u64);
             ops_desc.define(ops_bytes.into_boxed_slice());
-            for (off, fopt) in [
-                (16u32, k_ret),
-                (24, k_rel),
-                (32, k_vis),
-                (56, v_ret),
-                (64, v_rel),
-                (72, v_vis),
-                (80, Some(hash_fn)),
-                (88, Some(eq_fn)),
+            write_elem_hooks(object_module, &mut ops_desc, key, (k_ret, k_rel, k_vis));
+            write_elem_hooks(object_module, &mut ops_desc, val, (v_ret, v_rel, v_vis));
+            for (off, func) in [
+                (offset_of!(DictOps, hash), hash_fn),
+                (offset_of!(DictOps, eq), eq_fn),
             ] {
-                if let Some(f) = fopt {
-                    let fref = object_module.declare_func_in_data(f, &mut ops_desc);
-                    ops_desc.write_function_addr(off, fref);
-                }
+                let fref = object_module.declare_func_in_data(func, &mut ops_desc);
+                ops_desc.write_function_addr(off as u32, fref);
             }
             object_module
                 .define_data(ops_data_id, &ops_desc)
@@ -856,7 +844,7 @@ impl DescriptorTable {
             table.dict_ops.insert((k_ty, v_ty), ops_data_id);
         }
 
-        // 6. Emit static `SetOps` descriptors (56 bytes: key ElemOps [0..40], hash [40..48], eq [48..56]).
+        // 6. Emit static `SetOps` descriptors.
         for (idx, k_ty) in set_elem_tys.into_iter().enumerate() {
             let k_layout = layouts.type_layout(mir_module, &k_ty);
             let sym_base = format!("__finch_set_ops_{idx}");
@@ -901,24 +889,20 @@ impl DescriptorTable {
             let ops_data_id = object_module
                 .declare_data(&sym_base, Linkage::Local, false, false)
                 .map_err(|e| CodegenError::Module(e.to_string()))?;
-            let mut ops_bytes = vec![0u8; 56];
-            ops_bytes[0..8].copy_from_slice(&(k_layout.size as u64).to_le_bytes());
-            ops_bytes[8..16].copy_from_slice(&(k_layout.align as u64).to_le_bytes());
+            let mut ops_bytes = vec![0u8; size_of::<SetOps>()];
+            let key = offset_of!(SetOps, key);
+            write_elem_layout(&mut ops_bytes, key, &k_layout, &k_ty, mir_module);
 
             let mut ops_desc = DataDescription::new();
-            ops_desc.set_align(8);
+            ops_desc.set_align(align_of::<SetOps>() as u64);
             ops_desc.define(ops_bytes.into_boxed_slice());
-            for (off, fopt) in [
-                (16u32, k_ret),
-                (24, k_rel),
-                (32, k_vis),
-                (40, Some(hash_fn)),
-                (48, Some(eq_fn)),
+            write_elem_hooks(object_module, &mut ops_desc, key, (k_ret, k_rel, k_vis));
+            for (off, func) in [
+                (offset_of!(SetOps, hash), hash_fn),
+                (offset_of!(SetOps, eq), eq_fn),
             ] {
-                if let Some(f) = fopt {
-                    let fref = object_module.declare_func_in_data(f, &mut ops_desc);
-                    ops_desc.write_function_addr(off, fref);
-                }
+                let fref = object_module.declare_func_in_data(func, &mut ops_desc);
+                ops_desc.write_function_addr(off as u32, fref);
             }
             object_module
                 .define_data(ops_data_id, &ops_desc)
@@ -927,6 +911,44 @@ impl DescriptorTable {
         }
 
         Ok(table)
+    }
+}
+
+/// Encode the same element contract for arrays, dictionary keys and values,
+/// set keys and any compiler-generated stream slots.
+fn write_elem_layout(
+    bytes: &mut [u8],
+    base: usize,
+    layout: &TypeLayout,
+    ty: &MirType,
+    module: &MirModule,
+) {
+    let slot = &mut bytes[base..base + size_of::<ElemOps>()];
+    for (offset, word) in [
+        (offset_of!(ElemOps, elem_size), layout.size),
+        (offset_of!(ElemOps, elem_align), layout.align),
+    ] {
+        slot[offset..offset + size_of::<usize>()].copy_from_slice(&word.to_le_bytes());
+    }
+    slot[offset_of!(ElemOps, ownership.is_send)] = u8::from(ty.is_send(module));
+    slot[offset_of!(ElemOps, ownership.reaches_cycle)] = u8::from(ty.reaches_cycle(module));
+}
+
+fn write_elem_hooks(
+    module: &mut ObjectModule,
+    data: &mut DataDescription,
+    base: usize,
+    hooks: (Option<ClifFuncId>, Option<ClifFuncId>, Option<ClifFuncId>),
+) {
+    for (offset, hook) in [
+        (offset_of!(ElemOps, retain), hooks.0),
+        (offset_of!(ElemOps, release), hooks.1),
+        (offset_of!(ElemOps, visit_strong), hooks.2),
+    ] {
+        if let Some(func) = hook {
+            let fref = module.declare_func_in_data(func, data);
+            data.write_function_addr((base + offset) as u32, fref);
+        }
     }
 }
 

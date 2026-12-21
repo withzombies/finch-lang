@@ -9,6 +9,7 @@ pub const TOOLCHAIN_VERSION: &str = match option_env!("FINCH_RELEASE_VERSION") {
 };
 
 pub mod builtins;
+pub mod collections;
 pub mod descriptor;
 pub mod formatting;
 pub mod future;

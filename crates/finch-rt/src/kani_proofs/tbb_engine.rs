@@ -113,6 +113,7 @@ const COUNTED16_OPS: ElemOps = ElemOps {
     retain: Some(count_retain),
     release: Some(count_release),
     visit_strong: None,
+    ownership: finch_abi::collections::ElementOwnership::SHARED_LEAF,
 };
 
 /// Counted 16-byte element with a strong-child visitor.
@@ -122,6 +123,7 @@ const VISITED16_OPS: ElemOps = ElemOps {
     retain: Some(count_retain),
     release: Some(count_release),
     visit_strong: Some(count_visit),
+    ownership: finch_abi::collections::ElementOwnership::SHARED_LEAF,
 };
 
 /// Pointer-sized retainable element (treated as one ARC handle by promotion).
@@ -133,6 +135,7 @@ const HANDLE_OPS: ElemOps = ElemOps {
     retain: Some(noop_retain),
     release: Some(noop_release),
     visit_strong: None,
+    ownership: finch_abi::collections::ElementOwnership::SHARED_LEAF,
 };
 
 /// Symbolic `usize` in `0..=max` (exact under Kani, clamped in smoke runs).
@@ -535,6 +538,7 @@ pub(super) fn proof_stream_elem_box_kernels() {
         retain: None,
         release: None,
         visit_strong: None,
+        ownership: finch_abi::collections::ElementOwnership::SHARED_LEAF,
     };
     assert!(!fits_inline(wide_ops.elem_size, wide_ops.elem_align));
     let w: u128 = kani::any();
@@ -576,6 +580,7 @@ pub(super) fn proof_stream_elem_box_kernels() {
         retain: None,
         release: None,
         visit_strong: None,
+        ownership: finch_abi::collections::ElementOwnership::SHARED_LEAF,
     };
     assert!(ops_layout_ok(&ops));
     assert!(!ops_layout_ok(&ElemOps {

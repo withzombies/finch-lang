@@ -20,10 +20,10 @@ use finch_abi::{
 };
 
 use crate::collections::array::{
-    ARRAY_ACYCLIC_DESC, ArrayMeta, ElemOps, alloc_array_buffer_raw, array_elem_ops_copy,
-    array_elem_ptr, array_free_storage_only, array_get_with_meta, array_meta_ptr,
-    array_set_in_place_kernel, compute_array_layout, next_growth_cap, rt_array_data_ptr,
-    rt_array_len, shared_cow_push_cap, with_aligned_temp,
+    ArrayMeta, ElemOps, alloc_array_buffer_raw, array_elem_ops_copy, array_elem_ptr,
+    array_free_storage_only, array_get_with_meta, array_meta_ptr, array_set_in_place_kernel,
+    compute_array_layout, next_growth_cap, rt_array_data_ptr, rt_array_len, shared_cow_push_cap,
+    with_aligned_temp,
 };
 use crate::collections::dict::{
     DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1, DictMeta, DictOps, alloc_dict_buffer_raw,
@@ -70,6 +70,74 @@ static KANI_BUF_DESC: TypeDesc = TypeDesc {
     visit_strong: None,
     promote_children: None,
 };
+
+/// Ownership through arrays, sets, and either side of a dictionary entry.
+/// A private acyclic element and a shareable cyclic one need distinct flags.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_collection_ownership_descriptors() {
+    use crate::collections::ElementOwnership;
+
+    fn check(desc: &TypeDesc, send: bool, cycle: bool) {
+        assert_eq!(desc.flags.is_shareable(), send);
+        assert_eq!(desc.flags.can_cycle(), cycle);
+        assert_eq!(desc.flags.reaches_cycle(), cycle);
+        assert!(desc.flags.is_variable_size());
+        assert!(desc.destroy_fields.is_some() && desc.visit_strong.is_some());
+    }
+
+    let element = || ElemOps {
+        ownership: ElementOwnership {
+            is_send: kani::any(),
+            reaches_cycle: kani::any(),
+        },
+        ..array_elem_ops_copy::<i64>()
+    };
+    let key = element();
+    let val = element();
+    let dict = DictOps {
+        key,
+        val,
+        hash: kani_i64_hash,
+        eq: kani_i64_eq,
+    };
+    let set = SetOps {
+        key,
+        hash: kani_i64_hash,
+        eq: kani_i64_eq,
+    };
+    let k = key.ownership;
+    let v = val.ownership;
+    // SAFETY: Each fresh buffer has a valid header and initialized metadata.
+    // No elements are stored. Release each raw allocation exactly once.
+    unsafe {
+        let a = alloc_array_buffer_raw(1, key);
+        check((*a).header.desc(), k.is_send, k.reaches_cycle);
+        assert_eq!((*array_meta_ptr(a)).ops.ownership, k);
+        array_free_storage_only(a.cast());
+
+        let s = alloc_set_buffer_raw(8, set, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1);
+        check((*s).header.desc(), k.is_send, k.reaches_cycle);
+        assert_eq!((*set_meta_ptr(s)).ops.key.ownership, k);
+        set_free_storage_only(s.cast());
+
+        let d = alloc_dict_buffer_raw(8, dict, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1);
+        check(
+            (*d).header.desc(),
+            k.is_send && v.is_send,
+            k.reaches_cycle || v.reaches_cycle,
+        );
+        assert_eq!((*dict_meta_ptr(d)).ops.key.ownership, k);
+        assert_eq!((*dict_meta_ptr(d)).ops.val.ownership, v);
+        dict_free_storage_only(d.cast());
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(!k.is_send && !k.reaches_cycle, "private acyclic elements");
+        kani::cover!(k.is_send && k.reaches_cycle, "shareable cyclic elements");
+        kani::cover!(k.reaches_cycle && !v.reaches_cycle, "cycle through a key");
+        kani::cover!(!k.reaches_cycle && v.reaches_cycle, "cycle through a value");
+    }
+}
 
 /// Proves `rt_buffer_borrow_pin` and `rt_buffer_borrow_unpin` conserve
 /// `foreign_borrows`, handle null safely, and block `is_uniquely_owned()` while pinned.
@@ -160,6 +228,7 @@ pub(super) fn proof_array_layout_and_temp_alignment() {
         retain: None,
         release: None,
         visit_strong: None,
+        ownership: finch_abi::collections::ElementOwnership::SHARED_LEAF,
     };
     if let Some((data_offset, layout)) = compute_array_layout(cap, sym_ops) {
         assert_eq!(data_offset % elem_align, 0);
@@ -202,9 +271,9 @@ pub(super) fn proof_array_layout_and_cow_operations() {
     unsafe {
         assert_eq!(rt_array_len(EMPTY_BUFFER_HANDLE), 0);
         assert!(rt_array_data_ptr(EMPTY_BUFFER_HANDLE).is_null());
-        assert!(alloc_array_buffer_raw(0, ops, &ARRAY_ACYCLIC_DESC).is_null());
+        assert!(alloc_array_buffer_raw(0, ops).is_null());
 
-        let arr = alloc_array_buffer_raw(2, ops, &ARRAY_ACYCLIC_DESC);
+        let arr = alloc_array_buffer_raw(2, ops);
         assert!(!arr.is_null());
         let stored_meta = *array_meta_ptr(arr);
         assert_eq!(stored_meta.ops.elem_size, ops.elem_size);
@@ -566,7 +635,7 @@ pub(super) fn proof_string_from_utf8_array_slice_kernel() {
         let empty = EMPTY_BUFFER_HANDLE.cast::<ObjHeader>().cast_const();
         assert!(crate::ffi::Input::from_slot(&empty).bytes().is_empty());
 
-        let arr = alloc_array_buffer_raw(3, ops, &ARRAY_ACYCLIC_DESC);
+        let arr = alloc_array_buffer_raw(3, ops);
         assert!(!arr.is_null());
         let stored_meta = *array_meta_ptr(arr);
         let meta = ArrayMeta { ops, ..stored_meta };
@@ -693,6 +762,7 @@ pub(super) fn proof_string_concat_cmp_and_c_abi_null_guards() {
 
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
+    proof_collection_ownership_descriptors();
     proof_collections_buffer_borrow_pin_conservation();
     proof_array_growth_cap_and_shared_cow_preservation();
     proof_array_layout_and_temp_alignment();

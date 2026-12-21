@@ -3,6 +3,9 @@
 //! promotion, lazy CoW demotion, Bacon–Rajan cycle collector, outcome records)
 //! and Copy-on-Write collections (`String`, `Array`, `Dictionary`, `Set`).
 
+#[path = "memory_and_collections/ownership.rs"]
+mod collection_ownership;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
@@ -1427,6 +1430,7 @@ fn cow_dictionary_optional_values_some_nil_vs_none_and_stress() {
         retain: None,
         release: None,
         visit_strong: None,
+        ownership: finch_abi::collections::ElementOwnership::SHARED_LEAF,
     };
     let ops = dict_ops_string_key(opt_int_ops);
 

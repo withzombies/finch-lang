@@ -247,6 +247,15 @@ access. The buffer can return to local counting. Any object stored
 inside it may still have owners elsewhere, so each child keeps its
 own counting mode.
 
+Consider a node that stores a dictionary whose keys point back to
+nodes. **Sharing** requires the key *and* the value to be safe to share.
+**Cycle detection** needs to follow the buffer if *either* can lead
+back. Reversing either rule can promote private data or leave a ring
+alive. The compiler puts both facts in the element operations it emits.
+The runtime uses those facts when it allocates a buffer or copies one.
+If the dictionary is the last outside handle to a ring, releasing that
+handle can make the buffer itself a cycle candidate.
+
 ## How can reference counting reclaim cycles?
 
 Suppose `A` points to `B` and `B` points back to `A`. Discard the last

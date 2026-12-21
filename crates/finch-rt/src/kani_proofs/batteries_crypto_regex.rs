@@ -27,8 +27,7 @@ use crate::batteries::wire::{
     volatile_zero_bytes, wipe_u8_array_in_place_if_unique, wire_err_raw, wire_ok_raw,
 };
 use crate::collections::array::{
-    ARRAY_ACYCLIC_DESC, alloc_array_buffer_raw, array_elem_ops_copy, array_free_storage_only,
-    rt_array_len,
+    alloc_array_buffer_raw, array_elem_ops_copy, array_free_storage_only, rt_array_len,
 };
 use crate::collections::string::{alloc_string_buffer_raw, string_free_storage_only};
 
@@ -253,7 +252,7 @@ pub(super) fn proof_batteries_wire_read_and_alloc_u8_array() {
 
         // 4. Non-u8 array (`elem_size == 8`) must safely return empty slice, never OOB.
         let i64_ops = array_elem_ops_copy::<i64>();
-        let i64_arr = alloc_array_buffer_raw(2, i64_ops, &ARRAY_ACYCLIC_DESC);
+        let i64_arr = alloc_array_buffer_raw(2, i64_ops);
         assert!(!i64_arr.is_null());
         (*i64_arr).len = 1;
         assert!(

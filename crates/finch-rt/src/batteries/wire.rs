@@ -9,10 +9,10 @@
 
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 
+#[cfg(any(kani, feature = "kani-check"))]
+use crate::collections::array::alloc_array_buffer_raw;
 use crate::collections::array::array_elem_ops_copy;
 use crate::collections::array::rt_array_new;
-#[cfg(any(kani, feature = "kani-check"))]
-use crate::collections::array::{ARRAY_ACYCLIC_DESC, alloc_array_buffer_raw};
 use crate::collections::array::{
     ARRAY_ACYCLIC_TYPE_ID, ARRAY_CYCLIC_TYPE_ID, array_elem_ptr, array_meta_ptr,
 };
@@ -105,7 +105,7 @@ pub(crate) fn alloc_u8_array_raw_parts(parts: [&[u8]; 3]) -> *mut ObjHeader {
     let Some(total) = array_len(&parts) else {
         return EMPTY_BUFFER_HANDLE.cast();
     };
-    let bh = alloc_array_buffer_raw(total, array_elem_ops_copy::<u8>(), &ARRAY_ACYCLIC_DESC);
+    let bh = alloc_array_buffer_raw(total, array_elem_ops_copy::<u8>());
     if !bh.is_null() {
         // SAFETY: A fresh u8 array has capacity for every part.
         // KANI: proof_batteries_wire_read_and_alloc_u8_array

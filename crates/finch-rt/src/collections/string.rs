@@ -1101,7 +1101,7 @@ pub unsafe extern "C" fn rt_string_split(
 ) -> *mut BufferHeader {
     // SAFETY: Caller guarantees both handles are null or live `String` buffers.
     let (s, sep) = unsafe { (string_as_str(handle), string_as_str(separator)) };
-    let ops = crate::collections::array::array_elem_ops_rc();
+    let ops = crate::collections::array::array_elem_ops_string();
     let mut arr = EMPTY_BUFFER_HANDLE;
     let parts: Vec<&str> = if sep.is_empty() {
         s.graphemes(true).collect()
@@ -1137,7 +1137,7 @@ pub unsafe extern "C" fn rt_string_split(
 pub unsafe extern "C" fn rt_string_lines(handle: *const BufferHeader) -> *mut BufferHeader {
     // SAFETY: Caller guarantees `handle` is null or a live `String` buffer.
     let s = unsafe { string_as_str(handle) };
-    let ops = crate::collections::array::array_elem_ops_rc();
+    let ops = crate::collections::array::array_elem_ops_string();
     let mut arr = EMPTY_BUFFER_HANDLE;
     for line in s.lines() {
         let elem = string_from_str(line);

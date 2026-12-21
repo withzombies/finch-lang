@@ -1,0 +1,96 @@
+// The only way back to a node can be a buffer. A handoff must preserve
+// that edge and a later release of the buffer must reconsider the cycle.
+import process
+
+let released = Atomic(0)
+class Ticket {}
+impl Drop for Ticket {
+    func drop() { _ = released.add(1) }
+}
+
+class Node {
+    let id: Int
+    let ticket: Ticket
+    var children: [Node] = []
+    var keys: [Node: Int] = [:]
+    var values: [Int: Node] = [:]
+    var members: Set<Node> = Set<Node>()
+    var nested: [[Int: Node]] = []
+}
+
+impl Equatable for Node {
+    func equals(_ other: Node) -> Bool { self.id == other.id }
+}
+
+impl Hashable for Node {
+    func hash(into h: Hasher) { h.combine(self.id) }
+}
+
+func pair(_ kind: Int) -> Node {
+    let a = Node(id: 1, ticket: Ticket())
+    let b = Node(id: 2, ticket: Ticket())
+    match kind {
+        case 0 => {
+            a.children = [b]
+            b.children = [a]
+        }
+        case 1 => {
+            a.keys = [b: 1]
+            b.keys = [a: 2]
+        }
+        case 2 => {
+            a.values = [1: b]
+            b.values = [2: a]
+        }
+        case 3 => {
+            a.members = Set.from([b])
+            b.members = Set.from([a])
+        }
+        case _ => {
+            a.nested = [[1: b]]
+            b.nested = [[2: a]]
+        }
+    }
+    return a
+}
+
+func check(_ node: Node) -> Int {
+    let edges = node.children.count + node.keys.count + node.values.count
+    return edges + node.members.count + node.nested.count
+}
+
+class Noise { var next: Noise? = nil }
+
+func abandon() {
+    let ring = Noise()
+    ring.next = .some(ring)
+}
+
+func holdBuffers(_ initial: Int) -> Int {
+    let array = pair(0).children
+    let keys = pair(1).keys
+    let values = pair(2).values
+    let members = pair(3).members
+    let nested = pair(4).nested
+    // A pass while rooted makes the next release of each buffer decisive.
+    for _ in 0..<512 { abandon() }
+    precondition(released.read() == initial)
+    return array.count + keys.count + values.count + members.count + nested.count
+}
+
+func main() {
+    let rounds = if process.args().contains("--heavy") { 128 } else { 4 }
+    for i in 0..<rounds {
+        for kind in 0..<5 {
+            let root = pair(kind)
+            par let count = check(move root)
+            precondition(count == 1)
+        }
+        let afterTransfers = i * 20 + 10
+        precondition(released.read() == afterTransfers)
+        par let held = holdBuffers(afterTransfers)
+        precondition(held == 5)
+        precondition(released.read() == afterTransfers + 10)
+    }
+    print(f"ok collection_cycles rounds={rounds} releases={released.read()}")
+}

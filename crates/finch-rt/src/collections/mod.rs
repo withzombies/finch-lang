@@ -4,15 +4,16 @@
 pub mod array;
 pub mod array_par;
 pub mod dict;
+mod ownership;
 pub mod set;
 pub mod string;
 
 use finch_abi::BufferHeader;
 
 pub use array::{
-    ElemOps, ElemReleaseFn, ElemRetainFn, ElemVisitFn, array_elem_ops_copy, array_elem_ops_rc,
-    rt_array_get, rt_array_len, rt_array_new, rt_array_pop, rt_array_push, rt_array_set,
-    rt_array_slice,
+    ElemOps, ElemReleaseFn, ElemRetainFn, ElemVisitFn, ElementOwnership, array_elem_ops_copy,
+    array_elem_ops_rc, rt_array_get, rt_array_len, rt_array_new, rt_array_pop, rt_array_push,
+    rt_array_set, rt_array_slice,
 };
 pub use dict::{
     DictOps, KeyEqFn, KeyHashFn, dict_entries, dict_ops_i64_key, dict_ops_string_key, rt_dict_get,

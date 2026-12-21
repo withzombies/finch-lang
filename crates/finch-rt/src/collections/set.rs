@@ -11,14 +11,13 @@ use finch_abi::{
     VisitCallbackFn, aligned_payload_offset, buffer_len,
 };
 
+use super::ownership::{BufferDescriptors, CYCLIC_FLAGS};
 use crate::arc::header::{
     record_allocation, record_deallocation, register_variable_storage_free_hook, rt_rc_dec,
     try_demote_unique_cow_buffer,
 };
-use crate::collections::array::{
-    ElemOps, array_elem_ops_copy, array_elem_ops_rc, with_aligned_temp,
-};
-use crate::collections::dict::{DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1, KeyEqFn, KeyHashFn};
+use crate::collections::array::{array_elem_ops_copy, array_elem_ops_string, with_aligned_temp};
+use crate::collections::dict::{DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1};
 use crate::collections::string::{rt_string_eq, rt_string_hash, siphash_1_3};
 
 /// Unique static `TypeDesc::type_id` for CoW `Set` buffers.
@@ -28,14 +27,7 @@ const SLOT_EMPTY: u8 = 0;
 const SLOT_OCCUPIED: u8 = 1;
 const MIN_SET_CAP: usize = 8;
 
-/// Runtime operations table for a concrete `Set<T>`.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct SetOps {
-    pub key: ElemOps,
-    pub hash: KeyHashFn,
-    pub eq: KeyEqFn,
-}
+pub use finch_abi::collections::SetOps;
 
 /// # Safety
 /// `key_ptr` must point to a readable `*const BufferHeader` Finch `String` handle.
@@ -82,7 +74,7 @@ unsafe extern "C" fn set_i64_eq(lhs: *const u8, rhs: *const u8) -> bool {
 /// Convenience [`SetOps`] for `Set<String>` (exact UTF-8 byte equality/hashing).
 pub const fn set_ops_string() -> SetOps {
     SetOps {
-        key: array_elem_ops_rc(),
+        key: array_elem_ops_string(),
         hash: set_string_hash,
         eq: set_string_eq,
     }
@@ -260,7 +252,7 @@ extern "C" fn set_visit_strong(payload: *mut u8, cb: VisitCallbackFn, ctx: *mut 
     }
 }
 
-/// Static runtime descriptor for CoW `Set` buffers.
+/// Descriptor for shareable, acyclic CoW `Set` buffers.
 pub static SET_TYPE_DESC: TypeDesc = TypeDesc {
     type_id: SET_TYPE_ID,
     size: SET_PREFIX_SIZE,
@@ -272,6 +264,13 @@ pub static SET_TYPE_DESC: TypeDesc = TypeDesc {
     visit_strong: Some(set_visit_strong),
     promote_children: None,
 };
+
+static SET_CYCLIC_DESC: TypeDesc = TypeDesc {
+    flags: CYCLIC_FLAGS,
+    ..SET_TYPE_DESC
+};
+
+static DESCRIPTORS: BufferDescriptors = BufferDescriptors::new(&SET_TYPE_DESC, &SET_CYCLIC_DESC);
 
 fn ensure_set_free_hook_registered() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -301,7 +300,11 @@ pub(crate) fn alloc_set_buffer_raw(
     // SAFETY: `bh` is aligned and large enough for header, meta, and `cap` state bytes.
     // KANI: proof_set_capacity_layout_and_cow_operations
     unsafe {
-        bh.write(BufferHeader::new_local(&SET_TYPE_DESC, 0, cap));
+        bh.write(BufferHeader::new_local(
+            DESCRIPTORS.select(ops.key.ownership),
+            0,
+            cap,
+        ));
         set_meta_ptr(bh).write(SetMeta {
             ops,
             seed0,
@@ -564,7 +567,7 @@ pub unsafe extern "C" fn rt_set_insert(
                     buf
                 } else {
                     let new_cap = (cap * 2).max(MIN_SET_CAP);
-                    let new_buf = alloc_set_buffer(new_cap, ops_val, meta.seed0, meta.seed1);
+                    let new_buf = alloc_set_buffer(new_cap, meta.ops, meta.seed0, meta.seed1);
                     for slot in 0..cap {
                         if *set_state_ptr(buf, &meta, slot) == SLOT_OCCUPIED {
                             let k = set_key_ptr(buf, &meta, slot);
@@ -582,7 +585,7 @@ pub unsafe extern "C" fn rt_set_insert(
                 } else {
                     cap
                 };
-                let new_buf = alloc_set_buffer(new_cap, ops_val, meta.seed0, meta.seed1);
+                let new_buf = alloc_set_buffer(new_cap, meta.ops, meta.seed0, meta.seed1);
                 for slot in 0..cap {
                     if *set_state_ptr(buf, &meta, slot) == SLOT_OCCUPIED {
                         let src_k = set_key_ptr(buf, &meta, slot);

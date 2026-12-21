@@ -14,7 +14,7 @@ use std::mem::MaybeUninit;
 
 use finch_abi::{ObjHeader, VisitCallbackFn};
 
-use crate::collections::array::ElemOps;
+use crate::collections::array::{ElemOps, array_elem_ops_copy};
 
 /// Inline capacity in 8-byte words (elements up to 32 bytes, align `<= 8`).
 const INLINE_WORDS: usize = 4;
@@ -325,31 +325,13 @@ impl Drop for ElemBox {
 }
 
 /// [`ElemOps`] for zero-sized `Void` results.
-pub(crate) const UNIT_OPS: ElemOps = ElemOps {
-    elem_size: 0,
-    elem_align: 1,
-    retain: None,
-    release: None,
-    visit_strong: None,
-};
+pub(crate) const UNIT_OPS: ElemOps = array_elem_ops_copy::<()>();
 
 /// [`ElemOps`] for `Bool` predicate results.
-pub(crate) const BOOL_OPS: ElemOps = ElemOps {
-    elem_size: 1,
-    elem_align: 1,
-    retain: None,
-    release: None,
-    visit_strong: None,
-};
+pub(crate) const BOOL_OPS: ElemOps = array_elem_ops_copy::<bool>();
 
 /// [`ElemOps`] for `Int` (`i64`) values.
-pub(crate) const I64_OPS: ElemOps = ElemOps {
-    elem_size: 8,
-    elem_align: 8,
-    retain: None,
-    release: None,
-    visit_strong: None,
-};
+pub(crate) const I64_OPS: ElemOps = array_elem_ops_copy::<i64>();
 
 /// Reads an [`ElemOps`] table from a C ABI pointer, trapping on null or an
 /// invalid layout.
@@ -388,6 +370,7 @@ mod tests {
             retain: None,
             release: None,
             visit_strong: None,
+            ownership: finch_abi::collections::ElementOwnership::SHARED_LEAF,
         };
         let src = [7u8; 48];
         // SAFETY: `src` holds 48 initialized bytes.

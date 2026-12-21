@@ -46,7 +46,7 @@ impl<'call> Input<'call> {
         if len == 0 || !matches!(type_id, ARRAY_ACYCLIC_TYPE_ID | ARRAY_CYCLIC_TYPE_ID) {
             return View::Bytes(&[]);
         }
-        // SAFETY: Both array descriptors have ArrayMeta following BufferHeader.
+        // SAFETY: All array descriptors have ArrayMeta following BufferHeader.
         // KANI: proof_batteries_wire_read_and_alloc_u8_array
         let meta = unsafe { *array_meta_ptr(bh.cast_mut()) };
         if meta.ops.elem_size != 1 {

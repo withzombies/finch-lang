@@ -11,7 +11,7 @@
 use core::mem::{align_of, offset_of, size_of};
 
 /// Current Finch compiler/runtime ABI version.
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 /// On a failed typed service startup, zero selects the factory error
 /// payload. Nonzero codes are the one-based ServiceError cases.

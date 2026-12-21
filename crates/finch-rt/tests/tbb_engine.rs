@@ -117,6 +117,7 @@ static PAIR_OPS: ElemOps = ElemOps {
     retain: None,
     release: None,
     visit_strong: None,
+    ownership: finch_abi::collections::ElementOwnership::SHARED_LEAF,
 };
 
 unsafe fn put<T>(outcome: *mut u8, v: T) {

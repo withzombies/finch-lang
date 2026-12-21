@@ -28,41 +28,21 @@ use finch_abi::{
     VisitCallbackFn, aligned_payload_offset, buffer_len,
 };
 
+use super::ownership::{BufferDescriptors, CYCLIC_FLAGS};
 use crate::arc::header::{
     record_allocation, record_deallocation, register_variable_storage_free_hook, rt_rc_dec,
     rt_rc_inc, try_demote_unique_cow_buffer,
 };
 
-/// Unique static `TypeDesc::type_id` for acyclic CoW `Array` buffers (`SHAREABLE`).
+/// Storage ID shared by private and shareable acyclic CoW arrays.
 pub const ARRAY_ACYCLIC_TYPE_ID: u64 = 0x4649_4E43_485F_4152; // "FINCH_AR"
 
-/// Unique static `TypeDesc::type_id` for cyclic CoW `Array` buffers (`CAN_CYCLE`).
+/// Storage ID shared by private and shareable cyclic CoW arrays.
 pub const ARRAY_CYCLIC_TYPE_ID: u64 = 0x4649_4E43_485F_4143; // "FINCH_AC"
 
-/// Element retain hook invoked when copying an element into a new slot or out to a caller.
-pub type ElemRetainFn = unsafe extern "C" fn(elem_ptr: *const u8);
-
-/// Element release hook invoked when an element slot is overwritten or destroyed.
-pub type ElemReleaseFn = unsafe extern "C" fn(elem_ptr: *mut u8);
-
-/// Strong-child visitor for an element slot (used during promotion and cycle collection).
-pub type ElemVisitFn = unsafe extern "C" fn(elem_ptr: *mut u8, cb: VisitCallbackFn, ctx: *mut u8);
-
-/// Runtime element operations table describing one concrete element type `T`.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct ElemOps {
-    /// `size_of::<T>()` in bytes (may be `0` for zero-sized types).
-    pub elem_size: usize,
-    /// `align_of::<T>()` in bytes (must be a non-zero power of two).
-    pub elem_align: usize,
-    /// Optional retain hook (`None` for trivially copyable scalar elements).
-    pub retain: Option<ElemRetainFn>,
-    /// Optional release hook (`None` for trivially copyable scalar elements).
-    pub release: Option<ElemReleaseFn>,
-    /// Optional strong-child visitor (`None` for leaf/scalar elements).
-    pub visit_strong: Option<ElemVisitFn>,
-}
+pub use finch_abi::collections::{
+    ElemOps, ElemReleaseFn, ElemRetainFn, ElemVisitFn, ElementOwnership,
+};
 
 /// Convenience [`ElemOps`] for trivially copyable Rust types (e.g. `i64`, `u64`, `bool`).
 pub const fn array_elem_ops_copy<T: Copy>() -> ElemOps {
@@ -72,6 +52,7 @@ pub const fn array_elem_ops_copy<T: Copy>() -> ElemOps {
         retain: None,
         release: None,
         visit_strong: None,
+        ownership: ElementOwnership::SHARED_LEAF,
     }
 }
 
@@ -115,7 +96,8 @@ unsafe extern "C" fn rc_handle_visit(elem_ptr: *mut u8, cb: VisitCallbackFn, ctx
 }
 
 /// Convenience [`ElemOps`] for ARC heap object / CoW buffer handles (`*mut ObjHeader`
-/// or `*mut BufferHeader`).
+/// or `*mut BufferHeader`). An untyped handle may be task-local and cyclic.
+/// Set `ownership` explicitly when the concrete type is known.
 pub const fn array_elem_ops_rc() -> ElemOps {
     ElemOps {
         elem_size: core::mem::size_of::<*mut ObjHeader>(),
@@ -123,6 +105,15 @@ pub const fn array_elem_ops_rc() -> ElemOps {
         retain: Some(rc_handle_retain),
         release: Some(rc_handle_release),
         visit_strong: Some(rc_handle_visit),
+        ownership: ElementOwnership::UNKNOWN,
+    }
+}
+
+/// Native string arrays and string keys have known, shareable leaves.
+pub(crate) const fn array_elem_ops_string() -> ElemOps {
+    ElemOps {
+        ownership: ElementOwnership::SHARED_LEAF,
+        ..array_elem_ops_rc()
     }
 }
 
@@ -283,17 +274,12 @@ pub static ARRAY_ACYCLIC_DESC: TypeDesc = TypeDesc {
 /// Static descriptor for cyclic CoW `Array` buffers (`CAN_CYCLE | REACHES_CYCLE | VARIABLE_SIZE`).
 pub static ARRAY_CYCLIC_DESC: TypeDesc = TypeDesc {
     type_id: ARRAY_CYCLIC_TYPE_ID,
-    size: ARRAY_PREFIX_SIZE,
-    align: core::mem::align_of::<BufferHeader>(),
-    payload_offset: 0,
-    flags: TypeFlags::CAN_CYCLE
-        .union(TypeFlags::REACHES_CYCLE)
-        .union(TypeFlags::VARIABLE_SIZE),
-    drop_hook: None,
-    destroy_fields: Some(array_destroy_and_dealloc),
-    visit_strong: Some(array_visit_strong),
-    promote_children: None,
+    flags: CYCLIC_FLAGS,
+    ..ARRAY_ACYCLIC_DESC
 };
+
+static DESCRIPTORS: BufferDescriptors =
+    BufferDescriptors::new(&ARRAY_ACYCLIC_DESC, &ARRAY_CYCLIC_DESC);
 
 fn ensure_array_free_hooks_registered() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -352,11 +338,7 @@ pub(crate) unsafe fn with_aligned_temp<R>(
 }
 
 /// Pure `Once`-free raw allocation kernel for a `Local(1)` array buffer.
-pub(crate) fn alloc_array_buffer_raw(
-    cap: usize,
-    ops: ElemOps,
-    desc: &'static TypeDesc,
-) -> *mut BufferHeader {
+pub(crate) fn alloc_array_buffer_raw(cap: usize, ops: ElemOps) -> *mut BufferHeader {
     if cap == 0 {
         return EMPTY_BUFFER_HANDLE;
     }
@@ -374,7 +356,11 @@ pub(crate) fn alloc_array_buffer_raw(
     // SAFETY: `bh` is aligned to `layout.align() >= 8` and has room for header + meta.
     // KANI: proof_array_layout_and_cow_operations
     unsafe {
-        bh.write(BufferHeader::new_local(desc, 0, cap));
+        bh.write(BufferHeader::new_local(
+            DESCRIPTORS.select(ops.ownership),
+            0,
+            cap,
+        ));
         array_meta_ptr(bh).write(ArrayMeta {
             ops,
             data_offset,
@@ -387,18 +373,19 @@ pub(crate) fn alloc_array_buffer_raw(
 }
 
 /// Allocates a new `Local(1)` array buffer with capacity `cap` and `len = 0`.
-fn alloc_array_buffer(cap: usize, ops: ElemOps, desc: &'static TypeDesc) -> *mut BufferHeader {
+fn alloc_array_buffer(cap: usize, ops: ElemOps) -> *mut BufferHeader {
     if cap == 0 {
         return EMPTY_BUFFER_HANDLE;
     }
     ensure_array_free_hooks_registered();
-    alloc_array_buffer_raw(cap, ops, desc)
+    alloc_array_buffer_raw(cap, ops)
 }
 
 /// Allocates a new `Local(1)` cyclic-capable array buffer (`Array<Node>`) with
 /// capacity `cap`.
-pub fn array_new_cyclic(cap: usize, ops: ElemOps) -> *mut BufferHeader {
-    alloc_array_buffer(cap, ops, &ARRAY_CYCLIC_DESC)
+pub fn array_new_cyclic(cap: usize, mut ops: ElemOps) -> *mut BufferHeader {
+    ops.ownership.reaches_cycle = true;
+    alloc_array_buffer(cap, ops)
 }
 
 #[inline]
@@ -416,19 +403,6 @@ pub(crate) fn shared_cow_push_cap(len: usize, cap: usize) -> usize {
         cap
     } else {
         next_growth_cap(cap, len.saturating_add(1))
-    }
-}
-
-/// # Safety
-/// If `buf` is non-null, it must carry a valid `'static` `TypeDesc` pointer.
-#[inline]
-// KANI: proof_array_layout_and_cow_operations
-unsafe fn desc_for_existing_or_default(buf: *const BufferHeader) -> &'static TypeDesc {
-    if buf.is_null() {
-        &ARRAY_ACYCLIC_DESC
-    } else {
-        // SAFETY: Non-null `buf` carries a valid `'static` `TypeDesc`.
-        unsafe { (*buf).header.desc() }
     }
 }
 
@@ -455,7 +429,7 @@ pub unsafe extern "C" fn rt_array_new(cap: usize, ops: *const ElemOps) -> *mut B
     // SAFETY: Caller guarantees `ops` is non-null and valid.
     // KANI: proof_array_layout_and_cow_operations
     let ops_val = unsafe { *ops };
-    alloc_array_buffer(cap, ops_val, &ARRAY_ACYCLIC_DESC)
+    alloc_array_buffer(cap, ops_val)
 }
 
 /// Returns the number of elements in `buf` in O(1) time (`0` for null).
@@ -608,8 +582,7 @@ pub unsafe extern "C" fn rt_array_set(
                 buf
             } else {
                 // Shared or pinned: copy-on-write snapshot allocation.
-                let desc = desc_for_existing_or_default(buf);
-                let new_buf = alloc_array_buffer(len, ops, desc);
+                let new_buf = alloc_array_buffer(len, ops);
                 let new_meta = *array_meta_ptr(new_buf);
                 for i in 0..len {
                     let dst = array_elem_ptr(new_buf, &new_meta, i);
@@ -679,7 +652,7 @@ pub unsafe extern "C" fn rt_array_push(
             }
 
             if buf.is_null() {
-                let new_buf = alloc_array_buffer(4, ops_val, &ARRAY_ACYCLIC_DESC);
+                let new_buf = alloc_array_buffer(4, ops_val);
                 let new_meta = *array_meta_ptr(new_buf);
                 let dst = array_elem_ptr(new_buf, &new_meta, 0);
                 if ops_val.elem_size > 0 {
@@ -704,9 +677,8 @@ pub unsafe extern "C" fn rt_array_push(
                     buf
                 } else {
                     // Unique, unpinned, full -> allocate larger buffer & MOVE prefix.
-                    let desc = desc_for_existing_or_default(buf);
                     let new_cap = next_growth_cap(cap, len + 1);
-                    let new_buf = alloc_array_buffer(new_cap, ops_val, desc);
+                    let new_buf = alloc_array_buffer(new_cap, meta.ops);
                     let new_meta = *array_meta_ptr(new_buf);
                     if len > 0 && ops_val.elem_size > 0 {
                         let src = array_elem_ptr(buf, &meta, 0);
@@ -727,9 +699,8 @@ pub unsafe extern "C" fn rt_array_push(
                 // Preserve `cap` whenever `len < cap` so repeated aliased CoW pushes
                 // (e.g. `self.items = self.items.appending(x)`) only double capacity
                 // when actually full, avoiding O(2^n) capacity blowup.
-                let desc = desc_for_existing_or_default(buf);
                 let new_cap = shared_cow_push_cap(len, cap);
-                let new_buf = alloc_array_buffer(new_cap, ops_val, desc);
+                let new_buf = alloc_array_buffer(new_cap, meta.ops);
                 let new_meta = *array_meta_ptr(new_buf);
                 for i in 0..len {
                     let src = array_elem_ptr(buf, &meta, i);
@@ -826,11 +797,9 @@ pub unsafe extern "C" fn rt_array_pop(
         let replacement = if last_idx == 0 {
             EMPTY_BUFFER_HANDLE
         } else {
-            // SAFETY: `buf` carries a valid `'static` `TypeDesc`.
-            // KANI: proof_array_layout_and_cow_operations
-            let desc = unsafe { desc_for_existing_or_default(buf) };
-            let new_buf = alloc_array_buffer(last_idx, ops, desc);
+            let new_buf = alloc_array_buffer(last_idx, ops);
             // SAFETY: `new_buf` is newly allocated with capacity `last_idx`.
+            // KANI: proof_array_layout_and_cow_operations
             let new_meta = unsafe { *array_meta_ptr(new_buf) };
             for i in 0..last_idx {
                 // SAFETY: `i < last_idx < len`.
@@ -892,9 +861,7 @@ pub unsafe extern "C" fn rt_array_slice(
     // KANI: proof_array_layout_and_cow_operations
     let meta = unsafe { *array_meta_ptr(buf.cast_mut()) };
     let ops = meta.ops;
-    // SAFETY: `buf` carries a valid `'static` `TypeDesc`.
-    let desc = unsafe { desc_for_existing_or_default(buf) };
-    let new_buf = alloc_array_buffer(slice_len, ops, desc);
+    let new_buf = alloc_array_buffer(slice_len, ops);
     // SAFETY: `new_buf` is newly allocated with capacity `slice_len`.
     let new_meta = unsafe { *array_meta_ptr(new_buf) };
 
