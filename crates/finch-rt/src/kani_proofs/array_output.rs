@@ -233,6 +233,7 @@ fn publish(value: u8, cancelled: bool, omitted: bool) {
         super::leaf::reject_suspect
     )
 )]
+#[cfg_attr(kani, kani::stub(crate::trap::at_caller, super::array::reject_bounds))]
 pub(super) fn proof_array_builder_publication() {
     #[cfg(kani)]
     publish(kani::any(), kani::any(), kani::any());
