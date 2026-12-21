@@ -1,0 +1,110 @@
+// Each pending exit owns its acquisition. Outside the scope there are
+// only weak observers. They must see every live frame at the bottom and
+// lose exactly one object per return, including on error or cancellation.
+import process
+import tasks
+
+enum Path: Equatable {
+    case finish
+    case fail
+    case cancel
+}
+
+class Journal {
+    var exits: Int = 0
+    var releases: Int = 0
+}
+
+class Watch {
+    weak var held: Token? = nil
+}
+
+class Token {
+    let number: Int
+    let label: String
+    let watch: Watch
+    let log: Journal
+}
+
+impl Drop for Token {
+    func drop() {
+        precondition(self.watch.held.isNone)
+        precondition(self.log.exits == self.number && self.log.releases + 1 == self.number)
+        self.log.releases = self.number
+    }
+}
+
+func open(_ n: Int, watch: Watch, log: Journal) -> Token {
+    precondition(watch.held.isNone)
+    let token = Token(number: n, label: f"frame-{n}", watch: watch, log: log)
+    watch.held = .some(token)
+    return token
+}
+
+func close(_ token: Token, expected: Int, watches: [Watch]) {
+    // A younger scope has already released its acquisition. The next
+    // older one must still be live while this exit action is running.
+    if expected > 1 { precondition(watches[expected - 2].held.isNone) }
+    if expected < watches.count {
+        precondition(watches[expected].held?.number == .some(expected + 1))
+    }
+    precondition(token.number == expected && token.watch.held?.number == .some(expected))
+    precondition(token.log.exits + 1 == expected && token.log.releases + 1 == expected)
+    token.log.exits = expected
+}
+
+func leaf(_ watches: [Watch], path: Path, stop: Cancellation) -> Result<Int, [String]> {
+    tasks.sleep(milliseconds: 1)
+    for i in 0..<watches.count {
+        precondition(watches[i].held?.label == .some(f"frame-{i + 1}"))
+    }
+    match path {
+        case .finish => { return .ok(0) }
+        case .fail => { return .err([f"failed-{watches.count}", "leaf"]) }
+        case .cancel => {
+            stop.cancel()
+            tasks.yieldNow()
+            precondition(false)
+            return .ok(-1)
+        }
+    }
+}
+
+func walk(_ n: Int, watches: [Watch], log: Journal, path: Path, stop: Cancellation) -> Result<Int, [String]> {
+    if n == 0 { return leaf(watches, path: path, stop: stop) }
+    return scoped(acquire: { open(n, watch: watches[n - 1], log: log) }) { _ in
+        let previous = walk(n - 1, watches: watches, log: log, path: path, stop: stop)?
+        precondition(path == .finish && previous == n - 1)
+        if n % 79 == 0 { tasks.yieldNow() }
+        return .ok(previous + 1)
+    } onExit: { token in
+        close(token, expected: n, watches: watches)
+    }
+}
+
+func check(_ depth: Int, watches: [Watch], path: Path) -> Int {
+    let log = Journal()
+    let stop = tasks.Cancellation()
+    let outcome = tasks.withCancellation(stop) {
+        walk(depth, watches: watches, log: log, path: path, stop: stop)
+    }
+    match outcome {
+        case let .ok(value) => precondition(path == .finish && value == depth)
+        case let .err(.operation(labels)) => precondition(path == .fail && labels == [f"failed-{depth}", "leaf"])
+        case .err(.cancelled) => precondition(path == .cancel)
+    }
+    precondition(log.exits == depth && log.releases == depth)
+    for watch in watches { precondition(watch.held.isNone) }
+    return log.releases
+}
+
+func main() {
+    let depth = if process.args().contains("--heavy") { 8192 } else { 1024 }
+    var watches: [Watch] = []
+    for _ in 0..<depth { watches = watches.appending(Watch()) }
+    // Reuse the same observers on the same task across all three paths.
+    let failed = check(depth, watches: watches, path: .fail)
+    let cancelled = check(depth, watches: watches, path: .cancel)
+    let finished = check(depth, watches: watches, path: .finish)
+    print(f"ok go_deferred depth={depth} releases={failed + cancelled + finished}")
+}

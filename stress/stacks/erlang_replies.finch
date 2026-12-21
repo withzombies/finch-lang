@@ -1,0 +1,103 @@
+// OTP-14782 and OTP-14734. The same call site has many outstanding
+// replies. Each child must see the span that was current at launch.
+import process
+import tasks
+import trace
+
+class Batch {
+    let tracer: trace.MemoryTracer
+    let depth: Int
+    let reject: Int
+    let ready: Atomic<Int> = Atomic(0)
+}
+
+struct Reply {
+    let level: Int
+    let context: trace.SpanContext
+}
+
+func answer(_ level: Int, batch: Batch, expected: trace.SpanContext) -> Result<Reply, String> {
+    tasks.yieldNow()
+    guard let context = batch.tracer.currentContext() else {
+        precondition(false)
+        return .err("missing context")
+    }
+    precondition(context == expected)
+    let result: Result<Reply, String> = if level == batch.reject {
+        .err(f"rejected-{level}")
+    } else {
+        .ok(Reply(level: level, context: context))
+    }
+    _ = batch.ready.add(1)
+    return result
+}
+
+func collect(_ level: Int, batch: Batch) -> Result<Int, String> {
+    if level == 0 {
+        // Force replies to accumulate before the first read. No child
+        // depends on the parent, including in the one-slot pool.
+        while batch.ready.read() < batch.depth { tasks.yieldNow() }
+        precondition(batch.tracer.activeSpanCount() == batch.depth)
+        return .ok(0)
+    }
+    return batch.tracer.withFallibleSpan(name: f"level-{level}") { span in
+        // A plain Result stays data until this frame consumes it.
+        par let pending = answer(level, batch: batch, expected: span.context)
+        let below = collect(level - 1, batch: batch)
+        precondition(batch.tracer.currentContext() == .some(span.context))
+        let reply = pending?
+        precondition(reply.level == level && reply.context == span.context)
+        return .ok(below? + reply.level)
+    }
+}
+
+func check(_ depth: Int, reject: Int, inline: Bool) {
+    let (tracer, output) = trace.inMemoryTracer(serviceName: "inbox")
+    let batch = Batch(tracer: tracer, depth: depth, reject: reject)
+    let total = if inline {
+        tasks.withPool(limit: 1) {
+            par let root = collect(depth, batch: batch)
+            return root
+        }
+    } else {
+        collect(depth, batch: batch)
+    }
+    if reject == 0 {
+        precondition(total == .ok(depth * (depth + 1) / 2))
+    } else {
+        precondition(total == .err(f"rejected-{reject}"))
+    }
+    precondition(batch.ready.read() == depth)
+    precondition(tracer.currentContext() == nil && tracer.activeSpanCount() == 0)
+    let spans = output.spans()
+    precondition(spans.count == depth)
+    var seen = Set<trace.SpanId>()
+    for i in 0..<depth {
+        let current = spans[i]
+        precondition(current.context.spanId.isValid())
+        seen = seen.inserting(current.context.spanId)
+        precondition(current.name == f"level-{i + 1}")
+        if i + 1 == depth {
+            precondition(current.parentSpanId == nil)
+        } else {
+            let parent = spans[i + 1].context
+            precondition(current.parentSpanId == .some(parent.spanId))
+            precondition(current.context.traceId == parent.traceId)
+        }
+        if reject > 0 && i + 1 >= reject {
+            precondition(current.status == .error(f"rejected-{reject}"))
+        } else {
+            precondition(current.status == .ok)
+        }
+    }
+    precondition(seen.count == depth)
+}
+
+func main() {
+    let depth = if process.args().contains("--heavy") { 512 } else { 96 }
+    for inline in [false, true] {
+        check(depth, reject: depth / 2, inline: inline)
+        check(depth, reject: 0, inline: inline)
+    }
+    print(f"ok erlang_replies depth={depth} spans={4 * depth}")
+}

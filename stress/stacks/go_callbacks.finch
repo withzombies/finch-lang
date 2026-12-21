@@ -1,0 +1,90 @@
+// Sweep the depth so the callback runs with different amounts of space
+// left on its segment. Each caller gives its callee a different local
+// to update. The leaf also calls back into the outermost frame.
+import compress
+import process
+import tasks
+
+class Store {
+    var latest: [Int: String] = [:]
+}
+
+struct Reply {
+    let previous: String?
+    let labels: [String]
+}
+
+func makeStore() -> Result<Store, Never> {
+    .ok(Store())
+}
+
+func record(_ server: Service<Store>, lane: Int, label: String) -> Result<Reply, ServiceError> {
+    server.call { store in
+        let earlier = store.latest
+        store.latest[lane] = label
+        tasks.yieldNow()
+        precondition(store.latest[lane] == .some(label))
+        return Reply(previous: earlier[lane], labels: [label, f"saved-{label}"])
+    }
+}
+
+func descend(_ depth: Int, report: (Int) -> Void, visit: () -> Reply) -> Reply {
+    if depth == 0 {
+        let reply = visit()
+        report(0)
+        return reply
+    }
+    var child = -1
+    let reply = descend(depth - 1, report: { i in child = i }, visit: visit)
+    if depth % 89 == 0 { tasks.yieldNow() }
+    precondition(child == depth - 1)
+    report(child + 1)
+    return reply
+}
+
+func client(_ server: Service<Store>, lane: Int, rounds: Int) -> Int {
+    var calls = 0
+    var previous: String? = nil
+    let visit: () -> Reply = {
+        let label = f"{lane}/{calls}"
+        // A child decodes the buffer while this frame waits for the
+        // service reply. Keep both the buffer and the reply over the join.
+        guard case let .ok(bytes) = compress.gzipString(label) else {
+            precondition(false)
+            return Reply(previous: nil, labels: [])
+        }
+        par let decoded = compress.gunzipString(bytes)
+        guard case let .ok(reply) = record(server, lane: lane, label: label) else {
+            precondition(false)
+            return Reply(previous: nil, labels: [])
+        }
+        tasks.yieldNow()
+        precondition(decoded.ok() == .some(label) && !bytes.isEmpty)
+        calls += 1
+        return reply
+    }
+    for i in 0..<rounds {
+        let depth = 256 + i % 128
+        var length = -1
+        let reply = descend(depth, report: { n in length = n }, visit: visit)
+        let label = f"{lane}/{i}"
+        precondition(length == depth && calls == i + 1)
+        precondition(reply.previous == previous && reply.labels == [label, f"saved-{label}"])
+        previous = .some(label)
+    }
+    return calls
+}
+
+func main() {
+    let rounds = if process.args().contains("--heavy") { 1024 } else { 128 }
+    let server = Service<Store>()
+    let calls = withScope { scope in
+        let started = scope.serve(server, makeStore)
+        precondition(started.isOk)
+        par let left = client(server, lane: 1, rounds: rounds)
+        par let right = client(server, lane: 2, rounds: rounds)
+        return left + right
+    }
+    precondition(calls == rounds * 2)
+    print(f"ok go_callbacks rounds={rounds} calls={calls}")
+}

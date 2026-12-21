@@ -1,0 +1,90 @@
+// Exercise all 32 source parameters plus a bound receiver. Both the
+// floating-point and integer arguments exceed the register counts on
+// arm64 and x64. The final two closures alias one outer mutable binding.
+import process
+import tasks
+
+class Labels {
+    let left: String
+    let right: String
+}
+
+struct Walk {
+    let depth: Int
+    let seed: Int
+}
+
+impl Walk {
+    // finch-lint: allow(too-many-parameters)
+    func step(
+        _ n: Int, _ a: Int, _ b: Int, _ c: Int, _ d: Int,
+        _ e: Int, _ f: Int, _ g: Int, _ h: Int,
+        _ x0: Float64, _ x1: Float64, _ x2: Float64, _ x3: Float64,
+        _ x4: Float64, _ x5: Float64, _ x6: Float64, _ x7: Float64,
+        _ x8: Float64, _ x9: Float64, _ signed: Int8, _ byte: UInt8,
+        _ low: Int16, _ high: UInt16, _ flag: Bool, _ word: UInt64,
+        _ first: String, _ second: String, _ before: [Int], _ after: [Int],
+        _ labels: Labels, _ add: (Int) -> Void, _ read: () -> Int
+    ) -> Float64 {
+        let index = self.depth - n
+        precondition(a == self.seed + index && b == a + 1 && c == a + 2 && d == a + 3)
+        precondition(e == a + 4 && f == a + 5 && g == a + 6 && h == a + 7)
+        precondition(x0 == Float64(a) + 0.125 && x1 == x0 + 1.0 && x2 == x0 + 2.0)
+        precondition(x3 == x0 + 3.0 && x4 == x0 + 4.0 && x5 == x0 + 5.0)
+        precondition(x6 == x0 + 6.0 && x7 == x0 + 7.0 && x8 == x0 + 8.0 && x9 == x0 + 9.0)
+        precondition(flag == (index % 2 == 0))
+        precondition(signed == Int8.min && byte == UInt8.max)
+        precondition(low == Int16.min && high == UInt16.max && word == UInt64.max)
+        precondition(first == (if flag { labels.left } else { labels.right }))
+        precondition(second == (if flag { labels.right } else { labels.left }))
+        precondition(before[0] == self.seed && after[0] == self.seed + index)
+        if n == 0 {
+            tasks.sleep(milliseconds: 1)
+            precondition(read() == 0)
+            return 0.5
+        }
+        var edited = after
+        edited[0] += 1
+        let next = self.step
+        let reply = next(
+            n - 1, b, c, d, e, f, g, h, a + 8,
+            x1, x2, x3, x4, x5, x6, x7, x8, x9, x0 + 10.0,
+            signed, byte, low, high, !flag, word, second, first,
+            before, edited, labels, add, read
+        )
+        if n % 61 == 0 { tasks.yieldNow() }
+        precondition(before[0] == self.seed && after[0] == a && edited[0] == a + 1)
+        precondition(read() == (n - 1) * n / 2)
+        add(n)
+        return reply + x0 + x9 + Float64(a + h)
+    }
+}
+
+func check(_ depth: Int, seed: Int) -> Int {
+    var total = 0
+    let add: (Int) -> Void = { value in total += value }
+    let read: () -> Int = { total }
+    let walk = Walk(depth: depth, seed: seed)
+    let labels = Labels(left: f"left-{seed}", right: f"right-{seed}")
+    let cells = [seed]
+    let x = Float64(seed) + 0.125
+    let reply = walk.step(
+        depth, seed, seed + 1, seed + 2, seed + 3, seed + 4, seed + 5, seed + 6, seed + 7,
+        x, x + 1.0, x + 2.0, x + 3.0, x + 4.0, x + 5.0, x + 6.0, x + 7.0, x + 8.0, x + 9.0,
+        Int8.min, UInt8.max, Int16.min, UInt16.max, true, UInt64.max,
+        labels.left, labels.right, cells, cells, labels, add, read
+    )
+    // At step k the four terms sum to 4 * (seed + k) + 16.25.
+    let indices = depth * seed + depth * (depth - 1) / 2
+    precondition(reply == 0.5 + Float64(4 * indices) + Float64(depth) * 16.25)
+    precondition(cells[0] == seed && total == depth * (depth + 1) / 2)
+    return total
+}
+
+func main() {
+    let depth = if process.args().contains("--heavy") { 8192 } else { 1024 }
+    par let left = check(depth, seed: 7)
+    par let right = check(depth - 1, seed: 31)
+    precondition(left + right == depth * depth)
+    print(f"ok go_abi depth={depth} total={left + right}")
+}

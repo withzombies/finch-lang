@@ -1,0 +1,81 @@
+// OTP-7894, OTP-8065 and OTP-9140. Every branch leaves a sibling and
+// another payload field to process after the recursive call returns.
+import json
+import process
+import regex
+import tasks
+
+enum Term: Equatable, Hashable, Debug, Encode, Decode {
+    case leaf(Int)
+    case branch([Term], Int)
+}
+
+func tree(_ depth: Int, leaf: Int) -> Term {
+    var item: Term = .leaf(leaf)
+    for _ in 0..<depth { item = .branch([item, .leaf(8)], 9) }
+    return item
+}
+
+func checkTerms(_ depth: Int) -> Bool {
+    let value = tree(depth, leaf: 7)
+    let differentLeaf = tree(depth, leaf: 6)
+    let differentLast = Term.branch([tree(depth - 1, leaf: 7), .leaf(8)], 10)
+    precondition(value != differentLeaf && value != differentLast)
+    let index: [Term: Int] = [value: 1, differentLeaf: 2, differentLast: 3]
+    precondition(index.count == 3 && index[differentLeaf] == .some(2))
+    precondition(index[differentLast] == .some(3))
+
+    // Build the expected text independently of both recursive codecs.
+    let start = #"{"case":"branch","data":{"_0":["#.repeating(depth)
+    let end = #",{"case":"leaf","data":{"_0":8}}],"_1":9}}"#.repeating(depth)
+    let bad = start + #"{"case":"leaf","data":{}}"# + end
+    let rejected: Result<Term, JsonError> = json.decode(bad)
+    precondition(rejected == .err(.missingKey("_0")))
+    let text = start + #"{"case":"leaf","data":{"_0":7}}"# + end
+    precondition(json.encode(value) == .ok(text))
+    let decoded: Result<Term, JsonError> = json.decode(text)
+    guard let copy = decoded.ok() else { return false }
+    precondition(copy == value && index[copy] == .some(1))
+    let prefix = "Term.branch([".repeating(depth) + "Term.leaf(7)"
+    let display = prefix + ", Term.leaf(8)], 9)".repeating(depth)
+    precondition(copy.debugDescription() == display)
+    return checkMap(value, count: 2 * depth)
+}
+
+// OTP-17804. Keep a deep item alongside many siblings. Dictionary
+// iteration order is unspecified, so check each decoded key separately.
+func checkMap(_ value: Term, count: Int) -> Bool {
+    var entries = ["root": value]
+    for i in 0..<count { entries[f"key-{i}"] = .leaf(i) }
+    guard let text = json.encode(entries).ok() else { return false }
+    let decoded: Result<[String: Term], JsonError> = json.decode(text)
+    guard let copy = decoded.ok() else { return false }
+    precondition(copy.count == count + 1 && copy["root"] == .some(value))
+    for i in 0..<count { precondition(copy[f"key-{i}"] == .some(.leaf(i))) }
+    return true
+}
+
+// ERL-208. Reach the native regex engine with a chain of live Finch
+// callers. After a compile error, match a long input and resume the chain.
+func checkPattern(_ n: Int, pairs: Int) -> Int {
+    if n > 0 {
+        let result = checkPattern(n - 1, pairs: pairs)
+        return result + n
+    }
+    precondition(regex.Regex.compile("(".repeating(pairs) + "x").isErr)
+    tasks.yieldNow()
+    guard let pattern = regex.Regex.compile("^(?P<pair>ab)+c$").ok() else { return -1 }
+    let input = "ab".repeating(pairs)
+    precondition(!pattern.isMatch(input + "b"))
+    guard let capture = pattern.captures(input + "c")?.named("pair") else { return -1 }
+    precondition(capture.text == "ab" && capture.start == 2 * pairs - 2)
+    return capture.end
+}
+
+func main() {
+    let depth = if process.args().contains("--heavy") { 4096 } else { 1024 }
+    par let terms = checkTerms(depth)
+    par let result = checkPattern(depth, pairs: depth * 4)
+    precondition(terms && result == depth * (depth + 1) / 2 + depth * 8)
+    print(f"ok erlang_terms depth={depth}")
+}

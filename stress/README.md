@@ -494,6 +494,14 @@ process holding the test's output pipes open.
 | [Numeric conversions](numeric_conversions.finch) | Exercise 4,194,304 values. Compare checked and low-bit conversions with arithmetic on a wider integer and check that inputs are evaluated once. |
 | [Optional orders](optional_orders.finch) | Trace 163,840 checkouts. Verify which arguments run, whether the quote succeeds, how `?` propagates an error, and all 131,072 releases. |
 | [Recursive calls](recursive_stacks.finch) | Keep closures and return slots live across 32,768 recursive calls, park and resume 32 sibling tasks mid-descent and check mixed arguments. Cancel one token shared by up to 8,192 nested boundaries and verify cleanup order before waiting again. |
+| [Native startup](stacks/native_startup.finch) | Open a file and launch captured and interactive children from different points in a deep call. Check the reply, child exit and every caller's return value. |
+| [Scoped bindings](stacks/java_scoped.finch) | Let a child keep up to 32,768 shadowed bindings after the parent pops them. Check the inherited value and the parent's restored default before the last owner exits. |
+| [Argument passing](stacks/go_abi.finch) | Pass 32 mixed arguments through bound methods and confirm every saved value and aggregate return after suspension. |
+| [Callbacks](stacks/go_callbacks.finch) | Switch to the native stack for gzip and resume caller-owned bindings after a service reply and a child join. |
+| [Deferred cleanup](stacks/go_deferred.finch) | Check finalizers, aliases and weak references across normal, error and cancellation exits. |
+| [Live roots](stacks/go_roots.finch) | Keep cyclic actors reachable from older segments while a child runs collection. |
+| [Recursive replies](stacks/erlang_replies.finch) | Carry tracing context and outstanding replies through nested calls and propagate errors back to the caller. |
+| [Nested values](stacks/erlang_terms.finch) | Check comparison, lookup, formatting, JSON and regular expressions after deep calls. |
 | [Parcel handoff](parcel_handoff.finch) | Move two parcels through 16,384 nested handoffs with one worker and four. Read each reply twice while a sibling checks the original labels. Verify both final releases and all 2,048 receipt drops, including the unread half. |
 | [Resource lifetimes](resource_lifetimes.finch) | 300,000 final releases invalidate weak references before `Drop`. Check 600,000 cleanup actions across success and early exits. |
 | [Scope fan-out](scope_fanout.finch) | Start 16,384 children in one scope with at most 64 jobs outstanding. Verify every job's identity and its own visit count after the scope drains. Use `--batches` to run the same jobs in 128 smaller scopes. |

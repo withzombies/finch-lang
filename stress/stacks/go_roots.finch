@@ -1,0 +1,86 @@
+// Idle actors can be cyclic even while their only client is an older
+// stack frame. A child must collect its own discarded cycle without
+// collecting those actors. As calls return, each loses its last client.
+import process
+import tasks
+
+class Counter {
+    let releases: Atomic<Int> = Atomic(0)
+}
+
+class Ticket {
+    let id: Int
+    let counter: Counter
+}
+
+impl Drop for Ticket {
+    func drop() { _ = self.counter.releases.add(1) }
+}
+
+actor Node {
+    let ticket: Ticket
+    var link: Node? = nil
+}
+
+impl Node {
+    func connect(_ node: Node) { self.link = .some(node) }
+
+    func id() -> Int {
+        precondition(self.link.isSome && self.ticket.counter.releases.read() == 0)
+        return self.ticket.id
+    }
+}
+
+func cycle(_ id: Int, counter: Counter) -> Node {
+    let node = Node(ticket: Ticket(id: id, counter: counter))
+    node.connect(node)
+    return node
+}
+
+func checkRelease(_ counter: Counter) {
+    // Collection is opportunistic. Give it repeated safe points, then
+    // fail on a leak instead of waiting indefinitely.
+    for _ in 0..<1024 {
+        if counter.releases.read() > 0 { break }
+        tasks.yieldNow()
+    }
+    precondition(counter.releases.read() == 1)
+}
+
+func sweep() -> Int {
+    let counter = Counter()
+    _ = cycle(0, counter: counter)
+    checkRelease(counter)
+    return counter.releases.read()
+}
+
+let stride = 64
+
+func hold(_ n: Int, counter: Counter) -> Int {
+    let root = cycle(n, counter: counter)
+    let below = descend(n - 1)
+    tasks.yieldNow()
+    return below + root.id()
+}
+
+func descend(_ n: Int) -> Int {
+    if n == 0 {
+        par let collected = sweep()
+        precondition(collected == 1)
+        return 0
+    }
+    if n % stride == 0 {
+        let counter = Counter()
+        let total = hold(n, counter: counter)
+        checkRelease(counter)
+        return total
+    }
+    return descend(n - 1) + n
+}
+
+func main() {
+    let depth = if process.args().contains("--heavy") { 8192 } else { 1024 }
+    let total = descend(depth)
+    precondition(total == depth * (depth + 1) / 2)
+    print(f"ok go_roots depth={depth} cycles={depth / stride + 1}")
+}
