@@ -338,10 +338,11 @@ pub(crate) fn deadline_to_poll_timeout_ms(remaining: Option<Duration>) -> i32 {
 
 #[cfg(target_os = "linux")]
 mod linux_impl {
+    use crate::io::file::lease::FileLease;
     use crate::sched::timers::TimerQueue;
     use std::collections::{HashMap, VecDeque};
     use std::io;
-    use std::os::fd::{AsFd, IntoRawFd, OwnedFd, RawFd};
+    use std::os::fd::{AsFd, AsRawFd, IntoRawFd, OwnedFd, RawFd};
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -469,13 +470,13 @@ mod linux_impl {
     /// `in_flight[op_id].buf` immediately before pushing the SQE, and skips submission if the
     /// op was already abandoned while sitting in `pending_sqes`.
     enum AsyncOpKind {
-        ReadAt { fd: RawFd, offset: u64 },
-        WriteAt { fd: RawFd, offset: u64 },
-        Fsync { fd: RawFd },
-        Accept { fd: RawFd },
-        Connect { fd: RawFd, addrlen: libc::socklen_t },
-        Recv { fd: RawFd, flags: i32 },
-        Send { fd: RawFd, flags: i32 },
+        ReadAt { offset: u64 },
+        WriteAt { offset: u64 },
+        Fsync,
+        Accept,
+        Connect { addrlen: libc::socklen_t },
+        Recv { flags: i32 },
+        Send { flags: i32 },
     }
 
     /// One command queued by a worker thread for the poller thread to submit into `IoUring`.
@@ -497,7 +498,36 @@ mod linux_impl {
         },
     }
 
+    /// The public low-level poller accepts a descriptor number. Pin its open
+    /// description before queueing. Finch files instead transfer an existing
+    /// permit, so ordinary reads and writes need no dup or extra descriptor.
+    enum Descriptor<F> {
+        External(F),
+        File(FileLease),
+    }
+
+    impl Descriptor<RawFd> {
+        fn pin(self) -> io::Result<Descriptor<OwnedFd>> {
+            match self {
+                Self::File(lease) => Ok(Descriptor::File(lease)),
+                Self::External(fd) => {
+                    crate::io::descriptor::duplicate(fd).map(Descriptor::External)
+                }
+            }
+        }
+    }
+
+    impl AsRawFd for Descriptor<OwnedFd> {
+        fn as_raw_fd(&self) -> RawFd {
+            match self {
+                Self::File(lease) => lease.as_raw_fd(),
+                Self::External(fd) => fd.as_raw_fd(),
+            }
+        }
+    }
+
     struct InFlightOp {
+        owner: Descriptor<OwnedFd>,
         phase: InFlightPhase,
         waiter: Option<RegisteredWaiter>,
         buf: OwnedOpBuffer,
@@ -719,10 +749,12 @@ mod linux_impl {
                                 .get(&op_id)
                                 .is_some_and(|op| op.phase != InFlightPhase::Pending);
                             if should_remove {
-                                map.remove(&op_id);
+                                let removed = map.remove(&op_id);
+                                drop(map);
+                                drop(removed);
                                 None
                             } else if let Some(op) = map.get_mut(&op_id) {
-                                build_async_sqe(op_id, kind, &mut op.buf)
+                                build_async_sqe(op_id, kind, op.owner.as_raw_fd(), &mut op.buf)
                             } else {
                                 None
                             }
@@ -759,11 +791,12 @@ mod linux_impl {
     fn build_async_sqe(
         op_id: u64,
         kind: AsyncOpKind,
+        fd: RawFd,
         buf: &mut OwnedOpBuffer,
     ) -> Option<squeue::Entry> {
         let ud = pack_user_data(UringTag::AsyncOp, op_id);
         match (kind, buf) {
-            (AsyncOpKind::ReadAt { fd, offset }, OwnedOpBuffer::Bytes(b)) => {
+            (AsyncOpKind::ReadAt { offset }, OwnedOpBuffer::Bytes(b)) => {
                 let len = clamp_io_len(b.len());
                 Some(
                     opcode::Read::new(Fd(fd), b.as_mut_ptr(), len)
@@ -772,7 +805,7 @@ mod linux_impl {
                         .user_data(ud),
                 )
             }
-            (AsyncOpKind::WriteAt { fd, offset }, OwnedOpBuffer::Bytes(b)) => {
+            (AsyncOpKind::WriteAt { offset }, OwnedOpBuffer::Bytes(b)) => {
                 let len = clamp_io_len(b.len());
                 Some(
                     opcode::Write::new(Fd(fd), b.as_ptr(), len)
@@ -781,10 +814,10 @@ mod linux_impl {
                         .user_data(ud),
                 )
             }
-            (AsyncOpKind::Fsync { fd }, OwnedOpBuffer::None) => {
+            (AsyncOpKind::Fsync, OwnedOpBuffer::None) => {
                 Some(opcode::Fsync::new(Fd(fd)).build().user_data(ud))
             }
-            (AsyncOpKind::Accept { fd }, OwnedOpBuffer::Accept(st)) => {
+            (AsyncOpKind::Accept, OwnedOpBuffer::Accept(st)) => {
                 let addr_ptr =
                     (&mut st.addr as *mut libc::sockaddr_storage).cast::<libc::sockaddr>();
                 let len_ptr = &mut st.len as *mut libc::socklen_t;
@@ -795,7 +828,7 @@ mod linux_impl {
                         .user_data(ud),
                 )
             }
-            (AsyncOpKind::Connect { fd, addrlen }, OwnedOpBuffer::Connect(addr)) => {
+            (AsyncOpKind::Connect { addrlen }, OwnedOpBuffer::Connect(addr)) => {
                 let addr_ptr =
                     (addr.as_ref() as *const libc::sockaddr_storage).cast::<libc::sockaddr>();
                 Some(
@@ -804,7 +837,7 @@ mod linux_impl {
                         .user_data(ud),
                 )
             }
-            (AsyncOpKind::Recv { fd, flags }, OwnedOpBuffer::Bytes(b)) => {
+            (AsyncOpKind::Recv { flags }, OwnedOpBuffer::Bytes(b)) => {
                 let len = clamp_io_len(b.len());
                 Some(
                     opcode::Recv::new(Fd(fd), b.as_mut_ptr(), len)
@@ -813,7 +846,7 @@ mod linux_impl {
                         .user_data(ud),
                 )
             }
-            (AsyncOpKind::Send { fd, flags }, OwnedOpBuffer::Bytes(b)) => {
+            (AsyncOpKind::Send { flags }, OwnedOpBuffer::Bytes(b)) => {
                 let len = clamp_io_len(b.len());
                 Some(
                     opcode::Send::new(Fd(fd), b.as_ptr(), len)
@@ -1465,6 +1498,7 @@ mod linux_impl {
 
         fn submit_and_wait_op(
             &self,
+            source: Descriptor<RawFd>,
             kind: AsyncOpKind,
             buf: OwnedOpBuffer,
         ) -> io::Result<(usize, OwnedOpBuffer)> {
@@ -1478,6 +1512,7 @@ mod linux_impl {
                 return Err(io::Error::from_raw_os_error(libc::ECANCELED));
             }
 
+            let owner = source.pin()?;
             let op_id = uring.alloc_op_id();
             let wait_gen = task.park.prepare_wait();
             let waiter = RegisteredWaiter {
@@ -1490,6 +1525,7 @@ mod linux_impl {
                 map.insert(
                     op_id,
                     InFlightOp {
+                        owner,
                         phase: InFlightPhase::Pending,
                         waiter: Some(waiter),
                         buf,
@@ -1503,7 +1539,9 @@ mod linux_impl {
                     .get(&op_id)
                     .is_some_and(|op| op.phase == InFlightPhase::Pending)
                 {
-                    map.remove(&op_id);
+                    let removed = map.remove(&op_id);
+                    drop(map);
+                    drop(removed);
                 }
                 let _ = task.park.abort_wait_before_switch(wait_gen);
                 return Err(io::Error::from_raw_os_error(libc::ECANCELED));
@@ -1512,7 +1550,7 @@ mod linux_impl {
             uring.enqueue_sqe(PendingSqe::AsyncOp { op_id, kind });
             let _outcome = park_current_task(wait_gen);
 
-            let (action, taken_buf) = {
+            let (action, finished) = {
                 let mut map = uring.in_flight.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(op) = map.get_mut(&op_id) {
                     let (next, action) = transition_inflight_on_waiter_resume(op.phase);
@@ -1521,10 +1559,7 @@ mod linux_impl {
                     match action {
                         WaiterAction::TakeResultAndBuffer(res) => {
                             let removed = map.remove(&op_id);
-                            (
-                                WaiterAction::TakeResultAndBuffer(res),
-                                removed.map(|e| e.buf),
-                            )
+                            (WaiterAction::TakeResultAndBuffer(res), removed)
                         }
                         WaiterAction::SubmitAsyncCancelAndKeepBuffer => {
                             // Keep the entry and its heap buffer alive until the CQE arrives.
@@ -1540,7 +1575,9 @@ mod linux_impl {
             match action {
                 WaiterAction::TakeResultAndBuffer(res) => {
                     let ok_val = cqe_result_to_errno(res).map_err(io::Error::from_raw_os_error)?;
-                    Ok((ok_val, taken_buf.unwrap_or(OwnedOpBuffer::None)))
+                    let finished =
+                        finished.ok_or_else(|| io::Error::from_raw_os_error(libc::EIO))?;
+                    Ok((ok_val, finished.buf))
                 }
                 WaiterAction::SubmitAsyncCancelAndKeepBuffer => {
                     let target_ud = pack_user_data(UringTag::AsyncOp, op_id);
@@ -1554,13 +1591,32 @@ mod linux_impl {
         /// Cooperatively reads from `fd` at `offset` (`u64::MAX` for current file offset)
         /// into `buf` using an `io_uring` `Read` SQE and an owned heap bounce buffer.
         pub fn uring_read_at(&self, fd: RawFd, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+            self.read_with(Descriptor::External(fd), buf, offset)
+        }
+
+        pub(crate) fn read_lease(
+            &self,
+            lease: FileLease,
+            buf: &mut [u8],
+            offset: u64,
+        ) -> io::Result<usize> {
+            self.read_with(Descriptor::File(lease), buf, offset)
+        }
+
+        fn read_with(
+            &self,
+            source: Descriptor<RawFd>,
+            buf: &mut [u8],
+            offset: u64,
+        ) -> io::Result<usize> {
             if buf.is_empty() {
                 return Ok(0);
             }
             let len = clamp_io_len(buf.len()) as usize;
             let bounce = vec![0u8; len].into_boxed_slice();
             let (n, owned) = self.submit_and_wait_op(
-                AsyncOpKind::ReadAt { fd, offset },
+                source,
+                AsyncOpKind::ReadAt { offset },
                 OwnedOpBuffer::Bytes(bounce),
             )?;
             if let OwnedOpBuffer::Bytes(b) = owned {
@@ -1575,13 +1631,32 @@ mod linux_impl {
         /// Cooperatively writes `buf` to `fd` at `offset` (`u64::MAX` for current file offset)
         /// using an `io_uring` `Write` SQE and an owned heap bounce buffer.
         pub fn uring_write_at(&self, fd: RawFd, buf: &[u8], offset: u64) -> io::Result<usize> {
+            self.write_with(Descriptor::External(fd), buf, offset)
+        }
+
+        pub(crate) fn write_lease(
+            &self,
+            lease: FileLease,
+            buf: &[u8],
+            offset: u64,
+        ) -> io::Result<usize> {
+            self.write_with(Descriptor::File(lease), buf, offset)
+        }
+
+        fn write_with(
+            &self,
+            source: Descriptor<RawFd>,
+            buf: &[u8],
+            offset: u64,
+        ) -> io::Result<usize> {
             if buf.is_empty() {
                 return Ok(0);
             }
             let len = clamp_io_len(buf.len()) as usize;
             let bounce = buf[..len].to_vec().into_boxed_slice();
             let (n, _owned) = self.submit_and_wait_op(
-                AsyncOpKind::WriteAt { fd, offset },
+                source,
+                AsyncOpKind::WriteAt { offset },
                 OwnedOpBuffer::Bytes(bounce),
             )?;
             Ok(n)
@@ -1589,7 +1664,15 @@ mod linux_impl {
 
         /// Cooperatively flushes `fd` using an `io_uring` `Fsync` SQE.
         pub fn uring_fsync(&self, fd: RawFd) -> io::Result<()> {
-            let _ = self.submit_and_wait_op(AsyncOpKind::Fsync { fd }, OwnedOpBuffer::None)?;
+            self.sync_with(Descriptor::External(fd))
+        }
+
+        pub(crate) fn sync_lease(&self, lease: FileLease) -> io::Result<()> {
+            self.sync_with(Descriptor::File(lease))
+        }
+
+        fn sync_with(&self, source: Descriptor<RawFd>) -> io::Result<()> {
+            let _ = self.submit_and_wait_op(source, AsyncOpKind::Fsync, OwnedOpBuffer::None)?;
             Ok(())
         }
 
@@ -1600,8 +1683,11 @@ mod linux_impl {
             fd: RawFd,
         ) -> io::Result<(RawFd, libc::sockaddr_storage, libc::socklen_t)> {
             let storage = Box::new(AcceptStorage::new());
-            let (_, owned) = self
-                .submit_and_wait_op(AsyncOpKind::Accept { fd }, OwnedOpBuffer::Accept(storage))?;
+            let (_, owned) = self.submit_and_wait_op(
+                Descriptor::External(fd),
+                AsyncOpKind::Accept,
+                OwnedOpBuffer::Accept(storage),
+            )?;
             if let OwnedOpBuffer::Accept(mut st) = owned
                 && let Some(socket) = st.accepted.take()
             {
@@ -1618,9 +1704,13 @@ mod linux_impl {
             addr: &libc::sockaddr_storage,
             addrlen: libc::socklen_t,
         ) -> io::Result<()> {
+            if addrlen as usize > core::mem::size_of_val(addr) {
+                return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            }
             let owned_addr = Box::new(*addr);
             let _ = self.submit_and_wait_op(
-                AsyncOpKind::Connect { fd, addrlen },
+                Descriptor::External(fd),
+                AsyncOpKind::Connect { addrlen },
                 OwnedOpBuffer::Connect(owned_addr),
             )?;
             Ok(())
@@ -1634,7 +1724,8 @@ mod linux_impl {
             let len = clamp_io_len(buf.len()) as usize;
             let bounce = vec![0u8; len].into_boxed_slice();
             let (n, owned) = self.submit_and_wait_op(
-                AsyncOpKind::Recv { fd, flags },
+                Descriptor::External(fd),
+                AsyncOpKind::Recv { flags },
                 OwnedOpBuffer::Bytes(bounce),
             )?;
             if let OwnedOpBuffer::Bytes(b) = owned {
@@ -1655,8 +1746,8 @@ mod linux_impl {
             let len = clamp_io_len(buf.len()) as usize;
             let bounce = buf[..len].to_vec().into_boxed_slice();
             let (n, _owned) = self.submit_and_wait_op(
+                Descriptor::External(fd),
                 AsyncOpKind::Send {
-                    fd,
                     flags: flags | libc::MSG_NOSIGNAL,
                 },
                 OwnedOpBuffer::Bytes(bounce),

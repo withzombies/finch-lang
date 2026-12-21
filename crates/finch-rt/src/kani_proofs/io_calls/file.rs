@@ -289,11 +289,88 @@ pub(super) fn proof_io_file_close() {
     }
 }
 
+// In this sequential model no worker sleeps on the native condition
+// variable. Exercise real admission, all drop paths and the close counter.
+#[cfg(kani)]
+fn no_sleepers(_: &std::sync::Mutex<()>, _: &std::sync::Condvar) {}
+
+fn check_leases(close_first: bool, stream_first: bool) {
+    let (file, _) = fixture();
+    let stream = file.try_stream().unwrap().unwrap();
+    let reader = file.independent().unwrap();
+    assert!(
+        matches!(file.try_stream(), Ok(None)),
+        "only one shared stream permit"
+    );
+    if close_first {
+        file.close();
+        assert!(matches!(file.try_stream(), Err(crate::io::IoError::Closed)));
+        assert_eq!(
+            file.native_close_count(),
+            0,
+            "never retire two live operations"
+        );
+    }
+    let (first, last) = if stream_first {
+        (stream, reader)
+    } else {
+        (reader, stream)
+    };
+    drop(first);
+    file.close();
+    file.close();
+    assert!(matches!(
+        file.independent(),
+        Err(crate::io::IoError::Closed)
+    ));
+    assert!(
+        file.native_close_count() == 0,
+        "keep the last operation alive"
+    );
+    drop(last);
+    assert!(
+        file.native_close_count() == 1,
+        "last operation retires the closed file"
+    );
+    file.close();
+    assert_eq!(file.native_close_count(), 1);
+    #[cfg(kani)]
+    {
+        kani::cover!(close_first && stream_first, "close then cursor then reader");
+        kani::cover!(
+            close_first && !stream_first,
+            "close then reader then cursor"
+        );
+        kani::cover!(
+            !close_first && stream_first,
+            "cursor then close then reader"
+        );
+        kani::cover!(
+            !close_first && !stream_first,
+            "reader then close then cursor"
+        );
+    }
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(kani, kani::stub(crate::io::file::close_descriptor, os::close))]
+#[cfg_attr(kani, kani::stub(crate::io::file::lease::notify, no_sleepers))]
+pub(super) fn proof_io_file_leases() {
+    #[cfg(kani)]
+    check_leases(kani::any(), kani::any());
+    #[cfg(not(kani))]
+    for i in 0..4 {
+        check_leases(i & 1 != 0, i & 2 != 0);
+    }
+}
+
 #[cfg(not(kani))]
 pub(super) fn smoke() {
     proof_io_file_delivery();
     proof_io_file_write();
     proof_io_file_close();
+    proof_io_file_leases();
 }
 
 #[cfg(not(kani))]

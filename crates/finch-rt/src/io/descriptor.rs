@@ -21,3 +21,16 @@ pub(crate) unsafe fn take_new(result: RawFd) -> Option<OwnedFd> {
     // KANI: proof_descriptor_ownership
     Some(unsafe { OwnedFd::from_raw_fd(result) })
 }
+
+/// For a raw poller request the caller owns the descriptor during submission.
+/// F_DUPFD_CLOEXEC checks it in the kernel without manufacturing a Rust
+/// borrow from an arbitrary (possibly invalid) integer.
+#[cfg(target_os = "linux")]
+pub(crate) fn duplicate(fd: RawFd) -> std::io::Result<OwnedFd> {
+    // SAFETY: F_DUPFD_CLOEXEC takes an integer minimum and no pointers.
+    // KANI: proof_descriptor_ownership
+    let result = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    // SAFETY: A successful duplication gives us a new owned descriptor.
+    // KANI: proof_descriptor_ownership
+    unsafe { take_new(result) }.ok_or_else(std::io::Error::last_os_error)
+}

@@ -3169,9 +3169,9 @@
   },
   {
     "id": "io-inverted-close-test",
-    "path": "crates/finch-rt/src/io/file.rs",
-    "before": "if self.closed.swap(true, Ordering::AcqRel) {",
-    "after": "if !self.closed.swap(true, Ordering::AcqRel) {",
+    "path": "crates/finch-rt/src/io/file/lease.rs",
+    "before": "if previous & CLOSED != 0 {",
+    "after": "if previous & CLOSED == 0 {",
     "harness": "kani_proofs::io_calls::file::proof_io_file_close",
     "expect": "explicit close retires the descriptor immediately"
   },
@@ -3438,5 +3438,54 @@
     "related": [
       "take exactly the successful descriptor including zero"
     ]
+  },
+  {
+    "id": "file-claim-allows-close",
+    "path": "crates/finch-rt/src/io/file/lease.rs",
+    "before": "state & CLOSED != 0 || (stream && state & STREAM != 0)",
+    "after": "stream && state & STREAM != 0",
+    "harness": "kani_proofs::uring::proof_file_admission",
+    "expect": "|out| crate::kani_proofs::uring::valid_admission(state, stream, *out)",
+    "related": [
+      "admission preserves every prior claim"
+    ]
+  },
+  {
+    "id": "file-claim-reenters-cursor",
+    "path": "crates/finch-rt/src/io/file/lease.rs",
+    "before": "stream && state & STREAM != 0",
+    "after": "stream && state & STREAM == STREAM && state & CLOSED != 0",
+    "harness": "kani_proofs::uring::proof_file_admission",
+    "expect": "|out| crate::kani_proofs::uring::valid_admission(state, stream, *out)",
+    "related": [
+      "admission preserves every prior claim"
+    ]
+  },
+  {
+    "id": "file-claim-miscounts-reader",
+    "path": "crates/finch-rt/src/io/file/lease.rs",
+    "before": "if stream { STREAM } else { INDEPENDENT }",
+    "after": "if stream { STREAM } else { STREAM }",
+    "harness": "kani_proofs::uring::proof_file_admission",
+    "expect": "|out| crate::kani_proofs::uring::valid_admission(state, stream, *out)",
+    "related": [
+      "admission preserves every prior claim"
+    ]
+  },
+  {
+    "id": "file-lease-abandons-final-close",
+    "path": "crates/finch-rt/src/io/file/lease.rs",
+    "before": "if previous == CLOSED + units {",
+    "after": "if previous == CLOSED {",
+    "harness": "kani_proofs::io_calls::file::proof_io_file_leases",
+    "expect": "last operation retires the closed file"
+  },
+  {
+    "id": "file-lease-closes-during-read",
+    "path": "crates/finch-rt/src/io/file/lease.rs",
+    "before": "if previous == 0 {",
+    "after": "if previous == 0 || previous == INDEPENDENT {",
+    "harness": "kani_proofs::io_calls::file::proof_io_file_leases",
+    "expect": "keep the last operation alive"
   }
 ]

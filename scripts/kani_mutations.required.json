@@ -357,6 +357,10 @@
   "kani_proofs::io_calls::file::proof_io_file_delivery": [
     "io-declined-read-skips-consumption"
   ],
+  "kani_proofs::io_calls::file::proof_io_file_leases": [
+    "file-lease-abandons-final-close",
+    "file-lease-closes-during-read"
+  ],
   "kani_proofs::io_calls::file::proof_io_file_write": [
     "io-write-count-instead-of-void"
   ],
@@ -772,6 +776,11 @@
   ],
   "kani_proofs::uring::proof_descriptor_ownership": [
     "descriptor-forget-zero"
+  ],
+  "kani_proofs::uring::proof_file_admission": [
+    "file-claim-allows-close",
+    "file-claim-miscounts-reader",
+    "file-claim-reenters-cursor"
   ],
   "kani_proofs::uring::proof_file_worker_completion": [
     "file-ring-keep-unsent",

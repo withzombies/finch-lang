@@ -37,6 +37,7 @@ DIRECT = {
         "workspace::contracts::proof_directory_scope_contract": "crate::workspace::include_source_dir",
     },
     "finch-rt": {
+        "kani_proofs::uring::proof_file_admission": "crate::io::file::lease::admit",
         "kani_proofs::uring::proof_descriptor_ownership": "crate::io::descriptor::take_new",
         "kani_proofs::codec_handles::proof_codec_list_bounds": "crate::codec::indexed",
         "kani_proofs::string::proof_string_layout_contract": "crate::collections::string::string_buffer_layout",
