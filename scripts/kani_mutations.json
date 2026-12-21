@@ -2817,7 +2817,10 @@
     "before": "items.get(usize::try_from(index).ok()?)",
     "after": "items.get(index as u32 as usize)",
     "harness": "kani_proofs::codec_handles::proof_codec_list_bounds",
-    "expect": "a lookup may return only the requested node"
+    "expect": "|result| crate::kani_proofs::codec_handles::exact_index(items, index, result)",
+    "related": [
+      "a lookup may return only the requested node"
+    ]
   },
   {
     "id": "codec-null-record-succeeds",
@@ -3360,5 +3363,69 @@
     "related": [
       "a string result must have exactly one surviving claim"
     ]
+  },
+  {
+    "id": "codec-boolean-inverted",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "CodecNode::Bool(value) => Some(u8::from(*value)),",
+    "after": "CodecNode::Bool(value) => Some(u8::from(!*value)),",
+    "harness": "kani_proofs::codec_handles::outputs::proof_codec_boolean_output",
+    "expect": "only a Boolean overwrites the result with its ABI byte"
+  },
+  {
+    "id": "codec-float-narrow-input",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "CodecNode::Int(n) => Some(*n as f64),",
+    "after": "CodecNode::Int(n) => Some(*n as i32 as f64),",
+    "harness": "kani_proofs::codec_handles::outputs::proof_codec_float_output",
+    "expect": "Float64 preserves signed zero, rounds integers and refuses null"
+  },
+  {
+    "id": "codec-string-to-error-slot",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "write_out_slot_with(out_val, || alloc_finch_str(text))",
+    "after": "write_out_slot_with(out_err_msg, || alloc_finch_str(text))",
+    "harness": "kani_proofs::codec_handles::outputs::proof_codec_string_output",
+    "expect": "the decoder must transfer one string to the selected slot"
+  },
+  {
+    "id": "codec-forgot-field-visit",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "visited.insert(child);",
+    "after": "visited.remove(&child);",
+    "harness": "kani_proofs::codec_handles::outputs::proof_codec_field_visit",
+    "expect": "a field lookup records its node in the visit set"
+  },
+  {
+    "id": "codec-list-leading-comma",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "if let Some(first) = e.list_stack.last_mut() {\n        if !*first {",
+    "after": "if let Some(first) = e.list_stack.last_mut() {\n        if *first {",
+    "harness": "kani_proofs::codec_and_core_io::proof_codec_encoder_list_fields",
+    "expect": "the separator belongs between the two list values"
+  },
+  {
+    "id": "codec-root-extra-owner",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "Self::Root(doc) => Some(Cow::Borrowed(doc)),",
+    "after": "Self::Root(doc) => Some(Cow::Owned(Arc::clone(doc))),",
+    "harness": "kani_proofs::codec_handles::proof_codec_document_reads",
+    "expect": "the root read must reuse its existing owner"
+  },
+  {
+    "id": "codec-record-moves-pointer",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "write_out_slot(out_rec, rec_ptr)",
+    "after": "write_out_slot(out_rec, rec_ptr.wrapping_add(1))",
+    "harness": "kani_proofs::codec_handles::outputs::proof_codec_record_output",
+    "expect": "a valid object publishes the exact borrowed record address"
+  },
+  {
+    "id": "codec-unread-wrong-status",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "slot.write(alloc_finch_str(key));\n    }\n    DEC_ERR_UNKNOWN_KEY",
+    "after": "slot.write(alloc_finch_str(key));\n    }\n    DEC_ERR_INVALID_VALUE",
+    "harness": "kani_proofs::codec_handles::outputs::proof_codec_unknown_field",
+    "expect": "only an unread field publishes an owned name"
   }
 ]

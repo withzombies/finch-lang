@@ -137,14 +137,38 @@
   "kani_proofs::claims::proof_string_cursor_claim": [
     "cursor-consumes-borrow"
   ],
+  "kani_proofs::codec_and_core_io::proof_codec_encoder_list_fields": [
+    "codec-list-leading-comma"
+  ],
   "kani_proofs::codec_and_core_io::proof_core_io_print_c_abi_null_and_primitives": [
     "print-no-file-msg",
     "print-same-length"
+  ],
+  "kani_proofs::codec_handles::outputs::proof_codec_boolean_output": [
+    "codec-boolean-inverted"
+  ],
+  "kani_proofs::codec_handles::outputs::proof_codec_field_visit": [
+    "codec-forgot-field-visit"
+  ],
+  "kani_proofs::codec_handles::outputs::proof_codec_float_output": [
+    "codec-float-narrow-input"
+  ],
+  "kani_proofs::codec_handles::outputs::proof_codec_record_output": [
+    "codec-record-moves-pointer"
+  ],
+  "kani_proofs::codec_handles::outputs::proof_codec_string_output": [
+    "codec-string-to-error-slot"
+  ],
+  "kani_proofs::codec_handles::outputs::proof_codec_unknown_field": [
+    "codec-unread-wrong-status"
   ],
   "kani_proofs::codec_handles::proof_codec_borrowed_values": [
     "codec-child-keeps-root",
     "codec-child-wrong-node",
     "codec-replace-active-alias"
+  ],
+  "kani_proofs::codec_handles::proof_codec_document_reads": [
+    "codec-root-extra-owner"
   ],
   "kani_proofs::codec_handles::proof_codec_empty_input": [
     "codec-empty-parse-success"

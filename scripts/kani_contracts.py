@@ -37,6 +37,7 @@ DIRECT = {
         "workspace::contracts::proof_directory_scope_contract": "crate::workspace::include_source_dir",
     },
     "finch-rt": {
+        "kani_proofs::codec_handles::proof_codec_list_bounds": "crate::codec::indexed",
         "kani_proofs::string::proof_string_layout_contract": "crate::collections::string::string_buffer_layout",
         "kani_proofs::string::proof_string_slice_contract": "crate::collections::string::validate_utf8_slice_range",
         "kani_proofs::ffi_and_io::proof_socket_address_contract": "crate::io::socket::native::connect_address",
