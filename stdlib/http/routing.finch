@@ -18,6 +18,11 @@
 pub trait HttpHandler: Send {
     /// Handles one parsed HTTP/1.1 `Request` and returns the `Response` to transmit.
     func handle(_ request: Request) -> Response
+
+    /// Consider an HTTP/1.1 request to change protocols, such as a WebSocket
+    /// handshake. Return `nil`, the default, to answer it with `handle`. A
+    /// handler that wraps a `Router` should forward this call to it.
+    func upgrade(_ request: Request) -> UpgradeReply? { nil }
 }
 
 /// The original request and the decoded parameters of one matched route.
@@ -48,8 +53,16 @@ impl RouterBuilder {
     /// Add a handler for this method and path pattern. Its captures must be safe to
     /// share across requests.
     pub func route(_ method: Method, _ pattern: String, handler: (RoutedRequest) -> Response) -> RouterBuilder {
-        let action = RouteAction(invoke: handler)
-        let entry = RouteSpec(method: method, pattern: pattern, action: action)
+        let action = RouteAction(invoke: { request in .refused(handler(request)) })
+        let entry = RouteSpec(method: method, pattern: pattern, switches: false, action: action)
+        return RouterBuilder(entries: self.entries.appending(entry))
+    }
+
+    /// Accept protocol switches on GET requests whose path matches `pattern`.
+    /// Use `websocket.accept` in the handler for WebSockets. The handler also
+    /// sees ordinary GET requests for this path and should refuse them.
+    pub func upgrade(_ pattern: String, handler: (RoutedRequest) -> UpgradeReply) -> RouterBuilder {
+        let entry = RouteSpec(method: .get, pattern: pattern, switches: true, action: RouteAction(invoke: handler))
         return RouterBuilder(entries: self.entries.appending(entry))
     }
 
@@ -121,9 +134,36 @@ impl Router {
 
 impl HttpHandler for Router {
     func handle(_ request: Request) -> Response {
-        guard let parts = requestSegments(request.url) else { return Response.statusOnly(400) }
+        match self.find(request) {
+            case let .failed(response) => { return response }
+            case let .matched(entry, route) => {
+                let run = entry.action.invoke
+                if case let .refused(response) = run(route) { return response }
+                // This caller has no connection to hand over.
+                return Response.statusOnly(501)
+            }
+        }
+    }
+
+    func upgrade(_ request: Request) -> UpgradeReply? {
+        guard case let .matched(entry, route) = self.find(request), entry.switches else { return nil }
+        let run = entry.action.invoke
+        return .some(run(route))
+    }
+}
+
+// Private helpers
+
+enum RouteMatch {
+    case failed(Response)
+    case matched(RouteSpec, RoutedRequest)
+}
+
+impl Router {
+    func find(_ request: Request) -> RouteMatch {
+        guard let parts = requestSegments(request.url) else { return .failed(Response.statusOnly(400)) }
         var best: [PathSegment] = []
-        var selected: RouteAction? = nil
+        var selected: RouteSpec? = nil
         var parameters: [(String, String)] = []
         var allowed: [String] = []
         for route in self.routes {
@@ -136,30 +176,29 @@ impl HttpHandler for Router {
             if !sameShape(best, route.segments) { continue }
             allowed = allowed.appending(route.spec.method.asString())
             if route.spec.method == request.method {
-                selected = .some(route.spec.action)
+                selected = .some(route.spec)
                 parameters = captures
             }
         }
-        if allowed.isEmpty { return Response.statusOnly(404) }
-        guard let action = selected else {
-            return Response.statusOnly(405).withHeader("Allow", allowed.join(", "))
+        if allowed.isEmpty { return .failed(Response.statusOnly(404)) }
+        guard let entry = selected else {
+            return .failed(Response.statusOnly(405).withHeader("Allow", allowed.join(", ")))
         }
-        let run = action.invoke
-        return run(RoutedRequest(request: request, parameters: parameters))
+        return .matched(entry, RoutedRequest(request: request, parameters: parameters))
     }
 }
-
-// Private helpers
 
 // The compiler checks the environment of this immutable callback at
 // construction, including when it arrives through a forwarding helper.
 struct RouteAction {
-    let invoke: (RoutedRequest) -> Response
+    let invoke: (RoutedRequest) -> UpgradeReply
 }
 
 struct RouteSpec {
     let method: Method
     let pattern: String
+    // Upgrade routes may switch protocols. Others always answer with a response.
+    let switches: Bool
     let action: RouteAction
 }
 

@@ -24,6 +24,26 @@ pub struct UpgradeResponse {
     pub let pending: [UInt8]
 }
 
+/// A server's connection after it has sent the 101 response. The server closes
+/// the socket when the protocol callback returns or its task is cancelled.
+pub struct UpgradedSocket {
+    /// The accepted TCP connection. Separate tasks can read and write.
+    pub let socket: Socket
+    /// Bytes the client sent after its request. Consume these before reading.
+    pub let pending: [UInt8]
+    /// Cancelled when the server begins to shut down. Finish within its grace period.
+    pub let stopping: tasks.Cancellation
+}
+
+/// A server's answer to a request that asked to change protocols.
+pub enum UpgradeReply {
+    /// Send 101 with these headers, then give the connection to the callback.
+    /// Include `Upgrade`. The server supplies `Connection: Upgrade`.
+    case switching(Headers, (UpgradedSocket) -> Void)
+    /// Keep speaking HTTP and send this response.
+    case refused(Response)
+}
+
 /// Send a bodyless HTTP/1.1 GET on an already connected transport. The
 /// caller owns the stream, deadline and protocol-specific negotiation.
 /// Use `websocket.connect` for WebSockets.
@@ -48,6 +68,39 @@ pub func upgrade<T: io.ByteTransport>(
         return .err(.protocolError("unexpected body framing in an upgrade"))
     }
     return .ok(UpgradeResponse(head: head, pending: reader.takePending()))
+}
+
+// RFC 9110 section 7.8 requires a server to ignore Upgrade in HTTP/1.0.
+// A request body would sit between the head and the next protocol's bytes.
+func asksToUpgrade(_ request: Request, _ reader: HttpBufReader) -> Bool {
+    !reader.http1_0 && request.method == .get && request.body.isEmpty && hasUpgrade(request.headers)
+}
+
+/// Give one parsed request to its handler and finish the connection.
+func answerRequest<H: HttpHandler>(
+    _ socket: Socket, _ reader: HttpBufReader, _ request: Request, _ handler: H, _ stopping: tasks.Cancellation
+) -> Result<Void, HttpError> {
+    if asksToUpgrade(request, reader), let reply = handler.upgrade(request) {
+        match reply {
+            case let .refused(response) => {
+                return http1WriteReply(socket, method: request.method, response: response)
+            }
+            case let .switching(headers, run) => {
+                let head = headers.set("Connection", "Upgrade")
+                let valid = head.validate().isOk && hasUpgrade(head) &&
+                    !head.contains("content-length") && !head.contains("transfer-encoding")
+                if !valid {
+                    _ = http1WriteReply(socket, method: request.method, response: Response.statusOnly(500))
+                    return .err(.protocolError("invalid protocol switch headers"))
+                }
+                socket.writeBytes(http1ResponseHeader(101, head))
+                    .mapError { e in HttpError.transport(io.errorMessage(e)) }?
+                run(UpgradedSocket(socket: socket, pending: reader.takePending(), stopping: stopping))
+                return .ok(())
+            }
+        }
+    }
+    return http1WriteReply(socket, method: request.method, response: handler.handle(request))
 }
 
 func hasUpgrade(_ headers: Headers) -> Bool {

@@ -3,6 +3,8 @@
 Use a WebSocket when either side can send the next message. A dashboard
 might send one subscription request and receive many updates on the same
 connection. For a single request and reply, start with [HTTP](tls-and-http.md).
+Finch has a client and a server. For both ends of a chat room in one
+package, run [`examples/websocket_chat`](https://github.com/withzombies/finch-lang/tree/main/examples/websocket_chat).
 
 ## Request an update
 
@@ -117,17 +119,173 @@ func main() {
 }
 ```
 
+## Accept connections on a server
+
+Add an `upgrade` route to an [HTTP router](tls-and-http.md#serving-until-cancellation)
+and answer it with `websocket.accept`. The other routes keep working on
+the same port. The block owns the conversation, as `use` does for a client.
+
+```finch
+import http
+import tasks
+import websocket
+
+func echo(_ channel: websocket.Connection) -> Result<Void, websocket.WebSocketError> {
+    while case let .text(text) = channel.receive()? {
+        channel.send(text)?
+    }
+    return .ok(())
+}
+
+func main() -> Result<Void, http.HttpError> {
+    let router = http.Router.builder()
+        .get("/health") { _ in http.Response.ok("ready") }
+        .upgrade("/echo") { route in
+            websocket.accept(route.request) { channel in echo(channel) }
+        }
+        .build()?
+    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 64)?
+    let stop = tasks.Cancellation()
+    par let serving = server.serve(router, until: stop)
+    let reply = websocket.connect(f"ws://127.0.0.1:{server.localPort()}/echo").andThen { socket in
+        socket.use { channel in
+            channel.send("hello")?
+            return channel.receive()
+        }
+    }
+    stop.cancel()
+    serving?
+    precondition(reply.ok() == .some(.text("hello")))
+    return .ok(())
+}
+```
+
+`accept` checks the opening request before it calls the block. A plain
+GET gets `426`. A malformed request gets `400` and a foreign origin `403`.
+When the block returns `.ok`, the client sees close status 1000. After
+`.err` it sees 1011. The error stays on the server, so log it inside the
+block if you need it.
+
+Each connection holds one of the server's `maxInFlight` slots until its
+block returns. Allow for every client you expect to stay connected, plus
+ordinary requests.
+
+### Send from another task
+
+A `Connection` belongs to the task that receives on it. Call `sender()`
+for a `websocket.Sender` that any task can use. Messages from different
+tasks go out whole, one after another. A chat room keeps one sender for
+each member. A price feed keeps one for each subscriber.
+
+```finch
+import tasks
+import websocket
+
+func broadcast(_ line: String, to members: [websocket.Sender]) {
+    withScope { scope in
+        for member in members {
+            scope.spawn {
+                _ = tasks.withTimeout(milliseconds: 1000) { member.send(line) }
+            }
+        }
+    }
+}
+
+func ticks(_ channel: websocket.Connection) -> Result<Void, websocket.WebSocketError> {
+    let line = channel.sender()?
+    withScope { scope in
+        scope.spawn {
+            while line.send("tick").isOk {
+                tasks.sleep(milliseconds: 1000)
+            }
+        }
+        // Reading answers pings and notices when the client leaves.
+        while case .ok(.text(_)) = channel.receive() {}
+        _ = line.requestClose()
+    }
+    return .ok(())
+}
+```
+
+A peer that stops reading makes `send` wait. Put a timeout around the send,
+as `broadcast` does, so one slow member cannot hold up the rest. If the
+timeout interrupts a partly written message, that connection ends. Keep
+sends outside an actor's turn: ask the actor for the current members,
+then send to them.
+
+On a client, `sender()` works for `ws://`. A `wss://` connection returns
+`.err(.transport(.unsupported))` because its TLS state belongs to one task.
+
+**Reject** using the connection itself in a child task. `receive` and the
+bytes it has buffered stay with the block that owns them.
+
+```finch,compile_fail
+import websocket
+
+func invalid(_ channel: websocket.Connection) {
+    withScope { scope in
+        scope.spawn { _ = channel.send("tick") }
+        _ = channel.receive()
+    }
+}
+```
+
+### Decide who can connect
+
+A browser lets any page open a WebSocket to your server and attaches the
+user's cookies. By default `accept` allows an `Origin` only when it names
+the server's own host. List any other site that should connect. A client
+that sends no `Origin`, such as a command line tool, is accepted, so check
+credentials as well.
+
+```finch
+import http
+import websocket
+
+func feed(_ route: http.RoutedRequest) -> http.UpgradeReply {
+    guard route.request.headers.get("Authorization") == .some("Bearer birds") else {
+        return .refused(http.Response.text(401, "sign in first"))
+    }
+    let options = websocket.AcceptOptions(
+        protocols: ["birds.v2"], allowedOrigins: ["https://birds.example"], maxMessageBytes: 64 * 1024)
+    return websocket.accept(route.request, options: options) { channel in
+        channel.send("welcome")
+    }
+}
+
+func main() -> Result<Void, http.HttpError> {
+    let router = http.Router.builder().upgrade("/feed") { route in feed(route) }.build()?
+    precondition(router.handle(http.Request.get("/feed")).status == 401)
+    return .ok(())
+}
+```
+
+`http.Server` speaks plain HTTP. To offer `wss://`, put a proxy that
+terminates TLS in front of it. The origin check compares the browser's
+`Origin` with the `Host` header, so the proxy must pass the public host
+through. If it rewrites `Host`, add the public origin to `allowedOrigins`.
+
+### Lost clients and shutdown
+
+The server pings a quiet client every 30 seconds. If a pending `receive`
+hears nothing for a whole interval after a ping, the connection ends. Set
+`pingIntervalMs` to change the interval or to zero to turn pings off.
+Pongs arrive through `receive`, so keep reading while you wait for work.
+
+When the server's stop signal fires, each client gets close status 1001.
+The block sees `.closed` at its next `receive` and has the server's
+`graceMs` to finish. Its task is cancelled after that.
+
 ## Limits
 
-- Keep the connection on one task. Control frames are serviced during
-  reads and closing. There is no background reader.
+- Receive on one task. Control frames are serviced during reads and
+  closing. A client has no background reader.
 - The default limit is 8 MiB per message, counting all fragments together.
   An oversized send returns `.tooLarge` before writing. An oversized
   inbound message ends the conversation. Ping payloads can contain at most
   125 bytes, and a close reason can contain at most 123 UTF-8 bytes.
-- This is an [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455) client over
-  HTTP/1.1. Server upgrades, compression extensions and WebSockets over
-  HTTP/2 are outside this API.
+- This is [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455) over HTTP/1.1.
+  Compression extensions and WebSockets over HTTP/2 are outside this API.
 
 See the [WebSocket reference](../api/websocket.md) for all options and
 error cases.

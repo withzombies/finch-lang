@@ -25,6 +25,8 @@ class HttpBufReader {
     var eof: Bool = false
     var headerBytesLeft: Int = 65536
     var maxBodyBytes: Int = 16777216
+    // Set by the request parser. HTTP/1.0 cannot switch protocols.
+    var http1_0: Bool = false
 }
 
 impl HttpBufReader {
@@ -388,6 +390,7 @@ func http1ReadRequestFromReader(_ reader: HttpBufReader) -> Result<Request, Http
     if parts.count != 3 || (parts[2] != "HTTP/1.1" && parts[2] != "HTTP/1.0") || parts[1].isEmpty {
         return .err(.protocolError("malformed HTTP/1.1 request line '\(reqLine)'"))
     }
+    reader.http1_0 = parts[2] == "HTTP/1.0"
     let method = Method.parse(parts[0])?
     let target = parts[1]
     let headers = http1ReadHeaders(reader)?
@@ -467,6 +470,7 @@ func httpFormatHex(_ value: Int) -> String {
 
 func httpReasonPhrase(_ status: Int) -> String {
     match status {
+        case 101 => "Switching Protocols"
         case 200 => "OK"
         case 201 => "Created"
         case 202 => "Accepted"
@@ -484,9 +488,11 @@ func httpReasonPhrase(_ status: Int) -> String {
         case 405 => "Method Not Allowed"
         case 409 => "Conflict"
         case 413 => "Content Too Large"
+        case 426 => "Upgrade Required"
         case 429 => "Too Many Requests"
         case 431 => "Request Header Fields Too Large"
         case 500 => "Internal Server Error"
+        case 501 => "Not Implemented"
         case 502 => "Bad Gateway"
         case 503 => "Service Unavailable"
         case 504 => "Gateway Timeout"

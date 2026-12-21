@@ -1,0 +1,153 @@
+// A connection belongs to the task that receives from it. Give its sender to
+// other tasks that have something to say on the same connection.
+// ```finch
+// import websocket
+// func announce(_ text: String, to peers: [websocket.Sender]) -> Int {
+//     var reached = 0
+//     for peer in peers {
+//         if peer.send(text).isOk { reached += 1 }
+//     }
+//     return reached
+// }
+// func main() {
+//     precondition(announce("hello", to: []) == 0)
+// }
+// ```
+
+import io
+import tasks
+
+/// The outgoing half of a connection. Any number of tasks can share it.
+/// Each message goes out whole, even while another task is receiving.
+pub class Sender {
+    let socket: io.Socket
+    let toClient: Bool
+    let limit: Int
+    // One frame at a time. Pongs and the close reply take turns here too.
+    let turn: Semaphore = Semaphore(1)
+    let closing: Atomic<Int> = Atomic(0)
+    let ended: Atomic<Int> = Atomic(0)
+    // Progress counters for watchPeer. A pending receive counts as waiting.
+    let heard: Atomic<Int> = Atomic(0)
+    let wrote: Atomic<Int> = Atomic(0)
+    let waiting: Atomic<Int> = Atomic(0)
+}
+
+impl Sender {
+    /// Send a complete text message as UTF-8. A slow peer makes this wait. If a
+    /// caller's timeout interrupts a partly written frame, the connection ends.
+    pub func send(_ text: String) -> Result<Void, WebSocketError> {
+        self.sendMessage(.text, text.utf8.toArray())
+    }
+
+    /// Send a complete binary message, preserving every byte.
+    pub func send(bytes data: [UInt8]) -> Result<Void, WebSocketError> {
+        self.sendMessage(.binary, data)
+    }
+
+    /// Send a close frame without waiting for the reply. The task that receives
+    /// sees the peer's answer as `.closed`. Later sends return `.err(.closed)`.
+    pub func requestClose(code: Int = 1000, reason: String = "") -> Result<Void, WebSocketError> {
+        if self.isClosed() { return .ok(()) }
+        return self.transmit(.close, closePayload(code, reason)?)
+    }
+
+    /// True once the connection has ended for every task that uses it.
+    pub func isClosed() -> Bool { self.ended.read() > 0 }
+
+    func sendMessage(_ kind: Opcode, _ data: [UInt8]) -> Result<Void, WebSocketError> {
+        if data.count > self.limit { return .err(.tooLarge) }
+        return self.transmit(kind, data)
+    }
+
+    func transmit(_ kind: Opcode, _ payload: [UInt8]) -> Result<Void, WebSocketError> {
+        let socket = self.socket
+        return self.transmit(kind, payload, through: { data in socket.writeBytes(data) })
+    }
+
+    // Decide whether the frame is still allowed after taking the turn. A
+    // cancelled wait has written nothing, so it leaves the connection usable.
+    func transmit(
+        _ kind: Opcode, _ payload: [UInt8], through write: ([UInt8]) -> Result<Void, IOError>
+    ) -> Result<Void, WebSocketError> {
+        if kind.control() && payload.count > 125 { return .err(.tooLarge) }
+        let frame = if self.toClient {
+            encodeFrame(kind, payload, [])
+        } else {
+            clientFrame(kind, payload)?
+        }
+        return self.turn.withPermit {
+            if self.isClosed() { return .err(.closed) }
+            if kind == .close {
+                // The first close wins. Both ends send at most one.
+                if self.closing.fetchAdd(1) > 0 { return .ok(()) }
+            } else if self.closing.read() > 0 {
+                return .err(.closed)
+            }
+            return self.writeFrame(frame, write)
+        }
+    }
+
+    func writeFrame(
+        _ frame: [UInt8], _ write: ([UInt8]) -> Result<Void, IOError>
+    ) -> Result<Void, WebSocketError> {
+        var sent = false
+        return scoped {
+            // Pieces let watchPeer tell a slow peer from one that stopped reading.
+            var start = 0
+            while start < frame.count {
+                let end = if frame.count - start > 65536 { start + 65536 } else { frame.count }
+                let part = if end - start == frame.count { frame } else { frame.slice(start..<end) }
+                write(part).mapError(connectionFailure)?
+                _ = self.wrote.add(1)
+                start = end
+            }
+            sent = true
+            return .ok(())
+        } onExit: {
+            // A partial frame leaves no boundary at which to resume.
+            if !sent { self.abort() }
+        }
+    }
+
+    func abort() {
+        _ = self.ended.add(1)
+        self.socket.close()
+    }
+}
+
+// Private helpers
+
+/// Ping at each interval and end a connection whose peer has gone. A handler
+/// that is busy and not receiving cannot see pongs, so it is never blamed.
+func watchPeer(_ line: Sender, everyMs: Int) {
+    if everyMs == 0 {
+        while !line.isClosed() { tasks.sleep(milliseconds: 3_600_000) }
+        return
+    }
+    while !line.isClosed() {
+        tasks.sleep(milliseconds: everyMs)
+        let heard = line.heard.read()
+        let wrote = line.wrote.read()
+        let ping = tasks.withTimeout(milliseconds: everyMs) { line.transmit(.ping, []) }
+        if ping == .err(.expired) && line.wrote.read() == wrote {
+            line.abort()
+            return
+        }
+        tasks.sleep(milliseconds: everyMs)
+        if line.waiting.read() > 0 && line.heard.read() == heard {
+            line.abort()
+            return
+        }
+    }
+}
+
+/// Look after one server connection until its handler finishes. Tell the peer
+/// that the server is going away as soon as shutdown begins.
+func tendConnection(_ line: Sender, _ stopping: tasks.Cancellation, everyMs: Int) {
+    let watched: Result<Void, CancellationError<Never>> = tasks.withCancellation(stopping) {
+        watchPeer(line, everyMs: everyMs)
+        return .ok(())
+    }
+    if watched.isErr { _ = line.requestClose(code: 1001, reason: "server stopping") }
+}

@@ -1,0 +1,310 @@
+// Run accepted connections through a real http.Server. Raw sockets check the
+// wire bytes separately from this module's own client.
+
+func withServer<T: Send>(
+    _ route: (http.RoutedRequest) -> http.UpgradeReply, graceMs: Int = 3000,
+    _ body: (Int, tasks.Cancellation) -> T
+) -> T? {
+    let builder = http.Router.builder().upgrade("/live/{room}", handler: route)
+        .get("/health") { _ in http.Response.ok("ready") }
+    guard let router = builder.build().ok(),
+    let server = http.Server.bind("127.0.0.1:0", maxInFlight: 4, graceMs: graceMs)
+        .ok() else { return nil }
+    let stop = tasks.Cancellation()
+    let port = server.localPort()
+    par let serving = server.serve(router, until: stop)
+    let result = tasks.withTimeout(milliseconds: 8000) { () -> Result<T, Never> in .ok(body(port, stop)) }
+    stop.cancel()
+    if serving.isErr { return nil }
+    return result.ok()
+}
+
+func echo(_ channel: Connection) -> Result<Void, WebSocketError> {
+    while !channel.isClosed() {
+        match channel.receive()? {
+            case let .text(text) => { channel.send(text)? }
+            case let .binary(data) => { channel.send(bytes: data)? }
+            case .closed(_, _) => {}
+        }
+    }
+    return .ok(())
+}
+
+func dial<T>(
+    _ port: Int, options: Options? = nil, _ body: (Connection) -> Result<T, WebSocketError>
+) -> Result<T, WebSocketError> {
+    let peer = connect("ws://127.0.0.1:\(port)/live/birds", options: options ?? Options())?
+    return peer.use(body)
+}
+
+// Send an RFC example key, then frames in the same write as the request.
+func rawOpening(_ extra: String = "") -> String {
+    "GET /live/birds HTTP/1.1\r\nHost: bird.test\r\nUpgrade: WebSocket\r\n" +
+        "Connection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\n" +
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\(extra)\r\n"
+}
+
+func rawExchange(_ port: Int, _ frames: [UInt8], reply count: Int) -> Result<[UInt8], IOError> {
+    let socket = io.Socket.connect("127.0.0.1:\(port)")?
+    return io.SocketTransport.wrap(socket).use { peer in
+        peer.writeAll(rawOpening().utf8.toArray().appending(contentsOf: frames))?
+        if peer.readLine()? != "HTTP/1.1 101 Switching Protocols" { return .err(.other("no upgrade")) }
+        var accepted = false
+        while true {
+            let line = peer.readLine()?
+            if line == "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" { accepted = true }
+            if line.isEmpty { break }
+        }
+        if !accepted { return .err(.other("wrong accept key")) }
+        return peer.readExact(count)
+    }
+}
+
+@Test
+func acceptedConnectionsShareThePortWithRoutes() {
+    let options = AcceptOptions(protocols: ["v2", "v1"])
+    let route = { (r: http.RoutedRequest) -> http.UpgradeReply in
+        accept(r.request, options: options) { channel in
+            channel.send(r.pathParam("room") ?? "")?
+            return echo(channel)
+        }
+    }
+    let passed = withServer(route) { port, _ in
+        let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
+        let base = "http://127.0.0.1:\(port)"
+        let health = client.get(base + "/health").ok()?.status == .some(200)
+        let plain = client.get(base + "/live/birds").ok()?.status == .some(426)
+        let talked = dial(port, options: .some(Options(protocols: ["v1", "v2"]))) { channel in
+            let room = channel.receive()?
+            channel.send("žluna")?
+            let text = channel.receive()?
+            let large = fixture(200_000)
+            channel.send(bytes: large)?
+            let data = channel.receive()?
+            return .ok(room == .text("birds") && text == .text("žluna") && data == .binary(large) &&
+                channel.negotiatedProtocol() == .some("v2"))
+        }
+        return health && plain && talked == .ok(true)
+    }
+    #expect(passed == .some(true))
+}
+
+@Test
+func rawFramesMatchTheServerSideOfTheProtocol() {
+    let route = { (r: http.RoutedRequest) -> http.UpgradeReply in
+        accept(r.request, options: AcceptOptions(maxMessageBytes: 5)) { channel in echo(channel) }
+    }
+    let passed = withServer(route) { port, _ in
+        // RFC 6455 section 5.7: masked "Hello", then an unmasked reply.
+        let hello: [UInt8] = [0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58]
+        let echoed: [UInt8] = [0x81, 5, 72, 101, 108, 108, 111]
+        // A ping between fragments, then a close with status 1000.
+        let split: [UInt8] = [0x01, 0x81, 0, 0, 0, 0, 97, 0x89, 0x81, 1, 1, 1, 1, 6,
+            0x80, 0x81, 0, 0, 0, 0, 98, 0x88, 0x82, 0, 0, 0, 0, 3, 232]
+        return rawExchange(port, hello, reply: 7) == .ok(echoed) &&
+            rawExchange(port, split, reply: 11) == .ok([0x8a, 1, 7, 0x81, 2, 97, 98, 0x88, 2, 3, 232]) &&
+            rawExchange(port, [0x81, 1, 97], reply: 4) == .ok([0x88, 2, 3, 234]) &&
+            rawExchange(port, [0x81, 0x81, 0, 0, 0, 0, 0xff], reply: 4) == .ok([0x88, 2, 3, 239]) &&
+            rawExchange(port, [0x82, 0x86, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6], reply: 4) == .ok([0x88, 2, 3, 241])
+    }
+    #expect(passed == .some(true))
+}
+
+@Test
+func otherTasksPushWhileTheHandlerReceives() {
+    let route = { (r: http.RoutedRequest) -> http.UpgradeReply in
+        accept(r.request) { channel in
+            let sender = channel.sender()?
+            withScope { scope in
+                for task in 0..<4 {
+                    scope.spawn {
+                        for n in 0..<25 { _ = sender.send(bytes: fixture(1000 * task + n + 1)) }
+                    }
+                }
+                return echo(channel)
+            }
+        }
+    }
+    let passed = withServer(route) { port, _ in
+        dial(port) { channel in
+            var pushed: Set<Int> = Set()
+            var echoes = 0
+            // Pings make automatic pongs compete with every other frame.
+            for _ in 0..<20 {
+                channel.ping([1])?
+                channel.send("mine")?
+            }
+            while pushed.count < 100 || echoes < 20 {
+                match channel.receive()? {
+                    case let .binary(data) => {
+                        if data != fixture(data.count) { return .ok(false) }
+                        pushed = pushed.inserting(data.count)
+                    }
+                    case let .text(text) => { if text == "mine" { echoes += 1 } }
+                    case .closed(_, _) => { return .ok(false) }
+                }
+            }
+            return .ok(true)
+        }
+    }
+    #expect(passed == .some(.ok(true)))
+}
+
+@Test
+func handlerResultAndServerShutdownChooseTheCloseStatus() {
+    let route = { (r: http.RoutedRequest) -> http.UpgradeReply in
+        accept(r.request) { channel in
+            channel.send("open")?
+            return match channel.receive()? {
+                case .text("fail") => .err(.invalidRequest("no"))
+                case .text(_) => .ok(())
+                case _ => .ok(())
+            }
+        }
+    }
+    let closing = { (port: Int, word: String) -> Result<Message, WebSocketError> in
+        dial(port) { channel in
+            _ = channel.receive()?
+            channel.send(word)?
+            return channel.receive()
+        }
+    }
+    let passed = withServer(route) { port, stop in
+        let finished = closing(port, "done") == .ok(.closed(.some(1000), ""))
+        let failed = closing(port, "fail") == .ok(.closed(.some(1011), ""))
+        let stopped = dial(port) { channel in
+            _ = channel.receive()?
+            stop.cancel()
+            return channel.receive()
+        }
+        return finished && failed && stopped == .ok(.closed(.some(1001), "server stopping"))
+    }
+    #expect(passed == .some(true))
+}
+
+@Test
+func pingsEndADeadConnectionAndKeepALiveOne() {
+    let quiet = AcceptOptions(pingIntervalMs: 80)
+    let route = { (r: http.RoutedRequest) -> http.UpgradeReply in
+        accept(r.request, options: quiet) { channel in echo(channel) }
+    }
+    let result = withServer(route) { port, _ in
+        // This peer reads the ping and never answers. EOF must follow.
+        let silent: Result<Bool, IOError> = io.withConnection("127.0.0.1:\(port)") { socket in
+            socket.writeBytes(rawOpening().utf8.toArray())?
+            while !(socket.read(maxBytes: 4096)?).isEmpty {}
+            return .ok(true)
+        }
+        // This client answers pings from a receive that outlasts many intervals.
+        let live = dial(port) { channel in
+            let wait = channel.sender()?
+            return withScope { scope in
+                scope.spawn {
+                    tasks.sleep(milliseconds: 700)
+                    _ = wait.send("still here")
+                }
+                return channel.receive()
+            }
+        }
+        return silent == .ok(true) && live == .ok(.text("still here"))
+    }
+    #expect(result == .some(true))
+}
+
+@Test
+func requestCloseLetsTheReceivingTaskSeeTheReply() {
+    let route = { (r: http.RoutedRequest) -> http.UpgradeReply in
+        accept(r.request) { channel in echo(channel) }
+    }
+    let passed = withServer(route) { port, _ in
+        dial(port) { channel in
+            let sender = channel.sender()?
+            sender.requestClose(code: 4000, reason: "bye")?
+            // One close only. Later messages are refused before they are written.
+            if sender.requestClose(code: 4001).isErr || sender.send("late") != .err(.closed) { return .ok(false) }
+            let end = channel.receive()?
+            return .ok(end == .closed(.some(4000), "bye") && sender.isClosed() && channel.isClosed())
+        }
+    }
+    #expect(passed == .some(.ok(true)))
+}
+
+@Test
+func interruptedSendEndsOnlyAPartlyWrittenConnection() {
+    let outcome: Result<Bool, IOError> = io.withListener("127.0.0.1:0") { listener in
+        let near = io.Socket.connect("127.0.0.1:\(listener.localPort())")?
+        let far = listener.accept()?
+        return near.use { socket in
+            let line = Sender(socket: socket, toClient: true, limit: 64 * 1024 * 1024)
+            // The peer reads nothing, so a large frame fills the kernel buffers.
+            let large = fixture(32 * 1024 * 1024)
+            let queued = withScope { scope in
+                let stuck = tasks.Cancellation()
+                scope.spawn {
+                    let _ = tasks.withCancellation(stuck) { line.send(bytes: large) }
+                }
+                // The first piece is out, so this frame holds the turn.
+                while line.wrote.read() == 0 { tasks.sleep(milliseconds: 5) }
+                let waited = tasks.withTimeout(milliseconds: 100) { line.send("behind") }
+                let usable = waited == .err(.expired) && !line.isClosed()
+                stuck.cancel()
+                return usable
+            }
+            far.close()
+            return .ok(queued && line.isClosed() && line.send("after") == .err(.closed))
+        }
+    }
+    #expect(outcome == .ok(true))
+}
+
+func opening(_ headers: [(String, String)], options: AcceptOptions? = nil) -> Int {
+    var fields = http.Headers.empty()
+        .set("Host", "bird.test:8080")
+        .set("Upgrade", "websocket")
+        .set("Connection", "Upgrade").set("Sec-WebSocket-Version", "13")
+        .set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+    for (name, value) in headers {
+        fields = if value.isEmpty { fields.removing(name) } else { fields.set(name, value) }
+    }
+    return match checkOpening(http.Request.get("/live").copy(headers: fields), options ?? AcceptOptions()) {
+        case .ok(_) => 101
+        case let .err(response) => response.status
+    }
+}
+
+@Test
+func openingRequestsAreCheckedBeforeTheHandlerRuns() {
+    #expect(opening([]) == 101)
+    #expect(opening([("Upgrade", "h2c")]) == 426)
+    #expect(opening([("Connection", "close")]) == 400)
+    #expect(opening([("Host", "")]) == 400)
+    #expect(opening([("Sec-WebSocket-Version", "8")]) == 426)
+    #expect(opening([("Sec-WebSocket-Key", "")]) == 400)
+    #expect(opening([("Sec-WebSocket-Key", "c2hvcnQ=")]) == 400)
+    #expect(opening([("Sec-WebSocket-Protocol", "a, b c")]) == 400)
+    #expect(opening([("Sec-WebSocket-Protocol", "a,b")]) == 101)
+    #expect(opening([], options: .some(AcceptOptions(protocols: ["a", "a"]))) == 500)
+    #expect(opening([], options: .some(AcceptOptions(pingIntervalMs: -1))) == 500)
+}
+
+@Test
+func originsDefaultToTheServersOwnHost() {
+    let partner = AcceptOptions(allowedOrigins: ["https://Partner.test"])
+    #expect(opening([("Origin", "http://BIRD.test:8080")]) == 101)
+    #expect(opening([("Origin", "http://bird.test")]) == 403)
+    #expect(opening([("Origin", "https://evil.test")]) == 403)
+    #expect(opening([("Origin", "null")]) == 403)
+    #expect(opening([("Origin", "https://partner.test")], options: .some(partner)) == 101)
+    #expect(opening([("Origin", "http://partner.test")], options: .some(partner)) == 403)
+    #expect(opening([("Origin", "https://evil.test")], options: .some(AcceptOptions(allowedOrigins: ["*"]))) == 101)
+}
+
+@Test
+func protocolsRepeatAcrossHeaderLines() {
+    let fields = http.Headers.empty()
+        .append("Sec-WebSocket-Protocol", "a, b")
+        .append("Sec-WebSocket-Protocol", "c")
+    #expect(listed(fields, "sec-websocket-protocol") == ["a", "b", "c"])
+    #expect(closeMessage([3, 242]).isErr)
+    #expect(closeMessage([3, 242], fromClient: true) == .ok(.closed(.some(1010), "")))
+}

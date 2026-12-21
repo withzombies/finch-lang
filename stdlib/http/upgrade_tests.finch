@@ -1,0 +1,174 @@
+// Custom protocol switches over real sockets, seen as bytes on the wire.
+
+// Wraps a router, as an application's own logging handler would.
+struct Wrapped { let inner: Router }
+
+impl HttpHandler for Wrapped {
+    func handle(_ request: Request) -> Response { self.inner.handle(request).withHeader("X-Wrapped", "yes") }
+    func upgrade(_ request: Request) -> UpgradeReply? { self.inner.upgrade(request) }
+}
+
+// Leaves `upgrade` at its default.
+struct Plain { let inner: Router }
+
+impl HttpHandler for Plain {
+    func handle(_ request: Request) -> Response { self.inner.handle(request) }
+}
+
+// Sends back whatever arrives before the client stops writing.
+func shout(_ socket: UpgradedSocket) {
+    let early = String.fromUtf8(socket.pending) ?? ""
+    let later = String.fromUtf8(socket.socket.read(maxBytes: 64).unwrapOr([])) ?? ""
+    _ = socket.socket.writeBytes((early + later).uppercased().utf8.toArray())
+}
+
+func upgradeRouter() -> Result<Router, HttpError> {
+    Router.builder()
+        .upgrade("/shout") { _ in .switching(Headers.empty().set("Upgrade", "shout"), { socket in shout(socket) }) }
+        .upgrade("/closed") { _ in .refused(Response.text(403, "members only")) }
+        .upgrade("/unnamed") { _ in .switching(Headers.empty(), { socket in shout(socket) }) }
+        .get("/health") { _ in Response.ok("ready") }
+        .build()
+}
+
+func upgradeRequest(_ path: String, version: String = "1.1") -> String {
+    f"GET {path} HTTP/{version}\r\nHost: bird.test\r\nConnection: Upgrade\r\nUpgrade: shout\r\n\r\n"
+}
+
+// Write `first`, then `second` once a response head has arrived. Return it all.
+func upgradeExchange(_ port: Int, _ first: String, then second: String = "") -> Result<String, IOError> {
+    let socket = io.Socket.connect("127.0.0.1:\(port)")?
+    return io.SocketTransport.wrap(socket).use { peer in
+        peer.writeAll(first.utf8.toArray())?
+        var received: [UInt8] = []
+        var sent = second.isEmpty
+        while true {
+            let part = peer.read(1024)?
+            if part.isEmpty { break }
+            received = received.appending(contentsOf: part)
+            if !sent {
+                peer.writeAll(second.utf8.toArray())?
+                sent = true
+            }
+        }
+        return .ok(String.fromUtf8(received) ?? "")
+    }
+}
+
+func withUpgradeServer<H: HttpHandler>(_ handler: H, _ body: (Int) -> [String]) -> [String] {
+    guard let server = Server.bind("127.0.0.1:0", maxInFlight: 4).ok() else { return [] }
+    let stop = tasks.Cancellation()
+    let port = server.localPort()
+    par let serving = server.serve(handler, until: stop)
+    let replies = tasks.withTimeout(milliseconds: 5000) { () -> Result<[String], Never> in .ok(body(port)) }
+    stop.cancel()
+    if serving.isErr { return [] }
+    return replies.unwrapOr([])
+}
+
+@Test
+func httpUpgradeKeepsBytesSentWithTheRequest() {
+    guard let router = upgradeRouter().ok() else {
+        #expect(false)
+        return
+    }
+    let replies = withUpgradeServer(router) { port in
+        [upgradeExchange(port, upgradeRequest("/shout") + "early ", then: "late").unwrapOr("")]
+    }
+    #expect(replies.count == 1)
+    let reply = replies.first ?? ""
+    #expect(reply.hasPrefix("HTTP/1.1 101 Switching Protocols\r\n"))
+    #expect(reply.contains("Upgrade: shout\r\n") && reply.contains("Connection: Upgrade\r\n"))
+    #expect(!reply.contains("Content-Length"))
+    #expect(reply.hasSuffix("\r\n\r\nEARLY LATE"))
+}
+
+@Test
+func httpUpgradeReachesARouterOnlyThroughAForwardingHandler() {
+    guard let router = upgradeRouter().ok() else {
+        #expect(false)
+        return
+    }
+    let forwarded = withUpgradeServer(Wrapped(inner: router)) { port in
+        [
+            upgradeExchange(port, upgradeRequest("/shout") + "a", then: "b").unwrapOr(""),
+            upgradeExchange(port, upgradeRequest("/health")).unwrapOr("")
+        ]
+    }
+    #expect(forwarded.count == 2)
+    #expect((forwarded.first ?? "").hasSuffix("AB"))
+    // A route that cannot switch still answers, through `handle`.
+    #expect((forwarded.last ?? "").hasPrefix("HTTP/1.1 200 OK\r\n"))
+    #expect((forwarded.last ?? "").contains("X-Wrapped: yes\r\n"))
+    let ignored = withUpgradeServer(Plain(inner: router)) { port in
+        [upgradeExchange(port, upgradeRequest("/shout")).unwrapOr("")]
+    }
+    #expect((ignored.first ?? "").hasPrefix("HTTP/1.1 501 Not Implemented\r\n"))
+}
+
+@Test
+func httpUpgradeRefusalsStayOrdinaryResponses() {
+    guard let router = upgradeRouter().ok() else {
+        #expect(false)
+        return
+    }
+    let replies = withUpgradeServer(router) { port in
+        [
+            upgradeExchange(port, upgradeRequest("/closed")).unwrapOr(""),
+            // The callback forgot to name the protocol.
+            upgradeExchange(port, upgradeRequest("/unnamed")).unwrapOr(""),
+            // HTTP/1.0 cannot switch.
+            upgradeExchange(port, upgradeRequest("/shout", version: "1.0")).unwrapOr("")
+        ]
+    }
+    #expect(replies.count == 3)
+    #expect((replies.first ?? "").hasPrefix("HTTP/1.1 403 ") && (replies.first ?? "").hasSuffix("members only"))
+    #expect(replies[1].hasPrefix("HTTP/1.1 500 "))
+    #expect(!(replies.last ?? "").contains("101"))
+}
+
+@Test
+func httpConcurrentHelperAlsoSwitchesProtocols() {
+    let served = tasks.withTimeout(milliseconds: 5000) { () -> Result<[String], HttpError> in
+        let router = upgradeRouter()?
+        let listener = io.Listener.bind("127.0.0.1:0").mapError { e in HttpError.transport(io.errorMessage(e)) }?
+        return listener.use { active in
+            let port = active.localPort()
+            par let serving = serveConcurrent(active, maxRequests: 2, handler: router)
+            par let one = upgradeExchange(port, upgradeRequest("/shout") + "a", then: "b")
+            par let two = upgradeExchange(port, upgradeRequest("/shout") + "c", then: "d")
+            let replies = [one.unwrapOr(""), two.unwrapOr("")]
+            _ = serving?
+            return .ok(replies)
+        }
+    }
+    let replies = served.unwrapOr([])
+    #expect(replies.count == 2)
+    #expect((replies.first ?? "").hasSuffix("AB") && (replies.last ?? "").hasSuffix("CD"))
+}
+
+// Handlers are wrapped in a second closure by the builder. Every worker shares
+// both environments, so an ordinary route must survive many tasks at once.
+@Test
+func httpRouterSharesItsHandlersBetweenTasks() {
+    let greeting = "he".repeating(3)
+    let routes = Router.builder().get("/hi/{name}") { r in
+        Response.ok(greeting + (r.pathParam("name") ?? ""))
+    }
+    guard let router = routes.build().ok() else {
+        #expect(false)
+        return
+    }
+    let wrong = Atomic(0)
+    withScope { scope in
+        for _ in 0..<8 {
+            scope.spawn {
+                for _ in 0..<3000 {
+                    if router.handle(Request.get("/hi/bo"))
+                        .text() != .ok("hehehebo") { _ = wrong.add(1) }
+                }
+            }
+        }
+    }
+    #expect(wrong.read() == 0)
+}

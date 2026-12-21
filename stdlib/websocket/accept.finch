@@ -1,0 +1,173 @@
+// Add a WebSocket to an HTTP router. The handler owns the conversation and the
+// connection ends when it returns.
+// ```finch
+// import http
+// import websocket
+// func main() -> Result<Void, http.HttpError> {
+//     let router = http.Router.builder().upgrade("/echo") { route in
+//         websocket.accept(route.request) { channel in
+//             while case let .text(text) = channel.receive()? { channel.send(text)? }
+//             return .ok(())
+//         }
+//     }.build()?
+//     // An ordinary GET gets an ordinary response.
+//     precondition(router.handle(http.Request.get("/echo")).status == 426)
+//     return .ok(())
+// }
+// ```
+
+import encoding
+import http
+import tasks
+
+/// Limits and policy for connections accepted by a server.
+pub struct AcceptOptions {
+    /// Supported subprotocols in preference order. The first one the client also
+    /// offered is selected. Without a match the connection has no subprotocol.
+    pub let protocols: [String] = []
+    /// Origins allowed besides the server's own host, such as `https://birds.example`.
+    /// A lone `*` allows any origin. Clients that send no Origin are accepted.
+    pub let allowedOrigins: [String] = []
+    /// Maximum bytes in one incoming or outgoing message, including all fragments.
+    pub let maxMessageBytes: Int = 8_388_608
+    /// Time between pings. End the connection if a pending receive hears nothing
+    /// for a whole interval after a ping. Zero turns pings off.
+    pub let pingIntervalMs: Int = 30_000
+}
+
+/// Answer a WebSocket opening request with the default limits, no subprotocol
+/// and browser access from this server's own origin only.
+pub func accept(
+    _ request: http.Request, _ body: (Connection) -> Result<Void, WebSocketError>
+) -> http.UpgradeReply {
+    accept(request, options: AcceptOptions(), body)
+}
+
+/// Answer a WebSocket opening request. Return the result from an upgrade
+/// route or from `HttpHandler.upgrade`. A request that fails a check gets an
+/// HTTP error response and `body` never runs.
+///
+/// The connection closes when `body` returns, with status 1000 after `.ok` and
+/// 1011 after `.err`. Log an error inside `body` if you need to see it. When
+/// the server starts to stop, the client gets status 1001.
+pub func accept(
+    _ request: http.Request,
+    options: AcceptOptions,
+    _ body: (Connection) -> Result<Void, WebSocketError>
+) -> http.UpgradeReply {
+    match checkOpening(request, options) {
+        case let .err(response) => .refused(response)
+        case let .ok(opening) => .switching(opening.headers, { upgraded in
+            converse(upgraded, opening.selected, options, body)
+        })
+    }
+}
+
+// Private helpers
+
+struct Opening {
+    let headers: http.Headers
+    let selected: String?
+}
+
+func converse(
+    _ upgraded: http.UpgradedSocket, _ selected: String?, _ options: AcceptOptions,
+    _ body: (Connection) -> Result<Void, WebSocketError>
+) {
+    let line = Sender(socket: upgraded.socket, toClient: true, limit: options.maxMessageBytes)
+    let input = FrameInput(wire: io.SocketTransport.wrap(upgraded.socket), pending: upgraded.pending,
+        line: .some(line), fromClient: true)
+    let peer = Connection(input: input, line: line, secure: nil, selected: selected)
+    let stopping = upgraded.stopping
+    let interval = options.pingIntervalMs
+    withScope { scope in
+        let done = tasks.Cancellation()
+        scope.spawn {
+            let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(done) {
+                tendConnection(line, stopping, everyMs: interval)
+                return .ok(())
+            }
+        }
+        peer.use { channel in
+            if body(channel).isErr { _ = channel.close(code: 1011) }
+        }
+        done.cancel()
+    }
+}
+
+func refuse(_ status: Int, _ reason: String) -> http.Response {
+    http.Response.text(status, reason)
+}
+
+func listed(_ headers: http.Headers, _ name: String) -> [String] {
+    var found: [String] = []
+    for field in headers.getAll(name) {
+        for part in field.split(separator: ",") { found = found.appending(part.trimmed()) }
+    }
+    return found
+}
+
+func lists(_ headers: http.Headers, _ name: String, _ token: String) -> Bool {
+    for item in listed(headers, name) {
+        if item.lowercased() == token { return true }
+    }
+    return false
+}
+
+func validProtocols(_ names: [String]) -> Bool {
+    var seen: [String] = []
+    for name in names {
+        if !http.isToken(name) || seen.contains(name) { return false }
+        seen = seen.appending(name)
+    }
+    return true
+}
+
+// RFC 6455 section 4.2.1. Err carries the response that declines the upgrade.
+func checkOpening(_ request: http.Request, _ options: AcceptOptions) -> Result<Opening, http.Response> {
+    if options.maxMessageBytes < 0 || options.pingIntervalMs < 0 || !validProtocols(options.protocols) {
+        return .err(refuse(500, "invalid WebSocket options"))
+    }
+    let headers = request.headers
+    if !lists(headers, "upgrade", "websocket") {
+        return .err(refuse(426, "expected a WebSocket").withHeader("Upgrade", "websocket"))
+    }
+    if request.method != .get || !lists(headers, "connection", "upgrade") || headers.getAll("host").count != 1 {
+        return .err(refuse(400, "invalid WebSocket request"))
+    }
+    if headers.getAll("sec-websocket-version") != ["13"] {
+        return .err(refuse(426, "expected WebSocket version 13")
+                .withHeader("Upgrade", "websocket").withHeader("Sec-WebSocket-Version", "13"))
+    }
+    let keys = headers.getAll("sec-websocket-key")
+    guard keys.count == 1, let nonce = encoding.decodeBase64(keys[0]).ok(), nonce.count == 16 else {
+        return .err(refuse(400, "invalid Sec-WebSocket-Key"))
+    }
+    if !allowsOrigin(headers, options.allowedOrigins) { return .err(refuse(403, "origin not allowed")) }
+    let offered = listed(headers, "sec-websocket-protocol")
+    if !validProtocols(offered) { return .err(refuse(400, "invalid Sec-WebSocket-Protocol")) }
+    var reply = http.Headers.empty().set("Upgrade", "websocket")
+        .set("Sec-WebSocket-Accept", acceptKey(keys[0]))
+    for name in options.protocols {
+        if offered.contains(name) {
+            reply = reply.set("Sec-WebSocket-Protocol", name)
+            return .ok(Opening(headers: reply, selected: .some(name)))
+        }
+    }
+    return .ok(Opening(headers: reply, selected: nil))
+}
+
+// Browsers send cookies with a cross-site WebSocket and do not apply CORS.
+// This check stops another site from using a signed-in visitor's session.
+func allowsOrigin(_ headers: http.Headers, _ allowed: [String]) -> Bool {
+    let origins = headers.getAll("origin")
+    if origins.isEmpty || allowed.contains("*") { return true }
+    if origins.count != 1 { return false }
+    let origin = origins[0].lowercased()
+    for name in allowed {
+        if name.lowercased() == origin { return true }
+    }
+    guard let scheme = origin.byteOffset(of: "://"),
+    let host = origin.slice(utf8: (scheme + 3)..<origin.utf8.count) else { return false }
+    return (headers.get("host") ?? "").lowercased() == host
+}

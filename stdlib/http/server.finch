@@ -13,7 +13,8 @@
 // ```
 
 /// A listener and a bounded set of workers. Each worker reserves its
-/// slot before accepting and keeps it until its connection closes.
+/// slot before accepting and keeps it until its connection closes. An
+/// upgraded connection, such as a WebSocket, holds its slot until it ends.
 pub class Server {
     let listener: Listener
     let maxInFlight: Int
@@ -104,21 +105,20 @@ impl Server {
                 case let .ok(socket) => {
                     socket.use { connection in
                         if stop.isCancelled() || run.stopping.isCancelled() { return }
-                        self.exchange(connection, handler)
+                        self.exchange(connection, handler, run.stopping)
                     }
                 }
             }
         }
     }
 
-    func exchange<H: HttpHandler>(_ socket: Socket, _ handler: H) {
+    func exchange<H: HttpHandler>(_ socket: Socket, _ handler: H, _ stopping: tasks.Cancellation) {
         let reader = HttpBufReader.create({ n in socket.read(maxBytes: n) })
         reader.headerBytesLeft = self.maxHeaderBytes
         reader.maxBodyBytes = self.maxBodyBytes
         match http1ReadRequestFromReader(reader) {
             case let .ok(req) => {
-                let resp = handler.handle(req)
-                _ = http1WriteReply(socket, method: req.method, response: resp)
+                _ = answerRequest(socket, reader, req, handler, stopping)
             }
             case let .err(e) => {
                 let status = match e {
@@ -246,7 +246,14 @@ func serveAccepted(_ socket: Socket, _ handler: (Request) -> Response) -> Result
 }
 
 func serveWorker<H: HttpHandler>(_ socket: Socket, _ handler: H, _ failure: Mutex<HttpError?>) {
-    let result = serveAccepted(socket) { request in handler.handle(request) }
+    let result: Result<Void, HttpError> = socket.use { connection in
+        let reader = HttpBufReader.create({ n in connection.read(maxBytes: n) })
+        let request = http1ReadRequestFromReader(reader)
+        if case let .err(error) = request {
+            _ = writeHttp1Response(connection, Response.text(400, error.description()))
+        }
+        return answerRequest(connection, reader, request?, handler, tasks.Cancellation())
+    }
     if case let .err(error) = result { recordServerError(failure, error) }
 }
 

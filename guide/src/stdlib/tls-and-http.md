@@ -188,7 +188,7 @@ codecs are separate from connection negotiation.
 | `HttpTransport: Send` | Pluggable transport trait implemented by `NativeHttpTransport` (`libcurl` HTTPS/H1.1/H2/H3), `GreenHttp1Transport` (pure-Finch H1.1 with chunked transfer, automatic `compress.gunzip`, redirects, SOCKS5 & HTTP `CONNECT` proxies), and `MockHttpTransport`. |
 | `Client<T>` & top-level helpers | `defaultClient()`, `resilientClient(...)`, `bearerClient(token:...)`, `mockClient(...)`, `clientWithTransport`, `clientWithBaseUrl`, `get`, `postText`, `postJson`, `getJson`, `send`. |
 | Client aliases & fluent builders | `NativeClient`, `ResilientClient`, `AuthenticatedClient`, `MockClient`, plus `.withBaseUrl`, `.withDefaultHeaders`, `.withDefaultHeader`, `.withUserAgent`, `.withBearerAuth`, `.withRetries`. |
-| Server | `Router`, `Server.bind(_:maxInFlight:)`, `serve(_:until:)` and the fixed-count helpers `serveOnce`, `serveN` and `serveConcurrent`. |
+| Server | `Router`, `HttpHandler`, `UpgradeReply`, `Server.bind(_:maxInFlight:)`, `serve(_:until:)` and the fixed-count helpers `serveOnce`, `serveN` and `serveConcurrent`. |
 | Streaming | `StreamingTransport`, `Client.withResponseBody`, `BodyReader` and `writeHttp1Body`. |
 | Files | `uploadFile`, `MultipartForm`, `UploadRequest`, `UploadProgress`, `UploadTransport` and `download`. |
 | HTTP/2 & HTTP/3 Codecs | `H2Frame`, `h2DecodeFrame`, `hpackEncode`, `HpackDecoder`, `quicVarintEncode`/`Decode`, `H3Frame`, `qpackEncode`/`Decode`. |
@@ -481,6 +481,48 @@ Stopping closes the listener and wakes blocked accepts. Active requests
 have `graceMs` to finish, by default 5 seconds. The server then cancels
 remaining work and drains its workers. An unexpected listener failure
 reaches the caller after cleanup. A server can start only once.
+
+### Switching protocols on a server
+
+For WebSockets, use [`websocket.accept`](websocket.md#accept-connections-on-a-server).
+For another protocol, return an `UpgradeReply` from an `upgrade` route.
+`.switching` sends the 101 response and gives your callback the socket.
+Consume `pending` first. It holds any bytes that arrived with the request.
+The server closes the socket when the callback returns. `.refused` sends
+an ordinary response.
+
+If you wrap a router in your own `HttpHandler`, forward `upgrade` as well
+as `handle`. The default returns `nil`, which leaves the request to
+`handle`. An upgrade route reached that way has no connection to hand
+over and answers `501`.
+
+```finch
+import http
+
+struct Tagged { let inner: http.Router }
+
+impl http.HttpHandler for Tagged {
+    func handle(_ request: http.Request) -> http.Response {
+        self.inner.handle(request).withHeader("X-Service", "birds")
+    }
+    func upgrade(_ request: http.Request) -> http.UpgradeReply? { self.inner.upgrade(request) }
+}
+
+func main() -> Result<Void, http.HttpError> {
+    let router = http.Router.builder().upgrade("/shout") { _ in
+        .switching(http.Headers.empty().set("Upgrade", "shout"), { peer in
+            let text = String.fromUtf8(peer.pending) ?? ""
+            _ = peer.socket.writeBytes(text.uppercased().utf8.toArray())
+        })
+    }.build()?
+    let request = http.Request.get("/shout").withHeader("Connection", "Upgrade").withHeader("Upgrade", "shout")
+    precondition(Tagged(inner: router).upgrade(request).isSome)
+    return .ok(())
+}
+```
+
+The server considers an upgrade only for an HTTP/1.1 GET without a body
+that names a protocol. Other requests go straight to `handle`.
 
 ### Reading a response in chunks
 

@@ -65,3 +65,20 @@ pub enum WebSocketError: Equatable {
     /// The OS could not provide a nonce or masking key.
     case randomSource
 }
+
+impl Display for WebSocketError {
+    func description() -> String {
+        match self {
+            case let .invalidRequest(detail) => f"invalid websocket request: {detail}"
+            case let .handshake(detail) => f"websocket handshake failed: {detail}"
+            case let .transport(error) => f"websocket transport error: {io.errorMessage(error)}"
+            case let .tls(detail) => f"websocket TLS error: {detail}"
+            case .timeout => "websocket handshake timed out"
+            case let .protocolError(detail) => f"websocket protocol error: {detail}"
+            case .invalidUtf8 => "websocket text is not valid UTF-8"
+            case .tooLarge => "websocket message is too large"
+            case .closed => "websocket is closed"
+            case .randomSource => "no secure random bytes available"
+        }
+    }
+}

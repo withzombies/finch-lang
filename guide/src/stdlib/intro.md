@@ -34,6 +34,7 @@ In this example, `String` and `precondition` come from the prelude.
 | Share work safely | [Choosing a struct, class or actor](../choosing-a-type.md), [tasks](tasks.md), [locks](sync.md) |
 | Work with the operating system | [Paths](path.md), [files](fs-and-process.md), [processes](process.md), [CLI arguments](cli.md) |
 | Build a network client | [Sockets](io.md), [IP and DNS](ip-and-dns.md), [URIs](uri.md), [TLS and HTTP](tls-and-http.md), [WebSockets](websocket.md) |
+| Build a network server | [HTTP routes](tls-and-http.md#serving-until-cancellation), [WebSockets](websocket.md#accept-connections-on-a-server), [sockets](io.md) |
 | Store or exchange data | [Codecs](codecs.md), [binary formats](binary-and-bignum.md), [archives](archives.md), [databases](sql-and-redis.md) |
 | Measure and observe a program | [Time](time.md), [logging and tracing](observability.md) |
 | Generate an ID or digest | [Randomness and UUIDs](random-and-identifiers.md), [hashing and cryptography](security-and-text.md) |
