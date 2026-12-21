@@ -56,7 +56,10 @@ REQUIRED_RUNTIME = {
     "crates/finch-rt/src/arc/worklist.rs",
     "crates/finch-rt/src/collections/array.rs",
     "crates/finch-rt/src/collections/dict.rs",
+    "crates/finch-rt/src/collections/pin.rs",
     "crates/finch-rt/src/collections/set.rs",
+    "crates/finch-rt/src/ffi/buffer.rs",
+    "crates/finch-rt/src/stream/pipe.rs",
 }
 REQUIRED_CRATES = {"finch-abi", "finch-bindgen", "finch-runtime"}
 RUNTIME_BATCHES = {"runtime", "streams", "scheduler"}

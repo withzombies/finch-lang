@@ -60,6 +60,88 @@ two aliasing models. Neither establishes that every thread schedule,
 kernel event or program compiled by Finch is correct. The historical
 coverage percentages below count annotations in an earlier checkout.
 
+## Which side of a call did we check?
+
+Suppose the compiler hands a string to a Rust adapter. The adapter wants
+to keep it. A pointer tells us where the string lives. It leaves an
+important question unanswered. **Who will release the string?**
+
+[`Claim::take`](../crates/finch-rt/src/arc/claim.rs) accepts an existing
+strong reference. `Claim::retain` borrows one and acquires a second.
+Dropping either guard releases one reference. `into_raw` transfers that
+responsibility to the next owner. Ordinary Rust code can now use a guard
+through early returns and cancellation. The unsafe step is choosing the
+right constructor when the raw pointer arrives.
+
+Three different checks help here.
+
+1. **Check the caller.** The `requires` condition on `rt_rc_inc` accepts
+   null or a readable header with a live strong count. A harness that
+   reaches the call must establish that condition. Try `claim-zero-before-retain`
+   below. It clears the count in the caller just before the retain. Kani
+   must reject the call at the precondition. A live count alone cannot
+   prove that a caller has a reference it is entitled to give away.
+   The [handoff proofs](../crates/finch-rt/src/kani_proofs/arc.rs) also
+   track who owns each claim and when destruction happens.
+2. **Check the implementation.** A `proof_for_contract` harness assumes
+   the function's stated preconditions at entry and checks what it
+   promises on return. For example, the [actor collector](../crates/finch-rt/src/arc/actors.rs)
+   decides whether all remaining references come from the group itself.
+   With three incoming edges and one temporary pin, a count of four
+   balances. Five means a client may still be using the object. The
+   [proof](../crates/finch-rt/src/kani_proofs/actor_edges.rs) subtracts the
+   pin using checked arithmetic. The implementation adds it. They must
+   agree even at the count limit and for both encodings of the count.
+3. **Check the effect.** For [`write_array_result`](../crates/finch-rt/src/stream/pipe.rs),
+   `modifies` names the output slot the operation may write. The postcondition
+   checks the pointer and return status together. An empty success and a
+   cancellation can both store null. Only the status distinguishes them.
+
+```sh
+python3 -I scripts/kani_mutations.py --case claim-zero-before-retain
+python3 -I scripts/kani_mutations.py --case ffi-discard-active-output
+```
+
+The second experiment passes a null destination for a present value
+in a generated Rust adapter. It checks that the output helper's
+writability requirement fires at the caller.
+
+### What the build enforces
+
+The [contract audit](../scripts/kani_contracts.py) reads Kani's compiled
+metadata. Each `DIRECT` entry must name the expected function, run as a
+contract proof, and have a required cover goal and a checked result.
+A `CALLER_CHECKS` entry records a function with a boundary condition.
+The audit checks that Kani compiled its contract. To establish that a
+specific caller enforces it, exercise that call in a proof and check a
+failure like the two above. A caller the harness never visits contributes
+no evidence.
+
+An implementation proof can also support a larger proof. The
+[interpreter](../crates/finch-interp/src/heap/budget.rs) checks the size
+of a proposed allocation using wider arithmetic in the specification.
+Its reservation proof uses `stub_verified` to rely on that checked
+contract when reasoning about the rest of the heap budget. See
+[Kani's function contracts](https://model-checking.github.io/kani/reference/experimental/contracts.html)
+for the distinction between checking an implementation and using its
+guarantees at a call.
+
+### When a failure is in the verifier model
+
+On macOS with Kani 0.68 a retain appeared to change the capacity of a
+new, empty Rust vector. The generated verifier program loaded the
+vector's zero capacity from the address of the actor collector's
+initially zero retain counter. The first retain changed the modeled
+capacity to one. Later allocation and teardown errors were consequences
+of that first bad value.
+
+The two collector gates now live together. The [regression
+check](../crates/finch-rt/src/kani_proofs/actor_edges.rs) constructs an
+empty vector while a retain is active and asserts zero capacity before
+checking actor retirement. Both operations still use the production
+storage. Inspect the first invalid state when native execution and a
+solver trace disagree. A clean native run alone cannot rule out a bug.
+
 ## Does the proof enter the operation?
 
 Follow one dictionary lookup. A test that passes a null dictionary can
@@ -100,11 +182,12 @@ code. An unrelated witness cannot satisfy an assignment.
 | `declaration` | There is no executable body to instrument, for example an unsafe trait implementation. Review its obligations at points of use. |
 
 Run `python3 -I scripts/kani_reach.py --required` to reproduce the
-compiler job's entry check for the ABI, Rust runtime adapter, bindgen
-kernels and the array, dictionary and set implementations. A missing
-entry fails that job. With no options the audit reports the whole
-source inventory, including subsystems with known gaps. This diagnostic
-covers source bodies. Generated programs are checked separately.
+compiler job's entry check. It selects all production sites outside
+`finch-rt`, every ARC module, the array, dictionary and set kernels,
+buffer pins, FFI buffer helpers and the stream pipe. A missing entry
+fails that job. With no options the audit reports the whole source
+inventory, including subsystems with known gaps. Generated programs
+are checked separately.
 
 The distinction mattered in Finch. The old dictionary mapping named
 one proof for 118 operations. Only 33 of its entry markers were reached.
