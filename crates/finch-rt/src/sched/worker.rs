@@ -271,6 +271,10 @@ pub fn current_worker_index() -> Option<usize> {
     })
 }
 
+// Wakes and steal attempts only need a snapshot. Clone the worker list
+// when a new spare starts while a reader holds it, never once per spawn.
+type WorkerSnapshot = Arc<Vec<Arc<WorkerSlot>>>;
+
 /// Shared internal state of an M:N `Runtime`.
 pub(crate) struct RuntimeInner {
     pub(crate) config: RuntimeConfig,
@@ -279,7 +283,7 @@ pub(crate) struct RuntimeInner {
     // A child may finish on a different worker from its spawning parent.
     // Only completed roots go here. Never wait for a cache hit.
     spare_roots: Mutex<SparePool<GuardedStack>>,
-    workers: Mutex<Vec<Arc<WorkerSlot>>>,
+    workers: Mutex<WorkerSnapshot>,
     worker_threads: Mutex<Vec<JoinHandle<()>>>,
     pub(crate) poller: Arc<OsPoller>,
     pub(crate) blocking_pool: Arc<BlockingPool>,
@@ -304,7 +308,7 @@ impl RuntimeInner {
             permits,
             global_stealable: Mutex::new(VecDeque::new()),
             spare_roots: Mutex::new(SparePool::new()),
-            workers: Mutex::new(Vec::new()),
+            workers: Mutex::new(Arc::new(Vec::new())),
             worker_threads: Mutex::new(Vec::new()),
             poller,
             blocking_pool,
@@ -352,6 +356,10 @@ impl RuntimeInner {
         Ok(())
     }
 
+    fn worker_snapshot(&self) -> WorkerSnapshot {
+        Arc::clone(&self.workers.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     fn max_total_workers(&self) -> usize {
         self.config
             .worker_permits
@@ -366,7 +374,7 @@ impl RuntimeInner {
         let native_call_stack = GuardedStack::allocate_native_call_stack()?;
         let idx = workers.len();
         let slot = Arc::new(WorkerSlot::new(idx));
-        workers.push(Arc::clone(&slot));
+        Arc::make_mut(&mut workers).push(Arc::clone(&slot));
         drop(workers);
 
         let rt = Arc::clone(self);
@@ -411,35 +419,36 @@ impl RuntimeInner {
 
         // A Rust host may spawn on a different runtime from a Finch worker.
         // Only use the local queue if that worker belongs to this runtime.
-        let pushed_local = ACTIVE_WORKER_TLS.with(|cell| {
+        let placement = ACTIVE_WORKER_TLS.with(move |cell| {
             let ptr = cell.get();
             if ptr.is_null() {
-                return None;
+                return Err(task);
             }
             // SAFETY: The worker and runtime handles live for the entire
             // worker loop and never change while the TLS pointer is installed.
             // KANI: proof_worker_tls_null_and_field_access_safety
             let (runtime, worker) = unsafe { (&(*ptr).runtime, &(*ptr).worker) };
             if !Arc::ptr_eq(runtime, self) {
-                return None;
+                return Err(task);
             }
             worker
                 .local
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .stealable
-                .push_back(Arc::clone(&task));
-            Some(worker.index)
+                .push_back(task);
+            Ok(worker.index)
         });
 
-        if let Some(caller_idx) = pushed_local {
-            self.wake_idle_worker(Some(caller_idx));
-        } else {
-            self.global_stealable
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push_back(task);
-            self.wake_idle_worker(None);
+        match placement {
+            Ok(caller_idx) => self.wake_idle_worker(Some(caller_idx)),
+            Err(task) => {
+                self.global_stealable
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push_back(task);
+                self.wake_idle_worker(None);
+            }
         }
     }
 
@@ -467,15 +476,12 @@ impl RuntimeInner {
     }
 
     fn wake_idle_worker(self: &Arc<Self>, skip_worker: Option<usize>) {
-        let snapshot: Vec<Arc<WorkerSlot>> = {
-            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-            workers.clone()
-        };
+        let snapshot = self.worker_snapshot();
         let mut idle_or_waking_count = 0usize;
         // Prefer waking an Idle worker other than `skip_worker` that has not already
         // been notified, so tight spawn bursts fan out across distinct workers instead
         // of repeatedly notifying the first worker before the OS kernel schedules it.
-        for w in &snapshot {
+        for w in snapshot.iter() {
             if Some(w.index) == skip_worker {
                 continue;
             }
@@ -507,12 +513,9 @@ impl RuntimeInner {
     /// Wakes an idle worker or spawns a spare worker (up to `max_spare_workers`) to use
     /// a permit freed by `sysmon` handoff.
     fn wake_or_spawn_for_handoff(self: &Arc<Self>) {
-        let snapshot: Vec<Arc<WorkerSlot>> = {
-            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-            workers.clone()
-        };
+        let snapshot = self.worker_snapshot();
         let mut idle_or_waking_count = 0usize;
-        for w in &snapshot {
+        for w in snapshot.iter() {
             if matches!(
                 w.control.lock().unwrap_or_else(|e| e.into_inner()).state,
                 WorkerState::Idle
@@ -539,13 +542,10 @@ impl RuntimeInner {
     }
 
     fn wake_worker_with_work(self: &Arc<Self>) {
-        let snapshot: Vec<Arc<WorkerSlot>> = {
-            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-            workers.clone()
-        };
+        let snapshot = self.worker_snapshot();
         // First prioritize an unnotified worker that has pinned work waiting.
         let mut any_pinned = false;
-        for w in &snapshot {
+        for w in snapshot.iter() {
             if w.has_pinned() {
                 any_pinned = true;
                 if w.try_wake_unnotified() {
@@ -578,11 +578,8 @@ impl RuntimeInner {
         {
             return true;
         }
-        let snapshot: Vec<Arc<WorkerSlot>> = {
-            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-            workers.clone()
-        };
-        for other in snapshot {
+        let snapshot = self.worker_snapshot();
+        for other in snapshot.iter() {
             if other.index != worker.index
                 && !other
                     .local
@@ -654,10 +651,7 @@ impl RuntimeInner {
     }
 
     fn steal_from_peer(&self, thief: &WorkerSlot, seed: usize) -> Option<Arc<Task>> {
-        let snapshot: Vec<Arc<WorkerSlot>> = {
-            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-            workers.clone()
-        };
+        let snapshot = self.worker_snapshot();
         let n = snapshot.len();
         if n <= 1 {
             return None;
@@ -671,29 +665,27 @@ impl RuntimeInner {
                 continue;
             }
             let victim = &snapshot[victim_idx];
-            let stolen: Vec<Arc<Task>> = {
+            let (first, rest) = {
                 let mut vq = victim.local.lock().unwrap_or_else(|e| e.into_inner());
-                if vq.stealable.is_empty() {
+                let Some(first) = vq.stealable.pop_back() else {
                     continue;
-                }
-                let take = vq.stealable.len().div_ceil(2).min(STEAL_BATCH_LIMIT);
-                let mut batch = Vec::with_capacity(take);
-                for _ in 0..take {
+                };
+                // Half the original queue, rounded up, including `first`.
+                // Stealing just one task requires no temporary allocation.
+                let extra = (vq.stealable.len() / 2).min(STEAL_BATCH_LIMIT - 1);
+                let mut rest = Vec::with_capacity(extra);
+                for _ in 0..extra {
                     if let Some(t) = vq.stealable.pop_back() {
-                        batch.push(t);
+                        rest.push(t);
                     }
                 }
-                batch
+                (first, rest)
             };
-            if let Some((first, rest)) = stolen.split_first() {
-                if !rest.is_empty() {
-                    let mut lq = thief.local.lock().unwrap_or_else(|e| e.into_inner());
-                    for t in rest {
-                        lq.stealable.push_back(Arc::clone(t));
-                    }
-                }
-                return Some(Arc::clone(first));
+            if !rest.is_empty() {
+                let mut lq = thief.local.lock().unwrap_or_else(|e| e.into_inner());
+                lq.stealable.extend(rest);
             }
+            return Some(first);
         }
         None
     }
@@ -779,12 +771,9 @@ impl RuntimeInner {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .len();
-        let snapshot: Vec<Arc<WorkerSlot>> = {
-            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-            workers.clone()
-        };
+        let snapshot = self.worker_snapshot();
         let mut workers_dump = Vec::with_capacity(snapshot.len());
-        for w in snapshot {
+        for w in snapshot.iter() {
             let (stealable_len, pinned_len) = {
                 let q = w.local.lock().unwrap_or_else(|e| e.into_inner());
                 (q.stealable.len(), q.pinned.len())
@@ -831,11 +820,8 @@ impl RuntimeInner {
         }
         self.poller.wake();
         self.permits.notify_all_waiters();
-        let snapshot: Vec<Arc<WorkerSlot>> = {
-            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-            workers.clone()
-        };
-        for w in &snapshot {
+        let snapshot = self.worker_snapshot();
+        for w in snapshot.iter() {
             w.wake();
         }
         if let Some(h) = self
@@ -1478,12 +1464,9 @@ fn sysmon_loop(runtime: &Arc<RuntimeInner>) {
             break;
         }
 
-        let snapshot: Vec<Arc<WorkerSlot>> = {
-            let workers = runtime.workers.lock().unwrap_or_else(|e| e.into_inner());
-            workers.clone()
-        };
+        let snapshot = runtime.worker_snapshot();
 
-        for worker in snapshot {
+        for worker in snapshot.iter() {
             enum MonitorAction {
                 None,
                 RequestYield { task: Arc<Task>, epoch: u64 },
@@ -1768,10 +1751,7 @@ mod tests {
         let runtime = RuntimeInner::new(RuntimeConfig::default())?;
         let thief = Arc::new(WorkerSlot::new(0));
         let peer = Arc::new(WorkerSlot::new(1));
-        runtime
-            .workers
-            .lock()
-            .unwrap()
+        Arc::make_mut(&mut runtime.workers.lock().unwrap())
             .extend([Arc::clone(&thief), Arc::clone(&peer)]);
         for seed in [0, 1, 2, usize::MAX] {
             let task = Task::new(Box::new(|| {}), finch_task_entry_trampoline)?;
