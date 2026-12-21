@@ -577,15 +577,16 @@ pub fn encode_sql_result_wire(
 // Pure HTTP Wire & Header Validation Helpers
 // ---------------------------------------------------------------------------
 
-/// Parsed HTTP exchange request specification from `req_wire`.
+/// A validated view of the request. Headers and body borrow the Finch
+/// wire buffer until the synchronous exchange resets the curl handle.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HttpRequestSpec {
+pub struct HttpRequestSpec<'wire> {
     pub version_pref: u8,
     pub follow_redirects: bool,
     pub timeout_ms: i64,
     pub max_response_bytes: Option<usize>,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+    pub headers: Vec<(&'wire str, &'wire str)>,
+    pub body: &'wire [u8],
 }
 
 /// Validates an HTTP method token (non-empty RFC 9110 tchar token, no CR/LF/NUL/spaces).
@@ -654,7 +655,7 @@ pub fn validate_http_header_pair(name: &str, value: &str) -> Result<(), &'static
 /// `version_pref_u8 (0=auto, 1=h1.1, 2=h2, 3=h3)` + `flags_u8` + `timeout_ms_i64_be`
 /// + optional `max_response_bytes_i64_be` (flag 2, independent of redirect flag 1)
 /// + `header_count_u32_be` + `(k_len_u32_be, k, v_len_u32_be, v)*` + `body_len_u32_be` + `body_bytes`.
-pub fn parse_http_request_wire(wire: &[u8]) -> Result<HttpRequestSpec, &'static str> {
+pub fn parse_http_request_wire(wire: &[u8]) -> Result<HttpRequestSpec<'_>, &'static str> {
     let mut r = WireReader::new(wire);
     let version_pref = r.read_u8()?;
     if version_pref > HTTP_VER_3 {
@@ -683,9 +684,9 @@ pub fn parse_http_request_wire(wire: &[u8]) -> Result<HttpRequestSpec, &'static 
         let k = r.read_len_prefixed_str()?;
         let v = r.read_len_prefixed_str()?;
         validate_http_header_pair(k, v)?;
-        headers.push((k.to_owned(), v.to_owned()));
+        headers.push((k, v));
     }
-    let body = r.read_len_prefixed_bytes()?.to_vec();
+    let body = r.read_len_prefixed_bytes()?;
     if r.remaining() != 0 {
         return Err("trailing bytes in HTTP request wire");
     }

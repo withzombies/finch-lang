@@ -365,7 +365,7 @@ mod os_impl {
     pub(super) fn perform_http_exchange(
         method: &str,
         url: &str,
-        spec: &HttpRequestSpec,
+        spec: &HttpRequestSpec<'_>,
     ) -> Result<Vec<u8>, (u8, String)> {
         ensure_curl_global_init();
 
@@ -521,7 +521,7 @@ mod os_impl {
     pub(super) fn perform_http_exchange(
         _method: &str,
         _url: &str,
-        _spec: &HttpRequestSpec,
+        _spec: &HttpRequestSpec<'_>,
     ) -> Result<Vec<u8>, (u8, String)> {
         Err((
             FS_ERR_OTHER,
@@ -540,26 +540,19 @@ buffer_export! {
 }
 
 fn http_exchange(method: Input<'_>, url: Input<'_>, req_wire: Input<'_>) -> *mut ObjHeader {
-    let method_s = match method.owned_text() {
-        Ok(s) => s,
-        Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
-    };
-    let valid_method = match validate_http_method(&method_s) {
+    let valid_method = match method.checked_text().and_then(validate_http_method) {
         Ok(m) => m,
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };
 
-    let url_s = match url.owned_text() {
-        Ok(s) => s,
-        Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
-    };
-    let valid_url = match validate_http_url(&url_s) {
+    let valid_url = match url.checked_text().and_then(validate_http_url) {
         Ok(u) => u,
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };
 
-    let wire_bytes = req_wire.bytes().to_vec();
-    let mut spec = match parse_http_request_wire(&wire_bytes) {
+    // foreign() returns synchronously. The Finch arguments stay immutable
+    // until curl has completed the transfer and cleared CURLOPT_POSTFIELDS.
+    let mut spec = match parse_http_request_wire(req_wire.bytes()) {
         Ok(s) => s,
         Err(msg) => return alloc_err_wire(FS_ERR_INVALID_INPUT, msg),
     };

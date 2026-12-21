@@ -77,10 +77,12 @@ impl<'call> Input<'call> {
         }
     }
 
+    pub(crate) fn checked_text(self) -> Result<&'call str, &'static str> {
+        self.text().map_err(|_| "invalid UTF-8 in string handle")
+    }
+
     pub(crate) fn owned_text(self) -> Result<String, &'static str> {
-        self.text()
-            .map(str::to_owned)
-            .map_err(|_| "invalid UTF-8 in string handle")
+        self.checked_text().map(str::to_owned)
     }
 }
 

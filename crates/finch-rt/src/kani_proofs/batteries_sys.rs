@@ -478,6 +478,23 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
     assert!(validate_http_header_pair("X-A", "ok").is_ok());
     assert!(validate_http_header_pair("X\r\n", "ok").is_err());
 
+    // Exactly two bytes follow the length. Reject both truncation and
+    // trailing bytes for every other declared length.
+    let mut wire = [0_u8; 20];
+    wire[0] = HTTP_VER_1_1;
+    let len: u32 = kani::any();
+    wire[14..18].copy_from_slice(&len.to_be_bytes());
+    wire[18] = kani::any();
+    wire[19] = kani::any();
+    match crate::batteries_sys::wire_sys::parse_http_request_wire(&wire) {
+        Ok(spec) => {
+            assert_eq!(len, 2);
+            assert_eq!(spec.body, &wire[18..]);
+            assert_eq!(spec.body.as_ptr(), wire[18..].as_ptr());
+        }
+        Err(_) => assert_ne!(len, 2),
+    }
+
     // Directly prove production `unsafe` `body_write_cb` and `header_write_cb`.
     // Re-derive raw `userdata` pointers after each direct access to `body_acc` / `hdr_acc`
     // so Stacked Borrows stays valid across calls.

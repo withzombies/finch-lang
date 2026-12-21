@@ -299,6 +299,26 @@ fn miri_safe_watch_sqlite_http_c_abi_stubs_and_errors() {
 }
 
 #[test]
+fn http_upload_borrows_validated_headers_and_binary_body_from_the_request() {
+    use batteries_sys::wire_sys::parse_http_request_wire;
+    let headers = [("X-Test", "sample"), ("X-Empty", "")];
+    let payload = b"\x00\r\n\xff";
+    let wire = build_http_req_wire(HTTP_VER_1_1, false, 800, &headers, payload);
+    let spec = parse_http_request_wire(&wire).unwrap();
+    assert_eq!(spec.headers, headers);
+    for (key, value) in spec.headers {
+        assert!(wire.as_ptr_range().contains(&key.as_ptr()));
+        assert!(wire.as_ptr_range().contains(&value.as_ptr()));
+    }
+    assert_eq!(spec.body, payload);
+    assert!(std::ptr::eq(spec.body, &wire[wire.len() - payload.len()..]));
+    assert!(parse_http_request_wire(&wire[..wire.len() - 1]).is_err());
+    let mut trailing = wire;
+    trailing.push(0);
+    assert!(parse_http_request_wire(&trailing).is_err());
+}
+
+#[test]
 fn response_limit_flags_are_independent_and_checked() {
     use batteries_sys::wire_sys::parse_http_request_wire;
     let mut wire = build_http_req_wire(HTTP_VER_1_1, false, 800, &[], b"");
