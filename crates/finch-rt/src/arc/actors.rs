@@ -25,21 +25,34 @@ use super::header::rt_rc_dec;
 use super::retire::{Retired, release_group, retire};
 use super::weak::{has_actor_observations, pin_observed_actors};
 
-static COLLECTOR: Mutex<()> = Mutex::new(());
+// Keep the two admission gates in one collector. Besides making their
+// different roles explicit, this keeps the retain word in its own
+// allocation in Kani 0.68. On macOS an isolated zero-valued atomic was
+// reused as RawVec's immutable zero-capacity constant in the CBMC model.
+struct Collector {
+    scan: Mutex<()>,
+    retains: AtomicUsize,
+}
+
+static COLLECTOR: Collector = Collector {
+    scan: Mutex::new(()),
+    retains: AtomicUsize::new(0),
+};
+
 // A collector never waits for a concurrent retain. It defers the scan if
 // there is any such operation in flight. Only the final count recheck and
 // retirement take the exclusive state, never graph tracing or field teardown.
 // Dropping a handle never acquires this gate.
 const VALIDATING: usize = usize::MAX;
-static RETAINS: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) struct RetainGuard;
 
 pub(crate) fn retain_guard() -> RetainGuard {
     loop {
-        let readers = RETAINS.load(Ordering::Relaxed);
+        let readers = COLLECTOR.retains.load(Ordering::Relaxed);
         if readers < VALIDATING - 1
-            && RETAINS
+            && COLLECTOR
+                .retains
                 .compare_exchange_weak(readers, readers + 1, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
         {
@@ -51,7 +64,7 @@ pub(crate) fn retain_guard() -> RetainGuard {
 
 impl Drop for RetainGuard {
     fn drop(&mut self) {
-        RETAINS.fetch_sub(1, Ordering::Release);
+        COLLECTOR.retains.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -59,7 +72,8 @@ pub(crate) struct Validation(());
 
 impl Validation {
     fn begin() -> Option<Self> {
-        RETAINS
+        COLLECTOR
+            .retains
             .compare_exchange(0, VALIDATING, Ordering::Acquire, Ordering::Relaxed)
             .ok()
             .map(|_| Self(()))
@@ -68,7 +82,7 @@ impl Validation {
 
 impl Drop for Validation {
     fn drop(&mut self) {
-        RETAINS.store(0, Ordering::Release);
+        COLLECTOR.retains.store(0, Ordering::Release);
     }
 }
 
@@ -177,7 +191,7 @@ fn try_observe<T>(inspect: impl FnOnce() -> T) -> Option<T> {
     if !has_actor_observations() {
         return None;
     }
-    let _collector = COLLECTOR.try_lock().ok()?;
+    let _collector = COLLECTOR.scan.try_lock().ok()?;
     Some(inspect())
 }
 
@@ -393,7 +407,7 @@ mod tests {
                 .write(resource);
             // Entry registers this actor for collection. Keep parallel scans
             // from taking a temporary strong pin so our release is the last.
-            let _collector = COLLECTOR.lock().unwrap();
+            let _collector = COLLECTOR.scan.lock().unwrap();
             open(actor);
             rt_actor_exit(actor);
             assert_eq!(drops.load(Ordering::SeqCst), 0);

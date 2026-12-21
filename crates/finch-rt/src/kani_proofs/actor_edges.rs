@@ -292,6 +292,14 @@ fn identify_one(client: bool, ongoing: bool) {
     let obj = (&raw mut actor).cast::<ObjHeader>();
     let mut pins = vec![obj];
     let guard = ongoing.then(retain_guard);
+    // Detect a modeling error before it manifests as an invalid free.
+    // The visitor starts with an unallocated vector, even mid-retain.
+    let empty = Vec::<Object>::new();
+    assert_eq!(
+        empty.capacity(),
+        0,
+        "a retain changed RawVec's empty capacity"
+    );
     let eligible = !client && !ongoing;
     // SAFETY: Only this task can use the idle actor. The fields are null.
     // Its pin and any client claim remain live across discovery.
