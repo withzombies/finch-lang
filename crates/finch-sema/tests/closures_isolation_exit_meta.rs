@@ -972,6 +972,18 @@ class Node {
     weak var parent: Node?
 }
 
+class Index { let head: Node }
+class Callback { var f: () -> Int }
+trait Readable { func read() -> Int }
+class Erased { let thing: any Readable }
+class Hidden { let callback: Callback }
+class Mixed {
+    let head: Node
+    let nested: Hidden
+}
+class Observer { weak var watched: Hidden? }
+impl Drop for Observer { func drop() {} }
+
 class Parent {
     let child: Child
 }
@@ -1010,6 +1022,15 @@ impl Drop for Sub {
 
     let node = find_facts("Node");
     assert!(!node.is_send && node.can_cycle && node.reaches_cycle);
+
+    let index = find_facts("Index");
+    assert!(!index.can_cycle && index.reaches_cycle);
+    for name in ["Callback", "Erased", "Hidden", "Mixed"] {
+        let facts = find_facts(name);
+        assert!(facts.can_cycle && facts.reaches_cycle, "{name}");
+    }
+    let observer = find_facts("Observer");
+    assert!(observer.has_drop && !observer.can_cycle && !observer.reaches_cycle);
 
     // Weak back-edge in `Child.parent` breaks strong cycle -> BOTH Parent and Child are acyclic!
     let parent = find_facts("Parent");
@@ -1527,6 +1548,16 @@ impl Drop for Box<Entry<Link>> { func drop() {} }
 "#,
         "strong reference cycle",
     );
+    for erased in ["() -> Int", "any Readable"] {
+        assert_reject(
+            &format!(
+                "trait Readable {{ func read() -> Int }}
+                 class Box<T> {{ let value: T }}
+                 impl Drop for Box<{erased}> {{ func drop() {{}} }}"
+            ),
+            "strong reference cycle",
+        );
+    }
     // A generic impl must prove this for all its substitutions. A trait
     // bound such as Hashable makes no promise about ownership cycles.
     for params in ["T", "T: Hashable"] {

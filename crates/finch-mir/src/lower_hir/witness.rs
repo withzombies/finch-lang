@@ -173,12 +173,7 @@ impl LowerCtx<'_> {
         if ty.is_send(&self.module) {
             flags |= TypeFlags::SHAREABLE.bits();
         }
-        if ty.can_cycle(&self.module) {
-            flags |= TypeFlags::CAN_CYCLE.bits();
-        }
-        if ty.reaches_cycle(&self.module) {
-            flags |= TypeFlags::REACHES_CYCLE.bits();
-        }
+        // Cycle flags depend on the final specialized field graph.
         let id = self.module.add_witness_table_for_traits(
             name,
             bounds.iter().map(|t| TraitId::new(t.raw())).collect(),

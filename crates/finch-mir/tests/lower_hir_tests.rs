@@ -608,6 +608,50 @@ func main() {
     );
 }
 
+#[test]
+fn cycle_membership_depends_on_concrete_storage() {
+    let (module, dump) = lower_ok(
+        r#"
+class Cell<T> { var value: T? = nil }
+impl Drop for Cell<Int> { func drop() {} }
+class Owner { let inner: Cell<Owner> }
+class Node { var next: Node? = nil }
+class Watch { weak var current: Cell<Owner>? = nil }
+class Tag<T> { let number: Int }
+class Index { let tag: Tag<() -> Int> }
+impl Drop for Index { func drop() {} }
+func main() {
+    let owner = Owner(inner: Cell<Owner>())
+    owner.inner.value = .some(owner)
+    let plain = Cell<Int>()
+    let callback = Cell<() -> Int>()
+    let list = Cell<Node>()
+    let observer = Watch()
+    let index = Index(tag: Tag<() -> Int>(number: 1))
+}
+"#,
+    );
+    for (name, member, reaches, drop) in [
+        ("Cell<Owner>", true, true, false),
+        ("Cell<Int>", false, false, true),
+        ("Cell<() -> Int>", true, true, false),
+        ("Cell<Node>", false, true, false),
+        ("Watch", false, false, false),
+        ("Index", false, false, true),
+    ] {
+        let def = module
+            .classes
+            .iter()
+            .find(|c| c.name == name)
+            .expect("class");
+        assert_eq!(
+            (def.can_cycle, def.reaches_cycle, def.has_drop),
+            (member, reaches, drop),
+            "{name}: {dump}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 5. Control Flow, Tuple Swap, Pattern Matching
 // ---------------------------------------------------------------------------

@@ -10,6 +10,7 @@ pub(crate) mod builtins;
 pub(crate) mod closures;
 mod codec_methods;
 pub(crate) mod codecs;
+mod cycles;
 mod derived;
 mod equality;
 pub(crate) mod expr;
@@ -321,6 +322,7 @@ pub fn lower_typed_package(
         return Err(ctx.diagnostics);
     }
 
+    cycles::specialize(&mut ctx.module);
     ctx.disambiguate_symbols();
     if let Err(errors) = run_module_passes(&mut ctx.module, options.optimize) {
         for err in errors {

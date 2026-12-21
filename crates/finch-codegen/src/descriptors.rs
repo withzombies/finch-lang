@@ -3,7 +3,7 @@
 //! `destroy_fields`, `visit_strong`, `promote_children`, and `drop_hook` helpers.
 
 use core::mem::{align_of, offset_of, size_of};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
@@ -130,7 +130,19 @@ impl DescriptorTable {
         let mut rt_imports: Option<DescriptorRuntimeImports> = None;
 
         // 1. Emit a `TypeDesc` + hooks for every `ClassDef` in `mir_module`.
+        // AllocClosure descriptors are keyed by capture shape, unlike
+        // the synthetic environment classes in the storage graph.
+        let mut cyclic_environments = HashSet::new();
         for class_def in &mir_module.classes {
+            if class_def.kind == finch_mir::ClassKind::ClosureEnv && class_def.can_cycle {
+                cyclic_environments.insert(
+                    class_def
+                        .fields
+                        .iter()
+                        .map(|f| f.ty.clone())
+                        .collect::<Vec<_>>(),
+                );
+            }
             let class_layout = layouts.class_layout(mir_module, class_def.id).clone();
             let sym_base = format!(
                 "__finch_class_{}_{}",
@@ -231,6 +243,10 @@ impl DescriptorTable {
             let mut flags = TypeFlags::empty();
             if cap_tys.iter().all(|t| t.is_send(mir_module)) {
                 flags |= TypeFlags::SHAREABLE;
+            }
+            // The environment may itself hold the last external alias.
+            if cyclic_environments.contains(&cap_tys) {
+                flags |= TypeFlags::CAN_CYCLE;
             }
             if cap_tys.iter().any(|t| t.reaches_cycle(mir_module)) {
                 flags |= TypeFlags::REACHES_CYCLE;

@@ -2,19 +2,20 @@
 //! module-level state validation (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`), and region-based CFG isolation
 //! dataflow for caller-side `move` transfers (`guide/src/isolation-and-sending.md`, `guide/src/isolation-and-sending.md#value-sharing-with-send`, `guide/src/structs-and-classes.md#breaking-reference-cycles-with-weak-var`).
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag};
 
 use crate::assoc::WhereEnv;
 use crate::collect::{ConstantError, FieldInfo, SemaContext};
-use crate::graph::Dependencies;
 use crate::hir::{HirModule, TypeFacts};
 use crate::ids::{DefId, ModuleId, WellKnown};
 use crate::traits::is_ty_send;
 use crate::ty::Ty;
 
+mod cycles;
 mod storage;
+pub use cycles::StorageCycles;
 pub(crate) use storage::{StoredFields, has_unbounded_drop, ty_has_drop};
 
 // ============================================================================
@@ -78,47 +79,32 @@ pub fn derive_type_facts_and_check_module_state(
         }
     }
 
-    // 3. A strong storage cycle needs at least one class to form a runtime
-    // reference cycle. All types in that component can participate.
-    let graph = Dependencies::build(nodes.iter().copied(), |id| {
-        strong_edges
-            .get(&id)
-            .into_iter()
-            .flatten()
-            .map(|(to, _)| *to)
-    });
-    let can_cycle: HashSet<_> = graph
-        .cycles
-        .iter()
-        .filter(|component| component.iter().any(|d| ctx.classes.contains_key(d)))
-        .flatten()
-        .copied()
-        .collect();
+    // 3. Find both explicit cycles and possible erased back-edges.
+    let cycles = StorageCycles::analyze(
+        &nodes,
+        |id| strong_edges[&id].iter().map(|(child, _)| *child),
+        |id| ctx.classes.contains_key(&id),
+        |id| direct_opaque_cycle.contains_key(&id),
+    );
 
-    // 4. Walk outwards from cycles. The first path to each type is shortest.
-    let mut cycle_path = direct_opaque_cycle;
-    let mut pending = VecDeque::new();
-    for &id in &nodes {
-        if can_cycle.contains(&id) {
-            cycle_path.insert(id, vec![ctx.def_name(id)]);
-        }
-        if cycle_path.contains_key(&id) {
-            pending.push_back(id);
-        }
-    }
-    while let Some(child) = pending.pop_front() {
-        for &parent in graph.users(child) {
-            if cycle_path.contains_key(&parent) {
-                continue;
+    // 4. Preserve the shortest diagnostic path, including its field labels.
+    let cycle_path = |ctx: &SemaContext, mut id| {
+        let mut path = Vec::new();
+        if cycles.reaches_cycle(id) {
+            while let Some(child) = cycles.next(id) {
+                if let Some((_, field)) = strong_edges[&id].iter().find(|(to, _)| *to == child) {
+                    path.push(format!("{}.{field}", ctx.def_name(id)));
+                }
+                id = child;
             }
-            if let Some((_, field)) = strong_edges[&parent].iter().find(|(id, _)| *id == child) {
-                let mut path = vec![format!("{}.{field}", ctx.def_name(parent))];
-                path.extend(cycle_path[&child].iter().cloned());
-                cycle_path.insert(parent, path);
-                pending.push_back(parent);
+            if let Some(reasons) = direct_opaque_cycle.get(&id) {
+                path.extend(reasons.iter().cloned());
+            } else {
+                path.push(ctx.def_name(id));
             }
         }
-    }
+        path
+    };
 
     // 5. Identify which classes implement `WellKnown::Drop`.
     let drop_classes: HashSet<DefId> = ctx
@@ -180,11 +166,11 @@ pub fn derive_type_facts_and_check_module_state(
                 can_transfer: false,
                 is_send: is_send_map.get(&u).copied().unwrap_or(false),
                 send_conditional_params: send_cond_map.remove(&u).unwrap_or_default(),
-                can_cycle: can_cycle.contains(&u),
-                reaches_cycle: cycle_path.contains_key(&u),
+                can_cycle: cycles.can_cycle(u),
+                reaches_cycle: cycles.reaches_cycle(u),
                 has_drop: drop_classes.contains(&u),
                 non_send_reason: non_send_reason.remove(&u).flatten(),
-                cycle_path: cycle_path.remove(&u).unwrap_or_default(),
+                cycle_path: cycle_path(ctx, u),
             },
         );
     }

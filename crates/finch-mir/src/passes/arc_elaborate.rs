@@ -322,6 +322,11 @@ pub(super) fn elaborate(
                         .extend(post_clears);
                 }
                 StatementKind::RcDec { place, cyclic } => {
+                    // Snapshot releases may precede final cycle specialization.
+                    let cyclic = cyclic
+                        || module
+                            .place_ty_ref(func, &place)
+                            .is_some_and(|ty| ty.reaches_cycle(module));
                     let local = place.is_local().then_some(place.local);
                     let stmts = &mut func.blocks[active_bb.index()].statements;
                     stmts.push(Statement::new(StatementKind::RcDec { place, cyclic }, span));

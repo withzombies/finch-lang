@@ -277,8 +277,13 @@ point to another `Node`. There is no link back to `Index`. A node can
 *belong to* a cycle. The index can only *reach* one. The distinction
 lets the runtime skip recording the index as a possible cycle member,
 while a handoff of the index still has to account for its descendants.
-Where a closure or an erased value hides edges, the analysis must be
-conservative.
+
+Finch repeats the analysis on concrete layouts. A field of type `T` in
+`Cell<T>` can close a cycle when `T` is an owner of that cell. A stored
+closure or an `any` value can hide the return edge. Suppose a cell stores
+a callback that captures the cell. A client can keep either the cell or
+the callback alive. Releasing the last client of **either** allocation
+must make the cycle eligible for another collection.
 
 A class with [a user-defined `Drop`](structs-and-classes.md#deterministic-final-cleanup-with-drop)
 must be proven unable to reach a strong cycle. Otherwise its cleanup
