@@ -1,4 +1,4 @@
-//! Bounded Kani proofs covering every `unsafe` operation in `crates/finch-rt/src/arc/**`:
+//! Bounded Kani checks of ARC state transitions and allocation kernels.
 //! - `header.rs`: bi-modal ARC alloc/dealloc, `rt_rc_inc`, `rc_dec_step_kernel`,
 //!   `try_inc_nonzero`, `rt_rc_is_unique`, `try_demote_unique_cow_buffer`,
 //!   `flip_unbuffered_header_to_shared`
@@ -538,14 +538,25 @@ pub(super) fn proof_arc_cycle_collector_transitions_and_traversability() {
         hdr.set_buffered(true);
         let incoming = suspect_classify_white_header(ptr);
         if count_word <= 0 || c == CycleColor::Black {
-            assert_eq!(incoming, None);
+            assert!(
+                incoming.is_none(),
+                "a live or shared node cannot be retired"
+            );
+            #[cfg(kani)]
+            {
+                kani::cover!(c == CycleColor::Black && count_word > 0);
+                kani::cover!(c == CycleColor::Gray && count_word < 0);
+            }
             assert_eq!(hdr.raw_count_word(Ordering::Acquire), count_word);
         } else {
             assert_eq!(incoming, Some(count_word as usize));
             assert_eq!(hdr.cycle_color(), CycleColor::White);
             assert!(!hdr.is_buffered());
             crate::arc::retire::reserve_teardown(ptr, count_word as usize);
-            assert_eq!(hdr.raw_count_word(Ordering::Acquire), -count_word - 1);
+            assert!(
+                hdr.raw_count_word(Ordering::Acquire) == -count_word - 1,
+                "teardown must keep a pin beyond every internal edge"
+            );
             for _ in 0..count_word {
                 assert!(matches!(
                     crate::arc::header::rc_dec_step_kernel(ptr, true),
@@ -586,8 +597,28 @@ pub(super) fn proof_actor_graph_lifetime() {
         ..KANI_PLAIN_DESC
     };
 
-    let incoming = usize::from(kani::any::<u8>() % 3);
+    // The collector sees full-width counts, including stale observations.
+    // Account for the pin by subtracting it from the observed magnitude.
+    // Check both mismatch directions independently of the small heap below.
+    let observed: isize = kani::any();
+    let edges: usize = kani::any();
     let pinned: bool = kani::any();
+    let claims = observed.unsigned_abs().checked_sub(usize::from(pinned));
+    let eligible = observed != 0 && edges < MAX_STRONG_COUNT && claims == Some(edges);
+    assert!(
+        exclusively_internal(observed, edges, pinned) == eligible,
+        "only exact internal claims may retire an actor graph"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(eligible && pinned && observed < 0 && edges == MAX_STRONG_COUNT - 1);
+        kani::cover!(
+            !eligible && !pinned && claims == Some(MAX_STRONG_COUNT) && edges == MAX_STRONG_COUNT
+        );
+        kani::cover!(!eligible && pinned && observed == -1 && edges == 1);
+    }
+
+    let incoming = usize::from(kani::any::<u8>() % 3);
     let external: bool = kani::any();
     let idle: bool = kani::any();
     let count = incoming + usize::from(pinned) + usize::from(external);
@@ -601,7 +632,16 @@ pub(super) fn proof_actor_graph_lifetime() {
         let root = rt_alloc_obj(&DESC);
         assert_eq!((*root).raw_count_word(Ordering::Acquire), -1);
         let edges = visit_edges(root, &|_| idle);
-        assert_eq!(edges.is_some(), idle);
+        assert!(
+            edges.is_some() == idle,
+            "an active turn must hide its private fields"
+        );
+        #[cfg(kani)]
+        {
+            kani::cover!(!idle && !external && incoming == 1);
+            kani::cover!(idle && pinned && !external && incoming == 2);
+            kani::cover!(idle && !pinned && external && incoming == 2);
+        }
         if let Some(visited) = edges {
             assert!(visited.is_empty());
         }

@@ -39,7 +39,10 @@ class Mutation:
 
     @property
     def package(self):
-        return self.path.split("/")[1]
+        # The runtime consumes the collection operation records declared by
+        # finch-abi. Its allocation proofs exercise the shared implementation.
+        crate = self.path.split("/")[1]
+        return "finch-rt" if crate == "finch-abi" else crate
 
     def apply(self, original):
         if not self.before or original.count(self.before) != 1 or self.before == self.after:
@@ -55,7 +58,7 @@ def cases():
             raise ValueError(f"invalid or duplicate case {case.id}")
         seen.add(case.id)
         path = Path(case.path)
-        if (not re.fullmatch(r"crates/finch-(rt|sema|mir)/src/[\w/]+\.rs", case.path)
+        if (not re.fullmatch(r"crates/finch-(abi|rt|sema|mir)/src/[\w/]+\.rs", case.path)
                 or "kani_proofs" in path.with_suffix("").parts):
             raise ValueError(f"{case.id} must change a production source file")
         case.apply((ROOT / path).read_text())

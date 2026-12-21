@@ -334,5 +334,77 @@
     "after": "|| args.next().is_some_and(escapes)",
     "harness": "kani_proofs::proof_cursor_call_escape",
     "expect": "cursor escape through a call must inspect every argument"
+  },
+  {
+    "id": "cycle-no-teardown-pin",
+    "path": "crates/finch-rt/src/arc/retire.rs",
+    "before": "-((incoming + 1) as isize)",
+    "after": "-(incoming as isize)",
+    "harness": "kani_proofs::arc::proof_arc_cycle_collector_transitions_and_traversability",
+    "expect": "teardown must keep a pin beyond every internal edge"
+  },
+  {
+    "id": "cycle-retire-live",
+    "path": "crates/finch-rt/src/arc/cycles.rs",
+    "before": "if count <= 0 || hdr.cycle_color() == CycleColor::Black {",
+    "after": "if count <= 0 {",
+    "harness": "kani_proofs::arc::proof_arc_cycle_collector_transitions_and_traversability",
+    "expect": "a live or shared node cannot be retired"
+  },
+  {
+    "id": "cycle-retire-shared",
+    "path": "crates/finch-rt/src/arc/cycles.rs",
+    "before": "if count <= 0 || hdr.cycle_color() == CycleColor::Black {",
+    "after": "if count == 0 || hdr.cycle_color() == CycleColor::Black {",
+    "harness": "kani_proofs::arc::proof_arc_cycle_collector_transitions_and_traversability",
+    "expect": "a live or shared node cannot be retired"
+  },
+  {
+    "id": "actor-ignore-pin",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "word.unsigned_abs() == incoming + usize::from(pinned)",
+    "after": "word.unsigned_abs() == incoming",
+    "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
+    "expect": "only exact internal claims may retire an actor graph"
+  },
+  {
+    "id": "actor-accept-excess-edges",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "word.unsigned_abs() == incoming + usize::from(pinned)",
+    "after": "word.unsigned_abs() <= incoming + usize::from(pinned)",
+    "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
+    "expect": "only exact internal claims may retire an actor graph"
+  },
+  {
+    "id": "actor-admit-limit",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "&& incoming < MAX_STRONG_COUNT",
+    "after": "&& incoming <= MAX_STRONG_COUNT",
+    "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
+    "expect": "only exact internal claims may retire an actor graph"
+  },
+  {
+    "id": "actor-visit-busy",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "|| (desc.flags.is_actor() && !idle(obj.addr()))",
+    "after": "",
+    "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
+    "expect": "an active turn must hide its private fields"
+  },
+  {
+    "id": "dictionary-require-two-cycles",
+    "path": "crates/finch-abi/src/collections.rs",
+    "before": "self.reaches_cycle || other.reaches_cycle",
+    "after": "self.reaches_cycle && other.reaches_cycle",
+    "harness": "kani_proofs::collections::proof_collection_ownership_descriptors",
+    "expect": "assertion failed: desc.flags.can_cycle() == cycle"
+  },
+  {
+    "id": "dictionary-share-private",
+    "path": "crates/finch-abi/src/collections.rs",
+    "before": "self.is_send && other.is_send",
+    "after": "self.is_send || other.is_send",
+    "harness": "kani_proofs::collections::proof_collection_ownership_descriptors",
+    "expect": "assertion failed: desc.flags.is_shareable() == send"
   }
 ]
