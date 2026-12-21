@@ -9,7 +9,6 @@
 //! uniformly. Handles are allocated directly in `Shared(1)` mode because the
 //! runtime state they own is always reachable from several tasks.
 
-use core::marker::PhantomData;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 use finch_abi::{OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, ObjHeader, TypeDesc, TypeFlags};
@@ -23,10 +22,12 @@ pub(crate) const HANDLE_OBJ_SIZE: usize = OBJ_HEADER_SIZE + core::mem::size_of::
 /// The static descriptor identifies one handle kind. Its private fields
 /// bind the exact payload type to both allocation and destruction. Keep
 /// `T` invariant so a different type cannot borrow the same descriptor.
-#[repr(transparent)]
 pub(crate) struct HandleDesc<T> {
     raw: TypeDesc,
-    payload: PhantomData<fn(T) -> T>,
+    // This marker is always null. AtomicPtr is invariant in T and prevents
+    // promotion of a const descriptor to a shared address. Distinct named
+    // statics stay disjoint even when the compiler merges identical hooks.
+    _payload: AtomicPtr<T>,
 }
 
 impl<T: Send + Sync + 'static> HandleDesc<T> {
@@ -43,7 +44,7 @@ impl<T: Send + Sync + 'static> HandleDesc<T> {
                 visit_strong: None,
                 promote_children: None,
             },
-            payload: PhantomData,
+            _payload: AtomicPtr::new(core::ptr::null_mut()),
         }
     }
 }
@@ -291,14 +292,13 @@ mod tests {
 
     #[test]
     fn distinct_handles_with_the_same_id_are_not_interchangeable() {
-        static FIRST: HandleDesc<u64> = HandleDesc::new(17);
-        static SECOND: HandleDesc<i64> = HandleDesc::new(17);
-        let handle = new_owned_handle(&FIRST, 42);
-        // SAFETY: The handle owns the live allocation for both borrows.
-        unsafe {
-            assert_eq!(handle_ref(handle.as_ptr(), &FIRST), Some(&42));
-            assert!(handle_ref(handle.as_ptr(), &SECOND).is_none());
-        }
+        // Same size, alignment, and destruction code. Both projections are
+        // safe Rust, so only the exact descriptor may expose the payload.
+        static WORD: HandleDesc<u32> = HandleDesc::new(17);
+        static SCALAR: HandleDesc<char> = HandleDesc::new(17);
+        let handle = new_owned_handle(&WORD, u32::from('a'));
+        assert_eq!(handle.payload(&WORD), Some(&u32::from('a')));
+        assert!(handle.payload(&SCALAR).is_none());
     }
 
     #[test]
