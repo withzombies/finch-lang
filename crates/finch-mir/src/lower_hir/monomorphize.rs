@@ -3489,6 +3489,33 @@ impl<'pkg> LowerCtx<'pkg> {
                 b.goto(bb_join, span);
                 b.switch_to_block(bb_join);
             }
+            // These have no Display. Their type name would hide the contents.
+            Ty::Array(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Result { .. } => {
+                return self.emit_debug_with_cancel(b, op, ty, cancel_block, span);
+            }
+            _ if ty.is_unicode_scalar() => {
+                let scalars = b.new_temp(self.lower_ty(&Ty::array(ty.clone())), None, span);
+                b.assign(
+                    scalars,
+                    Rvalue::Aggregate {
+                        kind: AggregateKind::Array(MirType::u32()),
+                        operands: vec![op],
+                    },
+                    span,
+                );
+                let bb_next = b.new_block();
+                b.call(
+                    MirCallee::Builtin(finch_abi::builtins::BuiltinId::rt_text_from_scalars),
+                    vec![Operand::move_local(scalars)],
+                    Some(Place::local(out)),
+                    bb_next,
+                    None,
+                    None,
+                    false,
+                    span,
+                );
+                b.switch_to_block(bb_next);
+            }
             _ => {
                 // Try Display.description(), then Debug.debugDescription(), else type display fallback.
                 let display_fid = self

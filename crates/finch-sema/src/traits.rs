@@ -903,8 +903,11 @@ pub fn satisfies_builtin_trait(
     satisfies: impl Fn(&Ty, DefId) -> bool,
 ) -> bool {
     match wk {
-        WellKnown::Display => matches!(ty, Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String),
+        WellKnown::Display => {
+            matches!(ty, Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String) || ty.is_unicode_scalar()
+        }
         WellKnown::Debug => match ty {
+            _ if ty.is_unicode_scalar() => true,
             Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
             Ty::Optional(inner) | Ty::Array(inner) | Ty::Set(inner) => {
                 satisfies(inner, WellKnown::Debug.def_id())

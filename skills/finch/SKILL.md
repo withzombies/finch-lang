@@ -160,7 +160,7 @@ Details that commonly cost a compile:
   number types explicitly with `Int(x)`.
 - `f"{price:.2f}"` formats and `f"{name:<{width}}"` pads. `f"{items!r}"`
   prints collections and `Debug` types. Avoid `"\(value)"`, which prints
-  only a type name such as `[Int]` when the value has no text form.
+  only the type name when a value has neither `Display` nor `Debug`.
 - Strings compare by bytes and iterate by visible character.
 - The generated initializer of a public type is private to its module if a
   field without a default is private, and for every class and actor. Offer
