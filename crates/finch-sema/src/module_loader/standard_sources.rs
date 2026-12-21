@@ -266,6 +266,7 @@ standard_modules! {
         "http/redirect_tests",
         "http/upload_tests",
         "http/server_tests",
+        "http/server_limits_tests",
         "http/upgrade_tests",
         "http/http2_tests",
         "http/http3_tests",

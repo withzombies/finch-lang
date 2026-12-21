@@ -482,6 +482,22 @@ have `graceMs` to finish, by default 5 seconds. The server then cancels
 remaining work and drains its workers. An unexpected listener failure
 reaches the caller after cleanup. A server can start only once.
 
+A client has `readTimeoutMs` to send its request, by default 30 seconds.
+Sending at least 500 bytes a second extends that time, so a large upload
+can finish. A client that runs out of time gets `408` and gives up its
+worker. The limit ends when the handler starts and never applies to an
+upgraded connection. Pass zero to wait without a limit.
+
+If the process runs out of file descriptors, the server waits and tries
+to accept again. It retries at least once a second and keeps serving the
+connections it has. Keep `maxInFlight` below the descriptor limit so that
+clients queue instead.
+
+`request.peer` is the address that connected. Use it for rate limits and
+access logs. Behind a proxy it is the proxy's address, so read
+`X-Forwarded-For` only when `peer` is a proxy you run. A request you build
+yourself has no peer. Set one with `withPeer` to test such a handler.
+
 ### Switching protocols on a server
 
 For WebSockets, use [`websocket.accept`](websocket.md#accept-connections-on-a-server).

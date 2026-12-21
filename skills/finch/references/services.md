@@ -63,12 +63,13 @@ func countsVisits() {
   `main` or use `mapError`.
 - Read a body with `route.request.bodyText()`. In a test, send one with
   `http.Request.post("/orders").withText(body)`.
-- `maxInFlight` bounds open connections. Keep it well below `ulimit -n`,
-  since running out of descriptors stops the server. Requests get `graceMs` to finish
+- `route.request.peer` is the client's address. Behind a proxy it is the
+  proxy, so trust `X-Forwarded-For` only from a peer you run.
+- `maxInFlight` bounds open connections. Keep it well below `ulimit -n`.
+  A client has `readTimeoutMs` to send its request, 30 seconds by default,
+  and longer while it makes progress. Requests get `graceMs` to finish
   after a stop, 5 seconds by default.
-- `http.Server` has no TLS and no deadline for reading a request. A few
-  clients that connect and send nothing can fill every slot. Put a proxy in
-  front that handles `https://` and `wss://` and enforces request timeouts.
+- `http.Server` has no TLS. Put a proxy in front for `https://` and `wss://`.
 
 ## Accept WebSockets
 
