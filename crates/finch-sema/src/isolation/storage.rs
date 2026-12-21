@@ -1,5 +1,5 @@
-//! Walk the strong storage of a particular specialization. A type argument
-//! contributes only where it actually appears in a field or enum payload.
+//! Walk the stored fields of a particular specialization. Cleanup follows
+//! strong edges. Sharing, transfer and borrow checks include weak aliases.
 
 use std::collections::HashSet;
 
@@ -228,4 +228,70 @@ fn type_size(ty: &Ty) -> usize {
     let mut size = 0;
     ty.visit_components(|_| size += 1);
     size
+}
+
+/// A single yes/no query over stored fields. Every caller stops at the
+/// first failing field, so revisiting a specialization cannot change the
+/// answer. This also bounds repeated fields such as Pair<T>(T, T).
+#[derive(Default)]
+pub(crate) struct StoredFields {
+    seen: HashSet<Ty>,
+    path: Vec<(DefId, usize)>,
+}
+
+impl StoredFields {
+    pub(crate) fn any(
+        &mut self,
+        ctx: &SemaContext,
+        ty: &Ty,
+        mut check: impl FnMut(&Ty, &mut Self) -> bool,
+    ) -> bool {
+        !self.all(ctx, ty, |field, path| !check(field, path))
+    }
+
+    pub(crate) fn all(
+        &mut self,
+        ctx: &SemaContext,
+        ty: &Ty,
+        mut check: impl FnMut(&Ty, &mut Self) -> bool,
+    ) -> bool {
+        let (Ty::Struct { def, args } | Ty::Class { def, args } | Ty::Enum { def, args }) = ty
+        else {
+            return false;
+        };
+        if !self.seen.insert(ty.clone()) {
+            return true;
+        }
+        // Box<Box<T>> -> Box<T> is finite nesting. Only stop expanding a
+        // recursive declaration when the specialization fails to shrink,
+        // e.g. Node<T> -> Node<[T]>. Inspect its new arguments in that case.
+        let size = type_size(ty);
+        if self
+            .path
+            .iter()
+            .rev()
+            .any(|(id, n)| id == def && size >= *n)
+        {
+            return args.iter().all(|arg| check(arg, self));
+        }
+        self.path.push((*def, size));
+        let subst = ctx
+            .nominal_generics(*def)
+            .iter()
+            .zip(args)
+            .map(|(param, arg)| (param.id, arg.clone()))
+            .collect();
+        let mut inspect = |field: &Ty| check(&field.substitute(&subst, None), self);
+        let result = if let Some(e) = ctx.enums.get(def) {
+            e.cases.iter().flat_map(|case| &case.payload).all(inspect)
+        } else {
+            ctx.structs
+                .get(def)
+                .map(|s| &s.fields)
+                .or_else(|| ctx.classes.get(def).map(|c| &c.fields))
+                .is_some_and(|fields| fields.iter().all(|field| inspect(&field.ty)))
+        };
+        self.path.pop();
+        result
+    }
 }

@@ -25,6 +25,7 @@ use crate::hir::{
     HirStmtKind, Vis,
 };
 use crate::ids::{DefId, LocalId, ModuleId, WellKnown};
+use crate::isolation::StoredFields;
 use crate::traits::is_ty_send;
 use crate::ty::Ty;
 
@@ -374,7 +375,7 @@ pub fn check_region_isolation(
     for actor in ctx.classes.values().filter(|c| c.is_actor) {
         let env = WhereEnv::build(ctx, &actor.generics, &[], actor.span, bag);
         for field in &actor.fields {
-            if !can_transfer(ctx, &env, &field.ty, &mut HashSet::new()) {
+            if !can_transfer(ctx, &env, &field.ty) {
                 bag.emit(
                     Diagnostic::error(format!("actor field `{}` cannot change tasks", field.name))
                         .with_code("E0418")
@@ -1691,7 +1692,7 @@ impl<'a> Checker<'a> {
                     self.env,
                     *kind,
                     &expr.ty,
-                    &mut HashSet::new(),
+                    &mut StoredFields::default(),
                 ),
                 _ => true,
             });
@@ -2133,7 +2134,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_destination(&mut self, ty: &Ty, span: Span, context: &str) {
-        if !can_transfer(self.ctx, self.env, ty, &mut HashSet::new()) {
+        if !can_transfer(self.ctx, self.env, ty) {
             self.emit(
                 span,
                 "E0418",
@@ -2192,7 +2193,7 @@ fn may_hold_borrow(
     env: &WhereEnv,
     kind: BorrowKind,
     ty: &Ty,
-    visiting: &mut HashSet<DefId>,
+    visiting: &mut StoredFields,
 ) -> bool {
     if !references.carries(ty) {
         return false;
@@ -2207,7 +2208,7 @@ fn may_hold_borrow(
         return true;
     }
     let holds =
-        |ty: &Ty, path: &mut HashSet<DefId>| may_hold_borrow(ctx, references, env, kind, ty, path);
+        |ty: &Ty, path: &mut StoredFields| may_hold_borrow(ctx, references, env, kind, ty, path);
     match ty {
         Ty::Fn { .. } | Ty::Param { .. } | Ty::SelfTy | Ty::Existential { .. } => true,
         Ty::AssocProj {
@@ -2218,43 +2219,7 @@ fn may_hold_borrow(
         Ty::Optional(t) | Ty::Set(t) | Ty::Array(t) => holds(t, visiting),
         Ty::Result { ok: k, err: v } | Ty::Dict(k, v) => holds(k, visiting) || holds(v, visiting),
         Ty::Tuple(fields) => fields.iter().any(|f| holds(&f.ty, visiting)),
-        Ty::Class { def, args } | Ty::Struct { def, args } | Ty::Enum { def, args } => {
-            if !visiting.insert(*def) {
-                // Repeated generic wrappers such as Box<Box<Cursor>> have
-                // smaller argument trees even though the declaration repeats.
-                return args.iter().any(|arg| holds(arg, visiting));
-            }
-            let result = if let Some((generics, fields)) = ctx
-                .structs
-                .get(def)
-                .map(|s| (&s.generics, &s.fields))
-                .or_else(|| ctx.classes.get(def).map(|c| (&c.generics, &c.fields)))
-            {
-                let subst = generics
-                    .iter()
-                    .zip(args)
-                    .map(|(g, a)| (g.id, a.clone()))
-                    .collect();
-                fields
-                    .iter()
-                    .any(|f| holds(&f.ty.substitute(&subst, None), visiting))
-            } else if let Some(e) = ctx.enums.get(def) {
-                let subst = e
-                    .generics
-                    .iter()
-                    .zip(args)
-                    .map(|(g, a)| (g.id, a.clone()))
-                    .collect();
-                e.cases
-                    .iter()
-                    .flat_map(|c| &c.payload)
-                    .any(|t| holds(&t.substitute(&subst, None), visiting))
-            } else {
-                true
-            };
-            visiting.remove(def);
-            result
-        }
+        Ty::Class { .. } | Ty::Struct { .. } | Ty::Enum { .. } => visiting.any(ctx, ty, holds),
         // A lazy stream retains its source, even after mapping to a
         // different item type. Other opaque handles such as Service<State>
         // have no stored supervisor merely because State mentions Scope.
@@ -2268,73 +2233,51 @@ fn may_hold_borrow(
 
 /// Moving permits an ordinary private object graph to change owners. The object
 /// can still embed a task-affine resource, cursor, scope or unknown callback.
-pub(crate) fn can_transfer(
+pub(crate) fn can_transfer(ctx: &SemaContext, env: &WhereEnv, ty: &Ty) -> bool {
+    can_transfer_in(ctx, env, ty, &mut StoredFields::default())
+}
+
+fn can_transfer_in(
     ctx: &SemaContext,
     env: &WhereEnv,
     ty: &Ty,
-    visiting: &mut HashSet<DefId>,
+    visiting: &mut StoredFields,
 ) -> bool {
     if is_ty_send(ctx, ty, env) {
         return true;
     }
     match ty {
-        Ty::Class { def, args } | Ty::Struct { def, args } | Ty::Enum { def, args } => {
-            if !visiting.insert(*def) {
-                return true;
+        Ty::Class { def, args }
+        | Ty::Struct { def, args }
+        | Ty::Enum { def, args }
+        | Ty::Opaque { def, args } => {
+            // Imported Rust types can allow an exclusive move even when a
+            // mutable method prevents sharing aliases between tasks.
+            if let Some(o) = ctx.opaques.get(def) {
+                return o.facts.can_transfer
+                    && args
+                        .iter()
+                        .all(|arg| can_transfer_in(ctx, env, arg, visiting));
             }
-            let ok = if ctx.impls.values().any(|imp| {
+            if ctx.impls.values().any(|imp| {
                 imp.trait_def == Some(WellKnown::Cursor.def_id())
                     && imp.target_nominal == Some(*def)
             }) {
-                false
-            } else if let Some((generics, fields)) = ctx
-                .structs
-                .get(def)
-                .map(|s| (&s.generics, &s.fields))
-                .or_else(|| ctx.classes.get(def).map(|c| (&c.generics, &c.fields)))
-            {
-                let subst = generics
-                    .iter()
-                    .zip(args)
-                    .map(|(g, a)| (g.id, a.clone()))
-                    .collect();
-                fields
-                    .iter()
-                    .all(|f| can_transfer(ctx, env, &f.ty.substitute(&subst, None), visiting))
-            } else if let Some(e) = ctx.enums.get(def) {
-                let subst = e
-                    .generics
-                    .iter()
-                    .zip(args)
-                    .map(|(g, a)| (g.id, a.clone()))
-                    .collect();
-                e.cases
-                    .iter()
-                    .flat_map(|c| &c.payload)
-                    .all(|p| can_transfer(ctx, env, &p.substitute(&subst, None), visiting))
-            } else {
-                ctx.opaques.get(def).is_some_and(|o| o.facts.can_transfer)
-                    && args.iter().all(|arg| can_transfer(ctx, env, arg, visiting))
-            };
-            visiting.remove(def);
-            ok
-        }
-        // Imported Rust types use the opaque representation directly.
-        // A Send + Sync proof can permit an exclusive move even when a
-        // mutable method prevents sharing aliases between tasks.
-        Ty::Opaque { def, args } => {
-            ctx.opaques.get(def).is_some_and(|o| o.facts.can_transfer)
-                && args.iter().all(|arg| can_transfer(ctx, env, arg, visiting))
+                return false;
+            }
+            visiting.all(ctx, ty, |field, path| {
+                can_transfer_in(ctx, env, field, path)
+            })
         }
         Ty::Array(inner) | Ty::Set(inner) | Ty::Optional(inner) => {
-            can_transfer(ctx, env, inner, visiting)
+            can_transfer_in(ctx, env, inner, visiting)
         }
         Ty::Dict(k, v) | Ty::Result { ok: k, err: v } => {
-            can_transfer(ctx, env, k, visiting) && can_transfer(ctx, env, v, visiting)
+            can_transfer_in(ctx, env, k, visiting) && can_transfer_in(ctx, env, v, visiting)
         }
         Ty::Tuple(fields) => fields
             .iter()
-            .all(|f| can_transfer(ctx, env, &f.ty, visiting)),
+            .all(|f| can_transfer_in(ctx, env, &f.ty, visiting)),
         _ => false,
     }
 }

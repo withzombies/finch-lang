@@ -77,6 +77,25 @@ enum ValueShareProof {
     Unknown,
 }
 
+fn sharing_failure(ctx: &SemaContext, ty: &Ty) -> String {
+    if matches!(ty, Ty::Fn { .. }) {
+        return "closure environment is unknown and cannot be proven shareable".into();
+    }
+    if let Some(def) = ty.nominal_def()
+        && let Some(reason) = ctx
+            .type_facts
+            .get(&def)
+            .or_else(|| ctx.opaques.get(&def).map(|o| &o.facts))
+            .and_then(|facts| facts.non_send_reason.as_ref())
+    {
+        return reason.clone();
+    }
+    format!(
+        "`{}` cannot be proven shareable (requires `Send`)",
+        ctx.display_ty(ty)
+    )
+}
+
 impl ValueShareProof {
     fn consumed_capture(cap: &HirClosureCapture) -> Self {
         Self::UnsafeToShare {
@@ -714,15 +733,7 @@ impl<'a> ClosureEnforcer<'a> {
                             ValueShareProof::Unknown => {
                                 if !is_ty_send(self.ctx, &expr.ty, &self.where_env) {
                                     let name = &self.locals[loc.index()].name;
-                                    let reason = match &expr.ty {
-                                        Ty::Opaque { def, .. } => self
-                                            .ctx
-                                            .opaques
-                                            .get(def)
-                                            .and_then(|o| o.facts.non_send_reason.as_deref()),
-                                        _ => None,
-                                    };
-                                    let reason = reason.unwrap_or("closure environment is unknown and cannot be proven shareable");
+                                    let reason = sharing_failure(self.ctx, &expr.ty);
                                     self.bag.emit(
                                         Diagnostic::error(format!(
                                             "cannot share `{name}` across tasks: {reason}"

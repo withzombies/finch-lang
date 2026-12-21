@@ -70,6 +70,44 @@ For a shared inventory, put the test and decrement together in
 [one actor method](actors-locks-and-cleanup.md#one-turn-per-actor).
 Ordinary helpers can keep accepting `_ flight: Flight`.
 
+### Sharing a nested value
+
+Copying a box copies its fields. With `Box<Box<Int>>` that gives each
+task its own number. With `Box<Box<Flight>>` the innermost field still
+points at the same mutable flight.
+
+```finch
+struct Box<T> { let value: T }
+func read(_ box: Box<Box<Int>>) -> Int { box.value.value }
+
+func main() {
+    let inner = Box<Int>(value: 1)
+    let nested = Box<Box<Int>>(value: inner)
+    par let count = read(nested)
+    precondition(count == 1)
+}
+```
+
+**Reject** the following call. Finch reports `E0421` at `nested` in
+`seats(nested)` because the parent could change the seat count during the
+child's read. A type argument that never appears in a stored field or
+enum payload does not carry a reference across the task boundary.
+
+```finch,compile_fail
+struct Box<T> { let value: T }
+class Flight { var remaining: Int }
+func seats(_ box: Box<Box<Flight>>) -> Int { box.value.value.remaining }
+
+func main() {
+    let flight = Flight(remaining: 1)
+    let inner = Box<Flight>(value: flight)
+    let nested = Box<Box<Flight>>(value: inner)
+    par let count = seats(nested)
+    flight.remaining = 0
+    print(count)
+}
+```
+
 ## Handing ownership to a child
 
 For a **private** mutable inventory, write `move` on the argument. A

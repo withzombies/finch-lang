@@ -15,7 +15,7 @@ use crate::traits::is_ty_send;
 use crate::ty::Ty;
 
 mod storage;
-pub(crate) use storage::{has_unbounded_drop, ty_has_drop};
+pub(crate) use storage::{StoredFields, has_unbounded_drop, ty_has_drop};
 
 // ============================================================================
 // Part 1: Derived `Send`, Cycle Facts, `Drop` Acyclicity & Module State
@@ -223,8 +223,7 @@ pub fn derive_type_facts_and_check_module_state(
                 args: Vec::new(),
             }
         };
-        let ok =
-            crate::ownership::can_transfer(ctx, &WhereEnv::default(), &ty, &mut HashSet::new());
+        let ok = crate::ownership::can_transfer(ctx, &WhereEnv::default(), &ty);
         if let Some(facts) = ctx.type_facts.get_mut(&def) {
             facts.can_transfer = ok;
         }

@@ -136,6 +136,99 @@ func attempt(_ flight: Flight) -> (Flight, Bool) {
 "#;
 
 #[test]
+fn nested_wrappers_check_stored_values_for_sharing_and_transfer() {
+    fn reject_at(source: &str, code: &str, expression: &str) {
+        let out = check_source("nested.finch", source);
+        let diagnostics = out.diagnostics.diagnostics();
+        assert_eq!(out.diagnostics.error_count(), 1, "{diagnostics:?}");
+        assert!(
+            diagnostics.iter().any(|d| {
+                d.code.is_some_and(|c| c.as_str() == code)
+                    && d.primary_span().and_then(|s| source.get(s.range())) == Some(expression)
+            }),
+            "{diagnostics:?}"
+        );
+    }
+
+    let types = r#"
+class State { var n: Int }
+struct Box<T, Tag> { let value: T }
+"#;
+    // A non-Send tag has no storage. Moving State into the stored slot
+    // instead must make the entire nested value fail the bound.
+    let share = types.to_owned()
+        + r#"
+func require<T: Send>(_ x: T) {}
+func main() {
+    let inner = Box<Int, State>(value: 2)
+    let wrapped = Box<Box<Int, State>, Int>(value: inner)
+    require(wrapped)
+}
+"#;
+    accept(&share);
+    let private = share
+        .replace("Box<Int, State>", "Box<State, Int>")
+        .replace("value: 2", "value: State(n: 2)");
+    reject_at(&private, "E0368", "require(wrapped)");
+    let shared_call = private
+        .replace(
+            "func require<T: Send>(_ x: T) {}",
+            "func read(_ x: Box<Box<State, Int>, Int>) -> Int { x.value.value.n }",
+        )
+        .replace(
+            "require(wrapped)",
+            "par let count = read(wrapped)\n    print(count)",
+        );
+    reject_at(&shared_call, "E0421", "wrapped");
+    let checked = check_source("nested.finch", &shared_call);
+    let diagnostic = &checked.diagnostics.diagnostics()[0];
+    assert!(
+        diagnostic.message.contains("Box<Box<State"),
+        "{diagnostic:?}"
+    );
+    assert!(!diagnostic.message.contains("closure environment"));
+
+    // An ordinary private object can move. A task-local cursor cannot.
+    let transfer = types.to_owned()
+        + r#"
+func take(_ x: Box<Box<State, () -> Int>, Int>) -> Int { x.value.value.n }
+func main() {
+    let inner = Box<State, () -> Int>(value: State(n: 2))
+    let wrapped = Box<Box<State, () -> Int>, Int>(value: inner)
+    par let result = take(move wrapped)
+    print(result)
+}
+"#;
+    accept(&transfer);
+    let cursor = transfer + "impl Cursor for State { func next() -> Int? { .some(self.n) } }";
+    reject_at(&cursor, "E0418", "wrapped");
+}
+
+#[test]
+fn recursive_enum_edges_do_not_hide_nested_payloads() {
+    let source = r#"
+class State { var n: Int }
+enum Tree<T> {
+    case children([Tree<T>])
+    case value(T)
+}
+func require<T: Send>(_ x: T) {}
+func main() {
+    let inner = Tree<Int>.value(2)
+    let outer = Tree<Tree<Int>>.value(inner)
+    require(outer)
+}
+"#;
+    accept(source);
+    reject(
+        &source
+            .replace("Tree<Int>", "Tree<State>")
+            .replace(".value(2)", ".value(State(n: 2))"),
+        "E0368",
+    );
+}
+
+#[test]
 fn child_results_are_fresh_bindings_and_can_be_moved_again() {
     let body = r#"
 func run() {

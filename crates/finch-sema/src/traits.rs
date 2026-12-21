@@ -10,6 +10,7 @@ use crate::assoc::{WhereEnv, infer_assoc_bindings};
 use crate::collect::{FuncSig, ImplInfo, SemaContext};
 use crate::hir::HirConformance;
 use crate::ids::{CallableKey, ConformanceId, DefId, TypeParamId, WellKnown};
+use crate::isolation::StoredFields;
 use crate::ty::{TupleFieldTy, Ty};
 
 /// Checks all trait conformances (handwritten + compiler-synthesized):
@@ -828,83 +829,42 @@ pub fn is_ty_send(ctx: &SemaContext, ty: &Ty, where_env: &WhereEnv) -> bool {
                     .all(|&idx| args.get(idx).is_none_or(|a| is_ty_send(ctx, a, where_env)))
             } else {
                 // Before isolation pass computes user type_facts, derive on demand conservatively.
-                derive_send_on_demand(ctx, *def, args, where_env, &mut Vec::new())
+                is_ty_send_visiting(ctx, &norm, where_env, &mut StoredFields::default())
             }
         }
         Ty::SelfTy | Ty::Infer(_) => false,
     }
 }
 
-fn derive_send_on_demand(
-    ctx: &SemaContext,
-    def: DefId,
-    args: &[Ty],
-    where_env: &WhereEnv,
-    visiting: &mut Vec<DefId>,
-) -> bool {
-    if visiting.contains(&def) {
-        return true;
-    }
-    if crate::closures::checked_route_action(ctx, def) {
-        return true;
-    }
-    visiting.push(def);
-    let ok = if let Some(c) = ctx.classes.get(&def) {
-        crate::isolation::class_sharing(ctx, c).allows(|| {
-            let subst = c
-                .generics
-                .iter()
-                .zip(args)
-                .map(|(gp, a)| (gp.id, a.clone()))
-                .collect();
-            c.fields.iter().all(|f| {
-                is_ty_send_visiting(ctx, &f.ty.substitute(&subst, None), where_env, visiting)
-            })
-        })
-    } else if let Some(s) = ctx.structs.get(&def) {
-        let mut subst = HashMap::new();
-        for (gp, a) in s.generics.iter().zip(args.iter()) {
-            subst.insert(gp.id, a.clone());
-        }
-        s.fields.iter().all(|f| {
-            let fty = f.ty.substitute(&subst, None);
-            is_ty_send_visiting(ctx, &fty, where_env, visiting)
-        })
-    } else if let Some(e) = ctx.enums.get(&def) {
-        let mut subst = HashMap::new();
-        for (gp, a) in e.generics.iter().zip(args.iter()) {
-            subst.insert(gp.id, a.clone());
-        }
-        e.cases.iter().all(|c| {
-            c.payload.iter().all(|p| {
-                let pty = p.substitute(&subst, None);
-                is_ty_send_visiting(ctx, &pty, where_env, visiting)
-            })
-        })
-    } else if let Some(o) = ctx.opaques.get(&def) {
-        o.facts.is_send
-            && o.facts.send_conditional_params.iter().all(|&idx| {
-                args.get(idx)
-                    .is_none_or(|a| is_ty_send_visiting(ctx, a, where_env, visiting))
-            })
-    } else {
-        false
-    };
-    visiting.pop();
-    ok
-}
-
 fn is_ty_send_visiting(
     ctx: &SemaContext,
     ty: &Ty,
     where_env: &WhereEnv,
-    visiting: &mut Vec<DefId>,
+    visiting: &mut StoredFields,
 ) -> bool {
     match ty {
         Ty::Struct { def, args }
         | Ty::Class { def, args }
         | Ty::Enum { def, args }
-        | Ty::Opaque { def, args } => derive_send_on_demand(ctx, *def, args, where_env, visiting),
+        | Ty::Opaque { def, args } => {
+            if crate::closures::checked_route_action(ctx, *def) {
+                return true;
+            }
+            let check = |field: &Ty, path: &mut StoredFields| {
+                is_ty_send_visiting(ctx, field, where_env, path)
+            };
+            if let Some(c) = ctx.classes.get(def) {
+                crate::isolation::class_sharing(ctx, c).allows(|| visiting.all(ctx, ty, check))
+            } else if let Some(o) = ctx.opaques.get(def) {
+                o.facts.is_send
+                    && o.facts
+                        .send_conditional_params
+                        .iter()
+                        .all(|&idx| args.get(idx).is_none_or(|arg| check(arg, visiting)))
+            } else {
+                visiting.all(ctx, ty, check)
+            }
+        }
         Ty::Array(i) | Ty::Set(i) | Ty::Optional(i) => {
             is_ty_send_visiting(ctx, i, where_env, visiting)
         }
