@@ -278,11 +278,22 @@ fn conditional_replacement_keeps_the_handoff_with_the_send() {
 #[test]
 fn actor_fields_are_published_by_both_pipeline_entry_points() {
     let mut m = MirModule::new("actors");
+    let state = m.add_class(
+        "Draft",
+        vec![FieldDef::mutable("body", MirType::String)],
+        false,
+        false,
+        false,
+        false,
+        ClassKind::User,
+        S,
+    );
     let actor = m.add_class(
         "Inbox",
         vec![
             FieldDef::mutable("message", MirType::String),
             FieldDef::mutable("count", MirType::i64()),
+            FieldDef::immutable("draft", MirType::Class(state)),
         ],
         false,
         false,
@@ -291,12 +302,22 @@ fn actor_fields_are_published_by_both_pipeline_entry_points() {
         ClassKind::Actor,
         S,
     );
-    let mut b = MirBuilder::new_function(FuncId::new(0), "init", vec![], MirType::Class(actor), S);
+    let mut b = MirBuilder::new_function(
+        FuncId::new(0),
+        "init",
+        vec![(None, MirType::Class(state), S)],
+        MirType::Class(actor),
+        S,
+    );
     b.assign(
         LocalId::RETURN_PLACE,
         Rvalue::AllocClass {
             class_id: actor,
-            fields: vec![Operand::const_str("hello"), Operand::const_i64(0)],
+            fields: vec![
+                Operand::const_str("hello"),
+                Operand::const_i64(0),
+                Operand::move_local(LocalId::new(1)),
+            ],
         },
         S,
     );
@@ -307,15 +328,30 @@ fn actor_fields_are_published_by_both_pipeline_entry_points() {
     run_module_pipeline(&mut m).expect("actor in module");
     assert_eq!(m.functions[0], func);
     let statements = &func.blocks[0].statements;
+    // Flush the caller's candidates before changing any reference counts.
+    // An aliased string needs a shared count. The private Draft must stay
+    // local, while any strings reachable through it may still be aliased.
+    let dest = Place::local(LocalId::RETURN_PLACE);
+    let barriers: Vec<_> = statements
+        .iter()
+        .map(|s| &s.kind)
+        .filter(|kind| {
+            matches!(
+                kind,
+                StatementKind::FlushSuspects
+                    | StatementKind::MakeShared(_)
+                    | StatementKind::MakeSharedLeaves(_)
+            )
+        })
+        .collect();
     assert_eq!(
-        statements
-            .iter()
-            .filter(|s| matches!(s.kind, StatementKind::MakeShared(_)))
-            .count(),
-        1
+        barriers,
+        [
+            &StatementKind::FlushSuspects,
+            &StatementKind::MakeShared(dest.clone().class_field(0)),
+            &StatementKind::MakeSharedLeaves(dest.class_field(2)),
+        ]
     );
-    assert!(matches!(statements[1].kind, StatementKind::MakeShared(_)));
-    assert!(matches!(statements[2].kind, StatementKind::FlushSuspects));
 }
 
 #[test]

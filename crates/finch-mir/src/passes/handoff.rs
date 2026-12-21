@@ -36,8 +36,8 @@ pub struct HandoffStats {
     pub make_shared_leaves_inserted: usize,
 }
 
-/// An actor handle starts shared. Publish each ARC field at construction,
-/// before an alias retained by the caller can outlive its original task.
+/// An actor handle starts shared. Flush local cycle candidates and publish
+/// the shareable parts of each field before the handle can leave its creator.
 /// Both explicit and synthesized initializers emit AllocClass.
 pub(super) fn publish_initial_state(module: &MirModule, func: &mut MirFunction) {
     for block in &mut func.blocks {
