@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 
 use finch_abi::{
     BufferHeader, CycleColor, MAX_STRONG_COUNT, OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, ObjHeader,
-    TypeDesc,
+    TypeDesc, TypeFlags,
 };
 
 use crate::arc::cycles::{record_suspect_current, unlink_suspect_current};
@@ -798,10 +798,24 @@ pub unsafe extern "C" fn rt_make_shared(root: *mut ObjHeader) {
     }
 }
 
-/// Promotes all reachable `SHAREABLE` (`Send`) local descendants of an
-/// exclusively transferred (`sending`) local graph while keeping non-shareable
-/// local nodes in `Local` mode (`guide/src/isolation-and-sending.md`,
+/// Whether an object keeps its count local when an exclusively transferred
+/// graph changes tasks. Only an identity without `Send` is private by itself.
+/// A closure environment, buffer or box is as shareable as the objects it
+/// holds, which its own flags cannot say when it captures another closure.
+#[inline]
+const fn is_private_identity(flags: TypeFlags) -> bool {
+    flags.is_class() && !flags.is_shareable()
+}
+
+/// Promotes the local descendants of an exclusively transferred (`sending`)
+/// graph that another task may also hold, while keeping private objects in
+/// `Local` mode (`guide/src/isolation-and-sending.md`,
 /// `guide/src/stdlib/prelude.md#scoped`).
+///
+/// A private object is a class without `Send`, or an unflagged container that
+/// reaches one. The front end allows only one task to hold such a graph. It
+/// does allow a closure whose captures are all shareable to have owners in
+/// several tasks, including one captured by a second closure.
 ///
 /// # Safety
 /// If `root` is non-null, the caller must hold a live strong reference to `root`
@@ -816,7 +830,10 @@ pub unsafe extern "C" fn rt_make_shared_leaves(root: *mut ObjHeader) {
 
     let mut work: Vec<*mut ObjHeader> = Vec::with_capacity(16);
     let mut visited: HashSet<usize> = HashSet::with_capacity(16);
-    let mut to_promote: Vec<*mut ObjHeader> = Vec::with_capacity(8);
+    let mut local: Vec<*mut ObjHeader> = Vec::with_capacity(16);
+    // Unflagged containers by the address of each child they hold.
+    let mut holders: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut private: Vec<usize> = Vec::new();
     work.push(root);
 
     while let Some(x) = work.pop() {
@@ -837,24 +854,44 @@ pub unsafe extern "C" fn rt_make_shared_leaves(root: *mut ObjHeader) {
         // SAFETY: `x` carries a valid `'static` `TypeDesc`.
         // KANI: proof_arc_publication_promotion_monotonicity
         let desc = unsafe { (*x).desc() };
-        if desc.flags.is_shareable() {
-            to_promote.push(x);
+        local.push(x);
+        if is_private_identity(desc.flags) {
+            private.push(addr);
         }
         // Always traverse children to reach shareable leaves underneath local classes.
         // SAFETY: `desc.payload_offset` is within `x`.
         // KANI: proof_arc_publication_promotion_monotonicity
         let payload = unsafe { x.cast::<u8>().add(desc.payload_offset) };
         if let Some(visit) = desc.visit_strong {
+            let first_child = work.len();
             visit(
                 payload,
                 push_child_to_worklist,
                 core::ptr::addr_of_mut!(work).cast::<u8>(),
             );
+            if !desc.flags.is_shareable() && !desc.flags.is_class() {
+                for child in work.iter().skip(first_child) {
+                    holders.entry(child.addr()).or_default().push(addr);
+                }
+            }
         }
     }
 
-    for x in to_promote {
-        // SAFETY: `x` is a live local `SHAREABLE` node discovered in Phase 1.
+    // A container of a private object is private too, through any nesting.
+    let mut keep_local: HashSet<usize> = HashSet::new();
+    while let Some(addr) = private.pop() {
+        if keep_local.insert(addr)
+            && let Some(owners) = holders.get(&addr)
+        {
+            private.extend(owners);
+        }
+    }
+
+    for x in local {
+        if keep_local.contains(&x.addr()) {
+            continue;
+        }
+        // SAFETY: `x` is a live local node discovered in Phase 1.
         // KANI: proof_arc_publication_promotion_monotonicity
         unsafe {
             flip_local_header_to_shared(x);

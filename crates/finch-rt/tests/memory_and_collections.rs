@@ -663,6 +663,56 @@ fn diamond_promotion_visits_once_and_make_shared_leaves_preserves_local_classes(
     assert_eq!(snap.delta_live(), 0);
 }
 
+/// A closure that captures another closure has no static `Send` flag. Several
+/// tasks may still own the inner environment, so its count must be atomic. An
+/// environment that reaches a private object belongs to the receiver alone.
+#[test]
+fn leaves_promotion_follows_what_an_unflagged_environment_holds() {
+    static ENV_DESC: TypeDesc = TypeDesc {
+        flags: TypeFlags::NONE,
+        ..SHAREABLE_PAIR_DESC
+    };
+    let _guard = lock_telemetry();
+    let snap = TelemetrySnapshot::capture();
+
+    // SAFETY: Each `pair` stores two owned or null handles in a live payload.
+    // The graph is released once through its root.
+    unsafe {
+        let pair = |desc: &'static TypeDesc, left: *mut ObjHeader, right: *mut ObjHeader| {
+            let object = rt_alloc_obj(desc);
+            let payload = &mut *object
+                .cast::<u8>()
+                .add(OBJ_HEADER_SIZE)
+                .cast::<PairPayload>();
+            payload.left = left;
+            payload.right = right;
+            object
+        };
+        let null = core::ptr::null_mut();
+        let word = |object: *mut ObjHeader| (*object).raw_count_word(Ordering::Acquire);
+
+        let text = string_from_str("captured").cast::<ObjHeader>();
+        let inner = pair(&ENV_DESC, text, null);
+        rt_rc_inc(inner); // another task keeps the same closure
+        let outer = pair(&ENV_DESC, inner, null);
+
+        let item = pair(&LOCAL_NODE_PAIR_DESC, null, null);
+        let holds_item = pair(&ENV_DESC, item, null);
+        let nested = pair(&ENV_DESC, holds_item, null);
+        let root = pair(&ENV_DESC, outer, nested);
+
+        rt_make_shared_leaves(root);
+        assert_eq!((word(text), word(inner), word(outer)), (-1, -2, -1));
+        assert_eq!((word(item), word(holds_item)), (1, 1));
+        assert_eq!((word(nested), word(root)), (1, 1));
+
+        rt_rc_dec(root);
+        assert_eq!(word(inner), -1);
+        rt_rc_dec(inner);
+    }
+    assert_eq!(snap.delta_live(), 0);
+}
+
 #[test]
 fn lazy_cow_demotion_last_owner_foreign_borrow_and_republication() {
     let _guard = lock_telemetry();

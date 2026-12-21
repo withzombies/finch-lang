@@ -878,6 +878,12 @@ As Finch expanded from 11 to 35 standard library modules (crypto, TLS, bignum, c
   - `proof_batt_sys_http_wire_and_headers`: method/URL/header CRLF-injection rejection, version mapping, status clamping, and direct CBMC verification of production `unsafe extern "C"` `body_write_cb` and `header_write_cb` (including null pointers, `size * nmemb` overflow, and `MAX_RESP_BODY_BYTES` 64 MiB cap).
   - `proof_batt_sys_process_wire_and_validation`: `clamp_pipe_read_max` (`1..=16 MiB` across all `i64`), `ErrorKind` code mapping, fixed-size spawn (13-byte) and wait (7-byte) wire encoders, and empty-spec rejection. *(Windows `PATHEXT` helper `which_candidate_names` in `process_rt.rs` is not yet included in this CBMC harness.)*
 
+#### Nested closure environments kept a non-atomic count across tasks
+- **Where:** `crates/finch-rt/src/arc/header.rs` (`rt_make_shared_leaves`)
+- **Caught by:** Concurrent GET requests against `http.Server`, once `Router` began wrapping each handler in a second closure
+- **What went wrong:** On a transfer to a child task, `rt_make_shared_leaves` promoted only objects whose descriptor has the `Send` flag. A closure's type does not describe its captures, so an environment holding another closure never has that flag. Its count stayed non-atomic even though the front end had proved the closure shareable and several tasks held it. The count then reached zero early or was retained after death.
+- **Fix:** Only a class without `Send` is private by itself. An unflagged environment, buffer or box stays local if it reaches one and is promoted otherwise. `leaves_promotion_follows_what_an_unflagged_environment_holds` checks both outcomes, including under Miri. `crates/finchc/tests/shared_closures.rs` runs nested closures in 24 tasks in both profiles. No Kani harness builds this object graph.
+
 ---
 
 ### F. Wave 3 Linux arm64 (`aarch64-unknown-linux-gnu`) & `io_uring` Verification (`522989d`, `9594844`, `02b0ba4`)
