@@ -1,180 +1,587 @@
 # Finch for language implementers
 
-Finch compiles ahead of time to native code. A task owns a stack and
-exclusive access to parts of a **shared address space**. That choice
-connects much of the language design. It lets Finch transfer a mutable
-object graph without copying it, keep a pointer into a suspended frame
-valid, and poll a Rust future that borrows from its caller.
+Two customers try to buy the last seat on a flight. Exactly one should
+succeed. What has to be true of the compiler, the heap and the scheduler
+for this program to work?
+
+```finch
+actor Flight {
+    var remaining: Int
+}
+
+impl Flight {
+    func reserve() -> Bool {
+        guard self.remaining > 0 else {
+            return false
+        }
+        self.remaining -= 1
+        return true
+    }
+}
+
+func main() {
+    let flight = Flight(remaining: 1)
+    par let a = flight.reserve()
+    par let b = flight.reserve()
+    precondition(a != b)
+}
+```
+
+There are two calls, one allocation for the flight, and no promise about
+which customer wins. Both children can hold the same handle. Only one
+can execute the body of `reserve` at a time. An atomic read followed by
+an atomic write would still let both customers read `1`. The operation
+that has to be indivisible is **deciding and selling**.
+
+Finch compiles ahead of time to native code. Tasks have separate stacks
+in a shared address space. The compiler decides which references may
+cross between tasks, while the runtime keeps those references alive,
+queues calls to the actor and parks callers that have to wait. Change
+`actor` to `class` and this program fails at compile time. To see why,
+we'll follow the decisions in roughly the order the compiler makes them.
 
 ## What does a function signature tell you?
 
-Finch has nominal types, explicit function signatures and local inference.
-A name and its ordered argument labels select a declaration. Argument
-types alone cannot distinguish overloads. Generic calls
-[specialize at concrete types](https://github.com/withzombies/finch-lang/blob/main/crates/finch-mir/src/lower_hir/monomorphize.rs).
-Type erasure is explicit. For `any A & B`, the compiler builds
-[one witness table](https://github.com/withzombies/finch-lang/blob/main/crates/finch-mir/src/lower_hir/witness.rs)
-for both traits. A common ancestor contributes its slots once.
+The compiler resolves the name, receiver and ordered argument labels.
+A programmer can distinguish `lookup(id:)` from `lookup(name:)` at
+the call site. Two declarations that differ only in the type of an
+argument cannot overload one another. This leaves the type checker a
+specific declaration against which to check arguments and infer local
+types. Functions declare their parameter and return types.
 
-An ordinary call may suspend. The compiler also infers facts that have
-no spelling in the signature. For a callback it tracks whether the callee
-can retain it, how often it can invoke it and whether another task can
-run it. The analysis follows forwarding calls. In `onExit` and `Drop`,
-[a transitive check](https://github.com/withzombies/finch-lang/blob/main/crates/finch-sema/src/exit_check.rs)
-requires bounded, infallible work and rejects suspension, blocking,
-spawning and calls with unknown effects.
+**How much of a type survives compilation?** Consider a function that
+reads a price. The two bodies below do the same work, but the compiler
+gets different information at the call sites.
+
+```finch
+trait Priced {
+    func cents() -> Int
+}
+
+struct Fare { let amount: Int }
+impl Priced for Fare {
+    func cents() -> Int { self.amount }
+}
+
+func price<T: Priced>(_ item: T) -> Int { item.cents() }
+func priceAny(_ item: any Priced) -> Int { item.cents() }
+
+func main() {
+    let fare = Fare(amount: 1250)
+    precondition(price(fare) == priceAny(fare))
+}
+```
+
+For `price(fare)`, [monomorphization](https://github.com/withzombies/finch-lang/blob/main/crates/finch-mir/src/lower_hir/monomorphize.rs)
+produces a version for `Fare`. Its field layout and implementation of
+`cents` are known. The tradeoff is code size as more concrete types
+instantiate the function. This also explains a
+[restriction on generic recursion](traits-and-generics.md#recursion-in-generic-code).
+Calling `f<T>` recursively at `[T]` can demand an unending sequence of
+specializations, even if a runtime counter would eventually stop the calls.
+
+A caller of `priceAny` packages a value with a **witness table**, a
+set of operations supplied by the concrete type. The body can call the
+slot for `cents` without knowing which type it received. This indirection
+lets the same code handle a mixture of types. For `any A & B`, Finch
+[builds one witness table](https://github.com/withzombies/finch-lang/blob/main/crates/finch-mir/src/lower_hir/witness.rs)
+for the combined requirements. A common ancestor contributes its slots once.
+
+**What can the call do?** An ordinary function may suspend. A caller
+can wait for an actor exactly as it waits for a helper to return.
+Some contexts need stronger guarantees. For example, if cancellation
+triggers cleanup, letting cleanup itself suspend would introduce another
+point at which the resource might be abandoned. A
+[transitive check](https://github.com/withzombies/finch-lang/blob/main/crates/finch-sema/src/exit_check.rs)
+requires bounded, infallible work in `onExit` and `Drop`. It rejects
+blocking, suspension, spawning and calls with unknown effects. A wrapper
+around a blocking operation inherits the restriction.
 
 ## How does heap isolation work?
 
-Assignment copies a struct, including any references it contains.
-Copying an array shares its buffer until mutation. Two arrays can have
-distinct buffers and still point at the same mutable object. The
-isolation check therefore follows **stored values**, including enum
-payloads and instantiated generic fields.
+Imagine copying an array of flights. The array is a value. At first
+both copies share a backing buffer. Changing a slot can force a private
+copy of the buffer, but each copied slot still points at the **same
+flight**. Two tasks that only *read* their respective arrays could
+still race inside `reserve`. A separate allocation for each array
+would leave the problem intact.
 
-Finch exposes one inferred sharing predicate, [`Send`](isolation-and-sending.md).
-There is no second Finch `Sync` bound. The
-[compiler computes a greatest fixed point](https://github.com/withzombies/finch-lang/blob/main/crates/finch-sema/src/isolation.rs).
-It starts with candidates, rules out unsafe storage and propagates
-failures through dependent types. A generic parameter contributes a
-condition when the type actually stores it.
+Finch therefore checks the graph of references that a task could
+receive. **Isolation is a rule about access to objects.** A task needs
+no private address space or special heap allocator to own a mutable
+object exclusively.
 
-| What a class or actor stores | Can two tasks use the same instance? |
+### Inferring which values can be shared
+
+Finch's [`Send`](isolation-and-sending.md) means concurrent tasks may
+use a value. A reader used to Rust may expect separate questions about
+moving a value and sharing a reference. Finch uses a single predicate
+for sharing, with no second `Sync` bound in Finch code. Exclusive
+transfer is checked separately at the point of use.
+
+| Representation of a flight | Why two tasks can or cannot use it |
 | --- | --- |
-| `class` with `var seats: Int` | No. Even a reader could race a writer. |
-| `class` with `let seats: Mutex<Int>` | Yes. Calls may overlap outside the critical section. |
-| `actor` with `var seats: Int` | Yes. The actor handle stops the structural walk. A turn serializes the entire method, including its waits. |
+| `class` with `var remaining: Int` | A second reference can read during a write. The class is task-local. |
+| `class` with `let seats: Mutex<Int>` | Both references reach the same lock. Check and decrement inside one `withLock`. Other work can overlap. |
+| `actor` with `var remaining: Int` | Both references reach a handle. Access to the stored state goes through serialized turns. |
 
-**Transfer is a separate question.** A private, transferable class can
-cross a task boundary via `move`. [Ownership analysis](https://github.com/withzombies/finch-lang/blob/main/crates/finch-sema/src/ownership.rs)
-maps bindings to sets of possible origins, unions them at control-flow
-joins and invalidates sender aliases that overlap a transferred identity.
-Even after the join those names stay invalid. A child can return the
-object into a fresh binding. If a helper hands its parameter to a child,
-the caller's obligation propagates through forwarding functions to a
-fixed point and survives in [module metadata](modules-and-workspaces.md#ownership-across-module-boundaries).
+A fixed field alone proves little. If `Booking` has a field
+`let flight: Flight`, making `Flight` a mutable class also rules out sharing
+`Booking`. Conversely, a pair of immutable types referring to one
+another need not be rejected just because a recursive check visits
+the same type twice.
+
+The [inference pass](https://github.com/withzombies/finch-lang/blob/main/crates/finch-sema/src/isolation.rs)
+solves this as a **greatest fixed point**. Start by treating candidates
+as shareable. Remove ordinary classes with mutable or weak fields,
+then remove candidates whose stored fields or enum payloads fail the
+test. Repeat until nothing changes. A mutually dependent group can
+survive if every storage edge is safe. An actor handle ends this
+traversal because the actor controls access to its own fields. For a
+generic `Box<T>` that stores a `T`, sharing the box requires a
+shareable `T`. An unused type parameter carries no such value.
+
+### Transferring an object with aliases
+
+Suppose only one task needs the flight at a time. A mutable class is
+enough. The child can update the original allocation and give it back.
+
+```finch
+class Flight { var remaining: Int }
+
+func reserve(_ f: Flight) -> Flight {
+    if f.remaining > 0 { f.remaining -= 1 }
+    return f
+}
+
+func dispatch(_ f: Flight) -> Flight {
+    par let updated = reserve(move f)
+    return updated
+}
+
+func main() {
+    let flight = Flight(remaining: 1)
+    let updated = dispatch(move flight)
+    precondition(updated.remaining == 0)
+}
+```
+
+Why are there two `move`s and none in the declarations? The inner one
+gives the child exclusive access. To make that promise, `dispatch` must
+itself have received exclusive access. The compiler follows forwarding
+calls until those obligations stop changing and publishes them in
+[module metadata](modules-and-workspaces.md#ownership-across-module-boundaries).
+A caller can therefore be required to change when a helper starts
+transferring a parameter, even if its declared signature stays the same.
+
+**Reject** the final read of `alias`. Here the child has already
+returned, so what would be wrong with using the old name?
+
+```finch,compile_fail
+class Flight { var remaining: Int }
+func reserve(_ f: Flight) -> Flight { f }
+
+func main() {
+    let flight = Flight(remaining: 1)
+    let alias = flight
+    par let updated = reserve(move flight)
+    print(updated.remaining)
+    print(alias.remaining)
+}
+```
+
+Joining proves the child finished. It says nothing about where the
+child put the original object. It could have transferred it again or
+returned a different flight. Only the returned binding has the new
+ownership guarantee. [Ownership analysis](https://github.com/withzombies/finch-lang/blob/main/crates/finch-sema/src/ownership.rs)
+associates each binding with a set of possible origins. Assignment
+copies the origin, and a control-flow join takes the union of the
+incoming sets. Moving an identity invalidates every sender alias whose
+origins overlap it. This can conservatively reject a read through an
+alias that pointed elsewhere on one branch. For a moved
+value, independent value copies can remain usable. The stricter rule
+here concerns shared identity.
 
 ## What does sharing cost?
 
-The [ARC count](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/arc/header.rs)
-encodes ownership mode. Positive counts are local, negative counts
-are shared and zero is dead. Ordinary local retains and releases use
-relaxed loads and stores. Concurrent updates use atomic read-modify-write
-operations. Those operations protect lifetime alone.
+Automatic reference counting (ARC) associates a strong count with each
+allocation. A local object with two references can change its count
+from 2 to 3 with a relaxed load and store. If two workers did that
+simultaneously they could both store 3, losing one retain. A later
+release could free the object while one task still uses it.
 
-Before publication the [MIR handoff pass](https://github.com/withzombies/finch-lang/blob/main/crates/finch-mir/src/passes/handoff.rs)
-retires redundant sender aliases and flushes cycle candidates when
-required. A shared copy promotes the reachable local graph. An exclusive
-move can keep private nodes local and promote only shareable descendants.
-Actor handles start shared. At an exclusive mutation site a unique
-copy-on-write buffer can revert to local counting. Its children retain
-their own modes.
+The [object header](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/arc/header.rs)
+encodes the mode in the sign. For live objects, `+2` means two local
+claims and `−2` means two shared claims. Zero means dead. Shared
+retains and releases use atomic read-modify-write instructions.
+That extra synchronization protects the lifetime of the allocation.
+It provides no mutual exclusion for the seat count inside it.
+
+### Why publication has an order
+
+Consider moving a private flight that contains a string the caller
+also holds. The flight changes owners. The string buffer may now have
+owners on two workers. Deciding the counting mode once for the whole
+object would either miss the string or impose shared counting on
+private state.
+
+By this point the compiler has lowered the typed program into its
+mid-level intermediate representation (MIR), a graph of basic blocks
+with explicit branches and ownership operations. The
+[handoff pass](https://github.com/withzombies/finch-lang/blob/main/crates/finch-mir/src/passes/handoff.rs)
+orders the work at a task boundary.
+
+1. Put a moved root in an outgoing slot. This keeps it alive while
+   redundant sender aliases are released.
+2. When cyclic storage may be involved, drain the sender's pending
+   cycle candidates. The sender must finish inspecting its private
+   graph before a different task can change it.
+3. For a shared copy, promote the reachable local graph to shared
+   counting. For an exclusive transfer, the compiler can promote just
+   the shareable descendants and leave private nodes local.
+4. Only now can the receiving task start using the payload.
+
+Actor handles start shared. A copy-on-write buffer can take the reverse
+path at a mutation site where Finch establishes exclusive, unpinned
+access. The buffer can return to local counting. Any object stored
+inside it may still have owners elsewhere, so each child keeps its
+own counting mode.
 
 ## How can reference counting reclaim cycles?
 
-The compiler finds strongly connected components in the **type graph**
-of strong storage edges. A `weak var` contributes no edge. Finch tracks
-whether a type can participate in a cycle and whether it can reach one.
-For example, a list owner can reach a circular list without being a
-member of it. A class implementing `Drop` must be proven unable to reach
-a strong cycle.
+Suppose `A` points to `B` and `B` points back to `A`. Discard the last
+client reference to `A`. Neither strong count reaches zero. Ordinary
+ARC has no reason to destroy either object. Finch asks two different
+questions at two different times.
 
-At runtime the question concerns **particular allocations**. A nonfinal
-release of a potentially cyclic local object makes it a candidate for
-[Bacon–Rajan trial deletion](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/arc/cycles.rs).
-Consider two objects, `A → B → A`.
+### Can this kind of object form a cycle?
 
-| Strong owners | Actual counts (A, B) | After subtracting internal edges in scratch space |
+At compile time the vertices are **types**. A strong stored reference
+adds an edge. A [`weak var`](structs-and-classes.md#breaking-reference-cycles-with-weak-var)
+does not keep its target alive and contributes no strong edge. The
+compiler finds strongly connected components, groups in which each
+vertex can reach every other. A component with multiple types, or a
+type with an edge back to itself, admits a cycle.
+
+Suppose `Index` owns the head of a list of `Node`s and each `Node` can
+point to another `Node`. There is no link back to `Index`. A node can
+*belong to* a cycle. The index can only *reach* one. The distinction
+lets the runtime skip recording the index as a possible cycle member,
+while a handoff of the index still has to account for its descendants.
+Where a closure or an erased value hides edges, the analysis must be
+conservative.
+
+A class with [a user-defined `Drop`](structs-and-classes.md#deterministic-final-cleanup-with-drop)
+must be proven unable to reach a strong cycle. Otherwise its cleanup
+could run while other members of the same group were being dismantled.
+Acyclic resources can still be owned *by* a cycle. The direction of
+the edge matters.
+
+### Is this particular cycle still in use?
+
+At runtime the vertices are **allocations**. A nonfinal release of
+a potentially cyclic local object makes it a candidate. For
+[Bacon–Rajan trial deletion](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/arc/cycles.rs),
+the collector walks from candidates and makes scratch copies of
+counts. It subtracts one for every internal strong edge it visits.
+The remainder measures support from outside the trial graph.
+
+| Owners of `A → B → A` | Real counts (A, B) | Trial counts (A, B) |
 | --- | --- | --- |
-| The cycle alone | (1, 1) | (0, 0). Both can be reclaimed. |
-| One extra reference to A | (2, 1) | (1, 0). A keeps B alive too. |
+| Just the two links | (1, 1) | (0, 0) |
+| One client also holds A | (2, 1) | (1, 0) |
 
-The collector follows edges from every positive residual count.
-It invalidates weak references to the entire dead set before freeing
-any member. Outgoing releases run after the sweep so user cleanup
-cannot run inside it. Local tracing stops at shared objects.
+The second row explains why zero alone cannot decide the result.
+`B` has a trial count of zero, but the client can reach it through
+`A`. The collector marks everything reachable from a positive trial
+count as live. In the first row no such starting point exists. The
+remaining group can be reclaimed.
 
-A [separate collector](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/arc/actors.rs)
-examines idle actor groups, including intermediate collections and
-closures. Active turns bound the search. Before committing to retirement
-it rechecks counts while excluding concurrent retains and weak upgrades.
+The local walk stops at shared objects. Before freeing any member of
+a dead group, the runtime invalidates weak references to the entire
+group. Releases to outside objects run after the sweep, so a final
+release of an acyclic resource can run its cleanup outside the
+collector. A possible cycle gives no deadline for cleanup. Use a
+[managed operation](stdlib/resource-lifetimes.md) when the end of
+a resource's lifetime is part of the program's behavior.
+
+### Why actors need another pass
+
+Two actors can each keep a handle to the other. An actor may also
+be changing its fields on another worker. The local collector's
+assumption of exclusive access would be unsound here. The
+[actor collector](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/arc/actors.rs)
+starts from idle actors, follows intermediate classes, collections
+and closures, and stops at active actors. A candidate seen as idle
+must stay idle through the decision. The runtime holds off turn
+admission and rechecks counts while excluding new retains and weak
+upgrades before committing to retirement. That final check matters
+if a client obtained a new reference during the search.
 
 ## How do failure and cancellation reach native code?
 
-The compiler lowers typed HIR into control-flow MIR, making moves,
-reference counts, cleanup and cancellation edges explicit. A
-[dataflow verifier](https://github.com/withzombies/finch-lang/blob/main/crates/finch-mir/src/verify.rs)
-checks invariants before Cranelift emits native objects. For instance,
-after a permit is granted, MIR must arm its release before the next
-cancellation check.
+What should happen if a child fails and nobody ever reads its result?
+The location of `?` answers that question. Here the inner child
+propagates a failure. The outer child returns the resulting enum as
+ordinary data.
 
-The [calling convention](https://github.com/withzombies/finch-lang/blob/main/crates/finch-abi/src/status.rs)
-separates the result payload from a status byte for normal completion (0),
-propagated error (1) or cancellation (2). Returning `.err(e)` as data is a
-normal completion. In `par let x = fetch()?` the **child** tests that
-result. Failure can wake the parent and request sibling cancellation even
-if the parent never reads `x`. Reading a binding joins the child. Scope
-exit drains any remaining children.
+```finch
+import tasks
+
+enum BookingError { case soldOut }
+
+func reject() -> Result<Int, BookingError> { .err(.soldOut) }
+
+func attempt() -> Result<Int, BookingError> {
+    par let unread = reject()?
+    return .ok(99)
+}
+
+func main() {
+    let result = tasks.withPool(limit: 1) {
+        par let outer = attempt()
+        return outer
+    }
+    guard case .err(.soldOut) = result else {
+        precondition(false)
+        return
+    }
+}
+```
+
+Why doesn't `.ok(99)` win? The child runs the `?` as part of its
+initializer. On error it signals its scope, which closes admission
+and requests sibling cancellation. A parent reading a binding joins
+that child and caches the result. A parent leaving the scope must
+drain the children it never read, even on an early return. The
+propagated error therefore reaches `attempt` either way. Remove
+the inner `?` and the child successfully produces a `Result` value
+that the parent is free to ignore.
+
+There is a second problem here. The outer child can hold the only
+available pool slot. Waiting for a second slot to start `reject`
+would leave the parent waiting on itself. Finch can run the inner
+initializer [inline](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/scope/owned_par.rs)
+when admission would stall. It still owes the same error handling
+and cleanup.
+
+### Three ways to leave a call
+
+A native caller needs to distinguish a value from a request to change
+control flow. For cancellable or fallible MIR functions, the
+[calling convention](https://github.com/withzombies/finch-lang/blob/main/crates/finch-codegen/src/abi.rs)
+passes an outcome pointer and returns a status byte. A 16-byte header
+precedes the payload. A direct function with neither cancellation nor
+an error exit can use the simpler native return convention.
+
+| Status | Meaning in this example |
+| --- | --- |
+| 0, normal | `reject` returned an initialized enum. Its tag happens to be `.err`. |
+| 1, propagated error | The child initializer inspected that tag and applied `?`. Its scope now owns the error. |
+| 2, interruption | A waiting parent can be interrupted to handle the failure. The interruption can identify the scope that must consume it. |
+
+A call takes one of these exits. A parent already draining the scope
+can discover the error directly, without an interrupt. After draining,
+`attempt` returns `.err(.soldOut)`
+as a normal value to its own caller. The outer initializer has no `?`.
+
+### Why verify MIR before generating machine code?
+
+Imagine a cancellation request arriving as a semaphore grants a
+permit. The grant has already reduced the available count. If the
+next instruction checks cancellation and exits, nobody puts the permit
+back. A correct lowering first arms the release, then allows cancellation
+to take the cleanup path. A [dataflow verifier](https://github.com/withzombies/finch-lang/blob/main/crates/finch-mir/src/verify.rs)
+checks these obligations across control-flow edges before Cranelift
+emits native objects. Checking here catches a mistake while the compiler
+still knows what an acquisition and a cleanup action mean.
 
 ## What moves between workers?
 
-[Workers steal unstarted tasks](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/sched/worker.rs).
-After first dispatch a task stays pinned to its worker. A parked task
-keeps its stack while another task runs. Poll points cooperate with
-fairness and cancellation. A reactor handles I/O and timers through
-kqueue on macOS or io_uring with an epoll fallback on Linux.
+A task is the unit of work a Finch programmer starts. A worker is an
+OS thread that runs one task at a time. If a task parks, its registers
+and stack tell the runtime how to resume it. The worker can run a
+different task during the wait. This is the basis of Finch's M:N
+scheduler.
 
-A running actor keeps its turn across suspension. Its mailbox holds up
-to 64 waiting requests. Further callers wait for admission. Both queues
-serve the oldest live waiter first. The [wait graph](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/sync/actor/waits.rs)
-tracks mandatory dependencies between tasks. A proven cycle traps and
-reports call sites. An independent timeout can break a dependency.
-These edges describe who needs progress from whom, separately from
-which objects keep each other alive.
+[Each worker has two queues](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/sched/worker.rs).
+Another worker can steal a task that has never started. Once a task
+starts, a later wakeup makes it runnable on its original worker.
+This lets an active task keep thread-affine state across a wait.
+There is a cost. A worker stuck in a foreign call can delay its
+already-started peers. The runtime can hand off execution capacity
+and make unstarted work available to a spare worker. A spare cannot
+resume a pinned continuation.
+
+### What does a task wait for?
+
+Take a task that needs more bytes from a socket. The runtime arranges
+a wakeup with a reactor, a thread that waits for I/O events and timers.
+It uses kqueue on macOS and io_uring with an epoll fallback on Linux.
+The task can park until there is progress to make. A computation that
+never asks for I/O also needs to yield occasionally. Compiler-inserted
+poll points, including at loop backedges, let a running task notice
+requests for cancellation or a turn for another task.
+
+For the two calls to `reserve`, a caller may wait for another actor
+turn. An actor method keeps the turn even while its task is parked.
+A slow network call inside the method therefore releases a worker
+but keeps every other request to that flight waiting. For expensive
+price lookups, a [shareable class](choosing-a-type.md) can run the
+lookups concurrently and send the final purchase decision to a small
+actor, or hold a mutex only for that decision.
+
+Each actor has room for 64 waiting requests. Further callers wait for
+admission, applying backpressure to producers. At admission and at turn
+selection the oldest live waiter goes first, skipping cancellations.
+
+### The other kind of cycle
+
+Suppose a task holds a turn on actor A and needs a turn on B. A second
+task holds B and needs A. Strong counts could look entirely normal,
+yet neither task can finish. Here the useful graph has **tasks** as
+vertices. An edge means one task requires another to make progress.
+
+Finch's [wait graph](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/sync/actor/waits.rs)
+tracks mandatory dependencies, including joins. A timer or a child
+that can still fail and cancel its siblings can provide another way
+out. An unknown wait ends the search. A proven cycle reports the call
+sites and traps. This check deliberately leaves some hangs undiagnosed.
+The memory collector answers who keeps an object alive. The wait graph
+answers who has to run next.
 
 ## How do stacks grow, and which tail calls disappear?
 
-A task starts with 64 KiB of usable stack plus a guard page. The backend
-[measures frames after register allocation](https://github.com/withzombies/finch-lang/blob/main/crates/finch-codegen/src/lower/stack.rs),
-including spills and saved registers. A check can cover a bounded chain
-of calls. If the call needs more space, Finch links a new guarded
-segment and returns to the old segment when the call completes.
+A task starts with 64 KiB of usable virtual address space plus a guard
+page. At 5,000 tasks that is about 313 MiB of usable stack reservation.
+Physical pages are touched as needed. Giving every task enough initial
+space for the deepest call in the program would multiply that cost
+by the number of tasks, even if most were waiting in shallow calls.
 
-Earlier frames stay at stable addresses. That preserves caller-owned
-argument and result slots. [Escape analysis](https://github.com/withzombies/finch-lang/blob/main/crates/finch-codegen/src/lower/captures.rs)
-can also keep a mutable scalar capture and its nonescaping closure
-environment in the caller's frame. A worker caches up to two empty 128 KiB
-[segments](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/sched/segments.rs)
-so repeated crossings can reuse memory. Each crossing still switches stacks.
+### Why link segments?
 
-[Tail-call elimination](https://github.com/withzombies/finch-lang/blob/main/crates/finch-mir/src/lower_hir/tail.rs)
-recognizes direct self recursion in nongeneric free functions with
-scalar arguments and a restricted prefix of tests and arithmetic.
-The compiler computes the new arguments before rebinding parameters.
-For a [recursive `par let` whose result is immediately returned](green-threads.md#recursive-calls-and-task-count),
-the parent still spawns and joins one child. The child runs the remaining
-iterations as a loop with cancellation checks. Mutual recursion, pending
-cleanup and outstanding siblings fall outside this optimization.
+Consider a caller that reserves space for a large return value and
+passes the address to a callee. The callee goes deeper and the task
+runs out of space. Copying all the frames elsewhere would invalidate
+the address. Repairing it would require finding every such pointer,
+including hidden result pointers, register spills and pointers passed
+to native code. This problem exists even if the source language never
+lets a programmer take the address of a local.
+
+The [backend measures frames](https://github.com/withzombies/finch-lang/blob/main/crates/finch-codegen/src/lower/stack.rs)
+after register allocation, when spills and saved registers are known.
+A check can cover a bounded chain of calls. When space is short, Finch
+enters the callee on another guarded segment.
+
+![A callee on the extension writes to a result slot on the original segment before returning to the suspended caller.](images/linked-stack.svg)
+
+The first segment stays mapped even if the callee suspends. No live
+frame needs copying. An [escape analysis](https://github.com/withzombies/finch-lang/blob/main/crates/finch-codegen/src/lower/captures.rs)
+can keep a mutable scalar and a closure environment pointing to it in
+the caller's frame when every use stays within its lifetime. Stable
+addresses solve only half the problem. A closure saved for use after
+the function returns would still point into a dead frame.
+
+The awkward case for linking is a loop just below the segment boundary.
+Each iteration calls a function that barely crosses it and returns.
+This **hot split** can turn a cheap call into repeated mapping and
+unmapping. A worker [caches two empty 128 KiB extensions](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/sched/segments.rs)
+for reuse. Reuse saves the allocation work. Each crossing still switches
+stacks. Oversized frames can require larger segments. The checks cover
+Finch call boundaries, so arbitrary native recursion has its own limits.
+
+### When can a task disappear along with the frame?
+
+```finch
+func gcd(_ a: Int, _ b: Int) -> Int {
+    if b == 0 { return a }
+    par let rest = gcd(b, a % b)
+    return rest
+}
+
+func main() {
+    precondition(gcd(48, 18) == 6)
+}
+```
+
+Each parent would have nothing left to do except wait and forward
+one answer. Growing a stack would help a sequential recursion, but a
+literal implementation of this program would also create a chain of
+parked tasks. Finch preserves the first child, including admission
+and joining. The child computes the rest in a loop with cancellation
+checks.
+
+| Execution | Old arguments | Next arguments |
+| --- | --- | --- |
+| Caller starts a child | (48, 18) | (18, 12) |
+| Child iterates | (18, 12) | (12, 6) |
+| Child iterates | (12, 6) | (6, 0) |
+| Child returns | (6, 0) | Answer 6 |
+
+Both next arguments have to be computed from the old pair. Assigning
+`a = b` first would turn `a % b` into `b % b`. For a direct
+`return gcd(b, a % b)`, the whole loop runs in the current task.
+
+This is a [local optimization](https://github.com/withzombies/finch-lang/blob/main/crates/finch-mir/src/lower_hir/tail.rs)
+for direct self calls in nongeneric free functions with scalar arguments
+and a restricted prefix of tests and arithmetic. Mutual recursion falls
+outside the recognizer. A pending cleanup, an outstanding sibling or a
+propagating `?` gives the parent work beyond forwarding the answer.
+A general program cannot rely on constant-space tail calls.
 
 ## Who polls a Rust future?
 
-The generated wrapper pins the future once. The [Finch runtime](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/ffi/future.rs)
-drives it on the calling task's worker. A future can borrow the caller's
-arguments or retain an `Rc` across `.await`.
+In [Finch Agent](https://github.com/withzombies/finch-lang/tree/main/examples/finch_agent)
+a call to `view.nextInput()` can spend minutes waiting for a key.
+The Rust side exposes an `async fn`. Calling it creates a **future**,
+an object that holds the state needed to continue. Rust's `poll`
+either produces `Ready(value)` or returns `Pending` after arranging a
+notification through a `Waker`. Someone must call `poll` again when
+that notification arrives. Finch takes that responsibility for the
+imported future.
 
-1. Before each poll, Finch registers a wait. The [Rust `Waker`](https://github.com/withzombies/finch-lang/blob/main/crates/finch-bindgen/src/future_poll.rs)
-   carries a callback, task ID and wait generation. A wake inside `poll`
-   is remembered. A late wake cannot complete a later wait.
-2. Rust polls on the worker's native stack. On `Pending` the call
-   returns to the green stack before parking. The worker can reuse its
-   native stack while the future stays pinned.
-3. A wake schedules another poll. `Ready` delivers the result. Cancellation
-   drops the pending future on the owner while its borrows are still valid.
+Three guarantees make this possible.
 
-[`finch-runtime`](rust-runtime.md) gives adapters Finch timers and a
-bounded blocking pool. A blocking `poll` still ties up the worker.
-[Tokio-dependent imports](rust-futures.md#where-should-a-slow-operation-run)
-can opt into Tokio's drivers while Finch continues polling the future.
-For a Rust **handle** exposed via `send_types`, bindgen checks Rust
-`Send + Sync`. Selecting mutable or consuming methods can still restrict
-the handle to [exclusive transfer](rust-values.md).
+- **The arguments stay put.** A future borrowing text from the caller
+  can keep that borrow across `.await`. The call remains live on the
+  Finch stack until the wrapper finishes with the future.
+- **The future stays put.** The [generated wrapper](https://github.com/withzombies/finch-lang/blob/main/crates/finch-bindgen/src/future_slot.rs)
+  allocates the future once and polls it through a pinned reference.
+  Rust can keep pointers into the future's own state across suspensions.
+- **The worker stays the same.** A future may keep a Rust `Rc` across
+  `.await`. Another thread may send a wakeup, but it never receives
+  the future itself. This is why the imported future can be `!Send`.
+
+### A wakeup that arrives too early
+
+The [two-call example](rust-futures.md#try-two-calls) deliberately
+wakes itself *inside* its first poll and then returns `Pending`.
+If the runtime registered the wait after the poll, the only wakeup
+could be lost. The [actual polling loop](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/ffi/future.rs)
+handles both early and late notifications.
+
+1. The task registers a wait, say generation 7. Its
+   [`Waker`](https://github.com/withzombies/finch-lang/blob/main/crates/finch-bindgen/src/future_poll.rs)
+   carries a callback, a task ID and that generation.
+2. Rust polls on the worker's native stack. The wake for 7 marks the
+   wait as notified. The poll returns `Pending`.
+3. Back on the green stack, parking consumes the notification without
+   sleeping. The task can yield for fairness. Another task can now use
+   the worker's native stack.
+4. The next poll uses generation 8. A delayed copy of the wake for 7
+   cannot complete this new wait. `Ready` delivers the answer.
+
+If cancellation wins while the future is pending, the bridge calls
+the wrapper in cancellation mode. It drops the future in place on
+the owner before releasing the borrowed arguments. It never polls
+the cancelled future again.
+
+A `poll` that waits synchronously for a key would still block the
+worker. The [`finch-runtime` crate](rust-runtime.md) gives Rust
+adapters access to Finch timers and a bounded pool for blocking
+operations. A [Tokio-dependent crate](rust-futures.md#when-the-crate-needs-tokio)
+can use Tokio's drivers for notifications while Finch continues to
+poll the imported future. For a Rust object deliberately shared
+between tasks, [the handle rules](rust-values.md) are stricter.
+Selecting `send_types` requires Rust `Send + Sync`, and exposing
+mutable or consuming operations can still require exclusive transfer.

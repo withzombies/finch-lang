@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 268" role="img" aria-labelledby="title desc">
+  <title id="title">Returning a value across a linked stack boundary</title>
+  <desc id="desc">The caller on the first segment passes the address of its result slot. The callee on the extension writes there, then returns to the caller. Neither frame moves.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="5.5" refY="3" orient="auto">
+      <path d="M0 0 6 3 0 6Z" fill="#006452"/>
+    </marker>
+  </defs>
+  <rect width="560" height="268" rx="14" fill="#f2f7f6"/>
+  <g font-family="system-ui, sans-serif" font-size="19" text-anchor="middle" fill="#18253b">
+    <g font-weight="700">
+      <text x="105" y="39">First segment</text>
+      <text x="455" y="39">Extension</text>
+    </g>
+    <g stroke="#87afa8" stroke-width="1.5" fill="#fff">
+      <rect x="18" y="59" width="174" height="154" rx="8"/>
+      <rect x="368" y="59" width="174" height="154" rx="8"/>
+      <path d="M18 136H192 M368 136H542"/>
+    </g>
+    <text x="105" y="104">Result slot</text>
+    <text x="455" y="104">Slot address</text>
+    <text x="105" y="183">Caller</text>
+    <text x="455" y="183">Callee</text>
+    <g fill="#006452" font-weight="600">
+      <text x="280" y="88">1. Write result</text>
+      <text x="280" y="163">2. Return</text>
+    </g>
+    <path d="M367 104H195" stroke="#006452" stroke-width="3" marker-end="url(#arrow)"/>
+    <path d="M367 179H195" stroke="#006452" stroke-width="3" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
+    <text x="280" y="246">Both segments stay mapped for the whole call.</text>
+  </g>
+</svg>
