@@ -1,0 +1,123 @@
+// Exercise both sides of the boundary between lazy frames and worker tasks.
+// A single permit forces waiting producers to give the next stage a turn.
+import process
+import streams
+import tasks
+
+let active = Atomic(0)
+let started = Atomic(0)
+let released = Atomic(0)
+let unused = Atomic(0)
+
+class Token { let delta: Int }
+impl Drop for Token {
+    func drop() { _ = released.add(1) }
+}
+
+func work(_ n: Int) -> Int {
+    return scoped(acquire: { active.add(1) }) { _ in
+        tasks.yieldNow()
+        return n
+    } onExit: { _ in
+        _ = active.add(-1)
+    }
+}
+
+func pipeline(_ depth: Int) -> Stream<Int> {
+    var source = [1, 2, 3].stream()
+    for i in 0..<depth {
+        let increment = Token(delta: 1)
+        let suffix = [999].stream().filter { v in v < 0 }
+        let paired = streams.zip(streams.chain(source, suffix), [1, 1, 1, 1])
+        let mapped = paired.map { pair in
+            let (base, delta) = pair
+            return base + delta * increment.delta
+        }
+        if i % 32 == 0 {
+            source = mapped.buffer(capacity: 1)
+                .parMapOrdered(limit: 2, maxInFlight: 2) { v in work(v) }
+        } else {
+            source = mapped
+        }
+    }
+    return source
+}
+
+func sharedPrefix(_ depth: Int) {
+    let s = pipeline(depth)
+    let never = [7, 8, 9].stream().map { x in _ = unused.add(1); return x }.buffer(capacity: 1)
+    for item in streams.chain(s, never) {
+        precondition(item == depth + 1)
+        break
+    }
+    precondition(active.read() == 0 && unused.read() == 0)
+    let arrays = s.batched(size: 2).toArray()
+    precondition(arrays == [[depth + 1, depth + 2], [depth + 3]])
+    precondition(active.read() == 0)
+    let both = streams.zip(s, s).map { pair in
+        let (a, b) = pair
+        return a + b
+    }
+    precondition(both.toArray() == [depth * 2 + 2, depth * 2 + 4, depth * 2 + 6])
+    precondition(active.read() == 0)
+    let stop = tasks.Cancellation()
+    let outcome = tasks.withCancellation(stop) { () -> Result<[[Int]], Never> in
+        let checked = s.filter { x in
+            if x == depth + 2 { stop.cancel() }
+            return true
+        }
+        return .ok(checked.batched(size: 3).toArray())
+    }
+    guard case .err(.cancelled) = outcome else { precondition(false); return }
+    precondition(active.read() == 0)
+}
+
+// Each left producer could keep running. Its much shorter right partner
+// ends the zip, so advancing the chain must first retire the old producer.
+func branch(_ n: Int) -> Stream<Int> {
+    let empty: [Int] = []
+    let t = Token(delta: n)
+    let head = (0..<256).stream().map { x in work(x) }.buffer(capacity: 1)
+    let tail = [n].stream().map { x in _ = started.add(1); return x }.latest()
+    let pairs = streams.zip(head, streams.merge(empty.stream(), tail))
+    return pairs.map { item in
+        let (a, b) = item
+        return a + b + t.delta
+    }
+}
+
+func deferredTails(_ depth: Int) {
+    let empty: [Int] = []
+    var source = empty.stream()
+    for n in 0..<depth {
+        source = streams.chain(source, branch(n))
+    }
+    var i = 0
+    for x in source {
+        precondition(x == i * 2)
+        i += 1
+        if i == 5 { break }
+    }
+    precondition(i == 5 && started.read() == 5 && active.read() == 0)
+    var j = 0
+    for chunk in source.batched(size: 4, flushAfterMs: 3) {
+        for y in chunk {
+            precondition(y == 2 * j)
+            j += 1
+        }
+    }
+    precondition(j == depth && started.read() == depth + 5 && active.read() == 0)
+}
+
+func main() {
+    let heavy = process.args().contains("--heavy")
+    let depth = if heavy { 144 } else { 48 }
+    let tails = if heavy { 96 } else { 12 }
+    tasks.withPool(limit: 1) {
+        sharedPrefix(depth)
+        precondition(released.read() == depth)
+        deferredTails(tails)
+    }
+    precondition(released.read() == depth + tails)
+    print(f"ok stream_branches depth={depth} tails={tails} releases={released.read()}")
+}

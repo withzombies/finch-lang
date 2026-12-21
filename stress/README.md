@@ -415,6 +415,20 @@ two ways a blocked child can prevent a sibling from cancelling it.
 Toolchain CI runs the functional checks on all three hosts. The two Linux
 jobs also run the single-CPU checks and upload `runtime-trace-<platform>`.
 
+## Stack regression checks
+
+The reviews of [Go](stacks/go.md), [Erlang/OTP](stacks/erlang.md) and
+[OpenJDK](stacks/java.md) link the original reports to the Finch programs
+that exercise the same behavior. Each review identifies which runtime
+differences limit the comparison. The [larger runs](#run-larger-inputs-and-check-for-leaks)
+repeat these cases under both compiler profiles. To replay one case, set
+`FINCH_STRESS_CASE` to its file name without the extension.
+
+```sh
+FINCH_STRESS_CASE=stream_branches cargo test --locked -p finchc --test stress \
+    heavy_stress -- --exact --ignored --nocapture
+```
+
 ## Measure parked green threads
 
 Build `finchc` and `finch-rt` in release mode. Then run the
@@ -497,6 +511,7 @@ process holding the test's output pipes open.
 | [Native startup](stacks/native_startup.finch) | Open a file and launch captured and interactive children from different points in a deep call. Check the reply, child exit and every caller's return value. |
 | [Scoped bindings](stacks/java_scoped.finch) | Let a child keep up to 32,768 shadowed bindings after the parent pops them. Check the inherited value and the parent's restored default before the last owner exits. |
 | [Deep stream traversal](stacks/stream_chain.finch) | Release unopened branches, break and reopen a 32,768-stage stream, join left- and right-nested chains, and zip inputs through thousands of stages. Check all 98,305 final releases. |
+| [Stream workers](stacks/stream_branches.finch) | Share a prefix across two traversals under one permit. Stop a producer early, cancel a partial batch and replay a stream with 96 deferred branches. Check that workers drain and each capture is released once. |
 | [Argument passing](stacks/go_abi.finch) | Pass 32 mixed arguments through bound methods and confirm every saved value and aggregate return after suspension. |
 | [Callbacks](stacks/go_callbacks.finch) | Switch to the native stack for gzip and resume caller-owned bindings after a service reply and a child join. |
 | [Deferred cleanup](stacks/go_deferred.finch) | Check finalizers, aliases and weak references across normal, error and cancellation exits. |
