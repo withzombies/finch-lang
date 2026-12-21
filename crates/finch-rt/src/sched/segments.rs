@@ -110,14 +110,22 @@ pub(crate) fn segment_size(needed: usize) -> Option<usize> {
     (required <= isize::MAX as usize).then(|| required.max(SEGMENT_BYTES))
 }
 
+/// Only ordinary extensions share the worker's spare pool. On an oversized
+/// return the unused closure drops its captured stack without touching TLS.
+pub(crate) fn with_spares<T>(size: usize, access: impl FnOnce() -> Option<T>) -> Option<T> {
+    if size == SEGMENT_BYTES {
+        access()
+    } else {
+        None
+    }
+}
+
 fn acquire(needed: usize) -> GuardedStack {
     let Some(size) = segment_size(needed) else {
         eprintln!("Finch runtime error: task stack size overflow");
         std::process::abort();
     };
-    if size == SEGMENT_BYTES
-        && let Some(spare) = SPARES.with_borrow_mut(SparePool::take)
-    {
+    if let Some(spare) = with_spares(size, || SPARES.with_borrow_mut(SparePool::take)) {
         return spare;
     }
     #[cfg(test)]
@@ -161,10 +169,9 @@ pub unsafe extern "C" fn rt_stack_call(needed: usize, thunk: NativeThunkFn, pack
         eprintln!("Finch runtime error: invalid stack adapter return");
         std::process::abort();
     }
-    // Keep ordinary segments for repeated crossings. Release large ones.
-    if stack.usable_size() == SEGMENT_BYTES {
-        drop(SPARES.with_borrow_mut(|pool| pool.put(stack)));
-    }
+    drop(with_spares(stack.usable_size(), || {
+        SPARES.with_borrow_mut(|pool| pool.put(stack))
+    }));
 }
 
 #[cfg(test)]

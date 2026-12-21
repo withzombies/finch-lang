@@ -1065,45 +1065,49 @@ pub(super) fn proof_worker_context_switch_and_stack_reclaim_state() {
     assert!(pm.claim_runnable().is_err());
 }
 
-/// The native instruction proofs cover SP and the cross-segment frame
-/// link. Verify the production bounds, pool ownership and reply path here.
+/// The instruction proofs cover SP and the frame link. Check the exact
+/// sizes and the bounds a task saves and restores around a suspension.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(5))]
 pub(super) fn proof_guarded_segment_handoff() {
     use crate::sched::segments::{
-        Bounds, RESERVE, SEGMENT_BYTES, SparePool, install, segment_size, with_bounds,
+        Bounds, RESERVE, SEGMENT_BYTES, install, segment_size, with_bounds,
     };
+
     let request: usize = kani::any();
     let base: usize = kani::any();
-    match Bounds::from_span(base, request) {
-        Some(span) => {
-            assert_ne!(span.lo, 0);
-            assert_eq!(span.lo, base);
-            assert!(span.hi > span.lo);
-            assert_eq!(span.hi - span.lo, request);
-        }
-        None => assert!(base == 0 || request == 0 || request > usize::MAX - base),
-    }
-    if let Some(capacity) = segment_size(request) {
-        assert!(capacity >= SEGMENT_BYTES);
-        assert!(capacity <= isize::MAX as usize);
-        assert!(capacity - RESERVE >= request);
+    let span = Bounds::from_span(base, request);
+    if base == 0 || request == 0 || request > usize::MAX - base {
+        assert!(span.is_none(), "reject an empty or wrapped suspended stack");
     } else {
-        assert!(request > (isize::MAX as usize) - RESERVE);
+        assert_eq!(
+            span,
+            Some(Bounds {
+                lo: base,
+                hi: base + request
+            }),
+            "preserve the suspended stack extent"
+        );
     }
-    let mut pool = SparePool::new();
-    assert_eq!(pool.put(7), None);
-    assert_eq!(pool.put(8), None);
-    assert_eq!(pool.put(9), Some(9));
-    let one = pool.take();
-    let two = pool.take();
-    assert_eq!(one, Some(7));
-    assert_eq!(two, Some(8));
-    assert!(pool.take().is_none());
-    // The same production pool is used separately for recycled task roots.
-    assert_eq!(pool.put(9), None);
-    assert_eq!(pool.take(), Some(9));
-    assert_eq!(pool.take(), None);
+
+    let ordinary = SEGMENT_BYTES - RESERVE;
+    let limit = isize::MAX as usize - RESERVE;
+    let capacity = segment_size(request);
+    if request <= ordinary {
+        assert_eq!(
+            capacity,
+            Some(128 * 1024),
+            "ordinary frames must fit the reusable segment"
+        );
+    } else if request <= limit {
+        assert_eq!(
+            capacity,
+            Some(request + RESERVE),
+            "large frames need exactly the frame and reserve"
+        );
+    } else {
+        assert!(capacity.is_none(), "reject an unrepresentable segment");
+    }
+
     let outer = Bounds {
         lo: 16,
         hi: 16 + SEGMENT_BYTES,
@@ -1116,51 +1120,228 @@ pub(super) fn proof_guarded_segment_handoff() {
     let reply: i32 = kani::any();
     let status = with_bounds(inner, || {
         let saved = install(Bounds::default());
-        assert_eq!(saved, inner);
+        assert_eq!(saved, inner, "suspension must save the active segment");
         assert_eq!(install(saved), Bounds::default());
         reply
     });
-    assert_eq!(status, reply);
-    assert_eq!(install(old), outer);
+    assert_eq!(status, reply, "preserve the adapter's status");
+    assert_eq!(
+        install(old),
+        outer,
+        "restore the caller before releasing the segment"
+    );
+
     let sp: usize = kani::any();
     let free = outer.remaining(sp);
+    assert_eq!(
+        Bounds::default().remaining(sp),
+        usize::MAX,
+        "a host call has no task stack"
+    );
     if sp < outer.lo || sp > outer.hi {
-        assert_eq!(free, usize::MAX);
-    } else if sp < outer.lo + RESERVE {
-        assert_eq!(free, 0);
+        assert_eq!(free, usize::MAX, "a native stack is outside the task");
+    } else if sp <= outer.lo + RESERVE {
+        assert_eq!(free, 0, "the reserve is unavailable to the callee");
     } else {
-        assert_eq!(free + RESERVE, sp - outer.lo);
+        assert_eq!(
+            free,
+            sp - outer.lo - RESERVE,
+            "report exactly the usable frame space"
+        );
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(
+            request == ordinary && capacity == Some(SEGMENT_BYTES),
+            "largest ordinary frame"
+        );
+        kani::cover!(
+            request == ordinary + 1 && capacity == Some(SEGMENT_BYTES + 1),
+            "first dedicated segment"
+        );
+        kani::cover!(
+            request == limit && capacity.is_some(),
+            "last representable segment"
+        );
+        kani::cover!(
+            request == limit + 1 && capacity.is_none(),
+            "first oversized segment"
+        );
+        kani::cover!(
+            sp == outer.lo + RESERVE && free == 0,
+            "exactly the reserve remains"
+        );
+        kani::cover!(
+            sp == outer.hi && free == ordinary,
+            "initial stack pointer at the top"
+        );
     }
 }
 
-/// The assembly model separately checks stack restoration. Exercise the
-/// real Rust call record here, including a rejected second invocation.
+/// Non-Copy stand-ins let us observe ownership of each mapping without mmap.
+/// Roots use the same two-slot pool, separately from worker extensions.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(5))]
+pub(super) fn proof_guarded_segment_pool_lifetime() {
+    use crate::sched::segments::{SEGMENT_BYTES, SparePool, with_spares};
+    use core::cell::Cell;
+
+    struct Mapping<'a>(&'a Cell<bool>);
+    impl Drop for Mapping<'_> {
+        fn drop(&mut self) {
+            assert!(!self.0.replace(true), "each mapping must retire once");
+        }
+    }
+
+    let first_released = Cell::new(false);
+    let second_released = Cell::new(false);
+    let extra_released = Cell::new(false);
+    let large_released = Cell::new(false);
+    let returned = Cell::new(false);
+    let mut pool = SparePool::new();
+    assert!(pool.put(Mapping(&first_released)).is_none());
+    assert!(
+        pool.put(Mapping(&second_released)).is_none(),
+        "retain a second empty segment"
+    );
+    let extra = pool.put(Mapping(&extra_released));
+    assert!(extra.is_some(), "return overflow to the caller");
+    assert!(!extra_released.get(), "never unmap under the pool borrow");
+    drop(extra);
+    assert!(
+        extra_released.get(),
+        "return the third segment without evicting either spare"
+    );
+
+    #[cfg(kani)]
+    let size: usize = kani::any();
+    #[cfg(not(kani))]
+    let size = SEGMENT_BYTES;
+    let spare = with_spares(size, || pool.take());
+    let ordinary = size == 128 * 1024;
+    assert_eq!(
+        spare.is_some(),
+        ordinary,
+        "reuse a spare only for an ordinary request"
+    );
+    if let Some(mapping) = spare {
+        assert!(with_spares(size, || pool.put(mapping)).is_none());
+    }
+    let large = Mapping(&large_released);
+    let overflow = with_spares(SEGMENT_BYTES + 1, || pool.put(large));
+    assert!(
+        large_released.get(),
+        "release the oversized segment instead of pooling it"
+    );
+    assert!(overflow.is_none());
+
+    let first = pool.take();
+    let second = pool.take();
+    assert!(
+        first.is_some() && second.is_some(),
+        "retain both ordinary segments"
+    );
+    assert!(pool.take().is_none(), "a borrowed segment cannot be reused");
+    assert!(!first_released.get() && !second_released.get());
+    drop(first);
+    assert!(
+        first_released.get() && !second_released.get(),
+        "check out the first spare first"
+    );
+    assert!(pool.put(Mapping(&returned)).is_none());
+    drop(pool);
+    assert!(returned.get(), "shutdown releases unused spares");
+    assert!(
+        !second_released.get(),
+        "pool shutdown cannot retire a borrowed segment"
+    );
+    drop(second);
+    assert!(second_released.get());
+    #[cfg(kani)]
+    {
+        kani::cover!(ordinary, "take and return an empty extension");
+        kani::cover!(
+            size == SEGMENT_BYTES + 1,
+            "leave both small spares for later"
+        );
+    }
+}
+
+/// The assembly model checks stack restoration. Check the real FnOnce
+/// dispatcher for refused, failed and successful synchronous calls.
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_native_stack_borrowed_call() {
+    #[cfg(kani)]
+    check_native_call(kani::any(), kani::any(), kani::any());
+    #[cfg(not(kani))]
+    for (invoke, status) in [(false, -1), (false, 0), (true, -1), (true, 0)] {
+        check_native_call(u32::MAX, invoke, status);
+    }
+}
+
+fn check_native_call(input: u32, invoke: bool, status: i32) {
     use crate::sched::native::{claim, dispatch};
-    let busy = core::cell::Cell::new(false);
-    let first = claim(&busy);
-    assert!(first.is_some());
-    assert!(claim(&busy).is_none());
-    drop(first);
-    assert!(!busy.get());
-    let input: u32 = kani::any();
-    let mut calls = 0_u32;
+    use core::cell::Cell;
+
+    struct Borrow<'a> {
+        value: &'a mut u32,
+        drops: &'a Cell<u8>,
+    }
+    impl Drop for Borrow<'_> {
+        fn drop(&mut self) {
+            self.drops.set(self.drops.get() + 1);
+        }
+    }
+
+    let busy = Cell::new(false);
+    let lease = claim(&busy);
+    assert!(lease.is_some() && busy.get(), "reserve the native stack");
+    let drops = Cell::new(0);
+    let mut value = input;
+    let packet = Borrow {
+        value: &mut value,
+        drops: &drops,
+    };
+    let mut calls = 0_u8;
     let reply = dispatch(
         || {
             calls += 1;
-            input.wrapping_add(7)
+            *packet.value = packet.value.wrapping_add(7);
+            packet
         },
         |thunk, arg| {
-            // SAFETY: The dispatcher supplies the exclusive live record of this type.
-            let status = unsafe { thunk(arg) };
-            // SAFETY: The record is still live. Its work has already been taken.
-            assert_eq!(unsafe { thunk(arg) }, -1);
+            assert!(claim(&busy).is_none(), "never reset a borrowed stack");
+            assert!(busy.get(), "a nested refusal must leave the lease active");
+            if invoke {
+                // SAFETY: The dispatcher supplies the exclusive live record.
+                assert_eq!(unsafe { thunk(arg) }, 0, "first invocation must succeed");
+                // SAFETY: The record remains live after its closure was taken.
+                assert_eq!(unsafe { thunk(arg) }, -1, "refuse a second invocation");
+            }
+            assert_eq!(drops.get(), 0, "the call record must retain the borrow");
             status
         },
     );
-    assert_eq!(calls, 1);
-    assert_eq!(reply, Some(input.wrapping_add(7)));
+    assert_eq!(calls, u8::from(invoke), "run accepted work once");
+    drop(lease);
+    assert!(!busy.get(), "release the native stack on return");
+    assert!(claim(&busy).is_some(), "the next call may reuse the stack");
+    if invoke && status == 0 {
+        assert!(reply.is_some(), "success must return the borrowed result");
+        assert_eq!(drops.get(), 0, "the caller owns the returned borrow");
+    } else {
+        assert!(reply.is_none(), "a failed call cannot publish a result");
+        assert_eq!(drops.get(), 1, "discard refused work or a failed result");
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(invoke && reply.is_some(), "return a live borrow");
+        kani::cover!(invoke && status != 0, "discard a produced result");
+        kani::cover!(!invoke && status != 0, "drop unrun work");
+    }
+    drop(reply);
+    assert_eq!(drops.get(), 1, "release the borrow exactly once");
+    assert_eq!(value, if invoke { input.wrapping_add(7) } else { input });
 }
 
 /// Proves worker C ABI poll/yield/sleep status mapping and null-TLS/null-argv entry guards.
@@ -1186,6 +1367,7 @@ pub(super) fn proof_worker_c_abi_entry_and_poll_guards() {
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
     proof_guarded_segment_handoff();
+    proof_guarded_segment_pool_lifetime();
     proof_native_stack_borrowed_call();
     proof_asm_context_switch_roundtrip_and_aapcs64_preservation();
     proof_asm_context_switch_self_alias_safety();

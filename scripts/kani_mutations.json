@@ -780,5 +780,91 @@
     "after": "InFlightPhase::Abandoned => (phase, WaiterAction::TakeResultAndBuffer(-125)),\n        InFlightPhase::Reclaimed => {",
     "harness": "kani_proofs::uring::proof_uring_inflight_buffer_ownership_lifecycle",
     "expect": "hand back the first CQE result on resume"
+  },
+  {
+    "id": "segment-grow-ordinary",
+    "path": "crates/finch-rt/src/sched/segments.rs",
+    "before": "required.max(SEGMENT_BYTES)",
+    "after": "required.max(SEGMENT_BYTES + 1)",
+    "harness": "kani_proofs::sched::proof_guarded_segment_handoff",
+    "expect": "ordinary frames must fit the reusable segment"
+  },
+  {
+    "id": "segment-reject-limit",
+    "path": "crates/finch-rt/src/sched/segments.rs",
+    "before": "required <= isize::MAX as usize",
+    "after": "required < isize::MAX as usize",
+    "harness": "kani_proofs::sched::proof_guarded_segment_handoff",
+    "expect": "large frames need exactly the frame and reserve"
+  },
+  {
+    "id": "segment-expose-reserve",
+    "path": "crates/finch-rt/src/sched/segments.rs",
+    "before": "saturating_sub(RESERVE)",
+    "after": "saturating_sub(RESERVE - 1)",
+    "harness": "kani_proofs::sched::proof_guarded_segment_handoff",
+    "expect": "the reserve is unavailable to the callee",
+    "related": [
+      "report exactly the usable frame space"
+    ]
+  },
+  {
+    "id": "segment-keep-child-bounds",
+    "path": "crates/finch-rt/src/sched/segments.rs",
+    "before": "install(previous);",
+    "after": "install(next);",
+    "harness": "kani_proofs::sched::proof_guarded_segment_handoff",
+    "expect": "restore the caller before releasing the segment"
+  },
+  {
+    "id": "segment-reuse-too-small",
+    "path": "crates/finch-rt/src/sched/segments.rs",
+    "before": "if size == SEGMENT_BYTES {",
+    "after": "if size >= SEGMENT_BYTES {",
+    "harness": "kani_proofs::sched::proof_guarded_segment_pool_lifetime",
+    "expect": "reuse a spare only for an ordinary request",
+    "related": [
+      "release the oversized segment instead of pooling it"
+    ]
+  },
+  {
+    "id": "segment-evict-first-spare",
+    "path": "crates/finch-rt/src/sched/segments.rs",
+    "before": "return Some(value);",
+    "after": "return self.0[0].replace(value);",
+    "harness": "kani_proofs::sched::proof_guarded_segment_pool_lifetime",
+    "expect": "return the third segment without evicting either spare"
+  },
+  {
+    "id": "native-release-on-nesting",
+    "path": "crates/finch-rt/src/sched/native.rs",
+    "before": "if busy.replace(true) {",
+    "after": "if busy.replace(true) {\n        busy.set(false);",
+    "harness": "kani_proofs::sched::proof_native_stack_borrowed_call",
+    "expect": "a nested refusal must leave the lease active"
+  },
+  {
+    "id": "native-ignore-failure",
+    "path": "crates/finch-rt/src/sched/native.rs",
+    "before": "if status == 0 { call.result } else { None }",
+    "after": "call.result",
+    "harness": "kani_proofs::sched::proof_native_stack_borrowed_call",
+    "expect": "a failed call cannot publish a result"
+  },
+  {
+    "id": "native-leak-unrun-work",
+    "path": "crates/finch-rt/src/sched/native.rs",
+    "before": "if status == 0 { call.result } else { None }",
+    "after": "core::mem::forget(call.work);\n    if status == 0 { call.result } else { None }",
+    "harness": "kani_proofs::sched::proof_native_stack_borrowed_call",
+    "expect": "discard refused work or a failed result"
+  },
+  {
+    "id": "native-accept-repeat",
+    "path": "crates/finch-rt/src/sched/native.rs",
+    "before": "return -1;",
+    "after": "return 0;",
+    "harness": "kani_proofs::sched::proof_native_stack_borrowed_call",
+    "expect": "refuse a second invocation"
   }
 ]
