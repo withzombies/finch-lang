@@ -507,6 +507,7 @@ impl<'src> Parser<'src> {
 
         self.expect(&TokenKind::RParen, bag);
         self.grouping_depth = self.grouping_depth.saturating_sub(1);
+        super::check_parameter_count(bag, params.iter().map(|p| p.span));
         params
     }
 

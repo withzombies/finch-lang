@@ -196,6 +196,7 @@ impl<'src> Parser<'src> {
 
         // Function type `(A, B) -> Ret`
         if self.eat(&TokenKind::Arrow).is_some() {
+            super::check_parameter_count(bag, elems.iter().map(|elem| elem.span));
             if has_label {
                 bag.emit(
                     Diagnostic::error("function types cannot have labeled parameters")

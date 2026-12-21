@@ -182,13 +182,13 @@ func fetch(limit: Int) -> Int { limit }
 
 #[test]
 fn many_defaulted_labels_still_distinguish_required_suffixes() {
-    let defaults = (0..96)
+    let defaults = (0..31)
         .map(|i| format!("item{i}: Int = {i}"))
         .collect::<Vec<_>>()
         .join(", ");
     let first = format!("func read({defaults}, from: Int) -> Int {{ from }}");
     assert_ok(&format!(
-        "{first}\nfunc read({defaults}, at: Int) -> Int {{ at }}\nfunc main() {{ print(read(item94: 5, at: 3)) }}"
+        "{first}\nfunc read({defaults}, at: Int) -> Int {{ at }}\nfunc main() {{ print(read(item29: 5, at: 3)) }}"
     ));
     assert_reject(
         &format!("{first}\nfunc read(from: Int) -> Int {{ from }}"),

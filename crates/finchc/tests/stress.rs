@@ -174,11 +174,9 @@ func main() {{
 /// skipping dozens of labels must not require enumerating their power set.
 /// Neither should checking the present and absent paths of a long chain.
 fn call_shapes(heavy: bool) -> String {
-    let (width, depth, ring, links) = if heavy {
-        (128, 512, 128, 48)
-    } else {
-        (72, 128, 32, 36)
-    };
+    // Leave one parameter for the required suffix that selects an overload.
+    let width = 31;
+    let (depth, ring, links) = if heavy { (512, 128, 48) } else { (128, 32, 36) };
     let mut source = String::from("import process\n");
     let mut defaults = String::new();
     for i in 0..width {

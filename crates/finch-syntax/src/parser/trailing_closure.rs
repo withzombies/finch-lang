@@ -134,6 +134,7 @@ impl<'src> Parser<'src> {
         let (params, ret_ty) = self
             .try_parse_closure_header(bag)
             .unwrap_or_else(|| (Vec::new(), None));
+        super::check_parameter_count(bag, params.iter().map(|p| p.span));
 
         let body = self.parse_block_body_after_lbrace(start, bag);
         let span = start.merge_or_self(body.span);

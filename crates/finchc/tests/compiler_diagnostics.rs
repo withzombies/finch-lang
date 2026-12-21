@@ -39,6 +39,74 @@ fn verify(source: &str, rejection: Option<(&str, &str)>) {
 }
 
 #[test]
+fn parameter_limit_counts_source_parameters_and_points_to_the_first_excess_one() {
+    let names = (1..=32).map(|i| format!("p{i}")).collect::<Vec<_>>();
+    let params = names
+        .iter()
+        .map(|n| format!("{n}: Int"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let types = ["Int"; 32].join(", ");
+    let args = (1..=32)
+        .map(|i| format!("p{i}: {i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let accepted = format!(
+        "struct Tag {{ let value: Int }}\n\
+         impl Tag {{ func sum({params}) -> Int {{ self.value + p1 + p32 }} }}\n\
+         typealias Callback = ({types}) -> Int\n\
+         func main() {{\n\
+             let f: Callback = {{ {} in p1 + p32 }}\n\
+             precondition(Tag(value: 9).sum({args}) == 42)\n\
+         }}",
+        names.join(", ")
+    );
+    verify(&accepted, None);
+
+    let too_many = format!("{params}, excess: Int, more: Int");
+    for (source, needle) in [
+        (format!("func f({too_many}) {{}}"), "excess: Int"),
+        (
+            format!("func f({params}, excess: Int = 0) {{}}"),
+            "excess: Int = 0",
+        ),
+        (
+            format!("trait Handler {{ func f({too_many}) }}"),
+            "excess: Int",
+        ),
+        (
+            format!("struct X {{}}\nimpl X {{ init({too_many}) {{}} }}"),
+            "excess: Int",
+        ),
+        (
+            format!("typealias Callback = ({types}, Bool) -> Int"),
+            "Bool",
+        ),
+        (
+            format!(
+                "func f() {{ let g = {{ {}, extra in 0 }} }}",
+                names.join(", ")
+            ),
+            "extra",
+        ),
+        (
+            format!("func f() {{ let g = {{ ({too_many}) in 0 }} }}"),
+            "excess: Int",
+        ),
+    ] {
+        verify(&source, Some(("E0128", "at most 32 parameters")));
+        let result = finch_sema::check_source("arity.finch", &source);
+        let errors = result.diagnostics.diagnostics();
+        let matches: Vec<_> = errors
+            .iter()
+            .filter(|d| d.code.is_some_and(|c| c.as_str() == "E0128"))
+            .filter_map(|d| d.primary_span().and_then(|s| source.get(s.range())))
+            .collect();
+        assert_eq!(matches, [needle], "{source}\n{errors:?}");
+    }
+}
+
+#[test]
 fn float_literals_and_patterns_use_the_same_representable_values() {
     for source in [
         "func huge() -> Float64 { 1.7976931348623159e308 }",

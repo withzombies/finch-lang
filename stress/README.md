@@ -397,7 +397,7 @@ process holding the test's output pipes open.
 | [Trait dispatch](trait_dispatch.finch) | A million samples select the right methods on types with identical storage. Check bound methods and distinguish generic arguments on the receiver from those on the method. |
 | [Trait erasure](trait_erasure.finch) | Reorder and narrow trait bounds on 100,000 awards. Check results through optionals, errors and parallel calls. A weak observer must clear on every iteration. |
 | [Unicode](utf8_roundtrip.finch) | Independently reconstruct the bytes of every Unicode scalar. Check transcodings, JSON round trips and malformed inputs. |
-| Generated calls | Resolve two overloads with 128 defaults, follow 512 forwarding calls and terminate a 128-function recursion cycle at the right function. Check all 48 optional calls with a present receiver, no calls with a missing one, and exactly 11 calls if the chain ends early. |
+| Generated calls | Resolve two overloads at the 32-parameter limit with 31 defaults and a required final label. Follow 512 forwarding calls and terminate a 128-function recursion cycle at the right function. Check all 48 optional calls with a present receiver, no calls with a missing one, and exactly 11 calls if the chain ends early. |
 
 The service and stream programs check observable results across many
 schedules. Cancellation can arrive before a task joins a queue. The

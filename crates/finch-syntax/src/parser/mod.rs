@@ -16,6 +16,25 @@ use crate::ast::{Ident, NodeId, NodeIdGen, Path, SourceFile};
 use crate::lexer::newlines;
 use crate::lexer::token::{Keyword, Token, TokenKind};
 
+/// Count source parameters before lowering adds a receiver, closure
+/// environment or result pointer. Parse the rest for editor recovery.
+fn check_parameter_count(bag: &mut DiagnosticBag, mut parameters: impl Iterator<Item = Span>) {
+    const MAX_PARAMETERS: usize = 32;
+    if let Some(span) = parameters.nth(MAX_PARAMETERS) {
+        bag.emit(
+            Diagnostic::error(format!(
+                "functions can have at most {MAX_PARAMETERS} parameters"
+            ))
+            .with_code("E0128")
+            .with_primary_label(
+                span,
+                format!("parameter {} exceeds the limit", MAX_PARAMETERS + 1),
+            )
+            .with_help("group related arguments in a struct or split the function"),
+        );
+    }
+}
+
 /// Stateful recursive-descent & Pratt parser over a preprocessed token stream.
 pub struct Parser<'src> {
     file_id: FileId,

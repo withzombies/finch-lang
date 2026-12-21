@@ -20,6 +20,50 @@ func main() {
 
 By default, every parameter's name is also its **caller-side argument label**. You must pass arguments in their declared order with their labels: `greet(person: "Ada", times: 2)`.
 
+### How many parameters can a function take?
+
+Finch allows up to **32 parameters** in a function, method, initializer,
+closure or function type. A parameter with a default still counts even
+when you omit the argument. The implicit `self` and values captured from
+the surrounding code do not count.
+
+When several arguments describe the same thing, group them in a struct.
+For example, the position and size of a window can travel together.
+
+```finch
+struct Frame {
+    let x: Int
+    let y: Int
+    let width: Int
+    let height: Int
+}
+
+func fits(_ frame: Frame, inside outer: Frame) -> Bool {
+    frame.x >= outer.x && frame.y >= outer.y &&
+        frame.x + frame.width <= outer.x + outer.width &&
+        frame.y + frame.height <= outer.y + outer.height
+}
+
+func main() {
+    let screen = Frame(x: 0, y: 0, width: 1280, height: 720)
+    let window = Frame(x: 10, y: 20, width: 320, height: 200)
+    precondition(fits(window, inside: screen))
+}
+```
+
+**Reject** the declaration below. `E0128` points to `extra`, the
+33rd parameter. Giving it a default still leaves 33 parameters.
+
+```finch,compile_fail
+func configure(
+    a1: Int, a2: Int, a3: Int, a4: Int, a5: Int, a6: Int, a7: Int, a8: Int,
+    b1: Int, b2: Int, b3: Int, b4: Int, b5: Int, b6: Int, b7: Int, b8: Int,
+    c1: Int, c2: Int, c3: Int, c4: Int, c5: Int, c6: Int, c7: Int, c8: Int,
+    d1: Int, d2: Int, d3: Int, d4: Int, d5: Int, d6: Int, d7: Int, d8: Int,
+    extra: Int = 0
+) {}
+```
+
 ## Custom external labels and `_`
 
 In a declaration, `_` removes a caller label. In `let _ = work()` it

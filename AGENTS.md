@@ -32,7 +32,9 @@ the cost of parallel work visible. Prefer one spelling per operation.
   `@Test import` for dependencies used only by tests.
 - [Ordered argument labels](guide/src/functions-and-closures.md) distinguish
   names. Use labels by default and declaration-side `_` to omit one. Reject
-  overloading by argument type. Leave the first trailing closure unlabeled
+  overloading by argument type. Limit declarations, closures and function
+  types to 32 source parameters, including defaults. Exclude the implicit
+  receiver and compiler-added arguments. Leave the first trailing closure unlabeled
   and label later blocks in order. Infer closure retention and task use,
   including through forwarding helpers. Preserve shared mutable captures
   within one task.
