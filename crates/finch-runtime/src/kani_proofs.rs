@@ -18,9 +18,19 @@ fn proof_callback_keys_never_wrap() {
 
 fn check_successor(start: u64) {
     let mut key = start;
-    match next_key(&mut key) {
-        Some(id) => assert!(id > start && key == id),
-        None => assert!(start == u64::MAX && key == start),
+    let id = next_key(&mut key);
+    if start == u64::MAX {
+        assert!(id.is_none(), "exhausted keys must refuse registration");
+        assert_eq!(key, start, "exhaustion must leave the counter retired");
+    } else {
+        assert_eq!(id, Some(start + 1), "registration must issue the next key");
+        assert_eq!(key, start + 1, "registration must advance the counter");
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(id == Some(1), "first callback key");
+        kani::cover!(id == Some(u64::MAX), "last usable callback key");
+        kani::cover!(id.is_none(), "exhausted without wrapping");
     }
 }
 
@@ -47,7 +57,13 @@ fn check_trace(mut events: u16) {
             0 | 1 => {
                 let (result, replaced) = reply.poll(step);
                 if let Some(value) = accepted.take() {
-                    assert_eq!(result, Poll::Ready(value));
+                    assert_eq!(
+                        result,
+                        Poll::Ready(value),
+                        "deliver the accepted result once"
+                    );
+                    #[cfg(kani)]
+                    kani::cover!(value == 1 && step == 2, "completion before the first poll");
                     assert_eq!(replaced, Some(step));
                     delivered += 1;
                     closed = true;
@@ -63,26 +79,68 @@ fn check_trace(mut events: u16) {
             2 => {
                 let (wake, rejected) = reply.deliver(step);
                 if closed || accepted.is_some() {
-                    assert!(wake.is_none() && rejected == Some(step));
+                    assert!(wake.is_none(), "a rejected completion cannot wake a waiter");
+                    assert_eq!(
+                        rejected,
+                        Some(step),
+                        "return the rejected payload to its sender"
+                    );
+                    #[cfg(kani)]
+                    {
+                        kani::cover!(
+                            accepted.is_some(),
+                            "duplicate completion before consumption"
+                        );
+                        kani::cover!(
+                            closed && delivered == 0,
+                            "late completion after cancellation"
+                        );
+                    }
                 } else {
-                    assert_eq!(wake, last_waiter.take());
+                    assert_eq!(wake, last_waiter.take(), "wake only the newest waiter");
                     assert!(rejected.is_none());
+                    #[cfg(kani)]
+                    kani::cover!(step == 3 && wake == Some(2), "replacement waiter notified");
                     accepted = Some(step);
                 }
             }
             _ => {
                 match reply.close() {
-                    Reply::Closed => assert!(closed),
+                    Reply::Closed => {
+                        assert!(closed);
+                    }
                     Reply::Waiting(waker) => {
                         assert!(!closed && accepted.is_none());
-                        assert_eq!(waker, last_waiter.take());
+                        assert_eq!(waker, last_waiter.take(), "return the cancelled waiter");
+                        #[cfg(kani)]
+                        kani::cover!(waker.is_some(), "cancel with a waiter");
                     }
                     Reply::Ready(value) => {
                         assert!(!closed && last_waiter.is_none());
-                        assert_eq!(Some(value), accepted.take());
+                        assert_eq!(Some(value), accepted.take(), "return the unclaimed result");
+                        #[cfg(kani)]
+                        kani::cover!(value == 1 && step == 2, "cancel with a completed result");
                     }
                 }
                 closed = true;
+            }
+        }
+        // Check the retained state on every step, including the last one.
+        // A stale resource might otherwise only be observable on a sixth call.
+        match &reply {
+            Reply::Waiting(waiter) => {
+                assert!(
+                    !closed && accepted.is_none(),
+                    "a finished reply cannot reopen"
+                );
+                assert_eq!(*waiter, last_waiter, "keep the latest registered waiter");
+            }
+            Reply::Ready(value) => {
+                assert!(!closed && last_waiter.is_none());
+                assert_eq!(Some(*value), accepted, "keep the first accepted result");
+            }
+            Reply::Closed => {
+                assert!(closed, "a live reply cannot retire early");
             }
         }
         assert!(delivered <= 1);

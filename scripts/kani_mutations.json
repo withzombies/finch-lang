@@ -566,5 +566,77 @@
     "after": "let stride = align_up(capacity, 16);",
     "harness": "kani_proofs::proof_three_exit_outcome_header_layout",
     "expect": "aggregate stride truncates a payload"
+  },
+  {
+    "id": "callback-key-skip",
+    "path": "crates/finch-runtime/src/state.rs",
+    "before": "*last = last.checked_add(1)?;",
+    "after": "*last = last.checked_add(1)?.saturating_add(1);",
+    "harness": "kani_proofs::proof_callback_keys_never_wrap",
+    "expect": "registration must issue the next key"
+  },
+  {
+    "id": "callback-key-wrap",
+    "path": "crates/finch-runtime/src/state.rs",
+    "before": "*last = last.checked_add(1)?;",
+    "after": "*last = last.wrapping_add(1);",
+    "harness": "kani_proofs::proof_callback_keys_never_wrap",
+    "expect": "exhausted keys must refuse registration"
+  },
+  {
+    "id": "reply-forget-waiter",
+    "path": "crates/finch-runtime/src/state.rs",
+    "before": "*self = Self::Waiting(Some(waker));",
+    "after": "*self = Self::Waiting(None);",
+    "harness": "kani_proofs::proof_single_delivery_and_waker_replacement",
+    "expect": "keep the latest registered waiter"
+  },
+  {
+    "id": "reply-skip-wake",
+    "path": "crates/finch-runtime/src/state.rs",
+    "before": "(wake, None)",
+    "after": "(None, None)",
+    "harness": "kani_proofs::proof_single_delivery_and_waker_replacement",
+    "expect": "wake only the newest waiter"
+  },
+  {
+    "id": "reply-reopen-on-cancel",
+    "path": "crates/finch-runtime/src/state.rs",
+    "before": "mem::replace(self, Self::Closed)\n    }",
+    "after": "mem::replace(self, Self::Waiting(None))\n    }",
+    "harness": "kani_proofs::proof_single_delivery_and_waker_replacement",
+    "expect": "a finished reply cannot reopen"
+  },
+  {
+    "id": "future-poll-on-entry-cancel",
+    "path": "crates/finch-bindgen/src/future_poll.rs",
+    "before": "let cancel = frame.generation == 0;",
+    "after": "let cancel = frame.generation == 0 && !frame.state.is_null();",
+    "harness": "kani_proofs::proof_async_future_slot",
+    "expect": "entry cancellation must not poll"
+  },
+  {
+    "id": "future-repoll-on-cancel",
+    "path": "crates/finch-bindgen/src/future_poll.rs",
+    "before": "let cancel = frame.generation == 0;",
+    "after": "let cancel = frame.generation == 0 && frame.state.is_null();",
+    "harness": "kani_proofs::proof_async_future_slot",
+    "expect": "cancellation must not repoll"
+  },
+  {
+    "id": "future-wrong-wait-generation",
+    "path": "crates/finch-bindgen/src/future_poll.rs",
+    "before": "generation: frame.generation,",
+    "after": "generation: frame.task,",
+    "harness": "kani_proofs::proof_async_future_slot",
+    "expect": "waker lost the wait generation"
+  },
+  {
+    "id": "future-leave-terminal-slot",
+    "path": "crates/finch-bindgen/src/future_slot.rs",
+    "before": "*slot = core::ptr::null_mut();",
+    "after": "// Leave the retired pointer in the call record.",
+    "harness": "kani_proofs::proof_async_future_slot",
+    "expect": "terminal visit left a dangling slot"
   }
 ]

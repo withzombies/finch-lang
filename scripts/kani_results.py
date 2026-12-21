@@ -50,6 +50,13 @@ REQUIRED = {
         "kani_proofs::proof_tagged_enum_layout_invariants": 4,
         "kani_proofs::proof_three_exit_outcome_header_layout": 5,
     },
+    "finch-runtime": {
+        "kani_proofs::proof_callback_keys_never_wrap": 3,
+        "kani_proofs::proof_single_delivery_and_waker_replacement": 6,
+    },
+    "finch-bindgen": {
+        "kani_proofs::proof_async_future_slot": 4,
+    },
     "finch-mir": {
         "kani_proofs::proof_cursor_call_escape": 5,
     },
