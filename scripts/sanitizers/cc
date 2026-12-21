@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Link a Finch executable with the compiler-rt used to instrument libfinch_rt.
+set -euo pipefail
+case "${FINCH_SANITIZER:?}" in
+    address) tool=asan ;;
+    thread) tool=tsan ;;
+    *) echo "unknown sanitizer" >&2; exit 2 ;;
+esac
+lib="${FINCH_RUST_LIBDIR:?}/librustc-nightly_rt.$tool"
+case "$(uname -s)" in
+    Darwin)
+        exec /usr/bin/cc "$lib.dylib" -Wl,-rpath,"$FINCH_RUST_LIBDIR" "$@"
+        ;;
+    Linux)
+        exec /usr/bin/cc -Wl,--whole-archive "$lib.a" -Wl,--no-whole-archive "$@" -lpthread -ldl -lrt -lm
+        ;;
+    *) echo "unsupported host" >&2; exit 2 ;;
+esac

@@ -74,6 +74,7 @@ jobs:
         run: |
           export PATH="$PWD/target/release:$PATH"
           python3 -I scripts/test-runtime-traces.py
+          python3 -I scripts/sanitizers/test_driver.py
           finch fmt --check stress/rust_callbacks/profile/src
           finch lint --manifest-path stress/rust_callbacks/profile/finch.toml --extended --deny-warnings
           python3 -I scripts/profile-runtime.py --no-trace

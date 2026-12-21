@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Installed as cargo only on the temporary runtime_profile package's PATH.
+set -euo pipefail
+unset CC
+if [[ "${1:-}" != build ]]; then
+    exec "$FINCH_CARGO" "$@"
+fi
+"$FINCH_CARGO" -Zbuild-std "$@" --target "$FINCH_HOST"
+# Bindgen expects host archives under debug/ even with --target.
+while [[ $# -gt 1 && $1 != --target-dir ]]; do shift; done
+[[ $# -gt 1 && $1 == --target-dir ]]
+mkdir -p "$2/debug"
+cp "$2/$FINCH_HOST/debug/"libfinch_shim_*.a "$2/debug/"

@@ -429,6 +429,10 @@ FINCH_STRESS_CASE=stream_branches cargo test --locked -p finchc --test stress \
     heavy_stress -- --exact --ignored --nocapture
 ```
 
+Run the [native sanitizer checks](../scripts/sanitizers/README.md) on
+each host to repeat the stack programs with instrumented Rust code. On
+Linux use `--epoll` for a separate pass with both rings disabled.
+
 ## Measure parked green threads
 
 Build `finchc` and `finch-rt` in release mode. Then run the
