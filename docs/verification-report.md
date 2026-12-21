@@ -87,6 +87,14 @@ then discarded its cancellation status. The loop now takes the same
 cleanup path as an interrupted wait. The test expects one attempt with
 or without a delay.
 
+The [MIR verifier](../crates/finch-mir/src/verify.rs) checks the
+compiler's calls to `rt_poll_check`, `rt_yield_now` and `rt_sleep_ms`.
+Each must have a path for cancellation that differs from the path for
+normal return. The [negative tests](../crates/finch-mir/tests/verifier_negative.rs)
+remove that path or redirect it to success. The verifier catches both
+mistakes. We still run the program to check which tasks stop and which
+cleanup actions run.
+
 [The native test](../stress/cancellation_boundaries.finch) checks `while`,
 `continue` and three kinds of `for` loop. The
 [runtime profile](../stress/rust_callbacks/profile/src/structured.finch)

@@ -223,9 +223,73 @@ func stopLoop(_ path: LoopPath) {
     tasks.yieldNow()
 }
 
+// Two sets of clients share one parent scope. Stop just one set while
+// every grandchild is active. The other set must survive the drain.
+class Clients {
+    let label: tasks.Scoped<String> = tasks.Scoped<String>(default: "outside")
+    let ready: Atomic<Int> = Atomic(0)
+    let cleaned: Atomic<Int> = Atomic(0)
+    let stopped: Atomic<Int> = Atomic(0)
+    let finished: Atomic<Int> = Atomic(0)
+}
+
+func serve(_ group: Clients, _ i: Int, _ cancelled: Bool, _ half: Int) -> Int {
+    return scoped {
+        precondition(group.label.value() == "job-\(i)")
+        _ = group.ready.add(1)
+        if cancelled {
+            tasks.sleep(milliseconds: 60_000)
+            precondition(false)
+        }
+        while group.stopped.read() < half { tasks.yieldNow() }
+        precondition(group.label.value() == "job-\(i)")
+        return i
+    } onExit: { _ = group.cleaned.add(1) }
+}
+
+func client(_ group: Clients, _ i: Int, _ token: Cancellation, _ cancelled: Bool, _ half: Int) {
+    let result = tasks.withCancellation(token) { () -> Result<Int, Never> in
+        group.label.withValue("job-\(i)") {
+            par let answer = serve(group, i, cancelled, half)
+            return .ok(answer)
+        }
+    }
+    if cancelled {
+        guard case .err(.cancelled) = result else { precondition(false); return }
+        _ = group.stopped.add(1)
+    } else {
+        precondition(result.ok() == .some(i))
+    }
+    tasks.yieldNow()
+    precondition(group.label.value() == "client-\(i)")
+    _ = group.finished.add(1)
+}
+
+func selectiveCancellation(_ parity: Int) {
+    let group = Clients()
+    let stop = tasks.Cancellation()
+    let keep = tasks.Cancellation()
+    let half = 16
+    withScope { scope in
+        for i in 0..<(2 * half) {
+            let cancelled = i % 2 == parity
+            let token = if cancelled { stop } else { keep }
+            group.label.withValue("client-\(i)") {
+                scope.spawn { client(group, i, token, cancelled, half) }
+            }
+        }
+        while group.ready.read() < 2 * half { tasks.yieldNow() }
+        stop.cancel()
+    }
+    precondition(group.stopped.read() == half && !keep.isCancelled())
+    precondition(group.finished.read() == 2 * half && group.cleaned.read() == 2 * half)
+    precondition(group.label.value() == "outside")
+}
+
 func main() {
     for path in [LoopPath.condition, .next, .range, .array, .stream] { stopLoop(path) }
     let rounds = if process.args().contains("--heavy") { 512 } else { 16 }
+    for n in 0..<(rounds / 8) { selectiveCancellation(n % 2) }
     for n in 0..<rounds {
         publish(n)
         skip(n)
