@@ -2,8 +2,11 @@
 //! analysis also knows which callbacks survive projection, assignment and
 //! forwarding. Check their shared single-use obligations at the actual call.
 
-use super::{Checker, ClosureId, Origin, Pass, Roots, SemaContext, State, StoredFields, Ty};
-use crate::hir::{HirExpr, HirExprKind, MaxInvocations, ParamSummary};
+use super::{
+    Checker, ClosureId, DefId, Origin, OwnershipSummary, Pass, Roots, SemaContext, State,
+    StoredFields, Ty, WellKnown,
+};
+use crate::hir::{CallTarget, HirExpr, HirExprKind, MaxInvocations, ParamSummary};
 use crate::ids::LocalId;
 use finch_diagnostics::{Diagnostic, Span};
 
@@ -35,7 +38,99 @@ pub(super) fn limit(usage: Option<&ParamSummary>) -> MaxInvocations {
         .map_or(MaxInvocations::Many, |s| s.max_invocations)
 }
 
+pub(super) fn receiver_limit(
+    summary: Option<&OwnershipSummary>,
+    def: Option<DefId>,
+) -> MaxInvocations {
+    match summary {
+        Some(s) if !s.retains_receiver => s.receiver_invocations,
+        None if def.and_then(WellKnown::from_def_id).is_some() => MaxInvocations::Zero,
+        _ => MaxInvocations::Many,
+    }
+}
+
+pub(super) fn tracks_callback(roots: &Roots, state: &State) -> bool {
+    roots.iter().any(|r| {
+        matches!(r, Origin::Input(_) | Origin::OneShot(_)) || state.input_calls.contains_key(r)
+    })
+}
+
+/// The captured receiver does not have to contain a consuming callback yet.
+/// Count calls on its identities in the wrapper so future writes cannot hide
+/// two inner uses behind a single invocation of the wrapper.
+pub(super) fn track_captured_calls(roots: &Roots, inner: &mut State) {
+    for &root in roots {
+        if matches!(root, Origin::Site(..) | Origin::MutableCell(_)) {
+            inner.input_calls.insert(root, MaxInvocations::Zero);
+        }
+    }
+}
+
+pub(super) fn repeats_captured_call(roots: &Roots, inner: &State) -> bool {
+    roots.iter().any(|root| {
+        matches!(root, Origin::Site(..) | Origin::MutableCell(_))
+            && inner.input_calls.get(root) == Some(&MaxInvocations::Many)
+    })
+}
+
+pub(super) fn mark_repeated(roots: &mut Roots, span: Span) {
+    if !roots.is_empty() {
+        roots.insert(Origin::RepeatCalls(span.start.raw(), span.end.raw()));
+    }
+}
+
 impl Checker<'_> {
+    pub(super) fn bound_method_limit(
+        &mut self,
+        roots: &Roots,
+        callee: &HirExpr,
+        target: &CallTarget,
+        args: &[HirExpr],
+    ) -> MaxInvocations {
+        if contains_callback(roots)
+            && let Some(body) = &self.func.body
+        {
+            let targets = self.callback_targets.get_or_insert_with(|| {
+                crate::closures::CallTargets::collect(self.ctx, self.func, body, self.env)
+            });
+            if let Some(id) = targets.resolve(self.ctx, target, Some(callee), args).def
+                && self
+                    .ctx
+                    .funcs
+                    .get(&id)
+                    .is_some_and(|sig| sig.owner_ty.is_some() && !sig.is_static)
+            {
+                return receiver_limit(self.summary(id), Some(id));
+            }
+        }
+        MaxInvocations::ZeroOrOne
+    }
+
+    /// Merge calls across alternatives, add them in execution order. Record
+    /// the path maximum at each call so early returns cannot drop its effect.
+    /// The same ownership fixed point propagates it through forwarding helpers.
+    fn count_input_calls(&mut self, roots: &Roots, step: MaxInvocations, state: &mut State) {
+        for &origin in roots {
+            let Origin::Input(id) = origin else {
+                if let Some(count) = state.input_calls.get_mut(&origin) {
+                    *count = count.seq(step);
+                }
+                continue;
+            };
+            let count = state
+                .input_calls
+                .entry(origin)
+                .or_insert(MaxInvocations::Zero);
+            *count = count.seq(step);
+            if let Some(effect) = self.effect(id) {
+                effect.invocations = effect.invocations.branch_max(*count);
+            } else if self.local(id).is_some_and(|l| l.is_self) {
+                let calls = &mut self.effects.receiver_invocations;
+                *calls = calls.branch_max(*count);
+            }
+        }
+    }
+
     /// A literal with immutable callback bindings preserves its order. A
     /// dynamic index or a mutable source keeps the conservative union.
     pub(super) fn note_callback_slots(&mut self, id: LocalId, value: &HirExpr) {
@@ -140,6 +235,7 @@ impl Checker<'_> {
         self.emit(at, "E0424", error);
     }
     pub(super) fn invoke_callback(&mut self, roots: &Roots, at: Span, state: &mut State) {
+        self.count_input_calls(roots, MaxInvocations::ZeroOrOne, state);
         for root in roots {
             let Origin::OneShot(id) = root else { continue };
             if let Some(&first) = state.invoked.get(id) {
@@ -184,8 +280,18 @@ impl Checker<'_> {
         limit: MaxInvocations,
         state: &mut State,
     ) {
+        let limit = if limit != MaxInvocations::Zero
+            && roots.iter().any(|r| matches!(r, Origin::RepeatCalls(..)))
+        {
+            MaxInvocations::Many
+        } else {
+            limit
+        };
         match limit {
-            MaxInvocations::Many => self.check_callback_escape(roots, at),
+            MaxInvocations::Many => {
+                self.count_input_calls(roots, limit, state);
+                self.check_callback_escape(roots, at);
+            }
             MaxInvocations::ZeroOrOne => self.invoke_callback(roots, at, state),
             MaxInvocations::Zero => {}
         }

@@ -28,7 +28,7 @@ use crate::collect::SemaContext;
 use crate::hir::{
     CallTarget, CaptureMode, FuncKind, HirAssignTarget, HirBlock, HirCondition, HirExpr,
     HirExprKind, HirFunction, HirLocal, HirModule, HirPattern, HirPatternKind, HirStmt,
-    HirStmtKind, Vis,
+    HirStmtKind, MaxInvocations, Vis,
 };
 use crate::ids::{ClosureId, DefId, LocalId, ModuleId, WellKnown};
 use crate::isolation::StoredFields;
@@ -44,6 +44,9 @@ enum Origin {
     /// The same consuming callback can be reached through more than one
     /// storage path. A projection or forwarding helper cannot reset its use.
     OneShot(ClosureId),
+    /// A stored method or closure may read an updated callback through a
+    /// shared field or cell and invoke it twice in just one outer call.
+    RepeatCalls(u32, u32),
     Site(u32, u32),
     ActorState,
     /// A scoped input can only be used before its owner finishes.
@@ -86,6 +89,8 @@ struct State {
     turn_names: BTreeSet<LocalId>,
     moved: BTreeMap<LocalId, Span>,
     invoked: BTreeMap<ClosureId, Span>,
+    /// Calls through input aliases on this path, including the implicit receiver.
+    input_calls: BTreeMap<Origin, MaxInvocations>,
     /// Aliases retained by an actor, a callback, or an opaque callee.
     retained: BTreeMap<Origin, Span>,
     /// A callee saved a value in a known owner. Both may move together,
@@ -125,6 +130,12 @@ impl State {
         }
         for (closure, span) in other.invoked {
             self.invoked.entry(closure).or_insert(span);
+        }
+        for (local, calls) in other.input_calls {
+            self.input_calls
+                .entry(local)
+                .and_modify(|n| *n = n.branch_max(calls))
+                .or_insert(calls);
         }
         self.published.extend(other.published);
         self.held_by.extend(other.held_by);
@@ -187,6 +198,8 @@ struct InputEffect {
     #[serde(default)]
     stored_in: BTreeSet<stores::Owner>,
     crosses_task: bool,
+    #[serde(default)]
+    invocations: MaxInvocations,
 }
 
 impl InputEffect {
@@ -211,6 +224,10 @@ pub struct OwnershipSummary {
     returns_receiver: bool,
     retains_receiver: bool,
     receiver_crosses_task: bool,
+    /// An ordinary method may invoke a callback in a stored field. Its caller
+    /// must account for those calls even when no callback argument is visible.
+    #[serde(default)]
+    receiver_invocations: MaxInvocations,
     /// A result can have owners unrelated to the arguments, e.g. a global
     /// handle or a reference copied out of an actor's private storage.
     shared_result: bool,
@@ -222,7 +239,14 @@ pub struct OwnershipSummary {
 impl OwnershipSummary {
     fn empty(params: usize) -> Self {
         Self {
-            params: vec![InputEffect::default(); params],
+            params: vec![
+                InputEffect {
+                    invocations: MaxInvocations::Zero,
+                    ..InputEffect::default()
+                };
+                params
+            ],
+            receiver_invocations: MaxInvocations::Zero,
             ..Self::default()
         }
     }
@@ -251,7 +275,11 @@ impl OwnershipSummary {
     fn merge(&mut self, more: &Self) -> bool {
         let before = self.scope_loans.len();
         self.scope_loans.extend(&more.scope_loans);
-        let mut changed = self.scope_loans.len() != before;
+        let bound = self
+            .receiver_invocations
+            .branch_max(more.receiver_invocations);
+        let mut changed = self.scope_loans.len() != before || self.receiver_invocations != bound;
+        self.receiver_invocations = bound;
         for (old, new) in [
             (&mut self.receiver_stored_in, &more.receiver_stored_in),
             (&mut self.result_stored_in, &more.result_stored_in),
@@ -268,6 +296,7 @@ impl OwnershipSummary {
             input.retained |= new.retained;
             input.published |= new.published;
             input.crosses_task |= new.crosses_task;
+            input.invocations = input.invocations.branch_max(new.invocations);
             changed |= before != *input;
         }
         for (old, new) in [
@@ -1070,6 +1099,7 @@ impl<'a> Checker<'a> {
                     | Origin::MutableCell(_) => true,
                     Origin::Site(..)
                     | Origin::OneShot(_)
+                    | Origin::RepeatCalls(..)
                     | Origin::LocalRecipe(..)
                     | Origin::LocalCapture(..) => false,
                 };
@@ -1456,7 +1486,16 @@ impl<'a> Checker<'a> {
             }
             HirExprKind::Local(local) => {
                 self.check_read(*local, expr.span, state);
-                let roots = state.roots(*local);
+                let mut roots = state.roots(*local);
+                let cell = Origin::MutableCell(*local);
+                // An empty callback can have no allocation identity. Count
+                // reads through its variable only when a wrapper captures it.
+                if roots.is_empty()
+                    && state.input_calls.contains_key(&cell)
+                    && single_use::holds_callback(self.ctx, &expr.ty, &mut StoredFields::default())
+                {
+                    roots.insert(cell);
+                }
                 if let Some(child) = self.child {
                     self.check_task_boundary(&roots, expr.span);
                     state.borrowed.entry(child).or_default().extend(&roots);
@@ -1510,12 +1549,21 @@ impl<'a> Checker<'a> {
                         ),
                     );
                 }
-                let rec = receiver
+                let mut rec = receiver
                     .as_ref()
                     .map(|r| self.expr(r, state))
                     .unwrap_or_default();
                 if summary.is_some_and(|s| s.retains_receiver || !s.receiver_stored_in.is_empty()) {
                     self.retain(&rec, expr.span, state);
+                }
+                // A bound method can run its receiver's callback more than
+                // once in a single invocation. Ordinary calls through the
+                // resulting function value still count individually.
+                if receiver.is_some()
+                    && single_use::receiver_limit(summary, Some(*def_id)) == MaxInvocations::Many
+                {
+                    self.pass_callback(&rec, expr.span, MaxInvocations::Many, state);
+                    single_use::mark_repeated(&mut rec, expr.span);
                 }
                 rec
             }
@@ -1607,6 +1655,9 @@ impl<'a> Checker<'a> {
                 let outer_returns = self.closure_returns.take();
                 let child = self.child.take();
                 let mut inner = state.clone();
+                if !immediate {
+                    single_use::track_captured_calls(&roots, &mut inner);
+                }
                 // A later invocation can observe a different value in a
                 // captured var, even in a nonescaping synchronous callback.
                 for cap in captures {
@@ -1657,6 +1708,9 @@ impl<'a> Checker<'a> {
                 }
                 self.closure_returns = outer_returns;
                 self.turn = outer_turn;
+                if !immediate && single_use::repeats_captured_call(&roots, &inner) {
+                    single_use::mark_repeated(&mut roots, expr.span);
+                }
                 // A closure can mutate a field or collection through a
                 // captured let. Its aliases need the new edges as well.
                 for (id, value) in &mut state.values {
@@ -1728,6 +1782,12 @@ impl<'a> Checker<'a> {
                 let rec = self.expr(receiver, state);
                 let mut result = self.references.roots(&expr.ty, fresh(expr.span));
                 let summary = self.summary(*prop_def);
+                self.pass_callback(
+                    &rec,
+                    expr.span,
+                    single_use::receiver_limit(summary, Some(*prop_def)),
+                    state,
+                );
                 if summary.is_some_and(|s| s.retains_receiver) {
                     self.retain(&rec, expr.span, state);
                 }
@@ -2009,7 +2069,8 @@ impl<'a> Checker<'a> {
         let captures = if let Some(c) = callee {
             self.callback = CallbackUse::Immediate;
             let captures = self.expr(c, state);
-            self.invoke_callback(&captures, expr.span, state);
+            let limit = self.bound_method_limit(&captures, c, target, args);
+            self.pass_callback(&captures, expr.span, limit, state);
             state.arguments.extend(&captures);
             result.extend(&captures);
             captures
@@ -2055,6 +2116,14 @@ impl<'a> Checker<'a> {
                 | CallTarget::StructCopy { .. }
                 | CallTarget::EnumVariant { .. }
         ) || sig.is_some_and(|s| s.kind == FuncKind::Init);
+        if receiver.is_some() && !aggregate {
+            self.pass_callback(
+                &rec,
+                expr.span,
+                single_use::receiver_limit(summary, def),
+                state,
+            );
+        }
         let actor_init = aggregate && self.ctx.is_actor(&expr.ty);
         let actor_method = receiver.is_some_and(|r| match &r.ty {
             Ty::Optional(ty) => self.ctx.is_actor(ty),
@@ -2208,7 +2277,7 @@ impl<'a> Checker<'a> {
                 }
             }
             let roots = self.expr(arg, state);
-            if !aggregate && single_use::contains_callback(&roots) {
+            if !aggregate && single_use::tracks_callback(&roots, state) {
                 let contract = if cb.is_none()
                     && matches!(target, CallTarget::Indirect)
                     && let Some(body) = &self.func.body
@@ -2221,8 +2290,18 @@ impl<'a> Checker<'a> {
                     None
                 };
                 let usage = cb.or_else(|| contract.as_ref()?.argument(index, &arg.ty));
-                let limit = single_use::limit(usage);
+                let direct = single_use::limit(usage);
+                // A bound method value can also invoke a callback through
+                // a field of an explicit argument. Its receiver stays hidden
+                // but its parameter use at this call remains known.
+                let declaration = contract.and_then(|c| c.def);
+                let limit = effect
+                    .or_else(|| self.summary(declaration?)?.params.get(i))
+                    .map_or(direct, |p| direct.branch_max(p.invocations));
                 self.pass_callback(&roots, arg.span, limit, state);
+            } else if aggregate && let Some(effect) = effect {
+                // Explicit initializers may use the input before storing it.
+                self.pass_callback(&roots, arg.span, effect.invocations, state);
             }
             let position = index + usize::from(receiver.is_some());
             if let Some(binding) = &mut rust {

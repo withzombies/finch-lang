@@ -25,8 +25,8 @@ impl State {
             }
             for &child in stored {
                 if child != owner
-                    && !matches!(owner, Origin::OneShot(_))
-                    && !matches!(child, Origin::OneShot(_))
+                    && !matches!(owner, Origin::OneShot(_) | Origin::RepeatCalls(..))
+                    && !matches!(child, Origin::OneShot(_) | Origin::RepeatCalls(..))
                 {
                     self.held_by.entry((child, owner)).or_insert(at);
                 }
@@ -114,6 +114,7 @@ impl Checker<'_> {
                 // Escaped owners still propagate publication via connect.
                 Origin::Site(..)
                 | Origin::OneShot(_)
+                | Origin::RepeatCalls(..)
                 | Origin::LocalCapture(..)
                 | Origin::LocalRecipe(..) => {}
                 Origin::ActorState

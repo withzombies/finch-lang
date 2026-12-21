@@ -183,6 +183,8 @@ fn stored_callbacks_leave_empty_environments_and_each_iteration_starts_fresh() {
         r#"
 func pass(_ body: () -> Int) -> () -> Int { body }
 class Slot { var body: () -> Int }
+impl Slot { func run() -> Int { self.body() } }
+func invoke(_ value: Slot) -> Int { value.run() }
 func main() {
     for i in 0..<3 {
         let item = Item(value: i)
@@ -206,9 +208,9 @@ func main() {
     let pair = (first, second)
     let slot = Slot(body: { 0 })
     slot.body = pair.0
-    let a = slot.body()
+    let a = slot.run()
     slot.body = pair.1
-    precondition(a + slot.body() == 42)
+    precondition(a + invoke(slot) == 42)
     print(f"at exit {drops.read()}")
 }
 "#,

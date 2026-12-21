@@ -351,6 +351,54 @@ on one object, Finch may have to assume that two calls select the same
 job. Use separate local bindings if that happens. If every call needs a
 new parcel, construct it inside the callback.
 
+Calling a method can spend a callback too. In the example below, either
+branch can run `self.action`. The two branches are mutually exclusive,
+so one call to `handle` can transfer the parcel at most once.
+
+```finch
+# class Parcel { var count: Int }
+# func unpack(_ parcel: Parcel) -> Int { parcel.count }
+class Job { var action: () -> Int }
+
+impl Job {
+    func handle(_ double: Bool) -> Int {
+        if double { return self.action() * 2 }
+        return self.action()
+    }
+}
+
+func main() {
+    let parcel = Parcel(count: 3)
+    let job = Job(action: { 0 })
+    job.action = { unpack(move parcel) }
+    precondition(job.handle(true) == 6)
+}
+```
+
+**Reject.** Calling `job.handle(false)` after `job.handle(true)` spends
+the same callback twice. Finch reports `E0424` at the second method
+call. A method that calls the callback twice in sequence would fail
+at its first use with this job.
+
+```finch,compile_fail
+# class Parcel { var count: Int }
+# func unpack(_ parcel: Parcel) -> Int { parcel.count }
+# class Job { var action: () -> Int }
+# impl Job {
+#     func handle(_ double: Bool) -> Int {
+#         if double { return self.action() * 2 }
+#         return self.action()
+#     }
+# }
+func main() {
+    let parcel = Parcel(count: 3)
+    let job = Job(action: { 0 })
+    job.action = { unpack(move parcel) }
+    print(job.handle(true))
+    print(job.handle(false))
+}
+```
+
 Moving a value consumes the named binding. Other independent value
 copies survive. A move of an object requires exclusive control of its
 identity, including any outstanding uses by children. Reading a copy
