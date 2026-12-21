@@ -13,7 +13,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, OBJ_HEADER_SIZE, TypeDesc, TypeFlags};
 
 use crate::ffi::bridge::{FfiBorrowGuard, SendRawPtr, invoke_native_thunk_checked};
-use crate::ffi::{read_finch_string, write_out_slot};
+use crate::ffi::{borrow_finch_string, write_out_slot};
 use crate::io::file::{
     c_buf_as_slice, c_buf_as_slice_mut, c_path_bytes_to_str, checked_pread_offset,
     classify_fstat_mode_positional,
@@ -431,8 +431,11 @@ pub(super) fn proof_finch_io_string_and_error_encoding() {
     // SAFETY: The empty handle and the immutable live Finch string are valid.
     // Free the only reference before examining the independent Rust copy.
     let owned = unsafe {
-        assert!(read_finch_string(EMPTY_BUFFER_HANDLE).is_empty());
-        let copy = read_finch_string(buffer);
+        assert!(borrow_finch_string(&EMPTY_BUFFER_HANDLE.cast_const()).is_empty());
+        let slot = buffer.cast_const();
+        let view = borrow_finch_string(&slot);
+        assert_eq!(view, text);
+        let copy = view.to_owned();
         string_free_storage_only(buffer.cast());
         copy
     };

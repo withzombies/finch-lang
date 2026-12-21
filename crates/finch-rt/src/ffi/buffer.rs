@@ -84,16 +84,17 @@ impl<'call> Input<'call> {
     }
 }
 
-/// Reads a Finch `String` buffer handle into an owned Rust `String`.
+/// Borrow a validated Finch string for this call. The slot is local to
+/// the ABI adapter. A detached job must take an owned copy before leaving.
 ///
 /// # Safety
-/// `handle` must be null or a valid live Finch `String` buffer header.
-// SAFETY: The caller keeps the immutable string alive through the copy.
+/// `slot` holds null or a live, immutable Finch string for this borrow.
+// SAFETY: The adapter limits the returned view to its caller-owned slot.
 // KANI: proof_finch_io_string_and_error_encoding
-pub(crate) unsafe fn read_finch_string(handle: *const BufferHeader) -> String {
-    // SAFETY: The caller provides a live validated string or the empty handle.
+pub(crate) unsafe fn borrow_finch_string(slot: &*const BufferHeader) -> &str {
+    // SAFETY: The caller supplies a validated string for the slot's lifetime.
     // KANI: proof_finch_io_string_and_error_encoding
-    unsafe { string_as_str(handle) }.to_owned()
+    unsafe { string_as_str(*slot) }
 }
 
 /// Write a scalar or handle to an optional ABI result slot.

@@ -440,3 +440,14 @@ func escapesNeedFourHexDigitsInKeysAndValues() {
     let invalid: Result<DeepEnvelope, JsonError> = json.decode(#"{"\u+069d":7}"#)
     #expect(isSyntaxError(invalid))
 }
+@Test
+func equalValuesAndMissingFieldsKeepTheirOwnKeys() {
+    let equal: Result<CodecPoint, JsonError> = json.decode(#"{"y":4,"x":4}"#)
+    #expect(equal == .ok(CodecPoint(x: 4, y: 4)))
+    let extra: Result<CodecPoint, JsonError> = json.decode(#"{"y":4,"first":4,"x":4,"next":4}"#)
+    #expect(extra == .err(.unknownKey("first")))
+    let unvisited: Result<CodecSettings, JsonError> = json.decode(#"{"port":1,"label":null,"other":null}"#)
+    #expect(unvisited == .err(.unknownKey("other")))
+    let absent: Result<CodecSettings, JsonError> = json.decode(#"{"port":1,"label":null,"other":true}"#)
+    #expect(absent == .err(.unknownKey("other")))
+}

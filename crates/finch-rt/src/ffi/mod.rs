@@ -6,7 +6,7 @@ mod rust_runtime;
 pub use future::rt_ffi_call_async;
 pub use rust_runtime::{rt_rust_submit, rt_rust_timer_after, rt_rust_timer_cancel};
 mod buffer;
-pub(crate) use buffer::{Input, read_finch_string, write_out_slot};
+pub(crate) use buffer::{Input, borrow_finch_string, write_out_slot};
 
 pub use bridge::{
     FfiBorrowGuard, FfiCallOutcome, FfiCallRecord, call_blocking_owned, call_direct, rt_ffi_call,

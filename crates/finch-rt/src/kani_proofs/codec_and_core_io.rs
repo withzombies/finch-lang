@@ -2,7 +2,7 @@
 //! and `crates/finch-rt/src/codec.rs`:
 //! - `core_io.rs`: `decode_diag_str` raw `(ptr, len)` validation, `format_trap_message`,
 //!   and `rt_print_*` C-ABI contracts
-//! - `codec.rs`: `read_finch_string`, `escape_json_string`, `is_valid_tiny_ident`,
+//! - `codec.rs`: `borrow_finch_string`, `escape_json_string`, `is_valid_tiny_ident`,
 //!   `write_out_slot`, `rt_codec_enc_*` encoder lifecycle & null guards, and
 //!   `rt_codec_dec_*` null-handle safety
 
@@ -17,7 +17,7 @@ use crate::codec::{
 };
 use crate::collections::string::{alloc_string_buffer_raw, string_free_storage_only};
 use crate::core_io::decode_diag_str;
-use crate::ffi::{read_finch_string, write_out_slot};
+use crate::ffi::{borrow_finch_string, write_out_slot};
 
 #[cfg(all(feature = "kani-check", not(kani)))]
 use super::kani;
@@ -112,7 +112,7 @@ pub(super) fn proof_core_io_print_c_abi_null_and_primitives() {
     let _ = (file_empty, msg_empty);
 }
 
-/// Proves `ffi::read_finch_string` handles null/empty and live Finch `String`
+/// Proves `ffi::borrow_finch_string` handles null/empty and live Finch `String`
 /// handles safely without UB or leaks across symbolic ASCII bytes.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(8))]
@@ -131,10 +131,11 @@ pub(super) fn proof_codec_string_helpers_and_null_guards() {
 
     // SAFETY: Null handle is explicitly guarded; `handle` is freed once.
     unsafe {
-        assert!(read_finch_string(EMPTY_BUFFER_HANDLE).is_empty());
+        assert!(borrow_finch_string(&EMPTY_BUFFER_HANDLE.cast_const()).is_empty());
 
         let handle = alloc_string_buffer_raw(s);
-        let read_back = read_finch_string(handle);
+        let slot = handle.cast_const();
+        let read_back = borrow_finch_string(&slot);
         assert_eq!(read_back.len(), 1);
         assert_eq!(read_back.as_bytes()[0], b);
         string_free_storage_only(handle.cast::<ObjHeader>());

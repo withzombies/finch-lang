@@ -17,7 +17,7 @@ use std::sync::Mutex;
 
 use crate::batteries::wire::alloc_u8_array;
 use crate::collections::string::string_from_str as alloc_finch_string;
-use crate::ffi::{Input, read_finch_string, write_out_slot};
+use crate::ffi::{Input, borrow_finch_string, write_out_slot};
 use crate::io::file::{File, FileReader};
 use crate::io::socket::{IoError, Listener, Socket};
 
@@ -107,11 +107,11 @@ pub unsafe extern "C" fn rt_finch_listener_bind(
 ) -> i32 {
     // SAFETY: Caller guarantees `addr` is a valid Finch `String` handle.
     // KANI: proof_finch_io_string_and_error_encoding
-    let addr_str = unsafe { read_finch_string(addr) };
+    let addr_str = unsafe { borrow_finch_string(&addr) };
     if out_ok.is_null() {
         return IOERR_OTHER;
     }
-    let sock_addr = match dial::bind_target(&addr_str) {
+    let sock_addr = match dial::bind_target(addr_str) {
         Ok(a) => a,
         // SAFETY: `out_err_msg` validity guaranteed by caller.
         // KANI: proof_finch_io_string_and_error_encoding
@@ -218,13 +218,13 @@ pub unsafe extern "C" fn rt_finch_socket_connect(
 ) -> i32 {
     // SAFETY: Caller guarantees `addr` is a valid Finch `String` handle.
     // KANI: proof_finch_io_string_and_error_encoding
-    let addr_str = unsafe { read_finch_string(addr) };
+    let addr_str = unsafe { borrow_finch_string(&addr) };
     if out_ok.is_null() {
         return IOERR_OTHER;
     }
     // SAFETY: Both output slots have the required ABI layout.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    unsafe { connect_result(dial::connect_text(&addr_str), out_ok, out_err_msg) }
+    unsafe { connect_result(dial::connect_text(addr_str), out_ok, out_err_msg) }
 }
 
 /// Connect to a host using a single timeout across lookup and TCP attempts.
@@ -246,8 +246,8 @@ pub unsafe extern "C" fn rt_finch_socket_connect_host(
     }
     // SAFETY: The caller owns a live immutable host buffer for this call.
     // KANI: proof_finch_io_string_and_error_encoding
-    let name = unsafe { read_finch_string(host) };
-    let result = dial::connect_host(&name, port, timeout_ms);
+    let name = unsafe { borrow_finch_string(&host) };
+    let result = dial::connect_host(name, port, timeout_ms);
     // SAFETY: Both output slots have the required ABI layout.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
     unsafe { connect_result(result, out_ok, out_err_msg) }
@@ -450,28 +450,10 @@ pub unsafe extern "C" fn rt_finch_socket_write_all(
     out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
-    if sock.is_null() {
-        return IOERR_CLOSED;
-    }
-    // SAFETY: Caller guarantees `sock` is a live `Socket` ARC handle.
+    // SAFETY: A Finch string is a live immutable UTF-8 byte buffer. Both
+    // entry points accept null as empty and use identical result slots.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let Some(sock_ref) = (unsafe { handle_ref::<Socket>(sock, &SOCKET) }) else {
-        return IOERR_CLOSED;
-    };
-    // SAFETY: Caller guarantees `text` is a valid Finch `String` handle.
-    // KANI: proof_finch_io_string_and_error_encoding
-    let s = unsafe { read_finch_string(text) };
-    match sock_ref.write_all(s.as_bytes()) {
-        Ok(()) => {
-            // SAFETY: Caller guarantees `out_ok` is writable when non-null.
-            // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_slot(out_ok, 0) };
-            STATUS_OK
-        }
-        // SAFETY: `out_err_msg` validity guaranteed by caller.
-        // KANI: proof_finch_io_string_and_error_encoding
-        Err(e) => unsafe { encode_io_err(e, out_err_msg) },
-    }
+    unsafe { rt_finch_socket_write_bytes(sock, text.cast(), out_ok, out_err_msg) }
 }
 
 /// Writes all raw bytes of `bytes` (`[UInt8]` or `String`) to `sock`.
@@ -544,13 +526,13 @@ pub unsafe extern "C" fn rt_finch_file_open(
 ) -> i32 {
     // SAFETY: Caller guarantees `path` is a valid Finch `String` handle.
     // KANI: proof_finch_io_string_and_error_encoding
-    let path_str = unsafe { read_finch_string(path) };
+    let path_str = unsafe { borrow_finch_string(&path) };
     if out_ok.is_null() {
         return IOERR_OTHER;
     }
-    let res = match File::open(&path_str, libc::O_RDWR, 0o644) {
+    let res = match File::open(path_str, libc::O_RDWR, 0o644) {
         Ok(f) => Ok(f),
-        Err(IoError::Os(libc::EACCES | libc::EROFS)) => File::open(&path_str, libc::O_RDONLY, 0),
+        Err(IoError::Os(libc::EACCES | libc::EROFS)) => File::open(path_str, libc::O_RDONLY, 0),
         Err(e) => Err(e),
     };
     // SAFETY: Caller supplied the writable output slots.
@@ -575,8 +557,8 @@ pub unsafe extern "C" fn rt_finch_file_open_read_only(
     }
     // SAFETY: Path is null or points to a live Finch string.
     // KANI: proof_finch_io_string_and_error_encoding
-    let name = unsafe { read_finch_string(path) };
-    let result = File::open(&name, libc::O_RDONLY, 0);
+    let name = unsafe { borrow_finch_string(&path) };
+    let result = File::open(name, libc::O_RDONLY, 0);
     // SAFETY: Caller supplied the writable output slots.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
     unsafe { open_result(result, out_ok, out_err_msg) }
@@ -699,28 +681,10 @@ pub unsafe extern "C" fn rt_finch_file_write_all(
     out_ok: *mut u64,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
-    if file.is_null() {
-        return IOERR_CLOSED;
-    }
-    // SAFETY: Caller guarantees `file` is a live `File` ARC handle.
+    // SAFETY: A Finch string is a live immutable UTF-8 byte buffer. Both
+    // entry points accept null as empty and use identical result slots.
     // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
-    let Some(file_ref) = (unsafe { handle_ref::<File>(file, &FILE) }) else {
-        return IOERR_CLOSED;
-    };
-    // SAFETY: Caller guarantees `text` is a valid Finch `String` handle.
-    // KANI: proof_finch_io_string_and_error_encoding
-    let s = unsafe { read_finch_string(text) };
-    match file_ref.write_all(s.as_bytes()) {
-        Ok(()) => {
-            // SAFETY: Caller guarantees `out_ok` is writable when non-null.
-            // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_slot(out_ok, 0) };
-            STATUS_OK
-        }
-        // SAFETY: `out_err_msg` validity guaranteed by caller.
-        // KANI: proof_finch_io_string_and_error_encoding
-        Err(e) => unsafe { encode_io_err(e, out_err_msg) },
-    }
+    unsafe { rt_finch_file_write_bytes(file, text.cast(), out_ok, out_err_msg) }
 }
 
 /// Writes all raw bytes of `bytes` (`[UInt8]` or `String`) to `file`.

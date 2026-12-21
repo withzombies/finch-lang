@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE};
 
 use crate::collections::string::string_from_str as alloc_finch_str;
-use crate::ffi::{read_finch_string, write_out_slot};
+use crate::ffi::{borrow_finch_string, write_out_slot};
 
 /// Returns the encoded buffer bytes of a live `RtCodecEncoder` without touching
 /// global Finch `String` registries (used for Kani verification).
@@ -33,6 +33,12 @@ pub(crate) unsafe fn write_err_msg(out_err_msg: *mut *mut BufferHeader, msg: &st
 
 pub(crate) fn escape_json_string(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 2);
+    push_json_string(&mut out, input);
+    out
+}
+
+// Encode field names and values directly into the encoder's existing buffer.
+fn push_json_string(out: &mut String, input: &str) {
     out.push('"');
     for ch in input.chars() {
         match ch {
@@ -54,7 +60,6 @@ pub(crate) fn escape_json_string(input: &str) -> String {
         }
     }
     out.push('"');
-    out
 }
 
 pub(crate) fn is_valid_tiny_ident(name: &str) -> bool {
@@ -76,8 +81,9 @@ pub(crate) fn is_valid_tiny_ident(name: &str) -> bool {
 // KANI: proof_codec_string_helpers_and_null_guards
 pub unsafe extern "C" fn rt_codec_json_quote(s: *const BufferHeader) -> *mut BufferHeader {
     // SAFETY: Caller guarantees `s` is a valid Finch `String` handle.
-    let text = unsafe { read_finch_string(s) };
-    let quoted = escape_json_string(&text);
+    // KANI: proof_codec_string_helpers_and_null_guards
+    let text = unsafe { borrow_finch_string(&s) };
+    let quoted = escape_json_string(text);
     alloc_finch_str(&quoted)
 }
 
@@ -130,14 +136,15 @@ pub unsafe extern "C" fn rt_codec_enc_begin_record(
     // KANI: proof_codec_encoder_lifecycle_and_null_guards
     let e = unsafe { &mut *enc };
     // SAFETY: Caller guarantees `name` is a valid Finch `String` handle.
-    let rec_name = unsafe { read_finch_string(name) };
+    // KANI: proof_codec_string_helpers_and_null_guards
+    let rec_name = unsafe { borrow_finch_string(&name) };
     if e.is_tiny {
-        if !is_valid_tiny_ident(&rec_name) {
+        if !is_valid_tiny_ident(rec_name) {
             // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
-            unsafe { write_err_msg(out_err_msg, &rec_name) };
+            unsafe { write_err_msg(out_err_msg, rec_name) };
             return ENC_ERR_UNSUPPORTED_NAME;
         }
-        e.buf.push_str(&rec_name);
+        e.buf.push_str(rec_name);
         e.buf.push('{');
     } else {
         e.buf.push('{');
@@ -166,17 +173,18 @@ pub unsafe extern "C" fn rt_codec_enc_field_key(
     // KANI: proof_codec_encoder_lifecycle_and_null_guards
     let e = unsafe { &mut *enc };
     // SAFETY: Caller guarantees `name` is a valid Finch `String` handle.
-    let field_name = unsafe { read_finch_string(name) };
+    // KANI: proof_codec_string_helpers_and_null_guards
+    let field_name = unsafe { borrow_finch_string(&name) };
     if e.is_tiny {
-        if !is_valid_tiny_ident(&field_name) {
+        if !is_valid_tiny_ident(field_name) {
             // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
-            unsafe { write_err_msg(out_err_msg, &field_name) };
+            unsafe { write_err_msg(out_err_msg, field_name) };
             return ENC_ERR_UNSUPPORTED_NAME;
         }
         if let Some(first) = e.record_stack.last_mut() {
             *first = false;
         }
-        e.buf.push_str(&field_name);
+        e.buf.push_str(field_name);
         e.buf.push('=');
     } else {
         if let Some(first) = e.record_stack.last_mut() {
@@ -185,7 +193,7 @@ pub unsafe extern "C" fn rt_codec_enc_field_key(
             }
             *first = false;
         }
-        e.buf.push_str(&escape_json_string(&field_name));
+        push_json_string(&mut e.buf, field_name);
         e.buf.push(':');
     }
     ENC_OK
@@ -295,8 +303,9 @@ pub unsafe extern "C" fn rt_codec_enc_string(
     // KANI: proof_codec_encoder_lifecycle_and_null_guards
     let e = unsafe { &mut *enc };
     // SAFETY: Caller guarantees `value` is a valid Finch `String` handle.
-    let s = unsafe { read_finch_string(value) };
-    e.buf.push_str(&escape_json_string(&s));
+    // KANI: proof_codec_string_helpers_and_null_guards
+    let s = unsafe { borrow_finch_string(&value) };
+    push_json_string(&mut e.buf, s);
     ENC_OK
 }
 
@@ -500,7 +509,9 @@ enum CodecNode {
 
 struct OpenedRecord {
     node_idx: usize,
-    visited: HashSet<String>,
+    // The parser gives each child its own node, including null values.
+    // Keep those indices instead of copying field names out of the caller.
+    visited: HashSet<usize>,
 }
 
 /// Owned `Send` wrapper for a heap-allocated child [`RtCodecHandle`] preserving
@@ -596,8 +607,9 @@ pub unsafe extern "C" fn rt_codec_parse_json(
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     // SAFETY: Caller guarantees `input` is a valid Finch `String` handle.
-    let s = unsafe { read_finch_string(input) };
-    let parsed = parser::json(&s);
+    // KANI: proof_codec_string_helpers_and_null_guards
+    let s = unsafe { borrow_finch_string(&input) };
+    let parsed = parser::json(s);
     finish_parse(parsed, out_dec, out_err_msg)
 }
 
@@ -614,8 +626,9 @@ pub unsafe extern "C" fn rt_codec_parse_tiny(
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     // SAFETY: Caller guarantees `input` is a valid Finch `String` handle.
-    let s = unsafe { read_finch_string(input) };
-    let parsed = parser::tiny(&s);
+    // KANI: proof_codec_string_helpers_and_null_guards
+    let s = unsafe { borrow_finch_string(&input) };
+    let parsed = parser::tiny(s);
     finish_parse(parsed, out_dec, out_err_msg)
 }
 
@@ -642,18 +655,19 @@ pub unsafe extern "C" fn rt_codec_dec_record(
     // KANI: proof_codec_decoder_null_guards_and_handle_ownership
     let h = unsafe { &*dec };
     // SAFETY: Caller guarantees `name` is a valid Finch `String` handle.
-    let expected_name = unsafe { read_finch_string(name) };
+    // KANI: proof_codec_string_helpers_and_null_guards
+    let expected_name = unsafe { borrow_finch_string(&name) };
     let mut doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
     let is_valid_obj = match doc.nodes.get(h.index) {
         Some(CodecNode::Object { type_name, .. }) => {
-            !matches!(type_name, Some(actual) if !expected_name.is_empty() && actual != &expected_name)
+            !matches!(type_name, Some(actual) if !expected_name.is_empty() && actual != expected_name)
         }
         _ => false,
     };
     if !is_valid_obj {
         // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
         // KANI: proof_codec_decoder_null_guards_and_handle_ownership
-        unsafe { write_err_msg(out_err_msg, &expected_name) };
+        unsafe { write_err_msg(out_err_msg, expected_name) };
         return DEC_ERR_INVALID_VALUE;
     }
     let rec_idx = doc.opened_records.len();
@@ -1081,21 +1095,24 @@ pub unsafe extern "C" fn rt_codec_rec_field_decoder(
     // KANI: proof_codec_decoder_null_guards_and_handle_ownership
     let h = unsafe { &*rec };
     // SAFETY: Caller guarantees `name` is a valid Finch `String` handle.
-    let key = unsafe { read_finch_string(name) };
+    // KANI: proof_codec_string_helpers_and_null_guards
+    let key = unsafe { borrow_finch_string(&name) };
     let mut doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(opened) = doc.opened_records.get_mut(h.index) else {
+    let CodecDoc {
+        nodes,
+        opened_records,
+        ..
+    } = &mut *doc;
+    let Some(opened) = opened_records.get_mut(h.index) else {
         return std::ptr::null_mut();
     };
-    let node_idx = opened.node_idx;
-    opened.visited.insert(key.clone());
-
-    let child_idx = match doc.nodes.get(node_idx) {
-        Some(CodecNode::Object { entries, .. }) => entries.get(&key).copied(),
-        _ => None,
-    };
-    let Some(cidx) = child_idx else {
+    let Some(CodecNode::Object { entries, .. }) = nodes.get(opened.node_idx) else {
         return std::ptr::null_mut();
     };
+    let Some(&cidx) = entries.get(key) else {
+        return std::ptr::null_mut();
+    };
+    opened.visited.insert(cidx);
     let child_ptr = Box::into_raw(Box::new(RtCodecHandle {
         doc: Arc::clone(&h.doc),
         index: cidx,
@@ -1124,10 +1141,14 @@ pub unsafe extern "C" fn rt_codec_dec_check_unknown(
     let h = unsafe { &*root_dec };
     let doc = h.doc.lock().unwrap_or_else(|e| e.into_inner());
     for opened in &doc.opened_records {
-        if let Some(CodecNode::Object { keys, .. }) = doc.nodes.get(opened.node_idx) {
+        if let Some(CodecNode::Object { keys, entries, .. }) = doc.nodes.get(opened.node_idx) {
+            if opened.visited.len() == keys.len() {
+                continue;
+            }
             for k in keys {
-                if !opened.visited.contains(k) {
+                if !entries.get(k).is_some_and(|id| opened.visited.contains(id)) {
                     // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+                    // KANI: proof_codec_decoder_null_guards_and_handle_ownership
                     unsafe { write_err_msg(out_err_msg, k) };
                     return DEC_ERR_UNKNOWN_KEY;
                 }
