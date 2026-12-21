@@ -63,6 +63,30 @@ fn user_book_doctests_check_and_run_all_guide_chapters() {
 }
 
 #[test]
+fn agent_skill_examples_check_and_run() {
+    let report = run_doctests(
+        &DoctestOptions {
+            path: Some(workspace_root().join("skills")),
+            run: true,
+            release: false,
+            extended: true,
+            deny_warnings: true,
+            runtime_lib: Some(runtime_lib().to_owned()),
+            target: None,
+            filter: None,
+        },
+        ColorMode::Plain,
+    )
+    .expect("run_doctests returned fatal driver error");
+    assert!(
+        report.all_passed(),
+        "skill doctests failed:\n{}",
+        report.render()
+    );
+    assert_eq!(report.files_scanned, 2);
+}
+
+#[test]
 fn coming_from_chapter_compiles_every_finch_example() {
     let root = workspace_root();
     let chapter = root.join("guide").join("src").join("coming-from.md");

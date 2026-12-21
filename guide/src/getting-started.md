@@ -297,4 +297,17 @@ file contents go to OpenRouter and calls can incur charges. See
 `examples/finch_agent/README.md` for a first conversation and the
 review controls.
 
+## Working with a coding agent
+
+An agent that knows Swift tends to write Swift. The repository includes a
+[skill](https://github.com/withzombies/finch-lang/tree/main/skills/finch)
+with the differences, the sharing rules and the commands to check its work.
+Copy the directory into the place your agent loads skills from. For
+Claude Code, run this in your project with the path to your Finch checkout.
+
+```sh
+mkdir -p .claude/skills
+cp -R /path/to/finch-lang/skills/finch .claude/skills/
+```
+
 With the toolchain running, compare Finch with your current language in [Coming from Swift, Go, Ruby, or Python](coming-from.md), dive into the language fundamentals in [Variables, Types, and Control Flow](basics.md), or jump straight into a real multi-module CLI in [Project: Building a Concurrent Website Archiver](projects/website-archiver.md).

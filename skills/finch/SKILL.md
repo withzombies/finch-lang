@@ -1,0 +1,330 @@
+---
+name: finch
+description: Write, test and debug projects in the Finch programming language. Use when a task touches .finch files or finch.toml, asks for a Finch program, service, CLI or library, or shows a finch, finchc or E0xxx compiler error. Covers syntax that differs from Swift, error handling, tasks and sharing rules, project layout and the check, lint and test loop.
+---
+
+# Writing Finch
+
+Finch looks like Swift and is not Swift. It compiles to a native binary,
+runs green threads like Go and reports failures as `Result`. Trust the
+compiler over habits from other languages, and check early.
+
+## Work in a loop
+
+```sh
+finch new my_app          # or: finch new --lib my_lib
+finch check               # fastest: types, sharing and cleanup rules
+finch test                # unit tests in src/, integration tests in tests/
+finch lint --deny-warnings
+finch fmt                 # always run last
+finch run -- arg1 arg2
+```
+
+- Run `finch check` after each small step. Fix the first error first,
+  since later ones often follow from it.
+- For one file without a package use `finchc run file.finch`,
+  `finchc check file.finch` or `finchc test file.finch`.
+- Never guess a standard library name. Look it up in the
+  [standard library source](https://github.com/withzombies/finch-lang/tree/main/stdlib)
+  or the [guide](https://github.com/withzombies/finch-lang/tree/main/guide/src).
+  Each `stdlib/<module>/*.finch` file opens with a working example, and
+  public declarations have `///` comments.
+- After updating Finch, rerun its install script. The compiler embeds the
+  standard library and needs its matching runtime.
+
+## Lay out a project
+
+```text
+my_app/
+├── finch.toml              [package] name and version
+├── src/main.finch          one program, with func main()
+├── src/lib.finch           or a library, imported by its package name
+├── src/bin/server.finch    more programs, run with finch run --bin server
+└── tests/api.finch         integration tests, public API only
+```
+
+A directory is a module. Its files share private names. `pub` exports a
+declaration, and fields need their own `pub`. Put logic in `src/lib.finch`
+and keep each program in `src/bin` thin, so tests can reach the logic.
+A dependency on another local package goes in `finch.toml`:
+
+```toml
+[dependencies]
+metrics = { path = "../metrics" }
+```
+
+## Know the differences from Swift
+
+| Habit | In Finch |
+| --- | --- |
+| `throws`, `try`, `catch` | Return `Result<T, E>` and propagate with postfix `?` |
+| `try fetch().name` | `(fetch()?).name`. `?.` is only for optionals |
+| `async`, `await`, `Task {}` | Call the function. Use `par let` or `withScope` to overlap |
+| `ok ? a : b` | `if ok { a } else { b }`, which is an expression |
+| `switch` | `match value { case .a => 1 case _ => 0 }` |
+| `mutating func` | Return a replacement with `self.copy(field: value)` |
+| `extension Type: P` | `impl P for Type {}`, methods in `impl Type {}` |
+| `protocol`, `some P` | `trait`, generics such as `<T: P>`, or `any P` |
+| `array.append(x)` | `items = items.appending(x)` |
+| `text[0]`, `text.count` as bytes | No integer indexing. `text.utf8.count` for bytes |
+| `{ $0 + 1 }` | `{ n in n + 1 }` |
+| `return x` into `T?` | `.some(x)`. A value is not wrapped for you |
+| `user?.address().city` | `?.` guards one member. Bind with `if let` before going on |
+| Subclassing | None. Use traits and composition |
+
+```finch
+import strings
+
+enum OrderError: Equatable, Debug {
+    case empty
+    case badCount(String)
+}
+
+struct Order: Equatable, Debug {
+    let item: String
+    let count: Int = 1
+}
+
+impl Order {
+    func adding(_ more: Int) -> Order { self.copy(count: self.count + more) }
+}
+
+func parseOrder(_ text: String) -> Result<Order, OrderError> {
+    let parts = text.split(separator: " ")
+    guard let item = parts.first, !item.isEmpty else { return .err(.empty) }
+    if parts.count == 1 { return .ok(Order(item: item)) }
+    let count = strings.parseInt(parts[1]).mapError { _ in OrderError.badCount(parts[1]) }?
+    return .ok(Order(item: item, count: count))
+}
+
+func describe(_ result: Result<Order, OrderError>) -> String {
+    match result {
+        case let .ok(order) if order.count > 1 => f"{order.count} of {order.item}"
+        case let .ok(order) => order.item
+        case .err(.empty) => "nothing"
+        case let .err(.badCount(text)) => f"bad count {text}"
+    }
+}
+
+func main() {
+    precondition(describe(parseOrder("tea 2")) == "2 of tea")
+    precondition(describe(parseOrder("tea x")) == "bad count x")
+    precondition(parseOrder("tea").map { order in order.adding(2).count } == .ok(3))
+    var totals: [String: Int] = [:]
+    for name in ["a", "b", "a"] { totals[name] = (totals[name] ?? 0) + 1 }
+    precondition(totals["a"] == .some(2))
+}
+```
+
+Details that commonly cost a compile:
+
+- `?` never converts errors. Give each layer an error enum and use
+  `.mapError { e in AppError.io(e) }?`.
+- A default argument must be a compile-time constant. For anything else,
+  add a second function that supplies it.
+- Labels are part of a name. `func f(_ x: Int, at y: Int)` is called
+  `f(1, at: 2)`. There is no overloading by type.
+- The first trailing closure has no label. Later ones keep theirs. In an
+  `if` or `guard` condition, wrap a call with a trailing closure in
+  parentheses or bind it first.
+- Arithmetic traps on overflow. Use `&+`, `&-` and `&*` to wrap. Convert
+  number types explicitly with `Int(x)`.
+- `f"{price:.2f}"` formats. `"\(value)"` interpolates in a plain string.
+- Strings compare by bytes and iterate by visible character.
+- The generated initializer of a public type is private to its module if a
+  field without a default is private, and for every class and actor. Offer
+  a `pub static func` or a function that builds it.
+- Reading a dictionary gives an optional. An array index out of range traps.
+  Use `first`, `last` or `slice` when unsure.
+
+## Return errors from main
+
+`main` can return a `Result`. An error prints to stderr and exits 1. Give
+the error a `Display` implementation, or users see a bare type name.
+
+```finch
+import fs
+
+enum AppError {
+    case read(FsError)
+}
+
+impl Display for AppError {
+    func description() -> String {
+        match self {
+            case let .read(e) => "could not read the file: " + e.description()
+        }
+    }
+}
+
+func main() -> Result<Void, AppError> {
+    let saved = fs.readString("no-such-settings.txt").mapError { e in AppError.read(e) }
+    precondition(saved.isErr)
+    return .ok(())
+}
+```
+
+Use `Result` for anything input, I/O or timing can cause. Keep
+`precondition` for programmer mistakes. Use `parseProcess()` on a
+[`cli.Command`](https://github.com/withzombies/finch-lang/blob/main/guide/src/stdlib/cli.md)
+to read arguments.
+
+## Overlap work
+
+Any function can wait. `par let` runs a fixed number of calls together.
+`withScope` starts as many as the data needs and waits for them all. No
+task outlives its scope.
+
+```finch
+import tasks
+
+func price(_ item: String) -> Result<Int, String> {
+    tasks.sleep(milliseconds: 1)
+    if item.isEmpty { return .err("no item") }
+    return .ok(item.utf8.count)
+}
+
+func quote() -> Result<Int, String> {
+    par let tea = price("tea")?
+    par let cake = price("cake")?
+    return .ok(tea + cake)
+}
+
+func main() {
+    precondition(quote() == .ok(7))
+    let total = Atomic(0)
+    withScope { scope in
+        for item in ["tea", "cake"] {
+            scope.spawn { _ = total.add(price(item).unwrapOr(0)) }
+        }
+    }
+    precondition(total.read() == 7)
+    let late = tasks.withTimeout(milliseconds: 5) { () -> Result<Int, String> in
+        tasks.sleep(milliseconds: 5000)
+        return .ok(1)
+    }
+    precondition(late.isErr)
+}
+```
+
+Limit large fan-out with `Semaphore.withPermit` or `tasks.withPool(limit:)`.
+
+## Choose what to share
+
+| Need | Use |
+| --- | --- |
+| Data, messages, configuration | `struct` |
+| One count or flag | `Atomic<Int>` |
+| A decision and its update together | `actor` |
+| A shared client made of fixed, shareable fields | `class` with `let` fields |
+| Private mutable state in one task | `class` with `var` fields |
+
+```finch
+actor Seats {
+    var left: Int
+}
+
+impl Seats {
+    // The check and the update happen in one turn.
+    func take() -> Bool {
+        if self.left == 0 { return false }
+        self.left -= 1
+        return true
+    }
+}
+
+func main() {
+    let seats = Seats(left: 1)
+    par let first = seats.take()
+    par let second = seats.take()
+    precondition(first != second)
+}
+```
+
+An actor runs one whole method at a time, including its waits. Ask it for
+a snapshot, then do slow I/O outside.
+
+The compiler rejects unsafe sharing. Do not work around it. Pick the fix
+that matches the intent:
+
+- **`E0421` or `E0423`, cannot share across tasks.** The value reaches a
+  `var` field or a handle owned by one task. Send a copy of the data, turn
+  the class into an actor, or open the handle inside the task.
+- **`E0410` or `E0424`, used after a move.** `move x` gave the object away.
+  Return it from the child or create a fresh one.
+- **`E0412`, moved while another task can use it.** Share it or wait for
+  that task first.
+
+```finch,compile_fail
+class Counter { var count: Int }
+
+func bump(_ counter: Counter) -> Int {
+    counter.count += 1
+    return counter.count
+}
+
+func main() {
+    let counter = Counter(count: 0)
+    par let first = bump(counter)
+    par let second = bump(counter)
+    print(first + second)
+}
+```
+
+## Let blocks close resources
+
+Use the form that takes a block: `io.withReader`, `socket.use`,
+`sql.withTransaction`, `semaphore.withPermit`. It cleans up on return,
+error and cancellation. A handle cannot leave its block. Write
+`scoped { ... } onExit: { ... }` only for cleanup no library call covers.
+
+## Encode JSON
+
+```finch
+import json
+
+struct Profile: Equatable, Debug, Encode, Decode {
+    let name: String
+    let retries: Int = 3
+    let note: String? = nil
+}
+
+func main() {
+    let read: Result<Profile, JsonError> = json.decode(#"{"name":"Ada"}"#)
+    precondition(read == .ok(Profile(name: "Ada")))
+    let extra: Result<Profile, JsonError> = json.decode(#"{"name":"Ada","age":3}"#)
+    precondition(extra.isErr)
+}
+```
+
+Unknown and duplicate keys are errors. A field may be missing only if it
+has a default, and that includes optionals. State the result type.
+
+## Test
+
+```finch
+func clamp(_ port: Int) -> Int { if port < 1 { 1 } else { port } }
+
+@Test(arguments: [(0, 1), (443, 443)])
+func clampsPorts(_ given: Int, _ expected: Int) {
+    #expect(clamp(given) == expected)
+}
+```
+
+- Put a test beside the code it covers. Use `@Test import` for modules only
+  tests need. Run one test with `finch test name`.
+- For a server, bind port 0, read `localPort()`, talk to it and wrap the
+  exchange in `tasks.withTimeout`. Never sleep to wait for readiness.
+- For an HTTP client, use `http.mockClient`. For a route, call
+  `router.handle(request)` without a socket.
+
+## Read next
+
+- HTTP and WebSocket services: [references/services.md](references/services.md)
+- [Syntax at a glance](https://github.com/withzombies/finch-lang/blob/main/guide/src/syntax.md)
+  and [examples](https://github.com/withzombies/finch-lang/tree/main/examples)
+- [Isolation and `move`](https://github.com/withzombies/finch-lang/blob/main/guide/src/isolation-and-sending.md)
+- [Calling Rust crates](https://github.com/withzombies/finch-lang/blob/main/guide/src/rust-interop.md)
+
+Before you finish, run `finch fmt`, `finch lint --deny-warnings` and
+`finch test`, and report what each printed.

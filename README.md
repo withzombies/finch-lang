@@ -59,6 +59,7 @@ Browse the [runnable examples](examples/README.md) or the [toolchain guide](crat
 The [`finch` command guide](crates/finch-pkg/README.md) covers packages and builds.
 See [`finch fmt`](crates/finch-fmt/README.md) for formatting and
 [`finch lint`](crates/finch-lint/README.md#all-rules) for every rule and available fix.
+If a coding agent writes your Finch project, give it the [Finch skill](skills/finch/SKILL.md).
 
 ## From sequential to concurrent
 
