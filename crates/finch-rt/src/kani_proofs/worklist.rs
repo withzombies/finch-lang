@@ -2,7 +2,7 @@
 //! strong child edge while an external owner keeps the child alive. Then
 //! a leaf with a weak observer loses its last strong claim. Kani uses
 //! stack-backed objects and checks the handoff to fixed-size deallocation.
-//! A separate proof drains the real queue to a checked handoff. Native and
+//! The queue proof also takes the real path through the leaf destructor. Native and
 //! Miri smoke run the nested drain with real TLS, weak records and frees.
 use core::{cell::Cell, ptr};
 use finch_abi::{OBJ_HEADER_SIZE, ObjHeader, TypeDesc, TypeFlags, VisitCallbackFn};
@@ -107,7 +107,6 @@ mod boundary {
 
     static ACTIVE: AtomicBool = AtomicBool::new(false);
     static FLUSHES: AtomicUsize = AtomicUsize::new(0);
-    static DRAINS: AtomicUsize = AtomicUsize::new(0);
 
     pub(super) fn with_queue<R>(operation: impl FnOnce(&RefCell<DestroyWorklist>) -> R) -> R {
         assert!(!ACTIVE.swap(true, Ordering::Relaxed));
@@ -136,19 +135,9 @@ mod boundary {
 
     pub(super) fn check() {
         assert!(
-            DRAINS.load(Ordering::Relaxed) == 1,
-            "hand off the last claim exactly once"
-        );
-        assert!(
             FLUSHES.load(Ordering::Relaxed) == 1,
             "flush once after draining the outer queue"
         );
-    }
-
-    // SAFETY: Only the owning outer drain may transfer this dead header.
-    pub(super) unsafe fn dequeue(obj: *mut ObjHeader) {
-        assert!(ACTIVE.load(Ordering::Relaxed) && super::dead_header(obj));
-        DRAINS.fetch_add(1, Ordering::Relaxed);
     }
 
     // SAFETY: A fixture owns one stack slot with the descriptor's layout.
@@ -277,8 +266,17 @@ unsafe fn finish(obj: *mut ObjHeader, events: &Events, child: *mut ObjHeader) {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_single_object, boundary::dequeue)
+    kani::stub(crate::arc::header::dealloc_fixed_object, boundary::free)
 )]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::weak::invalidate_weak_for, boundary::invalidate)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::unlink_suspect_current, boundary::unlink)
+)]
+#[cfg_attr(kani, kani::stub(crate::arc::header::rt_rc_dec, boundary::release))]
 pub(super) fn proof_worklist_queue_drain() {
     #[cfg(kani)]
     {
@@ -286,12 +284,19 @@ pub(super) fn proof_worklist_queue_drain() {
         let shared = kani::any::<bool>();
         let mut leaf = Slot::new(&CHILD, shared);
         let obj = core::ptr::from_mut(&mut leaf).cast::<ObjHeader>();
-        // SAFETY: This slot has one claim. dequeue checks its handoff,
-        // without invoking destruction on the stack-backed fixture.
+        let events = observed(obj);
+        // SAFETY: This slot has one claim. The deallocator checks the
+        // handoff and keeps the stack-backed fixture alive.
         unsafe {
+            obj.add(1).cast::<Fields>().write(Fields {
+                events: &events,
+                child: ptr::null_mut(),
+            });
             assert!(rc_dec_step_kernel(obj, true) == RcDecStep::DestroyNow);
             crate::arc::worklist::destroy_object_iterative(obj);
         }
+        assert!(events.freed.get(), "hand off the last claim exactly once");
+        assert!(events.order.get() == 3 && events.weak_was_dead.get());
         boundary::check();
         kani::cover!(shared, "queue a final shared release");
         kani::cover!(!shared, "queue a final local release");

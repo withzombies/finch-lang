@@ -206,6 +206,7 @@ pub(crate) unsafe fn destroy_object_hooks_and_free(obj: *mut ObjHeader) {
 /// `obj` must be a valid, non-null `ObjHeader` with strong count `0` and
 /// exclusive ownership held by this destruction step.
 // KANI: proof_worklist_visitor_release
+#[cfg_attr(kani, kani::requires(crate::kani_proofs::worklist::dead_header(obj)))]
 pub(crate) unsafe fn destroy_single_object(obj: *mut ObjHeader) {
     // 1. Unlink from the task's suspect list if still buffered.
     // SAFETY: `obj` is live header memory not yet deallocated.
