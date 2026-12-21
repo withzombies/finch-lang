@@ -322,6 +322,8 @@ Count entries, side effects and releases as well as the final result.
 | `withScope` waits for the whole tree. | [Generated executables](../crates/finchc/tests/structured_drain.rs) and [`cancel`](rust_callbacks/profile/src/structured.finch) | Stop the parent during the join. All 64 grandchildren clean up, their inherited values are correct, the saved reply is discarded and no code past that join runs. |
 | A token is permanent and copies share a request. | [`skipped` and `shared`](rust_callbacks/profile/src/structured.finch), [deep nesting](recursive_stacks.finch) | Skip an already cancelled body, race four callers on one token and unwind 8,192 nested boundaries. A fresh token still works. |
 | A token stops only its own group. | [Selective cancellation](cancellation_boundaries.finch) | Start 32 clients and their children in one scope, then stop 16 clients. Their peers finish normally. All children clean up and each client recovers its original scoped value. |
+| A fresh request can wait after mass cancellation. | [`cancelEveryone`](cancellation_boundaries.finch) | In the heavy run four aliases cancel 5,000 clients, each with its own sleeping child. Every client must join its child and finish a new timed wait with its original task-local value. |
+| Timer registration starts the clock even when the reactor is busy. | [Linux timer tests](../crates/finch-rt/src/sched/poller_io_uring/linux_impl/epoll_tests.rs) and [shared timer queue](../crates/finch-rt/src/sched/timers.rs) | Hold back the first poll. Cancel one of 130 overdue timers and deliver the other 129 in bounded batches. Insert an earlier timer during a wait and cancel another from a callback. |
 | A deadline or a failed child can interrupt CPU work. | [`loop` and `timeouts`](rust_callbacks/profile/src/structured.finch), [retries](../stdlib/tasks/tasks_tests.finch) and [loop exits](cancellation_boundaries.finch) | A busy parent and a busy sibling both stop. Immediate retries stop after one call. The caller regains its previous deadline. |
 | A search or filter can stop before producing a match. | [Callback tests](../crates/finchc/tests/structured_drain.rs) and [`loop`](rust_callbacks/profile/src/structured.finch) | Count predicates and releases. Cancel a filter inline and behind a buffer while its consumer has received nothing. |
 | A grant is released even if the body never runs. | [`mailbox` and `permits`](rust_callbacks/profile/src/pressure.finch), [partial lock acquisition](../crates/finch-rt/tests/sync_and_scopes.rs) | Withdraw queued turns, cancel during a handoff and reacquire the only permit. Check both protected values. |
@@ -332,8 +334,10 @@ The [trace workloads](#trace-the-runtime) also run without a tracer.
 
 ```sh
 cargo build --locked -p finch-rt
+cargo test --locked -p finch-rt --lib sched::timers:: sched::poller_io_uring::
 cargo test --locked -p finch-rt --test sync_and_scopes --test sched_and_io
 cargo test --locked -p finchc --test structured_drain --test inline_par_let --test actor_cancel_cycles
+FINCH_STRESS_CASE=cancellation_boundaries cargo test --locked --release -p finchc --test stress heavy_stress -- --ignored --exact --nocapture
 ```
 
 For the limits of each check, see [how cancellation is verified](../docs/verification-report.md#cancellation-during-a-join).

@@ -233,7 +233,7 @@ class Clients {
     let finished: Atomic<Int> = Atomic(0)
 }
 
-func serve(_ group: Clients, _ i: Int, _ cancelled: Bool, _ half: Int) -> Int {
+func serve(_ group: Clients, _ i: Int, _ cancelled: Bool, _ stopping: Int) -> Int {
     return scoped {
         precondition(group.label.value() == "job-\(i)")
         _ = group.ready.add(1)
@@ -241,22 +241,29 @@ func serve(_ group: Clients, _ i: Int, _ cancelled: Bool, _ half: Int) -> Int {
             tasks.sleep(milliseconds: 60_000)
             precondition(false)
         }
-        while group.stopped.read() < half { tasks.yieldNow() }
+        while group.stopped.read() < stopping { tasks.yieldNow() }
         precondition(group.label.value() == "job-\(i)")
         return i
     } onExit: { _ = group.cleaned.add(1) }
 }
 
-func client(_ group: Clients, _ i: Int, _ token: Cancellation, _ cancelled: Bool, _ half: Int) {
+func client(_ group: Clients, _ i: Int, _ token: Cancellation, _ cancelled: Bool, _ stopping: Int) {
     let result = tasks.withCancellation(token) { () -> Result<Int, Never> in
         group.label.withValue("job-\(i)") {
-            par let answer = serve(group, i, cancelled, half)
+            par let answer = serve(group, i, cancelled, stopping)
             return .ok(answer)
         }
     }
     if cancelled {
         guard case .err(.cancelled) = result else { precondition(false); return }
         _ = group.stopped.add(1)
+        // Neither the old cancellation nor the old timer may interrupt
+        // this client's next request. Check its restored task-local value.
+        let next = tasks.withCancellation(tasks.Cancellation()) { () -> Result<String, Never> in
+            tasks.sleep(milliseconds: 1)
+            return .ok(group.label.value())
+        }
+        precondition(next.ok() == .some("client-\(i)"))
     } else {
         precondition(result.ok() == .some(i))
     }
@@ -286,9 +293,29 @@ func selectiveCancellation(_ parity: Int) {
     precondition(group.label.value() == "outside")
 }
 
+// Each client holds a child waiting on a long timer. Let four aliases
+// race to stop the whole group only once every child has entered.
+func cancelEveryone(_ width: Int) {
+    let group = Clients()
+    let stop = tasks.Cancellation()
+    withScope { scope in
+        for i in 0..<width {
+            group.label.withValue("client-\(i)") {
+                scope.spawn { client(group, i, stop, true, width) }
+            }
+        }
+        while group.ready.read() < width { tasks.yieldNow() }
+        for _ in 0..<4 { scope.spawn { stop.cancel() } }
+    }
+    precondition(group.stopped.read() == width && group.cleaned.read() == width)
+    precondition(group.finished.read() == width && group.label.value() == "outside")
+}
+
 func main() {
     for path in [LoopPath.condition, .next, .range, .array, .stream] { stopLoop(path) }
-    let rounds = if process.args().contains("--heavy") { 512 } else { 16 }
+    let heavy = process.args().contains("--heavy")
+    cancelEveryone(if heavy { 5_000 } else { 32 })
+    let rounds = if heavy { 512 } else { 16 }
     for n in 0..<(rounds / 8) { selectiveCancellation(n % 2) }
     for n in 0..<rounds {
         publish(n)
