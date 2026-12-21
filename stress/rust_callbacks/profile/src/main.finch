@@ -32,6 +32,9 @@ func socketLines() -> Result<Void, IOError> {
                 precondition(got == line)
             }
         }
+        server.writeAll("A")?
+        let last = client.read(maxBytes: Int.max)?
+        precondition(last == [UInt8(65)])
         return .ok(())
     }
 }
@@ -99,6 +102,14 @@ func main() -> Result<Void, IOError> {
         case "stacks" => deepCalls()
         case "tails" => tailCalls()
         case "forks" => boundedForks()
+        case "stop500" => cancelWave(500)
+        case "stop5000" => cancelWave(5_000)
+        case "repeat5000" => { for _ in 0..<3 { cancelWave(5_000) } }
+        case "joins128" => twoJoins(128)
+        case "joins5000" => twoJoins(5_000)
+        case "joins4x" => { for _ in 0..<4 { twoJoins(5_000) } }
+        case "mixed256" => { for _ in 0..<4 { deadlineWave(256) } }
+        case "mixed4096" => { for _ in 0..<4 { deadlineWave(4_096) } }
         case "actor" => shareGate()
         case "cancel" => cancelTree()
         case "shared" => sharedToken()

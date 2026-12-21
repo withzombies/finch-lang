@@ -1,0 +1,89 @@
+// In every group of four requests, one is cancelled, one times out,
+// one returns an application error and one succeeds. All four must
+// restore their previous task label and finish another wait.
+import tasks
+
+class DeadlineCounts {
+    let label: tasks.Scoped<Int> = tasks.Scoped<Int>(default: -1)
+    let waiting: Atomic<Int> = Atomic(0)
+    let entered: Atomic<Int> = Atomic(0)
+    let retired: Atomic<Int> = Atomic(0)
+    let fresh: Atomic<Int> = Atomic(0)
+    let expired: Atomic<Int> = Atomic(0)
+    let rejected: Atomic<Int> = Atomic(0)
+    let aborted: Atomic<Int> = Atomic(0)
+}
+
+enum RequestError { case refused(Int) }
+
+func waitForReply(_ log: DeadlineCounts, _ n: Int) -> Result<Int, RequestError> {
+    return scoped(acquire: { log.entered.add(1) }) { _ in
+        precondition(log.label.value() == n)
+        let limit = tasks.remainingMilliseconds()
+        precondition(limit.isSome)
+        if n % 4 == 0 { _ = log.waiting.add(1) }
+        if n % 4 <= 1 {
+            tasks.sleep(milliseconds: 90_000)
+            precondition(false)
+        }
+        tasks.sleep(milliseconds: 1)
+        if n % 4 == 2 { return .err(.refused(n)) }
+        return .ok(n)
+    } onExit: { _ in _ = log.retired.add(1) }
+}
+
+func timedReply(_ log: DeadlineCounts, _ n: Int) -> Result<Int, Never> {
+    let budget = if n % 4 == 1 { 1 + (n % 8) } else { 60_000 }
+    let result = tasks.withTimeout(milliseconds: budget) { () -> Result<Int, RequestError> in
+        par let pending = waitForReply(log, n)
+        return pending
+    }
+    match result {
+        case .err(.expired) => { precondition(n % 4 == 1); _ = log.expired.add(1) }
+        case let .err(.operation(.refused(i))) => { precondition(n % 4 == 2 && i == n); _ = log.rejected.add(1) }
+        case let .ok(value) => precondition(n % 4 == 3 && value == n)
+    }
+    return .ok(n)
+}
+
+func requestWithDeadline(_ log: DeadlineCounts, _ n: Int, _ token: Cancellation) {
+    let job = tasks.withCancellation(token) { () -> Result<Int, Never> in
+        let val = log.label.withValue(n) { timedReply(log, n) }
+        precondition(n % 4 != 0)
+        return val
+    }
+    if n % 4 == 0 {
+        guard case .err(.cancelled) = job else { precondition(false); return }
+        _ = log.aborted.add(1)
+    } else {
+        precondition(job.ok() == .some(n))
+    }
+    precondition(tasks.remainingMilliseconds() == nil)
+    let ok = tasks.withTimeout(milliseconds: 60_000) { () -> Result<Int, Never> in
+        tasks.sleep(milliseconds: 1)
+        return .ok(log.label.value())
+    }
+    precondition(ok.ok() == .some(-1 - n))
+    precondition(tasks.remainingMilliseconds() == nil)
+    _ = log.fresh.add(1)
+}
+
+func deadlineWave(_ count: Int) {
+    let stop = tasks.Cancellation()
+    let keep = tasks.Cancellation()
+    let log = DeadlineCounts()
+    withScope { scope in
+        for n in 0..<count {
+            let token = if n % 4 == 0 { stop } else { keep }
+            log.label.withValue(-1 - n) { scope.spawn { requestWithDeadline(log, n, token) } }
+        }
+        while log.waiting.read() < count / 4 { tasks.yieldNow() }
+        for _ in 0..<4 { scope.spawn { stop.cancel() } }
+    }
+    precondition(log.fresh.read() == count)
+    precondition(log.expired.read() == count / 4)
+    precondition(log.aborted.read() == count / 4)
+    precondition(log.rejected.read() == count / 4)
+    precondition(log.entered.read() == log.retired.read())
+    precondition(!keep.isCancelled() && stop.isCancelled())
+}

@@ -1,0 +1,98 @@
+// Check cleanup and a second request after thousands of simultaneous waits.
+// Run with scripts/profile-runtime.py --suite bursts --check.
+import tasks
+
+func waitAndRetry(_ counts: Counts, _ stop: Cancellation, _ label: tasks.Scoped<Int>, _ i: Int) {
+    let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+        return .ok(waitForStop(counts))
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    tasks.yieldNow()
+    let fresh = tasks.Cancellation()
+    let next = tasks.withCancellation(fresh) { () -> Result<Int, Never> in
+        tasks.sleep(milliseconds: 1)
+        return .ok(label.value())
+    }
+    precondition(next.ok() == .some(i))
+}
+
+func cancelWave(_ width: Int) {
+    let counts = Counts()
+    let stop = tasks.Cancellation()
+    let label = tasks.Scoped<Int>(default: -1)
+    let completed = Atomic(0)
+    withScope { group in
+        for i in 0..<width {
+            label.withValue(i) {
+                group.spawn {
+                    waitAndRetry(counts, stop, label, i)
+                    _ = completed.add(1)
+                }
+            }
+        }
+        while counts.entered.read() < width { tasks.yieldNow() }
+        for _ in 0..<4 { group.spawn { stop.cancel() } }
+    }
+    precondition(completed.read() == width && label.value() == -1)
+    precondition(counts.cleaned.read() == width && counts.resumed.read() == 0)
+}
+
+class Completed {
+    let count: Atomic<Int>
+}
+
+class JoinedBatch {
+    let stop: Cancellation = Cancellation()
+    let label: tasks.Scoped<Int> = tasks.Scoped<Int>(default: -1)
+    let counts: Counts = Counts()
+}
+
+func schedule(_ group: Scope, _ callback: () -> Void) {
+    group.spawn(callback)
+}
+
+func waitInOuter(_ batch: JoinedBatch, _ i: Int, on group: Scope, count: Atomic<Int>) {
+    schedule(group) {
+        precondition(batch.label.value() == i)
+        let outcome = tasks.withCancellation(batch.stop) { () -> Result<Int, Never> in
+            return .ok(waitForStop(batch.counts))
+        }
+        guard case .err(.cancelled) = outcome else { precondition(false); return }
+        precondition(batch.label.value() == i)
+        _ = count.add(1)
+    }
+}
+
+func finishInInner(_ batch: JoinedBatch, _ i: Int, on group: Scope, count: Atomic<Int>) {
+    schedule(group) {
+        precondition(batch.label.value() == i)
+        tasks.yieldNow()
+        _ = count.add(1)
+    }
+}
+
+// The helpers forward different borrows. Move the inner counter while
+// the outer children are parked, then cancel and join the outer group.
+func twoJoins(_ width: Int) {
+    let batch = JoinedBatch()
+    let first = Atomic(0)
+    let second = Atomic(0)
+    withScope { outer in
+        withScope { inner in
+            for i in 0..<width {
+                batch.label.withValue(i) {
+                    waitInOuter(batch, i, on: outer, count: first)
+                    finishInInner(batch, i, on: inner, count: second)
+                }
+            }
+        }
+        let quick = Completed(count: move second)
+        precondition(quick.count.read() == width)
+        while batch.counts.entered.read() != width { tasks.yieldNow() }
+        precondition(first.read() == 0 && batch.counts.cleaned.read() == 0)
+        for _ in 0..<4 { outer.spawn { batch.stop.cancel() } }
+    }
+    let slow = Completed(count: move first)
+    precondition(slow.count.read() == width && batch.counts.cleaned.read() == width)
+    precondition(batch.counts.resumed.read() == 0 && batch.label.value() == -1)
+}
