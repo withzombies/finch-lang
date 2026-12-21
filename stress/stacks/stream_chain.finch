@@ -1,8 +1,10 @@
 // Each stage owns a capture. Releasing a branch must stop at the last
 // shared stage, even when no cursor has ever opened the pipeline.
 import process
+import streams
 
 let released = Atomic(0)
+let visited = Atomic(0)
 
 class Token {
     let offset: Int
@@ -37,9 +39,66 @@ func unopened(_ depth: Int) {
     _ = sibling
 }
 
+func readTwice(_ depth: Int) {
+    let prefix = extend([0, 1, 2].stream(), count: depth)
+    let source = prefix.filter { value in value > depth }
+    let before = released.read()
+    for value in source {
+        precondition(value == depth + 1)
+        break
+    }
+    precondition(source.toArray() == [depth + 1, depth + 2])
+    precondition(released.read() == before)
+}
+
+// Growing the left or the right branch must preserve the same input order.
+// Closing after one item never pulls a deferred tail.
+func concatenate(_ depth: Int) {
+    var left = [0].stream()
+    var right = [depth].stream()
+    for i in 1..<depth {
+        left = streams.chain(left, [i].stream())
+        right = streams.chain([depth - i].stream(), right)
+    }
+    let tail = right.map { value in
+        _ = visited.add(1)
+        return value
+    }
+    for first in streams.chain(left, tail) {
+        precondition(first == 0)
+        break
+    }
+    precondition(visited.read() == 0)
+    var count = 0
+    for (a, b) in streams.zip(left, tail) {
+        precondition(a == count && b == count + 1)
+        count += 1
+    }
+    precondition(count == depth && visited.read() == depth)
+}
+
+func nestedBranches(_ depth: Int) {
+    var source = [0, 1, 2].stream()
+    for _ in 0..<depth {
+        let pairs = streams.zip(source, [1, 1, 1])
+        source = pairs.map { pair in
+            let (value, step) = pair
+            return value + step
+        }
+    }
+    let chunks = source.batched(size: 2)
+    precondition(chunks.toArray() == [[depth, depth + 1], [depth + 2]])
+    precondition(source.buffer(capacity: 1).toArray() == [depth, depth + 1, depth + 2])
+}
+
 func main() {
     let depth = if process.args().contains("--heavy") { 32_768 } else { 8192 }
     unopened(depth)
     precondition(released.read() == depth * 2 + 1)
+    readTwice(depth)
+    precondition(released.read() == depth * 3 + 1)
+    concatenate(depth)
+    nestedBranches(depth / 4)
+    precondition(released.read() == depth * 3 + 1)
     print(f"ok stream_chain depth={depth} releases={released.read()}")
 }

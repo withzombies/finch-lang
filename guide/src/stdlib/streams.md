@@ -148,11 +148,20 @@ func main() {
 
 ## `Stream<T>`
 
-`Stream<T>` is a lazy `Iterable` handle yielding `T`.
+A `Stream<T>` describes how to produce values of type `T`. It is `Send`
+when `T` is `Send`. Each traversal has its own position.
 
-- **`Send`**: `Stream<T>` is `Send` when `T: Send`.
-- **Lazy by default**: Pure combinators (`map`, `filter`, `streams.chain`, `streams.zip`) do not spawn tasks; work runs on demand when the consumer pulls.
-- **Explicit concurrency & buffering**: `buffer(capacity:)`, `latest()`, `parMap(limit:maxInFlight:)`, `parMapOrdered(limit:maxInFlight:)`, `parReduce(limit:identity:fold:merge:)`, `parEach(limit:)`, `batched(size:flushAfterMs:)`, `streams.worklist(...)`, and `streams.merge` start scoped producer/worker tasks (or timers) inside the traversal scope and are **not allowed** inside `onExit` or `Drop.drop()`.
+The consumer runs `map`, `filter`, `streams.chain`, `streams.zip` and
+`batched(size:)` on demand. You can add these stages in a loop. Finch
+keeps the traversal state in memory without adding a native call frame
+for each stage. Two streams can share a prefix. Dropping one releases
+only the stages and captures that no other owner needs.
+
+An input can still start workers or wait for data. `buffer`, `latest`,
+the parallel operations, `streams.worklist` and `streams.merge` use
+scoped tasks. A positive `flushAfterMs` also gives `batched` a producer
+so a deadline can flush a partial batch while the next read waits.
+Keep these operations out of `onExit` and `Drop.drop()`.
 
 ### Creating Streams with `.stream()`
 
@@ -368,7 +377,24 @@ pub func chain<A: Iterable, B: Iterable>(_ first: A, _ second: B) -> Stream<A.It
     where A.Iter.Item == B.Iter.Item
 ```
 
-Pulls all items from `first`, then pulls all items from `second`. Runs strictly sequentially on the consumer's task (no child tasks spawned).
+Finch opens the second stream only when the first runs out. In this
+example the first loop stops before the buffered producer starts.
+The second loop opens a fresh traversal and reads both streams.
+
+```finch
+import streams
+
+func main() {
+    let first = [10, 20].stream()
+    let rest = [30, 40].stream().buffer(capacity: 1)
+    let all = streams.chain(first, rest)
+    for number in all {
+        precondition(number == 10)
+        break
+    }
+    precondition(all.toArray() == [10, 20, 30, 40])
+}
+```
 
 ### `streams.zip`
 
@@ -376,7 +402,10 @@ Pulls all items from `first`, then pulls all items from `second`. Runs strictly 
 pub func zip<A: Iterable, B: Iterable>(_ first: A, _ second: B) -> Stream<(A.Iter.Item, B.Iter.Item)>
 ```
 
-Pulls one item from `first` and one from `second` per step, yielding `(a, b)` pairs and stopping as soon as either source finishes.
+Finch opens both inputs and reads the left side first for each pair.
+If the left side ends, Finch skips the right read. If the right side
+ends, Finch releases the unpaired left item. Put the shorter input
+first when an extra read would be expensive or have a side effect.
 
 ### `streams.merge` (2-Way & Collection Fan-In)
 

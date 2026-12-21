@@ -17,6 +17,7 @@
 
 pub(crate) mod demand;
 pub(crate) mod elem_box;
+pub(crate) mod inline;
 pub mod lazy;
 pub mod merge_buf;
 pub mod par_stage;
@@ -51,6 +52,12 @@ pub(crate) trait Source: Send + Sync {
     /// Pipeline stage depth (sources `0`, each concurrent stage `+1`).
     fn depth(&self) -> u32 {
         0
+    }
+
+    /// Inline stages share one traversal stack. Sources and task boundaries
+    /// are the leaves of that stack.
+    fn layer(&self) -> Option<&inline::Layer> {
+        None
     }
 
     /// Instantiates one traversal on the calling task.
@@ -115,11 +122,15 @@ impl SourceRef {
         self.data().map_or(0, |data| data.depth)
     }
 
-    fn open(&self, ctx: &OpenCtx) -> Box<dyn Cursor> {
+    fn source(&self) -> &dyn Source {
         match self.data() {
-            Some(data) => data.src.open(ctx),
-            None => lazy::EmptySource.open(ctx),
+            Some(data) => data.src.as_ref(),
+            None => &lazy::EmptySource,
         }
+    }
+
+    fn open(&self, ctx: &OpenCtx) -> Box<dyn Cursor> {
+        self.source().open(ctx)
     }
 }
 

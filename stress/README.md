@@ -496,6 +496,7 @@ process holding the test's output pipes open.
 | [Recursive calls](recursive_stacks.finch) | Keep closures and return slots live across 32,768 recursive calls, park and resume 32 sibling tasks mid-descent and check mixed arguments. Cancel one token shared by up to 8,192 nested boundaries and verify cleanup order before waiting again. |
 | [Native startup](stacks/native_startup.finch) | Open a file and launch captured and interactive children from different points in a deep call. Check the reply, child exit and every caller's return value. |
 | [Scoped bindings](stacks/java_scoped.finch) | Let a child keep up to 32,768 shadowed bindings after the parent pops them. Check the inherited value and the parent's restored default before the last owner exits. |
+| [Deep stream traversal](stacks/stream_chain.finch) | Release unopened branches, break and reopen a 32,768-stage stream, join left- and right-nested chains, and zip inputs through thousands of stages. Check all 98,305 final releases. |
 | [Argument passing](stacks/go_abi.finch) | Pass 32 mixed arguments through bound methods and confirm every saved value and aggregate return after suspension. |
 | [Callbacks](stacks/go_callbacks.finch) | Switch to the native stack for gzip and resume caller-owned bindings after a service reply and a child join. |
 | [Deferred cleanup](stacks/go_deferred.finch) | Check finalizers, aliases and weak references across normal, error and cancellation exits. |

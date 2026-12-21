@@ -9,10 +9,11 @@ use finch_abi::{BufferHeader, ObjHeader, RtAcceptThunk};
 use crate::arc::rt_handle::OwnedHandle;
 use crate::collections::array::{ElemOps, rt_array_get, rt_array_len};
 use crate::collections::set::{SetOps, rt_set_to_array};
-use crate::stream::elem_box::{BOOL_OPS, ElemBox, I64_OPS, read_ops};
-use crate::stream::pipe::{ArrayBuilder, Pull};
+use crate::stream::elem_box::{ElemBox, I64_OPS, read_ops};
+use crate::stream::inline::{Op, stage};
+use crate::stream::pipe::Pull;
 use crate::stream::thunk::Closure;
-use crate::stream::{Cursor, OpenCtx, Source, SourceRef, new_stream, source_of};
+use crate::stream::{Cursor, OpenCtx, Source, new_stream, source_of};
 
 // ---------------------------------------------------------------------------
 // Empty
@@ -245,48 +246,6 @@ pub extern "C" fn rt_stream_from_range(start: i64, end: i64, inclusive: bool) ->
 // map / filter
 // ---------------------------------------------------------------------------
 
-struct MapSource {
-    up: SourceRef,
-    f: Arc<Closure>,
-    out_ops: ElemOps,
-}
-
-struct MapCursor {
-    up: Box<dyn Cursor>,
-    f: Arc<Closure>,
-    out_ops: ElemOps,
-}
-
-impl Cursor for MapCursor {
-    fn next(&mut self) -> Pull {
-        match self.up.next() {
-            Pull::Item(x) => match self.f.call1(x, self.out_ops) {
-                Ok(y) => Pull::Item(y),
-                Err(_) => Pull::Cancel,
-            },
-            other => other,
-        }
-    }
-
-    fn close(&mut self) {
-        self.up.close();
-    }
-}
-
-impl Source for MapSource {
-    fn depth(&self) -> u32 {
-        self.up.depth()
-    }
-
-    fn open(&self, ctx: &OpenCtx) -> Box<dyn Cursor> {
-        Box::new(MapCursor {
-            up: self.up.open(ctx),
-            f: Arc::clone(&self.f),
-            out_ops: self.out_ops,
-        })
-    }
-}
-
 fn empty_stream() -> *mut ObjHeader {
     rt_stream_empty()
 }
@@ -320,56 +279,7 @@ pub unsafe extern "C" fn rt_stream_map(
     let Some(f) = (unsafe { Closure::capture(fn_ptr, env_ptr) }) else {
         return empty_stream();
     };
-    new_stream(Arc::new(MapSource {
-        up: source_of(upstream),
-        f: Arc::new(f),
-        out_ops,
-    }))
-}
-
-struct FilterSource {
-    up: SourceRef,
-    f: Arc<Closure>,
-}
-
-struct FilterCursor {
-    up: Box<dyn Cursor>,
-    f: Arc<Closure>,
-}
-
-impl Cursor for FilterCursor {
-    fn next(&mut self) -> Pull {
-        loop {
-            match self.up.poll_next() {
-                Pull::Item(x) => match self.f.call1(x.clone_value(), BOOL_OPS) {
-                    Ok(keep) => {
-                        if keep.read_pod::<u8>().unwrap_or(0) != 0 {
-                            return Pull::Item(x);
-                        }
-                    }
-                    Err(_) => return Pull::Cancel,
-                },
-                other => return other,
-            }
-        }
-    }
-
-    fn close(&mut self) {
-        self.up.close();
-    }
-}
-
-impl Source for FilterSource {
-    fn depth(&self) -> u32 {
-        self.up.depth()
-    }
-
-    fn open(&self, ctx: &OpenCtx) -> Box<dyn Cursor> {
-        Box::new(FilterCursor {
-            up: self.up.open(ctx),
-            f: Arc::clone(&self.f),
-        })
-    }
+    stage(source_of(upstream), Op::Map(Arc::new(f), out_ops))
 }
 
 /// `stream.filter { ... }` (lazy). The predicate thunk receives a `+1` copy
@@ -393,69 +303,12 @@ pub unsafe extern "C" fn rt_stream_filter(
     let Some(f) = (unsafe { Closure::capture(fn_ptr, env_ptr) }) else {
         return empty_stream();
     };
-    new_stream(Arc::new(FilterSource {
-        up: source_of(upstream),
-        f: Arc::new(f),
-    }))
+    stage(source_of(upstream), Op::Filter(Arc::new(f)))
 }
 
 // ---------------------------------------------------------------------------
 // chain / zip
 // ---------------------------------------------------------------------------
-
-struct ChainSource {
-    first: SourceRef,
-    second: SourceRef,
-}
-
-struct ChainCursor {
-    ctx: OpenCtx,
-    cur: Option<Box<dyn Cursor>>,
-    second: Option<SourceRef>,
-}
-
-impl Cursor for ChainCursor {
-    fn next(&mut self) -> Pull {
-        loop {
-            let Some(cur) = self.cur.as_mut() else {
-                return Pull::Eof;
-            };
-            match cur.next() {
-                Pull::Eof => {
-                    if let Some(mut done) = self.cur.take() {
-                        done.close();
-                    }
-                    match self.second.take() {
-                        Some(s) => self.cur = Some(s.open(&self.ctx)),
-                        None => return Pull::Eof,
-                    }
-                }
-                other => return other,
-            }
-        }
-    }
-
-    fn close(&mut self) {
-        self.second = None;
-        if let Some(mut c) = self.cur.take() {
-            c.close();
-        }
-    }
-}
-
-impl Source for ChainSource {
-    fn depth(&self) -> u32 {
-        self.first.depth().max(self.second.depth())
-    }
-
-    fn open(&self, ctx: &OpenCtx) -> Box<dyn Cursor> {
-        Box::new(ChainCursor {
-            ctx: ctx.clone(),
-            cur: Some(self.first.open(ctx)),
-            second: Some(self.second.clone()),
-        })
-    }
-}
 
 /// `first.chain(second)`: all of `first`, then all of `second` (lazy).
 ///
@@ -471,80 +324,7 @@ pub unsafe extern "C" fn rt_stream_chain(
     // SAFETY: Caller guarantees `elem_ops` is valid.
     // KANI: proof_stream_lazy_sources
     let _ = unsafe { read_ops(elem_ops, "rt_stream_chain") };
-    new_stream(Arc::new(ChainSource {
-        first: source_of(first),
-        second: source_of(second),
-    }))
-}
-
-struct ZipSource {
-    a: SourceRef,
-    b: SourceRef,
-    pair_ops: ElemOps,
-    b_offset: usize,
-}
-
-struct ZipCursor {
-    a: Box<dyn Cursor>,
-    b: Box<dyn Cursor>,
-    pair_ops: ElemOps,
-    b_offset: usize,
-    done: bool,
-}
-
-impl Cursor for ZipCursor {
-    fn next(&mut self) -> Pull {
-        if self.done {
-            return Pull::Eof;
-        }
-        let a = match self.a.next() {
-            Pull::Item(x) => x,
-            other => {
-                self.done = true;
-                return other;
-            }
-        };
-        let b = match self.b.next() {
-            Pull::Item(y) => y,
-            other => {
-                self.done = true;
-                drop(a);
-                return other;
-            }
-        };
-        let mut pair = ElemBox::new_uninit(self.pair_ops);
-        let base = pair.as_mut_ptr();
-        // SAFETY: `pair_ops` describes a struct holding `A` at offset 0 and `B`
-        // at `b_offset`; both owned claims move into the pair.
-        // KANI: proof_stream_lazy_sources
-        unsafe {
-            a.move_into(base);
-            b.move_into(base.add(self.b_offset));
-            pair.assume_init();
-        }
-        Pull::Item(pair)
-    }
-
-    fn close(&mut self) {
-        self.a.close();
-        self.b.close();
-    }
-}
-
-impl Source for ZipSource {
-    fn depth(&self) -> u32 {
-        self.a.depth().max(self.b.depth())
-    }
-
-    fn open(&self, ctx: &OpenCtx) -> Box<dyn Cursor> {
-        Box::new(ZipCursor {
-            a: self.a.open(ctx),
-            b: self.b.open(ctx),
-            pair_ops: self.pair_ops,
-            b_offset: self.b_offset,
-            done: false,
-        })
-    }
+    stage(source_of(first), Op::Chain(source_of(second)))
 }
 
 /// `first.zip(second)`: pairs `(A, B)` laid out per `pair_ops` with `B` at
@@ -572,16 +352,18 @@ pub unsafe extern "C" fn rt_stream_zip(
             read_ops(pair_ops, "rt_stream_zip"),
         )
     };
-    if a.elem_size > pair_b_offset || pair_b_offset.saturating_add(b.elem_size) > pair.elem_size {
+    if a.elem_size > pair_b_offset
+        || pair_b_offset
+            .checked_add(b.elem_size)
+            .is_none_or(|end| end > pair.elem_size)
+    {
         eprintln!("finch runtime trap: rt_stream_zip pair layout does not fit both elements");
         std::process::abort();
     }
-    new_stream(Arc::new(ZipSource {
-        a: source_of(first),
-        b: source_of(second),
-        pair_ops: pair,
-        b_offset: pair_b_offset,
-    }))
+    stage(
+        source_of(first),
+        Op::Zip(source_of(second), pair, pair_b_offset),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -591,71 +373,6 @@ pub unsafe extern "C" fn rt_stream_zip(
 /// Pure chunk-boundary rule shared by untimed and timed batching.
 pub(crate) const fn batch_full(len: usize, max_size: usize) -> bool {
     len >= max_size
-}
-
-pub(crate) struct BatchedSource {
-    pub(crate) up: SourceRef,
-    pub(crate) max: usize,
-    pub(crate) ops: ElemOps,
-    pub(crate) cyclic: bool,
-}
-
-struct BatchedCursor {
-    up: Box<dyn Cursor>,
-    max: usize,
-    ops: ElemOps,
-    cyclic: bool,
-    done: bool,
-}
-
-impl Cursor for BatchedCursor {
-    fn next(&mut self) -> Pull {
-        if self.done {
-            return Pull::Eof;
-        }
-        let mut b = ArrayBuilder::new(self.ops, self.cyclic, self.max);
-        let mut n = 0usize;
-        while !batch_full(n, self.max) {
-            match self.up.poll_next() {
-                Pull::Item(x) => {
-                    b.push(x);
-                    n += 1;
-                }
-                Pull::Eof => {
-                    self.done = true;
-                    break;
-                }
-                Pull::Cancel => {
-                    self.done = true;
-                    return Pull::Cancel;
-                }
-            }
-        }
-        if n == 0 {
-            return Pull::Eof;
-        }
-        Pull::Item(b.finish_item())
-    }
-
-    fn close(&mut self) {
-        self.up.close();
-    }
-}
-
-impl Source for BatchedSource {
-    fn depth(&self) -> u32 {
-        self.up.depth()
-    }
-
-    fn open(&self, ctx: &OpenCtx) -> Box<dyn Cursor> {
-        Box::new(BatchedCursor {
-            up: self.up.open(ctx),
-            max: self.max,
-            ops: self.ops,
-            cyclic: self.cyclic,
-            done: false,
-        })
-    }
 }
 
 /// `stream.batched(size:flushAfterMs:)`: yields `+1` owned `Array<T>` chunks
@@ -691,12 +408,7 @@ pub unsafe extern "C" fn rt_stream_batched(
             cyclic: arr_desc_is_cyclic,
         }))
     } else {
-        new_stream(Arc::new(BatchedSource {
-            up,
-            max,
-            ops,
-            cyclic: arr_desc_is_cyclic,
-        }))
+        stage(up, Op::Batch(max, ops, arr_desc_is_cyclic))
     }
 }
 

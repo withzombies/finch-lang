@@ -1023,8 +1023,8 @@ pub(super) fn proof_stream_pipe_and_array_builder() {
 
 /// Proves `range_step` yields only in-range values, advances by exactly one,
 /// never overflows (including at `i64::MAX`), and terminates; `batch_full` is
-/// the `>=` boundary; and `ArraySource` / `rt_stream_from_array` read every
-/// element and restore the array's strong count on release.
+/// the `>=` boundary. Check the empty array and the field order and ownership
+/// of a zipped pair. Nonempty array sources run in the Miri lifecycle tests.
 #[cfg_attr(
     kani,
     kani::stub(
@@ -1040,7 +1040,8 @@ pub(super) fn proof_stream_pipe_and_array_builder() {
     kani,
     kani::stub(crate::arc::header::rt_make_shared, kani_make_shared_model)
 )]
-#[cfg_attr(kani, kani::unwind(5))]
+// Comparing every byte of the 16-byte left field also unwinds memcmp.
+#[cfg_attr(kani, kani::unwind(17))]
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_stream_lazy_sources() {
     // 1. Single range step.
@@ -1100,6 +1101,32 @@ pub(super) fn proof_stream_lazy_sources() {
     // SAFETY: Null arrays are explicitly supported.
     let empty = unsafe { ArraySource::retain(core::ptr::null(), I64_OPS) };
     assert_eq!(empty.len(), 0);
+
+    // 5. Zipping moves both claims into a single owned pair. The counted
+    // field is followed by an independent scalar at byte offset 16.
+    let first: [u8; 16] = kani::any();
+    let second: i64 = kani::any();
+    let (before_retain, before_release) = (retains(), releases());
+    // SAFETY: The counted hooks only observe ownership of these bytes.
+    let left = unsafe { ElemBox::from_borrowed(first.as_ptr(), COUNTED16_OPS) };
+    let right = ElemBox::from_pod(second, I64_OPS);
+    let pair_ops = ElemOps {
+        elem_size: 24,
+        ..COUNTED16_OPS
+    };
+    // SAFETY: Fields occupy [0,16) and [16,24), with alignment 8. The
+    // counted hook describes the only retainable field at offset zero.
+    let pair = unsafe { crate::stream::inline::zip_pair(left, right, pair_ops, 16) };
+    assert_eq!(pair.read_pod::<[u8; 16]>(), Some(first));
+    // SAFETY: The second field is an initialized, aligned i64.
+    assert_eq!(
+        unsafe { pair.as_ptr().add(16).cast::<i64>().read() },
+        second
+    );
+    assert_eq!(retains(), before_retain + 1);
+    assert_eq!(releases(), before_release);
+    drop(pair);
+    assert_eq!(releases(), before_release + 1);
 }
 
 // ---------------------------------------------------------------------------
