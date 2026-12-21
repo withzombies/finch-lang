@@ -866,5 +866,48 @@
     "after": "return 0;",
     "harness": "kani_proofs::sched::proof_native_stack_borrowed_call",
     "expect": "refuse a second invocation"
+  },
+  {
+    "id": "pool-leaks-cancelled-grant",
+    "path": "crates/finch-rt/src/scope/pool.rs",
+    "before": "if claimed {\n            return_slot();",
+    "after": "if false {\n            return_slot();",
+    "harness": "kani_proofs::tbb_engine::proof_pool_slot_quota_and_sibling_decision",
+    "expect": "return exactly the grant lost to cancellation"
+  },
+  {
+    "id": "pool-invents-release",
+    "path": "crates/finch-rt/src/scope/pool.rs",
+    "before": "if claimed {\n            return_slot();",
+    "after": "if true {\n            return_slot();",
+    "harness": "kani_proofs::tbb_engine::proof_pool_slot_quota_and_sibling_decision",
+    "expect": "return exactly the grant lost to cancellation"
+  },
+  {
+    "id": "pool-loses-spawn-token",
+    "path": "crates/finch-rt/src/scope/pool.rs",
+    "before": "(Spawn, Some(token))",
+    "after": "(Spawn, None)",
+    "harness": "kani_proofs::tbb_engine::proof_pool_slot_quota_and_sibling_decision",
+    "expect": "only a spawned child receives the pool token"
+  },
+  {
+    "id": "pool-inline-without-slot",
+    "path": "crates/finch-rt/src/scope/pool.rs",
+    "before": "} else if owns {\n        (Inline, None)",
+    "after": "} else if true {\n        (Inline, None)",
+    "harness": "kani_proofs::tbb_engine::proof_pool_slot_quota_and_sibling_decision",
+    "expect": "inline work needs a live parent slot and no new grant",
+    "related": [
+      "cancel when neither execution path is available"
+    ]
+  },
+  {
+    "id": "pool-token-on-inline",
+    "path": "crates/finch-rt/src/scope/pool.rs",
+    "before": "(Inline, None)\n    } else {",
+    "after": "(Inline, Some(token))\n    } else {",
+    "harness": "kani_proofs::tbb_engine::proof_pool_slot_quota_and_sibling_decision",
+    "expect": "only a spawned child receives the pool token"
   }
 ]

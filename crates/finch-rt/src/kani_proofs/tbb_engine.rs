@@ -34,7 +34,7 @@ use crate::scope::cancellation::{
     with_cancellation_code,
 };
 use crate::scope::pool::{
-    pool_inner_of, rt_pool_limit, rt_pool_release_sibling, rt_pool_sibling_enter, sibling_decision,
+    pool_inner_of, rt_pool_limit, rt_pool_release_sibling, rt_pool_sibling_enter, settle_sibling,
     slot_claim_step,
 };
 use crate::scope::race::{race_claim, rt_tasks_par_race};
@@ -753,17 +753,38 @@ pub(super) fn proof_pool_slot_quota_and_sibling_decision() {
     let claimed: bool = kani::any();
     let owns: bool = kani::any();
     let interrupted: bool = kani::any();
-    let action = sibling_decision(claimed, owns, interrupted);
-    match action {
-        SiblingAdmission::Spawn => assert!(!interrupted && claimed),
-        SiblingAdmission::Inline => assert!(!interrupted && !claimed && owns),
-        SiblingAdmission::Cancelled => assert!(interrupted || (!claimed && !owns)),
-    }
-    assert_eq!(action == SiblingAdmission::Spawn, claimed && !interrupted);
-    assert_eq!(
-        action == SiblingAdmission::Inline,
-        !claimed && owns && !interrupted
+    let mut releases = 0;
+    let (action, token) = settle_sibling(claimed, owns, interrupted, 7, || releases += 1);
+    let spawn = claimed && !interrupted;
+    let inline = !claimed && owns && !interrupted;
+    assert!(
+        (action == SiblingAdmission::Spawn) == spawn,
+        "a live grant starts a new child"
     );
+    assert!(
+        (action == SiblingAdmission::Inline) == inline,
+        "inline work needs a live parent slot and no new grant"
+    );
+    assert!(
+        (action == SiblingAdmission::Cancelled) == (!spawn && !inline),
+        "cancel when neither execution path is available"
+    );
+    assert!(
+        token == spawn.then_some(7),
+        "only a spawned child receives the pool token"
+    );
+    assert!(
+        releases == i32::from(claimed && interrupted),
+        "return exactly the grant lost to cancellation"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(interrupted && !owns && releases == 1);
+        kani::cover!(interrupted && owns && releases == 0);
+        kani::cover!(action == SiblingAdmission::Inline);
+        kani::cover!(token == Some(7));
+        kani::cover!(!interrupted && action == SiblingAdmission::Cancelled);
+    }
 }
 
 /// Neither a null nor a foreign handle projects to a pool. Keep this direct

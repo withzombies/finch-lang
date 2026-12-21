@@ -63,6 +63,9 @@ REQUIRED = {
         "kani_proofs::proof_free_buf_guard_invariants": 6,
         "kani_proofs::proof_async_future_slot": 4,
     },
+    "streams": {
+        "kani_proofs::tbb_engine::proof_pool_slot_quota_and_sibling_decision": 5,
+    },
     "finch-mir": {
         "kani_proofs::proof_cursor_call_escape": 5,
     },

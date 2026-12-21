@@ -75,21 +75,28 @@ pub(crate) const fn slot_claim_step(current: usize, limit: usize) -> Option<usiz
     }
 }
 
-/// Decide after a bounded pool has offered a slot or finished a wait.
-/// A caller with no slot of its own can never run the initializer inline.
-pub(crate) const fn sibling_decision(
+/// Resolve a bounded pool grant. A grant commits before its waiter runs.
+/// If cancellation wins that race, return only the new slot. Only a
+/// scheduled child receives the pool handle that will release its slot.
+pub(crate) fn settle_sibling<T>(
     claimed: bool,
     owns: bool,
     interrupted: bool,
-) -> SiblingAdmission {
+    token: T,
+    return_slot: impl FnOnce(),
+) -> (SiblingAdmission, Option<T>) {
+    use SiblingAdmission::{Cancelled, Inline, Spawn};
     if interrupted {
-        SiblingAdmission::Cancelled
+        if claimed {
+            return_slot();
+        }
+        (Cancelled, None)
     } else if claimed {
-        SiblingAdmission::Spawn
+        (Spawn, Some(token))
     } else if owns {
-        SiblingAdmission::Inline
+        (Inline, None)
     } else {
-        SiblingAdmission::Cancelled
+        (Cancelled, None)
     }
 }
 
@@ -564,16 +571,9 @@ fn admit_sibling() -> (SiblingAdmission, *mut ObjHeader) {
     let wait = !free && !owns;
     let claimed = free || (wait && pool.acquire_raw(current_depth()).is_ok());
     let interrupted = wait && scheduler_hooks().check_interruption().is_some();
-    let decision = sibling_decision(claimed, owns, interrupted);
-    if claimed {
-        if decision == Spawn {
-            return (Spawn, handle.into_raw());
-        }
-        // A grant commits before its waiter runs. If cancellation raced
-        // that grant, return this slot without unmarking any earlier one.
-        pool.release_raw();
-    }
-    (decision, null)
+    let (decision, token) =
+        settle_sibling(claimed, owns, interrupted, handle, || pool.release_raw());
+    (decision, token.map_or(null, OwnedHandle::into_raw))
 }
 
 /// Admit a `par let` initializer. Only a scheduled child can receive a
@@ -746,12 +746,21 @@ mod tests {
     #[test]
     fn sibling_decision_table() {
         use SiblingAdmission::{Cancelled, Inline, Spawn};
-        assert_eq!(sibling_decision(true, false, false), Spawn);
-        assert_eq!(sibling_decision(true, true, false), Spawn);
-        assert_eq!(sibling_decision(false, true, false), Inline);
-        assert_eq!(sibling_decision(false, false, false), Cancelled);
-        assert_eq!(sibling_decision(true, false, true), Cancelled);
-        assert_eq!(sibling_decision(false, true, true), Cancelled);
+        for (claimed, owns, interrupted, action, token, returned) in [
+            (true, false, false, Spawn, Some(7), 0),
+            (true, true, false, Spawn, Some(7), 0),
+            (false, true, false, Inline, None, 0),
+            (false, false, false, Cancelled, None, 0),
+            (true, false, true, Cancelled, None, 1),
+            (true, true, true, Cancelled, None, 1),
+            (false, true, true, Cancelled, None, 0),
+            (false, false, true, Cancelled, None, 0),
+        ] {
+            let mut calls = 0;
+            let result = settle_sibling(claimed, owns, interrupted, 7, || calls += 1);
+            assert_eq!(result, (action, token));
+            assert_eq!(calls, returned);
+        }
     }
 
     #[test]
