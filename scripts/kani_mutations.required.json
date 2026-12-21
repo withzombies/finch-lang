@@ -61,6 +61,20 @@
     "mir-promotion-projection-lost",
     "mir-stale-promotion-accepted"
   ],
+  "kani_proofs::host::proof_current_task_cancellation": [
+    "sdk-invert-cancellation",
+    "sdk-skip-task-query"
+  ],
+  "kani_proofs::host::proof_host_registration": [
+    "sdk-accept-unavailable-pool",
+    "sdk-accept-zero-timer-token",
+    "sdk-callback-key-as-token",
+    "sdk-disarm-claimed-timer",
+    "sdk-disarm-twice",
+    "sdk-lose-queue-pressure",
+    "sdk-pool-truncate-key",
+    "sdk-timer-swap-arguments"
+  ],
   "kani_proofs::mega_arc_weak::proof_arc_real_alloc_shared_starts_negative_one": [
     "arc-shared-starts-local"
   ],

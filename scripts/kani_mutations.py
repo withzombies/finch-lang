@@ -130,7 +130,9 @@ def prove(work, package, names, log, timeout):
     args = ["cargo", "kani", "-p", package, "--output-format", "terse", "--exact",
             "-Z", "unstable-options", "--harness-timeout", str(timeout)]
     if package == "finch-rt":
-        args += ["--no-default-features", "-Z", "stubbing"]
+        args += ["--no-default-features"]
+    if package in {"finch-rt", "finch-runtime"}:
+        args += ["-Z", "stubbing"]
     for name in names:
         args += ["--harness", name]
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"), CARGO_INCREMENTAL="0",

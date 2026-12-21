@@ -31,8 +31,11 @@ verify_batch() {
     esac
     local args=(-p "$package" --output-format terse)
     if [[ "$package" == finch-rt ]]; then
-        # Codec null-output stubs must fail if they reach the string allocator.
-        args+=(--no-default-features -Z stubbing)
+        args+=(--no-default-features)
+    fi
+    # Replace external host calls and trap unexpected allocator calls.
+    if [[ "$package" == finch-rt || "$package" == finch-runtime ]]; then
+        args+=(-Z stubbing)
     fi
     if [[ $# -gt 0 ]]; then
         args+=(--exact)
@@ -100,7 +103,9 @@ if [[ "$group" == all || "$group" == compiler ]]; then
         kani_proofs::proof_three_exit_outcome_header_layout
     verify_batch finch-runtime \
         kani_proofs::proof_single_delivery_and_waker_replacement \
-        kani_proofs::proof_callback_keys_never_wrap
+        kani_proofs::proof_callback_keys_never_wrap \
+        kani_proofs::host::proof_current_task_cancellation \
+        kani_proofs::host::proof_host_registration
     verify_batch finch-bindgen \
         kani_proofs::proof_async_future_slot \
         kani_proofs::proof_ffi_slice_parts_guard_invariants \

@@ -1452,5 +1452,85 @@
     "after": "let offset = BufferHeader::data_offset(elem_align.max(16));",
     "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
     "expect": "avoid padding before narrow elements"
+  },
+  {
+    "id": "sdk-skip-task-query",
+    "path": "crates/finch-runtime/src/host.rs",
+    "before": "unsafe { rt_cancel_is_requested(core::ptr::null_mut()) != 0 }",
+    "after": "false",
+    "harness": "kani_proofs::host::proof_current_task_cancellation",
+    "expect": "query the current task with a null selector"
+  },
+  {
+    "id": "sdk-invert-cancellation",
+    "path": "crates/finch-runtime/src/host.rs",
+    "before": "rt_cancel_is_requested(core::ptr::null_mut()) != 0",
+    "after": "rt_cancel_is_requested(core::ptr::null_mut()) == 0",
+    "harness": "kani_proofs::host::proof_current_task_cancellation",
+    "expect": "preserve the host cancellation flag"
+  },
+  {
+    "id": "sdk-timer-swap-arguments",
+    "path": "crates/finch-runtime/src/request.rs",
+    "before": "host::timer(nanos, key, run)",
+    "after": "host::timer(key, nanos, run)",
+    "harness": "kani_proofs::host::proof_host_registration",
+    "expect": "forward the full timer duration and callback key"
+  },
+  {
+    "id": "sdk-pool-truncate-key",
+    "path": "crates/finch-runtime/src/request.rs",
+    "before": "host::submit(key, run)",
+    "after": "host::submit(u64::from(key as u32), run)",
+    "harness": "kani_proofs::host::proof_host_registration",
+    "expect": "submit only pool work with its callback key"
+  },
+  {
+    "id": "sdk-accept-zero-timer-token",
+    "path": "crates/finch-runtime/src/request.rs",
+    "before": "NonZeroU64::new(host::timer(nanos, key, run))",
+    "after": "NonZeroU64::new(host::timer(nanos, key, run).max(1))",
+    "harness": "kani_proofs::host::proof_host_registration",
+    "expect": "a zero timer token or nonzero pool status refuses the request"
+  },
+  {
+    "id": "sdk-accept-unavailable-pool",
+    "path": "crates/finch-runtime/src/request.rs",
+    "before": "0 => Ok(None),",
+    "after": "0 | -1 => Ok(None),",
+    "harness": "kani_proofs::host::proof_host_registration",
+    "expect": "a zero timer token or nonzero pool status refuses the request"
+  },
+  {
+    "id": "sdk-lose-queue-pressure",
+    "path": "crates/finch-runtime/src/request.rs",
+    "before": "1 => Err(io::ErrorKind::WouldBlock.into()),",
+    "after": "1 => Err(io::ErrorKind::Other.into()),",
+    "harness": "kani_proofs::host::proof_host_registration",
+    "expect": "only queue saturation signals WouldBlock"
+  },
+  {
+    "id": "sdk-callback-key-as-token",
+    "path": "crates/finch-runtime/src/request.rs",
+    "before": "NonZeroU64::new(host::timer(nanos, key, run))",
+    "after": "NonZeroU64::new(host::timer(nanos, key, run)).map(|id| NonZeroU64::new(key).unwrap_or(id))",
+    "harness": "kani_proofs::host::proof_host_registration",
+    "expect": "only a timer owns its exact host token"
+  },
+  {
+    "id": "sdk-disarm-claimed-timer",
+    "path": "crates/finch-runtime/src/request.rs",
+    "before": "if revoked && let Some(timer) = timer {",
+    "after": "if let Some(timer) = timer {",
+    "harness": "kani_proofs::host::proof_host_registration",
+    "expect": "cancel only a reclaimed timer by its host token"
+  },
+  {
+    "id": "sdk-disarm-twice",
+    "path": "crates/finch-runtime/src/request.rs",
+    "before": "host::cancel_timer(timer.get());",
+    "after": "host::cancel_timer(timer.get());\n        host::cancel_timer(timer.get());",
+    "harness": "kani_proofs::host::proof_host_registration",
+    "expect": "disarm a reclaimed timer exactly once"
   }
 ]
