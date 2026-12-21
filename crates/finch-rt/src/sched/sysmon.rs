@@ -20,7 +20,7 @@ use crate::sched::task::{Task, TaskId};
 /// Runtime tuning parameters for workers, permits, `sysmon`, and the blocking pool.
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
-    /// Number of execution permits (and initial OS workers).
+    /// Number of execution permits and initial OS workers. Zero selects one.
     pub worker_permits: usize,
     /// Maximum additional spare OS workers spawned to compensate for handed-off foreign calls.
     pub max_spare_workers: usize,
@@ -28,7 +28,7 @@ pub struct RuntimeConfig {
     pub fairness_quantum: Duration,
     /// Duration in direct foreign code before `sysmon` hands off the worker's execution permit.
     pub foreign_handoff_threshold: Duration,
-    /// Interval between `sysmon` background scans.
+    /// Interval between `sysmon` scans while a worker needs monitoring.
     pub sysmon_tick: Duration,
     /// Maximum OS threads in the bounded `BlockingPool`.
     pub blocking_pool_threads: usize,
@@ -51,6 +51,54 @@ impl Default for RuntimeConfig {
             blocking_pool_threads: (cpus * 2).clamp(4, 32),
             blocking_pool_queue: 256,
         }
+    }
+}
+
+/// The monitor needs a clock only while a worker is executing a task or
+/// holding a permit across a native call. Arm the notification *before*
+/// reading the worker registry and the individual control records. A worker
+/// publishes Running under its control lock before checking `armed`, so the
+/// scan sees that state or the worker sees the arm (or both).
+#[derive(Default)]
+pub(super) struct Monitor {
+    armed: AtomicBool,
+    lock: Mutex<()>,
+    cv: Condvar,
+}
+
+impl Monitor {
+    pub(super) fn begin_scan(&self) {
+        self.armed.store(true, Ordering::Release);
+    }
+
+    pub(super) fn worker_started(&self) {
+        if self.armed.load(Ordering::Acquire) {
+            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            if self.armed.swap(false, Ordering::AcqRel) {
+                self.cv.notify_one();
+            }
+        }
+    }
+
+    pub(super) fn wait(&self, active: bool, tick: Duration, shutdown: &AtomicBool) {
+        let mut guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if active {
+            self.armed.store(false, Ordering::Release);
+        }
+        while self.armed.load(Ordering::Acquire) && !shutdown.load(Ordering::Acquire) {
+            guard = self.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        // Coalesce short dispatches into a single tick. Interrupt the tick
+        // immediately on shutdown even for a long configured interval.
+        let _wait = self
+            .cv
+            .wait_timeout_while(guard, tick, |()| !shutdown.load(Ordering::Acquire))
+            .unwrap_or_else(|e| e.into_inner());
+    }
+
+    pub(super) fn wake_for_shutdown(&self) {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.cv.notify_one();
     }
 }
 
@@ -141,11 +189,7 @@ impl PermitPool {
 
         let mut granted = waiter.granted.lock().unwrap_or_else(|e| e.into_inner());
         while !*granted && !shutdown.load(Ordering::Acquire) {
-            let (guard, _) = waiter
-                .cv
-                .wait_timeout(granted, Duration::from_millis(2))
-                .unwrap_or_else(|e| e.into_inner());
-            granted = guard;
+            granted = waiter.cv.wait(granted).unwrap_or_else(|e| e.into_inner());
         }
         if *granted {
             return true;
@@ -181,6 +225,10 @@ impl PermitPool {
                 "permit pool underflow: release called with in_use == 0"
             );
             if let Some(front) = inner.waiters.pop_front() {
+                // Publish the grant before releasing the pool lock. A waiter
+                // cancelling during shutdown must find itself queued or see
+                // a grant that it can return to the pool.
+                *front.granted.lock().unwrap_or_else(|e| e.into_inner()) = true;
                 // Direct transfer keeps `in_use` unchanged and preserves `available + in_use == total`.
                 debug_assert_eq!(inner.available + inner.in_use, inner.total);
                 Some(front)
@@ -193,8 +241,6 @@ impl PermitPool {
         };
 
         if let Some(waiter) = transferred {
-            let mut granted = waiter.granted.lock().unwrap_or_else(|e| e.into_inner());
-            *granted = true;
             waiter.cv.notify_one();
             true
         } else {
@@ -225,6 +271,9 @@ impl PermitPool {
             inner.waiters.iter().cloned().collect()
         };
         for w in waiters {
+            // Pair with the check before wait so shutdown cannot slip
+            // between the check and registration on the condition variable.
+            let _guard = w.granted.lock().unwrap_or_else(|e| e.into_inner());
             w.cv.notify_all();
         }
     }
@@ -319,6 +368,65 @@ pub struct RuntimeDump {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_dispatch_after_an_idle_scan_is_remembered_until_the_next_tick() {
+        let monitor = Monitor::default();
+        monitor.begin_scan();
+        assert!(monitor.armed.load(Ordering::Acquire));
+        monitor.worker_started();
+        monitor.worker_started();
+        assert!(!monitor.armed.load(Ordering::Acquire));
+        monitor.begin_scan();
+        assert!(monitor.armed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn shutdown_and_permit_transfer_never_lose_a_grant() {
+        let iterations = if cfg!(miri) { 2 } else { 64 };
+        for _ in 0..iterations {
+            let pool = PermitPool::new(1);
+            let shutdown = AtomicBool::new(false);
+            assert!(pool.try_acquire());
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    if pool.acquire_fair(&shutdown) {
+                        pool.release();
+                    }
+                });
+                while !pool.has_waiters() {
+                    std::thread::yield_now();
+                }
+                s.spawn(|| {
+                    shutdown.store(true, Ordering::Release);
+                    pool.notify_all_waiters();
+                });
+                pool.release();
+            });
+            let stats = pool.stats();
+            assert_eq!(stats.waiting_for_permit, 0);
+            assert_eq!(stats.available_permits, 1);
+            assert_eq!(stats.in_use_permits, 0);
+        }
+    }
+
+    #[test]
+    fn shutdown_wakes_a_queued_worker_before_the_permit_is_released() {
+        let pool = PermitPool::new(1);
+        let shutdown = AtomicBool::new(false);
+        assert!(pool.try_acquire());
+        std::thread::scope(|s| {
+            let waiter = s.spawn(|| pool.acquire_fair(&shutdown));
+            while !pool.has_waiters() {
+                std::thread::yield_now();
+            }
+            shutdown.store(true, Ordering::Release);
+            pool.notify_all_waiters();
+            assert!(!waiter.join().unwrap());
+        });
+        assert!(!pool.release());
+        assert_eq!(pool.stats().available_permits, 1);
+    }
 
     #[test]
     fn permit_pool_recovers_from_poisoned_mutex() {

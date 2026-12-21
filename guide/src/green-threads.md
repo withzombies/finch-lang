@@ -25,6 +25,12 @@ A synchronous Rust call that waits for a file or a device can tie up
 the worker. [Choose where to run it](rust-futures.md#where-should-a-slow-operation-run)
 when you write the binding.
 
+If every task is waiting, idle workers sleep until work arrives. A separate
+monitor checks running tasks for fairness and detects workers stuck in
+native calls. It sleeps too when no task needs either check. For example,
+one thousand tasks waiting for the same timer do not need one thousand
+threads waking up to check the clock.
+
 ## Deep inputs and the call stack
 
 A green thread starts with **64 KiB of usable address space** and one

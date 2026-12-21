@@ -31,7 +31,8 @@ use crate::sched::poller_kqueue::EnqueueCallback;
 use crate::sched::segments::SparePool;
 use crate::sched::stack::GuardedStack;
 use crate::sched::sysmon::{
-    PermitPool, PermitStats, RuntimeConfig, RuntimeDump, WorkerControl, WorkerDump, WorkerState,
+    Monitor, PermitPool, PermitStats, RuntimeConfig, RuntimeDump, WorkerControl, WorkerDump,
+    WorkerState,
 };
 use crate::sched::task::{Task, TaskHandle, TaskId, TaskTerminal};
 
@@ -68,7 +69,7 @@ pub(crate) struct WorkerSlot {
     pub(crate) index: usize,
     local: Mutex<LocalQueues>,
     pub(crate) control: Mutex<WorkerControl>,
-    wake_signal: Mutex<bool>,
+    sleeping: Mutex<bool>,
     wake_cv: Condvar,
 }
 
@@ -78,27 +79,43 @@ impl WorkerSlot {
             index,
             local: Mutex::new(LocalQueues::new()),
             control: Mutex::new(WorkerControl::new()),
-            wake_signal: Mutex::new(false),
+            sleeping: Mutex::new(false),
             wake_cv: Condvar::new(),
         }
     }
 
-    fn wake(&self) {
-        let mut sig = self.wake_signal.lock().unwrap_or_else(|e| e.into_inner());
-        *sig = true;
-        self.wake_cv.notify_one();
-    }
-
-    /// Sets `wake_signal` and notifies this worker's condvar only if it was not
-    /// already notified, returning `true` when this call sent a fresh wakeup.
-    fn try_wake_unnotified(&self) -> bool {
-        let mut sig = self.wake_signal.lock().unwrap_or_else(|e| e.into_inner());
-        if *sig {
+    /// Only a sleeping worker can accept a notification. An Idle control
+    /// record can also mean the worker has claimed a task but has yet to
+    /// publish Running. A wake sent to that worker could strand a second
+    /// task indefinitely if the first waits for it at a native barrier.
+    fn wake(&self) -> bool {
+        let mut sleeping = self.sleeping.lock().unwrap_or_else(|e| e.into_inner());
+        if !*sleeping {
             return false;
         }
-        *sig = true;
+        *sleeping = false;
         self.wake_cv.notify_one();
         true
+    }
+
+    /// Recheck the queues and permit *under the same lock* as wake. Either
+    /// we see a new arrival or the sender sees a sleeping worker. Pinned
+    /// work always joins the fair permit queue, even with no free permit.
+    fn wait_if_idle(&self, runtime: &RuntimeInner) {
+        let mut sleeping = self.sleeping.lock().unwrap_or_else(|e| e.into_inner());
+        if runtime.shutdown.load(Ordering::Acquire)
+            || self.has_pinned()
+            || (runtime.has_stealable() && runtime.permits.stats().available_permits > 0)
+        {
+            return;
+        }
+        *sleeping = true;
+        while *sleeping {
+            sleeping = self
+                .wake_cv
+                .wait(sleeping)
+                .unwrap_or_else(|e| e.into_inner());
+        }
     }
 
     fn has_pinned(&self) -> bool {
@@ -108,11 +125,6 @@ impl WorkerSlot {
             .unwrap_or_else(|e| e.into_inner())
             .pinned
             .is_empty()
-    }
-
-    fn has_any_local(&self) -> bool {
-        let q = self.local.lock().unwrap_or_else(|e| e.into_inner());
-        !q.pinned.is_empty() || !q.stealable.is_empty()
     }
 }
 
@@ -280,6 +292,9 @@ pub(crate) struct RuntimeInner {
     pub(crate) config: RuntimeConfig,
     pub(crate) permits: PermitPool,
     global_stealable: Mutex<VecDeque<Arc<Task>>>,
+    // Includes unstarted tasks in flight between queues during a batch
+    // steal or foreign handoff. Moving a batch never changes this count.
+    unstarted: AtomicUsize,
     // A child may finish on a different worker from its spawning parent.
     // Only completed roots go here. Never wait for a cache hit.
     spare_roots: Mutex<SparePool<GuardedStack>>,
@@ -291,12 +306,16 @@ pub(crate) struct RuntimeInner {
     all_done_lock: Mutex<()>,
     all_done_cv: Condvar,
     shutdown: AtomicBool,
+    monitor: Monitor,
     poller_thread: Mutex<Option<JoinHandle<()>>>,
     sysmon_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl RuntimeInner {
-    fn new(config: RuntimeConfig) -> io::Result<Arc<Self>> {
+    fn new(mut config: RuntimeConfig) -> io::Result<Arc<Self>> {
+        // The permit pool has a minimum of one permit. Its initial worker
+        // must exist even when the host disables spare threads.
+        config.worker_permits = config.worker_permits.max(1);
         let poller = Arc::new(OsPoller::new()?);
         let blocking_pool = Arc::new(BlockingPool::new(
             config.blocking_pool_threads,
@@ -307,6 +326,7 @@ impl RuntimeInner {
             config,
             permits,
             global_stealable: Mutex::new(VecDeque::new()),
+            unstarted: AtomicUsize::new(0),
             spare_roots: Mutex::new(SparePool::new()),
             workers: Mutex::new(Arc::new(Vec::new())),
             worker_threads: Mutex::new(Vec::new()),
@@ -316,6 +336,7 @@ impl RuntimeInner {
             all_done_lock: Mutex::new(()),
             all_done_cv: Condvar::new(),
             shutdown: AtomicBool::new(false),
+            monitor: Monitor::default(),
             poller_thread: Mutex::new(None),
             sysmon_thread: Mutex::new(None),
         }))
@@ -368,25 +389,45 @@ impl RuntimeInner {
 
     fn spawn_worker_thread(self: &Arc<Self>) -> io::Result<Option<usize>> {
         let mut workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-        if workers.len() >= self.max_total_workers() {
+        if self.shutdown.load(Ordering::Acquire) || workers.len() >= self.max_total_workers() {
             return Ok(None);
+        }
+        // Free permits and Idle states were sampled separately. A worker
+        // can claim the last permit between those reads. While serializing
+        // spawns, replace only workers still in a handed-off foreign call.
+        let target = self.config.worker_permits;
+        if workers.len() >= target {
+            let handed_off = workers
+                .iter()
+                .filter(|w| {
+                    matches!(
+                        w.control.lock().unwrap_or_else(|e| e.into_inner()).state,
+                        WorkerState::HandedOff { .. }
+                    )
+                })
+                .count();
+            if workers.len() - handed_off >= target {
+                return Ok(None);
+            }
         }
         let native_call_stack = GuardedStack::allocate_native_call_stack()?;
         let idx = workers.len();
         let slot = Arc::new(WorkerSlot::new(idx));
-        Arc::make_mut(&mut workers).push(Arc::clone(&slot));
-        drop(workers);
-
+        // Do not advertise an idle worker if the OS refused the thread.
+        // Keep registration and saving the join handle together, so a
+        // concurrent shutdown sees both or prevents this spawn.
+        let worker = Arc::clone(&slot);
         let rt = Arc::clone(self);
         let handle = thread::Builder::new()
             .name(format!("finch-worker-{idx}"))
             .spawn(move || {
-                worker_thread_main(rt, slot, native_call_stack);
+                worker_thread_main(rt, worker, native_call_stack);
             })?;
         self.worker_threads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(handle);
+        Arc::make_mut(&mut workers).push(slot);
         Ok(Some(idx))
     }
 
@@ -431,205 +472,132 @@ impl RuntimeInner {
             if !Arc::ptr_eq(runtime, self) {
                 return Err(task);
             }
-            worker
-                .local
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .stealable
-                .push_back(task);
+            self.offer_stealable(Some(worker), task);
             Ok(worker.index)
         });
 
         match placement {
             Ok(caller_idx) => self.wake_idle_worker(Some(caller_idx)),
             Err(task) => {
-                self.global_stealable
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push_back(task);
+                self.offer_stealable(None, task);
                 self.wake_idle_worker(None);
             }
         }
     }
 
-    /// Explicitly enqueues a fresh stealable task directly into a specific worker's
-    /// local stealable lane (useful for tests exercising `sysmon` local-backlog stealing).
+    /// Explicitly places an unstarted task on the specified worker when possible.
     pub(crate) fn enqueue_local_stealable(self: &Arc<Self>, worker_idx: usize, task: Arc<Task>) {
-        let worker = {
-            let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-            workers.get(worker_idx).cloned()
+        let workers = self.worker_snapshot();
+        let owner = workers.get(worker_idx);
+        self.offer_stealable(owner.map(Arc::as_ref), task);
+        self.wake_idle_worker(owner.map(|w| w.index));
+    }
+
+    fn offer_stealable(&self, owner: Option<&WorkerSlot>, task: Arc<Task>) {
+        debug_assert!(task.pinned_worker().is_none());
+        // Publish under the queue lock so a claim cannot debit the task first.
+        let publish = |queue: &mut VecDeque<Arc<Task>>| {
+            queue.push_back(task);
+            self.unstarted.fetch_add(1, Ordering::Release);
         };
-        if let Some(w) = worker {
-            w.local
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .stealable
-                .push_back(task);
-            self.wake_idle_worker(Some(worker_idx));
+        if let Some(worker) = owner {
+            publish(
+                &mut worker
+                    .local
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .stealable,
+            );
         } else {
-            self.global_stealable
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push_back(task);
-            self.wake_idle_worker(None);
+            publish(
+                &mut self
+                    .global_stealable
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()),
+            );
         }
+    }
+
+    fn has_stealable(&self) -> bool {
+        self.unstarted.load(Ordering::Acquire) != 0
     }
 
     fn wake_idle_worker(self: &Arc<Self>, skip_worker: Option<usize>) {
         let snapshot = self.worker_snapshot();
-        let mut idle_or_waking_count = 0usize;
-        // Prefer waking an Idle worker other than `skip_worker` that has not already
-        // been notified, so tight spawn bursts fan out across distinct workers instead
-        // of repeatedly notifying the first worker before the OS kernel schedules it.
-        for w in snapshot.iter() {
-            if Some(w.index) == skip_worker {
-                continue;
-            }
-            if matches!(
-                w.control.lock().unwrap_or_else(|e| e.into_inner()).state,
-                WorkerState::Idle
-            ) {
-                idle_or_waking_count += 1;
-                if w.try_wake_unnotified() {
-                    return;
-                }
-            }
-        }
-        // Only spawn a worker when an execution permit is available AND either the
-        // initial `worker_permits` pool is not yet full or zero idle/waking peers exist
-        // (e.g. after a `HandedOff` permit deficit). Avoid spawning spare OS threads
-        // merely because all initial idle workers already have `wake_signal == true`.
-        let should_spawn = snapshot.len() < self.config.worker_permits || idle_or_waking_count == 0;
-        if should_spawn && self.permits.stats().available_permits > 0 {
-            let _ = self.spawn_worker_thread();
-        }
-        if let Some(idx) = skip_worker
-            && let Some(w) = snapshot.get(idx)
+        if snapshot
+            .iter()
+            .any(|w| Some(w.index) != skip_worker && w.wake())
         {
-            w.wake();
-        }
-    }
-
-    /// Wakes an idle worker or spawns a spare worker (up to `max_spare_workers`) to use
-    /// a permit freed by `sysmon` handoff.
-    fn wake_or_spawn_for_handoff(self: &Arc<Self>) {
-        let snapshot = self.worker_snapshot();
-        let mut idle_or_waking_count = 0usize;
-        for w in snapshot.iter() {
-            if matches!(
-                w.control.lock().unwrap_or_else(|e| e.into_inner()).state,
-                WorkerState::Idle
-            ) {
-                idle_or_waking_count += 1;
-                if w.try_wake_unnotified() {
-                    return;
-                }
-            }
-        }
-        // Spawn a spare OS worker (up to `max_spare_workers`) when an available permit
-        // has no idle/already-waking worker to pick it up.
-        if self.permits.stats().available_permits > idle_or_waking_count
-            && let Ok(Some(new_idx)) = self.spawn_worker_thread()
-        {
-            let new_worker = {
-                let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-                workers.get(new_idx).cloned()
-            };
-            if let Some(w) = new_worker {
-                w.wake();
-            }
-        }
-    }
-
-    fn wake_worker_with_work(self: &Arc<Self>) {
-        let snapshot = self.worker_snapshot();
-        // First prioritize an unnotified worker that has pinned work waiting.
-        let mut any_pinned = false;
-        for w in snapshot.iter() {
-            if w.has_pinned() {
-                any_pinned = true;
-                if w.try_wake_unnotified() {
-                    return;
-                }
-            }
-        }
-        if any_pinned {
             return;
         }
-        let has_global = !self
-            .global_stealable
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty();
-        if has_global || snapshot.iter().any(|w| w.has_any_local()) {
-            self.wake_idle_worker(None);
+        if let Some(owner) = skip_worker.and_then(|idx| snapshot.get(idx))
+            && owner.wake()
+        {
+            return;
+        }
+        // A worker between tasks or already waking up can take work. Only
+        // spawn a spare if a foreign call left a permit with no such worker.
+        let permits = self.permits.stats();
+        if permits.available_permits > 0
+            && (permits.handoff_count > 0 || snapshot.len() < permits.total_permits)
+            && !snapshot.iter().any(|w| {
+                matches!(
+                    w.control.lock().unwrap_or_else(|e| e.into_inner()).state,
+                    WorkerState::Idle
+                )
+            })
+        {
+            let _ = self.spawn_worker_thread();
         }
     }
 
-    fn has_any_runnable_for(&self, worker: &WorkerSlot) -> bool {
-        if worker.has_any_local() {
-            return true;
-        }
-        if !self
-            .global_stealable
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
-        {
-            return true;
-        }
+    /// A handoff can leave multiple permits available at the same time.
+    fn wake_or_spawn_for_handoff(self: &Arc<Self>) {
         let snapshot = self.worker_snapshot();
-        for other in snapshot.iter() {
-            if other.index != worker.index
-                && !other
-                    .local
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .stealable
-                    .is_empty()
-            {
-                return true;
-            }
+        if snapshot.iter().any(|w| w.wake()) {
+            return;
         }
-        false
+        let waking = snapshot
+            .iter()
+            .filter(|w| {
+                matches!(
+                    w.control.lock().unwrap_or_else(|e| e.into_inner()).state,
+                    WorkerState::Idle
+                )
+            })
+            .count();
+        if self.permits.stats().available_permits > waking {
+            let _ = self.spawn_worker_thread();
+        }
     }
 
     fn next_task_for_worker(&self, worker: &WorkerSlot, tick: usize) -> Option<Arc<Task>> {
-        // Periodically check the global queue first to guarantee fairness (`guide/src/green-threads.md`).
-        if tick.is_multiple_of(GLOBAL_POLL_CADENCE)
-            && let Some(t) = self.pop_global_batch(worker)
+        // Periodically give global work priority over both local lanes.
+        let fresh = if tick.is_multiple_of(GLOBAL_POLL_CADENCE)
+            && let Some(task) = self.pop_global_batch(worker)
         {
-            return Some(t);
-        }
-
-        // Alternate local priority. A polling parent can stay runnable while
-        // waiting for a fresh child, even when there is no idle peer to steal
-        // it. Conversely a burst of spawns must not bury a ready continuation.
-        {
-            let mut local = worker.local.lock().unwrap_or_else(|e| e.into_inner());
-            let next = if tick.is_multiple_of(2) {
-                local
-                    .pinned
-                    .pop_front()
-                    .or_else(|| local.stealable.pop_front())
-            } else {
-                local
-                    .stealable
-                    .pop_front()
-                    .or_else(|| local.pinned.pop_front())
+            task
+        } else {
+            // Alternate local priority so a polling parent and its fresh
+            // children both make progress even without an idle peer.
+            let local_fresh = {
+                let mut local = worker.local.lock().unwrap_or_else(|e| e.into_inner());
+                if !local.pinned.is_empty()
+                    && (tick.is_multiple_of(2) || local.stealable.is_empty())
+                {
+                    return local.pinned.pop_front();
+                }
+                local.stealable.pop_front()
             };
-            if next.is_some() {
-                return next;
-            }
-        }
-
-        // Global injection queue (taking a bounded batch).
-        if let Some(t) = self.pop_global_batch(worker) {
-            return Some(t);
-        }
-
-        // Steal a bounded batch of unstarted tasks from another worker's stealable lane.
-        self.steal_from_peer(worker, tick)
+            local_fresh
+                .or_else(|| self.pop_global_batch(worker))
+                .or_else(|| self.steal_from_peer(worker, tick))?
+        };
+        // Debit the lane we took the task from. Its pin can change after
+        // publication, and a batch's remaining tasks are still stealable.
+        let previous = self.unstarted.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(previous > 0);
+        Some(fresh)
     }
 
     fn pop_global_batch(&self, worker: &WorkerSlot) -> Option<Arc<Task>> {
@@ -819,6 +787,7 @@ impl RuntimeInner {
             return;
         }
         self.poller.wake();
+        self.monitor.wake_for_shutdown();
         self.permits.notify_all_waiters();
         let snapshot = self.worker_snapshot();
         for w in snapshot.iter() {
@@ -864,10 +833,14 @@ impl Runtime {
     /// Boots a new M:N runtime with the given configuration.
     pub fn with_config(config: RuntimeConfig) -> io::Result<Self> {
         crate::sched_bridge::install_green_thread_hooks();
-        let inner = RuntimeInner::new(config)?;
-        inner.start_background_threads()?;
-        install_default_runtime(&inner);
-        Ok(Self { inner })
+        // On partial startup failure Runtime::drop stops any threads
+        // already running before returning the error to the host.
+        let runtime = Self {
+            inner: RuntimeInner::new(config)?,
+        };
+        runtime.inner.start_background_threads()?;
+        install_default_runtime(&runtime.inner);
+        Ok(runtime)
     }
 
     /// Boots a new M:N runtime with default configuration.
@@ -1250,6 +1223,8 @@ pub(crate) fn exit_worker_foreign(worker: &Arc<WorkerSlot>, expected_gen: u64) {
             task_epoch,
             started_at: Instant::now(),
         };
+        drop(ctrl);
+        rt.monitor.worker_started();
     }
 }
 
@@ -1295,7 +1270,8 @@ fn worker_thread_main(
 
     while !runtime.shutdown.load(Ordering::Acquire) {
         // Acquire an execution permit before claiming work.
-        let acquired = if worker.has_pinned() {
+        let mut owed_dispatch = worker.has_pinned();
+        let acquired = if owed_dispatch {
             runtime.permits.acquire_fair(&runtime.shutdown)
         } else {
             runtime.permits.try_acquire()
@@ -1303,18 +1279,7 @@ fn worker_thread_main(
 
         if !acquired {
             // Wait until woken by new work, permit release, or shutdown.
-            let mut sig = worker.wake_signal.lock().unwrap_or_else(|e| e.into_inner());
-            while !*sig && !runtime.shutdown.load(Ordering::Acquire) {
-                let (guard, timeout_res) = worker
-                    .wake_cv
-                    .wait_timeout(sig, Duration::from_millis(5))
-                    .unwrap_or_else(|e| e.into_inner());
-                sig = guard;
-                if timeout_res.timed_out() && runtime.has_any_runnable_for(&worker) {
-                    break;
-                }
-            }
-            *sig = false;
+            worker.wait_if_idle(&runtime);
             continue;
         }
 
@@ -1323,7 +1288,10 @@ fn worker_thread_main(
         tls.holds_permit = true;
         let mut released_to_waiter = false;
         while !runtime.shutdown.load(Ordering::Acquire) {
-            if runtime.permits.has_waiters() {
+            // A fair grant buys at least one dispatch. Returning immediately
+            // to the queue can pass the same permit among pinned workers
+            // indefinitely without resuming any of their tasks.
+            if !owed_dispatch && runtime.permits.has_waiters() {
                 if tls.holds_permit {
                     runtime.permits.release();
                     tls.holds_permit = false;
@@ -1341,6 +1309,7 @@ fn worker_thread_main(
             if task.park.claim_runnable().is_err() {
                 continue;
             }
+            owed_dispatch = false;
             let pinned_idx = task.pin_to_worker(worker.index);
             debug_assert_eq!(
                 pinned_idx, worker.index,
@@ -1359,6 +1328,12 @@ fn worker_thread_main(
                 };
             }
 
+            runtime.monitor.worker_started();
+            // A pinned continuation can take a worker that woke for other
+            // work. Pass on that wake before entering possibly blocking code.
+            if runtime.has_stealable() && runtime.permits.stats().available_permits > 0 {
+                runtime.wake_idle_worker(Some(worker.index));
+            }
             tls.current_task = Arc::as_ptr(&task);
             tls.exit_action = None;
 
@@ -1426,22 +1401,12 @@ fn worker_thread_main(
             if tls.holds_permit {
                 tls.holds_permit = false;
                 let transferred = runtime.permits.release();
-                if !transferred {
-                    runtime.wake_worker_with_work();
+                if !transferred && runtime.has_stealable() {
+                    runtime.wake_idle_worker(Some(worker.index));
                 }
             }
             // Sleep if there is genuinely no work visible right now.
-            if !runtime.has_any_runnable_for(&worker) && !runtime.shutdown.load(Ordering::Acquire) {
-                let mut sig = worker.wake_signal.lock().unwrap_or_else(|e| e.into_inner());
-                if !*sig && !runtime.has_any_runnable_for(&worker) {
-                    let (guard, _) = worker
-                        .wake_cv
-                        .wait_timeout(sig, Duration::from_millis(5))
-                        .unwrap_or_else(|e| e.into_inner());
-                    sig = guard;
-                }
-                *sig = false;
-            }
+            worker.wait_if_idle(&runtime);
         }
     }
 
@@ -1459,11 +1424,8 @@ fn sysmon_loop(runtime: &Arc<RuntimeInner>) {
     let handoff_threshold = runtime.config.foreign_handoff_threshold;
 
     while !runtime.shutdown.load(Ordering::Acquire) {
-        thread::sleep(tick);
-        if runtime.shutdown.load(Ordering::Acquire) {
-            break;
-        }
-
+        runtime.monitor.begin_scan();
+        let mut active = false;
         let snapshot = runtime.worker_snapshot();
 
         for worker in snapshot.iter() {
@@ -1475,6 +1437,10 @@ fn sysmon_loop(runtime: &Arc<RuntimeInner>) {
 
             let action = {
                 let mut ctrl = worker.control.lock().unwrap_or_else(|e| e.into_inner());
+                active |= matches!(
+                    ctrl.state,
+                    WorkerState::Running { .. } | WorkerState::InForeign { .. }
+                );
                 match ctrl.state {
                     WorkerState::Running {
                         task_epoch,
@@ -1539,6 +1505,8 @@ fn sysmon_loop(runtime: &Arc<RuntimeInner>) {
                 }
             }
         }
+        drop(snapshot);
+        runtime.monitor.wait(active, tick, &runtime.shutdown);
     }
 }
 
@@ -1718,6 +1686,46 @@ mod tests {
 
     #[cfg(not(any(miri, kani)))]
     #[test]
+    fn zero_requested_permits_still_boots_one_worker_without_spares() -> io::Result<()> {
+        let rt = Runtime::with_config(RuntimeConfig {
+            worker_permits: 0,
+            max_spare_workers: 0,
+            ..RuntimeConfig::default()
+        })?;
+        assert_eq!(rt.worker_count(), 1);
+        assert_eq!(
+            rt.spawn(yield_current_task)?.join_blocking(),
+            TaskTerminal::Completed
+        );
+        let inner = Arc::clone(&rt.inner);
+        assert_eq!(rt.shutdown_with_stats().available_permits, 1);
+        assert_eq!(inner.spawn_worker_thread()?, None);
+        Ok(())
+    }
+
+    #[cfg(not(any(miri, kani)))]
+    #[test]
+    fn a_worker_between_claim_and_dispatch_cannot_swallow_a_peers_wake() -> io::Result<()> {
+        let runtime = RuntimeInner::new(RuntimeConfig::default())?;
+        let claiming = Arc::new(WorkerSlot::new(0));
+        let idle = Arc::new(WorkerSlot::new(1));
+        *idle.sleeping.lock().unwrap() = true;
+        Arc::make_mut(&mut runtime.workers.lock().unwrap())
+            .extend([Arc::clone(&claiming), Arc::clone(&idle)]);
+        // Both control records still say Idle. Only the peer is asleep.
+        let ready = Task::new(Box::new(|| {}), finch_task_entry_trampoline)?;
+        runtime.enqueue_task(ready);
+        assert!(!*idle.sleeping.lock().unwrap());
+        assert!(runtime.has_stealable());
+        // Both possible waiters must also see work published before they slept.
+        claiming.wait_if_idle(&runtime);
+        idle.wait_if_idle(&runtime);
+        runtime.shutdown();
+        Ok(())
+    }
+
+    #[cfg(not(any(miri, kani)))]
+    #[test]
     fn spawning_from_another_runtime_preserves_the_target_worker_pool() -> io::Result<()> {
         let config = RuntimeConfig {
             worker_permits: 1,
@@ -1742,6 +1750,24 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap());
         a.wait_idle();
         b.wait_idle();
+        Ok(())
+    }
+
+    #[cfg(not(any(miri, kani)))]
+    #[test]
+    fn pre_pinning_a_local_child_still_debits_its_stealable_lane_once() -> io::Result<()> {
+        let rt = Runtime::with_config(RuntimeConfig {
+            worker_permits: 1,
+            max_spare_workers: 0,
+            ..RuntimeConfig::default()
+        })?;
+        rt.spawn(|| {
+            // No peer can take the child before its parent pins it.
+            let child = spawn_current(yield_current_task).unwrap();
+            child.task().pin_to_worker(0);
+        })?;
+        rt.wait_idle();
+        assert_eq!(rt.inner.unstarted.load(Ordering::Acquire), 0);
         Ok(())
     }
 
@@ -1828,12 +1854,12 @@ mod tests {
     }
 
     #[test]
-    fn try_wake_unnotified_coalesces_duplicate_signals() {
+    fn a_notification_reserves_one_sleeping_worker() {
         let slot = WorkerSlot::new(0);
-        assert!(slot.try_wake_unnotified());
-        assert!(!slot.try_wake_unnotified());
-        *slot.wake_signal.lock().unwrap_or_else(|e| e.into_inner()) = false;
-        assert!(slot.try_wake_unnotified());
+        assert!(!slot.wake());
+        *slot.sleeping.lock().unwrap() = true;
+        assert!(slot.wake());
+        assert!(!slot.wake());
     }
 
     #[cfg(not(any(miri, kani)))]
@@ -1908,6 +1934,10 @@ mod tests {
 
         assert_eq!(arrived.load(Ordering::Acquire), WORKERS);
         assert_eq!(extra_done.load(Ordering::Acquire), WORKERS);
+        assert_eq!(rt.inner.unstarted.load(Ordering::Acquire), 0);
+        // A spawn request based on a stale free-permit observation cannot
+        // grow the pool without an outstanding foreign handoff.
+        assert!(rt.inner.spawn_worker_thread().unwrap().is_none());
         assert_eq!(
             seen_workers.lock().unwrap_or_else(|e| e.into_inner()).len(),
             WORKERS,
@@ -1926,6 +1956,56 @@ mod tests {
         let stats = rt.shutdown_with_stats();
         assert_eq!(stats.available_permits, stats.total_permits);
         assert_eq!(stats.in_use_permits, 0);
+    }
+
+    #[cfg(not(any(miri, kani)))]
+    #[test]
+    fn pinned_foreign_returns_each_get_a_dispatch_before_releasing_again() -> io::Result<()> {
+        use std::sync::mpsc;
+
+        const N: usize = 4;
+        let rt = Runtime::with_config(RuntimeConfig {
+            worker_permits: 1,
+            max_spare_workers: N,
+            foreign_handoff_threshold: Duration::from_millis(1),
+            sysmon_tick: Duration::from_millis(1),
+            ..RuntimeConfig::default()
+        })?;
+        let timeout = Duration::from_secs(3);
+        let (completed, resumed) = mpsc::channel();
+        let mut returns = Vec::new();
+        for _ in 0..N {
+            let (release, wait) = mpsc::channel();
+            returns.push(release);
+            let completed = completed.clone();
+            rt.spawn(move || {
+                let guard = WorkerForeignGuard::enter();
+                let _ = wait.recv_timeout(timeout);
+                drop(guard);
+                yield_current_task();
+                let _ = completed.send(());
+            })?;
+        }
+
+        // Hold the sole permit until every returning worker is in the FIFO.
+        let deadline = Instant::now() + timeout;
+        while rt.permit_stats().handoff_count < N || !rt.inner.permits.try_acquire() {
+            assert!(Instant::now() < deadline, "{:?}", rt.dump());
+            thread::yield_now();
+        }
+        for release in returns {
+            release.send(()).unwrap();
+        }
+        while rt.permit_stats().waiting_for_permit < N {
+            assert!(Instant::now() < deadline, "{:?}", rt.dump());
+            thread::yield_now();
+        }
+        assert!(rt.inner.permits.release());
+        for _ in 0..N {
+            resumed.recv_timeout(timeout).expect("pinned task resumed");
+        }
+        assert_eq!(rt.shutdown_with_stats().available_permits, 1);
+        Ok(())
     }
 
     #[cfg(not(any(miri, kani)))]

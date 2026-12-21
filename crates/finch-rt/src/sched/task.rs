@@ -183,9 +183,9 @@ impl Task {
         }
     }
 
-    /// Pins this task to `worker_idx` if it was not already pinned, returning the
-    /// final pinned worker index.
-    pub fn pin_to_worker(&self, worker_idx: usize) -> usize {
+    /// Only the scheduler can choose the owner, after claiming execution.
+    /// An outside caller cannot know which worker will win a steal.
+    pub(super) fn pin_to_worker(&self, worker_idx: usize) -> usize {
         match self.pinned_worker.compare_exchange(
             UNPINNED_WORKER,
             worker_idx,
