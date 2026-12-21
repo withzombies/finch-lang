@@ -186,6 +186,7 @@ REQUIRED = {
         "kani_proofs::proof_async_future_slot": 4,
     },
     "streams": {
+        "kani_proofs::tbb_engine::proof_module_handle_publication": 2,
         "kani_proofs::tbb_engine::proof_stream_pull_factory": 2,
         "kani_proofs::tbb_engine::proof_stream_predicate_result": 3,
         "kani_proofs::tbb_engine::proof_stream_array_capture": 2,

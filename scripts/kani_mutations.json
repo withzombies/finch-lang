@@ -2602,5 +2602,16 @@
     "after": "cursor.compare_exchange(start, start, Ordering::AcqRel, Ordering::Relaxed)",
     "harness": "kani_proofs::array_claims::proof_array_chunk_claims",
     "expect": "the next worker resumes at the exact boundary or stops"
+  },
+  {
+    "id": "module-keep-losing-handle",
+    "path": "crates/finch-rt/src/arc/rt_handle.rs",
+    "before": "unsafe { rt_rc_dec_acyclic(candidate) };",
+    "after": "let _ = candidate;",
+    "harness": "kani_proofs::tbb_engine::proof_module_handle_publication",
+    "expect": "release the unpublished candidate before returning the winner",
+    "related": [
+      "the published payload must outlive both reader pins"
+    ]
   }
 ]

@@ -297,6 +297,87 @@ unsafe extern "C" fn kani_make_shared_model(root: *mut ObjHeader) {
 // arc/rt_handle.rs
 // ---------------------------------------------------------------------------
 
+/// A second initializer can finish between the first caller's load and
+/// compare-exchange. Keep both reader pins until the loser is destroyed.
+/// This selects the order of publication, without modeling CPU reordering.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        kani_destroy_object_model
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+pub(super) fn proof_module_handle_publication() {
+    #[cfg(kani)]
+    check_publication(kani::any());
+    #[cfg(not(kani))]
+    for overtaken in [false, true] {
+        check_publication(overtaken);
+    }
+}
+
+fn check_publication(overtaken: bool) {
+    use crate::arc::rt_handle::module_handle;
+    use core::sync::atomic::AtomicPtr;
+
+    let before = PROBE_DROPS.load(Ordering::SeqCst);
+    let slot = AtomicPtr::new(core::ptr::null_mut());
+    let mut other = core::ptr::null_mut();
+    // SAFETY: Only module_handle accesses the dedicated slot. Each initializer
+    // supplies a fresh shared Probe. We own every reader pin and simulate
+    // process exit by consuming the slot after both readers have left.
+    unsafe {
+        let first = module_handle(&slot, || {
+            let candidate = new_handle(&TBB_PROBE_DESC, Probe(0));
+            if overtaken {
+                other = module_handle(&slot, || new_handle(&TBB_PROBE_DESC, Probe(1)));
+            }
+            candidate
+        });
+        let winner = slot.load(Ordering::Acquire);
+        assert!(!winner.is_null() && first == winner);
+        assert!(if overtaken {
+            other == winner
+        } else {
+            other.is_null()
+        });
+        assert!(
+            PROBE_DROPS.load(Ordering::SeqCst) == before + usize::from(overtaken),
+            "release the unpublished candidate before returning the winner"
+        );
+        assert!(
+            (*winner).raw_count_word(Ordering::Acquire) == -2 - isize::from(overtaken),
+            "each reader needs one pin in addition to the slot claim"
+        );
+        assert!(
+            borrow_from_slot(&first.cast_const(), &TBB_PROBE_DESC)
+                .is_some_and(|probe| probe.0 == u64::from(overtaken))
+        );
+        rt_rc_dec(first);
+        rt_rc_dec(other);
+        assert_eq!((*winner).raw_count_word(Ordering::Acquire), -1);
+        rt_rc_dec(slot.into_inner());
+    }
+    assert!(
+        PROBE_DROPS.load(Ordering::SeqCst) == before + 1 + usize::from(overtaken),
+        "the published payload must outlive both reader pins"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(overtaken, "the second initializer publishes first");
+        kani::cover!(!overtaken, "the first initializer wins");
+    }
+}
+
 /// Proves the handle payload word round-trips any pointer, `destroy_boxed`
 /// drops the box exactly once (second call and null are no-ops), and a full
 /// `new_handle` / `handle_ref` / `OwnedHandle` lifecycle conserves strong
@@ -2154,6 +2235,7 @@ pub(super) fn proof_resume_after_take() {
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
     proof_rt_handle_payload_roundtrip();
+    proof_module_handle_publication();
     proof_stream_elem_box_kernels();
     proof_stream_thunk_env_claims();
     proof_stream_predicate_result();

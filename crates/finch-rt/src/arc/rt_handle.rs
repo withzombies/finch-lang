@@ -117,6 +117,7 @@ pub(crate) fn new_handle<T: Send + Sync + 'static>(
 /// shared, acyclic handle of the same type.
 // SAFETY: The compiler dedicates one zero-initialized slot to each declaration.
 // KANI: proof_module_atomic_identity, proof_service_c_abi_null_and_lifecycle_guards
+#[cfg_attr(kani, kani::requires(crate::kani_proofs::arc::shared_or_empty(slot.load(Ordering::Acquire))))]
 pub(crate) unsafe fn module_handle(
     slot: &AtomicPtr<ObjHeader>,
     init: impl FnOnce() -> *mut ObjHeader,
@@ -129,7 +130,7 @@ pub(crate) unsafe fn module_handle(
             Ok(_) => candidate,
             Err(winner) => {
                 // SAFETY: The failed exchange never published this sole claim.
-                // KANI: proof_module_atomic_identity, proof_service_c_abi_null_and_lifecycle_guards
+                // KANI: proof_module_handle_publication
                 unsafe { rt_rc_dec_acyclic(candidate) };
                 winner
             }

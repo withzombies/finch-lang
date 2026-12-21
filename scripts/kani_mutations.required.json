@@ -515,6 +515,9 @@
     "ffi-leading-nul-truncates-text",
     "ffi-short-byte-span"
   ],
+  "kani_proofs::tbb_engine::proof_module_handle_publication": [
+    "module-keep-losing-handle"
+  ],
   "kani_proofs::tbb_engine::proof_pool_slot_quota_and_sibling_decision": [
     "pool-inline-without-slot",
     "pool-invents-release",

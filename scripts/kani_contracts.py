@@ -62,6 +62,7 @@ CALLER_CHECKS = {
         "arc::header::rc_dec_step_kernel",
         "arc::header::rt_rc_inc",
         "arc::retire::retire",
+        "arc::rt_handle::module_handle",
         "arc::rt_handle::OwnedHandle::retain",
         "arc::weak::install_claim",
         "arc::weak::invalidate_weak_for_inner",
