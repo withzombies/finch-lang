@@ -59,6 +59,25 @@ These bounded checks cover individual decisions. The [runtime tests](../crates/f
 exercise races between tasks, including an outer cancellation during
 child cleanup.
 
+### What stays allocated after a burst?
+
+The [large cancellation case](../stress/cancellation_boundaries.finch)
+starts 5,000 clients, each with a sleeping child. After cancellation,
+every client waits again and checks its task-local value. In both Finch
+build modes the checks passed, but the macOS exit scan reported three
+288 KiB allocations. Counting the entries at shutdown showed that the
+task registry, parent links and interruptible waits were empty. Their
+tables still had space for over 10,000 entries apiece.
+
+These tables serve all runtimes in the process. They reuse their storage
+between bursts. Once the workers have stopped, shutdown locks one registry
+at a time and releases the storage of empty tables. A [two-runtime
+test](../crates/finch-rt/src/sched_bridge.rs) shuts down one runtime while
+the other has a pending wait. Its live registration must still accept
+the correct wake and reject a stale one. The [wait graph test](../crates/finch-rt/src/sync/actor/waits.rs)
+also checks capacity directly. Repeat the [large leak scan](../stress/README.md#run-larger-inputs-and-check-for-leaks)
+to exercise the complete program.
+
 ### Two cancellations on the same task
 
 A scope can receive its own cancellation and one meant for an outer

@@ -334,7 +334,7 @@ The [trace workloads](#trace-the-runtime) also run without a tracer.
 
 ```sh
 cargo build --locked -p finch-rt
-cargo test --locked -p finch-rt --lib sched::timers:: sched::poller_io_uring::
+cargo test --locked -p finch-rt --lib -- sched::timers:: sched::poller_io_uring::
 cargo test --locked -p finch-rt --test sync_and_scopes --test sched_and_io
 cargo test --locked -p finchc --test structured_drain --test inline_par_let --test actor_cancel_cycles
 FINCH_STRESS_CASE=cancellation_boundaries cargo test --locked --release -p finchc --test stress heavy_stress -- --ignored --exact --nocapture
@@ -417,9 +417,10 @@ several runs on the same host before drawing conclusions.
 ## Run larger inputs and check for leaks
 
 For larger inputs, run the heavy suite. By default, each case runs three
-times per Finch build mode with `--heavy`. On macOS the separate leak suite
-also runs each ordinary workload under `leaks --atExit`. The scanner must find
-zero leaked bytes and the program must still print its expected answer.
+times per Finch build mode with `--heavy`. On macOS use `native_leaks` for
+ordinary inputs and `heavy_leaks` for large ones. Both run each program
+directly, then repeat it with the same arguments under `leaks --atExit`.
+The scanner must find zero leaked bytes and the answers must match.
 The scanner looks for unreachable allocations. The weak references and
 release counters in the programs also detect objects kept alive too long
 by a reachable reference.
@@ -429,12 +430,16 @@ cargo build --locked --release -p finchc -p finch-rt
 cargo test --locked --release -p finchc --test stress heavy_stress -- --ignored --exact --nocapture
 # macOS only
 cargo test --locked --release -p finchc --test stress native_leaks -- --ignored --exact --nocapture
+cargo test --locked --release -p finchc --test stress heavy_leaks -- --ignored --exact --nocapture
+# Replay just the 5,000-client cancellation and clean shutdown check.
+FINCH_STRESS_CASE=cancellation_boundaries cargo test --locked --release -p finchc --test stress heavy_leaks -- --ignored --exact --nocapture
 ```
 
-To run all three suites against the same inputs in one test process, use
+To run all suites against the same sources in one test process, use
 `cargo test --locked --release -p finchc --test stress -- --include-ignored --nocapture --test-threads=1`.
 The defaults give 66 ordinary runs, 198 heavy runs and, on macOS,
-66 reference runs paired with 66 scans. Each suite builds 33 programs in two modes.
+66 reference runs paired with 66 scans per leak suite. Each suite builds
+33 programs in two modes.
 A separate test creates a 256 KiB frame, yields and checks both ends in each profile.
 The timeout regression also checks that a timed-out program leaves no worker
 process holding the test's output pipes open.

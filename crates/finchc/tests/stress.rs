@@ -44,19 +44,33 @@ enum Suite {
     Normal,
     Heavy,
     #[cfg(target_os = "macos")]
-    Leaks,
+    Leaks {
+        heavy: bool,
+    },
+}
+
+impl Suite {
+    fn heavy(self) -> bool {
+        match self {
+            Self::Normal => false,
+            Self::Heavy => true,
+            #[cfg(target_os = "macos")]
+            Self::Leaks { heavy } => heavy,
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
-fn check_leaks(binary: &std::path::Path, summary: &str, case: &str) {
+fn check_leaks(binary: &std::path::Path, summary: &str, case: &str, heavy: bool) {
     // leaks returns the scanner's status even if the program exited with an
     // error. Require the exact output of a successful direct run as well.
     let output = common::try_run_bounded(
         Command::new("/usr/bin/leaks")
             .args(["--quiet", "--atExit", "--"])
             .arg(binary)
+            .args(heavy.then_some("--heavy"))
             .current_dir(binary.parent().expect("build directory")),
-        Duration::from_secs(30),
+        Duration::from_secs(if heavy { 180 } else { 30 }),
     )
     .unwrap_or_else(|message| panic!("{case} leak scan: {message}"));
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -91,7 +105,7 @@ fn check_leaks(binary: &std::path::Path, summary: &str, case: &str) {
 }
 
 fn compare_profiles(name: &str, source: &str, suite: Suite, runs: usize) {
-    let heavy = suite == Suite::Heavy;
+    let heavy = suite.heavy();
     let mut reference = None;
     for release in [false, true] {
         let profile = if release { "optimized" } else { "debug" };
@@ -123,8 +137,8 @@ fn compare_profiles(name: &str, source: &str, suite: Suite, runs: usize) {
                 assert_eq!(&summary, expected, "{case} produced a different answer");
             }
             #[cfg(target_os = "macos")]
-            if suite == Suite::Leaks {
-                check_leaks(&binary, &summary, &case);
+            if let Suite::Leaks { .. } = suite {
+                check_leaks(&binary, &summary, &case, heavy);
             }
             println!("{case} {elapsed:?} {}", summary.trim_end());
             reference = Some(summary);
@@ -315,7 +329,7 @@ fn run_suite(suite: Suite) {
     };
     static CASES: OnceLock<Vec<(String, String)>> = OnceLock::new();
     let cases = CASES.get_or_init(load_cases);
-    let generated = ("call_shapes".to_owned(), call_shapes(suite == Suite::Heavy));
+    let generated = ("call_shapes".to_owned(), call_shapes(suite.heavy()));
     let mut inputs = std::iter::once(&generated).chain(cases);
     if let Some(filter) = std::env::var_os("FINCH_STRESS_CASE") {
         let (name, source) = inputs.find(|(name, _)| filter == name.as_str())
@@ -342,5 +356,12 @@ fn heavy_stress() {
 #[test]
 #[ignore = "run every normal workload under macOS leaks in both profiles"]
 fn native_leaks() {
-    run_suite(Suite::Leaks);
+    run_suite(Suite::Leaks { heavy: false });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "run every heavy workload under macOS leaks in both profiles"]
+fn heavy_leaks() {
+    run_suite(Suite::Leaks { heavy: true });
 }
