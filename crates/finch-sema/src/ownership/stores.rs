@@ -49,8 +49,17 @@ impl Checker<'_> {
                         independent = true;
                     }
                 }
-                Origin::Site(..) => {}
-                _ => independent = true,
+                // An invocation limit and a capture describe the contents
+                // of a local owner. They do not publish a replacement.
+                // Escaped owners still propagate publication via connect.
+                Origin::Site(..)
+                | Origin::OneShot(_)
+                | Origin::LocalCapture(..)
+                | Origin::LocalRecipe(..) => {}
+                Origin::ActorState
+                | Origin::Global
+                | Origin::Borrow(..)
+                | Origin::MutableCell(_) => independent = true,
             }
         }
         if !destinations.is_empty() {

@@ -329,10 +329,27 @@ func main() {
 }
 ```
 
-Finch can lose track of which callback you picked from a collection.
-It can also reject a second call after you replace a field with a new
-callback. Give independent jobs separate local bindings in those cases.
-If every call needs a new parcel, construct it inside the callback.
+Two jobs can run once each when they capture different parcels. For
+an immutable array of named callbacks, Finch can tell which one a
+constant index selects.
+
+```finch
+# class Parcel { var count: Int }
+# func unpack(_ parcel: Parcel) -> Int { parcel.count }
+func main() {
+    let red = Parcel(count: 3)
+    let blue = Parcel(count: 5)
+    let openRed = { unpack(move red) }
+    let openBlue = { unpack(move blue) }
+    let jobs = [openRed, openBlue]
+    precondition(jobs[0]() + jobs[1]() == 8)
+}
+```
+
+With a computed index, a mutable collection or several callback fields
+on one object, Finch may have to assume that two calls select the same
+job. Use separate local bindings if that happens. If every call needs a
+new parcel, construct it inside the callback.
 
 Moving a value consumes the named binding. Other independent value
 copies survive. A move of an object requires exclusive control of its

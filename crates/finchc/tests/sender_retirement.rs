@@ -182,6 +182,7 @@ fn stored_callbacks_leave_empty_environments_and_each_iteration_starts_fresh() {
         "sender_callbacks",
         r#"
 func pass(_ body: () -> Int) -> () -> Int { body }
+class Slot { var body: () -> Int }
 func main() {
     for i in 0..<3 {
         let item = Item(value: i)
@@ -197,9 +198,20 @@ func main() {
     let pending = [finish]
     let call = once
     precondition(call(pending[0]) == 42)
+
+    let left = Item(value: 13)
+    let right = Item(value: 29)
+    let first = { consume(move left) }
+    let second = { consume(move right) }
+    let pair = (first, second)
+    let slot = Slot(body: { 0 })
+    slot.body = pair.0
+    let a = slot.body()
+    slot.body = pair.1
+    precondition(a + slot.body() == 42)
     print(f"at exit {drops.read()}")
 }
 "#,
-        "inside 1\ninside 2\ninside 3\nat exit 4\n",
+        "inside 1\ninside 2\ninside 3\nat exit 6\n",
     );
 }

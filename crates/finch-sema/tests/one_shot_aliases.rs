@@ -187,3 +187,56 @@ func main() {{
         );
     }
 }
+
+#[test]
+fn fixed_storage_preserves_independent_callback_identities() {
+    for use_site in [
+        "let both = (action, other)\n    return both.0() + both.1()",
+        "let values = [action, other]\n    let alias = values\n    return alias[1]() + values[0]()",
+        "let slot = Slot(body: { 0 })\n    slot.body = action\n    let first = slot.body()\n    slot.body = other\n    return first + slot.body()",
+    ] {
+        let source = exercise(&format!(
+            "let next = Item(value: 27)\n    let other = {{ read(move next) }}\n    {use_site}"
+        ));
+        let out = check_source("fixed.finch", source);
+        assert!(
+            out.is_ok(),
+            "{use_site}\n{:#?}",
+            out.diagnostics.diagnostics()
+        );
+    }
+}
+
+#[test]
+fn selecting_a_slot_or_replacing_it_must_not_forget_a_previous_use() {
+    for (use_site, second) in [
+        (
+            "let both = [action, other]\n    let index = if flag { 0 } else { 1 }\n    return both[index]() + both[1]()",
+            "both[1]()",
+        ),
+        (
+            "let slot = Slot(body: { 0 })\n    slot.body = action\n    let old = slot.body\n    let first = old()\n    slot.body = other\n    return first + old()",
+            "old()",
+        ),
+        (
+            "let slot = Pair(a: { 0 }, b: { 0 })\n    slot.a = action\n    let first = slot.a()\n    slot.b = other\n    return first + slot.a()",
+            "slot.a()",
+        ),
+    ] {
+        let source = format!(
+            "class Pair {{ var a: () -> Int\n    var b: () -> Int }}\n{}",
+            exercise(&format!(
+                "let next = Item(value: 27)\n    let other = {{ read(move next) }}\n    {use_site}"
+            ))
+        );
+        let out = check_source("replaced.finch", &source);
+        let errors = out.diagnostics.diagnostics();
+        assert!(
+            errors.iter().any(|error| {
+                error.code.is_some_and(|code| code.as_str() == "E0424")
+                    && error.primary_span().and_then(|s| source.get(s.range())) == Some(second)
+            }),
+            "{use_site}\n{errors:#?}"
+        );
+    }
+}

@@ -3,7 +3,8 @@
 //! forwarding. Check their shared single-use obligations at the actual call.
 
 use super::{Checker, ClosureId, Origin, Pass, Roots, SemaContext, State, StoredFields, Ty};
-use crate::hir::{MaxInvocations, ParamSummary};
+use crate::hir::{HirExpr, HirExprKind, MaxInvocations, ParamSummary};
+use crate::ids::LocalId;
 use finch_diagnostics::{Diagnostic, Span};
 
 pub(super) fn holds_callback(ctx: &SemaContext, ty: &Ty, path: &mut StoredFields) -> bool {
@@ -35,6 +36,80 @@ pub(super) fn limit(usage: Option<&ParamSummary>) -> MaxInvocations {
 }
 
 impl Checker<'_> {
+    /// A literal with immutable callback bindings preserves its order. A
+    /// dynamic index or a mutable source keeps the conservative union.
+    pub(super) fn note_callback_slots(&mut self, id: LocalId, value: &HirExpr) {
+        if self.local(id).is_none_or(|l| l.is_var) {
+            return;
+        }
+        let slots = match &value.kind {
+            HirExprKind::Tuple(parts) | HirExprKind::ArrayLit(parts) => parts
+                .iter()
+                .map(|part| {
+                    if let HirExprKind::Local(slot) = part.kind
+                        && matches!(part.ty, Ty::Fn { .. })
+                        && self.local(slot).is_some_and(|l| !l.is_var)
+                    {
+                        Some(slot)
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+            HirExprKind::Local(from) => self.callback_slots.get(from).cloned(),
+            _ => None,
+        };
+        if let Some(slots) = slots {
+            self.callback_slots.insert(id, slots);
+        }
+    }
+
+    pub(super) fn project_callback(
+        &self,
+        owner: &HirExpr,
+        index: usize,
+        roots: &mut Roots,
+        state: &State,
+    ) {
+        if let HirExprKind::Local(id) = owner.kind
+            && let Some(slots) = self.callback_slots.get(&id)
+            && let Some(slot) = slots.get(index)
+            && let Some(selected) = state.values.get(slot)
+        {
+            roots.retain(|r| !matches!(r, Origin::OneShot(_)) || selected.contains(r));
+        }
+    }
+
+    /// When this field is the only possible path to a callback, replacing
+    /// it also replaces that obligation on this binding. Other references
+    /// (including a copy of the old callback) keep their original history.
+    pub(super) fn replace_callback_field(
+        &self,
+        receiver: &HirExpr,
+        index: usize,
+        value: &Roots,
+        state: &mut State,
+    ) {
+        let (HirExprKind::Local(id), Ty::Class { def, .. }) = (&receiver.kind, &receiver.ty) else {
+            return;
+        };
+        let Some(class) = self.ctx.classes.get(def) else {
+            return;
+        };
+        if class
+            .fields
+            .get(index)
+            .is_some_and(|field| matches!(field.ty, Ty::Fn { .. }))
+            && !class.fields.iter().enumerate().any(|(other, field)| {
+                index != other && holds_callback(self.ctx, &field.ty, &mut StoredFields::default())
+            })
+            && let Some(current) = state.values.get_mut(id)
+        {
+            current.retain(|r| !matches!(r, Origin::OneShot(_)));
+            current.extend(value.iter().filter(|r| matches!(r, Origin::OneShot(_))));
+        }
+    }
+
     /// A literal inside a loop normally creates an independent environment
     /// each time. A binding outside the loop can still hold an older one from
     /// this site. In that case do not forget the previous invocation.

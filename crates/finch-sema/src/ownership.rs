@@ -549,6 +549,8 @@ struct Checker<'a> {
     /// Resolve indirect helper usage only for functions that actually
     /// pass a consuming closure through a function value.
     callback_targets: Option<crate::closures::CallTargets>,
+    /// Immutable tuple and array elements with a known source binding.
+    callback_slots: HashMap<LocalId, std::rc::Rc<[LocalId]>>,
     /// Aliases of the elements supplied to a collection callback. Consumed
     /// by that literal only, before checking any nested expression.
     element_inputs: Roots,
@@ -590,6 +592,7 @@ fn analyze(
         loops: vec![],
         callback: CallbackUse::Stored,
         callback_targets: None,
+        callback_slots: HashMap::new(),
         element_inputs: Roots::new(),
         factory_scope: None,
         borrowed_captures: BTreeSet::new(),
@@ -1146,6 +1149,12 @@ impl<'a> Checker<'a> {
                 }
                 self.bind_pattern(pattern, &roots, state);
                 if let HirPatternKind::Binding(id) = pattern.kind
+                    && let Some(value) = init
+                    && single_use::contains_callback(&roots)
+                {
+                    self.note_callback_slots(id, value);
+                }
+                if let HirPatternKind::Binding(id) = pattern.kind
                     && let Some(HirExpr {
                         kind: HirExprKind::Local(from),
                         ..
@@ -1338,6 +1347,11 @@ impl<'a> Checker<'a> {
                     self.check_scope_escape(roots, span);
                 }
                 self.check_actor_field(receiver, span);
+                if let HirAssignTarget::Field { field_index, .. } = target
+                    && single_use::contains_callback(&owners)
+                {
+                    self.replace_callback_field(receiver, *field_index, roots, state);
+                }
                 if self.func.kind == FuncKind::Init
                     && matches!(receiver.kind, HirExprKind::Local(id)
                     if self.local(id).is_some_and(|l| l.is_self))
@@ -1700,8 +1714,12 @@ impl<'a> Checker<'a> {
                 }
                 roots
             }
-            HirExprKind::TupleIndex { receiver, .. }
-            | HirExprKind::Unary {
+            HirExprKind::TupleIndex { receiver, index } => {
+                let mut roots = self.expr(receiver, state);
+                self.project_callback(receiver, *index as usize, &mut roots, state);
+                roots
+            }
+            HirExprKind::Unary {
                 operand: receiver, ..
             }
             | HirExprKind::ForceUnwrap(receiver)
@@ -1735,8 +1753,13 @@ impl<'a> Checker<'a> {
             HirExprKind::Index {
                 receiver, index, ..
             } => {
-                let roots = self.expr(receiver, state);
+                let mut roots = self.expr(receiver, state);
                 self.expr(index, state);
+                if let HirExprKind::IntLit { value, .. } = index.kind
+                    && let Ok(slot) = usize::try_from(value)
+                {
+                    self.project_callback(receiver, slot, &mut roots, state);
+                }
                 roots
             }
             HirExprKind::Tuple(elems) | HirExprKind::ArrayLit(elems) => {
