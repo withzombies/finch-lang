@@ -588,7 +588,8 @@ impl<State: 'static> Service<State> {
         R: Send + 'static,
         F: FnOnce(&mut State) -> R + Send + 'static,
     {
-        self.call_with_hooks(|| {}, work)
+        let (entry_id, slot) = self.enqueue(work)?;
+        self.wait_reply(entry_id, &slot, None::<fn()>)
     }
 
     /// Hold the admission lock through enqueue so a new request cannot
@@ -633,10 +634,8 @@ impl<State: 'static> Service<State> {
         }
     }
 
-    /// Test-hooked variant of [`Self::call`] invoking `on_after_reply_ready`
-    /// right before the caller checks its reply slot after parking (used to
-    /// deterministically delay caller resumption after reply publication and
-    /// race it against shutdown, historical design archive: `book/plan.md` line 584).
+    /// Test variant of [`Self::call`]. Pause once between reply publication
+    /// and consumption, even if the owner finished before the caller parked.
     pub fn call_with_hooks<R, H, F>(
         &self,
         on_before_read_reply: H,
@@ -645,6 +644,15 @@ impl<State: 'static> Service<State> {
     where
         R: Send + 'static,
         H: FnOnce(),
+        F: FnOnce(&mut State) -> R + Send + 'static,
+    {
+        let (entry_id, slot) = self.enqueue(work)?;
+        self.wait_reply(entry_id, &slot, Some(on_before_read_reply))
+    }
+
+    fn enqueue<R, F>(&self, work: F) -> Result<(u64, Arc<ReplySlot<R>>), ServiceCallError>
+    where
+        R: Send + 'static,
         F: FnOnce(&mut State) -> R + Send + 'static,
     {
         let hooks = scheduler_hooks();
@@ -679,8 +687,17 @@ impl<State: 'static> Service<State> {
             entry_id
         };
 
-        // Wait for a typed reply. Only the caller can consume it.
-        let mut before_read_hook = Some(on_before_read_reply);
+        Ok((entry_id, slot))
+    }
+
+    // Only the caller can consume a typed reply.
+    fn wait_reply<R, H: FnOnce()>(
+        &self,
+        entry_id: u64,
+        slot: &ReplySlot<R>,
+        mut before_read_hook: Option<H>,
+    ) -> Result<R, ServiceCallError> {
+        let hooks = scheduler_hooks();
         loop {
             let waiter = {
                 let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -712,6 +729,14 @@ impl<State: 'static> Service<State> {
                 }
                 match &mut slot_st.outcome {
                     ReplySlotOutcome::Replied(opt) => {
+                        if let Some(callback) = before_read_hook.take() {
+                            // The callback may wait for shutdown. Let the
+                            // owner close, then recheck caller cancellation.
+                            drop(slot_st);
+                            drop(st);
+                            callback();
+                            continue;
+                        }
                         if let Some(reply) = opt.take() {
                             return Ok(reply);
                         }
@@ -736,10 +761,6 @@ impl<State: 'static> Service<State> {
 
             let _ = hooks.park_waiter(&waiter, /* respect_cancel = */ true);
             hooks.retire_waiter(&waiter);
-
-            if let Some(cb) = before_read_hook.take() {
-                cb();
-            }
 
             {
                 let mut slot_st = slot.state.lock().unwrap_or_else(|e| e.into_inner());

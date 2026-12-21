@@ -2,6 +2,26 @@ use super::*;
 use crate::sync::run_in_fresh_task;
 use std::thread::{self, JoinHandle};
 
+#[test]
+fn reply_published_before_first_wait_can_race_shutdown() {
+    run_in_fresh_task(|_| {
+        let service = Service::<()>::new();
+        let slot = ReplySlot::new();
+        slot.mark_dispatched();
+        assert_eq!(slot.publish(42), (None, None));
+        let mut calls = 0;
+        let before_read = || {
+            calls += 1;
+            // The observer may need both locks to drive shutdown.
+            assert!(service.inner.try_lock().is_ok());
+            assert!(slot.state.try_lock().is_ok());
+            assert!(slot.close_after_dispatch().is_none());
+        };
+        assert_eq!(service.wait_reply(1, &slot, Some(before_read)), Ok(42));
+        assert_eq!(calls, 1);
+    });
+}
+
 fn queue_caller(
     service: &Service<()>,
     position: usize,
