@@ -1396,5 +1396,61 @@
     "after": "self.has_turn |= incoming.has_turn;",
     "harness": "kani_proofs::grants::proof_actor_grant",
     "expect": "a denied path cannot authorize actor cleanup"
+  },
+  {
+    "id": "abi-witness-first-method",
+    "path": "crates/finch-abi/src/descriptor.rs",
+    "before": "*self.methods.add(slot)",
+    "after": "*self.methods.add(0)",
+    "harness": "kani_proofs::proof_witness_table_read_only_lookup",
+    "expect": "return only the method in the requested slot"
+  },
+  {
+    "id": "abi-witness-loses-last",
+    "path": "crates/finch-abi/src/descriptor.rs",
+    "before": "slot >= self.method_count ||",
+    "after": "slot >= self.method_count.saturating_sub(1) ||",
+    "harness": "kani_proofs::proof_witness_table_read_only_lookup",
+    "expect": "return only the method in the requested slot"
+  },
+  {
+    "id": "abi-witness-narrow-id",
+    "path": "crates/finch-abi/src/descriptor.rs",
+    "before": "            trait_id,\n            method_count: methods.len(),",
+    "after": "            trait_id: trait_id as u32 as u64,\n            method_count: methods.len(),",
+    "harness": "kani_proofs::proof_witness_table_read_only_lookup",
+    "expect": "preserve the full trait identity"
+  },
+  {
+    "id": "abi-witness-wrong-count",
+    "path": "crates/finch-abi/src/descriptor.rs",
+    "before": "method_count: methods.len(),",
+    "after": "method_count: methods.len().saturating_sub(1),",
+    "harness": "kani_proofs::proof_witness_table_read_only_lookup",
+    "expect": "count methods in the supplied slice"
+  },
+  {
+    "id": "abi-witness-null-as-method",
+    "path": "crates/finch-abi/src/descriptor.rs",
+    "before": "if slot >= self.method_count || self.methods.is_null() {\n            return None;\n        }",
+    "after": "if slot >= self.method_count { return None; }\n        if self.methods.is_null() { return Some(core::ptr::null()); }",
+    "harness": "kani_proofs::proof_witness_table_read_only_lookup",
+    "expect": "a null table has no readable method"
+  },
+  {
+    "id": "abi-capacity-reports-length",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "unsafe { (*ptr).cap }",
+    "after": "unsafe { (*ptr).len }",
+    "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
+    "expect": "preserve the full buffer capacity"
+  },
+  {
+    "id": "abi-fixed-payload-alignment",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "let offset = BufferHeader::data_offset(elem_align);",
+    "after": "let offset = BufferHeader::data_offset(elem_align.max(16));",
+    "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
+    "expect": "avoid padding before narrow elements"
   }
 ]

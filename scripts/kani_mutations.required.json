@@ -98,6 +98,8 @@
     "future-wrong-wait-generation"
   ],
   "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning": [
+    "abi-capacity-reports-length",
+    "abi-fixed-payload-alignment",
     "abi-ignore-large-empty-alignment",
     "abi-shared-buffer-local",
     "abi-truncate-length",
@@ -191,6 +193,13 @@
     "abi-actor-aliases-class",
     "abi-any-requested-bit",
     "abi-overwrite-flags"
+  ],
+  "kani_proofs::proof_witness_table_read_only_lookup": [
+    "abi-witness-first-method",
+    "abi-witness-loses-last",
+    "abi-witness-narrow-id",
+    "abi-witness-null-as-method",
+    "abi-witness-wrong-count"
   ],
   "kani_proofs::sched::proof_guarded_segment_handoff": [
     "segment-expose-reserve",

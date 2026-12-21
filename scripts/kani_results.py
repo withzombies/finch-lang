@@ -10,15 +10,16 @@ REQUIRED = {
     # The ABI crate runs without a filter. Include new harnesses automatically
     # and check that dropping an existing proof cannot turn the job green.
     "finch-abi": {
+        "kani_proofs::proof_witness_table_read_only_lookup": 8,
         "kani_proofs::proof_type_flags_bitfield_predicates": 4,
         "kani_proofs::proof_supported_target_triple_roundtrip": 3,
         "kani_proofs::proof_existential_box_inline_vs_heap_layout": 4,
         "kani_proofs::proof_outcome_header_16b_payload_alignment": 4,
         "kani_proofs::proof_call_status_discriminant_bijection": 4,
-        "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning": 6,
+        "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning": 10,
         "kani_proofs::proof_rc_mode_word_classification": 4,
         "kani_proofs::proof_aligned_payload_offset_bounds_and_alignment": 4,
-        "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 3,
+        "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
         "kani_proofs::batteries_crypto_regex::proof_endian_word_offset": 7,

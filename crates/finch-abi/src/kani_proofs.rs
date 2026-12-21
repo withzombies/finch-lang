@@ -9,6 +9,7 @@
 use core::mem::{align_of, offset_of, size_of};
 
 mod headers;
+mod witness;
 
 use crate::descriptor::{ExistentialBox, MethodPtr, TypeDesc, TypeFlags, WitnessTable};
 use crate::header::{DESC_TAG_MASK, OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, ObjHeader};
@@ -68,6 +69,7 @@ pub fn proof_obj_header_3bit_tag_roundtrip() {
     for before in 0..8 {
         for after in 0..8 {
             headers::tags(0x2000 + before, after, -2);
+            headers::tags(0x2008 + before, after, 2);
         }
     }
 }
@@ -246,7 +248,7 @@ pub fn proof_outcome_header_16b_payload_alignment() {
 
 /// The two words occupy exactly the ABI register payload limit. The code
 /// generator makes the register placement decision. Check both stored
-/// pointers and the method lookup bounds here.
+/// pointers independently, including partially initialized sentinels.
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_existential_box_inline_vs_heap_layout() {
     assert_eq!(size_of::<ExistentialBox>(), 2 * size_of::<usize>());
@@ -287,35 +289,10 @@ pub fn proof_existential_box_inline_vs_heap_layout() {
     let empty = ExistentialBox::null();
     assert!(empty.is_null() && empty.payload.is_null() && empty.witness.is_null());
 
-    // Symbolic `WitnessTable::method_ptr` bounds check.
-    let slot: usize = kani::any();
-    // SAFETY: `ABI_KANI_WITNESS` references static `ABI_KANI_METHODS` of length 2.
-    let looked_up = unsafe { ABI_KANI_WITNESS.method_ptr(slot) };
-    if slot < 2 {
-        assert_eq!(looked_up, Some(ABI_KANI_METHODS[slot].0));
-    } else {
-        assert_eq!(looked_up, None);
-    }
-
-    // Null `methods` table always yields `None`, even for `slot == 0`.
-    let null_wt = WitnessTable {
-        type_desc: &ABI_KANI_DESC,
-        trait_id: 1,
-        method_count: 2,
-        methods: core::ptr::null(),
-    };
-    // SAFETY: `null_wt.methods` is null, which `method_ptr` explicitly guards.
-    assert_eq!(unsafe { null_wt.method_ptr(slot) }, None);
     #[cfg(kani)]
     {
-        kani::cover!(
-            !boxed.is_null() && slot == 1 && looked_up.is_some(),
-            "last method"
-        );
-        kani::cover!(
-            !boxed.is_null() && slot == 2 && looked_up.is_none(),
-            "first missing method"
-        );
+        kani::cover!(!boxed.is_null(), "a live payload and witness");
+        kani::cover!(!payload_non_null && !witness_non_null, "empty sentinel");
         kani::cover!(
             payload_non_null && !witness_non_null,
             "missing witness only"
@@ -324,6 +301,21 @@ pub fn proof_existential_box_inline_vs_heap_layout() {
             !payload_non_null && witness_non_null,
             "missing payload only"
         );
+    }
+}
+
+/// Reads exact method addresses from bounded immutable static tables.
+/// This checks the representation and lookup, including invalid slots.
+/// The unsafe Sync contracts also require an API and caller audit.
+#[cfg_attr(kani, kani::proof)]
+pub fn proof_witness_table_read_only_lookup() {
+    #[cfg(kani)]
+    witness::lookup(kani::any(), kani::any(), kani::any());
+    #[cfg(not(kani))]
+    for selection in 0..4 {
+        for slot in [0, 1, 2, usize::MAX] {
+            witness::lookup(selection, slot, u64::MAX);
+        }
     }
 }
 
@@ -489,6 +481,7 @@ pub fn run_all_kani_smoke_proofs() {
     proof_call_status_discriminant_bijection();
     proof_outcome_header_16b_payload_alignment();
     proof_existential_box_inline_vs_heap_layout();
+    proof_witness_table_read_only_lookup();
     proof_supported_target_triple_roundtrip();
     proof_type_flags_bitfield_predicates();
 }

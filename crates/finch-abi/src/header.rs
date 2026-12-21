@@ -210,11 +210,14 @@ impl ObjHeader {
     ///
     /// # Safety
     /// The `ObjHeader` must hold a valid, non-null pointer to a live `TypeDesc`
-    /// that outlives `'a`.
+    /// that remains immutable and valid for shared reads throughout `'a`.
+    // SAFETY: The caller provides a live descriptor for the returned borrow.
+    // KANI: proof_obj_header_3bit_tag_roundtrip
     pub unsafe fn desc<'a>(&self) -> &'a TypeDesc {
         let ptr = self.desc_ptr();
         // SAFETY: Caller guarantees `ptr` is non-null, aligned, and points to a
         // valid `TypeDesc` alive for `'a`.
+        // KANI: proof_obj_header_3bit_tag_roundtrip
         unsafe { &*ptr }
     }
 
@@ -347,11 +350,14 @@ pub fn is_empty_buffer_handle(ptr: *const BufferHeader) -> bool {
 /// # Safety
 /// If `ptr` is non-null, it must point to a valid, initialized `BufferHeader`
 /// readable for the duration of the call.
+// SAFETY: The caller permits a metadata read unless this is the null sentinel.
+// KANI: proof_buffer_header_uniqueness_and_borrow_pinning
 pub unsafe fn buffer_len(ptr: *const BufferHeader) -> usize {
     if ptr.is_null() {
         return 0;
     }
     // SAFETY: Caller guarantees non-null `ptr` points to a valid `BufferHeader`.
+    // KANI: proof_buffer_header_uniqueness_and_borrow_pinning
     unsafe { (*ptr).len }
 }
 
@@ -361,11 +367,14 @@ pub unsafe fn buffer_len(ptr: *const BufferHeader) -> usize {
 /// # Safety
 /// If `ptr` is non-null, it must point to a valid, initialized `BufferHeader`
 /// readable for the duration of the call.
+// SAFETY: The caller permits a metadata read unless this is the null sentinel.
+// KANI: proof_buffer_header_uniqueness_and_borrow_pinning
 pub unsafe fn buffer_cap(ptr: *const BufferHeader) -> usize {
     if ptr.is_null() {
         return 0;
     }
     // SAFETY: Caller guarantees non-null `ptr` points to a valid `BufferHeader`.
+    // KANI: proof_buffer_header_uniqueness_and_borrow_pinning
     unsafe { (*ptr).cap }
 }
 
@@ -377,6 +386,8 @@ pub unsafe fn buffer_cap(ptr: *const BufferHeader) -> usize {
 /// # Safety
 /// If `ptr` is non-null, it must point to the base of an allocation large enough
 /// to contain `BufferHeader` plus padding to `elem_align`.
+// SAFETY: The caller supplies provenance for the complete padded header.
+// KANI: proof_buffer_header_uniqueness_and_borrow_pinning
 pub unsafe fn buffer_data_ptr(ptr: *mut BufferHeader, elem_align: usize) -> *mut u8 {
     assert!(
         elem_align != 0 && elem_align.is_power_of_two(),
@@ -388,6 +399,7 @@ pub unsafe fn buffer_data_ptr(ptr: *mut BufferHeader, elem_align: usize) -> *mut
     let offset = BufferHeader::data_offset(elem_align);
     // SAFETY: Caller guarantees `ptr` points to an allocation at least `offset`
     // bytes large.
+    // KANI: proof_buffer_header_uniqueness_and_borrow_pinning
     unsafe { ptr.cast::<u8>().add(offset) }
 }
 
