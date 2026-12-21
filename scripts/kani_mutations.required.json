@@ -35,6 +35,11 @@
   "kani_proofs::actor_edges::proof_actor_edges_alias_accounting": [
     "actor-collapse-alias-edges"
   ],
+  "kani_proofs::actor_edges::proof_actor_edges_count_contract": [
+    "actor-accept-excess-edges",
+    "actor-admit-limit",
+    "actor-ignore-pin"
+  ],
   "kani_proofs::actor_edges::proof_actor_edges_identify": [
     "actor-ignore-refused-validation",
     "actor-keep-retired-pin"
@@ -65,9 +70,6 @@
     "storage-skip-zero-count"
   ],
   "kani_proofs::arc::proof_actor_graph_lifetime": [
-    "actor-accept-excess-edges",
-    "actor-admit-limit",
-    "actor-ignore-pin",
     "actor-pin-acyclic",
     "actor-visit-busy"
   ],

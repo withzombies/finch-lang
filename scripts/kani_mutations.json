@@ -391,27 +391,24 @@
     "path": "crates/finch-rt/src/arc/actors.rs",
     "before": "word.unsigned_abs() == incoming + usize::from(pinned)",
     "after": "word.unsigned_abs() == incoming",
-    "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
-    "expect": "only exact internal claims may retire an actor graph",
-    "related": [
-      "assertion failed: internal == !external"
-    ]
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_count_contract",
+    "expect": "|yes: &bool| *yes == crate::kani_proofs::actor_edges::balanced(word, incoming, pinned)"
   },
   {
     "id": "actor-accept-excess-edges",
     "path": "crates/finch-rt/src/arc/actors.rs",
     "before": "word.unsigned_abs() == incoming + usize::from(pinned)",
     "after": "word.unsigned_abs() <= incoming + usize::from(pinned)",
-    "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
-    "expect": "only exact internal claims may retire an actor graph"
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_count_contract",
+    "expect": "|yes: &bool| *yes == crate::kani_proofs::actor_edges::balanced(word, incoming, pinned)"
   },
   {
     "id": "actor-admit-limit",
     "path": "crates/finch-rt/src/arc/actors.rs",
     "before": "&& incoming < MAX_STRONG_COUNT",
     "after": "&& incoming <= MAX_STRONG_COUNT",
-    "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
-    "expect": "only exact internal claims may retire an actor graph"
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_count_contract",
+    "expect": "|yes: &bool| *yes == crate::kani_proofs::actor_edges::balanced(word, incoming, pinned)"
   },
   {
     "id": "actor-visit-busy",
