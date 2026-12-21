@@ -19,6 +19,7 @@ use crate::batteries::wire::alloc_u8_array;
 use crate::collections::string::string_from_str as alloc_finch_string;
 use crate::ffi::{Input, borrow_finch_string, write_out_slot};
 use crate::io::file::{File, FileReader};
+use crate::io::socket::read::{READ_SCRATCH, chunk_len};
 use crate::io::socket::{IoError, Listener, Socket};
 
 // Each handle owns a native value. Explicit close is observable through
@@ -64,7 +65,7 @@ pub(crate) const fn io_error_status_code(err: IoError) -> i32 {
     }
 }
 
-/// Clamps signed Finch `max_bytes` into a non-negative allocation length.
+/// Convert a signed Finch limit to a non-negative byte count.
 pub(crate) const fn clamp_finch_io_cap(max_bytes: i64) -> usize {
     if max_bytes <= 0 {
         0
@@ -338,8 +339,17 @@ pub unsafe extern "C" fn rt_finch_socket_read(
     let Some(sock_ref) = (unsafe { handle_ref::<Socket>(sock, &SOCKET) }) else {
         return IOERR_CLOSED;
     };
-    let mut buf = vec![0u8; cap];
-    match sock_ref.read(&mut buf) {
+    // A parked read keeps its scratch space in its own stable task frame.
+    // Only a larger request needs a bounded temporary heap buffer.
+    let mut scratch = [0u8; READ_SCRATCH];
+    let mut large;
+    let buf = if cap <= READ_SCRATCH {
+        &mut scratch[..cap]
+    } else {
+        large = vec![0u8; chunk_len(cap)];
+        large.as_mut_slice()
+    };
+    match sock_ref.read(buf) {
         Ok(n) => {
             let arr = alloc_finch_u8_array(&buf[..n]);
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
@@ -406,23 +416,8 @@ pub unsafe extern "C" fn rt_finch_socket_read_line(
     let Some(sock_ref) = (unsafe { handle_ref::<Socket>(sock, &SOCKET) }) else {
         return IOERR_CLOSED;
     };
-    let mut bytes = Vec::new();
-    loop {
-        match sock_ref.read_byte() {
-            Ok(b'\n') => {
-                if bytes.last() == Some(&b'\r') {
-                    bytes.pop();
-                }
-                break;
-            }
-            Ok(b) => bytes.push(b),
-            Err(IoError::Closed) if !bytes.is_empty() => break,
-            // SAFETY: `out_err_msg` validity guaranteed by caller.
-            // KANI: proof_finch_io_string_and_error_encoding
-            Err(e) => return unsafe { encode_io_err(e, out_err_msg) },
-        }
-    }
-    match String::from_utf8(bytes) {
+    let mut scratch = [0u8; READ_SCRATCH];
+    match sock_ref.read_line(&mut scratch) {
         Ok(line) => {
             let s = alloc_finch_string(&line);
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
@@ -432,7 +427,7 @@ pub unsafe extern "C" fn rt_finch_socket_read_line(
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
         // KANI: proof_finch_io_string_and_error_encoding
-        Err(_) => unsafe { encode_io_err(IoError::InvalidInput, out_err_msg) },
+        Err(e) => unsafe { encode_io_err(e, out_err_msg) },
     }
 }
 

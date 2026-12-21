@@ -365,6 +365,30 @@ pub(super) fn proof_socket_sockaddr_in_and_errno_roundtrip() {
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(16))]
 pub(super) fn proof_socket_c_abi_handle_and_slice_guards() {
+    use crate::io::socket::read::{chunk_len, line_prefix};
+
+    let requested: usize = kani::any();
+    let limit = chunk_len(requested);
+    assert!(limit <= requested && limit <= 64 * 1024);
+    assert_eq!(limit == 0, requested == 0);
+
+    // Even when more than one line arrives in a read, consume at most
+    // the bytes through the first LF. The kernel owns the rest.
+    let bytes: [u8; 4] = kani::any();
+    let available: usize = kani::any();
+    kani::assume(available <= bytes.len());
+    if available <= bytes.len() {
+        let consumed = line_prefix(&bytes[..available]);
+        assert!(consumed <= available);
+        assert_eq!(consumed == 0, available == 0);
+        if consumed < available {
+            assert_eq!(bytes[consumed - 1], b'\n');
+        }
+        for &b in &bytes[..consumed.saturating_sub(1)] {
+            assert_ne!(b, b'\n');
+        }
+    }
+
     let len: usize = kani::any();
     let cond = len <= 4;
     kani::assume(cond);

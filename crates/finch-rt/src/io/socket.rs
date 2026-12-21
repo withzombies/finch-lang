@@ -480,6 +480,7 @@ fn finish_cancelled_turn_wait<'a>(
     Err(IoError::Cancelled)
 }
 
+pub(crate) mod read;
 pub(crate) mod udp;
 pub use udp::UdpSocket;
 
@@ -924,48 +925,6 @@ impl Socket {
                 inner: SocketInner::from_configured_fd(fds[1]),
             },
         ))
-    }
-
-    /// Reads up to `buf.len()` bytes cooperatively using the socket's independent read queue.
-    pub fn read(&self, buf: &mut [u8]) -> Result<usize, IoError> {
-        if buf.is_empty() {
-            return if self.inner.closed.load(Ordering::Acquire) {
-                Err(IoError::Closed)
-            } else {
-                Ok(0)
-            };
-        }
-        let cb = self.inner.poller.as_ref().map(|(_, _, cb)| cb);
-        let _turn = acquire_direction_turn(&self.inner.read_dir, cb)?;
-
-        self.inner
-            .wait_for_readiness(PollDirection::Read, None, |&raw_fd| {
-                loop {
-                    // SAFETY: `raw_fd` is guarded live by `fd.read()` and `buf` is a valid writable slice.
-                    // KANI: proof_socket_c_abi_handle_and_slice_guards
-                    let n =
-                        unsafe { libc::read(raw_fd, buf.as_mut_ptr().cast::<c_void>(), buf.len()) };
-                    if n >= 0 {
-                        return Ok(n as usize);
-                    }
-                    let err = last_errno();
-                    if err == libc::EINTR {
-                        continue;
-                    }
-                    return Err(IoError::from_errno(err));
-                }
-            })
-    }
-
-    /// Reads a single byte (`Result<u8, IoError>`), returning `Err(IoError::Closed)` on EOF.
-    pub fn read_byte(&self) -> Result<u8, IoError> {
-        let mut byte = [0u8; 1];
-        let n = self.read(&mut byte)?;
-        if n == 0 {
-            Err(IoError::Closed)
-        } else {
-            Ok(byte[0])
-        }
     }
 
     /// Writes up to `buf.len()` bytes cooperatively using the socket's independent write queue.

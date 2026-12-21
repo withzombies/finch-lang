@@ -269,6 +269,22 @@ func ioLoopbackSendAndReceiveLineWithConnectionWrapper() {
 }
 
 @Test
+func socketReadsLeaveTheFollowingBytesForAliases() {
+    let reply: Result<[UInt8], IOError> = withListener("127.0.0.1:0") { listener in
+        let client = Socket.connect("127.0.0.1:\(listener.localPort())")?
+        let alias = client
+        let server = listener.accept()?
+        let prefix = "x".repeating(4095)
+        server.writeAll(prefix + "☘\r\nZnext\n!")?
+        precondition(client.readLine() == .ok(prefix + "☘"))
+        precondition(alias.readByte() == .ok(90))
+        precondition(client.readLine() == .ok("next"))
+        return alias.read(maxBytes: Int.max)
+    }
+    #expect(reply == .ok([UInt8(33)]))
+}
+
+@Test
 func ioLoopbackReadByteAndBoundedReadChunk() {
     let outcome: Result<(Int, Int), IOError> = withListener("127.0.0.1:0", body: { listener in
         let addr = "127.0.0.1:\(listener.localPort())"

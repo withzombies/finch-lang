@@ -248,6 +248,16 @@ selection and timeouts. Aliases share the descriptor. Closing one closes
 the descriptor for every alias. The final reference also releases the
 native wrapper.
 
+Each call to `readLine()` takes one turn in the socket's read queue.
+It stops at the first LF, including when more data has already arrived.
+An alias can immediately read the following bytes. A writer can make
+progress while a reader waits.
+
+`read(maxBytes:)` returns a chunk. The limit is an upper bound. A large
+limit does not preallocate that much memory or ask the socket to wait
+until it has that many bytes. To receive a full message, use a loop or
+the exact-read operation on a byte transport.
+
 ### A blank line and the end of a connection
 
 Here the client sends a blank line and the word `last`, then closes its
