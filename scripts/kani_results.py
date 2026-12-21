@@ -59,6 +59,10 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
+        "kani_proofs::foreign_slots::proof_foreign_binary_view": 2,
+        "kani_proofs::foreign_slots::proof_foreign_string_view": 2,
+        "kani_proofs::foreign_slots::proof_foreign_buffer_delivery": 3,
+        "kani_proofs::foreign_slots::proof_foreign_destination_contract": 3,
         "kani_proofs::ffi_and_io::proof_ffi_borrow_guard_pin_and_release": 3,
         "kani_proofs::collections::proof_collections_buffer_borrow_pin_conservation": 5,
         "kani_proofs::array_output::proof_array_item_storage": 2,

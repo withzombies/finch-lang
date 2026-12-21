@@ -1,5 +1,10 @@
 //! High-level Finch C ABI wrappers for `Listener`, `Socket`, `File`, and `Reader`
-//! backed by the real `kqueue`-based [`Listener`], [`Socket`], [`File`], and [`FileReader`].
+//! backed by the platform poller and the native file implementation.
+//!
+//! Each success uses one aligned machine word. Keep handle results typed
+//! as pointers through Rust so that the caller receives their provenance.
+//! Reads consume and validate input even if the result slot is omitted.
+//! Only a present slot receives an owned Finch buffer.
 //!
 //! Fallible wrappers use a uniform status convention:
 //! - `-1`: `.ok(val)` — 64-bit ok value written into `*out_ok` (handle pointer, `String`, `Array<UInt8>`, `i64`, or `0` for `Void`)
@@ -17,7 +22,7 @@ use std::sync::Mutex;
 
 use crate::batteries::wire::alloc_u8_array;
 use crate::collections::string::string_from_str as alloc_finch_string;
-use crate::ffi::{Input, borrow_finch_string, write_out_slot};
+use crate::ffi::{Input, borrow_finch_string, write_out_slot, write_out_slot_with};
 use crate::io::file::{File, FileReader};
 use crate::io::socket::read::{READ_SCRATCH, chunk_len};
 use crate::io::socket::{IoError, Listener, Socket};
@@ -103,7 +108,7 @@ pub(crate) unsafe fn encode_io_err(err: IoError, out_err_msg: *mut *mut BufferHe
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_listener_bind(
     addr: *const BufferHeader,
-    out_ok: *mut u64,
+    out_ok: *mut *mut ObjHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     // SAFETY: Caller guarantees `addr` is a valid Finch `String` handle.
@@ -120,7 +125,7 @@ pub unsafe extern "C" fn rt_finch_listener_bind(
     };
     match Listener::bind(sock_addr) {
         Ok(listener) => {
-            let raw = new_handle(&LISTENER, listener) as u64;
+            let raw = new_handle(&LISTENER, listener);
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
             unsafe { write_out_slot(out_ok, raw) };
@@ -141,7 +146,7 @@ pub unsafe extern "C" fn rt_finch_listener_bind(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_listener_accept(
     listener: *mut ObjHeader,
-    out_ok: *mut u64,
+    out_ok: *mut *mut ObjHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if listener.is_null() {
@@ -157,7 +162,7 @@ pub unsafe extern "C" fn rt_finch_listener_accept(
     }
     match listener_ref.accept() {
         Ok(sock) => {
-            let raw = new_handle(&SOCKET, sock) as u64;
+            let raw = new_handle(&SOCKET, sock);
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
             unsafe { write_out_slot(out_ok, raw) };
@@ -214,7 +219,7 @@ pub unsafe extern "C" fn rt_finch_listener_close(listener: *mut ObjHeader) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_connect(
     addr: *const BufferHeader,
-    out_ok: *mut u64,
+    out_ok: *mut *mut ObjHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     // SAFETY: Caller guarantees `addr` is a valid Finch `String` handle.
@@ -239,7 +244,7 @@ pub unsafe extern "C" fn rt_finch_socket_connect_host(
     host: *const BufferHeader,
     port: i64,
     timeout_ms: i64,
-    out_ok: *mut u64,
+    out_ok: *mut *mut ObjHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if out_ok.is_null() {
@@ -260,12 +265,12 @@ pub unsafe extern "C" fn rt_finch_socket_connect_host(
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 unsafe fn connect_result(
     result: Result<Socket, IoError>,
-    out_ok: *mut u64,
+    out_ok: *mut *mut ObjHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     match result {
         Ok(sock) => {
-            let raw = new_handle(&SOCKET, sock) as u64;
+            let raw = new_handle(&SOCKET, sock);
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
             unsafe { write_out_slot(out_ok, raw) };
@@ -286,7 +291,7 @@ unsafe fn connect_result(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_peer_endpoint(
     sock: *mut ObjHeader,
-    out_ok: *mut u64,
+    out_ok: *mut *mut BufferHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if sock.is_null() || out_ok.is_null() {
@@ -302,7 +307,7 @@ pub unsafe extern "C" fn rt_finch_socket_peer_endpoint(
             let text = alloc_finch_string(&address.to_string());
             // SAFETY: The slot is writable and receives ownership of the string.
             // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_slot(out_ok, text as u64) };
+            unsafe { write_out_slot(out_ok, text) };
             STATUS_OK
         }
         // SAFETY: The error slot is nullable or writable.
@@ -321,7 +326,7 @@ pub unsafe extern "C" fn rt_finch_socket_peer_endpoint(
 pub unsafe extern "C" fn rt_finch_socket_read(
     sock: *mut ObjHeader,
     max_bytes: i64,
-    out_ok: *mut u64,
+    out_ok: *mut *mut BufferHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if sock.is_null() {
@@ -331,7 +336,7 @@ pub unsafe extern "C" fn rt_finch_socket_read(
     if cap == 0 {
         // SAFETY: Caller guarantees `out_ok` is writable when non-null.
         // KANI: proof_finch_io_string_and_error_encoding
-        unsafe { write_out_slot(out_ok, EMPTY_BUFFER_HANDLE as u64) };
+        unsafe { write_out_slot(out_ok, EMPTY_BUFFER_HANDLE) };
         return STATUS_OK;
     }
     // SAFETY: Caller guarantees `sock` is a live `Socket` ARC handle.
@@ -351,10 +356,10 @@ pub unsafe extern "C" fn rt_finch_socket_read(
     };
     match sock_ref.read(buf) {
         Ok(n) => {
-            let arr = alloc_finch_u8_array(&buf[..n]);
-            // SAFETY: Caller guarantees `out_ok` is writable when non-null.
-            // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_slot(out_ok, arr as u64) };
+            let result = || alloc_finch_u8_array(&buf[..n]);
+            // SAFETY: The optional output is disjoint from the read buffer.
+            // KANI: proof_foreign_buffer_delivery
+            unsafe { write_out_slot_with(out_ok, result) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -405,7 +410,7 @@ pub unsafe extern "C" fn rt_finch_socket_read_byte(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_socket_read_line(
     sock: *mut ObjHeader,
-    out_ok: *mut u64,
+    out_ok: *mut *mut BufferHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if sock.is_null() {
@@ -419,10 +424,10 @@ pub unsafe extern "C" fn rt_finch_socket_read_line(
     let mut scratch = [0u8; READ_SCRATCH];
     match sock_ref.read_line(&mut scratch) {
         Ok(line) => {
-            let s = alloc_finch_string(&line);
-            // SAFETY: Caller guarantees `out_ok` is writable when non-null.
-            // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_slot(out_ok, s as u64) };
+            let result = || alloc_finch_string(&line);
+            // SAFETY: The optional output is disjoint from the read buffer.
+            // KANI: proof_foreign_buffer_delivery
+            unsafe { write_out_slot_with(out_ok, result) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -516,7 +521,7 @@ pub unsafe extern "C" fn rt_finch_socket_close(sock: *mut ObjHeader) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_open(
     path: *const BufferHeader,
-    out_ok: *mut u64,
+    out_ok: *mut *mut ObjHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     // SAFETY: Caller guarantees `path` is a valid Finch `String` handle.
@@ -544,7 +549,7 @@ pub unsafe extern "C" fn rt_finch_file_open(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_open_read_only(
     path: *const BufferHeader,
-    out_ok: *mut u64,
+    out_ok: *mut *mut ObjHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if out_ok.is_null() {
@@ -565,12 +570,12 @@ pub unsafe extern "C" fn rt_finch_file_open_read_only(
 // KANI: proof_finch_io_c_abi_null_and_zero_len_guards
 unsafe fn open_result(
     res: Result<File, IoError>,
-    out_ok: *mut u64,
+    out_ok: *mut *mut ObjHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     match res {
         Ok(file) => {
-            let raw = new_handle(&FILE, file) as u64;
+            let raw = new_handle(&FILE, file);
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
             unsafe { write_out_slot(out_ok, raw) };
@@ -591,7 +596,7 @@ unsafe fn open_result(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_read_line(
     file: *mut ObjHeader,
-    out_ok: *mut u64,
+    out_ok: *mut *mut BufferHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if file.is_null() {
@@ -605,10 +610,10 @@ pub unsafe extern "C" fn rt_finch_file_read_line(
     match file_ref.read_line() {
         Ok(opt_line) => {
             let line = opt_line.unwrap_or_default();
-            let s = alloc_finch_string(&line);
-            // SAFETY: Caller guarantees `out_ok` is writable when non-null.
-            // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_slot(out_ok, s as u64) };
+            let result = || alloc_finch_string(&line);
+            // SAFETY: The optional output is disjoint from the read buffer.
+            // KANI: proof_foreign_buffer_delivery
+            unsafe { write_out_slot_with(out_ok, result) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -626,7 +631,7 @@ pub unsafe extern "C" fn rt_finch_file_read_line(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_read_all(
     file: *mut ObjHeader,
-    out_ok: *mut u64,
+    out_ok: *mut *mut BufferHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if file.is_null() {
@@ -650,10 +655,10 @@ pub unsafe extern "C" fn rt_finch_file_read_all(
     }
     match String::from_utf8(all) {
         Ok(content) => {
-            let s = alloc_finch_string(&content);
-            // SAFETY: Caller guarantees `out_ok` is writable when non-null.
-            // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_slot(out_ok, s as u64) };
+            let result = || alloc_finch_string(&content);
+            // SAFETY: The optional output is disjoint from the read buffer.
+            // KANI: proof_foreign_buffer_delivery
+            unsafe { write_out_slot_with(out_ok, result) };
             STATUS_OK
         }
         // SAFETY: `out_err_msg` validity guaranteed by caller.
@@ -729,7 +734,7 @@ pub unsafe extern "C" fn rt_finch_file_write_bytes(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_file_reader(
     file: *mut ObjHeader,
-    out_ok: *mut u64,
+    out_ok: *mut *mut ObjHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if file.is_null() {
@@ -745,7 +750,7 @@ pub unsafe extern "C" fn rt_finch_file_reader(
     }
     match file_ref.reader() {
         Ok(reader) => {
-            let raw = new_handle(&READER, Mutex::new(Some(reader))) as u64;
+            let raw = new_handle(&READER, Mutex::new(Some(reader)));
             // SAFETY: Caller guarantees `out_ok` is writable when non-null.
             // KANI: proof_finch_io_string_and_error_encoding
             unsafe { write_out_slot(out_ok, raw) };
@@ -784,7 +789,7 @@ pub unsafe extern "C" fn rt_finch_file_close(file: *mut ObjHeader) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_finch_reader_read_line(
     reader: *mut ObjHeader,
-    out_ok: *mut u64,
+    out_ok: *mut *mut BufferHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if reader.is_null() {
@@ -797,14 +802,13 @@ pub unsafe extern "C" fn rt_finch_reader_read_line(
     };
     match with_reader(reader_mut, |reader| {
         let line = reader.read_line_view()?;
-        Ok(alloc_finch_string(line.as_deref().unwrap_or_default()))
+        let result = || alloc_finch_string(line.as_deref().unwrap_or_default());
+        // SAFETY: The optional slot is disjoint from the reader's line.
+        // KANI: proof_foreign_buffer_delivery
+        unsafe { write_out_slot_with(out_ok, result) };
+        Ok(())
     }) {
-        Ok(s) => {
-            // SAFETY: Caller guarantees `out_ok` is writable when non-null.
-            // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_slot(out_ok, s as u64) };
-            STATUS_OK
-        }
+        Ok(()) => STATUS_OK,
         // SAFETY: `out_err_msg` validity guaranteed by caller.
         // KANI: proof_finch_io_string_and_error_encoding
         Err(e) => unsafe { encode_io_err(e, out_err_msg) },
@@ -821,7 +825,7 @@ pub unsafe extern "C" fn rt_finch_reader_read_line(
 pub unsafe extern "C" fn rt_finch_reader_read_bytes(
     reader: *mut ObjHeader,
     max_bytes: i64,
-    out_ok: *mut u64,
+    out_ok: *mut *mut BufferHeader,
     out_err_msg: *mut *mut BufferHeader,
 ) -> i32 {
     if reader.is_null() {
@@ -831,7 +835,7 @@ pub unsafe extern "C" fn rt_finch_reader_read_bytes(
     if cap == 0 {
         // SAFETY: Caller guarantees `out_ok` is writable when non-null.
         // KANI: proof_finch_io_string_and_error_encoding
-        unsafe { write_out_slot(out_ok, EMPTY_BUFFER_HANDLE as u64) };
+        unsafe { write_out_slot(out_ok, EMPTY_BUFFER_HANDLE) };
         return STATUS_OK;
     }
     // SAFETY: Caller guarantees `reader` is a live `FileReader` ARC handle (task-local).
@@ -839,15 +843,58 @@ pub unsafe extern "C" fn rt_finch_reader_read_bytes(
     let Some(reader_mut) = (unsafe { handle_ref::<ReaderSlot>(reader, &READER) }) else {
         return IOERR_CLOSED;
     };
-    match with_reader(reader_mut, |r| r.read_chunk(cap).map(alloc_finch_u8_array)) {
-        Ok(arr) => {
-            // SAFETY: Caller guarantees `out_ok` is writable when non-null.
-            // KANI: proof_finch_io_string_and_error_encoding
-            unsafe { write_out_slot(out_ok, arr as u64) };
-            STATUS_OK
-        }
+    match with_reader(reader_mut, |reader| {
+        let chunk = reader.read_chunk(cap)?;
+        let result = || alloc_finch_u8_array(chunk);
+        // SAFETY: The optional slot is disjoint from the reader's bytes.
+        // KANI: proof_foreign_buffer_delivery
+        unsafe { write_out_slot_with(out_ok, result) };
+        Ok(())
+    }) {
+        Ok(()) => STATUS_OK,
         // SAFETY: `out_err_msg` validity guaranteed by caller.
         // KANI: proof_finch_io_string_and_error_encoding
         Err(e) => unsafe { encode_io_err(e, out_err_msg) },
+    }
+}
+
+// Exercise socket I/O natively. The slot and buffer kernels run in Miri.
+#[cfg(all(test, not(any(kani, miri))))]
+#[test]
+fn declined_socket_reads_consume_bytes_and_still_validate_lines() {
+    use crate::arc::rt_rc_dec;
+    use crate::collections::string::string_as_str;
+    use core::ptr::null_mut;
+    let (writer, reader) = Socket::pair().unwrap();
+    writer.write_all(b"\xffskip\r\nkeep\n\xff\n").unwrap();
+    writer.close();
+    let sock = new_handle(&SOCKET, reader);
+    let mut out = null_mut();
+    let mut err = null_mut();
+    // SAFETY: The local socket pair supplies one owned handle. Every
+    // result slot is writable or omitted. Release each transferred claim.
+    unsafe {
+        assert_eq!(
+            rt_finch_socket_read(sock, 1, null_mut(), &mut err),
+            STATUS_OK
+        );
+        assert_eq!(
+            rt_finch_socket_read_line(sock, null_mut(), &mut err),
+            STATUS_OK
+        );
+        assert_eq!(
+            rt_finch_socket_read_line(sock, &mut out, &mut err),
+            STATUS_OK
+        );
+        assert!(err.is_null());
+        assert_eq!(string_as_str(out), "keep");
+        rt_rc_dec(out.cast());
+        assert_eq!(
+            rt_finch_socket_read_line(sock, null_mut(), &mut err),
+            IOERR_OTHER
+        );
+        assert_eq!(string_as_str(err), "InvalidInput");
+        rt_rc_dec(err.cast());
+        rt_rc_dec(sock);
     }
 }

@@ -30,6 +30,7 @@ pub mod collections;
 pub mod cycles;
 pub mod dictionary;
 pub mod ffi_and_io;
+pub mod foreign_slots;
 pub mod formatting;
 #[cfg(kani)]
 mod leaf;
@@ -71,6 +72,7 @@ pub fn run_all_kani_smoke_proofs() {
     codec_and_core_io::run_smoke_proofs();
     codec_handles::smoke();
     ffi_and_io::run_smoke_proofs();
+    foreign_slots::smoke();
     formatting::run_smoke_proofs();
     network::run_smoke_proofs();
     publication::smoke();

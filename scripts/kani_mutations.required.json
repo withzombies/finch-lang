@@ -250,6 +250,20 @@
     "ffi-pin-miss-acquire",
     "ffi-pin-skip-guard-release"
   ],
+  "kani_proofs::foreign_slots::proof_foreign_binary_view": [
+    "foreign-accept-invalid-utf8",
+    "foreign-truncate-binary"
+  ],
+  "kani_proofs::foreign_slots::proof_foreign_buffer_delivery": [
+    "foreign-eager-result-allocation",
+    "foreign-skip-scalar-write"
+  ],
+  "kani_proofs::foreign_slots::proof_foreign_destination_contract": [
+    "foreign-reject-present-output"
+  ],
+  "kani_proofs::foreign_slots::proof_foreign_string_view": [
+    "foreign-strip-nul-from-text"
+  ],
   "kani_proofs::grants::proof_actor_grant": [
     "grant-actor-merge-denial",
     "grant-actor-wrong-guard",

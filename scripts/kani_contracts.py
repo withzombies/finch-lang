@@ -40,6 +40,7 @@ DIRECT = {
         "kani_proofs::array_claims::proof_array_chunk_contract": "crate::collections::array_par::chunk_range",
         "kani_proofs::actor_edges::proof_actor_edges_count_contract": "crate::arc::actors::exclusively_internal",
         "kani_proofs::retire::proof_retire_pin_contract": "crate::arc::retire::reserve_teardown",
+        "kani_proofs::foreign_slots::proof_foreign_destination_contract": "crate::ffi::output_slot",
         "kani_proofs::array_output::proof_array_output_contract": "crate::stream::pipe::write_array_result",
         "kani_proofs::storage::proof_buffer_storage_contract": "crate::collections::storage::for_descriptor",
         "kani_proofs::weak::proof_weak_invalidation": "crate::arc::weak::weak_state_invalidate",
@@ -77,6 +78,8 @@ CALLER_CHECKS = {
         "kani_proofs::shims::spans::text",
     },
     "finch-rt": {
+        "ffi::buffer::write_out_slot",
+        "ffi::buffer::write_out_slot_with",
         "collections::pin::FfiBorrowGuard::<'owner>::pin",
         "collections::pin::rt_buffer_borrow_pin",
         "collections::pin::rt_buffer_borrow_unpin",

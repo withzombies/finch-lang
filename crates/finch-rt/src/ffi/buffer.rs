@@ -1,5 +1,6 @@
 //! Borrowed input buffers and owned copies for Finch native calls.
 
+use core::mem::MaybeUninit;
 use finch_abi::{BufferHeader, ObjHeader};
 
 use crate::collections::array::{
@@ -99,18 +100,54 @@ pub(crate) unsafe fn borrow_finch_string(slot: &*const BufferHeader) -> &str {
     unsafe { string_as_str(*slot) }
 }
 
+/// Borrow an optional ABI destination without reading uninitialized bytes.
+/// Tie the borrow to the argument slot, as for [`Input`].
+///
+/// # Safety
+/// A non-null output must be aligned and exclusively writable for one T
+/// for this borrow. The local argument slot must not overlap the output.
+// KANI: proof_foreign_destination_contract
+#[inline]
+#[cfg_attr(kani, kani::requires((*out).is_null() || kani::mem::can_write(*out)))]
+#[cfg_attr(kani, kani::ensures(|dest| crate::kani_proofs::foreign_slots::same_destination(
+    old(*out), dest
+)))]
+pub(crate) unsafe fn output_slot<T>(out: &mut *mut T) -> Option<&mut MaybeUninit<T>> {
+    // SAFETY: The caller lends exclusive storage or null. MaybeUninit
+    // permits previously unwritten slots and has the same layout as T.
+    // KANI: proof_foreign_destination_contract
+    unsafe { (*out).cast::<MaybeUninit<T>>().as_mut() }
+}
+
+/// Produce a result only when someone can receive it. Read and validate
+/// input first. Only the allocation of the owned result may be skipped.
+///
+/// # Safety
+/// A non-null output must be aligned and exclusively writable for one T
+/// throughout this call. The producer must not access that destination.
+// KANI: proof_foreign_buffer_delivery
+#[inline]
+#[cfg_attr(kani, kani::requires(out.is_null() || kani::mem::can_write(out)))]
+pub(crate) unsafe fn write_out_slot_with<T: Copy>(mut out: *mut T, produce: impl FnOnce() -> T) {
+    // SAFETY: The local argument keeps the output borrow within this call.
+    // KANI: proof_foreign_buffer_delivery
+    if let Some(slot) = unsafe { output_slot(&mut out) } {
+        slot.write(produce());
+    }
+}
+
 /// Write a scalar or handle to an optional ABI result slot.
+/// For a new owned result, check for a receiver first or use
+/// [`write_out_slot_with`] to avoid losing its claim.
 ///
 /// # Safety
 /// A non-null output must be aligned and writable for one T. The caller
 /// is responsible for any handle ownership transferred via the slot.
+// KANI: proof_foreign_buffer_delivery
 #[inline]
-// SAFETY: The caller provides a valid destination or a null sentinel.
-// KANI: proof_codec_decoder_null_guards_and_handle_ownership
+#[cfg_attr(kani, kani::requires(out.is_null() || kani::mem::can_write(out)))]
 pub(crate) unsafe fn write_out_slot<T: Copy>(out: *mut T, value: T) {
-    if !out.is_null() {
-        // SAFETY: The call contract guarantees a writable, aligned slot.
-        // KANI: proof_codec_decoder_null_guards_and_handle_ownership
-        unsafe { out.write(value) };
-    }
+    // SAFETY: The value is already available and cannot access the slot.
+    // KANI: proof_foreign_buffer_delivery
+    unsafe { write_out_slot_with(out, || value) };
 }

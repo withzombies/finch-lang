@@ -555,15 +555,16 @@ fn finch_io_write_bytes_null_guards_and_file_roundtrip() {
     ));
     std::fs::write(&tmp_path, b"").unwrap();
     let path_h = OwnedHandle::from_str(tmp_path.to_str().unwrap());
+    let mut file_ptr = core::ptr::null_mut();
     let open_rc = unsafe {
         rt_finch_file_open(
             path_h.as_ptr().cast::<BufferHeader>(),
-            &mut out_ok,
+            &mut file_ptr,
             &mut out_err,
         )
     };
     assert_eq!(open_rc, -1); // STATUS_OK == -1
-    let file_ptr = out_ok as *mut finch_abi::ObjHeader;
+    assert!(!file_ptr.is_null());
     let wr_rc = unsafe {
         rt_finch_file_write_bytes(file_ptr, raw_non_utf8.as_ptr(), &mut out_ok, &mut out_err)
     };

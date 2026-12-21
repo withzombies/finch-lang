@@ -3021,5 +3021,53 @@
     "related": [
       "the outer guard must restore the original pin count"
     ]
+  },
+  {
+    "id": "foreign-reject-present-output",
+    "path": "crates/finch-rt/src/ffi/buffer.rs",
+    "before": "unsafe { (*out).cast::<MaybeUninit<T>>().as_mut() }",
+    "after": "if !(*out).is_null() { return None; } unsafe { (*out).cast::<MaybeUninit<T>>().as_mut() }",
+    "harness": "kani_proofs::foreign_slots::proof_foreign_destination_contract",
+    "expect": "|dest| crate::kani_proofs::foreign_slots::same_destination(old(*out), dest)"
+  },
+  {
+    "id": "foreign-eager-result-allocation",
+    "path": "crates/finch-rt/src/ffi/buffer.rs",
+    "before": "if let Some(slot) = unsafe { output_slot(&mut out) } {\n        slot.write(produce());",
+    "after": "let value = produce();\n    if let Some(slot) = unsafe { output_slot(&mut out) } {\n        slot.write(value);",
+    "harness": "kani_proofs::foreign_slots::proof_foreign_buffer_delivery",
+    "expect": "an owned result needs exactly one willing recipient"
+  },
+  {
+    "id": "foreign-skip-scalar-write",
+    "path": "crates/finch-rt/src/ffi/buffer.rs",
+    "before": "unsafe { write_out_slot_with(out, || value) };",
+    "after": "if out.is_null() { unsafe { write_out_slot_with(out, || value) }; }",
+    "harness": "kani_proofs::foreign_slots::proof_foreign_buffer_delivery",
+    "expect": "eager output must preserve the selected value"
+  },
+  {
+    "id": "foreign-strip-nul-from-text",
+    "path": "crates/finch-rt/src/ffi/buffer.rs",
+    "before": "View::String(s) => Ok(s),",
+    "after": "View::String(s) => Ok(s.strip_suffix('\\0').unwrap_or(s)),",
+    "harness": "kani_proofs::foreign_slots::proof_foreign_string_view",
+    "expect": "text retains embedded NUL"
+  },
+  {
+    "id": "foreign-truncate-binary",
+    "path": "crates/finch-rt/src/ffi/buffer.rs",
+    "before": "core::slice::from_raw_parts(data, len)",
+    "after": "core::slice::from_raw_parts(data, len - 1)",
+    "harness": "kani_proofs::foreign_slots::proof_foreign_binary_view",
+    "expect": "binary input retains every byte"
+  },
+  {
+    "id": "foreign-accept-invalid-utf8",
+    "path": "crates/finch-rt/src/ffi/buffer.rs",
+    "before": "View::Bytes(b) => core::str::from_utf8(b),",
+    "after": "View::Bytes(b) => Ok(core::str::from_utf8(b).unwrap_or_default()),",
+    "harness": "kani_proofs::foreign_slots::proof_foreign_binary_view",
+    "expect": "a final non-ASCII byte cannot complete a UTF-8 character"
   }
 ]
