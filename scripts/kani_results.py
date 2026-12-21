@@ -7,6 +7,10 @@ import sys
 # A misplaced cfg or deleted cover! can otherwise turn "all reached" into zero
 # obligations. These are minimum counts. Every additional goal must pass too.
 REQUIRED = {
+    "finch-diagnostics": {
+        "kani_proofs::proof_span_new_len_and_merge_invariants": 4,
+        "kani_proofs::proof_span_construction": 3,
+    },
     "finch-interp": {
         "heap::budget::proofs::proof_interp_heap_reservation": 5,
         "heap::budget::proofs::proof_interp_charge_contract": 5,
@@ -121,6 +125,7 @@ REQUIRED = {
         "kani_proofs::sched::proof_sleep_millis_conversion": 2,
     },
     "finch-codegen": {
+        "kani_proofs::proof_native_alignment": 4,
         "kani_proofs::proof_align_up_invariants_and_overflow_behavior": 3,
         "kani_proofs::proof_struct_packing_two_and_three_fields": 3,
         "kani_proofs::proof_tagged_enum_layout_invariants": 4,

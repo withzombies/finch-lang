@@ -1,7 +1,7 @@
 //! Bounded Kani model-checking proofs for `finch-diagnostics` span arithmetic,
 //! UTF-8 line/column lookup, and line-range slicing (`span.rs`, `source_map.rs`).
 //!
-//! Run with `cargo kani -p finch-diagnostics` when `cargo-kani` is installed, or
+//! Run with `scripts/verify-kani.sh compiler` when `cargo-kani` is installed, or
 //! compile- and smoke-check via `cargo test -p finch-diagnostics --features kani-check`.
 
 use crate::source_map::SourceMap;
@@ -36,6 +36,26 @@ mod kani {
     }
 }
 
+/// Prove the constructor in isolation. Only this proof assumes the order
+/// required by its contract. The raw-offset caller below must establish it.
+#[cfg_attr(kani, kani::proof_for_contract(Span::new))]
+pub fn proof_span_construction() {
+    let file = FileId(kani::any());
+    let start = BytePos(kani::any());
+    let end = BytePos(kani::any());
+    let span = Span::new(file, start, end);
+    assert_eq!(span.len(), end.0 - start.0);
+    #[cfg(kani)]
+    {
+        kani::cover!(span.is_dummy() && span.is_empty(), "dummy point");
+        kani::cover!(
+            !span.is_dummy() && span.len() == u32::MAX,
+            "full offset range"
+        );
+        kani::cover!(span.is_empty() && span.start.0 == u32::MAX, "EOF point");
+    }
+}
+
 fn utf8_token(sel: u8) -> &'static str {
     match sel % 7 {
         0 => "a",
@@ -67,7 +87,7 @@ pub fn proof_span_new_len_and_merge_invariants() {
     let (s1, e1) = if a0 <= a1 { (a0, a1) } else { (a1, a0) };
     let (s2, e2) = if b0 <= b1 { (b0, b1) } else { (b1, b0) };
 
-    let span_a = Span::new(f1, BytePos(s1), BytePos(e1));
+    let span_a = Span::from_offsets(f1, s1, e1);
     let span_b = Span::new(f2, BytePos(s2), BytePos(e2));
 
     assert_eq!(span_a.len(), e1 - s1);
@@ -117,6 +137,13 @@ pub fn proof_span_new_len_and_merge_invariants() {
     }
     let _ = inverted.merge(span_b);
     let _ = inverted.merge_or_self(span_b);
+    #[cfg(kani)]
+    {
+        kani::cover!(a0 > a1 && s1 < e1, "sort reversed raw offsets");
+        kani::cover!(e1 == u32::MAX && s1 == 0, "file spans the entire domain");
+        kani::cover!(span_a.merge(span_b).is_none(), "different real files");
+        kani::cover!(span_a.is_dummy() && !span_b.is_dummy(), "synthetic input");
+    }
 }
 
 /// Proves that `SourceFile::line_col`, `SourceFile::line_range`, `SourceFile::line_text`,
@@ -239,6 +266,7 @@ mod smoke {
 
     #[test]
     fn kani_smoke_check() {
+        proof_span_construction();
         proof_span_new_len_and_merge_invariants();
         proof_source_file_arbitrary_utf8_bytes_invariants();
         proof_source_file_multibyte_and_crlf_monotonicity();

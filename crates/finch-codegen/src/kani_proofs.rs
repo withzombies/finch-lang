@@ -17,6 +17,29 @@ fn alignment() -> usize {
     1 << (kani::any::<u8>() % 5)
 }
 
+/// Every representable power of two, including the high bit. Callers in
+/// struct and enum packing still have to satisfy the same precondition.
+#[cfg_attr(kani, kani::proof_for_contract(align_up))]
+pub fn proof_native_alignment() {
+    let offset = kani::any::<usize>();
+    let align = 1usize << (kani::any::<u8>() as u32 % usize::BITS);
+    let rounded = align_up(offset, align);
+    assert!(rounded >= offset);
+    #[cfg(kani)]
+    {
+        kani::cover!(
+            offset == 1 && align == 1 << (usize::BITS - 1),
+            "largest alignment"
+        );
+        kani::cover!(
+            offset == usize::MAX && rounded == offset,
+            "one-byte alignment"
+        );
+        kani::cover!(align == 16 && rounded > offset, "insert padding");
+        kani::cover!(align == 8 && rounded == offset && offset != 0, "no padding");
+    }
+}
+
 /// Prove exact rounding on the valid domain, and rejection by the checked
 /// operation for an invalid alignment or an unrepresentable result.
 #[cfg_attr(kani, kani::proof)]
@@ -198,6 +221,7 @@ mod smoke {
 
     #[test]
     fn kani_smoke_check() {
+        proof_native_alignment();
         proof_align_up_invariants_and_overflow_behavior();
         proof_struct_packing_two_and_three_fields();
         proof_tagged_enum_layout_invariants();

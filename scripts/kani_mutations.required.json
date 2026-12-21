@@ -262,6 +262,9 @@
     "callback-prefers-smaller-branch",
     "callback-unknown-assumes-once"
   ],
+  "kani_proofs::proof_native_alignment": [
+    "alignment-omit-padding"
+  ],
   "kani_proofs::proof_obj_header_3bit_tag_roundtrip": [
     "abi-hide-buffered-tag",
     "abi-leave-buffered",
@@ -280,6 +283,9 @@
     "reply-forget-waiter",
     "reply-reopen-on-cancel",
     "reply-skip-wake"
+  ],
+  "kani_proofs::proof_span_new_len_and_merge_invariants": [
+    "span-reverse-offsets"
   ],
   "kani_proofs::proof_struct_packing_two_and_three_fields": [
     "field-forgets-max",

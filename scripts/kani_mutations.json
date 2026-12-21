@@ -511,7 +511,7 @@
     "before": "if align == 0 || !align.is_power_of_two() {",
     "after": "if align == 0 {",
     "harness": "kani_proofs::proof_align_up_invariants_and_overflow_behavior",
-    "expect": "invalid alignment was accepted"
+    "expect": "align.is_power_of_two() && offset <= usize::MAX - (align - 1)"
   },
   {
     "id": "alignment-wraps-overflow",
@@ -2175,5 +2175,21 @@
     "after": "remaining.checked_sub(ch.len_utf8())",
     "harness": "contracts::proof_line_column_contract",
     "expect": "|next: &Option<usize>| *next == remaining.checked_sub(if ch as u32 > 0xffff { 2 } else { 1 })"
+  },
+  {
+    "id": "span-reverse-offsets",
+    "path": "crates/finch-diagnostics/src/span.rs",
+    "before": "Self::new(file, BytePos(start), BytePos(end))",
+    "after": "Self::new(file, BytePos(end), BytePos(start))",
+    "harness": "kani_proofs::proof_span_new_len_and_merge_invariants",
+    "expect": "start.0 <= end.0"
+  },
+  {
+    "id": "alignment-omit-padding",
+    "path": "crates/finch-codegen/src/layout.rs",
+    "before": "finch_abi::aligned_payload_offset(offset, align)",
+    "after": "offset",
+    "harness": "kani_proofs::proof_native_alignment",
+    "expect": "|end| *end >= offset && *end - offset < align && *end & (align - 1) == 0"
   }
 ]

@@ -130,13 +130,16 @@ if [[ "$group" == all || "$group" == compiler ]]; then
         heap::budget::proofs::proof_interp_heap_reservation \
         frame::proof_consuming_one_alias_preserves_the_other
     verify_batch finch-codegen \
+        kani_proofs::proof_native_alignment \
         kani_proofs::proof_align_up_invariants_and_overflow_behavior \
         kani_proofs::proof_struct_packing_two_and_three_fields \
         kani_proofs::proof_tagged_enum_layout_invariants \
         kani_proofs::proof_three_exit_outcome_header_layout
     verify_selected finch-runtime
     verify_selected finch-bindgen
-    verify_batch finch-diagnostics kani_proofs::proof_span_new_len_and_merge_invariants
+    verify_batch finch-diagnostics \
+        kani_proofs::proof_span_construction \
+        kani_proofs::proof_span_new_len_and_merge_invariants
 
     # Check the emitted standalone entry points too. The Kani fixture takes
     # the normal return through catch_unwind, so always run Rust natively.
