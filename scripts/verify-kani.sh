@@ -109,6 +109,10 @@ if [[ "$group" == all || "$group" == compiler ]]; then
     verify_batch finch-bindgen \
         kani_proofs::proof_async_future_slot \
         kani_proofs::proof_ffi_slice_parts_guard_invariants \
-        kani_proofs::proof_free_buf_guard_invariants
+        kani_proofs::proof_free_buf_guard_invariants \
+        kani_proofs::shims::proof_shim_spans \
+        kani_proofs::shims::proof_shim_owned_buffer \
+        kani_proofs::shims::proof_shim_handle \
+        kani_proofs::shims::proof_shim_output
     verify_batch finch-diagnostics kani_proofs::proof_span_new_len_and_merge_invariants
 fi

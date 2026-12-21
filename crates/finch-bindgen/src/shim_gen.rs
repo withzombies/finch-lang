@@ -287,15 +287,36 @@ fn emit_lib_rs(
         .functions
         .iter()
         .any(|f| f.rust.params.iter().any(|p| param_uses_bytes_or_str(&p.ty)));
-    let needs_str_helper = mapped
-        .functions
-        .iter()
-        .any(|f| f.rust.params.iter().any(|p| param_uses_str(&p.ty)));
     if needs_bytes_helper {
-        emit_bytes_helper(&mut out);
+        emit_kernel(
+            &mut out,
+            "__finch_slice_guard",
+            include_str!("shim_gen/slice_guard.rs"),
+        );
+        emit_kernel(&mut out, "__finch_spans", include_str!("shim_gen/spans.rs"));
     }
-    if needs_str_helper {
-        emit_str_helper(&mut out);
+    if !summary.types.is_empty() {
+        emit_kernel(
+            &mut out,
+            "__finch_handles",
+            include_str!("shim_gen/handles.rs"),
+        );
+    }
+    if summary.functions.iter().any(|f| {
+        f.execution_mode.is_async()
+            || matches!(
+                f.return_type,
+                crate::FinchType::Result { .. }
+                    | crate::FinchType::Optional(_)
+                    | crate::FinchType::String
+                    | crate::FinchType::Bytes
+            )
+    }) {
+        emit_kernel(
+            &mut out,
+            "__finch_output",
+            include_str!("shim_gen/output.rs"),
+        );
     }
     if let Some(free_sym) = summary.free_buf_symbol.as_deref() {
         emit_owned_buf_helpers(&mut out, free_sym);
@@ -345,6 +366,11 @@ fn emit_lib_rs(
         let _ = writeln!(out, "#[unsafe(no_mangle)]");
         let _ = writeln!(
             out,
+            "// SAFETY: The caller surrenders the matching raw handle once."
+        );
+        let _ = writeln!(out, "// KANI: proof_shim_handle");
+        let _ = writeln!(
+            out,
             "pub unsafe extern \"C\" fn {}(ptr: *mut u8) {{",
             ty.drop_symbol
         );
@@ -352,24 +378,15 @@ fn emit_lib_rs(
             out,
             "    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {{"
         );
-        let _ = writeln!(out, "        if ptr.is_null() {{");
-        let _ = writeln!(out, "            return;");
-        let _ = writeln!(out, "        }}");
         let _ = writeln!(
             out,
-            "        if !ptr.cast::<{rust_full_ty}>().is_aligned() {{"
+            "        // SAFETY: Final release owns the matching box, or the handle is null."
         );
-        let _ = writeln!(out, "            ::std::process::abort();");
-        let _ = writeln!(out, "        }}");
+        let _ = writeln!(out, "        // KANI: proof_shim_handle");
         let _ = writeln!(
             out,
-            "        // SAFETY: Caller guarantees `ptr` came from `Box::into_raw` for `{rust_full_ty}` and is dropped once; non-null and aligned checked above."
+            "        unsafe {{ __finch_handles::release::<{rust_full_ty}>(ptr) }};"
         );
-        let _ = writeln!(
-            out,
-            "        let boxed = unsafe {{ ::std::boxed::Box::from_raw(ptr.cast::<{rust_full_ty}>()) }};"
-        );
-        let _ = writeln!(out, "        ::core::mem::drop(boxed);");
         let _ = writeln!(out, "    }})) {{");
         let _ = writeln!(out, "        ::core::result::Result::Ok(()) => {{}}");
         let _ = writeln!(
@@ -384,24 +401,20 @@ fn emit_lib_rs(
         let hook_fn = format!("{}_hook", ty.drop_symbol);
         let _ = writeln!(out, "#[allow(non_snake_case)]");
         let _ = writeln!(out, "extern \"C\" fn {hook_fn}(payload: *mut u8) {{");
-        let _ = writeln!(out, "    if payload.is_null() {{");
-        let _ = writeln!(out, "        return;");
-        let _ = writeln!(out, "    }}");
-        let _ = writeln!(out, "    if !payload.cast::<*mut u8>().is_aligned() {{");
-        let _ = writeln!(out, "        ::std::process::abort();");
-        let _ = writeln!(out, "    }}");
         let _ = writeln!(
             out,
-            "    // SAFETY: Finch ARC opaque-handle payload is non-null, aligned, and stores one `*mut u8` raw handle pointer."
+            "    // SAFETY: ARC lends the payload containing one initialized handle."
+        );
+        let _ = writeln!(out, "    // KANI: proof_shim_handle");
+        let _ = writeln!(
+            out,
+            "    let raw = unsafe {{ __finch_handles::payload(payload) }};"
         );
         let _ = writeln!(
             out,
-            "    let raw = unsafe {{ *(payload.cast::<*mut u8>()) }};"
+            "    // SAFETY: Final ARC release surrenders the handle exactly once."
         );
-        let _ = writeln!(
-            out,
-            "    // SAFETY: Final ARC release guarantees `raw` is released exactly once."
-        );
+        let _ = writeln!(out, "    // KANI: proof_shim_handle");
         let _ = writeln!(out, "    unsafe {{ {}(raw) }};", ty.drop_symbol);
         let _ = writeln!(out, "}}");
         let _ = writeln!(out);
@@ -518,139 +531,46 @@ fn emit_lib_rs(
     Ok(out)
 }
 
-fn emit_bytes_helper(out: &mut String) {
-    let _ = writeln!(
-        out,
-        "mod __finch_slice_guard {{\n{}\n}}",
-        include_str!("shim_gen/slice_guard.rs")
-    );
-    out.push_str(
-        r#"
-/// # Safety
-/// For a nonempty, representable span the caller guarantees readable bytes
-/// at the supplied non-null pointer for the full lifetime of the borrow.
-unsafe fn __finch_bytes_from_parts<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
-    use __finch_slice_guard::{FfiSliceDecision, classify_ffi_slice_parts};
-    match classify_ffi_slice_parts(ptr.is_null(), len) {
-        FfiSliceDecision::Empty => &[],
-        FfiSliceDecision::AbortInvalid => ::std::process::abort(),
-        // SAFETY: The guard checks non-null and size. The caller owns the span.
-        FfiSliceDecision::ValidNonEmpty => unsafe { ::core::slice::from_raw_parts(ptr, len) },
-    }
-}
-
-"#,
-    );
-}
-
-fn emit_str_helper(out: &mut String) {
-    let _ = writeln!(
-        out,
-        "/// Safely reconstructs and UTF-8 validates a `&str` from a `(ptr, len)` FFI span."
-    );
-    let _ = writeln!(out, "///");
-    let _ = writeln!(out, "/// # Safety");
-    let _ = writeln!(
-        out,
-        "/// When `len > 0`, `ptr` must be non-null and valid for reading `len` bytes for `'a`."
-    );
-    let _ = writeln!(
-        out,
-        "unsafe fn __finch_str_from_parts<'a>(ptr: *const u8, len: usize) -> &'a str {{"
-    );
-    let _ = writeln!(
-        out,
-        "    // SAFETY: Caller upholds the same span contract required by `__finch_bytes_from_parts`."
-    );
-    let _ = writeln!(
-        out,
-        "    let bytes = unsafe {{ __finch_bytes_from_parts(ptr, len) }};"
-    );
-    let _ = writeln!(out, "    match ::core::str::from_utf8(bytes) {{");
-    let _ = writeln!(out, "        ::core::result::Result::Ok(s) => s,");
-    let _ = writeln!(
-        out,
-        "        ::core::result::Result::Err(_) => ::std::process::abort(),"
-    );
-    let _ = writeln!(out, "    }}");
-    let _ = writeln!(out, "}}");
-    let _ = writeln!(out);
+// Each module is the production source also compiled by the bounded proofs.
+// A particular export list may need only a subset of its operations.
+fn emit_kernel(out: &mut String, name: &str, source: &str) {
+    let _ = writeln!(out, "#[allow(dead_code)]\nmod {name} {{\n{source}\n}}");
 }
 
 fn emit_owned_buf_helpers(out: &mut String, free_sym: &str) {
-    let _ = writeln!(
+    emit_kernel(
         out,
-        "mod __finch_free_guard {{\n{}\n}}",
-        include_str!("shim_gen/free_guard.rs")
+        "__finch_free_guard",
+        include_str!("shim_gen/free_guard.rs"),
     );
+    emit_kernel(out, "__finch_buffer", include_str!("shim_gen/owned_buf.rs"));
+    let _ = writeln!(out, "pub use __finch_buffer::FinchOwnedBuf;");
     let _ = writeln!(
         out,
-        "/// C-ABI transfer record for an owned Rust `String` or `Vec<u8>` buffer."
-    );
-    let _ = writeln!(out, "#[repr(C)]");
-    let _ = writeln!(out, "#[derive(Debug, Clone, Copy)]");
-    let _ = writeln!(out, "pub struct FinchOwnedBuf {{");
-    let _ = writeln!(out, "    pub ptr: *mut u8,");
-    let _ = writeln!(out, "    pub len: usize,");
-    let _ = writeln!(out, "    pub cap: usize,");
-    let _ = writeln!(out, "}}");
-    let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "fn __finch_into_owned_buf(bytes: ::std::vec::Vec<u8>) -> FinchOwnedBuf {{"
+        "use __finch_buffer::transfer as __finch_into_owned_buf;"
     );
     let _ = writeln!(
         out,
-        "    let mut md = ::core::mem::ManuallyDrop::new(bytes);"
+        r#"
+/// Release an owned Rust buffer.
+///
+/// # Safety
+/// The caller returns the unchanged record exactly once, after the final borrow.
+#[unsafe(no_mangle)]
+// SAFETY: Ownership returns to the allocator that produced this record.
+// KANI: proof_shim_owned_buffer
+pub unsafe extern "C" fn {free_sym}(ptr: *mut u8, len: usize, cap: usize) {{
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {{
+        // SAFETY: The caller transfers the original allocation and lengths.
+        // KANI: proof_shim_owned_buffer
+        drop(unsafe {{ __finch_buffer::reclaim(ptr, len, cap) }});
+    }})) {{
+        Ok(()) => {{}}
+        Err(_) => ::std::process::abort(),
+    }}
+}}
+"#
     );
-    let _ = writeln!(out, "    let len = md.len();");
-    let _ = writeln!(out, "    let cap = md.capacity();");
-    let _ = writeln!(out, "    let ptr = md.as_mut_ptr();");
-    let _ = writeln!(out, "    FinchOwnedBuf {{ ptr, len, cap }}");
-    let _ = writeln!(out, "}}");
-    let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "/// Releases an owned `String` or `Vec<u8>` buffer returned across the C ABI."
-    );
-    let _ = writeln!(out, "///");
-    let _ = writeln!(out, "/// # Safety");
-    let _ = writeln!(
-        out,
-        "/// `(ptr, len, cap)` must have originated from `__finch_into_owned_buf` and be freed once."
-    );
-    let _ = writeln!(out, "#[unsafe(no_mangle)]");
-    let _ = writeln!(
-        out,
-        "pub unsafe extern \"C\" fn {free_sym}(ptr: *mut u8, len: usize, cap: usize) {{"
-    );
-    let _ = writeln!(
-        out,
-        "    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {{"
-    );
-    out.push_str(
-        r#"        use __finch_free_guard::{FreeBufDecision, classify_free_buf_args};
-        match classify_free_buf_args(ptr.is_null(), len, cap) {
-            FreeBufDecision::NoOp => {}
-            FreeBufDecision::AbortInvalid => ::std::process::abort(),
-            FreeBufDecision::FreeVec => {
-                // SAFETY: The caller transfers the original allocation. The guard
-                // checks non-null, nonzero capacity and both size bounds.
-                let buf = unsafe { ::std::vec::Vec::from_raw_parts(ptr, len, cap) };
-                ::core::mem::drop(buf);
-            }
-        }
-"#,
-    );
-    let _ = writeln!(out, "    }})) {{");
-    let _ = writeln!(out, "        ::core::result::Result::Ok(()) => {{}}");
-    let _ = writeln!(
-        out,
-        "        ::core::result::Result::Err(_) => ::std::process::abort(),"
-    );
-    let _ = writeln!(out, "    }}");
-    let _ = writeln!(out, "}}");
-    let _ = writeln!(out);
 }
 
 fn emit_standalone_type_desc_def(out: &mut String) {
@@ -684,15 +604,65 @@ fn emit_standalone_type_desc_def(out: &mut String) {
     );
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "// SAFETY: `FinchTypeDesc` holds only immutable static metadata."
-    );
-    let _ = writeln!(
-        out,
-        "unsafe impl ::core::marker::Sync for FinchTypeDesc {{}}"
-    );
-    let _ = writeln!(out);
+}
+
+// Select the entry contract from the ABI. Each operation in the body names
+// its own proof as well, including wrappers with several pointer contracts.
+fn entry_proof(summary: &ExportedFunctionSummary) -> Option<&'static str> {
+    use crate::ParamOwnership::*;
+    if summary.execution_mode.is_async() {
+        return Some("proof_async_future_slot");
+    }
+    if summary.receiver_ownership.is_some() {
+        return Some("proof_shim_handle");
+    }
+    for param in &summary.params {
+        match param.ownership {
+            CopyScalar | OptionalCopyScalar => {}
+            BorrowedSpan | OwnedCopy | OptionalBorrowedSpan | OptionalOwnedCopy => {
+                return Some("proof_shim_spans");
+            }
+            BorrowedHandle
+            | BorrowedHandleMut
+            | ConsumedHandle
+            | OptionalBorrowedHandle
+            | OptionalBorrowedHandleMut
+            | OptionalConsumedHandle => return Some("proof_shim_handle"),
+        }
+    }
+    // Pure value calls have no unsafe precondition. Opaque constructors
+    // *return* a raw pointer, but do not dereference one.
+    crate::call_abi::signature(summary)
+        .params
+        .contains(&finch_sema::module_loader::RustSlot::Pointer)
+        .then_some("proof_shim_output")
+}
+
+fn emit_handle_argument(
+    stmts: &mut Vec<String>,
+    kind: ReceiverKind,
+    owner: &str,
+    input: &str,
+    binding: &str,
+) {
+    let (contract, operation) = match kind {
+        ReceiverKind::SharedRef => ("a live shared borrow", "shared"),
+        ReceiverKind::MutRef => ("a live exclusive borrow", "exclusive"),
+        ReceiverKind::ByValue => ("ownership of the original Box allocation", "take"),
+        ReceiverKind::None => return,
+    };
+    let deref = if kind == ReceiverKind::ByValue {
+        "*"
+    } else {
+        ""
+    };
+    stmts.push(format!(
+        "// SAFETY: The caller supplies {contract} of {owner} through {input}."
+    ));
+    stmts.push("// KANI: proof_shim_handle".into());
+    stmts.push(format!(
+        "let {binding} = {deref}unsafe {{ __finch_handles::{operation}::<{owner}>({input}) }};"
+    ));
 }
 
 fn emit_function_shim(
@@ -721,48 +691,23 @@ fn emit_function_shim(
     };
 
     // 1. Receiver parameter (if instance method).
-    match func.receiver {
-        ReceiverKind::None => {}
-        ReceiverKind::SharedRef => {
-            let owner = require_owner()?;
-            c_params.push("self_ptr", "*const u8");
-            prelude_stmts.push(format!(
-                "if self_ptr.is_null() || !self_ptr.cast::<::{target_ident}::{owner}>().is_aligned() {{ ::std::process::abort(); }}"
-            ));
-            prelude_stmts.push(format!(
-                "// SAFETY: Caller guarantees `self_ptr` points to a valid live `::{target_ident}::{owner}` for this call; non-null and aligned checked above."
-            ));
-            prelude_stmts.push(format!(
-                "let __finch_self = unsafe {{ &*self_ptr.cast::<::{target_ident}::{owner}>() }};"
-            ));
-        }
-        ReceiverKind::MutRef => {
-            let owner = require_owner()?;
-            c_params.push("self_ptr", "*mut u8");
-            prelude_stmts.push(format!(
-                "if self_ptr.is_null() || !self_ptr.cast::<::{target_ident}::{owner}>().is_aligned() {{ ::std::process::abort(); }}"
-            ));
-            prelude_stmts.push(format!(
-                "// SAFETY: Caller guarantees exclusive mutable access to `self_ptr` (`::{target_ident}::{owner}`); non-null and aligned checked above."
-            ));
-            prelude_stmts.push(format!(
-                "let __finch_self = unsafe {{ &mut *self_ptr.cast::<::{target_ident}::{owner}>() }};"
-            ));
-        }
-        ReceiverKind::ByValue => {
-            let owner = require_owner()?;
-            c_params.push("self_ptr", "*mut u8");
-            prelude_stmts.push(format!(
-                "if self_ptr.is_null() || !self_ptr.cast::<::{target_ident}::{owner}>().is_aligned() {{ ::std::process::abort(); }}"
-            ));
-            prelude_stmts.push(
-                "// SAFETY: Consuming receiver transfers ownership of `Box::into_raw` handle once; non-null and aligned checked above."
-                    .to_string(),
-            );
-            prelude_stmts.push(format!(
-                "let __finch_self = unsafe {{ *::std::boxed::Box::from_raw(self_ptr.cast::<::{target_ident}::{owner}>()) }};"
-            ));
-        }
+    if func.receiver != ReceiverKind::None {
+        let owner = require_owner()?;
+        c_params.push(
+            "self_ptr",
+            if func.receiver == ReceiverKind::SharedRef {
+                "*const u8"
+            } else {
+                "*mut u8"
+            },
+        );
+        emit_handle_argument(
+            &mut prelude_stmts,
+            func.receiver,
+            &format!("::{target_ident}::{owner}"),
+            "self_ptr",
+            "__finch_self",
+        );
     }
 
     // 2. Non-receiver parameters.
@@ -804,13 +749,26 @@ fn emit_function_shim(
 
     // 5. Emit the shim function.
     let _ = writeln!(out, "/// C-ABI shim for `{}`.", func.rust_path);
-    let _ = writeln!(out, "///");
-    let _ = writeln!(out, "/// # Safety");
-    let _ = writeln!(
-        out,
-        "/// Caller must uphold pointer validity, span bounds, and ownership contracts in the package summary."
-    );
+    let proof = entry_proof(summary);
+    if proof.is_some() {
+        let _ = writeln!(out, "///");
+        let _ = writeln!(out, "/// # Safety");
+        let _ = writeln!(
+            out,
+            "/// Uphold the package's pointer validity, exclusivity, span and ownership contracts."
+        );
+    }
     let _ = writeln!(out, "#[unsafe(no_mangle)]");
+    let qualifier = if let Some(name) = proof {
+        let _ = writeln!(
+            out,
+            "// SAFETY: The caller holds all live input owners and exclusive output storage."
+        );
+        let _ = writeln!(out, "// KANI: {name}");
+        "unsafe "
+    } else {
+        ""
+    };
     let mut params = c_params.checked_declaration(package_name, summary, &c_ret_ty)?;
     let is_async = summary.execution_mode.is_async();
     let ret_sig = if is_async {
@@ -828,7 +786,7 @@ fn emit_function_shim(
     };
     let _ = writeln!(
         out,
-        "pub unsafe extern \"C\" fn {c_symbol}({params}){ret_sig} {{"
+        "pub {qualifier}extern \"C\" fn {c_symbol}({params}){ret_sig} {{"
     );
     let _ = writeln!(
         out,
@@ -844,7 +802,11 @@ fn emit_function_shim(
             out,
             "        // SAFETY: The runtime lends one live poll frame to this invocation."
         );
-        let _ = writeln!(out, "        let frame = unsafe {{ &mut *__finch_frame }};");
+        let _ = writeln!(out, "        // KANI: proof_async_future_slot");
+        let _ = writeln!(
+            out,
+            "        let frame = unsafe {{ __finch_future::frame(__finch_frame) }};"
+        );
         if c_ret_ty != "()" {
             let _ = writeln!(
                 out,
@@ -875,7 +837,11 @@ fn emit_function_shim(
                 out,
                 "            // SAFETY: Record slot zero is aligned, writable and exclusive until Ready."
             );
-            let _ = writeln!(out, "            unsafe {{ out_scalar.write(value) }};");
+            let _ = writeln!(out, "            // KANI: proof_shim_output");
+            let _ = writeln!(
+                out,
+                "            unsafe {{ __finch_output::write(out_scalar, value) }};"
+            );
         } else {
             let _ = writeln!(out, "            let () = value;");
         }
@@ -884,6 +850,7 @@ fn emit_function_shim(
             out,
             "        // SAFETY: The call owns the inputs until this future is dropped on the same worker."
         );
+        let _ = writeln!(out, "        // KANI: proof_async_future_slot");
         let _ = writeln!(
             out,
             "        unsafe {{ __finch_future::poll(frame, create) }}"
@@ -925,92 +892,50 @@ fn emit_param_marshaling(
             c_params.push(cname, ty);
             call_args.push(cname.to_string());
         }
-        RustType::StrRef => {
+        RustType::StrRef | RustType::StringOwned | RustType::ByteSliceRef | RustType::VecU8 => {
             c_params.push(format!("{cname}_ptr"), "*const u8");
             c_params.push(format!("{cname}_len"), "usize");
+            let helper = if matches!(ty, RustType::StrRef | RustType::StringOwned) {
+                "text"
+            } else {
+                "bytes"
+            };
+            let copy = if matches!(ty, RustType::StringOwned | RustType::VecU8) {
+                ".to_owned()"
+            } else {
+                ""
+            };
             prelude_stmts.push(
-                "// SAFETY: Caller guarantees `(ptr, len)` is valid for the duration of this call."
-                    .to_string(),
+                "// SAFETY: The argument owner retains the immutable span through its last use."
+                    .into(),
             );
+            prelude_stmts.push("// KANI: proof_shim_spans".into());
             prelude_stmts.push(format!(
-                "let {cname} = unsafe {{ __finch_str_from_parts({cname}_ptr, {cname}_len) }};"
+                "let {cname} = unsafe {{ __finch_spans::{helper}({cname}_ptr, {cname}_len) }}{copy};"
             ));
             call_args.push(cname.to_string());
         }
-        RustType::StringOwned => {
-            c_params.push(format!("{cname}_ptr"), "*const u8");
-            c_params.push(format!("{cname}_len"), "usize");
-            prelude_stmts.push(
-                "// SAFETY: Caller guarantees `(ptr, len)` is valid for copying into an owned `String`."
-                    .to_string(),
+        RustType::OpaqueRef(name) | RustType::OpaqueMutRef(name) | RustType::Opaque(name) => {
+            let kind = match ty {
+                RustType::OpaqueRef(_) => ReceiverKind::SharedRef,
+                RustType::OpaqueMutRef(_) => ReceiverKind::MutRef,
+                _ => ReceiverKind::ByValue,
+            };
+            c_params.push(
+                cname,
+                if kind == ReceiverKind::SharedRef {
+                    "*const u8"
+                } else {
+                    "*mut u8"
+                },
             );
-            prelude_stmts.push(format!(
-                "let {cname} = ::std::string::String::from(unsafe {{ __finch_str_from_parts({cname}_ptr, {cname}_len) }});"
-            ));
-            call_args.push(cname.to_string());
-        }
-        RustType::ByteSliceRef => {
-            c_params.push(format!("{cname}_ptr"), "*const u8");
-            c_params.push(format!("{cname}_len"), "usize");
-            prelude_stmts.push(
-                "// SAFETY: Caller guarantees `(ptr, len)` is valid for the duration of this call."
-                    .to_string(),
+            emit_handle_argument(
+                prelude_stmts,
+                kind,
+                &format!("::{target_ident}::{name}"),
+                cname,
+                cname,
             );
-            prelude_stmts.push(format!(
-                "let {cname} = unsafe {{ __finch_bytes_from_parts({cname}_ptr, {cname}_len) }};"
-            ));
-            call_args.push(cname.to_string());
-        }
-        RustType::VecU8 => {
-            c_params.push(format!("{cname}_ptr"), "*const u8");
-            c_params.push(format!("{cname}_len"), "usize");
-            prelude_stmts.push(
-                "// SAFETY: Caller guarantees `(ptr, len)` is valid for copying into an owned `Vec<u8>`."
-                    .to_string(),
-            );
-            prelude_stmts.push(format!(
-                "let {cname} = unsafe {{ __finch_bytes_from_parts({cname}_ptr, {cname}_len) }}.to_vec();"
-            ));
-            call_args.push(cname.to_string());
-        }
-        RustType::OpaqueRef(name) => {
-            c_params.push(cname, "*const u8");
-            prelude_stmts.push(format!(
-                "if {cname}.is_null() || !{cname}.cast::<::{target_ident}::{name}>().is_aligned() {{ ::std::process::abort(); }}"
-            ));
-            prelude_stmts.push(format!(
-                "// SAFETY: Caller guarantees `{cname}` points to a live `::{target_ident}::{name}`; non-null and aligned checked above."
-            ));
-            prelude_stmts.push(format!(
-                "let {cname} = unsafe {{ &*{cname}.cast::<::{target_ident}::{name}>() }};"
-            ));
-            call_args.push(cname.to_string());
-        }
-        RustType::OpaqueMutRef(name) => {
-            c_params.push(cname, "*mut u8");
-            prelude_stmts.push(format!(
-                "if {cname}.is_null() || !{cname}.cast::<::{target_ident}::{name}>().is_aligned() {{ ::std::process::abort(); }}"
-            ));
-            prelude_stmts.push(format!(
-                "// SAFETY: Caller guarantees exclusive mutable access to `{cname}` (`::{target_ident}::{name}`); non-null and aligned checked above."
-            ));
-            prelude_stmts.push(format!(
-                "let {cname} = unsafe {{ &mut *{cname}.cast::<::{target_ident}::{name}>() }};"
-            ));
-            call_args.push(cname.to_string());
-        }
-        RustType::Opaque(name) => {
-            c_params.push(cname, "*mut u8");
-            prelude_stmts.push(format!(
-                "if {cname}.is_null() || !{cname}.cast::<::{target_ident}::{name}>().is_aligned() {{ ::std::process::abort(); }}"
-            ));
-            prelude_stmts.push(
-                "// SAFETY: Consuming handle parameter transfers ownership of `Box::into_raw` once; non-null and aligned checked above."
-                    .to_string(),
-            );
-            prelude_stmts.push(format!(
-                "let {cname} = unsafe {{ *::std::boxed::Box::from_raw({cname}.cast::<::{target_ident}::{name}>()) }};"
-            ));
             call_args.push(cname.to_string());
         }
         RustType::Option(inner) => {
@@ -1087,11 +1012,26 @@ fn emit_out_write(out_ptr: &str, ty: &RustType, val_expr: &str) -> Vec<String> {
     }
     let converted = marshal_leaf_expr(ty, val_expr);
     vec![
-        format!("if {out_ptr}.is_null() || !{out_ptr}.is_aligned() {{ ::std::process::abort(); }}"),
-        format!(
-            "// SAFETY: `{out_ptr}` was checked non-null and aligned; caller guarantees writable out-pointer."
-        ),
-        format!("unsafe {{ {out_ptr}.write({converted}) }};"),
+        format!("// SAFETY: The caller lends the active, writable {out_ptr} slot."),
+        "// KANI: proof_shim_output".into(),
+        format!("unsafe {{ __finch_output::write({out_ptr}, {converted}) }};"),
+    ]
+}
+
+fn emit_optional_write(out_ptr: &str, ty: &RustType, value: &str) -> Vec<String> {
+    if matches!(ty, RustType::Unit) {
+        return vec![format!("u8::from({value}.is_some())")];
+    }
+    let converted = marshal_leaf_expr(ty, "v");
+    let payload = if converted == "v" {
+        value.into()
+    } else {
+        format!("{value}.map(|v| {converted})")
+    };
+    vec![
+        format!("// SAFETY: For Some the caller lends one writable {out_ptr} slot."),
+        "// KANI: proof_shim_output".into(),
+        format!("unsafe {{ __finch_output::optional({out_ptr}, {payload}) }}"),
     ]
 }
 
@@ -1126,16 +1066,10 @@ fn emit_return_marshaling(
             if let Some(c_ty) = leaf_c_type(inner) {
                 c_params.push("out_some", format!("*mut {c_ty}"));
             }
-            let mut body = vec!["match __finch_res {".to_string()];
-            body.push("    ::core::option::Option::Some(v) => {".to_string());
-            for line in emit_out_write("out_some", inner, "v") {
-                body.push(format!("        {line}"));
-            }
-            body.push("        1u8".to_string());
-            body.push("    }".to_string());
-            body.push("    ::core::option::Option::None => 0u8,".to_string());
-            body.push("}".to_string());
-            ("u8".to_string(), body)
+            (
+                "u8".to_string(),
+                emit_optional_write("out_some", inner, "__finch_res"),
+            )
         }
         RustType::Result { ok, err } => match ok.as_ref() {
             RustType::Option(ok_inner) => {
@@ -1151,25 +1085,14 @@ fn emit_return_marshaling(
                 body.push(
                     "        if out_ok_has.is_null() { ::std::process::abort(); }".to_string(),
                 );
-                body.push("        match opt_v {".to_string());
-                body.push("            ::core::option::Option::Some(v) => {".to_string());
-                for line in emit_out_write("out_ok", ok_inner, "v") {
-                    body.push(format!("                {line}"));
+                body.push("        let has = {".into());
+                for line in emit_optional_write("out_ok", ok_inner, "opt_v") {
+                    body.push(format!("            {line}"));
                 }
-                body.push(
-                    "                // SAFETY: Caller guarantees `out_ok_has` is a valid writable pointer."
-                        .to_string(),
-                );
-                body.push("                unsafe { out_ok_has.write(1u8) };".to_string());
-                body.push("            }".to_string());
-                body.push("            ::core::option::Option::None => {".to_string());
-                body.push(
-                    "                // SAFETY: Caller guarantees `out_ok_has` is a valid writable pointer."
-                        .to_string(),
-                );
-                body.push("                unsafe { out_ok_has.write(0u8) };".to_string());
-                body.push("            }".to_string());
-                body.push("        }".to_string());
+                body.push("        };".into());
+                body.push("        // SAFETY: Ok selects a writable presence slot.".into());
+                body.push("        // KANI: proof_shim_output".into());
+                body.push("        unsafe { __finch_output::write(out_ok_has, has) };".into());
                 body.push("        0u8".to_string());
                 body.push("    }".to_string());
                 body.push("    ::core::result::Result::Err(e) => {".to_string());
@@ -1213,14 +1136,6 @@ fn param_uses_bytes_or_str(ty: &RustType) -> bool {
     match ty {
         RustType::StrRef | RustType::StringOwned | RustType::ByteSliceRef | RustType::VecU8 => true,
         RustType::Option(inner) => param_uses_bytes_or_str(inner),
-        _ => false,
-    }
-}
-
-fn param_uses_str(ty: &RustType) -> bool {
-    match ty {
-        RustType::StrRef | RustType::StringOwned => true,
-        RustType::Option(inner) => param_uses_str(inner),
         _ => false,
     }
 }

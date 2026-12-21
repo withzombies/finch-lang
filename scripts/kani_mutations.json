@@ -1532,5 +1532,69 @@
     "after": "host::cancel_timer(timer.get());\n        host::cancel_timer(timer.get());",
     "harness": "kani_proofs::host::proof_host_registration",
     "expect": "disarm a reclaimed timer exactly once"
+  },
+  {
+    "id": "ffi-short-byte-span",
+    "path": "crates/finch-bindgen/src/shim_gen/spans.rs",
+    "before": "core::slice::from_raw_parts(ptr, len)",
+    "after": "core::slice::from_raw_parts(ptr, len - 1)",
+    "harness": "kani_proofs::shims::proof_shim_spans",
+    "expect": "span changed length"
+  },
+  {
+    "id": "ffi-leading-nul-truncates-text",
+    "path": "crates/finch-bindgen/src/shim_gen/spans.rs",
+    "before": "Ok(s) => s,",
+    "after": "Ok(s) => if span.first() == Some(&0) { \"\" } else { s },",
+    "harness": "kani_proofs::shims::proof_shim_spans",
+    "expect": "text changed its bytes"
+  },
+  {
+    "id": "ffi-transfer-length-as-capacity",
+    "path": "crates/finch-bindgen/src/shim_gen/owned_buf.rs",
+    "before": "let cap = md.capacity();",
+    "after": "let cap = md.len();",
+    "harness": "kani_proofs::shims::proof_shim_owned_buffer",
+    "expect": "transfer lost spare capacity"
+  },
+  {
+    "id": "ffi-reclaim-as-empty",
+    "path": "crates/finch-bindgen/src/shim_gen/owned_buf.rs",
+    "before": "Vec::from_raw_parts(ptr, len, cap)",
+    "after": "Vec::from_raw_parts(ptr, 0, cap)",
+    "harness": "kani_proofs::shims::proof_shim_owned_buffer",
+    "expect": "reclaim changed length"
+  },
+  {
+    "id": "ffi-forget-final-handle",
+    "path": "crates/finch-bindgen/src/shim_gen/handles.rs",
+    "before": "drop(unsafe { take::<T>(raw) });",
+    "after": "core::mem::forget(unsafe { take::<T>(raw) });",
+    "harness": "kani_proofs::shims::proof_shim_handle",
+    "expect": "handle release count"
+  },
+  {
+    "id": "ffi-discard-arc-payload",
+    "path": "crates/finch-bindgen/src/shim_gen/handles.rs",
+    "before": "*unsafe { shared::<*mut u8>(slot) }",
+    "after": "core::ptr::null_mut()",
+    "harness": "kani_proofs::shims::proof_shim_handle",
+    "expect": "ARC hook lost its payload"
+  },
+  {
+    "id": "ffi-none-marked-present",
+    "path": "crates/finch-bindgen/src/shim_gen/output.rs",
+    "before": "None => 0,",
+    "after": "None => 1,",
+    "harness": "kani_proofs::shims::proof_shim_output",
+    "expect": "option presence tag mismatch"
+  },
+  {
+    "id": "ffi-missing-some-payload",
+    "path": "crates/finch-bindgen/src/shim_gen/output.rs",
+    "before": "unsafe { write(out, v) };",
+    "after": "drop(v);",
+    "harness": "kani_proofs::shims::proof_shim_output",
+    "expect": "wrong option payload"
   }
 ]

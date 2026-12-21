@@ -5,6 +5,8 @@
 //! Run with `cargo kani -p finch-bindgen` when `cargo-kani` is installed, or
 //! compile- and smoke-check via `cargo test -p finch-bindgen --features kani-check`.
 
+pub mod shims;
+
 use finch_abi::future as __finch_future_abi;
 #[path = "future_poll.rs"]
 mod __finch_future;
@@ -351,7 +353,7 @@ fn check_future(task: u64, first: u64, second: u64, suspend: bool, value: u64) {
         wake: record_wake,
     };
     // SAFETY: One owner and concrete future type, live borrows, no reentry.
-    let mut status = unsafe { __finch_future::poll(&mut frame, create) };
+    let mut status = unsafe { __finch_future::poll(__finch_future::frame(&mut frame), create) };
     let pending = first != 0 && suspend;
     let first_waker = saved.take();
     assert_eq!(
@@ -366,7 +368,7 @@ fn check_future(task: u64, first: u64, second: u64, suspend: bool, value: u64) {
         assert_eq!(releases.get(), 0, "suspension dropped the future");
         frame.generation = second;
         // SAFETY: Resume the same allocation exactly once on the same owner.
-        status = unsafe { __finch_future::poll(&mut frame, create) };
+        status = unsafe { __finch_future::poll(__finch_future::frame(&mut frame), create) };
         assert_eq!(
             polls.get(),
             1 + u8::from(second != 0),
@@ -423,6 +425,10 @@ mod smoke {
 
     #[test]
     fn kani_smoke_check() {
+        shims::proof_shim_spans();
+        shims::proof_shim_owned_buffer();
+        shims::proof_shim_handle();
+        shims::proof_shim_output();
         proof_async_future_slot();
         proof_ffi_slice_parts_guard_invariants();
         proof_free_buf_guard_invariants();

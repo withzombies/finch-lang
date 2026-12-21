@@ -282,6 +282,22 @@
     "timeout-on-cancel",
     "timeout-on-err"
   ],
+  "kani_proofs::shims::proof_shim_handle": [
+    "ffi-discard-arc-payload",
+    "ffi-forget-final-handle"
+  ],
+  "kani_proofs::shims::proof_shim_output": [
+    "ffi-missing-some-payload",
+    "ffi-none-marked-present"
+  ],
+  "kani_proofs::shims::proof_shim_owned_buffer": [
+    "ffi-reclaim-as-empty",
+    "ffi-transfer-length-as-capacity"
+  ],
+  "kani_proofs::shims::proof_shim_spans": [
+    "ffi-leading-nul-truncates-text",
+    "ffi-short-byte-span"
+  ],
   "kani_proofs::tbb_engine::proof_pool_slot_quota_and_sibling_decision": [
     "pool-inline-without-slot",
     "pool-invents-release",
