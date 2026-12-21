@@ -17,8 +17,11 @@ use rustix::fs::{Access, OFlags, access, fcntl_getfl, fcntl_setfl};
 use super::owner::{Job, Pipe, Target};
 use super::*;
 
-fn executable(name: &Path) -> bool {
-    name.is_file() && access(name, Access::EXEC_OK).is_ok()
+fn executable(name: &Path) -> Result<(), io::ErrorKind> {
+    if !name.is_file() {
+        return Err(io::ErrorKind::NotFound);
+    }
+    access(name, Access::EXEC_OK).map_err(|_| io::ErrorKind::PermissionDenied)
 }
 
 fn resolve(name: &str, cwd: &Path, path: Option<&OsStr>) -> io::Result<PathBuf> {
@@ -37,8 +40,8 @@ fn resolve(name: &str, cwd: &Path, path: Option<&OsStr>) -> io::Result<PathBuf> 
     let mut denied = false;
     for part in std::env::split_paths(search) {
         let candidate = cwd.join(&part).join(name);
-        if !executable(&candidate) {
-            denied |= candidate.is_file();
+        if let Err(reason) = executable(&candidate) {
+            denied |= reason == io::ErrorKind::PermissionDenied;
             continue;
         }
         if !part.is_absolute() {
@@ -60,7 +63,12 @@ fn resolve(name: &str, cwd: &Path, path: Option<&OsStr>) -> io::Result<PathBuf> 
 pub(super) fn which(name: &str) -> Option<String> {
     let cwd = std::env::current_dir().ok()?;
     let found = resolve(name, &cwd, std::env::var_os("PATH").as_deref()).ok()?;
-    executable(&found).then(|| found.to_str().map(str::to_owned))?
+    // PATH matches have already been checked. Explicit paths pass through
+    // resolve unchanged so posix_spawn can report the actual launch error.
+    if name.contains('/') {
+        executable(&found).ok()?;
+    }
+    found.to_str().map(str::to_owned)
 }
 
 fn cstring(value: &[u8]) -> io::Result<CString> {
@@ -214,4 +222,38 @@ pub(super) fn pipeline(job: &mut Job, spec: &ParsedProcessSpec) -> Result<(), Fa
         job.register(pid);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn path_search_distinguishes_missing_directories_and_nonexecutable_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let missing = root.join("missing");
+        let folder = root.join("folder");
+        let denied = root.join("denied");
+        let valid = root.join("valid");
+        std::fs::create_dir_all(folder.join("tool")).unwrap();
+        std::fs::create_dir(&denied).unwrap();
+        std::fs::write(denied.join("tool"), b"plain text").unwrap();
+        std::fs::create_dir(&valid).unwrap();
+        symlink("/bin/sh", valid.join("tool")).unwrap();
+        let find = |dirs: &[&Path]| {
+            let path = std::env::join_paths(dirs).unwrap();
+            resolve("tool", root, Some(&path)).map_err(|e| e.kind())
+        };
+        assert_eq!(find(&[&missing, &folder]), Err(io::ErrorKind::NotFound));
+        assert_eq!(
+            find(&[&denied, &folder, &missing]),
+            Err(io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(find(&[&denied, &valid]), Ok(valid.join("tool")));
+        assert_eq!(which(denied.join("tool").to_str().unwrap()), None);
+        let path = valid.join("tool");
+        assert_eq!(which(path.to_str().unwrap()).as_deref(), path.to_str());
+    }
 }
