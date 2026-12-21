@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use finch_abi::{BufferHeader, ObjHeader};
 
-use crate::collections::array::{ElemOps, array_new_cyclic, rt_array_push};
+use crate::collections::array::{ElemOps, array_new_cyclic, next_growth_cap, rt_array_push};
 use crate::scope::Scope;
 use crate::scope::pool::enter_stage_depth;
 use crate::stream::elem_box::ElemBox;
@@ -254,10 +254,16 @@ pub(crate) struct ArrayBuilder {
 // KANI: proof_stream_pipe_and_array_builder
 unsafe impl Send for ArrayBuilder {}
 
+/// Cyclic arrays need their descriptor from the first push. A batch limit
+/// can be arbitrarily large, so start within the usual first growth step.
+pub(crate) fn initial_batch_capacity(limit: usize) -> usize {
+    limit.clamp(1, next_growth_cap(0, 1))
+}
+
 impl ArrayBuilder {
     pub(crate) fn new(ops: ElemOps, cyclic: bool, cap_hint: usize) -> Self {
         let buf = if cyclic {
-            array_new_cyclic(cap_hint.max(1), ops)
+            array_new_cyclic(initial_batch_capacity(cap_hint), ops)
         } else {
             core::ptr::null_mut()
         };
@@ -289,5 +295,27 @@ impl Drop for ArrayBuilder {
             // KANI: proof_stream_pipe_and_array_builder
             unsafe { crate::arc::header::rt_rc_dec(self.buf.cast::<ObjHeader>()) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collections::array::array_elem_ops_copy;
+
+    #[test]
+    fn cyclic_batches_grow_with_the_items_received() {
+        let ops = array_elem_ops_copy::<i64>();
+        assert_eq!(initial_batch_capacity(usize::MAX), 4);
+        let mut batch = ArrayBuilder::new(ops, true, 64);
+        batch.push(ElemBox::from_pod(7_i64, ops));
+        let first = batch.finish();
+        // SAFETY: The builder transfers a live array and its only claim.
+        let cap = unsafe {
+            let cap = (*first).cap;
+            crate::arc::header::rt_rc_dec(first.cast::<ObjHeader>());
+            cap
+        };
+        assert!(cap <= 4, "one item reserved {cap} slots");
     }
 }

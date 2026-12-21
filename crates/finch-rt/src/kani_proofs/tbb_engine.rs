@@ -44,7 +44,7 @@ use crate::stream::elem_box::{
 use crate::stream::lazy::{ArraySource, batch_full, range_step, rt_stream_from_array};
 use crate::stream::merge_buf::{next_ready, rt_stream_merge_two};
 use crate::stream::par_stage::{finish_reduce, stage_sizing};
-use crate::stream::pipe::{ArrayBuilder, Pull};
+use crate::stream::pipe::{ArrayBuilder, Pull, initial_batch_capacity};
 use crate::stream::thunk::Closure;
 use crate::stream::worklist::{
     DEDUP_SHARDS, rt_feeder_close, rt_feeder_push, rt_feeder_push_all, rt_stream_worklist,
@@ -967,6 +967,9 @@ pub(super) fn proof_stream_pipe_and_array_builder() {
     // `ensure_array_free_hooks_registered` and run in Miri lifecycle checks.)
     let finish_builder: bool = kani::any();
     let cap_hint: usize = kani::any();
+    let initial = initial_batch_capacity(cap_hint);
+    assert!((1..=4).contains(&initial));
+    assert!(initial <= cap_hint.max(1));
     let b = ArrayBuilder::new(I64_OPS, false, cap_hint);
     let arr = b.finish();
     assert!(arr.is_null());
@@ -1582,7 +1585,7 @@ fn lifecycle_merge_worklist_par_race() {
         (&[11, -22, 33][..], false),
         (&[7][..], true),
     ] {
-        let mut b = ArrayBuilder::new(I64_OPS, cyclic, 0);
+        let mut b = ArrayBuilder::new(I64_OPS, cyclic, usize::MAX);
         for v in vals {
             b.push(ElemBox::from_pod(*v, I64_OPS));
         }

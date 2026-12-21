@@ -35,6 +35,32 @@ fn run_finch(name: &str, src: &str) -> (Vec<String>, Duration) {
 }
 
 #[test]
+fn a_batch_size_is_a_ceiling_even_for_elements_that_can_hold_cycles() {
+    let src = r#"
+class Link {
+    let number: Int
+    let tail: Link? = nil
+}
+
+func main() {
+    let first = Link(number: 1)
+    let values = [first, Link(number: 2, tail: .some(first))]
+    for timeout in [0, 1_000] {
+        let batches = values.stream()
+            .batched(size: Int.max, flushAfterMs: timeout)
+            .toArray()
+        precondition(batches.count == 1)
+        precondition(batches[0].count == 2)
+        precondition(batches[0][1].tail?.number == .some(1))
+    }
+    print("bounded batches")
+}
+"#;
+    let (lines, _) = run_finch("bounded_batches", src);
+    assert_eq!(lines, ["bounded batches"]);
+}
+
+#[test]
 fn pool_limit_1_and_4_three_stage_worklist_and_nested_par_let() {
     let src = r#"
 import streams
