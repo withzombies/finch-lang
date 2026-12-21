@@ -56,9 +56,9 @@ if cargo "+$toolchain" miri --version >/dev/null 2>&1; then
         "${miri[@]}" -p finch-rt --no-default-features --test miri_and_model_check --ignore-rust-version
         "${miri[@]}" -p finch-rt --no-default-features --test memory_and_collections --ignore-rust-version
         "${miri[@]}" -p finch-rt --no-default-features --test batteries_sys_test --ignore-rust-version
-        if grep -q 'cfg(miri)' crates/finch-rt/tests/sync_and_scopes.rs; then
-            "${miri[@]}" -p finch-rt --no-default-features --test sync_and_scopes --ignore-rust-version
-        fi
+        # The suite uses deterministic scheduler hooks. Its real-time case
+        # opts out under Miri, so run every remaining test in both models.
+        "${miri[@]}" -p finch-rt --no-default-features --test sync_and_scopes --ignore-rust-version
         if [[ -f "crates/finch-rt/tests/mega_kani_smoke.rs" ]]; then
             "${miri[@]}" -p finch-rt --no-default-features --test mega_kani_smoke --ignore-rust-version
         fi
