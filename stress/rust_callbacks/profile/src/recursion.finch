@@ -1,0 +1,54 @@
+// Forward a single child, then split work that really needs two answers.
+// Run with scripts/profile-runtime.py --case tails --case forks --check.
+import tasks
+
+struct Totals {
+    let sum: Int
+    let terms: Int
+    let left: Int
+    let right: Int
+}
+
+func directSum(_ n: Int, _ total: Int) -> Int {
+    if n == 0 { return total }
+    return directSum(n - 1, total + n)
+}
+
+func parallelSum(_ n: Int, _ total: Int) -> Int {
+    if n == 0 { return total }
+    par let value = parallelSum(n - 1, total + n)
+    return value
+}
+
+func tally(_ n: Int, _ sum: Int, _ terms: Int, _ left: Int, _ right: Int) -> Totals {
+    guard n > 0 else {
+        return Totals(sum: sum, terms: terms, left: left, right: right)
+    }
+    let total = sum + n
+    par let child = tally(n - 1, total, terms + 1, right, left)
+    return child
+}
+
+func tailCalls() {
+    let n = 1_025
+    let expected = n * (n + 1) / 2
+    precondition(directSum(n, 0) == expected)
+    precondition(parallelSum(n, 0) == expected)
+    let result = tally(n, 0, 0, 2, 7)
+    precondition(result.sum == expected && result.terms == n)
+    precondition(result.left == 7 && result.right == 2)
+}
+
+func leafCount(_ depth: Int) -> Int {
+    if depth == 0 { return 1 }
+    par let left = leafCount(depth - 1)
+    par let right = leafCount(depth - 1)
+    return left + right
+}
+
+func boundedForks() {
+    for width in [1, 4] {
+        let leaves = tasks.withPool(limit: width) { leafCount(10) }
+        precondition(leaves == 1_024)
+    }
+}

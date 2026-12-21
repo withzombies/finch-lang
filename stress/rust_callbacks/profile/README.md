@@ -42,6 +42,13 @@ any code after the cancelled wait ran. The watchdog catches a missing wake.
 See the [Finch entry point](src/main.finch), [transport cases](src/transport.finch)
 and [Rust adapter](callbacks/README.md).
 
+Two more worker cases exercise [recursive calls](src/recursion.finch).
+`tails` descends 1,025 levels both directly and through a forwarded
+`par let`. A four-field result checks that every argument swap reads
+the old pair. `forks` counts 1,024 leaves with one slot, then four.
+Compare `mmap` to `idle`. The count is cumulative, so even a four-slot
+pool can map more than four stacks as tasks finish and others start.
+
 ## Read the counts
 
 Linux uses `strace -f -c`. Counts include startup, workers and subprocesses.

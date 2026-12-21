@@ -97,6 +97,8 @@ func main() -> Result<Void, IOError> {
         case "process" => { precondition(echoProcess().isOk) }
         case "signals" => signalScope()
         case "stacks" => deepCalls()
+        case "tails" => tailCalls()
+        case "forks" => boundedForks()
         case "actor" => shareGate()
         case "cancel" => cancelTree()
         case "shared" => sharedToken()

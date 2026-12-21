@@ -19,7 +19,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "stress/rust_callbacks/profile"
 SUITES = {
-    "workers": ("tasks", "stacks", "actor", "sleep", "signals"),
+    "workers": ("tasks", "stacks", "tails", "forks", "actor", "sleep", "signals"),
     "scopes": (
         "skipped",
         "cancel",
@@ -275,7 +275,11 @@ def check_counts(results, linux, epoll):
     limit(("mixed", "pipes", "process"), threads, 12)
     limit(("blocking", "pool", "rustfile"), threads, 12)
     # 2,000 sequential tasks and 128 repeated descents should reuse stacks.
-    limit(("tasks", "stacks", "direct", "ready", "wake", "skipped"), ("mmap",), 96)
+    limit(("tasks", "stacks", "tails", "direct", "ready", "wake", "skipped"), ("mmap",), 96)
+    # One forwarded result needs one child. A binary tree needs both
+    # answers, but a shared pool should keep the work bounded.
+    limit(("tails", "forks"), threads, 4)
+    limit(("forks",), ("mmap",), 384)
     # Each round joins its children before the next. A large stream limit
     # cannot justify creating 128 workers for a window of two.
     limit(("race", "sibling", "prefix", "timeouts", "late", "groupcancel"), ("mmap",), 96)
