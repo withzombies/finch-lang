@@ -69,12 +69,18 @@ For a module used only in inline tests, write
 [`@Test import`](testing-formatting-and-editors.md#test-only-imports).
 An import is local to its module. Consumers declare their own imports.
 
+## Ownership across module boundaries
+
 A compiled module’s `.meta` file records [ownership requirements](isolation-and-sending.md)
 for public calls. It also records whether a method can save its receiver
 or return an alias. If a library starts keeping a reference to an object,
 a client that previously passed that object with `move` may need to change.
-Version 3 includes these facts in the module fingerprint so the compiler
-can invalidate a client even when the written signature stays the same.
+Version 4 also records which arguments a child borrows and
+[which scope waits for that child](green-threads.md#which-scope-waits-for-a-child).
+For example, a helper can return while a child still uses a counter.
+The caller must wait for that scope to finish before moving the counter.
+The compiler includes these facts in the module fingerprint so it can
+recheck clients even when the written signature stays the same.
 
 ## Packages: binaries and libraries
 

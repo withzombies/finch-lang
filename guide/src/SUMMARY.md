@@ -35,6 +35,7 @@
 - [Files, TCP and UDP](files-and-networking.md)
 - [JSON codecs](json-and-rust-interop.md)
 - [Testing, Formatting, and Editor Setup](testing-formatting-and-editors.md)
+- [Compiler internals](compiler-internals.md)
 
 # Part VI: Rust Interop
 
