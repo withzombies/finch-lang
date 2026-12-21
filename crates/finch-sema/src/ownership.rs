@@ -83,9 +83,9 @@ struct State {
     published: BTreeMap<Origin, Span>,
     /// Ordinary cross-task loans end at a guaranteed join.
     borrowed: Origins,
-    /// `scope.spawn` has no join handle. Its loans end only once the
-    /// enclosing `withScope` callback has drained all its child tasks.
-    spawned: Roots,
+    /// The scope supplied to `spawn` owns the loan. Inside a nested
+    /// `withScope` the caller can still name the outer supervisor.
+    spawned: Origins,
     /// Pending exit actions and previously evaluated call arguments.
     cleanup: BTreeSet<LocalId>,
     arguments: Roots,
@@ -101,12 +101,9 @@ impl State {
             return self;
         }
         self.turn_names.retain(|id| other.turn_names.contains(id));
-        for (local, roots) in other.values {
-            self.values.entry(local).or_default().extend(roots);
-        }
-        for (local, roots) in other.borrowed {
-            self.borrowed.entry(local).or_default().extend(roots);
-        }
+        merge_origins(&mut self.values, other.values);
+        merge_origins(&mut self.borrowed, other.borrowed);
+        merge_origins(&mut self.spawned, other.spawned);
         for (local, span) in other.moved {
             self.moved.entry(local).or_insert(span);
         }
@@ -115,7 +112,6 @@ impl State {
         }
         self.published.extend(other.published);
         self.arguments.extend(other.arguments);
-        self.spawned.extend(other.spawned);
         self.cleanup.extend(other.cleanup);
         self
     }
@@ -144,12 +140,19 @@ impl State {
             .values
             .values_mut()
             .chain(self.borrowed.values_mut())
-            .chain([&mut self.spawned, &mut self.arguments])
+            .chain(self.spawned.values_mut())
+            .chain([&mut self.arguments])
         {
             if !roots.is_disjoint(owners) {
                 roots.extend(stored);
             }
         }
+    }
+}
+
+fn merge_origins(into: &mut Origins, from: Origins) {
+    for (local, roots) in from {
+        into.entry(local).or_default().extend(roots);
     }
 }
 
@@ -680,14 +683,17 @@ impl<'a> Checker<'a> {
     fn check_loans(&mut self, id: LocalId, span: Span, state: &State) {
         let roots = state.roots(id);
         let name = self.name(id);
-        if !roots.is_disjoint(&state.spawned) {
+        if let Some((&scope, _)) = state.spawned.iter().find(|(_, r)| !roots.is_disjoint(r)) {
             self.emit(
                 span,
                 "E0412",
                 Diagnostic::error(format!(
                     "cannot move or replace `{name}` while a scoped child may still be using it"
                 ))
-                .with_primary_label(span, "wait for the enclosing scope to drain"),
+                .with_primary_label(
+                    span,
+                    format!("wait for scope `{}` to drain", self.name(scope)),
+                ),
             );
         }
         if let Some((&borrower, _)) = state.borrowed.iter().find(|(_, r)| !r.is_disjoint(&roots)) {
@@ -1533,10 +1539,8 @@ impl<'a> Checker<'a> {
                 }
                 state.retained.extend(inner.retained);
                 state.published.extend(inner.published);
-                state.spawned.extend(inner.spawned);
-                if callback == CallbackUse::Spawn {
-                    state.spawned.extend(&roots);
-                } else if *escapes {
+                merge_origins(&mut state.spawned, inner.spawned);
+                if callback != CallbackUse::Spawn && *escapes {
                     self.retain(&roots, expr.span, state);
                 }
                 if let Some(child) = child {
@@ -1776,7 +1780,6 @@ impl<'a> Checker<'a> {
         let cursor_next = def == Some(WellKnown::CursorNextMethod.def_id());
         let spawn = def == Some(WellKnown::ScopeSpawnMethod.def_id());
         let with_scope = def == Some(WellKnown::WithScope.def_id());
-        let outer_spawned = with_scope.then(|| state.spawned.clone());
         let saved_cleanup = state.cleanup.clone();
         let saved_arguments = state.arguments.clone();
         let scoped = def.is_some_and(|id| {
@@ -2078,7 +2081,16 @@ impl<'a> Checker<'a> {
             let borrows_scope =
                 arg.ty.is_scope() && (opens_cursor || matches!(target, CallTarget::Indirect));
             if spawn {
-                state.spawned.extend(&roots);
+                let mut known = false;
+                for owner in &rec {
+                    if let Origin::Borrow(BorrowKind::Supervisor, id) = owner {
+                        state.spawned.entry(*id).or_default().extend(&roots);
+                        known = true;
+                    }
+                }
+                if !known {
+                    self.retain(&roots, arg.span, state);
+                }
             } else if actor || channel || effect.is_some_and(|e| e.published) {
                 self.publish(&roots, arg.span, state);
             } else if !borrows_scope
@@ -2109,8 +2121,11 @@ impl<'a> Checker<'a> {
         }
         state.arguments = saved_arguments;
         state.cleanup = saved_cleanup;
-        if let Some(outer) = outer_spawned {
-            state.spawned = outer;
+        if with_scope
+            && let Some(HirExprKind::Closure { params, .. }) = args.first().map(|a| &a.kind)
+            && let Some(scope) = params.first()
+        {
+            state.spawned.remove(&scope.local_id);
         }
         // A mutex owns its storage. The protected snapshot was passed by
         // value, so a borrow of the mutex cannot borrow that source binding.

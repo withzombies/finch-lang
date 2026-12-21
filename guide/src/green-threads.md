@@ -195,7 +195,52 @@ func fanOut(_ jobs: [Job]) -> Int {
 }
 ```
 
-`withScope` is in the Finch prelude. All children spawned on `scope` must complete before `withScope` returns, and `scope` itself cannot escape its block — so you can never accidentally leak a detached goroutine or dangling task.
+`withScope` is in the Finch prelude. It waits for its children, including
+any work those children must finish before they can return. The scope
+itself stays in the task that opened it. A child that needs to start more
+work can open its own `withScope`.
+
+### Which scope waits for a child?
+
+Look at the name before `.spawn`. Here the two tasks start in the same
+block. The inner scope waits for the counter update. We can then
+[move the counter](stdlib/sync.md#owning-and-borrowing-synchronization-storage)
+into `Totals`, even if the outer task is still printing.
+
+```finch
+class Totals { let count: Atomic<Int> }
+
+func main() {
+    let count = Atomic(0)
+    withScope { outer in
+        withScope { inner in
+            outer.spawn { print("processing") }
+            inner.spawn { _ = count.add(1) }
+        }
+        let totals = Totals(count: move count)
+        precondition(totals.count.read() == 1)
+    }
+}
+```
+
+**Reject** the move below. This time `outer.spawn` starts the counter
+update. Closing `inner` leaves that child free to use `count`. Finch
+reports `E0412` at `move` and names the scope you must wait for.
+Move the counter after the outer block or start the update on `inner`.
+
+```finch,compile_fail
+# class Totals { let count: Atomic<Int> }
+# func main() {
+let count = Atomic(0)
+withScope { outer in
+    withScope { inner in
+        outer.spawn { _ = count.add(1) }
+    }
+    let totals = Totals(count: move count)
+    print(totals.count.read())
+}
+# }
+```
 
 ## Cancellation boundaries with `tasks.Cancellation`
 

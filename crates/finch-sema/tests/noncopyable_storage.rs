@@ -28,6 +28,36 @@ func keep(_ count: Atomic<Int>) -> Totals { Totals(count: move count) }
 "#;
 
 #[test]
+fn a_child_borrows_until_the_scope_that_started_it_drains() {
+    let source = |body: &str| {
+        format!(
+            r#"{START}
+func test(_ choose: Bool) -> Totals {{
+    let c = Atomic(0)
+    withScope {{ outer in
+        withScope {{ inner in
+            {body}
+        }}
+        return keep(move c)
+    }}
+}}
+"#
+        )
+    };
+    accept(&source("inner.spawn { _ = bump(c) }"));
+    for body in [
+        "outer.spawn { _ = bump(c) }",
+        "let alias = outer\nalias.spawn { _ = bump(c) }",
+        "if choose { outer.spawn { _ = bump(c) } }",
+        "let pick = if choose { inner } else { outer }\npick.spawn { _ = bump(c) }",
+        "outer.spawn { _ = bump(c) }\nreturn",
+        "outer.spawn { _ = bump(c) }\ninner.spawn { _ = bump(c) }",
+    ] {
+        reject(&source(body), "E0412");
+    }
+}
+
+#[test]
 fn reject_stored_handles_after_alias_resolution_and_generic_substitution() {
     for decl in [
         "struct Desk { let m: Lock }",
