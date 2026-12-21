@@ -1,7 +1,7 @@
-//! Bounded Kani proofs covering every `unsafe` operation in `crates/finch-rt/src/core_io.rs`
-//! and `crates/finch-rt/src/codec.rs`:
-//! - `core_io.rs`: `decode_diag_str` raw `(ptr, len)` validation, `format_trap_message`,
-//!   and `rt_print_*` C-ABI contracts
+//! Bounded checks of the runtime's diagnostic text and codec helpers.
+//! - `core_io.rs`: raw diagnostic slices, boolean text, the empty string
+//!   handle and exact trap output across optional message and location fields.
+//!   Native and Miri tests exercise the output sink and numeric printing.
 //! - `codec.rs`: `borrow_finch_string`, `escape_json_string`, `is_valid_tiny_ident`,
 //!   `write_out_slot`, `rt_codec_enc_*` encoder lifecycle & null guards, and
 //!   `rt_codec_dec_*` null-handle safety
@@ -89,27 +89,41 @@ pub(super) fn proof_core_io_decode_diag_str_null_and_bounds() {
     }
 }
 
-/// Proves `core_io` C-ABI print/trap formatting contracts (`string_as_str` on
-/// `EMPTY_BUFFER_HANDLE`, boolean text, and `format_trap_message` branch invariants)
-/// without invoking host `stdout` syscalls.
+/// Verify the trap text with and without each optional field. The native
+/// capture tests exercise all primitive outputs and the thread-local sink.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(8))]
 pub(super) fn proof_core_io_print_c_abi_null_and_primitives() {
     let flag: bool = kani::any();
-    let text = if flag { "true" } else { "false" };
-    assert_eq!(text.len(), if flag { 4 } else { 5 });
-
-    // SAFETY: Null handle yields empty string in `rt_print_str` via `string_as_str`.
+    assert_eq!(crate::core_io::bool_text(flag).parse::<bool>(), Ok(flag));
+    // SAFETY: Null is the canonical empty Finch string.
     let empty = unsafe { crate::collections::string::string_as_str(EMPTY_BUFFER_HANDLE) };
     assert!(empty.is_empty());
 
-    // Verify all 4 `(file.is_empty(), msg.is_empty())` formatting modes are exhaustive.
-    let file_empty: bool = kani::any();
-    let msg_empty: bool = kani::any();
-    let kind_len = "assertion".len();
-    let base_len = "finch runtime trap:  failed".len() + kind_len;
-    assert_eq!(base_len, 36);
-    let _ = (file_empty, msg_empty);
+    let has_file: bool = kani::any();
+    let has_msg: bool = kani::any();
+    let file = if has_file { "a" } else { empty };
+    let msg = if has_msg { "b" } else { empty };
+    let text = crate::core_io::format_trap_message("assertion", msg, file, 7);
+    let expected = match (has_file, has_msg) {
+        (false, false) => "finch runtime trap: assertion failed",
+        (false, true) => "finch runtime trap: assertion failed: b",
+        (true, false) => "finch runtime trap: assertion failed at a:7",
+        (true, true) => "finch runtime trap: assertion failed at a:7: b",
+    };
+    assert_eq!(text.len(), expected.len());
+    // Check every output byte without unrolling a long string comparison.
+    let index: usize = kani::any();
+    if index < expected.len() {
+        assert_eq!(text.as_bytes()[index], expected.as_bytes()[index]);
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(!has_file && !has_msg);
+        kani::cover!(!has_file && has_msg);
+        kani::cover!(has_file && !has_msg);
+        kani::cover!(has_file && has_msg);
+    }
 }
 
 /// Proves `ffi::borrow_finch_string` handles null/empty and live Finch `String`

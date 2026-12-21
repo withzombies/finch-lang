@@ -68,19 +68,40 @@ pub fn write_line(line: &str) {
 
 /// Formats a fatal assertion or precondition trap message for diagnostics.
 pub fn format_trap_message(kind: &str, msg: &str, file: &str, line: u32) -> String {
-    match (file.is_empty(), msg.is_empty()) {
-        (true, true) => format!("finch runtime trap: {kind} failed"),
-        (true, false) => format!("finch runtime trap: {kind} failed: {msg}"),
-        (false, true) => format!("finch runtime trap: {kind} failed at {file}:{line}"),
-        (false, false) => format!("finch runtime trap: {kind} failed at {file}:{line}: {msg}"),
+    let mut text = String::from("finch runtime trap: ");
+    text.push_str(kind);
+    text.push_str(" failed");
+    if !file.is_empty() {
+        text.push_str(" at ");
+        text.push_str(file);
+        text.push(':');
+        text.push_str(&line.to_string());
     }
+    if !msg.is_empty() {
+        text.push_str(": ");
+        text.push_str(msg);
+    }
+    text
+}
+
+#[test]
+fn trap_message_keeps_unicode_and_full_line_numbers() {
+    assert_eq!(
+        format_trap_message("assertion", "λ > 0", "café.finch", u32::MAX),
+        "finch runtime trap: assertion failed at café.finch:4294967295: λ > 0",
+    );
+    assert_eq!(
+        format_trap_message("precondition", " ", "", u32::MAX),
+        "finch runtime trap: precondition failed:  ",
+    );
 }
 
 /// Decodes an optional `(ptr, len)` UTF-8 byte pair for trap diagnostics.
+/// A null pointer always denotes an absent diagnostic.
 ///
 /// # Safety
-/// If `len > 0`, `ptr` must be non-null and valid for reads of `len` bytes for
-/// the duration of `'a`.
+/// If `ptr` is non-null and `len > 0`, it must be valid for reads of
+/// `len` bytes for the duration of `'a`.
 // KANI: proof_core_io_decode_diag_str_null_and_bounds
 pub(crate) unsafe fn decode_diag_str<'a>(ptr: *const u8, len: usize) -> &'a str {
     if ptr.is_null() || len == 0 {
@@ -144,7 +165,11 @@ pub unsafe extern "C" fn rt_print_str(handle: *const BufferHeader) {
 #[unsafe(no_mangle)]
 // KANI: proof_core_io_print_c_abi_null_and_primitives
 pub unsafe extern "C" fn rt_print_bool(val: bool) {
-    write_line(if val { "true" } else { "false" });
+    write_line(bool_text(val));
+}
+
+pub(crate) fn bool_text(value: bool) -> &'static str {
+    if value { "true" } else { "false" }
 }
 
 /// Called once by a test harness, before any tests start. Worker subprocesses
