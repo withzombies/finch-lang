@@ -86,7 +86,9 @@ pub const RT_OUTCOME_FREE: &str = "rt_outcome_free";
 // Scheduler / Tasks / Scopes / Cancellation
 // ---------------------------------------------------------------------------
 
-pub const RT_RUNTIME_MAIN: &str = "rt_runtime_main";
+/// Finch executables import this versioned entry point so the linker
+/// rejects stale objects after a change to the runtime ABI.
+pub const RT_RUNTIME_MAIN: &str = crate::runtime_abi!(entry);
 pub const RT_STACK_REMAINING: &str = "rt_stack_remaining";
 pub const RT_STACK_CALL: &str = "rt_stack_call";
 pub const RT_POLL_CHECK: &str = "rt_poll_check";

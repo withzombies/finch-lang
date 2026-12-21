@@ -1533,8 +1533,9 @@ fn sysmon_loop(runtime: &Arc<RuntimeInner>) {
 /// - `argc` / `argv` must satisfy `parse_c_argv` preconditions.
 /// - `entry`, if `Some`, must be a valid `extern "C" fn() -> i32` function pointer that
 ///   does not unwind across the C ABI boundary.
+// SAFETY: The shared ABI registry reserves this symbol for this entry point.
 // KANI: proof_worker_c_abi_entry_and_poll_guards
-#[unsafe(no_mangle)]
+#[unsafe(export_name = finch_abi::runtime_abi!(entry))]
 pub unsafe extern "C" fn rt_runtime_main(
     argc: i32,
     argv: *const *const libc::c_char,

@@ -12,6 +12,7 @@ use finch_mir::{
     ClassKind, EnumVariantDef, FieldDef, FuncId, LocalId, MirBuilder, MirCallee, MirModule,
     MirType, Operand, Place, Rvalue,
 };
+use object::{Object, ObjectSymbol};
 
 #[test]
 fn target_validation_accepts_three_supported_and_rejects_others_before_isa() {
@@ -69,6 +70,16 @@ fn builds_cranelift_isa_and_emits_objects_for_all_three_targets() {
     b.ret(Span::DUMMY);
     m.add_function(b.finish());
 
+    let mut main = MirBuilder::new_function(
+        m.next_func_id(),
+        "finch_main",
+        vec![],
+        MirType::Void,
+        Span::DUMMY,
+    );
+    main.ret(Span::DUMMY);
+    m.entry_fn = Some(m.add_function(main.finish()));
+
     #[cfg(feature = "cross-compile")]
     let targets: &[SupportedTarget] = &[
         SupportedTarget::MacOsArm64,
@@ -91,6 +102,23 @@ fn builds_cranelift_isa_and_emits_objects_for_all_three_targets() {
                 SupportedTarget::MacOsArm64 | SupportedTarget::LinuxArm64 => "aarch64",
                 SupportedTarget::LinuxX64 => "x86_64",
             }
+        );
+
+        // A saved executable object must carry the ABI guard even when
+        // linked separately from the compiler's archive checks.
+        let program = compile_module(&m, &CodegenOptions::for_target(target)).unwrap();
+        let object = object::File::parse(program.object_bytes.as_slice()).unwrap();
+        let prefix = if target == SupportedTarget::MacOsArm64 {
+            "_"
+        } else {
+            ""
+        };
+        let entry = format!("{prefix}rt_runtime_main_abi_{}", finch_abi::ABI_VERSION);
+        assert!(
+            object
+                .symbol_by_name(&entry)
+                .is_some_and(|s| s.is_undefined()),
+            "{target:?} lacks {entry}"
         );
 
         let opts = CodegenOptions::for_target(target).with_entry_mode(EntryMode::Library);

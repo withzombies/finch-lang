@@ -77,6 +77,8 @@ typedef struct {
     void (*retain)(uint8_t *elem);
     void (*release)(uint8_t *elem);
     void (*visit_strong)(uint8_t *elem, VisitCallbackFn cb, void *ctx);
+    uint8_t is_send;
+    uint8_t reaches_cycle;
 } ElemOps;
 
 typedef struct {
@@ -290,7 +292,7 @@ void rt_stack_call(uintptr_t needed, int32_t (*thunk)(void *), void *packet) {
 }
 
 typedef int32_t (*EntryFn)(void);
-int32_t rt_runtime_main(int32_t argc, const char *const *argv, EntryFn entry) {
+int32_t FINCH_RUNTIME_MAIN(int32_t argc, const char *const *argv, EntryFn entry) {
     (void)argc;
     (void)argv;
     if (!entry) return 1;
@@ -306,6 +308,7 @@ fn build_mock_runtime_archive(dir: &Path) -> PathBuf {
     fs::write(&c_path, MOCK_RUNTIME_C).expect("write mock_rt.c");
 
     let cc_status = Command::new("cc")
+        .arg(format!("-DFINCH_RUNTIME_MAIN={}", symbols::RT_RUNTIME_MAIN))
         .args(["-O2", "-c"])
         .arg(&c_path)
         .arg("-o")

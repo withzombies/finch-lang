@@ -10,8 +10,20 @@
 
 use core::mem::{align_of, offset_of, size_of};
 
+/// Keep cached metadata and the native entry symbol on one ABI version.
+/// `export_name` needs a string literal, so expand the version at both sites.
+#[macro_export]
+macro_rules! runtime_abi {
+    (version) => {
+        2
+    };
+    (entry) => {
+        concat!("rt_runtime_main_abi_", $crate::runtime_abi!(version))
+    };
+}
+
 /// Current Finch compiler/runtime ABI version.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = crate::runtime_abi!(version);
 
 /// On a failed typed service startup, zero selects the factory error
 /// payload. Nonzero codes are the one-based ServiceError cases.

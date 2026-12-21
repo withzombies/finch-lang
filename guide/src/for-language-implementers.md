@@ -420,6 +420,22 @@ checks these obligations across control-flow edges before Cranelift
 emits native objects. Checking here catches a mistake while the compiler
 still knows what an acquisition and a cleanup action mean.
 
+### How does an executable know its runtime matches?
+
+A compiled program and the runtime must agree on field offsets, calling
+conventions and who releases each value. Consider the two ownership
+flags on a collection element. An older runtime expects a shorter
+record. A dictionary stores two element records side by side, so the
+runtime could read the second one at the wrong address even if every
+function name matched.
+
+Finch includes the ABI version in cached metadata and in the native
+entry symbol that a regular executable imports. The compiler checks
+the runtime archive before linking. The linker can also catch an old
+object file asking for a different entry symbol. This costs no extra
+instructions when the program runs. An embedder that bypasses the
+Finch entry point must keep the object files and runtime in sync.
+
 ## What moves between workers?
 
 A task is the unit of work a Finch programmer starts. A worker is an

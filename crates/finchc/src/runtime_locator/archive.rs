@@ -75,6 +75,19 @@ fn inline_builtins_are_not_linker_requirements() {
     assert!(required.iter().all(|symbol| symbol.starts_with("rt_")));
 }
 
+#[test]
+fn runtime_abi_entry_is_required() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("libfinch_rt.a");
+    let entry = format!("rt_runtime_main_abi_{}", finch_abi::ABI_VERSION);
+    for prefix in ["", "_"] {
+        std::fs::write(&path, test_archive(prefix, &entry))?;
+        let reason = check(&path, None).expect_err("missing ABI entry");
+        assert!(reason.contains(&entry), "{reason}");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(super) fn test_archive(prefix: &str, omit: &str) -> Vec<u8> {
     test_archive_with_member(prefix, omit, &[])
