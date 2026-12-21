@@ -58,7 +58,14 @@ func loadDashboard(_ id: Int) -> Result<Dashboard, AppError> {
 
 ### Draining Guarantees
 
-When a `withScope` block finishes normally, it waits for every spawned child to complete before returning (while signalling service owner shutdown hooks on scope exit). If the enclosing task or scope is cancelled, unfinished children are cancelled and drained before `withScope` unwinds.
+A `withScope` body can finish before its children. Finch signals service
+owners to shut down and waits for every child to finish cleanup. Only
+then can the caller use the body's result.
+
+Cancellation can arrive during that wait. Finch cancels the unfinished
+children, waits for their cleanup and discards the body's saved result.
+The next statement inside the cancelled operation does not run. The
+same rule applies to a function returning with unread `par let` children.
 
 ```finch
 let hits = Atomic(0)
@@ -70,6 +77,33 @@ withScope { scope in
     }
 }
 assert(hits.read() == 8)
+```
+
+Here the child cancels its parent's operation. The child may run before
+or after the body produces `42`. In both orders the enclosing boundary
+reports cancellation and the cleanup has run exactly once.
+
+```finch
+import tasks
+
+func main() {
+    let stop = tasks.Cancellation()
+    let cleaned = Atomic(0)
+    let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+        let answer = withScope { scope in
+            scope.spawn {
+                scoped { stop.cancel() } onExit: {
+                    _ = cleaned.add(1)
+                }
+            }
+            return 42
+        }
+        precondition(false) // The cancelled operation cannot use answer.
+        return .ok(answer)
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    precondition(cleaned.read() == 1)
+}
 ```
 
 ---

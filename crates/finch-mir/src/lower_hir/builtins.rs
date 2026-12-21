@@ -1882,7 +1882,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         Operand::const_void()
     }
 
-    /// Lowers `withScope { scope in ... }`: `rt_scope_begin` -> body -> `rt_scope_cancel` + masked `rt_scope_drain` + `rt_scope_end`.
+    /// An ordinary exit waits for all children. Cancellation during that wait
+    /// discards the saved result and continues with the caller's outer cleanup.
     fn lower_with_scope(&mut self, args: &[HirExpr], ret_ty: &Ty, span: Span) -> Operand {
         let scope_ty = self.lower_ty(&Ty::well_known_opaque(WellKnown::Scope, vec![]));
         let scope_local = self.b.new_temp(scope_ty, Some("scope".into()), span);
@@ -1948,7 +1949,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.b.assign(s, Rvalue::Use(result_op), span);
                 Some(s)
             };
-            let _ = self.b.emit_scope_normal_drain(scope_local, span);
+            let cancel = self.make_cancel_block(span);
+            self.b
+                .emit_scope_drain(scope_local, None, Some(cancel), span);
             saved.map_or_else(Operand::const_void, Operand::move_local)
         } else {
             Operand::const_void()

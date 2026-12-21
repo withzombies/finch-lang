@@ -340,15 +340,10 @@ impl MirBuilder {
         );
     }
 
-    /// Emits canonical runtime scope teardown (`rt_scope_cancel` -> masked
-    /// `rt_scope_drain` -> `rt_scope_end` -> unmask) and leaves insertion at
-    /// the post-drain continuation block (`guide/src/stdlib/tasks.md#draining-guarantees`;
-    /// historical design archive: `book/mir.md#lowering-a-scope-exit`).
+    /// An abnormal exit already has a destination. Cancel the children and
+    /// drain them before carrying on with the enclosing cleanup.
     pub fn emit_scope_exit_drain(&mut self, scope_local: LocalId, span: Span) -> BlockId {
         let bb_drain = self.new_block();
-        let bb_end = self.new_block();
-        let bb_done = self.new_block();
-
         self.call(
             MirCallee::runtime(symbols::RT_SCOPE_CANCEL),
             vec![Operand::copy_local(scope_local)],
@@ -359,70 +354,58 @@ impl MirBuilder {
             false,
             span,
         );
-
         self.switch_to_block(bb_drain);
-        self.set_cancel_mask(true, span);
-        self.call(
-            MirCallee::runtime(symbols::RT_SCOPE_DRAIN),
-            vec![Operand::copy_local(scope_local)],
-            None,
-            bb_end,
-            None,
-            None,
-            false,
-            span,
-        );
-
-        self.switch_to_block(bb_end);
-        self.call(
-            MirCallee::runtime(symbols::RT_SCOPE_END),
-            vec![Operand::move_local(scope_local)],
-            None,
-            bb_done,
-            None,
-            None,
-            false,
-            span,
-        );
-
-        self.switch_to_block(bb_done);
-        self.set_cancel_mask(false, span);
-        bb_done
+        self.emit_scope_drain(scope_local, None, None, span)
     }
 
-    /// Emits normal-exit child-scope drain (`rt_scope_drain` + `rt_scope_end` with
-    /// cancellation masked) without pre-cancelling children spawned in the scope.
-    pub fn emit_scope_normal_drain(&mut self, scope_local: LocalId, span: Span) -> BlockId {
-        let bb_end = self.new_block();
-        let bb_done = self.new_block();
-
+    /// Draining is a wait. An ancestor can cancel the caller even after
+    /// the body has produced a value. Finish the scope and restore the mask
+    /// on *both* edges before resuming either the caller or outer cleanup.
+    /// The optional error slot receives a propagating `par let` failure.
+    pub(crate) fn emit_scope_drain(
+        &mut self,
+        scope_local: LocalId,
+        error_out: Option<Place>,
+        on_cancel: Option<BlockId>,
+        span: Span,
+    ) -> BlockId {
+        let completed = self.new_block();
+        let interrupted = on_cancel.map(|_| self.new_block());
         self.set_cancel_mask(true, span);
         self.call(
             MirCallee::runtime(symbols::RT_SCOPE_DRAIN),
             vec![Operand::copy_local(scope_local)],
+            error_out,
+            completed,
             None,
-            bb_end,
-            None,
-            None,
+            interrupted,
             false,
             span,
         );
+        if let (Some(edge), Some(target)) = (interrupted, on_cancel) {
+            self.switch_to_block(edge);
+            self.end_masked_scope(scope_local, span);
+            self.goto(target, span);
+        }
+        self.switch_to_block(completed);
+        self.end_masked_scope(scope_local, span)
+    }
 
-        self.switch_to_block(bb_end);
+    fn end_masked_scope(&mut self, scope_local: LocalId, span: Span) -> BlockId {
+        let done = self.new_block();
         self.call(
             MirCallee::runtime(symbols::RT_SCOPE_END),
             vec![Operand::move_local(scope_local)],
             None,
-            bb_done,
+            done,
             None,
             None,
             false,
             span,
         );
-
-        self.switch_to_block(bb_done);
+        self.switch_to_block(done);
         self.set_cancel_mask(false, span);
-        bb_done
+        done
     }
 
     // -----------------------------------------------------------------------
