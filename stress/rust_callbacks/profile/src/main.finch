@@ -102,6 +102,7 @@ func main() -> Result<Void, IOError> {
         case "shared" => sharedToken()
         case "mailbox" => cancelMailbox()
         case "permits" => cancelPermits()
+        case "slots" => cancelPoolWaiters()
         case "mixed" => mixedCancellation()
         case "pipes" => {
             stopProcess(true)

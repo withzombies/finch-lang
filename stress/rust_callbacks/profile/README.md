@@ -20,6 +20,7 @@ any code after the cancelled wait ran. The watchdog catches a missing wake.
 | `shared` | Four callers cancel the same token after all 64 independent boundaries enter. Every body cleans up once. Each caller can still use a fresh token. Repeat four times. |
 | [`mailbox`](src/pressure.finch) | Hold one actor turn. Cancel 96 clients competing for 64 waiting slots, then cancel the holder. Its earlier write must remain and no cancelled request may enter. |
 | [`permits`](src/pressure.finch) | Cancel 32 clients before, during and after a semaphore handoff. Check that the one permit is usable exactly once and both locked values are unchanged. |
+| [`slots`](src/slots.finch) | Keep one pool slot busy. Cancel four batches of 64 waiting clients. No initializer or next statement may run. Each client cleans up once, the holder stays active and one fresh request succeeds after the holder stops. |
 | [`mixed`](src/mixed.finch) | Cancel a scope with a TCP read, a UDP receive, a child waiting for output and a pending Rust future. Drain all four before returning. |
 | `sibling` | A child fails through `?` while the parent joins a sleeping sibling. The parent gets the original error after cleanup. |
 | `loop` | Interrupt a busy sibling, a busy parent and a filter that accepts nothing from `0..<Int.max`. Try the filter inline and in a buffered producer. Even on one CPU the failing child must get a turn and its error must reach the caller. |

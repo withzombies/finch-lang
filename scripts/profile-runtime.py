@@ -26,6 +26,7 @@ SUITES = {
         "shared",
         "mailbox",
         "permits",
+        "slots",
         "mixed",
         "sibling",
         "loop",
@@ -248,6 +249,7 @@ def check_counts(results, linux, epoll):
             "actor",
             "mailbox",
             "permits",
+            "slots",
         ),
         threads,
         8,
@@ -260,7 +262,7 @@ def check_counts(results, linux, epoll):
     # cannot justify creating 128 workers for a window of two.
     limit(("race", "sibling", "prefix", "timeouts", "late", "groupcancel"), ("mmap",), 96)
     limit(("cancel", "mailbox"), ("mmap",), 160)
-    limit(("shared",), ("mmap",), 384)
+    limit(("shared", "slots"), ("mmap",), 384)
     limit(("permits",), ("mmap",), 512)
     limit(("file", "reader"), ("read", "pread64", "pread", "readv"), 64)
     # A complete loopback line needs a peek and a consume. Leave headroom
@@ -273,7 +275,7 @@ def check_counts(results, linux, epoll):
     limit(("skipped", "prefix"), reactor, 24)
     # Four waves of 64 sleepers share one deadline queue. A cancelled
     # sleeper must not need its own kernel timer registration and removal.
-    limit(("shared",), reactor, 96)
+    limit(("shared", "slots"), reactor, 96)
     if epoll:
         for mode, counts in results.items():
             expected = ("io_uring_setup", "epoll_create1", "epoll_ctl")

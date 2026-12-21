@@ -59,6 +59,22 @@ These bounded checks cover individual decisions. The [runtime tests](../crates/f
 exercise races between tasks, including an outer cancellation during
 child cleanup.
 
+### Cancellation before a child starts
+
+Only a worker that already holds a slot can run a nested `par let`
+inline in a full pool. A caller waiting for its first slot used to
+receive the same answer when interrupted. It ran the child on its
+own stack, outside the quota, then continued past the declaration.
+The [native regression](../crates/finchc/tests/inline_par_let.rs) holds
+the only slot in a separate request. A cancelled waiter and an expired
+waiter must each release their ticket without entering the child.
+
+The [queue test](../crates/finch-rt/src/scope/pool.rs) checks the priority
+index while the slot is still busy. Removing 256 waiters previously left
+256 entries in a second index until the holder finished. The pool now
+removes the ticket on either cancellation or grant. The [trace workload](../stress/rust_callbacks/profile/src/slots.finch)
+repeats this pattern with real green threads and then reuses the slot.
+
 ### What stays allocated after a burst?
 
 The [large cancellation case](../stress/cancellation_boundaries.finch)

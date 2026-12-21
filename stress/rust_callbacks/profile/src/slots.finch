@@ -1,0 +1,59 @@
+// Keep a single slot busy while four batches of independent clients
+// come and go. Cancellation must never turn a waiter into an inline worker.
+import tasks
+
+func tryQueuedWork(_ pool: tasks.Pool, _ group: Requests, _ counts: Counts) -> Result<Int, Never> {
+    return tasks.withPool(pool) { () -> Result<Int, Never> in
+        return scoped {
+            _ = group.attempted.add(1)
+            par let item = counts.entered.add(1)
+            _ = counts.resumed.add(1)
+            return .ok(item)
+        } onExit: { _ = counts.cleaned.add(1) }
+    }
+}
+
+func stopQueuedBatch(_ pool: tasks.Pool, _ width: Int) {
+    let group = Requests()
+    let counts = Counts()
+    withScope { clients in
+        for _ in 0..<width {
+            clients.spawn {
+                let answer = tasks.withCancellation(group.stop) { tryQueuedWork(pool, group, counts) }
+                noteCancellation(answer, group)
+            }
+        }
+        awaitCount(group.attempted, width)
+        group.stop.cancel()
+    }
+    precondition(group.cancelled.read() == width && counts.cleaned.read() == width)
+    precondition(counts.entered.read() == 0 && counts.resumed.read() == 0)
+}
+
+func cancelPoolWaiters() {
+    let pool = tasks.Pool(limit: 1)
+    let holder = Requests()
+    let counts = Counts()
+    withScope { outer in
+        outer.spawn {
+            let answer = tasks.withCancellation(holder.stop) { () -> Result<Int, Never> in
+                return tasks.withPool(pool) {
+                    par let held = waitForStop(counts)
+                    return .ok(held)
+                }
+            }
+            noteCancellation(answer, holder)
+        }
+        awaitCount(counts.entered, 1)
+        for _ in 0..<4 { stopQueuedBatch(pool, 64) }
+        precondition(counts.cleaned.read() == 0)
+        holder.stop.cancel()
+    }
+    precondition(holder.cancelled.read() == 1 && counts.cleaned.read() == 1)
+    precondition(counts.resumed.read() == 0)
+    let value = tasks.withPool(pool) {
+        par let next = 42
+        return next
+    }
+    precondition(value == 42)
+}
