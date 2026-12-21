@@ -5,6 +5,7 @@
 - [Welcome to Finch](intro.md)
 - [Installing & Your First Finch Project](getting-started.md)
 - [Coming from Swift, Go, Ruby, or Python](coming-from.md)
+- [Finch for language implementers](for-language-implementers.md)
 
 # Part II: Language Fundamentals
 
@@ -35,7 +36,6 @@
 - [Files, TCP and UDP](files-and-networking.md)
 - [JSON codecs](json-and-rust-interop.md)
 - [Testing, Formatting, and Editor Setup](testing-formatting-and-editors.md)
-- [Compiler internals](compiler-internals.md)
 
 # Part VI: Rust Interop
 

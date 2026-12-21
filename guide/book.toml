@@ -20,3 +20,6 @@ additional-js = ["../theme/finch-highlight.js", "../theme/api.js"]
 [output.html.fold]
 enable = true
 level = 0
+
+[output.html.redirect]
+"compiler-internals.html" = "for-language-implementers.html"
