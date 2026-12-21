@@ -235,8 +235,35 @@ func fetchWithStop(_ id: Int, stop: Cancellation) -> Result<String, Cancellation
 `stop.cancel()` requests cancellation of every operation attached to that
 token. A task waiting in `tasks.sleep` wakes up. A task computing in a
 `while` or `for` loop checks for cancellation before the next iteration,
-even if it never sleeps or yields explicitly. You can also ask
-`stop.isCancelled()` before starting expensive work. See
+even if it never sleeps or yields explicitly. Finch also checks before
+starting a child with `scope.spawn` or `par let`. If a request is
+already cancelled, Finch releases the child's captures and runs the
+parent's cleanup. The child never starts.
+
+Here the parent cancels its request just before submitting more work.
+The next request can still use a fresh scope.
+
+```finch
+import tasks
+
+func main() {
+    let stop = tasks.Cancellation()
+    let started = Atomic(0)
+    let result = tasks.withCancellation(stop) { () -> Result<Void, Never> in
+        withScope { scope in
+            stop.cancel()
+            scope.spawn { _ = started.add(1) }
+        }
+        return .ok(())
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    precondition(started.read() == 0)
+    withScope { scope in scope.spawn { _ = started.add(1) } }
+    precondition(started.read() == 1)
+}
+```
+
+You can also ask `stop.isCancelled()` before doing more work yourself. See
 [when cancellation takes effect](stdlib/tasks.md#taskswithcancellation).
 
 Notice how `CancellationError<E>` keeps boundary cancellation distinct from domain errors:

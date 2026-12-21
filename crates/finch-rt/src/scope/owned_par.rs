@@ -244,11 +244,15 @@ mod tests {
         for _ in 0..4 {
             // SAFETY: This live parent supervises the captureless closure.
             // No result handle exists for the caller to free.
-            unsafe { rt_scope_spawn_closure_void(&raw mut scope, work, std::ptr::null_mut()) };
+            let status =
+                unsafe { rt_scope_spawn_closure_void(&raw mut scope, work, std::ptr::null_mut()) };
+            assert_eq!(status, CallStatus::Ok.as_u8());
         }
         let _ = scope.scope.drain();
         // SAFETY: Closed admission must reject this last call.
-        unsafe { rt_scope_spawn_closure_void(&raw mut scope, work, std::ptr::null_mut()) };
+        let status =
+            unsafe { rt_scope_spawn_closure_void(&raw mut scope, work, std::ptr::null_mut()) };
+        assert_eq!(status, CallStatus::Cancel.as_u8());
         scope.scope.end();
         assert_eq!(STARTED.load(Ordering::Relaxed), 4);
     }

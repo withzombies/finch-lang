@@ -1365,8 +1365,9 @@ fn lower_specialized_runtime_call(
             // Ownership (`+1`) of `env_ptr` is transferred directly by ARC elaboration
             // (`callee_consumes_arg(RT_SCOPE_SPAWN, 1) == true`).
             let fref = fl.runtime_func_ref(fb, "rt_scope_spawn_closure_void")?;
-            fb.ins().call(fref, &[scope_ptr, fn_ptr, env_ptr]);
-            fb.ins().jump(ok_bb, &[]);
+            let call = fb.ins().call(fref, &[scope_ptr, fn_ptr, env_ptr]);
+            let status = fb.inst_results(call)[0];
+            dispatch_status_only(fb, status, ok_bb, err_bb, cancel_bb);
             Ok(true)
         }
 
@@ -1552,12 +1553,15 @@ fn lower_specialized_runtime_call(
             // A closed scope can also refuse a scheduled child. A failed
             // inline child has already published its error to this scope.
             // Take the MIR cleanup path even if the binding is never read.
-            if let Some(cancel) = cancel_bb {
-                let accepted = fb.create_block();
-                let refused = fb.ins().icmp_imm_s(IntCC::Equal, final_task, 0);
-                fb.ins().brif(refused, cancel, &[], accepted, &[]);
-                fb.switch_to_block(accepted);
-            }
+            let cancel = cancel_bb.ok_or_else(|| CodegenError::InvalidMir {
+                function: fl.mir_fn.symbol.clone(),
+                message: "par let admission requires a cancellation edge".to_owned(),
+                span,
+            })?;
+            let accepted = fb.create_block();
+            let refused = fb.ins().icmp_imm_s(IntCC::Equal, final_task, 0);
+            fb.ins().brif(refused, cancel, &[], accepted, &[]);
+            fb.switch_to_block(accepted);
             write_direct_call_dest(fl, fb, dest, dest_layout, &[final_task], None, span)?;
             fb.ins().jump(ok_bb, &[]);
             Ok(true)

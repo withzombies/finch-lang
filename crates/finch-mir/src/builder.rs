@@ -934,7 +934,7 @@ impl MirBuilder {
             Some(Place::local(task_handle)),
             bb_after_spawn,
             None,
-            spec.outer_cancel,
+            Some(spec.outer_cancel),
             (!args.is_empty()).then_some(HandoffMeta { args }),
             span,
         );
@@ -1141,8 +1141,8 @@ pub struct ParLetSpec {
     /// `Some(...)` for `par let x = f()?` (signals `rt_scope_signal_err` inside child thunk);
     /// `None` for plain `par let x = f()`.
     pub propagate_err: Option<ParLetPropagateErr>,
-    /// Optional outer cancellation block on spawn failure.
-    pub outer_cancel: Option<BlockId>,
+    /// Cleanup block that drains this scope if admission is interrupted.
+    pub outer_cancel: BlockId,
     /// Source span of the `par let` declaration.
     pub span: Span,
 }

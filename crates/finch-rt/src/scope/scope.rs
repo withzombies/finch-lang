@@ -1276,7 +1276,8 @@ pub unsafe extern "C" fn rt_free_raw(ptr: *mut u8, size: usize) {
 
 /// Spawns a zero-arg `ThreeExit` void Finch closure (`scope.spawn { ... }`).
 /// This operation has no caller-visible join handle. The enclosing scope
-/// supervises the child and drains its outcome directly.
+/// supervises the child and drains its outcome directly. Return `Cancel`
+/// when admission is closed or the parent is already interrupted.
 ///
 /// # Safety
 /// - `scope` must be null or a valid live `RtScope` pointer.
@@ -1289,7 +1290,7 @@ pub unsafe extern "C" fn rt_scope_spawn_closure_void(
     scope: *mut RtScope,
     fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8) -> u8,
     env_ptr: *mut u8,
-) {
+) -> u8 {
     #[repr(C, align(16))]
     struct Outcome([u8; 32]);
 
@@ -1304,12 +1305,17 @@ pub unsafe extern "C" fn rt_scope_spawn_closure_void(
     // the entry takes responsibility for it once invoked.
     // KANI: proof_par_result_ownership
     let env = unsafe { super::owned_par::Pack::new(env_ptr, release_env) };
+    // Take ownership before checking. A skipped body must still release
+    // the captures the parent transferred to the spawn.
+    if crate::sched::worker::current_task_cancelled() {
+        return CallStatus::Cancel.as_u8();
+    }
     // SAFETY: A non-null parent is live for the duration of admission.
     // KANI: proof_par_result_ownership
     let Some(scope) = (unsafe { scope.as_ref() }) else {
-        return;
+        return CallStatus::Cancel.as_u8();
     };
-    scope.scope.spawn_internal(false, move |_| {
+    let child = scope.scope.spawn_internal(false, move |_| {
         let mut outcome = Outcome([0; 32]);
         // SAFETY: A void closure needs no payload. The aligned header
         // lives through this unique invocation, which consumes the env.
@@ -1321,6 +1327,11 @@ pub unsafe extern "C" fn rt_scope_spawn_closure_void(
             ChildOutcome::Cancelled
         }
     });
+    if child.is_some() {
+        CallStatus::Ok.as_u8()
+    } else {
+        CallStatus::Cancel.as_u8()
+    }
 }
 
 /// Opaque handle bundling a spawned `par let` child with a strong reference to its

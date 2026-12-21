@@ -158,6 +158,7 @@ fn projected_closures_preserve_the_calling_convention_at_spawn() {
         ALIAS,
     );
     let done = b.new_block();
+    let cancelled = b.new_block();
     b.flush_suspects(S);
     b.call(
         MirCallee::runtime(finch_abi::symbols::RT_SCOPE_SPAWN),
@@ -168,15 +169,33 @@ fn projected_closures_preserve_the_calling_convention_at_spawn() {
         None,
         done,
         None,
-        None,
+        Some(cancelled),
         false,
         CALL,
     );
+    b.switch_to_block(cancelled);
+    b.rc_dec(tuple, false, S);
+    b.propagate_cancel(S);
     b.switch_to_block(done);
     b.rc_dec(tuple, false, S);
     b.ret(S);
     let id = m.add_function(b.finish());
     verify_module(&m).expect("cancellable callback");
+    for edge in [None, Some(done)] {
+        let mut invalid = m.clone();
+        let entry = invalid.functions[id.index()].blocks[0]
+            .terminator
+            .as_mut()
+            .expect("spawn");
+        if let finch_mir::TerminatorKind::Call { cancel, .. } = &mut entry.kind {
+            *cancel = edge;
+        }
+        rejected(
+            &invalid,
+            CALL,
+            "rt_scope_spawn requires a cancellation edge",
+        );
+    }
     let direct = callback(ClosureAbi::Direct);
     m.functions[id.index()].locals[tuple.index()].ty = MirType::Tuple(vec![direct.clone()]);
     rejected(&m, ALIAS, "incompatible signature");

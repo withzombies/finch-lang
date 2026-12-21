@@ -432,7 +432,9 @@ pub fn known_runtime_signature(name: &str, call_conv: CallConv) -> Option<Signat
         symbols::RT_SCOPE_DRAIN => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8]),
         "rt_alloc_raw" => make(&[types::I64], &[PTR_CLIF_TYPE]),
         "rt_free_raw" => make(&[PTR_CLIF_TYPE, types::I64], &[]),
-        "rt_scope_spawn_closure_void" => make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[]),
+        "rt_scope_spawn_closure_void" => {
+            make(&[PTR_CLIF_TYPE, PTR_CLIF_TYPE, PTR_CLIF_TYPE], &[types::I8])
+        }
         "rt_par_spawn_raw" => make(
             &[
                 PTR_CLIF_TYPE,

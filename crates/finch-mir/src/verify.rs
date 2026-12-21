@@ -934,6 +934,7 @@ fn check_structure(module: &MirModule, func: &MirFunction, errors: &mut Vec<Veri
                     // followed by an explicit test after cleanup is armed.
                     if let Some(
                         symbol @ (symbols::RT_POLL_CHECK
+                        | symbols::RT_SCOPE_SPAWN
                         | symbols::RT_YIELD_NOW
                         | symbols::RT_SLEEP_MS),
                     ) = callee.runtime_name()

@@ -305,3 +305,61 @@ func main() {
         b"visited 16 released 16 resumed 0\n",
     );
 }
+
+#[test]
+fn stop_before_spawn_skips_both_kinds_of_child_and_releases_their_captures() {
+    let source = r#"import tasks
+
+let released = Atomic(0)
+
+class Receipt {
+    let id: Int
+}
+
+impl Drop for Receipt {
+    func drop() { _ = released.add(1) }
+}
+
+func start(_ receipt: Receipt, _ runs: Atomic<Int>) -> Int {
+    _ = runs.add(1)
+    return receipt.id
+}
+
+func main() {
+    let ran = Atomic(0)
+    let continued = Atomic(0)
+    let cleaned = Atomic(0)
+    for i in 0..<32 {
+        let token = tasks.Cancellation()
+        let result = tasks.withCancellation(token) { () -> Result<Int, Never> in
+            return scoped {
+                let receipt = Receipt(id: i)
+                if i % 2 == 0 {
+                    withScope { scope in
+                        token.cancel()
+                        scope.spawn { _ = start(receipt, ran) }
+                        _ = continued.add(1)
+                    }
+                } else {
+                    token.cancel()
+                    par let unread = start(move receipt, ran)
+                    _ = continued.add(1)
+                }
+                _ = continued.add(1)
+                return .ok(i)
+            } onExit: { _ = cleaned.add(1) }
+        }
+        guard case .err(.cancelled) = result else { precondition(false); return }
+        precondition(released.read() == i + 1 && cleaned.read() == i + 1)
+    }
+    print("runs=\(ran.read()) continued=\(continued.read()) cleanups=\(cleaned.read()) drops=\(released.read())")
+    withScope { scope in scope.spawn { _ = ran.add(1) } }
+    print("fresh=\(ran.read())")
+}
+"#;
+    check_both_profiles(
+        "stop_before_spawn",
+        source,
+        b"runs=0 continued=0 cleanups=32 drops=32\nfresh=1\n",
+    );
+}

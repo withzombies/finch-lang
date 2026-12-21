@@ -472,7 +472,8 @@ pub const ALL_RUNTIME_SYMBOLS: &[RuntimeSymbol] = &[
     RuntimeSymbol {
         name: RT_SCOPE_SPAWN,
         category: SymbolCategory::Scheduler,
-        may_park: false,
+        // A `par let` uses this operation to wait for a bounded pool slot.
+        may_park: true,
         may_trap: true,
     },
     RuntimeSymbol {

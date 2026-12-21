@@ -243,12 +243,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
         let callee = self.par_initializer(init, &source_ty, &init_ty, &captures, &arg_tys);
 
-        let outer_cancel = if self.b.func().is_cancellable {
-            Some(self.make_cancel_block(span))
-        } else {
-            None
-        };
-
+        let outer_cancel = self.make_cancel_block(span);
         let slot = self.b.lower_par_let(
             &mut self.ctx.module,
             ParLetSpec {

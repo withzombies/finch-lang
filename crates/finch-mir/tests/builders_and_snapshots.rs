@@ -390,6 +390,9 @@ fn par_let_propagating_and_plain_lower_distinct_child_thunks_and_verify() {
     );
     b.switch_to_block(bb_after_begin);
 
+    // Admission can block before a child exists. Even then, the scope
+    // must drain any earlier children before the parent unwinds.
+    let outer_cancel = b.new_block();
     // 1. `par let a = fetch(id)?` — child thunk signals `rt_scope_signal_err` on `.err`!
     let slot_a = b.lower_par_let(
         &mut m,
@@ -407,7 +410,7 @@ fn par_let_propagating_and_plain_lower_distinct_child_thunks_and_verify() {
                 ok_tag: 0,
                 err_tag: 1,
             }),
-            outer_cancel: None,
+            outer_cancel,
             span: Span::DUMMY,
         },
     );
@@ -424,13 +427,13 @@ fn par_let_propagating_and_plain_lower_distinct_child_thunks_and_verify() {
             handoff_args: vec![],
             resolved_ty: MirType::Enum(res_int),
             propagate_err: None,
-            outer_cancel: None,
+            outer_cancel,
             span: Span::DUMMY,
         },
     );
 
     // Lazy first-read of `a` (joins if pending, caches for reuse)
-    let a_val = b.emit_par_let_read(&slot_a, None, None, Span::DUMMY);
+    let a_val = b.emit_par_let_read(&slot_a, None, Some(outer_cancel), Span::DUMMY);
     // Drain scope before returning
     let _ = b.emit_scope_exit_drain(scope, Span::DUMMY);
     b.assign(
@@ -440,6 +443,9 @@ fn par_let_propagating_and_plain_lower_distinct_child_thunks_and_verify() {
     );
     b.ret(Span::DUMMY);
 
+    b.switch_to_block(outer_cancel);
+    b.emit_scope_exit_drain(scope, Span::DUMMY);
+    b.propagate_cancel(Span::DUMMY);
     *m.function_mut(parent_id).unwrap() = b.finish();
 
     verify_module(&m).expect("parent + both par let thunks must verify cleanly");
