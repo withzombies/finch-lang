@@ -77,11 +77,12 @@ code with one proof and the exact failure it must produce. The
 directory and uses a separate build directory. It checks the clean proofs
 for a crate, makes one change at a time and then verifies the restored
 source. The working tree stays untouched. The clean checks must reach
-their cover goals both times.
+their cover goals both times. The names and counts of the checks in
+each restored proof must also match the baseline.
 
 | Result | What to inspect |
 | --- | --- |
-| `caught` | The intended proof reached the expected failing assertion. Check its log for other consequences of the same change. |
+| `caught` | The intended assertion failed. A change can also break other assertions explicitly listed under `related` in the catalog. Any additional failure makes the result inconclusive. |
 | `survived` | Kani accepted the changed implementation. Check whether the change affects the contract, whether the input can reach it and whether the assertion observes it. |
 | `inconclusive` | A build, timeout, unwinding check, unexpected failure or incomplete result prevented a verdict. Resolve the cause before counting the case. |
 
@@ -91,6 +92,28 @@ new directory. Read `results.json` alongside each named log. The final
 `summary.json` is written only after the restored proofs pass. The Linux
 x64 toolchain workflow keeps these files in the `kani-mutations` artifact.
 
+### Checking the saved evidence
+
+Use the same checkout as the run. If you downloaded the artifact, unpack
+it so that `results.json` and `summary.json` sit in the directory you
+pass to `--replay`.
+
+```sh
+python3 -I scripts/kani_mutations.py --output target/proof-review
+python3 -I scripts/kani_mutations.py --replay target/proof-review
+```
+
+Replay reads the logs without starting Kani. It requires every selected
+fault exactly once, rechecks the failed assertions and verifies the
+clean results on both sides. It also checks the catalog, the original
+and modified source files, and a digest of the build inputs including
+the proof code. For a partial run, repeat the same `--case` options.
+A partial directory cannot stand in for a complete run.
+
+These checks catch stale or incomplete evidence. A person who can edit
+the logs and the report can also change the recorded digests. Use the
+artifact of a trusted build or repeat the experiment.
+
 For a new regression, first reproduce the observable failure in a native
 test. Find the smallest operation that decides it and add an independent
 assertion with a witness for that path. Restore the bad operation in the
@@ -99,6 +122,48 @@ For example, the integer tests calculate the limits independently from
 Finch's declared widths, and the cursor test places an escape **after** an
 ordinary argument. Reusing the compiler's own width calculation or testing
 only the first argument would miss those mistakes.
+
+### The last enum case is empty
+
+A Finch array has one stride for all its elements. Imagine an enum whose
+first case carries a record and a string, and whose last case carries
+nothing. If the last case decides the stride, the second element can
+overwrite the first. Try `--case enum-last-variant-wins`.
+
+The [layout proofs](../crates/finch-codegen/src/kani_proofs.rs) call the
+[packing code](../crates/finch-codegen/src/layout/packing.rs) used for
+records and tagged enums. They check the gap before each field, its
+alignment and the final stride. For the enum, the largest case and the
+case requiring the strictest alignment can be different. The proof
+varies three field sizes through the range of `u32` and each alignment
+from 1 through 16 in powers of two. A separate proof checks that a call
+can carry either a large success or a large error after its header.
+
+The solver checks the layout calculations. Native tests construct MIR
+types and check the cache, calling conventions and generated objects.
+[An executable Finch example](../stress/record_layout.finch) reads the
+neighboring array elements and crosses task boundaries in both directions.
+
+### A pending Rust future loses its waiter
+
+A pending future may save a waker and get polled again with another one.
+The [Rust runtime proofs](../crates/finch-runtime/src/kani_proofs.rs)
+check five operations in sequence under the reply lock. A poll on an
+open reply registers the latest waiter or receives a ready value.
+Completion can wake the latest waiter once. Cancellation closes the reply.
+A later poll cannot reopen it.
+
+The [generated adapter proofs](../crates/finch-bindgen/src/kani_proofs.rs)
+drive up to two visits to the Rust future. They also test the exact
+numeric checks embedded in generated buffer adapters. Earlier checks
+accepted a change that skipped releasing a zero-length buffer with
+nonzero capacity. An empty buffer with spare capacity still owns an
+allocation. Try `--case ffi-skip-empty-allocation`.
+
+These tests assume the foreign caller provides live storage with the
+specified ownership. A valid length alone cannot establish that fact.
+Native and Miri tests exercise real buffers and callbacks. These bounded
+traces leave concurrent thread schedules outside the proof.
 
 ### A child returns a zero word
 

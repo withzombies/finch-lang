@@ -5,7 +5,10 @@
     "before": "fields.iter().filter(|field| !field.is_weak)",
     "after": "fields.iter()",
     "harness": "kani_proofs::proof_type_facts_weak_edges_excluded_from_strong_cycles",
-    "expect": "weak back edge must not retain its target"
+    "expect": "weak back edge must not retain its target",
+    "related": [
+      "second strong back edge must survive"
+    ]
   },
   {
     "id": "mutable-strong-edge-lost",
@@ -13,7 +16,10 @@
     "before": "fields.iter().filter(|field| !field.is_weak)",
     "after": "fields.iter().filter(|field| !field.is_var)",
     "harness": "kani_proofs::proof_type_facts_weak_edges_excluded_from_strong_cycles",
-    "expect": "first strong back edge must survive"
+    "expect": "first strong back edge must survive",
+    "related": [
+      "second strong back edge must survive"
+    ]
   },
   {
     "id": "actor-checked-as-class",
@@ -149,7 +155,10 @@
     "before": "if !self.pinned.is_empty() && (tick.is_multiple_of(2) || self.stealable.is_empty()) {",
     "after": "if !self.pinned.is_empty() {",
     "harness": "kani_proofs::sched::proof_worker_local_dispatch_and_stealing",
-    "expect": "assertion failed: run(owner.pop_local(tick)) == Some(if pinned_first { 1 } else { 3 })"
+    "expect": "assertion failed: run(owner.pop_local(tick)) == Some(if pinned_first { 1 } else { 3 })",
+    "related": [
+      "assertion failed: run(owner.pop_local(tick.wrapping_add(1))) == Some(if pinned_first { 3 } else { 1 })"
+    ]
   },
   {
     "id": "queue-no-rotation",
@@ -165,7 +174,10 @@
     "before": "return self.pinned.pop_front().map(Dispatch::Pinned);",
     "after": "return self.pinned.pop_front().map(Dispatch::Fresh);",
     "harness": "kani_proofs::sched::proof_worker_local_dispatch_and_stealing",
-    "expect": "assertion failed: unstarted.load(Ordering::Acquire) == if pinned_first { 3 } else { 2 }"
+    "expect": "assertion failed: unstarted.load(Ordering::Acquire) == if pinned_first { 3 } else { 2 }",
+    "related": [
+      "assertion failed: unstarted.load(Ordering::Acquire) == 1"
+    ]
   },
   {
     "id": "queue-wrong-lane",
@@ -173,7 +185,10 @@
     "before": "let first = self.stealable.pop_back()?;",
     "after": "let first = self.pinned.pop_back()?;",
     "harness": "kani_proofs::sched::proof_worker_local_dispatch_and_stealing",
-    "expect": "assertion failed: first.into_task(&unstarted) == 5"
+    "expect": "assertion failed: first.into_task(&unstarted) == 5",
+    "related": [
+      "assertion failed: rest.len() == usize::from(pinned_first)"
+    ]
   },
   {
     "id": "pin-wrong-return",
@@ -197,7 +212,10 @@
     "before": "self.cancel_mask_depth = self.cancel_mask_depth.saturating_add(1);",
     "after": "self.cancel_mask_depth = 0;",
     "harness": "kani_proofs::mega_sched_arm64::proof_scope_cancel_mask_depth_nesting",
-    "expect": "pending cancellation stays masked until exit"
+    "expect": "pending cancellation stays masked until exit",
+    "related": [
+      "mega_sched_arm64 invariant violated"
+    ]
   },
   {
     "id": "mask-clear-all-on-exit",
@@ -205,7 +223,10 @@
     "before": "self.cancel_mask_depth = self.cancel_mask_depth.saturating_sub(1);",
     "after": "self.cancel_mask_depth = 0;",
     "harness": "kani_proofs::mega_sched_arm64::proof_scope_cancel_mask_depth_nesting",
-    "expect": "only the outermost mask exit may expose cancellation"
+    "expect": "only the outermost mask exit may expose cancellation",
+    "related": [
+      "mega_sched_arm64 invariant violated"
+    ]
   },
   {
     "id": "arc-promotion-loses-count",
@@ -285,7 +306,10 @@
     "before": "Some((fd, read_w, write_w))\n    }\n\n    fn active_waiter_count",
     "after": "Some((fd, write_w, read_w))\n    }\n\n    fn active_waiter_count",
     "harness": "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling",
-    "expect": "assertion failed: table.close(current) == Some((10, reader, writer))"
+    "expect": "assertion failed: table.close(current) == Some((10, reader, writer))",
+    "related": [
+      "assertion failed: table.close(next) == Some((replacement_fd, None, Some(42)))"
+    ]
   },
   {
     "id": "poller-accepts-stale",
@@ -301,7 +325,10 @@
     "before": "slot.open_gen += 1;",
     "after": "slot.open_gen += 2;",
     "harness": "kani_proofs::sched::proof_poller_kqueue_timer_and_slot_recycling",
-    "expect": "assertion failed: next.open_gen == generation + 1"
+    "expect": "assertion failed: next.open_gen == generation + 1",
+    "related": [
+      "assertion failed: highest.to_u64() != u64::MAX"
+    ]
   },
   {
     "id": "poller-all-ones-generation",
@@ -365,7 +392,10 @@
     "before": "word.unsigned_abs() == incoming + usize::from(pinned)",
     "after": "word.unsigned_abs() == incoming",
     "harness": "kani_proofs::arc::proof_actor_graph_lifetime",
-    "expect": "only exact internal claims may retire an actor graph"
+    "expect": "only exact internal claims may retire an actor graph",
+    "related": [
+      "assertion failed: internal == !external"
+    ]
   },
   {
     "id": "actor-accept-excess-edges",
@@ -445,7 +475,11 @@
     "before": "if let Some(f) = self.drop_fn.take() {\n            f(self.word);",
     "after": "if let Some(f) = self.drop_fn.take() && self.word != 0 {\n            f(self.word);",
     "harness": "kani_proofs::scope_and_sync::proof_par_result_ownership",
-    "expect": "a result remains owned until delivered or rejected"
+    "expect": "a result remains owned until delivered or rejected",
+    "related": [
+      "an undelivered word is discarded exactly once",
+      "assertion failed: ERRORS.load(Ordering::Relaxed) == usize::from(failed)"
+    ]
   },
   {
     "id": "result-spurious-discard",
@@ -501,7 +535,10 @@
     "before": "self.end = offset + size;",
     "after": "self.end = offset;",
     "harness": "kani_proofs::proof_struct_packing_two_and_three_fields",
-    "expect": "a field overlaps its predecessor"
+    "expect": "a field overlaps its predecessor",
+    "related": [
+      "aggregate stride truncates a payload"
+    ]
   },
   {
     "id": "field-forgets-max",
@@ -509,7 +546,10 @@
     "before": "self.align = self.align.max(align);",
     "after": "self.align = align;",
     "harness": "kani_proofs::proof_struct_packing_two_and_three_fields",
-    "expect": "pair dropped a field alignment"
+    "expect": "pair dropped a field alignment",
+    "related": [
+      "record dropped a field alignment"
+    ]
   },
   {
     "id": "enum-payload-covers-tag",
@@ -677,6 +717,9 @@
     "before": "if cap == 0 || ptr_is_null {",
     "after": "if cap == 0 || ptr_is_null || len == 0 {",
     "harness": "kani_proofs::proof_free_buf_guard_invariants",
-    "expect": "release valid storage even when empty or full"
+    "expect": "release valid storage even when empty or full",
+    "related": [
+      "reject an oversized allocation"
+    ]
   }
 ]

@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kani_mutations import FAILED, cases, classify, clean_result, minimum, run
+from kani_mutations import FAILED, cases, classify, clean_result, minimum, replay, run
 
 
 class MutationGate(unittest.TestCase):
@@ -107,6 +107,62 @@ Verification failed for - {name}
             self.assertEqual(source.read_text(), self.case.before)
             self.assertEqual(json.loads((logs / "results.json").read_text())[0]["result"], "caught")
             self.assertFalse((logs / "summary.json").exists())
+
+    def test_companion_failure_must_be_declared(self):
+        logs = self.failed.replace("1 of 18", "2 of 18").replace(
+            "VERIFICATION:- FAILED",
+            'Failed Checks: "first line\nsecond line"\nVERIFICATION:- FAILED',
+        )
+        with self.assertRaisesRegex(ValueError, "wrong failure"):
+            classify(self.case, 1, logs)
+        allowed = replace(self.case, related=("first line second line",))
+        self.assertEqual(classify(allowed, 1, logs), "caught")
+        with self.assertRaisesRegex(ValueError, "wrong failure"):
+            classify(allowed, 1, logs.replace(self.case.expect, "unexpected assertion"))
+
+    def test_saved_evidence_requires_the_same_inputs_and_complete_controls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout, work, logs = (root / name for name in ("src", "work", "logs"))
+            for path in (checkout, work, logs, checkout / "stdlib"):
+                path.mkdir()
+            for name in ("Cargo.toml", "Cargo.lock", "clippy.toml"):
+                (checkout / name).touch()
+            source = checkout / self.case.path
+            source.parent.mkdir(parents=True)
+            source.write_text(self.case.before)
+            proof = source.with_name("kani_proofs.rs")
+            proof.write_text("original proof")
+
+            def fake_proof(work, package, names, log, timeout):
+                changed = (work / self.case.path).read_text() != self.case.before
+                text = self.failed if changed else self.clean
+                log.write_text(text)
+                return int(changed), text
+
+            with patch("kani_mutations.ROOT", checkout), patch("kani_mutations.prove", fake_proof):
+                with redirect_stdout(io.StringIO()):
+                    self.assertTrue(run(work, [self.case], logs, 1))
+                    self.assertTrue(replay(logs, [self.case]))
+                restore = logs / f"{self.case.package}-restored.log"
+                for path, replacement in [
+                    (proof, "changed proof"),
+                    (source, self.case.before + " changed"),
+                    (logs / f"{self.case.id}.log", self.failed.replace(self.case.expect, "wrong")),
+                    (logs / "results.json", "[]"),
+                    (logs / "summary.json", "{}"),
+                    (restore, ""),
+                    (restore, self.clean.replace("of 18", "of 17")),
+                ]:
+                    with self.subTest(file=path):
+                        original = path.read_text()
+                        path.write_text(replacement)
+                        with self.assertRaises(ValueError):
+                            replay(logs, [self.case])
+                        path.write_text(original)
+                restore.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    replay(logs, [self.case])
 
     def test_no_op_ambiguous_and_stale_edits_are_invalid(self):
         edit = replace(self.case, before="old", after="new")

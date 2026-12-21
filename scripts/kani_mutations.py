@@ -36,6 +36,7 @@ class Mutation:
     after: str
     harness: str
     expect: str
+    related: tuple = ()
 
     @property
     def package(self):
@@ -91,7 +92,9 @@ def classify(case, code, output):
         raise ValueError("missing or unexpected failing harness")
     body = parts[2]
     checks = [m for line in body.splitlines() if (m := CHECKS.fullmatch(line))]
-    messages = re.findall(r"^Failed Checks: (.+)$", body, re.MULTILINE)
+    messages = re.findall(r"^Failed Checks: (.*?)(?=^ File:|^Failed Checks:|^VERIFICATION:-|\Z)",
+                          body, re.MULTILINE | re.DOTALL)
+    messages = [" ".join(msg.strip().strip('"').split()) for msg in messages]
     summary = f"Verification failed for - {case.harness}\n{FAILED}"
     if (len(checks) != 1 or not messages or body.count("VERIFICATION RESULT:") != 1
             or re.findall(r"^VERIFICATION:- .+$", output, re.MULTILINE) != ["VERIFICATION:- FAILED"]
@@ -102,7 +105,7 @@ def classify(case, code, output):
     failed, total, unreachable = (int(value or 0) for value in checks[0].groups())
     if failed != len(messages) or failed > total - unreachable:
         raise ValueError("inconsistent failure counts")
-    if case.expect not in [msg.strip('"') for msg in messages]:
+    if case.expect not in messages or set(messages) - {case.expect, *case.related}:
         raise ValueError(f"wrong failure {messages}")
     return "caught"
 
@@ -121,12 +124,90 @@ def prove(work, package, names, log, timeout):
     return result.returncode, log.read_text()
 
 
+COPY_FILES = ("Cargo.lock", "Cargo.toml", "clippy.toml")
+COPY_DIRS = ("crates", "stdlib")
+IGNORE = shutil.ignore_patterns("target", ".finch-cache", ".DS_Store", "__pycache__")
+
+
+def source_digest(root):
+    """Bind an evidence directory to the build inputs, including the proofs."""
+    files = [root / name for name in COPY_FILES]
+    for name in COPY_DIRS:
+        for parent, dirs, children in os.walk(root / name):
+            dirs[:] = sorted(set(dirs) - IGNORE(parent, dirs))
+            files.extend(Path(parent) / f for f in sorted(set(children) - IGNORE(parent, children)))
+    digest = hashlib.sha256()
+    for p in files:
+        digest.update(p.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(hashlib.sha256(p.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def control_record(package, phase, names, text, controls):
+    _, covers = clean_result(text, names)
+    parts = HARNESS.split(text)
+    # A different set of reachable assertions on the restored source is a
+    # reason to investigate even when both proof invocations passed.
+    checks = {name: re.findall(r"^ \*\* .+$", body, re.MULTILINE)
+              for name, body in zip(parts[1::2], parts[2::2])}
+    if phase == "restored" and controls[-1]["checks"] != checks:
+        raise ValueError(f"{package} restored proof obligations changed")
+    controls.append(dict(package=package, phase=phase, proofs=names, covers=covers, checks=checks))
+    return covers
+
+
+def fingerprint(case, original, changed):
+    return dict(id=case.id, harness=case.harness, path=case.path, expected=case.expect,
+                original_sha256=hashlib.sha256(original.encode()).hexdigest(),
+                mutant_sha256=hashlib.sha256(changed.encode()).hexdigest())
+
+
+def report(count, total, controls, digest):
+    return dict(caught=count, total=total, controls=controls, source_sha256=digest,
+                catalog_sha256=hashlib.sha256(CATALOG.read_bytes()).hexdigest())
+
+
+def replay(out, selected):
+    """Recheck a complete run without executing the solver or any saved code."""
+    records = json.loads((out / "results.json").read_text())
+    if not isinstance(records, list) or len(records) != len(selected):
+        raise ValueError("result count differs from the selection")
+    controls = []
+    seen = set()
+    for package in sorted({case.package for case in selected}):
+        names = sorted({case.harness for case in selected if case.package == package})
+        for phase in ("baseline", "restored"):
+            log = out / f"{package}-{phase}.log"
+            control_record(package, phase, names, log.read_text(), controls)
+    by_id = {case.id: case for case in selected}
+    for row in records:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            raise ValueError("invalid result record")
+        case = by_id.get(row["id"])
+        if not case or case.id in seen:
+            raise ValueError("unknown or duplicate mutation")
+        seen.add(case.id)
+        original = (ROOT / case.path).read_text()
+        expected = fingerprint(case, original, case.apply(original))
+        if any(row.get(k) != v for k, v in expected.items()):
+            raise ValueError(f"{case.id} does not match the source and catalog")
+        text = (out / f"{case.id}.log").read_text()
+        if row.get("result") != "caught" or classify(case, row.get("exit_code"), text) != "caught":
+            raise ValueError(f"{case.id} was not caught")
+    summary = json.loads((out / "summary.json").read_text())
+    if summary != report(len(seen), len(selected), controls, source_digest(ROOT)):
+        raise ValueError("summary differs from the logs, catalog or build inputs")
+    print(f"Replayed {len(seen)} faults and {len(controls)} clean controls")
+    return True
+
+
 def run(work, selected, out, timeout):
     # Never edit or compile against the caller's working tree or target.
-    for file in ("Cargo.lock", "Cargo.toml", "clippy.toml"):
+    for file in COPY_FILES:
         shutil.copyfile(ROOT / file, work / file)
-    for folder in ("crates", "stdlib"):
-        shutil.copytree(ROOT / folder, work / folder, ignore=shutil.ignore_patterns("target"))
+    for folder in COPY_DIRS:
+        shutil.copytree(ROOT / folder, work / folder, ignore=IGNORE)
+    digest = source_digest(work)
     records = []
     controls = []
     for package in sorted({case.package for case in selected}):
@@ -138,9 +219,8 @@ def run(work, selected, out, timeout):
             code, text = prove(work, package, names, log, timeout)
             if code:
                 raise ValueError(f"{phase} failed, see {log}")
-            count, covers = clean_result(text, names)
-            controls.append(dict(package=package, phase=phase, proofs=names, covers=covers))
-            print(f"{package} {phase} — {count} proofs, {covers} covers", flush=True)
+            covers = control_record(package, phase, names, text, controls)
+            print(f"{package} {phase} — {len(names)} proofs, {covers} covers", flush=True)
 
         control("baseline")
         for case in group:
@@ -161,17 +241,16 @@ def run(work, selected, out, timeout):
                 print(f"{case.id} — {error}", flush=True)
             elapsed = round(time.monotonic() - started, 2)
             print(f"{result} {case.id} ({elapsed}s)", flush=True)
-            records.append(dict(id=case.id, harness=case.harness, result=result, seconds=elapsed,
-                                path=case.path, expected=case.expect, exit_code=code,
-                                original_sha256=hashlib.sha256(original.encode()).hexdigest(),
-                                mutant_sha256=hashlib.sha256(changed.encode()).hexdigest()))
+            records.append(dict(**fingerprint(case, original, changed), result=result,
+                                seconds=elapsed, exit_code=code))
             (out / "results.json").write_text(json.dumps(records, indent=2) + "\n")
         control("restored")
     count = sum(row["result"] == "caught" for row in records)
     # Only write the final report after the last restored control passes.
-    report = dict(caught=count, total=len(selected), controls=controls,
-                  catalog_sha256=hashlib.sha256(CATALOG.read_bytes()).hexdigest())
-    (out / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
+    if source_digest(work) != digest:
+        raise ValueError("copy differs after restoration")
+    summary = report(count, len(selected), controls, digest)
+    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(f"{count} of {len(selected)} mutations caught and clean controls passed")
     return count == len(selected)
 
@@ -179,8 +258,10 @@ def run(work, selected, out, timeout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", action="append", help="run only this case (repeatable)")
-    parser.add_argument("--list", action="store_true", help="validate the catalog without running Kani")
-    parser.add_argument("--output", type=Path, help="new directory for logs and results")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--list", action="store_true", help="validate the catalog without running Kani")
+    mode.add_argument("--output", type=Path, help="new directory for logs and results")
+    mode.add_argument("--replay", type=Path, help="check saved results and logs against this checkout")
     parser.add_argument("--timeout", type=int, default=300, help="seconds per harness")
     args = parser.parse_args()
     selected = cases()
@@ -192,6 +273,8 @@ def main():
         for case in selected:
             print(case.id, case.harness)
         return True
+    if args.replay:
+        return replay(args.replay, selected)
     if args.timeout < 1:
         parser.error("--timeout must be positive")
     if args.output:
