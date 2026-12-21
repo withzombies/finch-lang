@@ -232,7 +232,12 @@ func fetchWithStop(_ id: Int, stop: Cancellation) -> Result<String, Cancellation
 }
 ```
 
-`Cancellation` handles are copyable references to the same cancellation state: calling `stop.cancel()` cancels every active `withCancellation(stop)` boundary attached to it (and any alias of `stop`), and `stop.isCancelled()` lets cooperative loops check whether cancellation has been requested.
+`stop.cancel()` requests cancellation of every operation attached to that
+token. A task waiting in `tasks.sleep` wakes up. A task computing in a
+`while` or `for` loop checks for cancellation before the next iteration,
+even if it never sleeps or yields explicitly. You can also ask
+`stop.isCancelled()` before starting expensive work. See
+[when cancellation takes effect](stdlib/tasks.md#taskswithcancellation).
 
 Notice how `CancellationError<E>` keeps boundary cancellation distinct from domain errors:
 

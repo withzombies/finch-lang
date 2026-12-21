@@ -126,8 +126,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.loop_stack.pop();
 
                 self.b.switch_to_block(bb_continue);
-                self.b.poll_check(span);
-                self.b.goto(bb_header, span);
+                self.poll_loop_back_edge(bb_header, span);
 
                 self.b.switch_to_block(bb_after);
                 self.leave_bindings(binding_depth, span);

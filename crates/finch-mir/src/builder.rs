@@ -201,7 +201,23 @@ impl MirBuilder {
         self.emit(StatementKind::StorageDead(local), span);
     }
 
-    /// Emits `PollCheck`.
+    /// A loop needs an explicit cancellation edge to the owning cleanup.
+    pub(crate) fn poll_or_cancel(&mut self, next: BlockId, cancel: BlockId, span: Span) {
+        self.call(
+            MirCallee::runtime(symbols::RT_POLL_CHECK),
+            // A null task selects the current worker's active task.
+            vec![Operand::Const(MirConst::NullPtr)],
+            None,
+            next,
+            None,
+            Some(cancel),
+            false,
+            span,
+        );
+    }
+
+    /// Poll after arming a grant. The caller checks cancellation with
+    /// `branch_on_cancellation` before entering the protected body.
     pub fn poll_check(&mut self, span: Span) {
         self.emit(StatementKind::PollCheck, span);
     }
@@ -564,7 +580,7 @@ impl MirBuilder {
     /// 2. Call `cursor(in:)` once with that traversal scope; handle cancellation
     ///    during cursor creation by draining the traversal scope.
     /// 3. Header block calls `next()` and branches on the outer `Optional` discriminant.
-    /// 4. Back edge (`continue_block`) executes `PollCheck` before jumping to header.
+    /// 4. The back edge polls and drains the traversal on cancellation.
     /// 5. Exhaustion, `break`, and `cancel` route through unified scope drain,
     ///    preserving cursor position on `break` (no synthetic close/exhaustion).
     pub fn lower_for_loop<B>(&mut self, spec: ForLoopSpec, build_body: B) -> ForLoopResult
@@ -687,10 +703,10 @@ impl MirBuilder {
             self.goto(bb_continue, span);
         }
 
-        // Step 5: Back edge — PollCheck before looping to header.
+        // A cancellation during a normal iteration or `continue` drains
+        // the traversal exactly like cancellation while advancing it.
         self.switch_to_block(bb_continue);
-        self.poll_check(span);
-        self.goto(bb_header, span);
+        self.poll_or_cancel(bb_header, bb_cancel_exit, span);
 
         // Step 6: Unified normal / break exit — drain traversal scope, keep cursor position intact.
         self.switch_to_block(bb_normal_exit);
@@ -1054,7 +1070,7 @@ pub struct ForLoopSpec {
 /// Control-flow targets provided to the body callback of [`MirBuilder::lower_for_loop`].
 #[derive(Debug, Clone, Copy)]
 pub struct ForLoopTargets {
-    /// Back-edge block (`continue` target, runs `PollCheck` then jumps to header).
+    /// Back-edge block (`continue` target, polls before the next iteration).
     pub continue_block: BlockId,
     /// Normal exit block (`break` target, drains scope without exhausting cursor).
     pub break_block: BlockId,

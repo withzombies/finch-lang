@@ -110,7 +110,10 @@ func main() {
 
 ## `Cancellation` and `CancellationError<E>`
 
-`Cancellation` is a `Send`, monotonically latching cancellation token for cancelling a group of operations together. Once cancelled, it **cannot be reset** (there is intentionally no `reset()` method).
+Share one `Cancellation` token across tasks to stop related work together.
+Copies refer to the same token. Any holder can call `cancel()`. Repeated
+calls are harmless and cancellation is permanent. Create a fresh token
+for the next request.
 
 ```finch
 # import tasks
@@ -144,11 +147,23 @@ pub func withCancellation<T, E>(
 ) -> Result<T, CancellationError<E>>
 ```
 
-Runs `body` inside a cancellation boundary linked to `stop`.
+`withCancellation` runs `body` on the calling task. If `stop` is already
+cancelled, it skips the body and returns `.err(.cancelled)`.
 
-- If `stop` is cancelled before or during `body`, sleeping or blocked work inside the boundary wakes promptly, child tasks are cancelled and drained, and `withCancellation` returns `.err(.cancelled)`.
-- If `body` returns `.err(e)` without cancellation, returns `.err(.operation(e))`.
-- If `body` returns `.ok(v)`, returns `.ok(v)`.
+Calling `stop.cancel()` requests a stop. A task can still finish the
+current calculation. Finch checks for cancellation at waits, at
+`tasks.yieldNow()` and before a `while` or `for` loop goes back for
+another iteration. A blocking native call may have to finish first.
+Finch waits for children to finish and for armed `onExit` actions to
+run before returning to the caller.
+
+If the request wins the race with publishing the body's result, the
+caller gets `.err(.cancelled)`. Once published, `.ok(v)` stays `.ok(v)`
+and `.err(e)` becomes `.err(.operation(e))`. Cancelling an enclosing
+operation still stops the whole operation. For example, if two
+[nested calls](../green-threads.md#nested-cancellation-and-timeouts)
+use the same token and both are cancelled, only the outer caller
+resumes with `.err(.cancelled)`.
 
 ```finch
 import tasks
@@ -488,6 +503,30 @@ Value `struct` (`Send`) describing bounded retry behavior:
 | `retryWithPolicy` | `pub func retryWithPolicy<T, E>(_ policy: RetryPolicy, operation: () -> Result<T, E>) -> Result<T, E>` | Executes `operation` using `policy.maxAttempts` and `policy.delayMs`. |
 | `parMapFallible` | `pub func parMapFallible<T: Send, U: Send, E: Send>(_ items: [T], limit: Int, transform: (T) -> Result<U, E>) -> Result<[U], E>` | Waits for every transform. Returns the first error in completion order or the successful values in completion order. |
 | `parFilter` | `pub func parFilter<T: Send>(_ items: [T], limit: Int, predicate: (T) -> Bool) -> [T]` | Evaluates `predicate` concurrently across `items` (bounded by `limit`) and returns matches in input order. |
+
+### Cancelling retries
+
+Even with no delay between attempts, `retry` checks for cancellation
+before trying again. Here the first attempt cancels the request. The
+caller sees the cancellation and the other two attempts never start.
+
+```finch
+import tasks
+
+func main() {
+    let stop = tasks.Cancellation()
+    let calls = Atomic(0)
+    let result = tasks.withCancellation(stop) { () -> Result<Int, Int> in
+        tasks.retry(attempts: 3, delayMs: 0) { () -> Result<Int, Int> in
+            let attempt = calls.add(1)
+            stop.cancel()
+            return .err(attempt)
+        }
+    }
+    precondition(result == .err(.cancelled))
+    precondition(calls.read() == 1)
+}
+```
 
 ### Deciding how much work to finish after an error
 

@@ -640,8 +640,8 @@ func main() {
 "#;
     let (_, dump) = lower_ok(src);
     assert!(
-        dump.contains("PollCheck;"),
-        "while loop must emit PollCheck:\n{dump}"
+        dump.contains("rt_poll_check"),
+        "while loop must poll:\n{dump}"
     );
 }
 
@@ -981,8 +981,8 @@ func main() {
         "SROA must elide unused traversal scope:\n{opt_dump}"
     );
     assert!(
-        opt_dump.contains("PollCheck;"),
-        "back-edge PollCheck must be preserved:\n{opt_dump}"
+        opt_dump.contains("rt_poll_check"),
+        "back-edge poll must be preserved:\n{opt_dump}"
     );
 
     // Without optimization, RangeCursor AllocClass remains (baseline path) and
@@ -1087,8 +1087,8 @@ func main() {
         "SROA must eliminate ArrayCursor heap allocation:\n{dump}"
     );
     assert!(
-        dump.contains("PollCheck;"),
-        "Array loop must preserve back-edge PollCheck:\n{dump}"
+        dump.contains("rt_poll_check"),
+        "Array loop must preserve back-edge poll:\n{dump}"
     );
     assert!(
         dump.contains("RcDec("),
@@ -1787,7 +1787,7 @@ func main() {
 }
 
 #[test]
-fn indexed_collection_loops_poll_and_drain_active_children_on_cancellation() {
+fn source_and_generated_loops_poll_and_drain_active_children_on_cancellation() {
     use finch_abi::symbols;
     use finch_mir::TerminatorKind;
 
@@ -1813,6 +1813,10 @@ fn indexed_collection_loops_poll_and_drain_active_children_on_cancellation() {
         ("_ = Set.from(a)", 1),
         ("_ = [\"a\": 1].mapValues { x in x + 1 }", 1),
         ("_ = [\"a\": 1].filter { k, v in v > 0 }", 1),
+        ("var i = 0\n    while i < 2 { i += 1 }", 1),
+        ("for _ in 0..<8 { continue }", 1),
+        ("for s in a { print(s) }", 1),
+        ("for s in a.stream() { print(s) }", 1),
         ("_ = streams.merge([a, a])", 1),
     ] {
         let source = format!(

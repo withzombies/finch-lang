@@ -246,7 +246,7 @@ fn for_loop_lowering_has_traversal_scope_backedge_poll_and_verifies() {
         "{dump}"
     );
     assert!(dump.contains("runtime::rt_scope_begin"));
-    assert!(dump.contains("PollCheck"));
+    assert!(dump.contains("rt_poll_check"));
     assert!(dump.contains("runtime::rt_scope_cancel"));
     assert!(dump.contains("runtime::rt_scope_drain"));
     assert!(dump.contains("runtime::rt_scope_end"));

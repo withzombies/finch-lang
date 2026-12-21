@@ -2,7 +2,6 @@
 // between returning a value and publishing it. Count the owned objects
 // and make sure only the boundary that was cancelled resumes its caller.
 import process
-import sync
 import tasks
 
 let dropped = Atomic(0)
@@ -160,7 +159,72 @@ func expire(_ path: Int) {
     guard case .err(.expired) = result else { precondition(false); return }
 }
 
+enum LoopPath {
+    case condition
+    case next
+    case range
+    case array
+    case stream
+}
+
+// Reading the cancellation result alone misses the bug where every
+// iteration still runs. Keep a separate count and watch both exit paths.
+func stopLoop(_ path: LoopPath) {
+    let token = tasks.Cancellation()
+    let calls = Atomic(0)
+    let cleaned = Atomic(0)
+    let outcome = tasks.withCancellation(token) { () -> Result<Int, Never> in
+        scoped {
+            let rows = ["one", "two", "three"]
+            match path {
+                case .condition => {
+                    while calls.read() < 1000 {
+                        _ = calls.add(1)
+                        token.cancel()
+                    }
+                }
+                case .next => {
+                    while calls.read() < 1000 {
+                        _ = calls.add(1)
+                        token.cancel()
+                        continue
+                    }
+                }
+                case .range => {
+                    for _ in 0..<1000 {
+                        _ = calls.add(1)
+                        token.cancel()
+                    }
+                }
+                case .array => {
+                    for row in rows {
+                        precondition(row == "one")
+                        _ = calls.add(1)
+                        token.cancel()
+                        continue
+                    }
+                }
+                case .stream => {
+                    for row in rows.stream() {
+                        precondition(row == "one")
+                        _ = calls.add(1)
+                        token.cancel()
+                    }
+                }
+            }
+            _ = resumed.add(1)
+            return .ok(0)
+        } onExit: {
+            _ = cleaned.add(1)
+        }
+    }
+    guard case .err(.cancelled) = outcome else { precondition(false); return }
+    precondition(calls.read() == 1 && cleaned.read() == 1 && resumed.read() == 0)
+    tasks.yieldNow()
+}
+
 func main() {
+    for path in [LoopPath.condition, .next, .range, .array, .stream] { stopLoop(path) }
     let rounds = if process.args().contains("--heavy") { 512 } else { 16 }
     for n in 0..<rounds {
         publish(n)

@@ -74,6 +74,22 @@ task cancellation and retirement. The [native stack test](../stress/recursive_st
 checks the generated cleanup code with one token shared by all the
 nested boundaries.
 
+### A cancelled retry ran all 1,000 attempts
+
+[The retry test](../stdlib/tasks/tasks_tests.finch) counts calls as well
+as checking the final result. Cancelling the first attempt used to
+produce `.err(.cancelled)` **after all 1,000 calls** when the delay was
+zero. The compiler emitted a scheduler check at the end of each loop,
+then discarded its cancellation status. The loop now takes the same
+cleanup path as an interrupted wait. The test expects one attempt with
+or without a delay.
+
+[The native test](../stress/cancellation_boundaries.finch) checks `while`,
+`continue` and three kinds of `for` loop. The
+[runtime profile](../stress/rust_callbacks/profile/src/structured.finch)
+also puts a busy loop next to a failing `par let` sibling. The loop must
+stop and run cleanup even when both tasks share one CPU.
+
 ### The second socket read could sleep forever
 
 The TCP example sends `ping`, waits for a reply, then sends `hello finch`

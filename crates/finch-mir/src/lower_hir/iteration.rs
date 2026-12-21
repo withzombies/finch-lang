@@ -582,8 +582,7 @@ impl FnLowerer<'_, '_> {
         }
         self.loop_stack.pop();
         self.b.switch_to_block(advance);
-        self.b.poll_check(span);
-        self.b.goto(header, span);
+        self.poll_loop_back_edge(header, span);
         self.b.switch_to_block(done);
         self.b.storage_dead(opt, span);
         self.end_traversal(depth, cur, span);

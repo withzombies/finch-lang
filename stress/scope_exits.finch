@@ -1,6 +1,7 @@
 // Each permit must expire before the next request. The ledger is a weak
 // observer, so checking the previous permit cannot keep it alive.
 import process
+import tasks
 
 class Desk {
     weak var current: Permit? = nil
@@ -132,7 +133,29 @@ func processBatch(_ desk: Desk) {
     precondition(available(desk) && desk.retired == start + 19)
 }
 
+// The loop binding owns the last strong reference. Its release has to
+// happen on both routes back to the condition, before control reaches
+// the task that handles cancellation.
+func cancelReservation(skipRest: Bool) {
+    let desk = Desk()
+    let stop = tasks.Cancellation()
+    let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+        while let permit = request(desk) {
+            precondition(permit.number == 1)
+            stop.cancel()
+            if skipRest { continue }
+            precondition(desk.current.isSome)
+        }
+        precondition(false)
+        return .ok(0)
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    precondition(available(desk) && desk.retired == 1)
+}
+
 func main() {
+    cancelReservation(skipRest: true)
+    cancelReservation(skipRest: false)
     let rounds = if process.args().contains("--heavy") { 16_384 } else { 512 }
     let desk = Desk()
     for _ in 0..<rounds { processBatch(desk) }

@@ -368,6 +368,17 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         Some(target)
     }
 
+    /// Consume the status from the poll itself so a cancelled task runs its
+    /// lexical cleanups even when no callback suspends. Drop cannot suspend.
+    pub(super) fn poll_loop_back_edge(&mut self, header: BlockId, span: Span) {
+        if !self.b.func().is_cancellable {
+            self.b.goto(header, span);
+            return;
+        }
+        let cancel = self.make_cancel_block(span);
+        self.b.poll_or_cancel(header, cancel, span);
+    }
+
     /// Creates a cancellation landing block that drains all active child scopes.
     /// If an active `ParScope` failed due to a child `par let ...?` error (rather than
     /// ancestor cancellation), returns `Result.err(e)` cleanly; otherwise propagates cancellation.

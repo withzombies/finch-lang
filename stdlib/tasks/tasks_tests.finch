@@ -44,10 +44,9 @@ func tasksParLetPropagationSuccessAndFailure() {
 
 @Test
 func tasksParLetWithoutQuestionMarkKeepsResultsAsData() {
-    let outcomes = runParLetData(4, -2)
-    #expect(outcomes.0.isOk)
-    #expect(outcomes.0.unwrapOr(0) == 40)
-    #expect(outcomes.1.isErr)
+    let (left, right) = runParLetData(4, -2)
+    #expect(left == .ok(40))
+    #expect(right == .err(.rejected("neg")))
 }
 
 @Test
@@ -103,7 +102,14 @@ func tasksCancellationErrorDistinguishesBoundaryVsDomain() {
     }
     #expect(matchedDomain)
 
-    let boundaryCancelled: Result<Int, CancellationError<TaskStepError>> = .err(.cancelled)
+    stop.cancel()
+    let entered = Atomic(0)
+    let boundaryCancelled: Result<Int, CancellationError<TaskStepError>> = tasks.withCancellation(stop) {
+        _ = entered.add(1)
+        return .ok(7)
+    }
+    #expect(entered.read() == 0)
+    #expect(okRun == .ok(42))
     let matchedBoundary = match boundaryCancelled {
         case .ok(_) => false
         case .err(.cancelled) => true
@@ -139,7 +145,14 @@ func tasksWithTimeoutSuccessOperationErrorAndExpired() {
     }
     #expect(matchedOp)
 
-    let expired: Result<Int, TimeoutError<TaskStepError>> = .err(.expired)
+    let resumed = Atomic(0)
+    let expired: Result<Int, TimeoutError<TaskStepError>> = tasks.withTimeout(milliseconds: 10) {
+        tasks.sleep(milliseconds: 5000)
+        _ = resumed.add(1)
+        return .ok(11)
+    }
+    #expect(resumed.read() == 0)
+    #expect(remainingMilliseconds() == nil)
     let matchedExpired = match expired {
         case .ok(_) => false
         case .err(.expired) => true
@@ -156,19 +169,52 @@ func tasksWithTimeoutInfallibleNever() {
     #expect(res.unwrapOr(0) == 123)
 }
 
+class RaceProgress {
+    let entered: Atomic<Int> = Atomic(0)
+    let cleaned: Atomic<Int> = Atomic(0)
+}
+
 @Test
 func tasksParRaceSleepAndYieldNow() {
+    let progress = RaceProgress()
     let winner = tasks.parRace(
         {
-            tasks.yieldNow()
+            while progress.entered.read() == 0 { tasks.yieldNow() }
             return 10
         },
         {
-            tasks.sleep(milliseconds: 1)
+            scoped {
+                _ = progress.entered.add(1)
+                tasks.sleep(milliseconds: 5000)
+            } onExit: {
+                _ = progress.cleaned.add(1)
+            }
             return 20
         }
     )
-    #expect(winner == 10 || winner == 20)
+    #expect(winner == 10)
+    #expect(progress.cleaned.read() == 1)
+}
+
+@Test
+func cancellingARequestStopsImmediateAndDelayedRetries() {
+    for delay in [0, 50] {
+        let token = tasks.Cancellation()
+        let calls = Atomic(0)
+        let resumed = Atomic(0)
+        let outcome = tasks.withCancellation(token) { () -> Result<Int, Int> in
+            let reply = retry(attempts: 1000, delayMs: delay) { () -> Result<Int, Int> in
+                let attempt = calls.add(1)
+                token.cancel()
+                return .err(attempt)
+            }
+            _ = resumed.add(1)
+            return reply
+        }
+        #expect(outcome == .err(.cancelled))
+        #expect(calls.read() == 1)
+        #expect(resumed.read() == 0)
+    }
 }
 
 @Test

@@ -336,8 +336,8 @@ pub enum StatementKind {
     /// `StorageDead` is strictly a lifetime assertion and never releases an ARC
     /// claim by itself (historical design archive: `book/mir.md#verifier-and-optimizer-boundaries`).
     StorageDead(LocalId),
-    /// Cooperative scheduler yield & cancellation poll check (loop back edges,
-    /// post-arming `scoped` handoff).
+    /// Cooperative poll at a handoff followed by a separate cancellation
+    /// check. Loops use a `Call` terminator with a cancellation successor.
     PollCheck,
 }
 

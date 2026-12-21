@@ -358,7 +358,10 @@ for name in names {
 }
 ```
 
-`break` exits the innermost loop immediately, and `continue` advances to the next iteration. When iterating over a producer stream, breaking early cleanly drains the producer before leaving the loop.
+`break` exits the innermost loop. Breaking out of a stream loop also
+cancels and drains its producer. `continue` skips the rest of the body.
+Both `while` and `for` check for [cancellation](stdlib/tasks.md#taskswithcancellation)
+before going back for another iteration, including after `continue`.
 
 ## Comments
 

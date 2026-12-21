@@ -44,7 +44,10 @@ func main() {
 }
 ```
 
-The `onExit:` block runs on **every** exit path from the body — normal return, early `?` error return, or task cancellation.
+The `onExit:` block runs once on normal return, early `?` return or
+cancellation. Finch arms cleanup **before** it checks whether the body
+can start. If a task is cancelled in that gap, `onExit:` still runs.
+Put work that cleanup depends on in `acquire:`.
 
 When cleanup depends on a value returned by an acquisition step, use the `acquire:` form:
 

@@ -3503,27 +3503,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.b.switch_to_block(scan.done);
     }
 
-    /// Consume the status from the poll itself so a cancelled task runs its
-    /// lexical cleanups even when no callback suspends. Drop cannot suspend.
-    fn poll_loop_back_edge(&mut self, header: BlockId, span: Span) {
-        if !self.b.func().is_cancellable {
-            self.b.goto(header, span);
-            return;
-        }
-        let cancel = self.make_cancel_block(span);
-        self.b.call(
-            MirCallee::runtime(symbols::RT_POLL_CHECK),
-            // A null task selects the current worker's active task.
-            vec![Operand::Const(MirConst::NullPtr)],
-            None,
-            header,
-            None,
-            Some(cancel),
-            false,
-            span,
-        );
-    }
-
     fn array_item(&mut self, array: LocalId, index: LocalId, ty: MirType, span: Span) -> LocalId {
         let item = self.b.new_temp(ty, None, span);
         self.b.assign(
