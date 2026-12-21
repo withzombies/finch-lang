@@ -272,13 +272,16 @@ func main() {{
 // Heavy, ordinary and leak tests can run minutes apart in one test process.
 // Read the source once so each profile compares the same version of a case.
 fn load_cases() -> Vec<(String, String)> {
-    let cases = fs::read_dir(common::workspace_root().join("stress")).expect("read stress/");
-    let mut inputs: Vec<_> = cases
+    let stress = common::workspace_root().join("stress");
+    let mut inputs: Vec<_> = [&stress, &stress.join("stacks")]
+        .into_iter()
+        .flat_map(|dir| fs::read_dir(dir).expect("read stress directory"))
         .map(|entry| entry.expect("read stress case").path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "finch"))
         .collect();
     inputs.sort();
     assert!(!inputs.is_empty(), "missing Finch stress programs");
+    let mut names = std::collections::HashSet::new();
     inputs
         .into_iter()
         .map(|input| {
@@ -290,6 +293,7 @@ fn load_cases() -> Vec<(String, String)> {
                 name, "call_shapes",
                 "reserved for the generated stress case"
             );
+            assert!(names.insert(name.to_owned()), "duplicate workload {name}");
             let source = fs::read_to_string(&input).expect("read Finch input");
             (name.to_owned(), source)
         })

@@ -1,3 +1,6 @@
+// The parent must release every binding before the child reads the key.
+// The child then owns final teardown of the entire inherited chain.
+import process
 import tasks
 
 let released = Atomic(0)
@@ -21,12 +24,13 @@ func bind(_ n: Int, key: tasks.Scoped<Int>, group: Scope) {
 }
 
 func main() {
+    let depth = if process.args().contains("--heavy") { 32768 } else { 8192 }
     let key = tasks.Scoped<Int>(default: 0)
     withScope { group in
-        bind(8192, key: key, group: group)
+        bind(depth, key: key, group: group)
         precondition(key.value() == 0)
         _ = released.add(1)
     }
     precondition(observed.read() == 1)
-    print("ok java_scoped")
+    print(f"ok java_scoped depth={depth}")
 }
