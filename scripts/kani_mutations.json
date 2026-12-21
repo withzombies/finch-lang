@@ -740,5 +740,45 @@
     "after": "    #[default]\n    ZeroOrOne,\n    /// Callback may be invoked more than once (loops, aliases, repeated calls, unknown).\n    Many,",
     "harness": "kani_proofs::proof_max_invocations_seq_and_branch_algebra",
     "expect": "unknown callees may repeat a callback"
+  },
+  {
+    "id": "uring-resubmit-cancel",
+    "path": "crates/finch-rt/src/sched/poller_io_uring.rs",
+    "before": "InFlightPhase::Abandoned | InFlightPhase::Reclaimed => {",
+    "after": "InFlightPhase::Abandoned => (phase, WaiterAction::SubmitAsyncCancelAndKeepBuffer),\n        InFlightPhase::Reclaimed => {",
+    "harness": "kani_proofs::uring::proof_uring_inflight_buffer_ownership_lifecycle",
+    "expect": "cancel once only if resume wins"
+  },
+  {
+    "id": "uring-skip-late-release",
+    "path": "crates/finch-rt/src/sched/poller_io_uring.rs",
+    "before": "InFlightPhase::Abandoned => (InFlightPhase::Reclaimed, CqeAction::DropBufferNow),",
+    "after": "InFlightPhase::Abandoned => (InFlightPhase::Reclaimed, CqeAction::IgnoreDuplicate),",
+    "harness": "kani_proofs::uring::proof_uring_inflight_buffer_ownership_lifecycle",
+    "expect": "drop once on the first late CQE"
+  },
+  {
+    "id": "uring-return-error-as-success",
+    "path": "crates/finch-rt/src/sched/poller_io_uring.rs",
+    "before": "WaiterAction::TakeResultAndBuffer(result),",
+    "after": "WaiterAction::TakeResultAndBuffer(if result < 0 { 0 } else { result }),",
+    "harness": "kani_proofs::uring::proof_uring_inflight_buffer_ownership_lifecycle",
+    "expect": "hand back the first CQE result on resume"
+  },
+  {
+    "id": "uring-overwrite-first-result",
+    "path": "crates/finch-rt/src/sched/poller_io_uring.rs",
+    "before": "InFlightPhase::Completed { .. } | InFlightPhase::Reclaimed => {",
+    "after": "InFlightPhase::Completed { .. } => (InFlightPhase::Completed { result }, CqeAction::IgnoreDuplicate),\n        InFlightPhase::Reclaimed => {",
+    "harness": "kani_proofs::uring::proof_uring_inflight_buffer_ownership_lifecycle",
+    "expect": "retain the original result or abandoned buffer until both events"
+  },
+  {
+    "id": "uring-early-handback",
+    "path": "crates/finch-rt/src/sched/poller_io_uring.rs",
+    "before": "InFlightPhase::Abandoned | InFlightPhase::Reclaimed => {",
+    "after": "InFlightPhase::Abandoned => (phase, WaiterAction::TakeResultAndBuffer(-125)),\n        InFlightPhase::Reclaimed => {",
+    "harness": "kani_proofs::uring::proof_uring_inflight_buffer_ownership_lifecycle",
+    "expect": "hand back the first CQE result on resume"
   }
 ]

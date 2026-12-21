@@ -86,70 +86,115 @@ pub(super) fn proof_uring_user_data_tag_roundtrip() {
     assert_eq!(unpack_user_data(u64::MAX), None);
 }
 
-/// Proves the in-flight bounce-buffer ownership state machine prevents kernel DMA
-/// use-after-free and double-free across every interleaving of CQE arrival and early
-/// waiter cancellation/resumption:
-/// - Normal path: `Pending -> (CQE) -> Completed -> (resume) -> Reclaimed` (buffer taken once).
-/// - Early cancel: `Pending -> (resume) -> Abandoned -> (CQE) -> Reclaimed` (buffer kept while
-///   `Abandoned`, `AsyncCancel` queued, buffer dropped only on late CQE).
-/// - Duplicate CQE or duplicate resume never re-drops or re-hands-over a reclaimed buffer.
+// Linux CQE status, even when the harness runs on macOS.
+const ECANCELED: i32 = 125;
+
+/// Check four events for one submitted operation. A set bit is the original
+/// operation's CQE (or a duplicate). A clear bit is a waiter resume. Every
+/// ordering includes its shorter prefixes. Count *actions* emitted by the
+/// production kernels independently of their phase. Linux tests still need
+/// to check the map removals, actual buffer lifetime and delivery of CQEs.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(6))]
 pub(super) fn proof_uring_inflight_buffer_ownership_lifecycle() {
-    let result: i32 = kani::any();
-    let cancel_first: bool = kani::any();
+    check_inflight(kani::any(), kani::any(), kani::any());
+}
 
+fn check_inflight(events: u8, first: i32, duplicate: i32) {
+    let cqe_first = events & 1 != 0;
+    let mut completed = false;
+    let mut resumed = false;
     let mut phase = InFlightPhase::Pending;
-    let mut buffer_reclaimed_count: u8 = 0;
+    let mut wakes = 0;
+    let mut cancels = 0;
+    let mut drops = 0;
+    let mut handed_back = None;
+    for bit in 0..4 {
+        if events & (1 << bit) != 0 {
+            let result = if completed { duplicate } else { first };
+            let (next, action) = transition_inflight_on_cqe(phase, result);
+            phase = next;
+            match action {
+                CqeAction::WakeWaiter => wakes += 1,
+                CqeAction::DropBufferNow => drops += 1,
+                CqeAction::IgnoreDuplicate => {}
+            }
+            completed = true;
+        } else {
+            let (next, action) = transition_inflight_on_waiter_resume(phase);
+            phase = next;
+            match action {
+                WaiterAction::SubmitAsyncCancelAndKeepBuffer => cancels += 1,
+                WaiterAction::TakeResultAndBuffer(value) => {
+                    assert!(
+                        handed_back.is_none(),
+                        "never hand the same buffer back twice"
+                    );
+                    handed_back = Some(value);
+                }
+                WaiterAction::AlreadyHandled => {}
+            }
+            resumed = true;
+        }
 
-    if cancel_first {
-        // Green thread wakes early before CQE arrives.
-        let (p1, wa) = transition_inflight_on_waiter_resume(phase);
-        assert_eq!(p1, InFlightPhase::Abandoned);
-        assert_eq!(wa, WaiterAction::SubmitAsyncCancelAndKeepBuffer);
-        // Buffer MUST NOT be reclaimed yet because kernel may still DMA into it.
-        assert_eq!(buffer_reclaimed_count, 0);
-        phase = p1;
-
-        // Kernel later delivers the CQE (either `-ECANCELED` or completed result).
-        let (p2, ca) = transition_inflight_on_cqe(phase, result);
-        assert_eq!(p2, InFlightPhase::Reclaimed);
-        assert_eq!(ca, CqeAction::DropBufferNow);
-        buffer_reclaimed_count += 1;
-        phase = p2;
-    } else {
-        // Kernel delivers CQE before green thread resumes.
-        let (p1, ca) = transition_inflight_on_cqe(phase, result);
-        assert_eq!(p1, InFlightPhase::Completed { result });
-        assert_eq!(ca, CqeAction::WakeWaiter);
-        // Buffer stays owned until the waiter takes it.
-        assert_eq!(buffer_reclaimed_count, 0);
-        phase = p1;
-
-        // Duplicate CQE before resume is ignored.
-        let (p_dup, ca_dup) = transition_inflight_on_cqe(phase, result.wrapping_add(1));
-        assert_eq!(p_dup, phase);
-        assert_eq!(ca_dup, CqeAction::IgnoreDuplicate);
-
-        // Green thread resumes and takes ownership of the result + buffer.
-        let (p2, wa) = transition_inflight_on_waiter_resume(phase);
-        assert_eq!(p2, InFlightPhase::Reclaimed);
-        assert_eq!(wa, WaiterAction::TakeResultAndBuffer(result));
-        buffer_reclaimed_count += 1;
-        phase = p2;
+        // The first event determines who will reclaim the buffer. Neither
+        // party may do so until both events have occurred.
+        let done = completed && resumed;
+        assert!(
+            wakes == u8::from(cqe_first),
+            "wake once only if completion wins"
+        );
+        assert!(
+            cancels == u8::from(!cqe_first),
+            "cancel once only if resume wins"
+        );
+        assert!(
+            drops == u8::from(done && !cqe_first),
+            "drop once on the first late CQE"
+        );
+        assert!(
+            handed_back == (done && cqe_first).then_some(first),
+            "hand back the first CQE result on resume"
+        );
+        let expected_phase = if done {
+            InFlightPhase::Reclaimed
+        } else if completed {
+            InFlightPhase::Completed { result: first }
+        } else {
+            InFlightPhase::Abandoned
+        };
+        assert!(
+            phase == expected_phase,
+            "retain the original result or abandoned buffer until both events"
+        );
     }
-
-    assert_eq!(phase, InFlightPhase::Reclaimed);
-    assert_eq!(buffer_reclaimed_count, 1);
-
-    // Terminal `Reclaimed` state ignores any spurious subsequent events.
-    assert_eq!(
-        transition_inflight_on_cqe(phase, result),
-        (InFlightPhase::Reclaimed, CqeAction::IgnoreDuplicate)
-    );
-    assert_eq!(
-        transition_inflight_on_waiter_resume(phase),
-        (InFlightPhase::Reclaimed, WaiterAction::AlreadyHandled)
-    );
+    #[cfg(kani)]
+    {
+        kani::cover!(
+            cancels == 1 && !completed,
+            "repeat resumes before the original CQE"
+        );
+        kani::cover!(
+            wakes == 1 && !resumed,
+            "completed buffer awaits the first resume"
+        );
+        kani::cover!(
+            events == 0b0011 && first != duplicate && handed_back == Some(first),
+            "first result survives a different duplicate and repeated resume"
+        );
+        kani::cover!(
+            handed_back == Some(-ECANCELED),
+            "hand back an error completion"
+        );
+        kani::cover!(
+            events == 0b1100 && first >= 0 && drops == 1,
+            "late successful completion after repeated resume"
+        );
+        kani::cover!(
+            first == -ECANCELED && drops == 1,
+            "late cancelled completion"
+        );
+    }
 }
 
 /// Proves `Timespec` clamping, `i32::MIN`-safe CQE errno conversion, `clamp_io_len`, and
@@ -210,7 +255,6 @@ pub(super) fn proof_uring_timespec_and_errno_conversion() {
 /// cancellations (`-ECANCELED` + `-ETIME`/`0`), and other POSIX read errors without overflow.
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_uring_linked_read_timeout_classification() {
-    const ECANCELED: i32 = 125;
     const ETIME: i32 = 62;
 
     let read_res: i32 = kani::any();
@@ -348,14 +392,10 @@ pub(super) fn run_smoke_proofs() {
     proof_uring_wake_coalescing_and_rearm();
     check_wake_sequence(0b1010_0100);
     proof_uring_inflight_buffer_ownership_lifecycle();
-    // Explicitly exercise both branches in concrete smoke mode.
-    let (p1, wa) = transition_inflight_on_waiter_resume(InFlightPhase::Pending);
-    assert_eq!(wa, WaiterAction::SubmitAsyncCancelAndKeepBuffer);
-    let (p2, ca) = transition_inflight_on_cqe(p1, -125);
-    assert_eq!(
-        (p2, ca),
-        (InFlightPhase::Reclaimed, CqeAction::DropBufferNow)
-    );
+    for events in 0..16 {
+        check_inflight(events, -ECANCELED, 7);
+        check_inflight(events, 7, -ECANCELED);
+    }
 
     proof_uring_timespec_and_errno_conversion();
     proof_uring_linked_read_timeout_classification();

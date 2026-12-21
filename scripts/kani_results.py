@@ -32,6 +32,7 @@ REQUIRED = {
         "kani_proofs::codec_and_core_io::proof_core_io_print_c_abi_null_and_primitives": 4,
     },
     "scheduler": {
+        "kani_proofs::uring::proof_uring_inflight_buffer_ownership_lifecycle": 6,
         "kani_proofs::scope_and_sync::proof_par_result_ownership": 10,
         "kani_proofs::mega_sync_protocols::proof_real_semaphore_try_acquire_release_conservation": 2,
         "kani_proofs::sched::proof_worker_local_dispatch_and_stealing": 3,
