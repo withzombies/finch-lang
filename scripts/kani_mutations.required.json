@@ -14,6 +14,13 @@
   "contracts::proof_line_column_contract": [
     "lsp-use-byte-width"
   ],
+  "doctest::fence::proof_fence_end": [
+    "fence-too-indented"
+  ],
+  "doctest::fence::proof_fence_pair": [
+    "fence-close-short",
+    "fence-cross-marker"
+  ],
   "fixes::contracts::proof_edit_span_contract": [
     "lint-skip-adjacent-edit",
     "lint-split-utf8-edit"

@@ -2316,5 +2316,29 @@
     "after": "let held = unsafe { Claim::retain(obj) };",
     "harness": "kani_proofs::tbb_engine::proof_stream_array_capture",
     "expect": "assertion failed: crate::kani_proofs::arc::shared_or_empty(held.as_ptr())"
+  },
+  {
+    "id": "fence-too-indented",
+    "path": "crates/finchc/src/doctest/fence.rs",
+    "before": "if indent > 3 ||",
+    "after": "if indent > 4 ||",
+    "harness": "doctest::fence::proof_fence_end",
+    "expect": "|end: &Option<usize>| valid_end(indent, marker, width, *end)"
+  },
+  {
+    "id": "fence-close-short",
+    "path": "crates/finchc/src/doctest/fence.rs",
+    "before": "marker == opener && width >= minimum",
+    "after": "marker == opener && width >= minimum.saturating_sub(1)",
+    "harness": "doctest::fence::proof_fence_pair",
+    "expect": "wrong closing fence"
+  },
+  {
+    "id": "fence-cross-marker",
+    "path": "crates/finchc/src/doctest/fence.rs",
+    "before": "marker == opener && width >= minimum",
+    "after": "width >= minimum",
+    "harness": "doctest::fence::proof_fence_pair",
+    "expect": "wrong closing fence"
   }
 ]

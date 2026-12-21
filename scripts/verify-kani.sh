@@ -80,6 +80,9 @@ fi
 
 if [[ "$group" == all || "$group" == compiler ]]; then
     verify_selected finch-abi
+    verify_batch finchc \
+        doctest::fence::proof_fence_end \
+        doctest::fence::proof_fence_pair
     verify_batch finch-pkg \
         workspace::contracts::proof_directory_scope_contract \
         workspace::contracts::proof_library_scope_difference

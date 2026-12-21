@@ -7,6 +7,10 @@ import sys
 # A misplaced cfg or deleted cover! can otherwise turn "all reached" into zero
 # obligations. These are minimum counts. Every additional goal must pass too.
 REQUIRED = {
+    "finchc": {
+        "doctest::fence::proof_fence_pair": 3,
+        "doctest::fence::proof_fence_end": 5,
+    },
     "finch-diagnostics": {
         "kani_proofs::proof_span_new_len_and_merge_invariants": 4,
         "kani_proofs::proof_span_construction": 3,
