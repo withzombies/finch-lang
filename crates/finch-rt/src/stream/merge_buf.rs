@@ -260,7 +260,10 @@ pub unsafe extern "C" fn rt_stream_merge_array(
             rt_array_get(streams_arr, i, slot.as_mut_ptr());
             slot.assume_init();
         }
-        let handle = slot.read_pod::<usize>().unwrap_or(0) as *mut ObjHeader;
+        // Copy the actual pointer, preserving the array element's provenance.
+        let handle = slot
+            .read_pod::<*mut ObjHeader>()
+            .unwrap_or(core::ptr::null_mut());
         sources.push(source_of(handle));
         drop(slot);
     }
@@ -272,6 +275,27 @@ mod tests {
     use super::*;
     use crate::stream::elem_box::I64_OPS;
     use crate::sync::bridge::{CancelMaskGuard, Interruption, ScopeId};
+
+    #[test]
+    fn merged_source_keeps_the_array_element_alive() {
+        use crate::arc::rt_rc_dec;
+        use crate::collections::array::rt_array_push;
+        use core::sync::atomic::Ordering::Relaxed;
+
+        let stream = crate::stream::lazy::rt_stream_empty();
+        let ops = array_elem_ops_rc();
+        // SAFETY: The array copies one live stream handle. Its original
+        // owner remains live until both containers release their claims.
+        unsafe {
+            let array = rt_array_push(core::ptr::null_mut(), (&raw const stream).cast(), &ops);
+            let merged = rt_stream_merge_array(array, &I64_OPS);
+            rt_rc_dec(array.cast());
+            assert_eq!((*stream).strong_count(Relaxed), 2);
+            rt_rc_dec(merged);
+            assert_eq!((*stream).strong_count(Relaxed), 1);
+            rt_rc_dec(stream);
+        }
+    }
 
     fn sample(n: i64) -> ElemBox {
         ElemBox::from_pod(n, I64_OPS)
