@@ -38,6 +38,33 @@ class Site:
     proofs: tuple
 
 
+# Each file in this set has concrete entry witnesses. Keep other runtime
+# subsystems in the diagnostic until their proofs exercise every body.
+REQUIRED_RUNTIME = {
+    "crates/finch-rt/src/collections/array.rs",
+    "crates/finch-rt/src/collections/dict.rs",
+    "crates/finch-rt/src/collections/set.rs",
+}
+REQUIRED_CRATES = {"finch-abi", "finch-bindgen", "finch-runtime"}
+RUNTIME_BATCHES = {"runtime", "streams", "scheduler"}
+
+
+def required_sites(sites):
+    executable = [s for s in sites if s.entry]
+    missing = REQUIRED_RUNTIME - {s.file for s in executable}
+    absent = REQUIRED_CRATES - {Path(s.file).parts[1] for s in executable}
+    if missing or absent:
+        raise ValueError(f"missing required production sites in {sorted(missing | absent)}")
+    return [s for s in sites if s.file in REQUIRED_RUNTIME
+            or Path(s.file).parts[1] in REQUIRED_CRATES]
+
+
+def require_entries(counts):
+    missed = {key: n for key, n in counts.items() if key not in {"reached", "declaration"} and n}
+    if not counts.get("reached") or missed:
+        raise ValueError(f"missing entry witnesses {missed}, see reach.tsv")
+
+
 def inventory(work, out):
     path = out / "sites.tsv"
     env = dict(os.environ, FINCH_KANI_SITES=str(path),
@@ -129,6 +156,8 @@ def audit(work, out, args):
     copy_build_inputs(work)
     digest = source_digest(work)
     sites = inventory(work, out)
+    if args.required:
+        sites = required_sites(sites)
     if args.file:
         missing = set(args.file) - {site.file for site in sites}
         if missing:
@@ -136,15 +165,20 @@ def audit(work, out, args):
         sites = [s for s in sites if s.file in args.file]
     instrument(work, sites)
     with (out / "selection.tsv").open() as f:
-        batches = {proof: batch for batch, proof in csv.reader(f, delimiter="\t")}
+        batches = {("finch-rt" if batch in RUNTIME_BATCHES else batch, proof): batch
+                   for batch, proof in csv.reader(f, delimiter="\t")}
     groups = defaultdict(set)
     for site in sites:
         for proof in site.proofs:
-            groups[batches[proof]].add(proof)
+            package = Path(site.file).parts[1]
+            batch = batches.get((package, proof))
+            if batch is None:
+                raise ValueError(f"unscheduled proof {package}::{proof}")
+            groups[batch].add(proof)
     seen = defaultdict(set)
     keys = {s.key for s in sites}
     for batch, names in sorted(groups.items()):
-        package = "finch-rt" if batch in {"runtime", "streams", "scheduler"} else batch
+        package = "finch-rt" if batch in RUNTIME_BATCHES else batch
         log = out / (batch + ".log")
         print(f"Checking {batch} with {len(names)} harnesses", flush=True)
         if prove(work, package, sorted(names), log, args.timeout, output="regular"):
@@ -165,11 +199,15 @@ def audit(work, out, args):
                    harnesses=sum(map(len, groups.values())))
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(dict(counts), "entry probes only")
+    if args.required:
+        require_entries(counts)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--file", action="append", help="repo-relative Rust file, repeatable")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--required", action="store_true", help="fail on missing CI entry witnesses")
+    selection.add_argument("--file", action="append", help="repo-relative Rust file, repeatable")
     parser.add_argument("--timeout", type=int, default=600, help="seconds per harness")
     parser.add_argument("--output", type=Path, help="new directory for raw logs and reach.tsv")
     args = parser.parse_args()

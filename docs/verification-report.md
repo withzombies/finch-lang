@@ -60,6 +60,61 @@ two aliasing models. Neither establishes that every thread schedule,
 kernel event or program compiled by Finch is correct. The historical
 coverage percentages below count annotations in an earlier checkout.
 
+## Does the proof enter the operation?
+
+Follow one dictionary lookup. A test that passes a null dictionary can
+exercise the guard at the start of the function without ever comparing
+keys. A second test might visit the comparison with two equal keys.
+Both runs could miss a comparator that ignores the top bit. The
+[dictionary proofs](../crates/finch-rt/src/kani_proofs/dictionary.rs)
+include the case where that bit decides equality.
+
+Start with the exact source file.
+
+```sh
+python3 -I scripts/kani_reach.py --file crates/finch-rt/src/collections/dict.rs
+python3 -I scripts/kani_mutations.py --case dict-truncate-byte-key
+```
+
+The [source audit](../crates/finch-rt/tests/unsafe_kani_coverage.rs)
+parses Rust source in workspace crates and build scripts. Each unsafe
+operation needs its own safety explanation and a named proof scheduled
+in the same crate. An outer function's annotation cannot cover an unsafe
+block inside it. This mapping also applies to representative generated
+Rust adapters. The compiler job checks the emitted standalone, linked and
+Tokio variants and executes the standalone fixture in Rust and Kani.
+A successful standalone proof says nothing about an external executor
+running callbacks on another thread.
+
+The [entry audit](../scripts/kani_reach.py) puts a unique cover goal at
+each unsafe body in a **temporary copy** and runs the assigned harnesses.
+Open `reach.tsv` in the printed results directory. Read `assigned` beside
+`entered_by` to see which other proofs happened to pass through the same
+code. An unrelated witness cannot satisfy an assignment.
+
+| Result | Interpretation |
+| --- | --- |
+| `reached` | At least one named proof reached the opening of the body. Check which branch, assertion and observable effect it exercises. |
+| `unreached` | A named proof contained the marker but could not reach it. Check inputs, assumptions and early exits. |
+| `not emitted` | No assigned proof reported the marker. Inspect the call path, target configuration and stubs. |
+| `declaration` | There is no executable body to instrument, for example an unsafe trait implementation. Review its obligations at points of use. |
+
+Run `python3 -I scripts/kani_reach.py --required` to reproduce the
+compiler job's entry check for the ABI, Rust runtime adapter, bindgen
+kernels and the array, dictionary and set implementations. A missing
+entry fails that job. With no options the audit reports the whole
+source inventory, including subsystems with known gaps. This diagnostic
+covers source bodies. Generated programs are checked separately.
+
+The distinction mattered in Finch. The old dictionary mapping named
+one proof for 118 operations. Only 33 of its entry markers were reached.
+With separate key, allocation, lookup, ownership, iteration and destruction
+proofs, the audit observed all 118. We also tried 16 implementation faults
+including discarding a displaced value without releasing its claim.
+The unchanged controls passed, and each faulty program broke its expected
+assertion. Those numbers describe this experiment. They do not measure all
+possible dictionary states or every instruction inside a block.
+
 ## Would these proofs catch a mistake?
 
 Suppose we accidentally change the compiler so that a weak field keeps its

@@ -8,7 +8,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kani_reach import Site, classify, instrument, observations
+from kani_reach import (REQUIRED_CRATES, REQUIRED_RUNTIME, Site, classify, instrument,
+                        observations, require_entries, required_sites)
 
 SAMPLE = Site("site00020", "crates/one/src/lib.rs", 2, 9, "block", 8, ("p", "q"))
 ONE = """Checking harness p...
@@ -30,6 +31,21 @@ Complete - 1 successfully verified harnesses, 0 failures, 1 total.
 
 
 class ReachTests(unittest.TestCase):
+    def test_required_audit_cannot_shrink_to_declarations_or_skip_a_batch(self):
+        sites = [replace(SAMPLE, file=f"crates/{name}/src/lib.rs") for name in REQUIRED_CRATES]
+        sites.extend(replace(SAMPLE, file=name) for name in REQUIRED_RUNTIME)
+        self.assertEqual(required_sites(sites + [SAMPLE]), sites)
+        for index in range(len(sites)):
+            with self.assertRaises(ValueError):
+                required_sites(sites[:index] + sites[index + 1:])
+            with self.assertRaises(ValueError):
+                required_sites(sites[:index] + [replace(sites[index], entry=0)] + sites[index + 1:])
+        require_entries({"reached": 2, "declaration": 1})
+        for result in ({"declaration": 1}, {"reached": 3, "unreached": 1},
+                       {"reached": 3, "not emitted": 2}, {"reached": 2, "unknown": 1}):
+            with self.assertRaises(ValueError):
+                require_entries(result)
+
     def test_only_the_named_proof_can_establish_entry(self):
         self.assertEqual(classify(SAMPLE, {("other", "SATISFIED")}), "not emitted")
         self.assertEqual(classify(SAMPLE, {("q", "UNREACHABLE")}), "unreached")

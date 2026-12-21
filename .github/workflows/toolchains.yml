@@ -225,6 +225,16 @@ jobs:
         env:
           PROOF_GROUP: ${{ matrix.check }}
         run: /usr/bin/time -v ./scripts/verify-kani.sh "$PROOF_GROUP"
+      - name: Require direct entry into collection and Rust boundary operations
+        if: matrix.check == 'compiler'
+        run: python3 -I scripts/kani_reach.py --required --output target/kani-reach
+      - name: Keep the named proof and entry evidence for each operation
+        if: always() && matrix.check == 'compiler'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kani-reach
+          path: target/kani-reach/
+          if-no-files-found: error
       - name: Check the proofs against deliberate implementation errors
         if: matrix.check == 'mutations'
         run: |

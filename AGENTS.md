@@ -187,11 +187,13 @@ user-facing names. Keep target triples and external tool identifiers intact.
   independently.
 - Keep non-test code panic-free under workspace Clippy lints. Isolate
   documented language traps. Every `unsafe` block, function and impl needs
-  a `// SAFETY:` invariant. Pair every non-test unsafe site under
-  `crates/finch-rt/src/` with `// KANI: proof_<name>` naming a bounded
-  `#[cfg_attr(kani, kani::proof)]` harness in `crates/finch-rt/src/kani_proofs/`.
-  Keep unsafe operations in small shared kernels. Exercise the production
-  functions directly in Miri and Kani. Expand both for new invariants.
+  its own `// SAFETY:` invariant. Pair each production unsafe site in
+  every crate with `// KANI: proof_<name>` naming a scheduled harness
+  in that crate. Keep unsafe operations in small shared kernels. Test the
+  production functions directly in Miri and Kani, including code generated
+  by `finch-bindgen`. An annotation alone gives no evidence of execution.
+  Use the [entry audit](docs/verification-report.md#does-the-proof-enter-the-operation)
+  to see which operations the named proofs can actually reach.
 - For unsafe code, pointer tags, memory or ABI layout, ARC, collection
   or codec internals, scheduler and synchronization changes or FFI shims,
   **run `./scripts/verify-unsafe.sh`**. It checks coverage, `kani-check`,
