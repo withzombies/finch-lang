@@ -2,6 +2,8 @@
 // empty values and the difference between canonically equivalent strings.
 import fs
 import json
+import regex
+import strings
 import toml
 import process
 import encoding
@@ -56,6 +58,36 @@ func inspectJson(_ path: String) -> String {
     }
 }
 
+func unpack(_ field: String) -> String? {
+    guard let bytes = encoding.decodeHex(field.dropFirst()).ok() else { return nil }
+    return String.fromUtf8(bytes)
+}
+
+func span(_ start: Int, _ end: Int, _ text: String) -> String {
+    f"{start},{end}," + hex(text)
+}
+
+func inspectRegex(_ input: String) -> String {
+    let fields = input.split(separator: ":")
+    guard fields.count == 5, let pattern = unpack(fields[0]), let text = unpack(fields[1]),
+    let limit = strings.parseInt(fields[2]).ok() else { return "bad input" }
+    let options = regex.RegexOptions(caseInsensitive: fields[3] == "1")
+    guard let re = regex.Regex.compileWith(pattern, options: options).ok() else { return "invalid" }
+    let found = re.findAll(text, maxMatches: limit)
+    let captures = re.captures(text)
+    guard re.isMatch(text) == !found.isEmpty, re.findFirst(text) == found.first,
+    captures?.fullMatch == found.first else { return "inconsistent first match" }
+    let matches = found.map { m in span(m.start, m.end, m.text) }
+    let reply = "matches:" + matches.join("|")
+    if fields[4] == "0" { return reply }
+    guard let first = captures, first.groupCount() == re.groupCount() else { return "bad capture count" }
+    let groups = first.groups.map { slot in
+        guard let group = slot else { return "-" }
+        return span(group.start, group.end, group.text)
+    }
+    return reply + ";groups:" + groups.join("|")
+}
+
 func inspectClusters(_ text: String) -> String {
     var parts: [String] = []
     for part in text {
@@ -69,8 +101,8 @@ func inspectClusters(_ text: String) -> String {
 
 func inspect(_ kind: String, _ input: String) -> String {
     if kind == "json" { return inspectJson(input) }
-    guard let bytes = encoding.decodeHex(input.dropFirst()).ok(),
-    let text = String.fromUtf8(bytes) else { return "encoding" }
+    if kind == "regex" { return inspectRegex(input) }
+    guard let text = unpack(input) else { return "encoding" }
     if kind == "toml" { return inspectToml(text) }
     if kind == "graphemes" { return inspectClusters(text) }
     return [

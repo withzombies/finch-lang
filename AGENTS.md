@@ -238,7 +238,7 @@ Run `cargo test --locked -p finchc --test stdlib_native_exec` to check
 the permalink format and execute the suites.
 For archive changes also run `python3 -I scripts/test-archives.py` to
 exchange ZIP and tar files with independent readers and writers.
-For JSON, TOML or Unicode changes run `python3 -I scripts/test-conformance.py`
+For JSON, TOML, regex or Unicode changes run `python3 -I scripts/test-conformance.py`
 against the [offline upstream suites](stress/stdlib/conformance/README.md).
 
 For compiler changes run `python3 -I scripts/test-compiler.py` with the

@@ -63,7 +63,7 @@ Supply epoch seconds instead of a local timestamp to check the reverse
 conversion.
 
 The [offline conformance suites](stdlib/conformance/README.md) run
-JSONTestSuite, TOML 1.0, Unicode grapheme breaks and Unicode normalization
+JSONTestSuite, TOML 1.0, regex, Unicode grapheme breaks and Unicode normalization
 in both profiles on each host. The runner checks every input against
 its upstream expectation or an explicit Finch rule. Use
 `python3 -I scripts/test-conformance.py --suite json` to rerun one suite.

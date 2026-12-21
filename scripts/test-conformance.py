@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the pinned JSON, TOML and Unicode conformance data through native Finch."""
+"""Check JSON, TOML, regex and Unicode fixtures through native Finch."""
 
 import argparse
 from base64 import b64decode
@@ -21,7 +21,7 @@ except ImportError:  # Optional second reader on Python 3.11 and newer.
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "stress" / "stdlib" / "conformance"
-COUNTS = {"json": 318, "toml": 717, "graphemes": 853, "normalization": 20171}
+COUNTS = {"json": 318, "toml": 717, "regex": 485, "graphemes": 853, "normalization": 20171}
 
 
 def rows(suite):
@@ -152,6 +152,39 @@ def check_toml(line, expected):
     return True
 
 
+def regex_cases():
+    for name, test in rows("regex"):
+        text = test["haystack"].encode("utf-8")
+        matches = test["matches"]
+        # Upstream supplies either full spans or capture vectors. An
+        # absent group [] is different from an empty match [i, i].
+        grouped = bool(matches) and isinstance(matches[0][0], list)
+        argument = ":".join((
+            "x" + test["regex"].encode("utf-8").hex(),
+            "x" + text.hex(),
+            str(test.get("match-limit", 0)),
+            "1" if test.get("case-insensitive") else "0",
+            "1" if grouped else "0",
+        ))
+        if not test.get("compiles", True):
+            yield name, argument, "invalid"
+            continue
+
+        def span(bounds):
+            if not bounds:
+                return "-"
+            start, end = bounds
+            if not 0 <= start <= end <= len(text):
+                raise ValueError(f"{name} has an invalid span {bounds}")
+            return f"{start},{end},{text[start:end].hex()}"
+
+        full = [m[0] for m in matches] if grouped else matches
+        expected = "matches:" + "|".join(map(span, full))
+        if grouped:
+            expected += ";groups:" + "|".join(map(span, matches[0]))
+        yield name, argument, expected
+
+
 def hex_scalars(sequence):
     return "".join(chr(int(cp, 16)) for cp in sequence.split()).encode("utf-8").hex()
 
@@ -209,6 +242,7 @@ def check_suite(exe, directory, suite):
     cases = {
         "json": lambda: json_cases(directory),
         "toml": toml_cases,
+        "regex": regex_cases,
         "graphemes": grapheme_cases,
         "normalization": normalization_cases,
     }

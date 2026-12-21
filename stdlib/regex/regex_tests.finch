@@ -9,6 +9,19 @@ func mustCompile(_ pat: String) -> Regex {
 }
 
 @Test
+func characterClassesAndBoundariesUseUnicode() {
+    // The full regex engine recognizes non-ASCII digits, spaces, letters
+    // and simple case folds. Report byte offsets at scalar boundaries.
+    #expect(mustCompile(#"\d"#).isMatch("᠕"))
+    #expect(mustCompile(#"\s"#).isMatch("\u{2000}"))
+    #expect(mustCompile(#"\w"#).isMatch("δ"))
+    #expect(mustCompile(#"\b"#).findAll("δ").map { item in item.start } == [0, 2])
+    #expect(mustCompile(#"\B"#).findAll("δ").isEmpty)
+    #expect(mustCompile("").findAll("🐦").map { item in item.start } == [0, 4])
+    #expect(mustCompile("(?i)s").isMatch("ſ"))
+}
+
+@Test
 func compileValidAndRejectInvalidPatterns() {
     match Regex.compile("[a-z]+") {
         case let .ok(re) => {
