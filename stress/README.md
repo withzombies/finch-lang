@@ -358,6 +358,19 @@ cpu=$(python3 -I -c 'import os; print(min(os.sched_getaffinity(0)))')
 taskset -c "$cpu" python3 -I scripts/profile-runtime.py --no-trace --suite scopes --repeat 5
 ```
 
+Linux uses `epoll` when the kernel lacks `io_uring` (`ENOSYS`) or denies
+access (`EPERM`). Exercise both startup paths on the same kernel. These
+commands ask `strace` to return the specified error only to the fixture
+and its children. Each run checks for `epoll` setup and registration,
+then checks the same results and syscall limits as the default run.
+
+```sh
+for reason in ENOSYS EPERM; do
+    python3 -I scripts/profile-runtime.py --epoll "$reason" --check \
+        --json "target/runtime-trace-epoll-$reason.json"
+done
+```
+
 On macOS, the tracing run needs permission to attach DTrace to the test
 program. If required, pass `--sudo` to use `sudo -n` for DTrace alone.
 Run the build and the program as your normal user. If attaching is

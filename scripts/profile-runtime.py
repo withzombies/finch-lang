@@ -76,9 +76,13 @@ def run_checked(command, mode):
         check_output(mode, output)
 
 
-def linux_trace(command, folder):
+def linux_trace(command, folder, epoll):
     report = folder / "summary"
-    run_checked(["strace", "-f", "-qq", "-c", "-S", "calls", "-o", report, *command], command[1])
+    tracer = ["strace", "-f", "-qq", "-c", "-S", "calls", "-o", report]
+    if epoll:
+        # Exercise the production fallback, including setup and teardown.
+        tracer.extend(["-e", f"inject=io_uring_setup:error={epoll}"])
+    run_checked([*tracer, *command], command[1])
     counts = {}
     for line in report.read_text().splitlines():
         # %time, seconds, usecs/call, calls, optional errors, syscall
@@ -203,7 +207,7 @@ def report_table(results, modes):
         print(f"{op:<30}" + "".join(f"{results[m].get(op, 0):>11,}" for m in columns))
 
 
-def check_counts(results, linux):
+def check_counts(results, linux, epoll):
     """Catch scaling regressions with ample room for scheduler and loader noise."""
     failures = []
 
@@ -256,6 +260,11 @@ def check_counts(results, linux):
     limit(("sleep", "timer", "skipped"), ("futex", "__psynch_cvwait"), 256)
     limit(("sleep", "timer"), reactor, 14)
     limit(("skipped", "prefix"), reactor, 24)
+    if epoll:
+        for mode, counts in results.items():
+            expected = ("io_uring_setup", "epoll_create1", "epoll_ctl")
+            if not all(counts.get(name, 0) for name in expected) or counts.get("io_uring_enter"):
+                failures.append(f"{mode} did not take the epoll fallback after {epoll}")
     if not linux:
         # A single kqueue wait covers all outstanding deadlines. Even if
         # the earliest deadline changes, retiring a timer needs no syscall.
@@ -280,6 +289,8 @@ def profile(args, folder):
         if linux
         else "DTrace libsystem_kernel entries after attachment in the Finch process"
     )
+    if args.epoll:
+        kind += f" with io_uring_setup returning {args.epoll}"
     print(f"{platform.system()} {platform.machine()} · {kind}")
     selection = set(args.case or SUITES.get(args.suite, MODES))
     results = {}
@@ -290,7 +301,9 @@ def profile(args, folder):
             for _ in range(args.repeat):
                 run_checked(command, mode)
             continue
-        counts = linux_trace(command, folder) if linux else mac_trace(command, args.sudo)
+        counts = (
+            linux_trace(command, folder, args.epoll) if linux else mac_trace(command, args.sudo)
+        )
         if not counts:
             raise RuntimeError(f"{mode} recorded no events")
         results[mode] = counts
@@ -312,7 +325,7 @@ def profile(args, folder):
         }
         args.json.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
     if args.check:
-        check_counts(results, linux)
+        check_counts(results, linux, args.epoll)
 
 
 def main():
@@ -326,6 +339,11 @@ def main():
     parser.add_argument("--no-trace", action="store_true", help="validate results without a tracer")
     parser.add_argument("--repeat", type=int, default=1, help="run each --no-trace case N times")
     parser.add_argument("--check", action="store_true", help="check for excessive call counts")
+    parser.add_argument(
+        "--epoll",
+        choices=("ENOSYS", "EPERM"),
+        help="Linux only, make strace return this error from io_uring_setup to exercise epoll",
+    )
     parser.add_argument("--json", type=Path, help="write the full per-case counts")
     parser.add_argument(
         "--sudo", action="store_true", help="macOS only, run just DTrace via sudo -n"
@@ -335,6 +353,8 @@ def main():
         parser.error("--repeat requires --no-trace and a positive count")
     if args.no_trace and (args.check or args.json or args.sudo):
         parser.error("--check, --json and --sudo all require tracing")
+    if args.epoll and (args.no_trace or platform.system() != "Linux"):
+        parser.error("--epoll requires tracing on Linux")
     if platform.system() == "Linux":
         if args.sudo:
             parser.error("run strace as the same user as the Finch program")

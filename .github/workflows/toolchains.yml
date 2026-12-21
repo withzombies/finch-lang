@@ -82,13 +82,17 @@ jobs:
             taskset -c "$cpu" python3 -I scripts/profile-runtime.py --executable "$fixture" \
               --no-trace --suite scopes --repeat 5
             python3 -I scripts/profile-runtime.py --executable "$fixture" --check --json target/runtime-trace.json
+            for reason in ENOSYS EPERM; do
+              python3 -I scripts/profile-runtime.py --executable "$fixture" --epoll "$reason" \
+                --check --json "target/runtime-trace-epoll-$reason.json"
+            done
           fi
       - name: Keep runtime syscall counts
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: runtime-trace-${{ matrix.platform }}
-          path: target/runtime-trace.json
+          path: target/runtime-trace*.json
           if-no-files-found: ignore
       - name: Check diagnostics and code generation for incomplete editor input
         if: matrix.platform == 'linux-x64'
