@@ -452,7 +452,7 @@ impl Source for ChainSource {
         Box::new(ChainCursor {
             ctx: ctx.clone(),
             cur: Some(self.first.open(ctx)),
-            second: Some(Arc::clone(&self.second)),
+            second: Some(self.second.clone()),
         })
     }
 }

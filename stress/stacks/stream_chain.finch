@@ -1,0 +1,45 @@
+// Each stage owns a capture. Releasing a branch must stop at the last
+// shared stage, even when no cursor has ever opened the pipeline.
+import process
+
+let released = Atomic(0)
+
+class Token {
+    let offset: Int
+}
+
+impl Drop for Token {
+    func drop() { _ = released.add(1) }
+}
+
+func extend(_ input: Stream<Int>, count: Int) -> Stream<Int> {
+    var result = input
+    for _ in 0..<count {
+        let token = Token(offset: 1)
+        result = result.map { value in value + token.offset }
+    }
+    return result
+}
+
+func discardBranch(_ input: Stream<Int>, count: Int) {
+    let branch = extend(input, count: count)
+    precondition(released.read() == 0)
+    _ = branch
+}
+
+func unopened(_ depth: Int) {
+    let prefix = extend([0].stream(), count: depth)
+    discardBranch(prefix, count: depth)
+    precondition(released.read() == depth)
+    // The second branch still has a live reference to the same prefix.
+    let sibling = extend(prefix, count: 1)
+    precondition(released.read() == depth)
+    _ = sibling
+}
+
+func main() {
+    let depth = if process.args().contains("--heavy") { 32_768 } else { 8192 }
+    unopened(depth)
+    precondition(released.read() == depth * 2 + 1)
+    print(f"ok stream_chain depth={depth} releases={released.read()}")
+}

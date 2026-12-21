@@ -147,7 +147,10 @@ mod tests {
                     let f = unsafe { Closure::capture(cancel as *const (), core::ptr::null_mut()) }
                         .unwrap();
                     let map = ParMapSource {
-                        up: Arc::new(PausedSource(Arc::clone(&gate), pull)),
+                        up: crate::stream::SourceRef::new(Arc::new(PausedSource(
+                            Arc::clone(&gate),
+                            pull,
+                        ))),
                         f: Arc::new(f),
                         limit: 8,
                         max_in_flight: 2,

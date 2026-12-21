@@ -1,7 +1,7 @@
 //! TBB-inspired `Stream<T>` pipelines, task-local cursors, and the
 //! self-feeding `streams.worklist` engine.
 //!
-//! A stream handle is an immutable, shareable *recipe* (`Arc<dyn Source>`).
+//! A stream handle is an immutable, shareable recipe.
 //! Opening a cursor (`rt_stream_open_cursor`) instantiates the pipeline for
 //! one traversal on the calling task: lazy stages (`map`, `filter`, `chain`,
 //! `zip`, untimed `batched`, collection/range sources) run inline on whichever
@@ -31,7 +31,9 @@ use finch_abi::{
     BufferHeader, CallStatus, ObjHeader, STREAM_CURSOR_TYPE_ID, STREAM_TYPE_ID, TypeDesc,
 };
 
-use crate::arc::rt_handle::{destroy_boxed, handle_desc, handle_ref, new_handle};
+use crate::arc::rt_handle::{
+    OwnedHandle, destroy_boxed, handle_desc, handle_ref, new_handle, new_owned_handle,
+};
 use crate::collections::array::ElemOps;
 use crate::scope::scope::{RtScope, Scope, ScopeExitOutcome};
 use crate::stream::elem_box::read_ops;
@@ -74,30 +76,67 @@ pub(crate) trait Cursor: Send {
     fn close(&mut self) {}
 }
 
-/// Shared handle to a stream recipe.
-pub(crate) type SourceRef = Arc<dyn Source>;
+/// Each edge keeps a Finch handle alive. Final release then goes through
+/// the ARC worklist, even if the whole pipeline is dropped unopened.
+/// Direct Arc-to-Arc edges would recurse in Rust's destructor instead.
+#[derive(Clone)]
+pub(crate) struct SourceRef(Option<OwnedHandle>);
 
 /// Boxed payload of a `Stream<T>` handle.
 pub(crate) struct StreamData {
-    pub(crate) src: SourceRef,
+    src: Arc<dyn Source>,
+    // Cache this when we add a stage. Looking up scheduling priority must
+    // not traverse an arbitrarily long chain of upstream transforms.
+    depth: u32,
+}
+
+impl StreamData {
+    fn new(src: Arc<dyn Source>) -> Self {
+        Self {
+            depth: src.depth(),
+            src,
+        }
+    }
+}
+
+impl SourceRef {
+    pub(crate) fn new(src: Arc<dyn Source>) -> Self {
+        Self(Some(new_owned_handle(&STREAM_DESC, StreamData::new(src))))
+    }
+
+    fn data(&self) -> Option<&StreamData> {
+        let handle = self.0.as_ref()?;
+        // SAFETY: The retained stream claim outlives this borrow.
+        // KANI: proof_stream_cursor_lifecycle, proof_rt_handle_payload_roundtrip
+        unsafe { handle_ref(handle.as_ptr(), &STREAM_DESC) }
+    }
+
+    fn depth(&self) -> u32 {
+        self.data().map_or(0, |data| data.depth)
+    }
+
+    fn open(&self, ctx: &OpenCtx) -> Box<dyn Cursor> {
+        match self.data() {
+            Some(data) => data.src.open(ctx),
+            None => lazy::EmptySource.open(ctx),
+        }
+    }
 }
 
 /// Static descriptor of `Stream<T>` handles.
 pub(crate) static STREAM_DESC: TypeDesc = handle_desc(STREAM_TYPE_ID, destroy_boxed::<StreamData>);
 
 /// Wraps a recipe in a new `+1` stream handle.
-pub(crate) fn new_stream(src: SourceRef) -> *mut ObjHeader {
-    new_handle(&STREAM_DESC, StreamData { src })
+pub(crate) fn new_stream(src: Arc<dyn Source>) -> *mut ObjHeader {
+    new_handle(&STREAM_DESC, StreamData::new(src))
 }
 
 /// Resolves a borrowed stream handle (null = empty stream).
 pub(crate) fn source_of(stream: *const ObjHeader) -> SourceRef {
-    // SAFETY: Callers pass null or a live stream handle they hold a claim on.
-    // KANI: proof_stream_cursor_lifecycle
-    match unsafe { handle_ref::<StreamData>(stream, &STREAM_DESC) } {
-        Some(d) => Arc::clone(&d.src),
-        None => Arc::new(lazy::EmptySource),
-    }
+    // SAFETY: Callers pass null or a live shared stream handle they
+    // hold a claim on. The returned edge owns a separate strong claim.
+    // KANI: proof_stream_cursor_lifecycle, proof_rt_handle_payload_roundtrip
+    SourceRef(unsafe { OwnedHandle::retain(stream.cast_mut()) })
 }
 
 /// A traversal has one owner. During a pull, the caller holds that owner

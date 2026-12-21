@@ -128,7 +128,7 @@ fn spawn_pipe_producer(up: &SourceRef, ctx: &OpenCtx, cap: usize, depth: u32) ->
     let pipe = Arc::new(Pipe::new(cap, 1));
     let ctl = StageCtl::new();
     let w = WriterGuard::new(Arc::clone(&pipe));
-    let up = Arc::clone(up);
+    let up = up.clone();
     let ctx2 = ctx.clone();
     let spawned = spawn_stage_worker(&ctx.scope, &ctl, depth, move || {
         let end = pump(&up, &ctx2, |x| w.pipe().push(x).is_ok());
@@ -236,7 +236,7 @@ impl Source for LatestSource {
         let mon = Arc::new(Monitor::new(LatestState::default()));
         let ctl = StageCtl::new();
         let m2 = Arc::clone(&mon);
-        let up = Arc::clone(&self.up);
+        let up = self.up.clone();
         let ctx2 = ctx.clone();
         struct DoneGuard(Arc<Monitor<LatestState>>);
         impl Drop for DoneGuard {
@@ -668,7 +668,7 @@ impl Source for ParMapSource {
             shared: Arc::clone(&shared),
             ctx: ctx.clone(),
         });
-        let up = Arc::clone(&self.up);
+        let up = self.up.clone();
         let f = Arc::clone(&self.f);
         let (out_ops, depth) = (self.out_ops, self.depth);
         let control = Arc::clone(&ctl);
@@ -787,7 +787,7 @@ pub unsafe extern "C" fn rt_stream_par_each(
     };
     let up = source_of(stream);
     let depth = up.depth().saturating_add(1);
-    let src: SourceRef = Arc::new(ParMapSource {
+    let src = SourceRef::new(Arc::new(ParMapSource {
         up,
         f: Arc::new(f),
         limit,
@@ -796,7 +796,7 @@ pub unsafe extern "C" fn rt_stream_par_each(
         out_ops: UNIT_OPS,
         pool: current_pool(),
         depth,
-    });
+    }));
     drain_source(&src).as_u8()
 }
 

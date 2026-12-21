@@ -201,7 +201,7 @@ impl Source for MergeSource {
         let depth = self.depth();
         for (idx, up) in self.sources.iter().enumerate() {
             let guard = SlotDone(Arc::clone(&merge));
-            let up = Arc::clone(up);
+            let up = up.clone();
             let ctx2 = ctx.clone();
             let spawned = spawn_stage_worker(&ctx.scope, &merge.ctl, depth, move || {
                 merge_producer(&guard.0, idx, &up, &ctx2);
