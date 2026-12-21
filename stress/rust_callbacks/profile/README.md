@@ -45,8 +45,15 @@ and [Rust adapter](callbacks/README.md).
 ## Read the counts
 
 Linux uses `strace -f -c`. Counts include startup, workers and subprocesses.
-macOS uses DTrace entries in `libsystem_kernel.dylib` after the Finch
-process reports that it is ready. This includes the startup handshake's
+On macOS, the default DTrace probes count entries in `libsystem_kernel.dylib`.
+Pass `--kernel` on a host with the `syscall` and `mach_trap` providers to
+count kernel entries directly. Mach trap names start with `mach:` in the
+report. The kernel reports `bsdthread_create` for a thread creation and
+`psynch_cvwait` for a condition wait. The library uses `__bsdthread_create`
+and `__psynch_cvwait`. Both sets of names participate in the checks.
+
+Both macOS measurements start when the Finch process reports that
+it is ready. This includes the startup handshake's
 final read. It excludes startup before attachment and child processes.
 Two wrappers can call one another. Adding their counts can double-count
 one syscall. Compare the same operation within one tracing method.

@@ -385,6 +385,21 @@ program. If required, pass `--sudo` to use `sudo -n` for DTrace alone.
 Run the build and the program as your normal user. If attaching is
 unavailable, use `--no-trace` for the same functional assertions.
 
+On a Mac with DTrace kernel providers available, count syscalls and Mach
+traps for the same program. To compare the two views on a second Mac,
+copy `scripts/profile-runtime.py` and the built `runtime_profile` executable
+there and run these commands in their directory.
+
+```sh
+python3 -I profile-runtime.py --executable ./runtime_profile --sudo --check --json library.json
+python3 -I profile-runtime.py --executable ./runtime_profile --sudo --kernel --check --json kernel.json
+```
+
+Both runs start the program as the current user. Only DTrace gets elevated
+permissions. The kernel probes filter on the test process ID and record
+counts by operation. A host without these providers can still run the
+library probes. No change to system protection settings is required.
+
 Read the [case list and measurement notes](rust_callbacks/profile/README.md)
 before comparing runs. For example, `--case mixed --case pipes` isolates
 two ways a blocked child can prevent a sibling from cancelling it.

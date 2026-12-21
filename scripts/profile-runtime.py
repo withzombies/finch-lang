@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Count Linux syscalls or macOS userspace calls for fixed Finch workloads."""
+"""Count Linux syscalls or macOS library calls, syscalls and Mach traps."""
 
 import argparse
 from contextlib import suppress
@@ -46,6 +46,18 @@ PROBES = r"""
 dtrace:::BEGIN { printf("attached\n"); }
 pid$target:libsystem_kernel.dylib:*:entry { @calls[probefunc] = count(); }
 dtrace:::END { printa("calls %s %@d\n", @calls); }
+"""
+
+# Kernel providers observe the whole machine unless each probe filters its
+# target. Keep the same process boundary as the default pid provider.
+KERNEL_PROBES = r"""
+dtrace:::BEGIN { printf("attached\n"); }
+syscall:::entry /pid == $target/ { @calls[probefunc] = count(); }
+mach_trap:::entry /pid == $target/ { @mach[probefunc] = count(); }
+dtrace:::END {
+    printa("calls %s %@d\n", @calls);
+    printa("calls mach:%s %@d\n", @mach);
+}
 """
 
 
@@ -115,7 +127,7 @@ def drain(fd, timeout):
         raise
 
 
-def mac_trace(command, sudo):
+def mac_trace(command, sudo, kernel=False):
     # Start only our own fixture and leave it blocked on stdin. A PTY lets
     # us see BEGIN immediately, even when the report is redirected to a file.
     with subprocess.Popen(
@@ -139,7 +151,7 @@ def mac_trace(command, sudo):
                 "-x",
                 "switchrate=20hz",
                 "-n",
-                PROBES,
+                KERNEL_PROBES if kernel else PROBES,
                 "-p",
                 str(child.pid),
             ]
@@ -173,12 +185,18 @@ def mac_trace(command, sudo):
                         f"{command[1]} failed during DTrace\n" + report.decode(errors="replace")
                     )
                 check_output(command[1], output)
-                return {
+                counts = {
                     symbol: int(value)
                     for line in report.decode().splitlines()
                     if line.startswith("calls ")
                     for _, symbol, value in [line.split()]
                 }
+                # The program always writes its checked answer and exits.
+                # A restricted host can otherwise produce a partial trace
+                # that passes every upper bound.
+                if kernel and not (counts.get("write") and counts.get("exit")):
+                    raise RuntimeError(f"{command[1]} has an incomplete kernel trace")
+                return counts
             finally:
                 stop_group(child)
                 if trace.poll() is None:
@@ -233,7 +251,7 @@ def check_counts(results, linux, epoll):
 
     # A fresh runtime already creates its workers. The Rust fixture
     # intentionally creates one helper thread in the external case.
-    threads = ("clone", "clone3") if linux else ("__bsdthread_create",)
+    threads = ("clone", "clone3") if linux else ("__bsdthread_create", "bsdthread_create")
     limit(("direct", "ready", "wake", "group", "timer", "external", "skipped"), threads, 4)
     limit(
         (
@@ -270,7 +288,7 @@ def check_counts(results, linux, epoll):
     limit(("socket",), ("recvfrom", "__recvfrom", "recvmsg", "read"), 12_288)
     limit(("sleep", "timer"), ("clock_nanosleep", "__semwait_signal"), 32)
     reactor = ("io_uring_enter", "epoll_wait", "epoll_pwait", "epoll_pwait2", "kevent")
-    limit(("sleep", "timer", "skipped"), ("futex", "__psynch_cvwait"), 256)
+    limit(("sleep", "timer", "skipped"), ("futex", "__psynch_cvwait", "psynch_cvwait"), 256)
     limit(("sleep", "timer"), reactor, 14)
     limit(("skipped", "prefix"), reactor, 24)
     # Four waves of 64 sleepers share one deadline queue. A cancelled
@@ -303,6 +321,8 @@ def profile(args, folder):
         if args.no_trace
         else "strace syscalls including startup and children"
         if linux
+        else "DTrace syscalls and Mach traps after attachment in the Finch process"
+        if args.kernel
         else "DTrace libsystem_kernel entries after attachment in the Finch process"
     )
     if args.epoll:
@@ -318,7 +338,9 @@ def profile(args, folder):
                 run_checked(command, mode)
             continue
         counts = (
-            linux_trace(command, folder, args.epoll) if linux else mac_trace(command, args.sudo)
+            linux_trace(command, folder, args.epoll)
+            if linux
+            else mac_trace(command, args.sudo, args.kernel)
         )
         if not counts:
             raise RuntimeError(f"{mode} recorded no events")
@@ -364,6 +386,9 @@ def main():
     )
     parser.add_argument("--json", type=Path, help="write the full per-case counts")
     parser.add_argument(
+        "--kernel", action="store_true", help="macOS only, count syscalls and Mach traps via DTrace"
+    )
+    parser.add_argument(
         "--sudo", action="store_true", help="macOS only, run just DTrace via sudo -n"
     )
     args = parser.parse_args()
@@ -373,6 +398,8 @@ def main():
         parser.error("--check, --json and --sudo all require tracing")
     if args.epoll and (args.no_trace or platform.system() != "Linux"):
         parser.error("--epoll requires tracing on Linux")
+    if args.kernel and (args.no_trace or platform.system() != "Darwin"):
+        parser.error("--kernel requires tracing on macOS")
     if platform.system() == "Linux":
         if args.sudo:
             parser.error("run strace as the same user as the Finch program")
