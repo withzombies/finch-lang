@@ -12,6 +12,7 @@ use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use finch_syntax::ast::CallArg;
 
 use crate::collect::{FuncSig, SemaContext};
+use crate::hints::{self, WithHint};
 use crate::ids::{CallableKey, DefId, ModuleId, PackageId};
 
 /// Known standard library function names for helpful import suggestions when
@@ -463,7 +464,8 @@ pub fn resolve_unqualified_call(
     bag.emit(
         Diagnostic::error(format!("cannot find function `{base_name}` in this scope"))
             .with_code("E0233")
-            .with_primary_label(call_span, "undefined function"),
+            .with_primary_label(call_span, "undefined function")
+            .with_hint(hints::function(base_name).or_else(|| hints::value(base_name))),
     );
     FreeCallResolution::Error
 }

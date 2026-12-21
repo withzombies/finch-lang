@@ -11,6 +11,7 @@ pub mod exit_check;
 mod formatting;
 mod generic_recursion;
 mod graph;
+mod hints;
 pub mod hir;
 pub mod ids;
 pub mod infer;

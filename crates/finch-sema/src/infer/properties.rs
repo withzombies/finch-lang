@@ -2,6 +2,7 @@
 //! optional receiver and the type of the overall expression differ.
 
 use super::{CallContext, FnChecker, OptionalMember, ast};
+use crate::hints::{self, WithHint};
 use crate::hir::{HirExpr, HirExprKind};
 use crate::traits::satisfies_trait;
 use crate::{DefId, Diagnostic, Span, Ty, WellKnown};
@@ -328,7 +329,8 @@ impl FnChecker<'_> {
                     self.ctx.display_ty(&rec_ty)
                 ))
                 .with_code("E0341")
-                .with_primary_label(field.span, "unknown field or property"),
+                .with_primary_label(field.span, "unknown field or property")
+                .with_hint(hints::property(&rec_ty, name)),
             );
         }
         HirExpr::error(span)

@@ -57,7 +57,8 @@ pub(super) fn eval_all_module_lets_and_defaults(
                                 p.int_name
                             ))
                             .with_code("E0301")
-                            .with_primary_label(expr.span, msg),
+                            .with_primary_label(expr.span, msg)
+                            .with_help("make the parameter required, or add a second function that supplies the value"),
                         );
                         new_consts.push((idx, None));
                     }
@@ -87,7 +88,8 @@ pub(super) fn eval_all_module_lets_and_defaults(
                                 f.name
                             ))
                             .with_code("E0301")
-                            .with_primary_label(expr.span, msg),
+                            .with_primary_label(expr.span, msg)
+                            .with_help("remove the default and pass the value when you build it, for example from a `static func`"),
                         );
                     }
                 }

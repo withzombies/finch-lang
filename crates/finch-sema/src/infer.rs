@@ -16,6 +16,7 @@ use crate::collect::{
 };
 use crate::definite_init::{check_function_definite_init, statement_diverges};
 use crate::exhaustiveness::check_match_exhaustiveness;
+use crate::hints::{self, WithHint};
 use crate::hir::{
     CallTarget, CaptureMode, ConstValue, FuncKind, HirAssignTarget, HirBlock, HirClass,
     HirClosureCapture, HirCondition, HirEnum, HirExpr, HirExprKind, HirField, HirFunction, HirImpl,
@@ -2224,6 +2225,7 @@ impl<'a> FnChecker<'a> {
                             ))
                             .with_code("E0337")
                             .with_primary_label(ident.span, "not found in scope")
+                            .with_hint(hints::value(&ident.name))
                         }),
                 );
                 HirExpr::error(span)
@@ -3176,7 +3178,8 @@ impl<'a> FnChecker<'a> {
                         self.ctx.display_ty(other)
                     ))
                     .with_code("E0362")
-                    .with_primary_label(span, "expected `Result`"),
+                    .with_primary_label(span, "expected `Result`")
+                    .with_help("`?` returns an error early. To choose between two values, write `if ok { a } else { b }`"),
                 );
                 Ty::Error
             }
@@ -6195,7 +6198,8 @@ impl<'a> FnChecker<'a> {
                 CallableKey::new(&method.name, arg_labels.to_vec())
             ))
             .with_code("E0358")
-            .with_primary_label(method.span, "method not found"),
+            .with_primary_label(method.span, "method not found")
+            .with_hint(hints::method(&rec_ty, &method.name)),
         );
         HirExpr::error(span)
     }
@@ -7285,6 +7289,10 @@ impl<'a> FnChecker<'a> {
             }
             _ => ("", &ne, &na),
         };
+        let payload =
+            matches!(&ne, Ty::Optional(inner) if self.where_env.are_equal(self.ctx, inner, &na));
+        let optional =
+            matches!(&na, Ty::Optional(inner) if self.where_env.are_equal(self.ctx, inner, &ne));
         let detail = format!(
             "expected {part}`{}`, found `{}`",
             self.ctx.display_ty(expected),
@@ -7293,7 +7301,8 @@ impl<'a> FnChecker<'a> {
         self.bag.emit(
             Diagnostic::error(format!("type mismatch in {context}: {detail}"))
                 .with_code("E0371")
-                .with_primary_label(span, detail),
+                .with_primary_label(span, detail)
+                .with_hint(hints::wrapping(payload, optional)),
         );
     }
 }
