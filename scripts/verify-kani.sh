@@ -77,6 +77,10 @@ if [[ "$group" == all || "$group" == compiler ]]; then
     verify_batch finch-mir \
         kani_proofs::proof_cursor_result_slot_identity \
         kani_proofs::proof_cursor_call_escape \
+        kani_proofs::grants::proof_grant_before_poll_or_call \
+        kani_proofs::grants::proof_grant_join \
+        kani_proofs::grants::proof_grant_replacement \
+        kani_proofs::grants::proof_actor_grant \
         kani_proofs::handoff::proof_handoff_barrier_order \
         kani_proofs::handoff::proof_handoff_promotion_modes \
         kani_proofs::handoff::proof_handoff_sender_state \

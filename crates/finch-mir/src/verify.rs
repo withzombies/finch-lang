@@ -23,6 +23,7 @@
 //!   `FlushSuspects`, or live sender-side aliases at handoff (`guide/src/isolation-and-sending.md#exclusive-ownership-transfer-with-sending`; historical design archive: `book/handoff.md`).
 
 mod closures;
+pub(crate) mod grants;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -711,6 +712,22 @@ fn check_structure(module: &MirModule, func: &MirFunction, errors: &mut Vec<Veri
             );
         }
     }
+    for action in &func.exit_actions {
+        if let Some(resource) = action.resource_local
+            && func.local_decl(resource).is_none()
+        {
+            push_struct_err(
+                errors,
+                BlockId::ENTRY,
+                None,
+                action.span,
+                format!(
+                    "exit action {} refers to out-of-bounds local {resource}",
+                    action.id
+                ),
+            );
+        }
+    }
     let check_place = |place: &Place,
                        bb: BlockId,
                        stmt_idx: Option<usize>,
@@ -1119,7 +1136,7 @@ struct BlockState {
     pre_cleared_flags: BTreeSet<LocalId>,
     armed_actions: Vec<ArmState>,
     active_scopes: BTreeSet<LocalId>,
-    pending_grant: Option<BlockId>,
+    pending_grants: grants::Pending,
     flush_state: FlushState,
     cancel_masked: bool,
     /// Maps a temporary local holding a displaced old claim back to the place it came from,
@@ -1136,6 +1153,7 @@ impl BlockState {
         value: SlotState,
         tracked_to_flags: &BTreeMap<LocalId, Vec<LocalId>>,
     ) {
+        self.pending_grants.overwrite(local);
         self.slots[local.index()] = value;
         if !self.synced_flags.is_empty() || !self.pre_cleared_flags.is_empty() {
             self.synced_flags.remove(&local);
@@ -1160,7 +1178,7 @@ impl BlockState {
             pre_cleared_flags: BTreeSet::new(),
             armed_actions: vec![ArmState::Unarmed; func.exit_actions.len()],
             active_scopes: BTreeSet::new(),
-            pending_grant: None,
+            pending_grants: grants::Pending::default(),
             flush_state: FlushState::NotFlushed,
             cancel_masked: func.is_exit_action,
             displaced_from: BTreeMap::new(),
@@ -1202,16 +1220,7 @@ impl BlockState {
             }
         }
 
-        let next_grant = match (self.pending_grant, incoming.pending_grant) {
-            (None, None) => None,
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (Some(a), Some(b)) => Some(a.min(b)),
-        };
-        if next_grant != self.pending_grant {
-            self.pending_grant = next_grant;
-            changed = true;
-        }
+        changed |= self.pending_grants.join_from(&incoming.pending_grants);
 
         let next_flush = self.flush_state.join(incoming.flush_state);
         if next_flush != self.flush_state {
@@ -1687,8 +1696,22 @@ fn transfer_statement(
                 });
             }
             state.armed_actions[id.index()] = ArmState::Armed;
-            // Arming an exit action adopts any pending committed grant!
-            state.pending_grant = None;
+            let resource = func.exit_actions[id.index()].resource_local;
+            if emit_errors && let Some(local) = resource {
+                check_local_initialized(func, bb, Some(s_idx), stmt.span, local, state, errors);
+            }
+            let allowed = state.pending_grants.arm(*id, resource, func.actor_guard);
+            if !allowed && cur == ArmState::Unarmed && emit_errors {
+                let message = "actor cleanup requires a granted turn on every incoming path";
+                errors.push(VerifyError {
+                    function: func.symbol.clone(),
+                    block: bb,
+                    stmt_index: Some(s_idx),
+                    kind: VerifyErrorKind::InvalidStructure(message.into()),
+                    span: stmt.span,
+                    message: message.into(),
+                });
+            }
         }
         StatementKind::ConsumeExitAction(id) => {
             let cur = state.armed_actions[id.index()];
@@ -1751,9 +1774,7 @@ fn transfer_statement(
             rc_dec_places_in_block.remove(&Place::local(*local));
         }
         StatementKind::PollCheck => {
-            if let Some(grant_block) = state.pending_grant
-                && emit_errors
-            {
+            if emit_errors && let Some(grant_block) = state.pending_grants.first() {
                 errors.push(VerifyError {
                     function: func.symbol.clone(),
                     block: bb,
@@ -1906,8 +1927,7 @@ fn transfer_terminator(
 
             // A runtime call may park even if it has no cancellation edge.
             if emit_errors
-                && let Some(grant_block) = state.pending_grant
-                && (cancel.is_some() || callee.may_block_or_suspend())
+                && let Some(grant_block) = state.pending_grants.before_call(callee, *cancel)
             {
                 errors.push(VerifyError {
                     function: func.symbol.clone(),
@@ -2002,7 +2022,9 @@ fn transfer_terminator(
                 state.displaced_from.retain(|_, places| !places.is_empty());
             }
             if *commits_grant {
-                state.pending_grant = Some(bb);
+                state
+                    .pending_grants
+                    .commit(bb, runtime_name, args, dest.as_ref());
             }
             flow.propagate(*ok, state);
             if let Some(failure) = failure {
@@ -2147,7 +2169,7 @@ fn check_exit_invariants(
         return;
     }
 
-    if let Some(grant_block) = state.pending_grant {
+    if let Some(grant_block) = state.pending_grants.first() {
         errors.push(VerifyError {
             function: func.symbol.clone(),
             block: bb,
@@ -2290,33 +2312,24 @@ fn check_place_read(
     errors: &mut Vec<VerifyError>,
     emit_errors: bool,
 ) {
-    check_local_initialized(
-        func,
-        bb,
-        stmt_idx,
-        span,
-        place.local,
-        state,
-        errors,
-        emit_errors,
-    );
+    if !emit_errors {
+        return;
+    }
+    // Ordinary Void reads carry no data. An explicit resource local at
+    // ArmExitAction still needs a successful acquisition, even for Void.
+    let mut check = |local| {
+        if !func.local_decl(local).is_some_and(|d| d.ty.is_void()) {
+            check_local_initialized(func, bb, stmt_idx, span, local, state, errors);
+        }
+    };
+    check(place.local);
     for proj in &place.projections {
         if let Projection::Index(idx_local) = proj {
-            check_local_initialized(
-                func,
-                bb,
-                stmt_idx,
-                span,
-                *idx_local,
-                state,
-                errors,
-                emit_errors,
-            );
+            check(*idx_local);
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_local_initialized(
     func: &MirFunction,
     bb: BlockId,
@@ -2325,14 +2338,7 @@ fn check_local_initialized(
     local: LocalId,
     state: &BlockState,
     errors: &mut Vec<VerifyError>,
-    emit_errors: bool,
 ) {
-    if !emit_errors {
-        return;
-    }
-    if func.local_decl(local).is_some_and(|d| d.ty.is_void()) {
-        return;
-    }
     match state.slots[local.index()] {
         SlotState::Init => {}
         SlotState::Moved => {

@@ -1313,5 +1313,88 @@
     "after": "if target.is_some_and(|p| p.local == place.local) {",
     "harness": "kani_proofs::handoff::proof_handoff_verifier_suffix",
     "expect": "a handoff needs the correct promotion of its slot in the final group"
+  },
+  {
+    "id": "grant-any-arm",
+    "path": "crates/finch-mir/src/verify/grants.rs",
+    "before": "self.sites.retain(|&(_, target)| target != adopted);",
+    "after": "self.sites.clear();",
+    "harness": "kani_proofs::grants::proof_grant_join",
+    "expect": "adoption must cover each predecessor separately"
+  },
+  {
+    "id": "grant-join-drop-predecessor",
+    "path": "crates/finch-mir/src/verify/grants.rs",
+    "before": "if !self.sites.contains(grant) {",
+    "after": "if self.sites.is_empty() {",
+    "harness": "kani_proofs::grants::proof_grant_join",
+    "expect": "a new grant must reschedule the merge"
+  },
+  {
+    "id": "grant-replace-previous",
+    "path": "crates/finch-mir/src/verify/grants.rs",
+    "before": "self.sites.push((block, target));",
+    "after": "self.sites.clear();\n        self.sites.push((block, target));",
+    "harness": "kani_proofs::grants::proof_grant_replacement",
+    "expect": "the second acquisition cannot erase the first"
+  },
+  {
+    "id": "grant-discarded-overlap",
+    "path": "crates/finch-mir/src/verify/grants.rs",
+    "before": "if *prior == target {",
+    "after": "if *prior == target && target != Target::Scoped(None) {",
+    "harness": "kani_proofs::grants::proof_grant_replacement",
+    "expect": "the second acquisition cannot erase the first"
+  },
+  {
+    "id": "grant-reuse-overwritten-value",
+    "path": "crates/finch-mir/src/verify/grants.rs",
+    "before": "Target::Actor(id) | Target::Scoped(Some(id)) if id == local",
+    "after": "Target::Actor(id) if id == local",
+    "harness": "kani_proofs::grants::proof_grant_before_poll_or_call",
+    "expect": "only the acquired resource covers a poll or exit"
+  },
+  {
+    "id": "grant-ignore-blocking-call",
+    "path": "crates/finch-mir/src/verify/grants.rs",
+    "before": "(cancel.is_some() || callee.may_block_or_suspend()).then_some(block)",
+    "after": "cancel.is_some().then_some(block)",
+    "harness": "kani_proofs::grants::proof_grant_before_poll_or_call",
+    "expect": "a possible wait or cancellation requires cleanup first"
+  },
+  {
+    "id": "grant-ignore-cancellation-edge",
+    "path": "crates/finch-mir/src/verify/grants.rs",
+    "before": "(cancel.is_some() || callee.may_block_or_suspend()).then_some(block)",
+    "after": "callee.may_block_or_suspend().then_some(block)",
+    "harness": "kani_proofs::grants::proof_grant_before_poll_or_call",
+    "expect": "a possible wait or cancellation requires cleanup first"
+  },
+  {
+    "id": "grant-actor-wrong-guard",
+    "path": "crates/finch-mir/src/verify/grants.rs",
+    "before": "if actor_guard == Some(action) {",
+    "after": "if actor_guard.is_some() {",
+    "harness": "kani_proofs::grants::proof_actor_grant",
+    "expect": "actor release needs both the turn guard and the entering receiver",
+    "related": [
+      "a denied path cannot authorize actor cleanup"
+    ]
+  },
+  {
+    "id": "grant-actor-wrong-receiver",
+    "path": "crates/finch-mir/src/verify/grants.rs",
+    "before": "target != adopted);",
+    "after": "target != adopted && !matches!((target, adopted), (Target::Actor(_), Target::Actor(_))));",
+    "harness": "kani_proofs::grants::proof_actor_grant",
+    "expect": "actor release needs both the turn guard and the entering receiver"
+  },
+  {
+    "id": "grant-actor-merge-denial",
+    "path": "crates/finch-mir/src/verify/grants.rs",
+    "before": "self.has_turn &= incoming.has_turn;",
+    "after": "self.has_turn |= incoming.has_turn;",
+    "harness": "kani_proofs::grants::proof_actor_grant",
+    "expect": "a denied path cannot authorize actor cleanup"
   }
 ]

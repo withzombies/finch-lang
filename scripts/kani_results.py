@@ -69,6 +69,10 @@ REQUIRED = {
         "kani_proofs::tbb_engine::proof_pool_slot_quota_and_sibling_decision": 5,
     },
     "finch-mir": {
+        "kani_proofs::grants::proof_actor_grant": 4,
+        "kani_proofs::grants::proof_grant_replacement": 3,
+        "kani_proofs::grants::proof_grant_join": 3,
+        "kani_proofs::grants::proof_grant_before_poll_or_call": 6,
         "kani_proofs::handoff::proof_handoff_verifier_suffix": 10,
         "kani_proofs::handoff::proof_handoff_sender_state": 6,
         "kani_proofs::handoff::proof_handoff_promotion_modes": 8,

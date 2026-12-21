@@ -581,6 +581,8 @@ pub fn proof_scoped_acquire_arms_before_poll_verifies() {
     );
 }
 
+mod grants;
+
 /// 11. Proves placing `PollCheck` between a `commits_grant: true` call and `ArmExitAction` is ALWAYS rejected.
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_scoped_poll_before_arming_grant_rejected() {
@@ -1932,6 +1934,16 @@ mod tests {
                 "proof_scoped_acquire_arms_before_poll_verifies",
                 proof_scoped_acquire_arms_before_poll_verifies,
             ),
+            (
+                "grants::proof_grant_before_poll_or_call",
+                grants::proof_grant_before_poll_or_call,
+            ),
+            ("grants::proof_grant_join", grants::proof_grant_join),
+            (
+                "grants::proof_grant_replacement",
+                grants::proof_grant_replacement,
+            ),
+            ("grants::proof_actor_grant", grants::proof_actor_grant),
             (
                 "proof_scoped_poll_before_arming_grant_rejected",
                 proof_scoped_poll_before_arming_grant_rejected,

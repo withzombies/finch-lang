@@ -25,6 +25,24 @@
     "dictionary-require-two-cycles",
     "dictionary-share-private"
   ],
+  "kani_proofs::grants::proof_actor_grant": [
+    "grant-actor-merge-denial",
+    "grant-actor-wrong-guard",
+    "grant-actor-wrong-receiver"
+  ],
+  "kani_proofs::grants::proof_grant_before_poll_or_call": [
+    "grant-ignore-blocking-call",
+    "grant-ignore-cancellation-edge",
+    "grant-reuse-overwritten-value"
+  ],
+  "kani_proofs::grants::proof_grant_join": [
+    "grant-any-arm",
+    "grant-join-drop-predecessor"
+  ],
+  "kani_proofs::grants::proof_grant_replacement": [
+    "grant-discarded-overlap",
+    "grant-replace-previous"
+  ],
   "kani_proofs::handoff::proof_handoff_barrier_order": [
     "mir-cleanup-flag-left-armed",
     "mir-cyclic-owner-not-drained",
