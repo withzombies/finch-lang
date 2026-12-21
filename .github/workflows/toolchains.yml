@@ -225,7 +225,7 @@ jobs:
         env:
           PROOF_GROUP: ${{ matrix.check }}
         run: /usr/bin/time -v ./scripts/verify-kani.sh "$PROOF_GROUP"
-      - name: Require direct entry into collection and Rust boundary operations
+      - name: Require Kani to reach ARC, collection and Rust boundary operations
         if: matrix.check == 'compiler'
         run: python3 -I scripts/kani_reach.py --required --output target/kani-reach
       - name: Keep the named proof and entry evidence for each operation

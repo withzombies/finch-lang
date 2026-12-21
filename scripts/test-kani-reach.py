@@ -34,7 +34,12 @@ class ReachTests(unittest.TestCase):
     def test_required_audit_cannot_shrink_to_declarations_or_skip_a_batch(self):
         sites = [replace(SAMPLE, file=f"crates/{name}/src/lib.rs") for name in REQUIRED_CRATES]
         sites.extend(replace(SAMPLE, file=name) for name in REQUIRED_RUNTIME)
-        self.assertEqual(required_sites(sites + [SAMPLE]), sites)
+        outside = replace(SAMPLE, file="crates/finch-rt/src/other.rs")
+        self.assertEqual(required_sites(sites + [outside]), sites)
+        # Both a new crate with its first unsafe block and a deeper ARC
+        # submodule must join the gate on the first change that adds them.
+        new = [SAMPLE, replace(SAMPLE, file="crates/finch-rt/src/arc/new/module.rs")]
+        self.assertEqual(required_sites(sites + new + [outside]), sites + new)
         for index in range(len(sites)):
             with self.assertRaises(ValueError):
                 required_sites(sites[:index] + sites[index + 1:])
