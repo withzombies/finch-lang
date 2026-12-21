@@ -65,45 +65,6 @@ func formatTomlFloat(_ f: Float64) -> String {
     return text + ".0"
 }
 
-func checkWriteDepth(_ depth: Int) -> Result<Void, TomlError> {
-    if depth > TOML_MAX_DEPTH { return .err(.typeMismatch(nestingMessage())) }
-    return .ok(())
-}
-
-func formatInlineArray(_ items: [TomlValue], depth: Int) -> Result<String, TomlError> {
-    checkWriteDepth(depth)?
-    var parts: [String] = []
-    for item in items {
-        parts = parts.appending(formatInlineValue(item, depth: depth)?)
-    }
-    return .ok("[" + parts.join(", ") + "]")
-}
-
-func formatInlineTable(_ entries: [(String, TomlValue)], depth: Int) -> Result<String, TomlError> {
-    checkWriteDepth(depth)?
-    var parts: [String] = []
-    for entry in entries {
-        parts = parts.appending(formatTomlKey(entry.0) + " = " + formatInlineValue(entry.1, depth: depth)?)
-    }
-    return .ok("{ " + parts.join(", ") + " }")
-}
-
-func formatInlineValue(_ value: TomlValue, depth: Int) -> Result<String, TomlError> {
-    return match value {
-        case let .string(s) => .ok(formatTomlString(s))
-        case let .integer(n) => .ok("\(n)")
-        case let .float(f) => .ok(formatTomlFloat(f))
-        case let .boolean(b) => .ok(if b { "true" } else { "false" })
-        case let .datetime(dt) => {
-            // Callers can construct this case directly, bypassing the parser.
-            validateDatetime(dt).mapError { reason in TomlError.typeMismatch(reason) }?
-            return .ok(dt)
-        }
-        case let .array(items) => formatInlineArray(items, depth: depth + 1)
-        case let .table(entries) => formatInlineTable(entries, depth: depth + 1)
-    }
-}
-
 func allItemsAreTables(_ items: [TomlValue]) -> Bool {
     if items.isEmpty { return false }
     return ranges.all(items) { item in
@@ -128,73 +89,97 @@ func isSectionEntry(_ value: TomlValue) -> Bool {
     }
 }
 
-func emitTableSection(
-    _ entries: [(String, TomlValue)],
-    _ path: [String],
-    _ emitOwnHeader: Bool,
-    _ isArrayElemHeader: Bool,
-    _ lines: [String],
-    depth: Int
-) -> Result<[String], TomlError> {
-    checkWriteDepth(depth)?
-    var out = lines
-    var scalarCount = 0
-    var sectionCount = 0
+// Headers change the document scope until the next header. Emit all
+// scalars first, then visit each subtable and array element in order.
+// Repeating [[a]], [[a.b]], [[a.b.c]] and so on makes the output
+// quadratic. Once the path fills a line, use inline tables for the
+// rest of that branch. This changes only the spelling on the wire.
+let SECTION_PATH_BYTES = 80
 
-    for entry in entries {
-        if isSectionEntry(entry.1) {
-            sectionCount += 1
-        } else {
-            scalarCount += 1
-        }
+class Section {
+    let entries: [(String, TomlValue)]
+    let path: String
+    let parent: Section?
+    let arrayElement: Bool
+    var index: Int = 0
+    var element: Int = 0
+}
+
+impl Section {
+    func inlineChildren() -> Bool {
+        self.path.utf8.count >= SECTION_PATH_BYTES
     }
 
-    let shouldPrintHeader = emitOwnHeader && (isArrayElemHeader || scalarCount > 0 || sectionCount == 0)
-    if shouldPrintHeader && !path.isEmpty {
-        if !out.isEmpty {
-            out = out.appending("")
-        }
-        if isArrayElemHeader {
-            out = out.appending("[[" + joinKeyPath(path) + "]]")
-        } else {
-            out = out.appending("[" + joinKeyPath(path) + "]")
-        }
+    func childPath(_ name: String) -> String {
+        if self.path.isEmpty { return formatTomlKey(name) }
+        return self.path + "." + formatTomlKey(name)
     }
 
-    for entry in entries {
-        if !isSectionEntry(entry.1) {
-            out = out.appending(formatTomlKey(entry.0) + " = " + formatInlineValue(entry.1, depth: depth)?)
-        }
+    func heading() -> String {
+        if self.arrayElement { return "[[" + self.path + "]]" }
+        return "[" + self.path + "]"
     }
 
-    for entry in entries {
-        guard isSectionEntry(entry.1) else { continue }
-        let childPath = path.appending(entry.0)
-        match entry.1 {
-            case let .table(subEntries) => {
-                out = emitTableSection(subEntries, childPath, true, false, out, depth: depth + 1)?
-            }
-            case let .array(items) => {
-                for item in items {
-                    match item {
-                        case let .table(elemEntries) => {
-                            out = emitTableSection(elemEntries, childPath, true, true, out, depth: depth + 2)?
-                        }
-                        case _ => {}
+    func nextChild() -> Section? {
+        if self.inlineChildren() { return nil }
+        while self.index < self.entries.count {
+            let (key, value) = self.entries[self.index]
+            match value {
+                case let .table(entries) => {
+                    self.index += 1
+                    return .some(Section(entries: entries, path: self.childPath(key), parent: .some(self), arrayElement: false))
+                }
+                case let .array(items) => {
+                    if self.element == 0 && !allItemsAreTables(items) {
+                        self.index += 1
+                        continue
+                    }
+                    let item = items[self.element]
+                    self.element += 1
+                    if self.element == items.count {
+                        self.element = 0
+                        self.index += 1
+                    }
+                    if case let .table(entries) = item {
+                        return .some(Section(entries: entries, path: self.childPath(key), parent: .some(self), arrayElement: true))
                     }
                 }
+                case _ => { self.index += 1 }
             }
-            case _ => {}
         }
+        return nil
     }
-
-    return .ok(out)
 }
 
 func stringifyTableEntries(_ entries: [(String, TomlValue)]) -> Result<String, TomlError> {
-    let lines = emitTableSection(entries, [], false, false, [], depth: 0)?
-    if lines.isEmpty {
-        return .ok("")
+    var lines: [String] = []
+    var current = Section(entries: entries, path: "", parent: nil, arrayElement: false)
+    while true {
+        // A table with only sub-sections has an implicit header. Even an
+        // empty element of an array of tables needs an explicit header.
+        let scalars = if current.inlineChildren() {
+            current.entries
+        } else {
+            current.entries.filter { entry in !isSectionEntry(entry.1) }
+        }
+        if current.parent.isSome && (current.arrayElement || !scalars.isEmpty || current.entries.isEmpty) {
+            if !lines.isEmpty { lines = lines.appending("") }
+            lines = lines.appending(current.heading())
+        }
+        for entry in scalars {
+            let (name, value) = entry
+            lines = lines.appending(formatTomlKey(name) + " = " + formatInlineValue(value)?)
+        }
+        while true {
+            if let child = current.nextChild() {
+                current = child
+                break
+            }
+            guard let parent = current.parent else {
+                if lines.isEmpty { return .ok("") }
+                return .ok(lines.join("\n") + "\n")
+            }
+            current = parent
+        }
     }
-    return .ok(lines.join("\n") + "\n")
 }

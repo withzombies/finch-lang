@@ -1,0 +1,109 @@
+// Arrays and inline tables can alternate at any depth. Each open bracket
+// or brace keeps a frame on the heap until the matching delimiter arrives.
+//
+// ```finch
+// import toml
+// let config = toml.parse("plugins = [{ name = 'git', args = ['status',] }]")
+// precondition(config.isOk)
+// precondition(toml.parse("plugins = [{ name = 'git', }]").isErr)
+// ```
+
+class ValueFrame {
+    let parent: ValueFrame?
+    let table: TableBuilder?
+    var key: [String] = []
+    var items: [TomlValue] = []
+}
+
+impl TomlParser {
+    // A completed child either finishes its parent or leaves the cursor
+    // at the start of the next value. Each delimiter is consumed once.
+    func parseValue() -> Result<TomlValue, TomlError> {
+        var open: ValueFrame? = nil
+        var ready: TomlValue? = nil
+        while true {
+            if let value = ready {
+                guard let frame = open else { return .ok(value) }
+                ready = self.addValue(value, to: frame)?
+                if ready.isSome { open = frame.parent }
+                continue
+            }
+
+            let b = self.peekByte()
+            if b == 91 {
+                let _ = self.advance()
+                if self.endOfArray()? {
+                    ready = .some(.array([]))
+                } else {
+                    open = .some(ValueFrame(parent: open, table: nil))
+                }
+            } else if b == 123 {
+                let _ = self.advance()
+                self.skipHorizontalWs()
+                if self.peekByte() == 125 {
+                    let _ = self.advance()
+                    ready = .some(.table([]))
+                } else {
+                    let frame = ValueFrame(parent: open, table: .some(newTableBuilder(.inlineTable)))
+                    frame.key = self.inlineKey()?
+                    open = .some(frame)
+                }
+            } else {
+                ready = .some(self.parseLeaf()?)
+            }
+        }
+    }
+
+    func endOfArray() -> Result<Bool, TomlError> {
+        self.skipWsAndComments()?
+        if self.isAtEnd() { return .err(self.syntaxErr("unterminated array")) }
+        if self.peekByte() != 93 { return .ok(false) }
+        let _ = self.advance()
+        return .ok(true)
+    }
+
+    func inlineKey() -> Result<[String], TomlError> {
+        if self.peekByte() == 10 || self.peekByte() == 13 {
+            return .err(self.syntaxErr("newlines are not allowed inside inline tables"))
+        }
+        let path = self.parseDottedKey()?
+        self.skipHorizontalWs()
+        if self.peekByte() != 61 { return .err(self.syntaxErr("expected `=` in inline table")) }
+        let _ = self.advance()
+        self.skipHorizontalWs()
+        return .ok(path)
+    }
+
+    func addValue(_ value: TomlValue, to frame: ValueFrame) -> Result<TomlValue?, TomlError> {
+        if let table = frame.table {
+            insertDottedValue(table, [], frame.key, value)?
+            self.skipHorizontalWs()
+            if self.peekByte() == 125 {
+                let _ = self.advance()
+                return .ok(.some(table.freeze()))
+            }
+            if self.peekByte() != 44 {
+                return .err(self.syntaxErr("expected `,` or `}` in inline table"))
+            }
+            let _ = self.advance()
+            self.skipHorizontalWs()
+            if self.peekByte() == 125 {
+                return .err(self.syntaxErr("trailing comma not allowed in inline table"))
+            }
+            frame.key = self.inlineKey()?
+            return .ok(nil)
+        }
+
+        frame.items = frame.items.appending(value)
+        self.skipWsAndComments()?
+        if self.peekByte() == 44 {
+            let _ = self.advance()
+            if !self.endOfArray()? { return .ok(nil) }
+        } else if self.peekByte() == 93 {
+            let _ = self.advance()
+        } else {
+            return .err(self.syntaxErr("expected `,` or `]` in array"))
+        }
+        return .ok(.some(.array(frame.items)))
+    }
+}

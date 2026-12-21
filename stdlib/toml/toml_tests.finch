@@ -369,49 +369,71 @@ func tomlRoundTrips(_ text: String) -> Bool {
 }
 
 @Test
-func nestedValuesStopBeforeRecursiveDescent() {
-    // Check the boundary on green-thread stacks as well as in the caller.
-    par let arrays = tomlRoundTrips("a=" + nestedTomlArray(64))
-    par let tables = tomlRoundTrips("a=" + "{x=".repeating(64) + "7" + "}".repeating(64))
+func deepValuesRoundTripOnGreenThreads() {
+    par let arrays = tomlRoundTrips("a=" + nestedTomlArray(8192))
+    par let tables = tomlRoundTrips("a=" + "{x=".repeating(4096) + "7" + "}".repeating(4096))
+    par let mixed = tomlRoundTrips("a=" + "[{x=".repeating(4096) + "1" + "}]".repeating(4096))
     #expect(arrays)
     #expect(tables)
-    let error = TomlError.syntax(1, 67, "TOML nesting exceeds 64 levels")
-    #expect(parse("a=" + nestedTomlArray(65)) == .err(error))
-    #expect(parse("a=" + "[".repeating(10_000)) == .err(error))
-    #expect(parse("a=" + "{x=".repeating(512) + "1" + "}".repeating(512)).isErr)
-    // Brackets and dots inside quoted text are data.
+    #expect(mixed)
+    #expect(parse("a=" + "[".repeating(10_000)) == .err(.syntax(1, 10003, "unterminated array")))
+    #expect(parse("a=" + "{x=".repeating(4096) + "1" + "}".repeating(4095)).isErr)
     #expect(tomlRoundTrips("'a.b'='" + "[{.".repeating(100) + "'"))
 }
 
 @Test
-func tablesKeysAndContainersShareOneDepthLimit() {
-    let keys = "x.".repeating(64)
-    #expect(tomlRoundTrips(keys + "value=1"))
-    #expect(parse(keys + "value=[]").isErr)
-    #expect(parse("x.".repeating(2048) + "value=1").isErr)
-    #expect(parse("[" + "x.".repeating(2048) + "end]\na=1").isErr)
-    let section = "[services]\n" + "x.".repeating(61) + "value="
-    #expect(tomlRoundTrips(section + "[{name='db'}]"))
-    #expect(parse(section + "[{db.name='db'}]").isErr)
-    let devices = "[[rack]]\n[[rack.device]]\nvalue="
-    #expect(tomlRoundTrips(devices + nestedTomlArray(60)))
-    #expect(parse(devices + nestedTomlArray(61)).isErr)
-    #expect(parse("[[rack]]\n[rack." + "x.".repeating(61) + "end]").isOk)
-    #expect(parse("[[rack]]\n[rack." + "x.".repeating(62) + "end]").isErr)
-    #expect(parse("[[rack]]\n".repeating(80)).isOk)
+func nestedArraysOfTablesKeepOutputProportionalToInput() {
+    let text = "items=" + "[{x=".repeating(4096) + "0" + "}]".repeating(4096)
+    guard let doc = parse(text).ok(), let output = stringify(doc).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(output.utf8.count < 4 * text.utf8.count)
+    #expect(parse(output) == .ok(doc))
 }
 
 @Test
-func writingConstructedValuesUsesTheParserLimit() {
+func deepTablesKeepTheirKeysAndElementOrder() {
+    let keys = "x.".repeating(4096)
+    #expect(tomlRoundTrips(keys + "value=[]"))
+    #expect(tomlRoundTrips("[" + keys + "end]\na=1"))
+    #expect(tomlRoundTrips("[services]\n" + keys + "value=[{db.name='db'}]"))
+    let devices = "[[rack]]\n[[rack.device]]\nvalue="
+    #expect(tomlRoundTrips(devices + nestedTomlArray(512)))
+    #expect(tomlRoundTrips("[[rack]]\n[rack." + keys + "end]"))
+    #expect(tomlRoundTrips("[[rack]]\n".repeating(80)))
+    let list = "[[a]]\nn=1\n[[a.b]]\nv=2\n[[a.b]]\nv=3\n[[a]]\nn=4\n[a.c]\nv=5"
+    #expect(tomlRoundTrips(list))
+}
+
+@Test
+func constructedValuesPreserveDeepLeafDifferences() {
     var array: TomlValue = .integer(1)
+    var other: TomlValue = .integer(2)
     var table: TomlValue = .integer(1)
-    for _ in 0..<64 {
+    for _ in 0..<4096 {
         array = .array([array])
+        other = .array([other])
         table = .table([("key", table)])
     }
-    #expect(stringify(.table([("x", array)])).isOk)
-    #expect(stringify(.table([("x", table)])).isOk)
-    #expect(stringify(.table([("x", .array([array]))])).isErr)
-    #expect(stringify(.table([("x", .table([("key", table)]))])).isErr)
-    #expect(stringify(.table([("x", .array([table]))])).isErr)
+    #expect(array != other)
+    #expect(array.description() == nestedTomlArray(4096))
+    #expect(array.debugDescription().contains("TomlValue.integer(1)"))
+    #expect(table.debugDescription().contains("TomlValue.integer(1)"))
+    let doc: TomlValue = .table([("x", .array([table]))])
+    guard let wire = stringify(doc).ok() else {
+        #expect(false)
+        return
+    }
+    #expect(parse(wire) == .ok(doc))
+}
+
+@Test
+func debugOutputPreservesKeysAndScalarTypes() {
+    let doc: TomlValue = .table([("flags", .array([.boolean(true), .boolean(false)])), ("v", .integer(1))])
+    #expect(doc.debugDescription() == "TomlValue.table({flags: TomlValue.array([TomlValue.boolean(true), TomlValue.boolean(false)]), v: TomlValue.integer(1)})")
+    #expect(TomlValue.integer(1) != .float(1.0))
+    #expect(TomlValue.array([]) != .table([]))
+    #expect(TomlValue.table([("a", .integer(1))]) != .table([("b", .integer(1))]))
+    #expect(TomlValue.array([.integer(1), .integer(2)]) != .array([.array([.integer(1)]), .integer(2)]))
 }

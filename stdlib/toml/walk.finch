@@ -1,0 +1,144 @@
+// A cursor visits an entire tree in document order. Keys and container ends
+// are part of the traversal, so empty containers and dotted keys stay distinct.
+//
+// ```finch
+// import toml
+// let nested = toml.parse("service.ports = []")
+// precondition(nested == toml.parse("service = { ports = [] }"))
+// precondition(nested != toml.parse("'service.ports' = []"))
+// ```
+
+// Keep comparisons typed. In particular a quoted date, a datetime and
+// two different representations of the same number are different values.
+enum TomlStep: Equatable {
+    case string(String)
+    case integer(Int)
+    case float(Float64)
+    case boolean(Bool)
+    case datetime(String)
+    case key(String)
+    case beginArray
+    case endArray
+    case beginTable
+    case endTable
+}
+
+class TomlLevel {
+    let container: TomlValue
+    let parent: TomlLevel?
+    var index: Int = 0
+}
+
+class TomlWalk {
+    var pending: TomlValue?
+    var level: TomlLevel? = nil
+}
+
+func walk(_ root: TomlValue) -> TomlWalk {
+    TomlWalk(pending: .some(root))
+}
+
+impl TomlWalk {
+    func next() -> TomlStep? {
+        // The root and the value following a table key are visited next.
+        if let value = self.pending {
+            self.pending = nil
+            return .some(self.visit(value))
+        }
+        guard let level = self.level else { return nil }
+        let i = level.index
+        level.index += 1
+        match level.container {
+            case let .array(items) => {
+                if i == items.count {
+                    self.level = level.parent
+                    return .some(.endArray)
+                }
+                return .some(self.visit(items[i]))
+            }
+            case let .table(entries) => {
+                if i == entries.count {
+                    self.level = level.parent
+                    return .some(.endTable)
+                }
+                let (key, value) = entries[i]
+                self.pending = .some(value)
+                return .some(.key(key))
+            }
+            case _ => { return nil }
+        }
+    }
+
+    func visit(_ value: TomlValue) -> TomlStep {
+        return match value {
+            case let .string(s) => .string(s)
+            case let .integer(n) => .integer(n)
+            case let .float(f) => .float(f)
+            case let .boolean(b) => .boolean(b)
+            case let .datetime(dt) => .datetime(dt)
+            case .array(_) => {
+                self.level = .some(TomlLevel(container: value, parent: self.level))
+                return .beginArray
+            }
+            case .table(_) => {
+                self.level = .some(TomlLevel(container: value, parent: self.level))
+                return .beginTable
+            }
+        }
+    }
+}
+
+impl TomlStep {
+    func closesContainer() -> Bool {
+        self == .endTable || self == .endArray
+    }
+
+    func endsValue() -> Bool {
+        return match self {
+            case .beginTable => false
+            case .beginArray => false
+            case .key(_) => false
+            case _ => true
+        }
+    }
+
+    func text(debug: Bool) -> String {
+        return match self {
+            case let .string(s) => if debug {
+                "TomlValue.string(" + formatTomlString(s) + ")"
+            } else {
+                formatTomlString(s)
+            }
+            case let .integer(n) => if debug { "TomlValue.integer(\(n))" } else { "\(n)" }
+            case let .float(f) => if debug { "TomlValue.float(\(f))" } else { formatTomlFloat(f) }
+            case let .boolean(b) => if debug { "TomlValue.boolean(\(b))" } else { "\(b)" }
+            case let .datetime(dt) => if debug { "TomlValue.datetime(" + dt + ")" } else { dt }
+            case let .key(name) => formatTomlKey(name) + (if debug { ": " } else { " = " })
+            case .beginArray => if debug { "TomlValue.array([" } else { "[" }
+            case .endArray => if debug { "])" } else { "]" }
+            case .beginTable => if debug { "TomlValue.table({" } else { "{ " }
+            case .endTable => if debug { "})" } else { " }" }
+        }
+    }
+}
+
+func formatInlineValue(_ value: TomlValue, debug: Bool = false) -> Result<String, TomlError> {
+    var parts: [String] = []
+    let cursor = walk(value)
+    var comma = false
+    while let step = cursor.next() {
+        // Hand-built values can bypass the parser. Debug output must still
+        // describe an invalid datetime when ordinary formatting fails.
+        if !debug {
+            if case let .datetime(dt) = step {
+                validateDatetime(dt).mapError { reason in TomlError.typeMismatch(reason) }?
+            }
+        }
+        if comma && !step.closesContainer() {
+            parts = parts.appending(", ")
+        }
+        parts = parts.appending(step.text(debug: debug))
+        comma = step.endsValue()
+    }
+    return .ok(parts.join(""))
+}

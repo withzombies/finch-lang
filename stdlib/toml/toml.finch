@@ -10,9 +10,8 @@
 // }
 // ```
 
-/// Parses a TOML v1.0 document into a `TomlValue.table(_)`. A value can
-/// be inside up to 64 arrays and tables below the document root. Each
-/// extra key in a dotted path adds a table. `[[items]]` adds two levels.
+/// Parses a TOML v1.0 document into a `TomlValue.table(_)`. Unfinished
+/// arrays, inline tables and dotted paths use heap storage as they grow.
 pub func parse(_ source: String) -> Result<TomlValue, TomlError> {
     let parser = TomlParser(
         source: source,
@@ -26,8 +25,7 @@ pub func parse(_ source: String) -> Result<TomlValue, TomlError> {
 
 /// Serializes a `TomlValue.table(_)` into canonical TOML v1.0 text, emitting scalar
 /// keys before `[subtables]` and `[[array_of_tables]]`. Validates date and time
-/// strings even in a tree constructed by hand. Enforces the same 64 levels
-/// of nesting below the root as `parse`.
+/// strings even in a tree constructed by hand. Walks nested values iteratively.
 pub func stringify(_ value: TomlValue) -> Result<String, TomlError> {
     return match value {
         case let .table(entries) => stringifyTableEntries(entries)
@@ -265,54 +263,18 @@ impl TomlValue {
 
 impl Equatable for TomlValue {
     func equals(_ other: TomlValue) -> Bool {
-        return match self {
-            case let .string(a) => match other {
-                case let .string(b) => a == b
-                case _ => false
-            }
-            case let .integer(a) => match other {
-                case let .integer(b) => a == b
-                case _ => false
-            }
-            case let .float(a) => match other {
-                case let .float(b) => a == b
-                case _ => false
-            }
-            case let .boolean(a) => match other {
-                case let .boolean(b) => a == b
-                case _ => false
-            }
-            case let .datetime(a) => match other {
-                case let .datetime(b) => a == b
-                case _ => false
-            }
-            case let .array(a) => match other {
-                case let .array(b) => a == b
-                case _ => false
-            }
-            case let .table(a) => match other {
-                case let .table(b) => a == b
-                case _ => false
-            }
+        let left = walk(self)
+        let right = walk(other)
+        while let a = left.next() {
+            guard let b = right.next(), a == b else { return false }
         }
+        return right.next().isNone
     }
 }
 
 impl Debug for TomlValue {
     func debugDescription() -> String {
-        return match self {
-            case let .string(s) => "TomlValue.string(" + formatTomlString(s) + ")"
-            case let .integer(n) => "TomlValue.integer(\(n))"
-            case let .float(f) => "TomlValue.float(\(f))"
-            case let .boolean(b) => if b {
-                "TomlValue.boolean(true)"
-            } else {
-                "TomlValue.boolean(false)"
-            }
-            case let .datetime(dt) => "TomlValue.datetime(" + dt + ")"
-            case let .array(items) => formatArrayDebug(items)
-            case let .table(entries) => formatTableDebug(entries)
-        }
+        formatInlineValue(self, debug: true).ok() ?? "<TomlValue>"
     }
 }
 
@@ -320,36 +282,10 @@ impl Display for TomlValue {
     func description() -> String {
         let rendered = match self {
             case .table(_) => stringify(self)
-            case _ => formatInlineValue(self, depth: 0)
+            case _ => formatInlineValue(self)
         }
         return rendered.ok() ?? self.debugDescription()
     }
-}
-
-// Private helpers
-
-// Bound recursive parsing, freezing and writing with the same unit. The
-// root costs nothing. Every other table and every array costs one level.
-let TOML_MAX_DEPTH = 64
-
-func nestingMessage() -> String {
-    f"TOML nesting exceeds {TOML_MAX_DEPTH} levels"
-}
-
-func formatArrayDebug(_ items: [TomlValue]) -> String {
-    var parts: [String] = []
-    for item in items {
-        parts = parts.appending(item.debugDescription())
-    }
-    return "TomlValue.array([" + parts.join(", ") + "])"
-}
-
-func formatTableDebug(_ entries: [(String, TomlValue)]) -> String {
-    var parts: [String] = []
-    for entry in entries {
-        parts = parts.appending(formatTomlKey(entry.0) + ": " + entry.1.debugDescription())
-    }
-    return "TomlValue.table({" + parts.join(", ") + "})"
 }
 
 func lookupTableKey(_ entries: [(String, TomlValue)], _ key: String) -> TomlValue? {

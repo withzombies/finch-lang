@@ -22,8 +22,6 @@ class ParsedCell {
 }
 
 class TableBuilder {
-    // Count every array of tables on the way here, including its element.
-    let depth: Int
     var kind: TableKind
     var keys: [String]
     var values: [ParsedCell]
@@ -49,26 +47,59 @@ impl TableBuilder {
         self.values = self.values.appending(ParsedCell(node: node))
     }
 
+    // Freeze children before appending them to a parent. Inline values
+    // are already complete, so they never need a second traversal.
     func freeze() -> TomlValue {
-        var entries: [(String, TomlValue)] = []
-        for i in 0..<self.keys.count {
-            let child = freezeNode(self.values[i].node)
-            entries = entries.appending((self.keys[i], child))
+        var frame = FreezeFrame(table: self, parent: nil)
+        while true {
+            let index = frame.entries.count
+            if index == frame.table.keys.count {
+                let done = TomlValue.table(frame.entries)
+                guard let parent = frame.parent else { return done }
+                frame = parent
+                let node = frame.table.values[frame.entries.count].node
+                if case .arrayOfTables(_) = node {
+                    frame.elements = frame.elements.appending(done)
+                } else {
+                    frame.append(done)
+                }
+                continue
+            }
+            match frame.table.values[index].node {
+                case let .value(v) => frame.append(v)
+                case let .table(child) => {
+                    frame = FreezeFrame(table: child, parent: .some(frame))
+                }
+                case let .arrayOfTables(tables) => {
+                    if frame.elements.count == tables.count {
+                        frame.append(.array(frame.elements))
+                        frame.elements = []
+                    } else {
+                        let next = tables[frame.elements.count]
+                        frame = FreezeFrame(table: next, parent: .some(frame))
+                    }
+                }
+            }
         }
-        return .table(entries)
     }
 }
 
-func freezeNode(_ node: ParsedNode) -> TomlValue {
-    return match node {
-        case let .value(v) => v
-        case let .table(tb) => tb.freeze()
-        case let .arrayOfTables(tables) => .array(tables.map { t in t.freeze() })
+class FreezeFrame {
+    let table: TableBuilder
+    let parent: FreezeFrame?
+    var entries: [(String, TomlValue)] = []
+    var elements: [TomlValue] = []
+}
+
+impl FreezeFrame {
+    func append(_ value: TomlValue) {
+        let key = self.table.keys[self.entries.count]
+        self.entries = self.entries.appending((key, value))
     }
 }
 
-func newTableBuilder(_ kind: TableKind, depth: Int) -> TableBuilder {
-    TableBuilder(depth: depth, kind: kind, keys: [], values: [])
+func newTableBuilder(_ kind: TableKind) -> TableBuilder {
+    TableBuilder(kind: kind, keys: [], values: [])
 }
 
 func isTableClosed(_ kind: TableKind) -> Bool {
@@ -102,7 +133,7 @@ func navigateSuperTable(_ root: TableBuilder, _ segments: [String], _ endExclusi
                 }
             }
         } else {
-            let fresh = newTableBuilder(.implicitSuper, depth: cur.depth + 1)
+            let fresh = newTableBuilder(.implicitSuper)
             cur.appendEntry(seg, .table(fresh))
             cur = fresh
         }
@@ -148,7 +179,7 @@ func openTableHeader(_ root: TableBuilder, _ path: [String]) -> Result<TableBuil
             }
         }
     }
-    let fresh = newTableBuilder(.explicitHeader, depth: parent.depth + 1)
+    let fresh = newTableBuilder(.explicitHeader)
     parent.appendEntry(leaf, .table(fresh))
     return .ok(fresh)
 }
@@ -160,7 +191,7 @@ func openArrayOfTables(_ root: TableBuilder, _ path: [String]) -> Result<TableBu
         let existing = parent.values[idx].node
         match existing {
             case let .arrayOfTables(arr) => {
-                let elem = newTableBuilder(.arrayElement, depth: parent.depth + 2)
+                let elem = newTableBuilder(.arrayElement)
                 parent.setAt(idx, .arrayOfTables(arr.appending(elem)))
                 return .ok(elem)
             }
@@ -172,7 +203,7 @@ func openArrayOfTables(_ root: TableBuilder, _ path: [String]) -> Result<TableBu
             }
         }
     }
-    let elem = newTableBuilder(.arrayElement, depth: parent.depth + 2)
+    let elem = newTableBuilder(.arrayElement)
     parent.appendEntry(leaf, .arrayOfTables([elem]))
     return .ok(elem)
 }
@@ -213,7 +244,7 @@ func insertDottedValue(
                 }
             }
         } else {
-            let fresh = newTableBuilder(.dottedKey, depth: cur.depth + 1)
+            let fresh = newTableBuilder(.dottedKey)
             cur.appendEntry(seg, .table(fresh))
             cur = fresh
         }

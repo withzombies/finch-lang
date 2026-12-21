@@ -165,16 +165,13 @@ impl TomlParser {
 
     // The first segment names the value itself. Each dot introduces
     // one more parent table, even when the key is inside an inline table.
-    func parseDottedKey(depth: Int) -> Result<[String], TomlError> {
+    func parseDottedKey() -> Result<[String], TomlError> {
         var segments: [String] = []
         let first = self.parseSimpleKey()?
         segments = segments.appending(first)
         while true {
             self.skipHorizontalWs()
             if self.peekByte() == 46 {
-                if depth + segments.count > TOML_MAX_DEPTH {
-                    return .err(self.syntaxErr(nestingMessage()))
-                }
                 let _ = self.advance()
                 self.skipHorizontalWs()
                 let next = self.parseSimpleKey()?
@@ -188,7 +185,7 @@ impl TomlParser {
 
     // ---- Values ----
 
-    func parseValue(depth: Int) -> Result<TomlValue, TomlError> {
+    func parseLeaf() -> Result<TomlValue, TomlError> {
         let b = self.peekByte()
         if b < 0 {
             return .err(self.syntaxErr("expected value, found end of input"))
@@ -209,87 +206,7 @@ impl TomlParser {
             let s = self.parseLiteralString()?
             return .ok(.string(s))
         }
-        if b == 91 || b == 123 {
-            if depth >= TOML_MAX_DEPTH {
-                return .err(self.syntaxErr(nestingMessage()))
-            }
-            if b == 91 { return self.parseArray(depth: depth + 1) }
-            return self.parseInlineTable(depth: depth + 1)
-        }
         return self.parseScalarToken()
-    }
-
-    func parseArray(depth: Int) -> Result<TomlValue, TomlError> {
-        let _ = self.advance()
-        var items: [TomlValue] = []
-        while true {
-            self.skipWsAndComments()?
-            if self.isAtEnd() {
-                return .err(self.syntaxErr("unterminated array"))
-            }
-            if self.peekByte() == 93 {
-                let _ = self.advance()
-                return .ok(.array(items))
-            }
-            let item = self.parseValue(depth: depth)?
-            items = items.appending(item)
-            self.skipWsAndComments()?
-            let nextB = self.peekByte()
-            if nextB == 44 {
-                let _ = self.advance()
-                self.skipWsAndComments()?
-                if self.peekByte() == 93 {
-                    let _ = self.advance()
-                    return .ok(.array(items))
-                }
-            } else if nextB == 93 {
-                let _ = self.advance()
-                return .ok(.array(items))
-            } else {
-                return .err(self.syntaxErr("expected `,` or `]` in array"))
-            }
-        }
-        return .err(self.syntaxErr("unterminated array"))
-    }
-
-    func parseInlineTable(depth: Int) -> Result<TomlValue, TomlError> {
-        let _ = self.advance()
-        let builder = newTableBuilder(.inlineTable, depth: depth)
-        self.skipHorizontalWs()
-        if self.peekByte() == 125 {
-            let _ = self.advance()
-            return .ok(builder.freeze())
-        }
-        while true {
-            self.skipHorizontalWs()
-            if self.peekByte() == 10 || self.peekByte() == 13 {
-                return .err(self.syntaxErr("newlines are not allowed inside inline tables"))
-            }
-            let keyPath = self.parseDottedKey(depth: depth)?
-            self.skipHorizontalWs()
-            if self.peekByte() != 61 {
-                return .err(self.syntaxErr("expected `=` in inline table"))
-            }
-            let _ = self.advance()
-            self.skipHorizontalWs()
-            let val = self.parseValue(depth: depth + keyPath.count - 1)?
-            insertDottedValue(builder, [], keyPath, val)?
-            self.skipHorizontalWs()
-            let nextB = self.peekByte()
-            if nextB == 44 {
-                let _ = self.advance()
-                self.skipHorizontalWs()
-                if self.peekByte() == 125 {
-                    return .err(self.syntaxErr("trailing comma not allowed in inline table"))
-                }
-            } else if nextB == 125 {
-                let _ = self.advance()
-                return .ok(builder.freeze())
-            } else {
-                return .err(self.syntaxErr("expected `,` or `}` in inline table"))
-            }
-        }
-        return .err(self.syntaxErr("unterminated inline table"))
     }
 
     func parseScalarToken() -> Result<TomlValue, TomlError> {
@@ -348,7 +265,7 @@ impl TomlParser {
     // ---- Top-level document loop ----
 
     func parseDocument() -> Result<TomlValue, TomlError> {
-        let root = newTableBuilder(.root, depth: 0)
+        let root = newTableBuilder(.root)
         var current = root
         var currentPrefix: [String] = []
 
@@ -359,14 +276,12 @@ impl TomlParser {
             }
             let b = self.peekByte()
             if b == 91 {
-                let headerLine = self.line
-                let headerCol = self.col
                 if self.peekAt(1) == 91 {
                     // `[[array_of_tables]]`
                     let _ = self.advance()
                     let _ = self.advance()
                     self.skipHorizontalWs()
-                    let path = self.parseDottedKey(depth: 1)?
+                    let path = self.parseDottedKey()?
                     self.skipHorizontalWs()
                     if self.peekByte() != 93 || self.peekAt(1) != 93 {
                         return .err(self.syntaxErr("expected `]]` closing array-of-tables header"))
@@ -380,7 +295,7 @@ impl TomlParser {
                     // `[table]`
                     let _ = self.advance()
                     self.skipHorizontalWs()
-                    let path = self.parseDottedKey(depth: 1)?
+                    let path = self.parseDottedKey()?
                     self.skipHorizontalWs()
                     if self.peekByte() != 93 {
                         return .err(self.syntaxErr("expected `]` closing table header"))
@@ -390,21 +305,15 @@ impl TomlParser {
                     current = openTableHeader(root, path)?
                     currentPrefix = path
                 }
-                // A header can descend through previous arrays of tables.
-                // The number of dots alone is then a lower bound.
-                if current.depth > TOML_MAX_DEPTH {
-                    return .err(.syntax(headerLine, headerCol, nestingMessage()))
-                }
             } else {
-                let depth = current.depth
-                let keyPath = self.parseDottedKey(depth: depth)?
+                let keyPath = self.parseDottedKey()?
                 self.skipHorizontalWs()
                 if self.peekByte() != 61 {
                     return .err(self.syntaxErr("expected `=` after key"))
                 }
                 let _ = self.advance()
                 self.skipHorizontalWs()
-                let val = self.parseValue(depth: depth + keyPath.count - 1)?
+                let val = self.parseValue()?
                 self.consumeNewlineOrEof()?
                 insertDottedValue(current, currentPrefix, keyPath, val)?
             }
