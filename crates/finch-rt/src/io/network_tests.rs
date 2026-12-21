@@ -7,6 +7,7 @@ use super::resolver::{ResolveError, resolve_with};
 use super::{File, Listener, Socket, dial};
 use crate::sched::blocking_pool::BlockingPool;
 use crate::sched::{Runtime, RuntimeConfig, TaskTerminal, sleep_current_task};
+use socket2::{Domain, Type};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -198,9 +199,12 @@ fn dual_stack_peer_roundtrip_and_prompt_fallback() {
                 assert_eq!(listener.native_close_count(), 1);
             }
             let live = Listener::bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
-            let ipv6 = Listener::bind((Ipv6Addr::LOCALHOST, 0).into()).unwrap();
-            let bad = SocketAddr::from((Ipv6Addr::LOCALHOST, ipv6.local_port()));
-            ipv6.close();
+            // Hold a port without listening, so that it refuses connections.
+            // A closed port could go to another process before the dial.
+            let held = socket2::Socket::new(Domain::IPV6, Type::STREAM, None).unwrap();
+            let any = SocketAddr::from((Ipv6Addr::LOCALHOST, 0));
+            held.bind(&any.into()).unwrap();
+            let bad = held.local_addr().unwrap().as_socket().unwrap();
             let good = SocketAddr::from((Ipv4Addr::LOCALHOST, live.local_port()));
             let stream = dial::tcp(&[bad, good], Deadline::new(1500).unwrap()).unwrap();
             assert_eq!(stream.peer_addr().unwrap(), good);
