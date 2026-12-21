@@ -1270,6 +1270,8 @@ fn worker_thread_main(
     worker: Arc<WorkerSlot>,
     native_call_stack: GuardedStack,
 ) {
+    #[cfg(not(any(miri, kani)))]
+    let _trap_stack = super::traps::AltStack::new();
     let mut tls = Box::new(WorkerTls {
         runtime: Arc::clone(&runtime),
         worker: Arc::clone(&worker),
@@ -1571,6 +1573,9 @@ pub unsafe extern "C" fn rt_runtime_main(
         Ok(streams) => streams,
         Err(_) => return 1,
     };
+
+    #[cfg(not(any(miri, kani)))]
+    let _trap_guard = super::traps::install();
 
     // Install before starting any tasks and restore after shutting down.
     #[cfg(not(any(miri, kani)))]

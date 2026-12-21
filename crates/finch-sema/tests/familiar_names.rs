@@ -1,0 +1,294 @@
+//! Names from other languages get an error that shows the Finch spelling.
+//! Every row pairs the unfamiliar program with its suggested replacement.
+
+use finch_sema::check_source;
+
+/// The part of a suggestion to find, the rejected body and the accepted one.
+const BODIES: &[(&str, &str, &str)] = &[
+    (
+        "Write `.some(value)`",
+        "let a: Int? = 1",
+        "let a: Int? = .some(1)",
+    ),
+    (
+        "unwrap it with",
+        "let a: Int = [1].first",
+        "let a: Int = [1].first ?? 0",
+    ),
+    (
+        "write `.some(value)`",
+        "let a: String? = String?.some(\"x\")",
+        "let a: String? = .some(\"x\")",
+    ),
+    (
+        "\"ab\".repeating(2)",
+        "let a = String.repeating(\"ab\", count: 2)",
+        "let a = \"ab\".repeating(2)",
+    ),
+    (
+        "(0..<count).stream().map",
+        "let a = Array(repeating: 0, count: 3)",
+        "let count = 3\nlet value = 0\nlet a = (0..<count).stream().map { _ in value }.toArray()",
+    ),
+    (
+        "`while` loop",
+        "for i in stride(from: 0, to: 9, by: 2) { print(1) }",
+        "var i = 0\nwhile i < 9 { i += 2 }",
+    ),
+    ("Float64(value)", "let a = Double(1)", "let a = Float64(1)"),
+    ("`value.count`", "let a = len([1])", "let a = [1].count"),
+    ("`print(value)`", "println(1)", "print(1)"),
+    (
+        "`if ok { a } else { b }`",
+        "let a = 1 ? 2 : 3",
+        "let a = if 1 > 0 { 2 } else { 3 }",
+    ),
+    (
+        "`match value",
+        "switch 1 { case 1: print(1) }",
+        "match 1 { case 1 => 1 case _ => 0 }",
+    ),
+    ("use `nil`", "let a: Int? = null", "let a: Int? = nil"),
+    ("use `self`", "print(this)", "print(1)"),
+    (
+        "Use `par let`",
+        "let a = await work()",
+        "par let a = work()\nprint(a)",
+    ),
+    (
+        "use `Float64`",
+        "let a: Double = 1.0",
+        "let a: Float64 = 1.0",
+    ),
+    (
+        "[Key: Value]",
+        "let a: HashMap<String, Int> = [:]",
+        "let a: [String: Int] = [:]",
+    ),
+    (
+        "items.appending(value)",
+        "var a = [1]\na.append(2)",
+        "var a = [1]\na = a.appending(2)",
+    ),
+    (
+        "items.inserting(value, at: index)",
+        "var a = [1]\na.insert(2, at: 0)",
+        "var a = [1]\na = a.inserting(2, at: 0)",
+    ),
+    (
+        "items.removing(at: index)",
+        "var a = [1]\na.remove(at: 0)",
+        "var a = [1]\na = a.removing(at: 0)",
+    ),
+    (
+        "items.removingLast()",
+        "var a = [1]\na.removeLast()",
+        "var a = [1]\nlet b = a.last\na = a.removingLast()",
+    ),
+    (
+        "items.removingFirst()",
+        "var a = [1]\na.removeFirst()",
+        "var a = [1]\nlet b = a.first\na = a.removingFirst()",
+    ),
+    (
+        "items.sorted()",
+        "var a = [1]\na.sort()",
+        "var a = [1]\na = a.sorted()",
+    ),
+    (
+        "items.reversed()",
+        "var a = [1]\na.reverse()",
+        "var a = [1]\na = a.reversed()",
+    ),
+    (
+        "items.join(",
+        "let a = [\"x\"].joined(separator: \",\")",
+        "let a = [\"x\"].join(\", \")",
+    ),
+    (
+        "table.removing(key)",
+        "var a = [\"x\": 1]\na.removeValue(forKey: \"x\")",
+        "var a = [\"x\": 1]\na = a.removing(\"x\")",
+    ),
+    (
+        "`table[key] = value`",
+        "var a = [\"x\": 1]\na.updateValue(2, forKey: \"x\")",
+        "var a = [\"x\": 1]\na[\"x\"] = 2",
+    ),
+    (
+        "members.inserting(value)",
+        "var a = Set.from([1])\na.insert(2)",
+        "var a = Set.from([1])\na = a.inserting(2)",
+    ),
+    (
+        "members.removing(value)",
+        "var a = Set.from([1])\na.remove(1)",
+        "var a = Set.from([1])\na = a.removing(1)",
+    ),
+    (
+        "`text += \"more\"`",
+        "var a = \"x\"\na.append(\"y\")",
+        "var a = \"x\"\na += \"more\"",
+    ),
+    (
+        "text.hasPrefix",
+        "let a = \"x\".startsWith(\"x\")",
+        "let a = \"x\".hasPrefix(\"a\")",
+    ),
+    (
+        "text.hasSuffix",
+        "let a = \"x\".endsWith(\"x\")",
+        "let a = \"x\".hasSuffix(\"a\")",
+    ),
+    (
+        "text.trimmed()",
+        "let a = \"x\".trim()",
+        "let a = \"x\".trimmed()",
+    ),
+    (
+        "text.uppercased()",
+        "let a = \"x\".toUpperCase()",
+        "let a = \"x\".uppercased()",
+    ),
+    (
+        "text.lowercased()",
+        "let a = \"x\".toLowerCase()",
+        "let a = \"x\".lowercased()",
+    ),
+    (
+        "text.replacing(\"a\", with: \"b\")",
+        "let a = \"x\".replace(\"x\", \"y\")",
+        "let a = \"x\".replacing(\"a\", with: \"b\")",
+    ),
+    ("use `count`", "let a = [1].length", "let a = [1].count"),
+    (
+        "text.utf8.count",
+        "let a = \"x\".length",
+        "let a = \"x\".count + \"x\".utf8.count",
+    ),
+    (
+        "case let .some((a, b)) = value",
+        "guard let (a, b) = pair() else { return }\nprint(a + b)",
+        "guard case let .some((a, b)) = pair() else { return }\nprint(a + b)",
+    ),
+];
+
+/// The same for whole declarations.
+const DECLARATIONS: &[(&str, &str, &str)] = &[
+    (
+        "return `Result<T, E>`",
+        "func load() throws -> Int { 1 }",
+        "func load() -> Result<Int, String> { .ok(1) }",
+    ),
+    (
+        "any function can wait",
+        "func load() async -> Int { 1 }",
+        "func load() -> Int { 1 }",
+    ),
+    (
+        "self.copy(field: value)",
+        "struct P { let field: Int }\nimpl P { mutating func inc() -> Int { 1 } }",
+        "struct P { let field: Int }\nimpl P { func inc() -> P { self.copy(field: 1) } }",
+    ),
+    (
+        "outside the `impl`",
+        "struct P { let x: Int }\nimpl P { typealias T = Int }",
+        "typealias T = Int\nstruct P { let x: T }",
+    ),
+    (
+        "from a `static func`",
+        "struct P { let x: [String: Int] = [:] }",
+        "struct P { let x: [String: Int] }\nimpl P { static func empty() -> P { P(x: [:]) } }",
+    ),
+    (
+        "make the parameter required",
+        "func f(_ x: [Int: Int] = [:]) -> Int { 1 }",
+        "func f(_ x: [Int: Int]) -> Int { 1 }\nfunc f() -> Int { f([:]) }",
+    ),
+    (
+        "use `trait`",
+        "protocol Named { }",
+        "trait Named { func name() -> String }",
+    ),
+    (
+        "impl Type { ... }",
+        "struct P { let x: Int }\nextension P { }",
+        "struct P { let x: Int }\nimpl P { func y() -> Int { self.x } }",
+    ),
+    (
+        "use `func`",
+        "def f() -> Int { 1 }",
+        "func f() -> Int { 1 }",
+    ),
+];
+
+/// Describe what is wrong with a row, if anything.
+fn problem(hint: &str, wrong: &str, right: &str) -> Option<String> {
+    let output = check_source("familiar.finch", wrong);
+    let messages: Vec<_> = output
+        .diagnostics
+        .diagnostics()
+        .iter()
+        .map(|d| {
+            (
+                &d.message,
+                d.suggestions.iter().map(|s| &s.message).collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    if !messages
+        .iter()
+        .any(|(_, hints)| hints.iter().any(|text| text.contains(hint)))
+    {
+        return Some(format!("no `{hint}` for:\n{wrong}\n{messages:#?}"));
+    }
+    let output = check_source("finch.finch", right);
+    let messages: Vec<_> = output
+        .diagnostics
+        .diagnostics()
+        .iter()
+        .map(|d| &d.message)
+        .collect();
+    (!output.is_ok()).then(|| format!("rejected replacement:\n{right}\n{messages:#?}"))
+}
+
+#[test]
+fn every_hint_names_a_spelling_that_compiles() {
+    let setup = "func pair() -> (Int, Int)? { .some((1, 2)) }\nfunc work() -> Int { 1 }\n";
+    let body = |text: &str| format!("{setup}func main() {{\n{text}\n}}\n");
+    let mut problems = Vec::new();
+    for (hint, wrong, right) in BODIES {
+        problems.extend(problem(hint, &body(wrong), &body(right)));
+    }
+    let whole = |text: &str| format!("{text}\nfunc main() {{ }}\n");
+    for (hint, wrong, right) in DECLARATIONS {
+        problems.extend(problem(hint, &whole(wrong), &whole(right)));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n\n"));
+}
+
+#[test]
+fn a_familiar_marker_reports_one_error() {
+    for source in [
+        "func load() async -> Int { 1 }\nfunc main() { print(load()) }",
+        "struct P { let x: Int }\nimpl P { mutating func y() -> Int { self.x } }\nfunc main() { print(P(x: 1).y()) }",
+        "func pair() -> (Int, Int)? { .some((1, 2)) }\nfunc main() { if let (a, b) = pair() { print(a + b) } }",
+    ] {
+        let output = check_source("markers.finch", source);
+        assert_eq!(
+            output.diagnostics.diagnostics().len(),
+            1,
+            "{source}\n{:#?}",
+            output.diagnostics.diagnostics()
+        );
+    }
+}
+
+#[test]
+fn self_takes_a_format_conversion() {
+    let output = check_source(
+        "conversion.finch",
+        "struct P: Debug { let x: Int }\nimpl P { func show() -> String { f\"{self!r}\" } }\nfunc main() { print(P(x: 1).show()) }",
+    );
+    assert!(output.is_ok(), "{:#?}", output.diagnostics.diagnostics());
+}

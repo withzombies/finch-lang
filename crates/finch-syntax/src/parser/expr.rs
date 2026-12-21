@@ -974,6 +974,13 @@ impl<'src> Parser<'src> {
         loop {
             let cond_start = self.cur_span();
             if self.eat_kw(Keyword::Let).is_some() {
+                if self.at(&TokenKind::LParen) {
+                    conds.push(self.recover_tuple_condition(cond_start, bag));
+                    if self.eat(&TokenKind::Comma).is_none() {
+                        break;
+                    }
+                    continue;
+                }
                 let Some(name) = self.expect_ident(bag) else {
                     break;
                 };
@@ -1018,6 +1025,36 @@ impl<'src> Parser<'src> {
             }
         }
         conds
+    }
+
+    /// Read `if let (a, b) = pair()` as the pattern it stands for, so that
+    /// the body still sees both names.
+    fn recover_tuple_condition(&mut self, start: Span, bag: &mut DiagnosticBag) -> IfCondition {
+        let tuple = self.parse_pattern_with_let(true, bag);
+        bag.emit(
+            Diagnostic::error("`let` in a condition binds one name")
+                .with_code("E0100")
+                .with_primary_label(tuple.span, "tuple pattern needs `case let`")
+                .with_help("write `case let .some((a, b)) = value`"),
+        );
+        let pattern = Pattern {
+            id: self.next_id(),
+            span: tuple.span,
+            kind: PatternKind::EnumCase {
+                path: None,
+                case_name: Ident::new("some", tuple.span),
+                args: vec![tuple],
+                has_leading_let: true,
+            },
+        };
+        self.expect(&TokenKind::Eq, bag);
+        let value = self.parse_expr_no_trailing_closure(bag);
+        let span = start.merge_or_self(value.span);
+        IfCondition::Case {
+            pattern,
+            value,
+            span,
+        }
     }
 
     /// Parses `match <subject> { case <pat> [if <guard>] => <body> ... }`.

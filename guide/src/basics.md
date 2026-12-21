@@ -107,6 +107,16 @@ signed width. A compound assignment uses the same operation as
 the long form. For example, both `s += part` and `s = s + part` concatenate
 two strings.
 
+A trap stops the whole program. The runtime prints the cause and the source
+line to standard error first, in debug and release builds:
+
+```text
+finch runtime trap: integer overflow at src/main.finch:12:20
+```
+
+Division by zero, `value!` on `nil`, a conversion such as `UInt8(256)` and an
+array index out of bounds report in the same form.
+
 ```finch
 var title = "Finch"
 title += " guide"

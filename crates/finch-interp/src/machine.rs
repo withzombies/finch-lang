@@ -441,6 +441,8 @@ fn trap_reason(reason: &TrapReason) -> Fault {
         TrapReason::AssertionFailed => "assertion failed",
         TrapReason::PreconditionFailed => "precondition failed",
         TrapReason::Unreachable => "unreachable branch",
+        TrapReason::ForceUnwrapNil => "force unwrap of nil",
+        TrapReason::ConversionOutOfRange => "number does not fit the integer type",
         TrapReason::Custom(message) => message,
     })
 }

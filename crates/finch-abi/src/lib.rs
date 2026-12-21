@@ -20,6 +20,7 @@ pub mod status;
 pub mod symbols;
 pub mod target;
 pub mod tbb;
+pub mod traps;
 
 pub use descriptor::{
     DestroyFieldsFn, DropHookFn, ExistentialBox, MethodPtr, PromoteChildrenFn, TypeDesc, TypeFlags,

@@ -17,7 +17,7 @@ pub(super) fn after_value(tokens: &[Token]) -> bool {
                 | TokenKind::FloatLit { .. }
                 | TokenKind::StringLit(_)
                 | TokenKind::StringEnd
-                | TokenKind::Kw(Keyword::True | Keyword::False | Keyword::Nil)
+                | TokenKind::Kw(Keyword::True | Keyword::False | Keyword::Nil | Keyword::SelfLower)
                 | TokenKind::RParen
                 | TokenKind::RBracket
                 | TokenKind::RBrace

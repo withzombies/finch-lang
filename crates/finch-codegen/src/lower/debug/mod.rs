@@ -40,6 +40,10 @@ impl Locations {
         };
         builder.set_srcloc(id);
     }
+
+    pub(super) fn get(&self, id: SourceLoc) -> Option<&Span> {
+        self.0.get(id.bits() as usize)
+    }
 }
 
 struct Function {
@@ -83,7 +87,7 @@ impl<'a> DebugInfo<'a> {
         }
         let mut rows = Vec::new();
         for region in code.buffer.get_srclocs_sorted() {
-            let Some(span) = locations.0.get(region.loc.bits() as usize) else {
+            let Some(span) = locations.get(region.loc) else {
                 continue;
             };
             if span.file != function.span.file || region.start == region.end {

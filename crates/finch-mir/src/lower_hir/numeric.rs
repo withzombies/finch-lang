@@ -100,7 +100,7 @@ impl FnLowerer<'_, '_> {
             if let Some(bad) = failure {
                 let success = self.b.current_block();
                 self.b.switch_to_block(bad);
-                self.b.trap(TrapReason::IntegerOverflow, span);
+                self.b.trap(TrapReason::ConversionOutOfRange, span);
                 self.b.switch_to_block(success);
             }
             return converted;

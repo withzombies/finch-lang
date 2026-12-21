@@ -1,0 +1,154 @@
+//! Record the source line and meaning of every trap instruction, and the
+//! line of each runtime call that can stop the program.
+//!
+//! Cranelift knows the final offset of each trap after it compiles a body.
+//! The rows go in one named section, which the linker joins across objects.
+//! `finch-rt` reads it when a program stops. No generated code refers to it.
+
+use cranelift_codegen::{Context, ir::TrapCode};
+use cranelift_module::{FuncId, ModuleReloc, ModuleRelocTarget};
+use cranelift_object::ObjectProduct;
+use finch_abi::traps;
+use finch_diagnostics::SourceMap;
+use finch_mir::MirFunction;
+use object::{
+    BinaryFormat, RelocationEncoding, RelocationFlags, RelocationKind, SectionKind, SymbolFlags,
+    SymbolKind, SymbolScope,
+    write::{Relocation, StandardSection, Symbol, SymbolSection},
+};
+
+use super::debug::Locations;
+use super::term;
+use crate::CodegenError;
+
+#[derive(Default)]
+pub(super) struct TrapTable {
+    /// Each function and the byte offset of its record in `data`.
+    rows: Vec<(FuncId, usize)>,
+    data: Vec<u8>,
+}
+
+fn reason(code: TrapCode) -> Option<u32> {
+    Some(match code {
+        TrapCode::INTEGER_OVERFLOW => traps::OVERFLOW,
+        TrapCode::INTEGER_DIVISION_BY_ZERO => traps::DIVISION_BY_ZERO,
+        TrapCode::BAD_CONVERSION_TO_INTEGER | term::TRAP_CONVERSION => traps::CONVERSION,
+        TrapCode::HEAP_OUT_OF_BOUNDS => traps::INDEX,
+        term::TRAP_NIL => traps::NIL,
+        term::TRAP_CUSTOM => traps::CONSUMED,
+        term::TRAP_ASSERTION_FAILED => traps::ASSERTION,
+        term::TRAP_PRECONDITION_FAILED => traps::PRECONDITION,
+        term::TRAP_UNREACHABLE => traps::UNREACHABLE,
+        term::TRAP_INVALID_CALL_STATUS => traps::CALL_STATUS,
+        _ => return None,
+    })
+}
+
+impl TrapTable {
+    pub(super) fn record(
+        &mut self,
+        sources: &SourceMap,
+        function: &MirFunction,
+        id: FuncId,
+        ctx: &Context,
+        locations: &Locations,
+        checked: &[FuncId],
+    ) {
+        let Some(code) = ctx.compiled_code() else {
+            return;
+        };
+        let Some(source) = sources.get(function.span.file) else {
+            return;
+        };
+        let regions = code.buffer.get_srclocs_sorted();
+        let traps = code.buffer.traps().iter();
+        let traps = traps.filter_map(|trap| Some((trap.offset, trap.offset, reason(trap.code)?)));
+        // Imports are often called through a register, which hides the target
+        // of each call. Keep every call in a function that names one of them.
+        let stops = code.buffer.relocs().iter().any(|reloc| {
+            let target = ModuleReloc::from_mach_reloc(reloc, &ctx.func, id).name;
+            matches!(target, ModuleRelocTarget::User { namespace: 0, index }
+                if checked.contains(&FuncId::from_u32(index)))
+        });
+        let calls = code.buffer.call_sites().filter(|_| stops);
+        let calls = calls.map(|call| (call.ret_addr - 1, call.ret_addr, traps::CALL));
+        let mut sites = Vec::new();
+        for (instruction, offset, reason) in traps.chain(calls) {
+            let next = regions.partition_point(|region| region.start <= instruction);
+            let position = next
+                .checked_sub(1)
+                .and_then(|index| regions.get(index))
+                .filter(|region| instruction < region.end)
+                .and_then(|region| locations.get(region.loc))
+                .filter(|span| span.file == function.span.file)
+                .map(|span| source.line_col(span.start));
+            let (line, column) = position.map_or((0, 0), |p| (p.line as u32, p.col as u32));
+            sites.push([offset, line, column, reason]);
+        }
+        if sites.is_empty() {
+            return;
+        }
+        self.rows.push((id, self.data.len()));
+        let path = source.name().as_bytes();
+        let header = [sites.len() as u32, path.len() as u32];
+        for word in header.into_iter().chain(sites.into_iter().flatten()) {
+            // Every supported target is little endian.
+            self.data.extend(word.to_le_bytes());
+        }
+        self.data.extend(path);
+        self.data.resize(self.data.len().next_multiple_of(4), 0);
+    }
+
+    pub(super) fn emit(self, product: &mut ObjectProduct) -> Result<(), CodegenError> {
+        if self.rows.is_empty() {
+            return Ok(());
+        }
+        let functions: Vec<_> = self
+            .rows
+            .iter()
+            .map(|&(id, _)| product.function_symbol(id))
+            .collect();
+        let object = &mut product.object;
+        let read_only = object.section_id(StandardSection::ReadOnlyData);
+        let start = object.append_section_data(read_only, &self.data, 4);
+        let records = object.add_symbol(Symbol {
+            name: b"__finch_trap_sites".to_vec(),
+            value: start,
+            size: self.data.len() as u64,
+            kind: SymbolKind::Data,
+            scope: SymbolScope::Compilation,
+            weak: false,
+            section: SymbolSection::Section(read_only),
+            flags: SymbolFlags::None,
+        });
+        let (segment, name) = if object.format() == BinaryFormat::MachO {
+            ("__DATA", traps::MACHO_SECTION)
+        } else {
+            ("", traps::ELF_SECTION)
+        };
+        let table = object.add_section(segment.into(), name.into(), SectionKind::Data);
+        object.append_section_data(table, &vec![0; self.rows.len() * 16], 8);
+        for (index, (function, (_, record))) in functions.into_iter().zip(self.rows).enumerate() {
+            let row = index as u64 * 16;
+            for (offset, symbol, addend) in [(row, function, 0), (row + 8, records, record as i64)]
+            {
+                object
+                    .add_relocation(
+                        table,
+                        Relocation {
+                            offset,
+                            symbol,
+                            addend,
+                            flags: RelocationFlags::Generic {
+                                kind: RelocationKind::Absolute,
+                                encoding: RelocationEncoding::Generic,
+                                size: 64,
+                            },
+                        },
+                    )
+                    .map_err(|e| CodegenError::Module(e.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+}

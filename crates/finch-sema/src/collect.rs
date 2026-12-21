@@ -12,6 +12,7 @@ use finch_syntax::ast::{
     WhereClause, WherePredicate,
 };
 
+use crate::hints::{self, WithHint};
 use crate::hir::{
     ConstValue, ExitEffectSummary, ExitViolationKind, ExitViolationReason, FuncKind,
     HirConformance, HirEnum, HirGenericParam, HirWherePredicate, MaxInvocations, ParamSummary,
@@ -1483,6 +1484,7 @@ pub fn resolve_type_path_def(
         {
             diag = diag.with_help(format!("add `import {mod_name}` and use `{qual}.{name}`"));
         }
+        diag = diag.with_hint(hints::type_name(name));
         bag.emit(diag);
         return None;
     }

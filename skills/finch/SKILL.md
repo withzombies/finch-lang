@@ -197,8 +197,8 @@ func main() -> Result<Void, AppError> {
 ```
 
 Use `Result` for anything input, I/O or timing can cause. Keep
-`precondition` for programmer mistakes. Overflow and `value!` on `nil` can
-trap without a message, so suspect them first after a silent crash.
+`precondition` for programmer mistakes. A trap prints its cause and source
+line to standard error.
 
 ## Read arguments
 

@@ -1249,8 +1249,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
         let (bb_some, bb_none) = self.branch_on_tag(opt_tmp, OPT_SOME_TAG, span);
         self.b.switch_to_block(bb_none);
-        self.b
-            .trap(TrapReason::Custom("force unwrap of nil".to_string()), span);
+        self.b.trap(TrapReason::ForceUnwrapNil, span);
 
         self.b.switch_to_block(bb_some);
         let out_mty = self.lower_ty(out_ty);

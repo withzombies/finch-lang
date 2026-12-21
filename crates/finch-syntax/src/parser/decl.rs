@@ -12,6 +12,26 @@ use crate::lexer::token::{Keyword, TokenKind};
 
 use super::Parser;
 
+/// Words that mark a function in Swift and need no marker here.
+fn effect_hint(word: &str) -> Option<&'static str> {
+    match word {
+        "throws" | "rethrows" => Some("return `Result<T, E>` and pass errors on with `?`"),
+        "async" => Some("any function can wait. Use `par let` to overlap calls"),
+        _ => None,
+    }
+}
+
+/// Declaration keywords from other languages.
+fn declaration_hint(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "protocol" | "interface" => "use `trait`",
+        "extension" => "use `impl Type { ... }`, or `impl Trait for Type { ... }`",
+        "fn" | "def" | "function" | "fun" => "use `func`",
+        "const" | "final" => "use `let`",
+        _ => return None,
+    })
+}
+
 impl<'src> Parser<'src> {
     /// Parses a single top-level declaration with error recovery.
     pub fn parse_decl(&mut self, bag: &mut DiagnosticBag) -> Decl {
@@ -230,12 +250,19 @@ impl<'src> Parser<'src> {
             }
             other => {
                 let desc = other.describe();
+                let hint = match other {
+                    TokenKind::Ident(word) => declaration_hint(word),
+                    _ => None,
+                };
                 let err_span = self.cur_span();
-                bag.emit(
+                let mut diagnostic =
                     Diagnostic::error(format!("expected declaration, found {desc}"))
                         .with_code("E0100")
-                        .with_primary_label(err_span, "expected a top-level declaration"),
-                );
+                        .with_primary_label(err_span, "expected a top-level declaration");
+                if let Some(help) = hint {
+                    diagnostic = diagnostic.with_help(help);
+                }
+                bag.emit(diagnostic);
                 self.bump();
                 self.sync_to_next_decl();
                 Decl {
@@ -343,6 +370,20 @@ impl<'src> Parser<'src> {
             .unwrap_or_else(|| Ident::new("<error>", self.cur_span()));
         let generics = self.parse_optional_generics(bag);
         let params = self.parse_param_list(bag);
+
+        // Skip the marker so that the rest of the function still parses.
+        if let TokenKind::Ident(word) = self.cur_kind()
+            && let Some(help) = effect_hint(word)
+        {
+            let message = format!("functions have no `{word}` marker");
+            let span = self.bump().span;
+            bag.emit(
+                Diagnostic::error(message)
+                    .with_code("E0100")
+                    .with_primary_label(span, "remove this")
+                    .with_help(help),
+            );
+        }
 
         let ret_ty = if self.eat(&TokenKind::Arrow).is_some() {
             Some(self.parse_type(bag))
@@ -1070,6 +1111,17 @@ impl<'src> Parser<'src> {
                 continue;
             }
 
+            if matches!(self.cur_kind(), TokenKind::Ident(word) if word == "mutating") {
+                let span = self.bump().span;
+                bag.emit(
+                    Diagnostic::error("struct methods cannot change `self`")
+                        .with_code("E0100")
+                        .with_primary_label(span, "remove this")
+                        .with_help(
+                            "return a replacement with `self.copy(field: value)`, or use a class",
+                        ),
+                );
+            }
             let is_static = self.eat_kw(Keyword::Static).is_some();
             if self.at_kw(Keyword::Func) {
                 let method =
@@ -1077,14 +1129,24 @@ impl<'src> Parser<'src> {
                 items.push(ImplItem::Method(method));
             } else {
                 let span = self.cur_span();
-                bag.emit(
-                    Diagnostic::error(format!(
-                        "expected `init` or `func` inside `impl`, found {}",
-                        self.cur_kind().describe()
-                    ))
-                    .with_code("E0100")
-                    .with_primary_label(span, "unexpected item in `impl`"),
-                );
+                let mut diagnostic = Diagnostic::error(format!(
+                    "expected `init` or `func` inside `impl`, found {}",
+                    self.cur_kind().describe()
+                ))
+                .with_code("E0100")
+                .with_primary_label(span, "unexpected item in `impl`");
+                if let Some(help) = match self.cur_kind() {
+                    TokenKind::Kw(Keyword::Typealias) => {
+                        Some("declare the `typealias` outside the `impl`")
+                    }
+                    TokenKind::Kw(Keyword::Let | Keyword::Var) => Some(
+                        "declare stored fields in the type. For a computed value, use a method",
+                    ),
+                    _ => None,
+                } {
+                    diagnostic = diagnostic.with_help(help);
+                }
+                bag.emit(diagnostic);
                 self.bump();
                 self.sync_to_next_stmt();
             }

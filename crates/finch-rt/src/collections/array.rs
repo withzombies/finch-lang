@@ -500,8 +500,9 @@ pub unsafe extern "C" fn rt_array_get(buf: *const BufferHeader, index: usize, ou
     // KANI: proof_array_owned_edges
     let len = unsafe { buffer_len(buf) };
     if index >= len {
-        eprintln!("finch runtime trap: array index {index} out of bounds for length {len}");
-        std::process::abort();
+        crate::trap::at_caller(format_args!(
+            "array index {index} out of bounds for length {len}"
+        ));
     }
     // SAFETY: `index < len` implies `buf` is non-null and live.
     // KANI: proof_array_owned_edges
@@ -567,8 +568,9 @@ pub unsafe extern "C" fn rt_array_set(
     // KANI: proof_array_set_snapshot
     let len = unsafe { buffer_len(buf) };
     if index >= len {
-        eprintln!("finch runtime trap: array index {index} out of bounds for length {len}");
-        std::process::abort();
+        crate::trap::at_caller(format_args!(
+            "array index {index} out of bounds for length {len}"
+        ));
     }
     // SAFETY: `index < len` implies `buf` is non-null and live.
     // KANI: proof_array_set_snapshot
@@ -869,8 +871,9 @@ pub unsafe extern "C" fn rt_array_slice(
     // KANI: proof_array_slice_claims
     let len = unsafe { buffer_len(buf) };
     if start > end || end > len {
-        eprintln!("finch runtime trap: array slice {start}..<{end} out of bounds for length {len}");
-        std::process::abort();
+        crate::trap::at_caller(format_args!(
+            "array slice {start}..<{end} out of bounds for length {len}"
+        ));
     }
     let slice_len = end - start;
     if slice_len == 0 {
