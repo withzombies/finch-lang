@@ -1230,5 +1230,88 @@
     "before": "(*tls_ptr).holds_permit = holds;",
     "after": "(*tls_ptr).holds_permit = holds;\n        (*tls_ptr).current_task = std::ptr::null();",
     "expect": "permit update preserves task"
+  },
+  {
+    "id": "mir-cyclic-owner-not-drained",
+    "path": "crates/finch-mir/src/passes/handoff.rs",
+    "before": "        needs_flush |= cyclic;\n",
+    "after": "",
+    "harness": "kani_proofs::handoff::proof_handoff_barrier_order",
+    "expect": "drain on a cyclic alias, a cyclic payload or a prior drain obligation"
+  },
+  {
+    "id": "mir-dead-before-release",
+    "path": "crates/finch-mir/src/passes/handoff.rs",
+    "before": "emit(Barrier::Release(alias, cyclic));\n        emit(Barrier::End(alias));",
+    "after": "emit(Barrier::End(alias));\n        emit(Barrier::Release(alias, cyclic));",
+    "harness": "kani_proofs::handoff::proof_handoff_barrier_order",
+    "expect": "release aliases and clear cleanup flags before draining and promoting"
+  },
+  {
+    "id": "mir-lost-drain-dependency",
+    "path": "crates/finch-mir/src/passes/handoff.rs",
+    "before": "arg.reaches_cycle || arg.relies_on_drain",
+    "after": "arg.reaches_cycle",
+    "harness": "kani_proofs::handoff::proof_handoff_barrier_order",
+    "expect": "drain on a cyclic alias, a cyclic payload or a prior drain obligation"
+  },
+  {
+    "id": "mir-cleanup-flag-left-armed",
+    "path": "crates/finch-mir/src/passes/handoff.rs",
+    "before": "for flag in flags {",
+    "after": "for flag in flags.skip(1) {",
+    "harness": "kani_proofs::handoff::proof_handoff_barrier_order",
+    "expect": "clear drop flags only on the retiring path"
+  },
+  {
+    "id": "mir-moved-spawn-promoted",
+    "path": "crates/finch-mir/src/passes/handoff.rs",
+    "before": "let shared = arg.mode == HandoffMode::ShareCopy",
+    "after": "let shared = matches!(publication, Some(Publication::Spawn)) || arg.mode == HandoffMode::ShareCopy",
+    "harness": "kani_proofs::handoff::proof_handoff_promotion_modes",
+    "expect": "the runtime must receive precisely the root or leaf publication it owns"
+  },
+  {
+    "id": "mir-factory-callback-index",
+    "path": "crates/finch-mir/src/passes/handoff.rs",
+    "before": "Some(Publication::Service { callback }) if callback == arg.arg_index",
+    "after": "Some(Publication::Service { .. }) if arg.arg_index == 1",
+    "harness": "kani_proofs::handoff::proof_handoff_promotion_modes",
+    "expect": "the runtime must receive precisely the root or leaf publication it owns"
+  },
+  {
+    "id": "mir-bypass-loses-cleanup",
+    "path": "crates/finch-mir/src/passes/arc_elaborate.rs",
+    "before": "_ => Self::MaybeInit,",
+    "after": "_ => Self::Uninit,",
+    "harness": "kani_proofs::handoff::proof_handoff_sender_state",
+    "expect": "a bypass path must keep conditional cleanup for the unsent claim"
+  },
+  {
+    "id": "mir-only-first-payload-retired",
+    "path": "crates/finch-mir/src/passes/arc_elaborate.rs",
+    "before": "for arg in &site.args {",
+    "after": "for arg in site.args.iter().take(1) {",
+    "harness": "kani_proofs::handoff::proof_handoff_sender_state",
+    "expect": "ARC must retire exactly the in-range aliases of transferred arguments",
+    "related": [
+      "a bypass path must keep conditional cleanup for the unsent claim"
+    ]
+  },
+  {
+    "id": "mir-stale-promotion-accepted",
+    "path": "crates/finch-mir/src/verify.rs",
+    "before": "let Some((place, kind)) = item else { break };",
+    "after": "let Some((place, kind)) = item else { continue };",
+    "harness": "kani_proofs::handoff::proof_handoff_verifier_suffix",
+    "expect": "a handoff needs the correct promotion of its slot in the final group"
+  },
+  {
+    "id": "mir-promotion-projection-lost",
+    "path": "crates/finch-mir/src/verify.rs",
+    "before": "if target == Some(place) {",
+    "after": "if target.is_some_and(|p| p.local == place.local) {",
+    "harness": "kani_proofs::handoff::proof_handoff_verifier_suffix",
+    "expect": "a handoff needs the correct promotion of its slot in the final group"
   }
 ]

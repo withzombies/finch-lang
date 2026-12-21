@@ -36,6 +36,7 @@ use crate::ir::{
     MirType, Operand, Place, Projection, Rvalue, Statement, StatementKind, Terminator,
     TerminatorKind,
 };
+use crate::passes::handoff::{Promotion, promotion_for};
 use crate::pretty::{format_place, format_type};
 
 /// Specific MIR invariant violated during verification.
@@ -2013,6 +2014,35 @@ fn transfer_terminator(
     }
 }
 
+fn promotion(stmt: &Statement) -> Option<(&Place, Promotion)> {
+    match &stmt.kind {
+        StatementKind::MakeShared(place) => Some((place, Promotion::Whole)),
+        StatementKind::MakeSharedLeaves(place) => Some((place, Promotion::Leaves)),
+        _ => None,
+    }
+}
+
+/// Scan backwards through the final group of promotions. A collector drain,
+/// release or write can invalidate an earlier promotion's guarantee.
+pub(crate) fn valid_promotion<'a>(
+    reversed: impl Iterator<Item = Option<(&'a Place, Promotion)>>,
+    target: Option<&Place>,
+    expected: Option<Promotion>,
+) -> bool {
+    let mut found = false;
+    for item in reversed {
+        let Some((place, kind)) = item else { break };
+        if target == Some(place) {
+            if Some(kind) != expected {
+                // A leaf promotion cannot undo an earlier root promotion.
+                return false;
+            }
+            found = true;
+        }
+    }
+    found == expected.is_some()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_handoff_barriers(
     module: &MirModule,
@@ -2041,8 +2071,17 @@ fn check_handoff_barriers(
     };
     let outgoing = callee.handoff_args(module, func, args, meta);
     for arg in outgoing.iter() {
+        let mut needs_flush = arg.relies_on_drain;
         for &alias in &arg.aliases {
-            if state.slots[alias.index()].is_live() {
+            // The alias can be a cyclic owner of an acyclic buffer.
+            if let Some(decl) = func.local_decl(alias) {
+                needs_flush |= decl.ty.reaches_cycle(module) || decl.ty.can_cycle(module);
+            }
+            if state
+                .slots
+                .get(alias.index())
+                .is_some_and(|slot| slot.is_live())
+            {
                 report(
                     VerifyErrorKind::LiveAliasAtHandoff { alias },
                     format!(
@@ -2052,11 +2091,29 @@ fn check_handoff_barriers(
             }
         }
         let index = arg.arg_index;
-        let needs_flush = arg.relies_on_drain
-            || args
-                .get(index)
-                .and_then(|op| module.operand_ty(func, op))
-                .is_some_and(|ty| ty.reaches_cycle(module));
+        if let Some(op) = args.get(index)
+            && let Some(ty) = module.operand_ty(func, op)
+        {
+            needs_flush |= ty.reaches_cycle(module);
+            let expected = promotion_for(
+                callee.publication(),
+                arg,
+                || ty.needs_arc(module),
+                || ty.has_shareable_leaves(module),
+            );
+            let statements = &func.blocks[bb.index()].statements;
+            if !valid_promotion(statements.iter().rev().map(promotion), op.place(), expected) {
+                let operation = match expected {
+                    Some(Promotion::Whole) => "`MakeShared`",
+                    Some(Promotion::Leaves) => "`MakeSharedLeaves`",
+                    None => "no promotion",
+                };
+                let message = format!(
+                    "argument #{index} requires {operation} in the final promotion group before handoff"
+                );
+                report(VerifyErrorKind::InvalidStructure(message.clone()), message);
+            }
+        }
         if !needs_flush {
             continue;
         }

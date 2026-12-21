@@ -8,6 +8,8 @@
 
 #![allow(dead_code)]
 
+mod handoff;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use finch_abi::symbols;
@@ -2031,6 +2033,22 @@ mod tests {
                 proof_mir_type_needs_arc_and_shareable_leaves_invariants,
             ),
             ("proof_cursor_call_escape", proof_cursor_call_escape),
+            (
+                "proof_handoff_verifier_suffix",
+                handoff::proof_handoff_verifier_suffix,
+            ),
+            (
+                "proof_handoff_sender_state",
+                handoff::proof_handoff_sender_state,
+            ),
+            (
+                "proof_handoff_promotion_modes",
+                handoff::proof_handoff_promotion_modes,
+            ),
+            (
+                "proof_handoff_barrier_order",
+                handoff::proof_handoff_barrier_order,
+            ),
             (
                 "proof_cursor_result_slot_identity",
                 proof_cursor_result_slot_identity,

@@ -160,6 +160,7 @@ fn projected_closures_preserve_the_calling_convention_at_spawn() {
     let done = b.new_block();
     let cancelled = b.new_block();
     b.flush_suspects(S);
+    b.make_shared(Place::local(tuple).field(0), S);
     b.call(
         MirCallee::runtime(finch_abi::symbols::RT_SCOPE_SPAWN),
         vec![

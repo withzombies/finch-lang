@@ -196,7 +196,7 @@ fn bypassing_a_handoff_keeps_the_unsent_alias_live_at_the_join() {
     let mut f = b.finish();
     let stats = run_function_pipeline(&m, &mut f).expect("only the bypass still needs cleanup");
     assert_eq!(stats.arc.drop_flags_materialized, 1);
-    let TerminatorKind::SwitchInt { targets, .. } = &f.blocks[done.index()]
+    let TerminatorKind::SwitchInt { discr, targets, .. } = &f.blocks[done.index()]
         .terminator
         .as_ref()
         .expect("guarded cleanup")
@@ -205,6 +205,20 @@ fn bypassing_a_handoff_keeps_the_unsent_alias_live_at_the_join() {
         panic!("expected an exit drop flag");
     };
     assert_eq!(drop_blocks(&f, alias), [send, targets[0].1]);
+    // A conditional release at the join only works if the publishing path
+    // clears this exact flag before draining its suspect buffer.
+    let statements = &f.blocks[send.index()].statements;
+    let [.., release, end, disarm, drain] = statements.as_slice() else {
+        panic!("the send block is missing its publication barriers");
+    };
+    assert!(
+        matches!(&release.kind, StatementKind::RcDec { place, cyclic: false } if place == &Place::local(alias))
+    );
+    assert!(matches!(end.kind, StatementKind::StorageDead(id) if id == alias));
+    assert!(matches!(&disarm.kind, StatementKind::Assign {
+        dest, value: Rvalue::Use(Operand::Const(finch_mir::MirConst::Bool(false)))
+    } if discr.place() == Some(dest)));
+    assert!(matches!(drain.kind, StatementKind::FlushSuspects));
 }
 
 #[test]

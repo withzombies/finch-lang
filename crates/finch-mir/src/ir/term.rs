@@ -144,9 +144,11 @@ impl MirCallee {
                 continue;
             }
             let mode = match operand {
-                Operand::Move(_) => HandoffMode::Transfer,
+                // An ARC literal (for example, a string captured by a raw
+                // thunk) creates a fresh claim. The thunk pointer itself
+                // needs no ARC and is filtered out below.
+                Operand::Move(_) | Operand::Const(_) => HandoffMode::Transfer,
                 Operand::Copy(_) => HandoffMode::ShareCopy,
-                Operand::Const(_) => continue,
             };
             if module
                 .operand_ty(func, operand)

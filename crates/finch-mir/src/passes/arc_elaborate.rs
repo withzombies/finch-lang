@@ -41,14 +41,14 @@ pub struct ArcElaborateStats {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InitState {
+pub(crate) enum InitState {
     Uninit,
     Init,
     MaybeInit,
 }
 
 impl InitState {
-    const fn join(self, other: Self) -> Self {
+    pub(crate) const fn join(self, other: Self) -> Self {
         match (self, other) {
             (Self::Uninit, Self::Uninit) => Self::Uninit,
             (Self::Init, Self::Init) => Self::Init,
@@ -60,7 +60,7 @@ impl InitState {
 /// Handoff lowering releases transfer aliases before publication, on every
 /// outcome. Account for those releases before planning a call's destination
 /// replacement or merging its successors with paths that bypass the call.
-fn retire_handoff_aliases(state: &mut [InitState], handoff: Option<&HandoffMeta>) {
+pub(crate) fn retire_handoff_aliases(state: &mut [InitState], handoff: Option<&HandoffMeta>) {
     let Some(site) = handoff else { return };
     for arg in &site.args {
         if arg.mode == HandoffMode::Transfer {

@@ -16,9 +16,12 @@
 
 use std::collections::BTreeSet;
 
+use finch_diagnostics::Span;
+
+use crate::ir::term::Publication;
 use crate::ir::{
-    BlockId, ClassKind, HandoffMode, LocalId, LocalKind, MirFunction, MirModule, Operand, Place,
-    Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
+    BlockId, ClassKind, HandoffArg, HandoffMeta, HandoffMode, LocalId, LocalKind, MirFunction,
+    MirModule, Operand, Place, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
 };
 
 /// Summary statistics returned by [`run_handoff_lowering`].
@@ -133,11 +136,10 @@ fn lower_publication_site(
 
     let mut prep_stmts: Vec<Statement> = Vec::new();
     let mut retired_aliases: BTreeSet<LocalId> = BTreeSet::new();
-    let mut needs_flush = false;
-    let mut outgoing_promotions = Vec::new();
+    let mut retirements = Vec::new();
+    let mut claims = Vec::with_capacity(outgoing.len());
 
-    // Step 1: Materialize private outgoing slots & retire redundant sender-side aliases
-    //         BEFORE any `FlushSuspects`!
+    // Finish preparing every outgoing slot before releasing any of its owners.
     for h_arg in outgoing.iter() {
         let Some(arg_op) = args.get_mut(h_arg.arg_index) else {
             continue;
@@ -145,10 +147,6 @@ fn lower_publication_site(
         let Some(arg_ty) = module.operand_ty(func, arg_op) else {
             continue;
         };
-
-        if arg_ty.reaches_cycle(module) || h_arg.relies_on_drain {
-            needs_flush = true;
-        }
 
         // Materialize private outgoing slot for Transfer arguments (or ensure local for promotion).
         let outgoing_local = match h_arg.mode {
@@ -173,7 +171,7 @@ fn lower_publication_site(
                     span,
                 ));
 
-                // Retire every redundant sender-side alias BEFORE FlushSuspects!
+                // Different payloads can have a common sender-side owner.
                 for &alias in &h_arg.aliases {
                     if retired_aliases.insert(alias) {
                         // Leave malformed metadata intact for the located verifier error.
@@ -182,12 +180,7 @@ fn lower_publication_site(
                         };
                         let alias_ty = &decl.ty;
                         let cyclic = alias_ty.reaches_cycle(module) || alias_ty.can_cycle(module);
-                        if cyclic {
-                            needs_flush = true;
-                        }
-                        prep_stmts.push(Statement::rc_dec(Place::local(alias), cyclic, span));
-                        prep_stmts.push(Statement::new(StatementKind::StorageDead(alias), span));
-                        stats.aliases_retired += 1;
+                        retirements.push((alias, cyclic));
                     }
                 }
 
@@ -218,53 +211,144 @@ fn lower_publication_site(
             }
         };
 
-        // A spawn consumes its environment once. A moved private capture
-        // must keep local counts. Service adapters retain shared callbacks.
-        let shared = h_arg.mode == HandoffMode::ShareCopy
-            || matches!(
+        claims.push(Outgoing {
+            local: outgoing_local,
+            reaches_cycle: arg_ty.reaches_cycle(module),
+            relies_on_drain: h_arg.relies_on_drain,
+            promotion: promotion_for(
                 callee.publication(),
-                Some(crate::ir::term::Publication::Service { callback }) if callback == h_arg.arg_index
-            );
-        let place = Place::local(outgoing_local);
-        if shared && arg_ty.needs_arc(module) {
-            outgoing_promotions.push(StatementKind::MakeShared(place));
-            stats.make_shared_inserted += 1;
-        } else if !shared && arg_ty.has_shareable_leaves(module) {
-            outgoing_promotions.push(StatementKind::MakeSharedLeaves(place));
-            stats.make_shared_leaves_inserted += 1;
-        }
+                h_arg,
+                || arg_ty.needs_arc(module),
+                || arg_ty.has_shareable_leaves(module),
+            ),
+        });
+    }
+    // The operand of a projected shared copy is now Move(temp). Preserve
+    // the original mode so verification never infers a transfer from it.
+    if let std::borrow::Cow::Owned(args) = outgoing {
+        *handoff = Some(Box::new(HandoffMeta { args }));
     }
 
-    // On a path that bypasses this call a retired local may still own its
-    // value. Keep ARC's conditional cleanup flags in sync after the release.
-    if !retired_aliases.is_empty() {
-        for (index, decl) in func.locals.iter().enumerate() {
-            if let LocalKind::DropFlag { tracked } = decl.kind
-                && retired_aliases.contains(&tracked)
-            {
-                prep_stmts.push(Statement::assign(
-                    Place::local(LocalId::new(index as u32)),
+    let flags = func.locals.iter().enumerate().filter_map(|(index, decl)| {
+        if let LocalKind::DropFlag { tracked } = decl.kind
+            && retired_aliases.contains(&tracked)
+        {
+            return Some(LocalId::new(index as u32));
+        }
+        None
+    });
+    let block = &mut func.blocks[bb.index()];
+    block.statements.extend(prep_stmts);
+    emit_barriers(&retirements, flags, &claims, |barrier| {
+        block.statements.push(barrier.statement(span, stats));
+    });
+    stats.sites_lowered += 1;
+}
+
+/// Keep the entire receiver graph private except for its shareable leaves
+/// on an exclusive handoff. Service adapters retain their callbacks, whereas
+/// spawn consumes a moved closure once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Promotion {
+    Whole,
+    Leaves,
+}
+
+pub(crate) fn promotion_for(
+    publication: Option<Publication>,
+    arg: &HandoffArg,
+    needs_arc: impl FnOnce() -> bool,
+    has_leaves: impl FnOnce() -> bool,
+) -> Option<Promotion> {
+    let shared = arg.mode == HandoffMode::ShareCopy
+        || matches!(publication, Some(Publication::Service { callback }) if callback == arg.arg_index);
+    if shared {
+        needs_arc().then_some(Promotion::Whole)
+    } else {
+        has_leaves().then_some(Promotion::Leaves)
+    }
+}
+
+pub(crate) struct Outgoing {
+    pub local: LocalId,
+    pub reaches_cycle: bool,
+    pub relies_on_drain: bool,
+    pub promotion: Option<Promotion>,
+}
+
+/// The only effects permitted between outgoing slot preparation and the
+/// consuming call. Keep selection and ordering separate from MIR encoding.
+#[derive(Clone, Copy)]
+pub(crate) enum Barrier {
+    Release(LocalId, bool),
+    End(LocalId),
+    Disarm(LocalId),
+    Drain,
+    Promote(LocalId, Promotion),
+}
+
+impl Barrier {
+    fn statement(self, span: Span, stats: &mut HandoffStats) -> Statement {
+        let op = match self {
+            Self::Release(alias, cyclic) => {
+                stats.aliases_retired += 1;
+                return Statement::rc_dec(Place::local(alias), cyclic, span);
+            }
+            Self::End(alias) => StatementKind::StorageDead(alias),
+            Self::Disarm(flag) => {
+                return Statement::assign(
+                    Place::local(flag),
                     Rvalue::Use(Operand::const_bool(false)),
                     span,
-                ));
+                );
             }
+            Self::Drain => {
+                stats.flushes_inserted += 1;
+                StatementKind::FlushSuspects
+            }
+            Self::Promote(local, Promotion::Whole) => {
+                stats.make_shared_inserted += 1;
+                StatementKind::MakeShared(Place::local(local))
+            }
+            Self::Promote(local, Promotion::Leaves) => {
+                stats.make_shared_leaves_inserted += 1;
+                StatementKind::MakeSharedLeaves(Place::local(local))
+            }
+        };
+        Statement::new(op, span)
+    }
+}
+
+/// Complete one publication site. All private outgoing slots are live before
+/// the first old claim is dropped. Every flag is cleared before the drain,
+/// and only promotions may follow it before the consuming call.
+pub(crate) fn emit_barriers(
+    retirements: &[(LocalId, bool)],
+    flags: impl Iterator<Item = LocalId>,
+    claims: &[Outgoing],
+    mut emit: impl FnMut(Barrier),
+) {
+    let mut needs_flush = claims
+        .iter()
+        .any(|arg| arg.reaches_cycle || arg.relies_on_drain);
+    for &(alias, cyclic) in retirements {
+        needs_flush |= cyclic;
+        emit(Barrier::Release(alias, cyclic));
+        emit(Barrier::End(alias));
+    }
+    // A path bypassing the call may still own the slot. On this path
+    // subsequent conditional cleanup must not release it a second time.
+    if !retirements.is_empty() {
+        for flag in flags {
+            emit(Barrier::Disarm(flag));
         }
     }
-
-    // Step 2: Emit `FlushSuspects` if any outgoing payload reaches a cycle,
-    //         relies on draining a dead incoming ring, or retired a cyclic alias.
     if needs_flush {
-        prep_stmts.push(Statement::new(StatementKind::FlushSuspects, span));
-        stats.flushes_inserted += 1;
+        emit(Barrier::Drain);
     }
-
-    // Step 3: Emit count promotions (`MakeShared` / `MakeSharedLeaves`) AFTER
-    //         `FlushSuspects` and IMMEDIATELY before the consuming send call.
-    prep_stmts.extend(
-        outgoing_promotions
-            .into_iter()
-            .map(|kind| Statement::new(kind, span)),
-    );
-    func.blocks[bb.index()].statements.extend(prep_stmts);
-    stats.sites_lowered += 1;
+    for claim in claims {
+        if let Some(kind) = claim.promotion {
+            emit(Barrier::Promote(claim.local, kind));
+        }
+    }
 }
