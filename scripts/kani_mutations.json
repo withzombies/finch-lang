@@ -2717,5 +2717,21 @@
     "after": "if unsafe { (*obj).is_buffered() && (*obj).strong_count(Ordering::Acquire) > 1 } {\n        // Shared objects must never remain in a task's local suspect list.",
     "harness": "kani_proofs::cycles::proof_cycle_task_unlink",
     "expect": "promotion can unlink a task suspect"
+  },
+  {
+    "id": "ffi-expand-empty-text",
+    "path": "crates/finch-bindgen/src/shim_gen/spans.rs",
+    "before": "let span = unsafe { bytes(ptr, len) };",
+    "after": "let span = unsafe { bytes(ptr, len.max(1)) };",
+    "harness": "kani_proofs::shims::proof_shim_spans",
+    "expect": "readable(ptr, len)"
+  },
+  {
+    "id": "ffi-discard-active-output",
+    "path": "crates/finch-bindgen/src/shim_gen/output.rs",
+    "before": "unsafe { write(out, v) };",
+    "after": "unsafe { write(core::ptr::null_mut(), v) };",
+    "harness": "kani_proofs::shims::proof_shim_output",
+    "expect": "kani::mem::can_write(out)"
   }
 ]

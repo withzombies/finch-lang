@@ -60,6 +60,19 @@ pub fn scalar(value: u32) -> u32 {
 }
 
 pub async fn finish_async(handle: Handle) -> u32 {
+    // Odd values let the caller resume or cancel while the future owns the handle.
+    if handle.read() & 1 != 0 {
+        let mut first = true;
+        core::future::poll_fn(|cx| {
+            if core::mem::take(&mut first) {
+                cx.waker().wake_by_ref();
+                core::task::Poll::Pending
+            } else {
+                core::task::Poll::Ready(())
+            }
+        })
+        .await;
+    }
     handle.finish()
 }
 

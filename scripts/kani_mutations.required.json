@@ -535,6 +535,7 @@
     "ffi-forget-final-handle"
   ],
   "kani_proofs::shims::proof_shim_output": [
+    "ffi-discard-active-output",
     "ffi-missing-some-payload",
     "ffi-none-marked-present"
   ],
@@ -543,6 +544,7 @@
     "ffi-transfer-length-as-capacity"
   ],
   "kani_proofs::shims::proof_shim_spans": [
+    "ffi-expand-empty-text",
     "ffi-leading-nul-truncates-text",
     "ffi-short-byte-span"
   ],

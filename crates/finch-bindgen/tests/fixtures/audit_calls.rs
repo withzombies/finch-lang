@@ -76,6 +76,7 @@ fn proof_generated_spans_and_outputs() {
     run_spans(kani::any(), kani::any());
     #[cfg(not(kani))]
     for route in 0..=2 {
+        run_spans(route, 0);
         run_spans(route, 0xff);
     }
 }
@@ -90,6 +91,7 @@ fn run_spans(route: u8, byte: u8) {
         1 => &other,
         _ => &text,
     };
+    let omit_unused = byte & 128 == 0;
     let mut error = 0;
     let mut tag = 2;
     let mut out = MaybeUninit::new(FinchOwnedBuf {
@@ -107,9 +109,21 @@ fn run_spans(route: u8, byte: u8) {
             1,
             data.as_ptr(),
             data.len(),
-            &mut tag,
-            out.as_mut_ptr(),
-            &mut error,
+            if omit_unused && route == 0 {
+                core::ptr::null_mut()
+            } else {
+                &mut tag
+            },
+            if omit_unused && route != 2 {
+                core::ptr::null_mut()
+            } else {
+                out.as_mut_ptr()
+            },
+            if omit_unused && route != 0 {
+                core::ptr::null_mut()
+            } else {
+                &mut error
+            },
         );
         assert!(status == u8::from(route == 0));
         assert!(error == if route == 0 { 7 } else { 0 });
@@ -122,16 +136,29 @@ fn run_spans(route: u8, byte: u8) {
             let untouched = out.assume_init();
             assert!(untouched.ptr.is_null() && untouched.len == 0 && untouched.cap == 0);
         }
-        __finch_rust_audit_bytes(other.as_ptr(), 1, out.as_mut_ptr());
-        let record = out.assume_init();
+        // A write-only slot need not contain any previously initialized record.
+        let mut fresh = MaybeUninit::uninit();
+        __finch_rust_audit_bytes(other.as_ptr(), 1, fresh.as_mut_ptr());
+        let record = fresh.assume_init();
         assert!(record.len == 1 && *record.ptr == other[0]);
         __finch_rust_audit_free_buf(record.ptr, record.len, record.cap);
     }
     #[cfg(kani)]
     {
-        kani::cover!(route == 0, "error leaves presence untouched");
-        kani::cover!(route == 1, "None leaves output untouched");
-        kani::cover!(route == 2 && text[0] == 0, "Some includes NUL");
+        kani::cover!(
+            route == 0 && !omit_unused,
+            "error leaves presence untouched"
+        );
+        kani::cover!(route == 0 && omit_unused, "error needs no success slots");
+        kani::cover!(route == 1 && !omit_unused, "None leaves output untouched");
+        kani::cover!(
+            route == 1 && omit_unused,
+            "None needs only the presence slot"
+        );
+        kani::cover!(
+            route == 2 && text[0] == 0 && omit_unused,
+            "Some includes NUL without error storage"
+        );
     }
 }
 
@@ -142,13 +169,13 @@ fn proof_generated_async_entry() {
     #[cfg(kani)]
     run_async(kani::any(), kani::any());
     #[cfg(not(kani))]
-    for generation in [0, 1] {
-        run_async(generation, 29);
+    for (generation, value) in [(0, 29), (1, 28), (1, 29), (2, 29)] {
+        run_async(generation, value);
     }
 }
 
 fn run_async(generation: u64, value: u32) {
-    use __finch_future_abi::{CANCELLED, FutureStep, READY};
+    use __finch_future_abi::{CANCELLED, FutureStep, PENDING, READY};
     extern "C" fn wake(_: u64, _: u64) {}
     let mut out = !value;
     let mut frame = FutureStep {
@@ -161,13 +188,29 @@ fn run_async(generation: u64, value: u32) {
     DROPS.set(0);
     let handle = __finch_rust_audit_Handle_new(value);
     // SAFETY: Transfer the box once. The frame owns distinct, live result storage.
-    let status = unsafe { __finch_rust_audit_finish_async(&mut frame, handle) };
-    assert!(status == if generation == 0 { CANCELLED } else { READY });
-    assert!(out == if generation == 0 { !value } else { value });
+    let mut status = unsafe { __finch_rust_audit_finish_async(&mut frame, handle) };
+    let suspended = generation != 0 && value & 1 != 0;
+    if suspended {
+        assert!(
+            status == PENDING && !frame.state.is_null(),
+            "pending retains the state slot"
+        );
+        assert!(
+            out == !value && DROPS.get() == 0,
+            "pending retains the argument and leaves output alone"
+        );
+        frame.generation = if generation == 1 { 0 } else { 1 };
+        // SAFETY: Resume the same call record. Only the first invocation
+        // takes the handle. The non-null state owns it until termination.
+        status = unsafe { __finch_rust_audit_finish_async(&mut frame, handle) };
+    }
+    let cancelled = generation == 0 || (suspended && generation == 1);
+    assert!(status == if cancelled { CANCELLED } else { READY });
+    assert!(out == if cancelled { !value } else { value });
     assert!(frame.state.is_null());
     assert!(
         DROPS.get() == 1,
-        "entry cancellation must consume the transferred box"
+        "every terminal path releases the transferred handle once"
     );
     frame.args = core::ptr::null_mut();
     // SAFETY: This second call has no output or argument storage.
@@ -176,6 +219,8 @@ fn run_async(generation: u64, value: u32) {
     #[cfg(kani)]
     {
         kani::cover!(generation == 0, "cancel before poll");
-        kani::cover!(generation != 0, "immediate completion");
+        kani::cover!(generation != 0 && !suspended, "immediate completion");
+        kani::cover!(suspended && cancelled, "cancel after pending");
+        kani::cover!(suspended && !cancelled, "ready after pending");
     }
 }
