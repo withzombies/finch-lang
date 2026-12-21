@@ -586,6 +586,16 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
+        fn receive<T>(receiver: &mpsc::Receiver<T>) -> T {
+            if cfg!(miri) {
+                // Miri detects deadlock directly. A timed wait on macOS
+                // reads the host wall clock, which isolation forbids.
+                receiver.recv().unwrap()
+            } else {
+                receiver.recv_timeout(Duration::from_secs(5)).unwrap()
+            }
+        }
+
         let pool = BlockingPool::new(3, 4);
         let (started, starts) = mpsc::channel();
         let mut jobs = Vec::new();
@@ -595,14 +605,14 @@ mod tests {
             let job = pool
                 .submit(move || {
                     send.send(n).unwrap();
-                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    receive(&wait);
                     n
                 })
                 .unwrap();
             jobs.push((job, release));
         }
         for _ in 0..3 {
-            starts.recv_timeout(Duration::from_secs(5)).unwrap();
+            receive(&starts);
         }
         assert_eq!(pool.active_jobs(), 3);
         let queued = pool.submit(|| 99).unwrap();

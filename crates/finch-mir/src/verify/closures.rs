@@ -88,28 +88,27 @@ pub(super) fn assignment(
             operands: fields, ..
         } => {
             for (i, op) in fields.iter().enumerate() {
-                let expected = match ty {
-                    MirType::Tuple(types) => types.get(i),
-                    MirType::Struct(id) => module
+                let expected = match (ty, value) {
+                    (MirType::Tuple(types), _) => types.get(i),
+                    (MirType::Struct(id), _) => module
                         .struct_def(*id)
                         .and_then(|d| d.fields.get(i))
                         .map(|field| &field.ty),
-                    MirType::Class(id) => module
+                    (MirType::Class(id), _) => module
                         .class_def(*id)
                         .and_then(|d| d.fields.get(i))
                         .map(|field| &field.ty),
-                    MirType::Array(elem) => Some(elem.as_ref()),
-                    MirType::Enum(id)
-                        if let Rvalue::Aggregate {
+                    (MirType::Array(elem), _) => Some(elem.as_ref()),
+                    (
+                        MirType::Enum(id),
+                        Rvalue::Aggregate {
                             kind: AggregateKind::Enum { tag, .. },
                             ..
-                        } = value =>
-                    {
-                        module
-                            .enum_def(*id)
-                            .and_then(|d| d.variant_by_tag(*tag))
-                            .and_then(|v| v.fields.get(i))
-                    }
+                        },
+                    ) => module
+                        .enum_def(*id)
+                        .and_then(|d| d.variant_by_tag(*tag))
+                        .and_then(|v| v.fields.get(i)),
                     _ => None,
                 };
                 if let Some(expected) = expected {
