@@ -1,4 +1,4 @@
-//! Readiness and registration order on the real Linux epoll fallback.
+//! Readiness, deadlines and registration order on the Linux reactors.
 
 use super::*;
 use crate::sched::park::{ParkCommit, WakeDecision, WakeReasons};
@@ -16,12 +16,54 @@ fn epoll_poller() -> io::Result<Arc<IoUringPoller>> {
 
 #[cfg(not(miri))]
 #[test]
-fn earlier_timer_wakes_epoll_and_the_later_timer_can_be_cancelled() -> io::Result<()> {
-    let poller = epoll_poller()?;
-    let Backend::Epoll(epoll) = &poller.backend else {
-        panic!("expected epoll")
-    };
-    crate::sched::timers::tests::check_timer_handoff(&poller, &epoll.deadlines);
+fn earlier_timer_wakes_either_linux_backend_and_the_later_timer_can_be_cancelled() -> io::Result<()>
+{
+    for poller in [epoll_poller()?, Arc::new(IoUringPoller::new()?)] {
+        crate::sched::timers::tests::check_timer_handoff(&poller, &poller.deadlines);
+    }
+    Ok(())
+}
+
+#[test]
+fn earlier_timer_wakes_a_ring_without_extended_wait() -> io::Result<()> {
+    // Exercise the ring descriptor wait even on newer CI kernels.
+    let poller = IoUringPoller::new()?;
+    if let Backend::IoUring(backend) = &poller.backend {
+        backend.ring_state.lock().unwrap().extended_wait = false;
+        crate::sched::timers::tests::check_timer_handoff(&poller, &poller.deadlines);
+    }
+    Ok(())
+}
+
+#[cfg(not(miri))]
+#[test]
+fn delayed_first_poll_fires_overdue_timers_in_bounded_batches() -> io::Result<()> {
+    // A timer starts when the task asks for it. Hold the reactor back
+    // until all deadlines have passed, then give it nonblocking turns.
+    for poller in [epoll_poller()?, Arc::new(IoUringPoller::new()?)] {
+        let fired = Arc::new(AtomicUsize::new(0));
+        let delay = Duration::from_millis(20);
+        let mut tokens = Vec::new();
+        for _ in 0..130 {
+            let count = Arc::clone(&fired);
+            tokens.push(
+                poller
+                    .schedule_callback_timer(
+                        delay,
+                        Box::new(move || {
+                            count.fetch_add(1, Ordering::Relaxed);
+                        }),
+                    )
+                    .expect("schedule callback"),
+            );
+        }
+        std::thread::sleep(delay);
+        poller.cancel_timer(tokens[0]);
+        for expected in [64, 64, 1, 0] {
+            assert_eq!(poller.poll_once(Some(Duration::ZERO))?, expected);
+        }
+        assert_eq!(fired.load(Ordering::Relaxed), 129);
+    }
     Ok(())
 }
 

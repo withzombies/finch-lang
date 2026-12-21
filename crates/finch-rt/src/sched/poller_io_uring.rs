@@ -12,8 +12,7 @@
 //!   - Uses real `io_uring` (`io-uring = "0.7"`) whenever available:
 //!     - Readiness via `opcode::PollAdd` / `opcode::PollRemove` with unique 60-bit operation IDs
 //!       so stale CQEs after disarm, re-arm, close, or FD reuse are deterministically ignored.
-//!     - Timers via `opcode::Timeout` / `opcode::TimeoutRemove` with heap-pinned `Timespec`s
-//!       kept alive until the corresponding `Timeout` CQE arrives.
+//!     - One wait bounded by the earliest scheduler deadline, shared with `epoll`.
 //!     - Cross-thread `wake()` via `eventfd(EFD_NONBLOCK | EFD_CLOEXEC)` armed with `PollAdd`.
 //!     - Cooperative completion-based green-thread ops (`uring_read_at`, `uring_write_at`,
 //!       `uring_fsync`, `uring_accept`, `uring_connect`, `uring_recv`, `uring_send`) using
@@ -69,14 +68,10 @@ pub(crate) enum UringTag {
     PollRead = 1,
     /// Descriptor writability `PollAdd(POLLOUT)`.
     PollWrite = 2,
-    /// Scheduled user timer `Timeout`.
-    Timer = 3,
     /// Cooperative green-thread async completion op (`Read`/`Write`/`Fsync`/`Accept`/etc.).
-    AsyncOp = 4,
-    /// Best-effort cancellation SQE (`PollRemove`/`TimeoutRemove`/`AsyncCancel`).
-    Cancel = 5,
-    /// Internal `poll_once` timeout SQE (used only on kernels without `IORING_FEAT_EXT_ARG`).
-    PollTimeout = 6,
+    AsyncOp = 3,
+    /// Best-effort cancellation SQE (`PollRemove`/`AsyncCancel`).
+    Cancel = 4,
 }
 
 impl UringTag {
@@ -86,10 +81,8 @@ impl UringTag {
             0 => Some(Self::Wake),
             1 => Some(Self::PollRead),
             2 => Some(Self::PollWrite),
-            3 => Some(Self::Timer),
-            4 => Some(Self::AsyncOp),
-            5 => Some(Self::Cancel),
-            6 => Some(Self::PollTimeout),
+            3 => Some(Self::AsyncOp),
+            4 => Some(Self::Cancel),
             _ => None,
         }
     }
@@ -312,9 +305,9 @@ pub(crate) const fn epoll_update(installed: u32, desired: u32) -> EpollUpdate {
 
 /// Round a partial millisecond up so the kernel won't return just
 /// before the timer and force another wait. The queue checks the full
-/// deadline again after any wait longer than `epoll_wait` can express.
+/// deadline again after any wait longer than `poll` or `epoll_wait` can express.
 #[inline]
-pub(crate) fn deadline_to_epoll_timeout_ms(remaining: Option<Duration>) -> i32 {
+pub(crate) fn deadline_to_poll_timeout_ms(remaining: Option<Duration>) -> i32 {
     let Some(delay) = remaining else { return -1 };
     // Clamp before multiplying. Only the subsecond part needs rounding.
     if delay.as_secs() > i32::MAX as u64 / 1_000 {
@@ -333,7 +326,7 @@ mod linux_impl {
     use crate::sched::timers::TimerQueue;
     use std::collections::{HashMap, VecDeque};
     use std::io;
-    use std::os::fd::RawFd;
+    use std::os::fd::{AsFd, RawFd};
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -341,12 +334,13 @@ mod linux_impl {
     use io_uring::squeue;
     use io_uring::types::{Fd, SubmitArgs, Timespec};
     use io_uring::{IoUring, opcode};
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
     use super::{
         CqeAction, EpollUpdate, InFlightPhase, PAYLOAD_MASK, UringTag, WaiterAction, WakePending,
-        clamp_io_len, cqe_result_to_errno, deadline_to_epoll_timeout_ms,
-        duration_to_poll_timespec_parts, duration_to_timer_timespec_parts, epoll_mask_flags,
-        epoll_update, is_uring_unavailable_errno, pack_user_data, transition_inflight_on_cqe,
+        clamp_io_len, cqe_result_to_errno, deadline_to_poll_timeout_ms,
+        duration_to_poll_timespec_parts, epoll_mask_flags, epoll_update,
+        is_uring_unavailable_errno, pack_user_data, transition_inflight_on_cqe,
         transition_inflight_on_waiter_resume, unpack_user_data,
     };
     use crate::sched::park::WakeReason;
@@ -358,12 +352,8 @@ mod linux_impl {
     use crate::sched::worker::{active_runtime_inner, current_task, park_current_task};
 
     const RING_ENTRIES: u32 = 1024;
+    const EVENT_BATCH: usize = 64;
     const EPOLL_WAKE_UDATA: u64 = u64::MAX;
-
-    #[inline]
-    fn timespec_from_parts(secs: u64, nanos: u32) -> Timespec {
-        Timespec::new().sec(secs).nsec(nanos)
-    }
 
     fn create_eventfd() -> io::Result<RawFd> {
         // SAFETY: `eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)` has no pointer arguments and
@@ -480,13 +470,6 @@ mod linux_impl {
         PollRemove {
             target_ud: u64,
         },
-        Timeout {
-            timer_id: u64,
-            ts: Box<Timespec>,
-        },
-        TimeoutRemove {
-            target_ud: u64,
-        },
         AsyncOp {
             op_id: u64,
             kind: AsyncOpKind,
@@ -579,16 +562,37 @@ mod linux_impl {
     struct RingState {
         ring: IoUring,
         wake_armed: bool,
-        timer_timespecs: HashMap<u64, Box<Timespec>>,
-        poll_timeout_ts: Box<Timespec>,
-        next_poll_timeout_seq: u64,
+        extended_wait: bool,
     }
 
     impl RingState {
+        fn submit_and_wait_for(&mut self, delay: Duration) -> io::Result<()> {
+            if self.extended_wait {
+                let (secs, nanos) = duration_to_poll_timespec_parts(delay);
+                let ts = Timespec::new().sec(secs).nsec(nanos);
+                let args = SubmitArgs::new().timespec(&ts);
+                self.ring.submitter().submit_with_args(1, &args)?;
+            } else {
+                // Without IORING_FEAT_EXT_ARG, poll the ring descriptor
+                // for completions. A timeout SQE could outlive this wait
+                // and keep a pointer to a timespec we want to reuse.
+                let start = std::time::Instant::now();
+                self.ring.submit()?;
+                let submitted = self.ring.submission().is_empty();
+                if submitted && self.ring.completion().is_empty() {
+                    let left = delay.saturating_sub(start.elapsed());
+                    let millis = deadline_to_poll_timeout_ms(Some(left));
+                    let timeout = PollTimeout::try_from(millis).unwrap_or(PollTimeout::MAX);
+                    let mut fds = [PollFd::new(self.ring.as_fd(), PollFlags::POLLIN)];
+                    poll(&mut fds, timeout)?;
+                }
+            }
+            Ok(())
+        }
+
         fn push_sqe(&mut self, entry: &squeue::Entry) -> io::Result<()> {
-            // SAFETY: Caller guarantees every pointer referenced inside `entry` (such as
-            // heap-pinned `Timespec` or `OwnedOpBuffer` in `in_flight`) stays valid until
-            // its matching CQE is reaped.
+            // SAFETY: Any pointers in `entry` refer to an `OwnedOpBuffer`
+            // kept in `in_flight` until its matching CQE is reaped.
             // KANI: proof_uring_inflight_buffer_ownership_lifecycle
             let pushed = unsafe { self.ring.submission().push(entry) };
             if pushed.is_err() {
@@ -620,11 +624,9 @@ mod linux_impl {
         fn new(ring: IoUring) -> io::Result<Self> {
             let wake_fd = create_eventfd()?;
             let mut ring_state = RingState {
+                extended_wait: ring.params().is_feature_ext_arg(),
                 ring,
                 wake_armed: false,
-                timer_timespecs: HashMap::new(),
-                poll_timeout_ts: Box::new(Timespec::new()),
-                next_poll_timeout_seq: 1,
             };
             let wake_entry = opcode::PollAdd::new(Fd(wake_fd), libc::POLLIN as u32)
                 .build()
@@ -688,20 +690,6 @@ mod linux_impl {
                     }
                     PendingSqe::PollRemove { target_ud } => {
                         let entry = opcode::PollRemove::new(target_ud)
-                            .build()
-                            .user_data(pack_user_data(UringTag::Cancel, target_ud));
-                        rs.push_sqe(&entry)?;
-                    }
-                    PendingSqe::Timeout { timer_id, ts } => {
-                        let ts_ptr: *const Timespec = ts.as_ref();
-                        rs.timer_timespecs.insert(timer_id, ts);
-                        let entry = opcode::Timeout::new(ts_ptr)
-                            .build()
-                            .user_data(pack_user_data(UringTag::Timer, timer_id));
-                        rs.push_sqe(&entry)?;
-                    }
-                    PendingSqe::TimeoutRemove { target_ud } => {
-                        let entry = opcode::TimeoutRemove::new(target_ud)
                             .build()
                             .user_data(pack_user_data(UringTag::Cancel, target_ud));
                         rs.push_sqe(&entry)?;
@@ -824,7 +812,6 @@ mod linux_impl {
         epfd: RawFd,
         wake_fd: RawFd,
         wake_pending: WakePending,
-        deadlines: TimerQueue,
     }
 
     impl EpollBackend {
@@ -859,7 +846,6 @@ mod linux_impl {
                 epfd,
                 wake_fd,
                 wake_pending: WakePending::default(),
-                deadlines: TimerQueue::new(),
             })
         }
 
@@ -946,8 +932,7 @@ mod linux_impl {
     pub struct IoUringPoller {
         backend: Backend,
         slots: Mutex<SlotTable>,
-        timers: Mutex<HashMap<u64, TimerAction>>,
-        next_timer_id: AtomicU64,
+        deadlines: TimerQueue,
         closed: AtomicBool,
         ignored_stale_events: AtomicUsize,
         delivered_events: AtomicUsize,
@@ -970,8 +955,7 @@ mod linux_impl {
             Self {
                 backend,
                 slots: Mutex::new(SlotTable::new()),
-                timers: Mutex::new(HashMap::new()),
-                next_timer_id: AtomicU64::new(1),
+                deadlines: TimerQueue::new(),
                 closed: AtomicBool::new(false),
                 ignored_stale_events: AtomicUsize::new(0),
                 delivered_events: AtomicUsize::new(0),
@@ -1163,45 +1147,12 @@ mod linux_impl {
             duration: Duration,
             action: TimerAction,
         ) -> Result<TimerToken, PollError> {
-            let uring = match &self.backend {
-                Backend::Epoll(epoll) => {
-                    return epoll.deadlines.schedule(duration, action, || epoll.wake());
-                }
-                Backend::IoUring(uring) => uring,
-            };
-            let raw_id = self.next_timer_id.fetch_add(1, Ordering::Relaxed) & PAYLOAD_MASK;
-            let id = if raw_id == 0 {
-                self.next_timer_id.fetch_add(1, Ordering::Relaxed) & PAYLOAD_MASK
-            } else {
-                raw_id
-            };
-            self.timers
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(id, action);
-
-            let (secs, nanos) = duration_to_timer_timespec_parts(duration);
-            let ts = Box::new(timespec_from_parts(secs, nanos));
-            uring.enqueue_sqe(PendingSqe::Timeout { timer_id: id, ts });
-            Ok(TimerToken { id })
+            self.deadlines.schedule(duration, action, || self.wake())
         }
 
         /// Cancels a previously scheduled timer (harmless if it already fired).
         pub fn cancel_timer(&self, token: TimerToken) {
-            let uring = match &self.backend {
-                Backend::Epoll(epoll) => return epoll.deadlines.cancel(token),
-                Backend::IoUring(uring) => uring,
-            };
-            let removed = self
-                .timers
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&token.id);
-            if removed.is_some() {
-                uring.enqueue_sqe(PendingSqe::TimeoutRemove {
-                    target_ud: pack_user_data(UringTag::Timer, token.id),
-                });
-            }
+            self.deadlines.cancel(token);
         }
 
         /// Wakes any thread blocked inside `poll_once`.
@@ -1217,10 +1168,15 @@ mod linux_impl {
 
         /// Waits up to `timeout` (or indefinitely if `None`) and dispatches ready completions.
         pub fn poll_once(&self, timeout: Option<Duration>) -> io::Result<usize> {
-            match &self.backend {
+            let dispatched = match &self.backend {
                 Backend::IoUring(uring) => self.poll_once_uring(uring, timeout),
                 Backend::Epoll(epoll) => self.poll_once_epoll(epoll, timeout),
-            }
+            }?;
+            // No backend lock may be held while a timer callback runs.
+            // Bound each batch so ready descriptors also get a turn.
+            let fired = self.deadlines.fire_due(EVENT_BATCH);
+            self.delivered_events.fetch_add(fired, Ordering::Relaxed);
+            Ok(dispatched + fired)
         }
 
         fn poll_once_uring(
@@ -1228,13 +1184,16 @@ mod linux_impl {
             uring: &IoUringBackend,
             timeout: Option<Duration>,
         ) -> io::Result<usize> {
-            let mut cqes: Vec<(u64, i32)> = Vec::with_capacity(64);
-            let mut wake_triggered = false;
+            let mut cqes: Vec<(u64, i32)> = Vec::with_capacity(EVENT_BATCH);
 
             {
                 let mut rs = uring.ring_state.lock().unwrap_or_else(|e| e.into_inner());
                 uring.drain_pending_sqes(&mut rs)?;
 
+                // Pick the deadline after preparing pending I/O. A timer
+                // inserted after this point can interrupt the wait via
+                // the same eventfd that signals new submissions.
+                let timeout = self.deadlines.prepare_wait(timeout);
                 let has_ready_cqes = !rs.ring.completion().is_empty();
                 let is_zero_timeout = timeout.is_some_and(|d| d.is_zero());
 
@@ -1258,24 +1217,7 @@ mod linux_impl {
                             return Err(err);
                         }
                     } else if let Some(dur) = timeout {
-                        let (secs, nanos) = duration_to_poll_timespec_parts(dur);
-                        let ts = timespec_from_parts(secs, nanos);
-                        let wait_res = if rs.ring.params().is_feature_ext_arg() {
-                            let args = SubmitArgs::new().timespec(&ts);
-                            rs.ring.submitter().submit_with_args(1, &args)
-                        } else {
-                            *rs.poll_timeout_ts = ts;
-                            let seq = rs.next_poll_timeout_seq & PAYLOAD_MASK;
-                            rs.next_poll_timeout_seq = rs.next_poll_timeout_seq.wrapping_add(1);
-                            let ts_ptr: *const Timespec = rs.poll_timeout_ts.as_ref();
-                            let entry = opcode::Timeout::new(ts_ptr)
-                                .count(1)
-                                .build()
-                                .user_data(pack_user_data(UringTag::PollTimeout, seq));
-                            rs.push_sqe(&entry)?;
-                            rs.ring.submit_and_wait(1)
-                        };
-                        if let Err(err) = wait_res {
+                        if let Err(err) = rs.submit_and_wait_for(dur) {
                             let raw = err.raw_os_error();
                             if raw != Some(libc::ETIME) && raw != Some(libc::EINTR) {
                                 return Err(err);
@@ -1292,20 +1234,11 @@ mod linux_impl {
                     cqes.push((cqe.user_data(), cqe.result()));
                 }
 
-                for &(ud, _) in &cqes {
-                    match unpack_user_data(ud) {
-                        Some((UringTag::Wake, _)) => {
-                            rs.wake_armed = false;
-                            wake_triggered = true;
-                        }
-                        Some((UringTag::Timer, timer_id)) => {
-                            rs.timer_timespecs.remove(&timer_id);
-                        }
-                        _ => {}
-                    }
-                }
-
-                if wake_triggered {
+                if cqes
+                    .iter()
+                    .any(|&(ud, _)| matches!(unpack_user_data(ud), Some((UringTag::Wake, _))))
+                {
+                    rs.wake_armed = false;
                     finish_wake(uring.wake_fd, &uring.wake_pending);
                     uring.drain_pending_sqes(&mut rs)?;
                     let _ = rs.ring.submit();
@@ -1314,9 +1247,7 @@ mod linux_impl {
                         cqes.push((cqe.user_data(), cqe.result()));
                     }
                     for &(ud, _) in &cqes[start_extra..] {
-                        if let Some((UringTag::Timer, timer_id)) = unpack_user_data(ud) {
-                            rs.timer_timespecs.remove(&timer_id);
-                        } else if matches!(unpack_user_data(ud), Some((UringTag::Wake, _))) {
+                        if matches!(unpack_user_data(ud), Some((UringTag::Wake, _))) {
                             rs.wake_armed = false;
                             finish_wake(uring.wake_fd, &uring.wake_pending);
                         }
@@ -1331,7 +1262,7 @@ mod linux_impl {
                     continue;
                 };
                 match tag {
-                    UringTag::Wake | UringTag::Cancel | UringTag::PollTimeout => {}
+                    UringTag::Wake | UringTag::Cancel => {}
                     UringTag::PollRead | UringTag::PollWrite => {
                         let entry = uring
                             .poll_registry
@@ -1370,25 +1301,6 @@ mod linux_impl {
                             self.delivered_events.fetch_add(1, Ordering::Relaxed);
                             dispatched += 1;
                             w.deliver(WakeReason::Ready);
-                        } else {
-                            self.ignored_stale_events.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                    UringTag::Timer => {
-                        let action = self
-                            .timers
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove(&payload);
-                        if let Some(action) = action {
-                            self.delivered_events.fetch_add(1, Ordering::Relaxed);
-                            dispatched += 1;
-                            match action {
-                                TimerAction::Wake(w) => {
-                                    let _ = w.deliver(WakeReason::TimedOut);
-                                }
-                                TimerAction::Callback(cb) => cb(),
-                            }
                         } else {
                             self.ignored_stale_events.fetch_add(1, Ordering::Relaxed);
                         }
@@ -1455,10 +1367,10 @@ mod linux_impl {
             epoll: &EpollBackend,
             timeout: Option<Duration>,
         ) -> io::Result<usize> {
-            let timeout_ms = deadline_to_epoll_timeout_ms(epoll.deadlines.prepare_wait(timeout));
+            let timeout_ms = deadline_to_poll_timeout_ms(self.deadlines.prepare_wait(timeout));
 
-            let mut events = [libc::epoll_event { events: 0, u64: 0 }; 64];
-            // SAFETY: `epfd` is valid and `events` is a writable 64-element buffer.
+            let mut events = [libc::epoll_event { events: 0, u64: 0 }; EVENT_BATCH];
+            // SAFETY: `epfd` is valid and `events` has space for the requested batch.
             // KANI: proof_uring_epoll_mask_and_deadline_bounds
             let n = unsafe {
                 libc::epoll_wait(
@@ -1506,9 +1418,6 @@ mod linux_impl {
                 }
             }
 
-            let fired = epoll.deadlines.fire_due(events.len());
-            self.delivered_events.fetch_add(fired, Ordering::Relaxed);
-            dispatched += fired;
             Ok(dispatched)
         }
 

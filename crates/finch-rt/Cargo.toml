@@ -41,7 +41,7 @@ webpki-roots = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-io-uring = { workspace = true }
+io-uring = { workspace = true, features = ["io_safety"] }
 
 [features]
 default = ["batteries"]

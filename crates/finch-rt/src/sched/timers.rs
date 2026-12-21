@@ -1,4 +1,4 @@
-//! The kqueue and epoll reactors can sleep until the next deadline.
+//! The kqueue, epoll and io_uring reactors can sleep until the next deadline.
 //! Inserting or cancelling a later timer needs no kernel registration.
 //! Timer callbacks may themselves add or cancel timers.
 

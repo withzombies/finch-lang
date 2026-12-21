@@ -237,8 +237,15 @@ pub func withTimeout<T, E>(
 ) -> Result<T, TimeoutError<E>>
 ```
 
-- **Suspension / `onExit`**: Parks on a timer and creates a bounded child scope; **not allowed** in `onExit` or `Drop.drop()`.
-- **Behavior**: Cancels and drains `work` if `milliseconds` elapses first, returning `.err(.expired)`. Otherwise maps `.ok(v)` to `.ok(v)` and `.err(e)` to `.err(.operation(e))`.
+`work` runs on the calling task. Its time budget starts when you call
+`withTimeout`. Waiting for the runtime to process the timer uses part of
+that budget. A zero budget skips `work`.
+
+If time runs out first, Finch cancels the operation, waits for its
+children to clean up and returns `.err(.expired)`. Cleanup can take
+the total time past the deadline. Otherwise Finch returns `.ok(v)`
+for success or `.err(.operation(e))` for an error from `work`.
+This call can suspend, so you cannot use it in `onExit` or `Drop.drop()`.
 
 ```finch,no_run
 import tasks

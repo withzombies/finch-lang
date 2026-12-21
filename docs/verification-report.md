@@ -152,8 +152,8 @@ must check the pending signals and the cleanup mask under the lock.
 An operation that beats a deadline can immediately discard the timer.
 Registering and deleting one kernel timer for each short operation made
 that common case expensive. The [timer queue](../crates/finch-rt/src/sched/timers.rs)
-now orders deadlines in memory for macOS `kqueue` and the Linux `epoll`
-fallback. Linux `io_uring` still uses its own completion queue.
+orders deadlines in memory for macOS `kqueue` and both Linux reactors,
+`io_uring` and `epoll`.
 
 The reactor publishes its next wake time under the same lock that adds
 timers. An earlier insertion wakes it once. Cancelling the earliest
@@ -183,6 +183,37 @@ choice, wake decision and wait limits. Native tests insert an earlier
 timer from another thread after the reactor publishes its wait and
 check that only the live callback runs. They also exercise cancellation
 from inside a callback and while dropping its captured values.
+
+### When does a Linux timer start?
+
+The task asks for 20 ms. The reactor is busy for 25 ms. With a relative
+`io_uring` timeout submitted after that delay, the kernel would still
+wait another 20 ms. Finch now records the deadline when the task asks.
+It limits the next wait to the earliest deadline, then fires up to 64
+callbacks between batches of I/O. A linked timeout on an individual
+file operation stays attached to that operation.
+
+The [Linux regression](../crates/finch-rt/src/sched/poller_io_uring/linux_impl/epoll_tests.rs)
+holds back the first poll until all 130 timers are due, cancels one and
+polls without blocking. The first poll previously delivered zero on the
+ring. Both backends now deliver 64, 64, 1 and 0. A second test interrupts
+a long wait by adding an earlier deadline. It also forces the path for
+kernels without [`IORING_FEAT_EXT_ARG`](https://man7.org/linux/man-pages/man2/io_uring_setup.2.html).
+That path [polls the ring descriptor](https://github.com/torvalds/linux/blob/v5.10/fs/io_uring.c#L7860-L7876)
+after submission, so no timeout request holds a pointer to reused storage.
+The test runs on a current kernel.
+
+One Linux arm64 `strace -f -c` comparison of the [shared token workload](../stress/rust_callbacks/profile/src/structured.finch)
+counted 492 `io_uring_enter` calls before the change and four after it.
+The idle baseline was two in both runs. The test races four callers to
+cancel 64 sleeping tasks and repeats four times. The [trace check](../scripts/profile-runtime.py)
+leaves room for scheduling differences while rejecting a return to a
+kernel call per retired timer.
+
+The [seven Linux reactor harnesses](../crates/finch-rt/src/kani_proofs/uring.rs)
+include the current five completion tags, the timeout rounding shared
+by `poll` and `epoll_wait`, and the wake and rearm decisions. The earlier
+seven-tag layout in the historical ledger included two timer tags.
 
 ### The second socket read could sleep forever
 

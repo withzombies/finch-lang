@@ -15,10 +15,9 @@ use std::time::Duration;
 use crate::sched::poller_io_uring::{
     CqeAction, EpollUpdate, InFlightPhase, LinkedReadOutcome, PAYLOAD_MASK, UringTag, WaiterAction,
     WakePending, clamp_io_len, classify_linked_read_outcome, cqe_result_to_errno,
-    deadline_to_epoll_timeout_ms, duration_to_poll_timespec_parts,
-    duration_to_timer_timespec_parts, epoll_mask_flags, epoll_update, is_uring_unavailable_errno,
-    pack_user_data, transition_inflight_on_cqe, transition_inflight_on_waiter_resume,
-    unpack_user_data,
+    deadline_to_poll_timeout_ms, duration_to_poll_timespec_parts, duration_to_timer_timespec_parts,
+    epoll_mask_flags, epoll_update, is_uring_unavailable_errno, pack_user_data,
+    transition_inflight_on_cqe, transition_inflight_on_waiter_resume, unpack_user_data,
 };
 
 /// Model eight producer requests or reactor acknowledgements in any order.
@@ -51,8 +50,8 @@ fn check_wake_sequence(ops: u8) {
 }
 
 /// Proves 64-bit `io_uring` `user_data` packing/unpacking is a lossless bijection for all
-/// 7 [`UringTag`] variants and any 60-bit payload (`<= PAYLOAD_MASK`), and that out-of-range
-/// 4-bit tags (`7..=15`) decode to `None`.
+/// 5 [`UringTag`] variants and any 60-bit payload (`<= PAYLOAD_MASK`), and that out-of-range
+/// 4-bit tags (`5..=15`) decode to `None`.
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_uring_user_data_tag_roundtrip() {
     let tag_raw: u8 = kani::any();
@@ -60,32 +59,30 @@ pub(super) fn proof_uring_user_data_tag_roundtrip() {
     let masked = payload & PAYLOAD_MASK;
 
     if let Some(tag) = UringTag::from_u8(tag_raw) {
-        assert!(tag_raw <= 6);
+        assert!(tag_raw <= 4);
         let packed = pack_user_data(tag, masked);
         assert_eq!(unpack_user_data(packed), Some((tag, masked)));
     } else {
-        assert!(tag_raw >= 7);
+        assert!(tag_raw >= 5);
         if tag_raw <= 15 {
             let raw = ((tag_raw as u64) << 60) | masked;
             assert_eq!(unpack_user_data(raw), None);
         }
     }
 
-    // Smoke-check all 7 variants explicitly so `--features kani-check` exercises every branch.
+    // Smoke-check all 5 variants explicitly so `--features kani-check` exercises every branch.
     let all_tags = [
         UringTag::Wake,
         UringTag::PollRead,
         UringTag::PollWrite,
-        UringTag::Timer,
         UringTag::AsyncOp,
         UringTag::Cancel,
-        UringTag::PollTimeout,
     ];
     for tag in all_tags {
         let p = pack_user_data(tag, PAYLOAD_MASK);
         assert_eq!(unpack_user_data(p), Some((tag, PAYLOAD_MASK)));
     }
-    assert_eq!(unpack_user_data(7u64 << 60), None);
+    assert_eq!(unpack_user_data(5u64 << 60), None);
     assert_eq!(unpack_user_data(u64::MAX), None);
 }
 
@@ -299,7 +296,7 @@ fn check_epoll_update(installed: u32, read: bool, write: bool) {
     );
 }
 
-/// Proves `epoll_mask_flags` and `deadline_to_epoll_timeout_ms` stay within `epoll_wait`'s
+/// Proves `epoll_mask_flags` and `deadline_to_poll_timeout_ms` stay within `epoll_wait`'s
 /// `[-1, i32::MAX]` contract without busy-spinning on sub-millisecond positive durations.
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_uring_epoll_mask_and_deadline_bounds() {
@@ -313,17 +310,17 @@ pub(super) fn proof_uring_epoll_mask_and_deadline_bounds() {
     assert_eq!((mask & OUT) != 0, has_write);
     assert_eq!(mask & !(IN | OUT), 0);
 
-    assert_eq!(deadline_to_epoll_timeout_ms(None), -1);
-    assert_eq!(deadline_to_epoll_timeout_ms(Some(Duration::ZERO)), 0);
+    assert_eq!(deadline_to_poll_timeout_ms(None), -1);
+    assert_eq!(deadline_to_poll_timeout_ms(Some(Duration::ZERO)), 0);
     assert_eq!(
-        deadline_to_epoll_timeout_ms(Some(Duration::from_nanos(1))),
+        deadline_to_poll_timeout_ms(Some(Duration::from_nanos(1))),
         1
     );
     assert_eq!(
-        deadline_to_epoll_timeout_ms(Some(Duration::from_nanos(1_000_001))),
+        deadline_to_poll_timeout_ms(Some(Duration::from_nanos(1_000_001))),
         2
     );
-    assert_eq!(deadline_to_epoll_timeout_ms(Some(Duration::MAX)), i32::MAX);
+    assert_eq!(deadline_to_poll_timeout_ms(Some(Duration::MAX)), i32::MAX);
 
     let secs: u64 = kani::any();
     let nanos: u32 = kani::any();
@@ -332,7 +329,7 @@ pub(super) fn proof_uring_epoll_mask_and_deadline_bounds() {
     if !valid {
         return;
     }
-    let t = deadline_to_epoll_timeout_ms(Some(Duration::new(secs, nanos)));
+    let t = deadline_to_poll_timeout_ms(Some(Duration::new(secs, nanos)));
     assert!(t >= 0);
     assert_eq!(t == 0, secs == 0 && nanos == 0);
     if secs > i32::MAX as u64 / 1_000 {

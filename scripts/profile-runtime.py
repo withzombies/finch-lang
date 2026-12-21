@@ -260,6 +260,9 @@ def check_counts(results, linux, epoll):
     limit(("sleep", "timer", "skipped"), ("futex", "__psynch_cvwait"), 256)
     limit(("sleep", "timer"), reactor, 14)
     limit(("skipped", "prefix"), reactor, 24)
+    # Four waves of 64 sleepers share one deadline queue. A cancelled
+    # sleeper must not need its own kernel timer registration and removal.
+    limit(("shared",), reactor, 96)
     if epoll:
         for mode, counts in results.items():
             expected = ("io_uring_setup", "epoll_create1", "epoll_ctl")
