@@ -1,0 +1,45 @@
+// scripts/test-stack-memory.py samples the process while every child waits.
+// Each child checks its own gzip result and keeps only its task alive.
+import compress
+import fs
+import process
+import strings
+import sync
+import tasks
+
+func roundTrip() {
+    let input: [UInt8] = [1, 2, 3]
+    let encoded = compress.gzip(input)
+    precondition(encoded.isOk)
+    precondition(compress.gunzip(encoded.unwrapOr([])) == .ok(input))
+}
+
+func main() {
+    let args = process.args()
+    precondition(args.count == 4)
+    let count = strings.parseInt(args[1]).unwrapOr(-1)
+    precondition(count >= 0)
+    let gzip = args[2] == "gzip"
+    let marker = args[3]
+    let gate = sync.Semaphore(1)
+    let ready = Atomic(0)
+    let finished = Atomic(0)
+    gate.acquire()
+    withScope { scope in
+        for _ in 0..<count {
+            scope.spawn {
+                if gzip { roundTrip() }
+                _ = ready.add(1)
+                gate.withPermit {
+                    _ = finished.add(1)
+                }
+            }
+        }
+        while ready.read() != count { tasks.sleep(milliseconds: 2) }
+        precondition(fs.writeString(marker, "ready").isOk)
+        while fs.readString(marker + ".done").isErr { tasks.sleep(milliseconds: 30) }
+        gate.release()
+    }
+    precondition(finished.read() == count)
+    print(f"done {count}")
+}

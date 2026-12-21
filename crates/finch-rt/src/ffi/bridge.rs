@@ -3,7 +3,7 @@
 //!
 //! Direct calls (`rt_ffi_call`):
 //! 1. Enter the worker's `InForeign(g)` boundary (no scheduler queue locks held).
-//! 2. Switch onto the worker's dedicated 256 KiB guarded native call stack with
+//! 2. Switch onto the worker's dedicated guarded native call stack with
 //!    16-byte stack alignment (never overwriting a suspended scheduler frame).
 //! 3. Execute the native thunk without allowing Rust unwinding across Finch frames.
 //! 4. Capture status & thread-local `errno`.
@@ -146,7 +146,7 @@ pub unsafe fn call_direct(thunk: NativeThunkFn, arg: *mut c_void) -> FfiCallOutc
                     unsafe { call_on_native_stack(native_stack, thunk, arg) }
                 }
                 None => {
-                    // External OS thread: already on a full OS stack.
+                    // Already on the worker's native stack or an external OS thread.
                     // SAFETY: Caller guarantees `thunk` and `arg` are valid.
                     // KANI: proof_ffi_thunk_dispatch_and_null_guard
                     unsafe { invoke_native_thunk_checked(Some(thunk), arg) }

@@ -17,14 +17,15 @@ use finch_abi::{GUARD_PAGE_BYTES_LINUX, GUARD_PAGE_BYTES_MACOS_ARM64, STACK_ALIG
 
 /// Default virtual reservation for green-thread guarded stacks (1 MiB).
 ///
-/// Anonymous `mmap` pages are demand-paged by the OS so untouched stack space
-/// consumes zero physical RAM, while providing generous headroom for native
-/// runtime batteries (`flate2`/`miniz_oxide`, `rustls`, `argon2`, `regex`,
-/// `sqlite3`, `libcurl`) in both debug and release builds.
+/// Anonymous pages get physical backing on demand. Task frames stay at
+/// stable addresses, including while parked. Leave headroom for generated
+/// Finch calls and native routines that still execute on the task stack.
 pub const DEFAULT_RUNTIME_TASK_STACK_BYTES: usize = finch_abi::DEFAULT_TASK_STACK_BYTES;
 
-/// Default reserved native-call stack size (256 KiB) for `rt_ffi_call`.
-pub const DEFAULT_NATIVE_CALL_STACK_BYTES: usize = 256 * 1024;
+/// One demand-paged reservation per worker. The old 256 KiB guard
+/// boundary is too close even for a three-byte gzip call in a debug
+/// runtime on macOS arm64. See `scripts/test-stack-memory.py`.
+pub const DEFAULT_NATIVE_CALL_STACK_BYTES: usize = 1024 * 1024;
 
 static LIVE_STACK_COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -129,7 +130,7 @@ impl GuardedStack {
         Self::allocate(DEFAULT_RUNTIME_TASK_STACK_BYTES)
     }
 
-    /// Allocates a guarded stack for direct native FFI calls (256 KiB usable + guard page).
+    /// Allocates one guarded stack per worker for synchronous native calls.
     pub fn allocate_native_call_stack() -> io::Result<Self> {
         Self::allocate(DEFAULT_NATIVE_CALL_STACK_BYTES)
     }

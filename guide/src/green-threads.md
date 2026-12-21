@@ -27,11 +27,24 @@ when you write the binding.
 
 ## Deep inputs and the call stack
 
-The current runtime reserves 1 MiB of virtual stack space for each
-green thread, plus a guard page. The operating system supplies physical
-pages as the task touches them. This reservation stays fixed while the
-task runs. It is an implementation detail, and the number of calls that
-fit depends on their local variables, arguments and build settings.
+Finch reserves 1 MiB of **address space** and a guard page for each
+green thread. The operating system supplies **physical memory** a page
+at a time as the task touches that space. A task that uses only one
+page pays for one page of stack memory, plus its runtime bookkeeping.
+The reservation stays fixed. Parking a task preserves the addresses of
+its locals, and a page it touched earlier can still be resident.
+
+For example, imagine 1,000 tasks that each compress a short message and
+then wait for a reply. A compression library can use far more stack
+space than the message itself. Finch runs the gzip, zlib and deflate
+work on a separate stack shared by successive calls on the same OS
+worker. Each call finishes before another task can use that stack.
+The 1,000 waiting tasks keep their own Finch frames. Only the workers
+need space for the compression library's temporary frames.
+
+The size of a Finch call frame depends on its local variables,
+arguments and build settings. The stack cannot currently grow beyond
+its reservation.
 
 A recursive call keeps the previous call's work on the stack. Reading
 one bracket per call can exhaust the stack even when the input fits
@@ -63,7 +76,8 @@ func main() {
 ```
 
 Finch also releases a chain like this using a work list. The
-[TOML and ASN.1 readers](stdlib/codecs.md) keep unfinished containers
+[TOML and ASN.1 readers](stdlib/codecs.md) and the
+[Redis parser](stdlib/sql-and-redis.md) keep unfinished containers
 on the heap. Code you write to visit the resulting tree still needs
 to manage its own traversal. When accepting outside data, choose an
 input size appropriate for your application's memory budget.

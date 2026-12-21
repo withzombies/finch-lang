@@ -5,6 +5,7 @@
 use super::codec_input::{Feed, WINDOW, read_size};
 use crate::batteries::input::buffer_export;
 use crate::batteries::wire::{alloc_u8_array, wire_ok};
+use crate::sched::native::on_worker;
 use finch_abi::ObjHeader;
 use flate2::{Compression, bufread::MultiGzDecoder, write::GzEncoder};
 use sha2::{Digest, Sha256};
@@ -76,17 +77,16 @@ buffer_export! { fn rt_gzip_write(id: i64, chunk: bytes) -> *mut ObjHeader => en
 buffer_export! { fn rt_gzip_finish(id: i64) -> *mut ObjHeader => encode_finish; }
 
 fn encoder_start() -> i64 {
-    register(Codec::Encode(Box::new(GzEncoder::new(
-        Vec::new(),
-        Compression::default(),
-    ))))
+    register(on_worker(|| {
+        Codec::Encode(Box::new(GzEncoder::new(Vec::new(), Compression::default())))
+    }))
 }
 
 fn encode(id: i64, chunk: &[u8]) -> *mut ObjHeader {
     let Some(Codec::Encode(mut encoder)) = take(id) else {
         return alloc_u8_array(&[0]);
     };
-    if chunk.len() > WINDOW || encoder.write_all(chunk).is_err() {
+    if chunk.len() > WINDOW || on_worker(|| encoder.write_all(chunk)).is_err() {
         return alloc_u8_array(&[0]);
     }
     let result = wire_ok(encoder.get_ref());
@@ -99,7 +99,7 @@ fn encode_finish(id: i64) -> *mut ObjHeader {
     let Some(Codec::Encode(encoder)) = take(id) else {
         return alloc_u8_array(&[0]);
     };
-    match encoder.finish() {
+    match on_worker(|| encoder.finish()) {
         Ok(output) => wire_ok(&output),
         Err(_) => alloc_u8_array(&[0]),
     }
@@ -110,9 +110,9 @@ buffer_export! { fn rt_gzip_feed(id: i64, chunk: bytes) -> i64 => feed; }
 buffer_export! { fn rt_gzip_read(id: i64, max: i64) -> *mut ObjHeader => decode; }
 
 fn decoder_start() -> i64 {
-    register(Codec::Decode(Box::new(
-        MultiGzDecoder::new(Feed::default()),
-    )))
+    register(on_worker(|| {
+        Codec::Decode(Box::new(MultiGzDecoder::new(Feed::default())))
+    }))
 }
 
 fn feed(id: i64, chunk: &[u8]) -> i64 {
@@ -137,7 +137,7 @@ fn decode(id: i64, max: i64) -> *mut ObjHeader {
         return alloc_u8_array(&[0]);
     };
     let mut output = vec![0; size];
-    let result = match decoder.read(&mut output) {
+    let result = match on_worker(|| decoder.read(&mut output)) {
         Ok(0) => return wire_ok(&[]),
         Ok(n) => wire_ok(&output[..n]),
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => alloc_u8_array(&[2]),

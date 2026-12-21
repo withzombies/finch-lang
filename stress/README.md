@@ -310,6 +310,32 @@ script stops before starting the agent.
 See [Calling Rust async functions from Finch](../guide/src/rust-futures.md)
 for the polling and cancellation rules.
 
+## Measure parked green threads
+
+Build `finchc` and `finch-rt` in release mode. Then run the
+[stack measurement](../scripts/test-stack-memory.py) on macOS or Linux.
+
+```sh
+python3 -I scripts/test-stack-memory.py --tasks 1536
+```
+
+The [program](stdlib/parked_tasks.finch) parks every child behind a
+semaphore. In the second run each child first compresses and decompresses
+three bytes. The script samples the process with `ps`, opens the gate and
+checks that every child finished. It subtracts a fresh zero-child run for
+each workload before dividing by the task count.
+
+- **RSS/task** estimates resident memory per additional task. It includes
+  runtime bookkeeping, allocator state and a share of the worker costs.
+- **VSZ/task** estimates the virtual address space per task, including
+  its guard page. The OS backs pages as the task touches them.
+
+Use a matching compiler and runtime for comparisons. To measure an
+unoptimized runtime, build `cargo build --locked -p finch-rt` and pass
+`--runtime-lib target/debug/libfinch_rt.a`. Finch code stays optimized.
+Page size, worker count and other activity affect the numbers. Compare
+several runs on the same host before drawing conclusions.
+
 ## Run larger inputs and check for leaks
 
 For larger inputs, run the heavy suite. By default, each case runs three

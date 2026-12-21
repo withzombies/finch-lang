@@ -789,6 +789,36 @@ pub(super) fn proof_worker_context_switch_and_stack_reclaim_state() {
     assert!(pm.claim_runnable().is_err());
 }
 
+/// The assembly model separately checks stack restoration. Exercise the
+/// real Rust call record here, including a rejected second invocation.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_native_stack_borrowed_call() {
+    use crate::sched::native::{claim, dispatch};
+    let busy = core::cell::Cell::new(false);
+    let first = claim(&busy);
+    assert!(first.is_some());
+    assert!(claim(&busy).is_none());
+    drop(first);
+    assert!(!busy.get());
+    let input: u32 = kani::any();
+    let mut calls = 0_u32;
+    let reply = dispatch(
+        || {
+            calls += 1;
+            input.wrapping_add(7)
+        },
+        |thunk, arg| {
+            // SAFETY: The dispatcher supplies the exclusive live record of this type.
+            let status = unsafe { thunk(arg) };
+            // SAFETY: The record is still live. Its work has already been taken.
+            assert_eq!(unsafe { thunk(arg) }, -1);
+            status
+        },
+    );
+    assert_eq!(calls, 1);
+    assert_eq!(reply, Some(input.wrapping_add(7)));
+}
+
 /// Proves worker C ABI poll/yield/sleep status mapping and null-TLS/null-argv entry guards.
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_worker_c_abi_entry_and_poll_guards() {
@@ -811,6 +841,7 @@ pub(super) fn proof_worker_c_abi_entry_and_poll_guards() {
 /// Runs every Kani proof harness in this module as a concrete smoke test under `kani-check`.
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub(super) fn run_smoke_proofs() {
+    proof_native_stack_borrowed_call();
     proof_asm_context_switch_roundtrip_and_aapcs64_preservation();
     proof_asm_context_switch_self_alias_safety();
     proof_asm_task_trampoline_entry_and_brk_trap();

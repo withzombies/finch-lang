@@ -6,6 +6,7 @@ use super::codec_stream::{Codec, insert, register, take};
 use super::zip_step::advance;
 use crate::batteries::input::buffer_export;
 use crate::batteries::wire::{alloc_u8_array, wire_ok};
+use crate::sched::native::on_worker;
 use finch_abi::ObjHeader;
 use flate2::{Decompress, FlushDecompress, Status};
 use std::io::{self, BufRead};
@@ -53,7 +54,7 @@ buffer_export! { fn rt_zip_inflate_feed(id: i64, chunk: bytes) -> i64 => feed; }
 buffer_export! { fn rt_zip_inflate_read(id: i64, max: i64) -> *mut ObjHeader => decode; }
 
 fn create() -> i64 {
-    register(Codec::Zip(Box::new(Decoder::new())))
+    register(on_worker(|| Codec::Zip(Box::new(Decoder::new()))))
 }
 
 fn feed(id: i64, chunk: &[u8]) -> i64 {
@@ -77,7 +78,7 @@ fn decode(id: i64, max: i64) -> *mut ObjHeader {
         return alloc_u8_array(&[0]);
     };
     let mut output = vec![0; size];
-    let result = match decoder.read(&mut output) {
+    let result = match on_worker(|| decoder.read(&mut output)) {
         Ok(0) => return wire_ok(&[]),
         Ok(n) => wire_ok(&output[..n]),
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => alloc_u8_array(&[2]),
@@ -92,9 +93,12 @@ buffer_export! { fn rt_zip_deflate_write(id: i64, chunk: bytes) -> *mut ObjHeade
 buffer_export! { fn rt_zip_deflate_finish(id: i64) -> *mut ObjHeader => finish; }
 
 fn encoder_start() -> i64 {
-    register(Codec::Deflate(Box::new(
-        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default()),
-    )))
+    register(on_worker(|| {
+        Codec::Deflate(Box::new(flate2::write::DeflateEncoder::new(
+            Vec::new(),
+            flate2::Compression::default(),
+        )))
+    }))
 }
 
 fn encode(id: i64, chunk: &[u8]) -> *mut ObjHeader {
@@ -102,7 +106,7 @@ fn encode(id: i64, chunk: &[u8]) -> *mut ObjHeader {
     let Some(Codec::Deflate(mut encoder)) = take(id) else {
         return alloc_u8_array(&[0]);
     };
-    if chunk.len() > super::codec_input::WINDOW || encoder.write_all(chunk).is_err() {
+    if chunk.len() > super::codec_input::WINDOW || on_worker(|| encoder.write_all(chunk)).is_err() {
         return alloc_u8_array(&[0]);
     }
     let result = wire_ok(encoder.get_ref());
@@ -115,7 +119,7 @@ fn finish(id: i64) -> *mut ObjHeader {
     let Some(Codec::Deflate(encoder)) = take(id) else {
         return alloc_u8_array(&[0]);
     };
-    match encoder.finish() {
+    match on_worker(|| encoder.finish()) {
         Ok(output) => wire_ok(&output),
         Err(_) => alloc_u8_array(&[0]),
     }

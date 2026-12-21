@@ -723,7 +723,7 @@ mod tests {
     fn call_on_stack_aligns_unaligned_top_and_survives_caller_saved_clobber() {
         let native_stack = GuardedStack::allocate_native_call_stack().expect("native stack");
         // Intentionally pass an unaligned top (`initial_sp - 7`) to test `and x0, x0, #-16`.
-        // SAFETY: `initial_sp - 7` lies well inside the writable 256 KiB native stack.
+        // SAFETY: `initial_sp - 7` lies well inside the writable native stack.
         let unaligned_top = unsafe { native_stack.initial_sp().sub(7) };
         assert_ne!(unaligned_top.addr() % 16, 0);
 

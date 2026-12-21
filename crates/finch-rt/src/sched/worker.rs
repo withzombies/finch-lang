@@ -128,6 +128,7 @@ pub(crate) struct WorkerTls {
 
 thread_local! {
     static ACTIVE_WORKER_TLS: Cell<*mut WorkerTls> = const { Cell::new(std::ptr::null_mut()) };
+    static NATIVE_STACK_BUSY: Cell<bool> = const { Cell::new(false) };
 }
 
 static DEFAULT_RUNTIME: OnceLock<Mutex<Option<Weak<RuntimeInner>>>> = OnceLock::new();
@@ -983,6 +984,12 @@ unsafe extern "C" fn finch_task_entry_trampoline(arg: *mut c_void) -> ! {
 ///
 /// Must NOT be called while holding any scheduler or resource mutex.
 fn switch_to_scheduler(action: TaskExitAction) {
+    // The worker reuses its native stack for the very next task. Never
+    // save a context there or let a borrowed TLS lease migrate with a task.
+    if NATIVE_STACK_BUSY.get() {
+        eprintln!("Finch runtime error: cannot suspend on a worker's native stack");
+        std::process::abort();
+    }
     let (task_ctx, sched_ctx) = ACTIVE_WORKER_TLS.with(|cell| {
         let tls_ptr = cell.get();
         assert!(
@@ -1221,19 +1228,24 @@ pub(crate) fn exit_worker_foreign(worker: &Arc<WorkerSlot>, expected_gen: u64) {
     }
 }
 
-/// Invokes `f` with a reference to the current worker's reserved native call stack (if on a worker).
+/// A nested call already on the native stack must continue from the current
+/// stack pointer. Switching back to the top would overwrite its caller.
 pub(crate) fn with_worker_native_stack<R>(f: impl FnOnce(Option<&GuardedStack>) -> R) -> R {
     ACTIVE_WORKER_TLS.with(|cell| {
         let ptr = cell.get();
         if ptr.is_null() {
-            f(None)
-        } else {
+            return f(None);
+        }
+        NATIVE_STACK_BUSY.with(|busy| {
+            let Some(_lease) = super::native::claim(busy) else {
+                return f(None);
+            };
             // SAFETY: `ptr` points to this worker thread's live `WorkerTls` and `native_call_stack`
-            // is exclusively owned by this OS worker thread.
+            // is exclusively owned by this OS worker thread for the lifetime of the lease.
             // KANI: proof_worker_tls_null_and_field_access_safety
             let stack_ref = unsafe { &(*ptr).native_call_stack };
             f(Some(stack_ref))
-        }
+        })
     })
 }
 
