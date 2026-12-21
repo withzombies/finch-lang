@@ -1282,6 +1282,7 @@ fn valid_after_generic_close(
             ItemKind::Punct(
                 PunctKind::LParen
                     | PunctKind::LBrace
+                    | PunctKind::RBrace
                     | PunctKind::RParen
                     | PunctKind::RBracket
                     | PunctKind::Comma
@@ -1305,6 +1306,7 @@ fn valid_after_generic_close(
             ItemKind::Punct(
                 PunctKind::LParen
                     | PunctKind::LBrace
+                    | PunctKind::RBrace
                     | PunctKind::Dot
                     | PunctKind::QuestionDot
                     | PunctKind::RParen

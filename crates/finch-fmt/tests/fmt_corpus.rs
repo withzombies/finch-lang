@@ -87,6 +87,17 @@ func run(actor: Job) {
 }
 
 #[test]
+fn a_final_generic_field_can_end_at_the_closing_brace() {
+    let src = "\
+class Counter { let total: Atomic<Int> }
+struct Nested { let value: Result<Int, Result<Int, Never>> }
+class Names { let saved: alias<Int> }
+func below(_ a: Int, _ b: Int) -> Bool { a < b }
+";
+    assert_eq!(fmt_default(src), src);
+}
+
+#[test]
 fn distinguishes_generics_from_comparisons_and_nested_gtgt() {
     let src = "\
 func twice< T : Scored & Send , U >( _ item : T ) -> Result< T , StartupError< U >> where T.Item == Int {
