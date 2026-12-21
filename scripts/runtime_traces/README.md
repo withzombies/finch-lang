@@ -38,6 +38,27 @@ default run it also repeats `late` and `groupcancel` with a delayed return
 from `write`. This widens the interval between waking the reactor and
 finishing timer registration.
 
+### Test epoll directly
+
+Run `./scripts/test-epoll.sh` on Linux. It builds a separate runtime in
+`target/test-epoll` with `finch-rt/test-epoll` enabled. Both the scheduler
+and the thread-local file helpers bypass ring creation. The system setting,
+normal release runtime and original fixture stay unchanged.
+
+The script runs Rust runtime tests, the default and large Finch workloads,
+single-CPU I/O and cancellation checks, ten standard library suites and
+the socket, resource and cancellation stress programs. Only tests that
+directly require an active ring are reserved for the normal build.
+The `rearm` workload times out a socket read and retries on the same
+connection. The trace must show registrations beyond the idle wake
+descriptor and at least one wait. The two `runtime-trace-epoll-direct*.json`
+reports must have zero `io_uring_*` syscalls, including in worker threads.
+
+For an existing binary pass `--expect-backend epoll` to enforce that
+condition, or `--expect-backend io_uring` to require real setup and use.
+Neither option injects errors. Keep the `--epoll ENOSYS` and `--epoll EPERM`
+runs on the ordinary build to check the transition after a failed setup.
+
 ## macOS
 
 The [library probes](library.d) attach after the fixture reports ready.

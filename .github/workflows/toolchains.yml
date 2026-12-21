@@ -92,6 +92,9 @@ jobs:
                 --check --json "target/runtime-trace-epoll-$reason.json"
             done
           fi
+      - name: Run the runtime and I/O suites with ring creation disabled
+        if: runner.os == 'Linux'
+        run: ./scripts/test-epoll.sh
       - name: Keep runtime syscall counts
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

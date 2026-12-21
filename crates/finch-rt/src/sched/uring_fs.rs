@@ -26,7 +26,7 @@ use io_uring::{IoUring, opcode};
 
 use crate::sched::poller_io_uring::{
     LinkedReadOutcome, clamp_io_len, classify_linked_read_outcome, cqe_result_to_errno,
-    duration_to_timer_timespec_parts, is_uring_unavailable_errno,
+    duration_to_timer_timespec_parts, is_uring_unavailable_errno, open_ring,
 };
 
 const TLS_RING_ENTRIES: u32 = 64;
@@ -53,9 +53,11 @@ where
     TLS_URING.with(|cell| {
         let mut guard = cell.try_borrow_mut().ok()?;
         if matches!(*guard, TlsUring::Uninitialized) {
-            *guard = match IoUring::new(TLS_RING_ENTRIES) {
-                Ok(ring) => TlsUring::Ready(Box::new(ring)),
-                Err(_) => TlsUring::Unavailable,
+            *guard = match open_ring(TLS_RING_ENTRIES) {
+                Ok(Some(ring)) => TlsUring::Ready(Box::new(ring)),
+                // File operations have always been able to retry with
+                // ordinary syscalls even when ring allocation fails.
+                Ok(None) | Err(_) => TlsUring::Unavailable,
             };
         }
         match &mut *guard {
@@ -611,11 +613,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn uring_fs_is_available_and_crud_works() {
-        assert!(
-            is_available(),
-            "expected thread-local io_uring on Linux 6.8"
-        );
+    fn file_operations_follow_the_selected_backend() {
+        assert_eq!(is_available(), !cfg!(feature = "test-epoll"));
 
         let base = std::env::temp_dir().join(format!("finch_uring_fs_test_{}", std::process::id()));
         let base_c = path_to_cstring(&base).expect("base cstr");

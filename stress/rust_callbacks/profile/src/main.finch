@@ -94,6 +94,7 @@ func main() -> Result<Void, IOError> {
         case "idle" => {}
         case "tasks" => shortTasks()
         case "socket" => { socketLines()? }
+        case "rearm" => { rearmReads()? }
         case "file" => { sharedPosition(args[2])? }
         case "reader" => { bufferedLines(args[2])? }
         case "udp" => { datagrams()? }

@@ -225,6 +225,21 @@ pub(crate) const fn is_uring_unavailable_errno(errno: i32) -> bool {
     errno == libc::ENOSYS || errno == libc::EPERM
 }
 
+/// Both the scheduler and worker-local file operations must honor an
+/// epoll-only test build. A normal build still propagates setup failures
+/// other than a missing or forbidden syscall to the scheduler.
+#[cfg(target_os = "linux")]
+pub(super) fn open_ring(entries: u32) -> std::io::Result<Option<io_uring::IoUring>> {
+    if cfg!(feature = "test-epoll") {
+        return Ok(None);
+    }
+    match io_uring::IoUring::new(entries) {
+        Ok(ring) => Ok(Some(ring)),
+        Err(err) if err.raw_os_error().is_some_and(is_uring_unavailable_errno) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 /// Clamps a Rust slice length to `i32::MAX as u32` so `io_uring` CQE byte counts never wrap
 /// into negative `i32` error codes.
 #[inline]
@@ -339,9 +354,8 @@ mod linux_impl {
     use super::{
         CqeAction, EpollUpdate, InFlightPhase, PAYLOAD_MASK, UringTag, WaiterAction, WakePending,
         clamp_io_len, cqe_result_to_errno, deadline_to_poll_timeout_ms,
-        duration_to_poll_timespec_parts, epoll_mask_flags, epoll_update,
-        is_uring_unavailable_errno, pack_user_data, transition_inflight_on_cqe,
-        transition_inflight_on_waiter_resume, unpack_user_data,
+        duration_to_poll_timespec_parts, epoll_mask_flags, epoll_update, open_ring, pack_user_data,
+        transition_inflight_on_cqe, transition_inflight_on_waiter_resume, unpack_user_data,
     };
     use crate::sched::park::WakeReason;
     use crate::sched::poller_kqueue::{
@@ -939,14 +953,11 @@ mod linux_impl {
     }
 
     impl IoUringPoller {
-        /// Creates a new `IoUringPoller`, falling back to `epoll` only on `ENOSYS`/`EPERM`.
+        /// Prefer a ring unless setup is unavailable or disabled in a test build.
         pub fn new() -> io::Result<Self> {
-            let backend = match IoUring::new(RING_ENTRIES) {
-                Ok(ring) => Backend::IoUring(Box::new(IoUringBackend::new(ring)?)),
-                Err(err) if err.raw_os_error().is_some_and(is_uring_unavailable_errno) => {
-                    Backend::Epoll(EpollBackend::new()?)
-                }
-                Err(err) => return Err(err),
+            let backend = match open_ring(RING_ENTRIES)? {
+                Some(ring) => Backend::IoUring(Box::new(IoUringBackend::new(ring)?)),
+                None => Backend::Epoll(EpollBackend::new()?),
             };
             Ok(Self::with_backend(backend))
         }
@@ -1649,7 +1660,8 @@ mod linux_impl {
     #[cfg(all(test, not(miri)))]
     mod epoll_tests;
 
-    #[cfg(all(test, not(miri)))]
+    // These three tests exercise the ring API directly, including SQEs.
+    #[cfg(all(test, not(miri), not(feature = "test-epoll")))]
     mod tests {
         use super::*;
         use crate::sched::sysmon::RuntimeConfig;

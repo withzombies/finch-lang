@@ -86,7 +86,23 @@ class TraceLimits(unittest.TestCase):
     def test_epoll_must_really_replace_the_ring(self):
         for reason in ("ENOSYS", "EPERM"):
             with self.subTest(reason=reason), self.assertRaisesRegex(RuntimeError, "epoll fallback"):
-                profiler["check_counts"]({"idle": {"io_uring_setup": 1}}, True, reason)
+                profiler["check_counts"]({"idle": {"io_uring_setup": 1, "io_uring_enter": 1}}, True, reason)
+
+    def test_direct_epoll_rejects_even_one_file_ring_and_idle_only_registrations(self):
+        check = profiler["check_backend"]
+        idle = {"epoll_create1": 1, "epoll_ctl": 1, "epoll_pwait": 1}
+        sample = {"idle": idle, "rearm": dict(idle, epoll_ctl=12)}
+        check(sample, "epoll")
+        with self.assertRaisesRegex(RuntimeError, "did not exercise"):
+            check(sample, "io_uring")
+        with self.assertRaisesRegex(RuntimeError, "eventfd"):
+            check({"idle": idle, "rearm": idle}, "epoll")
+        with self.assertRaisesRegex(RuntimeError, "did not wait"):
+            check({"idle": idle, "rearm": dict(idle, epoll_ctl=3, epoll_pwait=0)}, "epoll")
+        for op in ("io_uring_setup", "io_uring_register", "io_uring_enter"):
+            sample["file"] = {**idle, op: 1}
+            with self.subTest(op=op), self.assertRaisesRegex(RuntimeError, "file used io_uring"):
+                check(sample, "epoll")
 
 
 if __name__ == "__main__":

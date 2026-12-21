@@ -24,6 +24,18 @@ fn earlier_timer_wakes_either_linux_backend_and_the_later_timer_can_be_cancelled
     Ok(())
 }
 
+#[cfg(feature = "test-epoll")]
+#[test]
+fn scheduler_and_file_workers_start_without_a_ring() -> io::Result<()> {
+    let poller = IoUringPoller::new()?;
+    assert!(!poller.is_io_uring_active());
+    assert!(!crate::sched::uring_fs::is_available());
+    let worker = std::thread::spawn(crate::sched::uring_fs::is_available);
+    assert!(!worker.join().expect("file worker"));
+    Ok(())
+}
+
+#[cfg(not(feature = "test-epoll"))]
 #[test]
 fn earlier_timer_wakes_a_ring_without_extended_wait() -> io::Result<()> {
     // Exercise the ring descriptor wait even on newer CI kernels.

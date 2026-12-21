@@ -28,9 +28,9 @@ def options(args):
     for flag in ("kernel", "from_exec", "sudo", "check", "stack_check", "timer_race"):
         if getattr(args, flag):
             flags.append("--" + flag.replace("_", "-"))
-    for key in ("suite", "epoll"):
+    for key in ("suite", "epoll", "expect_backend"):
         if getattr(args, key):
-            flags.extend(["--" + key, getattr(args, key)])
+            flags.extend(["--" + key.replace("_", "-"), getattr(args, key)])
     for case in args.case or ():
         flags.extend(["--case", case])
     return flags

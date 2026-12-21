@@ -68,6 +68,9 @@ batteries = [
     "dep:rcgen",
 ]
 kani-check = []
+# Exercise Linux without any rings, including the per-thread file cache.
+# Only enable this in a separate test build. See scripts/test-epoll.sh.
+test-epoll = []
 
 [dev-dependencies]
 finch-runtime = { path = "../finch-runtime" }

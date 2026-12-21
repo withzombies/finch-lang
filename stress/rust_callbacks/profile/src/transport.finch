@@ -2,6 +2,35 @@ import io
 import process
 import tasks
 
+// The ordinary loopback test writes first and may never need a readiness
+// notification. Here each timed-out read leaves the same socket available
+// for the next reader. Closing and reopening encourages descriptor reuse.
+func rearmReads() -> Result<Void, IOError> {
+    return io.withListener("127.0.0.1:0") { listener in
+        for _ in 0..<8 {
+            io.withConnection(f"127.0.0.1:{listener.localPort()}") { peer in
+                let socket = listener.accept()?
+                return socket.use { reader in retryReads(reader, from: peer) }
+            }?
+        }
+        return .ok(())
+    }
+}
+
+func retryReads(_ reader: Socket, from peer: Socket) -> Result<Void, IOError> {
+    for line in ["one", "two", "three"] {
+        let empty = tasks.withTimeout(milliseconds: 3) { () -> Result<String, IOError> in
+            return reader.readLine()
+        }
+        guard case .err(.expired) = empty else { precondition(false); return .ok(()) }
+        par let received = reader.readLine()?
+        tasks.sleep(milliseconds: 2)
+        peer.writeAll(line + "\n")?
+        precondition(received == line)
+    }
+    return .ok(())
+}
+
 // Wait for each reply before sending the next request.
 func echoDatagram(_ client: io.UdpSocket, _ server: io.UdpSocket) -> Result<Void, IOError> {
     client.send([0, 255])?

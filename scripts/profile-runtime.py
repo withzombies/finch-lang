@@ -40,7 +40,7 @@ SUITES = {
     ),
     "futures": ("direct", "ready", "wake", "external", "timer", "group"),
     "pool": ("slow", "blocking", "pool", "rustfile"),
-    "io": ("file", "reader", "socket", "udp", "process", "pipes"),
+    "io": ("file", "reader", "socket", "udp", "rearm", "process", "pipes"),
 }
 DEFAULT_MODES = [case for suite in SUITES.values() for case in suite]
 # Keep large memory and trace captures opt-in.
@@ -77,6 +77,34 @@ def report_table(results, modes):
     print(f"{'Operation':<30}" + "".join(f"{m:>11}" for m in columns))
     for op in rows:
         print(f"{op:<30}" + "".join(f"{results[m].get(op, 0):>11,}" for m in columns))
+
+
+def check_backend(results, backend, injected=None):
+    """Confirm what ran, including worker-local rings used for filesystem calls."""
+    failures = []
+    for mode, counts in results.items():
+        setup = counts.get("io_uring_setup", 0)
+        entries = counts.get("io_uring_enter", 0)
+        if backend == "io_uring":
+            if not (setup and entries):
+                failures.append(f"{mode} did not exercise io_uring")
+            continue
+        if injected:
+            if not setup or entries:
+                failures.append(f"{mode} did not take the epoll fallback after {injected}")
+        elif any(n for name, n in counts.items() if name.startswith("io_uring_")):
+            failures.append(f"{mode} used io_uring in the epoll-only build")
+        if not counts.get("epoll_create1") or not counts.get("epoll_ctl"):
+            failures.append(f"{mode} did not set up epoll")
+        # One registration is the eventfd used to wake the scheduler. A
+        # ready socket alone may complete without visiting the reactor.
+        if mode == "rearm":
+            if counts.get("epoll_ctl", 0) <= results["idle"].get("epoll_ctl", 0):
+                failures.append("rearm did not register a descriptor beyond the idle eventfd")
+            if not any(counts.get(key) for key in ("epoll_wait", "epoll_pwait", "epoll_pwait2")):
+                failures.append("rearm did not wait in epoll")
+    if failures:
+        raise RuntimeError("\n".join(failures))
 
 
 def check_counts(results, linux, epoll):
@@ -142,10 +170,7 @@ def check_counts(results, linux, epoll):
     # sleeper must not need its own kernel timer registration and removal.
     limit(("shared", "slots", "joins128", "joins5000", "joins4x"), reactor, 96)
     if epoll:
-        for mode, counts in results.items():
-            expected = ("io_uring_setup", "epoll_create1", "epoll_ctl")
-            if not all(counts.get(name, 0) for name in expected) or counts.get("io_uring_enter"):
-                failures.append(f"{mode} did not take the epoll fallback after {epoll}")
+        check_backend(results, "epoll", epoll)
     if not linux:
         if results["idle"].get("fixture:exec"):
             if any(name.startswith("child:") for name in results["idle"]):
@@ -228,9 +253,13 @@ def profile(args, folder):
         }
         if args.stack_check:
             data["stack_sizes"] = SIZES
+        if args.expect_backend:
+            data["expected_backend"] = args.expect_backend
         if races:
             data["timer_race"] = races
         args.json.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    if args.expect_backend:
+        check_backend(results, args.expect_backend)
     if args.check:
         check_counts(results, linux, args.epoll)
     if args.stack_check:
@@ -257,10 +286,15 @@ def main():
     parser.add_argument("--no-trace", action="store_true", help="validate results without a tracer")
     parser.add_argument("--repeat", type=int, default=1, help="run each --no-trace case N times")
     parser.add_argument("--check", action="store_true", help="check for excessive call counts")
-    parser.add_argument(
+    backend = parser.add_mutually_exclusive_group()
+    backend.add_argument(
         "--epoll",
         choices=("ENOSYS", "EPERM"),
         help="Linux only, make strace return this error from io_uring_setup to exercise epoll",
+    )
+    backend.add_argument(
+        "--expect-backend", choices=("epoll", "io_uring"),
+        help="verify the Linux backend without injecting errors (epoll requires zero ring syscalls)",
     )
     parser.add_argument("--json", type=Path, help="write the full per-case counts")
     parser.add_argument(
@@ -285,7 +319,8 @@ def main():
         parser.error("--from-exec requires --kernel")
     if args.repeat < 1 or (args.repeat != 1 and not args.no_trace):
         parser.error("--repeat requires --no-trace and a positive count")
-    tracing = (args.check, args.json, args.sudo, args.kernel, args.stack_check, args.timer_race, args.epoll)
+    tracing = (args.check, args.json, args.sudo, args.kernel, args.stack_check,
+               args.timer_race, args.epoll, args.expect_backend)
     if args.no_trace and any(tracing):
         parser.error("--no-trace only supports functional checks")
     if args.ssh:
@@ -293,8 +328,8 @@ def main():
             parser.error("--ssh requires a local --executable built for the destination")
         remote.run(args)
         return
-    if args.epoll and platform.system() != "Linux":
-        parser.error("--epoll requires tracing on Linux")
+    if (args.epoll or args.expect_backend) and platform.system() != "Linux":
+        parser.error("--epoll and --expect-backend require tracing on Linux")
     if args.kernel and platform.system() != "Darwin":
         parser.error("--kernel requires tracing on macOS")
     if args.stack_check and platform.system() != "Linux" and not args.kernel:

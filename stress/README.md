@@ -380,6 +380,10 @@ for reason in ENOSYS EPERM; do
 done
 ```
 
+Also run [`./scripts/test-epoll.sh`](../scripts/runtime_traces/README.md#test-epoll-directly)
+on Linux. This tests a separately linked runtime that never tries to open
+a ring. It checks both the scheduler and worker-local file operations.
+
 On macOS, the tracing run needs permission to attach DTrace to the test
 program. If required, pass `--sudo` to use `sudo -n` for DTrace alone.
 Run the build and the program as your normal user. If attaching is

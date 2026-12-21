@@ -49,6 +49,12 @@ the old pair. `forks` counts 1,024 leaves with one slot, then four.
 Compare `mmap` to `idle`. The count is cumulative, so even a four-slot
 pool can map more than four stacks as tasks finish and others start.
 
+The [`rearm` I/O case](src/transport.finch) opens eight TCP connections in
+sequence. On each connection it times out a read, starts another reader
+and checks the next line. It repeats this three times. The peer delays
+each write to exercise registration, cancellation and handoff even on
+fast loopback devices.
+
 ## Stress cancellation and joins
 
 Run `--suite bursts` separately. These cases deliberately keep thousands
