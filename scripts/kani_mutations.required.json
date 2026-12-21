@@ -770,6 +770,9 @@
   "kani_proofs::tbb_engine::proof_stream_pull_factory": [
     "stream-tag-demands-exact-size"
   ],
+  "kani_proofs::uring::proof_descriptor_ownership": [
+    "descriptor-forget-zero"
+  ],
   "kani_proofs::uring::proof_file_worker_completion": [
     "file-ring-keep-unsent",
     "file-ring-overwrite-result",

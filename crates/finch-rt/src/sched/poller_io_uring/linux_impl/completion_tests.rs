@@ -139,6 +139,15 @@ fn lock<T>(mutex: &Mutex<T>) -> io::Result<MutexGuard<'_, T>> {
 }
 
 fn parked_read(uring: &IoUringBackend, child: &TaskHandle) -> io::Result<(u64, usize)> {
+    let id = parked_operation(uring, child)?;
+    let map = lock(&uring.in_flight)?;
+    let OwnedOpBuffer::Bytes(bytes) = &map[&id].buf else {
+        return Err(io::Error::other("missing read buffer"));
+    };
+    Ok((id, bytes.as_ptr().addr()))
+}
+
+fn parked_operation(uring: &IoUringBackend, child: &TaskHandle) -> io::Result<u64> {
     let deadline = Instant::now() + LIMIT;
     let generation = loop {
         if let ParkState::Parked { generation } = child.task().park.state() {
@@ -161,10 +170,7 @@ fn parked_read(uring: &IoUringBackend, child: &TaskHandle) -> io::Result<(u64, u
             .ok_or_else(|| io::Error::other("missing read waiter"))?;
         assert_eq!(waiter.wait_gen, generation);
         assert!(Arc::ptr_eq(&waiter.task, child.task()));
-        let OwnedOpBuffer::Bytes(bytes) = &op.buf else {
-            return Err(io::Error::other("missing read buffer"));
-        };
-        Ok((id, bytes.as_ptr().addr()))
+        Ok(id)
     }
 }
 
@@ -202,4 +208,62 @@ fn receive(
             return Err(err);
         }
     }
+}
+#[test]
+fn late_accept_closes_the_unclaimed_socket_only_on_the_original_completion() -> io::Result<()> {
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+
+    let runtime = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        ..RuntimeConfig::default()
+    })?;
+    let poller = Arc::new(IoUringPoller::new()?);
+    let Backend::IoUring(uring) = &poller.backend else {
+        return Err(io::Error::other("this test requires io_uring"));
+    };
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut peer = TcpStream::connect(listener.local_addr()?)?;
+    let fd = listener.as_raw_fd();
+    let (tx, rx) = mpsc::channel();
+    let worker = Arc::clone(&poller);
+    let child = runtime.spawn(move || {
+        let result = worker.uring_accept(fd);
+        let _ = tx.send(result.err().and_then(|e| e.raw_os_error()));
+    })?;
+
+    let id = parked_operation(uring, &child)?;
+    let accept = pack_user_data(UringTag::AsyncOp, id);
+    let cancel = pack_user_data(UringTag::Cancel, id);
+    let mut completions = HashMap::new();
+    {
+        let mut ring = lock(&uring.ring_state)?;
+        submit_one(uring, &mut ring)?;
+        receive(&mut ring, &mut completions, 1)?;
+        assert!(completions[&accept] >= 0);
+        // The kernel has already created a socket. Only the test can
+        // deliver that result. Have cancellation win the waiter first.
+        runtime.cancel(&child, 0);
+        assert_eq!(
+            rx.recv_timeout(LIMIT).map_err(io::Error::other)?,
+            Some(libc::ECANCELED)
+        );
+        child.join_blocking();
+        submit_one(uring, &mut ring)?;
+        receive(&mut ring, &mut completions, 2)?;
+    }
+    poller.dispatch_uring_completions(uring, [(cancel, completions[&cancel])]);
+    let mut byte = [0u8];
+    peer.set_nonblocking(true)?;
+    assert!(matches!(peer.read(&mut byte), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+    peer.set_nonblocking(false)?;
+    peer.set_read_timeout(Some(LIMIT))?;
+    poller.dispatch_uring_completions(uring, [(accept, completions[&accept])]);
+    assert!(lock(&uring.in_flight)?.is_empty());
+    assert_eq!(
+        peer.read(&mut byte)?,
+        0,
+        "the unclaimed connection must be closed"
+    );
+    Ok(())
 }

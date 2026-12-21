@@ -217,6 +217,7 @@ REQUIRED = {
         "kani_proofs::codec_and_core_io::proof_core_io_print_c_abi_null_and_primitives": 4,
     },
     "scheduler": {
+        "kani_proofs::uring::proof_descriptor_ownership": 3,
         "kani_proofs::uring::proof_file_worker_completion": 10,
         "kani_proofs::sched::proof_guarded_segment_handoff": 6,
         "kani_proofs::sched::proof_guarded_segment_pool_lifetime": 2,

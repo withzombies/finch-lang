@@ -2,6 +2,7 @@
 
 pub mod address;
 pub(crate) mod deadline;
+pub(crate) mod descriptor;
 mod dial;
 pub mod file;
 pub mod finch_io;

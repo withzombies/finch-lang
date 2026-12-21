@@ -13,7 +13,7 @@
 use core::ffi::c_void;
 use std::borrow::Cow;
 use std::ffi::CString;
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -246,7 +246,9 @@ impl FileInner {
             // lock drained all in-flight borrows. The descriptor came
             // from a successful open or the owning from_raw_fd API.
             // KANI: proof_io_file_close
-            close_descriptor(unsafe { OwnedFd::from_raw_fd(fd) });
+            if let Some(owned) = unsafe { crate::io::descriptor::take_new(fd) } {
+                close_descriptor(owned);
+            }
             self.native_closes.fetch_add(1, Ordering::AcqRel);
         }
     }

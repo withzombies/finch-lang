@@ -341,7 +341,7 @@ mod linux_impl {
     use crate::sched::timers::TimerQueue;
     use std::collections::{HashMap, VecDeque};
     use std::io;
-    use std::os::fd::{AsFd, RawFd};
+    use std::os::fd::{AsFd, IntoRawFd, OwnedFd, RawFd};
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -436,6 +436,9 @@ mod linux_impl {
     struct AcceptStorage {
         addr: libc::sockaddr_storage,
         len: libc::socklen_t,
+        // Own a successful completion until the waiter claims it. When
+        // cancellation wins, dropping this storage closes the connection.
+        accepted: Option<OwnedFd>,
     }
 
     impl AcceptStorage {
@@ -446,6 +449,7 @@ mod linux_impl {
             Self {
                 addr,
                 len: core::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t,
+                accepted: None,
             }
         }
     }
@@ -1327,16 +1331,27 @@ mod linux_impl {
                         }
                     }
                     UringTag::AsyncOp => {
+                        let mut abandoned = None;
                         let waiter_to_wake = {
                             let mut map = uring.in_flight.lock().unwrap_or_else(|e| e.into_inner());
                             if let Some(op) = map.get_mut(&payload) {
                                 let (next, action) = transition_inflight_on_cqe(op.phase, res);
                                 op.phase = next;
+                                if action != CqeAction::IgnoreDuplicate
+                                    && let OwnedOpBuffer::Accept(storage) = &mut op.buf
+                                {
+                                    // SAFETY: Only a first, original, single-shot Accept
+                                    // completion gives us a fresh descriptor. A cancel
+                                    // acknowledgement and a byte count cannot enter here.
+                                    // KANI: proof_descriptor_ownership
+                                    storage.accepted =
+                                        unsafe { crate::io::descriptor::take_new(res) };
+                                }
                                 match action {
                                     CqeAction::WakeWaiter => op.waiter.take(),
                                     CqeAction::DropBufferNow => {
                                         // Waiter abandoned early; kernel is now done with the buffer.
-                                        map.remove(&payload);
+                                        abandoned = map.remove(&payload);
                                         None
                                     }
                                     CqeAction::IgnoreDuplicate => None,
@@ -1345,6 +1360,8 @@ mod linux_impl {
                                 None
                             }
                         };
+                        // Release accepted sockets and file owners outside the map lock.
+                        drop(abandoned);
                         if let Some(w) = waiter_to_wake {
                             self.delivered_events.fetch_add(1, Ordering::Relaxed);
                             dispatched += 1;
@@ -1583,12 +1600,13 @@ mod linux_impl {
             fd: RawFd,
         ) -> io::Result<(RawFd, libc::sockaddr_storage, libc::socklen_t)> {
             let storage = Box::new(AcceptStorage::new());
-            let (new_fd, owned) = self
+            let (_, owned) = self
                 .submit_and_wait_op(AsyncOpKind::Accept { fd }, OwnedOpBuffer::Accept(storage))?;
-            if let OwnedOpBuffer::Accept(st) = owned {
-                Ok((new_fd as RawFd, st.addr, st.len))
+            if let OwnedOpBuffer::Accept(mut st) = owned
+                && let Some(socket) = st.accepted.take()
+            {
+                Ok((socket.into_raw_fd(), st.addr, st.len))
             } else {
-                close_raw_fd(new_fd as RawFd);
                 Err(io::Error::from_raw_os_error(libc::EIO))
             }
         }

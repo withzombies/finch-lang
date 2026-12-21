@@ -3427,5 +3427,16 @@
     "after": "slot.write(alloc_finch_str(key));\n    }\n    DEC_ERR_INVALID_VALUE",
     "harness": "kani_proofs::codec_handles::outputs::proof_codec_unknown_field",
     "expect": "only an unread field publishes an owned name"
+  },
+  {
+    "id": "descriptor-forget-zero",
+    "path": "crates/finch-rt/src/io/descriptor.rs",
+    "before": "if result < 0 {",
+    "after": "if result <= 0 {",
+    "harness": "kani_proofs::uring::proof_descriptor_ownership",
+    "expect": "|out| out.as_ref().map(std::os::fd::AsRawFd::as_raw_fd) == (result >= 0).then_some(result)",
+    "related": [
+      "take exactly the successful descriptor including zero"
+    ]
   }
 ]

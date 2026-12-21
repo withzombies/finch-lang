@@ -20,6 +20,31 @@ use crate::sched::poller_io_uring::{
     transition_inflight_on_cqe, transition_inflight_on_waiter_resume, unpack_user_data,
 };
 
+/// A successful descriptor result, including zero, has exactly one owner.
+/// Use a modeled OS acquisition in Kani and relinquish it without a syscall.
+#[cfg_attr(kani, kani::proof_for_contract(crate::io::descriptor::take_new))]
+pub(super) fn proof_descriptor_ownership() {
+    use std::os::fd::IntoRawFd;
+    #[cfg(kani)]
+    let fd: i32 = kani::any();
+    #[cfg(not(kani))]
+    let fd = -1;
+    // SAFETY: The model supplies exactly one fresh fd on success. Smoke
+    // tests only supply an error, so never forge a live OS descriptor.
+    let owner = unsafe { crate::io::descriptor::take_new(fd) };
+    let recovered = owner.map(IntoRawFd::into_raw_fd);
+    assert!(
+        recovered == (fd >= 0).then_some(fd),
+        "take exactly the successful descriptor including zero"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(fd == 0, "descriptor zero");
+        kani::cover!(fd > 0, "positive descriptor");
+        kani::cover!(fd < 0, "failed acquisition");
+    }
+}
+
 /// Model eight producer requests or reactor acknowledgements in any order.
 /// One write covers each nonempty batch. The first request after an
 /// acknowledgement must write again. Real eventfd delivery needs Linux.
@@ -552,6 +577,7 @@ pub(super) fn run_smoke_proofs() {
     proof_uring_wake_coalescing_and_rearm();
     check_wake_sequence(0b1010_0100);
     proof_uring_inflight_buffer_ownership_lifecycle();
+    proof_descriptor_ownership();
     proof_file_worker_completion();
     for events in 0..16 {
         check_inflight(events, -ECANCELED, 7);
