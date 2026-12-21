@@ -11,6 +11,7 @@ mod references;
 mod retire;
 mod rust_calls;
 mod scope_loans;
+mod single_use;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -39,6 +40,9 @@ enum Origin {
     /// A same-task closure reads future assignments through this cell.
     /// Keep it distinct from any object previously held by the variable.
     MutableCell(LocalId),
+    /// The same consuming callback can be reached through more than one
+    /// storage path. A projection or forwarding helper cannot reset its use.
+    OneShot(ClosureId),
     Site(u32, u32),
     ActorState,
     /// A scoped input can only be used before its owner finishes.
@@ -80,6 +84,7 @@ struct State {
     /// enough: a value containing self could also hold another actor.
     turn_names: BTreeSet<LocalId>,
     moved: BTreeMap<LocalId, Span>,
+    invoked: BTreeMap<ClosureId, Span>,
     /// Aliases retained by an actor, a callback, or an opaque callee.
     retained: BTreeMap<Origin, Span>,
     /// An existing owner, distinct from the returned wrapper, now holds
@@ -113,6 +118,9 @@ impl State {
         }
         for (root, span) in other.retained {
             self.retained.entry(root).or_insert(span);
+        }
+        for (closure, span) in other.invoked {
+            self.invoked.entry(closure).or_insert(span);
         }
         self.published.extend(other.published);
         self.arguments.extend(other.arguments);
@@ -426,13 +434,10 @@ pub fn check_region_isolation(
             retirements.insert(func.def_id, sites);
         }
     }
-    let mut indirect_consumers = BTreeSet::new();
     for module in modules.values_mut() {
         for f in module.callables_mut() {
-            if let Some(sites) = retirements.remove(&f.def_id)
-                && sites.apply(f)
-            {
-                indirect_consumers.insert(f.def_id);
+            if let Some(sites) = retirements.remove(&f.def_id) {
+                sites.apply(f);
             }
             let Some(effects) = summaries.get(&f.def_id) else {
                 continue;
@@ -491,13 +496,11 @@ pub fn check_region_isolation(
         }
     }
     ctx.ownership_summaries = summaries;
-    if !indirect_consumers.is_empty() && !bag.has_errors() {
-        crate::closures::check_indirect_consumers(ctx, modules, &indirect_consumers, bag);
-    }
 }
 
 #[derive(Default)]
 struct LoopFlow {
+    body: Option<Span>,
     breaks: Option<State>,
     continues: Option<State>,
 }
@@ -530,6 +533,9 @@ struct Checker<'a> {
     turn: bool,
     /// The permitted lifetime of the immediately evaluated closure literal.
     callback: CallbackUse,
+    /// Resolve indirect helper usage only for functions that actually
+    /// pass a consuming closure through a function value.
+    callback_targets: Option<crate::closures::CallTargets>,
     /// Aliases of the elements supplied to a collection callback. Consumed
     /// by that literal only, before checking any nested expression.
     element_inputs: Roots,
@@ -569,6 +575,7 @@ fn analyze(
             && (!func.is_static || func.kind == FuncKind::Init),
         loops: vec![],
         callback: CallbackUse::Stored,
+        callback_targets: None,
         element_inputs: Roots::new(),
         factory_scope: None,
         borrowed_captures: BTreeSet::new(),
@@ -854,6 +861,7 @@ impl<'a> Checker<'a> {
     }
 
     fn returned(&mut self, roots: &Roots, state: &State, span: Span) {
+        self.check_callback_escape(roots, span);
         let factory = !self.in_closure
             && self.func.trait_def == Some(WellKnown::Iterable.def_id())
             && self.func.name == "cursor";
@@ -908,6 +916,9 @@ impl<'a> Checker<'a> {
     }
 
     fn publish(&mut self, roots: &Roots, span: Span, state: &mut State) {
+        // A helper that returns its callback may also install it in a
+        // different owner. Only the returned alias stays visible here.
+        self.check_callback_escape(roots, span);
         self.retain(roots, span, state);
         for &root in roots {
             state.published.entry(root).or_insert(span);
@@ -1015,7 +1026,10 @@ impl<'a> Checker<'a> {
                     | Origin::Global
                     | Origin::Borrow(..)
                     | Origin::MutableCell(_) => true,
-                    Origin::Site(..) | Origin::LocalRecipe(..) | Origin::LocalCapture(..) => false,
+                    Origin::Site(..)
+                    | Origin::OneShot(_)
+                    | Origin::LocalRecipe(..)
+                    | Origin::LocalCapture(..) => false,
                 };
                 if attached {
                     self.emit(span, "E0412", Diagnostic::error(format!(
@@ -1217,7 +1231,10 @@ impl<'a> Checker<'a> {
                 // The iterator still owns its elements on the next iteration.
                 iteration.retain(source, pattern.span);
             }
-            self.loops.push(LoopFlow::default());
+            self.loops.push(LoopFlow {
+                body: Some(body.span),
+                ..LoopFlow::default()
+            });
             self.block(body, &mut iteration);
             let flow = self.loops.pop().unwrap_or_default();
             if let Some(continues) = flow.continues {
@@ -1556,6 +1573,7 @@ impl<'a> Checker<'a> {
                     && !inner.ended
                 {
                     self.owned_storage(tail, &output, &inner, true);
+                    self.check_callback_escape(&output, tail.span);
                     if lends || *escapes {
                         self.check_borrow_escape(&output, tail.span);
                     }
@@ -1585,6 +1603,11 @@ impl<'a> Checker<'a> {
                         .copied()
                         .or_else(|| cap.is_consumed.then_some(cap.span))
                     {
+                        if matches!(self.pass, Pass::Diagnose(..))
+                            && roots.insert(Origin::OneShot(*closure_id))
+                        {
+                            self.begin_callback(*closure_id, state);
+                        }
                         if self.identity(&cap.ty) {
                             let region = state.roots(cap.local);
                             self.invalidate_aliases(
@@ -1760,6 +1783,11 @@ impl<'a> Checker<'a> {
         if !self.references.carries(&expr.ty) {
             return Roots::new();
         }
+        if single_use::contains_callback(&roots)
+            && !single_use::holds_callback(self.ctx, &expr.ty, &mut StoredFields::default())
+        {
+            roots.retain(|r| !matches!(r, Origin::OneShot(_)));
+        }
         if roots.iter().any(|r| matches!(r, Origin::Borrow(..))) {
             roots.retain(|r| match r {
                 Origin::Borrow(kind, _) => may_hold_borrow(
@@ -1882,6 +1910,7 @@ impl<'a> Checker<'a> {
         let captures = if let Some(c) = callee {
             self.callback = CallbackUse::Immediate;
             let captures = self.expr(c, state);
+            self.invoke_callback(&captures, expr.span, state);
             state.arguments.extend(&captures);
             result.extend(&captures);
             captures
@@ -2075,6 +2104,22 @@ impl<'a> Checker<'a> {
                 }
             }
             let roots = self.expr(arg, state);
+            if !aggregate && single_use::contains_callback(&roots) {
+                let contract = if cb.is_none()
+                    && matches!(target, CallTarget::Indirect)
+                    && let Some(body) = &self.func.body
+                {
+                    let targets = self.callback_targets.get_or_insert_with(|| {
+                        crate::closures::CallTargets::collect(self.ctx, self.func, body, self.env)
+                    });
+                    Some(targets.resolve(self.ctx, target, callee, args))
+                } else {
+                    None
+                };
+                let usage = cb.or_else(|| contract.as_ref()?.argument(index, &arg.ty));
+                let limit = single_use::limit(usage);
+                self.pass_callback(&roots, arg.span, limit, state);
+            }
             let position = index + usize::from(receiver.is_some());
             if let Some(binding) = &mut rust {
                 binding.check_borrow(self, position, arg, &roots);

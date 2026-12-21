@@ -175,3 +175,30 @@ func main() {
         "before replacement 5\nafter update 6\nretired 7\nstill live 42 drops 9\nat exit 10\n",
     );
 }
+
+#[test]
+fn stored_callbacks_leave_empty_environments_and_each_iteration_starts_fresh() {
+    both_profiles(
+        "sender_callbacks",
+        r#"
+func pass(_ body: () -> Int) -> () -> Int { body }
+func main() {
+    for i in 0..<3 {
+        let item = Item(value: i)
+        let callback = { consume(move item) }
+        let both = (callback, callback)
+        let stored = [pass(both.0)]
+        precondition(once(stored[0]) == i)
+        print(f"inside {drops.read()}")
+    }
+    let last = Item(value: 42)
+    let finish = { consume(move last) }
+    let pending = [finish]
+    let call = once
+    precondition(call(pending[0]) == 42)
+    print(f"at exit {drops.read()}")
+}
+"#,
+        "inside 1\ninside 2\ninside 3\nat exit 4\n",
+    );
+}

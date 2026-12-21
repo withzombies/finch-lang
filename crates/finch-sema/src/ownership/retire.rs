@@ -22,10 +22,9 @@ impl Retirements {
         self.moves.is_empty() && self.captures.is_empty()
     }
 
-    /// Return whether a capture moved indirectly through a second name.
-    pub fn apply(&self, func: &mut HirFunction) -> bool {
+    pub fn apply(&self, func: &mut HirFunction) {
         let Some(body) = &mut func.body else {
-            return false;
+            return;
         };
         let mut cells: BTreeSet<_> = self
             .moves
@@ -49,7 +48,6 @@ impl Retirements {
             }
         };
         mark_cells(&mut func.locals);
-        let mut indirect = false;
         visit_block(body, &mut |expr: &mut HirExpr| {
             match &mut expr.kind {
                 HirExprKind::Move {
@@ -70,7 +68,6 @@ impl Retirements {
                     mark_cells(locals);
                     for capture in captures {
                         if let Some(locals) = self.captures.get(&(*id, capture.local)) {
-                            indirect |= !capture.is_consumed;
                             capture.transfer_aliases = Some(locals.iter().copied().collect());
                         }
                     }
@@ -79,6 +76,5 @@ impl Retirements {
             }
             true
         });
-        indirect
     }
 }

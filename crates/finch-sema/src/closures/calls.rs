@@ -78,13 +78,13 @@ pub(super) fn checked_at_call(ty: &Ty) -> bool {
 }
 
 #[derive(Default)]
-pub(super) struct CallTargets {
+pub(crate) struct CallTargets {
     aliases: HashMap<LocalId, Target>,
     literals: HashMap<ClosureId, Vec<ParamSummary>>,
 }
 
 impl CallTargets {
-    pub(super) fn collect(
+    pub(crate) fn collect(
         ctx: &SemaContext,
         func: &HirFunction,
         body: &HirBlock,
@@ -186,7 +186,7 @@ impl CallTargets {
             .is_none_or(|s| s.required_sharing != ShareRequirement::Local || s.crosses_task)
     }
 
-    pub(super) fn resolve<'a>(
+    pub(crate) fn resolve<'a>(
         &'a self,
         ctx: &'a SemaContext,
         target: &CallTarget,
@@ -292,7 +292,7 @@ impl Visitor for AccumulatorReturns<'_> {
     }
 }
 
-pub(super) struct Contract<'a> {
+pub(crate) struct Contract<'a> {
     pub(super) def: Option<DefId>,
     params: Option<&'a [ParamSummary]>,
     indices: Option<Vec<usize>>,
@@ -301,7 +301,7 @@ pub(super) struct Contract<'a> {
 }
 
 impl Contract<'_> {
-    pub(super) fn argument(&self, index: usize, ty: &Ty) -> Option<&ParamSummary> {
+    pub(crate) fn argument(&self, index: usize, ty: &Ty) -> Option<&ParamSummary> {
         if self.shares_seed && index == 0 {
             return self.fallback.as_ref();
         }

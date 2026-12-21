@@ -1,0 +1,118 @@
+//! The closure checker knows the invocation limit at a parameter. Region
+//! analysis also knows which callbacks survive projection, assignment and
+//! forwarding. Check their shared single-use obligations at the actual call.
+
+use super::{Checker, ClosureId, Origin, Pass, Roots, SemaContext, State, StoredFields, Ty};
+use crate::hir::{MaxInvocations, ParamSummary};
+use finch_diagnostics::{Diagnostic, Span};
+
+pub(super) fn holds_callback(ctx: &SemaContext, ty: &Ty, path: &mut StoredFields) -> bool {
+    ty.find_component(|part| match part {
+        Ty::Fn { .. }
+        | Ty::Param { .. }
+        | Ty::SelfTy
+        | Ty::AssocProj { .. }
+        | Ty::Existential { .. } => true,
+        Ty::Struct { .. } | Ty::Class { .. } | Ty::Enum { .. } => {
+            path.any(ctx, part, |field, path| holds_callback(ctx, field, path))
+        }
+        _ => false,
+    })
+    .is_some()
+}
+
+pub(super) fn contains_callback(roots: &Roots) -> bool {
+    roots.iter().any(|r| matches!(r, Origin::OneShot(_)))
+}
+
+/// Returning a parameter preserves its identity in the caller. Storing it
+/// in another owner's state exposes it to arbitrarily many future calls.
+/// A structured child can outlive the spawn call but still run just once.
+pub(super) fn limit(usage: Option<&ParamSummary>) -> MaxInvocations {
+    usage
+        .filter(|s| !s.escapes || s.crosses_task || s.retains_env_in_return)
+        .map_or(MaxInvocations::Many, |s| s.max_invocations)
+}
+
+impl Checker<'_> {
+    /// A literal inside a loop normally creates an independent environment
+    /// each time. A binding outside the loop can still hold an older one from
+    /// this site. In that case do not forget the previous invocation.
+    pub(super) fn begin_callback(&self, id: ClosureId, state: &mut State) {
+        if state.invoked.contains_key(&id)
+            && let Some(body) = self.loops.last().and_then(|flow| flow.body)
+            && !state.values.iter().any(|(local, roots)| {
+                roots.contains(&Origin::OneShot(id))
+                    && self
+                        .local(*local)
+                        .is_none_or(|binding| !body.contains_span(binding.span))
+            })
+        {
+            state.invoked.remove(&id);
+        }
+    }
+
+    fn callback_error(&mut self, at: Span, error: Diagnostic) {
+        // A direct call can already have a more specific diagnostic from
+        // the closure checker. Keep that diagnostic and its source labels.
+        if let Pass::Diagnose(bag, _) = &self.pass
+            && bag.diagnostics().iter().any(|d| {
+                d.code.is_some_and(|c| c.as_str() == "E0424") && d.primary_span() == Some(at)
+            })
+        {
+            return;
+        }
+        self.emit(at, "E0424", error);
+    }
+    pub(super) fn invoke_callback(&mut self, roots: &Roots, at: Span, state: &mut State) {
+        for root in roots {
+            let Origin::OneShot(id) = root else { continue };
+            if let Some(&first) = state.invoked.get(id) {
+                let error = Diagnostic::error("this consuming closure may already have run")
+                    .with_help(
+                        "save the first result, or create a fresh object inside the callback",
+                    );
+                let error = if first == at {
+                    error.with_primary_label(at, "another iteration can invoke the same closure")
+                } else {
+                    error
+                        .with_primary_label(
+                            at,
+                            "this call could transfer the same captured value twice",
+                        )
+                        .with_secondary_label(first, "first possible invocation here")
+                };
+                self.callback_error(at, error);
+            } else {
+                state.invoked.insert(*id, at);
+            }
+        }
+    }
+
+    pub(super) fn check_callback_escape(&mut self, roots: &Roots, at: Span) {
+        if contains_callback(roots) {
+            self.callback_error(
+                at,
+                Diagnostic::error("cannot prove this consuming closure will run at most once")
+                    .with_primary_label(at, "the callback can be stored or called repeatedly here")
+                    .with_help(
+                        "call it once locally, or create a fresh object inside the callback",
+                    ),
+            );
+        }
+    }
+
+    pub(super) fn pass_callback(
+        &mut self,
+        roots: &Roots,
+        at: Span,
+        limit: MaxInvocations,
+        state: &mut State,
+    ) {
+        match limit {
+            MaxInvocations::Many => self.check_callback_escape(roots, at),
+            MaxInvocations::ZeroOrOne => self.invoke_callback(roots, at, state),
+            MaxInvocations::Zero => {}
+        }
+    }
+}

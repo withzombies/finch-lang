@@ -7,6 +7,8 @@ mod calls;
 mod factories;
 mod summaries;
 
+pub(crate) use calls::CallTargets;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
@@ -149,23 +151,6 @@ pub fn analyze_closures_and_callbacks(
     let factories = factories::infer(ctx, hir_modules);
     for f in hir_modules.values_mut().flat_map(HirModule::callables_mut) {
         check_fn_closures(ctx, &factories, f, bag);
-    }
-}
-
-/// Moving an alias of a captured object is a consuming use too. These
-/// captures only become known after region analysis. Reuse the ordinary
-/// call-count and callback-alias checks for just the affected bodies.
-pub(crate) fn check_indirect_consumers(
-    ctx: &SemaContext,
-    modules: &mut BTreeMap<ModuleId, HirModule>,
-    consumers: &std::collections::BTreeSet<DefId>,
-    bag: &mut DiagnosticBag,
-) {
-    let factories = factories::infer(ctx, modules);
-    for f in modules.values_mut().flat_map(HirModule::callables_mut) {
-        if consumers.contains(&f.def_id) {
-            check_fn_closures(ctx, &factories, f, bag);
-        }
     }
 }
 
@@ -798,7 +783,6 @@ impl<'a> ClosureEnforcer<'a> {
                 forced_par_joins,
                 ..
             } => {
-                forced_par_joins.clear();
                 *escapes = ctx_escapes;
                 *crosses_task = ctx_crosses_task;
                 if let Some(summaries) = self.calls.literal(*id) {
@@ -828,7 +812,7 @@ impl<'a> ClosureEnforcer<'a> {
                 // Inference records moves on every enclosing capture frame,
                 // including moves inside condition guards and nested calls.
                 for cap in captures.iter_mut() {
-                    if cap.is_consumed || cap.transfer_aliases.is_some() {
+                    if cap.is_consumed {
                         consumes_outer = Some((cap.name.clone(), cap.span));
                         if ctx_max_inv == MaxInvocations::ZeroOrOne
                             && !cap.is_mutated

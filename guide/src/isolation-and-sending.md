@@ -252,6 +252,49 @@ func main() {
 }
 ```
 
+Storing the callback in an array or forwarding it through a helper
+keeps the same limit. Here the call through `jobs[0]` uses the parcel
+that `open` captured. Passing it back through `forward` does not
+create another parcel.
+
+```finch
+# class Parcel { var count: Int }
+# func unpack(_ parcel: Parcel) -> Int { parcel.count }
+func forward(_ job: () -> Int) -> () -> Int { job }
+
+func main() {
+    let parcel = Parcel(count: 3)
+    let open = { unpack(move parcel) }
+    let jobs = [forward(open)]
+    let count = jobs[0]()
+    print(count)
+    print(count)
+}
+```
+
+**Reject.** Replacing the second `print(count)` with `print(open())`
+would transfer the same parcel twice. `E0424` marks the call to `open()`
+and points back to `jobs[0]()`.
+
+```finch,compile_fail
+# class Parcel { var count: Int }
+# func unpack(_ parcel: Parcel) -> Int { parcel.count }
+# func forward(_ job: () -> Int) -> () -> Int { job }
+func main() {
+    let parcel = Parcel(count: 3)
+    let open = { unpack(move parcel) }
+    let jobs = [forward(open)]
+    let count = jobs[0]()
+    print(count)
+    print(open())
+}
+```
+
+Finch can lose track of which callback you picked from a collection.
+It can also reject a second call after you replace a field with a new
+callback. Give independent jobs separate local bindings in those cases.
+If every call needs a new parcel, construct it inside the callback.
+
 Moving a value consumes the named binding. Other independent value
 copies survive. A move of an object requires exclusive control of its
 identity, including any outstanding uses by children. Reading a copy
