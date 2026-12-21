@@ -106,6 +106,18 @@ fn launch_uses_child_directory_absolute_search_and_no_shell_retry() {
 }
 
 #[test]
+fn capture_reserves_space_for_every_stage_and_the_final_stdout_length() {
+    let mut run = spec(script("printf abc; printf one >&2"));
+    run.stages.push(script("cat; printf two >&2"));
+    run.max_output_bytes = 9;
+    let wire = os_impl::run_spec(run).unwrap();
+    assert_eq!(wire.len(), 44);
+    assert!(wire.ends_with(b"two\x00\x00\x00\x03abc"));
+    let reserved = WireWriter::with_capacity(wire.len()).into_vec();
+    assert_eq!(wire.capacity(), reserved.capacity());
+}
+
+#[test]
 fn finite_input_large_duplex_output_and_split_scalar() {
     // Both streams fill before the child starts reading its input.
     let mut job = spec(script(

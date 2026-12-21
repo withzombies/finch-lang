@@ -470,7 +470,15 @@ impl Job {
             self.terminate();
             return Err(error);
         }
-        let mut wire = WireWriter::with_capacity(5 + self.captured);
+        // The output budget counts payload only. Reserve the success tag,
+        // stage count and stdout length, plus each stage's index, status
+        // kind, status code and stderr length.
+        const HEADER: usize = 1 + 4 + 4;
+        const PER_STAGE: usize = 4 + 1 + 4 + 4;
+        let framing = HEADER + PER_STAGE * self.stages.len();
+        let size = charge(self.captured, framing, isize::MAX as usize)
+            .ok_or_else(|| Fault::invalid("process output too large"))?;
+        let mut wire = WireWriter::with_capacity(size);
         wire.push_u8(WIRE_OK);
         wire.push_u32_be(self.stages.len() as u32);
         for (i, stage) in self.stages.iter().enumerate() {
