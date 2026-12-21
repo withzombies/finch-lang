@@ -340,7 +340,7 @@ struct FilterCursor {
 impl Cursor for FilterCursor {
     fn next(&mut self) -> Pull {
         loop {
-            match self.up.next() {
+            match self.up.poll_next() {
                 Pull::Item(x) => match self.f.call1(x.clone_value(), BOOL_OPS) {
                     Ok(keep) => {
                         if keep.read_pod::<u8>().unwrap_or(0) != 0 {
@@ -616,7 +616,7 @@ impl Cursor for BatchedCursor {
         let mut b = ArrayBuilder::new(self.ops, self.cyclic, self.max);
         let mut n = 0usize;
         while !batch_full(n, self.max) {
-            match self.up.next() {
+            match self.up.poll_next() {
                 Pull::Item(x) => {
                     b.push(x);
                     n += 1;

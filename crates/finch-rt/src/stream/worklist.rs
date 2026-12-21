@@ -265,6 +265,11 @@ fn worklist_worker(
     let rc_ops = array_elem_ops_rc();
     let mut completed = 0;
     loop {
+        if crate::sched::worker::interrupted_at_poll() {
+            shared.out.cancel();
+            shared.stop();
+            break;
+        }
         let taken = shared.st.wait_until(None, true, |s| {
             if s.stopped || s.finished {
                 return Some(None);

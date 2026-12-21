@@ -33,7 +33,7 @@ use finch_abi::{
 
 use crate::arc::rt_handle::{destroy_boxed, handle_desc, handle_ref, new_handle};
 use crate::collections::array::ElemOps;
-use crate::scope::scope::{RtScope, Scope};
+use crate::scope::scope::{RtScope, Scope, ScopeExitOutcome};
 use crate::stream::elem_box::read_ops;
 use crate::stream::pipe::{ArrayBuilder, Pull};
 
@@ -59,6 +59,16 @@ pub(crate) trait Source: Send + Sync {
 pub(crate) trait Cursor: Send {
     /// Pulls the next value (may park on concurrent stages).
     fn next(&mut self) -> Pull;
+
+    /// Check once per iteration, including when a filter or a batch
+    /// consumes many inputs before the caller sees its first output.
+    fn poll_next(&mut self) -> Pull {
+        if crate::sched::worker::interrupted_at_poll() {
+            Pull::Cancel
+        } else {
+            self.next()
+        }
+    }
 
     /// Idempotently stops producers and releases buffered values (never parks).
     fn close(&mut self) {}
@@ -90,24 +100,76 @@ pub(crate) fn source_of(stream: *const ObjHeader) -> SourceRef {
     }
 }
 
-/// Boxed payload of a task-local cursor handle.
-pub(crate) struct CursorData {
-    cur: Mutex<Option<Box<dyn Cursor>>>,
+/// A traversal has one owner. During a pull, the caller holds that owner
+/// outside the lock. A close in the meantime must win on return.
+pub(crate) enum CursorSlot<T> {
+    Ready(T),
+    Pulling,
+    Closed,
 }
 
-impl CursorData {
-    pub(crate) fn pull(&self) -> Pull {
-        let mut slot = self.cur.lock().unwrap_or_else(|e| e.into_inner());
-        match slot.as_mut() {
-            Some(cursor) => cursor.next(),
-            None => Pull::Eof,
+impl<T> CursorSlot<T> {
+    pub(crate) fn take(&mut self) -> Option<T> {
+        if !matches!(self, Self::Ready(_)) {
+            return None;
+        }
+        match std::mem::replace(self, Self::Pulling) {
+            Self::Ready(cursor) => Some(cursor),
+            _ => None,
         }
     }
 
+    pub(crate) fn restore(&mut self, cursor: T) -> Result<(), T> {
+        if !matches!(self, Self::Pulling) {
+            return Err(cursor);
+        }
+        *self = Self::Ready(cursor);
+        Ok(())
+    }
+
+    pub(crate) fn close(&mut self) -> Option<T> {
+        match std::mem::replace(self, Self::Closed) {
+            Self::Ready(cursor) => Some(cursor),
+            _ => None,
+        }
+    }
+}
+
+/// Boxed payload of a task-local cursor handle.
+pub(crate) struct CursorData {
+    state: Mutex<CursorSlot<Box<dyn Cursor>>>,
+}
+
+impl CursorData {
+    fn new(cursor: Box<dyn Cursor>) -> Self {
+        Self {
+            state: Mutex::new(CursorSlot::Ready(cursor)),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, CursorSlot<Box<dyn Cursor>>> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn pull(&self) -> Pull {
+        // Calling next can park, run user code and resume on another OS
+        // worker. A native mutex guard must stay on its original thread.
+        let Some(mut cursor) = self.lock().take() else {
+            return Pull::Eof;
+        };
+        let result = cursor.poll_next();
+        let restored = self.lock().restore(cursor);
+        if let Err(mut closed) = restored {
+            closed.close();
+            return Pull::Eof;
+        }
+        result
+    }
+
     pub(crate) fn close(&self) {
-        let taken = self.cur.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(mut c) = taken {
-            c.close();
+        let taken = self.lock().close();
+        if let Some(mut cursor) = taken {
+            cursor.close();
         }
     }
 }
@@ -127,21 +189,22 @@ pub(crate) fn open_cursor_handle(src: &SourceRef, scope: &Arc<Scope>) -> *mut Ob
     let cur = src.open(&OpenCtx {
         scope: Arc::clone(scope),
     });
-    new_handle(
-        &CURSOR_DESC,
-        CursorData {
-            cur: Mutex::new(Some(cur)),
-        },
-    )
+    new_handle(&CURSOR_DESC, CursorData::new(cur))
 }
 
-/// Runs `f` with a fresh internal scope whose children are always drained.
-pub(crate) fn with_internal_scope<R>(f: impl FnOnce(&Arc<Scope>) -> R) -> R {
-    let scope = Scope::begin(None);
-    let r = f(&scope);
-    let _ = scope.drain();
+/// Keep the result owned until every child has drained. Cancellation
+/// during a join discards the pending result, including partial arrays.
+pub(crate) fn with_internal_scope<R>(
+    f: impl FnOnce(&Arc<Scope>) -> Result<R, ()>,
+) -> Result<R, ()> {
+    let scope = Scope::begin_boundary(None).map_err(|_| ())?;
+    let result = f(&scope);
+    let exit = scope.drain();
     scope.end();
-    r
+    match exit {
+        ScopeExitOutcome::Normal => result,
+        ScopeExitOutcome::Interrupted(_) | ScopeExitOutcome::Error(_) => Err(()),
+    }
 }
 
 /// Opens a task-local cursor over `stream` (borrowed `+0`; null = empty
@@ -250,7 +313,7 @@ pub(crate) fn collect_source(
         });
         let mut b = ArrayBuilder::new(ops, cyclic, 0);
         let r = loop {
-            match cur.next() {
+            match cur.poll_next() {
                 Pull::Item(x) => b.push(x),
                 Pull::Eof => break Ok(()),
                 Pull::Cancel => break Err(()),
@@ -258,8 +321,9 @@ pub(crate) fn collect_source(
         };
         cur.close();
         drop(cur);
-        r.map(|()| b.finish())
+        r.map(|()| b)
     })
+    .map(ArrayBuilder::finish)
 }
 
 /// Drains `stream` (borrowed `+0`) into a `+1` owned `Array<T>` written to
@@ -297,4 +361,76 @@ pub unsafe extern "C" fn rt_stream_to_array(
         unsafe { *out_arr = arr };
     }
     status.as_u8()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scope::{
+        BodyOutcome, Cancellation, CancellationError, WithCancellationOutcome, with_cancellation,
+    };
+    use std::sync::Weak;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ClosingCursor {
+        owner: Weak<CursorData>,
+        closes: Arc<AtomicUsize>,
+    }
+
+    impl Cursor for ClosingCursor {
+        fn next(&mut self) -> Pull {
+            let owner = self.owner.upgrade().unwrap();
+            // Check before re-entry so the previous lock-across-pull bug
+            // fails immediately rather than deadlocking the test runner.
+            assert!(owner.state.try_lock().is_ok());
+            assert!(matches!(owner.pull(), Pull::Eof));
+            owner.close();
+            owner.close();
+            Pull::Item(elem_box::ElemBox::from_pod(42_i64, elem_box::I64_OPS))
+        }
+
+        fn close(&mut self) {
+            let owner = self.owner.upgrade().unwrap();
+            assert!(owner.state.try_lock().is_ok());
+            self.closes.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn closing_during_a_pull_discards_the_item_and_never_reopens() {
+        let closes = Arc::new(AtomicUsize::new(0));
+        let owner = Arc::new_cyclic(|owner| {
+            CursorData::new(Box::new(ClosingCursor {
+                owner: owner.clone(),
+                closes: closes.clone(),
+            }))
+        });
+        assert!(matches!(owner.pull(), Pull::Eof));
+        assert!(matches!(owner.pull(), Pull::Eof));
+        owner.close();
+        drop(owner);
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn cancellation_during_a_stream_drain_discards_the_result_and_skips_the_next_open() {
+        let stop = Cancellation::new();
+        let held = Arc::new(());
+        let outcome = with_cancellation(&stop, None, |_| {
+            let cancel = stop.clone();
+            let result = with_internal_scope(|scope| {
+                scope.register_on_cancel(Arc::new(move || cancel.cancel()));
+                Ok(held.clone())
+            });
+            assert!(result.is_err());
+            assert_eq!(Arc::strong_count(&held), 1);
+            let skipped: Result<(), ()> = with_internal_scope(|_| panic!("unexpected open"));
+            assert!(skipped.is_err());
+            BodyOutcome::<(), ()>::Result(Ok(()))
+        });
+        assert_eq!(
+            outcome,
+            WithCancellationOutcome::Result(Err(CancellationError::Cancelled))
+        );
+        assert_eq!(with_internal_scope(|_| Ok(42)), Ok(42));
+    }
 }

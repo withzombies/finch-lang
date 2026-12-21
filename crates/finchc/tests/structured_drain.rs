@@ -204,3 +204,58 @@ func main() {
 "#;
     check_both_profiles("scans", source, b"called 14 cleaned 14 resumed 0\n");
 }
+
+// Cancel after three live values have accumulated. A rejected element
+// never reaches the caller, so the filter itself must check for a stop.
+#[test]
+fn lazy_traversals_stop_inside_a_pull_and_release_partially_built_arrays() {
+    let source = r#"import tasks
+
+let visits = Atomic(0)
+let resumed = Atomic(0)
+let releases = Atomic(0)
+
+class Item {
+    let number: Int
+}
+
+impl Drop for Item {
+    func drop() { _ = releases.add(1) }
+}
+
+func item(_ n: Int, _ stop: Cancellation) -> Item {
+    _ = visits.add(1)
+    if n == 3 { stop.cancel() }
+    return Item(number: n)
+}
+
+func check(_ consume: (Stream<Item>) -> Void) {
+    let stop = tasks.Cancellation()
+    let prior = visits.read()
+    let outcome = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+        let items = (0..<4096).stream().map { n in item(n, stop) }
+        consume(items)
+        _ = resumed.add(1)
+        return .ok(42)
+    }
+    guard case .err(.cancelled) = outcome else { precondition(false); return }
+    precondition(resumed.read() == 0)
+    precondition(visits.read() == prior + 4 && releases.read() == prior + 4)
+}
+
+func main() {
+    check { items in _ = items.toArray() }
+    check { items in _ = items.filter { x in x.number < 0 }.toArray() }
+    check { items in _ = items.batched(size: 4096).toArray() }
+    check { items in
+        for _ in items.filter({ x in x.number < 0 }) { precondition(false) }
+    }
+    print("visited \(visits.read()) released \(releases.read()) resumed \(resumed.read())")
+}
+"#;
+    check_both_profiles(
+        "stream_cancel",
+        source,
+        b"visited 16 released 16 resumed 0\n",
+    );
+}

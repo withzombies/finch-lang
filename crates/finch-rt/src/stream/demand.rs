@@ -175,7 +175,9 @@ mod tests {
                         (cancelled, next),
                         (true, Pull::Cancel) | (false, Pull::Eof)
                     ));
+                    Ok(())
                 })
+                .unwrap()
             };
             for ordered in [false, true] {
                 check(ordered, || Pull::Eof, false, false);

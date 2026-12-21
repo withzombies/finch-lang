@@ -854,6 +854,32 @@ fn reject_cursor_close(_: &crate::stream::CursorData) {
     assert!(false, "invalid handle reached cursor close");
 }
 
+/// A close can win before, during or after a pull. Exactly one site
+/// receives the cursor to close and a nested pull never steals it.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_cursor_cancel_during_pull() {
+    use crate::stream::CursorSlot;
+    let value: u64 = kani::any();
+    let mut slot = CursorSlot::Ready(value);
+    let before = if kani::any() { slot.close() } else { None };
+    let pull = slot.take();
+    assert_eq!(pull.is_some(), before.is_none());
+    assert!(slot.take().is_none());
+    let during: bool = kani::any();
+    if during {
+        assert!(slot.close().is_none());
+    }
+    let abandoned = pull.and_then(|owned| slot.restore(owned).err());
+    assert_eq!(abandoned.is_some(), during && before.is_none());
+    let after = slot.close();
+    let owners =
+        u8::from(before.is_some()) + u8::from(abandoned.is_some()) + u8::from(after.is_some());
+    assert_eq!(owners, 1);
+    assert_eq!(before.or(abandoned).or(after), Some(value));
+    assert!(slot.close().is_none());
+    assert!(slot.take().is_none());
+}
+
 /// Null and foreign handles act like exhausted cursors and must never
 /// dispatch to a live cursor. Miri exercises real opened cursors, including
 /// item delivery, cancellation and close, in `lifecycle_stream_cursor`.
@@ -1506,7 +1532,7 @@ fn lifecycle_stream_cursor(
     });
     let stream = new_stream(src);
     let closes0 = CURSOR_CLOSES.load(Ordering::SeqCst);
-    with_internal_scope(|scope| {
+    let result = with_internal_scope(|scope| {
         // Locals live inside the closure so no protected closure-capture
         // borrow of `out` overlaps the runtime's raw-pointer writes.
         let mut has: u8;
@@ -1554,7 +1580,9 @@ fn lifecycle_stream_cursor(
         }
         // SAFETY: Final release of our cursor claim.
         unsafe { rt_rc_dec(cur) };
+        Ok(())
     });
+    assert!(result.is_ok());
     assert_eq!(CURSOR_CLOSES.load(Ordering::SeqCst), closes0 + 1);
 
     // `rt_stream_to_array` collects every item (or reports cancellation).
@@ -1880,6 +1908,7 @@ pub(super) fn run_smoke_proofs() {
     proof_stream_thunk_env_claims();
     proof_pool_slot_quota_and_sibling_decision();
     proof_stream_cursor_lifecycle();
+    proof_cursor_cancel_during_pull();
     proof_stream_pipe_and_array_builder();
     proof_stream_lazy_sources();
     proof_task_scoped_slots();

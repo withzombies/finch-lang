@@ -77,7 +77,7 @@ pub(crate) fn pump(
 ) -> PumpEnd {
     let mut cur = up.open(ctx);
     let end = loop {
-        match cur.next() {
+        match cur.poll_next() {
             Pull::Item(mut x) => {
                 x.promote();
                 if !sink(x) {
@@ -561,7 +561,7 @@ fn par_map_feeder(
                 break;
             }
         }
-        match cur.next() {
+        match cur.poll_next() {
             Pull::Item(mut x) => {
                 x.promote();
                 if !sender.submit((seq, x), &mut start) {
@@ -742,20 +742,24 @@ pub unsafe extern "C" fn rt_stream_par_map(
 
 /// Drains a recipe on the calling task, discarding values.
 fn drain_source(src: &SourceRef) -> CallStatus {
-    with_internal_scope(|scope| {
+    let result = with_internal_scope(|scope| {
         let mut cur = src.open(&OpenCtx {
             scope: Arc::clone(scope),
         });
         let status = loop {
-            match cur.next() {
+            match cur.poll_next() {
                 Pull::Item(x) => drop(x),
-                Pull::Eof => break CallStatus::Ok,
-                Pull::Cancel => break CallStatus::Cancel,
+                Pull::Eof => break Ok(()),
+                Pull::Cancel => break Err(()),
             }
         };
         cur.close();
         status
-    })
+    });
+    match result {
+        Ok(()) => CallStatus::Ok,
+        Err(()) => CallStatus::Cancel,
+    }
 }
 
 /// `stream.parEach(limit:) { ... }`: runs the closure on every element with
@@ -853,6 +857,9 @@ impl Reducer {
             let mut next = Vec::with_capacity(parts.len().div_ceil(2));
             let mut it = parts.into_iter();
             while let Some(a) = it.next() {
+                if crate::sched::worker::interrupted_at_poll() {
+                    return Err(());
+                }
                 match it.next() {
                     Some(b) => next.push(self.merge.call2(a, b, self.acc_ops).map_err(|_| ())?),
                     None => next.push(a),

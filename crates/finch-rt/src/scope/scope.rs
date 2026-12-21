@@ -360,7 +360,7 @@ impl Scope {
 
     /// A cancellation point that runs its operation on the calling task.
     /// Resolve a pending interruption before admitting any work or timer.
-    pub(super) fn begin_boundary(parent: Option<Arc<Self>>) -> Result<Arc<Self>, Interruption> {
+    pub(crate) fn begin_boundary(parent: Option<Arc<Self>>) -> Result<Arc<Self>, Interruption> {
         let boundary = Self::begin(parent);
         if let Some(interruption) = boundary.has_outer_interruption() {
             boundary.end();

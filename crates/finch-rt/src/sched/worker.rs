@@ -1607,22 +1607,28 @@ pub unsafe extern "C" fn rt_runtime_main(
 // KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_poll_check(_task: *mut c_void) -> u8 {
+    poll_call_status(interrupted_at_poll())
+}
+
+/// Use the same cancellation and fairness check in native loops and
+/// generated Finch loops. Call only where it is safe to switch workers.
+pub(crate) fn interrupted_at_poll() -> bool {
     let Some((cancelled, should_yield)) =
         read_current_task(|task| (task.park.is_cancel_active(), task.is_yield_requested()))
     else {
-        return CallStatus::Ok.as_u8();
+        return false;
     };
     if cancelled || !should_yield {
-        return poll_call_status(cancelled);
+        return cancelled;
     }
     yield_and_check()
 }
 
-fn yield_and_check() -> u8 {
+fn yield_and_check() -> bool {
     crate::arc::actors::collect();
     yield_current_task();
     // Another task may have cancelled us during the yield.
-    poll_call_status(current_task_cancelled())
+    current_task_cancelled()
 }
 
 /// Voluntarily yields the calling green thread to the scheduler.
@@ -1634,7 +1640,7 @@ fn yield_and_check() -> u8 {
 // KANI: proof_worker_c_abi_entry_and_poll_guards
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_yield_now(_task: *mut c_void) -> u8 {
-    yield_and_check()
+    poll_call_status(yield_and_check())
 }
 
 /// Suspends the calling green thread for `millis` milliseconds using a reactor timer.

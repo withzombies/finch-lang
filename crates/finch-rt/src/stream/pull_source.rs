@@ -269,6 +269,8 @@ mod tests {
             assert!(matches!(early.next(), Pull::Eof));
             assert_eq!(RELEASED.load(Ordering::SeqCst), 3);
             assert_eq!(STEPS.load(Ordering::SeqCst), 3);
-        });
+            Ok(())
+        })
+        .unwrap();
     }
 }

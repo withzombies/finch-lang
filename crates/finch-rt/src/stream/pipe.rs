@@ -90,6 +90,11 @@ impl<T: Send> Pipe<T> {
 
     /// Pops one item, giving up at `deadline_ns` (monotonic nanoseconds).
     pub(crate) fn pop_until(&self, deadline_ns: Option<u64>) -> TimedPull<T> {
+        // An always-ready queue can otherwise run through every queued
+        // job before the worker notices a cancellation or a pending yield.
+        if crate::sched::worker::interrupted_at_poll() {
+            return TimedPull::Ready(Pull::Cancel);
+        }
         let r = self.mon.wait_until(deadline_ns, true, |st| {
             if let Some(v) = st.q.pop_front() {
                 return Some(Pull::Item(v));

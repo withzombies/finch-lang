@@ -425,6 +425,39 @@ Choose the buffering policy explicitly based on how a fast producer should treat
 
 ## Early-Exit Producer Draining
 
+One request for a value can visit many inputs. For example, a filter
+that rejects every item never enters the caller's `for` body. Finch
+checks for cancellation between inputs, including while filling a batch.
+The caller can stop the traversal without waiting for a matching item.
+The stream retains its predicate, so the example captures a shareable
+class that owns the counter and cancellation token.
+
+```finch
+import tasks
+
+class Search {
+    let visits: Atomic<Int> = Atomic(0)
+    let stop: Cancellation = tasks.Cancellation()
+}
+
+func main() {
+    let search = Search()
+    let result = tasks.withCancellation(search.stop) { () -> Result<[Int], Never> in
+        let matches = (0..<1_000).stream().filter { value in
+            if search.visits.add(1) == 3 { search.stop.cancel() }
+            return value < 0
+        }
+        return .ok(matches.toArray())
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    precondition(search.visits.read() == 3)
+}
+```
+
+This exact count applies to the sequential filter above. With a buffer
+or parallel stage, other workers may already have started more items.
+Finch waits for their cleanup before returning from the traversal.
+
 Breaking out of a `for` loop (or returning early via `?`) cancels every upstream producer started in the loop's traversal scope and waits for all producers to finish before execution continues after the loop:
 
 ```finch
