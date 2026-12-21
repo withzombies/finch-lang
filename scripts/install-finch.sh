@@ -1,5 +1,6 @@
 #!/bin/sh
-# Install one coherent host toolchain. cargo install only copies executables.
+# Install one coherent host toolchain. cargo install copies executables only and
+# leaves them to build the runtime from this checkout on first use.
 set -eu
 cd "$(dirname "$0")/.."
 prefix=${1:-${CARGO_INSTALL_ROOT:-${CARGO_HOME:-"$HOME/.cargo"}}}

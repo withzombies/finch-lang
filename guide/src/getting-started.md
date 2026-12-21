@@ -66,8 +66,12 @@ package outside the repository.
 
 **After updating Finch**, rerun `./scripts/install-finch.sh`. The compiler
 embeds the standard library. An older binary can miss a new function even
-when you can see it in the source. `cargo install` alone copies executables
-and leaves the runtime behind.
+when you can see it in the source.
+
+`cargo install --path crates/finch-pkg` also works. Cargo can only copy
+executables, so the first native build then compiles the matching runtime
+in the checkout you installed from. Keep that checkout in place, or use
+the installer to put a copy of the runtime beside the tools.
 
 When a compiler requires a new runtime symbol, it skips outdated archives
 during automatic lookup. Inside the compiler repository it can rebuild a
