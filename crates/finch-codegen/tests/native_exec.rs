@@ -1767,14 +1767,29 @@ void stats_pair(int64_t *out, int64_t total) {
         .unwrap()
         .with_entry_mode(EntryMode::RuntimeMain);
     let compiled = compile_module(&m, &opts).unwrap();
-    let bin = dir.path().join("ffi_prog");
-    link_executable(
-        &compiled,
-        &LinkOptions::new(opts.target, &bin)
-            .with_runtime_lib(&mock_rt)
-            .with_extra_lib(&ffi_a),
-    )
-    .unwrap();
+    let destination = dir.path().join("output");
+    let bin = destination.join("ffi_prog");
+    let link = LinkOptions::new(opts.target, &bin)
+        .with_runtime_lib(&mock_rt)
+        .with_extra_lib(&ffi_a);
+
+    // A successful linker followed by a failed installation must remove
+    // the staged file and leave the original destination untouched.
+    fs::create_dir_all(&bin).unwrap();
+    let error = link_executable(&compiled, &link).unwrap_err();
+    assert!(matches!(
+        error,
+        LinkError::Io {
+            action: "install linked executable",
+            ..
+        }
+    ));
+    assert!(bin.is_dir());
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
+    fs::remove_dir(&bin).unwrap();
+    fs::write(&bin, b"old executable").unwrap();
+    link_executable(&compiled, &link).unwrap();
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
 
     let out = Command::new(&bin).output().unwrap();
     assert!(out.status.success());

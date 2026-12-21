@@ -222,16 +222,22 @@ pub fn link_objects(
     })?;
 
     static STAGED_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    struct StagedFileGuard(PathBuf);
+    struct StagedFileGuard {
+        path: PathBuf,
+        installed: bool,
+    }
     impl Drop for StagedFileGuard {
         fn drop(&mut self) {
-            let _ = fs::remove_file(&self.0);
+            if !self.installed {
+                let _ = fs::remove_file(&self.path);
+            }
         }
     }
     let seq = STAGED_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let staged_guard =
-        StagedFileGuard(dest_parent.join(format!(".finch-out-{}-{seq}.tmp", std::process::id())));
-    let staged_path = staged_guard.0.as_path();
+    let mut staged = StagedFileGuard {
+        path: dest_parent.join(format!(".finch-out-{}-{seq}.tmp", std::process::id())),
+        installed: false,
+    };
 
     // 4. Construct and invoke the target C compiler driver.
     let driver = options.resolved_driver();
@@ -280,7 +286,7 @@ pub fn link_objects(
     for flag in &options.extra_flags {
         cmd.arg(flag);
     }
-    cmd.arg("-o").arg(staged_path.as_os_str());
+    cmd.arg("-o").arg(&staged.path);
 
     let output = cmd.output().map_err(|source| LinkError::SpawnDriver {
         driver: driver.clone(),
@@ -288,7 +294,7 @@ pub fn link_objects(
     })?;
 
     if !output.status.success() {
-        // `staged_path` is dropped automatically here, leaving `options.output_path` untouched.
+        // The guard removes partial output and preserves the installed binary.
         return Err(LinkError::LinkerFailed {
             driver,
             status_code: output.status.code(),
@@ -298,12 +304,13 @@ pub fn link_objects(
     }
 
     // 5. Atomically install the linked executable into `options.output_path`.
-    fs::rename(staged_path, &options.output_path).map_err(|source| LinkError::Io {
+    fs::rename(&staged.path, &options.output_path).map_err(|source| LinkError::Io {
         action: "install linked executable",
         path: options.output_path.clone(),
         source,
     })?;
-    std::mem::forget(staged_guard);
+    // Disarm file removal while still dropping the path allocation on every link.
+    staged.installed = true;
 
     Ok(LinkedExecutable {
         output_path: options.output_path.clone(),
