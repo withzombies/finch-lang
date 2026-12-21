@@ -1133,21 +1133,24 @@ pub(super) fn proof_trap_site_lookup() {
     }];
     let pc: usize = kani::any();
     let start = code.as_ptr().addr();
+    let wanted: bool = kani::any();
     // SAFETY: The array holds two complete sites and four path bytes.
     // KANI: proof_trap_site_lookup
-    let wanted: bool = kani::any();
     match unsafe { find(&rows, pc, wanted) } {
         Some((site, path)) => {
             assert_eq!(pc, start + site.offset as usize);
             assert_eq!(wanted, call);
             assert_eq!(site.line, if site.offset == a { 11 } else { 12 });
             assert_eq!(path, b"m.fi");
+            #[cfg(kani)]
             kani::cover!(site.offset == b, "second site found");
         }
         None => {
             let offset = pc.wrapping_sub(start);
             assert!(wanted != call || (offset != a as usize && offset != b as usize));
+            #[cfg(kani)]
             kani::cover!(offset == a as usize, "other kind of site skipped");
+            #[cfg(kani)]
             kani::cover!(pc < start, "before the function");
         }
     }
