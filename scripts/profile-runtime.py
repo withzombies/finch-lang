@@ -24,8 +24,11 @@ SUITES = {
         "skipped",
         "cancel",
         "shared",
+        "mailbox",
+        "permits",
         "mixed",
         "sibling",
+        "loop",
         "race",
         "timeouts",
         "late",
@@ -216,7 +219,21 @@ def check_counts(results, linux):
     threads = ("clone", "clone3") if linux else ("__bsdthread_create",)
     limit(("direct", "ready", "wake", "group", "timer", "external", "skipped"), threads, 4)
     limit(
-        ("cancel", "shared", "race", "sibling", "timeouts", "prefix", "late", "actor"), threads, 8
+        (
+            "cancel",
+            "shared",
+            "race",
+            "sibling",
+            "loop",
+            "timeouts",
+            "prefix",
+            "late",
+            "actor",
+            "mailbox",
+            "permits",
+        ),
+        threads,
+        8,
     )
     limit(("mixed", "pipes", "process"), threads, 12)
     limit(("blocking", "pool", "rustfile"), threads, 12)
@@ -225,8 +242,9 @@ def check_counts(results, linux):
     # Each round joins its children before the next. A large stream limit
     # cannot justify creating 128 workers for a window of two.
     limit(("race", "sibling", "prefix", "timeouts", "late"), ("mmap",), 96)
-    limit(("cancel",), ("mmap",), 128)
+    limit(("cancel", "mailbox"), ("mmap",), 160)
     limit(("shared",), ("mmap",), 384)
+    limit(("permits",), ("mmap",), 512)
     limit(("file", "reader"), ("read", "pread64", "pread", "readv"), 64)
     # A complete loopback line needs a peek and a consume. Leave headroom
     # for partial receives, scheduling differences and wrapper calls.

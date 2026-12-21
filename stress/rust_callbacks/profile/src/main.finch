@@ -100,6 +100,8 @@ func main() -> Result<Void, IOError> {
         case "actor" => shareGate()
         case "cancel" => cancelTree()
         case "shared" => sharedToken()
+        case "mailbox" => cancelMailbox()
+        case "permits" => cancelPermits()
         case "mixed" => mixedCancellation()
         case "pipes" => {
             stopProcess(true)
@@ -109,6 +111,7 @@ func main() -> Result<Void, IOError> {
         case "prefix" => streamPrefix()
         case "skipped" => alreadyCancelled()
         case "sibling" => failedSibling()
+        case "loop" => stopLoop()
         case "timeouts" => discardTimeouts()
         case "sleep" => { tasks.sleep(milliseconds: 1_000) }
         case "direct" => {

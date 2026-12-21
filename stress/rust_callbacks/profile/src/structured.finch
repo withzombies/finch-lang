@@ -3,17 +3,18 @@
 import tasks
 
 class Counts {
+    let acquired: Atomic<Int> = Atomic(0)
     let entered: Atomic<Int> = Atomic(0)
     let cleaned: Atomic<Int> = Atomic(0)
     let resumed: Atomic<Int> = Atomic(0)
 }
 
 func waitForStop(_ counts: Counts) -> Int {
-    scoped {
+    scoped(acquire: { counts.acquired.add(1) }) { _ in
         _ = counts.entered.add(1)
         tasks.sleep(milliseconds: 60_000)
         _ = counts.resumed.add(1)
-    } onExit: {
+    } onExit: { _ in
         _ = counts.cleaned.add(1)
     }
     return 0
@@ -89,6 +90,31 @@ func failedSibling() {
         precondition(counts.entered.read() == 1)
         precondition(counts.cleaned.read() == 1 && counts.resumed.read() == 0)
     }
+}
+
+// Use no I/O, timer or explicit yield in the loop. Even on one CPU the
+// other child must get a turn and its error must interrupt this one.
+func busyChild(_ counts: Counts) -> Int {
+    scoped {
+        _ = counts.entered.add(1)
+        while counts.entered.read() == 1 {}
+        _ = counts.resumed.add(1)
+    } onExit: {
+        _ = counts.cleaned.add(1)
+    }
+    return 0
+}
+
+func cancelBusyChild(_ counts: Counts) -> Result<Int, Refusal> {
+    par let busy = busyChild(counts)
+    par let refused = refuseWhenWaiting(counts)?
+    return .ok(busy + refused)
+}
+
+func stopLoop() {
+    let counts = Counts()
+    guard case .err(.closed) = cancelBusyChild(counts) else { precondition(false); return }
+    precondition(counts.cleaned.read() == 1 && counts.resumed.read() == 0)
 }
 
 func alreadyCancelled() {

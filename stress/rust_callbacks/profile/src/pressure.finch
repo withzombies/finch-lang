@@ -1,0 +1,143 @@
+// Wait until every client has entered the cancellation boundary. The
+// holder keeps access unavailable until the test chooses how to hand off.
+import sync
+import tasks
+
+class Requests {
+    let attempted: Atomic<Int> = Atomic(0)
+    let cancelled: Atomic<Int> = Atomic(0)
+    let stop: tasks.Cancellation = tasks.Cancellation()
+}
+
+func awaitCount(_ counter: Atomic<Int>, _ expected: Int) {
+    while counter.read() < expected { tasks.yieldNow() }
+    precondition(counter.read() == expected)
+}
+
+func noteCancellation(_ outcome: Result<Int, tasks.CancellationError<Never>>, _ group: Requests) {
+    guard case .err(.cancelled) = outcome else { precondition(false); return }
+    _ = group.cancelled.add(1)
+}
+
+actor Desk {
+    var entries: Int
+}
+
+impl Desk {
+    func hold(_ counts: Counts) -> Int {
+        self.entries += 1
+        return waitForStop(counts)
+    }
+
+    func next() -> Int {
+        self.entries += 1
+        return self.entries
+    }
+}
+
+// More requests than the mailbox has slots. A cancelled request should
+// leave without entering the actor, even while a turn is in progress.
+func cancelMailbox() {
+    let desk = Desk(entries: 0)
+    let holder = tasks.Cancellation()
+    let counts = Counts()
+    let group = Requests()
+    let clients = 96
+    withScope { scope in
+        scope.spawn {
+            let held = tasks.withCancellation(holder) { () -> Result<Int, Never> in
+                .ok(desk.hold(counts))
+            }
+            guard case .err(.cancelled) = held else { precondition(false); return }
+        }
+        awaitCount(counts.entered, 1)
+        for _ in 0..<clients {
+            scope.spawn {
+                let outcome = tasks.withCancellation(group.stop) { () -> Result<Int, Never> in
+                    _ = group.attempted.add(1)
+                    return .ok(desk.next())
+                }
+                noteCancellation(outcome, group)
+            }
+        }
+        awaitCount(group.attempted, clients)
+        group.stop.cancel()
+        awaitCount(group.cancelled, clients)
+        holder.cancel()
+    }
+    precondition(counts.cleaned.read() == 1 && counts.resumed.read() == 0)
+    // The first turn's write persists and no withdrawn turn made a write.
+    precondition(desk.next() == 2)
+}
+
+enum Handoff {
+    case queued
+    case releasing
+    case inside
+}
+
+func transfer(_ gate: Semaphore, _ first: Mutex<Int>, _ second: Mutex<Int>, _ counts: Counts) -> Int {
+    gate.withPermit {
+        sync.withLocks(first, second) { a, b in
+            let answer = waitForStop(counts)
+            return ((a + 1, b - 1), answer)
+        }
+    }
+}
+
+func interruptPermit(_ phase: Handoff) {
+    let gate = Semaphore(1)
+    let first = Mutex(3)
+    let second = Mutex(5)
+    let counts = Counts()
+    let group = Requests()
+    let clients = 32
+    gate.acquire()
+    withScope { scope in
+        for _ in 0..<clients {
+            scope.spawn {
+                let outcome = tasks.withCancellation(group.stop) { () -> Result<Int, Never> in
+                    _ = group.attempted.add(1)
+                    return .ok(transfer(gate, first, second, counts))
+                }
+                noteCancellation(outcome, group)
+            }
+        }
+        awaitCount(group.attempted, clients)
+        match phase {
+            case .queued => {
+                group.stop.cancel()
+                gate.release()
+            }
+            case .releasing => {
+                gate.release()
+                group.stop.cancel()
+            }
+            case .inside => {
+                gate.release()
+                awaitCount(counts.entered, 1)
+                group.stop.cancel()
+            }
+        }
+    }
+    precondition(group.cancelled.read() == clients)
+    // A grant can be cancelled after cleanup is armed but before body entry.
+    precondition(counts.cleaned.read() == counts.acquired.read())
+    precondition(counts.entered.read() <= counts.acquired.read() && counts.resumed.read() == 0)
+    if case .queued = phase { precondition(counts.entered.read() == 0) }
+    // Neither mutex can have published a replacement. Exactly one permit
+    // must remain, even if a grant raced with the cancellation.
+    let observed = gate.tryWithPermit {
+        precondition(gate.tryWithPermit { 1 }.isNone)
+        return sync.withLocks(second, first) { b, a in ((b, a), a == 3 && b == 5) }
+    }
+    precondition(observed == .some(true))
+}
+
+func cancelPermits() {
+    for _ in 0..<4 {
+        interruptPermit(.queued)
+        interruptPermit(.releasing)
+        interruptPermit(.inside)
+    }
+}
