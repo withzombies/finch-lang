@@ -2340,5 +2340,69 @@
     "after": "width >= minimum",
     "harness": "doctest::fence::proof_fence_pair",
     "expect": "wrong closing fence"
+  },
+  {
+    "id": "worklist-leak-visited-child",
+    "path": "crates/finch-rt/src/arc/worklist.rs",
+    "before": "rt_rc_dec(child);",
+    "after": "let _ = child;",
+    "harness": "kani_proofs::worklist::proof_worklist_visitor_release",
+    "expect": "release exactly one visited child reference"
+  },
+  {
+    "id": "worklist-skip-buffered-unlink",
+    "path": "crates/finch-rt/src/arc/worklist.rs",
+    "before": "unlink_suspect_current(obj);",
+    "after": "let _ = obj;",
+    "harness": "kani_proofs::worklist::proof_worklist_visitor_release",
+    "expect": "unlink a buffered parent before invalidation"
+  },
+  {
+    "id": "worklist-omit-weak-invalidation",
+    "path": "crates/finch-rt/src/arc/worklist.rs",
+    "before": "invalidate_weak_for(obj);",
+    "after": "let _ = obj;",
+    "harness": "kani_proofs::worklist::proof_worklist_leaf_drop",
+    "expect": "invalidate the weak slot before the child drop"
+  },
+  {
+    "id": "worklist-omit-outer-flush",
+    "path": "crates/finch-rt/src/arc/worklist.rs",
+    "before": "if drained {",
+    "after": "if !drained {",
+    "harness": "kani_proofs::worklist::proof_worklist_queue_drain",
+    "expect": "flush once after draining the outer queue"
+  },
+  {
+    "id": "actor-collapse-alias-edges",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "Some(edges)\n}",
+    "after": "if edges.len() == 2 && edges[0] == edges[1] { edges.pop(); }\n    Some(edges)\n}",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_alias_accounting",
+    "expect": "count physical strong fields"
+  },
+  {
+    "id": "actor-check-first-candidate-only",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "for (obj, incoming, pinned) in candidates {",
+    "after": "for (obj, incoming, pinned) in candidates.into_iter().take(1) {",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
+    "expect": "recheck all candidates under the retain gate"
+  },
+  {
+    "id": "actor-leak-validation",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "if !exclusively_internal(count, incoming, pinned) {",
+    "after": "if !exclusively_internal(count, incoming, pinned) {\n            std::mem::forget(gate);",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_recheck",
+    "expect": "release validation gate on every return"
+  },
+  {
+    "id": "actor-leak-collector-pin",
+    "path": "crates/finch-rt/src/arc/actors.rs",
+    "before": "unsafe { rt_rc_dec(obj) };",
+    "after": "let _ = obj;",
+    "harness": "kani_proofs::actor_edges::proof_actor_edges_pin_return",
+    "expect": "return exactly one temporary pin"
   }
 ]

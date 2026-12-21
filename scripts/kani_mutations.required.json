@@ -32,6 +32,16 @@
     "interp-free-object-identity",
     "interp-mix-slot-and-byte-limits"
   ],
+  "kani_proofs::actor_edges::proof_actor_edges_alias_accounting": [
+    "actor-collapse-alias-edges"
+  ],
+  "kani_proofs::actor_edges::proof_actor_edges_pin_return": [
+    "actor-leak-collector-pin"
+  ],
+  "kani_proofs::actor_edges::proof_actor_edges_recheck": [
+    "actor-check-first-candidate-only",
+    "actor-leak-validation"
+  ],
   "kani_proofs::arc::proof_actor_graph_lifetime": [
     "actor-accept-excess-edges",
     "actor-admit-limit",
@@ -515,6 +525,16 @@
     "weak-keep-expired-target",
     "weak-purple-keep",
     "weak-return-dead-target"
+  ],
+  "kani_proofs::worklist::proof_worklist_leaf_drop": [
+    "worklist-omit-weak-invalidation"
+  ],
+  "kani_proofs::worklist::proof_worklist_queue_drain": [
+    "worklist-omit-outer-flush"
+  ],
+  "kani_proofs::worklist::proof_worklist_visitor_release": [
+    "worklist-leak-visited-child",
+    "worklist-skip-buffered-unlink"
   ],
   "lexer::contracts::proof_cursor_byte_offset": [
     "syntax-byte-offset-wrap"

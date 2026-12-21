@@ -59,6 +59,13 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
+        "kani_proofs::actor_edges::proof_actor_edges_pin_return": 2,
+        "kani_proofs::worklist::proof_worklist_queue_drain": 2,
+        "kani_proofs::actor_edges::proof_actor_edges_recheck": 3,
+        "kani_proofs::actor_edges::proof_actor_edges_count_contract": 3,
+        "kani_proofs::actor_edges::proof_actor_edges_alias_accounting": 3,
+        "kani_proofs::worklist::proof_worklist_leaf_drop": 2,
+        "kani_proofs::worklist::proof_worklist_visitor_release": 2,
         "kani_proofs::weak::proof_weak_invalidation": 2,
         "kani_proofs::weak::proof_weak_slot_retarget": 2,
         "kani_proofs::weak::proof_weak_actor_pins": 4,

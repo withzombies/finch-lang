@@ -13,10 +13,13 @@ pub(crate) mod kani {
     pub fn assume(_cond: bool) {}
 }
 
+pub mod actor_edges;
 pub mod arc;
 pub mod array;
 pub mod batteries_crypto_regex;
 pub mod batteries_sys;
+#[cfg(any(kani, test))]
+pub(crate) mod bounded;
 pub mod claims;
 pub mod codec_and_core_io;
 pub mod collections;
@@ -39,11 +42,13 @@ pub mod tbb_engine;
 pub mod text;
 pub mod uring;
 pub mod weak;
+pub mod worklist;
 
 /// Executes all `finch-rt` Kani harnesses on default inputs for compile-time
 /// type checking, Clippy linting, and Miri smoke verification under `--features kani-check`.
 #[cfg(all(feature = "kani-check", not(kani)))]
 pub fn run_all_kani_smoke_proofs() {
+    actor_edges::smoke();
     arc::run_smoke_proofs();
     array::run_smoke_proofs();
     batteries_crypto_regex::run_smoke_proofs();
@@ -63,6 +68,7 @@ pub fn run_all_kani_smoke_proofs() {
     tbb_engine::run_smoke_proofs();
     uring::run_smoke_proofs();
     weak::smoke();
+    worklist::smoke();
 }
 
 #[cfg(all(test, feature = "kani-check", not(kani)))]
