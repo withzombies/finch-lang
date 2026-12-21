@@ -757,6 +757,7 @@ dependencies = [
  "num-bigint 0.5.1",
  "num-integer",
  "num-traits",
+ "proc-macro2",
  "rcgen",
  "regex",
  "ring",

@@ -74,7 +74,8 @@ test-epoll = []
 
 [dev-dependencies]
 finch-runtime = { path = "../finch-runtime" }
-syn = { version = "3", default-features = false, features = ["full", "parsing"] }
+proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
+syn = { version = "3", default-features = false, features = ["full", "parsing", "printing", "visit"] }
 tempfile.workspace = true
 
 [lints]

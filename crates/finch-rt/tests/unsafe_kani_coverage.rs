@@ -198,99 +198,10 @@ fn distinct_modules_cannot_justify_the_same_tag() {
     collect_annotated_proofs(&file.items, "example", &mut BTreeMap::new());
 }
 
-/// Strips line comments (`//...`) and double-quoted string literals from a single
-/// source line so keyword scanning only inspects actual Rust tokens.
-fn strip_comments_and_strings(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    let mut in_str = false;
-    while i < bytes.len() {
-        if !in_str && i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-            break;
-        }
-        if bytes[i] == b'"' && (i == 0 || bytes[i - 1] != b'\\') {
-            in_str = !in_str;
-            out.push(' ');
-            i += 1;
-            continue;
-        }
-        if in_str {
-            out.push(' ');
-        } else {
-            out.push(bytes[i] as char);
-        }
-        i += 1;
-    }
-    out
-}
+#[path = "unsafe_kani_coverage/sites.rs"]
+mod sites;
 
-/// Returns `true` if `code` (already stripped of comments & strings) contains an
-/// `unsafe` block, `unsafe fn`, `unsafe extern "C" fn`, or `unsafe impl` site
-/// (ignoring `#[unsafe(no_mangle)]` attributes and `type Foo = unsafe extern ... fn`
-/// function-pointer type aliases).
-fn is_unsafe_site(code: &str) -> bool {
-    let trimmed = code.trim();
-    if trimmed.is_empty()
-        || trimmed.starts_with("#[unsafe(")
-        || trimmed.starts_with("pub type ")
-        || trimmed.starts_with("pub(crate) type ")
-        || trimmed.starts_with("type ")
-    {
-        return false;
-    }
-    // Tokenize into identifier/punctuation chunks to find standalone `unsafe`.
-    let mut tokens = Vec::new();
-    let mut cur = String::new();
-    for ch in trimmed.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            cur.push(ch);
-        } else {
-            if !cur.is_empty() {
-                tokens.push(std::mem::take(&mut cur));
-            }
-            if !ch.is_ascii_whitespace() {
-                tokens.push(ch.to_string());
-            }
-        }
-    }
-    if !cur.is_empty() {
-        tokens.push(cur);
-    }
-
-    for (idx, tok) in tokens.iter().enumerate() {
-        if tok == "unsafe" {
-            // Skip `#[unsafe(...)]` anywhere on the line.
-            if idx >= 2 && tokens[idx - 1] == "[" && tokens[idx - 2] == "#" {
-                continue;
-            }
-            // Skip function-pointer type annotations like `Option<unsafe extern "C" fn(...)>`
-            // or parameter types `thunk: unsafe extern "C" fn(...)` (not definitions).
-            if idx > 0
-                && matches!(tokens[idx - 1].as_str(), ":" | "<" | "(" | ",")
-                && tokens.get(idx + 1).map(String::as_str) == Some("extern")
-            {
-                continue;
-            }
-            return true;
-        }
-    }
-    false
-}
-
-/// Extracts all `proof_<name>` identifiers from a `// KANI:` comment line.
-fn extract_kani_tags(line: &str) -> Vec<String> {
-    let Some((_, after)) = line.split_once("// KANI:") else {
-        return Vec::new();
-    };
-    let mut tags = Vec::new();
-    for part in after.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
-        if part.starts_with("proof_") {
-            tags.push(part.to_owned());
-        }
-    }
-    tags
-}
+use sites::tagged_sites;
 
 #[test]
 fn every_non_test_unsafe_in_finch_rt_has_valid_kani_proof_tag() {
@@ -327,66 +238,11 @@ fn every_non_test_unsafe_in_finch_rt_has_valid_kani_proof_tag() {
         let src = fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = src.lines().collect();
 
-        // Stop scanning at the start of a trailing `#[cfg(test)]` or `#[cfg(all(test, ...))]` module.
-        let mut in_test_mod = false;
-        let mut test_brace_depth = 0isize;
-        let mut pending_test_attr = false;
-
-        for (idx, line) in lines.iter().enumerate() {
-            let trimmed = line.trim();
-            if !in_test_mod {
-                if trimmed.starts_with("#[cfg(test)]") || trimmed.starts_with("#[cfg(all(test,") {
-                    pending_test_attr = true;
-                    continue;
-                }
-                if pending_test_attr {
-                    if trimmed.contains("mod ") && trimmed.contains('{') {
-                        in_test_mod = true;
-                        test_brace_depth = trimmed.matches('{').count() as isize
-                            - trimmed.matches('}').count() as isize;
-                        pending_test_attr = false;
-                        continue;
-                    } else if !trimmed.starts_with('#')
-                        && !trimmed.starts_with("//")
-                        && !trimmed.is_empty()
-                    {
-                        pending_test_attr = false;
-                    }
-                }
-            } else {
-                test_brace_depth +=
-                    trimmed.matches('{').count() as isize - trimmed.matches('}').count() as isize;
-                if test_brace_depth <= 0 {
-                    in_test_mod = false;
-                }
-                continue;
-            }
-
-            let code = strip_comments_and_strings(line);
-            if !is_unsafe_site(&code) {
-                continue;
-            }
+        let sites =
+            tagged_sites(&src).unwrap_or_else(|e| panic!("failed to parse {}: {e}", rel.display()));
+        for (idx, found_tags) in sites {
+            let trimmed = lines[idx].trim();
             total_unsafe_sites += 1;
-
-            // Search up to 14 lines above (covering multi-line `# Safety` doc blocks and attributes)
-            // plus the current line for a `// KANI: proof_<name>` tag.
-            let win_start = idx.saturating_sub(14);
-            let mut found_tags = Vec::new();
-            for j in (win_start..=idx).rev() {
-                let tags = extract_kani_tags(lines[j]);
-                if !tags.is_empty() {
-                    found_tags.extend(tags);
-                    break;
-                }
-                // Stop walking upward past a previous function body closing brace `}` if not in a doc block.
-                if j < idx {
-                    let prev_trim = lines[j].trim();
-                    if prev_trim == "}" {
-                        break;
-                    }
-                }
-            }
-
             if found_tags.is_empty() {
                 missing_tags.push(format!("{}:{}: {}", rel.display(), idx + 1, trimmed));
             } else {
