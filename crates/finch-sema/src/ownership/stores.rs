@@ -1,11 +1,75 @@
 //! A reference in a field points from the owner to the stored object.
 //! Sharing a fixed counter does not make its two private owners aliases.
 
-use super::{Checker, Origin, OwnershipSummary, Roots, State, Ty};
+use super::{Checker, LocalId, Origin, OwnershipSummary, Roots, State, Ty};
 use finch_diagnostics::Span;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Parameter slots survive serialization. A method has a distinct receiver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(super) enum Owner {
+    Argument(usize),
+    Receiver,
+}
+
+impl State {
+    fn record_field_owners(&mut self, owners: &Roots, stored: &Roots, at: Span) {
+        for &owner in owners {
+            // A temporary wrapper such as [node] has no remaining
+            // binding after the call. Its elements can still have one.
+            if matches!(owner, Origin::Site(..))
+                && !self.values.values().any(|roots| roots.contains(&owner))
+            {
+                continue;
+            }
+            for &child in stored {
+                if child != owner
+                    && !matches!(owner, Origin::OneShot(_))
+                    && !matches!(child, Origin::OneShot(_))
+                {
+                    self.held_by.entry((child, owner)).or_insert(at);
+                }
+            }
+        }
+    }
+}
+
 impl Checker<'_> {
+    fn field_owner(&self, id: LocalId) -> Option<Owner> {
+        let local = self.local(id)?;
+        // The field can belong to a projected element of an aggregate
+        // or to the concrete receiver behind a generic parameter.
+        if matches!(local.ty, Ty::Fn { .. } | Ty::Opaque { .. })
+            || !self.references.carries(&local.ty)
+            || self.send(&local.ty)
+        {
+            return None;
+        }
+        if local.is_self {
+            return Some(Owner::Receiver);
+        }
+        self.func
+            .params
+            .iter()
+            .position(|p| p.local_id == id)
+            .map(Owner::Argument)
+    }
+
+    /// A helper can create a fresh object, install it in a caller's
+    /// field and return it. Transfer of the owner consumes this alias too.
+    pub(super) fn record_result_stores(&mut self, result: &Roots, state: &State) {
+        for (&id, roots) in &state.values {
+            if roots
+                .intersection(result)
+                .any(|r| state.published.contains_key(r) && *r != Origin::Input(id))
+                && let Some(owner) = self.field_owner(id)
+            {
+                self.effects.result_stored_in.insert(owner);
+            }
+        }
+    }
+
     pub(super) fn note_shared_class(&mut self, ty: &Ty, origin: Origin) {
         if matches!(ty, Ty::Class { .. }) && !self.ctx.is_actor(ty) && self.send(ty) {
             self.shared_classes.insert(origin);
@@ -39,12 +103,8 @@ impl Checker<'_> {
         for &root in owners {
             match root {
                 Origin::Input(id) => {
-                    if let Some(i) = self.func.params.iter().position(|p| p.local_id == id)
-                        && let Some(local) = self.local(id)
-                        && matches!(local.ty, Ty::Class { .. })
-                        && !self.send(&local.ty)
-                    {
-                        destinations.push(i);
+                    if let Some(owner) = self.field_owner(id) {
+                        destinations.push(owner);
                     } else {
                         independent = true;
                     }
@@ -65,7 +125,7 @@ impl Checker<'_> {
         if !destinations.is_empty() {
             self.check_callback_escape(stored, span);
             self.check_borrow_escape(stored, span);
-            state.retain(stored, span);
+            state.record_field_owners(owners, stored, span);
             for &root in stored {
                 state.published.entry(root).or_insert(span);
                 if let Origin::Input(id) = root {
@@ -80,6 +140,9 @@ impl Checker<'_> {
                             effect.published = true;
                             effect.retained = true;
                         }
+                    } else if self.local(id).is_some_and(|l| l.is_self) {
+                        independent |= !private_class;
+                        self.effects.receiver_stored_in.extend(&destinations);
                     } else {
                         independent = true;
                     }
@@ -96,39 +159,50 @@ impl Checker<'_> {
         }
     }
 
-    /// Arguments can arrive in any label order. Close the possible writes
-    /// before applying them so a -> b -> c survives a reversed parameter list.
+    /// The destination can precede or follow the stored value in the
+    /// argument list. Close the writes before applying a -> b -> c.
     pub(super) fn forward_stores(
         &mut self,
         summary: &OwnershipSummary,
+        receiver: &Roots,
         actuals: &mut BTreeMap<usize, Roots>,
         result: &mut Roots,
         span: Span,
         state: &mut State,
     ) {
         let mut writes = Vec::new();
-        for (i, effect) in summary.params.iter().enumerate() {
-            if effect.stored_in.is_empty() || !actuals.contains_key(&i) {
-                continue;
-            }
-            for destination in &effect.stored_in {
-                let Some(target) = actuals.get(destination) else {
-                    self.publish(&actuals[&i], span, state);
-                    continue;
+        let inputs = summary
+            .params
+            .iter()
+            .enumerate()
+            .filter_map(|(i, effect)| actuals.get(&i).map(|value| (value, &effect.stored_in)));
+        for (stored, destinations) in inputs.chain([
+            (receiver, &summary.receiver_stored_in),
+            (&*result, &summary.result_stored_in),
+        ]) {
+            for destination in destinations {
+                let target = match destination {
+                    Owner::Argument(i) => actuals.get(i),
+                    Owner::Receiver => Some(receiver),
                 };
-                let owners: Roots = target.difference(&self.shared_classes).copied().collect();
+                let owners: Roots = target
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|r| !self.shared_classes.contains(r))
+                    .collect();
                 if owners.is_empty() {
-                    self.publish(&actuals[&i], span, state);
-                    continue;
+                    self.publish(stored, span, state);
+                } else {
+                    writes.push((owners, stored.clone()));
                 }
-                writes.push((owners, i));
             }
         }
         loop {
             let mut changed = false;
-            for (owners, i) in &writes {
-                let stored = actuals[i].clone();
-                for roots in actuals.values_mut() {
+            for i in 0..writes.len() {
+                let (owners, stored) = writes[i].clone();
+                for (_, roots) in &mut writes {
                     if !owners.is_disjoint(roots) {
                         let before = roots.len();
                         roots.extend(&stored);
@@ -140,10 +214,11 @@ impl Checker<'_> {
                 break;
             }
         }
-        for (owners, i) in writes {
-            let stored = &actuals[&i];
-            if !owners.is_disjoint(result) {
-                result.extend(stored);
+        for (owners, stored) in &writes {
+            for roots in actuals.values_mut().chain([&mut *result]) {
+                if !owners.is_disjoint(roots) {
+                    roots.extend(stored);
+                }
             }
             // The callee kept any shared descendants too. Do not allow
             // a subsequent explicit move of such an identity.
@@ -151,7 +226,8 @@ impl Checker<'_> {
             if !shared.is_empty() {
                 self.publish(&shared, span, state);
             }
-            self.store_field(&owners, stored, span, state);
+            state.record_field_owners(owners, stored, span);
+            self.store_field(owners, stored, span, state);
         }
     }
 }

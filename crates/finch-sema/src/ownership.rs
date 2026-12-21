@@ -88,6 +88,9 @@ struct State {
     invoked: BTreeMap<ClosureId, Span>,
     /// Aliases retained by an actor, a callback, or an opaque callee.
     retained: BTreeMap<Origin, Span>,
+    /// A callee saved a value in a known owner. Both may move together,
+    /// but moving the value alone would leave the owner behind.
+    held_by: BTreeMap<(Origin, Origin), Span>,
     /// An existing owner, distinct from the returned wrapper, now holds
     /// the value. Returning a new closure over local state alone is legal.
     published: BTreeMap<Origin, Span>,
@@ -124,6 +127,7 @@ impl State {
             self.invoked.entry(closure).or_insert(span);
         }
         self.published.extend(other.published);
+        self.held_by.extend(other.held_by);
         self.arguments.extend(other.arguments);
         self.cleanup.extend(other.cleanup);
         self
@@ -181,7 +185,7 @@ struct InputEffect {
     /// A write through another parameter attaches this input to that
     /// particular owner. A call can resolve the owner to a fresh local.
     #[serde(default)]
-    stored_in: BTreeSet<usize>,
+    stored_in: BTreeSet<stores::Owner>,
     crosses_task: bool,
 }
 
@@ -200,6 +204,10 @@ pub struct OwnershipSummary {
     params: Vec<InputEffect>,
     #[serde(default)]
     scope_loans: BTreeSet<ScopeLoan>,
+    #[serde(default)]
+    receiver_stored_in: BTreeSet<stores::Owner>,
+    #[serde(default)]
+    result_stored_in: BTreeSet<stores::Owner>,
     returns_receiver: bool,
     retains_receiver: bool,
     receiver_crosses_task: bool,
@@ -244,6 +252,14 @@ impl OwnershipSummary {
         let before = self.scope_loans.len();
         self.scope_loans.extend(&more.scope_loans);
         let mut changed = self.scope_loans.len() != before;
+        for (old, new) in [
+            (&mut self.receiver_stored_in, &more.receiver_stored_in),
+            (&mut self.result_stored_in, &more.result_stored_in),
+        ] {
+            let before = old.len();
+            old.extend(new);
+            changed |= old.len() != before;
+        }
         for (input, new) in self.params.iter_mut().zip(&more.params) {
             let before = input.clone();
             input.stored_in.extend(&new.stored_in);
@@ -904,7 +920,10 @@ impl<'a> Checker<'a> {
             return;
         }
         let owners = self.owner_region(&self.func.ret_ty, roots);
-        self.effects.published_result |= owners.iter().any(|r| state.published.contains_key(r));
+        if owners.iter().any(|r| state.published.contains_key(r)) {
+            self.effects.published_result = true;
+            self.record_result_stores(&owners, state);
+        }
         self.effects.local_recipe |= roots.iter().any(|r| matches!(r, Origin::LocalRecipe(..)));
         self.effects.private_capture |= roots.iter().any(|r| matches!(r, Origin::LocalCapture(..)));
         for &r in roots {
@@ -1070,6 +1089,21 @@ impl<'a> Checker<'a> {
                         .with_secondary_label(retained_at, "an alias may have escaped here"),
                     );
                 }
+            }
+            if let Some((_, &at)) = state
+                .held_by
+                .iter()
+                .find(|((child, owner), _)| roots.contains(child) && !roots.contains(owner))
+            {
+                self.emit(
+                    span,
+                    "E0412",
+                    Diagnostic::error(format!(
+                        "cannot move `{name}` while another owner holds an alias"
+                    ))
+                    .with_primary_label(span, "move the enclosing owner instead")
+                    .with_secondary_label(at, "stored in another object here"),
+                );
             }
             self.check_loans(id, span, state);
             self.invalidate_aliases(id, span, &roots, None, state);
@@ -1480,7 +1514,7 @@ impl<'a> Checker<'a> {
                     .as_ref()
                     .map(|r| self.expr(r, state))
                     .unwrap_or_default();
-                if summary.is_some_and(|s| s.retains_receiver) {
+                if summary.is_some_and(|s| s.retains_receiver || !s.receiver_stored_in.is_empty()) {
                     self.retain(&rec, expr.span, state);
                 }
                 rec
@@ -1670,6 +1704,7 @@ impl<'a> Checker<'a> {
                 }
                 state.retained.extend(inner.retained);
                 state.published.extend(inner.published);
+                state.held_by.extend(inner.held_by);
                 merge_origins(&mut state.spawned, inner.spawned);
                 if callback != CallbackUse::Spawn && *escapes {
                     self.retain(&roots, expr.span, state);
@@ -2101,7 +2136,11 @@ impl<'a> Checker<'a> {
         let loans = summary
             .map(|s| &s.scope_loans)
             .filter(|loans| !loans.is_empty());
-        let stores = summary.filter(|s| s.params.iter().any(|p| !p.stored_in.is_empty()));
+        let stores = summary.filter(|s| {
+            !s.receiver_stored_in.is_empty()
+                || !s.result_stored_in.is_empty()
+                || s.params.iter().any(|p| !p.stored_in.is_empty())
+        });
         let mut actuals = BTreeMap::new();
         for (index, arg) in args.iter().enumerate() {
             let i = mapping
@@ -2315,7 +2354,7 @@ impl<'a> Checker<'a> {
             }
         }
         if let Some(stores) = stores {
-            self.forward_stores(stores, &mut actuals, &mut result, expr.span, state);
+            self.forward_stores(stores, &rec, &mut actuals, &mut result, expr.span, state);
         }
         if let Some(loans) = loans {
             self.forward_scope_loans(loans, &actuals, &rec, expr.span, state);

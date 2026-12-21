@@ -27,7 +27,7 @@ use crate::module_loader::{
 };
 use crate::ty::Ty;
 
-/// Version 5 records which arguments a callee stores in another argument.
+/// Version 5 records field stores between arguments, receivers and results.
 /// Older summaries lack these alias edges at a subsequent transfer.
 pub const META_FORMAT_VERSION: u32 = 5;
 /// Compiler version string embedded in `.meta` files.

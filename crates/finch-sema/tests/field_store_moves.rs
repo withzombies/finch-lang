@@ -253,3 +253,52 @@ func main() {
         Some("E0410"),
     );
 }
+
+#[test]
+fn a_receiver_or_returned_child_must_move_with_its_owner() {
+    for setup in [
+        "let child = Node(state: State())\n    root.save(child)",
+        "let child = Node(state: State())\n    child.attach(to: root)",
+        "let child = install(root)",
+        "let child = relay(root)",
+        "let child = root.createChild()",
+        "let child = Node(state: State())\n    projected([root], child)",
+        "let child = Node(state: State())\n    generic(root, child)",
+    ] {
+        let program = format!(
+            r#"
+impl Node {{
+    func save(_ item: Node) {{ self.next = .some(item) }}
+    func attach(to owner: Node) {{ owner.next = .some(self) }}
+    func createChild() -> Node {{
+        let item = Node(state: State())
+        self.next = .some(item)
+        return item
+    }}
+}}
+func install(_ owner: Node) -> Node {{
+    let item = Node(state: State())
+    owner.next = .some(item)
+    return item
+}}
+func relay(_ owner: Node) -> Node {{ install(owner) }}
+func projected(_ nodes: [Node], _ child: Node) {{ nodes[0].next = .some(child) }}
+trait Link {{ func connect(_ child: Node) }}
+impl Link for Node {{ func connect(_ child: Node) {{ self.next = .some(child) }} }}
+func generic<T: Link>(_ owner: T, _ child: Node) {{ owner.connect(child) }}
+func main() {{
+    let root = Node(state: State())
+    {setup}
+    par let n = read(move root)
+    print(n)
+}}
+"#
+        );
+        check(&program, None);
+        check(
+            &program.replace("print(n)", "child.next = nil\n    print(n)"),
+            Some("E0410"),
+        );
+        check(&program.replace("move root", "move child"), Some("E0412"));
+    }
+}
