@@ -24,10 +24,13 @@ fn shard(key: u64) -> usize {
 }
 
 #[repr(align(128))]
-#[derive(Default)]
-struct Shard<T>(Mutex<T>);
+struct Shard<T>(LazyLock<Mutex<T>>);
 
-impl<T> Shard<T> {
+impl<T: Default> Shard<T> {
+    const fn new() -> Self {
+        Self(LazyLock::new(Mutex::default))
+    }
+
     fn lock(&self) -> MutexGuard<'_, T> {
         self.0.lock().unwrap_or_else(|err| err.into_inner())
     }
@@ -52,10 +55,10 @@ impl Owner {
 
 type Owners = HashMap<ActorId, Owner>;
 
-static OWNERS: LazyLock<[Shard<Owners>; SHARDS]> =
-    LazyLock::new(|| std::array::from_fn(|_| Shard::default()));
-static TASKS: LazyLock<[Shard<Frames>; SHARDS]> =
-    LazyLock::new(|| std::array::from_fn(|_| Shard::default()));
+// Initialize each bucket in place on first use. Building either full
+// array by value can exhaust a small green stack in an unoptimized build.
+static OWNERS: [Shard<Owners>; SHARDS] = [const { Shard::new() }; SHARDS];
+static TASKS: [Shard<Frames>; SHARDS] = [const { Shard::new() }; SHARDS];
 
 pub(super) fn owners(actor: ActorId) -> MutexGuard<'static, Owners> {
     OWNERS[shard(actor as u64)].lock()
