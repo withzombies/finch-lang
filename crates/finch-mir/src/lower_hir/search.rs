@@ -545,7 +545,7 @@ impl Scan<'_, '_, '_> {
                 span,
             );
         }
-        self.f.b.goto(header, span);
+        self.f.poll_loop_back_edge(header, span);
         self.f.b.switch_to_block(done);
         Operand::move_local(out)
     }
@@ -680,7 +680,7 @@ impl Scan<'_, '_, '_> {
             },
             span,
         );
-        self.f.b.goto(header, span);
+        self.f.poll_loop_back_edge(header, span);
         self.f.b.switch_to_block(success);
         self.f
             .b
@@ -766,7 +766,7 @@ impl Scan<'_, '_, '_> {
             },
             span,
         );
-        self.f.b.goto(header, span);
+        self.f.poll_loop_back_edge(header, span);
         self.f.b.switch_to_block(done);
         match method {
             Search::Filter => {

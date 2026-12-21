@@ -371,11 +371,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// Consume the status from the poll itself so a cancelled task runs its
     /// lexical cleanups even when no callback suspends. Drop cannot suspend.
     pub(super) fn poll_loop_back_edge(&mut self, header: BlockId, span: Span) {
-        if !self.b.func().is_cancellable {
-            self.b.goto(header, span);
-            return;
-        }
-        let cancel = self.make_cancel_block(span);
+        let cancel = (self.b.func().is_cancellable && !self.cleanup_stack.is_empty())
+            .then(|| self.make_cancel_block(span));
         self.b.poll_or_cancel(header, cancel, span);
     }
 

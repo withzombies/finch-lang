@@ -157,6 +157,29 @@ another iteration. A blocking native call may have to finish first.
 Finch waits for children to finish and for armed `onExit` actions to
 run before returning to the caller.
 
+Collection searches also check between iterations. Here the predicate
+returns `false` after cancelling its own request. The search would
+normally try the next element. Finch stops at the first one.
+
+```finch
+import tasks
+
+func main() {
+    let stop = tasks.Cancellation()
+    let calls = Atomic(0)
+    let result = tasks.withCancellation(stop) { () -> Result<Int?, Never> in
+        let index = [4, 5, 6].firstIndex(where: { value in
+            _ = calls.add(1)
+            stop.cancel()
+            return value == 6
+        })
+        return .ok(index)
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    precondition(calls.read() == 1)
+}
+```
+
 If the request wins the race with publishing the body's result, the
 caller gets `.err(.cancelled)`. Once published, `.ok(v)` stays `.ok(v)`
 and `.err(e)` becomes `.err(.operation(e))`. Cancelling an enclosing

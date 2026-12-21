@@ -244,14 +244,7 @@ impl LowerCtx<'_> {
                 ) {
                     let out = b.new_temp(MirType::String, None, span);
                     let next = b.new_block();
-                    let cancelled = cancel.unwrap_or_else(|| {
-                        let current = b.current_block();
-                        let block = b.new_block();
-                        b.switch_to_block(block);
-                        b.propagate_cancel(span);
-                        b.switch_to_block(current);
-                        block
-                    });
+                    let cancelled = cancel.unwrap_or_else(|| b.propagate_cancel_block(span));
                     b.call(
                         MirCallee::Direct(fid),
                         vec![op],
@@ -427,7 +420,7 @@ impl LowerCtx<'_> {
             },
             span,
         );
-        b.goto(head, span);
+        b.poll_or_cancel(head, cancel, span);
         b.switch_to_block(done);
         self.append_str_const(b, result, "]".to_owned(), span);
         result

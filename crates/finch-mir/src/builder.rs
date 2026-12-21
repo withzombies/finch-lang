@@ -201,8 +201,23 @@ impl MirBuilder {
         self.emit(StatementKind::StorageDead(local), span);
     }
 
-    /// A loop needs an explicit cancellation edge to the owning cleanup.
-    pub(crate) fn poll_or_cancel(&mut self, next: BlockId, cancel: BlockId, span: Span) {
+    /// If no lexical cleanup is active, a cancelled call propagates directly.
+    /// Even loops generated inside comparisons and formatting need this edge.
+    pub(crate) fn propagate_cancel_block(&mut self, span: Span) -> BlockId {
+        let block = self.new_block();
+        self.func.blocks[block.index()].terminator =
+            Some(Terminator::new(TerminatorKind::PropagateCancel, span));
+        block
+    }
+
+    /// Give generated loops and source loops the same cancellation points.
+    /// Non-suspending functions such as Drop cannot switch tasks.
+    pub(crate) fn poll_or_cancel(&mut self, next: BlockId, cleanup: Option<BlockId>, span: Span) {
+        if !self.func.is_cancellable {
+            self.goto(next, span);
+            return;
+        }
+        let cancel = cleanup.unwrap_or_else(|| self.propagate_cancel_block(span));
         self.call(
             MirCallee::runtime(symbols::RT_POLL_CHECK),
             // A null task selects the current worker's active task.
@@ -706,7 +721,7 @@ impl MirBuilder {
         // A cancellation during a normal iteration or `continue` drains
         // the traversal exactly like cancellation while advancing it.
         self.switch_to_block(bb_continue);
-        self.poll_or_cancel(bb_header, bb_cancel_exit, span);
+        self.poll_or_cancel(bb_header, Some(bb_cancel_exit), span);
 
         // Step 6: Unified normal / break exit — drain traversal scope, keep cursor position intact.
         self.switch_to_block(bb_normal_exit);

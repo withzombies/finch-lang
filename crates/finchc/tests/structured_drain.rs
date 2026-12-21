@@ -1,4 +1,4 @@
-//! Cancellation while joining children discards the prepared return value.
+//! Joining children and iterating through callbacks are cancellation points.
 //! Instrument normal resumption separately from mandatory cleanup. Checking
 //! only the outer cancellation result would miss the unwanted side effect.
 #![allow(clippy::expect_used, clippy::panic)]
@@ -116,13 +116,91 @@ func main() {
 
 #[test]
 fn cancelled_drain_discards_the_saved_reply_and_stops_ordinary_execution() {
+    check_both_profiles("interrupted", INTERRUPTED, b"drained\n");
+}
+
+fn check_both_profiles(name: &str, source: &str, expected: &[u8]) {
     for release in [false, true] {
-        let (dir, binary) = common::build_finch_profile("interrupted", INTERRUPTED, release);
+        let (dir, binary) = common::build_finch_profile(name, source, release);
         let output = common::run_bounded(
             Command::new(binary).current_dir(dir.path()),
             Duration::from_secs(15),
         );
         assert!(output.status.success(), "release={release}: {output:?}");
-        assert_eq!(output.stdout, b"drained\n");
+        assert_eq!(output.stdout, expected);
     }
+}
+
+// Every callback requests cancellation and returns an ordinary value.
+// Each operation would visit another element if its loop ignored the poll.
+#[test]
+fn generated_scans_stop_before_the_next_callback() {
+    let source = r#"import tasks
+
+let calls = Atomic(0)
+let cleaned = Atomic(0)
+let resumed = Atomic(0)
+
+func miss(_ stop: Cancellation) -> Bool {
+    _ = calls.add(1)
+    stop.cancel()
+    return false
+}
+
+struct Row {
+    let stop: Cancellation
+}
+
+impl Equatable for Row {
+    func equals(_ other: Row) -> Bool { !miss(self.stop) }
+}
+
+impl Debug for Row {
+    func debugDescription() -> String {
+        _ = miss(self.stop)
+        return "row"
+    }
+}
+
+func rows(_ stop: Cancellation) -> [Row] {
+    let row = Row(stop: stop)
+    return [row, row, row]
+}
+
+func check(_ scan: (Cancellation) -> Void) {
+    let stop = tasks.Cancellation()
+    let prior = calls.read()
+    let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
+        scoped {
+            scan(stop)
+            _ = resumed.add(1)
+        } onExit: { _ = cleaned.add(1) }
+        return .ok(42)
+    }
+    guard case .err(.cancelled) = result else { precondition(false); return }
+    precondition(calls.read() == prior + 1 && cleaned.read() == prior + 1)
+    precondition(resumed.read() == 0)
+}
+
+func main() {
+    let values = [1, 2, 3, 4]
+    let text = "e\u{301}a🐦c"
+    check { stop in _ = values.firstIndex(where: { _ in miss(stop) }) }
+    check { stop in _ = values.lastIndex(where: { _ in miss(stop) }, in: 1..<4) }
+    check { stop in _ = values.first(where: { _ in miss(stop) }) }
+    check { stop in _ = values.last(where: { _ in miss(stop) }) }
+    check { stop in _ = text.first(where: { _ in miss(stop) }) }
+    check { stop in _ = text.last(where: { _ in miss(stop) }) }
+    check { stop in _ = text.utf8.firstIndex(where: { _ in miss(stop) }) }
+    check { stop in _ = text.utf8.lastIndex(where: { _ in miss(stop) }) }
+    check { stop in _ = text.map { _ in miss(stop) } }
+    check { stop in _ = text.filter { _ in miss(stop) } }
+    check { stop in _ = rows(stop).hasPrefix(rows(stop)) }
+    check { stop in _ = rows(stop).hasSuffix(rows(stop)) }
+    check { stop in _ = rows(stop) == rows(stop) }
+    check { stop in _ = f"{rows(stop)!r}" }
+    print("called \(calls.read()) cleaned \(cleaned.read()) resumed \(resumed.read())")
+}
+"#;
+    check_both_profiles("scans", source, b"called 14 cleaned 14 resumed 0\n");
 }

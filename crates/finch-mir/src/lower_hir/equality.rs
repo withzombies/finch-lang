@@ -323,8 +323,11 @@ impl LowerCtx<'_> {
                     &[],
                 ) {
                     let bb_after = b.new_block();
-                    let bb_cancel =
-                        on_cancel.or_else(|| b.func().is_cancellable.then(|| b.new_block()));
+                    let bb_cancel = on_cancel.or_else(|| {
+                        b.func()
+                            .is_cancellable
+                            .then(|| b.propagate_cancel_block(span))
+                    });
                     b.call(
                         MirCallee::Direct(eq_fid),
                         vec![Operand::Copy(lhs), Operand::Copy(rhs)],
@@ -335,12 +338,6 @@ impl LowerCtx<'_> {
                         false,
                         span,
                     );
-                    if let Some(bb_cancel) = bb_cancel
-                        && on_cancel.is_none()
-                    {
-                        b.switch_to_block(bb_cancel);
-                        b.propagate_cancel(span);
-                    }
                     b.switch_to_block(bb_after);
                 } else if matches!(
                     ty,
@@ -530,7 +527,7 @@ impl LowerCtx<'_> {
                     },
                     span,
                 );
-                b.goto(head, span);
+                b.poll_or_cancel(head, cancel, span);
             }
             _ => {
                 self.emit_internal_error("unsupported structural equality", span);
