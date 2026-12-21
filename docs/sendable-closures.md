@@ -231,6 +231,12 @@ the full memory checks in debug and release.
 
 ## Alternatives
 
+**Store data instead of a closure.** A route table can hold a pattern and an
+enum case, with one method that matches on the case. The table is `Send`
+today, can be printed and compared, and an unhandled case does not compile.
+Handlers then live apart from their paths, and each app defines its own
+enum. This suits applications better than reusable frameworks.
+
 **Change nothing.** The trait form works today and is explicit. This is the
 current decision. Better diagnostics could suggest it when `E0421` names a
 closure field.
