@@ -22,6 +22,14 @@ use crate::sched::stack::GuardedStack;
 /// Sentinel worker index meaning the task has never started and may be stolen by any worker.
 pub const UNPINNED_WORKER: usize = usize::MAX;
 
+/// The first worker owns the stack. Every later claim returns that owner.
+pub(crate) fn claim_worker(pinned: &AtomicUsize, worker: usize) -> usize {
+    match pinned.compare_exchange(UNPINNED_WORKER, worker, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => worker,
+        Err(existing) => existing,
+    }
+}
+
 static NEXT_TASK_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Globally unique non-zero identifier for a green thread.
@@ -191,15 +199,7 @@ impl Task {
     /// Only the scheduler can choose the owner, after claiming execution.
     /// An outside caller cannot know which worker will win a steal.
     pub(super) fn pin_to_worker(&self, worker_idx: usize) -> usize {
-        match self.pinned_worker.compare_exchange(
-            UNPINNED_WORKER,
-            worker_idx,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => worker_idx,
-            Err(existing) => existing,
-        }
+        claim_worker(&self.pinned_worker, worker_idx)
     }
 
     /// Marks the beginning of exclusive execution on a worker, returning the fresh dispatch epoch.
@@ -367,4 +367,21 @@ impl TaskHandle {
     pub fn terminal_count(&self) -> usize {
         self.task.terminal_count()
     }
+}
+
+#[cfg(not(any(miri, kani)))]
+#[test]
+fn repeated_and_competing_claims_keep_the_first_worker() -> std::io::Result<()> {
+    extern "C" fn never_entered(_: *mut c_void) -> ! {
+        std::process::abort()
+    }
+    let task = Task::new(Box::new(|| {}), never_entered)?;
+    assert_eq!(task.pinned_worker(), None);
+    assert_eq!(task.park.claim_runnable(), Ok(()));
+    assert_eq!(task.pin_to_worker(1), 1);
+    assert_eq!(task.pinned_worker(), Some(1));
+    assert_eq!(task.pin_to_worker(1), 1);
+    assert_eq!(task.pin_to_worker(0), 1);
+    assert_eq!(task.pinned_worker(), Some(1));
+    Ok(())
 }

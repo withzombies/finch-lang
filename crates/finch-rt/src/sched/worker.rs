@@ -161,13 +161,15 @@ fn install_default_runtime(rt: &Arc<RuntimeInner>) {
 /// Reads `current_task` from a raw `WorkerTls` pointer (returning null if `tls_ptr` is null).
 ///
 /// # Safety
-/// If `tls_ptr` is non-null, it must point to this worker OS thread's live `WorkerTls`.
+/// A non-null pointer must be aligned, point into live worker-local storage
+/// for a `WorkerTls` and allow reads of the initialized `current_task` field.
+/// This copies the pointer without following it or borrowing the whole worker.
 // KANI: proof_worker_tls_null_and_field_access_safety
 pub(crate) unsafe fn read_tls_current_task_ptr(tls_ptr: *mut WorkerTls) -> *const Task {
     if tls_ptr.is_null() {
         std::ptr::null()
     } else {
-        // SAFETY: Caller guarantees non-null `tls_ptr` points to live `WorkerTls`.
+        // SAFETY: The caller guarantees the field is readable and initialized.
         // KANI: proof_worker_tls_null_and_field_access_safety
         unsafe { (*tls_ptr).current_task }
     }
@@ -176,7 +178,8 @@ pub(crate) unsafe fn read_tls_current_task_ptr(tls_ptr: *mut WorkerTls) -> *cons
 /// Updates `holds_permit` on a raw `WorkerTls` pointer, returning `true` if updated.
 ///
 /// # Safety
-/// If `tls_ptr` is non-null, it must point to this worker OS thread's exclusively owned `WorkerTls`.
+/// A non-null pointer must be aligned and point into live worker-local storage
+/// for a `WorkerTls` with exclusive write access to the `holds_permit` field.
 // KANI: proof_worker_tls_null_and_field_access_safety
 pub(crate) unsafe fn set_tls_holds_permit(tls_ptr: *mut WorkerTls, holds: bool) -> bool {
     if tls_ptr.is_null() {
@@ -188,6 +191,32 @@ pub(crate) unsafe fn set_tls_holds_permit(tls_ptr: *mut WorkerTls, holds: bool) 
         (*tls_ptr).holds_permit = holds;
     }
     true
+}
+
+/// Exercise the two raw field accesses without starting an OS worker or
+/// mapping a stack. Keep the fields private to this module.
+#[cfg(any(kani, feature = "kani-check"))]
+pub(crate) fn check_tls_fields(running: bool, holds: bool) {
+    let mut storage = std::mem::MaybeUninit::<WorkerTls>::uninit();
+    let ptr = storage.as_mut_ptr();
+    // Only the pointer value is copied. Its target is never read.
+    let task = if running {
+        std::ptr::dangling::<Task>()
+    } else {
+        std::ptr::null()
+    };
+    // SAFETY: The storage is aligned and exclusively owned. Initialize both
+    // fields before reading them. Never form a reference to or drop the
+    // partially initialized worker.
+    // KANI: proof_worker_tls_null_and_field_access_safety
+    unsafe {
+        (&raw mut (*ptr).current_task).write(task);
+        (&raw mut (*ptr).holds_permit).write(!holds);
+        assert!(read_tls_current_task_ptr(ptr) == task);
+        assert!(set_tls_holds_permit(ptr, holds));
+        assert_eq!((*ptr).holds_permit, holds);
+        assert!((*ptr).current_task == task);
+    }
 }
 
 /// Maps cancellation-active status to the C ABI `CallStatus` byte for `rt_poll_check`/`rt_yield_now`.

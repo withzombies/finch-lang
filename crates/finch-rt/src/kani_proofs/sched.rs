@@ -1,4 +1,4 @@
-//! Bounded Kani proofs covering every `unsafe` site in `crates/finch-rt/src/sched/**`
+//! Bounded scheduler checks, including the arm64 context switch model
 //! using `sched::asm_verify_arm64` for arm64. The x64 assembly proofs are in `sched_x64`.
 
 #![allow(dead_code)]
@@ -28,7 +28,7 @@ use crate::sched::park::{ParkInner, ParkState};
 use crate::sched::poller_kqueue::{PollDirection, build_kevent_fd_deletes, build_kevent_io_arm};
 use crate::sched::poller_kqueue::{PollToken, SlotTable};
 use crate::sched::stack::{checked_align_up, compute_guarded_stack_layout, stack_bounds_from_base};
-use crate::sched::task::{UNPINNED_WORKER, take_once_slot};
+use crate::sched::task::{UNPINNED_WORKER, claim_worker, take_once_slot};
 use crate::sched::worker::{
     millis_to_sleep_duration, poll_call_status, read_tls_current_task_ptr, set_tls_holds_permit,
 };
@@ -652,41 +652,34 @@ pub(super) fn proof_nested_drain_forwards_cancellation_once() {
     assert!(pm.is_cancel_active());
 }
 
-/// Proves the mutual-exclusion invariants that make `unsafe impl Send/Sync for Task`
-/// sound: `ParkInner::claim_runnable()` succeeds at most once per runnable transition,
-/// and `UNPINNED_WORKER` CAS pinning is permanently monotonic.
+/// Check two successive attempts to claim execution and pin the stack.
+/// Either worker can be first in the atomic modification order.
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_task_exclusive_ownership_and_send_sync() {
     let mut pm = ParkInner::new_runnable();
     assert_eq!(pm.state(), ParkState::Runnable);
 
-    // First claim transitions `Runnable -> Running`; second concurrent claim MUST fail.
     assert!(pm.claim_runnable().is_ok());
     assert_eq!(pm.state(), ParkState::Running);
     assert!(pm.claim_runnable().is_err());
+    assert_eq!(pm.state(), ParkState::Running);
 
-    // Pinning CAS from `UNPINNED_WORKER` commits once and never flips to a second worker.
-    let w1: usize = kani::any();
-    let w2: usize = kani::any();
-    let cond = w1 != UNPINNED_WORKER && w2 != UNPINNED_WORKER;
-    kani::assume(cond);
-    if !cond {
-        return;
-    }
-
+    // The sentinel is never a worker index.
+    let first = kani::any::<usize>().min(UNPINNED_WORKER - 1);
+    let second = kani::any::<usize>().min(UNPINNED_WORKER - 1);
     let pinned = AtomicUsize::new(UNPINNED_WORKER);
-    let first =
-        match pinned.compare_exchange(UNPINNED_WORKER, w1, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => w1,
-            Err(existing) => existing,
-        };
-    let second =
-        match pinned.compare_exchange(UNPINNED_WORKER, w2, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => w2,
-            Err(existing) => existing,
-        };
-    assert_eq!(first, w1);
-    assert_eq!(second, w1);
+    assert_eq!(claim_worker(&pinned, first), first);
+    assert_eq!(pinned.load(Ordering::Acquire), first);
+    assert_eq!(claim_worker(&pinned, second), first);
+    assert_eq!(pinned.load(Ordering::Acquire), first);
+    #[cfg(kani)]
+    {
+        kani::cover!(first == second, "the owner claims the same stack again");
+        kani::cover!(
+            first != second,
+            "a competing worker observes the original owner"
+        );
+    }
 }
 
 /// Proves `take_once_slot` extracts an `UnsafeCell<Option<T>>` payload at most once
@@ -920,34 +913,48 @@ pub(super) fn proof_poller_kqueue_timer_and_slot_recycling() {
     }
 }
 
-/// Proves worker TLS raw-pointer accessors guard null cleanly and `millis_to_sleep_duration`
-/// maps non-positive values to `Duration::ZERO` without negative-to-unsigned wraparound.
+/// Read the active task and write the permit through the worker accessors.
+/// The pointed-to task is opaque. This checks field access, not task lifetime.
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_worker_tls_null_and_field_access_safety() {
-    // SAFETY: Null TLS pointer is explicitly guarded by both helpers.
-    assert!(unsafe { read_tls_current_task_ptr(core::ptr::null_mut()) }.is_null());
-    let holds: bool = kani::any();
-    // SAFETY: Null TLS pointer returns `false` without dereferencing.
-    assert!(!unsafe { set_tls_holds_permit(core::ptr::null_mut(), holds) });
+    use crate::sched::worker::check_tls_fields;
 
-    let millis: i64 = kani::any();
-    let cond = (-1000..=1_000_000).contains(&millis);
-    kani::assume(cond);
-    if !cond {
-        return;
+    // SAFETY: A null TLS pointer is explicitly supported by both helpers.
+    unsafe {
+        assert!(read_tls_current_task_ptr(core::ptr::null_mut()).is_null());
+        assert!(!set_tls_holds_permit(core::ptr::null_mut(), kani::any()));
     }
+    #[cfg(kani)]
+    {
+        let running: bool = kani::any();
+        let holds: bool = kani::any();
+        check_tls_fields(running, holds);
+        kani::cover!(running && !holds);
+        kani::cover!(!running && holds);
+    }
+    #[cfg(not(kani))]
+    for running in [false, true] {
+        for holds in [false, true] {
+            check_tls_fields(running, holds);
+        }
+    }
+}
+
+/// Check the complete signed millisecond domain, including both extremes.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_sleep_millis_conversion() {
+    let millis: i64 = kani::any();
     let dur = millis_to_sleep_duration(millis);
     if millis <= 0 {
         assert_eq!(dur, Duration::ZERO);
     } else {
         assert_eq!(dur, Duration::from_millis(millis as u64));
     }
-    // Check extreme `i64::MIN` and `i64::MAX` boundaries concretely.
-    assert_eq!(millis_to_sleep_duration(i64::MIN), Duration::ZERO);
-    assert_eq!(
-        millis_to_sleep_duration(i64::MAX),
-        Duration::from_millis(i64::MAX as u64)
-    );
+    #[cfg(kani)]
+    {
+        kani::cover!(millis == i64::MIN && dur.is_zero());
+        kani::cover!(millis == i64::MAX && !dur.is_zero());
+    }
 }
 
 /// Proves task completion & yield-request state transitions before scheduler stack
@@ -1108,6 +1115,7 @@ pub(super) fn run_smoke_proofs() {
     proof_reactor_timer_deadline_and_wake();
     proof_poller_kqueue_timer_and_slot_recycling();
     proof_worker_tls_null_and_field_access_safety();
+    proof_sleep_millis_conversion();
     proof_worker_context_switch_and_stack_reclaim_state();
     proof_worker_c_abi_entry_and_poll_guards();
 }
