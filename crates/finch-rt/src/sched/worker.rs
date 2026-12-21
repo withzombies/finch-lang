@@ -1566,6 +1566,12 @@ pub unsafe extern "C" fn rt_runtime_main(
         return 0;
     };
 
+    #[cfg(not(any(miri, kani)))]
+    let _streams = match crate::core_io::reserve_standard_streams() {
+        Ok(streams) => streams,
+        Err(_) => return 1,
+    };
+
     // Install before starting any tasks and restore after shutting down.
     #[cfg(not(any(miri, kani)))]
     let _pipe_guard = match crate::scope::signals::ignore_broken_pipe() {

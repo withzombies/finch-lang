@@ -11,6 +11,27 @@ use finch_abi::BufferHeader;
 
 use crate::collections::string::string_as_str;
 
+/// Finch binaries enter through a C main, bypassing Rust's usual startup
+/// check for closed standard streams. Before workers can open a poller or
+/// pipe, fill any holes with /dev/null. POSIX open takes the lowest free
+/// descriptor, so a descriptor above 2 proves all three slots are occupied.
+/// Keep only the replacements alive until the runtime shuts down.
+#[cfg(not(any(miri, kani)))]
+pub(crate) fn reserve_standard_streams() -> io::Result<[Option<std::fs::File>; 3]> {
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
+
+    let mut streams = [None, None, None];
+    for slot in &mut streams {
+        let file = File::options().read(true).write(true).open("/dev/null")?;
+        if file.as_raw_fd() > libc::STDERR_FILENO {
+            break;
+        }
+        *slot = Some(file);
+    }
+    Ok(streams)
+}
+
 thread_local! {
     static TEST_OUTPUT_SINK: RefCell<Option<String>> = const { RefCell::new(None) };
 }

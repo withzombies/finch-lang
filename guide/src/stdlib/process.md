@@ -158,6 +158,11 @@ and then EOF. `.stdinNull()` gives immediate EOF and `.stdinInherit()`
 takes input from the parent. Use `.stdoutNull()`, `.stderrNull()`,
 `.stdoutInherit()` and `.stderrInherit()` to discard or inherit a stream.
 `.mergeStderrToStdout()` shares one captured pipe between both outputs.
+
+If a Finch program starts with a standard stream closed, Finch reserves
+that slot with `/dev/null` before it opens any internal files. Reads
+from a missing input see EOF and writes to a missing output are discarded.
+
 Finch keeps pipes for unrelated commands separate, even when two tasks
 launch programs at once. A reader sees EOF only after the last writer
 closes. A grandchild that inherits a command's output can keep that
