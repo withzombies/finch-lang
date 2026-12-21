@@ -38,7 +38,7 @@ pub use crypto::{
     rt_crypto_aead_open, rt_crypto_aead_seal, rt_crypto_argon2id_hash, rt_crypto_argon2id_verify,
     rt_crypto_ed25519_pubkey, rt_crypto_ed25519_sign, rt_crypto_ed25519_verify,
     rt_crypto_hkdf_sha256, rt_crypto_random_bytes, rt_crypto_x25519_dh, rt_crypto_x25519_pubkey,
-    rt_hash_digest, rt_hash_hmac, rt_websocket_accept,
+    rt_hash_digest, rt_hash_hmac,
 };
 pub use format_rt::{rt_format_float, rt_format_int, rt_format_text};
 pub use math_rt::*;

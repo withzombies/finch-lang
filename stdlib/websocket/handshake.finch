@@ -10,6 +10,7 @@
 
 import crypto
 import encoding
+import hash
 import tasks
 
 /// Connect using the standard trust roots, a 30-second opening timeout
@@ -59,7 +60,7 @@ struct Offer {
 }
 
 func acceptKey(_ key: String) -> String {
-    encoding.encodeBase64(rt_websocket_accept(key.utf8.toArray()))
+    encoding.encodeBase64(hash.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8.toArray()))
 }
 
 func offer(_ url: http.Url, _ options: Options) -> Result<Offer, WebSocketError> {

@@ -24,9 +24,28 @@ These modules pair misuse-resistant Finch trait APIs with battle-tested Rust cry
 
 | Algorithm / Trait | Key APIs |
 | :--- | :--- |
-| Cryptographic digests (`ByteHasher`) | `sha256`, `sha256Hex`, `sha384`, `sha512`, `blake3`, `blake3Hex` |
+| Cryptographic digests (`ByteHasher`) | `sha256`, `sha256Hex`, `sha384`, `sha512`, `sha3_256`, `sha3_384`, `sha3_512`, `blake3`, `blake3Hex`. `sha1` and `sha1Hex` for existing formats only |
 | Fast non-cryptographic (`FastHasher64`) | `Crc32` (IEEE `0xCBF43926`), `Fnv1a64`, `XxHash64` |
 | Message authentication (`MacAlgorithm`) | `hmacSha256(key:data:)`, `hmacSha512(key:data:)`, `blake3Keyed(key:data:)`, constant-time `verifyHmacSha256` / `verifyMacWith` |
+
+Use SHA-256, SHA3-256 or BLAKE3 for anything you design. SHA-2 and SHA-3 are
+separate standards, so their digests of the same bytes differ. SHA-1 is there for formats
+that already require it. An attacker can construct two inputs with the
+same SHA-1 digest, so a match is not evidence that content is authentic.
+A Git blob ID is one such format.
+
+```finch
+import hash
+
+func gitBlobId(_ content: [UInt8]) -> String {
+    let header = f"blob {content.count}\0".utf8.toArray()
+    return hash.sha1Hex(header.appending(contentsOf: content))
+}
+
+func main() {
+    precondition(gitBlobId([]) == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
+}
+```
 
 For incremental IEEE CRC-32, start at `UInt32(0)` and pass each chunk to
 `hash.crc32Update(previous, with: chunk)`. The result matches `hash.crc32`

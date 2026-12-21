@@ -9,7 +9,6 @@
 // precondition(mysql.cachingSha2Scramble(password: "", nonce: nonce).isEmpty)
 // ```
 
-import endian
 import hash
 
 /// Computes the MySQL 8.0 `caching_sha2_password` scramble:
@@ -33,10 +32,10 @@ pub func mysqlNativeScramble(password: String, nonce: [UInt8]) -> [UInt8] {
         let empty: [UInt8] = []
         return empty
     }
-    let s1 = sha1Digest(password.utf8.toArray())
-    let s2 = sha1Digest(s1)
+    let s1 = hash.sha1(password.utf8.toArray())
+    let s2 = hash.sha1(s1)
     let combined = nonce.appending(contentsOf: s2)
-    let s3 = sha1Digest(combined)
+    let s3 = hash.sha1(combined)
     return xorBytesEqual(s1, s3)
 }
 
@@ -51,90 +50,4 @@ func xorBytesEqual(_ a: [UInt8], _ b: [UInt8]) -> [UInt8] {
         i += 1
     }
     return out
-}
-
-func rotl32(_ x: UInt32, _ n: Int) -> UInt32 {
-    let shift = UInt32(n)
-    let rshift = UInt32(32 - n)
-    return (x << shift) | (x >> rshift)
-}
-
-/// Pure-Finch FIPS 180-4 SHA-1 (used only for legacy `mysql_native_password` handshakes).
-func sha1Digest(_ input: [UInt8]) -> [UInt8] {
-    let bitLen = UInt64(input.count) * UInt64(8)
-    var msg = input
-    msg = msg.appending(0x80)
-    while (msg.count % 64) != 56 {
-        msg = msg.appending(0)
-    }
-    msg = endian.appendU64(bitLen, to: msg, order: .big)
-
-    var h0: UInt32 = 0x67452301
-    var h1: UInt32 = 0xEFCDAB89
-    var h2: UInt32 = 0x98BADCFE
-    var h3: UInt32 = 0x10325476
-    var h4: UInt32 = 0xC3D2E1F0
-
-    var offset = 0
-    while offset < msg.count {
-        var w: [UInt32] = []
-        var j = 0
-        while j < 16 {
-            let p = offset + j * 4
-            guard let word = endian.readU32(msg, at: p, order: .big) else {
-                precondition(false)
-                return []
-            }
-            w = w.appending(word)
-            j += 1
-        }
-        while j < 80 {
-            let v = w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16]
-            w = w.appending(rotl32(v, 1))
-            j += 1
-        }
-        var a = h0
-        var b = h1
-        var c = h2
-        var d = h3
-        var e = h4
-        var t = 0
-        while t < 80 {
-            var f: UInt32 = 0
-            var k: UInt32 = 0
-            if t < 20 {
-                f = (b & c) | ((b ^ UInt32.max) & d)
-                k = 0x5A827999
-            } else if t < 40 {
-                f = b ^ c ^ d
-                k = 0x6ED9EBA1
-            } else if t < 60 {
-                f = (b & c) | (b & d) | (c & d)
-                k = 0x8F1BBCDC
-            } else {
-                f = b ^ c ^ d
-                k = 0xCA62C1D6
-            }
-            let temp = rotl32(a, 5) &+ f &+ e &+ k &+ w[t]
-            e = d
-            d = c
-            c = rotl32(b, 30)
-            b = a
-            a = temp
-            t += 1
-        }
-        h0 = h0 &+ a
-        h1 = h1 &+ b
-        h2 = h2 &+ c
-        h3 = h3 &+ d
-        h4 = h4 &+ e
-        offset += 64
-    }
-    let out = bytes.ByteWriter.empty()
-    out.writeU32BE(h0)
-    out.writeU32BE(h1)
-    out.writeU32BE(h2)
-    out.writeU32BE(h3)
-    out.writeU32BE(h4)
-    return out.toBytes()
 }

@@ -1,6 +1,6 @@
 //! Rust-backed `crypto` and `hash` C-ABI primitives for Finch (`finch-rt`):
 //! - CSPRNG random bytes (`rt_crypto_random_bytes`)
-//! - SHA-256, SHA-384, SHA-512, BLAKE3 (`rt_hash_digest`)
+//! - SHA-1, SHA-2, SHA-3, BLAKE3 (`rt_hash_digest`)
 //! - HMAC-SHA256, HMAC-SHA512, keyed BLAKE3 (`rt_hash_hmac`)
 //! - HKDF-SHA256 (`rt_crypto_hkdf_sha256`)
 //! - ChaCha20-Poly1305 & AES-256-GCM AEAD (`rt_crypto_aead_seal`, `rt_crypto_aead_open`)
@@ -19,6 +19,7 @@ use finch_abi::{EMPTY_BUFFER_HANDLE, ObjHeader};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256, Sha384, Sha512};
+use sha3::{Sha3_256, Sha3_384, Sha3_512};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::batteries::wire::{
@@ -29,21 +30,6 @@ use crate::batteries::wire::{
 
 type HmacSha256 = Hmac<Sha256>;
 type HmacSha512 = Hmac<Sha512>;
-
-buffer_export! {
-    /// RFC 6455 section 4.2.2. The input is the ASCII Sec-WebSocket-Key.
-    /// The Finch caller base64-encodes the returned bytes for the response.
-    fn rt_websocket_accept(key: bytes) -> *mut ObjHeader => websocket_accept;
-}
-
-fn websocket_accept(key: &[u8]) -> *mut ObjHeader {
-    // SHA-1 is fixed by the HTTP upgrade protocol. Keep this operation
-    // private to WebSocket negotiation, including the protocol's GUID.
-    let mut digest = ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);
-    digest.update(key);
-    digest.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    alloc_u8_array(digest.finish().as_ref())
-}
 
 /// Generates `count` cryptographically secure random bytes using the OS CSPRNG.
 ///
@@ -78,6 +64,10 @@ buffer_export! {
     /// - `alg == 1`: SHA-384 (48 bytes)
     /// - `alg == 2`: SHA-512 (64 bytes)
     /// - `alg == 3`: BLAKE3 (32 bytes)
+    /// - `alg == 4`: SHA-1 (20 bytes), for protocols that require it
+    /// - `alg == 5`: SHA3-256 (32 bytes)
+    /// - `alg == 6`: SHA3-384 (48 bytes)
+    /// - `alg == 7`: SHA3-512 (64 bytes)
     ///
     /// Returns raw digest `[UInt8]` directly, or empty `[UInt8]` (`null`) for unknown `alg`.
     fn rt_hash_digest(alg: i64, data: bytes) -> *mut ObjHeader => hash_digest, worker;
@@ -101,6 +91,13 @@ fn hash_digest(alg: i64, bytes: &[u8]) -> *mut ObjHeader {
             let digest = blake3::hash(bytes);
             alloc_u8_array(digest.as_bytes())
         }
+        4 => {
+            let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, bytes);
+            alloc_u8_array(digest.as_ref())
+        }
+        5 => alloc_u8_array(&Sha3_256::digest(bytes)),
+        6 => alloc_u8_array(&Sha3_384::digest(bytes)),
+        7 => alloc_u8_array(&Sha3_512::digest(bytes)),
         _ => EMPTY_BUFFER_HANDLE.cast::<ObjHeader>(),
     }
 }

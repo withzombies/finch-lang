@@ -19,7 +19,6 @@ use finch_rt::batteries::{
     rt_crypto_ed25519_verify, rt_crypto_hkdf_sha256, rt_crypto_random_bytes, rt_crypto_x25519_dh,
     rt_crypto_x25519_pubkey, rt_decompress, rt_hash_digest, rt_hash_hmac, rt_regex_captures,
     rt_regex_find_all, rt_regex_is_match, rt_regex_replace, rt_regex_split, rt_regex_validate,
-    rt_websocket_accept,
 };
 use finch_rt::collections::array::{
     array_elem_ops_copy, rt_array_data_ptr, rt_array_len, rt_array_push,
@@ -126,17 +125,6 @@ fn hex_decode(hex: &str) -> Vec<u8> {
 }
 
 #[test]
-fn websocket_handshake_matches_rfc6455_section_1_3() {
-    let key = OwnedHandle::from_u8_slice(b"dGhlIHNhbXBsZSBub25jZQ==");
-    // SAFETY: key owns a live immutable Finch byte buffer through the call.
-    let reply = OwnedHandle::from_raw(unsafe { rt_websocket_accept(key.as_ptr()) });
-    assert_eq!(
-        hex_encode(&reply.as_u8_vec()),
-        "b37a4f2cc0624f1690f64606cf385945b2bec4ea"
-    );
-}
-
-#[test]
 fn test_crypto_random_bytes() {
     // 0 bytes -> [1]
     let empty = decode_wire_ok(OwnedHandle::from_raw(unsafe { rt_crypto_random_bytes(0) }));
@@ -196,6 +184,36 @@ fn test_hash_digest_vectors() {
     assert_eq!(
         hex_encode(&blake3_empty),
         "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+    );
+
+    // SHA-1("abc") and SHA-1("") from FIPS 180-4
+    let sha1 = OwnedHandle::from_raw(unsafe { rt_hash_digest(4, abc.as_ptr()) }).as_u8_vec();
+    assert_eq!(
+        hex_encode(&sha1),
+        "a9993e364706816aba3e25717850c26c9cd0d89d"
+    );
+    let sha1_empty =
+        OwnedHandle::from_raw(unsafe { rt_hash_digest(4, empty.as_ptr()) }).as_u8_vec();
+    assert_eq!(
+        hex_encode(&sha1_empty),
+        "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+    );
+
+    // SHA-3("abc"), checked against Python hashlib
+    let sha3 = OwnedHandle::from_raw(unsafe { rt_hash_digest(5, abc.as_ptr()) }).as_u8_vec();
+    assert_eq!(
+        hex_encode(&sha3),
+        "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
+    );
+    let sha3 = OwnedHandle::from_raw(unsafe { rt_hash_digest(6, abc.as_ptr()) }).as_u8_vec();
+    assert_eq!(
+        hex_encode(&sha3),
+        "ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b298d88cea927ac7f539f1edf228376d25"
+    );
+    let sha3 = OwnedHandle::from_raw(unsafe { rt_hash_digest(7, abc.as_ptr()) }).as_u8_vec();
+    assert_eq!(
+        hex_encode(&sha3),
+        "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0"
     );
 
     // String handle works identically to [UInt8]

@@ -121,7 +121,6 @@ fn every_native_builtin_links_with_its_declared_c_signature() {
         rt_process_env_var,
         rt_process_which,
         rt_crypto_ed25519_pubkey,
-        rt_websocket_accept,
         rt_crypto_x25519_pubkey,
         rt_tls_self_signed_cert,
         rt_process_run,

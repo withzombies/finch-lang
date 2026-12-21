@@ -15,6 +15,19 @@
 import io
 import encoding
 
+/// Computes the 20-byte SHA-1 digest of `data`. SHA-1 collisions are practical
+/// to construct. Use it only where an existing format requires it, such as a
+/// WebSocket handshake or a Git object ID. Choose `sha256` for new designs.
+pub func sha1(_ data: [UInt8]) -> [UInt8] {
+    rt_hash_digest(4, data)
+}
+
+/// Computes the 40-character lowercase hexadecimal SHA-1 digest of `data`.
+/// The same collision warning applies as for `sha1`.
+pub func sha1Hex(_ data: [UInt8]) -> String {
+    encoding.encodeHex(sha1(data))
+}
+
 /// Computes the 32-byte SHA-256 digest of `data`.
 pub func sha256(_ data: [UInt8]) -> [UInt8] {
     rt_hash_digest(0, data)
@@ -43,6 +56,36 @@ pub func sha512(_ data: [UInt8]) -> [UInt8] {
 /// Computes the 128-character lowercase hexadecimal SHA-512 digest of `data`.
 pub func sha512Hex(_ data: [UInt8]) -> String {
     encoding.encodeHex(sha512(data))
+}
+
+/// Computes the 32-byte SHA3-256 digest of `data`.
+pub func sha3_256(_ data: [UInt8]) -> [UInt8] {
+    rt_hash_digest(5, data)
+}
+
+/// Computes the 64-character lowercase hexadecimal SHA3-256 digest of `data`.
+pub func sha3_256Hex(_ data: [UInt8]) -> String {
+    encoding.encodeHex(sha3_256(data))
+}
+
+/// Computes the 48-byte SHA3-384 digest of `data`.
+pub func sha3_384(_ data: [UInt8]) -> [UInt8] {
+    rt_hash_digest(6, data)
+}
+
+/// Computes the 96-character lowercase hexadecimal SHA3-384 digest of `data`.
+pub func sha3_384Hex(_ data: [UInt8]) -> String {
+    encoding.encodeHex(sha3_384(data))
+}
+
+/// Computes the 64-byte SHA3-512 digest of `data`.
+pub func sha3_512(_ data: [UInt8]) -> [UInt8] {
+    rt_hash_digest(7, data)
+}
+
+/// Computes the 128-character lowercase hexadecimal SHA3-512 digest of `data`.
+pub func sha3_512Hex(_ data: [UInt8]) -> String {
+    encoding.encodeHex(sha3_512(data))
 }
 
 /// Computes the 32-byte BLAKE3 digest of `data`.
@@ -111,6 +154,19 @@ pub func verifyMacWith<M: MacAlgorithm>(
     mac.verifyMac(key: key, data: data, expectedTag: expectedTag)
 }
 
+/// FIPS 180-4 SHA-1 digest (20-byte output), for formats that require it.
+/// It is not collision resistant.
+pub struct Sha1: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl Sha1 {
+    /// Creates a `Sha1` hasher instance.
+    pub static func new() -> Sha1 {
+        Sha1(tag: 0)
+    }
+}
+
 /// FIPS 180-4 SHA-256 cryptographic digest (32-byte output).
 pub struct Sha256: Equatable, Debug {
     let tag: Int = 0
@@ -174,6 +230,42 @@ impl Sha512 {
     }
 }
 
+/// FIPS 202 SHA3-256 cryptographic digest (32-byte output).
+pub struct Sha3_256: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl Sha3_256 {
+    /// Creates a `Sha3_256` hasher instance.
+    pub static func new() -> Sha3_256 {
+        Sha3_256(tag: 0)
+    }
+}
+
+/// FIPS 202 SHA3-384 cryptographic digest (48-byte output).
+pub struct Sha3_384: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl Sha3_384 {
+    /// Creates a `Sha3_384` hasher instance.
+    pub static func new() -> Sha3_384 {
+        Sha3_384(tag: 0)
+    }
+}
+
+/// FIPS 202 SHA3-512 cryptographic digest (64-byte output).
+pub struct Sha3_512: Equatable, Debug {
+    let tag: Int = 0
+}
+
+impl Sha3_512 {
+    /// Creates a `Sha3_512` hasher instance.
+    pub static func new() -> Sha3_512 {
+        Sha3_512(tag: 0)
+    }
+}
+
 /// BLAKE3 cryptographic hash function (32-byte default output).
 pub struct Blake3: Equatable, Debug {
     let tag: Int = 0
@@ -197,6 +289,16 @@ impl io.ByteWriter for Sha256Writer {
         guard self.digest == nil else { return .err(.closed) }
         guard rt_sha256_update(self.id, chunk) == 1 else { return .err(.closed) }
         return .ok(())
+    }
+}
+
+impl ByteHasher for Sha1 {
+    func digest(_ data: [UInt8]) -> [UInt8] {
+        rt_hash_digest(4, data)
+    }
+
+    func algorithmName() -> String {
+        "sha1"
     }
 }
 
@@ -227,6 +329,36 @@ impl ByteHasher for Sha512 {
 
     func algorithmName() -> String {
         "sha512"
+    }
+}
+
+impl ByteHasher for Sha3_256 {
+    func digest(_ data: [UInt8]) -> [UInt8] {
+        rt_hash_digest(5, data)
+    }
+
+    func algorithmName() -> String {
+        "sha3-256"
+    }
+}
+
+impl ByteHasher for Sha3_384 {
+    func digest(_ data: [UInt8]) -> [UInt8] {
+        rt_hash_digest(6, data)
+    }
+
+    func algorithmName() -> String {
+        "sha3-384"
+    }
+}
+
+impl ByteHasher for Sha3_512 {
+    func digest(_ data: [UInt8]) -> [UInt8] {
+        rt_hash_digest(7, data)
+    }
+
+    func algorithmName() -> String {
+        "sha3-512"
     }
 }
 
