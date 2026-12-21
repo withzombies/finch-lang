@@ -268,6 +268,40 @@ pub unsafe extern "C" fn rt_timeout_call_three_exit(
     outcome_ptr: *mut u8,
     out_expired: *mut u8,
 ) -> u8 {
+    // SAFETY: The caller supplies the closure, outcome and transferred
+    // environment. The timeout boundary calls the body synchronously at
+    // most once, using this context only for the duration of the call.
+    // KANI: proof_timeout_three_exit_env_cleanup_and_trampoline
+    unsafe {
+        run_timeout_closure(fn_ptr, env_ptr, outcome_ptr, |body, ctx| {
+            let mut payload = 0;
+            rt_scope_with_timeout(
+                std::ptr::null_mut(),
+                duration_ms,
+                body,
+                ctx,
+                &mut payload,
+                out_expired,
+            )
+        })
+    }
+}
+
+/// Give the timeout boundary one chance to enter the closure. Until entry
+/// this call owns the environment. Once entered, the closure consumes it.
+///
+/// # Safety
+/// The closure, environment and outcome follow [`rt_timeout_call_three_exit`].
+/// `run` may invoke the supplied body at most once, synchronously with the
+/// supplied context. It must return without unwinding. Neither the body
+/// nor the context may escape.
+// KANI: proof_timeout_three_exit_env_cleanup_and_trampoline
+pub(crate) unsafe fn run_timeout_closure(
+    fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8) -> u8,
+    env_ptr: *mut u8,
+    outcome_ptr: *mut u8,
+    run: impl FnOnce(RtTimeoutBodyFn, *mut u8) -> u8,
+) -> u8 {
     struct TimeoutClosureCtx {
         fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8) -> u8,
         env_ptr: *mut u8,
@@ -282,7 +316,7 @@ pub unsafe extern "C" fn rt_timeout_call_three_exit(
         _out_payload: *mut usize,
     ) -> u8 {
         // SAFETY: `ctx` points to the stack-allocated `TimeoutClosureCtx` below,
-        // invoked synchronously on the calling thread inside `rt_scope_with_timeout`.
+        // invoked synchronously by the timeout boundary on the calling thread.
         // KANI: proof_timeout_three_exit_env_cleanup_and_trampoline
         let c = unsafe { &mut *ctx.cast::<TimeoutClosureCtx>() };
         c.ran = true;
@@ -297,24 +331,9 @@ pub unsafe extern "C" fn rt_timeout_call_three_exit(
         outcome_ptr,
         ran: false,
     };
-    let mut payload: usize = 0;
-    // SAFETY: `ctx`, `payload`, and `out_expired` are valid writable pointers for the
-    // synchronous duration of `rt_scope_with_timeout`.
-    // KANI: proof_timeout_three_exit_env_cleanup_and_trampoline
-    let status = unsafe {
-        rt_scope_with_timeout(
-            std::ptr::null_mut(),
-            duration_ms,
-            trampoline,
-            (&mut ctx as *mut TimeoutClosureCtx).cast::<u8>(),
-            &mut payload,
-            out_expired,
-        )
-    };
+    let status = run(trampoline, (&raw mut ctx).cast());
     if should_release_uninvoked_env(ctx.ran, env_ptr) {
-        // Ancestor cancellation prevented `trampoline` from running; release caller's
-        // transferred `env_ptr` claim once.
-        // SAFETY: Caller transferred one live ARC strong reference to `env_ptr`.
+        // SAFETY: The body never ran, so we still own the transferred claim.
         // KANI: proof_timeout_three_exit_env_cleanup_and_trampoline
         unsafe { crate::arc::header::rt_rc_dec(env_ptr.cast()) };
     }

@@ -15,7 +15,8 @@ use crate::scope::scope::{
     invoke_opt_drop_u8, raw_alloc_layout, rt_alloc_raw, rt_free_raw, write_opt_usize,
 };
 use crate::scope::timeout::{
-    map_timeout_body_status, should_release_uninvoked_env, write_timeout_outputs,
+    map_timeout_body_status, run_timeout_closure, should_release_uninvoked_env,
+    write_timeout_outputs,
 };
 use crate::sync::atomic::{
     AtomicInt, AtomicOverflowError, rt_atomic_add, rt_atomic_fetch_add, rt_atomic_free,
@@ -245,31 +246,123 @@ pub(super) fn proof_timeout_c_abi_outputs_and_status_mapping() {
     }
 }
 
-/// Proves the `rt_timeout_call_three_exit` environment release invariant via
-/// `should_release_uninvoked_env`: releases caller's transferred strong reference
-/// iff `!ran && !env_ptr.is_null()`, never double-releasing when `ran == true`.
+/// Both Err and Cancel are possible before or after entry. Exercise the
+/// production trampoline and release path with each ownership decision.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_timeout_destroy
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::cycles::record_suspect_current, unexpected_handle_suspect)
+)]
 pub(super) fn proof_timeout_three_exit_env_cleanup_and_trampoline() {
-    let ran: bool = kani::any();
-    let has_env: bool = kani::any();
-    let mut hdr = ObjHeader::new_local(&SYNC_KANI_DESC);
-    hdr.count.store(2, Ordering::Relaxed);
-    let env_ptr = if has_env {
-        core::ptr::addr_of_mut!(hdr).cast::<u8>()
+    #[cfg(kani)]
+    check_timeout_closure(kani::any(), kani::any(), kani::any(), kani::any());
+    #[cfg(not(kani))]
+    for enter in [false, true] {
+        for has_env in [false, true] {
+            for cancelled in [false, true] {
+                for body_failed in [false, true] {
+                    check_timeout_closure(enter, has_env, cancelled, body_failed);
+                }
+            }
+        }
+    }
+}
+
+// Two extra claims keep the stack fixture live even if a regression releases
+// the transferred claim twice. No final destruction or collector is expected.
+#[cfg(kani)]
+unsafe fn unexpected_timeout_destroy(_: *mut ObjHeader) {
+    panic!("timeout consumed retained claims");
+}
+
+fn check_timeout_closure(enter: bool, has_env: bool, cancelled: bool, body_failed: bool) {
+    #[repr(C, align(16))]
+    struct Outcome {
+        calls: u8,
+        body_status: u8,
+        received: *mut u8,
+    }
+
+    unsafe extern "C" fn body(out: *mut u8, env: *mut u8) -> u8 {
+        // SAFETY: The driver below supplies one writable Outcome and the
+        // closure consumes its transferred environment claim on entry.
+        unsafe {
+            let out = &mut *out.cast::<Outcome>();
+            out.calls += 1;
+            out.received = env;
+            crate::arc::header::rt_rc_dec(env.cast());
+            out.body_status
+        }
+    }
+
+    let mut header = ObjHeader::new_local(&SYNC_KANI_DESC);
+    header.count.store(3, Ordering::Relaxed);
+    let env = if has_env {
+        (&raw mut header).cast()
     } else {
         core::ptr::null_mut()
     };
+    let mut out = Outcome {
+        calls: 0,
+        body_status: if body_failed {
+            CallStatus::Err.as_u8()
+        } else {
+            CallStatus::Ok.as_u8()
+        },
+        received: core::ptr::null_mut(),
+    };
 
-    let should_release = should_release_uninvoked_env(ran, env_ptr);
-    assert_eq!(should_release, !ran && has_env);
-
-    // Model the single strong-reference release on the `ObjHeader`.
-    if should_release {
-        let prev = hdr.count.fetch_sub(1, Ordering::AcqRel);
-        assert_eq!(prev, 2);
+    // SAFETY: Both stack objects remain live through the synchronous call.
+    // The trampoline ignores the scope and payload pointers.
+    let status = unsafe {
+        run_timeout_closure(body, env, (&raw mut out).cast(), |invoke, ctx| {
+            let result = if enter {
+                invoke(ctx, core::ptr::null_mut(), core::ptr::null_mut())
+            } else {
+                CallStatus::Err.as_u8() // local deadline expired before entry
+            };
+            if cancelled {
+                CallStatus::Cancel.as_u8()
+            } else {
+                result
+            }
+        })
+    };
+    assert_eq!(should_release_uninvoked_env(enter, env), !enter && has_env);
+    assert_eq!(out.calls, u8::from(enter));
+    assert_eq!(
+        out.received,
+        if enter { env } else { core::ptr::null_mut() }
+    );
+    let expected = if cancelled {
+        CallStatus::Cancel
+    } else if enter && !body_failed {
+        CallStatus::Ok
+    } else {
+        CallStatus::Err
+    };
+    assert_eq!(status, expected.as_u8());
+    let remaining = header.raw_count_word(Ordering::Acquire);
+    assert_eq!(remaining, if has_env { 2 } else { 3 });
+    #[cfg(kani)]
+    {
+        let consumed = has_env && remaining == 2;
+        kani::cover!(out.calls == 1 && consumed && status == CallStatus::Ok.as_u8());
+        kani::cover!(out.calls == 1 && consumed && status == CallStatus::Err.as_u8());
+        kani::cover!(out.calls == 1 && consumed && status == CallStatus::Cancel.as_u8());
+        kani::cover!(out.calls == 0 && consumed && status == CallStatus::Err.as_u8());
+        kani::cover!(out.calls == 0 && consumed && status == CallStatus::Cancel.as_u8());
+        kani::cover!(out.calls == 1 && !has_env && remaining == 3);
+        kani::cover!(out.calls == 0 && !has_env && remaining == 3);
     }
-    let expected_count = if !ran && has_env { 1 } else { 2 };
-    assert_eq!(hdr.raw_count_word(Ordering::Acquire), expected_count);
 }
 
 /// Proves the full `rt_atomic_*` C ABI lifecycle and checked signed `i64` overflow
