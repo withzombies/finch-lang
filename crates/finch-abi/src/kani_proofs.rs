@@ -100,7 +100,10 @@ pub fn proof_rc_mode_word_classification() {
 
 /// Full-width ownership, foreign pin and length metadata, plus empty handles
 /// and live trailing storage with and without padding.
+// Pin adjustments retry on a competing atomic update. The single-threaded
+// model has no competitor. Keep unwinding assertions enabled for this bound.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
 pub fn proof_buffer_header_uniqueness_and_borrow_pinning() {
     #[cfg(kani)]
     headers::pins(

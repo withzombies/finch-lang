@@ -271,6 +271,19 @@ pub(super) fn pins(word: isize, pins: usize, shared: bool, a: usize, b: usize, s
             "report all remaining pins"
         );
         check_state(&buf, word, pins);
+    } else {
+        // The public wrapper panics after this refusal. Check its atomic
+        // update here, and test the panic boundary in native Rust.
+        let before = buf.fetch_adjust_borrows(1);
+        assert!(
+            before == usize::MAX && buf.foreign_borrows.load(Relaxed) == usize::MAX,
+            "overflow must leave every existing pin in place"
+        );
+        #[cfg(kani)]
+        kani::cover!(
+            word == -1 && !buf.is_uniquely_owned(),
+            "overflow cannot authorize mutation"
+        );
     }
     if pins > 0 {
         assert_eq!(
@@ -285,6 +298,17 @@ pub(super) fn pins(word: isize, pins: usize, shared: bool, a: usize, b: usize, s
             "report the acquired pin"
         );
         check_state(&buf, word, pins);
+    } else {
+        let before = buf.fetch_adjust_borrows(-1);
+        assert!(
+            before == 0 && buf.foreign_borrows.load(Relaxed) == 0,
+            "an unmatched release must leave the count at zero"
+        );
+        #[cfg(kani)]
+        kani::cover!(
+            word == 1 && buf.is_uniquely_owned(),
+            "underflow cannot create pins"
+        );
     }
     #[cfg(kani)]
     {

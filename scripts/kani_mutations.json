@@ -2861,5 +2861,21 @@
     "after": "Some(unsafe { *self.methods.add(slot) }).filter(|entry| !entry.is_null())",
     "harness": "kani_proofs::proof_witness_table_read_only_lookup",
     "expect": "return only the method in the requested slot"
+  },
+  {
+    "id": "abi-wrap-pin-acquire",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "pins.checked_add_signed(delta)",
+    "after": "if delta > 0 { Some(pins.wrapping_add(1)) } else { pins.checked_add_signed(delta) }",
+    "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
+    "expect": "overflow must leave every existing pin in place"
+  },
+  {
+    "id": "abi-wrap-pin-release",
+    "path": "crates/finch-abi/src/header.rs",
+    "before": "pins.checked_add_signed(delta)",
+    "after": "if delta < 0 { Some(pins.wrapping_sub(1)) } else { pins.checked_add_signed(delta) }",
+    "harness": "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning",
+    "expect": "an unmatched release must leave the count at zero"
   }
 ]

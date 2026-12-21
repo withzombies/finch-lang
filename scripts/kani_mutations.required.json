@@ -322,7 +322,9 @@
     "abi-shared-buffer-local",
     "abi-truncate-length",
     "abi-truncate-pin-count",
-    "abi-truncate-remaining-borrows"
+    "abi-truncate-remaining-borrows",
+    "abi-wrap-pin-acquire",
+    "abi-wrap-pin-release"
   ],
   "kani_proofs::proof_call_status_discriminant_bijection": [
     "abi-swap-status-predicates"

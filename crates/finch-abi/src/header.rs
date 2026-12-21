@@ -318,20 +318,32 @@ impl BufferHeader {
         self.header.is_unique() && self.foreign_borrows.load(Ordering::Acquire) == 0
     }
 
+    /// Return the previous count, leaving it untouched if the adjustment
+    /// would wrap. A transient zero could permit mutation with live borrows.
+    /// `fetch_update` reports the previous value on both success and refusal.
+    #[inline]
+    pub(crate) fn fetch_adjust_borrows(&self, delta: isize) -> usize {
+        self.foreign_borrows
+            .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |pins| {
+                pins.checked_add_signed(delta)
+            })
+            .unwrap_or_else(core::convert::identity)
+    }
+
     /// Records a new pinned FFI borrow, returning the new borrow count.
     ///
-    /// Panics on counter overflow.
+    /// Panics on counter overflow without changing the count.
     pub fn acquire_foreign_borrow(&self) -> usize {
-        let prev = self.foreign_borrows.fetch_add(1, Ordering::AcqRel);
+        let prev = self.fetch_adjust_borrows(1);
         assert!(prev < usize::MAX, "foreign_borrows counter overflow");
         prev + 1
     }
 
     /// Releases a previously pinned FFI borrow, returning the remaining borrow count.
     ///
-    /// Panics on underflow.
+    /// Panics on underflow without changing the count.
     pub fn release_foreign_borrow(&self) -> usize {
-        let prev = self.foreign_borrows.fetch_sub(1, Ordering::AcqRel);
+        let prev = self.fetch_adjust_borrows(-1);
         assert!(prev > 0, "foreign_borrows counter underflow");
         prev - 1
     }
@@ -528,6 +540,19 @@ mod tests {
 
         assert_eq!(buf.release_foreign_borrow(), 0);
         assert!(buf.is_uniquely_owned());
+    }
+
+    #[test]
+    fn failed_borrow_updates_leave_the_counter_unchanged() {
+        let buf = BufferHeader::new_shared(&SAMPLE_DESC, 1, 1);
+        let underflow = std::panic::catch_unwind(|| buf.release_foreign_borrow());
+        let after_release = buf.foreign_borrows.load(Ordering::Acquire);
+        buf.foreign_borrows.store(usize::MAX, Ordering::Release);
+        let overflow = std::panic::catch_unwind(|| buf.acquire_foreign_borrow());
+        let after_acquire = buf.foreign_borrows.load(Ordering::Acquire);
+        assert!(underflow.is_err() && overflow.is_err());
+        assert_eq!((after_release, after_acquire), (0, usize::MAX));
+        assert!(!buf.is_uniquely_owned());
     }
 
     #[test]

@@ -53,7 +53,7 @@ REQUIRED = {
         "kani_proofs::proof_existential_box_inline_vs_heap_layout": 4,
         "kani_proofs::proof_outcome_header_16b_payload_alignment": 4,
         "kani_proofs::proof_call_status_discriminant_bijection": 4,
-        "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning": 10,
+        "kani_proofs::proof_buffer_header_uniqueness_and_borrow_pinning": 12,
         "kani_proofs::proof_rc_mode_word_classification": 4,
         "kani_proofs::proof_aligned_payload_offset_bounds_and_alignment": 4,
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
