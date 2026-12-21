@@ -10,6 +10,7 @@ esac
 
 source scripts/runtime_traces/safety-lock.sh
 python3 -I scripts/test-kani-results.py
+python3 -I scripts/test-kani-contracts.py
 python3 -I scripts/test-kani-mutations.py
 python3 -I scripts/test-kani-reach.py
 # A shared Cargo target can reuse a different checkout's proof when an
@@ -48,6 +49,8 @@ verify_batch() {
     fi
     cargo kani "${args[@]}" 2>&1 | tee "$work/results"
     python3 -I scripts/kani_results.py "$work/results" "$batch" "$@"
+    # Record only the exact proofs whose solver results and covers passed.
+    for proof in "$@"; do printf '%s\t%s\n' "$batch" "$proof"; done >> "$work/checked.tsv"
 }
 
 verify_selected() {
@@ -155,4 +158,10 @@ if [[ "$group" == all || "$group" == compiler ]]; then
         --output-format terse 2>&1 | tee "$work/results"
     python3 -I scripts/kani_results.py "$work/results" generated-shims \
         proof_generated_handle_calls proof_generated_spans_and_outputs proof_generated_async_entry
+fi
+
+# Runtime contracts are proved in the runtime batch. The scheduler job
+# exercises their preconditions but does not own any direct proofs.
+if [[ "$group" != scheduler ]]; then
+    python3 -I scripts/kani_contracts.py "$work" "$group"
 fi
