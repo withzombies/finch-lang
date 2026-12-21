@@ -498,9 +498,7 @@ pub(super) fn proof_cycle_task_barriers() {
 // An unlinked object must not need a second removal at the join.
 #[cfg_attr(kani, kani::stub(crate::arc::cycles::before_join, expect_empty))]
 pub(super) fn proof_cycle_task_unlink() {
-    use crate::arc::cycles::{
-        finish_task, record_suspect_current, suspect_count_current, unlink_suspect_current,
-    };
+    use crate::arc::cycles::{finish_task, record_suspect_current, suspect_count_current};
     let mut header = ObjHeader::new_local(&EMPTY);
     let obj = &raw mut header;
     // SAFETY: The object stays exclusively owned by its original task.
@@ -521,11 +519,16 @@ pub(super) fn proof_cycle_task_unlink() {
             );
             MODEL.neighbor.store(false, Ordering::Relaxed);
         }
-        unlink_suspect_current(obj);
+        crate::arc::header::flip_local_header_to_shared(obj);
     }
     assert!(
         suspect_count_current() == 0 && !header.is_buffered(),
         "promotion can unlink a task suspect"
+    );
+    assert!(
+        header.raw_count_word(core::sync::atomic::Ordering::Acquire) == -1
+            && header.cycle_color() == CycleColor::Black,
+        "detach the suspect before sharing its only claim"
     );
     #[cfg(kani)]
     kani::cover!(!header.is_buffered(), "detached from the original owner");

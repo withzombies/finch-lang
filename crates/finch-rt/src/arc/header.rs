@@ -3,13 +3,13 @@
 //! (`guide/src/stdlib/intro.md#value-vs-reference-semantics`, `guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 
 use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use finch_abi::{
     BufferHeader, CycleColor, MAX_STRONG_COUNT, OBJ_HEADER_ALIGN, OBJ_HEADER_SIZE, ObjHeader,
-    TypeDesc, TypeFlags,
+    TypeDesc,
 };
 
 use crate::arc::cycles::{record_suspect_current, unlink_suspect_current};
@@ -683,17 +683,6 @@ pub unsafe fn try_demote_unique_cow_buffer(buf: *mut BufferHeader) -> bool {
 // Publication Promotion (`guide/src/isolation-and-sending.md`)
 // ---------------------------------------------------------------------------
 
-extern "C" fn push_child_to_worklist(child: *mut ObjHeader, ctx: *mut u8) {
-    if child.is_null() {
-        return;
-    }
-    // SAFETY: `ctx` is a valid `&mut Vec<*mut ObjHeader>` passed by the caller
-    // of `visit_strong`.
-    // KANI: proof_arc_publication_promotion_monotonicity
-    let work = unsafe { &mut *ctx.cast::<Vec<*mut ObjHeader>>() };
-    work.push(child);
-}
-
 /// Pure TLS-free kernel flipping an unbuffered `Local` `ObjHeader` into `Shared`
 /// mode (`+n -> -n`) and resetting any non-Black cycle color.
 ///
@@ -722,124 +711,44 @@ pub(crate) unsafe fn flip_unbuffered_header_to_shared(obj: *mut ObjHeader) {
 ///
 /// # Safety
 /// `obj` must be a valid, live `ObjHeader` under exclusive task-local access.
-// KANI: proof_arc_publication_promotion_monotonicity
+// KANI: proof_cycle_task_unlink
 pub(crate) unsafe fn flip_local_header_to_shared(obj: *mut ObjHeader) {
     if obj.is_null() {
         return;
     }
     // SAFETY: `obj` was discovered live and local under exclusive task access.
-    // KANI: proof_arc_publication_promotion_monotonicity
+    // KANI: proof_cycle_task_unlink
     if unsafe { (*obj).is_buffered() } {
         // Shared objects must never remain in a task's local suspect list.
         // SAFETY: `obj` is buffered in the current task's suspect list.
-        // KANI: proof_arc_publication_promotion_monotonicity
+        // KANI: proof_cycle_task_unlink
         unsafe {
             unlink_suspect_current(obj);
         }
     }
     // SAFETY: `obj` is unbuffered and live under exclusive task access.
-    // KANI: proof_arc_publication_promotion_monotonicity
+    // KANI: proof_cycle_task_unlink
     unsafe {
         flip_unbuffered_header_to_shared(obj);
     }
 }
 
-/// Promotes `root` and all reachable local strong descendants to `Shared`
-/// (atomic negative count) mode using a two-phase iterative worklist DFS
-/// (`guide/src/isolation-and-sending.md`).
-///
-/// Already-shared subtrees are skipped, diamonds are visited and converted
-/// exactly once, and discovery completes before any count word is flipped so
-/// scratch allocation failure can never leave a partially promoted graph.
+/// Promotes the local strong graph to shared ARC. Visit each allocation
+/// at most once, skipping shared subtrees. Enumerate strong fields before
+/// changing the discovered counts so cycles and diamonds keep their edges.
 ///
 /// # Safety
-/// If `root` is non-null, the caller must hold a live strong reference to `root`
-/// and have exclusive task-local access to the local portion of the reachable
-/// graph prior to cross-task publication.
+/// The caller must hold a live root (or pass null) and have exclusive
+/// task-local access to its local descendants until publication completes.
 #[unsafe(no_mangle)]
-// KANI: proof_arc_publication_promotion_monotonicity
+// KANI: proof_publication_graph
 pub unsafe extern "C" fn rt_make_shared(root: *mut ObjHeader) {
-    if root.is_null() {
-        return;
-    }
-    // Fast skip: already shared or dead.
-    // SAFETY: Caller holds a live strong reference to `root`.
-    // KANI: proof_arc_publication_promotion_monotonicity
-    if unsafe { (*root).count.load(Ordering::Acquire) } <= 0 {
-        return;
-    }
-
-    // Phase 1: complete iterative DFS discovery before flipping any header.
-    let mut work: Vec<*mut ObjHeader> = Vec::with_capacity(16);
-    #[cfg(not(kani))]
-    let mut visited: HashSet<usize> = HashSet::with_capacity(16);
-    // The single-object proof never needs the OS entropy used by RandomState.
-    // Keep the same set and insertion logic with a reproducible hash seed.
-    #[cfg(kani)]
-    let mut visited = {
-        use std::hash::{BuildHasherDefault, DefaultHasher};
-        HashSet::<usize, BuildHasherDefault<DefaultHasher>>::with_capacity_and_hasher(
-            16,
-            Default::default(),
-        )
-    };
-    let mut ordered: Vec<*mut ObjHeader> = Vec::with_capacity(16);
-    work.push(root);
-
-    while let Some(x) = work.pop() {
-        if x.is_null() {
-            continue;
-        }
-        let addr = x.addr();
-        if !visited.insert(addr) {
-            continue;
-        }
-        // SAFETY: `x` is reachable from live `root` via strong edges.
-        // KANI: proof_arc_publication_promotion_monotonicity
-        let word = unsafe { (*x).count.load(Ordering::Acquire) };
-        if word <= 0 {
-            // Already shared (or dead): skip its subtree per promotion invariant.
-            continue;
-        }
-        ordered.push(x);
-
-        // SAFETY: `x` carries a valid `'static` `TypeDesc`.
-        // KANI: proof_arc_publication_promotion_monotonicity
-        let desc = unsafe { (*x).desc() };
-        // SAFETY: `desc.payload_offset` is within `x`.
-        // KANI: proof_arc_publication_promotion_monotonicity
-        let payload = unsafe { x.cast::<u8>().add(desc.payload_offset) };
-        if let Some(visit) = desc.visit_strong {
-            visit(
-                payload,
-                push_child_to_worklist,
-                core::ptr::addr_of_mut!(work).cast::<u8>(),
-            );
-        } else if let Some(promote_children) = desc.promote_children {
-            promote_children(payload);
-        }
-    }
-
-    // Phase 2: convert every discovered local node to `Shared`, keeping its magnitude.
-    for x in ordered {
-        // SAFETY: `x` was discovered live and local under exclusive task access.
-        // KANI: proof_arc_publication_promotion_monotonicity
-        unsafe {
-            flip_local_header_to_shared(x);
-        }
-    }
+    // SAFETY: The caller holds the graph throughout publication.
+    // KANI: proof_publication_graph
+    unsafe { super::publication::publish::<false>(root) };
 }
 
-/// Whether an object keeps its count local when an exclusively transferred
-/// graph changes tasks. Only an identity without `Send` is private by itself.
-/// A closure environment, buffer or box is as shareable as the objects it
-/// holds, which its own flags cannot say when it captures another closure.
-#[inline]
-const fn is_private_identity(flags: TypeFlags) -> bool {
-    flags.is_class() && !flags.is_shareable()
-}
-
-/// Promotes the local descendants of an exclusively transferred (`sending`)
+/// Promotes the local descendants of an exclusively transferred (`move`)
 /// graph that another task may also hold, while keeping private objects in
 /// `Local` mode (`guide/src/isolation-and-sending.md`,
 /// `guide/src/stdlib/prelude.md#scoped`).
@@ -854,79 +763,9 @@ const fn is_private_identity(flags: TypeFlags) -> bool {
 /// and have exclusive task-local access to the local portion of the graph prior
 /// to transfer.
 #[unsafe(no_mangle)]
-// KANI: proof_arc_publication_promotion_monotonicity
+// KANI: proof_publication_transfer
 pub unsafe extern "C" fn rt_make_shared_leaves(root: *mut ObjHeader) {
-    if root.is_null() {
-        return;
-    }
-
-    let mut work: Vec<*mut ObjHeader> = Vec::with_capacity(16);
-    let mut visited: HashSet<usize> = HashSet::with_capacity(16);
-    let mut local: Vec<*mut ObjHeader> = Vec::with_capacity(16);
-    // Unflagged containers by the address of each child they hold.
-    let mut holders: HashMap<usize, Vec<usize>> = HashMap::new();
-    let mut private: Vec<usize> = Vec::new();
-    work.push(root);
-
-    while let Some(x) = work.pop() {
-        if x.is_null() {
-            continue;
-        }
-        let addr = x.addr();
-        if !visited.insert(addr) {
-            continue;
-        }
-        // SAFETY: `x` is reachable from live `root` via strong edges.
-        // KANI: proof_arc_publication_promotion_monotonicity
-        let word = unsafe { (*x).count.load(Ordering::Acquire) };
-        if word <= 0 {
-            // Already shared (or dead): skip its subtree.
-            continue;
-        }
-        // SAFETY: `x` carries a valid `'static` `TypeDesc`.
-        // KANI: proof_arc_publication_promotion_monotonicity
-        let desc = unsafe { (*x).desc() };
-        local.push(x);
-        if is_private_identity(desc.flags) {
-            private.push(addr);
-        }
-        // Always traverse children to reach shareable leaves underneath local classes.
-        // SAFETY: `desc.payload_offset` is within `x`.
-        // KANI: proof_arc_publication_promotion_monotonicity
-        let payload = unsafe { x.cast::<u8>().add(desc.payload_offset) };
-        if let Some(visit) = desc.visit_strong {
-            let first_child = work.len();
-            visit(
-                payload,
-                push_child_to_worklist,
-                core::ptr::addr_of_mut!(work).cast::<u8>(),
-            );
-            if !desc.flags.is_shareable() && !desc.flags.is_class() {
-                for child in work.iter().skip(first_child) {
-                    holders.entry(child.addr()).or_default().push(addr);
-                }
-            }
-        }
-    }
-
-    // A container of a private object is private too, through any nesting.
-    let mut keep_local: HashSet<usize> = HashSet::new();
-    while let Some(addr) = private.pop() {
-        if keep_local.insert(addr)
-            && let Some(owners) = holders.get(&addr)
-        {
-            private.extend(owners);
-        }
-    }
-
-    for x in local {
-        if keep_local.contains(&x.addr()) {
-            continue;
-        }
-        // SAFETY: `x` is a live local node discovered in Phase 1.
-        // KANI: proof_arc_publication_promotion_monotonicity
-        unsafe {
-            flip_local_header_to_shared(x);
-        }
-    }
+    // SAFETY: The caller transfers the local graph to one new task.
+    // KANI: proof_publication_transfer
+    unsafe { super::publication::publish::<true>(root) };
 }

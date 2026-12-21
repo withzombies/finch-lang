@@ -72,6 +72,7 @@ CALLER_CHECKS = {
         "kani_proofs::shims::spans::text",
     },
     "finch-rt": {
+        "arc::publication::publish",
         "arc::actors::visit_edges",
         "arc::claim::Claim::<ACYCLIC>::take",
         "arc::header::rt_alloc_obj",

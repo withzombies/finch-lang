@@ -305,7 +305,8 @@ pub(crate) extern "C" fn collect_child_edge(child: *mut ObjHeader, ctx: *mut u8)
     if child.is_null() {
         return;
     }
-    // SAFETY: `ctx` is a valid `&mut Vec<*mut ObjHeader>` passed by `collect_once`.
+    // SAFETY: Collection and publication both lend a live vector of child
+    // pointers for the duration of this synchronous visit.
     // KANI: proof_cycle_trace
     let edges = unsafe { &mut *ctx.cast::<Vec<*mut ObjHeader>>() };
     edges.push(child);

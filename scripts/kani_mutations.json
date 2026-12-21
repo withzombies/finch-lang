@@ -2669,5 +2669,53 @@
     "after": "variable_storage_hook(u64::from(desc.flags.bits()))",
     "harness": "kani_proofs::allocation::proof_arc_variable_storage",
     "expect": "look up the cyclic array storage hook by its descriptor ID"
+  },
+  {
+    "id": "publication-promote-only-root",
+    "path": "crates/finch-rt/src/arc/publication.rs",
+    "before": "ordered.push(obj);",
+    "after": "if obj == root { ordered.push(obj); }",
+    "harness": "kani_proofs::publication::proof_publication_graph",
+    "expect": "publish a local child and preserve an already shared count"
+  },
+  {
+    "id": "publication-skip-aliased-root",
+    "path": "crates/finch-rt/src/arc/publication.rs",
+    "before": "if header.count.load(Ordering::Acquire) <= 0 {",
+    "after": "if header.count.load(Ordering::Acquire) != 1 {",
+    "harness": "kani_proofs::publication::proof_publication_graph",
+    "expect": "publish every claim on the root"
+  },
+  {
+    "id": "transfer-share-private-state",
+    "path": "crates/finch-rt/src/arc/publication.rs",
+    "before": "let mut privacy = TRANSFER.then(Privacy::new);",
+    "after": "let mut privacy = (!TRANSFER).then(Privacy::new);",
+    "harness": "kani_proofs::publication::proof_publication_transfer",
+    "expect": "transfer promotes only a shareable class"
+  },
+  {
+    "id": "transfer-drop-private-ancestors",
+    "path": "crates/finch-rt/src/arc/publication.rs",
+    "before": "self.holders.insert(child, self.links.len())",
+    "after": "self.holders.insert(owner, self.links.len())",
+    "harness": "kani_proofs::publication::proof_publication_ancestors",
+    "expect": "containers inherit privacy through their child"
+  },
+  {
+    "id": "transfer-mark-all-classes-private",
+    "path": "crates/finch-rt/src/arc/publication.rs",
+    "before": "if flags.is_shareable() {",
+    "after": "if flags.is_shareable() && !flags.is_class() {",
+    "harness": "kani_proofs::publication::proof_publication_shared_leaves",
+    "expect": "preserve exactly the private classes"
+  },
+  {
+    "id": "publication-keep-only-suspect",
+    "path": "crates/finch-rt/src/arc/header.rs",
+    "before": "if unsafe { (*obj).is_buffered() } {\n        // Shared objects must never remain in a task's local suspect list.",
+    "after": "if unsafe { (*obj).is_buffered() && (*obj).strong_count(Ordering::Acquire) > 1 } {\n        // Shared objects must never remain in a task's local suspect list.",
+    "harness": "kani_proofs::cycles::proof_cycle_task_unlink",
+    "expect": "promotion can unlink a task suspect"
   }
 ]

@@ -144,6 +144,9 @@
     "cycle-drop-join-flush",
     "cycle-ignore-destructor"
   ],
+  "kani_proofs::cycles::proof_cycle_task_unlink": [
+    "publication-keep-only-suspect"
+  ],
   "kani_proofs::cycles::proof_cycle_trace": [
     "cycle-skip-trial-decrement"
   ],
@@ -399,6 +402,19 @@
     "abi-witness-narrow-id",
     "abi-witness-null-as-method",
     "abi-witness-wrong-count"
+  ],
+  "kani_proofs::publication::proof_publication_ancestors": [
+    "transfer-drop-private-ancestors"
+  ],
+  "kani_proofs::publication::proof_publication_graph": [
+    "publication-promote-only-root",
+    "publication-skip-aliased-root"
+  ],
+  "kani_proofs::publication::proof_publication_shared_leaves": [
+    "transfer-mark-all-classes-private"
+  ],
+  "kani_proofs::publication::proof_publication_transfer": [
+    "transfer-share-private-state"
   ],
   "kani_proofs::retire::proof_retire_group_fields": [
     "cycle-skip-invalidation"

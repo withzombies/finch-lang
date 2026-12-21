@@ -37,6 +37,7 @@ pub mod mega_sched_arm64;
 pub mod mega_sync_protocols;
 pub mod mega_utf8_codec;
 pub mod network;
+pub mod publication;
 pub mod retire;
 pub mod sched;
 pub mod sched_x64;
@@ -67,6 +68,7 @@ pub fn run_all_kani_smoke_proofs() {
     ffi_and_io::run_smoke_proofs();
     formatting::run_smoke_proofs();
     network::run_smoke_proofs();
+    publication::smoke();
     text::run_smoke_proofs();
     retire::run_smoke_proofs();
     sched::run_smoke_proofs();
