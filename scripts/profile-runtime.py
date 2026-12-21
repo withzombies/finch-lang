@@ -256,6 +256,11 @@ def check_counts(results, linux):
     limit(("sleep", "timer", "skipped"), ("futex", "__psynch_cvwait"), 256)
     limit(("sleep", "timer"), reactor, 14)
     limit(("skipped", "prefix"), reactor, 24)
+    if not linux:
+        # A single kqueue wait covers all outstanding deadlines. Even if
+        # the earliest deadline changes, retiring a timer needs no syscall.
+        limit(("timeouts",), ("kevent",), 384)
+        limit(("groupcancel",), ("kevent",), 512)
     if failures:
         raise RuntimeError("\n".join(failures))
     print("Runtime trace checks passed.")

@@ -25,9 +25,7 @@ use crate::sched::cli_flags::{c_argv_entry, parse_runtime_args};
 use crate::sched::context_arm64::{CpuContext, init_cpu_context_from_sp};
 use crate::sched::park::{ParkInner, ParkState};
 #[cfg(target_os = "macos")]
-use crate::sched::poller_kqueue::{
-    PollDirection, build_kevent_fd_deletes, build_kevent_io_arm, build_kevent_timer_arm,
-};
+use crate::sched::poller_kqueue::{PollDirection, build_kevent_fd_deletes, build_kevent_io_arm};
 use crate::sched::poller_kqueue::{PollToken, SlotTable};
 use crate::sched::stack::{checked_align_up, compute_guarded_stack_layout, stack_bounds_from_base};
 use crate::sched::task::{UNPINNED_WORKER, take_once_slot};
@@ -738,39 +736,61 @@ pub(super) fn proof_poller_kqueue_token_and_kevent_invariants() {
     }
 }
 
-/// Proves `build_kevent_timer_arm` clamps microsecond deadlines into `[1, isize::MAX]`,
-/// `build_kevent_fd_deletes` emits both read/write `EV_DELETE` filters, and `SlotTable`
-/// generation bumping prevents stale FD-reuse notifications.
+/// The poller can sleep through later timers. Only the first earlier
+/// insertion has to wake it. Also check a poll with no time limit.
+#[cfg_attr(kani, kani::proof)]
+pub(super) fn proof_reactor_timer_deadline_and_wake() {
+    use crate::sched::timers::Wait;
+    let now = Duration::from_secs(kani::any());
+    let at = Duration::from_secs(kani::any());
+    let inserted = Duration::from_secs(kani::any());
+    let timeout = Duration::from_secs(kani::any());
+    let mut plan = Wait::prepare(Some(at), now, Some(timeout));
+    let limit = now.saturating_add(timeout);
+    let expected = if limit < at { limit } else { at };
+    assert_eq!(plan.remaining(now), Some(expected.saturating_sub(now)));
+    let earlier = inserted < expected;
+    assert_eq!(plan.interrupt_for(inserted), earlier);
+    assert!(!plan.interrupt_for(inserted));
+    if earlier {
+        assert!(!plan.interrupt_for(Duration::ZERO));
+    }
+    let mut indefinite = Wait::prepare(None, now, None);
+    assert_eq!(indefinite.remaining(now), None);
+    assert!(indefinite.interrupt_for(inserted));
+    assert!(!indefinite.interrupt_for(Duration::ZERO));
+    assert_eq!(
+        Wait::prepare(Some(now), now, Some(Duration::MAX)).remaining(now),
+        Some(Duration::ZERO)
+    );
+}
+
+/// Check the reactor timeout conversion, both descriptor deletes and
+/// generation bumping on FD reuse.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(6))]
 pub(super) fn proof_poller_kqueue_timer_and_slot_recycling() {
+    use crate::sched::timers::kqueue_wait_parts;
+    let secs: u64 = kani::any();
+    let subsec: u32 = kani::any();
+    let valid = subsec < 1_000_000_000;
+    kani::assume(valid);
+    if !valid {
+        return;
+    }
+    let (s, n) = kqueue_wait_parts(Duration::new(secs, subsec));
+    assert!((0..=i64::from(i32::MAX)).contains(&s));
+    assert!((0..1_000_000_000).contains(&n));
+    if secs <= i32::MAX as u64 {
+        assert_eq!((s, n), (secs as i64, i64::from(subsec)));
+    }
+    assert_eq!(kqueue_wait_parts(Duration::ZERO), (0, 0));
+    assert_eq!(
+        kqueue_wait_parts(Duration::MAX),
+        (i64::from(i32::MAX), 999_999_999)
+    );
     #[cfg(target_os = "macos")]
     {
-        let id: u64 = kani::any();
-        let secs: u64 = kani::any();
-        let nanos: u32 = kani::any();
-        let cond = secs <= 3600 && nanos < 1_000_000_000;
-        kani::assume(cond);
-        if !cond {
-            return;
-        }
-        let dur = Duration::new(secs, nanos);
-        let tev = build_kevent_timer_arm(id, dur);
-        let tev_filter = tev.filter;
-        let tev_fflags = tev.fflags;
-        let tev_data = tev.data;
-        assert_eq!(tev_filter, libc::EVFILT_TIMER);
-        assert_eq!(tev_fflags, libc::NOTE_USECONDS);
-        assert!(tev_data >= 1);
-
-        // Also verify extreme boundary durations (`Duration::ZERO` and `Duration::MAX`).
-        let zero_ev = build_kevent_timer_arm(1, Duration::ZERO);
-        let zero_data = zero_ev.data;
-        assert_eq!(zero_data, 1);
-        let max_ev = build_kevent_timer_arm(2, Duration::MAX);
-        let max_data = max_ev.data;
-        assert_eq!(max_data, isize::MAX);
-
         let dels = build_kevent_fd_deletes(7);
         let d0_filter = dels[0].filter;
         let d1_filter = dels[1].filter;
@@ -973,6 +993,7 @@ pub(super) fn run_smoke_proofs() {
     proof_task_exclusive_ownership_and_send_sync();
     proof_task_take_once_slot_and_context_ptr();
     proof_poller_kqueue_token_and_kevent_invariants();
+    proof_reactor_timer_deadline_and_wake();
     proof_poller_kqueue_timer_and_slot_recycling();
     proof_worker_tls_null_and_field_access_safety();
     proof_worker_context_switch_and_stack_reclaim_state();

@@ -113,6 +113,43 @@ must check the pending signals and the cleanup mask under the lock.
   request. These tests sample schedules. They cannot cover every
   interleaving.
 
+### Cancelling a long deadline without a kernel call
+
+An operation that beats a deadline can immediately discard the timer.
+Registering and deleting one kernel timer for each short operation made
+that common case expensive. The [timer queue](../crates/finch-rt/src/sched/timers.rs)
+now orders deadlines in memory for macOS `kqueue` and the Linux `epoll`
+fallback. Linux `io_uring` still uses its own completion queue.
+
+The reactor publishes its next wake time under the same lock that adds
+timers. An earlier insertion wakes it once. Cancelling the earliest
+timer can cause a harmless early wake. Callbacks and destructors run
+after unlocking so they can cancel another timer. The reactor checks
+the full deadline again on return. On macOS even a 64-bit `timespec`
+needs a limit of `i32::MAX` seconds per `kevent` wait.
+
+The [trace workloads](../stress/rust_callbacks/profile/README.md)
+gave these results on one macOS arm64 machine. DTrace counted entries
+to `kevent` in the attached process. Elapsed times are medians of 21
+separate untraced runs of each binary, alternating their order.
+
+| Workload | Earlier calls | Queued calls | Earlier ms | Queued ms |
+| --- | ---: | ---: | ---: | ---: |
+| `timeouts` | 518 | 11 | 33.3 | 30.0 |
+| `groupcancel` | 2,113 | 161 | 141.4 | 127.3 |
+| `group` | 133 | 103 | 22.1 | 18.5 |
+
+One isolated timer took four `kevent` calls instead of three. For
+`group` the worker also waited more often on its condition variable
+(110 calls to `__psynch_cvwait`, up from 14). The trace check allows
+scheduler variation and checks counts independently of elapsed time.
+
+[Kani](../crates/finch-rt/src/kani_proofs/sched.rs) checks the deadline
+choice, wake decision and wait limits. Native tests insert an earlier
+timer from another thread after the reactor publishes its wait and
+check that only the live callback runs. They also exercise cancellation
+from inside a callback and while dropping its captured values.
+
 ### The second socket read could sleep forever
 
 The TCP example sends `ping`, waits for a reply, then sends `hello finch`

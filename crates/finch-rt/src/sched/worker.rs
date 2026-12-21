@@ -1062,7 +1062,7 @@ where
     rt.spawn_task(f)
 }
 
-/// Parks the current green thread for `duration` using the runtime's `kqueue` `EVFILT_TIMER`,
+/// Parks the current green thread for `duration` using a reactor timer,
 /// returning `true` if completed normally or `false` if interrupted by cancellation.
 pub fn sleep_current_task(duration: Duration) -> bool {
     let duration = match crate::scope::deadline::remaining() {
@@ -1637,7 +1637,7 @@ pub unsafe extern "C" fn rt_yield_now(_task: *mut c_void) -> u8 {
     yield_and_check()
 }
 
-/// Suspends the calling green thread for `millis` milliseconds using `kqueue` `EVFILT_TIMER`.
+/// Suspends the calling green thread for `millis` milliseconds using a reactor timer.
 ///
 /// Returns `CallStatus::Cancel` (`2`) if interrupted by cancellation, else `CallStatus::Ok` (`0`).
 ///

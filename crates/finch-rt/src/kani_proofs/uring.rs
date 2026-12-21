@@ -313,25 +313,36 @@ pub(super) fn proof_uring_epoll_mask_and_deadline_bounds() {
     assert_eq!((mask & OUT) != 0, has_write);
     assert_eq!(mask & !(IN | OUT), 0);
 
-    assert_eq!(deadline_to_epoll_timeout_ms(None, None), -1);
-    assert_eq!(deadline_to_epoll_timeout_ms(Some(Duration::ZERO), None), 0);
+    assert_eq!(deadline_to_epoll_timeout_ms(None), -1);
+    assert_eq!(deadline_to_epoll_timeout_ms(Some(Duration::ZERO)), 0);
     assert_eq!(
-        deadline_to_epoll_timeout_ms(None, Some(Duration::from_nanos(1))),
+        deadline_to_epoll_timeout_ms(Some(Duration::from_nanos(1))),
         1
     );
     assert_eq!(
-        deadline_to_epoll_timeout_ms(Some(Duration::MAX), None),
-        i32::MAX
+        deadline_to_epoll_timeout_ms(Some(Duration::from_nanos(1_000_001))),
+        2
     );
+    assert_eq!(deadline_to_epoll_timeout_ms(Some(Duration::MAX)), i32::MAX);
 
-    let ms1: u64 = kani::any();
-    let ms2: u64 = kani::any();
-    let t = deadline_to_epoll_timeout_ms(
-        Some(Duration::from_millis(ms1)),
-        Some(Duration::from_millis(ms2)),
-    );
+    let secs: u64 = kani::any();
+    let nanos: u32 = kani::any();
+    let valid = nanos < 1_000_000_000;
+    kani::assume(valid);
+    if !valid {
+        return;
+    }
+    let t = deadline_to_epoll_timeout_ms(Some(Duration::new(secs, nanos)));
     assert!(t >= 0);
-    assert_eq!(t == 0, ms1 == 0 || ms2 == 0);
+    assert_eq!(t == 0, secs == 0 && nanos == 0);
+    if secs > i32::MAX as u64 / 1_000 {
+        assert_eq!(t, i32::MAX);
+    } else {
+        let whole = secs * 1_000 + u64::from(nanos / 1_000_000);
+        let partial = !nanos.is_multiple_of(1_000_000);
+        let expected = (whole + u64::from(partial)).min(i32::MAX as u64);
+        assert_eq!(t as u64, expected);
+    }
 }
 
 #[cfg(all(feature = "kani-check", not(kani)))]

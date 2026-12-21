@@ -24,6 +24,7 @@ pub(crate) mod segments;
 pub mod stack;
 pub mod sysmon;
 pub mod task;
+pub(crate) mod timers;
 #[cfg(target_os = "linux")]
 pub mod uring_fs;
 pub mod worker;

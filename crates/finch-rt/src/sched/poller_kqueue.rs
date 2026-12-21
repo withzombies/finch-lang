@@ -1,4 +1,4 @@
-//! macOS `kqueue` reactor (`EVFILT_READ`, `EVFILT_WRITE`, `EVFILT_TIMER`, `EVFILT_USER`)
+//! macOS `kqueue` reactor (`EVFILT_READ`, `EVFILT_WRITE`, `EVFILT_USER`)
 //! and deterministic `FakePoller` test driver (`guide/src/green-threads.md`).
 //!
 //! Descriptor slots use stable `(slot_index, open_gen)` tokens packed into `kevent.udata`
@@ -6,11 +6,11 @@
 //! a stale or unrelated registration.
 
 #[cfg(target_os = "macos")]
-use std::collections::HashMap;
+use super::timers::TimerQueue;
 use std::io;
 use std::os::fd::RawFd;
 #[cfg(target_os = "macos")]
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(target_os = "macos")]
@@ -53,10 +53,10 @@ impl PollToken {
     }
 }
 
-/// Token identifying a scheduled `EVFILT_TIMER` wait.
+/// Token identifying a scheduled timer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TimerToken {
-    /// Unique `kqueue` timer identifier (`>= 1`).
+    /// Unique reactor timer identifier (`>= 1`).
     pub id: u64,
 }
 
@@ -236,20 +236,6 @@ pub(crate) fn build_kevent_io_arm(
     }
 }
 
-/// Constructs a oneshot microsecond `EVFILT_TIMER` `kevent` clamped to `[1, isize::MAX]`.
-#[cfg(target_os = "macos")]
-pub(crate) fn build_kevent_timer_arm(id: u64, duration: Duration) -> libc::kevent {
-    let micros = duration.as_micros().clamp(1, isize::MAX as u128) as isize;
-    libc::kevent {
-        ident: id as usize,
-        filter: libc::EVFILT_TIMER,
-        flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
-        fflags: libc::NOTE_USECONDS,
-        data: micros,
-        udata: core::ptr::without_provenance_mut(id as usize),
-    }
-}
-
 /// Constructs the two `EV_DELETE` `kevent` entries for retiring a descriptor's read/write filters.
 #[cfg(target_os = "macos")]
 pub(crate) fn build_kevent_fd_deletes(fd: RawFd) -> [libc::kevent; 2] {
@@ -284,8 +270,7 @@ pub(crate) enum TimerAction {
 pub struct KqueuePoller {
     kq: RawFd,
     slots: Mutex<SlotTable>,
-    timers: Mutex<HashMap<u64, TimerAction>>,
-    next_timer_id: AtomicU64,
+    timers: TimerQueue,
     closed: AtomicBool,
     ignored_stale_events: AtomicUsize,
     delivered_events: AtomicUsize,
@@ -348,8 +333,7 @@ impl KqueuePoller {
         Ok(Self {
             kq,
             slots: Mutex::new(SlotTable::new()),
-            timers: Mutex::new(HashMap::new()),
-            next_timer_id: AtomicU64::new(1),
+            timers: TimerQueue::new(),
             closed: AtomicBool::new(false),
             ignored_stale_events: AtomicUsize::new(0),
             delivered_events: AtomicUsize::new(0),
@@ -497,7 +481,7 @@ impl KqueuePoller {
         }
     }
 
-    /// Registers `task` for a oneshot `EVFILT_TIMER`, or invokes an arbitrary callback.
+    /// Schedules a callback on the reactor thread.
     pub(crate) fn schedule_callback_timer(
         &self,
         duration: Duration,
@@ -506,7 +490,7 @@ impl KqueuePoller {
         self.schedule_timer_action(duration, TimerAction::Callback(callback))
     }
 
-    /// Schedules a oneshot `EVFILT_TIMER` waking `task` with `WakeReason::TimedOut` after `duration`.
+    /// Schedules a timer waking `task` with `WakeReason::TimedOut` after `duration`.
     pub fn schedule_timer(
         &self,
         duration: Duration,
@@ -527,65 +511,12 @@ impl KqueuePoller {
         duration: Duration,
         action: TimerAction,
     ) -> Result<TimerToken, PollError> {
-        let id = self.next_timer_id.fetch_add(1, Ordering::Relaxed);
-        self.timers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id, action);
-
-        let change = build_kevent_timer_arm(id, duration);
-        // SAFETY: `self.kq` is a live kqueue FD and `change` is a valid initialized `kevent`.
-        // KANI: proof_poller_kqueue_timer_and_slot_recycling
-        let rc = unsafe {
-            libc::kevent(
-                self.kq,
-                &change,
-                1,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null(),
-            )
-        };
-        if rc < 0 {
-            let err = io::Error::last_os_error();
-            self.timers
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
-            return Err(PollError::Os(err));
-        }
-        Ok(TimerToken { id })
+        self.timers.schedule(duration, action, || self.wake())
     }
 
     /// Cancels a previously scheduled timer (harmless if it already fired).
     pub fn cancel_timer(&self, token: TimerToken) {
-        let removed = self
-            .timers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&token.id);
-        if removed.is_some() {
-            let change = libc::kevent {
-                ident: token.id as usize,
-                filter: libc::EVFILT_TIMER,
-                flags: libc::EV_DELETE,
-                fflags: 0,
-                data: 0,
-                udata: std::ptr::null_mut(),
-            };
-            // SAFETY: Best-effort deletion of a registered timer ident; `ENOENT` is harmless.
-            // KANI: proof_poller_kqueue_timer_and_slot_recycling
-            unsafe {
-                let _ = libc::kevent(
-                    self.kq,
-                    &change,
-                    1,
-                    std::ptr::null_mut(),
-                    0,
-                    std::ptr::null(),
-                );
-            }
-        }
+        self.timers.cancel(token);
     }
 
     /// Triggers `EVFILT_USER` to wake any thread blocked inside `poll_once`.
@@ -633,9 +564,12 @@ impl KqueuePoller {
             udata: std::ptr::null_mut(),
         }; 64];
 
-        let ts = timeout.map(|d| libc::timespec {
-            tv_sec: d.as_secs() as libc::time_t,
-            tv_nsec: d.subsec_nanos() as libc::c_long,
+        let ts = self.timers.prepare_wait(timeout).map(|delay| {
+            let (seconds, nanos) = super::timers::kqueue_wait_parts(delay);
+            libc::timespec {
+                tv_sec: seconds as libc::time_t,
+                tv_nsec: nanos as libc::c_long,
+            }
         });
         let ts_ptr = ts.as_ref().map_or(std::ptr::null(), |t| t as *const _);
 
@@ -665,25 +599,6 @@ impl KqueuePoller {
                 libc::EVFILT_USER => {
                     // Cross-thread wakeup signal.
                 }
-                libc::EVFILT_TIMER => {
-                    let timer_id = ev.ident as u64;
-                    let action = self
-                        .timers
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&timer_id);
-                    if let Some(action) = action {
-                        self.delivered_events.fetch_add(1, Ordering::Relaxed);
-                        match action {
-                            TimerAction::Wake(w) => {
-                                let _ = w.deliver(WakeReason::TimedOut);
-                            }
-                            TimerAction::Callback(cb) => cb(),
-                        }
-                    } else {
-                        self.ignored_stale_events.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
                 libc::EVFILT_READ | libc::EVFILT_WRITE => {
                     let token = PollToken::from_u64(ev.udata.addr() as u64);
                     let direction = if ev.filter == libc::EVFILT_READ {
@@ -712,7 +627,9 @@ impl KqueuePoller {
                 _ => {}
             }
         }
-        Ok(count)
+        let fired = self.timers.fire_due(events.len());
+        self.delivered_events.fetch_add(fired, Ordering::Relaxed);
+        Ok(count + fired)
     }
 
     /// Number of events ignored because of closed/stale generations.
@@ -724,6 +641,29 @@ impl KqueuePoller {
     pub fn delivered_events(&self) -> usize {
         self.delivered_events.load(Ordering::Acquire)
     }
+}
+
+#[cfg(all(test, not(miri), target_os = "macos"))]
+#[test]
+fn a_distant_deadline_still_accepts_an_immediate_wake() {
+    let poller = KqueuePoller::new().unwrap();
+    let timer = poller
+        .schedule_callback_timer(
+            Duration::MAX,
+            Box::new(|| panic!("distant deadline fired early")),
+        )
+        .unwrap();
+    poller.wake();
+    assert_eq!(poller.poll_once(None).unwrap(), 1);
+    poller.cancel_timer(timer);
+    assert_eq!(poller.delivered_events(), 0);
+}
+
+#[cfg(all(test, not(miri), target_os = "macos"))]
+#[test]
+fn earlier_timer_wakes_kqueue_and_the_later_timer_can_be_cancelled() {
+    let poller = KqueuePoller::new().unwrap();
+    super::timers::tests::check_timer_handoff(&poller, &poller.timers);
 }
 
 #[cfg(target_os = "macos")]

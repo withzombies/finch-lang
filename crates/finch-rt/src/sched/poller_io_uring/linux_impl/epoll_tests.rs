@@ -5,12 +5,24 @@ use crate::sched::park::{ParkCommit, WakeDecision, WakeReasons};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
+use std::time::Instant;
 
 // Force the fallback even on CI hosts where io_uring is available.
 fn epoll_poller() -> io::Result<Arc<IoUringPoller>> {
     Ok(Arc::new(IoUringPoller::with_backend(Backend::Epoll(
         EpollBackend::new()?,
     ))))
+}
+
+#[cfg(not(miri))]
+#[test]
+fn earlier_timer_wakes_epoll_and_the_later_timer_can_be_cancelled() -> io::Result<()> {
+    let poller = epoll_poller()?;
+    let Backend::Epoll(epoll) = &poller.backend else {
+        panic!("expected epoll")
+    };
+    crate::sched::timers::tests::check_timer_handoff(&poller, &epoll.deadlines);
+    Ok(())
 }
 
 #[test]

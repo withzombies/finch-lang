@@ -184,7 +184,7 @@ pub(crate) const fn transition_inflight_on_waiter_resume(
 
 /// Converts a user timer `Duration` into `(tv_sec, tv_nsec)` clamped to `[1us, i64::MAX s]`.
 ///
-/// Matches `build_kevent_timer_arm`'s minimum 1 microsecond timer granularity so zero-duration
+/// Request at least a microsecond from `io_uring` so zero-duration
 /// relative timers never trigger undefined or instant-cancel kernel behavior.
 #[inline]
 pub(crate) const fn duration_to_timer_timespec_parts(dur: Duration) -> (u64, u32) {
@@ -310,35 +310,18 @@ pub(crate) const fn epoll_update(installed: u32, desired: u32) -> EpollUpdate {
     }
 }
 
-/// Computes the `epoll_wait` millisecond timeout from optional timer and poll deadlines.
-///
-/// Returns `-1` for infinite wait, `0` for immediate poll, or `1..=i32::MAX` milliseconds
-/// (rounding tiny positive sub-millisecond durations up to `1` ms to avoid busy-spinning).
+/// Round a partial millisecond up so the kernel won't return just
+/// before the timer and force another wait. The queue checks the full
+/// deadline again after any wait longer than `epoll_wait` can express.
 #[inline]
-pub(crate) fn deadline_to_epoll_timeout_ms(
-    next_timer_remaining: Option<Duration>,
-    wait_timeout: Option<Duration>,
-) -> i32 {
-    let effective = match (next_timer_remaining, wait_timeout) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    };
-    let Some(dur) = effective else {
-        return -1;
-    };
-    if dur.is_zero() {
-        return 0;
+pub(crate) fn deadline_to_epoll_timeout_ms(remaining: Option<Duration>) -> i32 {
+    let Some(delay) = remaining else { return -1 };
+    // Clamp before multiplying. Only the subsecond part needs rounding.
+    if delay.as_secs() > i32::MAX as u64 / 1_000 {
+        return i32::MAX;
     }
-    let ms = dur.as_millis();
-    if ms == 0 {
-        1
-    } else if ms > i32::MAX as u128 {
-        i32::MAX
-    } else {
-        ms as i32
-    }
+    let millis = delay.as_secs() * 1_000 + u64::from(delay.subsec_nanos().div_ceil(1_000_000));
+    millis.min(i32::MAX as u64) as i32
 }
 
 // ---------------------------------------------------------------------------
@@ -347,12 +330,13 @@ pub(crate) fn deadline_to_epoll_timeout_ms(
 
 #[cfg(target_os = "linux")]
 mod linux_impl {
+    use crate::sched::timers::TimerQueue;
     use std::collections::{HashMap, VecDeque};
     use std::io;
     use std::os::fd::RawFd;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use io_uring::squeue;
     use io_uring::types::{Fd, SubmitArgs, Timespec};
@@ -840,7 +824,7 @@ mod linux_impl {
         epfd: RawFd,
         wake_fd: RawFd,
         wake_pending: WakePending,
-        deadlines: Mutex<HashMap<u64, Instant>>,
+        deadlines: TimerQueue,
     }
 
     impl EpollBackend {
@@ -875,7 +859,7 @@ mod linux_impl {
                 epfd,
                 wake_fd,
                 wake_pending: WakePending::default(),
-                deadlines: Mutex::new(HashMap::new()),
+                deadlines: TimerQueue::new(),
             })
         }
 
@@ -1179,6 +1163,12 @@ mod linux_impl {
             duration: Duration,
             action: TimerAction,
         ) -> Result<TimerToken, PollError> {
+            let uring = match &self.backend {
+                Backend::Epoll(epoll) => {
+                    return epoll.deadlines.schedule(duration, action, || epoll.wake());
+                }
+                Backend::IoUring(uring) => uring,
+            };
             let raw_id = self.next_timer_id.fetch_add(1, Ordering::Relaxed) & PAYLOAD_MASK;
             let id = if raw_id == 0 {
                 self.next_timer_id.fetch_add(1, Ordering::Relaxed) & PAYLOAD_MASK
@@ -1190,47 +1180,27 @@ mod linux_impl {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(id, action);
 
-            match &self.backend {
-                Backend::IoUring(uring) => {
-                    let (secs, nanos) = duration_to_timer_timespec_parts(duration);
-                    let ts = Box::new(timespec_from_parts(secs, nanos));
-                    uring.enqueue_sqe(PendingSqe::Timeout { timer_id: id, ts });
-                }
-                Backend::Epoll(epoll) => {
-                    let deadline = Instant::now() + duration;
-                    epoll
-                        .deadlines
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(id, deadline);
-                    epoll.wake();
-                }
-            }
+            let (secs, nanos) = duration_to_timer_timespec_parts(duration);
+            let ts = Box::new(timespec_from_parts(secs, nanos));
+            uring.enqueue_sqe(PendingSqe::Timeout { timer_id: id, ts });
             Ok(TimerToken { id })
         }
 
         /// Cancels a previously scheduled timer (harmless if it already fired).
         pub fn cancel_timer(&self, token: TimerToken) {
+            let uring = match &self.backend {
+                Backend::Epoll(epoll) => return epoll.deadlines.cancel(token),
+                Backend::IoUring(uring) => uring,
+            };
             let removed = self
                 .timers
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&token.id);
             if removed.is_some() {
-                match &self.backend {
-                    Backend::IoUring(uring) => {
-                        uring.enqueue_sqe(PendingSqe::TimeoutRemove {
-                            target_ud: pack_user_data(UringTag::Timer, token.id),
-                        });
-                    }
-                    Backend::Epoll(epoll) => {
-                        epoll
-                            .deadlines
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove(&token.id);
-                    }
-                }
+                uring.enqueue_sqe(PendingSqe::TimeoutRemove {
+                    target_ud: pack_user_data(UringTag::Timer, token.id),
+                });
             }
         }
 
@@ -1485,15 +1455,7 @@ mod linux_impl {
             epoll: &EpollBackend,
             timeout: Option<Duration>,
         ) -> io::Result<usize> {
-            let now = Instant::now();
-            let next_remaining = {
-                let dls = epoll.deadlines.lock().unwrap_or_else(|e| e.into_inner());
-                dls.values()
-                    .copied()
-                    .min()
-                    .map(|dl| dl.saturating_duration_since(now))
-            };
-            let timeout_ms = deadline_to_epoll_timeout_ms(next_remaining, timeout);
+            let timeout_ms = deadline_to_epoll_timeout_ms(epoll.deadlines.prepare_wait(timeout));
 
             let mut events = [libc::epoll_event { events: 0, u64: 0 }; 64];
             // SAFETY: `epfd` is valid and `events` is a writable 64-element buffer.
@@ -1544,38 +1506,9 @@ mod linux_impl {
                 }
             }
 
-            // Fire expired timers.
-            let after = Instant::now();
-            let expired_ids: Vec<u64> = {
-                let mut dls = epoll.deadlines.lock().unwrap_or_else(|e| e.into_inner());
-                let mut ids = Vec::new();
-                dls.retain(|&id, &mut dl| {
-                    if dl <= after {
-                        ids.push(id);
-                        false
-                    } else {
-                        true
-                    }
-                });
-                ids
-            };
-            for id in expired_ids {
-                let action = self
-                    .timers
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
-                if let Some(action) = action {
-                    self.delivered_events.fetch_add(1, Ordering::Relaxed);
-                    dispatched += 1;
-                    match action {
-                        TimerAction::Wake(w) => {
-                            let _ = w.deliver(WakeReason::TimedOut);
-                        }
-                        TimerAction::Callback(cb) => cb(),
-                    }
-                }
-            }
+            let fired = epoll.deadlines.fire_due(events.len());
+            self.delivered_events.fetch_add(fired, Ordering::Relaxed);
+            dispatched += fired;
             Ok(dispatched)
         }
 
