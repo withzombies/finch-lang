@@ -200,7 +200,8 @@ mod tests {
     #[test]
     fn deep_inherited_chain_drops_on_a_small_stack() {
         let mut snapshot = Snapshot::default();
-        for value in 0..32768_i64 {
+        let depth = if cfg!(miri) { 32 } else { 32768 };
+        for value in 0..depth {
             // SAFETY: The descriptor matches this live POD input.
             let slot = unsafe { capture_slot((&raw const value).cast(), &I64_OPS) };
             snapshot = snapshot.pushed(value, slot);
@@ -221,7 +222,8 @@ mod tests {
     #[test]
     fn concurrent_final_snapshot_owners_release_the_chain() {
         let mut snapshot = Snapshot::default();
-        for value in 0..1024_i64 {
+        let depth = if cfg!(miri) { 16 } else { 1024 };
+        for value in 0..depth {
             // SAFETY: The descriptor matches this live POD input.
             let slot = unsafe { capture_slot((&raw const value).cast(), &I64_OPS) };
             snapshot = snapshot.pushed(value, slot);
