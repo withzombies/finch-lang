@@ -85,6 +85,22 @@ pub struct ParamSig {
     pub span: Span,
 }
 
+impl ParamSig {
+    /// A required parameter that keeps the caller's ownership.
+    fn new(ext_label: Option<String>, int_name: String, ty: Ty, span: Span) -> Self {
+        Self {
+            ext_label,
+            int_name,
+            ty,
+            is_sending: false,
+            is_variadic: false,
+            default_expr: None,
+            default_const: None,
+            span,
+        }
+    }
+}
+
 /// Bodies live only for the checking passes. All parsed blocks borrow the
 /// loader's syntax tree. The only owned blocks are generated test wrappers.
 /// Keeping this table outside the signatures also lets the editor retain
@@ -136,6 +152,44 @@ pub struct FuncSig {
 }
 
 impl FuncSig {
+    /// A private instance callable without an owner, generics or a body.
+    pub(crate) fn new(
+        def_id: DefId,
+        (module_id, package_id): (ModuleId, PackageId),
+        kind: FuncKind,
+        name: &str,
+        params: Vec<ParamSig>,
+        ret_ty: Ty,
+        span: Span,
+    ) -> Self {
+        let labels = params.iter().map(|p| p.ext_label.clone()).collect();
+        Self {
+            def_id,
+            module_id,
+            package_id,
+            kind,
+            name: name.to_owned(),
+            callable_key: CallableKey::new(name, labels),
+            vis: Vis::Private,
+            is_test: false,
+            is_static: false,
+            owner_def: None,
+            owner_ty: None,
+            trait_def: None,
+            impl_id: None,
+            generics: vec![],
+            where_predicates: vec![],
+            params,
+            ret_ty,
+            ret_sending: false,
+            has_body: false,
+            is_external_ffi: false,
+            ffi_c_symbol: None,
+            ffi_is_blocking: false,
+            span,
+        }
+    }
+
     /// A method inherits the type parameters of its impl or trait. Getters
     /// already carry their nominal type parameters in their own signature.
     pub(crate) fn outer_generics<'a>(&self, ctx: &'a SemaContext) -> &'a [HirGenericParam] {
@@ -184,30 +238,23 @@ impl ComputedPropInfo {
         owner_ty: &Ty,
         generics: &[HirGenericParam],
     ) -> FuncSig {
+        let scope = (module_id, package_id);
+        let kind = FuncKind::InherentMethod;
         FuncSig {
-            def_id: self.def_id,
-            module_id,
-            package_id,
-            kind: FuncKind::InherentMethod,
-            callable_key: CallableKey::zero_arg(&self.name),
-            name: self.name,
             vis: self.vis,
-            is_test: false,
-            is_static: false,
             owner_def: Some(self.owner_def),
             owner_ty: Some(owner_ty.clone()),
-            trait_def: None,
-            impl_id: None,
             generics: generics.to_vec(),
-            where_predicates: vec![],
-            params: vec![],
-            ret_ty: self.ty,
-            ret_sending: false,
             has_body: true,
-            is_external_ffi: false,
-            ffi_c_symbol: None,
-            ffi_is_blocking: false,
-            span: self.span,
+            ..FuncSig::new(
+                self.def_id,
+                scope,
+                kind,
+                &self.name,
+                vec![],
+                self.ty,
+                self.span,
+            )
         }
     }
 }
@@ -926,7 +973,6 @@ impl SemaContext {
             let mut method_ids = Vec::new();
             for em in &etr.methods {
                 let mdef = self.def_gen.next_id();
-                let key = em.callable_key();
                 self.register_def(
                     mdef,
                     mid,
@@ -936,46 +982,27 @@ impl SemaContext {
                     DefKind::TraitMethod,
                     Span::DUMMY,
                 );
-                let params: Vec<ParamSig> = em
-                    .params
-                    .iter()
-                    .map(|p| ParamSig {
-                        ext_label: p.external_label.clone(),
-                        int_name: p.internal_name.clone(),
-                        ty: remap_external_ty(&p.ty, &def_remap),
-                        is_sending: p.is_sending,
-                        is_variadic: false,
-                        default_expr: None,
-                        default_const: None,
-                        span: Span::DUMMY,
-                    })
-                    .collect();
+                let params = external_params(&em.params, &def_remap);
+                let ret_ty = remap_external_ty(&em.ret_ty, &def_remap);
+                let kind = FuncKind::TraitRequirement;
                 self.funcs.insert(
                     mdef,
                     FuncSig {
-                        def_id: mdef,
-                        module_id: mid,
-                        package_id: pkg_id,
-                        kind: FuncKind::TraitRequirement,
-                        name: em.name.clone(),
-                        callable_key: key,
                         vis: Vis::Pub,
-                        is_test: false,
                         is_static: em.is_static,
                         owner_def: Some(def_id),
                         owner_ty: Some(Ty::SelfTy),
                         trait_def: Some(def_id),
-                        impl_id: None,
-                        generics: vec![],
-                        where_predicates: vec![],
-                        params,
-                        ret_ty: remap_external_ty(&em.ret_ty, &def_remap),
                         ret_sending: em.ret_sending,
-                        has_body: false,
-                        is_external_ffi: false,
-                        ffi_c_symbol: None,
-                        ffi_is_blocking: false,
-                        span: Span::DUMMY,
+                        ..FuncSig::new(
+                            mdef,
+                            (mid, pkg_id),
+                            kind,
+                            &em.name,
+                            params,
+                            ret_ty,
+                            Span::DUMMY,
+                        )
                     },
                 );
                 if let Some(effects) = &em.ownership_summary {
@@ -1012,67 +1039,34 @@ impl SemaContext {
                 .owner_type
                 .as_ref()
                 .and_then(|o| type_defs.get(o).copied());
-            let kind = if owner_def.is_some() {
-                if ef.is_static {
-                    DefKind::StaticMethod
-                } else {
-                    DefKind::ExternalMethod
-                }
-            } else {
-                DefKind::ExternalFunc
+            let (def_kind, kind) = match (owner_def, ef.is_static) {
+                (None, _) => (DefKind::ExternalFunc, FuncKind::Free),
+                (Some(_), true) => (DefKind::StaticMethod, FuncKind::StaticMethod),
+                (Some(_), false) => (DefKind::ExternalMethod, FuncKind::InherentMethod),
             };
-            self.register_def(fdef, mid, pkg_id, &ef.name, Vis::Pub, kind, Span::DUMMY);
-            let params: Vec<ParamSig> = ef
-                .params
-                .iter()
-                .map(|p| ParamSig {
-                    ext_label: p.external_label.clone(),
-                    int_name: p.internal_name.clone(),
-                    ty: remap_external_ty(&p.ty, &def_remap),
-                    is_sending: p.is_sending,
-                    is_variadic: false,
-                    default_expr: None,
-                    default_const: None,
-                    span: Span::DUMMY,
-                })
-                .collect();
+            self.register_def(fdef, mid, pkg_id, &ef.name, Vis::Pub, def_kind, Span::DUMMY);
+            let params = external_params(&ef.params, &def_remap);
+            let ret_ty = remap_external_ty(&ef.ret_ty, &def_remap);
             self.funcs.insert(
                 fdef,
                 FuncSig {
-                    def_id: fdef,
-                    module_id: mid,
-                    package_id: pkg_id,
-                    kind: if owner_def.is_some() {
-                        if ef.is_static {
-                            FuncKind::StaticMethod
-                        } else {
-                            FuncKind::InherentMethod
-                        }
-                    } else {
-                        FuncKind::Free
-                    },
-                    name: ef.name.clone(),
-                    callable_key: key.clone(),
                     vis: Vis::Pub,
-                    is_test: false,
                     is_static: ef.is_static,
                     owner_def,
-                    owner_ty: owner_def.map(|d| Ty::Opaque {
-                        def: d,
-                        args: vec![],
-                    }),
-                    trait_def: None,
-                    impl_id: None,
-                    generics: vec![],
-                    where_predicates: vec![],
-                    params,
-                    ret_ty: remap_external_ty(&ef.ret_ty, &def_remap),
+                    owner_ty: owner_def.map(|def| Ty::Opaque { def, args: vec![] }),
                     ret_sending: ef.ret_sending,
-                    has_body: false,
                     is_external_ffi: ext.is_rust_binding,
                     ffi_c_symbol: ef.c_symbol.clone(),
                     ffi_is_blocking: ef.is_blocking,
-                    span: Span::DUMMY,
+                    ..FuncSig::new(
+                        fdef,
+                        (mid, pkg_id),
+                        kind,
+                        &ef.name,
+                        params,
+                        ret_ty,
+                        Span::DUMMY,
+                    )
                 },
             );
             if let Some(effects) = &ef.ownership_summary {
@@ -1083,13 +1077,12 @@ impl SemaContext {
                     crate::OwnershipSummary::unknown_external(ef.params.len()),
                 );
             }
-            if !ef.callback_summaries.is_empty() {
-                self.callback_summaries
-                    .insert(fdef, ef.callback_summaries.clone());
+            let callbacks = if ef.callback_summaries.is_empty() {
+                vec![ParamSummary::default(); ef.params.len()]
             } else {
-                self.callback_summaries
-                    .insert(fdef, vec![ParamSummary::default(); ef.params.len()]);
-            }
+                ef.callback_summaries.clone()
+            };
+            self.callback_summaries.insert(fdef, callbacks);
             let exit_sum = if let Some(es) = &ef.exit_summary {
                 es.clone()
             } else if ef.is_audited_exit_safe {
@@ -2204,13 +2197,7 @@ fn collect_type_alias(
 
 /// Type arguments for a declaration's own generic parameters, e.g. Box<T>.
 pub(crate) fn generic_args(generics: &[HirGenericParam]) -> Vec<Ty> {
-    generics
-        .iter()
-        .map(|g| Ty::Param {
-            id: g.id,
-            name: g.name.clone(),
-        })
-        .collect()
+    generics.iter().map(HirGenericParam::ty).collect()
 }
 
 enum PropertyOwner<'src> {
@@ -3094,20 +3081,9 @@ fn collect_func_sig(
         bag,
     );
 
-    let key = CallableKey::new(
-        &f.name.name,
-        params.iter().map(|p| p.ext_label.clone()).collect(),
-    );
-
     ctx.funcs.insert(
         def_id,
         FuncSig {
-            def_id,
-            module_id: mid,
-            package_id: pkg_id,
-            kind,
-            name: f.name.name.clone(),
-            callable_key: key,
             vis,
             is_test: f.is_test,
             is_static: f.is_static,
@@ -3117,14 +3093,17 @@ fn collect_func_sig(
             impl_id,
             generics: own_generics,
             where_predicates,
-            params,
-            ret_ty,
             ret_sending,
             has_body: f.body.is_some(),
-            is_external_ffi: false,
-            ffi_c_symbol: None,
-            ffi_is_blocking: false,
-            span: f.span,
+            ..FuncSig::new(
+                def_id,
+                (mid, pkg_id),
+                kind,
+                &f.name.name,
+                params,
+                ret_ty,
+                f.span,
+            )
         },
     );
 
@@ -3171,33 +3150,26 @@ fn collect_init_sig(
         None,
         bag,
     );
-    let key = CallableKey::new("init", params.iter().map(|p| p.ext_label.clone()).collect());
+    let (scope, ret_ty) = ((mid, pkg_id), owner_ty.clone());
     ctx.funcs.insert(
         def_id,
         FuncSig {
-            def_id,
-            module_id: mid,
-            package_id: pkg_id,
-            kind: FuncKind::Init,
-            name: "init".to_string(),
-            callable_key: key,
             vis,
-            is_test: false,
             is_static: true,
             owner_def,
             owner_ty: Some(owner_ty.clone()),
-            trait_def: None,
             impl_id: Some(impl_id),
-            generics: vec![],
             where_predicates,
-            params,
-            ret_ty: owner_ty.clone(),
-            ret_sending: false,
             has_body: true,
-            is_external_ffi: false,
-            ffi_c_symbol: None,
-            ffi_is_blocking: false,
-            span: init.span,
+            ..FuncSig::new(
+                def_id,
+                scope,
+                FuncKind::Init,
+                "init",
+                params,
+                ret_ty,
+                init.span,
+            )
         },
     );
     def_id
@@ -3236,15 +3208,12 @@ fn collect_params(
         if p.is_variadic {
             ty = Ty::array(ty);
         }
+        let label = p.external_label().map(ToString::to_string);
         out.push(ParamSig {
-            ext_label: p.external_label().map(ToString::to_string),
-            int_name: p.int_name.name.clone(),
-            ty,
             is_sending,
             is_variadic: p.is_variadic,
             default_expr: p.default.clone(),
-            default_const: None,
-            span: p.span,
+            ..ParamSig::new(label, p.int_name.name.clone(), ty, p.span)
         });
     }
     out
@@ -3388,125 +3357,19 @@ fn synthesize_memberwise_ops(ctx: &mut SemaContext) {
             .map(|f| f.index)
             .collect();
 
-        let init_def = ctx.def_gen.next_id();
-        ctx.register_def(
-            init_def,
-            s.module_id,
-            s.package_id,
-            "init",
-            syn_vis,
-            DefKind::SynthesizedInit,
-            s.span,
-        );
-        let copy_def = ctx.def_gen.next_id();
-        ctx.register_def(
-            copy_def,
-            s.module_id,
-            s.package_id,
-            "copy",
-            syn_vis,
-            DefKind::SynthesizedCopy,
-            s.span,
-        );
-
-        let self_ty = Ty::Struct {
+        let owner = Synthesized {
             def: sid,
-            args: generic_args(&s.generics),
+            ty: Ty::Struct {
+                def: sid,
+                args: generic_args(&s.generics),
+            },
+            scope: (s.module_id, s.package_id),
+            fields: &s.fields,
+            vis: syn_vis,
+            span: s.span,
         };
-
-        let init_params: Vec<ParamSig> = s
-            .fields
-            .iter()
-            .map(|f| ParamSig {
-                ext_label: Some(f.name.clone()),
-                int_name: f.name.clone(),
-                ty: f.ty.clone(),
-                is_sending: false,
-                is_variadic: false,
-                default_expr: f.default_expr.clone(),
-                default_const: None,
-                span: f.span,
-            })
-            .collect();
-        let init_key = CallableKey::new(
-            "init",
-            init_params.iter().map(|p| p.ext_label.clone()).collect(),
-        );
-        ctx.funcs.insert(
-            init_def,
-            FuncSig {
-                def_id: init_def,
-                module_id: s.module_id,
-                package_id: s.package_id,
-                kind: FuncKind::SynthesizedInit,
-                name: "init".to_string(),
-                callable_key: init_key,
-                vis: syn_vis,
-                is_test: false,
-                is_static: true,
-                owner_def: Some(sid),
-                owner_ty: Some(self_ty.clone()),
-                trait_def: None,
-                impl_id: None,
-                generics: vec![],
-                where_predicates: vec![],
-                params: init_params,
-                ret_ty: self_ty.clone(),
-                ret_sending: false,
-                has_body: false,
-                is_external_ffi: false,
-                ffi_c_symbol: None,
-                ffi_is_blocking: false,
-                span: s.span,
-            },
-        );
-        // Copy has every field optional (omitted fields copied from receiver).
-        let copy_params: Vec<ParamSig> = s
-            .fields
-            .iter()
-            .map(|f| ParamSig {
-                ext_label: Some(f.name.clone()),
-                int_name: f.name.clone(),
-                ty: f.ty.clone(),
-                is_sending: false,
-                is_variadic: false,
-                default_expr: None,
-                default_const: Some(ConstValue::Void), // marks optional in overlap checking
-                span: f.span,
-            })
-            .collect();
-        let copy_key = CallableKey::new(
-            "copy",
-            copy_params.iter().map(|p| p.ext_label.clone()).collect(),
-        );
-        ctx.funcs.insert(
-            copy_def,
-            FuncSig {
-                def_id: copy_def,
-                module_id: s.module_id,
-                package_id: s.package_id,
-                kind: FuncKind::SynthesizedCopy,
-                name: "copy".to_string(),
-                callable_key: copy_key,
-                vis: syn_vis,
-                is_test: false,
-                is_static: false,
-                owner_def: Some(sid),
-                owner_ty: Some(self_ty.clone()),
-                trait_def: None,
-                impl_id: None,
-                generics: vec![],
-                where_predicates: vec![],
-                params: copy_params,
-                ret_ty: self_ty,
-                ret_sending: false,
-                has_body: false,
-                is_external_ffi: false,
-                ffi_c_symbol: None,
-                ffi_is_blocking: false,
-                span: s.span,
-            },
-        );
+        let init_def = owner.register(ctx, DefKind::SynthesizedInit);
+        let copy_def = owner.register(ctx, DefKind::SynthesizedCopy);
 
         if let Some(st) = ctx.structs.get_mut(&sid) {
             st.synthesized_ops = Some(SynthesizedStructOps {
@@ -3525,69 +3388,68 @@ fn synthesize_memberwise_ops(ctx: &mut SemaContext) {
         if c.has_explicit_init {
             continue;
         }
-        let init_def = ctx.def_gen.next_id();
-        ctx.register_def(
-            init_def,
-            c.module_id,
-            c.package_id,
-            "init",
-            Vis::Private,
-            DefKind::SynthesizedInit,
-            c.span,
-        );
-        let self_ty = Ty::Class {
+        let owner = Synthesized {
             def: cid,
-            args: generic_args(&c.generics),
-        };
-        let init_params: Vec<ParamSig> = c
-            .fields
-            .iter()
-            .map(|f| ParamSig {
-                ext_label: Some(f.name.clone()),
-                int_name: f.name.clone(),
-                ty: f.ty.clone(),
-                is_sending: false,
-                is_variadic: false,
-                default_expr: f.default_expr.clone(),
-                default_const: None,
-                span: f.span,
-            })
-            .collect();
-        let init_key = CallableKey::new(
-            "init",
-            init_params.iter().map(|p| p.ext_label.clone()).collect(),
-        );
-        ctx.funcs.insert(
-            init_def,
-            FuncSig {
-                def_id: init_def,
-                module_id: c.module_id,
-                package_id: c.package_id,
-                kind: FuncKind::SynthesizedInit,
-                name: "init".to_string(),
-                callable_key: init_key,
-                vis: Vis::Private,
-                is_test: false,
-                is_static: true,
-                owner_def: Some(cid),
-                owner_ty: Some(self_ty.clone()),
-                trait_def: None,
-                impl_id: None,
-                generics: vec![],
-                where_predicates: vec![],
-                params: init_params,
-                ret_ty: self_ty,
-                ret_sending: false,
-                has_body: false,
-                is_external_ffi: false,
-                ffi_c_symbol: None,
-                ffi_is_blocking: false,
-                span: c.span,
+            ty: Ty::Class {
+                def: cid,
+                args: generic_args(&c.generics),
             },
-        );
+            scope: (c.module_id, c.package_id),
+            fields: &c.fields,
+            vis: Vis::Private,
+            span: c.span,
+        };
+        let init_def = owner.register(ctx, DefKind::SynthesizedInit);
         if let Some(cl) = ctx.classes.get_mut(&cid) {
             cl.synthesized_init = Some(init_def);
         }
+    }
+}
+
+/// A type whose memberwise operations have one parameter per stored field.
+struct Synthesized<'a> {
+    def: DefId,
+    ty: Ty,
+    scope: (ModuleId, PackageId),
+    fields: &'a [FieldInfo],
+    vis: Vis,
+    span: Span,
+}
+
+impl Synthesized<'_> {
+    /// Add `init` or `copy`. A parameter of `copy` can always be omitted, so
+    /// it has a placeholder default.
+    fn register(&self, ctx: &mut SemaContext, operation: DefKind) -> DefId {
+        let is_init = operation == DefKind::SynthesizedInit;
+        let (name, kind) = if is_init {
+            ("init", FuncKind::SynthesizedInit)
+        } else {
+            ("copy", FuncKind::SynthesizedCopy)
+        };
+        let id = ctx.def_gen.next_id();
+        let (module, package) = self.scope;
+        ctx.register_def(id, module, package, name, self.vis, operation, self.span);
+        let params = self
+            .fields
+            .iter()
+            .map(|f| ParamSig {
+                default_expr: f.default_expr.clone().filter(|_| is_init),
+                default_const: (!is_init).then_some(ConstValue::Void),
+                ..ParamSig::new(Some(f.name.clone()), f.name.clone(), f.ty.clone(), f.span)
+            })
+            .collect();
+        let ret_ty = self.ty.clone();
+        ctx.funcs.insert(
+            id,
+            FuncSig {
+                vis: self.vis,
+                is_static: is_init,
+                owner_def: Some(self.def),
+                owner_ty: Some(self.ty.clone()),
+                ..FuncSig::new(id, self.scope, kind, name, params, ret_ty, self.span)
+            },
+        );
+        id
     }
 }
 
@@ -3722,6 +3584,24 @@ fn check_ty_not_private(
 /// Remaps synthetic or source `DefId`s inside an `ExternalModuleSummary` type
 /// to the newly allocated `DefId`s in `def_remap` so methods on returned opaque
 /// Rust handles resolve identically.
+fn external_params(
+    params: &[crate::module_loader::ExternalParamSummary],
+    def_remap: &HashMap<DefId, DefId>,
+) -> Vec<ParamSig> {
+    params
+        .iter()
+        .map(|p| ParamSig {
+            is_sending: p.is_sending,
+            ..ParamSig::new(
+                p.external_label.clone(),
+                p.internal_name.clone(),
+                remap_external_ty(&p.ty, def_remap),
+                Span::DUMMY,
+            )
+        })
+        .collect()
+}
+
 fn remap_external_ty(ty: &Ty, def_remap: &HashMap<DefId, DefId>) -> Ty {
     if def_remap.is_empty() {
         return ty.clone();

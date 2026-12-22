@@ -3,10 +3,9 @@
 //! declaration adds or reorders a parameter.
 
 use super::{
-    CallableKey, ConstValue, DefId, DefKind, ExitEffectSummary, ExitViolationKind,
-    ExitViolationReason, FuncKind, FuncSig, HirGenericParam, HirWherePredicate, IntKind,
-    MaxInvocations, ModuleId, PackageId, ParamSig, ParamSummary, SemaContext, Span, Ty,
-    TypeParamId, Vis, WellKnown,
+    ConstValue, DefId, DefKind, ExitEffectSummary, ExitViolationKind, ExitViolationReason,
+    FuncKind, FuncSig, HirGenericParam, HirWherePredicate, IntKind, MaxInvocations, ModuleId,
+    PackageId, ParamSig, ParamSummary, SemaContext, Span, Ty, TypeParamId, Vis, WellKnown,
 };
 
 /// Registers callables of one owner. A row reads like a declaration, and
@@ -45,16 +44,7 @@ pub(super) struct Parameter {
 
 pub(super) fn arg(name: &str, ty: Ty) -> Parameter {
     Parameter {
-        signature: ParamSig {
-            ext_label: None,
-            int_name: name.to_owned(),
-            ty,
-            is_sending: false,
-            is_variadic: false,
-            default_expr: None,
-            default_const: None,
-            span: Span::DUMMY,
-        },
+        signature: ParamSig::new(None, name.to_owned(), ty, Span::DUMMY),
         usage: ParamSummary::default(),
     }
 }
@@ -319,14 +309,33 @@ impl SemaContext {
             .into_iter()
             .map(|p| (p.signature, p.usage))
             .unzip();
-        let key = CallableKey::new(
-            decl.name,
-            params.iter().map(|p| p.ext_label.clone()).collect(),
-        );
+        let sig = FuncSig {
+            vis,
+            is_static: matches!(owner, Static(_) | StaticRequirement(_)),
+            owner_def,
+            owner_ty: decl.receiver.or_else(|| is_trait.then_some(Ty::SelfTy)),
+            trait_def: owner_def.filter(|_| is_trait),
+            generics: decl.generics,
+            where_predicates: decl.predicates,
+            has_body: kind == FuncKind::TraitDefault,
+            ..FuncSig::new(
+                def_id,
+                (module_id, package_id),
+                kind,
+                decl.name,
+                params,
+                decl.result,
+                Span::DUMMY,
+            )
+        };
         match owner {
             Free(_) | Private(_) => {
                 if let Some(module) = self.modules.get_mut(&module_id) {
-                    module.funcs.entry(key.clone()).or_default().push(def_id);
+                    module
+                        .funcs
+                        .entry(sig.callable_key.clone())
+                        .or_default()
+                        .push(def_id);
                     module
                         .funcs_by_base
                         .entry(decl.name.to_owned())
@@ -346,34 +355,7 @@ impl SemaContext {
                 }
             }
         }
-        self.funcs.insert(
-            def_id,
-            FuncSig {
-                def_id,
-                module_id,
-                package_id,
-                kind,
-                name: decl.name.to_owned(),
-                callable_key: key,
-                vis,
-                is_test: false,
-                is_static: matches!(owner, Static(_) | StaticRequirement(_)),
-                owner_def,
-                owner_ty: decl.receiver.or_else(|| is_trait.then_some(Ty::SelfTy)),
-                trait_def: owner_def.filter(|_| is_trait),
-                impl_id: None,
-                generics: decl.generics,
-                where_predicates: decl.predicates,
-                params,
-                ret_ty: decl.result,
-                ret_sending: false,
-                has_body: kind == FuncKind::TraitDefault,
-                is_external_ffi: false,
-                ffi_c_symbol: None,
-                ffi_is_blocking: false,
-                span: Span::DUMMY,
-            },
-        );
+        self.funcs.insert(def_id, sig);
         // A trait method takes its effects from the selected witness, unless
         // its declaration states them.
         if !is_trait || decl.effects != ExitEffectSummary::default() {
