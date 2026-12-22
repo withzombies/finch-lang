@@ -1059,6 +1059,9 @@ pub unsafe extern "C" fn rt_stream_par_reduce(
     unsafe { finish_reduce(r, out_acc) }
 }
 
+#[cfg(all(test, not(any(miri, kani))))]
+mod promotion_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
