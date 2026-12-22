@@ -76,9 +76,17 @@ pub(super) fn callee_first(mir: &MirModule) -> Vec<usize> {
 }
 
 #[derive(Default)]
-pub(super) struct FrameCosts(HashMap<FuncId, usize>);
+pub(super) struct FrameCosts {
+    bounds: HashMap<FuncId, usize>,
+    /// Where each checked entry resumes after its stack has grown.
+    growth: HashMap<FuncId, u32>,
+}
 
 impl FrameCosts {
+    pub(super) fn growth(&self, entry: FuncId) -> Option<u32> {
+        self.growth.get(&entry).copied()
+    }
+
     /// Account for every machine call, including ones introduced by the
     /// backend. On arm64 the BL relocation occupies the last four bytes
     /// before the return PC. On x64 this is the displacement of CALL rel32.
@@ -110,7 +118,7 @@ impl FrameCosts {
             else {
                 return None;
             };
-            let child = self.0.get(&FuncId::from_u32(index))?;
+            let child = self.bounds.get(&FuncId::from_u32(index))?;
             deepest = deepest.max(*child);
         }
         if direct.next().is_some() {
@@ -137,7 +145,7 @@ pub(super) fn define(
         .ok_or_else(|| error("missing compiled body"))?;
     let buffer = &code.buffer;
     let body = if let Some(total) = costs.bound(entry, ctx, bytes) {
-        costs.0.insert(entry, total);
+        costs.bounds.insert(entry, total);
         entry
     } else {
         module
@@ -157,7 +165,8 @@ pub(super) fn define(
         .define_function_bytes(body, u64::from(buffer.alignment), buffer.data(), &relocs)
         .map_err(error)?;
     if body != entry {
-        checked_entry(module, entry, body, &ctx.func.signature, bytes)?;
+        let resume = checked_entry(module, entry, body, &ctx.func.signature, bytes)?;
+        costs.growth.extend(resume.map(|offset| (entry, offset)));
     }
     Ok(body)
 }
@@ -195,7 +204,7 @@ fn checked_entry(
     body: FuncId,
     sig: &Signature,
     bytes: usize,
-) -> Result<(), CodegenError> {
+) -> Result<Option<u32>, CodegenError> {
     let words = sig.params.len().max(1);
     if words > STACK_ENTRY_RESERVE / 8
         || sig.returns.len() > 1
@@ -265,7 +274,10 @@ fn checked_entry(
             "machine stack entry exceeds the caller's reserved space",
         ));
     }
-    Ok(())
+    // The cold block with the growth call comes last in the machine code.
+    Ok(ctx
+        .compiled_code()
+        .and_then(|code| code.buffer.call_sites().map(|call| call.ret_addr).max()))
 }
 
 fn resume_adapter(

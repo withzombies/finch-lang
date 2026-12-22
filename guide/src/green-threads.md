@@ -81,10 +81,12 @@ Finch also uses that native stack to start processes, pipe monitors
 and blocking workers. Once startup finishes, a green task that waits
 for a pipe or file can park on its own stack as usual.
 
-Deep recursion still uses memory, and unchecked native recursion can
-overflow a stack. For input of unknown depth, prefer a loop. When a
-traversal needs to remember unfinished work, store it on the heap.
-If all you need is the next link, a single local suffices.
+Deep recursion still uses memory. A task whose stack passes 1 GiB stops the
+program with `stack overflow` and the line of the function that asked for
+more. Unchecked native recursion can overflow a stack sooner. For input of
+unknown depth, prefer a loop. When a traversal needs to remember unfinished
+work, store it on the heap. If all you need is the next link, a single local
+suffices.
 
 ```finch
 class Link {

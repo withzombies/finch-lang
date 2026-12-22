@@ -1077,7 +1077,7 @@ pub(super) fn proof_worker_context_switch_and_stack_reclaim_state() {
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_guarded_segment_handoff() {
     use crate::sched::segments::{
-        Bounds, RESERVE, SEGMENT_BYTES, install, segment_size, with_bounds,
+        Bounds, RESERVE, SEGMENT_BYTES, TASK_LIMIT, extend, install, segment_size, with_bounds,
     };
 
     let request: usize = kani::any();
@@ -1090,7 +1090,8 @@ pub(super) fn proof_guarded_segment_handoff() {
             span,
             Some(Bounds {
                 lo: base,
-                hi: base + request
+                hi: base + request,
+                used: 0,
             }),
             "preserve the suspended stack extent"
         );
@@ -1118,11 +1119,24 @@ pub(super) fn proof_guarded_segment_handoff() {
     let outer = Bounds {
         lo: 16,
         hi: 16 + SEGMENT_BYTES,
+        used: 0,
     };
     let inner = Bounds {
         lo: outer.hi + 16,
         hi: outer.hi + 16 + SEGMENT_BYTES,
+        used: SEGMENT_BYTES,
     };
+    let held: usize = kani::any();
+    match extend(held, request) {
+        Some(total) => assert!(
+            total <= TASK_LIMIT && total - request == held,
+            "count every extension the task holds"
+        ),
+        None => assert!(
+            held > TASK_LIMIT || request > TASK_LIMIT - held,
+            "refuse only growth past the limit"
+        ),
+    }
     let old = install(outer);
     let reply: i32 = kani::any();
     let status = with_bounds(inner, || {
@@ -1181,6 +1195,14 @@ pub(super) fn proof_guarded_segment_handoff() {
         kani::cover!(
             sp == outer.hi && free == ordinary,
             "initial stack pointer at the top"
+        );
+        kani::cover!(
+            extend(held, request) == Some(TASK_LIMIT),
+            "a task reaches its limit"
+        );
+        kani::cover!(
+            held == TASK_LIMIT && request == 1 && extend(held, request).is_none(),
+            "a task stops one byte past its limit"
         );
     }
 }

@@ -233,7 +233,7 @@ pub unsafe extern "C" fn rt_atomic_add(atomic: *mut RtAtomic, delta: i64) -> i64
     // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
     match unsafe { counter(atomic).try_add(delta) } {
         Ok(next) => next,
-        Err(_) => std::process::abort(),
+        Err(err) => crate::trap::atomic_overflow("add", err.current, err.delta),
     }
 }
 
@@ -250,7 +250,7 @@ pub unsafe extern "C" fn rt_atomic_fetch_add(atomic: *mut RtAtomic, delta: i64) 
     // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
     match unsafe { counter(atomic).try_fetch_add(delta) } {
         Ok(prev) => prev,
-        Err(_) => std::process::abort(),
+        Err(err) => crate::trap::atomic_overflow("fetchAdd", err.current, err.delta),
     }
 }
 

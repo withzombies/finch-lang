@@ -56,10 +56,14 @@ pub const CALL_STATUS: u32 = 10;
 pub const CALL: u32 = 11;
 
 /// Runtime functions that stop the program when their caller made a mistake.
-pub const CALLS: [&str; 4] = [
+pub const CALLS: [&str; 8] = [
     crate::symbols::RT_ARRAY_GET,
     crate::symbols::RT_ARRAY_SET,
     crate::symbols::RT_SEMAPHORE_NEW,
+    crate::symbols::RT_MUTEX_LOCK,
+    crate::symbols::RT_MUTEX_LOCK_MULTI,
+    crate::symbols::RT_ATOMIC_ADD,
+    crate::symbols::RT_ATOMIC_FETCH_ADD,
     "rt_string_byte_at",
 ];
 

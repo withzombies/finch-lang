@@ -1871,12 +1871,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             );
             self.b.switch_to_block(bb_trap);
         } else {
-            let label = if is_assert {
-                "assertion failed"
-            } else {
-                "precondition failed"
-            };
-            self.emit_assert_fail_call(sym, label.to_string(), span);
+            // The runtime already names the failed check and its line.
+            self.emit_assert_fail_call(sym, String::new(), span);
         }
         self.b.trap(reason, span);
 

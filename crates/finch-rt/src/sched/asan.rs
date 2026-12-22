@@ -23,7 +23,7 @@ unsafe extern "C" {
 }
 
 thread_local! {
-    static WORKER: Cell<Bounds> = const { Cell::new(Bounds { lo: 0, hi: 0 }) };
+    static WORKER: Cell<Bounds> = const { Cell::new(Bounds { lo: 0, hi: 0, used: 0 }) };
 }
 
 pub(super) struct Saved(*mut c_void);

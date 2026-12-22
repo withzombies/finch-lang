@@ -36,6 +36,15 @@ pub(crate) fn string_index(index: i64, len: usize) -> ! {
     ))
 }
 
+/// Stop one runaway task before it takes the machine's memory.
+#[cold]
+#[inline(never)]
+pub(crate) fn stack_overflow() -> ! {
+    at_caller(format_args!(
+        "stack overflow, probably endless recursion, in the function"
+    ))
+}
+
 /// A semaphore cannot start empty and act as a signal between tasks.
 #[cold]
 #[inline(never)]
@@ -45,7 +54,34 @@ pub(crate) fn semaphore_without_permits() -> ! {
     ))
 }
 
-/// Traps on checked `Atomic<Int>` signed 64-bit integer overflow without
+/// Both mistakes would leave the task waiting for itself.
+#[cold]
+#[inline(never)]
+pub(crate) fn mutex(error: &crate::sync::MutexError) -> ! {
+    use crate::sync::MutexError;
+    at_caller(match error {
+        MutexError::RecursiveAcquisition { .. } => {
+            format_args!("this task already holds the mutex it is locking")
+        }
+        MutexError::DuplicateMutex { .. } => {
+            format_args!("sync.withLocks received the same mutex twice")
+        }
+        MutexError::InvalidLockCount { .. } | MutexError::Interrupted(_) => {
+            format_args!("invalid mutex request")
+        }
+    })
+}
+
+/// Generated code has no unwind tables, so its overflow ends the process.
+#[cold]
+#[inline(never)]
+pub(crate) fn atomic_overflow(op: &str, current: i64, delta: i64) -> ! {
+    at_caller(format_args!(
+        "Atomic<Int>.{op} overflow: {current} + {delta}"
+    ))
+}
+
+/// For Rust callers. Traps on checked `Atomic<Int>` signed 64-bit integer overflow without
 /// storing a wrapped value.
 // INTENTIONAL FINCH TRAP: checked Atomic<Int> signed 64-bit arithmetic overflow
 // traps without storing a wrapped value (guide/src/enums-and-matching.md, guide/src/stdlib/sync.md#atomicint).

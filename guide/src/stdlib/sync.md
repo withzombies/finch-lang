@@ -245,7 +245,7 @@ pub func withLocks<A: Send, B: Send, R>(
 ) -> R
 ```
 
-- **Distinctness**: Passing the same mutex twice is rejected at runtime.
+- **Distinctness**: Passing the same mutex twice stops the program with a message and the line of the call.
 - **Order preservation**: Even if `b` has a lower internal identity than `a`, `work` receives `(aVal, bVal)` and returns `((nextA, nextB), reply)`.
 - **`onExit` safety**: **Not allowed** (parks acquiring locks).
 

@@ -940,7 +940,7 @@ pub unsafe extern "C" fn rt_mutex_lock(mutex: *mut RtMutex) -> u8 {
     match core.lock_at("<ffi.rt_mutex_lock>") {
         Ok(()) => CallStatus::Ok.as_u8(),
         Err(MutexError::Interrupted(_)) => CallStatus::Cancel.as_u8(),
-        Err(_) => std::process::abort(),
+        Err(error) => crate::trap::mutex(&error),
     }
 }
 
@@ -988,7 +988,7 @@ pub unsafe extern "C" fn rt_mutex_lock_multi(mutexes: *const *mut RtMutex, count
             CallStatus::Ok.as_u8()
         }
         Err(MutexError::Interrupted(_)) => CallStatus::Cancel.as_u8(),
-        Err(_) => std::process::abort(),
+        Err(error) => crate::trap::mutex(&error),
     }
 }
 

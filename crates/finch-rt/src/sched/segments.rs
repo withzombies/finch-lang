@@ -18,6 +18,9 @@ use super::stack::GuardedStack;
 // unoptimized Rust frames. A bounded entry may run before its own check.
 pub(crate) const RESERVE: usize = 32 * 1024 + STACK_ENTRY_RESERVE;
 pub(crate) const SEGMENT_BYTES: usize = 128 * 1024;
+/// Endless recursion would otherwise take all of the machine's memory within
+/// seconds. Go stops a goroutine at the same order of magnitude.
+pub(crate) const TASK_LIMIT: usize = 1024 * 1024 * 1024;
 const _: () = {
     assert!(DEFAULT_TASK_STACK_BYTES > RESERVE + STACK_ENTRY_RESERVE);
 };
@@ -26,6 +29,8 @@ const _: () = {
 pub(crate) struct Bounds {
     pub(crate) lo: usize,
     pub(crate) hi: usize,
+    /// Bytes in the extensions this task holds, up to and including this one.
+    pub(crate) used: usize,
 }
 
 impl Bounds {
@@ -38,6 +43,7 @@ impl Bounds {
         Some(Self {
             lo,
             hi: lo.checked_add(size)?,
+            used: 0,
         })
     }
 
@@ -45,6 +51,7 @@ impl Bounds {
         Self {
             lo: stack.stack_lo().addr(),
             hi: stack.stack_hi().addr(),
+            used: 0,
         }
     }
 
@@ -59,7 +66,7 @@ impl Bounds {
 }
 
 thread_local! {
-    static ACTIVE: Cell<Bounds> = const { Cell::new(Bounds { lo: 0, hi: 0 }) };
+    static ACTIVE: Cell<Bounds> = const { Cell::new(Bounds { lo: 0, hi: 0, used: 0 }) };
     static SPARES: RefCell<SparePool<GuardedStack>> = const { RefCell::new(SparePool::new()) };
     #[cfg(test)]
     static MAPPINGS: Cell<usize> = const { Cell::new(0) };
@@ -110,6 +117,11 @@ pub(crate) fn segment_size(needed: usize) -> Option<usize> {
     (required <= isize::MAX as usize).then(|| required.max(SEGMENT_BYTES))
 }
 
+/// Count one more extension, or refuse a task that would pass the limit.
+pub(crate) fn extend(used: usize, size: usize) -> Option<usize> {
+    used.checked_add(size).filter(|total| *total <= TASK_LIMIT)
+}
+
 /// Only ordinary extensions share the worker's spare pool. On an oversized
 /// return the unused closure drops its captured stack without touching TLS.
 pub(crate) fn with_spares<T>(size: usize, access: impl FnOnce() -> Option<T>) -> Option<T> {
@@ -157,8 +169,16 @@ pub(crate) fn with_bounds(next: Bounds, call: impl FnOnce() -> i32) -> i32 {
 // KANI: proof_guarded_segment_handoff
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_stack_call(needed: usize, thunk: NativeThunkFn, packet: *mut c_void) {
+    let size = segment_size(needed).unwrap_or(usize::MAX);
+    let Some(used) = extend(ACTIVE.get().used, size) else {
+        crate::trap::stack_overflow();
+    };
     let stack = acquire(needed);
-    let status = with_bounds(Bounds::of(&stack), || {
+    let bounds = Bounds {
+        used,
+        ..Bounds::of(&stack)
+    };
+    let status = with_bounds(bounds, || {
         // SAFETY: The new mapping is exclusively owned by this suspended
         // caller until the adapter returns. The original ABI pointers stay
         // live even if the task parks. The adapter contract is stated above.
@@ -215,6 +235,7 @@ mod tests {
         let bounds = Bounds {
             lo: start,
             hi: start + SEGMENT_BYTES,
+            used: 0,
         };
         assert_eq!(bounds.remaining(start + RESERVE - 1), 0);
         assert_eq!(bounds.remaining(start + RESERVE), 0);
@@ -230,11 +251,20 @@ mod tests {
 
     #[test]
     fn active_bounds_follow_the_continuation_even_when_another_task_runs() {
-        let root = Bounds { lo: 64, hi: 1024 };
-        let child = Bounds { lo: 2048, hi: 4096 };
+        let root = Bounds {
+            lo: 64,
+            hi: 1024,
+            used: 0,
+        };
+        let child = Bounds {
+            lo: 2048,
+            hi: 4096,
+            used: 7,
+        };
         let other = Bounds {
             lo: 8192,
             hi: 16384,
+            used: 9,
         };
         let old = install(root);
         let status = with_bounds(child, || {
@@ -252,6 +282,14 @@ mod tests {
         });
         assert_eq!(status, 2);
         assert_eq!(install(old), root);
+    }
+
+    #[test]
+    fn a_task_may_use_exactly_its_limit() {
+        assert_eq!(extend(0, SEGMENT_BYTES), Some(SEGMENT_BYTES));
+        assert_eq!(extend(TASK_LIMIT - 1, 1), Some(TASK_LIMIT));
+        assert_eq!(extend(TASK_LIMIT, 1), None);
+        assert_eq!(extend(1, usize::MAX), None);
     }
 
     #[cfg(not(any(miri, kani)))]

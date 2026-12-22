@@ -289,7 +289,9 @@
   "kani_proofs::sched::proof_guarded_segment_handoff": [
     "segment-expose-reserve",
     "segment-grow-ordinary",
+    "segment-ignore-limit",
     "segment-keep-child-bounds",
+    "segment-refuse-at-limit",
     "segment-reject-limit"
   ],
   "kani_proofs::sched::proof_guarded_segment_pool_lifetime": [

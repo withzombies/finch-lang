@@ -817,6 +817,25 @@
     "expect": "restore the caller before releasing the segment"
   },
   {
+    "id": "segment-ignore-limit",
+    "path": "crates/finch-rt/src/sched/segments.rs",
+    "before": "*total <= TASK_LIMIT",
+    "after": "*total <= TASK_LIMIT + 1",
+    "harness": "kani_proofs::sched::proof_guarded_segment_handoff",
+    "expect": "count every extension the task holds",
+    "related": [
+      "refuse only growth past the limit"
+    ]
+  },
+  {
+    "id": "segment-refuse-at-limit",
+    "path": "crates/finch-rt/src/sched/segments.rs",
+    "before": "*total <= TASK_LIMIT",
+    "after": "*total < TASK_LIMIT",
+    "harness": "kani_proofs::sched::proof_guarded_segment_handoff",
+    "expect": "refuse only growth past the limit"
+  },
+  {
     "id": "segment-reuse-too-small",
     "path": "crates/finch-rt/src/sched/segments.rs",
     "before": "if size == SEGMENT_BYTES {",

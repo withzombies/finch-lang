@@ -279,6 +279,11 @@ pub(super) fn emit_function(
             .collect();
         cg.traps
             .record(sources, mir_fn, body, &ctx, &locations, &checked);
+        if body != clif_id
+            && let Some(offset) = cg.frame_costs.growth(clif_id)
+        {
+            cg.traps.record_growth(sources, mir_fn, clif_id, offset);
+        }
     }
     Ok(())
 }

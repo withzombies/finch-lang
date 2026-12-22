@@ -61,19 +61,19 @@ fn bounded_call_trees_use_the_deepest_path_and_count_the_callers_own_frame() {
             let guarded = declare(m, "guarded");
             let (body, small_size) = define_calls(m, costs, small, 1024, &[]);
             assert_eq!(body, small);
-            assert_eq!(costs.0[&small], small_size);
+            assert_eq!(costs.bounds[&small], small_size);
             let (body, large_size) = define_calls(m, costs, large, 4096, &[]);
             assert_eq!(body, large);
             assert!(large_size >= 4096);
             let (body, both_size) = define_calls(m, costs, both, 0, &[large, small, large]);
             assert_eq!(body, both, "{target:?} {level:?}");
-            assert_eq!(costs.0[&both], both_size + large_size);
+            assert_eq!(costs.bounds[&both], both_size + large_size);
             let (body, parent_size) = define_calls(m, costs, parent, 128, &[both]);
             assert_eq!(body, parent);
-            assert_eq!(costs.0[&parent], parent_size + both_size + large_size);
+            assert_eq!(costs.bounds[&parent], parent_size + both_size + large_size);
             let (body, _) = define_calls(m, costs, guarded, 4096, &[parent]);
             assert_ne!(body, guarded);
-            assert!(!costs.0.contains_key(&guarded));
+            assert!(!costs.bounds.contains_key(&guarded));
         }
     }
 }
@@ -111,7 +111,7 @@ fn recursive_unknown_indirect_and_oversized_calls_keep_a_checked_entry() {
             fb.seal_all_blocks();
             fb.finalize(m.target_config());
             assert_ne!(define(m, id, &mut ctx, costs).unwrap(), id);
-            assert!(costs.0.is_empty());
+            assert!(costs.bounds.is_empty());
         }
     }
 }

@@ -15,8 +15,34 @@ func deep(_ n: Int) -> Int {
     return deep(n - 1) + 1
 }
 
+func forever(_ n: Int) -> Int {
+    forever(n &+ 1) &+ 1
+}
+
+func grab(_ gate: Mutex<Int>) -> Int {
+    gate.withLock { n in (n + 1, n) }
+}
+
+func both(_ a: Mutex<Int>, _ b: Mutex<Int>) -> Int {
+    sync.withLocks(a, b) { x, y in ((x, y), x + y) }
+}
+
 func main() {
     let args = process.args()
+    let gate = Mutex(1)
+    if args.contains("relock") {
+        print(gate.withLock { n in (n, grab(gate)) })
+    }
+    if args.contains("twice") {
+        print(both(gate, gate))
+    }
+    if args.contains("recursion") {
+        print(forever(0))
+    }
+    if args.contains("atomic") {
+        let count = Atomic(Int.max)
+        print(count.add(1))
+    }
     let none: Int? = args.filter { a in a == "never" }.map { a in a.utf8.count }.first
     let zero = args.count - args.count
     if args.contains("nil") {
@@ -59,9 +85,9 @@ fn a_trap_names_its_cause_and_source_line_in_both_profiles() {
     for release in [false, true] {
         let (dir, bin) = common::build_finch_profile("trap_messages", SOURCE, release);
         for (flag, cause, line) in [
-            ("nil", "force unwrap of nil", 14),
-            ("zero", "division by zero", 17),
-            ("convert", "number does not fit the integer type", 20),
+            ("nil", "force unwrap of nil", 40),
+            ("zero", "division by zero", 43),
+            ("convert", "number does not fit the integer type", 46),
             // Many workers can trap at once with little task stack left.
             // Exactly one of them reports.
             ("tasks", "integer overflow", 5),
@@ -86,14 +112,30 @@ fn a_trap_names_its_cause_and_source_line_in_both_profiles() {
         }
         // The runtime finds these itself and looks up the line of its caller.
         for (flag, cause, line) in [
-            ("index", "array index 90 out of bounds for length 2", 30),
-            ("set", "array index 90 out of bounds for length 2", 34),
+            ("index", "array index 90 out of bounds for length 2", 56),
+            ("set", "array index 90 out of bounds for length 2", 60),
             (
                 "semaphore",
                 "Semaphore needs at least one permit. To signal another task, cancel a tasks.Cancellation",
-                38,
+                64,
             ),
-            ("byte", "UTF-8 index 3 out of bounds for length 3", 42),
+            (
+                "recursion",
+                "stack overflow, probably endless recursion, in the function",
+                9,
+            ),
+            (
+                "atomic",
+                "Atomic<Int>.add overflow: 9223372036854775807 + 1",
+                35,
+            ),
+            (
+                "relock",
+                "this task already holds the mutex it is locking",
+                14,
+            ),
+            ("twice", "sync.withLocks received the same mutex twice", 18),
+            ("byte", "UTF-8 index 3 out of bounds for length 3", 68),
         ] {
             let out = common::run_bounded(
                 Command::new(&bin).arg(flag).current_dir(dir.path()),

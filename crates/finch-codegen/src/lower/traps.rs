@@ -88,10 +88,28 @@ impl TrapTable {
         if sites.is_empty() {
             return;
         }
+        self.push(id, source.name(), &sites);
+    }
+
+    /// Name the function whose entry asks for more stack.
+    pub(super) fn record_growth(
+        &mut self,
+        sources: &SourceMap,
+        function: &MirFunction,
+        entry: FuncId,
+        offset: u32,
+    ) {
+        if let Some((source, at)) = sources.lookup_span_start(function.span) {
+            let site = [offset, at.line as u32, at.col as u32, traps::CALL];
+            self.push(entry, source.name(), &[site]);
+        }
+    }
+
+    fn push(&mut self, id: FuncId, path: &str, sites: &[[u32; 4]]) {
         self.rows.push((id, self.data.len()));
-        let path = source.name().as_bytes();
+        let path = path.as_bytes();
         let header = [sites.len() as u32, path.len() as u32];
-        for word in header.into_iter().chain(sites.into_iter().flatten()) {
+        for word in header.into_iter().chain(sites.iter().flatten().copied()) {
             // Every supported target is little endian.
             self.data.extend(word.to_le_bytes());
         }
