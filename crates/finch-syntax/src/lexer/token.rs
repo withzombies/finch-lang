@@ -2,6 +2,8 @@
 
 use finch_diagnostics::Span;
 
+use super::cursor::Cursor;
+
 /// Reserved keywords in Finch.
 ///
 /// Contextual `actor` and `move`, and identifiers such as `type`, `scoped`, `onExit`, `withScope`,
@@ -236,6 +238,90 @@ pub enum TokenKind {
 
     /// End of file sentinel.
     Eof,
+}
+
+/// Operators and punctuation, longest first so that the first match wins.
+macro_rules! punctuation {
+    ($($name:ident = $($byte:literal)+,)+) => {
+        /// A token whose spelling is fixed and is not a word.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum PunctKind {
+            $($name,)+
+        }
+
+        impl PunctKind {
+            /// Consume the operator or punctuation at the cursor.
+            pub fn eat(cursor: &mut Cursor<'_>) -> Option<Self> {
+                let (kind, len) = match cursor.rest().as_bytes() {
+                    $([$($byte,)+ ..] => (Self::$name, [$($byte),+].len()),)+
+                    _ => return None,
+                };
+                for _ in 0..len {
+                    cursor.bump();
+                }
+                Some(kind)
+            }
+        }
+
+        impl From<PunctKind> for TokenKind {
+            fn from(kind: PunctKind) -> Self {
+                match kind {
+                    $(PunctKind::$name => Self::$name,)+
+                }
+            }
+        }
+    };
+}
+
+punctuation! {
+    DotDotLt = b'.' b'.' b'<',
+    DotDotDot = b'.' b'.' b'.',
+    QuestionDot = b'?' b'.',
+    QuestionQuestion = b'?' b'?',
+    AmpPlus = b'&' b'+',
+    AmpMinus = b'&' b'-',
+    AmpStar = b'&' b'*',
+    Arrow = b'-' b'>',
+    FatArrow = b'=' b'>',
+    PlusEq = b'+' b'=',
+    MinusEq = b'-' b'=',
+    StarEq = b'*' b'=',
+    SlashEq = b'/' b'=',
+    PercentEq = b'%' b'=',
+    EqEq = b'=' b'=',
+    BangEq = b'!' b'=',
+    LtEq = b'<' b'=',
+    GtEq = b'>' b'=',
+    AmpAmp = b'&' b'&',
+    PipePipe = b'|' b'|',
+    LtLt = b'<' b'<',
+    GtGt = b'>' b'>',
+    Question = b'?',
+    Bang = b'!',
+    Plus = b'+',
+    Minus = b'-',
+    Star = b'*',
+    Slash = b'/',
+    Percent = b'%',
+    Lt = b'<',
+    Gt = b'>',
+    Amp = b'&',
+    Pipe = b'|',
+    Caret = b'^',
+    Tilde = b'~',
+    Eq = b'=',
+    Colon = b':',
+    Comma = b',',
+    Dot = b'.',
+    Semi = b';',
+    At = b'@',
+    Hash = b'#',
+    LParen = b'(',
+    RParen = b')',
+    LBracket = b'[',
+    RBracket = b']',
+    LBrace = b'{',
+    RBrace = b'}',
 }
 
 impl TokenKind {
