@@ -240,6 +240,7 @@ REQUIRED = {
         "kani_proofs::set::proof_set_relations": 3,
         "kani_proofs::set::proof_set_key_adapters": 2,
         "kani_proofs::batteries_crypto_regex::proof_endian_word_offset": 7,
+        "kani_proofs::batteries_sys::proof_batt_sys_sqlite_tlv_and_flags": 2,
         "kani_proofs::arc::proof_arc_cycle_collector_transitions_and_traversability": 3,
         "kani_proofs::arc::proof_actor_graph_lifetime": 8,
         "kani_proofs::collections::proof_collection_ownership_descriptors": 4,

@@ -388,6 +388,11 @@ pub(super) fn proof_batt_sys_sqlite_tlv_and_flags() {
     if primary > 0 && primary < 0xfc {
         assert_eq!(encoded, primary);
     }
+    #[cfg(kani)]
+    {
+        kani::cover!(rc > 0xff && encoded == 5, "extended SQLITE_BUSY");
+        kani::cover!(primary >= 0xfc, "SQLite code in the reserved range");
+    }
 
     assert_eq!(resolve_sqlite_open_path("", 2), Ok(":memory:"));
     assert!(resolve_sqlite_open_path("", 0).is_err());
@@ -413,7 +418,8 @@ pub(super) fn proof_batt_sys_sqlite_tlv_and_flags() {
     );
     let bad = [0xff_u8, b'A'];
     // SAFETY: `bad` is valid for reads of 2 bytes.
-    assert_eq!(unsafe { sqlite_text_from_raw(bad.as_ptr(), 2) }, None);
+    let refused = unsafe { sqlite_text_from_raw(bad.as_ptr(), 2) }.is_none();
+    assert!(refused, "SQLite text that is not UTF-8 is refused");
     // SAFETY: Null pointer and negative lengths are explicitly guarded.
     assert_eq!(
         unsafe { sqlite_blob_from_raw(core::ptr::null(), 4) },

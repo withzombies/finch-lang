@@ -4051,5 +4051,13 @@
     "after": "if rt_set_is_disjoint(lhs, rhs) {\n            return EMPTY_BUFFER_HANDLE;",
     "harness": "kani_proofs::set::algebra::proof_set_subtract_disjoint",
     "expect": "the result has exactly its elements"
+  },
+  {
+    "id": "sqlite-text-lossy",
+    "path": "crates/finch-rt/src/batteries_sys/sqlite_rt.rs",
+    "before": "let text = core::str::from_utf8(bytes).ok()?;",
+    "after": "let text = String::from_utf8_lossy(bytes).into_owned();",
+    "harness": "kani_proofs::batteries_sys::proof_batt_sys_sqlite_tlv_and_flags",
+    "expect": "SQLite text that is not UTF-8 is refused"
   }
 ]
