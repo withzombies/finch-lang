@@ -212,92 +212,60 @@ impl Rvalue {
         let kind = AggregateKind::Enum { enum_id, tag };
         Self::Aggregate { kind, operands }
     }
+}
 
-    /// All reads, including borrowed places that do not take an ARC claim.
-    pub fn for_each_place<'a>(&'a self, mut f: impl FnMut(&'a Place)) {
-        match self {
-            Self::Discriminant(p) | Self::IsUnique(p) | Self::WeakLoad(p) => f(p),
-            Self::SameBuffer(a, b) => {
-                f(a);
-                f(b);
-            }
-            _ => self.for_each_operand(|op| {
-                if let Some(p) = op.place() {
-                    f(p);
+/// Visit the operands and places of a value, by shared or mutable reference.
+macro_rules! value_visitors {
+    ($operands:ident, $places:ident, $place:ident $(, $mut:tt)?) => {
+        /// Every operand, in evaluation order.
+        pub fn $operands<'a>(&'a $($mut)? self, mut f: impl FnMut(&'a $($mut)? Operand)) {
+            match self {
+                Self::Use(op)
+                | Self::UnaryOp { operand: op, .. }
+                | Self::BoxExistential { operand: op, .. } => f(op),
+                Self::BinaryOp { lhs, rhs, .. } => {
+                    f(lhs);
+                    f(rhs);
                 }
-            }),
+                Self::Aggregate { operands, .. }
+                | Self::AllocClass {
+                    fields: operands, ..
+                }
+                | Self::AllocClosure {
+                    captures: operands, ..
+                } => {
+                    for op in operands {
+                        f(op);
+                    }
+                }
+                Self::Discriminant(_)
+                | Self::IsUnique(_)
+                | Self::SameBuffer(..)
+                | Self::WeakLoad(_) => {}
+            }
         }
-    }
 
-    /// Rewrite every source place without changing its ownership convention.
-    pub fn for_each_place_mut(&mut self, mut f: impl FnMut(&mut Place)) {
-        match self {
-            Self::Discriminant(p) | Self::IsUnique(p) | Self::WeakLoad(p) => f(p),
-            Self::SameBuffer(a, b) => {
-                f(a);
-                f(b);
-            }
-            _ => self.for_each_operand_mut(|op| {
-                if let Some(p) = op.place_mut() {
-                    f(p);
+        /// Every place that is read, including one that is only borrowed.
+        pub fn $places<'a>(&'a $($mut)? self, mut f: impl FnMut(&'a $($mut)? Place)) {
+            match self {
+                Self::Discriminant(p) | Self::IsUnique(p) | Self::WeakLoad(p) => f(p),
+                Self::SameBuffer(a, b) => {
+                    f(a);
+                    f(b);
                 }
-            }),
+                _ => self.$operands(|op| {
+                    if let Some(p) = op.$place() {
+                        f(p);
+                    }
+                }),
+            }
         }
-    }
+    };
+}
 
-    /// Visits every [`Operand`] inside this rvalue immutably.
-    pub fn for_each_operand<'a>(&'a self, mut f: impl FnMut(&'a Operand)) {
-        match self {
-            Self::Use(op) | Self::UnaryOp { operand: op, .. } => f(op),
-            Self::BinaryOp { lhs, rhs, .. } => {
-                f(lhs);
-                f(rhs);
-            }
-            Self::Aggregate { operands, .. }
-            | Self::AllocClass {
-                fields: operands, ..
-            }
-            | Self::AllocClosure {
-                captures: operands, ..
-            } => {
-                for op in operands {
-                    f(op);
-                }
-            }
-            Self::BoxExistential { operand, .. } => f(operand),
-            Self::Discriminant(_)
-            | Self::IsUnique(_)
-            | Self::SameBuffer(..)
-            | Self::WeakLoad(_) => {}
-        }
-    }
-
-    /// Visits every [`Operand`] inside this rvalue mutably.
-    pub fn for_each_operand_mut(&mut self, mut f: impl FnMut(&mut Operand)) {
-        match self {
-            Self::Use(op) | Self::UnaryOp { operand: op, .. } => f(op),
-            Self::BinaryOp { lhs, rhs, .. } => {
-                f(lhs);
-                f(rhs);
-            }
-            Self::Aggregate { operands, .. }
-            | Self::AllocClass {
-                fields: operands, ..
-            }
-            | Self::AllocClosure {
-                captures: operands, ..
-            } => {
-                for op in operands {
-                    f(op);
-                }
-            }
-            Self::BoxExistential { operand, .. } => f(operand),
-            Self::Discriminant(_)
-            | Self::IsUnique(_)
-            | Self::SameBuffer(..)
-            | Self::WeakLoad(_) => {}
-        }
-    }
+impl Rvalue {
+    value_visitors!(for_each_operand, for_each_place, place);
+    value_visitors!(for_each_operand_mut, for_each_place_mut, place_mut, mut);
 }
 
 /// Non-branching MIR statement executed sequentially within a [`BasicBlock`](crate::ir::BasicBlock).
@@ -357,6 +325,53 @@ pub enum StatementKind {
     /// Cooperative poll at a handoff followed by a separate cancellation
     /// check. Loops use a `Call` terminator with a cancellation successor.
     PollCheck,
+}
+
+/// Visit the operands and places of a statement.
+macro_rules! statement_visitors {
+    ($operands:ident, $places:ident, $place:ident $(, $mut:tt)?) => {
+        /// Every operand that the statement reads.
+        pub fn $operands<'a>(&'a $($mut)? self, mut f: impl FnMut(&'a $($mut)? Operand)) {
+            match self {
+                Self::Assign { value, .. } => value.$operands(f),
+                Self::WeakStore { value, .. } => f(value),
+                _ => {}
+            }
+        }
+
+        /// Every place that the statement writes, reads or counts.
+        pub fn $places<'a>(&'a $($mut)? self, mut f: impl FnMut(&'a $($mut)? Place)) {
+            match self {
+                Self::Assign { dest, value } => {
+                    f(dest);
+                    value.$places(f);
+                }
+                Self::WeakStore { dest, value } => {
+                    f(dest);
+                    if let Some(p) = value.$place() {
+                        f(p);
+                    }
+                }
+                Self::WeakClear(p)
+                | Self::RcInc(p)
+                | Self::RcDec { place: p, .. }
+                | Self::MakeShared(p)
+                | Self::MakeSharedLeaves(p) => f(p),
+                Self::FlushSuspects
+                | Self::ArmExitAction(_)
+                | Self::ConsumeExitAction(_)
+                | Self::SetCancelMask(_)
+                | Self::StorageLive(_)
+                | Self::StorageDead(_)
+                | Self::PollCheck => {}
+            }
+        }
+    };
+}
+
+impl StatementKind {
+    statement_visitors!(for_each_operand, for_each_place, place);
+    statement_visitors!(for_each_operand_mut, for_each_place_mut, place_mut, mut);
 }
 
 /// A MIR statement paired with its source [`Span`].

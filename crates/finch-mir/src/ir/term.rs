@@ -292,44 +292,59 @@ impl TerminatorKind {
             | Self::Unreachable => Vec::new(),
         }
     }
+}
 
-    /// Visits every [`Operand`] read by this terminator immutably.
-    pub fn for_each_operand<'a>(&'a self, mut f: impl FnMut(&'a Operand)) {
-        match self {
-            Self::SwitchInt { discr, .. } => f(discr),
-            Self::PropagateError { error: Some(op) } => f(op),
-            Self::Call { args, .. } => {
-                for arg in args {
-                    f(arg);
+/// Visit the operands and places of a terminator.
+macro_rules! terminator_visitors {
+    ($operands:ident, $places:ident, $place:ident $(, $mut:tt)?) => {
+        /// Every operand that the terminator reads.
+        pub fn $operands<'a>(&'a $($mut)? self, mut f: impl FnMut(&'a $($mut)? Operand)) {
+            match self {
+                Self::SwitchInt { discr: op, .. } | Self::PropagateError { error: Some(op) } => {
+                    f(op);
                 }
+                Self::Call { args, .. } => {
+                    for arg in args {
+                        f(arg);
+                    }
+                }
+                Self::Goto(_)
+                | Self::Return
+                | Self::PropagateError { error: None }
+                | Self::PropagateCancel
+                | Self::Trap { .. }
+                | Self::Unreachable => {}
             }
-            Self::Goto(_)
-            | Self::Return
-            | Self::PropagateError { error: None }
-            | Self::PropagateCancel
-            | Self::Trap { .. }
-            | Self::Unreachable => {}
         }
-    }
 
-    /// Visits every [`Operand`] read by this terminator mutably.
-    pub fn for_each_operand_mut(&mut self, mut f: impl FnMut(&mut Operand)) {
-        match self {
-            Self::SwitchInt { discr, .. } => f(discr),
-            Self::PropagateError { error: Some(op) } => f(op),
-            Self::Call { args, .. } => {
+        /// Every place of an operand, a call's destination and its callee.
+        pub fn $places<'a>(&'a $($mut)? self, mut f: impl FnMut(&'a $($mut)? Place)) {
+            if let Self::Call { callee, args, dest, .. } = self {
                 for arg in args {
-                    f(arg);
+                    if let Some(p) = arg.$place() {
+                        f(p);
+                    }
                 }
+                if let Some(p) = dest {
+                    f(p);
+                }
+                if let MirCallee::Closure(p) | MirCallee::FnPtr(p) = callee {
+                    f(p);
+                }
+            } else {
+                self.$operands(|op| {
+                    if let Some(p) = op.$place() {
+                        f(p);
+                    }
+                });
             }
-            Self::Goto(_)
-            | Self::Return
-            | Self::PropagateError { error: None }
-            | Self::PropagateCancel
-            | Self::Trap { .. }
-            | Self::Unreachable => {}
         }
-    }
+    };
+}
+
+impl TerminatorKind {
+    terminator_visitors!(for_each_operand, for_each_place, place);
+    terminator_visitors!(for_each_operand_mut, for_each_place_mut, place_mut, mut);
 }
 
 /// A MIR terminator paired with its source [`Span`].
@@ -345,6 +360,11 @@ impl Terminator {
     /// Creates a terminator with an explicit source span.
     pub const fn new(kind: TerminatorKind, span: Span) -> Self {
         Self { kind, span }
+    }
+
+    /// Continues in `target`.
+    pub const fn goto(target: BlockId, span: Span) -> Self {
+        Self::new(TerminatorKind::Goto(target), span)
     }
 
     /// Creates a terminator with [`Span::DUMMY`].

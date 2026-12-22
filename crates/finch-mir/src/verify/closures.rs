@@ -2,6 +2,7 @@
 //! signature at each typed boundary, independently of where it was created.
 
 use super::compatible_value;
+use super::structure::known_callee;
 use crate::{
     AggregateKind, ClosureAbi, MirCallee, MirFunction, MirModule, MirType, Operand, Place, Rvalue,
 };
@@ -142,7 +143,7 @@ pub(super) fn call(
     args: &[Operand],
     has_outcome_edge: bool,
 ) -> Check {
-    let id = match callee {
+    match callee {
         MirCallee::Closure(place) => {
             let Some(MirType::Closure { abi, params, .. }) = module.place_ty_ref(f, place) else {
                 return Err("closure call requires a closure place");
@@ -164,33 +165,21 @@ pub(super) fn call(
             {
                 return Err("closure argument signature mismatch");
             }
-            return Ok(());
         }
-        MirCallee::Direct(id) => Some(*id),
-        MirCallee::Witness { table, slot } => module
-            .witness_table(*table)
-            .and_then(|w| w.methods.get(*slot))
-            .copied(),
         MirCallee::FnPtr(p) => {
             if let Some(MirType::FnPtr { params, .. }) = module.place_ty_ref(f, p) {
                 for (ty, op) in params.iter().zip(args) {
                     check_value(module, f, ty, op)?;
                 }
             }
-            None
         }
-        _ => None,
-    };
-    if let Some(target) = id.and_then(|id| {
-        if id == f.id {
-            Some(f)
-        } else {
-            module.function(id)
-        }
-    }) {
-        for (&param, op) in target.params.iter().zip(args) {
-            if let Some(local) = target.local_decl(param) {
-                check_value(module, f, &local.ty, op)?;
+        _ => {
+            if let Some(target) = known_callee(module, f, callee) {
+                for (&param, op) in target.params.iter().zip(args) {
+                    if let Some(local) = target.local_decl(param) {
+                        check_value(module, f, &local.ty, op)?;
+                    }
+                }
             }
         }
     }

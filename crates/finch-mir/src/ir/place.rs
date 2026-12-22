@@ -47,6 +47,11 @@ impl Place {
         matches!(self.projections.last(), Some(Projection::Index(_)))
     }
 
+    /// The local, if this place is all of it.
+    pub fn whole(&self) -> Option<LocalId> {
+        self.is_local().then_some(self.local)
+    }
+
     /// Returns `true` if this place has no projections (refers to the whole local).
     pub fn is_local(&self) -> bool {
         self.projections.is_empty()
@@ -249,6 +254,14 @@ impl Operand {
         match self {
             Self::Const(_) => None,
             Self::Copy(p) | Self::Move(p) => Some(p),
+        }
+    }
+
+    /// The local that this operand empties.
+    pub fn moved(&self) -> Option<LocalId> {
+        match self {
+            Self::Move(place) => place.whole(),
+            Self::Const(_) | Self::Copy(_) => None,
         }
     }
 

@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 
 use finch_diagnostics::Span;
 
-use crate::ir::stmt::Statement;
+use crate::ir::MirModule;
+use crate::ir::place::Operand;
+use crate::ir::stmt::{Rvalue, Statement, StatementKind};
 use crate::ir::term::{Terminator, TerminatorKind};
 use crate::ir::types::{BlockId, ExitActionId, FuncId, LocalId, MirType, ScopeId};
 
@@ -77,6 +79,11 @@ impl LocalDecl {
             span,
             scope,
         }
+    }
+
+    /// Does this slot own a counted reference while it is initialized?
+    pub(crate) fn owns_claim(&self, module: &MirModule) -> bool {
+        !self.is_weak && self.ty.needs_arc(module)
     }
 }
 
@@ -321,6 +328,47 @@ impl MirFunction {
     /// Returns the declaration of `local`, if in bounds.
     pub fn local_decl(&self, local: LocalId) -> Option<&LocalDecl> {
         self.locals.get(local.index())
+    }
+
+    pub(crate) fn owns_claim(&self, module: &MirModule, local: LocalId) -> bool {
+        self.local_decl(local)
+            .is_some_and(|decl| decl.owns_claim(module))
+    }
+
+    /// These locals and every local that receives a whole copy of one,
+    /// directly or through another copy.
+    pub(crate) fn with_copies(
+        &self,
+        locals: impl IntoIterator<Item = LocalId>,
+    ) -> BTreeSet<LocalId> {
+        let mut found: BTreeSet<_> = locals.into_iter().collect();
+        loop {
+            let before = found.len();
+            for stmt in self.blocks.iter().flat_map(|block| &block.statements) {
+                if let StatementKind::Assign {
+                    dest,
+                    value: Rvalue::Use(Operand::Copy(source) | Operand::Move(source)),
+                } = &stmt.kind
+                    && let (Some(dest), Some(source)) = (dest.whole(), source.whole())
+                    && found.contains(&source)
+                {
+                    found.insert(dest);
+                }
+            }
+            if found.len() == before {
+                return found;
+            }
+        }
+    }
+
+    /// Append a statement to a block.
+    pub(crate) fn push(&mut self, at: BlockId, statement: Statement) {
+        self.blocks[at.index()].statements.push(statement);
+    }
+
+    /// End a block.
+    pub(crate) fn terminate(&mut self, at: BlockId, kind: TerminatorKind, span: Span) {
+        self.blocks[at.index()].terminator = Some(Terminator::new(kind, span));
     }
 
     /// Returns the basic block for `id`, if in bounds.
