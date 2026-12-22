@@ -193,15 +193,40 @@ nothing else holds it. This covers `appending`, `replacing(at:with:)`,
 removing in the middle of an array still moves the elements after that
 position, so prefer the end of a large array.
 
-A class field that is a dictionary or set copies the whole collection on each
-update if its keys have a handwritten `Hashable` or `Equatable`. That code
-could read the field during the update. Keys that request both in their
-header, as in `struct Key: Equatable, Hashable`, avoid the copy.
+The same holds for a struct that contains the collection, for an array
+element and for a method that returns `self.copy(...)`:
 
-Replacing a struct that holds a collection, as in
-`order = order.copy(items: order.items.appending(item))`, still copies the
-collection, because the old struct shares it until the assignment. In a loop,
-build the collection in a local variable and construct the struct once.
+```finch
+struct Order {
+    let id: Int
+    let items: [Int]
+}
+
+impl Order {
+    func adding(_ item: Int) -> Order {
+        self.copy(items: self.items.appending(item))
+    }
+}
+
+var orders = [Order(id: 1, items: [])]
+for item in 0..<3 {
+    orders[0] = orders[0].adding(item)     // no copy of the earlier items
+}
+assert(orders[0].items == [0, 1, 2])
+```
+
+Finch copies the collection if its old value could still be read during the
+update. That happens in these cases:
+
+- Another variable or a closure still holds the old value.
+- The keys of a dictionary or set in a class field or struct have a
+  handwritten `Hashable` or `Equatable`. Keys that request both in their
+  header, as in `struct Key: Equatable, Hashable`, avoid the copy.
+- A class field or array element is updated by a method that does more than
+  return `self.copy(...)`. Update a local variable and store it afterwards.
+
+`finch lint` reports the last two in a loop as `L0029`, except for array
+elements.
 
 Use `appending(contentsOf:)` to combine two arrays. The order within
 each array stays the same.

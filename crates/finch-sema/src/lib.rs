@@ -26,6 +26,7 @@ mod process_text;
 pub mod ranges;
 pub mod resolve;
 mod saturation;
+pub mod single_copy;
 pub mod traits;
 pub mod ty;
 mod type_bounds;

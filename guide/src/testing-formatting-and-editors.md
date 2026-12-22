@@ -432,6 +432,7 @@ Run `finch test` after editing.
 | `L0026` | `empty-loop-range` | The literal bounds of a `for` loop give it no values to visit. |
 | `L0027` | `boolean-status-return` | **Extended only.** A returned pair appears to encode success using a Boolean. |
 | `L0028` | `endless-recursion` | Every path through a function calls or starts it again, directly or through other functions. |
+| `L0029` | `collection-copied-in-loop` | An update in a loop copies the whole collection on every iteration. |
 
 ### Returning one outcome
 

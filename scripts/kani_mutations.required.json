@@ -80,6 +80,9 @@
     "cycle-retire-shared"
   ],
   "kani_proofs::array::edit::proof_array_insert_order": [
+    "array-insert-ignores-index"
+  ],
+  "kani_proofs::array::edit::proof_array_move_last": [
     "array-insert-short-shift"
   ],
   "kani_proofs::array::edit::proof_array_remove_claims": [

@@ -145,6 +145,7 @@ source and its uses determine whether an edit is available.
 | `L0026` | `empty-loop-range` | Default | No | A literal range gives a for loop no values to visit. |
 | `L0027` | `boolean-status-return` | Extended | No | Express a payload and a likely success flag as one enum. |
 | `L0028` | `endless-recursion` | Default | No | Every path through a function calls it again, so it cannot return. |
+| `L0029` | `collection-copied-in-loop` | Default | No | An update in a loop copies the whole collection on every iteration. |
 
 ## Suppress a deliberate choice
 

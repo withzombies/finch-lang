@@ -93,6 +93,8 @@ define_lints! {
         "Express a payload and a likely success flag as one enum.";
     L0028, "endless-recursion", false,
         "Every path through a function calls it again, so it cannot return.";
+    L0029, "collection-copied-in-loop", false,
+        "An update in a loop copies the whole collection on every iteration.";
 }
 
 impl LintCode {

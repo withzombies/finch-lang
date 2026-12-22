@@ -5,10 +5,9 @@
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::hir::{AssignOp, HirAssignTarget};
-use finch_sema::{CallTarget, HirExpr, HirExprKind, WellKnown};
+use finch_sema::{HirExpr, HirExprKind, WellKnown};
 
 use super::fn_lower::{FnLowerer, LocalBinding};
-use super::keys::uses_runtime_key_ops;
 use crate::ir::{LocalId, MirConst, MirType, Operand, Place, Projection, Rvalue, StatementKind};
 
 enum Target {
@@ -70,21 +69,12 @@ impl FnLowerer<'_, '_> {
                 span,
             )
         } else if let Target::Store(place) = &target
-            && let HirExprKind::Call {
-                receiver: Some(receiver),
-                target: CallTarget::Direct { def_id, .. },
-                args,
-                ..
-            } = &value.kind
-            && let Some(method) = WellKnown::from_def_id(*def_id)
-            && self.updates_in_place(method, place, receiver)
+            && let Some(rebuilt) = self.rebuild_in_place(place, value, &mut receivers)
         {
-            let Some(updated) =
-                self.update_field(method, place, receiver, args, value, &mut receivers, span)
-            else {
+            if !self.is_live() {
                 return;
-            };
-            updated
+            }
+            rebuilt
         } else {
             self.lower_expr(value)
         };
@@ -98,227 +88,9 @@ impl FnLowerer<'_, '_> {
         }
     }
 
-    fn release_assignment_snapshot(&mut self, local: LocalId, span: Span) {
+    pub(super) fn release_assignment_snapshot(&mut self, local: LocalId, span: Span) {
         let ty = self.b.func().locals[local.index()].ty.clone();
         self.release_snapshot(local, &ty, span);
-    }
-
-    /// Updates that never run user code between reading the old collection
-    /// and storing the new one. Only then can its slot be empty meanwhile.
-    fn updates_in_place(&mut self, method: WellKnown, place: &Place, receiver: &HirExpr) -> bool {
-        match method {
-            WellKnown::ArrayAppendingMethod
-            | WellKnown::ArrayAppendingContentsOfMethod
-            | WellKnown::ArrayReplacingAtWithMethod
-            | WellKnown::ArrayInsertingAtMethod
-            | WellKnown::ArrayRemovingAtMethod
-            | WellKnown::ArrayRemovingFirstMethod
-            | WellKnown::ArrayRemovingLastMethod => self.needs_snapshot(place, receiver),
-            WellKnown::DictInsertingForKeyMethod
-            | WellKnown::DictRemovingMethod
-            | WellKnown::SetInsertingMethod
-            | WellKnown::SetRemovingMethod => {
-                let ty = self.lower_ty(&receiver.ty);
-                self.edits_quietly(&ty) && self.needs_snapshot(place, receiver)
-            }
-            _ => false,
-        }
-    }
-
-    /// Hashing, equality or dropping a key could run a user method that
-    /// observes the field. A displaced value is kept until after the store.
-    fn edits_quietly(&self, ty: &MirType) -> bool {
-        matches!(ty, MirType::Dict(key, _) | MirType::Set(key)
-            if uses_runtime_key_ops(key) || self.ctx.derived_keys.contains(&**key))
-    }
-
-    /// Take a claim on the value an update is about to displace, if dropping
-    /// it could run a user method. The caller releases it after the store.
-    fn save_displaced(
-        &mut self,
-        method: WellKnown,
-        collection: LocalId,
-        args: &[LocalId],
-        span: Span,
-    ) -> Option<LocalId> {
-        let ty = self.b.func().locals[collection.index()].ty.clone();
-        if !ty.release_is_observable(&self.ctx.module) {
-            return None;
-        }
-        match (method, args) {
-            (WellKnown::ArrayReplacingAtWithMethod, [at, _])
-            | (WellKnown::ArrayRemovingAtMethod, [at]) => {
-                Some(self.array_element(collection, *at, span))
-            }
-            (WellKnown::ArrayRemovingFirstMethod, []) => {
-                let first = self.b.new_temp(MirType::i64(), None, span);
-                self.b
-                    .assign(first, Rvalue::Use(Operand::const_i64(0)), span);
-                Some(self.array_element(collection, first, span))
-            }
-            (WellKnown::ArrayRemovingLastMethod, []) => {
-                let last = self.array_last_index(collection, span);
-                Some(self.array_element(collection, last, span))
-            }
-            (WellKnown::DictInsertingForKeyMethod, [_, key])
-            | (WellKnown::DictRemovingMethod, [key]) => {
-                Some(self.dict_value(collection, *key, span))
-            }
-            _ => None,
-        }
-    }
-
-    /// The value stored for `key`, as an optional with its own claim.
-    fn dict_value(&mut self, dict: LocalId, key: LocalId, span: Span) -> LocalId {
-        let value = match &self.b.func().locals[dict.index()].ty {
-            MirType::Dict(_, value) => (**value).clone(),
-            other => other.clone(),
-        };
-        let optional = MirType::Enum(self.ctx.ensure_optional_mir(&value));
-        let found = self.b.new_temp(optional, None, span);
-        self.emit_runtime_call(
-            symbols::RT_DICT_GET,
-            vec![Operand::copy_local(dict), Operand::copy_local(key)],
-            Some(Place::local(found)),
-            span,
-        );
-        found
-    }
-
-    /// Named collections with observable elements, mutable captures and stored
-    /// fields must stay owned until every argument succeeds.
-    #[allow(clippy::too_many_arguments)]
-    fn update_field(
-        &mut self,
-        method: WellKnown,
-        place: &Place,
-        receiver: &HirExpr,
-        args: &[HirExpr],
-        call: &HirExpr,
-        receivers: &mut Vec<LocalId>,
-        span: Span,
-    ) -> Option<Operand> {
-        let snapshot = self.save_expr(receiver)?;
-        let mut values = Vec::with_capacity(args.len());
-        for arg in args {
-            values.push(self.save_expr(arg)?);
-        }
-        receivers.extend(self.save_displaced(method, snapshot, &values, call.span));
-        self.release_matching_buffer(place, snapshot, span);
-        let old = Operand::move_local(snapshot);
-        let none = Operand::Const(MirConst::NullPtr);
-        let (function, args) = match (method, values.as_slice()) {
-            (WellKnown::ArrayAppendingMethod, [element]) => {
-                let element = Operand::move_local(*element);
-                return Some(self.array_append(old, element, &call.ty, call.span));
-            }
-            (WellKnown::ArrayAppendingContentsOfMethod, [more]) => {
-                return Some(self.array_append_all(old, *more, &call.ty, call.span));
-            }
-            (WellKnown::ArrayReplacingAtWithMethod, [at, element]) => {
-                return Some(self.array_replace(old, *at, *element, &call.ty, call.span));
-            }
-            (WellKnown::ArrayInsertingAtMethod, [element, at]) => {
-                let element = Operand::move_local(*element);
-                let at = Operand::move_local(*at);
-                return Some(self.array_insert(old, element, at, &call.ty, call.span));
-            }
-            (WellKnown::ArrayRemovingAtMethod, [at]) => {
-                let at = Operand::move_local(*at);
-                return Some(self.array_remove(old, at, &call.ty, call.span));
-            }
-            (WellKnown::ArrayRemovingFirstMethod, []) => {
-                return Some(self.array_remove(old, Operand::const_i64(0), &call.ty, call.span));
-            }
-            (WellKnown::ArrayRemovingLastMethod, []) => {
-                let last = Operand::move_local(self.array_last_index(snapshot, call.span));
-                return Some(self.array_remove(old, last, &call.ty, call.span));
-            }
-            (WellKnown::DictInsertingForKeyMethod, [value, key]) => (
-                symbols::RT_DICT_INSERT,
-                vec![
-                    old,
-                    Operand::move_local(*key),
-                    Operand::move_local(*value),
-                    none,
-                ],
-            ),
-            (WellKnown::DictRemovingMethod, [key]) => (
-                symbols::RT_DICT_REMOVE,
-                vec![old, Operand::move_local(*key)],
-            ),
-            (WellKnown::SetInsertingMethod, [element]) => (
-                symbols::RT_SET_INSERT,
-                vec![old, Operand::move_local(*element), none],
-            ),
-            (WellKnown::SetRemovingMethod, [element]) => (
-                symbols::RT_SET_REMOVE,
-                vec![old, Operand::move_local(*element)],
-            ),
-            _ => {
-                self.emit_internal_error("unexpected collection update", call.span);
-                return None;
-            }
-        };
-        let ty = self.lower_ty(&call.ty);
-        let updated = self.b.new_temp(ty, None, call.span);
-        self.emit_runtime_call(function, args, Some(Place::local(updated)), call.span);
-        Some(Operand::move_local(updated))
-    }
-
-    fn needs_snapshot(&self, place: &Place, receiver: &HirExpr) -> bool {
-        // Updating through an array index would copy the array holding it.
-        if !place.is_local() {
-            return !place
-                .projections
-                .iter()
-                .any(|step| matches!(step, Projection::Index(_)));
-        }
-        // Unlike a class field, an unrelated local can be uninitialized.
-        // Inspect it only for a self-update. Resolving an unrelated source
-        // with local_place would also emit a capture load or a par let join.
-        if place.is_local()
-            && let HirExprKind::Local(id) = receiver.kind
-            && let Some(LocalBinding::Direct(source)) = self.locals.get(&id)
-            && *source == place.local
-        {
-            return self.b.func().locals[place.local.index()]
-                .ty
-                .release_is_observable(&self.ctx.module);
-        }
-        false
-    }
-
-    /// The slot's own reference otherwise forces a full copy on every push.
-    /// Only relinquish it if the original collection is still there. In particular,
-    /// evaluating the element may have replaced the field or left by `?`.
-    /// The saved receiver keeps that buffer alive. No user code or cancellation
-    /// can observe the empty slot before the non-suspending update and store.
-    /// Any other snapshots or pins still force ordinary copy-on-write.
-    fn release_matching_buffer(&mut self, place: &Place, snapshot: LocalId, span: Span) {
-        let same = self.b.new_temp(MirType::Bool, None, span);
-        self.b.assign(
-            same,
-            Rvalue::SameBuffer(place.clone(), Place::local(snapshot)),
-            span,
-        );
-        let release = self.b.new_block();
-        let push = self.b.new_block();
-        self.b
-            .switch_int(Operand::move_local(same), vec![(1, release)], push, span);
-        self.b.switch_to_block(release);
-        self.clear_buffer(place, snapshot, span);
-        self.b.goto(push, span);
-        self.b.switch_to_block(push);
-    }
-
-    fn clear_buffer(&mut self, place: &Place, snapshot: LocalId, span: Span) {
-        let ty = self.b.func().locals[snapshot.index()].ty.clone();
-        self.b.assign(
-            place.clone(),
-            Rvalue::Use(Operand::Const(MirConst::EmptyBuffer(ty))),
-            span,
-        );
     }
 
     fn prepare_target(

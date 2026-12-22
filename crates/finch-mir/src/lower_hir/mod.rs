@@ -22,6 +22,7 @@ mod keys;
 pub(crate) mod monomorphize;
 mod numeric;
 pub(crate) mod pattern;
+mod rebuild;
 mod records;
 mod search;
 pub(crate) mod stmt;

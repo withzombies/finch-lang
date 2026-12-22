@@ -277,14 +277,19 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 receiver,
                 target,
                 args,
-            } => self.lower_call_expr(
-                callee.as_deref(),
-                receiver.as_deref(),
-                target,
-                args,
-                &expr.ty,
-                span,
-            ),
+            } => {
+                if let Some(rebuilt) = self.rebuild_struct(expr) {
+                    return rebuilt;
+                }
+                self.lower_call_expr(
+                    callee.as_deref(),
+                    receiver.as_deref(),
+                    target,
+                    args,
+                    &expr.ty,
+                    span,
+                )
+            }
 
             HirExprKind::Index {
                 receiver,

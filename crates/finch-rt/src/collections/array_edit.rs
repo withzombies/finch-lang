@@ -24,12 +24,12 @@ pub(crate) fn insertion_index(index: isize, len: usize) -> usize {
 /// # Safety
 /// - `buf` must be a uniquely owned, live `Array` buffer with matching `meta`.
 /// - `index < (*buf).len`.
-// KANI: proof_array_insert_order
-unsafe fn move_last_to(buf: *mut BufferHeader, meta: &ArrayMeta, index: usize) {
+// KANI: proof_array_move_last
+pub(crate) unsafe fn move_last_to(buf: *mut BufferHeader, meta: &ArrayMeta, index: usize) {
     let size = meta.ops.elem_size;
     // SAFETY: Every slot named here is below the length of a buffer that only
     // the caller can reach. `copy` permits the overlap between the two ranges.
-    // KANI: proof_array_insert_order
+    // KANI: proof_array_move_last
     unsafe {
         let last = (*buf).len - 1;
         if size == 0 || index == last {

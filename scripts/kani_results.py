@@ -178,6 +178,7 @@ REQUIRED = {
         "kani_proofs::claims::proof_string_cursor_claim": 2,
         "kani_proofs::claims::proof_arc_claim_handoffs": 7,
         "kani_proofs::array::edit::proof_insertion_index_contract": 3,
+        "kani_proofs::array::edit::proof_array_move_last": 3,
         "kani_proofs::array::edit::proof_array_insert_order": 3,
         "kani_proofs::array::edit::proof_array_remove_claims": 4,
         "kani_proofs::array::proof_array_temporary_storage": 2,

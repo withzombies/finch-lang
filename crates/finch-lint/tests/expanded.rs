@@ -281,3 +281,43 @@ fn endless_recursion_needs_every_path_to_call_again() {
         assert!(!codes(finite).iter().any(|c| c == "L0028"), "{finite}");
     }
 }
+
+#[test]
+fn collection_copies_are_reported_only_when_storage_cannot_be_reused() {
+    let types = "struct Own { let n: Int }
+        impl Equatable for Own { func equals(_ other: Own) -> Bool { self.n == other.n } }
+        impl Hashable for Own { func hash(into hasher: Hasher) { hasher.combine(self.n) } }
+        struct Key: Equatable, Hashable { let n: Int }
+        struct Order { let items: [Int]  let own: [Own: Int]  let keys: [Key: Int] }
+        impl Order {
+            func adding(_ x: Int) -> Order { self.copy(items: self.items.appending(x)) }
+            func owning(_ x: Int) -> Order { self.copy(own: self.own.inserting(x, forKey: Own(n: x))) }
+            func logged(_ x: Int) -> Order { print(x)  return self.copy(items: self.items.appending(x)) }
+            func shown(_ x: Int) -> Order { print(self.items.count)  return self }
+        }
+        class Shop { var order: Order  var own: Set<Own>  var map: [Own: Int]  var keys: [Key: Int] }
+        ";
+    for copied in [
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.own = shop.own.inserting(Own(n: i)) } }",
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.map[Own(n: i)] = i } }",
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.logged(i) } }",
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.owning(i) } }",
+        "func f(_ start: Order) -> Order { var order = start  for i in 0..<9 { order = order.copy(own: order.own.removing(Own(n: i))) }  return order }",
+        "func f(_ shop: Shop) { var i = 0  while i < 9 { if i > 2 { shop.own = shop.own.removing(Own(n: i)) }  i += 1 } }",
+    ] {
+        let source = format!("{types}{copied}");
+        assert_eq!(codes(&source), ["L0029"], "{copied}");
+    }
+    for reused in [
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.adding(i) } }",
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.keys[Key(n: i)] = i } }",
+        "func f(_ shop: Shop) { for i in 0..<9 { shop.order = shop.order.shown(i) } }",
+        "func f(_ shop: Shop) { shop.own = shop.own.inserting(Own(n: 1)) }",
+        "func f(_ start: Order) -> Order { var order = start  for i in 0..<9 { order = order.logged(i) }  return order }",
+        "func f() -> Int { var own: Set<Own> = Set()  for i in 0..<9 { own = own.inserting(Own(n: i)) }  return own.count }",
+        "func f(_ shop: Shop, _ other: Shop) { for i in 0..<9 { shop.own = other.own.inserting(Own(n: i)) } }",
+    ] {
+        let source = format!("{types}{reused}");
+        assert!(!codes(&source).iter().any(|c| c == "L0029"), "{reused}");
+    }
+}

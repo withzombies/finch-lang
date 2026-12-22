@@ -1038,3 +1038,277 @@ func main() {
         "20000 20000 20000 20000 20000\n0 0 0 20000\n",
     );
 }
+
+/// Replacing a struct gives up the old one's collections, also through a
+/// method, a nested struct or a generic one. Every other reader must still
+/// see the old value, and a failed, stopped or trapped update changes nothing.
+#[test]
+fn struct_updates_reuse_collections_without_changing_other_copies() {
+    let source = r##"import sync
+import tasks
+
+let drops = Atomic(0)
+let seen = Atomic(0)
+let partial = Atomic(0)
+
+class Token {
+    let id: Int
+    weak var shop: Shop?
+}
+impl Drop for Token {
+    func drop() {
+        _ = drops.add(1)
+        if let shop = self.shop { _ = seen.add(shop.order.tokens.count * 10 + shop.order.items.count) }
+    }
+}
+
+struct Loose { let n: Int }
+impl Equatable for Loose { func equals(_ other: Loose) -> Bool { self.n % 3 == other.n % 3 } }
+impl Hashable for Loose { func hash(into hasher: Hasher) { hasher.combine(self.n % 3) } }
+
+struct Line: Equatable { let name: String
+    let sizes: [Int] }
+struct Order {
+    let id: Int
+    let items: [Int]
+    let line: Line
+    let tokens: [Token]
+    let index: [String: Int]
+    let loose: [Loose: Int]
+}
+struct Stack<T: Send> { let values: [T]
+    let pushes: Int }
+
+impl Line {
+    func sized(_ size: Int) -> Line { self.copy(sizes: self.sizes.appending(size)) }
+}
+impl Order {
+    func adding(_ x: Int) -> Order { self.copy(items: self.items.appending(x)) }
+    func twice(_ x: Int) -> Order { return self.copy(id: self.id + self.items.count, items: self.items.appending(x).appending(x + 1)) }
+    func sized(_ size: Int) -> Order { self.copy(line: self.line.sized(size).sized(size * 2)) }
+    func renamed(_ name: String) -> Order { self.copy(line: self.line.copy(name: name, sizes: self.line.sizes.removingFirst())) }
+    func holding(_ token: Token) -> Order { self.copy(tokens: self.tokens.appending(token)) }
+    func swapping(_ token: Token, at index: Int) -> Order { self.copy(tokens: self.tokens.replacing(at: index, with: token)) }
+    func keyed(_ key: String) -> Order { self.copy(index: self.index.inserting(self.items.count, forKey: key), loose: self.loose.inserting(1, forKey: Loose(n: self.items.count))) }
+    func both() -> Order { self.copy(items: self.items.appending(1), line: Line(name: f"{self.items.count}", sizes: self.items.appending(2))) }
+    func checked(_ x: Int) -> Result<Order, String> {
+        if x < 0 { return .err("negative") }
+        return .ok(self.copy(items: self.items.appending(x)))
+    }
+}
+impl<T: Send> Stack<T> {
+    func pushing(_ value: T) -> Stack<T> { self.copy(values: self.values.appending(value), pushes: self.pushes + 1) }
+    func popping() -> Stack<T> { self.copy(values: self.values.removingLast()) }
+}
+
+func blank() -> Order { Order(id: 1, items: [1], line: Line(name: "l", sizes: [1]), tokens: [], index: [:], loose: [:]) }
+
+class Shop {
+    var order: Order = blank()
+    var stack: Stack<String> = Stack(values: [], pushes: 0)
+}
+func check(_ what: String, _ dropped: Int, _ held: Int) {
+    let d = drops.read()
+    let s = seen.read()
+    if d != dropped || s != held { print(f"{what}: {d} drops, {s} seen, expected {dropped} {held}") }
+    _ = drops.add(-d)
+    _ = seen.add(-s)
+}
+impl Shop {
+    func reset() -> Int { self.order = blank().copy(id: 50)
+        return 9 }
+    func token(_ id: Int) -> Token { Token(id: id, shop: .some(self)) }
+    func early(_ x: Int) -> Result<Void, String> {
+        self.order = self.order.copy(id: 7, items: self.order.items.appending((self.order.checked(x)?).id))
+        return .ok(())
+    }
+}
+func used(_ order: Order) -> Int {
+    let next = order.adding(5)
+    let again = order.copy(items: order.items.appending(6))
+    return order.items.count * 100 + next.items.count * 10 + again.items[again.items.count - 1]
+}
+func last(_ order: Order) -> Order { order.copy(items: order.items.appending(order.items.count)) }
+
+func cancelled() -> Int {
+    let more = (0..<300_000).stream().map { _ in 1 }.toArray()
+    var stopped = 0
+    for delay in 1..<7 {
+        let shop = Shop()
+        let result = tasks.withTimeout(milliseconds: delay) { () -> Result<Int, Never> in
+            scoped {
+                for _ in 0..<200 { shop.order = shop.order.copy(items: shop.order.items.appending(contentsOf: more)) }
+                return .ok(shop.order.items.count)
+            } onExit: { _ = partial.add(shop.order.items.count % 300_000) }
+        }
+        if result.isErr { stopped += 1 }
+    }
+    return stopped
+}
+
+func main() {
+    let shop = Shop()
+    let first = shop.order
+    shop.order = shop.order.adding(2)
+    shop.order = shop.order.twice(3)
+    assert(first.items == [1] && shop.order.items == [1, 2, 3, 4] && shop.order.id == 3)
+    let kept = shop.order
+    shop.order = shop.order.sized(4)
+    shop.order = shop.order.renamed("n")
+    assert(kept.line == Line(name: "l", sizes: [1]) && shop.order.line == Line(name: "n", sizes: [4, 8]))
+    shop.order = shop.order.both()
+    assert(shop.order.items == [1, 2, 3, 4, 1] && shop.order.line == Line(name: "4", sizes: [1, 2, 3, 4, 2]))
+    for i in 0..<5 { shop.order = shop.order.keyed(f"{i}") }
+    assert(shop.order.index.count == 5 && shop.order.loose.count == 1 && kept.index.isEmpty)
+    shop.order = shop.order.copy(items: shop.order.items.replacing(at: 0, with: shop.reset()))
+    assert(shop.order.items == [9, 2, 3, 4, 1] && shop.order.id == 3)
+    assert(shop.early(-1) == .err("negative") && shop.order.items.count == 5)
+    assert(shop.early(1) == .ok(()) && shop.order.items == [9, 2, 3, 4, 1, 3] && shop.order.id == 7)
+
+    shop.order = shop.order.holding(shop.token(1))
+    shop.order = shop.order.holding(shop.token(2))
+    check("hold", 0, 0)
+    shop.order = shop.order.swapping(shop.token(3), at: 0)
+    check("swap", 1, 26)
+    let old = shop.order
+    shop.order = shop.order.swapping(shop.token(4), at: 1)
+    assert(old.tokens[1].id == 2 && shop.order.tokens[1].id == 4)
+    check("shared swap", 0, 0)
+    shop.order = shop.order.copy(items: shop.order.items.removingLast(), tokens: shop.order.tokens.removingFirst())
+    assert(shop.order.tokens.count == 1 && old.tokens.count == 2)
+    check("shared drop", 0, 0)
+    shop.order = shop.order.copy(tokens: [])
+    check("clear", 1, 5)
+
+    shop.stack = shop.stack.pushing("a").pushing("b")
+    shop.stack = shop.stack.pushing("c").popping()
+    assert(shop.stack.values == ["a", "b"] && shop.stack.pushes == 3)
+    var stack: Stack<Int>
+    let other = Stack(values: [1], pushes: 1)
+    stack = other.pushing(2)
+    stack = stack.pushing(3)
+    assert(stack.values == [1, 2, 3] && other.values == [1])
+    var boxed = stack
+    let edit = { boxed = boxed.pushing(4)
+        boxed = boxed.copy(values: boxed.values.appending(boxed.pushes)) }
+    edit()
+    assert(boxed.values == [1, 2, 3, 4, 4] && stack.values == [1, 2, 3])
+    var pair = (blank(), 1)
+    pair = (pair.0.adding(2), 2)
+    assert(pair.0.items == [1, 2])
+    var orders = [blank(), blank()]
+    let saved = orders
+    orders[0] = orders[0].adding(3)
+    assert(orders[0].items == [1, 3] && saved[0].items == [1])
+    assert(used(blank()) == 126 && last(last(blank())).items == [1, 1, 2])
+    let base = blank()
+    let counts = [1, 2].map { x in base.copy(items: base.items.appending(contentsOf: [x, base.items.count])).items.count }
+    assert(counts == [3, 3] && base.items == [1])
+    print(f"{cancelled() > 0} {partial.read()}")
+}
+"##;
+    // Six stopped loops each keep one element beyond whole appends.
+    check_both("struct_updates", source, "true 6\n");
+}
+
+/// Array elements give up and take back whole values.
+#[test]
+fn element_updates_reuse_the_collections_inside_them() {
+    let source = r##"import sync
+let drops = Atomic(0)
+let seen = Atomic(0)
+class Tok { let id: Int
+    weak var bag: Bag? }
+impl Drop for Tok { func drop() { _ = drops.add(1)
+    if let bag = self.bag { _ = seen.add(bag.rows[0].count * 10 + bag.parts[1].toks.count) } } }
+struct Part { let name: String
+    let toks: [Tok]
+    let nums: [Int] }
+class Bag { var rows: [[Tok]] = [[], []]
+    var parts: [Part] = [] }
+impl Part { func adding(_ t: Tok) -> Part { self.copy(toks: self.toks.appending(t), nums: self.nums.appending(t.id)) } }
+func fails(_ x: Int) -> Result<Int, String> { if x < 0 { .err("neg") } else { .ok(x) } }
+func early(_ bag: Bag, _ x: Int) -> Result<Void, String> {
+    bag.parts[1] = bag.parts[1].copy(nums: bag.parts[1].nums.appending(fails(x)?))
+    return .ok(())
+}
+func main() {
+    let bag = Bag()
+    let tok = { (id: Int) -> Tok in Tok(id: id, bag: .some(bag)) }
+    bag.rows[0] = bag.rows[0].appending(tok(1)).appending(tok(2))
+    bag.parts = [Part(name: "a", toks: [], nums: []), Part(name: "b", toks: [], nums: [])]
+    bag.rows[0] = bag.rows[0].replacing(at: 0, with: tok(3))
+    print(f"{drops.read()} {seen.read()}")
+    let old = bag.rows
+    bag.rows[0] = bag.rows[0].removingLast()
+    print(f"{old[0].count} {bag.rows[0].count} {drops.read()} {seen.read()}")
+    let parts = bag.parts
+    bag.parts[1] = bag.parts[1].adding(tok(7)).adding(tok(8))
+    bag.parts[1] = bag.parts[0].copy(name: "c", toks: bag.parts[1].toks.removingFirst())
+    print(f"{parts[1].toks.count} {bag.parts[1].toks[0].id} {bag.parts[1].nums.count} {bag.parts[0].name} {bag.parts[1].name} {drops.read()} {seen.read()}")
+    assert(early(bag, -1).isErr && bag.parts[1].nums.isEmpty)
+    assert(early(bag, 5).isOk && bag.parts[1].nums == [5])
+    var grid = [[1], [2]]
+    let kept = grid
+    grid[1] = grid[0].appending(9)
+    grid[0] = grid[0].appending(3)
+    var cube = [[[1]]]
+    cube[0][0] = cube[0][0].appending(2)
+    print(f"{grid!r} {kept!r} {cube!r}")
+}
+"##;
+    check_both(
+        "element_updates",
+        source,
+        "1 20\n2 1 1 20\n0 8 0 a c 2 31\n[[1, 3], [1, 9]] [[1], [2]] [[[1, 2]]]\n",
+    );
+}
+
+/// Copying would take minutes for these counts.
+#[test]
+fn repeated_struct_updates_do_not_copy_the_collection() {
+    let source = r#"
+struct Line { let sizes: [Int] }
+struct Order {
+    let id: Int
+    let items: [Int]
+    let line: Line
+}
+impl Order {
+    func adding(_ x: Int) -> Order { self.copy(items: self.items.appending(x)) }
+    func logged(_ x: Int) -> Order {
+        if x < 0 { print(x) }
+        return self.copy(items: self.items.appending(x))
+    }
+    func sized(_ x: Int) -> Order { self.copy(line: self.line.copy(sizes: self.line.sizes.appending(x))) }
+}
+class Shop {
+    var order: Order
+    var orders: [Order]
+    var rows: [[Int]]
+}
+func main() {
+    let count = 150_000
+    let blank = Order(id: 1, items: [], line: Line(sizes: []))
+    let shop = Shop(order: blank, orders: [blank], rows: [[]])
+    var order = blank
+    for i in 0..<count {
+        order = order.copy(items: order.items.appending(i))
+        order = order.adding(i)
+        order = order.logged(i)
+        shop.order = shop.order.copy(items: shop.order.items.appending(i))
+        shop.order = shop.order.adding(i)
+        shop.order = shop.order.sized(i)
+        shop.orders[0] = shop.orders[0].adding(i)
+        shop.rows[0] = shop.rows[0].appending(i)
+    }
+    print(f"{order.items.count} {shop.order.items.count} {shop.order.line.sizes.count}")
+    print(f"{shop.orders[0].items.count} {shop.rows[0].count} {blank.items.count}")
+}
+"#;
+    check_both(
+        "struct_growth",
+        source,
+        "450000 300000 150000\n150000 150000 0\n",
+    );
+}
