@@ -262,9 +262,9 @@
   },
   {
     "id": "string-missed-deallocation",
-    "path": "crates/finch-rt/src/collections/string.rs",
-    "before": "        record_deallocation();",
-    "after": "        // Omit the string deallocation debit.",
+    "path": "crates/finch-rt/src/collections/buffer.rs",
+    "before": "    record_deallocation();",
+    "after": "    // Omit the deallocation debit.",
     "harness": "kani_proofs::mega_utf8_codec::proof_utf8_real_rt_string_slice_utf8_soundness",
     "expect": "assertion failed: crate::arc::header::live_allocations() == 0"
   },
@@ -1868,9 +1868,9 @@
   },
   {
     "id": "array-lose-first-length",
-    "path": "crates/finch-rt/src/collections/array.rs",
-    "before": "(*buf).len = len + 1;",
-    "after": "(*buf).len = len;",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "transfer(&meta.ops, elem, slot, 1, Transfer::Copy);\n        (*buf).len = len + 1;",
+    "after": "transfer(&meta.ops, elem, slot, 1, Transfer::Copy);\n        (*buf).len = len;",
     "harness": "kani_proofs::array::proof_array_push_first",
     "expect": "first push length"
   },
@@ -1901,14 +1901,14 @@
   {
     "id": "array-skip-set-replacement-retain",
     "path": "crates/finch-rt/src/collections/elem.rs",
-    "before": "                retain(slot);",
-    "after": "                let _ = retain;",
+    "before": "            retain(ops, slot);\n            release",
+    "after": "            let _ = retain;\n            release",
     "harness": "kani_proofs::array::proof_array_set_snapshot",
     "expect": "set retained or released wrong claims"
   },
   {
     "id": "array-pop-tail-claim",
-    "path": "crates/finch-rt/src/collections/array.rs",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
     "before": "} else {\n            transfer(&meta.ops, slot, out_elem, 1, Transfer::Copy);",
     "after": "} else {\n            transfer(&meta.ops, slot, out_elem, 1, Transfer::Move);",
     "harness": "kani_proofs::array::proof_array_pop_transfer",
@@ -1916,17 +1916,17 @@
   },
   {
     "id": "array-pop-stale-length",
-    "path": "crates/finch-rt/src/collections/array.rs",
-    "before": "(*buf).len = last;",
-    "after": "(*buf).len = len;",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "1, Transfer::Move);\n            (*buf).len = last;",
+    "after": "1, Transfer::Move);\n            (*buf).len = len;",
     "harness": "kani_proofs::array::proof_array_pop_transfer",
     "expect": "pop lost the prefix"
   },
   {
     "id": "array-slice-omits-retain",
     "path": "crates/finch-rt/src/collections/array.rs",
-    "before": "transfer(&meta.ops, from, to, count, Transfer::Copy);",
-    "after": "transfer(&meta.ops, from, to, count, Transfer::Move);",
+    "before": "            range.len(),\n            Transfer::Copy,",
+    "after": "            range.len(),\n            Transfer::Move,",
     "harness": "kani_proofs::array::proof_array_slice_claims",
     "expect": "slice retained wrong elements"
   },
@@ -3094,9 +3094,9 @@
   },
   {
     "id": "foreign-truncate-binary",
-    "path": "crates/finch-rt/src/ffi/buffer.rs",
-    "before": "core::slice::from_raw_parts(data, len)",
-    "after": "core::slice::from_raw_parts(data, len - 1)",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "array_elem_ptr(buf, &meta, 0), len * width)",
+    "after": "array_elem_ptr(buf, &meta, 0), len * width - 1)",
     "harness": "kani_proofs::foreign_slots::proof_foreign_binary_view",
     "expect": "binary input retains every byte"
   },
@@ -3687,18 +3687,42 @@
     "expect": "|at: &usize| *at as i128 == (index as i128).clamp(0, len as i128)"
   },
   {
+    "id": "array-enlarge-stale-size",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "(*array_meta_ptr(buf)).total_alloc_size = layout.size();",
+    "after": "let _ = layout;",
+    "harness": "kani_proofs::array::edit::proof_array_enlarge",
+    "expect": "the metadata has the new layout"
+  },
+  {
+    "id": "array-insert-copy-overlaps",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "copy_slots(buf, meta, rest..len, next, index + 1);",
+    "after": "copy_slots(buf, meta, rest..len, next, index);",
+    "harness": "kani_proofs::array::edit::proof_array_insert_copy",
+    "expect": "insert lost the order"
+  },
+  {
     "id": "array-insert-short-shift",
     "path": "crates/finch-rt/src/collections/array_edit.rs",
-    "before": "(last - index) * size);",
-    "after": "(last - index - 1) * size);",
-    "harness": "kani_proofs::array::edit::proof_array_move_last",
+    "before": "(len - index) * size);",
+    "after": "(len - index).saturating_sub(1) * size);",
+    "harness": "kani_proofs::array::edit::proof_array_insert_order",
     "expect": "insert lost the order"
+  },
+  {
+    "id": "array-remove-short-shift",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "(last - index) * size);",
+    "after": "(last - index).saturating_sub(1) * size);",
+    "harness": "kani_proofs::array::edit::proof_array_remove_claims",
+    "expect": "remove kept the wrong element"
   },
   {
     "id": "array-remove-stale-length",
     "path": "crates/finch-rt/src/collections/array_edit.rs",
-    "before": "(*buf).len = last;",
-    "after": "(*buf).len = last + 1;",
+    "before": "* size);\n            }\n            (*buf).len = last;",
+    "after": "* size);\n            }\n            (*buf).len = last + 1;",
     "harness": "kani_proofs::array::edit::proof_array_remove_claims",
     "expect": "remove kept the wrong element"
   },
@@ -3711,20 +3735,20 @@
     "expect": "remove changed wrong claims"
   },
   {
-    "id": "array-remove-skips-retain",
-    "path": "crates/finch-rt/src/collections/array.rs",
-    "before": "                count,\n                Transfer::Copy,",
-    "after": "                count,\n                Transfer::Move,",
+    "id": "array-remove-claims-removed",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "copy_slots(buf, &meta, 0..index, next, 0);",
+    "after": "copy_slots(buf, &meta, 0..last, next, 0);",
     "harness": "kani_proofs::array::edit::proof_array_remove_claims",
     "expect": "remove changed wrong claims"
   },
   {
     "id": "array-insert-ignores-index",
     "path": "crates/finch-rt/src/collections/array_edit.rs",
-    "before": "move_last_to(buf, &read_array_meta(buf), index);",
-    "after": "let _ = index;",
+    "before": "insertion_index(index, (*buf).len), elem_ptr",
+    "after": "(*buf).len, elem_ptr",
     "harness": "kani_proofs::array::edit::proof_array_insert_order",
-    "expect": "insert chose the wrong position"
+    "expect": "insert lost the order"
   },
   {
     "id": "set-subtract-replaces-table",
@@ -3854,9 +3878,9 @@
   },
   {
     "id": "string-growth-stale-capacity",
-    "path": "crates/finch-rt/src/collections/string.rs",
-    "before": "(*buf).cap = grown",
-    "after": "(*buf).cap = cap",
+    "path": "crates/finch-rt/src/collections/buffer.rs",
+    "before": "(*buf).cap = cap",
+    "after": "let _ = cap",
     "harness": "kani_proofs::string::proof_string_append_growth",
     "expect": "append must reserve the expected bytes"
   },
@@ -3866,7 +3890,7 @@
     "before": "cap.saturating_add(cap / 2)",
     "after": "cap.saturating_add(cap)",
     "harness": "kani_proofs::string::proof_string_growth_contract",
-    "expect": "|grown| *grown >= needed && (*grown == needed || *grown - cap <= cap / 2)"
+    "expect": "|grown| *grown >= needed && (*grown <= needed | 7 || *grown - cap <= cap / 2 + 7)"
   },
   {
     "id": "set-select-keeps-empty-table",
@@ -3934,25 +3958,25 @@
   },
   {
     "id": "array-push-growth-retains",
-    "path": "crates/finch-rt/src/collections/array.rs",
-    "before": "let how = if unique {\n            Transfer::Move\n        } else {\n            Transfer::Copy\n        };",
-    "after": "let how = if unique {\n            Transfer::Copy\n        } else {\n            Transfer::Copy\n        };",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "transfer(ops, new, slot, 1, Transfer::Move);",
+    "after": "transfer(ops, new, slot, 1, Transfer::Copy);",
     "harness": "kani_proofs::array::edit::proof_array_push_second",
     "expect": "push retained wrong claims"
   },
   {
     "id": "array-push-copy-skips-retain",
-    "path": "crates/finch-rt/src/collections/array.rs",
-    "before": "let how = if unique {\n            Transfer::Move\n        } else {\n            Transfer::Copy\n        };",
-    "after": "let how = if unique {\n            Transfer::Move\n        } else {\n            Transfer::Move\n        };",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "transfer(&meta.ops, elem, slot, 1, Transfer::Copy);\n        copy_slots",
+    "after": "transfer(&meta.ops, elem, slot, 1, Transfer::Move);\n        copy_slots",
     "harness": "kani_proofs::array::edit::proof_array_push_second",
     "expect": "push retained wrong claims"
   },
   {
     "id": "array-push-frees-early",
-    "path": "crates/finch-rt/src/collections/array.rs",
-    "before": "        append(next, &meta.ops, len, elem_ptr);\n        let how = if unique {\n            Transfer::Move\n        } else {\n            Transfer::Copy\n        };\n        let (from, to) = (\n            array_elem_ptr(buf, &meta, 0),\n            array_elem_ptr(next, &next_meta, 0),\n        );\n        transfer(&meta.ops, from, to, len, how);\n        if unique {\n            array_free_storage_only(buf.cast::<ObjHeader>());\n        } else {\n            rt_rc_dec(buf.cast::<ObjHeader>());\n        }\n",
-    "after": "        let how = if unique {\n            Transfer::Move\n        } else {\n            Transfer::Copy\n        };\n        let (from, to) = (\n            array_elem_ptr(buf, &meta, 0),\n            array_elem_ptr(next, &next_meta, 0),\n        );\n        transfer(&meta.ops, from, to, len, how);\n        if unique {\n            array_free_storage_only(buf.cast::<ObjHeader>());\n        } else {\n            rt_rc_dec(buf.cast::<ObjHeader>());\n        }\n        append(next, &meta.ops, len, elem_ptr);\n",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "            transfer(ops, elem, new, 1, Transfer::Copy);\n            if len == cap {\n                buf = enlarge(buf, meta, len + 1);\n            }\n",
+    "after": "            if len == cap {\n                buf = enlarge(buf, meta, len + 1);\n            }\n            transfer(ops, elem, new, 1, Transfer::Copy);\n",
     "harness": "kani_proofs::array::edit::proof_array_push_second",
     "expect": "memcpy source region readable"
   },

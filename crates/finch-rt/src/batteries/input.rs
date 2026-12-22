@@ -104,13 +104,13 @@ macro_rules! buffer_export {
     (@get units16 $arg:ident) => {{
         // SAFETY: The declaration requires an immutable array of UInt16.
         // KANI: proof_unicode_units_adapter
-        unsafe { $crate::batteries::text_rt::word_bytes(&$arg, 2) }
+        unsafe { $crate::collections::array::array_bytes(&$arg, 2) }
     }};
     (@get units32 $arg:ident) => {{
         // SAFETY: The declaration requires an immutable array of UInt32
         // or UnicodeScalar, both initialized 32-bit words with no padding.
         // KANI: proof_unicode_units_adapter
-        unsafe { $crate::batteries::text_rt::word_bytes(&$arg, 4) }
+        unsafe { $crate::collections::array::array_bytes(&$arg, 4) }
     }};
     (@get input $arg:ident) => {{
         // SAFETY: The exported function's caller owns the immutable input for this

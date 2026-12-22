@@ -5,19 +5,21 @@
 use super::fixtures;
 use super::fixtures::{BYTE_OPS, EVENTS, pair, retire, retire_original};
 use crate::collections::array::{
-    read_array_meta, rt_array_data_ptr, rt_array_len, rt_array_new, rt_array_push,
+    compute_array_layout, enlarge, read_array_meta, rt_array_data_ptr, rt_array_len, rt_array_new,
+    rt_array_push,
 };
-use crate::collections::array_edit::{
-    insertion_index, move_last_to, rt_array_insert, rt_array_remove,
-};
+use crate::collections::array_edit::{insertion_index, rt_array_insert, rt_array_remove};
+#[cfg(not(kani))]
+use crate::kani_proofs::kani;
 use crate::kani_proofs::table::{both_choices, no_leak};
 use core::{ptr, sync::atomic::Ordering::Relaxed};
 
 pub(super) fn run_smoke_proofs() {
     proof_insertion_index_contract();
-    proof_array_move_last();
+    proof_array_enlarge();
     proof_array_push_second();
     proof_array_insert_order();
+    proof_array_insert_copy();
     proof_array_remove_claims();
 }
 
@@ -47,68 +49,50 @@ fn check_index(index: isize, len: usize) {
     }
 }
 
-/// Moving the last element down keeps the order of all the others, without
-/// touching their claims.
+/// A full array moves to a larger allocation with its elements. No claim
+/// changes, and the metadata describes the layout that has to be freed.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(4))]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::arc::worklist::destroy_object_iterative,
-        fixtures::reject_nested_drop
-    )
-)]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::arc::cycles::record_suspect_current,
-        crate::kani_proofs::leaf::reject_suspect
-    )
-)]
+#[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(
     kani,
     kani::stub(crate::collections::array::read_array_meta, fixtures::byte_meta)
 )]
-pub(in crate::kani_proofs) fn proof_array_move_last() {
-    #[cfg(kani)]
-    check_move(kani::any(), kani::any_where(|at| *at < 3));
-    #[cfg(not(kani))]
-    for index in 0..3 {
-        check_move([1, 2, 3], index);
-    }
-}
-
-fn check_move(values: [u8; 3], index: usize) {
-    // SAFETY: The fixture initializes all three slots before publishing the
-    // length and is the buffer's only owner.
+pub(in crate::kani_proofs) fn proof_array_enlarge() {
+    let values: [u8; 2] = [kani::any(), kani::any()];
+    // SAFETY: The fixture initializes both slots and is the only owner.
     unsafe {
-        let array = rt_array_new(3, &BYTE_OPS);
-        let slots = rt_array_data_ptr(array).cast_mut().cast::<[u8; 3]>();
-        slots.write(values);
-        (*array).len = 3;
+        let old = rt_array_new(2, &BYTE_OPS);
+        rt_array_data_ptr(old)
+            .cast_mut()
+            .cast::<[u8; 2]>()
+            .write(values);
+        (*old).len = 2;
         EVENTS.store(0, Relaxed);
-        move_last_to(array, &read_array_meta(array), index);
-        let [first, second, last] = values;
-        let expected = match index {
-            0 => [last, first, second],
-            1 => [first, last, second],
-            _ => values,
-        };
-        assert!(slots.read() == expected, "insert lost the order");
-        assert!(EVENTS.load(Relaxed) == 0, "moving changed a claim");
-        retire(array);
+        let next = enlarge(old, &read_array_meta(old), 3);
+        assert!(
+            (*next).len == 2 && (*next).cap == 4,
+            "enlarge to twice the size"
+        );
+        assert!(
+            rt_array_data_ptr(next).cast::<[u8; 2]>().read() == values,
+            "enlarge lost an element"
+        );
+        assert!(EVENTS.load(Relaxed) == 0, "enlarging changed a claim");
+        let layout = compute_array_layout(4, BYTE_OPS).map(|(_, layout)| layout.size());
+        assert!(
+            layout == Some(read_array_meta(next).total_alloc_size),
+            "the metadata has the new layout"
+        );
+        retire(next);
     }
+    no_leak();
     #[cfg(kani)]
-    {
-        kani::cover!(index == 0 && values == [1, 2, 3], "shift every element");
-        kani::cover!(index == 1, "shift one element");
-        kani::cover!(index == 2, "already in place");
-    }
+    kani::cover!(values == [1, 2], "move two elements");
 }
 
 /// A second element is a copy of the first one, read from its slot in the old
-/// array. Growth moves the first element and a shared array lends it, so both
-/// need the old slot until the new element is stored.
+/// array. Growth can move that slot and a shared array lends it, so both need a
+/// copy of it before they give up the old address.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(
@@ -129,6 +113,17 @@ fn check_move(values: [u8; 3], index: usize) {
     kani,
     kani::stub(crate::collections::array::read_array_meta, fixtures::byte_meta)
 )]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::array::with_aligned_temp,
+        crate::kani_proofs::table::byte_temp
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::enlarge, fixtures::enlarge_bytes)
+)]
 pub(in crate::kani_proofs) fn proof_array_push_second() {
     both_choices(|copy| both_choices(|full| check_second(copy, full)));
 }
@@ -147,8 +142,11 @@ fn check_second(copy: bool, full: bool) {
         }
         EVENTS.store(0, Relaxed);
         let next = rt_array_push(old, slot, &BYTE_OPS);
-        let in_place = !copy && !full;
-        assert!((next == old) == in_place, "push chose wrong storage");
+        // Enlarging may keep the address or change it.
+        assert!(
+            (next == old) != copy || (full && !copy),
+            "push chose wrong storage"
+        );
         assert!(
             EVENTS.load(Relaxed) == if copy { 11 } else { 1 },
             "push retained wrong claims"
@@ -171,102 +169,167 @@ fn check_second(copy: bool, full: bool) {
     #[cfg(kani)]
     {
         kani::cover!(!copy && !full, "append in place");
-        kani::cover!(!copy && full, "move to a larger array");
+        kani::cover!(!copy && full, "enlarge the array");
         kani::cover!(copy && !full, "copy a shared array");
         kani::cover!(copy && full, "copy a full shared array");
     }
 }
 
-/// Stands in for an append with spare capacity, so that the solver can check
-/// every index and value. `proof_array_push_second` runs the real append.
-// SAFETY: The caller owns `buf` with room for one more byte.
-#[cfg(kani)]
-unsafe extern "C" fn append_byte(
-    buf: *mut finch_abi::BufferHeader,
-    elem: *const u8,
-    _: *const crate::collections::ElemOps,
-) -> *mut finch_abi::BufferHeader {
-    // SAFETY: See above. The new slot is written before it is published.
-    unsafe {
-        let len = (*buf).len;
-        assert!(len < (*buf).cap, "model needs spare capacity");
-        rt_array_data_ptr(buf)
-            .cast_mut()
-            .add(len)
-            .write(elem.read());
-        (*buf).len = len + 1;
-    }
-    buf
-}
-
-/// An insertion measures the array before it appends, clamps the index to
-/// that length and moves the new element there.
+/// An insertion clamps the index to the length and keeps the order of all the
+/// other elements. A unique array takes a claim only for the new element and
+/// is enlarged when it is full.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        fixtures::reject_nested_drop
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
 #[cfg_attr(
     kani,
     kani::stub(crate::collections::array::read_array_meta, fixtures::byte_meta)
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::collections::array::rt_array_push, append_byte)
+    kani::stub(
+        crate::collections::array::with_aligned_temp,
+        crate::kani_proofs::table::byte_temp
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::enlarge, fixtures::enlarge_bytes)
 )]
 pub(in crate::kani_proofs) fn proof_array_insert_order() {
-    #[cfg(kani)]
-    check_insert(kani::any(), kani::any(), false);
-    #[cfg(not(kani))]
-    for index in [isize::MIN, 0, 1, 2, isize::MAX] {
-        check_insert(0x24, index, false);
-        check_insert(0x24, index, true);
-    }
+    // A constant index keeps the size of each shift concrete.
+    // `proof_insertion_index_contract` checks every other one.
+    both_choices(|full| {
+        both_choices(|start| {
+            if start {
+                check_insert(kani::any(), -1, full);
+            } else {
+                both_choices(|end| check_insert(kani::any(), if end { 3 } else { 1 }, full));
+            }
+        });
+    });
 }
 
-fn check_insert(value: u8, index: isize, copy: bool) {
+/// A shared array lends its elements to the copy, which takes a claim for
+/// each of them and has the new one between them.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        fixtures::reject_nested_drop
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::read_array_meta, fixtures::byte_meta)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::array::with_aligned_temp,
+        crate::kani_proofs::table::byte_temp
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::enlarge, fixtures::enlarge_bytes)
+)]
+pub(in crate::kani_proofs) fn proof_array_insert_copy() {
+    both_choices(|start| check_insert_copy(kani::any(), start));
+}
+
+fn check_insert_copy(value: u8, start: bool) {
     let first = value & 127;
     let added = !first;
     // SAFETY: The fixture initializes the slot before publishing the length.
-    // A copied array leaves exactly one owner of the original.
+    // The original keeps one owner.
     unsafe {
         let old = rt_array_new(2, &BYTE_OPS);
-        let slot = rt_array_data_ptr(old).cast_mut();
-        slot.write(first);
+        rt_array_data_ptr(old).cast_mut().write(first);
         (*old).len = 1;
-        if copy {
-            (*old).header.count.store(2, Relaxed);
-        }
+        (*old).header.count.store(2, Relaxed);
         EVENTS.store(0, Relaxed);
+        let index = if start { 0 } else { 1 };
         let next = rt_array_insert(old, ptr::from_ref(&added), &BYTE_OPS, index);
-        assert!(rt_array_len(next) == 2, "insert changed the wrong length");
-        let data = rt_array_data_ptr(next);
-        let expected = if index <= 0 {
+        assert!(next != old && rt_array_len(next) == 2, "insert into a copy");
+        let expected = if start {
             [added, first]
         } else {
             [first, added]
         };
         assert!(
-            [data.read(), data.add(1).read()] == expected,
-            "insert chose the wrong position"
+            rt_array_data_ptr(next).cast::<[u8; 2]>().read() == expected,
+            "insert lost the order"
         );
-        assert!((next != old) == copy, "insert chose wrong storage");
-        #[cfg(not(kani))]
-        assert!(
-            EVENTS.load(Relaxed) == if copy { 21 } else { 2 },
-            "insert retained wrong claims"
-        );
+        assert!(EVENTS.load(Relaxed) == 21, "insert retained wrong claims");
         retire(next);
-        if copy {
-            assert!(
-                rt_array_len(old) == 1 && slot.read() == first,
-                "old snapshot changed"
-            );
-            retire(old);
-        }
+        assert!(
+            rt_array_len(old) == 1 && rt_array_data_ptr(old).read() == first,
+            "old snapshot changed"
+        );
+        retire(old);
     }
+    no_leak();
+    #[cfg(kani)]
+    {
+        kani::cover!(start, "copy behind the new element");
+        kani::cover!(!start, "copy before the new element");
+    }
+}
+
+fn check_insert(values: [u8; 2], index: isize, full: bool) {
+    let [first, added] = values.map(|value| value & 127);
+    // SAFETY: The fixture initializes both slots before publishing the length.
+    unsafe {
+        let old = rt_array_new(if full { 2 } else { 3 }, &BYTE_OPS);
+        let slots = rt_array_data_ptr(old).cast_mut().cast::<[u8; 2]>();
+        slots.write([first, !first]);
+        (*old).len = 2;
+        EVENTS.store(0, Relaxed);
+        let next = rt_array_insert(old, ptr::from_ref(&added), &BYTE_OPS, index);
+        assert!(rt_array_len(next) == 3, "insert changed the wrong length");
+        let expected = match index {
+            ..=0 => [added, first, !first],
+            1 => [first, added, !first],
+            _ => [first, !first, added],
+        };
+        assert!(
+            rt_array_data_ptr(next).cast::<[u8; 3]>().read() == expected,
+            "insert lost the order"
+        );
+        assert!(full || next == old, "insert left its storage");
+        assert!(EVENTS.load(Relaxed) == 1, "insert retained wrong claims");
+        retire(next);
+    }
+    no_leak();
     #[cfg(kani)]
     {
         kani::cover!(index < 0, "clamp to the start");
-        kani::cover!(index == 1, "insert at the end");
-        kani::cover!(index > 1, "clamp to the end");
+        kani::cover!(index == 1, "insert between two elements");
+        kani::cover!(index == 1 && full, "enlarge and shift the last one");
+        kani::cover!(index == 3 && full, "enlarge and append");
     }
 }
 

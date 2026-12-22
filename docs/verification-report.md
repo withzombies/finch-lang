@@ -1115,7 +1115,7 @@ Command: `cargo kani -Z unstable-options -Z stubbing --ignore-global-asm -p finc
 | Harness | Target Module(s) | Result | CBMC Time | Notes / Key Invariants |
 | :--- | :--- | :---: | :---: | :--- |
 | `proof_rt_handle_payload_roundtrip` | `arc/rt_handle.rs` | PASS | 4.98s | `read_payload_word` / `write_payload_word` round-trip, `destroy_boxed` at-most-once + null-clearing, `new_handle` / `handle_ref` / `OwnedHandle` refcount conservation & foreign `TypeDesc` rejection |
-| `proof_stream_elem_box_kernels` | `stream/elem_box.rs` | PASS | 8.25s | `elem_copy_bytes` exact slice preservation, `elem_retain` / `elem_release` / `elem_promote` conservation, inline/heap POD round-trip, `fits_inline` / `ops_layout_ok` |
+| `proof_stream_elem_box_kernels` | `stream/elem_box.rs` | PASS | 8.25s | exact copy of the bytes, one retain or release per claim, `elem_promote` conservation, inline/heap POD round-trip, `fits_inline` / `ops_layout_ok` |
 | `proof_stream_thunk_env_claims` | `stream/thunk.rs` | PASS | 51.08s | `Closure::capture` null-fn rejection, env retain/promote & per-call consumption, arg move without double-release (`unwind(2)`) |
 | `proof_pool_slot_quota_and_sibling_decision` | `scope/pool.rs` | PASS | 2.73s | `slot_claim_step` CAS bound, acquire/release/hand-off `active == holders <= limit`, `sibling_decision` deadlock freedom, `rt_pool_limit` null/foreign guards |
 | `proof_stream_cursor_lifecycle` | `stream/mod.rs` | PASS | 3.38s | `rt_stream_cursor_next` / `rt_stream_cursor_close` null and foreign handle rejection (`has_item == 0`, `CallStatus::Ok`); opened `Scope`+`Mutex` cursor lifecycle checked in Miri |

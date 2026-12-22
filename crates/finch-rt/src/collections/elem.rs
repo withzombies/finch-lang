@@ -37,14 +37,27 @@ pub(crate) unsafe fn transfer(
         // KANI: proof_array_owned_edges
         unsafe { ptr::copy_nonoverlapping(from, to, bytes) };
     }
-    if how == Transfer::Copy
-        && let Some(retain) = ops.retain
-    {
+    if how == Transfer::Copy && ops.retain.is_some() {
         for i in 0..count {
             // SAFETY: Slot `i` holds a copy whose source is still owned.
             // KANI: proof_array_owned_edges
-            unsafe { retain(to.add(i * ops.elem_size)) };
+            unsafe { retain(ops, to.add(i * ops.elem_size)) };
         }
+    }
+}
+
+/// Acquires a claim for the element whose bytes are in `slot`.
+///
+/// # Safety
+/// `slot` must hold an initialized element of `ops` that some owner keeps
+/// alive during the call.
+#[inline]
+// KANI: proof_array_owned_edges
+pub(crate) unsafe fn retain(ops: &ElemOps, slot: *const u8) {
+    if let Some(retain) = ops.retain {
+        // SAFETY: The callback was made for this element type.
+        // KANI: proof_array_owned_edges
+        unsafe { retain(slot) };
     }
 }
 
@@ -80,9 +93,7 @@ pub(crate) unsafe fn replace(ops: &ElemOps, slot: *mut u8, new: *const u8) {
             if ops.elem_size > 0 {
                 ptr::copy(new, slot, ops.elem_size);
             }
-            if let Some(retain) = ops.retain {
-                retain(slot);
-            }
+            retain(ops, slot);
             release(ops, old);
         });
     }

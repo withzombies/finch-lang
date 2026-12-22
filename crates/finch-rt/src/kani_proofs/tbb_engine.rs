@@ -27,8 +27,10 @@ use crate::arc::rt_handle::{
     HANDLE_OBJ_SIZE, HandleDesc, OwnedHandle, borrow_from_slot, new_handle, new_owned_handle,
     read_payload_word, write_payload_word,
 };
+use crate::collections::array::array_elem_ops_copy;
 use crate::collections::array::{ElemOps, rt_array_get, rt_array_len};
 use crate::collections::array_par::{auto_grain, claim_chunk, helper_count, rt_array_par_map};
+use crate::collections::elem::{Transfer, release, retain, transfer};
 use crate::scope::cancellation::{
     rt_cancellation_cancel, rt_cancellation_is_cancelled, rt_cancellation_new,
     with_cancellation_code,
@@ -40,8 +42,7 @@ use crate::scope::pool::{
 use crate::scope::race::{race_claim, rt_tasks_par_race};
 use crate::stream::demand::{needs_worker, worker_ceiling, worklist_demand};
 use crate::stream::elem_box::{
-    ElemBox, I64_OPS, elem_copy_bytes, elem_promote, elem_release, elem_retain, fits_inline,
-    ops_layout_ok, read_ops,
+    ElemBox, I64_OPS, elem_promote, fits_inline, ops_layout_ok, read_ops,
 };
 use crate::stream::lazy::{ArraySource, batch_full, range_step, rt_stream_from_array};
 use crate::stream::merge_buf::{next_ready, rt_stream_merge_two};
@@ -526,7 +527,7 @@ pub(super) fn proof_rt_handle_payload_roundtrip() {
 // stream/elem_box.rs
 // ---------------------------------------------------------------------------
 
-/// Proves `elem_copy_bytes` copies exactly `size` bytes, retain/release hooks
+/// Proves that a transfer copies exactly the bytes of its elements, retain/release hooks
 /// run exactly once per claim (conservation across `from_borrowed`,
 /// `clone_value`, `copy_into`, `move_into`, `from_owned`, `forget_value`),
 /// promotion visits each live value once and promotes pointer-sized handles,
@@ -554,8 +555,9 @@ pub(super) fn proof_stream_elem_box_kernels() {
     let mut dst: [u8; 8] = kani::any();
     let orig = dst;
     let n = bounded(8);
+    let bytes = array_elem_ops_copy::<u8>();
     // SAFETY: Both stack arrays hold 8 bytes and `n <= 8`; they are disjoint.
-    unsafe { elem_copy_bytes(src.as_ptr(), dst.as_mut_ptr(), n) };
+    unsafe { transfer(&bytes, src.as_ptr(), dst.as_mut_ptr(), n, Transfer::Copy) };
     for (i, ((d, s), o)) in dst.iter().zip(src.iter()).zip(orig.iter()).enumerate() {
         if i < n {
             assert_eq!(d, s);
@@ -569,11 +571,11 @@ pub(super) fn proof_stream_elem_box_kernels() {
     let mut scratch = [0u8; 16];
     // SAFETY: Scalar ops have no hooks; counted hooks ignore the pointer.
     unsafe {
-        elem_retain(scratch.as_ptr(), &I64_OPS);
-        elem_release(scratch.as_mut_ptr(), &I64_OPS);
+        retain(&I64_OPS, scratch.as_ptr());
+        release(&I64_OPS, scratch.as_mut_ptr());
         elem_promote(scratch.as_mut_ptr(), &I64_OPS);
-        elem_retain(scratch.as_ptr(), &COUNTED16_OPS);
-        elem_release(scratch.as_mut_ptr(), &COUNTED16_OPS);
+        retain(&COUNTED16_OPS, scratch.as_ptr());
+        release(&COUNTED16_OPS, scratch.as_mut_ptr());
         // Retainable, non-pointer-sized, no visitor: promotion is a no-op.
         elem_promote(scratch.as_mut_ptr(), &COUNTED16_OPS);
     }
@@ -598,14 +600,14 @@ pub(super) fn proof_stream_elem_box_kernels() {
         assert_eq!(out, v);
         assert_eq!(releases(), l0);
         // SAFETY: `out` now owns the moved claim; release it once.
-        unsafe { elem_release(out.as_mut_ptr(), &COUNTED16_OPS) };
+        unsafe { release(&COUNTED16_OPS, out.as_mut_ptr()) };
     } else {
         // SAFETY: `out` is writable; `copy_into` retains for the copy.
         unsafe { b2.copy_into(out.as_mut_ptr()) };
         assert_eq!(out, v);
         assert_eq!(retains(), r0 + 3);
         // SAFETY: The copy in `out` owns one claim; release it once.
-        unsafe { elem_release(out.as_mut_ptr(), &COUNTED16_OPS) };
+        unsafe { release(&COUNTED16_OPS, out.as_mut_ptr()) };
         drop(b2);
     }
     drop(b1);
@@ -2121,7 +2123,7 @@ pub(super) fn proof_task_scoped_slots() {
     drop(slot);
     assert_eq!(releases(), released + 1);
     // SAFETY: This consumes exactly the output claim produced by read_slot.
-    unsafe { elem_release(out.0.as_mut_ptr().cast(), &COUNTED16_OPS) };
+    unsafe { release(&COUNTED16_OPS, out.0.as_mut_ptr().cast()) };
     assert_eq!(releases(), released + 2);
 }
 

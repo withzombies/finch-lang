@@ -4,83 +4,18 @@
 
 use super::input::buffer_export;
 use super::wire::alloc_u8_array;
-use crate::collections::array::{
-    ARRAY_ACYCLIC_TYPE_ID, array_elem_ops_copy, array_elem_ptr, array_meta_ptr, rt_array_new,
-};
+use crate::collections::array::array_from_slice;
 use crate::collections::string::string_from_str;
-use finch_abi::{BufferHeader, ObjHeader};
+use finch_abi::ObjHeader;
 use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;
 
 type Handle = *mut ObjHeader;
 type Text<'a> = Result<&'a str, core::str::Utf8Error>;
 
-/// # Safety
-/// A non-null slot must contain a live immutable array of initialized,
-/// unpadded unsigned integers of the indicated width for the whole borrow.
-// SAFETY: The typed call adapter validates the exact array element layout.
-// KANI: proof_unicode_units_adapter
-pub(crate) unsafe fn word_bytes(slot: &*const ObjHeader, width: usize) -> &[u8] {
-    let buffer = (*slot).cast::<BufferHeader>();
-    if buffer.is_null() || !matches!(width, 2 | 4) {
-        return &[];
-    }
-    // SAFETY: The caller keeps this header and its backing allocation live.
-    // KANI: proof_unicode_units_adapter
-    let (id, len) = unsafe { ((*buffer).header.desc().type_id, (*buffer).len) };
-    if id != ARRAY_ACYCLIC_TYPE_ID || len == 0 {
-        return &[];
-    }
-    // SAFETY: ArrayMeta follows the header of every array allocation.
-    // KANI: proof_unicode_units_adapter
-    let meta = unsafe { *array_meta_ptr(buffer.cast_mut()) };
-    let Some(bytes) = len.checked_mul(width) else {
-        return &[];
-    };
-    if meta.ops.elem_size != width || bytes > isize::MAX as usize {
-        return &[];
-    }
-    // SAFETY: The initialized prefix consists of len adjacent, unpadded
-    // integers. Its byte view is immutable and bounded by the argument slot.
-    // KANI: proof_unicode_units_adapter
-    unsafe { core::slice::from_raw_parts(array_elem_ptr(buffer.cast_mut(), &meta, 0), bytes) }
-}
-
-/// # Safety
-/// `buffer` must be a fresh UInt16 array with space for all the supplied
-/// units. The source slice cannot alias that allocation.
-// SAFETY: Called only with storage allocated for exactly this many UInt16s.
-// KANI: proof_unicode_units_adapter
-pub(crate) unsafe fn initialize_utf16(buffer: *mut BufferHeader, units: &[u16]) {
-    if units.is_empty() {
-        return;
-    }
-    // SAFETY: The array is new, correctly aligned and large enough for this
-    // copy. Publish its length only after the initialization completes.
-    // KANI: proof_unicode_units_adapter
-    unsafe {
-        let meta = *array_meta_ptr(buffer);
-        let dst = array_elem_ptr(buffer, &meta, 0).cast::<u16>();
-        core::ptr::copy_nonoverlapping(units.as_ptr(), dst, units.len());
-        (*buffer).len = units.len();
-    }
-}
-
 fn utf16_array(text: Text<'_>) -> Handle {
     let units: Vec<u16> = text.unwrap_or_default().encode_utf16().collect();
-    if units.is_empty() {
-        return core::ptr::null_mut();
-    }
-    let ops = array_elem_ops_copy::<u16>();
-    // SAFETY: The runtime copies a valid UInt16 layout from this stack slot.
-    // KANI: proof_unicode_units_adapter
-    let buffer = unsafe { rt_array_new(units.len(), &ops) };
-    if !buffer.is_null() {
-        // SAFETY: The production allocator returned a fresh UInt16 buffer.
-        // KANI: proof_unicode_units_adapter
-        unsafe { initialize_utf16(buffer, &units) };
-    }
-    buffer.cast()
+    array_from_slice(&units).cast()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

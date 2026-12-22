@@ -11,8 +11,9 @@ use finch_abi::{BufferHeader, CallStatus};
 use crate::arc::claim::Claim;
 
 use crate::collections::array::{
-    ElemOps, array_elem_ops_rc, array_new_cyclic, next_growth_cap, rt_array_push,
+    ElemOps, array_elem_ops_rc, array_new_cyclic, extend, next_growth_cap,
 };
+use crate::collections::elem::Transfer;
 use crate::scope::Scope;
 use crate::scope::pool::enter_stage_depth;
 use crate::stream::elem_box::ElemBox;
@@ -285,7 +286,7 @@ impl ArrayBuilder {
         Self { buf, ops }
     }
 
-    /// Append a copy and release the incoming claim. Ignore vacant slots.
+    /// Moves an item to the end. Ignore vacant slots.
     ///
     /// # Safety
     /// A live item must be the same concrete Finch element type as the
@@ -293,19 +294,21 @@ impl ArrayBuilder {
     /// handle or identify the ARC fields of a record.
     // KANI: proof_array_builder_publication
     #[cfg_attr(kani, kani::requires(!item.is_live() || item.compatible_storage(&self.ops)))]
-    pub(crate) unsafe fn push(&mut self, item: ElemBox) {
+    pub(crate) unsafe fn push(&mut self, mut item: ElemBox) {
         if !item.is_live() {
             return;
         }
         debug_assert!(item.compatible_storage(&self.ops));
         let old = core::mem::take(&mut self.buf).into_raw().cast();
-        // SAFETY: The builder supplies one owned buffer of this type.
-        // The caller supplies a matching live value through the copy.
+        // SAFETY: The builder is the buffer's only owner. The caller supplies
+        // a matching live value, whose claim moves into the new slot. The
+        // result has the claim on the buffer.
         // KANI: proof_array_builder_publication
-        let grown = unsafe { rt_array_push(old, item.as_ptr(), &raw const self.ops) };
-        // SAFETY: Push consumed old and returned one replacement claim.
-        // KANI: proof_array_builder_publication
-        self.buf = unsafe { Claim::take(grown.cast()) };
+        self.buf = unsafe {
+            let grown = extend(old, &self.ops, item.as_ptr(), 1, Transfer::Move);
+            Claim::take(grown.cast())
+        };
+        item.forget_value();
     }
 
     #[cfg(any(kani, feature = "kani-check"))]

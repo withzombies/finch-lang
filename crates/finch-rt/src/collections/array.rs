@@ -22,17 +22,19 @@
 //!   (`guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
+use std::ops::Range;
 
 use finch_abi::{
     BUFFER_HEADER_SIZE, BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader, TypeDesc, TypeFlags,
     VisitCallbackFn, aligned_payload_offset, buffer_len,
 };
 
-use super::elem::{self, Transfer, transfer};
+use super::buffer;
+use super::elem::{Transfer, transfer};
 use super::ownership::{BufferDescriptors, CYCLIC_FLAGS};
-use crate::arc::header::{
-    record_allocation, record_deallocation, rt_rc_dec, rt_rc_inc, try_demote_unique_cow_buffer,
-};
+use crate::arc::header::{rt_rc_dec, rt_rc_inc};
+
+pub use super::array_edit::{rt_array_pop, rt_array_push, rt_array_set};
 
 /// Storage ID shared by private and shareable acyclic CoW arrays.
 pub const ARRAY_ACYCLIC_TYPE_ID: u64 = 0x4649_4E43_485F_4152; // "FINCH_AR"
@@ -131,6 +133,16 @@ pub(crate) struct ArrayMeta {
     pub(crate) alloc_align: usize,
 }
 
+impl ArrayMeta {
+    /// The layout of the whole allocation.
+    fn layout(&self) -> Layout {
+        Layout::from_size_align(self.total_alloc_size, self.alloc_align).unwrap_or_else(|_| {
+            eprintln!("finch runtime trap: corrupted array layout metadata");
+            std::process::abort();
+        })
+    }
+}
+
 const ARRAY_META_OFFSET: usize = BUFFER_HEADER_SIZE;
 const ARRAY_PREFIX_SIZE: usize = ARRAY_META_OFFSET + core::mem::size_of::<ArrayMeta>();
 
@@ -206,9 +218,35 @@ pub unsafe extern "C" fn rt_array_data_ptr(buf: *const BufferHeader) -> *const u
     unsafe { buf.cast::<u8>().add(meta.data_offset) }
 }
 
+/// Borrows the elements of an array as bytes, for as long as the slot with its
+/// handle. Any other buffer, and an array whose elements do not have the size
+/// `width`, gives no bytes.
+///
+/// # Safety
+/// A non-null slot must hold a live buffer that nobody changes during the
+/// borrow. Elements of that size must be initialized and have no padding.
+// KANI: proof_unicode_units_adapter
+pub(crate) unsafe fn array_bytes(slot: &*const ObjHeader, width: usize) -> &[u8] {
+    let buf = (*slot).cast::<BufferHeader>().cast_mut();
+    // SAFETY: The caller keeps the buffer live. Only an array has metadata,
+    // and its elements are adjacent. Their size fits, since they exist.
+    // KANI: proof_unicode_units_adapter
+    unsafe {
+        let len = buffer_len(buf);
+        let is_array = |id| matches!(id, ARRAY_ACYCLIC_TYPE_ID | ARRAY_CYCLIC_TYPE_ID);
+        if len == 0 || !is_array((*buf).header.desc().type_id) {
+            return &[];
+        }
+        let meta = read_array_meta(buf);
+        if meta.ops.elem_size != width {
+            return &[];
+        }
+        core::slice::from_raw_parts(array_elem_ptr(buf, &meta, 0), len * width)
+    }
+}
+
 /// Frees only the raw backing allocation of an array buffer without releasing
-/// its initialized elements (used after moving elements on resize and during
-/// cycle-collector white sweep).
+/// its initialized elements.
 ///
 /// # Safety
 /// `buf` must be a valid array buffer whose elements have already been moved or
@@ -218,19 +256,11 @@ pub(crate) unsafe fn array_free_storage_only(buf: *mut ObjHeader) {
     if buf.is_null() {
         return;
     }
-    let bh = buf.cast::<BufferHeader>();
-    // SAFETY: `bh` points to a valid `Array` buffer with initialized `ArrayMeta`.
-    // KANI: proof_array_layout_and_cow_operations
-    let meta = unsafe { read_array_meta(bh) };
-    let Ok(layout) = Layout::from_size_align(meta.total_alloc_size, meta.alloc_align) else {
-        eprintln!("finch runtime trap: corrupted array layout metadata");
-        std::process::abort();
-    };
-    record_deallocation();
-    // SAFETY: `bh` was allocated with `layout` via the global allocator.
+    // SAFETY: The array's metadata records the layout of this allocation.
     // KANI: proof_array_layout_and_cow_operations
     unsafe {
-        dealloc(buf.cast::<u8>(), layout);
+        let layout = read_array_meta(buf.cast()).layout();
+        buffer::free(buf, layout);
     }
 }
 
@@ -354,39 +384,129 @@ pub(crate) unsafe fn with_aligned_temp<R>(
     }
 }
 
+/// The offset of the elements and the layout for a new or larger array. Traps
+/// if it cannot exist.
+fn allocation_layout(cap: usize, ops: ElemOps) -> (usize, Layout) {
+    compute_array_layout(cap, ops).unwrap_or_else(|| {
+        eprintln!("finch runtime trap: array allocation size overflow");
+        std::process::abort();
+    })
+}
+
 /// Allocate a local array buffer.
 pub(crate) fn alloc_array_buffer(cap: usize, ops: ElemOps) -> *mut BufferHeader {
     if cap == 0 {
         return EMPTY_BUFFER_HANDLE;
     }
-    let Some((data_offset, layout)) = compute_array_layout(cap, ops) else {
-        eprintln!("finch runtime trap: array allocation size overflow");
-        std::process::abort();
-    };
-    // SAFETY: `layout.size() >= ARRAY_PREFIX_SIZE > 0`.
-    // KANI: proof_array_layout_and_cow_operations
-    let raw = unsafe { alloc(layout) };
-    if raw.is_null() {
-        handle_alloc_error(layout);
-    }
-    let bh = raw.cast::<BufferHeader>();
-    // SAFETY: `bh` is aligned to `layout.align() >= 8` and has room for header + meta.
+    let (data_offset, layout) = allocation_layout(cap, ops);
+    // SAFETY: The layout has room for the header, the metadata and `cap`
+    // elements. None of them is initialized yet, so the length is zero.
     // KANI: proof_array_layout_and_cow_operations
     unsafe {
-        bh.write(BufferHeader::new_local(
-            DESCRIPTORS.select(ops.ownership),
-            0,
-            cap,
-        ));
-        array_meta_ptr(bh).write(ArrayMeta {
+        let buf = buffer::allocate(layout, DESCRIPTORS.select(ops.ownership), 0, cap);
+        array_meta_ptr(buf).write(ArrayMeta {
             ops,
             data_offset,
             total_alloc_size: layout.size(),
             alloc_align: layout.align(),
         });
+        buf
     }
-    record_allocation();
-    bh
+}
+
+/// Gives an array room for at least `needed` elements. Its elements and their
+/// claims stay as they are.
+///
+/// # Safety
+/// The caller must be the only owner of `buf`, a live array with matching
+/// `meta` and fewer than `needed` slots. Its old address is not used again.
+// KANI: proof_array_enlarge
+pub(crate) unsafe fn enlarge(
+    buf: *mut BufferHeader,
+    meta: &ArrayMeta,
+    needed: usize,
+) -> *mut BufferHeader {
+    // SAFETY: The same operations give the same offset and alignment, and
+    // the metadata records the current layout.
+    // KANI: proof_array_enlarge
+    unsafe {
+        let cap = next_growth_cap((*buf).cap, needed);
+        let (_, layout) = allocation_layout(cap, meta.ops);
+        let buf = buffer::enlarge(buf, meta.layout(), layout, cap);
+        (*array_meta_ptr(buf)).total_alloc_size = layout.size();
+        buf
+    }
+}
+
+/// Adds `count` elements at the end of an array that only the caller can
+/// reach. The empty handle becomes a new array.
+///
+/// # Safety
+/// - `buf` must be null or a live array for `ops` without another owner. Its
+///   old address is not used again.
+/// - `from` must hold `count` initialized elements outside `buf`. After a
+///   move they own nothing.
+// KANI: proof_array_builder_publication
+pub(crate) unsafe fn extend(
+    mut buf: *mut BufferHeader,
+    ops: &ElemOps,
+    from: *const u8,
+    count: usize,
+    how: Transfer,
+) -> *mut BufferHeader {
+    if count == 0 {
+        return buf;
+    }
+    // SAFETY: The buffer has room for the new elements before they are
+    // written.
+    // KANI: proof_array_builder_publication
+    unsafe {
+        let needed = buffer_len(buf).saturating_add(count);
+        if buf.is_null() {
+            buf = alloc_array_buffer(next_growth_cap(0, needed), *ops);
+        } else if needed > (*buf).cap {
+            buf = enlarge(buf, &read_array_meta(buf), needed);
+        }
+        fill(buf, ops, from, count, how);
+    }
+    buf
+}
+
+/// Adds `count` elements at the end of an array that has room for them.
+///
+/// # Safety
+/// As for [`extend`], with a live `buf`.
+// KANI: proof_array_builder_publication
+pub(crate) unsafe fn fill(
+    buf: *mut BufferHeader,
+    ops: &ElemOps,
+    from: *const u8,
+    count: usize,
+    how: Transfer,
+) {
+    // SAFETY: The free slots follow the last element. The length covers the
+    // new ones only after they are written.
+    // KANI: proof_array_builder_publication
+    unsafe {
+        let len = (*buf).len;
+        let slot = array_elem_ptr(buf, &read_array_meta(buf), len);
+        transfer(ops, from, slot, count, how);
+        (*buf).len = len + count;
+    }
+}
+
+/// Copies plain values, which must not contain a Finch reference, into a new
+/// array of exactly that capacity.
+pub(crate) fn array_from_slice<T: Copy>(values: &[T]) -> *mut BufferHeader {
+    let ops = array_elem_ops_copy::<T>();
+    let buf = alloc_array_buffer(values.len(), ops);
+    if !values.is_empty() {
+        let from = values.as_ptr().cast();
+        // SAFETY: The new array has this element type and room for every value.
+        // KANI: proof_unicode_units_adapter
+        unsafe { fill(buf, &ops, from, values.len(), Transfer::Copy) };
+    }
+    buf
 }
 
 /// Allocates a new `Local(1)` cyclic-capable array buffer (`Array<Node>`) with
@@ -503,254 +623,65 @@ pub unsafe extern "C" fn rt_array_get(buf: *const BufferHeader, index: usize, ou
     }
 }
 
-/// Returns a CoW `Array` with `index` replaced by `*elem_ptr`.
-///
-/// Consumes one owned claim on `buf` and returns the resulting owned handle.
-/// Traps (aborts) if `index >= len`. Follows strict replacement ordering
-/// (`guide/src/actors-locks-and-cleanup.md#static-checks-on-onexit`): retains the new value
-/// and installs it completely before releasing the displaced old element.
+/// Copies a range of elements into another array, starting at `at`.
 ///
 /// # Safety
-/// - `buf` must be a live owned `Array` handle (1 claim transferred to this call).
-/// - `elem_ptr` must point to a valid readable element of the array's element type.
-#[unsafe(no_mangle)]
-// KANI: proof_array_set_snapshot
-pub unsafe extern "C" fn rt_array_set(
-    buf: *mut BufferHeader,
-    index: usize,
-    elem_ptr: *const u8,
-) -> *mut BufferHeader {
-    // SAFETY: `buffer_len` safely handles null.
-    // KANI: proof_array_set_snapshot
-    let len = unsafe { buffer_len(buf) };
-    if index >= len {
-        crate::trap::at_caller(format_args!(
-            "array index {index} out of bounds for length {len}"
-        ));
-    }
-    // SAFETY: `index < len` implies `buf` is non-null and live.
-    // KANI: proof_array_set_snapshot
-    let meta = unsafe { read_array_meta(buf) };
-    let ops = &meta.ops;
-    // SAFETY: Only a buffer without other owners is changed. The snapshot
-    // copies every element before the claim that keeps them alive is
-    // released, so `elem_ptr` may point into the old buffer.
-    // KANI: proof_array_set_snapshot
-    unsafe {
-        if try_demote_unique_cow_buffer(buf) {
-            elem::replace(ops, array_elem_ptr(buf, &meta, index), elem_ptr);
-            return buf;
-        }
-        let next = alloc_array_buffer(len, *ops);
-        let next_meta = read_array_meta(next);
-        let slot = array_elem_ptr(next, &next_meta, index);
-        transfer(ops, elem_ptr, slot, 1, Transfer::Copy);
-        copy_around(buf, &meta, index, next, index + 1);
-        (*next).len = len;
-        rt_rc_dec(buf.cast::<ObjHeader>());
-        next
-    }
-}
-
-/// Copies the elements before `index` to the start of `to`, and those after it
-/// to `rest_at` and up.
-///
-/// # Safety
-/// - `buf` must be a live `Array` buffer with matching `meta` and
-///   `index < (*buf).len`. The caller keeps its claim.
-/// - `to` must be a new buffer for the same elements with room for both parts.
-// KANI: proof_array_set_snapshot
-pub(crate) unsafe fn copy_around(
-    buf: *mut BufferHeader,
-    meta: &ArrayMeta,
-    index: usize,
-    to: *mut BufferHeader,
-    rest_at: usize,
-) {
-    let after = index + 1;
-    // SAFETY: Every source slot is initialized, and the caller provides
-    // the destination slots in a separate allocation.
-    // KANI: proof_array_set_snapshot
-    unsafe {
-        let to_meta = read_array_meta(to);
-        for (from, at, count) in [(0, 0, index), (after, rest_at, (*buf).len - after)] {
-            transfer(
-                &meta.ops,
-                array_elem_ptr(buf, meta, from),
-                array_elem_ptr(to, &to_meta, at),
-                count,
-                Transfer::Copy,
-            );
-        }
-    }
-}
-
-/// Appends `*elem_ptr` to `buf` using Copy-on-Write semantics, consuming one
-/// owned claim on `buf` and returning the resulting owned handle.
-///
-/// - When `buf` is unique and unpinned (lazily demoting `Shared(1) -> Local(1)`):
-///   - Reuses `buf` in place if `len < cap`.
-///   - Otherwise grows into a new buffer by moving elements without extra retains,
-///     while preserving any aliased incoming element (`guide/src/stdlib/intro.md#value-vs-reference-semantics`).
-/// - When `buf` is shared or pinned (`foreign_borrows > 0`):
-///   - Allocates a fresh `Local(1)` snapshot, retains copied elements, appends
-///     the new element, and releases the caller's claim on `buf`.
-///
-/// # Safety
-/// - `buf` must be null or a live owned `Array` handle (1 claim transferred).
-/// - `elem_ptr` must point to a valid readable element of the array's type.
-/// - `ops` must be a valid non-null pointer to [`ElemOps`] matching `buf`.
-#[unsafe(no_mangle)]
-// KANI: proof_array_push_second
-pub unsafe extern "C" fn rt_array_push(
-    buf: *mut BufferHeader,
-    elem_ptr: *const u8,
-    ops: *const ElemOps,
-) -> *mut BufferHeader {
-    if ops.is_null() {
-        eprintln!("finch runtime trap: rt_array_push called with null ElemOps");
-        std::process::abort();
-    }
-    // SAFETY: Only a buffer without other owners is changed. A full or shared
-    // one is replaced. The new element is copied before the old buffer is
-    // given up, so `elem_ptr` may point into it.
-    // KANI: proof_array_push_second
-    unsafe {
-        if buf.is_null() {
-            let first = alloc_array_buffer(next_growth_cap(0, 1), *ops);
-            append(first, &*ops, 0, elem_ptr);
-            return first;
-        }
-        let meta = read_array_meta(buf);
-        let (len, cap) = ((*buf).len, (*buf).cap);
-        let unique = try_demote_unique_cow_buffer(buf);
-        if unique && len < cap {
-            append(buf, &meta.ops, len, elem_ptr);
-            return buf;
-        }
-        let next = alloc_array_buffer(shared_cow_push_cap(len, cap), meta.ops);
-        let next_meta = read_array_meta(next);
-        append(next, &meta.ops, len, elem_ptr);
-        let how = if unique {
-            Transfer::Move
-        } else {
-            Transfer::Copy
-        };
-        let (from, to) = (
-            array_elem_ptr(buf, &meta, 0),
-            array_elem_ptr(next, &next_meta, 0),
-        );
-        transfer(&meta.ops, from, to, len, how);
-        if unique {
-            array_free_storage_only(buf.cast::<ObjHeader>());
-        } else {
-            rt_rc_dec(buf.cast::<ObjHeader>());
-        }
-        next
-    }
-}
-
-/// Stores a copy of `*elem` at `len` and makes it the last element.
-///
-/// # Safety
-/// - Only the caller may be able to reach `buf`, an array with elements for
-///   `ops` and more than `len` slots. The caller fills those before `len`.
-/// - `elem` must point to an initialized element for `ops`.
-#[inline]
-// KANI: proof_array_push_second
-unsafe fn append(buf: *mut BufferHeader, ops: &ElemOps, len: usize, elem: *const u8) {
-    // SAFETY: The slot at `len` is within the capacity and owns nothing yet.
-    // KANI: proof_array_push_second
-    unsafe {
-        let slot = array_elem_ptr(buf, &read_array_meta(buf), len);
-        transfer(ops, elem, slot, 1, Transfer::Copy);
-        (*buf).len = len + 1;
-    }
-}
-
-/// Pops the last element of `*buf_inout` using Copy-on-Write semantics,
-/// writing the owned popped element to `out_elem` and updating `*buf_inout`.
-///
-/// Returns `true` if an element was popped, or `false` if the array was empty.
-///
-/// # Safety
-/// - `buf_inout` must be a valid non-null pointer holding an owned `Array` handle.
-/// - If the array is non-empty, `out_elem` must be valid and writable for
-///   `elem_size` bytes aligned to `elem_align`.
-#[unsafe(no_mangle)]
-// KANI: proof_array_pop_transfer
-pub unsafe extern "C" fn rt_array_pop(
-    buf_inout: *mut *mut BufferHeader,
-    out_elem: *mut u8,
-) -> bool {
-    if buf_inout.is_null() {
-        return false;
-    }
-    // SAFETY: Caller guarantees `buf_inout` is valid and readable.
-    // KANI: proof_array_pop_transfer
-    let buf = unsafe { *buf_inout };
-    // SAFETY: `buffer_len` safely handles null.
-    // KANI: proof_array_pop_transfer
-    let len = unsafe { buffer_len(buf) };
-    if len == 0 {
-        return false;
-    }
-
-    let last = len - 1;
-    // SAFETY: The array has an element, so `buf` is live. Its last element
-    // moves to the caller only if there is no other owner. Otherwise the
-    // caller gets a copy, and its slot is updated before the old claim is
-    // released.
-    // KANI: proof_array_pop_transfer
-    unsafe {
-        let meta = read_array_meta(buf);
-        let slot = array_elem_ptr(buf, &meta, last);
-        if try_demote_unique_cow_buffer(buf) {
-            transfer(&meta.ops, slot, out_elem, 1, Transfer::Move);
-            (*buf).len = last;
-        } else {
-            transfer(&meta.ops, slot, out_elem, 1, Transfer::Copy);
-            *buf_inout = copy_range(buf, &meta, 0, last);
-            rt_rc_dec(buf.cast::<ObjHeader>());
-        }
-    }
-    true
-}
-
-/// Copies `count` elements from `start` into a new array of exactly that
-/// capacity. No elements give the empty handle.
-///
-/// # Safety
-/// `buf` must be a live `Array` buffer with matching `meta` that holds at
-/// least `start + count` elements.
+/// - `buf` must be a live `Array` buffer with matching `meta` that holds the
+///   range. The caller keeps its claim.
+/// - `to` must be another array for the same elements with uninitialized room
+///   for all of them.
 // KANI: proof_array_slice_claims
-unsafe fn copy_range(
+pub(super) unsafe fn copy_slots(
     buf: *mut BufferHeader,
     meta: &ArrayMeta,
-    start: usize,
-    count: usize,
-) -> *mut BufferHeader {
-    if count == 0 {
-        return EMPTY_BUFFER_HANDLE;
-    }
-    // SAFETY: The source elements are initialized. The length covers the
-    // new ones only after each owns its claim.
+    range: Range<usize>,
+    to: *mut BufferHeader,
+    at: usize,
+) {
+    // SAFETY: Every source slot is initialized. Both arrays have the same
+    // operations, so their elements start at the same offset.
     // KANI: proof_array_slice_claims
     unsafe {
-        let next = alloc_array_buffer(count, meta.ops);
-        let next_meta = read_array_meta(next);
-        let (from, to) = (
-            array_elem_ptr(buf, meta, start),
-            array_elem_ptr(next, &next_meta, 0),
+        transfer(
+            &meta.ops,
+            array_elem_ptr(buf, meta, range.start),
+            array_elem_ptr(to, meta, at),
+            range.len(),
+            Transfer::Copy,
         );
-        transfer(&meta.ops, from, to, count, Transfer::Copy);
+    }
+}
+
+/// Copies a range of elements into a new array of exactly that capacity. An
+/// empty range gives the empty handle.
+///
+/// # Safety
+/// `buf` must be a live `Array` buffer with matching `meta` that holds the
+/// range.
+// KANI: proof_array_slice_claims
+pub(super) unsafe fn copy_range(
+    buf: *mut BufferHeader,
+    meta: &ArrayMeta,
+    range: Range<usize>,
+) -> *mut BufferHeader {
+    if range.is_empty() {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    // SAFETY: The new array has a slot for each element. Its length covers
+    // them only after each owns its claim.
+    // KANI: proof_array_slice_claims
+    unsafe {
+        let count = range.len();
+        let next = alloc_array_buffer(count, meta.ops);
+        copy_slots(buf, meta, range, next, 0);
         (*next).len = count;
         next
     }
 }
 
-/// Returns a newly owned CoW `Array` containing the half-open slice `start..<end`
-/// of borrowed array `buf`. Traps (aborts) if `start > end || end > len`.
+/// Returns an owned CoW `Array` containing the half-open slice `start..<end`
+/// of borrowed array `buf`, which is `buf` itself if that is all of it. Traps
+/// (aborts) if `start > end || end > len`.
 ///
 /// Never demotes or consumes `buf`.
 ///
@@ -774,11 +705,16 @@ pub unsafe extern "C" fn rt_array_slice(
     if start == end {
         return EMPTY_BUFFER_HANDLE;
     }
-    // SAFETY: The range is not empty, so `buf` is live and holds it.
+    let buf = buf.cast_mut();
+    // SAFETY: The range is not empty, so `buf` is live and holds it. An edit
+    // of the whole array through either claim makes a copy first.
     // KANI: proof_array_slice_claims
     unsafe {
-        let buf = buf.cast_mut();
-        copy_range(buf, &read_array_meta(buf), start, end - start)
+        if end - start == len {
+            rt_rc_inc(buf.cast());
+            return buf;
+        }
+        copy_range(buf, &read_array_meta(buf), start..end)
     }
 }
 
