@@ -526,39 +526,31 @@ fn lower_binary(
     let lhs = fl.expect_scalar(lhs_val, "BinaryOp lhs", span)?;
     let rhs = fl.expect_scalar(rhs_val, "BinaryOp rhs", span)?;
 
+    let signed = is_signed_int(&lhs_ty);
     match op {
-        // -------------------------------------------------------------------
-        // Checked trapping integer arithmetic (ALL build modes, historical design archive: `book/cranelift.md`)
-        // -------------------------------------------------------------------
-        BinaryOp::Add => {
-            let signed = is_signed_int(&lhs_ty);
-            let (res, ovf) = if signed {
+        BinaryOp::Add | BinaryOp::AddOverflows => {
+            let result = if signed {
                 fb.ins().sadd_overflow(lhs, rhs)
             } else {
                 fb.ins().uadd_overflow(lhs, rhs)
             };
-            fb.ins().trapnz(ovf, TrapCode::INTEGER_OVERFLOW);
-            Ok(res)
+            Ok(overflow_result(fb, op, result))
         }
-        BinaryOp::Sub => {
-            let signed = is_signed_int(&lhs_ty);
-            let (res, ovf) = if signed {
+        BinaryOp::Sub | BinaryOp::SubOverflows => {
+            let result = if signed {
                 fb.ins().ssub_overflow(lhs, rhs)
             } else {
                 fb.ins().usub_overflow(lhs, rhs)
             };
-            fb.ins().trapnz(ovf, TrapCode::INTEGER_OVERFLOW);
-            Ok(res)
+            Ok(overflow_result(fb, op, result))
         }
-        BinaryOp::Mul => {
-            let signed = is_signed_int(&lhs_ty);
-            let (res, ovf) = if signed {
+        BinaryOp::Mul | BinaryOp::MulOverflows => {
+            let result = if signed {
                 fb.ins().smul_overflow(lhs, rhs)
             } else {
                 fb.ins().umul_overflow(lhs, rhs)
             };
-            fb.ins().trapnz(ovf, TrapCode::INTEGER_OVERFLOW);
-            Ok(res)
+            Ok(overflow_result(fb, op, result))
         }
         BinaryOp::Div | BinaryOp::Rem => {
             // Explicit zero-divisor trap guard.
@@ -605,60 +597,22 @@ fn lower_binary(
         // -------------------------------------------------------------------
         // Comparisons -> canonical `Bool` (`0` or `1` in `I8`)
         // -------------------------------------------------------------------
-        BinaryOp::Eq => Ok(emit_cmp(
-            fb,
-            &lhs_ty,
-            lhs,
-            rhs,
-            FloatCC::Equal,
-            IntCC::Equal,
-            IntCC::Equal,
-        )),
-        BinaryOp::Ne => Ok(emit_cmp(
-            fb,
-            &lhs_ty,
-            lhs,
-            rhs,
-            FloatCC::NotEqual,
-            IntCC::NotEqual,
-            IntCC::NotEqual,
-        )),
-        BinaryOp::Lt => Ok(emit_cmp(
-            fb,
-            &lhs_ty,
-            lhs,
-            rhs,
-            FloatCC::LessThan,
-            IntCC::SignedLessThan,
-            IntCC::UnsignedLessThan,
-        )),
-        BinaryOp::Le => Ok(emit_cmp(
-            fb,
-            &lhs_ty,
-            lhs,
-            rhs,
-            FloatCC::LessThanOrEqual,
-            IntCC::SignedLessThanOrEqual,
-            IntCC::UnsignedLessThanOrEqual,
-        )),
-        BinaryOp::Gt => Ok(emit_cmp(
-            fb,
-            &lhs_ty,
-            lhs,
-            rhs,
-            FloatCC::GreaterThan,
-            IntCC::SignedGreaterThan,
-            IntCC::UnsignedGreaterThan,
-        )),
-        BinaryOp::Ge => Ok(emit_cmp(
-            fb,
-            &lhs_ty,
-            lhs,
-            rhs,
-            FloatCC::GreaterThanOrEqual,
-            IntCC::SignedGreaterThanOrEqual,
-            IntCC::UnsignedGreaterThanOrEqual,
-        )),
+        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+            let (float, int) = match op {
+                BinaryOp::Eq => (FloatCC::Equal, IntCC::Equal),
+                BinaryOp::Ne => (FloatCC::NotEqual, IntCC::NotEqual),
+                BinaryOp::Lt => (FloatCC::LessThan, IntCC::SignedLessThan),
+                BinaryOp::Le => (FloatCC::LessThanOrEqual, IntCC::SignedLessThanOrEqual),
+                BinaryOp::Gt => (FloatCC::GreaterThan, IntCC::SignedGreaterThan),
+                _ => (FloatCC::GreaterThanOrEqual, IntCC::SignedGreaterThanOrEqual),
+            };
+            Ok(if lhs_ty == MirType::Float64 {
+                fb.ins().fcmp(float, lhs, rhs)
+            } else {
+                let int = if signed { int } else { int.unsigned() };
+                fb.ins().icmp(int, lhs, rhs)
+            })
+        }
 
         // -------------------------------------------------------------------
         // Bitwise operators
@@ -668,12 +622,26 @@ fn lower_binary(
         BinaryOp::BitXor => Ok(fb.ins().bxor(lhs, rhs)),
         BinaryOp::Shl => Ok(fb.ins().ishl(lhs, rhs)),
         BinaryOp::Shr => {
-            if is_signed_int(&lhs_ty) {
+            if signed {
                 Ok(fb.ins().sshr(lhs, rhs))
             } else {
                 Ok(fb.ins().ushr(lhs, rhs))
             }
         }
+    }
+}
+
+/// Checked arithmetic traps on overflow. A test for overflow returns the flag.
+fn overflow_result(
+    fb: &mut FunctionBuilder<'_>,
+    op: BinaryOp,
+    (value, overflow): (Value, Value),
+) -> Value {
+    if op.is_checked() {
+        fb.ins().trapnz(overflow, TrapCode::INTEGER_OVERFLOW);
+        value
+    } else {
+        overflow
     }
 }
 
@@ -860,27 +828,6 @@ pub fn store_value_at(
         LoweredValue::Addr { addr: src_addr, .. } => {
             emit_memcpy(fb, dst_addr, src_addr, size, align);
         }
-    }
-}
-
-fn emit_cmp(
-    fb: &mut FunctionBuilder<'_>,
-    lhs_ty: &MirType,
-    lhs: Value,
-    rhs: Value,
-    fcc: FloatCC,
-    signed_cc: IntCC,
-    unsigned_cc: IntCC,
-) -> Value {
-    if matches!(lhs_ty, MirType::Float64) {
-        fb.ins().fcmp(fcc, lhs, rhs)
-    } else {
-        let cc = if is_signed_int(lhs_ty) {
-            signed_cc
-        } else {
-            unsigned_cc
-        };
-        fb.ins().icmp(cc, lhs, rhs)
     }
 }
 

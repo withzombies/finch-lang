@@ -433,6 +433,60 @@ func main() {
 }
 
 #[test]
+fn arithmetic_that_cannot_trap_matches_exact_integers() {
+    let mut source = String::new();
+    let mut main = String::from("func main() {\n");
+    for (kind, min, max) in kinds() {
+        writeln!(
+            source,
+            r#"func check{kind}(_ a: {kind}, _ b: {kind}, _ checked: [{kind}?], _ clamped: [{kind}]) {{
+    precondition([a.checkedAdd(b), a.checkedSubtract(b), a.checkedMultiply(b), a.checkedDivide(b)] == checked)
+    precondition([a.saturatingAdd(b), a.saturatingSubtract(b), a.saturatingMultiply(b), a.min(b), a.max(b)] == clamped)
+    precondition(a.clamped(to: b.min(0)...b.max(0)) == a.max(b.min(0)).min(b.max(0)))
+}}"#
+        )
+        .expect("write source");
+        let root = 1_i128 << ((128 - (max as u128).leading_zeros()) / 2);
+        let values: BTreeSet<_> = [min, min + 1, -root - 1, -root, -1, 0, 1, 2]
+            .into_iter()
+            .chain([root - 1, root, root + 1, max / 2, max / 2 + 1, max - 1, max])
+            .filter(|value| (min..=max).contains(value))
+            .collect();
+        writeln!(main, "    all{kind}()").expect("write call");
+        writeln!(source, "func all{kind}() {{").expect("write source");
+        for &a in &values {
+            for &b in &values {
+                let exact = [Some(a + b), Some(a - b), a.checked_mul(b), a.checked_div(b)];
+                let checked = exact.map(|value| match value {
+                    Some(value) if (min..=max).contains(&value) => format!(".some({value})"),
+                    _ => "nil".into(),
+                });
+                let clamped = [a + b, a - b, a.saturating_mul(b), a.min(b), a.max(b)]
+                    .map(|value| value.clamp(min, max).to_string());
+                writeln!(
+                    source,
+                    "    check{kind}({a}, {b}, [{}], [{}])",
+                    checked.join(", "),
+                    clamped.join(", ")
+                )
+                .expect("write case");
+            }
+        }
+        source.push_str("}\n");
+    }
+    source.push_str(&main);
+    source.push_str("}\n");
+    for release in [false, true] {
+        let (dir, bin) = common::build_finch_profile("exact_integers", &source, release);
+        let output = common::run_bounded(
+            Command::new(bin).current_dir(dir.path()),
+            Duration::from_secs(10),
+        );
+        assert!(output.status.success(), "release={release}: {output:?}");
+    }
+}
+
+#[test]
 fn overflow_cannot_turn_a_json_number_into_infinity() {
     let source = r#"
 import json

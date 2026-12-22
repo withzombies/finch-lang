@@ -58,6 +58,12 @@ pub enum BinaryOp {
     WrapSub,
     /// Two's-complement wrapping multiplication (`&*`).
     WrapMul,
+    /// Does the exact sum lie outside the operands' type? Never traps.
+    AddOverflows,
+    /// Does the exact difference lie outside the operands' type?
+    SubOverflows,
+    /// Does the exact product lie outside the operands' type?
+    MulOverflows,
     /// IEEE-754 `Float64` addition.
     FAdd,
     /// IEEE-754 `Float64` subtraction.

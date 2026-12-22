@@ -57,6 +57,14 @@ impl Integer {
         Ok(Value::Int(result))
     }
 
+    fn overflows(self, value: Option<i128>) -> Eval<Value> {
+        let fits = match value {
+            Some(value) => Self::cast(value, self.bits, self.signed)?.value == value,
+            None => false,
+        };
+        Ok(Value::Bool(!fits))
+    }
+
     fn wrapping(self, value: i128) -> Eval<Value> {
         Ok(Value::Int(Self::cast(value, self.bits, self.signed)?))
     }
@@ -83,6 +91,9 @@ impl Integer {
             WrapAdd => self.wrapping(a + b),
             WrapSub => self.wrapping(a - b),
             WrapMul => self.wrapping(a.wrapping_mul(b)),
+            AddOverflows => self.overflows(Some(a + b)),
+            SubOverflows => self.overflows(Some(a - b)),
+            MulOverflows => self.overflows(a.checked_mul(b)),
             Shl | Shr => {
                 let shift = (b as u32) & u32::from(self.bits - 1);
                 self.wrapping(if op == Shl { a << shift } else { a >> shift })
