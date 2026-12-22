@@ -167,8 +167,9 @@ impl FnLowerer<'_, '_> {
         let ty = self.resolve_ty(&field.value.ty);
         // A generic Display bound only promises text, even when instantiated
         // with an integer. Use the statically checked presentation category.
-        if field.conversion.is_none()
-            && !field.uses_debug()
+        // A field without a format takes the shorter conversion below.
+        if spec.colon.is_some()
+            && field.conversion.is_none()
             && matches!(field.value.ty, Ty::Int(_) | Ty::Float64)
         {
             return Some(options.emit(&mut self.b, value, &ty, field.span));
