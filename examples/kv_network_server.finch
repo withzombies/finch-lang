@@ -34,7 +34,7 @@ impl KvStore {
 
     func set(key: String, value: String) {
         self.values[key] = value
-        self.appendAudit("SET \(key)")
+        self.appendAudit(f"SET {key}")
     }
 
     func get(key: String) -> String? {
@@ -44,7 +44,7 @@ impl KvStore {
     func addTag(key: String, tag: String) {
         let existing: Set<String> = self.tags[key] ?? Set<String>()
         self.tags = self.tags.inserting(existing.inserting(tag), forKey: key)
-        self.appendAudit("TAG \(key) \(tag)")
+        self.appendAudit(f"TAG {key} {tag}")
     }
 
     func sortedTags(for key: String) -> [String] {
@@ -56,7 +56,7 @@ impl KvStore {
         if self.values.containsKey(key) {
             self.values = self.values.removing(key)
             self.tags = self.tags.removing(key)
-            self.appendAudit("DEL \(key)")
+            self.appendAudit(f"DEL {key}")
             return true
         }
         return false
@@ -121,7 +121,7 @@ impl KvActor {
             let found = self.owner.call { store in store.get(key: key) }?
             if let v = found {
                 _ = self.readCache.set(key, v)
-                return .ok(("VAL \(v)", false))
+                return .ok((f"VAL {v}", false))
             }
             return .ok(("MISSING", false))
         }
@@ -135,7 +135,7 @@ impl KvActor {
         if op == "TAGS" && parts.count >= 2 {
             let key = parts[1]
             let tags = self.owner.call { store in store.sortedTags(for: key) }?
-            return .ok(("TAGS \(tags.join(","))", false))
+            return .ok((f"TAGS {tags.join(",")}", false))
         }
         if op == "DEL" && parts.count >= 2 {
             let key = parts[1]
@@ -146,7 +146,7 @@ impl KvActor {
         }
         if op == "STATS" {
             let st = self.owner.call { store in store.stats() }?
-            return .ok(("STATS keys=\(st.keys) tags=\(st.totalTags) audit=\(st.auditCount) cmds=\(cmdCount)", false))
+            return .ok((f"STATS keys={st.keys} tags={st.totalTags} audit={st.auditCount} cmds={cmdCount}", false))
         }
         return .ok(("ERR unknown", false))
     }
@@ -163,7 +163,7 @@ func handleConnection(_ connection: Socket, actor: KvActor) -> Result<Void, IOEr
             }
             match actor.execute(line) {
                 case let .ok((reply, shouldQuit)) => {
-                    socket.writeAll("\(reply)\n")?
+                    socket.writeAll(f"{reply}\n")?
                     if shouldQuit { break }
                 }
                 case .err(_) => {
@@ -202,24 +202,24 @@ func runServerAcceptor(
 }
 
 func sendAndExpect(_ socket: Socket, command: String, expected: String) -> Result<Void, IOError> {
-    socket.writeAll("\(command)\n")?
+    socket.writeAll(f"{command}\n")?
     let reply = socket.readLine()?
     assert(reply == expected)
     return .ok(())
 }
 
 func runWorkerClient(port: Int, clientId: Int) -> Result<Void, IOError> {
-    io.withConnection("127.0.0.1:\(port)") { socket in
+    io.withConnection(f"127.0.0.1:{port}") { socket in
         if clientId % 3 == 0 {
             tasks.yieldNow()
         }
-        sendAndExpect(socket, command: "SET item-\(clientId) val-\(clientId)", expected: "OK")?
-        sendAndExpect(socket, command: "SET tmp-\(clientId) scratch", expected: "OK")?
-        sendAndExpect(socket, command: "TAG item-\(clientId) worker-\(clientId % 4)", expected: "OK")?
-        sendAndExpect(socket, command: "TAG shared:cluster shard-\(clientId % 4)", expected: "OK")?
-        sendAndExpect(socket, command: "GET item-\(clientId)", expected: "VAL val-\(clientId)")?
-        sendAndExpect(socket, command: "DEL tmp-\(clientId)", expected: "DELETED")?
-        sendAndExpect(socket, command: "GET tmp-\(clientId)", expected: "MISSING")?
+        sendAndExpect(socket, command: f"SET item-{clientId} val-{clientId}", expected: "OK")?
+        sendAndExpect(socket, command: f"SET tmp-{clientId} scratch", expected: "OK")?
+        sendAndExpect(socket, command: f"TAG item-{clientId} worker-{clientId % 4}", expected: "OK")?
+        sendAndExpect(socket, command: f"TAG shared:cluster shard-{clientId % 4}", expected: "OK")?
+        sendAndExpect(socket, command: f"GET item-{clientId}", expected: f"VAL val-{clientId}")?
+        sendAndExpect(socket, command: f"DEL tmp-{clientId}", expected: "DELETED")?
+        sendAndExpect(socket, command: f"GET tmp-{clientId}", expected: "MISSING")?
         sendAndExpect(socket, command: "QUIT", expected: "BYE")?
         return .ok(())
     }
@@ -234,7 +234,7 @@ func readPipelinedResponses(_ reader: Socket, count: Int) -> Result<[String], IO
 }
 
 func runPipelinedDuplexClient(port: Int) -> Result<String, IOError> {
-    io.withConnection("127.0.0.1:\(port)") { socket in
+    io.withConnection(f"127.0.0.1:{port}") { socket in
         let reader = socket
         par let replies = readPipelinedResponses(reader, count: 6)?
 
@@ -254,37 +254,37 @@ func runPipelinedDuplexClient(port: Int) -> Result<String, IOError> {
 }
 
 func runVerifierClient(port: Int) -> Result<[String], IOError> {
-    io.withConnection("127.0.0.1:\(port)") { socket in
+    io.withConnection(f"127.0.0.1:{port}") { socket in
         var report: [String] = []
         socket.writeAll("GET item-7\n")?
         let r1 = socket.readLine()?
         assert(r1 == "VAL val-7")
-        report = report.appending("get_item7=\(r1)")
+        report = report.appending(f"get_item7={r1}")
 
         socket.writeAll("GET tmp-7\n")?
         let r2 = socket.readLine()?
         assert(r2 == "MISSING")
-        report = report.appending("get_tmp7=\(r2)")
+        report = report.appending(f"get_tmp7={r2}")
 
         socket.writeAll("GET pipe-b\n")?
         let r3 = socket.readLine()?
         assert(r3 == "VAL beta")
-        report = report.appending("get_pipeb=\(r3)")
+        report = report.appending(f"get_pipeb={r3}")
 
         socket.writeAll("TAGS shared:cluster\n")?
         let r4 = socket.readLine()?
         assert(r4 == "TAGS shard-0,shard-1,shard-2,shard-3")
-        report = report.appending("tags_cluster=\(r4)")
+        report = report.appending(f"tags_cluster={r4}")
 
         socket.writeAll("TAGS pipe-a\n")?
         let r5 = socket.readLine()?
         assert(r5 == "TAGS duplex,fast")
-        report = report.appending("tags_pipea=\(r5)")
+        report = report.appending(f"tags_pipea={r5}")
 
         socket.writeAll("STATS\n")?
         let r6 = socket.readLine()?
         assert(r6 == "STATS keys=17 tags=21 audit=79 cmds=132")
-        report = report.appending("stats=\(r6)")
+        report = report.appending(f"stats={r6}")
 
         socket.writeAll("QUIT\n")?
         let r7 = socket.readLine()?
@@ -325,7 +325,7 @@ func runClients(port: Int) -> Result<ClientSummary, IOError> {
 
     let failed = clientErrors.read()
     if failed > 0 {
-        return .err(.other("\(failed) loopback clients failed"))
+        return .err(.other(f"{failed} loopback clients failed"))
     }
     let report = runVerifierClient(port: port)?
     return .ok(ClientSummary(
@@ -351,7 +351,7 @@ func runServerAndClients(
     par let summary = runClients(port: port)?
 
     guard serverHandled == 17 && connErrors.read() == 0 else {
-        return .err(.other("handled \(serverHandled) of 17 connections with \(connErrors.read()) errors"))
+        return .err(.other(f"handled {serverHandled} of 17 connections with {connErrors.read()} errors"))
     }
     assert(summary.concurrentClients == 16)
     assert(actor.commandCounter.read() == 133)
@@ -359,12 +359,12 @@ func runServerAndClients(
     assert(actor.touchedKeys.count() >= 17)
 
     print("listener_bound=true")
-    print("connections_handled=\(serverHandled) concurrent_clients=\(summary.concurrentClients)")
-    print("duplex_pipeline=\(summary.pipeSummary)")
+    print(f"connections_handled={serverHandled} concurrent_clients={summary.concurrentClients}")
+    print(f"duplex_pipeline={summary.pipeSummary}")
     for line in summary.verifierLines {
         print(line)
     }
-    print("total_commands=\(actor.commandCounter.read())")
+    print(f"total_commands={actor.commandCounter.read()}")
     return .ok(())
 }
 
@@ -386,5 +386,5 @@ func runKvServerShowcase() -> Result<Void, IOError> {
 }
 
 func main() -> Result<Void, String> {
-    runKvServerShowcase().mapError { error in "kv_error=\(io.errorMessage(error))" }
+    runKvServerShowcase().mapError { error in f"kv_error={io.errorMessage(error)}" }
 }

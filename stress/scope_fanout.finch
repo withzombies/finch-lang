@@ -38,5 +38,5 @@ func main() {
         run(jobs, start: wave * batch, count: batch)
     }
     for job in jobs { precondition(job.visits.read() == 1) }
-    print("ok scope_fanout jobs=\(count) scopes=\(count / batch)")
+    print(f"ok scope_fanout jobs={count} scopes={count / batch}")
 }

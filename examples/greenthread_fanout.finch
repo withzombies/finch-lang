@@ -48,11 +48,11 @@ class VaultCluster {
 }
 
 func shardName(_ shard: Int) -> String {
-    return "shard-\(shard)"
+    return f"shard-{shard}"
 }
 
 func formatIntList(_ items: [Int]) -> String {
-    return fmt.joinMapped(items, separator: ",") { n in "\(n)" }
+    return fmt.joinMapped(items, separator: ",") { n in f"{n}" }
 }
 
 func runShardWorker(workerId: Int, ctx: ShardContext) {
@@ -80,7 +80,7 @@ func runShardWorker(workerId: Int, ctx: ShardContext) {
     let rawCafe = if workerId % 2 == 0 { "caf\u{E9}" } else { "cafe\u{301}" }
     let cafeTag = rawCafe.normalized(.nfc)
     let parityTag = if workerId % 2 == 0 { "even" } else { "odd" }
-    let shardTag = "only-\(shard)"
+    let shardTag = f"only-{shard}"
 
     _ = ctx.shards[shard].insertAll([cafeTag, "shared", parityTag, shardTag])
     _ = ctx.completed.add(1)
@@ -94,9 +94,9 @@ func processParMapItem(_ id: Int, counter: Atomic<Int>) -> WorkItem {
 
     let regionIdx = id % 3
     let rawLine = if id % 2 == 0 {
-        "  cafe\u{301} , region-\(regionIdx) , e\u{301}👩🏽‍💻  "
+        f"  cafe\u{301} , region-{regionIdx} , e\u{301}👩🏽‍💻  "
     } else {
-        "  caf\u{E9} , region-\(regionIdx) , e\u{301}👩🏽‍💻  "
+        f"  caf\u{E9} , region-{regionIdx} , e\u{301}👩🏽‍💻  "
     }
 
     let parts = rawLine.trimmed().split(separator: ",")
@@ -141,7 +141,7 @@ func applyTransferFromA(_ vaults: VaultCluster, step: Int) -> Bool {
     guard decision == .applied else {
         return false
     }
-    appendAudit(vaults.audit, entry: "A->BC:\(step)")
+    appendAudit(vaults.audit, entry: f"A->BC:{step}")
     _ = vaults.ops.add(1)
     return true
 }
@@ -161,7 +161,7 @@ func applyTransferFromD(_ vaults: VaultCluster, step: Int) -> Bool {
     guard decision == .applied else {
         return false
     }
-    appendAudit(vaults.audit, entry: "D->BC:\(step)")
+    appendAudit(vaults.audit, entry: f"D->BC:{step}")
     _ = vaults.ops.add(1)
     return true
 }
@@ -222,7 +222,7 @@ func main() {
     let histSnap = ctx.histogram.snapshot()
     let sortedHistKeys = histSnap.keys().sorted()
     assert(sortedHistKeys.count == 4)
-    let histParts = sortedHistKeys.map { k in "\(k)=\(histSnap.get(k, default: 0))" }
+    let histParts = sortedHistKeys.map { k in f"{k}={histSnap.get(k, default: 0)}" }
     assert(histSnap.get("shard-0", default: 0) == 30)
     assert(histSnap.get("shard-1", default: 0) == 30)
     assert(histSnap.get("shard-2", default: 0) == 30)
@@ -343,13 +343,13 @@ func main() {
     let totalGreenThreads = ctx.completed.read() + ctx.mapped.read() + vaults.ops.read() + 2
     assert(totalGreenThreads == 250)
 
-    print("greenthreads_total=\(totalGreenThreads)")
-    print("histogram=\(histParts.join(","))")
-    print("grouped_sum=\(sumAllIds)")
-    print("set_common=\(commonSorted.join(","))")
-    print("set_union_count=\(unionSorted.count)")
-    print("set_only0=\(onlyZeroSorted.join(","))")
-    print("parmap_count=\(results.count) region0=\(regionZeroIds.count) high_scores=\(highScores.count) total_score=\(totalScore)")
-    print("utf8_nfc_ok=\(allLabelsNfc) sample_high=\(formatIntList(highScores.slice(0..<5)))")
-    print("vaults=A:\(finalA),B:\(finalB),C:\(finalC),D:\(finalD) total=\(totalVaults) ops=\(vaults.ops.read())")
+    print(f"greenthreads_total={totalGreenThreads}")
+    print(f"histogram={histParts.join(",")}")
+    print(f"grouped_sum={sumAllIds}")
+    print(f"set_common={commonSorted.join(",")}")
+    print(f"set_union_count={unionSorted.count}")
+    print(f"set_only0={onlyZeroSorted.join(",")}")
+    print(f"parmap_count={results.count} region0={regionZeroIds.count} high_scores={highScores.count} total_score={totalScore}")
+    print(f"utf8_nfc_ok={allLabelsNfc} sample_high={formatIntList(highScores.slice(0..<5))}")
+    print(f"vaults=A:{finalA},B:{finalB},C:{finalC},D:{finalD} total={totalVaults} ops={vaults.ops.read()}")
 }

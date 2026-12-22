@@ -72,7 +72,7 @@ func testArchiverEndToEndOfflineWithMemFsAndMocks() {
             assert(report.summary.uniqueDigests == 3)
         }
         case let .err(msg) => {
-            print("CRAWL ERR: \(msg)")
+            print(f"CRAWL ERR: {msg}")
             assert(false)
         }
     }
@@ -123,7 +123,7 @@ func testArchiverEndToEndOfflineWithMemFsAndMocks() {
             assert(reencoded.isOk)
         }
         case let .err(err) => {
-            print("MANIFEST DECODE ERR: \(err)")
+            print(f"MANIFEST DECODE ERR: {err}")
             assert(false)
         }
     }
@@ -158,7 +158,7 @@ func checkExists(_ memFs: fs.MemFs, _ path: String) {
     match memFs.readString(path) {
         case .ok(_) => {}
         case let .err(e) => {
-            print("FAIL: missing \(path): \(e)")
+            print(f"FAIL: missing {path}: {e}")
             assert(false)
         }
     }
@@ -166,7 +166,7 @@ func checkExists(_ memFs: fs.MemFs, _ path: String) {
 
 func checkMsg(_ cond: Bool, _ msg: String) {
     if !cond {
-        print("FAIL: \(msg)")
+        print(f"FAIL: {msg}")
         assert(false)
     }
 }
@@ -230,13 +230,13 @@ func testWholeSiteMultiHopNoParentAndAssetBudget() {
         telemetry: ArchiveTelemetry(logger: logger, tracer: tracer)
     ) {
         case let .ok(report) => {
-            checkMsg(report.pagesSaved == 4, "pagesSaved=\(report.pagesSaved)")
-            checkMsg(report.assetsSaved == 6, "assetsSaved=\(report.assetsSaved)")
-            checkMsg(report.entries.count == 10, "entries=\(report.entries.count)")
-            checkMsg(report.peakConcurrency >= 1, "peakConcurrency=\(report.peakConcurrency)")
+            checkMsg(report.pagesSaved == 4, f"pagesSaved={report.pagesSaved}")
+            checkMsg(report.assetsSaved == 6, f"assetsSaved={report.assetsSaved}")
+            checkMsg(report.entries.count == 10, f"entries={report.entries.count}")
+            checkMsg(report.peakConcurrency >= 1, f"peakConcurrency={report.peakConcurrency}")
         }
         case let .err(msg) => {
-            print("ERR: \(msg)")
+            print(f"ERR: {msg}")
             assert(false)
         }
     }
@@ -252,7 +252,7 @@ func testWholeSiteMultiHopNoParentAndAssetBudget() {
 
     guard let savedRoot = memFs.readString("/out/index.html")
         .ok() else { checkMsg(false, "read root"); return }
-    checkMsg(savedRoot.contains("href=\"_root/shared/base.css\""), "root base.css: \(savedRoot)")
+    checkMsg(savedRoot.contains("href=\"_root/shared/base.css\""), f"root base.css: {savedRoot}")
     checkMsg(savedRoot.contains("src=\"toc.html\""), "root toc.html")
     checkMsg(savedRoot.contains("href=\"index.html\""), "root index.html")
     checkMsg(savedRoot.contains("https://github.com/org/repo"), "root gh")
@@ -260,7 +260,7 @@ func testWholeSiteMultiHopNoParentAndAssetBudget() {
 
     guard let savedToc = memFs.readString("/out/toc.html")
         .ok() else { checkMsg(false, "read toc"); return }
-    checkMsg(savedToc.contains("href=\"index.html\""), "toc root: \(savedToc)")
+    checkMsg(savedToc.contains("href=\"index.html\""), f"toc root: {savedToc}")
 
     for req in mockHttp.recordedRequests() {
         checkMsg(!req.url.contains("other/secret.html"), "fetched other")
@@ -332,14 +332,14 @@ func testBoundedPoolWorklistPipelineMultiPage() {
         telemetry: ArchiveTelemetry(logger: logger, tracer: tracer)
     ) {
         case let .ok(report) => {
-            checkMsg(report.pagesSaved == 5, "pagesSaved=\(report.pagesSaved)")
-            checkMsg(report.assetsSaved == 2, "assetsSaved=\(report.assetsSaved)")
-            checkMsg(report.entries.count == 7, "entries=\(report.entries.count)")
-            checkMsg(report.summary.okCount == 7, "okCount=\(report.summary.okCount)")
-            checkMsg(report.peakConcurrency >= 1 && report.peakConcurrency <= 2, "peakConcurrency=\(report.peakConcurrency)")
+            checkMsg(report.pagesSaved == 5, f"pagesSaved={report.pagesSaved}")
+            checkMsg(report.assetsSaved == 2, f"assetsSaved={report.assetsSaved}")
+            checkMsg(report.entries.count == 7, f"entries={report.entries.count}")
+            checkMsg(report.summary.okCount == 7, f"okCount={report.summary.okCount}")
+            checkMsg(report.peakConcurrency >= 1 && report.peakConcurrency <= 2, f"peakConcurrency={report.peakConcurrency}")
         }
         case let .err(msg) => {
-            print("POOL ERR: \(msg)")
+            print(f"POOL ERR: {msg}")
             assert(false)
         }
     }
@@ -364,9 +364,9 @@ func testBoundedPoolWorklistPipelineMultiPage() {
     checkMsg(compress.gunzipString(gzJs) == .ok(jsBody), "gunzip js")
 
     guard let rows = store.all().ok() else { checkMsg(false, "store.all"); return }
-    checkMsg(rows.count == 7, "sql rows=\(rows.count)")
-    checkMsg(mockHttp.requestCount() == 7, "req count=\(mockHttp.requestCount())")
-    checkMsg(exporter.count() == 8, "spans=\(exporter.count())")
+    checkMsg(rows.count == 7, f"sql rows={rows.count}")
+    checkMsg(mockHttp.requestCount() == 7, f"req count={mockHttp.requestCount()}")
+    checkMsg(exporter.count() == 8, f"spans={exporter.count()}")
 }
 
 @Test

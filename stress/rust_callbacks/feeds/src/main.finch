@@ -30,5 +30,5 @@ func main() {
     let count = if process.args().contains("--heavy") { 1000 } else { 1 }
     for _ in 0..<count { collect() }
     precondition(Int(callback.drops()) == count)
-    print("feeds drained: \(count)")
+    print(f"feeds drained: {count}")
 }

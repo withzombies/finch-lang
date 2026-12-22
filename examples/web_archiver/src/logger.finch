@@ -21,11 +21,11 @@ func levelBadge(_ level: log.Level) -> term.Span {
 
 func formatAttrValue(_ value: log.AttrValue) -> String {
     match value {
-        case let .text(s) => if s.contains(" ") { "\"\(s)\"" } else { s }
-        case let .int(n) => "\(n)"
-        case let .float(f) => "\(f)"
+        case let .text(s) => if s.contains(" ") { f"\"{s}\"" } else { s }
+        case let .int(n) => f"{n}"
+        case let .float(f) => f"{f}"
         case let .flag(b) => if b { "true" } else { "false" }
-        case let .list(items) => "[\(items.count) items]"
+        case let .list(items) => f"[{items.count} items]"
         case .nullValue => "null"
     }
 }
@@ -57,12 +57,12 @@ impl ArchiverLogFormatter {
         }
         row.append(span: levelBadge(record.level))
         row.append(" ")
-        row.append("[\(record.target)]", style: dim)
+        row.append(f"[{record.target}]", style: dim)
         row.append(" ")
         row.append(record.message, style: term.Style.new().bold())
         for attr in record.attrs {
             row.append(" ")
-            row.append("\(attr.key)=", style: dim)
+            row.append(f"{attr.key}=", style: dim)
             row.append(formatAttrValue(attr.value))
         }
         return row.build()
@@ -111,9 +111,9 @@ pub func printArchiveReport(
         let status = term.Span.text(if entry.ok { "OK" } else { "ERR" }, style: term.Style.new().fg(color).bold())
         return [
             term.Line.from([status]),
-            plainCell("\(entry.status)"),
+            plainCell(f"{entry.status}"),
             plainCell(entry.httpVersion),
-            plainCell("d\(entry.depth)"),
+            plainCell(f"d{entry.depth}"),
             plainCell(fmt.bytes(entry.bytes)),
             plainCell(fmt.durationMs(entry.latencyMs)),
             plainCell(path)
@@ -131,18 +131,18 @@ pub func printArchiveReport(
     for line in table { printRow(line) }
 
     let s = report.summary
-    let concLabel = if config.concurrency == 0 { "unbounded" } else { "\(config.concurrency)" }
+    let concLabel = if config.concurrency == 0 { "unbounded" } else { f"{config.concurrency}" }
     print("")
     printHeading("Archive Summary (SQLite + JSON Manifest)")
     printRow(term.Line.from([term.ruleSpan(80, style: term.Style.new().dim())]))
     printRow(summaryRow("output_dir:", report.outDir))
     printRow(summaryRow("manifest_db:", report.manifestDbPath))
     printRow(summaryRow("manifest_json:", report.manifestJsonPath))
-    printRow(summaryRow("entries:", "total=\(s.totalEntries)  ok=\(s.okCount)  pages=\(report.pagesSaved)  assets=\(report.assetsSaved)  http2=\(s.http2Count)"))
-    printRow(summaryRow("payload:", "total=\(fmt.bytes(s.totalBytes))  unique_sha256=\(s.uniqueDigests)  duplicates=\(report.deduplicatedCount)  gzip=\(config.gzip)"))
-    printRow(summaryRow("latency:", "avg=\(fmt.durationMs(s.avgLatencyMs))  min=\(fmt.durationMs(s.minLatencyMs))  max=\(fmt.durationMs(s.maxLatencyMs))  wall=\(fmt.durationMs(report.wallClockMs))"))
-    printRow(summaryRow("concurrency:", "limit=\(concLabel)  peak_concurrency=\(report.peakConcurrency)"))
-    printRow(summaryRow("audit_logs:", "\(auditCount) records captured (redacted fanout)"))
+    printRow(summaryRow("entries:", f"total={s.totalEntries}  ok={s.okCount}  pages={report.pagesSaved}  assets={report.assetsSaved}  http2={s.http2Count}"))
+    printRow(summaryRow("payload:", f"total={fmt.bytes(s.totalBytes)}  unique_sha256={s.uniqueDigests}  duplicates={report.deduplicatedCount}  gzip={config.gzip}"))
+    printRow(summaryRow("latency:", f"avg={fmt.durationMs(s.avgLatencyMs)}  min={fmt.durationMs(s.minLatencyMs)}  max={fmt.durationMs(s.maxLatencyMs)}  wall={fmt.durationMs(report.wallClockMs)}"))
+    printRow(summaryRow("concurrency:", f"limit={concLabel}  peak_concurrency={report.peakConcurrency}"))
+    printRow(summaryRow("audit_logs:", f"{auditCount} records captured (redacted fanout)"))
 
     var totalNetMs = 0
     var totalCpuMs = 0
@@ -286,9 +286,9 @@ pub func renderSpanWaterfall(
     let rootPrefix = if useUnicode { "● " } else { "* " }
 
     var lines = [
-        "Concurrency Span Waterfall (trace=\(sorted[0].traceHex.prefix(16))..., total=\(wallClock)\(unitLabel))",
-        "\(fmt.padRight("SPAN", width: 32)) │\(fmt.padRight("0\(unitLabel)", width: barWidth / 2))\(fmt.padLeft("\(maxEnd - minStart)\(unitLabel)", width: barWidth - (barWidth / 2)))│ \(fmt.padLeft("DUR", width: 8))  SPAN_ID",
-        "\(term.rule(32))─┼\(term.rule(barWidth))┼\(term.rule(20))",
+        f"Concurrency Span Waterfall (trace={sorted[0].traceHex.prefix(16)}..., total={wallClock}{unitLabel})",
+        f"{fmt.padRight("SPAN", width: 32)} │{fmt.padRight(f"0{unitLabel}", width: barWidth / 2)}{fmt.padLeft(f"{maxEnd - minStart}{unitLabel}", width: barWidth - (barWidth / 2))}│ {fmt.padLeft("DUR", width: 8)}  SPAN_ID",
+        f"{term.rule(32)}─┼{term.rule(barWidth)}┼{term.rule(20)}",
     ]
     for row in sorted {
         let startCol = ((row.startUnit - minStart) * barWidth) / totalSpan
@@ -299,7 +299,7 @@ pub func renderSpanWaterfall(
             startCol: clampedStart, spanCols: spanCols, width: barWidth,
             fill: if row.isError { errChar } else { fillChar }, track: trackChar
         )
-        let name = plainCell("\(if row.isChild { childPrefix } else { rootPrefix })\(row.name)")
+        let name = plainCell(f"{if row.isChild { childPrefix } else { rootPrefix }}{row.name}")
         let label = name.truncated(to: 32, ellipsis: "...")
             .paddedRight(to: 32)
             .plain()
@@ -307,8 +307,8 @@ pub func renderSpanWaterfall(
         lines = lines.appending(f"{label} │{bar}│ {elapsed:>8}  {row.spanHex.prefix(8)}")
     }
     let speedup = if wallClock > 0 { fmt.ratio(childSum, wallClock) } else { "1.00" }
-    lines = lines.appending("\(term.rule(32))─┴\(term.rule(barWidth))┴\(term.rule(20))")
-    lines = lines.appending("Summary: wall=\(wallClock)\(unitLabel)  sum(child)=\(childSum)\(unitLabel)  speedup=\(speedup)x  spans=\(sorted.count)")
+    lines = lines.appending(f"{term.rule(32)}─┴{term.rule(barWidth)}┴{term.rule(20)}")
+    lines = lines.appending(f"Summary: wall={wallClock}{unitLabel}  sum(child)={childSum}{unitLabel}  speedup={speedup}x  spans={sorted.count}")
     return lines.join("\n")
 }
 

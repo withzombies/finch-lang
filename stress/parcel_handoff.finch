@@ -28,14 +28,14 @@ impl Drop for Receipt {
 
 func stamp(_ receipt: Receipt) -> Receipt {
     tasks.yieldNow()
-    receipt.stamp = "route-\(receipt.hop)"
+    receipt.stamp = f"route-{receipt.hop}"
     return receipt
 }
 
 func route(_ parcel: Parcel, hop: Int) -> Parcel {
     precondition(parcel.hops == hop)
     parcel.hops += 1
-    parcel.labels[hop % 4] = "route-\(hop)"
+    parcel.labels[hop % 4] = f"route-{hop}"
     tasks.yieldNow()
     _ = edits.add(1)
     return parcel
@@ -47,7 +47,7 @@ func forward(_ input: Parcel, hop: Int) -> Parcel {
 }
 
 func inspect(_ labels: [String], hop: Int) -> Bool {
-    let expected = if hop < 4 { "" } else { "route-\(hop - 4)" }
+    let expected = if hop < 4 { "" } else { f"route-{hop - 4}" }
     return labels[hop % 4] == expected
 }
 
@@ -66,7 +66,7 @@ func deliver(_ count: Int) -> Int {
         precondition(updated.hops == hop + 1)
         parcel = updated
         precondition(intact && inspect(previous, hop: hop))
-        precondition(parcel.labels[hop % 4] == "route-\(hop)")
+        precondition(parcel.labels[hop % 4] == f"route-{hop}")
 
         // Issue a receipt every eight hops and read only every other one.
         // Allocate before spawning so a cancelled task still owes one drop.
@@ -91,5 +91,5 @@ func main() {
         precondition(retired.read() == completed / count)
         precondition(closedReceipts.read() == completed / 8)
     }
-    print("ok parcel_handoff hops=\(completed) retired=\(retired.read()) receipts=\(closedReceipts.read())")
+    print(f"ok parcel_handoff hops={completed} retired={retired.read()} receipts={closedReceipts.read()}")
 }

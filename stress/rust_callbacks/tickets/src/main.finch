@@ -61,5 +61,5 @@ func main() {
     abandon()
     precondition(Int(callback.drops()) == count + 1)
     precondition(callback.abandoned())
-    print("callbacks drained: \(count)")
+    print(f"callbacks drained: {count}")
 }

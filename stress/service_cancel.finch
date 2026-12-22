@@ -72,7 +72,7 @@ func cancelRequest(_ n: Int) {
                 counter.requests += 1
                 _ = dispatched.add(1)
                 while finish.read() < n { tasks.yieldNow() }
-                return Receipt(name: "item-\(n)", tags: ["a-\(n)", "b-\(n)"], id: counter.requests)
+                return Receipt(name: f"item-{n}", tags: [f"a-{n}", f"b-{n}"], id: counter.requests)
             }?
             _ = continued.add(1)
             return .ok(receipt.id)
@@ -98,8 +98,8 @@ func cancelAtStartup(_ n: Int) {
             _ = owner.serve(client) { () -> Result<String, String> in
                 precondition(!before)
                 stop.cancel()
-                if n % 3 == 1 { return .err("failed-\(n)") }
-                return .ok("opened-\(n)")
+                if n % 3 == 1 { return .err(f"failed-{n}") }
+                return .ok(f"opened-{n}")
             }
             _ = continued.add(1)
             return .ok(n)
@@ -127,7 +127,7 @@ func cancelAtReply(_ n: Int) {
             _ = client.call { counter in
                 counter.requests += 1
                 stop.cancel()
-                return "answer-\(n)"
+                return f"answer-{n}"
             }
             _ = continued.add(1)
             return .ok(n)
@@ -173,7 +173,7 @@ func stopOwner(_ n: Int) {
             stop.cancel()
             tasks.sleep(milliseconds: 60_000)
             precondition(false)
-            return "late-\(value)"
+            return f"late-{value}"
         }
         match reply {
             case .err(.outcomeUnknown) => {}
@@ -191,5 +191,5 @@ func main() {
         cancelAtReply(i)
         stopOwner(i)
     }
-    print("ok service_cancel interrupted=\(count * 4) shutdowns=\(count) cleanups=\(cleaned.read()) late=\(finish.read())")
+    print(f"ok service_cancel interrupted={count * 4} shutdowns={count} cleanups={cleaned.read()} late={finish.read()}")
 }

@@ -137,7 +137,7 @@ func queryResolver<T: http.HttpTransport & Send, E: trace.SpanExporter>(
     endpoint: ResolverEndpoint,
     hostname: String
 ) -> ResolverReply {
-    return tracer.withSpan(name: "doh.\(endpoint.provider).\(hostname)", parent: .some(parent)) { span in
+    return tracer.withSpan(name: f"doh.{endpoint.provider}.{hostname}", parent: .some(parent)) { span in
         let traced = client.withDefaultHeader("traceparent", span.context.toTraceparent())
         span.addAttr(trace.TraceAttr.str("dns.provider", endpoint.provider))
         span.addAttr(trace.TraceAttr.str("dns.question", hostname))
@@ -194,7 +194,7 @@ func raceHostname<T: http.HttpTransport & Send, S: log.LogSink, E: trace.SpanExp
     _ ctx: RaceContext<T, S, E>,
     hostname: String
 ) -> RaceResult {
-    return ctx.tracer.withSpan(name: "race.\(hostname)", parent: .some(ctx.parent)) { span in
+    return ctx.tracer.withSpan(name: f"race.{hostname}", parent: .some(ctx.parent)) { span in
         if let cached = ctx.cache.get(hostname) {
             span.addAttr(trace.TraceAttr.bool("dns.cache_hit", true))
             span.setStatus(.ok)
@@ -330,14 +330,14 @@ func printLeaderboard(_ report: RaceSuiteReport, spans: Int, mode: term.ColorMod
 
     _ = divider.write(mode: mode, to: .stdout)
     print(
-        "Wins: cloudflare=\(cfWins)  google=\(gWins)  cache_hits=\(report.stats.hits)  " +
-            "cached_entries=\(report.stats.entries)  misses=\(report.stats.misses)  spans=\(spans)"
+        f"Wins: cloudflare={cfWins}  google={gWins}  cache_hits={report.stats.hits}  " +
+            f"cached_entries={report.stats.entries}  misses={report.stats.misses}  spans={spans}"
     )
 }
 
 func main() -> Result<Void, String> {
     let cmd = buildCliCommand()
-    let matches = cmd.parseProcess().mapError { error in "error: \(error.message())" }?
+    let matches = cmd.parseProcess().mapError { error in f"error: {error.message()}" }?
     if matches.helpRequested {
         print(cmd.helpText())
         return .ok(())
@@ -366,7 +366,7 @@ func main() -> Result<Void, String> {
             let probe: ResolverReply = tracer.withSpan(name: "doh.par_race_probe") { span in
                 fastestResolver(client: client, tracer: tracer, parent: span.context, hostname: firstHost)
             }
-            let message = "parRace first-wins (\(firstHost)): \(probe.provider) (\(fmt.durationMs(probe.latencyMs)))"
+            let message = f"parRace first-wins ({firstHost}): {probe.provider} ({fmt.durationMs(probe.latencyMs)})"
             _ = term.Line.from([term.Span.text(message)]).write(mode: mode, to: .stdout)
         }
     }

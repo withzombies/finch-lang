@@ -102,7 +102,7 @@ impl TelemetryStore {
 }
 
 func formatIntList(_ items: [Int]) -> String {
-    return fmt.joinMapped(items, separator: ",") { n in "\(n)" }
+    return fmt.joinMapped(items, separator: ",") { n in f"{n}" }
 }
 
 func jsonErrorCode(_ err: JsonError) -> String {
@@ -126,7 +126,7 @@ func sendHttpRequest<T: Decode>(
     expectedStatus: Int = 200
 ) -> Result<T, IOError> {
     let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
-    let url = "http://127.0.0.1:\(port)\(target)"
+    let url = f"http://127.0.0.1:{port}{target}"
     let request = if method == "POST" {
         Request.post(url)
             .withHeader("Content-Type", "application/json")
@@ -136,10 +136,10 @@ func sendHttpRequest<T: Decode>(
     }
     let response = client.send(request).mapError { e in IOError.other(e.description()) }?
     guard response.status == expectedStatus else {
-        return .err(.other("\(method) \(target) returned \(response.status), expected \(expectedStatus)"))
+        return .err(.other(f"{method} {target} returned {response.status}, expected {expectedStatus}"))
     }
     let decoded: Result<T, JsonError> = response.decodeJson()
-    return decoded.mapError { e in IOError.other("\(method) \(target) returned \(jsonErrorCode(e))") }
+    return decoded.mapError { e in IOError.other(f"{method} {target} returned {jsonErrorCode(e)}") }
 }
 
 func errorReply(_ code: String, detail: String, status: Int = 400) -> JsonReply {
@@ -200,7 +200,7 @@ func handleStats(_ store: TelemetryStore) -> JsonReply {
 
     let sortedServices = serviceSnap.keys().sorted()
     let servicesSummary = fmt.joinMapped(sortedServices, separator: ",") { svc in
-        "\(svc)=\(serviceSnap.get(svc, default: 0))"
+        f"{svc}={serviceSnap.get(svc, default: 0)}"
     }
 
     let stats = StatsResponse(
@@ -215,7 +215,7 @@ func handleStats(_ store: TelemetryStore) -> JsonReply {
 }
 
 func extractTagQuery(_ target: String) -> String {
-    guard let parsed = uri.parse("http://127.0.0.1\(target)").ok() else {
+    guard let parsed = uri.parse(f"http://127.0.0.1{target}").ok() else {
         return ""
     }
     guard parsed.path == "/query" else {
@@ -312,7 +312,7 @@ func assertBadIngest(port: Int, body: String, expectedError: String) -> Result<V
         port: port, method: "POST", target: "/ingest", jsonBody: body, expectedStatus: 400
     )?
     guard reply.error == expectedError else {
-        return .err(.other("expected \(expectedError), received \(reply.error)"))
+        return .err(.other(f"expected {expectedError}, received {reply.error}"))
     }
     return .ok(())
 }
@@ -465,14 +465,14 @@ func runMicroserviceShowcase() -> Result<Void, IOError> {
     verifyRichCodecsAndSql(store)
 
     print("http_server_bound=true")
-    print("http_connections=\(handled) requests=\(store.totalRequests.read())")
-    print("stats_accepted=\(stats.accepted) rejected=\(stats.rejected) ok=\(stats.okEvents) latency=\(stats.totalLatencyMs)")
-    print("stats_tags=\(stats.uniqueTags) services=\(stats.servicesSummary)")
-    print("query_critical=count:\(criticalQuery.matchCount) ids:\(criticalQuery.idsCsv) avg:\(criticalQuery.avgLatencyMs)")
-    print("query_prod=count:\(prodQuery.matchCount) ids:\(prodQuery.idsCsv) avg:\(prodQuery.avgLatencyMs)")
+    print(f"http_connections={handled} requests={store.totalRequests.read()}")
+    print(f"stats_accepted={stats.accepted} rejected={stats.rejected} ok={stats.okEvents} latency={stats.totalLatencyMs}")
+    print(f"stats_tags={stats.uniqueTags} services={stats.servicesSummary}")
+    print(f"query_critical=count:{criticalQuery.matchCount} ids:{criticalQuery.idsCsv} avg:{criticalQuery.avgLatencyMs}")
+    print(f"query_prod=count:{prodQuery.matchCount} ids:{prodQuery.idsCsv} avg:{prodQuery.avgLatencyMs}")
     return .ok(())
 }
 
 func main() -> Result<Void, String> {
-    runMicroserviceShowcase().mapError { error in "http_error=\(io.errorMessage(error))" }
+    runMicroserviceShowcase().mapError { error in f"http_error={io.errorMessage(error)}" }
 }

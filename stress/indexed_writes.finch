@@ -26,13 +26,13 @@ func build(_ count: Int) {
             prefix = names.names
             before = numbers
         }
-        names.names[i] = "part-\(i)"
+        names.names[i] = f"part-{i}"
         record(i)
     }
     precondition(names.names.count == count && numbers.count == count)
     precondition(prefix.count == count / 2 && before.count == count / 2)
     for i in 0..<count {
-        let name = "part-\(i)"
+        let name = f"part-{i}"
         precondition(names.names[i] == .some(name) && numbers[i] == .some(i % 13))
         if i < count / 2 {
             precondition(prefix[i] == .some(name) && before[i] == .some(i % 13))
@@ -144,5 +144,5 @@ func main() {
     precondition(book.series.count == count + 1)
     for i in 0...count { precondition(book.series[i] == i + 1) }
     for i in 0..<rounds { observeWrites(i * 4) }
-    print("ok indexed_writes keys=\(2 * count) reads=\(count) replacements=\(2 * rounds)")
+    print(f"ok indexed_writes keys={2 * count} reads={count} replacements={2 * rounds}")
 }

@@ -10,7 +10,7 @@ import sync
 import tasks
 
 func logName(_ till: Int) -> String {
-    path.join("inbox", "till-\(till).bin")
+    path.join("inbox", f"till-{till}.bin")
 }
 
 // Each pair occupies 31 bytes. The 11-byte header puts the first 16 KiB
@@ -114,7 +114,7 @@ func publish(_ root: fs.Root, tills: Int, rows: Int, quota: Int) -> Result<Int, 
             let report = result?
             precondition(report.till == next)
             let stem = path.parse(logName(report.till)).stem
-            output.atomicWriteString("\(stem).csv", "\(report.count),\(report.cents)\n")?
+            output.atomicWriteString(f"{stem}.csv", f"{report.count},{report.cents}\n")?
             total += report.cents
             next += 1
         }
@@ -162,13 +162,13 @@ func main() -> Result<Void, fs.FsError> {
         precondition(total == expected)
         precondition((root.readDir("report")?).count == tills)
         for till in 0..<tills {
-            let line = root.readString("report/till-\(till).csv")?
-            precondition(line == "\(rows),\(rows / 2 * (till - 1))\n")
+            let line = root.readString(f"report/till-{till}.csv")?
+            precondition(line == f"{rows},{rows / 2 * (till - 1)}\n")
         }
         files.removeDirAll("/report")?
     }
     files.removeDirAll("/inbox")?
     precondition((root.readDir(".")?).isEmpty)
-    print("ok ledger_import tills=\(tills) rows=\(rows * tills) cents=\(expected)")
+    print(f"ok ledger_import tills={tills} rows={rows * tills} cents={expected}")
     return .ok(())
 }

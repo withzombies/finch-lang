@@ -20,7 +20,7 @@ impl Job {
     func phase() -> String {
         if self.ticket.stop.isCancelled() { return "cancelled" }
         if let result = self.result { return if result.isOk { "done" } else { "failed" } }
-        if let id = self.waiting { return "waiting for #\(id)" }
+        if let id = self.waiting { return f"waiting for #{id}" }
         return "running"
     }
 }
@@ -80,7 +80,7 @@ impl<T: HttpTransport, V: console.Console> Session<T, V> {
         let client = self.client
         let messages = chat.pending
         let ticket = job.ticket
-        self.view.show(job.title, "Asking OpenRouter  ·  \(chat.requests) / 6")
+        self.view.show(job.title, f"Asking OpenRouter  ·  {chat.requests} / 6")
         scope.spawn {
             ticket.ask(client, messages: messages)
         }
@@ -128,7 +128,7 @@ impl<T: HttpTransport, V: console.Console> Session<T, V> {
         match outcome {
             case let .ok(text) => {
                 if job.command {
-                    self.view.show(job.title, "Finished locally. Use /result \(job.ticket.id) to see output.")
+                    self.view.show(job.title, f"Finished locally. Use /result {job.ticket.id} to see output.")
                 } else {
                     self.view.show(job.title, text)
                 }
@@ -149,7 +149,7 @@ impl<T: HttpTransport, V: console.Console> Session<T, V> {
             }
         }
         self.stop(job)
-        return .ok("Cancellation requested for #\(id).")
+        return .ok(f"Cancellation requested for #{id}.")
     }
 
     func stop(_ job: Job) {
@@ -171,7 +171,7 @@ impl<T: HttpTransport, V: console.Console> Session<T, V> {
         var lines: [String] = []
         for id in self.jobs.keys().sorted() {
             if let job = self.jobs[id] {
-                lines = lines.appending("#\(id)  \(job.title)  ·  \(job.phase())")
+                lines = lines.appending(f"#{id}  {job.title}  ·  {job.phase()}")
             }
         }
         if self.queued.isSome { lines = lines.appending("One queued prompt. Use /unqueue to discard it.") }

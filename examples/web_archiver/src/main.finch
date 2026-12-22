@@ -16,7 +16,7 @@ func resolveOutputDir(_ requested: String) -> String {
         return requested
     }
     let tmpBase = fs.tempDir().unwrapOr("/tmp")
-    return path.join(tmpBase, "finch-web-archive-\(process.currentPid())-\(nowEpochMillis())")
+    return path.join(tmpBase, f"finch-web-archive-{process.currentPid()}-{nowEpochMillis()}")
 }
 
 func runCli() -> Result<Void, String> {
@@ -36,9 +36,9 @@ func runCli() -> Result<Void, String> {
     print("================================================================================")
     print("")
 
-    fs.createDirAll(outDir).mapError { e in "failed to create output directory '\(outDir)': \(e)" }?
+    fs.createDirAll(outDir).mapError { e in f"failed to create output directory '{outDir}': {e}" }?
     let dbPath = path.join(outDir, "manifest.sqlite")
-    let db = sqlite.open(dbPath).mapError { e in "failed to open manifest database '\(dbPath)': \(e)" }?
+    let db = sqlite.open(dbPath).mapError { e in f"failed to open manifest database '{dbPath}': {e}" }?
 
     // Choose the real network, storage and reporting tools here. The
     // offline test passes a scripted HTTP client and an in-memory file

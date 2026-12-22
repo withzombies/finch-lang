@@ -47,23 +47,23 @@ func removeIfPresent(_ root: fs.Root, _ name: String, matching token: String? = 
     match root.removeFile(name, matching: token) {
         case .ok(_) => .ok(())
         case .err(.notFound(_)) => .ok(())
-        case let .err(e) => .err("failed to remove '\(name)': \(e)")
+        case let .err(e) => .err(f"failed to remove '{name}': {e}")
     }
 }
 
 func removeIfUnchanged(_ root: fs.Root, _ name: String, token: String, digest: String) -> Result<Void, String> {
     match root.fileToken(name) {
         case .err(.notFound(_)) => { return .ok(()) }
-        case let .err(e) => { return .err("cannot resolve '\(name)' during recovery: \(e)") }
+        case let .err(e) => { return .err(f"cannot resolve '{name}' during recovery: {e}") }
         case let .ok(actual) => { if token != actual { return .ok(()) } }
     }
     let checksum = hash.Sha256.streaming()
     let checked = root.readChunks(name, matching: .some(token)) { chunk in
-        checksum.writeAll(chunk).mapError { e in fs.FsError.io("digest update failed: \(e)") }
+        checksum.writeAll(chunk).mapError { e in fs.FsError.io(f"digest update failed: {io.errorMessage(e)}") }
     }
     return match checked {
         case .err(.notFound(_)) => .ok(())
-        case let .err(e) => .err("failed to read '\(name)' during recovery: \(e)")
+        case let .err(e) => .err(f"failed to read '{name}' during recovery: {e}")
         case .ok(_) => if checksum.finalizeHex() == digest {
             removeIfPresent(root, name, matching: .some(token))
         } else {
@@ -75,10 +75,10 @@ func removeIfUnchanged(_ root: fs.Root, _ name: String, token: String, digest: S
 func recoverPublication(
     _ root: fs.Root, marker: String, committed: [ArchivedEntry]
 ) -> Result<Void, String> {
-    let encoded = root.readString(marker).mapError { e in "cannot read '\(marker)': \(e)" }?
+    let encoded = root.readString(marker).mapError { e in f"cannot read '{marker}': {e}" }?
     let decoded: Result<Publication, json.JsonError> = json.decode(encoded)
-    let record = decoded.mapError { e in "invalid publication record: \(e)" }?
-    guard publicationMarker(record.name) == marker else { return .err("invalid publication marker '\(marker)'") }
+    let record = decoded.mapError { e in f"invalid publication record: {e}" }?
+    guard publicationMarker(record.name) == marker else { return .err(f"invalid publication marker '{marker}'") }
     for row in committed {
         if row.ok && row.localPath == record.name && row.sha256 == record.digest {
             return removeIfPresent(root, marker)
@@ -93,12 +93,12 @@ func recoverPublication(
 }
 
 func recoverPublications<DB: sql.SqlExecutor>(_ root: fs.Root, store: ManifestStore<DB>) -> Result<Void, String> {
-    let names = root.readDir(".").mapError { e in "failed to inspect the archive: \(e)" }?
+    let names = root.readDir(".").mapError { e in f"failed to inspect the archive: {e}" }?
     let markers = names.filter { item in
         item.isFile() && item.name.hasPrefix(".finch-publication-") && item.name.hasSuffix(".json")
     }
     if markers.isEmpty { return .ok(()) }
-    let rows = store.all().mapError { e in "cannot reconcile pending files with the manifest: \(e)" }?
+    let rows = store.all().mapError { e in f"cannot reconcile pending files with the manifest: {e}" }?
     for marker in markers {
         recoverPublication(root, marker: marker.name, committed: rows)?
     }
@@ -108,16 +108,16 @@ func recoverPublications<DB: sql.SqlExecutor>(_ root: fs.Root, store: ManifestSt
 func stageArchiveFile<T>(
     _ root: fs.Root, _ name: String, body: (ArchiveSink) -> Result<T, String>
 ) -> Result<T, String> {
-    let pending = root.stageFile(name, createParents: true).mapError { e in "cannot stage '\(name)': \(e)" }?
+    let pending = root.stageFile(name, createParents: true).mapError { e in f"cannot stage '{name}': {e}" }?
     // publishFiles decides which pair of files to commit. The handle
     // still owns cancellation cleanup while we write the recovery marker.
-    return pending.use(mapError: { e in "cannot finish '\(name)': \(e)" }) { file in
+    return pending.use(mapError: { e in f"cannot finish '{name}': {e}" }) { file in
         let result = body(ArchiveSink(pending: file))
         if !file.isClosed() {
             if let cleanup = file.discard().err() {
-                let context = "cannot discard '\(name)': \(cleanup)"
+                let context = f"cannot discard '{name}': {cleanup}"
                 if let original = result.err() {
-                    return .err("\(original) (\(context))")
+                    return .err(f"{original} ({context})")
                 }
                 return .err(context)
             }
@@ -130,27 +130,27 @@ func publishFiles(
     _ root: fs.Root, _ name: String, _ raw: ArchiveSink, _ sidecar: ArchiveSink?, _ saved: SavedBytes
 ) -> Result<SavedBytes, String> {
     let marker = publicationMarker(name)
-    let token = raw.pending.fileToken().mapError { e in "cannot identify '\(name)': \(e)" }?
+    let token = raw.pending.fileToken().mapError { e in f"cannot identify '{name}': {e}" }?
     var gzipToken: String? = nil
     if let sidecar {
-        let identity = sidecar.pending.fileToken().mapError { e in "cannot identify '\(name).gz': \(e)" }?
+        let identity = sidecar.pending.fileToken().mapError { e in f"cannot identify '{name}.gz': {e}" }?
         gzipToken = .some(identity)
     }
     let publication = Publication(
         name: name, token: token, gzipToken: gzipToken, digest: saved.digest, gzipDigest: saved.gzipDigest
     )
-    let jsonText = json.encode(publication).mapError { e in "failed to encode publication record: \(e)" }?
-    root.createNewBytes(marker, jsonText.utf8.toArray()).mapError { e in "cannot mark pending file '\(name)': \(e)" }?
+    let jsonText = json.encode(publication).mapError { e in f"failed to encode publication record: {e}" }?
+    root.createNewBytes(marker, jsonText.utf8.toArray()).mapError { e in f"cannot mark pending file '{name}': {e}" }?
     if let sidecar {
         if case let .err(error) = sidecar.pending.finish() {
             removeIfPresent(root, marker)?
-            return .err("failed to publish '\(name).gz': \(error)")
+            return .err(f"failed to publish '{name}.gz': {error}")
         }
     }
     if case let .err(error) = raw.pending.finish() {
         if gzipToken.isSome { removeIfPresent(root, name + ".gz", matching: gzipToken)? }
         removeIfPresent(root, marker)?
-        return .err("failed to publish '\(name)': \(error)")
+        return .err(f"failed to publish '{name}': {error}")
     }
     return .ok(saved)
 }
@@ -160,7 +160,7 @@ func saveArchiveFiles(
     write: (ArchiveSink, ArchiveSink?) -> Result<SavedBytes, String>
 ) -> Result<SavedBytes, String> {
     if name.hasPrefix(".finch-publication-") || name == "manifest.json" || name.hasPrefix("manifest.sqlite") {
-        return .err("reserved archive name '\(name)'")
+        return .err(f"reserved archive name '{name}'")
     }
     return stageArchiveFile(root, name) { raw in
         if gzip {
@@ -179,11 +179,11 @@ func writeFiles(
 ) -> Result<Int, String> {
     let start = nowEpochMillis()
     _ = saveArchiveFiles(root, name: name, gzip: gzBytes.isSome) { raw, compressed in
-        raw.pending.write(bytes).mapError { e in "failed to write '\(name)': \(e)" }?
+        raw.pending.write(bytes).mapError { e in f"failed to write '{name}': {e}" }?
         var sidecarDigest: String? = nil
         if let compressed {
             guard let payload = gzBytes else { return .err("missing gzip payload") }
-            compressed.pending.write(payload).mapError { e in "failed to write '\(name).gz': \(e)" }?
+            compressed.pending.write(payload).mapError { e in f"failed to write '{name}.gz': {e}" }?
             sidecarDigest = .some(hash.sha256Hex(payload))
         }
         return .ok(SavedBytes(count: bytes.count, digest: digest, gzipDigest: sidecarDigest))
@@ -209,13 +209,13 @@ func saveBinary<R: io.ByteReader>(
             // after the writer has successfully finished.
             let count = encoder.use { gzip in
                 io.pumpBytes(from: body, to: io.teeWriter(original, gzip))
-            }.mapError { e in "cannot save '\(name)' and its gzip copy: \(io.errorMessage(e))" }?
+            }.mapError { e in f"cannot save '{name}' and its gzip copy: {io.errorMessage(e)}" }?
             return .ok(SavedBytes(
                 diskMs: raw.diskMs + sidecar.diskMs, count: count,
                 digest: digest.finalizeHex(), gzipDigest: .some(checksum.finalizeHex())
             ))
         }
-        let count = io.pumpBytes(from: body, to: original).mapError { e in "cannot save '\(name)': \(io.errorMessage(e))" }?
+        let count = io.pumpBytes(from: body, to: original).mapError { e in f"cannot save '{name}': {io.errorMessage(e)}" }?
         return .ok(SavedBytes(diskMs: raw.diskMs, count: count, digest: digest.finalizeHex(), gzipDigest: nil))
     }
 }

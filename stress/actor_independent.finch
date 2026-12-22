@@ -37,5 +37,5 @@ func main() {
         }
     }
     precondition(completed.read() == total)
-    print("ok actor_independent lanes=\(lanes) calls=\(total)")
+    print(f"ok actor_independent lanes={lanes} calls={total}")
 }

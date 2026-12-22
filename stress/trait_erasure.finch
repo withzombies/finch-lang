@@ -129,5 +129,5 @@ func main() {
         total += observed + points
     }
     precondition(total == count * (count - 1) / 2 + 69 * count)
-    print("ok trait_erasure awards=\(count) total=\(total)")
+    print(f"ok trait_erasure awards={count} total={total}")
 }

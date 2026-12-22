@@ -19,7 +19,7 @@ func handleServerSocket(_ server: Socket) -> Result<String, IOError> {
         let pingLine = peer.readLine()?
         peer.writeAll("*")?  // ASCII 42
         let msg = peer.readLine()?
-        peer.writeAll("pong:\(pingLine.trimmed())\n")?
+        peer.writeAll(f"pong:{pingLine.trimmed()}\n")?
         return .ok(msg.trimmed())
     }
 }
@@ -34,7 +34,7 @@ func runServerSession(_ listener: Listener) -> Result<String, IOError> {
 }
 
 func runClientSession(_ port: Int) -> Result<(Int, String), IOError> {
-    io.withConnection("127.0.0.1:\(port)") { client in
+    io.withConnection(f"127.0.0.1:{port}") { client in
         let replyByte = ping(client)?
         client.writeAll("hello finch\n")?
         let pong = client.readLine()?
@@ -45,15 +45,15 @@ func runClientSession(_ port: Int) -> Result<(Int, String), IOError> {
 func runTcpPingPong() -> Result<Void, IOError> {
     io.withListener("127.0.0.1:0") { listener in
         let port = listener.localPort()
-        print("port_ok=\(port > 0)")
+        print(f"port_ok={port > 0}")
 
         par let serverRead = runServerSession(listener)?
         par let clientResult = runClientSession(port)?
 
         let (replyByte, pongLine) = clientResult
-        print("ping_byte=\(replyByte)")
-        print("client_read=\(pongLine)")
-        print("server_read=\(serverRead)")
+        print(f"ping_byte={replyByte}")
+        print(f"client_read={pongLine}")
+        print(f"server_read={serverRead}")
         return .ok(())
     }
 }
@@ -87,14 +87,14 @@ func runFilePositionalDemo() -> Result<Void, IOError> {
     let independentOk = firstA == firstB && !firstA.isEmpty
     let sharedOk = shared1 == firstA && shared2 == secondAlias
     let bytesOk = !bBytes.isEmpty
-    print("reader_independent=\(independentOk)")
-    print("file_shared_alias=\(sharedOk)")
-    print("reader_bytes_ok=\(bytesOk)")
+    print(f"reader_independent={independentOk}")
+    print(f"file_shared_alias={sharedOk}")
+    print(f"reader_bytes_ok={bytesOk}")
     return .ok(())
 }
 
 // Keep the operation and its cause in the error shown by the shell.
 func main() -> Result<Void, String> {
-    runTcpPingPong().mapError { e in "TCP exchange failed: \(io.errorMessage(e))" }?
-    return runFilePositionalDemo().mapError { e in "File read failed: \(io.errorMessage(e))" }
+    runTcpPingPong().mapError { e in f"TCP exchange failed: {io.errorMessage(e)}" }?
+    return runFilePositionalDemo().mapError { e in f"File read failed: {io.errorMessage(e)}" }
 }

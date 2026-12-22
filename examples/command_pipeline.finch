@@ -26,7 +26,7 @@ func main() -> Result<Void, process.ProcessError> {
     let measured = process.pipeline([missing, count])?
     precondition(measured.lastStatus.success() && !measured.success())
     match measured.checkOk() {
-        case let .err(.stageFailed(i, _, _)) => print("Caught the expected failure in stage \(i). Ignoring the count.")
+        case let .err(.stageFailed(i, _, _)) => print(f"Caught the expected failure in stage {i}. Ignoring the count.")
         case _ => precondition(false)
     }
 

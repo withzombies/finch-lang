@@ -98,5 +98,5 @@ func main() {
         checkRetired(residents)
         checkRetired(visitors)
     }
-    print("ok actor_cycles rings=\(rounds * 2) releases=\(rounds * size * 2)")
+    print(f"ok actor_cycles rings={rounds * 2} releases={rounds * size * 2}")
 }

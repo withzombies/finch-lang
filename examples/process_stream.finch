@@ -3,7 +3,7 @@ import process
 
 func main() -> Result<Void, process.ProcessError> {
     let chunks = if process.envVar("FINCH_LARGE_STREAM") == .some("1") { 2048 } else { 32 }
-    let cmd = process.Command.new("dd").args(["if=/dev/zero", "bs=65536", "count=\(chunks)"])
+    let cmd = process.Command.new("dd").args(["if=/dev/zero", "bs=65536", f"count={chunks}"])
     var total = 0
     var biggest = 0
     let status = process.stream(cmd) { event in
@@ -18,6 +18,6 @@ func main() -> Result<Void, process.ProcessError> {
     }?
     precondition(status.success())
     precondition(total == chunks * 65536)
-    print("Read \(total) bytes, largest chunk \(biggest) bytes")
+    print(f"Read {total} bytes, largest chunk {biggest} bytes")
     return .ok(())
 }

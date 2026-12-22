@@ -55,9 +55,9 @@ func quote(for trip: Trip) -> Result<Int, CostError> {
 
 func formatQuote(_ city: String, _ outcome: Result<Int, CostError>) -> String {
     return match outcome {
-        case let .ok(total) => "\(city): \(total)"
-        case let .err(.noFlight(missing)) => "\(city): no flight for \(missing)"
-        case let .err(.noHotel(missing)) => "\(city): no hotel for \(missing)"
+        case let .ok(total) => f"{city}: {total}"
+        case let .err(.noFlight(missing)) => f"{city}: no flight for {missing}"
+        case let .err(.noHotel(missing)) => f"{city}: no hotel for {missing}"
     }
 }
 
@@ -86,10 +86,10 @@ func main() {
     let failedHotel = quote(for: atlantis)
     let failedFlight = quote(for: unknown)
 
-    print("copy: \(rome.city) (\(rome.nights)) -> \(paris.city) (\(paris.nights))")
-    print("sequential \(formatQuote(rome.city, seqRome))")
-    print("parallel \(formatQuote(rome.city, parRome))")
-    print("parallel \(formatQuote(paris.city, parParis))")
-    print("recovery \(formatQuote(atlantis.city, failedHotel))")
-    print("recovery \(formatQuote(unknown.city, failedFlight))")
+    print(f"copy: {rome.city} ({rome.nights}) -> {paris.city} ({paris.nights})")
+    print(f"sequential {formatQuote(rome.city, seqRome)}")
+    print(f"parallel {formatQuote(rome.city, parRome)}")
+    print(f"parallel {formatQuote(paris.city, parParis)}")
+    print(f"recovery {formatQuote(atlantis.city, failedHotel)}")
+    print(f"recovery {formatQuote(unknown.city, failedFlight)}")
 }

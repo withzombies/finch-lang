@@ -118,5 +118,5 @@ func main() {
     let missing = count / 5
     let expected = count * (count - 1) - 5 * missing * (missing - 1) + 19 * count
     precondition(total == expected)
-    print("ok trait_dispatch samples=\(count * 2) total=\(total)")
+    print(f"ok trait_dispatch samples={count * 2} total={total}")
 }

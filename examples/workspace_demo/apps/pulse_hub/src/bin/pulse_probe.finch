@@ -20,5 +20,5 @@ func main() {
         primaryLatencies: [7, 14],
         secondaryLatencies: [21]
     )
-    print("pulse_probe: total=\(frame.totalMillis) avg=\(summary.average()) ticks=\(pulse.workerTicks)")
+    print(f"pulse_probe: total={frame.totalMillis} avg={summary.average()} ticks={pulse.workerTicks}")
 }

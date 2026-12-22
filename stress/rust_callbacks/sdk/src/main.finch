@@ -48,5 +48,5 @@ func main() {
         precondition(Int(left.unwrapOr(0)) == 288)
         precondition(Int(right.unwrapOr(0)) == 144)
     }
-    print("SDK drained: \(rounds)")
+    print(f"SDK drained: {rounds}")
 }

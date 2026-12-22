@@ -56,8 +56,8 @@ func check(_ ticket: Ticket, from desk: TicketDesk, expected name: String) {
 }
 
 func bookPair(_ desk: TicketDesk, wave: Wave, group: Int) {
-    let left = "group-\(group)-a"
-    let right = "group-\(group)-b"
+    let left = f"group-{group}-a"
+    let right = f"group-{group}-b"
     par let a = reserve(desk, wave: wave, name: left)
     par let b = reserve(desk, wave: wave, name: right)
     check(a, from: desk, expected: left)
@@ -84,13 +84,13 @@ func main() {
         // duplicated loop capture could otherwise pass the per-caller checks.
         var expected: [String] = []
         for group in (round * pairs)..<((round + 1) * pairs) {
-            expected = expected.appending("group-\(group)-a")
-            expected = expected.appending("group-\(group)-b")
+            expected = expected.appending(f"group-{group}-a")
+            expected = expected.appending(f"group-{group}-b")
         }
         let names = desk.closeWave()
         precondition(names.count == wave.callers)
         precondition(names.sorted() == expected.sorted())
         precondition(desk.total == (round + 1) * wave.callers)
     }
-    print("ok actor_mailbox rounds=\(rounds) callers=\(pairs * 2) tickets=\(desk.total)")
+    print(f"ok actor_mailbox rounds={rounds} callers={pairs * 2} tickets={desk.total}")
 }

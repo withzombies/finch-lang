@@ -10,6 +10,6 @@ func main() {
         secondaryLatencies: [18, 28]
     )
     let json = finch_wire.encodeFrame(res.frame).unwrapOr("ERR")
-    print("pulse_hub: ticks=\(res.workerTicks) weighted=\(res.weightedScore)")
-    print("pulse_hub_json=\(json)")
+    print(f"pulse_hub: ticks={res.workerTicks} weighted={res.weightedScore}")
+    print(f"pulse_hub_json={json}")
 }

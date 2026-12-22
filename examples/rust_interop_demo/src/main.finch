@@ -13,9 +13,9 @@ func main() {
     let afterFirst = acc.push(12)
     let afterSecond = acc.push(20)
     let finalTotal = acc.total()
-    print("push1=\(afterFirst)")
-    print("push2=\(afterSecond)")
-    print("total=\(finalTotal)")
+    print(f"push1={afterFirst}")
+    print(f"push2={afterSecond}")
+    print(f"total={finalTotal}")
 }
 
 @Test

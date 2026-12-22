@@ -1,4 +1,4 @@
 func main() {
-    let fruit = "🍐é\(1 + 2)"
+    let fruit = f"🍐é{1 + 2}"
     print(fruit)
 }

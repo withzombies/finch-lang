@@ -28,12 +28,12 @@ func checkBoundMethods(_ calls: Int) {
 }
 
 func makeWork(_ tally: Tally, round: Int) -> () -> Void {
-    let label = "batch-\(round)"
-    let labels = [label, "copy-\(round)"]
+    let label = f"batch-{round}"
+    let labels = [label, f"copy-{round}"]
     let work: () -> Void = {
         tasks.yieldNow()
         precondition(labels[0] == label)
-        precondition(labels[1] == "copy-\(round)")
+        precondition(labels[1] == f"copy-{round}")
         _ = tally.hits.add(1)
     }
     return work
@@ -105,5 +105,5 @@ func main() {
     precondition(ok.isOk)
     let total = tally.hits.read()
     precondition(total == rounds * (pairs * 2 + 2) + calls + 2)
-    print("ok closure_reuse spawned=\(rounds * pairs * 2) service=\(calls + 1) total=\(total)")
+    print(f"ok closure_reuse spawned={rounds * pairs * 2} service={calls + 1} total={total}")
 }

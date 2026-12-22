@@ -109,9 +109,9 @@ func main() {
         let bay = i % 8 + 1
         let depot = Depot(city: "Zürich", bay: Bay(number: .some(bay)))
         check(Shipment(id: i, depot: depot, note: .some("ready")),
-            wire: "{\"id\":\(i),\"depot\":{\"city\":\"Zürich\",\"bay\":\(bay)},\"note\":\"ready\"}")
+            wire: f"{{\"id\":{i},\"depot\":{{\"city\":\"Zürich\",\"bay\":{bay}}},\"note\":\"ready\"}}")
         check(Shipment(id: i, depot: depot.copy(bay: Bay(number: nil)), note: nil),
-            wire: "{\"id\":\(i),\"depot\":{\"city\":\"Zürich\",\"bay\":null},\"note\":null}")
+            wire: f"{{\"id\":{i},\"depot\":{{\"city\":\"Zürich\",\"bay\":null}},\"note\":null}}")
     }
 
     // Older manifests omitted the city and note. Explicit null clears the note.
@@ -128,5 +128,5 @@ func main() {
     reject(#"{"id":7,"depot":{"city":"Rome","bay":0}}"#, error: .invalidValue("bay"))
     reject(#"{"id":7,"depot":{"city":"Rome","bay":2,"bay":3}}"#, error: .duplicateKey("bay"))
     reject(#"{"id":7,"depot":{"city":"Rome","bay":3,"gate":2}}"#, error: .unknownKey("gate"))
-    print("ok codec_records shipments=\(count * 2)")
+    print(f"ok codec_records shipments={count * 2}")
 }

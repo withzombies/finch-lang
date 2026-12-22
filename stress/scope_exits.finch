@@ -160,5 +160,5 @@ func main() {
     let desk = Desk()
     for _ in 0..<rounds { processBatch(desk) }
     precondition(desk.retired == rounds * 19)
-    print("ok scope_exits issued=\(desk.issued) retired=\(desk.retired)")
+    print(f"ok scope_exits issued={desk.issued} retired={desk.retired}")
 }

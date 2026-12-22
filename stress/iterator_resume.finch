@@ -150,5 +150,5 @@ func main() {
     let last = 9223372036854775807
     checkInterleaved((last - 3)...last, [last - 3, last - 2, last - 1, last])
     checkByteSnapshot(if heavy { 524_288 } else { 2_048 })
-    print("ok iterator_resume pulls=\(pulls) checksum=\(total)")
+    print(f"ok iterator_resume pulls={pulls} checksum={total}")
 }

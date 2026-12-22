@@ -71,5 +71,5 @@ func main() {
         check(2 * i + 1, writing: true)
         check(2 * i + 2, writing: false)
     }
-    print("ok codec_cancel writes=\(rounds) reads=\(rounds) cleanups=\(closed.read())")
+    print(f"ok codec_cancel writes={rounds} reads={rounds} cleanups={closed.read()}")
 }

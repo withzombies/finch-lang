@@ -106,7 +106,7 @@ func reportCancelsSibling(
 
 func describeReport(_ outcome: Result<Report, DbError>) -> String {
     return match outcome {
-        case let .ok(.ready(total)) => "ready(\(total))"
+        case let .ok(.ready(total)) => f"ready({total})"
         case .ok(.missing) => "missing"
         case .err(.unavailable) => "err(unavailable)"
     }
@@ -127,9 +127,9 @@ func main() {
         cleanedUp: siblingCleanup
     )
 
-    print("report(7): \(describeReport(ready))")
-    print("report(8): \(describeReport(missing))")
-    print("report(99): \(describeReport(failed))")
-    print("sibling cancel: \(describeReport(cancelled)) cleanedUp=\(siblingCleanup.read())")
-    print("pool balance: checkouts=\(db.checkouts.read()) releases=\(db.releases.read())")
+    print(f"report(7): {describeReport(ready)}")
+    print(f"report(8): {describeReport(missing)}")
+    print(f"report(99): {describeReport(failed)}")
+    print(f"sibling cancel: {describeReport(cancelled)} cleanedUp={siblingCleanup.read()}")
+    print(f"pool balance: checkouts={db.checkouts.read()} releases={db.releases.read()}")
 }

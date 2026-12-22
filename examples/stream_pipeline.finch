@@ -110,16 +110,16 @@ func main() {
         initial: 0,
         combine: { acc, item in acc + item }
     )
-    print("chain_sum=\(chainedTotal)")
+    print(f"chain_sum={chainedTotal}")
 
     // 2. `streams.zip`: pair corresponding elements until either source ends.
     let names = ["Ada", "Lin"]
     let scores = [10, 20, 30]
     let zippedPairs = streams.zip(names, scores).toArray()
     let zippedSummary = fmt.joinMapped(zippedPairs, separator: ",") { pair in
-        "\(pair.0):\(pair.1)"
+        f"{pair.0}:{pair.1}"
     }
-    print("zip=\(zippedSummary)")
+    print(f"zip={zippedSummary}")
 
     // 3. `streams.merge` (two feeds & collection merge).
     var mergedSum = 0
@@ -128,7 +128,7 @@ func main() {
         mergedSum += item
         mergedCount += 1
     }
-    print("merge_two=\(mergedCount):\(mergedSum)")
+    print(f"merge_two={mergedCount}:{mergedSum}")
 
     let multiFeeds = [[2, 4], [6, 8], [10]]
     let multiSum = streams.foldStream(
@@ -136,7 +136,7 @@ func main() {
         initial: 0,
         combine: { acc, item in acc + item }
     )
-    print("merge_many=\(multiSum)")
+    print(f"merge_many={multiSum}")
 
     // 4. Heterogeneous feeds unified into a shared `FeedEvent` enum + bounded pipeline.
     let metrics = [5, 10]
@@ -153,7 +153,7 @@ func main() {
             case .tag(_) => { tagCount += 1 }
         }
     }
-    print("heterogeneous=\(metricTotal):\(tagCount)")
+    print(f"heterogeneous={metricTotal}:{tagCount}")
 
     // 5. `tasks.withPool` + `.parMap(limit: 4)` + `.parReduce` bounded worker pool.
     let parMapSum = tasks.withPool(limit: 4) {
@@ -162,7 +162,7 @@ func main() {
             .parMap(limit: 4) { n in n * n }
             .parReduce(limit: 4, identity: { 0 }, fold: { acc, v in acc + v }, merge: { a, b in a + b })
     }
-    print("par_map_sum=\(parMapSum)")
+    print(f"par_map_sum={parMapSum}")
 
     // 6. `.buffer(capacity: 4)` with early `break` cleanly draining producers.
     let buffered = streams.merge([1, 2, 3], [4, 5, 6]).buffer(capacity: 4)
@@ -173,14 +173,14 @@ func main() {
             break
         }
     }
-    print("early_break_taken=\(taken)")
+    print(f"early_break_taken={taken}")
 
     // 7. `.latest()` snapshot stream delivers at least the newest reading.
     var latestValue = 0
     for reading in [10, 20, 30, 42].latest() {
         latestValue = reading
     }
-    print("latest=\(latestValue)")
+    print(f"latest={latestValue}")
 
     // 8. Exercise `.stream()`, `worklist(dedupBy:)`, `tryParMap`, `parMapOrdered`, and `batched`.
     verifyAdvancedPipelines()

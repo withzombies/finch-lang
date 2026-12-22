@@ -18,7 +18,7 @@ func check(_ rows: [Row], _ length: Int) {
     precondition(rows.count == length)
     for i in 0..<length {
         let row = rows[i]
-        precondition(row.number == i && row.group == i % 5 && row.label == "row-\(i)")
+        precondition(row.number == i && row.group == i % 5 && row.label == f"row-{i}")
     }
 }
 
@@ -33,7 +33,7 @@ func fill(_ n: Int) {
         if i == n / 2 {
             saved = [log.rows, captured, boxed]
         }
-        let row = Row(number: i, group: i % 5, label: "row-\(i)")
+        let row = Row(number: i, group: i % 5, label: f"row-{i}")
         log.rows = log.rows.appending(row)
         append(row)
         boxed = boxed.appending(row)
@@ -152,5 +152,5 @@ func main() {
             precondition(b.isErr && releases.read() == i * 4 + 4)
         }
     }
-    print("ok append_ownership rows=\(3 * n) cancelled=\(2 * rounds) releases=\(releases.read())")
+    print(f"ok append_ownership rows={3 * n} cancelled={2 * rounds} releases={releases.read()}")
 }

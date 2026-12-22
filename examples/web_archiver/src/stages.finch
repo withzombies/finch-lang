@@ -44,7 +44,7 @@ func receiveDownload(
         return .ok(Download(response: empty, saved: .some(saved)))
     }
     let text = bytes.ByteWriter.empty()
-    _ = io.pumpBytes(from: input, to: text).mapError { e in "cannot read '\(job.localPath)': \(io.errorMessage(e))" }?
+    _ = io.pumpBytes(from: input, to: text).mapError { e in f"cannot read '{job.localPath}': {io.errorMessage(e)}" }?
     return .ok(Download(response: empty.copy(body: text.toBytes()), saved: nil))
 }
 
@@ -120,7 +120,7 @@ func shortSpanLabel(_ urlStr: String) -> String {
 
 func compressPayload(_ bytes: [UInt8], localPath: String, enabled: Bool) -> Result<[UInt8]?, String> {
     if !enabled { return .ok(nil) }
-    let gz = compress.gzip(bytes).mapError { e in "gzip failed for '\(localPath)': \(e)" }?
+    let gz = compress.gzip(bytes).mapError { e in f"gzip failed for '{localPath}': {e}" }?
     return .ok(.some(gz))
 }
 
@@ -142,7 +142,7 @@ impl<T: http.StreamingTransport & Send, S: log.LogSink, E: trace.SpanExporter> C
             trace.TraceAttr.int("duration_ms", durMs),
         ].appending(contentsOf: extraAttrs)
         self.tracer.exporter.exportSpan(trace.CompletedSpan(
-            name: "get \(shortSpanLabel(item.url))",
+            name: f"get {shortSpanLabel(item.url)}",
             context: context,
             parentSpanId: self.tracer.currentContext()?.spanId,
             kind: .client,
@@ -155,13 +155,13 @@ impl<T: http.StreamingTransport & Send, S: log.LogSink, E: trace.SpanExporter> C
     }
 
     func logEntry(_ level: log.Level, label: String, entry: ArchivedEntry) {
-        self.logger.log(level, "saved \(label)", attrs: [
+        self.logger.log(level, f"saved {label}", attrs: [
             log.Attr.int("status", entry.status),
             log.Attr.str("proto", entry.httpVersion),
             log.Attr.str("bytes", fmt.bytes(entry.bytes)),
-            log.Attr.str("net", "\(entry.netMs)ms"),
-            log.Attr.str("cpu", "\(entry.cpuMs)ms"),
-            log.Attr.str("disk", "\(entry.diskMs)ms"),
+            log.Attr.str("net", f"{entry.netMs}ms"),
+            log.Attr.str("cpu", f"{entry.cpuMs}ms"),
+            log.Attr.str("disk", f"{entry.diskMs}ms"),
         ])
     }
 
@@ -195,9 +195,9 @@ impl<T: http.StreamingTransport & Send, S: log.LogSink, E: trace.SpanExporter> C
                 return .err(message)
             }
             case let .err(.request(err)) => {
-                let msg = "\(err)"
-                self.logger.error("fetch failed \(shortSpanLabel(item.url))", attrs: [
-                    log.Attr.int("depth", item.depth), log.Attr.str("error", msg), log.Attr.str("net", "\(netMs)ms"),
+                let msg = f"{err}"
+                self.logger.error(f"fetch failed {shortSpanLabel(item.url)}", attrs: [
+                    log.Attr.int("depth", item.depth), log.Attr.str("error", msg), log.Attr.str("net", f"{netMs}ms"),
                 ])
                 self.finishSpan(item: item, context: spanCtx, startMs: startMs, extraAttrs: [], status: .error(msg))
                 return .ok(.finished(ArchivedEntry(
@@ -220,7 +220,7 @@ impl<T: http.StreamingTransport & Send, S: log.LogSink, E: trace.SpanExporter> C
                     )
                     self.logEntry(.warn, label: shortSpanLabel(item.url), entry: entry)
                     let attrs = [trace.TraceAttr.int("http.status_code", resp.status), trace.TraceAttr.str("http.protocol", proto)]
-                    self.finishSpan(item: item, context: spanCtx, startMs: startMs, extraAttrs: attrs, status: .error("HTTP \(resp.status)"))
+                    self.finishSpan(item: item, context: spanCtx, startMs: startMs, extraAttrs: attrs, status: .error(f"HTTP {resp.status}"))
                     return .ok(.finished(entry))
                 }
                 if let saved = download.saved {

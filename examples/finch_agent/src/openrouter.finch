@@ -86,7 +86,7 @@ func statusMessage(_ code: Int) -> String {
         case 402 => "OpenRouter reports insufficient credits."
         case 404 => "Check OPENROUTER_MODEL and choose a model that supports tools."
         case 429 => "OpenRouter is rate limiting this session. Wait before retrying."
-        case _ => "OpenRouter returned HTTP \(code). Check the model and request size."
+        case _ => f"OpenRouter returned HTTP {code}. Check the model and request size."
     }
 }
 

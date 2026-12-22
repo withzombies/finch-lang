@@ -33,7 +33,7 @@ func check(_ output: [Job], count: Int, descending: Bool) {
             guard priority(id) == key else { continue }
             let job = output[next]
             precondition(job.priority == key && job.id == id)
-            precondition(job.label == "job-\(id)")
+            precondition(job.label == f"job-{id}")
             next += 1
         }
     }
@@ -43,7 +43,7 @@ func check(_ output: [Job], count: Int, descending: Bool) {
 func makeJobs(_ count: Int) -> [Job] {
     var queue: [Job] = []
     for i in 0..<count {
-        queue = queue.appending(Job(priority: priority(i), id: i, label: "job-\(i)"))
+        queue = queue.appending(Job(priority: priority(i), id: i, label: f"job-{i}"))
     }
     return queue
 }
@@ -161,5 +161,5 @@ func main() {
         interrupt(after, natural: false)
     }
     precondition(dropped.read() == 256)
-    print("ok sorting rows=\(count) comparisons=\(comparisons) drops=\(dropped.read())")
+    print(f"ok sorting rows={count} comparisons={comparisons} drops={dropped.read()}")
 }

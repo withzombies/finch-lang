@@ -15,7 +15,7 @@ func approveShell<V: console.Console>(
     validateInvocation(command, in: directory)?
     // Pass exactly the reviewed string as the single script argument.
     let script = process.Command.shell(command)
-    return approveInvocation(script, in: directory, preview: "/bin/sh -c\n\(command)", on: view)
+    return approveInvocation(script, in: directory, preview: f"/bin/sh -c\n{command}", on: view)
 }
 
 // Local /bg accepts a program and quoted arguments. A parse error never
@@ -27,7 +27,7 @@ func approveProgram<V: console.Console>(
     let program = process.Command.parse(line).mapError { error in error.description() }?
     let words = [program.programName()].appending(contentsOf: program.arguments())
     let argv = words.map { word in json.quote(word) }.join("\n")
-    return approveInvocation(program, in: directory, preview: "Program and literal arguments\n\(argv)", on: view)
+    return approveInvocation(program, in: directory, preview: f"Program and literal arguments\n{argv}", on: view)
 }
 
 func runShell(_ command: process.Command) -> Result<String, String> {
@@ -39,11 +39,11 @@ func runShell(_ command: process.Command) -> Result<String, String> {
     let stdout = out.stdoutText().mapError { _ in "Command wrote invalid UTF-8 to stdout." }?
     let stderr = out.stderrText().mapError { _ in "Command wrote invalid UTF-8 to stderr." }?
     let status = match out.status.termination {
-        case let .exited(code) => "Exit status \(code)"
-        case let .signaled(_, number) => "Terminated by signal \(number)"
+        case let .exited(code) => f"Exit status {code}"
+        case let .signaled(_, number) => f"Terminated by signal {number}"
     }
     // A nonzero exit (for example, a failed test) is useful output too.
-    return .ok("\(status)\nstdout (\(out.stdout.count) bytes)\n\(stdout)\nstderr (\(out.stderr.count) bytes)\n\(stderr)")
+    return .ok(f"{status}\nstdout ({out.stdout.count} bytes)\n{stdout}\nstderr ({out.stderr.count} bytes)\n{stderr}")
 }
 
 func approveInvocation<V: console.Console>(
@@ -53,8 +53,8 @@ func approveInvocation<V: console.Console>(
     let limits = "No stdin. Up to 60 seconds and 32 KiB of combined output."
     guard view.active() && view.allow(
         "Run this command?",
-        path: "Working directory\n\(directory)",
-        preview: "\(warning)\n\(limits)\n\n\(preview)"
+        path: f"Working directory\n{directory}",
+        preview: f"{warning}\n{limits}\n\n{preview}"
     ) else { return .err(declined) }
 
     // Start empty so the agent's OpenRouter credentials are never inherited.
@@ -94,7 +94,7 @@ func reviewableText(_ text: String) -> Bool {
 // command text and captured bytes out of the error.
 func shellFailure(_ error: process.ProcessError) -> String {
     match error {
-        case let .timedOut(ms) => "Command timed out after \(ms) ms."
+        case let .timedOut(ms) => f"Command timed out after {ms} ms."
         case .outputLimitExceeded(_) => "Command exceeded 32 KiB of combined stdout and stderr."
         case .incompleteOutput => "An output pipe remained open after the command exited."
         case .notFound(_) => "Program or working directory not found."

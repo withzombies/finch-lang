@@ -131,5 +131,5 @@ func main() {
     precondition(successful == rounds / 3 * 2)
     precondition(ledger.opened == rounds && ledger.closed == rounds && ledger.exits == rounds)
     let exits = ledger.closed + ledger.exits
-    print("ok resource_lifetimes dropped=\(ledger.dropped) success=\(successful) exits=\(exits)")
+    print(f"ok resource_lifetimes dropped={ledger.dropped} success={successful} exits={exits}")
 }

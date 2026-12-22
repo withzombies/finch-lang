@@ -9,7 +9,7 @@ func callTool(_ id: String, _ name: String, _ arguments: String) -> ToolCall {
 func responseWith(_ calls: [ToolCall]) -> Response {
     let message = Message(role: "assistant", tool_calls: .some(calls))
     let raw = json.encode(message).unwrapOr("null")
-    return Response.ok("{\"choices\":[{\"message\":\(raw),\"finish_reason\":\"tool_calls\"}]}")
+    return Response.ok(f"{{\"choices\":[{{\"message\":{raw},\"finish_reason\":\"tool_calls\"}}]}}")
 }
 
 class ParallelFixture {

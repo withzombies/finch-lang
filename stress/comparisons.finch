@@ -65,9 +65,9 @@ func checkPayload(_ n: Int, _ label: String) {
 func main() {
     let count = if process.args().contains("--heavy") { 32_768 } else { 128 }
     for n in 0..<count {
-        let first = Ticket(id: "a-\(n)", priority: n + 1)
-        let second = Ticket(id: "b-\(n)", priority: n)
-        let tie = Ticket(id: "c-\(n)", priority: n + 1)
+        let first = Ticket(id: f"a-{n}", priority: n + 1)
+        let second = Ticket(id: f"b-{n}", priority: n)
+        let tie = Ticket(id: f"c-{n}", priority: n + 1)
         checkOrder(first, second, tie)
         precondition(first < second && first == tie && first.id != tie.id)
         precondition(compared.read() == (n + 1) * 16)
@@ -78,5 +78,5 @@ func main() {
     checkOrder(-0.0, 1.0, 0.0)
     let nan = 0.0 / 0.0
     precondition(!(nan < 0.0) && !(nan >= 0.0) && nan != nan)
-    print("ok comparisons events=\(count) calls=\(compared.read())")
+    print(f"ok comparisons events={count} calls={compared.read()}")
 }

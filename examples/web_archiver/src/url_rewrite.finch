@@ -68,7 +68,7 @@ pub func normalizePath(_ path: String) -> String {
     if path.isEmpty {
         return "/"
     }
-    let rooted = if path.hasPrefix("/") { path } else { "/\(path)" }
+    let rooted = if path.hasPrefix("/") { path } else { f"/{path}" }
     let norm = uri.normalizePath(rooted)
     return if norm.isEmpty { "/" } else { norm }
 }
@@ -81,15 +81,15 @@ func baseDirectory(_ path: String) -> String {
         return path
     }
     let parent = uri.parentPath(path)
-    return if parent.isEmpty || parent == "/" { "/" } else { "\(parent)/" }
+    return if parent.isEmpty || parent == "/" { "/" } else { f"{parent}/" }
 }
 
 // A fragment like #intro points inside a document. Leave it out of
 // the fetch URL. Keep the query because ?page=2 can change the body.
 func canonicalizeUri(_ u: uri.Uri) -> String {
-    let base = "\(u.origin())\(normalizePath(u.path))"
+    let base = f"{u.origin()}{normalizePath(u.path)}"
     guard let q = u.query else { return base }
-    return if q.isEmpty { base } else { "\(base)?\(q)" }
+    return if q.isEmpty { base } else { f"{base}?{q}" }
 }
 
 /// Computes the `--no-parent` web-root prefix (always starting and ending with `"/"`) for `seed`.
@@ -103,7 +103,7 @@ pub func webRootPrefix(_ seed: uri.Uri) -> String {
         return "/"
     }
     if uri.fileExtension(norm) == nil && parts.count == 1 {
-        return "/\(parts[0])/"
+        return f"/{parts[0]}/"
     }
     return baseDirectory(norm)
 }
@@ -114,13 +114,13 @@ pub func isWithinWebRoot(webRoot: String, candidate: uri.Uri) -> Bool {
         return true
     }
     let norm = normalizePath(candidate.path)
-    return norm.hasPrefix(webRoot) || "\(norm)/" == webRoot
+    return norm.hasPrefix(webRoot) || f"{norm}/" == webRoot
 }
 
 /// Returns a canonical deduplication key treating `.../dir/` and `.../dir/index.html` identically.
 pub func urlDedupKey(_ canonicalUrl: String) -> String {
     if !canonicalUrl.contains("?") && canonicalUrl.hasSuffix("/index.html") {
-        return "\(strings.trimSuffix(canonicalUrl, suffix: "/index.html"))/"
+        return f"{strings.trimSuffix(canonicalUrl, suffix: "/index.html")}/"
     }
     return canonicalUrl
 }
@@ -289,10 +289,10 @@ pub func localPathForUrl(_ u: uri.Uri, webRoot: String, isHtml: Bool) -> String 
     // A shared asset outside a narrower crawl root goes under _root.
     // A query gets a short hash so variants can use separate filenames.
     let norm = normalizePath(u.path)
-    let inRoot = webRoot == "/" || norm.hasPrefix(webRoot) || "\(norm)/" == webRoot
+    let inRoot = webRoot == "/" || norm.hasPrefix(webRoot) || f"{norm}/" == webRoot
     let trimmed = if !inRoot || webRoot == "/" {
         strings.trimPrefix(norm, prefix: "/")
-    } else if "\(norm)/" == webRoot {
+    } else if f"{norm}/" == webRoot {
         ""
     } else {
         strings.trimPrefix(norm, prefix: webRoot)
@@ -308,11 +308,11 @@ pub func localPathForUrl(_ u: uri.Uri, webRoot: String, isHtml: Bool) -> String 
     } else if uri.fileExtension(trimmed) != nil {
         trimmed
     } else if isHtml {
-        "\(trimmed)/index.html"
+        f"{trimmed}/index.html"
     } else {
-        "_assets/\(trimmed).bin"
+        f"_assets/{trimmed}.bin"
     }
-    let rel = if inRoot { base } else { "_root/\(base)" }
+    let rel = if inRoot { base } else { f"_root/{base}" }
     return appendQueryHash(rel, query: u.query)
 }
 
@@ -323,7 +323,7 @@ func appendQueryHash(_ rel: String, query: String?) -> String {
     }
     let tag = hash.sha256Hex(q.utf8.toArray()).prefix(8)
     let parts = path.parse(rel)
-    return path.join(parts.dir, "\(parts.stem)_q_\(tag)\(parts.ext)")
+    return path.join(parts.dir, f"{parts.stem}_q_{tag}{parts.ext}")
 }
 
 /// Both archive names are relative to the same output directory.
@@ -352,7 +352,7 @@ pub func rewriteHtmlLinks(
         guard let resolved = resolveUrl(attr.value, base: base) else { return tag }
         guard let targetLocal = urlToLocal[resolved] else { return tag }
         let rel = relativePath(from: currentLocalPath, to: targetLocal)
-        return tag.replacing("\(attr.quote)\(attr.value)\(attr.quote)", with: "\(attr.quote)\(rel)\(attr.quote)")
+        return tag.replacing(f"{attr.quote}{attr.value}{attr.quote}", with: f"{attr.quote}{rel}{attr.quote}")
     }
 }
 
@@ -369,6 +369,6 @@ pub func rewriteCssUrls(
         let (value, quote) = unwrapCssUrlToken(rawToken)
         guard let resolved = resolveUrl(value, base: base) else { return matched }
         guard let targetLocal = urlToLocal[resolved] else { return matched }
-        return "url(\(quote)\(relativePath(from: currentLocalPath, to: targetLocal))\(quote))"
+        return f"url({quote}{relativePath(from: currentLocalPath, to: targetLocal)}{quote})"
     }
 }

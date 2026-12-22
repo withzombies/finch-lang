@@ -84,7 +84,7 @@ impl<T: HttpTransport, V: console.Console> Session<T, V> {
                 let id = self.reserveId()?
                 let command = approveProgram(text, in: self.directory, on: self.view)?
                 self.launch(command, id: id, in: scope)
-                return .ok("Started command #\(id).")
+                return .ok(f"Started command #{id}.")
             }
             case "/result" => {
                 guard let id = strings.parseInt(text).ok(), let job = self.jobs[id] else {

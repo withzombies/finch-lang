@@ -93,5 +93,5 @@ func main() {
         precondition(batch(audit) == 50)
         precondition(audit.closed == (i + 1) * 5 && audit.drops == (i + 1) * 4)
     }
-    print("ok optional_orders checkouts=\(audit.closed) drops=\(audit.drops)")
+    print(f"ok optional_orders checkouts={audit.closed} drops={audit.drops}")
 }

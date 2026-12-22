@@ -30,7 +30,7 @@ func main() -> Result<Void, regex.RegexError> {
         let target = archive.captures(file)?.namedText("target")
         precondition(target == compact.captures(file)?.namedText("target"))
         let label = target ?? "skip"
-        print("\(file) -> \(label)")
+        print(f"{file} -> {label}")
     }
     return .ok(())
 }

@@ -150,5 +150,5 @@ func main() {
     bytes += checkPage(points)
     precondition(count == (if heavy { 1_112_064 } else { 4_328 }))
     precondition(bytes == (if heavy { 4_382_592 } else { 17_055 }))
-    print("ok utf8_roundtrip scalars=\(count) bytes=\(bytes) malformed=\(rejected)")
+    print(f"ok utf8_roundtrip scalars={count} bytes={bytes} malformed={rejected}")
 }

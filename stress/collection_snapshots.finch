@@ -10,7 +10,7 @@ struct Snapshot {
 }
 
 func label(_ epoch: Int, _ key: Int) -> String {
-    "entry-\(key)-v\(epoch)-🐦"
+    f"entry-{key}-v{epoch}-🐦"
 }
 
 // Reconstruct the expected contents directly from the epoch and key.
@@ -79,7 +79,7 @@ func main() {
         }
         // Debug formatting borrows a value read through a subscript.
         let sample = [rows[epoch % width]]
-        precondition(f"{sample!r}" == "[\"\(sample[0])\"]")
+        precondition(f"{sample!r}" == f"[\"{sample[0]}\"]")
         let record = ["row": sample[0]]
         precondition(f"{record!r}".contains(sample[0]))
         let state = Snapshot(epoch: epoch, rows: rows, byId: byId, present: present)
@@ -95,5 +95,5 @@ func main() {
     }
     let expected = if heavy { 8631844864 } else { 13484800 }
     precondition(checksum == expected)
-    print("ok collection_snapshots versions=\(rounds) keys=\(rounds * width) checksum=\(checksum)")
+    print(f"ok collection_snapshots versions={rounds} keys={rounds * width} checksum={checksum}")
 }

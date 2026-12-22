@@ -81,5 +81,5 @@ func main() {
     for _ in 0..<count {
         exercise(96)
     }
-    print("ok actor_withdraw rounds=\(count) cancelled=\(count * 96) survivors=\(count * 96)")
+    print(f"ok actor_withdraw rounds={count} cancelled={count * 96} survivors={count * 96}")
 }

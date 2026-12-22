@@ -24,19 +24,19 @@ struct Batch {
 enum Failure { case rejected([Ticket]) }
 
 func prepare(_ n: Int, cancel stop: Cancellation? = nil) -> Result<Batch, Failure> {
-    let ticket = Ticket(label: "ticket-\(n)")
+    let ticket = Ticket(label: f"ticket-{n}")
     if let stop { stop.cancel() }
     if n % 2 == 1 { return .err(.rejected([ticket])) }
-    return .ok(Batch(ticket: ticket, sequence: n, records: ["item-\(n)"]))
+    return .ok(Batch(ticket: ticket, sequence: n, records: [f"item-{n}"]))
 }
 
 func check(_ batch: Batch, _ n: Int) {
     precondition(n % 2 == 0 && batch.sequence == n)
-    precondition(batch.ticket.label == "ticket-\(n)" && batch.records == ["item-\(n)"])
+    precondition(batch.ticket.label == f"ticket-{n}" && batch.records == [f"item-{n}"])
 }
 
 func checkFailure(_ tickets: [Ticket], _ n: Int) {
-    precondition(n % 2 == 1 && tickets.count == 1 && tickets[0].label == "ticket-\(n)")
+    precondition(n % 2 == 1 && tickets.count == 1 && tickets[0].label == f"ticket-{n}")
 }
 
 func publish(_ n: Int) {
@@ -57,7 +57,7 @@ func publish(_ n: Int) {
 func skip(_ n: Int) {
     let stop = tasks.Cancellation()
     stop.cancel()
-    let held = Ticket(label: "skipped-\(n)")
+    let held = Ticket(label: f"skipped-{n}")
     let timed = tasks.withTimeout(milliseconds: 0) { () -> Result<Ticket, Never> in
         precondition(false)
         return .ok(held)
@@ -94,7 +94,7 @@ func interruptWait(_ n: Int) {
     let stop = tasks.Cancellation()
     let result = tasks.withCancellation(stop) { () -> Result<Int, Never> in
         _ = tasks.withTimeout(milliseconds: 60_000) { () -> Result<Ticket, Never> in
-            let held = Ticket(label: "held-\(n)")
+            let held = Ticket(label: f"held-{n}")
             stop.cancel()
             tasks.sleep(milliseconds: 60_000)
             _ = resumed.add(1)
@@ -127,7 +127,7 @@ func cancelDuringDrain(_ n: Int) {
         let winner = tasks.parRace(
             {
                 while racing.read() <= n { tasks.yieldNow() }
-                return "winner-\(n)"
+                return f"winner-{n}"
             },
             { slowRequest(stop) }
         )
@@ -145,7 +145,7 @@ func outlastDeadline(_ ticket: Ticket) -> Result<Ticket, Never> {
 }
 
 func expire(_ path: Int) {
-    let ticket = Ticket(label: "expired-\(path)")
+    let ticket = Ticket(label: f"expired-{path}")
     let result = tasks.withTimeout(milliseconds: 3) { () -> Result<Ticket, Never> in
         if path == 0 { return outlastDeadline(ticket) }
         if path == 1 {
@@ -235,21 +235,21 @@ class Clients {
 
 func serve(_ group: Clients, _ i: Int, _ cancelled: Bool, _ stopping: Int) -> Int {
     return scoped {
-        precondition(group.label.value() == "job-\(i)")
+        precondition(group.label.value() == f"job-{i}")
         _ = group.ready.add(1)
         if cancelled {
             tasks.sleep(milliseconds: 60_000)
             precondition(false)
         }
         while group.stopped.read() < stopping { tasks.yieldNow() }
-        precondition(group.label.value() == "job-\(i)")
+        precondition(group.label.value() == f"job-{i}")
         return i
     } onExit: { _ = group.cleaned.add(1) }
 }
 
 func client(_ group: Clients, _ i: Int, _ token: Cancellation, _ cancelled: Bool, _ stopping: Int) {
     let result = tasks.withCancellation(token) { () -> Result<Int, Never> in
-        group.label.withValue("job-\(i)") {
+        group.label.withValue(f"job-{i}") {
             par let answer = serve(group, i, cancelled, stopping)
             return .ok(answer)
         }
@@ -263,12 +263,12 @@ func client(_ group: Clients, _ i: Int, _ token: Cancellation, _ cancelled: Bool
             tasks.sleep(milliseconds: 1)
             return .ok(group.label.value())
         }
-        precondition(next.ok() == .some("client-\(i)"))
+        precondition(next.ok() == .some(f"client-{i}"))
     } else {
         precondition(result.ok() == .some(i))
     }
     tasks.yieldNow()
-    precondition(group.label.value() == "client-\(i)")
+    precondition(group.label.value() == f"client-{i}")
     _ = group.finished.add(1)
 }
 
@@ -281,7 +281,7 @@ func selectiveCancellation(_ parity: Int) {
         for i in 0..<(2 * half) {
             let cancelled = i % 2 == parity
             let token = if cancelled { stop } else { keep }
-            group.label.withValue("client-\(i)") {
+            group.label.withValue(f"client-{i}") {
                 scope.spawn { client(group, i, token, cancelled, half) }
             }
         }
@@ -300,7 +300,7 @@ func cancelEveryone(_ width: Int) {
     let stop = tasks.Cancellation()
     withScope { scope in
         for i in 0..<width {
-            group.label.withValue("client-\(i)") {
+            group.label.withValue(f"client-{i}") {
                 scope.spawn { client(group, i, stop, true, width) }
             }
         }
@@ -329,5 +329,5 @@ func main() {
     }
     for path in 0..<3 { expire(path) }
     precondition(resumed.read() == 0 && dropped.read() == rounds * 7 + 3)
-    print("ok cancellation_boundaries rounds=\(rounds) dropped=\(dropped.read()) resumed=\(resumed.read())")
+    print(f"ok cancellation_boundaries rounds={rounds} dropped={dropped.read()} resumed={resumed.read()}")
 }

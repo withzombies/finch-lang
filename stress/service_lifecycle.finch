@@ -47,9 +47,9 @@ impl Store {
     func connect(_ fail: Bool) -> Result<Database, OpenError> {
         _ = self.audit.attempts.add(1)
         if fail {
-            return .err(OpenError(path: "missing-\(self.generation).db", code: 400 + self.generation))
+            return .err(OpenError(path: f"missing-{self.generation}.db", code: 400 + self.generation))
         }
-        return .ok(Database(name: "store-\(self.generation)", generation: self.generation,
+        return .ok(Database(name: f"store-{self.generation}", generation: self.generation,
             connection: Connection(audit: self.audit)))
     }
 
@@ -61,7 +61,7 @@ impl Store {
 func insert(_ handle: Service<Database>, key: String) -> Result<Receipt, ServiceError> {
     handle.call { db in
         db.connection.rows += 1
-        return Receipt(name: db.name, key: "\(key)-\(db.generation)", row: db.connection.rows)
+        return Receipt(name: db.name, key: f"{key}-{db.generation}", row: db.connection.rows)
     }
 }
 
@@ -78,7 +78,7 @@ func check(_ handle: Service<Database>, generation: Int) {
             precondition(false)
             return []
         }
-        precondition(error == OpenError(path: "missing-\(generation).db", code: 400 + generation))
+        precondition(error == OpenError(path: f"missing-{generation}.db", code: 400 + generation))
 
         let retry = store.open(client, in: scope)
         precondition(retry.isOk)
@@ -106,8 +106,8 @@ func check(_ handle: Service<Database>, generation: Int) {
     precondition(receipts.count == 2)
     let a = receipts[0]
     let b = receipts[1]
-    precondition(a.name == "store-\(generation)" && b.name == a.name)
-    precondition(a.key == "a-\(generation)" && b.key == "b-\(generation)")
+    precondition(a.name == f"store-{generation}" && b.name == a.name)
+    precondition(a.key == f"a-{generation}" && b.key == f"b-{generation}")
     precondition((a.row == 1 && b.row == 2) || (a.row == 2 && b.row == 1))
 
     guard case .err(.closed) = insert(client, key: "late") else {
@@ -148,5 +148,5 @@ func main() {
         precondition(audit.attempts.read() == count && audit.closes.read() == 0)
     }
     precondition(audit.closes.read() == count)
-    print("ok service_lifecycle retries=\(count) replies=\(count * 2) closes=\(count * 2)")
+    print(f"ok service_lifecycle retries={count} replies={count * 2} closes={count * 2}")
 }

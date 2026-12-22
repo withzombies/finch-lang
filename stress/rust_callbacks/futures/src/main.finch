@@ -12,7 +12,7 @@ func interrupt(_ n: Int) {
             stop.cancel()
         }
         return tasks.withCancellation(stop) { () -> Result<String, String> in
-            let label = "🐦\u{0}round \(n)"
+            let label = f"🐦\u{0}round {n}"
             let local = callback.Local.new("start")
             local.change(label)
             precondition(local.read() == label)
@@ -40,5 +40,5 @@ func main() {
     precondition(copy.isOk && copy.unwrapOr(nil) == .some(bytes))
     precondition(callback.echo(nil).isOk)
     precondition(callback.echo(.some([])).isErr)
-    print("futures drained: \(count)")
+    print(f"futures drained: {count}")
 }

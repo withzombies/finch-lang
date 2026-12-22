@@ -17,7 +17,7 @@ impl Sheet {
     init(_ n: Int) {
         self.counts = [[n, 4]]
         self.counts[0][0] += 1
-        self.name = "sheet-\(n)"
+        self.name = f"sheet-{n}"
     }
 }
 
@@ -64,14 +64,14 @@ func editCounts(_ n: Int) -> Int {
 }
 
 func editText(_ n: Int) {
-    let left = "left-\(n)"
-    let right = "right-\(n)"
-    let key = "key-\(n)"
+    let left = f"left-{n}"
+    let right = f"right-{n}"
+    let key = f"key-{n}"
     var pages = [[Row(cells: [left, right], notes: [key: left])]]
     let snapshot = pages
     let swap = { () -> Void in
         (pages[0][0].cells[0], _, pages[0][0].cells[1]) =
-            (pages[0][0].cells[1], "unused-\(n)", pages[0][0].cells[0])
+            (pages[0][0].cells[1], f"unused-{n}", pages[0][0].cells[0])
         pages[0][0].notes[key] = right
     }
     swap()
@@ -97,5 +97,5 @@ func main() {
         editText(n)
     }
     precondition(total == count * (count - 1) / 2 + 5 * count)
-    print("ok nested_updates pages=\(count) total=\(total)")
+    print(f"ok nested_updates pages={count} total={total}")
 }

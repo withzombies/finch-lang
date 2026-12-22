@@ -46,7 +46,7 @@ func run(_ writers: Int) {
         while log.busy.read() == 0 { tasks.yieldNow() }
         for i in 0..<writers {
             scope.spawn {
-                let label = "request-\(i)"
+                let label = f"request-{i}"
                 write(label, to: service, log: log, stop: stop)
             }
         }
@@ -69,5 +69,5 @@ func run(_ writers: Int) {
 func main() {
     let rounds = if process.args().contains("--heavy") { 32 } else { 2 }
     for _ in 0..<rounds { run(192) }
-    print("ok service_mailbox withdrawn=\(rounds * 192) readers=\(rounds)")
+    print(f"ok service_mailbox withdrawn={rounds * 192} readers={rounds}")
 }

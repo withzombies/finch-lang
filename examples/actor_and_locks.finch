@@ -82,14 +82,14 @@ func exerciseProfiles(_ profiles: Profiles, profile: Profile) -> String {
         case let .some(p) => p.name
         case .none => "nil"
     }
-    return "saved=\(savedName) removed=\(removed) current=\(currentTag)"
+    return f"saved={savedName} removed={removed} current={currentTag}"
 }
 
 func main() {
     // 1. A shared actor serializes the cache operations.
     let profiles = Profiles(entries: [:])
     let actorLine = exerciseProfiles(profiles, profile: Profile(id: 42, name: "Ada"))
-    print("actor: \(actorLine)")
+    print(f"actor: {actorLine}")
 
     // 2. Atomic<Int> add vs fetchAdd vs read
     let requests = Atomic(10)
@@ -97,7 +97,7 @@ func main() {
     let beforeAdd = afterAdd - 4
     let batch0 = requests.fetchAdd(4)
     let batch1 = requests.fetchAdd(4)
-    print("atomic: before=\(beforeAdd) after=\(afterAdd) batch0=\(batch0) batch1=\(batch1) final=\(requests.read())")
+    print(f"atomic: before={beforeAdd} after={afterAdd} batch0={batch0} batch1={batch1} final={requests.read()}")
 
     // 3. Mutex<Int> read, update, withLock
     let count = Mutex(10)
@@ -105,7 +105,7 @@ func main() {
     let prev = count.update { value in value + 1 }
     let afterUpdate = count.read()
     let drained = count.withLock { value in (0, value) }
-    print("mutex: initial=\(initial) prev=\(prev) afterUpdate=\(afterUpdate) drained=\(drained) final=\(count.read())")
+    print(f"mutex: initial={initial} prev={prev} afterUpdate={afterUpdate} drained={drained} final={count.read()}")
 
     // 4. sync.withLocks (2-mutex moveOne and 3-mutex moveAndRecord)
     let source = Mutex(1)
@@ -114,10 +114,10 @@ func main() {
 
     let firstMove = moveOne(source, to: destination)
     let secondMove = moveOne(source, to: destination)
-    print("withLocks2: first=\(transferLabel(firstMove)) second=\(transferLabel(secondMove)) src=\(source.read()) dst=\(destination.read())")
+    print(f"withLocks2: first={transferLabel(firstMove)} second={transferLabel(secondMove)} src={source.read()} dst={destination.read()}")
 
     let recordedMove = moveAndRecord(destination, to: source, log: log)
     let recordedEmpty = moveAndRecord(Mutex(0), to: destination, log: log)
     let entries = log.read()
-    print("withLocks3: move=\(transferLabel(recordedMove)) empty=\(transferLabel(recordedEmpty)) src=\(source.read()) dst=\(destination.read()) log=\(entries.join("; "))")
+    print(f"withLocks3: move={transferLabel(recordedMove)} empty={transferLabel(recordedEmpty)} src={source.read()} dst={destination.read()} log={entries.join("; ")}")
 }

@@ -95,6 +95,6 @@ impl Console for Terminal {
     func status(_ text: String) { self.screen.status(text) }
 
     func allow(_ question: String, path: String, preview: String) -> Bool {
-        self.screen.confirm(question, preview: "\(path)\n\n\(preview)")
+        self.screen.confirm(question, preview: f"{path}\n\n{preview}")
     }
 }

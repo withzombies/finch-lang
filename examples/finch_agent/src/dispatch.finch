@@ -13,7 +13,7 @@ impl<V: console.Console> console.Console for JobView<V> {
     func show(_ speaker: String, _ content: String) { self.screen.show(speaker, content) }
     func status(_ text: String) { self.screen.status(text) }
     func allow(_ question: String, path: String, preview: String) -> Bool {
-        self.screen.allow("\(self.title)  ·  \(question)", path: path, preview: preview)
+        self.screen.allow(f"{self.title}  ·  {question}", path: path, preview: preview)
     }
 }
 
@@ -32,10 +32,10 @@ impl<T: HttpTransport, V: console.Console> Session<T, V> {
         let tool = chat.calls[0].function.name
         let result = match outcome {
             case let .ok(text) => text
-            case let .err(reason) => "Tool error: \(reason)"
+            case let .err(reason) => f"Tool error: {reason}"
         }
         if outcome.isOk && (tool == "list_files" || tool == "read_file" || tool == "shell" || tool == "job_result") {
-            self.view.show(job.title, "\(tool)  ·  \(result.utf8.count) bytes")
+            self.view.show(job.title, f"{tool}  ·  {result.utf8.count} bytes")
         } else {
             self.view.show("Tool", result)
         }
@@ -46,7 +46,7 @@ impl<T: HttpTransport, V: console.Console> Session<T, V> {
         guard let chat = job.chat else { return .err("No active agent.") }
         let primary = job.ticket.id == 0
         let review = JobView(screen: self.view, title: job.title)
-        self.view.status("\(job.title)  ·  \(request.name)")
+        self.view.status(f"{job.title}  ·  {request.name}")
         if request.name == "shell" {
             let input: ShellInput = arguments(request)?
             if !primary && input.background { return .err("A subagent must wait for its own command.") }
@@ -54,7 +54,7 @@ impl<T: HttpTransport, V: console.Console> Session<T, V> {
             let cmd = approveShell(input.command, in: self.directory, on: review)?
             self.launch(cmd, id: id, in: scope, owner: .some(job.ticket.id), foreground: !input.background)
             if !input.background { job.waiting = .some(id) }
-            return .ok("Started command #\(id).")
+            return .ok(f"Started command #{id}.")
         }
         if !primary { return chat.project.invoke(request, on: review) }
 
@@ -123,7 +123,7 @@ impl<T: HttpTransport, V: console.Console> Session<T, V> {
             return .err("Supply a task of up to 16 KiB.")
         }
         let id = self.reserveId()?
-        if review && !self.view.allow("Start subagent #\(id)?", path: "Separate OpenRouter conversation", preview: task) {
+        if review && !self.view.allow(f"Start subagent #{id}?", path: "Separate OpenRouter conversation", preview: task) {
             return .err(declined)
         }
         let child = Conversation(project: Project(root: self.main.project.root))
@@ -131,17 +131,17 @@ impl<T: HttpTransport, V: console.Console> Session<T, V> {
         // A reviewed delegation belongs to the main model. A local /agent
         // prompt gets a separate conversation and its report stays local.
         let owner: Int? = if review { .some(0) } else { nil }
-        let job = self.register(id, title: "Agent #\(id)", chat: .some(child), owner: owner)
+        let job = self.register(id, title: f"Agent #{id}", chat: .some(child), owner: owner)
         self.schedule(job, child, in: scope)
-        if !review { return .ok("Started agent #\(id). Use /result \(id) to see its report.") }
-        return .ok("Started agent #\(id). Use job_result with job_id \(id) to collect its report.")
+        if !review { return .ok(f"Started agent #{id}. Use /result {id} to see its report.") }
+        return .ok(f"Started agent #{id}. Use job_result with job_id {id} to collect its report.")
     }
 
     func launch(
         _ command: process.Command, id: Int, in scope: Scope,
         owner: Int? = nil, foreground: Bool = false
     ) {
-        let job = self.register(id, title: "Command #\(id)", chat: nil, owner: owner, foreground: foreground)
+        let job = self.register(id, title: f"Command #{id}", chat: nil, owner: owner, foreground: foreground)
         let ticket = job.ticket
         self.view.show(job.title, "Running in the project directory.")
         scope.spawn { ticket.run(command) }
@@ -150,12 +150,12 @@ impl<T: HttpTransport, V: console.Console> Session<T, V> {
     // Reviewing a command and sharing stdout/stderr are distinct choices.
     // A refusal is final. A repeated query must never reopen the dialog.
     func result(_ job: Job, share: Bool) -> Result<String, String> {
-        guard let outcome = job.result else { return .ok("\(job.title) is \(job.phase()).") }
+        guard let outcome = job.result else { return .ok(f"{job.title} is {job.phase()}.") }
         guard job.command && share, let text = outcome.ok() else { return outcome }
         if job.shared.isNone {
-            let source = if let owner = job.owner, owner != 0 { "Agent #\(owner)" } else { "Finch" }
+            let source = if let owner = job.owner, owner != 0 { f"Agent #{owner}" } else { "Finch" }
             job.shared = .some(self.view.allow(
-                "\(source)  ·  Send output to OpenRouter?", path: job.title, preview: text
+                f"{source}  ·  Send output to OpenRouter?", path: job.title, preview: text
             ))
         }
         guard job.shared == .some(true) else { return .err(declined) }

@@ -24,11 +24,11 @@ pub enum CliError: Equatable, Debug {
 impl CliError {
     pub func message() -> String {
         match self {
-            case let .unknownFlag(flag) => "unknown option: \(flag)"
-            case let .missingValue(flag) => "option \(flag) requires a value"
-            case let .invalidNumber(flag, raw) => "option \(flag) expects a non-negative integer, got '\(raw)'"
-            case let .invalidUrl(raw) => "seed URL must be a valid http:// or https:// URL, got '\(raw)'"
-            case let .unexpectedArg(arg) => "unexpected positional argument: \(arg)"
+            case let .unknownFlag(flag) => f"unknown option: {flag}"
+            case let .missingValue(flag) => f"option {flag} requires a value"
+            case let .invalidNumber(flag, raw) => f"option {flag} expects a non-negative integer, got '{raw}'"
+            case let .invalidUrl(raw) => f"seed URL must be a valid http:// or https:// URL, got '{raw}'"
+            case let .unexpectedArg(arg) => f"unexpected positional argument: {arg}"
         }
     }
 }
@@ -43,11 +43,11 @@ pub func cliApp() -> cli.Command {
     let d = defaultConfig()
     return cli.Command.new("web_archiver")
         .about("Concurrent Website Archiver CLI (Finch)")
-        .arg(cli.Arg.optional("seed_url", default: d.seedUrl, help: "Starting http:// or https:// URL (default: \(d.seedUrl))"))
+        .arg(cli.Arg.optional("seed_url", default: d.seedUrl, help: f"Starting http:// or https:// URL (default: {d.seedUrl})"))
         .option(cli.Opt.string("out", default: d.outDir, valueName: "dir", help: "Output directory (default: fresh folder in system temp dir)"))
-        .option(cli.Opt.int("max-pages", default: d.maxPages, nonNegative: true, valueName: "n", help: "Maximum in-scope HTML pages; 0 = unlimited (default: \(d.maxPages))"))
-        .option(cli.Opt.int("max-depth", default: d.maxDepth, nonNegative: true, valueName: "d", help: "Maximum page link traversal depth (default: \(d.maxDepth))"))
-        .option(cli.Opt.int("concurrency", default: d.concurrency, nonNegative: true, valueName: "k", help: "Max in-flight fetches; 0 = unbounded (default: \(d.concurrency))"))
+        .option(cli.Opt.int("max-pages", default: d.maxPages, nonNegative: true, valueName: "n", help: f"Maximum in-scope HTML pages; 0 = unlimited (default: {d.maxPages})"))
+        .option(cli.Opt.int("max-depth", default: d.maxDepth, nonNegative: true, valueName: "d", help: f"Maximum page link traversal depth (default: {d.maxDepth})"))
+        .option(cli.Opt.int("concurrency", default: d.concurrency, nonNegative: true, valueName: "k", help: f"Max in-flight fetches; 0 = unbounded (default: {d.concurrency})"))
         .flag(cli.Flag.bool("gzip", help: "Also save a .gz copy of every archived file"))
 }
 

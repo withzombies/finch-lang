@@ -72,7 +72,7 @@ impl Project {
             return .err("Read this file before proposing a change.")
         }
         let revised = tryReplacement(original, edit)?
-        let preview = "Remove\n\(edit.old_text)\n\nInsert\n\(edit.new_text)"
+        let preview = f"Remove\n{edit.old_text}\n\nInsert\n{edit.new_text}"
         guard view.allow("Replace one excerpt?", path: edit.path, preview: preview) else {
             return .err(declined)
         }
@@ -85,7 +85,7 @@ impl Project {
         }
         self.root.atomicWriteString(edit.path, revised).mapError { _ in "Could not publish the edit." }?
         self.snapshots[edit.path] = revised
-        return .ok("Replaced one excerpt in \(edit.path).")
+        return .ok(f"Replaced one excerpt in {edit.path}.")
     }
 
     func create<V: console.Console>(_ file: NewFile, on view: V) -> Result<String, String> {
@@ -98,7 +98,7 @@ impl Project {
             "Could not create file. Use an existing directory and a new file name."
         }?
         self.snapshots[file.path] = file.content
-        return .ok("Created \(file.path).")
+        return .ok(f"Created {file.path}.")
     }
 
     // Bound memory at the file reader. Stop as soon as a chunk crosses

@@ -129,5 +129,5 @@ func main() {
     collect(samples, stations: 8)
     if heavy { collect(64, stations: 128) }
     let wide = if heavy { 8192 } else { 0 }
-    print("ok stream_drain samples=\(samples * 8 + wide) breaks=\(rounds) errors=\(rounds)")
+    print(f"ok stream_drain samples={samples * 8 + wide} breaks={rounds} errors={rounds}")
 }

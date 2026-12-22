@@ -81,7 +81,7 @@ func decliningAJobPreservesHistoryAndReviewsNameTheRequester() {
         #expect(session.delegate("unused", review: true, in: scope).isErr)
         #expect(session.jobs.containsKey(1))
         let id = session.reserveId().unwrapOr(-1)
-        let title = "Agent #\(id)"
+        let title = f"Agent #{id}"
         let agent = session.register(id, title: title, chat: .some(session.main))
         #expect(!session.jobs.containsKey(1))
         let req = Invocation(name: "read_file", arguments: #"{"path":"hello.finch"}"#)

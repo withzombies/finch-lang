@@ -17,7 +17,7 @@ impl console.Console for TestView {
     func status(_ text: String) {}
 
     func allow(_ question: String, path: String, preview: String) -> Bool {
-        self.prompts = self.prompts.appending("\(question) \(path)\n\(preview)")
+        self.prompts = self.prompts.appending(f"{question} {path}\n{preview}")
         return self.approved
     }
 }
@@ -167,7 +167,7 @@ func interruptedToolRequestsAreNeverPresented() {
     let mock = MockHttpTransport.create()
     let client = OpenRouter(transport: mock, model: "test-model", key: "fixture")
     for reason in ["content_filter", "length", "error", "unknown_reason"] {
-        let interrupted = readRequest.replacing("\"message\":", with: "\"finish_reason\":\"\(reason)\",\"message\":")
+        let interrupted = readRequest.replacing("\"message\":", with: f"\"finish_reason\":\"{reason}\",\"message\":")
         mock.enqueue(.post, endpoint, outcome: .respond(Response.ok(interrupted)))
         #expect(chat.answer("Inspect it.", using: client, on: view).isErr)
     }

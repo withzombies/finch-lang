@@ -61,7 +61,7 @@ func transfer(_ socket: Socket, from peer: Socket, round: Int) -> Result<Void, I
 
 func session(_ rounds: Int) -> Result<Void, IOError> {
     return io.withListener("127.0.0.1:0") { listener in
-        let address = "127.0.0.1:\(listener.localPort())"
+        let address = f"127.0.0.1:{listener.localPort()}"
         return io.withConnection(address) { peer in
             let socket = listener.accept()?
             return scoped {
@@ -82,5 +82,5 @@ func main() {
         let result = tasks.withPool(limit: limit) { session(rounds) }
         precondition(result.isOk)
     }
-    print("ok socket_handoff withdrawn=\(rounds * 2) delivered=\(rounds * 4) sentinels=\(rounds * 2)")
+    print(f"ok socket_handoff withdrawn={rounds * 2} delivered={rounds * 4} sentinels={rounds * 2}")
 }

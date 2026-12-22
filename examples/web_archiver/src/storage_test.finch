@@ -22,7 +22,7 @@ func testPageAndSidecarStayInTheOpenArchive() {
             precondition(writeFiles(root, name: name, bytes: bytes, digest: hash.sha256Hex(bytes), gzBytes: .some(gz)).isErr)
         }
         precondition(fs.readString(outside).unwrapOr("") == "keep")
-        precondition(!fs.exists("\(outside).gz"))
+        precondition(!fs.exists(f"{outside}.gz"))
         precondition(writeFiles(root, name: "a/b/index", bytes: bytes, digest: hash.sha256Hex(bytes), gzBytes: .some(gz)).isOk)
         precondition(root.readString("a/b/index").unwrapOr("") == "page")
         precondition(root.readString("a/b/index.gz").unwrapOr("") == "gzip")

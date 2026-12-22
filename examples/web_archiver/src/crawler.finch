@@ -108,7 +108,7 @@ impl<T: http.StreamingTransport & Send, S: log.LogSink, E: trace.SpanExporter> C
                 }
                 guard !rows.isEmpty else { continue }
                 let count = store.insertBatch(rows).mapError { error in
-                    "failed to insert manifest rows: \(error)"
+                    f"failed to insert manifest rows: {error}"
                 }?
                 guard count == rows.count else { return .err("failed to insert all manifest rows") }
                 inserted += count
@@ -158,15 +158,15 @@ func recordManifest<DB: sql.SqlExecutor>(
         totalBytes += entry.bytes
     }
 
-    let summary = store.summary().mapError { e in "failed to query manifest summary: \(e)" }?
+    let summary = store.summary().mapError { e in f"failed to query manifest summary: {e}" }?
     let manifest = ArchiveManifest(
         seedUrl: seedUrl, createdAt: datetime.Instant.now().toRfc3339(),
         totalEntries: entries.count, pagesSaved: pagesSaved, assetsSaved: assetsSaved,
         uniqueDigests: seenDigests.count, totalBytes: totalBytes, entries: entries
     )
-    let jsonText = json.encode(manifest).mapError { e in "failed to encode manifest.json: \(e)" }?
+    let jsonText = json.encode(manifest).mapError { e in f"failed to encode manifest.json: {e}" }?
     let jsonPath = path.join(options.config.outDir, "manifest.json")
-    output.atomicWriteString("manifest.json", jsonText).mapError { e in "failed to write manifest.json: \(e)" }?
+    output.atomicWriteString("manifest.json", jsonText).mapError { e in f"failed to write manifest.json: {e}" }?
 
     return .ok(ArchiveReport(
         entries: entries, summary: summary, wallClockMs: elapsedSince(startMs),
@@ -190,18 +190,18 @@ pub func runArchiver<T: http.StreamingTransport & Send, FS: fs.FileSystem & Send
     let config = options.config
     let logger = telemetry.logger
     let tracer = telemetry.tracer
-    let parsedSeed = uri.parse(config.seedUrl).mapError { e in "invalid seed URL: \(e)" }?
+    let parsedSeed = uri.parse(config.seedUrl).mapError { e in f"invalid seed URL: {e}" }?
     if !parsedSeed.isHttp() || parsedSeed.host.isEmpty {
-        return .err("invalid seed URL: \(config.seedUrl)")
+        return .err(f"invalid seed URL: {config.seedUrl}")
     }
     let canonicalSeed = canonicalizeUri(parsedSeed)
     let seedUri = uri.parse(canonicalSeed).unwrapOr(parsedSeed)
     let webRoot = webRootPrefix(seedUri)
-    let rx = CrawlRegexes.compile().mapError { e in "failed to compile crawl regexes: \(e)" }?
+    let rx = CrawlRegexes.compile().mapError { e in f"failed to compile crawl regexes: {e}" }?
 
-    filesystem.createDirAll(config.outDir).mapError { e in "failed to create output directory '\(config.outDir)': \(e)" }?
-    let output = filesystem.openRoot(config.outDir).mapError { e in "failed to open archive directory: \(e)" }?
-    store.initSchema().mapError { e in "failed to initialize manifest schema: \(e)" }?
+    filesystem.createDirAll(config.outDir).mapError { e in f"failed to create output directory '{config.outDir}': {e}" }?
+    let output = filesystem.openRoot(config.outDir).mapError { e in f"failed to open archive directory: {e}" }?
+    store.initSchema().mapError { e in f"failed to initialize manifest schema: {e}" }?
     recoverPublications(output, store: store)?
 
     let startMs = nowEpochMillis()
@@ -250,7 +250,7 @@ pub func runArchiver<T: http.StreamingTransport & Send, FS: fs.FileSystem & Send
                 // The pipeline has drained here. A failed SQL batch can
                 // already have committed some entries, so consult SQLite.
                 if case let .err(cleanup) = recoverPublications(output, store: store) {
-                    return .err("\(msg) (cleanup failed: \(cleanup))")
+                    return .err(f"{msg} (cleanup failed: {cleanup})")
                 }
                 return .err(msg)
             }

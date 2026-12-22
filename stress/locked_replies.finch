@@ -37,5 +37,5 @@ func main() {
     }
     precondition(total.read() == count * (count - 1) / 2)
     precondition(log.read().last == .some(count - 1))
-    print("ok locked_replies writes=\(count)")
+    print(f"ok locked_replies writes={count}")
 }

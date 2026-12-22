@@ -137,5 +137,5 @@ func main() {
     }
     // For every fixed high byte the wrapped sum permutes 0 through 255.
     precondition(total == rounds * 256 * 255 * 256 / 2)
-    print("ok numeric_conversions words=\(rounds * 65_536) checksum=\(total)")
+    print(f"ok numeric_conversions words={rounds * 65_536} checksum={total}")
 }

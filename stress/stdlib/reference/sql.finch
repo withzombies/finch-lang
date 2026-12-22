@@ -34,7 +34,7 @@ func gettersAndMetadataAgreeForAWideRow() {
     var names: [String] = []
     var cells: [sql.SqlValue] = []
     for i in 0..<16 {
-        names = names.appending("field\(i)")
+        names = names.appending(f"field{i}")
         cells = cells.appending(.int(100 - i))
     }
     let result = sql.QueryResult.fromRows(columns: names, rows: [cells])

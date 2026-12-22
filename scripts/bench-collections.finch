@@ -19,7 +19,7 @@ func check(_ lines: [Line], _ n: Int) {
         let line = lines[i]
         precondition(line.id == i && line.group == i % 5 && line.price == i * 3)
     }
-    print("ok rows \(n)")
+    print(f"ok rows {n}")
 }
 
 func appendToField(_ n: Int) {
@@ -72,7 +72,7 @@ func indexDictionary(_ n: Int) {
     for i in 0..<n { store.counts[i] = i % 13 }
     precondition(store.counts.count == n)
     for i in 0..<n { precondition(store.counts[i] == .some(i % 13)) }
-    print("ok keys \(n)")
+    print(f"ok keys {n}")
 }
 
 func benchRows(_ width: Int) {
@@ -85,7 +85,7 @@ func benchRows(_ width: Int) {
         precondition(rows[0][j] == iterations / width)
         precondition(rows[1][j] == 0)
     }
-    print("ok writes \(iterations) width \(width)")
+    print(f"ok writes {iterations} width {width}")
 }
 
 func sortNumbers(_ n: Int, ascending: Bool, custom: Bool) {
@@ -109,9 +109,9 @@ func sortNumbers(_ n: Int, ascending: Bool, custom: Bool) {
     precondition(numbers[0] == (if ascending { 0 } else { n - 1 }))
     if custom { precondition(comparisons >= rounds * (n - 1)) }
     if process.args().contains("--count") {
-        print("ok comparisons \(comparisons)")
+        print(f"ok comparisons {comparisons}")
     } else {
-        print("ok sorted \(n) rounds \(rounds)")
+        print(f"ok sorted {n} rounds {rounds}")
     }
 }
 
