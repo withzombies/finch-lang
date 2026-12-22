@@ -14,6 +14,10 @@ pub struct RuntimeSymbol {
     pub signature: Option<(&'static [Scalar], &'static [Scalar])>,
     /// May the call park the task?
     pub parks: bool,
+    /// Does a cancelled call return a refusal? The caller then has no
+    /// cancellation edge.
+    pub refuses: bool,
+
     /// The argument whose claim passes from the caller to the runtime. A
     /// collection or string without another owner is edited in place and
     /// otherwise released after making a copy.
@@ -29,12 +33,19 @@ impl RuntimeSymbol {
             name,
             signature,
             parks: false,
+            refuses: false,
+
             takes: None,
         }
     }
 
     const fn parks(mut self) -> Self {
         self.parks = true;
+        self
+    }
+
+    const fn refuses(mut self) -> Self {
+        self.refuses = true;
         self
     }
 
@@ -269,8 +280,8 @@ runtime_symbols! {
     RT_STREAM_PAR_EACH(Ptr, I64, Ptr, Ptr, Ptr) -> I8 = "rt_stream_par_each", parks;
     RT_STREAM_PAR_REDUCE(Ptr, I64, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_stream_par_reduce", parks;
     RT_STREAM_WORKLIST(Ptr, I64, I64, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> Ptr = "rt_stream_worklist";
-    RT_FEEDER_PUSH(Ptr, Ptr) -> I8 = "rt_feeder_push", parks;
-    RT_FEEDER_PUSH_ALL(Ptr, Ptr) = "rt_feeder_push_all", parks;
+    RT_FEEDER_PUSH(Ptr, Ptr) -> I8 = "rt_feeder_push", parks, refuses;
+    RT_FEEDER_PUSH_ALL(Ptr, Ptr) = "rt_feeder_push_all", parks, refuses;
     RT_FEEDER_CLOSE(Ptr) = "rt_feeder_close";
     RT_ARRAY_PAR_MAP(Ptr, I64, I8, Ptr, Ptr, Ptr, Ptr, I8, Ptr) -> I8 = "rt_array_par_map", parks;
     RT_ARRAY_PAR_EACH(Ptr, I64, Ptr, Ptr, Ptr) -> I8 = "rt_array_par_each", parks;
@@ -419,9 +430,14 @@ pub fn lookup_runtime_symbol(name: &str) -> Option<&'static RuntimeSymbol> {
     exported(name).or_else(|| helper(name))
 }
 
+/// Does the claim on this argument pass to the runtime?
+pub fn takes_argument(name: &str, index: usize) -> bool {
+    lookup_runtime_symbol(name).is_some_and(|symbol| symbol.takes == Some(index))
+}
+
 /// Does this call edit or release the collection or string in argument 0?
 pub fn consumes_first_argument(name: &str) -> bool {
-    lookup_runtime_symbol(name).is_some_and(|symbol| symbol.takes == Some(0))
+    takes_argument(name, 0)
 }
 
 #[cfg(test)]

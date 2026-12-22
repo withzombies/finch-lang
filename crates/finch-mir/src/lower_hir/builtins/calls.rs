@@ -175,9 +175,8 @@ impl FnLowerer<'_, '_> {
     ) -> Operand {
         let ty = self.lower_ty(result);
         let out = self.result_slot(ty, None, span);
-        // A feeder reports a cancelled push as a refusal.
-        let cancels = lookup_runtime_symbol(symbol).is_some_and(|symbol| symbol.parks)
-            && !matches!(symbol, RT_FEEDER_PUSH | RT_FEEDER_PUSH_ALL);
+        let cancels =
+            lookup_runtime_symbol(symbol).is_some_and(|symbol| symbol.parks && !symbol.refuses);
         let cancel = |this: &mut Self, span| cancels.then(|| this.cancel_edge(span)).flatten();
         self.call_into(MirCallee::runtime(symbol), operands, out, cancel, span)
     }

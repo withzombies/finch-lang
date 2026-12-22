@@ -191,10 +191,7 @@ impl CallConventions {
             }),
             // The other task owns a claim, even if the sender keeps a copy.
             MirCallee::Runtime(name) => callee.publication().map_or_else(
-                || {
-                    symbols::lookup_runtime_symbol(name)
-                        .is_some_and(|symbol| symbol.takes == Some(arg_idx))
-                },
+                || symbols::takes_argument(name, arg_idx),
                 |publication| publication.contains(arg_idx),
             ),
         }
