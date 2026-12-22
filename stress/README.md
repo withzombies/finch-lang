@@ -512,6 +512,7 @@ process holding the test's output pipes open.
 | [Indexed writes](indexed_writes.finch) | Write 65,536 keys while readers hold earlier versions and append 32,768 values using the same array as input. Watch 2,048 replacements from inside finalizers. |
 | [Iterator state](iterator_resume.finch) | Resume the same cursor through 20 generic adapters and a saved bookmark. Check early exits, exhaustion, an original UTF-8 snapshot and over two million pulls. |
 | [Ledger import](ledger_import.finch) | Import 131,072 sales and refunds from 32 tills with one worker and four. Recover a split varint at the first 16 KiB boundary of every file. Truncated and malformed UTF-8 logs must drain workers without publishing a partial report. Uses an in-memory filesystem. |
+| [Locked replies](locked_replies.finch) | Replace an array 262,144 times under two locks while six tasks read and keep it. Every owner in every task must be counted. |
 | [Nested writes](nested_updates.finch) | Edit 16,384 spreadsheet pages. Evaluate the base and each index once, keep aliases intact, and preserve sibling cells when the right-hand side also edits the sheet. |
 | [Numeric conversions](numeric_conversions.finch) | Exercise 4,194,304 values. Compare checked and low-bit conversions with arithmetic on a wider integer and check that inputs are evaluated once. |
 | [Optional orders](optional_orders.finch) | Trace 163,840 checkouts. Verify which arguments run, whether the quote succeeds, how `?` propagates an error, and all 131,072 releases. |
