@@ -46,6 +46,8 @@ pub mod retire;
 pub mod sched;
 pub mod sched_x64;
 pub mod scope_and_sync;
+#[cfg(kani)]
+pub(crate) mod serial;
 pub mod set;
 pub mod storage;
 pub mod string;

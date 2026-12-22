@@ -4,7 +4,7 @@
 //! `guide/src/stdlib/codecs.md#decoder-and-recorddecoder`, `guide/src/json-and-rust-interop.md#synthesizing-encode-decode-and-debug`).
 
 #[cfg(kani)]
-use crate::kani_proofs::codec_handles::ArenaLock as Mutex;
+use crate::kani_proofs::serial::Mutex;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::mem::MaybeUninit;

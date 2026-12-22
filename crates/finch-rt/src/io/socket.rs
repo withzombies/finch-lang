@@ -19,9 +19,13 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::os::fd::{AsFd, AsRawFd};
 
 use super::dial::io_error;
+#[cfg(kani)]
+use crate::kani_proofs::serial::RwLock;
 use socket2::{Domain, Protocol, Socket as Native, Type};
+#[cfg(not(kani))]
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::sched::park::{WakeDecision, WakeReason, WakeReasons};
 use crate::sched::poller_kqueue::{EnqueueCallback, KqueuePoller, PollDirection, PollToken};

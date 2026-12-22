@@ -45,26 +45,6 @@ unsafe fn check_text(handle: *mut BufferHeader, expected: &str) {
     }
 }
 
-// The symbolic traces borrow the production arena in one thread. A
-// RefCell checks each exclusive borrow without invoking an OS primitive.
-// Native and Miri checks exercise the production lock and poison recovery.
-#[cfg(kani)]
-pub(crate) struct ArenaLock<T>(core::cell::RefCell<T>);
-
-#[cfg(kani)]
-impl<T> ArenaLock<T> {
-    pub(crate) fn new(value: T) -> Self {
-        Self(core::cell::RefCell::new(value))
-    }
-
-    pub(crate) fn lock(&self) -> std::sync::LockResult<core::cell::RefMut<'_, T>> {
-        let Ok(arena) = self.0.try_borrow_mut() else {
-            panic!("overlapping exclusive borrows of the decoder arena")
-        };
-        Ok(arena)
-    }
-}
-
 #[cfg(kani)]
 fn no_string(_: &str) -> *mut BufferHeader {
     panic!("no decoder error output was requested")

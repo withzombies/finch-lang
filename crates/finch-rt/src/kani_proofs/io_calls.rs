@@ -11,7 +11,6 @@ use crate::io::{File, FileReader, IoError, Socket};
 use core::ptr::{dangling_mut, null, null_mut};
 #[cfg(kani)]
 use std::borrow::Cow;
-use std::sync::Mutex;
 
 // The machine is never allowed to issue native I/O in these cases.
 // Reaching a stub is a proof failure, even if no output was requested.
@@ -203,7 +202,7 @@ fn no_reader_chunk(_: &mut FileReader, _: usize) -> Result<&[u8], IoError> {
 fn reader_request(limit: i64, omitted: bool) {
     // A live reader handle contains None while its original reader is
     // on the stack of another operation. This is not a null handle.
-    let reader = new_handle(&READER, Mutex::new(None));
+    let reader = new_handle(&READER, ReaderSlot::new(None));
     let mut value = dangling_mut();
     // SAFETY: The reader handle is live and the only selected
     // output points to a writable pointer word.
@@ -274,8 +273,7 @@ unsafe fn release_reader(reader: *mut finch_abi::ObjHeader) {
             // the scheduler's general-purpose ARC teardown worklist.
             let desc = (*reader).desc();
             let payload = reader.cast::<u8>().add(desc.payload_offset);
-            let boxed =
-                crate::arc::rt_handle::read_payload_word::<Mutex<Option<FileReader>>>(payload);
+            let boxed = crate::arc::rt_handle::read_payload_word::<ReaderSlot>(payload);
             drop(Box::from_raw(boxed));
             crate::arc::header::dealloc_fixed_object(reader, desc);
         }
@@ -295,7 +293,7 @@ fn unexpected_format(_: IoError) -> *mut finch_abi::BufferHeader {
 const BUSY: &[u8] = b"WouldBlock";
 
 fn busy_reader_error(decline_line: bool, index: usize) {
-    let reader = new_handle(&READER, Mutex::new(None));
+    let reader = new_handle(&READER, ReaderSlot::new(None));
     let mut value = dangling_mut();
     let mut message = null_mut();
     let line = if decline_line {

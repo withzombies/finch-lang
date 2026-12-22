@@ -19,7 +19,10 @@
 use super::dial;
 
 use crate::arc::rt_handle::{HandleDesc, handle_ref, new_handle};
+#[cfg(kani)]
+use crate::kani_proofs::serial::Mutex;
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
+#[cfg(not(kani))]
 use std::sync::Mutex;
 
 use crate::batteries::wire::alloc_u8_array;
@@ -35,7 +38,7 @@ use crate::io::socket::{IoError, Listener, Socket};
 static LISTENER: HandleDesc<Listener> = HandleDesc::new(0x4649_4E43_494F_0001);
 static SOCKET: HandleDesc<Socket> = HandleDesc::new(0x4649_4E43_494F_0002);
 pub(crate) static FILE: HandleDesc<File> = HandleDesc::new(0x4649_4E43_494F_0003);
-type ReaderSlot = Mutex<Option<FileReader>>;
+pub(crate) type ReaderSlot = Mutex<Option<FileReader>>;
 pub(crate) static READER: HandleDesc<ReaderSlot> = HandleDesc::new(0x4649_4E43_494F_0004);
 
 /// Readers are task-local. Transfer the cursor temporarily to this stack
@@ -702,7 +705,7 @@ pub unsafe extern "C" fn rt_finch_file_reader(
         return IOERR_OTHER;
     }
     reply.finish(resource.reader(), |reader| {
-        new_handle(&READER, Mutex::new(Some(reader)))
+        new_handle(&READER, ReaderSlot::new(Some(reader)))
     })
 }
 
