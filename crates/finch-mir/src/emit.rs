@@ -41,8 +41,18 @@ impl MirBuilder {
         ty: MirType,
         span: Span,
     ) -> LocalId {
+        self.compute_as(name, ty, Rvalue::Use(value), span)
+    }
+
+    pub(crate) fn compute_as(
+        &mut self,
+        name: &str,
+        ty: MirType,
+        value: Rvalue,
+        span: Span,
+    ) -> LocalId {
         let out = self.new_temp(ty, Some(name.into()), span);
-        self.set(out, value, span);
+        self.assign(out, value, span);
         out
     }
 

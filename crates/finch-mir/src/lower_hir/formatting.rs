@@ -169,11 +169,7 @@ impl FnLowerer<'_, '_> {
     }
 
     pub(super) fn emit_debug_string(&mut self, value: Operand, ty: &Ty, span: Span) -> LocalId {
-        let cancel = if self.cleanup_stack.is_empty() {
-            None
-        } else {
-            Some(self.make_cancel_block(span))
-        };
+        let cancel = self.cleanup_edge(span);
         self.ctx
             .emit_debug_with_cancel(&mut self.b, value, ty, cancel, span)
     }

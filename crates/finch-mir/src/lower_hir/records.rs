@@ -132,13 +132,13 @@ impl FnLowerer<'_, '_> {
             return;
         };
         if method == WellKnown::EncoderEndRecordMethod {
-            self.emit_direct_call(fid, args, Some(Place::local(LocalId::RETURN_PLACE)), span);
+            self.call_direct(fid, args, Some(LocalId::RETURN_PLACE), span);
             self.b.ret(span);
         } else {
             let ty = self.ret_ty.clone();
             let mty = self.lower_ty(&ty);
             let dest = self.b.new_temp(mty, None, span);
-            self.emit_direct_call(fid, args, Some(Place::local(dest)), span);
+            self.call_direct(fid, args, Some(dest), span);
             self.propagate_result(dest, &ty, &Ty::Void, span);
         }
     }
@@ -280,10 +280,10 @@ impl FnLowerer<'_, '_> {
         let result_ty = self.lower_ty(&result);
         let dest = self.b.new_temp(result_ty, None, span);
         let key_op = self.codec_string(key, span);
-        self.emit_direct_call(
+        self.call_direct(
             read,
             vec![Operand::copy_local(receiver), key_op],
-            Some(Place::local(dest)),
+            Some(dest),
             span,
         );
         let op = self.propagate_result(dest, &result, ok_ty, span);

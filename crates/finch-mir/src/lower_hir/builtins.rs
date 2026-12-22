@@ -315,7 +315,7 @@ impl FnLowerer<'_, '_> {
     fn hash_into(&mut self, hasher: Operand, value: Operand, ty: &Ty, span: Span) {
         let class = self.ctx.ensure_hasher_class();
         let hasher = self.b.save(hasher, MirType::Class(class), span);
-        let cancel = (!self.cleanup_stack.is_empty()).then(|| self.make_cancel_block(span));
+        let cancel = self.cleanup_edge(span);
         self.ctx
             .emit_hash_value(&mut self.b, hasher, value, ty, cancel, span);
     }

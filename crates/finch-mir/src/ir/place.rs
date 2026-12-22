@@ -199,6 +199,11 @@ impl Operand {
     /// codegen replaces it with the descriptor that a collection call needs.
     pub const NULL: Self = Self::Const(MirConst::NullPtr);
 
+    /// The value in the result slot of a call, which a call for `Void` lacks.
+    pub fn result(slot: Option<LocalId>) -> Self {
+        slot.map_or_else(Self::const_void, Self::move_local)
+    }
+
     /// Creates a `Void` constant operand.
     pub const fn const_void() -> Self {
         Self::Const(MirConst::Void)

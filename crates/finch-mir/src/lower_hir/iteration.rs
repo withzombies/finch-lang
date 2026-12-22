@@ -206,7 +206,7 @@ impl FnLowerer<'_, '_> {
         let method = conf.and_then(|c| self.ctx.implementation(c, requirement.def_id()));
         if let Some(def) = method {
             let fid = self.ctx.request_function(def, Some(ty.clone()), Vec::new());
-            self.emit_direct_call(fid, args, Some(Place::local(dest)), span);
+            self.call_direct(fid, args, Some(dest), span);
         } else {
             let name = self.ctx.package.def_name(requirement.def_id());
             self.emit_internal_error(format!("missing `{name}` implementation for {ty:?}"), span);
@@ -299,23 +299,9 @@ impl FnLowerer<'_, '_> {
             return out;
         };
         if is_stream(source) {
-            let ready = self.b.new_block();
-            let cancel = self
-                .b
-                .func()
-                .is_cancellable
-                .then(|| self.make_cancel_block(span));
-            self.b.call(
-                MirCallee::runtime(symbols::RT_STREAM_CURSOR_NEXT),
-                vec![Operand::copy_local(cur)],
-                Some(Place::local(out)),
-                ready,
-                None,
-                cancel,
-                false,
-                span,
-            );
-            self.b.switch_to_block(ready);
+            let next = MirCallee::runtime(symbols::RT_STREAM_CURSOR_NEXT);
+            let cursor = vec![Operand::copy_local(cur)];
+            self.call_into(next, cursor, Some(out), Self::cancel_edge, span);
             return out;
         }
         let field = |n| Place::local(cur).class_field(n);
@@ -580,23 +566,10 @@ impl FnLowerer<'_, '_> {
             },
             span,
         );
-        let dest =
-            (!result.is_void()).then(|| self.b.new_temp(result, Some("with_cursor".into()), span));
-        let ready = self.b.new_block();
-        let cancel = Some(self.closure_cancel_block(span));
-        self.b.call(
-            MirCallee::Closure(Place::local(callback)),
-            vec![Operand::copy_local(cur)],
-            dest.map(Place::local),
-            ready,
-            None,
-            cancel,
-            false,
-            span,
-        );
-        self.b.switch_to_block(ready);
+        let dest = self.result_slot(result, Some("with_cursor"), span);
+        let result = self.call_closure_into(callback, vec![Operand::copy_local(cur)], dest, span);
         self.end_traversal(depth, cur, span);
         self.b.storage_dead(callback, span);
-        dest.map_or_else(Operand::const_void, Operand::move_local)
+        result
     }
 }

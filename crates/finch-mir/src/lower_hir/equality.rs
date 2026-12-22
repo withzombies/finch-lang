@@ -27,7 +27,7 @@ impl FnLowerer<'_, '_> {
         let right = self.b.new_temp(mty.clone(), None, rhs_span);
         self.b.set(left, lhs, lhs_span);
         self.b.set(right, rhs, rhs_span);
-        let cancel = (!self.cleanup_stack.is_empty()).then(|| self.make_cancel_block(span));
+        let cancel = self.cleanup_edge(span);
         let eq = self.ctx.emit_value_equals(
             &mut self.b,
             Place::local(left),
@@ -87,7 +87,7 @@ impl FnLowerer<'_, '_> {
                 };
                 let id = self.ctx.ensure_enum(WellKnown::Ordering.def_id(), &[]);
                 let result = self.b.new_temp(MirType::Enum(id), None, span);
-                self.emit_direct_call(method, vec![lhs, rhs], Some(Place::local(result)), span);
+                self.call_direct(method, vec![lhs, rhs], Some(result), span);
                 return self.ordering_test(result, op, span);
             }
         };

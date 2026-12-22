@@ -232,20 +232,15 @@ impl Scan<'_, '_, '_> {
 
     fn call(&mut self, target: MirCallee, args: Vec<Operand>, ty: MirType) -> LocalId {
         let result = self.f.b.new_temp(ty, None, self.span);
-        let next = self.f.b.new_block();
-        let cancel =
-            matches!(target, MirCallee::Closure(_)).then(|| self.f.make_cancel_block(self.span));
-        self.f.b.call(
-            target,
-            args,
-            Some(Place::local(result)),
-            next,
-            None,
-            cancel,
-            false,
-            self.span,
-        );
-        self.f.b.switch_to_block(next);
+        match target {
+            MirCallee::Closure(place) => {
+                self.f
+                    .call_closure_into(place.local, args, Some(result), self.span)
+            }
+            _ => self
+                .f
+                .call_into(target, args, Some(result), |_, _| None, self.span),
+        };
         result
     }
 
@@ -347,8 +342,7 @@ impl Scan<'_, '_, '_> {
     }
 
     fn equal(&mut self, a: LocalId, b: LocalId) -> LocalId {
-        let cancel =
-            (!self.f.cleanup_stack.is_empty()).then(|| self.f.make_cancel_block(self.span));
+        let cancel = self.f.cleanup_edge(self.span);
         self.f.ctx.emit_value_equals(
             &mut self.f.b,
             Place::local(a),

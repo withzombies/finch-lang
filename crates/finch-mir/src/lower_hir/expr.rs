@@ -57,11 +57,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let MirType::Enum(eid) = self.lower_ty(ty) else {
             return Operand::NULL;
         };
-        let tmp = self
-            .b
-            .new_temp(MirType::Enum(eid), Some("nil".into()), span);
-        self.b.set_variant(tmp, eid, OPT_NONE_TAG, Vec::new(), span);
-        Operand::move_local(tmp)
+        let none = Rvalue::variant(eid, OPT_NONE_TAG, Vec::new());
+        Operand::move_local(self.b.compute_as("nil", MirType::Enum(eid), none, span))
     }
 
     /// Lowers a typed [`HirExpr`] left-to-right and returns its flat MIR [`Operand`].
@@ -145,16 +142,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     };
                     ops.push(op);
                 }
-                let tmp = self.b.new_temp(mty, Some("arr_lit".into()), span);
-                self.b.assign(
-                    tmp,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Array(elem_mty),
-                        operands: ops,
-                    },
-                    span,
-                );
-                Operand::move_local(tmp)
+                let array = Rvalue::Aggregate {
+                    kind: AggregateKind::Array(elem_mty),
+                    operands: ops,
+                };
+                Operand::move_local(self.b.compute_as("arr_lit", mty, array, span))
             }
 
             HirExprKind::DictLit(entries) => {
@@ -260,10 +252,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 };
                 let fid = self.ctx.request_computed_prop(*prop_def, ty);
                 let mty = self.lower_ty(&expr.ty);
-                let dest =
-                    (!mty.is_void()).then(|| self.b.new_temp(mty, Some("prop_val".into()), span));
-                self.emit_direct_call(fid, vec![op], dest.map(Place::local), span);
-                dest.map_or_else(Operand::const_void, Operand::move_local)
+                let dest = self.result_slot(mty, Some("prop_val"), span);
+                self.call_direct(fid, vec![op], dest, span)
             }
             HirExprKind::TupleIndex { receiver, index } => {
                 if let Some(place) = self.stored_place(expr) {
@@ -383,32 +373,20 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     fn lower_module_let(&mut self, def_id: DefId, expr_ty: &Ty, span: Span) -> Operand {
         let mty = self.lower_ty(expr_ty);
         if let Some(ml) = self.ctx.module_lets.get(&def_id).copied() {
+            // The runtime makes one of these per process on its first use.
+            let module_value = |this: &mut Self, symbol, argument| {
+                let value = this.b.new_temp(mty.clone(), Some(ml.name.clone()), span);
+                let key = Operand::const_i64(i64::from(def_id.raw()));
+                let args = vec![key, Operand::const_i64(argument)];
+                this.emit_runtime_call(symbol, args, Some(Place::local(value)), span);
+                Operand::move_local(value)
+            };
             let op = match &ml.const_val {
                 Some(ConstValue::ModuleAtomic { init }) => {
-                    let tmp = self.b.new_temp(mty, Some(ml.name.clone()), span);
-                    self.emit_runtime_call(
-                        symbols::RT_MODULE_ATOMIC,
-                        vec![
-                            Operand::const_i64(i64::from(def_id.raw())),
-                            Operand::const_i64(*init),
-                        ],
-                        Some(Place::local(tmp)),
-                        span,
-                    );
-                    return Operand::move_local(tmp);
+                    return module_value(self, symbols::RT_MODULE_ATOMIC, *init);
                 }
                 Some(ConstValue::ModuleService { .. }) => {
-                    let tmp = self.b.new_temp(mty, Some(ml.name.clone()), span);
-                    self.emit_runtime_call(
-                        symbols::RT_MODULE_SERVICE,
-                        vec![
-                            Operand::const_i64(i64::from(def_id.raw())),
-                            Operand::const_i64(64),
-                        ],
-                        Some(Place::local(tmp)),
-                        span,
-                    );
-                    return Operand::move_local(tmp);
+                    return module_value(self, symbols::RT_MODULE_SERVICE, 64);
                 }
                 Some(value) => self.lower_expr(&HirExpr::from_const(value, ml.ty.clone(), span)),
                 None => self.lower_expr(&ml.init),
@@ -417,8 +395,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             // to atomic RC mode immediately so concurrent green threads reading or
             // sharing them never race on non-atomic local refcounts.
             if self.is_live() && mty.needs_arc(&self.ctx.module) {
-                let tmp = self.b.new_temp(mty, Some(ml.name.clone()), span);
-                self.b.set(tmp, op, span);
+                let tmp = self.b.save_as(&ml.name, op, mty, span);
                 self.b.make_shared(tmp, span);
                 return Operand::move_local(tmp);
             }
@@ -645,17 +622,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             let inclusive = op == AstBinOp::RangeClosed;
             let elem_mty = self.ctx.lower_ty(&lhs_ty);
             let sid = self.ctx.ensure_range_struct(inclusive, elem_mty);
+            let value = Rvalue::Aggregate {
+                kind: AggregateKind::Struct(sid),
+                operands: vec![lval, rval],
+            };
             let out = self
                 .b
-                .new_temp(MirType::Struct(sid), Some("range".into()), span);
-            self.b.assign(
-                out,
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Struct(sid),
-                    operands: vec![lval, rval],
-                },
-                span,
-            );
+                .compute_as("range", MirType::Struct(sid), value, span);
             return Operand::move_local(out);
         }
 
@@ -800,17 +773,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             }
             (Ty::String, "utf8" | "utf16" | "utf32" | "scalars") => {
                 let sid = self.ctx.ensure_string_view_struct();
+                let value = Rvalue::Aggregate {
+                    kind: AggregateKind::Struct(sid),
+                    operands: vec![rec_op],
+                };
                 let out = self
                     .b
-                    .new_temp(MirType::Struct(sid), Some("str_view".into()), span);
-                self.b.assign(
-                    out,
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Struct(sid),
-                        operands: vec![rec_op],
-                    },
-                    span,
-                );
+                    .compute_as("str_view", MirType::Struct(sid), value, span);
                 return Operand::move_local(out);
             }
             (Ty::Float64, "isNaN" | "isInfinite" | "isFinite" | "isSignNegative") => {
@@ -1202,11 +1171,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.lower_conditions(conditions, bb_then, bb_else, span);
 
         let res_mty = self.lower_ty(res_ty);
-        let res_local = if res_mty.is_void() {
-            None
-        } else {
-            Some(self.b.new_temp(res_mty, Some("if_res".into()), span))
-        };
+        let res_local = self.result_slot(res_mty, Some("if_res"), span);
 
         let mut any_reaches_join = false;
 
@@ -1243,7 +1208,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 .terminate(crate::ir::TerminatorKind::Unreachable, span);
             return Operand::const_void();
         }
-        res_local.map_or_else(Operand::const_void, Operand::move_local)
+        Operand::result(res_local)
     }
 
     /// A cancellation edge uses the same cleanup stack as a parking call.
@@ -1300,25 +1265,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             let out = self
                 .b
                 .new_temp(ty, Some(id.declaration().symbol.into()), span);
-            let ok = self.b.new_block();
-            let cancel = (effect == Effects::Suspend && self.b.func().is_cancellable)
-                .then(|| self.make_cancel_block(span));
-            self.b.call(
-                crate::ir::MirCallee::Builtin(id),
-                operands,
-                Some(Place::local(out)),
-                ok,
-                None,
-                cancel,
-                false,
-                span,
-            );
-            self.b.switch_to_block(ok);
+            let suspends = effect == Effects::Suspend;
+            let cancel = |this: &mut Self, span| suspends.then(|| this.cancel_edge(span)).flatten();
+            let result = self.call_into(MirCallee::Builtin(id), operands, Some(out), cancel, span);
             if effect == Effects::Wait && self.b.func().is_cancellable {
                 // Even a failed wait owns a byte buffer here.
                 self.check_io_cancellation(span);
             }
-            return Operand::move_local(out);
+            return result;
         }
 
         // Evaluate the receiver once before dispatch.
@@ -1386,13 +1340,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
                 let fid = self.ctx.request_function(*def_id, owner_ty, targs);
                 let ret_mty = self.lower_ty(ret_ty);
-                let dest = if ret_mty.is_void() {
-                    None
-                } else {
-                    Some(self.b.new_temp(ret_mty, Some("call_res".into()), span))
-                };
-                self.emit_direct_call(fid, call_args, dest.map(Place::local), span);
-                dest.map_or_else(Operand::const_void, Operand::move_local)
+                let dest = self.result_slot(ret_mty, Some("call_res"), span);
+                self.call_direct(fid, call_args, dest, span)
             }
 
             CallTarget::TraitConformance {
@@ -1458,13 +1407,8 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     &targs,
                 ) {
                     let ret_mty = self.lower_ty(ret_ty);
-                    let dest = if ret_mty.is_void() {
-                        None
-                    } else {
-                        Some(self.b.new_temp(ret_mty, Some("trait_res".into()), span))
-                    };
-                    self.emit_direct_call(fid, call_args, dest.map(Place::local), span);
-                    dest.map_or_else(Operand::const_void, Operand::move_local)
+                    let dest = self.result_slot(ret_mty, Some("trait_res"), span);
+                    self.call_direct(fid, call_args, dest, span)
                 } else {
                     let method = self.ctx.package.def_name(*method_def);
                     let receiver = self.ctx.package.display_ty(&concrete_self);
@@ -1507,32 +1451,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     return Operand::const_void();
                 }
                 let ret_mty = self.lower_ty(ret_ty);
-                let dest = if ret_mty.is_void() {
-                    None
-                } else {
-                    Some(self.b.new_temp(ret_mty, Some("witness_res".into()), span))
+                let dest = self.result_slot(ret_mty, Some("witness_res"), span);
+                let callee = MirCallee::DynamicWitness {
+                    slot,
+                    requirement: method_def.raw(),
                 };
-                let bb_ok = self.b.new_block();
-                let bb_cancel = if self.b.func().is_cancellable {
-                    Some(self.make_cancel_block(span))
-                } else {
-                    None
-                };
-                self.b.call(
-                    MirCallee::DynamicWitness {
-                        slot,
-                        requirement: method_def.raw(),
-                    },
-                    call_args,
-                    dest.map(Place::local),
-                    bb_ok,
-                    None,
-                    bb_cancel,
-                    false,
-                    span,
-                );
-                self.b.switch_to_block(bb_ok);
-                dest.map_or_else(Operand::const_void, Operand::move_local)
+                self.call_into(callee, call_args, dest, Self::cancel_edge, span)
             }
 
             CallTarget::NumericConversion(mode) => {
@@ -1566,26 +1490,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     return Operand::const_void();
                 }
                 let ret_mty = self.lower_ty(ret_ty);
-                let dest = if ret_mty.is_void() {
-                    None
-                } else {
-                    Some(self.b.new_temp(ret_mty, Some("ind_res".into()), span))
-                };
-                let bb_ok = self.b.new_block();
-                let bb_cancel = self.closure_cancel_block(span);
-                self.b.call(
-                    MirCallee::Closure(Place::local(callee_local)),
-                    call_args,
-                    dest.map(Place::local),
-                    bb_ok,
-                    None,
-                    Some(bb_cancel),
-                    false,
-                    span,
-                );
-                self.b.switch_to_block(bb_ok);
+                let dest = self.result_slot(ret_mty, Some("ind_res"), span);
+                let result = self.call_closure_into(callee_local, call_args, dest, span);
                 self.b.storage_dead(callee_local, span);
-                dest.map_or_else(Operand::const_void, Operand::move_local)
+                result
             }
 
             CallTarget::ExternalFfi { c_symbol, .. } => {
@@ -1719,11 +1627,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         };
         let class_id = self.ctx.ensure_class(def, owner_args);
         let ty = MirType::Class(class_id);
-        let local = self.b.new_temp(ty, Some("class_init".into()), span);
         let fields = operands;
-        self.b
-            .assign(local, Rvalue::AllocClass { class_id, fields }, span);
-        Operand::move_local(local)
+        let value = Rvalue::AllocClass { class_id, fields };
+        Operand::move_local(self.b.compute_as("class_init", ty, value, span))
     }
 
     /// Evaluate arguments in order after any receiver. A diverging argument
@@ -1793,46 +1699,30 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
 
         let ret_mty = self.lower_ty(ret_ty);
-        let dest = if ret_mty.is_void() {
-            None
-        } else {
-            Some(self.b.new_temp(ret_mty, Some("ffi_res".into()), span))
-        };
+        let dest = self.result_slot(ret_mty, Some("ffi_res"), span);
 
-        let bb_after = self.b.new_block();
-        let cancel = if self.b.func().is_cancellable
+        let suspends = self.b.func().is_cancellable
             && self
                 .ctx
                 .module
                 .rust_functions
                 .get(c_symbol)
-                .is_some_and(|abi| abi.execution.is_async())
-        {
-            let saved = self.b.current_block();
-            let landing = self.b.new_block();
-            self.b.switch_to_block(landing);
-            self.unpin_ffi_args(&buffers);
-            let cleanup = self.make_cancel_block(span);
-            self.b.goto(cleanup, span);
-            self.b.switch_to_block(saved);
-            Some(landing)
-        } else {
-            None
+                .is_some_and(|abi| abi.execution.is_async());
+        let cancel = |this: &mut Self, span| {
+            suspends.then(|| {
+                let saved = this.b.current_block();
+                let landing = this.b.new_block();
+                this.b.switch_to_block(landing);
+                this.unpin_ffi_args(&buffers);
+                let cleanup = this.make_cancel_block(span);
+                this.b.goto(cleanup, span);
+                this.b.switch_to_block(saved);
+                landing
+            })
         };
-        let callee = MirCallee::foreign(c_symbol);
-        self.b.call(
-            callee,
-            eval_args,
-            dest.map(Place::local),
-            bb_after,
-            None,
-            cancel,
-            false,
-            span,
-        );
-        self.b.switch_to_block(bb_after);
+        let result = self.call_into(MirCallee::foreign(c_symbol), eval_args, dest, cancel, span);
         self.unpin_ffi_args(&buffers);
-        dest.map_or_else(Operand::const_void, Operand::move_local)
+        result
     }
 
     fn unpin_ffi_args(&mut self, buffers: &[(LocalId, Span)]) {

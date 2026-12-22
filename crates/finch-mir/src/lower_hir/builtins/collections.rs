@@ -11,7 +11,7 @@ use finch_sema::{HirExpr, Ty, WellKnown};
 use super::super::fn_lower::FnLowerer;
 use super::super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
 use crate::emit::CountLoop;
-use crate::ir::{AggregateKind, BinaryOp, LocalId, MirCallee, MirType, Operand, Place, Rvalue};
+use crate::ir::{AggregateKind, BinaryOp, LocalId, MirType, Operand, Place, Rvalue};
 
 impl FnLowerer<'_, '_> {
     /// Save the receiver before evaluating any argument.
@@ -99,17 +99,6 @@ impl FnLowerer<'_, '_> {
         Some(out)
     }
 
-    pub(super) fn call_closure_into(
-        &mut self,
-        closure: LocalId,
-        args: Vec<Operand>,
-        dest: Option<LocalId>,
-        span: Span,
-    ) {
-        let closure = MirCallee::Closure(Place::local(closure));
-        self.call_or_cancel(closure, args, dest.map(Place::local), span);
-    }
-
     pub(super) fn lower_array_method(
         &mut self,
         wk: WellKnown,
@@ -140,7 +129,7 @@ impl FnLowerer<'_, '_> {
                 self.each(array, item_ty, span, |f, _, item| {
                     f.transform_item(wk, callback, item, result, span)
                 })?;
-                return Some(result.map_or_else(Operand::const_void, Operand::move_local));
+                return Some(Operand::result(result));
             }
             ArrayContainsMethod | ArrayContainsWhereMethod | ArrayAllSatisfyMethod => {
                 self.lower_array_test(wk, array, item_ty, element, args.first()?, span)?
@@ -269,7 +258,7 @@ impl FnLowerer<'_, '_> {
         self.b.set(result, Operand::const_bool(initial), span);
         self.each(array, item_ty, span, |f, scan, item| {
             let matches = if wk == WellKnown::ArrayContainsMethod {
-                let cancel = (!f.cleanup_stack.is_empty()).then(|| f.make_cancel_block(span));
+                let cancel = f.cleanup_edge(span);
                 f.ctx.emit_value_equals(
                     &mut f.b,
                     Place::local(item),

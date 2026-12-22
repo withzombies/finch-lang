@@ -341,11 +341,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
 
         let res_mty = self.lower_ty(result_ty);
-        let res_local = if res_mty.is_void() {
-            None
-        } else {
-            Some(self.b.new_temp(res_mty, Some("match_res".into()), span))
-        };
+        let res_local = self.result_slot(res_mty, Some("match_res"), span);
 
         let bb_join = self.b.new_block();
         let mut any_reaches_join = false;

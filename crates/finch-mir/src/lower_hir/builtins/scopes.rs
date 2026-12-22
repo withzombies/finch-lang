@@ -108,7 +108,7 @@ impl FnLowerer<'_, '_> {
         let body = self.save_expr(body);
         let result = body.map(|body| {
             let ty = self.lower_ty(ret_ty);
-            let result = (!ty.is_void()).then(|| self.b.new_temp(ty, None, span));
+            let result = self.result_slot(ty, None, span);
             self.call_closure_into(body, vec![Operand::copy_local(scope)], result, span);
             result
         });
@@ -116,7 +116,7 @@ impl FnLowerer<'_, '_> {
         let result = result?;
         let cancel = self.make_cancel_block(span);
         self.b.emit_scope_drain(scope, None, Some(cancel), span);
-        Some(result.map_or_else(Operand::const_void, Operand::move_local))
+        Some(Operand::result(result))
     }
 
     /// `scoped(_:onExit:)` and `scoped(acquire:_:onExit:)`. All closures exist
@@ -159,7 +159,7 @@ impl FnLowerer<'_, '_> {
             acquire,
             result_ty,
             child_scope_local: None,
-            outer_cancel: (self.b.func().is_cancellable).then(|| self.make_cancel_block(span)),
+            outer_cancel: self.cancel_edge(span),
             outer_err: self.scoped_error_target(span),
             span,
         };
@@ -228,12 +228,12 @@ impl FnLowerer<'_, '_> {
             argument: previous,
         });
         let ty = self.lower_ty(ret_ty);
-        let out = (!ty.is_void()).then(|| self.b.new_temp(ty, None, span));
+        let out = self.result_slot(ty, None, span);
         self.call_closure_into(body, Vec::new(), out, span);
         self.cleanup_stack.pop();
         let previous = vec![Operand::copy_local(previous)];
         self.emit_runtime_call(RT_POOL_POP_AMBIENT, previous, None, span);
-        Some(out.map_or_else(Operand::const_void, Operand::move_local))
+        Some(Operand::result(out))
     }
 
     /// Give the last argument to another task.
@@ -272,13 +272,13 @@ impl FnLowerer<'_, '_> {
             HandoffMeta::single(index, mode)
         });
         let result = self.lower_ty(ret_ty);
-        let out = (!result.is_void()).then(|| self.b.new_temp(result, None, span));
+        let out = self.result_slot(result, None, span);
         let next = self.b.new_block();
         let cancel = Some(self.make_cancel_block(span));
         let dest = out.map(Place::local);
         self.b
             .publish(callee, operands, dest, next, None, cancel, handoff, span);
         self.b.switch_to_block(next);
-        Some(out.map_or_else(Operand::const_void, Operand::move_local))
+        Some(Operand::result(out))
     }
 }

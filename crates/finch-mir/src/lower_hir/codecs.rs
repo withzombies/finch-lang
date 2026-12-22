@@ -94,10 +94,10 @@ impl FnLowerer<'_, '_> {
             symbol: FREE_ENCODER,
             argument: handle,
         });
-        self.emit_direct_call(
+        self.call_direct(
             encode,
             vec![value, Operand::copy_local(handle)],
-            Some(Place::local(step)),
+            Some(step),
             span,
         );
         self.cleanup_stack.pop();
@@ -199,10 +199,10 @@ impl FnLowerer<'_, '_> {
             symbol: FREE_DECODER,
             argument: handle,
         });
-        self.emit_direct_call(
+        self.call_direct(
             decode,
             vec![Operand::copy_local(handle)],
-            Some(Place::local(decoded)),
+            Some(decoded),
             span,
         );
         self.cleanup_stack.pop();

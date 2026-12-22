@@ -14,7 +14,7 @@ use finch_sema::{
 use crate::builder::{MirBuilder, ParLetSlot};
 use crate::ir::{
     AggregateKind, BlockId, ClassId, EnumId, FuncId, LocalId, MirCallee, MirType, Operand, Place,
-    Rvalue, StructId, TerminatorKind,
+    Rvalue, TerminatorKind,
 };
 
 use super::LowerCtx;
@@ -42,9 +42,8 @@ pub enum LocalBinding {
     },
     /// Struct or class `self` during an explicit `init` before materialization.
     InitSelf {
-        is_class: bool,
-        struct_id: Option<StructId>,
-        class_id: Option<ClassId>,
+        /// The struct or class.
+        ty: MirType,
         field_locals: Vec<LocalId>,
         materialized: Option<LocalId>,
     },
@@ -377,8 +376,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// Consume the status from the poll itself so a cancelled task runs its
     /// lexical cleanups even when no callback suspends. Drop cannot suspend.
     pub(super) fn poll_loop_back_edge(&mut self, header: BlockId, span: Span) {
-        let cancel = (self.b.func().is_cancellable && !self.cleanup_stack.is_empty())
-            .then(|| self.make_cancel_block(span));
+        let cancel = self
+            .b
+            .func()
+            .is_cancellable
+            .then(|| self.cleanup_edge(span))
+            .flatten();
         self.b.poll_or_cancel(header, cancel, span);
     }
 
@@ -403,42 +406,97 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// call cancellation edge through `make_cancel_block` so active child scopes,
     /// `par let` scopes, stream cursors, and ambient pools are drained cleanly.
     pub fn emit_to_string(&mut self, op: Operand, ty: &Ty, span: Span) -> LocalId {
-        let cancel = if !self.cleanup_stack.is_empty()
-            && !matches!(ty, Ty::String | Ty::Int(_) | Ty::Bool)
-        {
-            Some(self.make_cancel_block(span))
-        } else {
-            None
-        };
+        let calls = !matches!(ty, Ty::String | Ty::Int(_) | Ty::Bool);
+        let cancel = calls.then(|| self.cleanup_edge(span)).flatten();
         self.ctx
             .emit_to_string_with_cancel(&mut self.b, op, ty, cancel, span)
     }
 
-    /// Emits a call to a direct MIR function with proper cancellation cleanup edge.
-    pub fn emit_direct_call(
+    /// The edge for a call that a cancelled task leaves early. Code that
+    /// runs masked, such as `Drop.drop`, has none.
+    pub(super) fn cancel_edge(&mut self, span: Span) -> Option<BlockId> {
+        self.b
+            .func()
+            .is_cancellable
+            .then(|| self.make_cancel_block(span))
+    }
+
+    /// The cleanups that generated code has to run when a call inside it is
+    /// cancelled. Without any, that code leaves the function by itself.
+    pub(super) fn cleanup_edge(&mut self, span: Span) -> Option<BlockId> {
+        (!self.cleanup_stack.is_empty()).then(|| self.make_cancel_block(span))
+    }
+
+    pub(super) fn result_slot(
         &mut self,
-        fid: FuncId,
-        args: Vec<Operand>,
-        dest: Option<Place>,
+        ty: MirType,
+        name: Option<&str>,
         span: Span,
-    ) {
-        let bb_ok = self.b.new_block();
-        let bb_cancel = if self.b.func().is_cancellable {
-            Some(self.make_cancel_block(span))
-        } else {
-            None
-        };
-        self.b.call(
-            MirCallee::Direct(fid),
+    ) -> Option<LocalId> {
+        (!ty.is_void()).then(|| self.b.new_temp(ty, name.map(str::to_owned), span))
+    }
+
+    /// Call `callee` and return its result. `cancel` makes the edge for a
+    /// cancelled call after the block that follows a completed one.
+    pub(super) fn call_into(
+        &mut self,
+        callee: MirCallee,
+        args: Vec<Operand>,
+        dest: Option<LocalId>,
+        cancel: impl FnOnce(&mut Self, Span) -> Option<BlockId>,
+        span: Span,
+    ) -> Operand {
+        let next = self.b.new_block();
+        let cancel = cancel(self, span);
+        let place = dest.map(Place::local);
+        self.b
+            .call(callee, args, place, next, None, cancel, false, span);
+        self.b.switch_to_block(next);
+        Operand::result(dest)
+    }
+
+    pub(super) fn call_direct(
+        &mut self,
+        function: FuncId,
+        args: Vec<Operand>,
+        dest: Option<LocalId>,
+        span: Span,
+    ) -> Operand {
+        self.call_into(
+            MirCallee::Direct(function),
             args,
             dest,
-            bb_ok,
-            None,
-            bb_cancel,
-            false,
+            Self::cancel_edge,
+            span,
+        )
+    }
+
+    pub(super) fn call_closure_into(
+        &mut self,
+        closure: LocalId,
+        args: Vec<Operand>,
+        dest: Option<LocalId>,
+        span: Span,
+    ) -> Operand {
+        let callee = MirCallee::Closure(Place::local(closure));
+        let cancel = |this: &mut Self, span| Some(this.closure_cancel_block(span));
+        self.call_into(callee, args, dest, cancel, span)
+    }
+
+    /// Open the scope of the `par let` children in a block.
+    pub(super) fn enter_par_scope(&mut self, span: Span) -> LocalId {
+        let scope_local = self
+            .b
+            .new_temp(MirType::RawPtr, Some("par_scope".into()), span);
+        self.emit_runtime_call(
+            symbols::RT_SCOPE_BEGIN,
+            vec![Operand::NULL],
+            Some(Place::local(scope_local)),
             span,
         );
-        self.b.switch_to_block(bb_ok);
+        self.cleanup_stack
+            .push(CleanupFrame::ParScope { scope_local });
+        scope_local
     }
 
     /// Emits a call to a runtime C helper (non-cancellable fast path).
@@ -451,22 +509,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     ) {
         self.b
             .call_next(MirCallee::runtime(symbol), args, dest, span);
-    }
-
-    /// Call something that can suspend or observe cancellation. A cancelled
-    /// call runs the active cleanups on its way out.
-    pub(super) fn call_or_cancel(
-        &mut self,
-        callee: MirCallee,
-        args: Vec<Operand>,
-        dest: Option<Place>,
-        span: Span,
-    ) {
-        let next = self.b.new_block();
-        let cancel = self.make_cancel_block(span);
-        self.b
-            .call(callee, args, dest, next, None, Some(cancel), false, span);
-        self.b.switch_to_block(next);
     }
 
     /// Allocates MIR storage for a semantic local if not already bound.
@@ -704,73 +746,38 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
     /// Materializes `InitSelf` into a concrete struct or class local on `return` or first whole-`self` read.
     pub fn materialize_init_self(&mut self, sema_id: SemaLocalId, span: Span) -> LocalId {
-        let binding = match self.locals.get(&sema_id).cloned() {
-            Some(b) => b,
-            None => return LocalId::RETURN_PLACE,
-        };
-        if let LocalBinding::InitSelf {
-            is_class,
-            struct_id,
-            class_id,
+        let Some(LocalBinding::InitSelf {
+            ty,
             field_locals,
             materialized,
-        } = binding
-        {
-            if let Some(lid) = materialized {
-                return lid;
-            }
-            let ops: Vec<Operand> = field_locals
-                .iter()
-                .map(|&fl| Operand::copy_local(fl))
-                .collect();
-            let lid = match (is_class, class_id, struct_id) {
-                (true, Some(cid), _) => {
-                    let l = self
-                        .b
-                        .new_local(MirType::Class(cid), false, Some("self".into()), span);
-                    self.b.assign(
-                        l,
-                        Rvalue::AllocClass {
-                            class_id: cid,
-                            fields: ops,
-                        },
-                        span,
-                    );
-                    l
-                }
-                (false, _, Some(sid)) => {
-                    let l = self
-                        .b
-                        .new_local(MirType::Struct(sid), true, Some("self".into()), span);
-                    self.b.assign(
-                        l,
-                        Rvalue::Aggregate {
-                            kind: AggregateKind::Struct(sid),
-                            operands: ops,
-                        },
-                        span,
-                    );
-                    l
-                }
-                _ => {
-                    self.emit_internal_error("InitSelf binding missing target type id", span);
-                    return LocalId::RETURN_PLACE;
-                }
-            };
-            self.locals.insert(
-                sema_id,
-                LocalBinding::InitSelf {
-                    is_class,
-                    struct_id,
-                    class_id,
-                    field_locals,
-                    materialized: Some(lid),
-                },
-            );
-            lid
-        } else {
-            LocalId::RETURN_PLACE
+        }) = self.locals.get(&sema_id)
+        else {
+            return LocalId::RETURN_PLACE;
+        };
+        if let Some(whole) = *materialized {
+            return whole;
         }
+        let ty = ty.clone();
+        let fields = field_locals.iter().copied().map(Operand::copy_local);
+        let fields = fields.collect();
+        let (value, mutable) = match ty {
+            MirType::Class(class_id) => (Rvalue::AllocClass { class_id, fields }, false),
+            MirType::Struct(id) => {
+                let kind = AggregateKind::Struct(id);
+                let operands = fields;
+                (Rvalue::Aggregate { kind, operands }, true)
+            }
+            _ => {
+                self.emit_internal_error("an initializer needs a struct or a class", span);
+                return LocalId::RETURN_PLACE;
+            }
+        };
+        let whole = self.b.new_local(ty, mutable, Some("self".into()), span);
+        self.b.assign(whole, value, span);
+        if let Some(LocalBinding::InitSelf { materialized, .. }) = self.locals.get_mut(&sema_id) {
+            *materialized = Some(whole);
+        }
+        whole
     }
 
     /// End the temporary ownership taken to inspect a value. A weak read
@@ -1048,15 +1055,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// The same slot setup applies to value types, classes and actors.
     fn setup_init_self(&mut self, self_id: SemaLocalId, owner_ty: Option<&Ty>, span: Span) {
         let Some(owner) = owner_ty else { return };
-        let (struct_id, class_id, fields) = match owner {
+        let (ty, fields) = match owner {
             Ty::Struct { def, args } => (
-                Some(self.ctx.ensure_struct(*def, args)),
-                None,
+                MirType::Struct(self.ctx.ensure_struct(*def, args)),
                 self.ctx.structs.get(def).copied().map(|s| &s.fields),
             ),
             Ty::Class { def, args } => (
-                None,
-                Some(self.ctx.ensure_class(*def, args)),
+                MirType::Class(self.ctx.ensure_class(*def, args)),
                 self.ctx.classes.get(def).copied().map(|c| &c.fields),
             ),
             _ => {
@@ -1072,10 +1077,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         };
         let mut field_locals = Vec::with_capacity(fields.len());
         for field in fields {
-            let ty = self.lower_ty(&field.ty);
-            let local =
-                self.b
-                    .new_local(ty, true, Some(format!("self_{}", field.name)), field.span);
+            let field_ty = self.lower_ty(&field.ty);
+            let local = self.b.new_local(
+                field_ty,
+                true,
+                Some(format!("self_{}", field.name)),
+                field.span,
+            );
             if let Some(op) = self.declared_default(field) {
                 if !self.is_live() {
                     return;
@@ -1087,9 +1095,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.locals.insert(
             self_id,
             LocalBinding::InitSelf {
-                is_class: class_id.is_some(),
-                struct_id,
-                class_id,
+                ty,
                 field_locals,
                 materialized: None,
             },
@@ -1165,22 +1171,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             .iter()
             .any(|s| matches!(s.kind, finch_sema::HirStmtKind::ParLet { .. }));
 
-        let par_scope_local = if has_par_let {
-            let scope_local =
-                self.b
-                    .new_temp(MirType::RawPtr, Some("par_scope".into()), block.span);
-            self.emit_runtime_call(
-                symbols::RT_SCOPE_BEGIN,
-                vec![Operand::NULL],
-                Some(Place::local(scope_local)),
-                block.span,
-            );
-            self.cleanup_stack
-                .push(CleanupFrame::ParScope { scope_local });
-            Some(scope_local)
-        } else {
-            None
-        };
+        let par_scope_local = has_par_let.then(|| self.enter_par_scope(block.span));
 
         for (index, stmt) in block.stmts.iter().enumerate() {
             if !self.is_live() {
@@ -1216,11 +1207,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             }
             if self.is_live() {
                 let remaining_outer = self.cleanup_stack.clone();
-                let on_cancel = if self.b.func().is_cancellable {
-                    Some(self.make_cancel_block(block.span))
-                } else {
-                    None
-                };
+                let on_cancel = self.cancel_edge(block.span);
                 self.emit_par_scope_drain(
                     scope_local,
                     false,

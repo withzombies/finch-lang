@@ -4,7 +4,6 @@
 
 use std::collections::BTreeSet;
 
-use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::{
     CaptureMode, HirExpr, HirExprKind, HirPatternKind, HirStmt, HirStmtKind,
@@ -14,7 +13,7 @@ use finch_sema::{
 use crate::builder::{ParLetPropagateErr, ParLetSpec};
 use crate::ir::{HandoffArg, HandoffMode, LocalId, MirCallee, MirType, Operand, Place};
 
-use super::fn_lower::{CleanupFrame, FnLowerer, LocalBinding, LoopFrame};
+use super::fn_lower::{FnLowerer, LocalBinding, LoopFrame};
 use super::types::{RES_ERR_TAG, RES_OK_TAG};
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
@@ -174,20 +173,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         span: Span,
     ) {
         let parent_waits = std::mem::take(&mut self.parent_waits);
-        let scope_local = active_par_scope.unwrap_or_else(|| {
-            let s = self
-                .b
-                .new_temp(MirType::RawPtr, Some("par_scope".into()), span);
-            self.emit_runtime_call(
-                symbols::RT_SCOPE_BEGIN,
-                vec![Operand::NULL],
-                Some(Place::local(s)),
-                span,
-            );
-            self.cleanup_stack
-                .push(CleanupFrame::ParScope { scope_local: s });
-            s
-        });
+        let scope_local = active_par_scope.unwrap_or_else(|| self.enter_par_scope(span));
 
         let source_ty = self.resolve_ty(&init.ty);
         let binding_name = self

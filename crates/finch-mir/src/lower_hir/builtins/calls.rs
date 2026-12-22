@@ -9,7 +9,7 @@ use finch_diagnostics::Span;
 use finch_sema::{HirExpr, Ty, WellKnown};
 
 use super::super::fn_lower::FnLowerer;
-use crate::ir::{MirCallee, Operand, Place};
+use crate::ir::{MirCallee, Operand};
 
 /// The runtime function behind a method or function that needs nothing else.
 pub(super) fn plain(wk: WellKnown) -> Option<&'static str> {
@@ -174,16 +174,11 @@ impl FnLowerer<'_, '_> {
         span: Span,
     ) -> Operand {
         let ty = self.lower_ty(result);
-        let out = (!ty.is_void()).then(|| self.b.new_temp(ty, None, span));
-        let dest = out.map(Place::local);
+        let out = self.result_slot(ty, None, span);
         // A feeder reports a cancelled push as a refusal.
         let cancels = lookup_runtime_symbol(symbol).is_some_and(|symbol| symbol.parks)
             && !matches!(symbol, RT_FEEDER_PUSH | RT_FEEDER_PUSH_ALL);
-        if cancels && self.b.func().is_cancellable {
-            self.call_or_cancel(MirCallee::runtime(symbol), operands, dest, span);
-        } else {
-            self.emit_runtime_call(symbol, operands, dest, span);
-        }
-        out.map_or_else(Operand::const_void, Operand::move_local)
+        let cancel = |this: &mut Self, span| cancels.then(|| this.cancel_edge(span)).flatten();
+        self.call_into(MirCallee::runtime(symbol), operands, out, cancel, span)
     }
 }
