@@ -429,86 +429,52 @@ fn emit_lib_rs(
         let _ = writeln!(out);
 
         // Static `finch_abi::TypeDesc` builder and exported static descriptor.
-        if use_finch_abi {
-            let flags_expr = if ty.is_send {
-                "::finch_abi::TypeFlags::IS_CLASS.union(::finch_abi::TypeFlags::HAS_DROP).union(::finch_abi::TypeFlags::SHAREABLE)"
+        let (desc, size, align, offset, flags) = if use_finch_abi {
+            let shareable = if ty.is_send {
+                ".union(::finch_abi::TypeFlags::SHAREABLE)"
             } else {
-                "::finch_abi::TypeFlags::IS_CLASS.union(::finch_abi::TypeFlags::HAS_DROP)"
+                ""
             };
-            let _ = writeln!(out, "#[allow(non_snake_case)]");
-            let _ = writeln!(
-                out,
-                "pub const fn {}() -> ::finch_abi::TypeDesc {{",
-                ty.type_desc_builder_fn
-            );
-            let _ = writeln!(out, "    ::finch_abi::TypeDesc {{");
-            let _ = writeln!(out, "        type_id: {:#018x},", ty.type_id);
-            let _ = writeln!(
-                out,
-                "        size: ::finch_abi::OBJ_HEADER_SIZE + ::core::mem::size_of::<*mut u8>(),"
-            );
-            let _ = writeln!(out, "        align: ::finch_abi::OBJ_HEADER_ALIGN,");
-            let _ = writeln!(out, "        payload_offset: ::finch_abi::OBJ_HEADER_SIZE,");
-            let _ = writeln!(out, "        flags: {flags_expr},");
-            let _ = writeln!(
-                out,
-                "        drop_hook: ::core::option::Option::Some({hook_fn}),"
-            );
-            let _ = writeln!(out, "        destroy_fields: ::core::option::Option::None,");
-            let _ = writeln!(out, "        visit_strong: ::core::option::Option::None,");
-            let _ = writeln!(
-                out,
-                "        promote_children: ::core::option::Option::None,"
-            );
-            let _ = writeln!(out, "    }}");
-            let _ = writeln!(out, "}}");
-            let _ = writeln!(out);
-            let _ = writeln!(out, "#[unsafe(no_mangle)]");
-            let _ = writeln!(
-                out,
-                "pub static {}: ::finch_abi::TypeDesc = {}();",
-                ty.type_desc_symbol, ty.type_desc_builder_fn
-            );
-            let _ = writeln!(out);
+            (
+                "::finch_abi::TypeDesc",
+                "::finch_abi::OBJ_HEADER_SIZE",
+                "::finch_abi::OBJ_HEADER_ALIGN",
+                "::finch_abi::OBJ_HEADER_SIZE",
+                format!(
+                    "::finch_abi::TypeFlags::IS_CLASS.union(::finch_abi::TypeFlags::HAS_DROP){shareable}"
+                ),
+            )
         } else {
-            let flags_bits: u32 = if ty.is_send {
-                (1 << 4) | (1 << 5) | (1 << 0)
-            } else {
-                (1 << 4) | (1 << 5)
-            };
-            let _ = writeln!(out, "#[allow(non_snake_case)]");
-            let _ = writeln!(
-                out,
-                "pub const fn {}() -> FinchTypeDesc {{",
-                ty.type_desc_builder_fn
-            );
-            let _ = writeln!(out, "    FinchTypeDesc {{");
-            let _ = writeln!(out, "        type_id: {:#018x},", ty.type_id);
-            let _ = writeln!(out, "        size: 16 + ::core::mem::size_of::<*mut u8>(),");
-            let _ = writeln!(out, "        align: 8,");
-            let _ = writeln!(out, "        payload_offset: 16,");
-            let _ = writeln!(out, "        flags: {flags_bits},");
-            let _ = writeln!(
-                out,
-                "        drop_hook: ::core::option::Option::Some({hook_fn}),"
-            );
-            let _ = writeln!(out, "        destroy_fields: ::core::option::Option::None,");
-            let _ = writeln!(out, "        visit_strong: ::core::option::Option::None,");
-            let _ = writeln!(
-                out,
-                "        promote_children: ::core::option::Option::None,"
-            );
-            let _ = writeln!(out, "    }}");
-            let _ = writeln!(out, "}}");
-            let _ = writeln!(out);
-            let _ = writeln!(out, "#[unsafe(no_mangle)]");
-            let _ = writeln!(
-                out,
-                "pub static {}: FinchTypeDesc = {}();",
-                ty.type_desc_symbol, ty.type_desc_builder_fn
-            );
-            let _ = writeln!(out);
-        }
+            let flags: u32 = (1 << 4) | (1 << 5) | u32::from(ty.is_send);
+            ("FinchTypeDesc", "16", "8", "16", flags.to_string())
+        };
+        let (builder, symbol, type_id) = (
+            &ty.type_desc_builder_fn,
+            &ty.type_desc_symbol,
+            format!("{:#018x}", ty.type_id),
+        );
+        let _ = writeln!(
+            out,
+            "\
+#[allow(non_snake_case)]
+pub const fn {builder}() -> {desc} {{
+    {desc} {{
+        type_id: {type_id},
+        size: {size} + ::core::mem::size_of::<*mut u8>(),
+        align: {align},
+        payload_offset: {offset},
+        flags: {flags},
+        drop_hook: ::core::option::Option::Some({hook_fn}),
+        destroy_fields: ::core::option::Option::None,
+        visit_strong: ::core::option::Option::None,
+        promote_children: ::core::option::Option::None,
+    }}
+}}
+
+#[unsafe(no_mangle)]
+pub static {symbol}: {desc} = {builder}();
+"
+        );
     }
 
     // Emit C-ABI function/method shims.
