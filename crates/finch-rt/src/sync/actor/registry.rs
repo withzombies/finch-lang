@@ -72,6 +72,10 @@ pub(super) fn frames(task: TaskId) -> MutexGuard<'static, Frames> {
     TASKS[shard(task.0)].lock()
 }
 
+/// Tells `inspect` which actors have no turn. A turn begins only with an entry
+/// in one of these shards. All of them stay locked until `inspect` returns, so
+/// an idle actor stays idle and nobody changes its fields. The collector
+/// relies on this in `visit_edges`.
 pub(crate) fn with_idle_actors<R>(inspect: impl FnOnce(&dyn Fn(ActorId) -> bool) -> R) -> R {
     let guards = OWNERS.each_ref().map(Shard::lock);
     inspect(&|id| !guards[shard(id as u64)].contains_key(&id))

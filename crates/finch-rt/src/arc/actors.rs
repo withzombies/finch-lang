@@ -200,10 +200,25 @@ pub(crate) fn exclusively_internal(word: isize, incoming: usize, pinned: bool) -
 /// remain ordinary outgoing ARC claims. An active turn never exposes fields.
 ///
 /// # Safety
-/// obj is pinned directly or through an immutable chain of strong references.
-/// `stable` holds off the next turn of an actor, or the next owner of a mutex,
-/// until the scan ends. It refuses one that is in use.
-// SAFETY: The root pin and turn registry protect visited allocations.
+/// `obj` is pinned directly or through a chain of stable strong fields. No
+/// task may change a strong field that this scan reads until it ends. Each
+/// kind of object has its own guarantor:
+///
+/// - `stable` answers for an actor and a mutex. It refuses one that is in use
+///   and holds off the next turn or the next owner. [`collect`] passes
+///   [`Paused::stable`] under `with_idle_actors`, which does both.
+/// - The type checker answers for an object that several tasks can share. It
+///   accepts only a class with fixed fields and a closure that writes no
+///   capture (E0421, E0422). A shared buffer is copied before it changes.
+/// - Only the actor or mutex that leads here can reach any other object. While
+///   that one is held, no task runs that could write a field.
+///
+/// A new kind of object whose fields change while tasks share it needs a flag
+/// here and an answer from `stable`. A pin keeps an object alive, but does not
+/// keep its fields the same.
+// SAFETY: The pins keep every visited object alive. The guarantors above keep
+// the fields unchanged. `proof_mutex_pause` checks `Paused`, and this proof
+// checks that the scan asks `stable` before it reads.
 // KANI: proof_actor_edges_alias_accounting
 #[cfg_attr(kani, kani::requires(!obj.is_null() && crate::kani_proofs::arc::live_or_empty(obj)))]
 pub(crate) unsafe fn visit_edges(
@@ -250,7 +265,8 @@ pub(crate) unsafe fn validate_candidates(
 }
 
 /// # Safety
-/// Every member of pins has a distinct live, owned strong reference. The closure
+/// Every member of pins has a distinct live, owned strong reference. `stable`
+/// satisfies [`visit_edges`] until this returns, not only during one visit. It
 /// reports an idle actor under the same registry lock used by turn admission,
 /// and a free mutex under the lock that decides its next owner.
 // SAFETY: collect holds pins and the turn registry until all retirements commit.
