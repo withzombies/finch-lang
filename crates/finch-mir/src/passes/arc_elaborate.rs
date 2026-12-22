@@ -836,6 +836,10 @@ impl CallConventions {
                 | symbols::RT_DICT_INSERT
                 | symbols::RT_DICT_REMOVE
                 | "rt_dict_merge"
+                | "rt_set_union"
+                | "rt_set_subtracting"
+                | "rt_set_symmetric_difference"
+                | symbols::RT_STRING_CONCAT
                 | symbols::RT_SET_INSERT
                 | symbols::RT_SET_REMOVE => arg_idx == 0,
                 // `rt_scope_signal_err(scope, err_val)` boxes `err_val` without `RcInc`.

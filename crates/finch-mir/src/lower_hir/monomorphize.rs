@@ -3385,7 +3385,7 @@ impl<'pkg> LowerCtx<'pkg> {
         let bb_next = b.new_block();
         b.call(
             MirCallee::runtime(symbols::RT_STRING_CONCAT),
-            vec![Operand::copy_local(acc), Operand::move_local(rhs)],
+            vec![Operand::move_local(acc), Operand::move_local(rhs)],
             Some(Place::local(combined)),
             bb_next,
             None,

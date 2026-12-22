@@ -15,7 +15,7 @@
 
 use crate::ffi::{Input, borrow_finch_string, output_slot};
 use core::mem::MaybeUninit;
-use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
+use std::alloc::{Layout, alloc, dealloc, handle_alloc_error, realloc};
 use std::cmp::Ordering as CmpOrdering;
 use std::str::Utf8Error;
 
@@ -28,7 +28,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::array::{array_elem_ops_string, rt_array_data_ptr, rt_array_len, rt_array_push};
 use crate::arc::claim::Claim;
-use crate::arc::header::{record_allocation, record_deallocation};
+use crate::arc::header::{record_allocation, record_deallocation, try_demote_unique_cow_buffer};
 
 /// Unique static `TypeDesc::type_id` for Finch UTF-8 `String` CoW buffers.
 pub const STRING_TYPE_ID: u64 = 0x4649_4E43_485F_5354; // "FINCH_ST"
@@ -440,32 +440,91 @@ pub unsafe extern "C" fn rt_string_bytes_ptr(handle: *const BufferHeader) -> *co
     unsafe { buffer_data_ptr(handle.cast_mut(), 1).cast_const() }
 }
 
-/// Concatenates two borrowed Finch `String` handles and returns a newly owned
-/// `String` handle containing their exact concatenated UTF-8 bytes.
+/// Append to a string nobody else can see. Growing by half keeps a sequence
+/// of appends linear and leaves at most a third of the bytes unused.
 ///
 /// # Safety
-/// `lhs` and `rhs` must each be null or a valid, live Finch `String` `BufferHeader`.
+/// `buf` must be the only claim on a live `String` buffer, already checked
+/// by [`try_demote_unique_cow_buffer`]. `more` must not borrow from `buf`.
+// KANI: proof_string_append_in_place
+unsafe fn append_to_unique(buf: *mut BufferHeader, more: &str) -> *mut BufferHeader {
+    // SAFETY: The caller owns the live header.
+    // KANI: proof_string_append_in_place
+    let (len, cap) = unsafe { ((*buf).len, (*buf).cap) };
+    let Some(needed) = len.checked_add(more.len()) else {
+        eprintln!("finch runtime trap: string concatenation length overflow");
+        std::process::abort();
+    };
+    let mut buf = buf;
+    if needed > cap {
+        let grown = needed.max(cap.saturating_add(cap / 2));
+        let (Some(old), Some(new)) = (string_buffer_layout(cap), string_buffer_layout(grown))
+        else {
+            eprintln!("finch runtime trap: string buffer allocation size overflow");
+            std::process::abort();
+        };
+        // SAFETY: `cap` gives the layout of the original allocation. Both
+        // layouts have the same alignment. The old address is not used again.
+        // KANI: proof_string_append_in_place
+        let raw = unsafe { realloc(buf.cast::<u8>(), old, new.size()) };
+        if raw.is_null() {
+            handle_alloc_error(new);
+        }
+        buf = raw.cast();
+        // SAFETY: The reallocation moved the initialized header.
+        // KANI: proof_string_append_in_place
+        unsafe { (*buf).cap = grown };
+    }
+    // SAFETY: `needed <= cap`, with room for the terminator. `more` belongs
+    // to another allocation. Both parts are UTF-8, and so is their join.
+    // KANI: proof_string_append_in_place
+    unsafe {
+        let data = buffer_data_ptr(buf, 1);
+        core::ptr::copy_nonoverlapping(more.as_ptr(), data.add(len), more.len());
+        *data.add(needed) = 0;
+        (*buf).len = needed;
+    }
+    buf
+}
+
+/// Appends `rhs` to `lhs`, consuming one claim on `lhs` and borrowing `rhs`.
+/// The result keeps the storage of a unique `lhs`.
+///
+/// # Safety
+/// `lhs` and `rhs` must each be null or a valid, live Finch `String`
+/// `BufferHeader`. If both name one buffer, `rhs` must have its own claim.
 #[unsafe(no_mangle)]
 #[cfg_attr(kani, kani::requires(crate::kani_proofs::string::live_string(lhs)))]
 #[cfg_attr(kani, kani::requires(crate::kani_proofs::string::live_string(rhs)))]
 // KANI: proof_string_concat_ownership
 pub unsafe extern "C" fn rt_string_concat(
-    lhs: *const BufferHeader,
+    lhs: *mut BufferHeader,
     rhs: *const BufferHeader,
 ) -> *mut BufferHeader {
-    // SAFETY: The caller keeps both string buffers live and immutable.
+    // SAFETY: The caller keeps `rhs` live and immutable.
     // KANI: proof_string_concat_ownership
-    let (a, b) = unsafe { (borrow_finch_string(&lhs), borrow_finch_string(&rhs)) };
-    if a.is_empty() || b.is_empty() {
-        let other = if a.is_empty() { rhs } else { lhs };
-        // SAFETY: Both inputs are borrowed live for the call and contain
-        // only bytes. The caller receives a new claim on the nonempty one.
-        // KANI: proof_string_concat_ownership
-        return unsafe { Claim::<true>::retain(other.cast_mut().cast()) }
-            .into_raw()
-            .cast();
+    let more = unsafe { borrow_finch_string(&rhs) };
+    if more.is_empty() {
+        return lhs;
     }
-    copy_string_parts(a, b, None)
+    // SAFETY: The caller passed one claim on `lhs`. If it is the only one,
+    // `rhs` names another buffer. Otherwise copy both and release the claim.
+    // KANI: proof_string_concat_ownership
+    unsafe {
+        if try_demote_unique_cow_buffer(lhs) {
+            return append_to_unique(lhs, more);
+        }
+        let old = Claim::<true>::take(lhs.cast());
+        let start = string_as_str(lhs);
+        if start.is_empty() {
+            return Claim::<true>::retain(rhs.cast_mut().cast())
+                .into_raw()
+                .cast();
+        }
+        let joined = copy_string_parts(start, more, None);
+        drop(old);
+        joined
+    }
 }
 
 /// Compares two Finch `String` handles for exact UTF-8 byte equality

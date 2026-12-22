@@ -808,37 +808,75 @@ pub unsafe extern "C" fn rt_set_to_array(buf: *const BufferHeader) -> *mut Buffe
     arr
 }
 
-/// Returns a newly owned `Set<T>` equal to `lhs ∪ rhs`. Borrows both operands.
+/// Calls `visit` for each key of a borrowed set.
 ///
 /// # Safety
-/// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same element type.
+/// `set` must be null or a live `Set` handle that stays unchanged during
+/// the traversal, so `visit` must not write through another claim on it.
+// KANI: proof_set_union
+unsafe fn for_each_key(set: *const BufferHeader, mut visit: impl FnMut(*const u8, &SetMeta)) {
+    if set.is_null() {
+        return;
+    }
+    let table = set.cast_mut();
+    // SAFETY: Non-null `set` is a live `Set` buffer.
+    // KANI: proof_set_union
+    let (cap, meta) = unsafe { ((*table).cap, *set_meta_ptr(table)) };
+    for slot in 0..cap {
+        // SAFETY: `slot < cap`, and an occupied slot holds an initialized key.
+        // KANI: proof_set_union
+        unsafe {
+            if *set_state_ptr(table, &meta, slot) == SLOT_OCCUPIED {
+                visit(set_key_ptr(table, &meta, slot), &meta);
+            }
+        }
+    }
+}
+
+/// Adds the elements of `rhs` to `lhs`, consuming one claim on `lhs` and
+/// borrowing `rhs`. The result keeps the storage of a unique `lhs`.
+///
+/// # Safety
+/// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same
+/// element type. If both name one buffer, `rhs` must have its own claim.
 #[unsafe(no_mangle)]
 // KANI: proof_set_union
 pub unsafe extern "C" fn rt_set_union(
-    lhs: *const BufferHeader,
+    lhs: *mut BufferHeader,
     rhs: *const BufferHeader,
 ) -> *mut BufferHeader {
+    let mut out = lhs;
+    // SAFETY: `rhs` has its own claim, so an edit of `out` never writes to
+    // it. Each insertion consumes the previous result.
+    // KANI: proof_set_union
+    unsafe {
+        for_each_key(rhs, |key, meta| {
+            out = rt_set_insert(out, key, &meta.ops);
+        });
+    }
+    out
+}
+
+/// Copies the keys of `lhs` whose membership in `rhs` is `present`.
+///
+/// # Safety
+/// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same element type.
+// KANI: proof_set_intersection
+unsafe fn select_keys(
+    lhs: *const BufferHeader,
+    rhs: *const BufferHeader,
+    present: bool,
+) -> *mut BufferHeader {
     let mut out = EMPTY_BUFFER_HANDLE;
-    for src in [lhs, rhs] {
-        if src.is_null() {
-            continue;
-        }
-        let bh = src.cast_mut();
-        // SAFETY: Non-null `src` is a live `Set` buffer.
-        // KANI: proof_set_union
-        let (cap, meta) = unsafe { ((*bh).cap, *set_meta_ptr(bh)) };
-        for slot in 0..cap {
-            // SAFETY: `slot < cap`.
-            // KANI: proof_set_union
-            if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
-                // SAFETY: Occupied slot holds a valid key matching `meta.ops`.
-                // KANI: proof_set_union
-                unsafe {
-                    let kptr = set_key_ptr(bh, &meta, slot);
-                    out = rt_set_insert(out, kptr, &meta.ops);
-                }
+    // SAFETY: Both inputs are only read. `out` is a separate set that each
+    // insertion consumes and returns.
+    // KANI: proof_set_intersection
+    unsafe {
+        for_each_key(lhs, |key, meta| {
+            if rt_set_contains(rhs, key) == present {
+                out = rt_set_insert(out, key, &meta.ops);
             }
-        }
+        });
     }
     out
 }
@@ -853,99 +891,66 @@ pub unsafe extern "C" fn rt_set_intersection(
     lhs: *const BufferHeader,
     rhs: *const BufferHeader,
 ) -> *mut BufferHeader {
-    if lhs.is_null() || rhs.is_null() {
-        return EMPTY_BUFFER_HANDLE;
-    }
-    let bh = lhs.cast_mut();
-    // SAFETY: Non-null `lhs` is a live `Set` buffer.
+    // SAFETY: Both operands are borrowed for the call.
     // KANI: proof_set_intersection
-    let (cap, meta) = unsafe { ((*bh).cap, *set_meta_ptr(bh)) };
-    let mut out = EMPTY_BUFFER_HANDLE;
-    for slot in 0..cap {
-        // SAFETY: `slot < cap`.
-        // KANI: proof_set_intersection
-        if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
-            // SAFETY: Occupied slot holds a valid key matching `meta.ops`.
-            // KANI: proof_set_intersection
-            unsafe {
-                let kptr = set_key_ptr(bh, &meta, slot);
-                if rt_set_contains(rhs, kptr) {
-                    out = rt_set_insert(out, kptr, &meta.ops);
-                }
-            }
-        }
-    }
-    out
+    unsafe { select_keys(lhs, rhs, true) }
 }
 
-/// Returns a newly owned `Set<T>` equal to `lhs \ rhs`. Borrows both operands.
+/// Removes the elements of `rhs` from `lhs`, consuming one claim on `lhs`
+/// and borrowing `rhs`. The result keeps the storage of a unique `lhs`,
+/// unless `rhs` is larger and selecting the remaining keys takes less work.
 ///
 /// # Safety
-/// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same element type.
+/// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same
+/// element type. If both name one buffer, `rhs` must have its own claim.
 #[unsafe(no_mangle)]
 // KANI: proof_set_subtracting
 pub unsafe extern "C" fn rt_set_subtracting(
-    lhs: *const BufferHeader,
+    lhs: *mut BufferHeader,
     rhs: *const BufferHeader,
 ) -> *mut BufferHeader {
-    if lhs.is_null() {
-        return EMPTY_BUFFER_HANDLE;
-    }
-    let bh = lhs.cast_mut();
-    // SAFETY: Non-null `lhs` is a live `Set` buffer.
+    // SAFETY: Both handles are null or live. An edit of `out` never writes
+    // to `rhs`, which has its own claim. The second path only reads `lhs`
+    // and then releases the claim it was given.
     // KANI: proof_set_subtracting
-    let (cap, meta) = unsafe { ((*bh).cap, *set_meta_ptr(bh)) };
-    let mut out = EMPTY_BUFFER_HANDLE;
-    for slot in 0..cap {
-        // SAFETY: `slot < cap`.
-        // KANI: proof_set_subtracting
-        if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
-            // SAFETY: Occupied slot holds a valid key matching `meta.ops`.
-            // KANI: proof_set_subtracting
-            unsafe {
-                let kptr = set_key_ptr(bh, &meta, slot);
-                if !rt_set_contains(rhs, kptr) {
-                    out = rt_set_insert(out, kptr, &meta.ops);
-                }
-            }
+    unsafe {
+        if buffer_len(rhs) <= buffer_len(lhs) {
+            let mut out = lhs;
+            for_each_key(rhs, |key, _| out = rt_set_remove(out, key));
+            return out;
         }
+        let out = select_keys(lhs, rhs, false);
+        if !lhs.is_null() {
+            rt_rc_dec(lhs.cast::<ObjHeader>());
+        }
+        out
     }
-    out
 }
 
-/// Returns a newly owned `Set<T>` equal to `(lhs \ rhs) ∪ (rhs \ lhs)`. Borrows both operands.
+/// Returns `(lhs \ rhs) ∪ (rhs \ lhs)`, consuming one claim on `lhs` and
+/// borrowing `rhs`. The result keeps the storage of a unique `lhs`.
 ///
 /// # Safety
-/// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same element type.
+/// `lhs` and `rhs` must be null or valid, live CoW `Set` handles of the same
+/// element type. If both name one buffer, `rhs` must have its own claim.
 #[unsafe(no_mangle)]
 // KANI: proof_set_symmetric_difference
 pub unsafe extern "C" fn rt_set_symmetric_difference(
-    lhs: *const BufferHeader,
+    lhs: *mut BufferHeader,
     rhs: *const BufferHeader,
 ) -> *mut BufferHeader {
-    let mut out = EMPTY_BUFFER_HANDLE;
-    for (src, other) in [(lhs, rhs), (rhs, lhs)] {
-        if src.is_null() {
-            continue;
-        }
-        let bh = src.cast_mut();
-        // SAFETY: Non-null `src` is a live `Set` buffer.
-        // KANI: proof_set_symmetric_difference
-        let (cap, meta) = unsafe { ((*bh).cap, *set_meta_ptr(bh)) };
-        for slot in 0..cap {
-            // SAFETY: `slot < cap`.
-            // KANI: proof_set_symmetric_difference
-            if unsafe { *set_state_ptr(bh, &meta, slot) } == SLOT_OCCUPIED {
-                // SAFETY: Occupied slot holds a valid key matching `meta.ops`.
-                // KANI: proof_set_symmetric_difference
-                unsafe {
-                    let kptr = set_key_ptr(bh, &meta, slot);
-                    if !rt_set_contains(other, kptr) {
-                        out = rt_set_insert(out, kptr, &meta.ops);
-                    }
-                }
-            }
-        }
+    let mut out = lhs;
+    // SAFETY: `rhs` has its own claim, so an edit of `out` never writes to
+    // it. Its keys are distinct, so none of them is toggled twice.
+    // KANI: proof_set_symmetric_difference
+    unsafe {
+        for_each_key(rhs, |key, meta| {
+            out = if rt_set_contains(out, key) {
+                rt_set_remove(out, key)
+            } else {
+                rt_set_insert(out, key, &meta.ops)
+            };
+        });
     }
     out
 }

@@ -275,7 +275,16 @@ impl<'a> Runtime<'a> {
                 | "rt_set_is_disjoint"
                 | "rt_set_is_subset",
                 [a, b],
-            ) => heap.set_operation(name, a, b),
+            ) => {
+                let result = heap.set_operation(name, a, b)?;
+                if matches!(
+                    name,
+                    "rt_set_union" | "rt_set_subtracting" | "rt_set_symmetric_difference"
+                ) {
+                    heap.release(a)?;
+                }
+                Ok(result)
+            }
             ("rt_set_to_array", [t]) => heap.snapshot(t, false, false),
 
             ("rt_string_contains", [s, n]) => Ok(Bool(heap.string(s)?.contains(heap.string(n)?))),
@@ -364,7 +373,9 @@ impl<'a> Runtime<'a> {
             }
             (RT_STRING_CONCAT, [a, b]) => {
                 let text = heap.string(a)?.to_owned() + heap.string(b)?;
-                heap.text(text)
+                let joined = heap.text(text)?;
+                heap.release(a)?;
+                Ok(joined)
             }
             (RT_STRING_FROM_I64 | "rt_string_from_u64", [Int(i)]) => heap.text(i.value.to_string()),
             (RT_STRING_FROM_BOOL, [Bool(b)]) => heap.text(b.to_string()),
