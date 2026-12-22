@@ -8,7 +8,9 @@
 //! - `rt_regex_split`
 
 use crate::batteries::input::{Input, buffer_export};
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use finch_abi::ObjHeader;
@@ -19,6 +21,42 @@ use crate::batteries::wire::{
     encode_regex_find_all_payload, encode_regex_split_payload, encode_regex_validate_payload,
     parse_regex_flags, validate_non_negative_limit, wire_ok, wire_reply,
 };
+
+/// Compiled expressions that one thread keeps for itself. A clone shares the
+/// program and has its own memory for matching, so that threads which use the
+/// same expression do not wait for each other.
+const OWN_CAPACITY: usize = 16;
+
+struct Own {
+    pattern: String,
+    flags: u8,
+    regex: Rc<Regex>,
+}
+
+thread_local! {
+    /// The last expressions this thread used, the most recent one first.
+    static OWN: RefCell<Vec<Own>> = const { RefCell::new(Vec::new()) };
+}
+
+fn compiled(pattern: &str, flags: RegexFlags) -> Result<Rc<Regex>, Fault> {
+    let bits = flags.bits();
+    OWN.with_borrow_mut(|own| {
+        let known = |entry: &Own| entry.flags == bits && entry.pattern == pattern;
+        if let Some(at) = own.iter().position(known) {
+            own[..=at].rotate_right(1);
+        } else {
+            let regex = Rc::new(Regex::clone(&*compile_cached(pattern, flags)?));
+            own.truncate(OWN_CAPACITY - 1);
+            let entry = Own {
+                pattern: pattern.to_owned(),
+                flags: bits,
+                regex,
+            };
+            own.insert(0, entry);
+        }
+        Ok(Rc::clone(&own[0].regex))
+    })
+}
 
 /// Maximum number of compiled regular expressions retained in the process cache.
 const REGEX_CACHE_CAPACITY: usize = 256;
@@ -100,7 +138,7 @@ fn regex_validate(pattern: Input<'_>, flags: i64) -> *mut ObjHeader {
     wire_reply(|| {
         let parsed_flags = parse_regex_flags(flags)?;
         let pat = utf8(&pattern, "regex pattern is not valid utf-8")?;
-        let re = compile_cached(pat, parsed_flags)?;
+        let re = compiled(pat, parsed_flags)?;
         Ok(wire_ok(&encode_regex_validate_payload(re.capture_names())?))
     })
 }
@@ -119,7 +157,7 @@ fn regex_is_match(pattern: Input<'_>, flags: i64, text: Input<'_>) -> i64 {
     let (Ok(pat), Ok(haystack)) = (pattern.text(), text.text()) else {
         return -1;
     };
-    let Ok(re) = compile_cached(pat, parsed_flags) else {
+    let Ok(re) = compiled(pat, parsed_flags) else {
         return -1;
     };
     if re.is_match(haystack) { 1 } else { 0 }
@@ -151,7 +189,7 @@ fn regex_find_all(
         let limit = validate_non_negative_limit(max_matches)?;
         let pat = utf8(&pattern, "regex pattern is not valid utf-8")?;
         let haystack = utf8(&text, "regex text is not valid utf-8")?;
-        let re = compile_cached(pat, parsed_flags)?;
+        let re = compiled(pat, parsed_flags)?;
         let payload_res = if limit == 0 {
             encode_regex_find_all_payload(re.find_iter(haystack).map(|m| (m.start(), m.end())))
         } else {
@@ -184,7 +222,7 @@ fn regex_captures(pattern: Input<'_>, flags: i64, text: Input<'_>) -> *mut ObjHe
         let parsed_flags = parse_regex_flags(flags)?;
         let pat = utf8(&pattern, "regex pattern is not valid utf-8")?;
         let haystack = utf8(&text, "regex text is not valid utf-8")?;
-        let re = compile_cached(pat, parsed_flags)?;
+        let re = compiled(pat, parsed_flags)?;
         let Some(caps) = re.captures(haystack) else {
             return Ok(wire_ok(&[0u8]));
         };
@@ -223,7 +261,7 @@ fn regex_replace(
         let pat = utf8(&pattern, "regex pattern is not valid utf-8")?;
         let haystack = utf8(&text, "regex text is not valid utf-8")?;
         let rep = utf8(&replacement, "regex replacement is not valid utf-8")?;
-        let re = compile_cached(pat, parsed_flags)?;
+        let re = compiled(pat, parsed_flags)?;
         let replaced = re.replacen(haystack, max_repl, rep);
         Ok(wire_ok(replaced.as_bytes()))
     })
@@ -250,7 +288,7 @@ fn regex_split(pattern: Input<'_>, flags: i64, text: Input<'_>, limit: i64) -> *
         let max_parts = validate_non_negative_limit(limit)?;
         let pat = utf8(&pattern, "regex pattern is not valid utf-8")?;
         let haystack = utf8(&text, "regex text is not valid utf-8")?;
-        let re = compile_cached(pat, parsed_flags)?;
+        let re = compiled(pat, parsed_flags)?;
         let payload_res = if max_parts == 0 {
             encode_regex_split_payload(re.split(haystack))
         } else {
@@ -258,4 +296,32 @@ fn regex_split(pattern: Input<'_>, flags: i64, text: Input<'_>, limit: i64) -> *
         };
         Ok(wire_ok(&payload_res?))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_keeps_its_last_expressions_and_forgets_the_oldest() {
+        let flags = parse_regex_flags(0).ok().unwrap();
+        let any_case = parse_regex_flags(1).ok().unwrap();
+        let get = |n: usize| compiled(&format!("^own{n}$"), flags).ok().unwrap();
+        let first = get(0);
+        assert!(!compiled("^own0$", flags).ok().unwrap().is_match("OWN0"));
+        assert!(compiled("^own0$", any_case).ok().unwrap().is_match("OWN0"));
+        for n in 1..OWN_CAPACITY - 1 {
+            assert!(get(n).is_match(&format!("own{n}")));
+        }
+        assert!(Rc::ptr_eq(&first, &get(0)), "used again, so it stays");
+        get(OWN_CAPACITY);
+        get(OWN_CAPACITY + 1);
+        assert!(Rc::ptr_eq(&first, &get(0)));
+        for n in 0..OWN_CAPACITY {
+            get(100 + n);
+        }
+        assert_eq!(OWN.with_borrow(Vec::len), OWN_CAPACITY);
+        assert!(!Rc::ptr_eq(&first, &get(0)));
+        assert!(compiled("(", flags).is_err());
+    }
 }
