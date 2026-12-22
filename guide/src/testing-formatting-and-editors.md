@@ -188,6 +188,11 @@ finch test --lib
 finch test --test metrics_api
 ```
 
+A name selects which tests run. `finch test` still compiles every test of
+the package before it starts the first one, so a type error in another
+test is reported even when its name does not match. `--lib` and
+`--test` limit both steps to the targets that they name.
+
 For a standalone file that only needs the standard library, run the
 compiler directly. Save the first example in this chapter as `ports.finch`.
 

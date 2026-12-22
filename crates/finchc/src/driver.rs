@@ -334,13 +334,7 @@ fn build_filtered(
     if let Some(pattern) = filter {
         checked.sema.package.filter_tests(pattern);
     }
-    let test_cases = checked
-        .sema
-        .package
-        .test_cases()
-        .into_iter()
-        .map(|(_, name, _)| name)
-        .collect();
+    let test_cases = checked.sema.package.test_names();
 
     // If the user explicitly passed `--runtime-lib <path>`, validate it immediately
     // after semantic checking so missing explicit runtime libraries surface a clean

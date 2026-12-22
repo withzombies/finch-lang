@@ -180,6 +180,7 @@ impl MetaCache {
         match graph {
             ImportGraph::Production => Self::new(root),
             ImportGraph::Tests => Self::new(root.join("tests")),
+            ImportGraph::RootModuleTests => Self::new(root.join("module-tests")),
         }
     }
 

@@ -25,7 +25,8 @@ use finchc::{RuntimeLocateError, RuntimeSearchConfig, locate_runtime_lib};
 use serde::{Deserialize, Serialize};
 
 use crate::workspace::{
-    BinTarget, PackageInfo, Workspace, WorkspaceError, load_library_modules, load_pure_main_modules,
+    BinTarget, IntegrationTestTarget, PackageInfo, Workspace, WorkspaceError, load_library_modules,
+    load_pure_main_modules,
 };
 
 /// Compiler version embedded in build fingerprints and `.meta` artifacts.
@@ -739,22 +740,58 @@ pub fn assemble_binary_package_input(
         (pkg.name.clone(), load_pure_main_modules(pkg)?)
     } else {
         let root = format!("__bin_{}", bin.name);
-        let source = fs::read_to_string(&bin.path).map_err(|source| BuildError::Io {
-            action: "read binary source",
-            path: bin.path.clone(),
-            source,
-        })?;
-        let mut modules = vec![ModuleInput {
-            name: root.clone(),
-            package_name: Some(pkg.name.clone()),
-            files: vec![(bin.path.display().to_string(), source)],
-        }];
-        if pkg.targets.lib.is_some() {
-            modules.extend(load_library_modules(pkg, &pkg.name)?);
-        }
-        (root, modules)
+        let source = read_source(&bin.path, "read binary source")?;
+        (
+            root.clone(),
+            modules_beside_library(pkg, root, &pkg.name, &bin.path, source)?,
+        )
     };
     assemble_package_input(ws, pkg, root, modules, rust_cache, graph)
+}
+
+/// Assembles an integration suite as a package of its own, so that it sees
+/// only the `pub` API of the library and follows the rules for trait owners.
+pub(crate) fn assemble_integration_test_input(
+    ws: &Workspace,
+    pkg: &PackageInfo,
+    suite: &IntegrationTestTarget,
+    rust_cache: &mut BTreeMap<String, ResolvedRustBinding>,
+) -> Result<(PackageInput, Vec<ResolvedRustBinding>), BuildError> {
+    let root = format!("__test_{}", suite.name);
+    let package = format!("__test_{}_{}", pkg.name, suite.name);
+    let source = read_source(&suite.path, "read integration test file")?;
+    let modules = modules_beside_library(pkg, root.clone(), &package, &suite.path, source)?;
+    let (mut input, bindings) =
+        assemble_package_input(ws, pkg, root, modules, rust_cache, ImportGraph::Tests)?;
+    input.package_name = package;
+    Ok((input, bindings))
+}
+
+pub(crate) fn read_source(path: &Path, action: &'static str) -> Result<String, BuildError> {
+    fs::read_to_string(path).map_err(|source| BuildError::Io {
+        action,
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// A module of one file, followed by the library that it can import.
+fn modules_beside_library(
+    pkg: &PackageInfo,
+    name: String,
+    package: &str,
+    path: &Path,
+    source: String,
+) -> Result<Vec<ModuleInput>, BuildError> {
+    let mut modules = vec![ModuleInput {
+        name,
+        package_name: Some(package.to_string()),
+        files: vec![(path.display().to_string(), source)],
+    }];
+    if pkg.targets.lib.is_some() {
+        modules.extend(load_library_modules(pkg, &pkg.name)?);
+    }
+    Ok(modules)
 }
 
 fn assemble_package_input(
@@ -767,7 +804,7 @@ fn assemble_package_input(
 ) -> Result<(PackageInput, Vec<ResolvedRustBinding>), BuildError> {
     let mut collector = DepCollector::new(rust_cache);
     collector.collect_package_rust_deps(pkg, ws.target)?;
-    collector.collect_transitive_deps(ws, pkg, graph == ImportGraph::Tests)?;
+    collector.collect_transitive_deps(ws, pkg, graph != ImportGraph::Production)?;
     modules.extend(collector.dep_modules);
 
     let input = PackageInput {

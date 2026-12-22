@@ -641,46 +641,7 @@ fn duration_round_trip_and_ordinary_consumer_in_both_profiles() {
 }
 
 #[test]
-fn failing_test_exits_nonzero_and_preserves_source_offsets_when_filtering() {
-    // 1. Unit verification of token-accurate `@Test` blanking preserving exact byte length & strings
-    let src = "@Test import json\nlet s = \"@Test\"\n@Test\nfunc alpha() { let _ = json.encode(1) }\n\n@Test\npub func beta() {}\n";
-    let filtered = finch_pkg::filter_test_attributes(src, finch_pkg::TestStripMode::Filter("beta"));
-    assert_eq!(
-        filtered.source.len(),
-        src.len(),
-        "byte length must be preserved"
-    );
-    assert_eq!(filtered.kept_tests, vec!["beta".to_string()]);
-    assert!(
-        filtered.source.contains("\"@Test\""),
-        "string literal must not be touched"
-    );
-    assert!(filtered.source.contains("@Test import json"));
-    assert!(!filtered.source.contains("func alpha"));
-    assert!(!filtered.source.contains("json.encode"));
-    assert_eq!(filtered.source.find("func beta"), src.find("func beta"));
-    let stripped = finch_pkg::filter_test_attributes(src, finch_pkg::TestStripMode::StripAll);
-    assert!(!stripped.source.contains("import json"));
-    assert!(!stripped.source.contains("func "));
-    assert!(filtered.source.contains("@Test\npub func beta()"));
-
-    // A test's comments go with it, wherever it sits in the file.
-    let commented = "/// One.\nfunc one() {}\n\n/// Alpha.\n\n// Note.\n@Test\nfunc alpha() {}\n\n/// Beta.\n@Test\nfunc beta() {}\n";
-    for (keep, lost) in [("alpha", "Beta."), ("beta", "Alpha.")] {
-        let mode = finch_pkg::TestStripMode::Filter(keep);
-        let left = finch_pkg::filter_test_attributes(commented, mode).source;
-        assert_eq!(left.len(), commented.len());
-        assert!(left.contains("/// One.\nfunc one() {}"), "{left}");
-        assert!(
-            left.contains(&format!("func {keep}")) && !left.contains(lost),
-            "{left}"
-        );
-        // Filtering again reports nothing if what is left still parses.
-        let again = finch_pkg::filter_test_attributes(&left, mode);
-        assert_eq!(again.kept_tests, vec![keep.to_string()], "{left}");
-    }
-
-    // 2. Failing `@Test` returns non-zero exit code from `finch test`
+fn failing_test_exits_nonzero_unless_a_filter_leaves_it_out() {
     let tmp = TempDir::new().expect("tempdir");
     let pkg = tmp.path().join("failing_pkg");
     fs::create_dir_all(pkg.join("src")).expect("mkdir");
@@ -716,6 +677,64 @@ fn failing_test_exits_nonzero_and_preserves_source_offsets_when_filtering() {
         stdout.contains("test testBoom ... FAILED"),
         "stdout:\n{stdout}"
     );
+}
+
+/// A filter selects what runs. The rest of the package must still compile.
+#[test]
+fn a_filtered_run_first_checks_every_test_of_the_package() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    write_sample_package(
+        root,
+        "lib.finch",
+        "pub func two() -> Int { 2 }\n\n@Test\nfunc wanted() { #expect(two() == 2) }\n",
+    );
+    fs::create_dir_all(root.join("src/bin")).expect("bin");
+    fs::create_dir_all(root.join("src/deep")).expect("deep");
+    fs::create_dir_all(root.join("tests")).expect("tests");
+    let main = "import sample\n\nfunc main() { print(sample.two()) }\n\n";
+    let api = "import sample\n\n";
+    let files = [
+        ("src/more_tests.finch", ""),
+        ("src/deep/deep.finch", ""),
+        ("src/bin/tool.finch", main),
+        ("tests/api.finch", api),
+    ];
+    let good = "@Test\nfunc other() { #expect(true) }\n";
+    for (file, start) in files {
+        fs::write(root.join(file), format!("{start}{good}")).expect("valid tests");
+    }
+    let out = run_finch(root, &["test", "wanted"]);
+    assert_ok(&out, "every test compiles");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("test wanted ... ok"), "{stdout}");
+    assert!(!stdout.contains("test other"), "{stdout}");
+    assert_eq!(stdout.matches("running 0 tests").count(), 2, "{stdout}");
+
+    let broken = "@Test\nfunc other() {\n    let n: Int = \"two\"\n    #expect(n == 2)\n}\n";
+    for (file, start) in files {
+        fs::write(root.join(file), format!("{start}{broken}")).expect("broken test");
+        let line = start.lines().count() + 3;
+        for args in [&["test", "wanted"][..], &["test"]] {
+            let out = run_finch(root, args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{file} was not checked");
+            assert!(stderr.contains(&format!("{file}:{line}:")), "{stderr}");
+            assert!(out.stdout.is_empty(), "a test ran despite {file}");
+        }
+        fs::write(root.join(file), format!("{start}{good}")).expect("valid tests");
+    }
+
+    // The error may hide the only `@Test` of a program.
+    fs::write(
+        root.join("src/bin/tool.finch"),
+        format!("{main}@Test func ("),
+    )
+    .expect("syntax");
+    let out = run_finch(root, &["test", "wanted"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("src/bin/tool.finch:5:"), "{stderr}");
 }
 
 fn write_sample_package(root: &Path, file: &str, contents: &str) {

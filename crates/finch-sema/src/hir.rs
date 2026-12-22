@@ -354,6 +354,11 @@ impl TypedPackage {
         tests
     }
 
+    pub fn test_names(&self) -> Vec<String> {
+        let cases = self.test_cases().into_iter();
+        cases.map(|(_, name, _)| name).collect()
+    }
+
     /// Selection happens after checking rows and before emitting the harness.
     pub fn filter_tests(&mut self, pattern: &str) {
         for f in self

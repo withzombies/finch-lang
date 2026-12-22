@@ -41,10 +41,7 @@ pub use manifest::{
 pub use scaffold::{
     ScaffoldError, ScaffoldOutcome, TemplateKind, create_new_package, init_existing_package,
 };
-pub use test_runner::{
-    FilteredSource, SuiteResult, TestRunOptions, TestStripMode, TestSummary,
-    filter_test_attributes, run_workspace_tests,
-};
+pub use test_runner::{TestRunOptions, run_workspace_tests};
 pub use tree::render_workspace_tree;
 pub use workspace::{
     BinTarget, CACHE_DIR_NAME, IntegrationTestTarget, LibTarget, PackageInfo, PackageTargets,
@@ -272,8 +269,8 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
                 name_filter: args.filter,
             };
             let ws = ws.with_dev_dependencies(&selected)?;
-            let summary = run_workspace_tests(&ws, &selected, &opts, &cfg)?;
-            if summary.all_passed() { Ok(0) } else { Ok(1) }
+            let passed = run_workspace_tests(&ws, &selected, &opts, &cfg)?;
+            Ok(i32::from(!passed))
         }
         Command::Interpret(mut args) => {
             args.path = Some(cwd.join(args.path.unwrap_or_else(|| "finch.toml".into())));

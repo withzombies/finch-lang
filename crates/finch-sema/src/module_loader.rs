@@ -236,6 +236,18 @@ impl PackageInput {
 pub enum ImportGraph {
     Production,
     Tests,
+    /// The tests of a binary, without those of the library beside it.
+    RootModuleTests,
+}
+
+impl ImportGraph {
+    fn includes_tests(self, package: PackageId, is_root_module: bool) -> bool {
+        match self {
+            Self::Production => false,
+            Self::Tests => package == PackageId::ROOT,
+            Self::RootModuleTests => is_root_module,
+        }
+    }
 }
 
 /// Parsed module before semantic collection.
@@ -653,7 +665,7 @@ fn load_package_input(
         let mut parsed_files = Vec::with_capacity(mod_in.files.len() + siblings.len());
         let mut raw_imports = Vec::new();
         let mut raw_test_imports = Vec::new();
-        let include_tests = graph == ImportGraph::Tests && pkg_id == PackageId::ROOT;
+        let include_tests = graph.includes_tests(pkg_id, mid == root_module);
 
         for (file_name, source) in mod_in.files.iter().chain(&siblings) {
             let file_id: FileId = source_map.add_file(file_name.clone(), source.clone());
@@ -711,7 +723,7 @@ fn load_package_input(
     let mut pending_std: Vec<ModuleId> = Vec::new();
     for loaded in modules.values_mut() {
         let mut seen = HashSet::new();
-        let include_tests = graph == ImportGraph::Tests && loaded.package_id == PackageId::ROOT;
+        let include_tests = graph.includes_tests(loaded.package_id, loaded.id == root_module);
         let ordinary = loaded.raw_imports.iter().map(|edge| (edge, false));
         let tests = loaded
             .raw_test_imports
