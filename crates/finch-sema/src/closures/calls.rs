@@ -97,6 +97,8 @@ pub(crate) struct CallTargets {
     /// Every known function that a local may hold, including after a branch
     /// or another write. An alias holds exactly one.
     writes: HashMap<LocalId, HashSet<Target>>,
+    /// See [`SemaContext::confined_callbacks`].
+    confined: HashSet<LocalId>,
     /// The function parameters of the literals in this body.
     literal_params: HashSet<LocalId>,
     /// Locals whose unknown function may give its argument to another task.
@@ -119,8 +121,11 @@ impl CallTargets {
         }
         let mut writes = Writes::default();
         visit_block(body, &mut writes);
+        let confined = ctx.confined_callbacks.get(&func.def_id).cloned();
+        let confined = confined.unwrap_or_default();
         let mut targets = Self {
-            held: held_locals(func, &writes),
+            held: held_locals(func, &writes, &confined),
+            confined,
             ..Self::default()
         };
         targets.follow(&writes);
@@ -135,6 +140,10 @@ impl CallTargets {
         };
         visit_block(body, &mut collector);
         collector.targets
+    }
+
+    pub(super) fn is_confined(&self, param: LocalId) -> bool {
+        self.confined.contains(&param)
     }
 
     fn follow(&mut self, writes: &Writes) {

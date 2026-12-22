@@ -219,9 +219,7 @@ fn a_closure_that_calls_such_a_function_stays_visible() {
         format!(
             "{{ var f = {start}\n let c = {{ (w: Wrap) -> Int in f(w) }}\n f = USE\n return go(Held(v: Wrap(box: box)), c) }}()"
         ),
-        format!(
-            "{{ var f = USE\n if box.n == 1 {{ f = lone }}\n return go(Held(v: [Wrap(box: box)])) {{ ws in ws.map(f).count }} }}()"
-        ),
+        "{ var f = USE\n if box.n == 1 { f = lone }\n return go(Held(v: [Wrap(box: box)])) { ws in ws.map(f).count } }()".to_string(),
         format!(
             "{{ let c = {{ (w: Wrap, f: (Wrap) -> Int) -> Int in f(w) }}\n return {held} {{ w in c(w, USE) }} }}()"
         ),
@@ -245,4 +243,60 @@ fn a_closure_that_calls_such_a_function_stays_visible() {
             assert_eq!(test("lone"), [""; 0], "{call}");
         }
     }
+}
+
+/// A helper can give its callback a private object. Its callers then pass
+/// only functions that keep the object on the calling task.
+#[test]
+fn a_helper_can_call_back_with_a_private_value() {
+    const HELPERS: &str = "
+        trait Runner { func run(_ job: () -> Int) -> Int }
+        struct Once {}
+        impl Runner for Once { func run(_ job: () -> Int) -> Int { job() } }
+        func lone(_ w: Wrap) -> Int { spin(w.box) }
+        func one<T>(_ h: Held<T>, _ f: (T) -> Int) -> Int { f(h.v) }
+        func made(_ b: Box, _ f: (Wrap) -> Int) -> Int { f(Wrap(box: b)) }
+        func twice(_ w: Wrap, _ b: Box, _ f: (Wrap) -> Int) -> Int { f(w) + f(Wrap(box: b)) }
+        func inside<R: Runner>(_ r: R, _ b: Box, _ f: (Wrap) -> Int) -> Int { r.run { f(Wrap(box: b)) } }
+        func outer(_ b: Box, _ f: (Wrap) -> Int) -> Int { made(b, f) }
+        func wrapped(_ b: Box, _ f: (Wrap) -> Int) -> Int { made(b) { w in f(w) } }
+        struct Meter<DB> { let db: DB\n let box: Box }
+        func again<DB>(_ db: DB, _ b: Box, _ f: (Meter<DB>) -> Int) -> Int { f(Meter(db: db, box: b)) }";
+    for call in [
+        "made(box, USE)",
+        "twice(Wrap(box: box), box, USE)",
+        "inside(Once(), box, USE)",
+        "outer(box, USE)",
+        "wrapped(box, USE)",
+        "made(box) { w in one(Held(v: w), USE) }",
+        "made(box) { w in made(w.box, USE) }",
+    ] {
+        let test = |function: &str| errors(HELPERS, &call.replace("USE", function));
+        for local in ["lone", "{ w in spin(w.box) }", "{ w in lone(w) + lone(w) }"] {
+            assert_eq!(test(local), [""; 0], "{call} with {local}");
+        }
+        for sharing in [
+            "bothWrap",
+            "{ w in bothWrap(w) }",
+            "{ w in both { spin(w.box) } }",
+        ] {
+            assert!(!test(sharing).is_empty(), "{call} with {sharing}");
+        }
+        assert!(test("bothWrap").iter().all(|m| m == MESSAGE), "{call}");
+    }
+    assert_eq!(
+        errors(
+            HELPERS,
+            "again(Wrap(box: box), box) { m in lone(m.db) + spin(m.box) }"
+        ),
+        [""; 0]
+    );
+    assert_eq!(
+        errors(
+            HELPERS,
+            "again(1, box) { m in par let a = spin(m.box)\n return a }"
+        )
+        .len(),
+        1
+    );
 }

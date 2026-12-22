@@ -284,6 +284,12 @@ impl DiagnosticBag {
         self.diagnostics.split_off(len.min(self.diagnostics.len()))
     }
 
+    /// Whether an entry after the first `len` has this code.
+    pub fn has_code_since(&self, len: usize, code: &'static str) -> bool {
+        let mut new = self.diagnostics.iter().skip(len);
+        new.any(|d| d.code == Some(DiagnosticCode(code)))
+    }
+
     /// Appends a diagnostic to the bag.
     pub fn emit(&mut self, diagnostic: Diagnostic) {
         self.diagnostics.push(diagnostic);

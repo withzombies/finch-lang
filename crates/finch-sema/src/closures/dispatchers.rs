@@ -193,16 +193,20 @@ impl<'a> Visitor<'a> for Writes<'a> {
 }
 
 /// The locals whose function a caller may have accepted because this body
-/// proves each argument. A function read from a field, a collection, a call
-/// or a trait method's parameter was already refused if it shares its
-/// argument, so calling one of those needs no proof.
-pub(super) fn held_locals(func: &HirFunction, writes: &Writes) -> HashSet<LocalId> {
+/// proves each argument. A function read from a field, a collection, a call,
+/// a trait method's parameter or a `confined` one was already refused if it
+/// shares its argument, so calling one of those needs no proof.
+pub(super) fn held_locals(
+    func: &HirFunction,
+    writes: &Writes,
+    confined: &HashSet<LocalId>,
+) -> HashSet<LocalId> {
     let mut held = writes.params.clone();
     if !is_trait_method(func) {
         held.extend(
             func.params
                 .iter()
-                .filter(|p| matches!(p.ty, Ty::Fn { .. }))
+                .filter(|p| matches!(p.ty, Ty::Fn { .. }) && !confined.contains(&p.local_id))
                 .map(|p| p.local_id),
         );
     }

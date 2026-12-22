@@ -504,6 +504,9 @@ pub struct SemaContext {
     pub rust_descriptors: HashMap<DefId, String>,
     /// Inferred per-parameter callback summaries keyed by function/method [`DefId`].
     pub callback_summaries: HashMap<DefId, Vec<ParamSummary>>,
+    /// Function parameters called with a value that only one task may use.
+    /// No caller may pass a function that shares its argument for them.
+    pub(crate) confined_callbacks: HashMap<DefId, HashSet<crate::ids::LocalId>>,
     /// Inferred receiver, argument and result ownership across module boundaries.
     pub ownership_summaries: HashMap<DefId, crate::OwnershipSummary>,
     /// Inferred exit-action safety summaries keyed by function/method [`DefId`].
@@ -597,6 +600,7 @@ impl SemaContext {
             rust_functions: Default::default(),
             rust_descriptors: HashMap::new(),
             callback_summaries: HashMap::new(),
+            confined_callbacks: HashMap::new(),
             ownership_summaries: HashMap::new(),
             exit_summaries: HashMap::new(),
             metrics: SemaMetrics::default(),

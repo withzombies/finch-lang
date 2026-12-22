@@ -550,6 +550,31 @@ every later call is still checked, as in `jobs.map(both)`, a local name or
 a helper that passes on only its own parameters. To use the function
 anywhere, declare its parameter as `(() -> Int) & Send`.
 
+A closure that calls such a function shares its own argument, whether it
+names the function, reads it from a variable or passes it to a helper.
+
+A helper can also call back with an object that only its own task may use.
+It then accepts every function that keeps the object there. Passing one
+that shares its argument is an error at the call of `record`.
+
+```finch
+class Total { var sum: Int = 0 }
+struct Entry { let total: Total }
+
+func record(_ total: Total, _ body: (Entry) -> Int) -> Int {
+    body(Entry(total: total))
+}
+
+func main() {
+    let total = Total()
+    _ = record(total) { entry in
+        entry.total.sum += 5
+        return entry.total.sum
+    }
+    print(total.sum)
+}
+```
+
 ### What a sendable closure returns
 
 The closure can return a private object, such as a class with `var` fields.

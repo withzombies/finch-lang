@@ -110,10 +110,30 @@ pub fn analyze_closures_and_callbacks(
     hir_modules: &mut BTreeMap<ModuleId, HirModule>,
     bag: &mut DiagnosticBag,
 ) {
-    summaries::infer(ctx, hir_modules.values().flat_map(HirModule::callables));
-    let factories = factories::infer(ctx, hir_modules);
-    for f in hir_modules.values_mut().flat_map(HirModule::callables_mut) {
-        check_fn_closures(ctx, &factories, f, bag);
+    let imported = ctx.callback_summaries.clone();
+    let start = bag.len();
+    loop {
+        summaries::infer(ctx, hir_modules.values().flat_map(HirModule::callables));
+        let factories = factories::infer(ctx, hir_modules);
+        let mut confined = Vec::new();
+        for f in hir_modules.values_mut().flat_map(HirModule::callables_mut) {
+            let found = check_fn_closures(ctx, &factories, f, bag);
+            if !found.is_empty() {
+                confined.push((f.def_id, found));
+            }
+        }
+        if confined.is_empty() {
+            return;
+        }
+        // A helper calls these parameters with a value that it cannot prove
+        // shareable. That is safe if every caller passes a function that
+        // keeps the value on its task. Check them again under that rule.
+        for (function, found) in confined {
+            let known = ctx.confined_callbacks.entry(function).or_default();
+            known.extend(found);
+        }
+        ctx.callback_summaries.clone_from(&imported);
+        bag.split_off(start);
     }
 }
 
@@ -250,6 +270,10 @@ struct ClosureEnforcer<'a> {
     scope_locals: HashSet<LocalId>,
     /// Locals that are `par let` pending join slots.
     par_let_locals: HashSet<LocalId>,
+    /// The function's own parameters.
+    params: &'a [HirParam],
+    /// Those called with an argument that failed its sharing check.
+    confined: HashSet<LocalId>,
     bag: &'a mut DiagnosticBag,
 }
 
@@ -278,14 +302,15 @@ fn admit_checked_parameters(
     }
 }
 
+/// Returns the callbacks that another round has to confine to one task.
 fn check_fn_closures(
     ctx: &SemaContext,
     factories: &BTreeMap<DefId, ValueShareProof>,
     func: &mut HirFunction,
     bag: &mut DiagnosticBag,
-) {
+) -> HashSet<LocalId> {
     let Some(mut body) = func.body.take() else {
-        return;
+        return HashSet::new();
     };
     let where_env = WhereEnv::for_function(ctx, func);
 
@@ -340,6 +365,8 @@ fn check_fn_closures(
         next_group: 1,
         scope_locals,
         par_let_locals,
+        params: &func.params,
+        confined: HashSet::new(),
         bag,
     };
 
@@ -353,7 +380,9 @@ fn check_fn_closures(
     {
         enforcer.bag.emit(param.error(param.span()));
     }
+    let confined = enforcer.confined;
     func.body = Some(body);
+    confined
 }
 
 impl<'a> ClosureEnforcer<'a> {
@@ -379,6 +408,8 @@ impl<'a> ClosureEnforcer<'a> {
         in_loop: bool,
     ) -> ValueShareProof {
         let contract = self.calls.resolve(self.ctx, target, callee, args);
+        let errors = self.bag.len();
+        let mut needs_proof = false;
         let mut aggregate = ValueShareProof::ProvenShareable;
         for (index, arg) in args.iter_mut().enumerate() {
             let summary = contract.argument(index, &arg.ty);
@@ -405,7 +436,17 @@ impl<'a> ClosureEnforcer<'a> {
             if requires_share {
                 self.check_shared_argument(arg, &proof);
             }
+            needs_proof |= requires_share;
             aggregate = aggregate.join(&proof);
+        }
+        if let Some(HirExprKind::Local(id)) = callee.map(|c| &c.kind)
+            && needs_proof
+            && !ctx_crosses_task
+            && !self.calls.is_confined(*id)
+            && self.params.iter().any(|p| p.local_id == *id)
+            && self.bag.has_code_since(errors, "E0421")
+        {
+            self.confined.insert(*id);
         }
         aggregate
     }
@@ -813,6 +854,7 @@ impl<'a> ClosureEnforcer<'a> {
             } => {
                 *escapes = ctx_escapes;
                 *crosses_task = ctx_crosses_task;
+                forced_par_joins.clear();
                 if let Some(summaries) = self.calls.literal(*id) {
                     admit_checked_parameters(
                         &mut self.value_share,

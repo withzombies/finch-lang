@@ -238,6 +238,9 @@ impl<'a> Summary<'a> {
             computed: initial(params.len()),
             receives_elements: HashSet::new(),
         };
+        for (param, effects) in params.iter().zip(&mut summary.computed) {
+            effects.called_unchecked = calls.is_confined(param.local_id);
+        }
         if let Some(receiver) = receives.receiver {
             summary.origins.mark_unchecked(receiver);
         }
