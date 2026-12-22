@@ -70,11 +70,16 @@ batteries = [
     "dep:rcgen",
 ]
 kani-check = []
+# Counts allocations, releases and Drop calls for the leak checks. Every core
+# would share these counters, so a shipped runtime leaves them out. The entry
+# for this crate under dev-dependencies turns them on for its tests.
+telemetry = []
 # Exercise Linux without any rings, including the per-thread file cache.
 # Only enable this in a separate test build. See scripts/test-epoll.sh.
 test-epoll = []
 
 [dev-dependencies]
+finch-rt = { path = ".", default-features = false, features = ["telemetry"] }
 finch-runtime = { path = "../finch-runtime" }
 proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
 syn = { version = "3", default-features = false, features = ["full", "parsing", "printing", "visit"] }

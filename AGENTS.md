@@ -104,6 +104,8 @@ review:
   same with one worker and with many.
 - **Measure it.** Run with one task, with one per core and with many more.
   Compare throughput, peak memory and idle cores.
+  Run `python3 -I scripts/test-scaling.py` after a runtime change. Tasks that
+  share nothing must not meet at a global counter or lock.
 
 ## Sharing, transfers and concurrent work
 

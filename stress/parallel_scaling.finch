@@ -1,0 +1,128 @@
+// Independent work should take as long on several cores as on one.
+//
+// Every task repeats the same work and shares nothing with the others. A
+// workload that slows down has found state that all tasks share, such as a
+// global counter or lock in the runtime. scripts/test-scaling.py checks the
+// ratios. It passes --times to get the microseconds of one task and of all.
+
+import json
+import log
+import process
+import sync
+
+struct Point: Encode, Decode, Equatable { let x: Int; let name: String }
+class Box { let n: Int }
+class Counter { let total: sync.Mutex<Int> }
+enum WorkError: Debug { case odd(String) }
+
+func numbers() -> Int {
+    var x = 1
+    for i in 0..<2_000_000 { x = (x &* 31 &+ i) & 0xFFFFFF }
+    return x
+}
+
+func strings() -> Int {
+    var n = 0
+    for i in 0..<40_000 { n += f"tree {i}".utf8.count }
+    return n
+}
+
+func arrays() -> Int {
+    var n = 0
+    for i in 0..<100_000 { n += [i, i + 1, i + 2].count }
+    return n
+}
+
+func growth() -> Int {
+    var items: [Int] = []
+    for i in 0..<400_000 { items = items.appending(i) }
+    return items.count
+}
+
+func objects() -> Int {
+    var n = 0
+    for i in 0..<100_000 { n += Box(n: i).n & 1 }
+    return n
+}
+
+func dictionaries() -> Int {
+    var names: [Int: String] = [:]
+    for i in 0..<20_000 { names[i & 1023] = f"n{i}" }
+    return names.count
+}
+
+func fails(_ i: Int) -> Result<Int, WorkError> {
+    if i % 2 == 1 { return .err(.odd(f"{i}")) }
+    return .ok(i)
+}
+
+func errors() -> Int {
+    var n = 0
+    for i in 0..<40_000 { n += fails(i).unwrapOr(1) & 1 }
+    return n
+}
+
+func closures() -> Int {
+    var n = 0
+    for i in 0..<20_000 { n += [i, i + 1].map { x in x + i }.count }
+    return n
+}
+
+func mutexes() -> Int {
+    var n = 0
+    for i in 0..<40_000 {
+        let counter = Counter(total: sync.Mutex(i))
+        n += counter.total.withLock { value in (value + 1, value) } & 1
+    }
+    return n
+}
+
+func codecs() -> Int {
+    var n = 0
+    for i in 0..<4_000 {
+        let text = json.encode(Point(x: i, name: "point")).unwrapOr("")
+        let point: Result<Point, json.JsonError> = json.decode(text)
+        if case let .ok(value) = point { n += value.x & 1 }
+    }
+    return n
+}
+
+func children() -> Int {
+    var n = 0
+    for i in 0..<4_000 {
+        par let a = i + 1
+        par let b = i + 2
+        n += (a + b) & 1
+    }
+    return n
+}
+
+func run(_ work: () -> Int, tasks: Int) -> Int {
+    let began = log.Instant.now()
+    withScope { scope in
+        for _ in 0..<tasks { scope.spawn { for _ in 0..<3 { _ = work() } } }
+    }
+    return log.Instant.now().elapsedMicros(since: began)
+}
+
+func report(_ name: String, tasks: Int, _ work: () -> Int) {
+    let alone = run(work, tasks: 1)
+    let together = run(work, tasks: tasks)
+    if process.args().contains("--times") { print(f"{name} {alone} {together}") }
+}
+
+func main() {
+    let tasks = 8
+    report("numbers", tasks: tasks, numbers)
+    report("strings", tasks: tasks, strings)
+    report("arrays", tasks: tasks, arrays)
+    report("growth", tasks: tasks, growth)
+    report("objects", tasks: tasks, objects)
+    report("dictionaries", tasks: tasks, dictionaries)
+    report("errors", tasks: tasks, errors)
+    report("closures", tasks: tasks, closures)
+    report("mutexes", tasks: tasks, mutexes)
+    report("codecs", tasks: tasks, codecs)
+    report("children", tasks: tasks, children)
+    print(f"ok parallel_scaling tasks={tasks}")
+}

@@ -745,6 +745,7 @@ dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
  "finch-abi",
+ "finch-rt",
  "finch-runtime",
  "finch-text",
  "flate2",

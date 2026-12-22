@@ -345,6 +345,18 @@ FINCH_STRESS_CASE=cancellation_boundaries cargo test --locked --release -p finch
 
 For the limits of each check, see [how cancellation is verified](../docs/verification-report.md#cancellation-during-a-join).
 
+## Check independent tasks
+
+Tasks that share nothing should not slow each other down. The
+[scaling check](../scripts/test-scaling.py) builds [one program](parallel_scaling.finch)
+that repeats the same work in one task and in eight. It fails when a kind of
+work takes more than four times as long with eight. The usual cause is a
+counter or a lock that the whole process shares. It needs eight cores.
+
+```sh
+python3 -I scripts/test-scaling.py
+```
+
 ## Trace the runtime
 
 Build the [release tools and matching runtime](../AGENTS.md#build-and-test-from-the-repository-root).

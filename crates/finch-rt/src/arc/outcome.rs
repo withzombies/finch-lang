@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use finch_abi::{OUTCOME_HEADER_SIZE, OutcomeHeader, STACK_ALIGNMENT_BYTES};
 
+use crate::arc::header::COUNTING;
+
 /// Global count of currently live `OutcomeHeader` allocations (telemetry for leak checks).
 static LIVE_OUTCOMES: AtomicUsize = AtomicUsize::new(0);
 
@@ -59,7 +61,9 @@ pub unsafe extern "C" fn rt_outcome_new(payload_size: u32) -> *mut OutcomeHeader
     unsafe {
         header_ptr.write(OutcomeHeader::new(payload_size));
     }
-    LIVE_OUTCOMES.fetch_add(1, Ordering::Relaxed);
+    if COUNTING {
+        LIVE_OUTCOMES.fetch_add(1, Ordering::Relaxed);
+    }
     header_ptr
 }
 
@@ -84,8 +88,10 @@ pub unsafe extern "C" fn rt_outcome_free(outcome: *mut OutcomeHeader) {
         eprintln!("finch runtime trap: outcome allocation size overflow");
         std::process::abort();
     };
-    let prev = LIVE_OUTCOMES.fetch_sub(1, Ordering::Release);
-    debug_assert!(prev > 0, "outcome free underflow");
+    if COUNTING {
+        let prev = LIVE_OUTCOMES.fetch_sub(1, Ordering::Release);
+        debug_assert!(prev > 0, "outcome free underflow");
+    }
     // SAFETY: `outcome` was allocated with `outcome_layout(payload_size)` via
     // the global allocator and is no longer accessed after this call.
     // KANI: proof_arc_outcome_layout_and_lifecycle

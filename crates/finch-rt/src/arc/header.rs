@@ -37,6 +37,18 @@ static TELEMETRY: Telemetry = Telemetry {
     demotions: AtomicUsize::new(0),
 };
 
+/// Whether this build counts. A shared counter makes tasks that allocate wait
+/// for each other, so only tests and proofs do.
+pub(crate) const COUNTING: bool = cfg!(any(test, kani, feature = "telemetry"));
+
+/// Adds one to a counter in the builds that count.
+#[inline]
+fn count(counter: &AtomicUsize) {
+    if COUNTING {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// Returns the number of currently live ARC heap allocations (objects + CoW buffers).
 pub fn live_allocations() -> usize {
     TELEMETRY.live.load(Ordering::Acquire)
@@ -112,20 +124,22 @@ impl TelemetrySnapshot {
 
 #[inline]
 pub(crate) fn record_allocation() {
-    TELEMETRY.live.fetch_add(1, Ordering::Relaxed);
-    TELEMETRY.allocations.fetch_add(1, Ordering::Relaxed);
+    count(&TELEMETRY.live);
+    count(&TELEMETRY.allocations);
 }
 
 #[inline]
 pub(crate) fn record_deallocation() {
-    let prev = TELEMETRY.live.fetch_sub(1, Ordering::Release);
-    debug_assert!(prev > 0, "LIVE_ALLOCATIONS underflow");
-    TELEMETRY.deallocations.fetch_add(1, Ordering::Relaxed);
+    if COUNTING {
+        let prev = TELEMETRY.live.fetch_sub(1, Ordering::Release);
+        debug_assert!(prev > 0, "LIVE_ALLOCATIONS underflow");
+    }
+    count(&TELEMETRY.deallocations);
 }
 
 #[inline]
 pub(crate) fn record_drop_hook() {
-    TELEMETRY.drops.fetch_add(1, Ordering::Relaxed);
+    count(&TELEMETRY.drops);
 }
 
 // ---------------------------------------------------------------------------
@@ -657,7 +671,7 @@ pub unsafe fn try_demote_unique_cow_buffer(buf: *mut BufferHeader) -> bool {
         // decrements. Because this is a private CoW buffer with no weak links
         // and zero foreign borrows, no other task can hold or acquire a claim.
         buf_ref.header.count.store(1, Ordering::Release);
-        TELEMETRY.demotions.fetch_add(1, Ordering::Relaxed);
+        count(&TELEMETRY.demotions);
         return true;
     }
     false
