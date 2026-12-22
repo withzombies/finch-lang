@@ -820,6 +820,121 @@ func main() {
     check_both("field_updates", source, "true 0\n");
 }
 
+/// An update in the result of `withLock` takes the guarded value, so nothing
+/// may see the mutex without one. Early exits, cancellation and copies held
+/// elsewhere keep the old value.
+#[test]
+fn locked_updates_reuse_storage_and_keep_the_old_value_on_other_exits() {
+    let source = r#"import sync
+import tasks
+
+let drops = Atomic(0)
+
+class Token { let id: Int }
+impl Drop for Token {
+    func drop() { _ = drops.add(self.id) }
+}
+
+struct Loose { let n: Int }
+impl Equatable for Loose { func equals(_ other: Loose) -> Bool { self.n % 10 == other.n % 10 } }
+impl Hashable for Loose { func hash(into hasher: Hasher) { hasher.combine(self.n % 10) } }
+
+struct Shelf {
+    let items: [Int]
+    let names: [String: Int]
+}
+impl Shelf {
+    func adding(_ item: Int) -> Shelf { self.copy(items: self.items.appending(item)) }
+}
+
+func price(_ fail: Bool) -> Result<Int, String> { if fail { .err("no") } else { .ok(4) } }
+
+func add(_ m: Mutex<[Int]>, _ fail: Bool) -> Result<Int, String> {
+    m.withLock { items in
+        let item = price(fail)
+        guard case let .ok(n) = item else { return (items, item) }
+        return (items.appending(n), .ok(items.count))
+    }
+}
+
+func late(_ n: Int) -> Int {
+    tasks.sleep(milliseconds: 10_000)
+    return n
+}
+
+func cancelled(_ m: Mutex<[Int]>) -> Bool {
+    let result = tasks.withTimeout(milliseconds: 5) { () -> Result<Int, Never> in
+        .ok(m.withLock { items in (items.appending(late(7)), 1) })
+    }
+    return result.isErr
+}
+
+func main() {
+    let m = Mutex([1, 2])
+    let before = m.read()
+    precondition(add(m, true) == .err("no") && m.read() == before)
+    precondition(add(m, false) == .ok(2) && m.read() == [1, 2, 4] && before == [1, 2])
+    precondition(cancelled(m) && m.read() == [1, 2, 4])
+    // A longer chain, a closure of the caller and a value read twice.
+    let more = [9]
+    let last = m.withLock { v in (v.appending(contentsOf: more).removingFirst().appending(v.count), v.last) }
+    precondition(last == .some(4) && m.read() == [2, 4, 9, 3])
+    let old = m.update { v in v.appending(5) }
+    precondition(old == [2, 4, 9, 3] && m.read() == [2, 4, 9, 3, 5])
+    let named = { (v: [Int]) -> ([Int], Int) in (v.removingLast(), v.count) }
+    precondition(m.withLock(named) == 5 && m.read().count == 4)
+
+    let shelf = Mutex(Shelf(items: [1], names: ["a": 1]))
+    let kept = shelf.read()
+    shelf.withLock { s in (s.adding(2).copy(names: s.names.inserting(2, forKey: "b")), ()) }
+    shelf.withLock { s in (s.adding(3), ()) }
+    precondition(shelf.read().items == [1, 2, 3] && shelf.read().names.count == 2)
+    precondition(kept.items == [1] && kept.names == ["a": 1])
+
+    // Each token is dropped once, when nothing holds it.
+    let tokens = Mutex([Token(id: 1), Token(id: 10), Token(id: 100)])
+    let snapshot = tokens.read()
+    tokens.withLock { t in (t.removingFirst(), ()) }
+    precondition(drops.read() == 0 && snapshot.count == 3)
+    let first = tokens.withLock { t in (t.removingFirst(), t.first) }
+    precondition(first?.id == .some(10) && snapshot[2].id == 100)
+    tokens.withLock { t in (t.replacing(at: 0, with: Token(id: 1000)), ()) }
+    tokens.withLock { t in (t.replacing(at: 0, with: Token(id: 5000)), ()) }
+    precondition(drops.read() == 1000)
+
+    let loose: Mutex<[Loose: Int]> = Mutex([:])
+    for i in 0..<30 { loose.withLock { d in (d.inserting(i, forKey: Loose(n: i)), ()) } }
+    precondition(loose.read().count == 10 && loose.read()[Loose(n: 3)] == .some(23))
+
+    let left = Mutex([1])
+    let right = Mutex(["x"])
+    let counts = sync.withLocks(left, right) { l, r in
+        ((l.appending(r.count), r.appending(f"{l.count}")), l.count + r.count)
+    }
+    precondition(counts == 2 && left.read() == [1, 1] && right.read() == ["x", "1"])
+
+    // Readers hold snapshots while other tasks update the same arrays.
+    let shared: Mutex<[Int]> = Mutex([])
+    withScope { scope in
+        for _ in 0..<4 {
+            scope.spawn { for i in 0..<2000 { shared.withLock { v in (v.appending(i), ()) } } }
+            scope.spawn {
+                for _ in 0..<500 {
+                    let seen = shared.read()
+                    let count = seen.count
+                    tasks.yieldNow()
+                    precondition(seen.count == count && seen.appending(1).count == count + 1)
+                }
+            }
+        }
+    }
+    precondition(shared.read().count == 8000)
+    print("ok")
+}
+"#;
+    check_both("locked_updates", source, "ok\n");
+}
+
 /// The same updates with values that run user code when they are dropped,
 /// keys with generated and handwritten hashing, and shifted elements. Each
 /// `drop` must see the finished collection, never an empty field.
@@ -1344,6 +1459,25 @@ const PLACES: &[[&str; 4]] = &[
         "if let v = m[1] { m[1] = EXPR }",
         "(m[1] ?? EMPTY)",
     ],
+    [
+        "let m = Mutex(big)",
+        "v",
+        "_ = m.withLock { v in (EXPR, i) }",
+        "m.read()",
+    ],
+    [
+        "let m = Mutex(Part(id: 1, v: big))",
+        "p.v",
+        "m.withLock { p in\n        if i < 0 { return (p, ()) }\n        \
+         return (p.copy(v: EXPR), ())\n    }",
+        "m.read().v",
+    ],
+    [
+        "let n = Mutex(1)\n    let m = Mutex(big)",
+        "v",
+        "sync.withLocks(n, m) { c, v in ((c + 1, EXPR), ()) }",
+        "m.read()",
+    ],
 ];
 
 /// Repeat each update in each place. `updates` pairs an expression on `OLD`
@@ -1394,7 +1528,7 @@ fn check_growth(ty: &str, seed: &str, (size, rounds): (i64, i64), updates: &[(&s
         }
     }
     let source = format!(
-        "typealias V = {ty}\n\
+        "import sync\ntypealias V = {ty}\n\
          class Field {{ var v: V }}\n\
          struct Part {{ let id: Int\n    let v: V }}\n\
          class Holder {{ var part: Part }}\n\

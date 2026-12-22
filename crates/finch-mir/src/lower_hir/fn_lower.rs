@@ -18,6 +18,7 @@ use crate::ir::{
 };
 
 use super::LowerCtx;
+use super::owners::Owner;
 use super::tail::TailCall;
 use super::types::RES_ERR_TAG;
 
@@ -106,6 +107,12 @@ pub(crate) struct FnLowerer<'a, 'pkg> {
     /// Locals declared without a value, which an assignment can still find
     /// uninitialized.
     pub(super) declared_empty: HashSet<SemaLocalId>,
+    /// Storage outside this function that the returned value replaces.
+    pub(super) result_owners: Vec<Owner>,
+    /// The next block is the body of the function.
+    pub(super) enters_body: bool,
+    /// Mutexes held around the next closure, which replaces their values.
+    pub(super) held: Vec<MirType>,
 }
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
@@ -134,6 +141,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             parent_waits: false,
             bindings: Vec::new(),
             declared_empty: HashSet::new(),
+            result_owners: Vec::new(),
+            enters_body: false,
+            held: Vec::new(),
         }
     }
 
@@ -1149,6 +1159,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// The caller owns the boundary, including any condition or pattern
     /// bindings that precede the first statement. Drain children before it.
     pub(super) fn lower_block_contents(&mut self, block: &HirBlock) -> Option<Operand> {
+        let is_body = std::mem::take(&mut self.enters_body);
         let has_par_let = block
             .stmts
             .iter()
@@ -1184,7 +1195,13 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
 
         let tail_op = if self.is_live() {
-            block.tail_expr.as_ref().map(|e| self.lower_expr(e))
+            block.tail_expr.as_ref().map(|e| {
+                if is_body {
+                    self.lower_result(e)
+                } else {
+                    self.lower_expr(e)
+                }
+            })
         } else {
             None
         };

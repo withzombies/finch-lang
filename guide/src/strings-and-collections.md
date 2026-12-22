@@ -240,6 +240,22 @@ or closure. It can be a free function, a static function or a method of a
 struct, an enum or a class, and it can call another such function. Finch
 follows up to four calls inside each other.
 
+A value in a `Mutex` is updated in place too, if the closure given to
+`withLock` or `sync.withLocks` returns the update.
+
+```finch
+let visits: Mutex<[String: Int]> = Mutex([:])
+let isNew = visits.withLock { seen in
+    if seen.containsKey("/home") { return (seen, false) }
+    return (seen.inserting(1, forKey: "/home"), true)
+}
+assert(isNew && visits.read().count == 1)
+```
+
+Write the closure in the call and return the tuple from the closure itself, not
+from a branch of an `if` or `match` expression. A local variable that holds the
+new collection first costs a copy.
+
 Finch copies the collection if its old value could still be read during the
 update. That happens in these cases:
 
@@ -251,6 +267,8 @@ update. That happens in these cases:
 - An `if` or `match` expression chooses the new value of a field, element or
   entry. Use an `if` or `match` statement with an assignment in each branch
   that changes the value.
+- The update is in `Mutex.update`, which returns the previous value. Use
+  `withLock` if you do not need it.
 - One assignment updates several places, as in
   `(shop.items, shop.names) = (…)`. Write one assignment for each.
 - The update is an argument of another update, as in

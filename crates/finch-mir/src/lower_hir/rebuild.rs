@@ -127,13 +127,31 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
     pub(super) fn lower_rebuild(&mut self, expr: &HirExpr) -> Option<Operand> {
         rebuild(expr)?;
         let step = self.steps(expr);
+        Some(self.lower_steps(&step, &[]))
+    }
+
+    /// The value that the function returns. It can replace storage of the
+    /// caller, which nothing else can read until the caller has stored it. A
+    /// cleanup before the return could still fail and need the old value.
+    pub(super) fn lower_result(&mut self, expr: &HirExpr) -> Operand {
+        if !self.result_owners.is_empty() && self.cleanup_stack.is_empty() {
+            let step = self.steps(expr);
+            if !step.origins.is_empty() {
+                let owners = self.result_owners.clone();
+                return self.lower_steps(&step, &owners);
+            }
+        }
+        self.lower_expr(expr)
+    }
+
+    fn lower_steps(&mut self, step: &Step<'_>, owners: &[Owner]) -> Operand {
         let mut plan = Plan::default();
-        let Some(pending) = self.prepare(&step, &mut plan, true) else {
-            return Some(Operand::const_void());
+        let Some(pending) = self.prepare(step, &mut plan, true) else {
+            return Operand::const_void();
         };
-        let out = self.finish_rebuild(pending, &[], &mut plan.retired);
-        self.release_retired(plan.retired, expr.span);
-        Some(Operand::move_local(out))
+        let out = self.finish_rebuild(pending, owners, &mut plan.retired);
+        self.release_retired(plan.retired, step.expr.span);
+        Operand::move_local(out)
     }
 
     pub(super) fn release_retired(&mut self, retired: Retired, span: Span) {
@@ -494,7 +512,7 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
                     let inner: Vec<_> = owners
                         .iter()
                         .chain(&base)
-                        .map(|owner| owner.part(step))
+                        .filter_map(|owner| owner.part(index, step))
                         .collect();
                     let value = self.finish_rebuild(part, &inner, retired);
                     if let Some(slot) = operands.get_mut(index) {

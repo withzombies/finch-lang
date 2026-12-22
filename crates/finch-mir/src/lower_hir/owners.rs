@@ -17,6 +17,8 @@ use crate::ir::{BlockId, LocalId, MirType, Operand, Place, Projection, Rvalue};
 /// a whole, the path starts from the result of the read.
 #[derive(Clone)]
 pub(super) struct Owner {
+    /// The part of the new value that goes to this storage, outermost first.
+    part: Vec<usize>,
     target: Target,
     path: Vec<Projection>,
 }
@@ -31,13 +33,30 @@ impl Owner {
             }],
             _ => Vec::new(),
         };
-        Self { target, path }
+        Self {
+            part: Vec::new(),
+            target,
+            path,
+        }
     }
 
-    pub(super) fn part(&self, step: Projection) -> Self {
+    /// Storage for one part of a tuple that a function returns.
+    pub(super) fn of_part(part: Vec<usize>, place: Place) -> Self {
+        Self {
+            part,
+            ..Self::new(Target::Store(place))
+        }
+    }
+
+    /// The storage for part `index` of the new value, reached by `step`.
+    pub(super) fn part(&self, index: usize, step: Projection) -> Option<Self> {
         let mut part = self.clone();
-        part.path.push(step);
-        part
+        if part.part.is_empty() {
+            part.path.push(step);
+        } else if part.part.remove(0) != index {
+            return None;
+        }
+        Some(part)
     }
 
     /// The place to clear, unless the target has to be read first.

@@ -58,7 +58,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
             HirStmtKind::Return(expr_opt) => {
                 let val = expr_opt.as_ref().map(|e| {
-                    let raw = self.lower_expr(e);
+                    let raw = self.lower_result(e);
                     let ret_ty = self.ret_ty.clone();
                     self.coerce_to_expected(raw, &e.ty, &ret_ty, span)
                 });
