@@ -383,10 +383,10 @@ pub unsafe extern "C" fn rt_set_symmetric_difference(
 ///
 /// # Safety
 /// The caller owns a claim on `set`, or passes null. The result has it.
-// KANI: proof_table_compact
+// KANI: proof_set_subtracting
 unsafe fn compact(set: *mut BufferHeader) -> *mut BufferHeader {
     // SAFETY: The claim moves into the result.
-    // KANI: proof_table_compact
+    // KANI: proof_set_subtracting
     unsafe { Table::<SetOps>::open(set).map_or(set, |table| table.compact()) }
 }
 
