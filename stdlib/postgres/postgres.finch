@@ -216,7 +216,9 @@ impl PostgresConn {
         }
     }
 
-    /// Runs a statement using the Simple Query protocol (`'Q'`).
+    /// Runs a text using the Simple Query protocol (`'Q'`). If it holds several
+    /// statements, the result is that of the last one, also when it has no rows.
+    /// A semicolon or a comment at the end is not a statement.
     pub func simpleQuery(_ sqlText: String) -> Result<sql.QueryResult, sql.SqlError> {
         if sqlText.utf8.count > PG_MAX_MESSAGE {
             return .err(.syntax(f"a PostgreSQL statement is limited to 1 GiB, not {sqlText.utf8.count} bytes"))
@@ -361,6 +363,7 @@ impl PostgresConn {
         var rowsAffected = 0
         var firstError: sql.SqlError? = nil
 
+        var finished = false
         var done = false
         var batch: [(UInt8, [UInt8])] = []
         var next = 0
@@ -376,6 +379,16 @@ impl PostgresConn {
             next += 1
             // After an error, read the rest of the reply before returning.
             if firstError.isSome && tag != 90 && tag != 83 { continue }
+            // A text can hold several statements. Each has its own result, and
+            // the one that ends last counts. It can be one without rows.
+            if finished && (tag == 84 || tag == 67 || tag == 73) {
+                metaCols = []
+                names = []
+                cols = []
+                rows = []
+                rowsAffected = 0
+                finished = false
+            }
             if tag == 49 || tag == 50 || tag == 110 || tag == 73 || tag == 78 || tag == 65 {
                 // '1' ParseComplete, '2' BindComplete, 'n' NoData, 'I' EmptyQueryResponse, 'N' Notice.
                 // 'A' is a notification for a session that listens. It can arrive at any time.
@@ -389,8 +402,6 @@ impl PostgresConn {
                 }
             } else if tag == 84 {
                 // 'T' RowDescription. All rows can share this array of labels.
-                // Each statement in the text has its own. The last result counts.
-                rows = []
                 match parseRowDescription(payload) {
                     case let .ok(metadata) => {
                         metaCols = metadata
@@ -418,6 +429,7 @@ impl PostgresConn {
                     case .err(_) => String.fromUtf8Lossy(payload)
                 }
                 rowsAffected = parseCommandCompleteRows(tagStr)
+                finished = true
             } else if tag == 69 {
                 // 'E' ErrorResponse (keep draining until ReadyForQuery 'Z'!)
                 firstError = .some(parseErrorResponse(payload))

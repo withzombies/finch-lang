@@ -453,6 +453,22 @@ func pgSendRows(_ server: sql.WireStream, _ name: String, rows: [String]) {
 }
 
 @Test
+func pgReplyWithoutRowsAfterOneWithRowsHasNone() {
+    let (client, server) = sql.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    pgSendRows(server, "a", rows: ["1", "2"])
+    pgSendCmdComplete(server, "INSERT 0 3")
+    pgSendReady(server, status: 73)
+    let result = db.simpleQuery("SELECT a FROM t; INSERT INTO t VALUES (1), (2), (3)")
+    #expect(result.map { r in (r.columnNames(), r.count(), r.rowsAffected) } == .ok(([], 0, 3)))
+    pgSendCmdComplete(server, "INSERT 0 3")
+    pgSendRows(server, "a", rows: ["1", "2"])
+    pgSendReady(server, status: 73)
+    let other = db.simpleQuery("INSERT INTO t VALUES (1), (2), (3); SELECT a FROM t")
+    #expect(other.map { r in (r.columnNames(), r.count(), r.rowsAffected) } == .ok((["a"], 2, 2)))
+}
+
+@Test
 func pgReplyKeepsTheLastResultAndSkipsNotifications() {
     let (client, server) = sql.WireStream.memoryPair()
     let db = sharedPgConn(client)

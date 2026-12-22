@@ -55,6 +55,7 @@ func checkPostgres(_ report: Report, _ s: Settings) {
     report.check("deferred constraint at commit") { pgDeferred(s) }
     report.check("deadlock and serialization failure") { pgConflicts(s) }
     report.check("simple protocol") { pgSimple(s) }
+    report.check("last of several results") { pgLastResult(s) }
     report.check("notifications") { pgNotifications(s) }
     report.check("comments and quotes") { pgQuotes(s) }
     report.check("NUL in a statement") { pgNulStatement(s) }
@@ -305,6 +306,36 @@ func pgSimple(_ s: Settings) -> Result<Void, String> {
     match echo(db, 9) {
         case .ok(9) | .err(.closed) => {}
         case let other => { return .err(f"after COPY: {other!r}") }
+    }
+    return .ok(())
+}
+
+/// The result belongs to the last statement, also when it returns no rows. A
+/// semicolon or a comment at the end is not a statement.
+func pgLastResult(_ s: Settings) -> Result<Void, String> {
+    let db = pgAdmin(s)?
+    _ = run(db, "CREATE TEMP TABLE finch_last (n INT)")?
+    let two = "SELECT 1 AS a, 2 AS b UNION ALL SELECT 3, 4"
+    let insert = "INSERT INTO finch_last VALUES (1), (2), (3)"
+    let texts: [(String, [String], [[sql.SqlValue]], Int)] = [
+        (f"{two}; {insert}", [], [], 3),
+        (f"{insert}; {two}", ["a", "b"], [[.int(1), .int(2)], [.int(3), .int(4)]], 2),
+        (f"{two}; SELECT 'x' AS c", ["c"], [[.text("x")]], 1),
+        (f"{two}; SELECT 1 AS d WHERE false", ["d"], [], 0),
+        (f"{two}; CREATE TEMP TABLE finch_later (n INT)", [], [], 0),
+        (f"{insert}; {two};", ["a", "b"], [[.int(1), .int(2)], [.int(3), .int(4)]], 2),
+        (f"{two}; {insert}; -- the end\n /* ; */ ;", [], [], 3),
+        (f"{two}; {insert}; DROP TABLE finch_later", [], [], 0)
+    ]
+    for (text, names, rows, affected) in texts {
+        let result = done(db.simpleQuery(text), text)?
+        same(result.columnNames(), names, "columns of " + text)?
+        same(result.rows.map { r in r.values }, rows, "rows of " + text)?
+        same(result.rowsAffected, affected, "count of " + text)?
+    }
+    for text in [f"{two}; SELECT 1 / 0", f"{insert}; SELECT 1 / 0", f"{two}; INSERT INTO finch_last VALUES ('x')"] {
+        that(db.simpleQuery(text).isErr, text)?
+        alive(db, text)?
     }
     return .ok(())
 }

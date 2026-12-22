@@ -59,6 +59,7 @@ func checkMySql(_ report: Report, _ s: Settings) {
     report.check("comments and quotes") { myQuotes(s) }
     report.check("server errors") { myErrors(s) }
     report.check("deadlock and lock timeout") { myConflicts(s) }
+    report.check("several statements in one text") { mySeveral(s) }
     report.check("procedures") { myProcedures(s) }
     if s.prepared.isEmpty {
         report.skip("logins and TLS", because: "needs the accounts of a prepared server")
@@ -223,6 +224,21 @@ func myConflicts(_ s: Settings) -> Result<Void, String> {
     same(pool.evictedCount(), 0, "evicted connections")?
     _ = run(pool, "DROP TABLE finch_locks")?
     pool.close()
+    return .ok(())
+}
+
+/// The driver does not ask for several statements, so the server refuses them
+/// all and runs none.
+func mySeveral(_ s: Settings) -> Result<Void, String> {
+    let db = done(mysql.MySqlConn.connect(myConfig(s)), "connect")?
+    _ = run(db, "CREATE TEMPORARY TABLE finch_last (n INT)")?
+    let insert = "INSERT INTO finch_last VALUES (1)"
+    for text in [f"SELECT 1; {insert}", f"{insert}; SELECT 1", "SELECT 1 AS a; SELECT 2 AS b", f"{insert}; SELEC"] {
+        _ = fails(db.textQuery(text), "syntax", text)?
+        alive(db, text)?
+    }
+    same(one(db, "SELECT COUNT(*) FROM finch_last")?, .int(0), "rows stored by a refused text")?
+    same((done(db.textQuery("SELECT 7 AS a;"), "a semicolon at the end")?).columnNames(), ["a"], "a semicolon at the end")?
     return .ok(())
 }
 
