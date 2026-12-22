@@ -16,7 +16,7 @@ use crate::ir::{
     Rvalue, TrapReason, UnaryOp,
 };
 
-use super::fn_lower::FnLowerer;
+use super::fn_lower::{FnLowerer, LocalBinding};
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
 
 /// Whether evaluating `expr` can give a variable another value or move it
@@ -229,7 +229,19 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 if let Some(field) = self.init_field_slot(receiver, *field_index) {
                     return Operand::copy_local(field);
                 }
-                let Some(rec) = self.eval_receiver(receiver) else {
+                if !*is_weak && let Some(place) = self.stored_place(expr) {
+                    let ty = self.lower_ty(&expr.ty);
+                    return Operand::move_local(self.read_projected_place(place, ty, None, span));
+                }
+                let rec = match self.stored_place(receiver) {
+                    // Nothing runs between finding the collection and reading
+                    // its size, so its owner can keep the only claim.
+                    Some(place) if matches!(field_name.as_str(), "count" | "isEmpty") => {
+                        Some((Operand::Copy(place), self.resolve_ty(&receiver.ty)))
+                    }
+                    _ => self.eval_receiver(receiver),
+                };
+                let Some(rec) = rec else {
                     return Operand::const_void();
                 };
                 self.lower_field_access(
@@ -254,6 +266,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 dest.map_or_else(Operand::const_void, Operand::move_local)
             }
             HirExprKind::TupleIndex { receiver, index } => {
+                if let Some(place) = self.stored_place(expr) {
+                    let ty = self.lower_ty(&expr.ty);
+                    return Operand::move_local(self.read_projected_place(place, ty, None, span));
+                }
                 let Some((op, ty)) = self.eval_receiver(receiver) else {
                     return Operand::const_void();
                 };
@@ -950,6 +966,40 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             .then(|| (value, self.resolve_ty(&receiver.ty)))
     }
 
+    /// The storage of a variable, or of a field inside it. Reading through
+    /// this place takes no claims on the values around it. The caller must
+    /// read it before other code can run.
+    fn stored_place(&mut self, expr: &HirExpr) -> Option<Place> {
+        match &expr.kind {
+            HirExprKind::Local(id) => match self.ensure_local(*id, expr.span) {
+                LocalBinding::ParLet { .. } | LocalBinding::InitSelf { .. } => None,
+                _ => Some(self.local_place(*id, expr.span)),
+            },
+            HirExprKind::FieldAccess {
+                receiver,
+                field_index,
+                is_class_field,
+                is_weak: false,
+                ..
+            } if matches!(
+                self.resolve_ty(&receiver.ty),
+                Ty::Struct { .. } | Ty::Class { .. }
+            ) =>
+            {
+                let owner = self.stored_place(receiver)?;
+                Some(if *is_class_field {
+                    owner.class_field(*field_index)
+                } else {
+                    owner.field(*field_index)
+                })
+            }
+            HirExprKind::TupleIndex { receiver, index } => {
+                Some(self.stored_place(receiver)?.field(*index as usize))
+            }
+            _ => None,
+        }
+    }
+
     fn lower_index_expr(
         &mut self,
         receiver: &HirExpr,
@@ -958,6 +1008,21 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         expr_ty: &Ty,
         span: Span,
     ) -> Operand {
+        if !is_dict
+            && matches!(self.resolve_ty(&receiver.ty), Ty::Array(_))
+            && matches!(
+                index.kind,
+                HirExprKind::Local(_) | HirExprKind::IntLit { .. }
+            )
+            && let Some(array) = self.stored_place(receiver)
+        {
+            let Some(position) = self.save_expr(index) else {
+                return Operand::const_void();
+            };
+            let ty = self.lower_ty(expr_ty);
+            let item = Operand::Copy(array.index(position));
+            return Operand::move_local(self.b.save_as("arr_elem", item, ty, span));
+        }
         // The subscript expression may rebind the receiver. Always read the
         // container first, and release that snapshot when the read finishes.
         let Some(base) = self.save_expr(receiver) else {
