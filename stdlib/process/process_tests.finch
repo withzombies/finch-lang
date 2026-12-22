@@ -492,3 +492,51 @@ func processCommandBuilderImmutability() {
     #expect(branchB.arguments().count == 2 && branchB.arguments()[1] == "three")
     #expect(base.cwdPath().isNone && branchB.cwdPath() == .some("/tmp"))
 }
+
+// Each task writes one long line of its own letter, larger than a pipe holds.
+func converse(_ child: Child) -> Result<Int, ProcessError> {
+    let whole = Atomic(0)
+    let ended = withScope { scope -> Result<ExitStatus, ProcessError> in
+        let left = Atomic(4)
+        for task in 0..<4 {
+            scope.spawn {
+                let letter = ["a", "b", "c", "d"][task]
+                for _ in 0..<10 { _ = child.writeStdinLine(letter.repeating(100_000)) }
+                if left.add(-1) == 0 { child.closeStdin() }
+            }
+        }
+        for _ in 0..<3 {
+            scope.spawn {
+                while case let .ok(.some(line)) = child.readStdoutLine() {
+                    let text = line.utf8.toArray()
+                    if text.count == 100_000 && text.allSatisfy({ byte in byte == text[0] }) { _ = whole.add(1) }
+                }
+            }
+        }
+        while let line = child.readStderrLine()? { precondition(line == "ready") }
+        return child.wait()
+    }
+    return ended.map { _ in whole.read() }
+}
+
+@Test
+func processTasksShareOneChild() {
+    let cmd = Command.new("sh").args(["-c", "echo ready >&2; exec cat"]).timeoutMs(20_000)
+    #expect(withChild(cmd) { child in converse(child) } == .ok(40))
+}
+
+@Test
+func processFinishingAChildEndsAnotherTasksRead() {
+    let child = spawn(Command.new("cat"))
+    guard case let .ok(cat) = child else {
+        #expect(false)
+        return
+    }
+    par let line = cat.readStdoutLine()
+    let used = cat.use { _ -> Result<Void, ProcessError> in
+        tasks.sleep(milliseconds: 20)
+        return .ok(())
+    }
+    #expect(used.isOk)
+    #expect(line == .err(.closed))
+}

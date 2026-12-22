@@ -158,9 +158,15 @@ fn read(id: i64, slot: usize, bytes: Option<i64>) -> WireResult {
     let shared = get(id)?;
     let mut state = shared.lock();
     let mut scanned = 0;
+    let mut taken = state.taken[slot];
     loop {
         state.error()?;
         let eof = state.eof[slot];
+        // Another task's read moved the data, so search it from the start.
+        if state.taken[slot] != taken {
+            taken = state.taken[slot];
+            scanned = 0;
+        }
         let pipe = if slot == 0 {
             &mut state.stdout
         } else {
@@ -184,6 +190,7 @@ fn read(id: i64, slot: usize, bytes: Option<i64>) -> WireResult {
             let mut out = Vec::with_capacity(2 + n);
             out.extend_from_slice(&[WIRE_OK, 1]);
             out.extend(pipe.drain(..n));
+            state.taken[slot] += 1;
             if bytes.is_none() && out.last() == Some(&b'\n') {
                 out.pop();
                 if out.last() == Some(&b'\r') {

@@ -55,6 +55,8 @@ pub(super) struct State {
     pub stdout: VecDeque<u8>,
     pub stderr: VecDeque<u8>,
     pub eof: [bool; 2],
+    /// How many reads have removed data from each output.
+    pub taken: [u64; 2],
     pub events: VecDeque<(usize, Vec<u8>)>,
     pub queued: [usize; 2],
     pub signal: Option<Signal>,

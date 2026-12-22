@@ -325,7 +325,35 @@ func main() -> Result<Void, process.ProcessError> {
 }
 ```
 
-A child handle is task-local. If you already called `spawn`, use
+Some programs talk while you are still sending. Tasks can share the child,
+so one task can write while another reads. Each write stays whole, and each
+line goes to one reader.
+
+```finch
+import process
+
+func main() -> Result<Void, process.ProcessError> {
+    let cmd = process.Command.new("cat").timeoutMs(3000)
+    let seen: Int = process.withChild(cmd) { child in
+        withScope { scope in
+            scope.spawn {
+                for n in 1..<101 { _ = child.writeStdinLine(f"job {n}") }
+                child.closeStdin()
+            }
+            var lines = 0
+            while let line = child.readStdoutLine()? {
+                precondition(line.hasPrefix("job "))
+                lines += 1
+            }
+            return .ok(lines)
+        }
+    }?
+    precondition(seen == 100)
+    return .ok(())
+}
+```
+
+If you already called `spawn`, use
 `child.use` to give it a fixed end point. It finishes reaping before
 returning and preserves an error from the block. On cancellation it
 requests termination and leaves reaping to the process owner. A retained
