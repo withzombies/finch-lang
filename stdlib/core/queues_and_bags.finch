@@ -68,19 +68,12 @@ pub func queueEnqueue<T>(_ queue: Queue<T>, _ item: T) -> Queue<T> {
 
 /// Removes and returns the front element alongside the updated queue, or `(queue, nil)` if empty.
 pub func queueDequeue<T>(_ queue: Queue<T>) -> (Queue<T>, T?) {
-    if !queue.front.isEmpty {
-        let item = queue.front.last
-        let nextFront = queue.front.removingLast()
-        return (Queue(front: nextFront, back: queue.back), item)
+    if queue.front.isEmpty {
+        let shifted = queue.back.reversed()
+        return (Queue(front: shifted.removingLast(), back: []), shifted.last)
     }
-    if queue.back.isEmpty {
-        return (queue, nil)
-    }
-    let shifted = queue.back.reversed()
-    let item = shifted.last
-    let nextFront = shifted.removingLast()
-    let empty: [T] = []
-    return (Queue(front: nextFront, back: empty), item)
+    let item = queue.front.last
+    return (Queue(front: queue.front.removingLast(), back: queue.back), item)
 }
 
 /// Materializes all elements of `queue` into an array in FIFO dequeue order.
@@ -135,11 +128,7 @@ pub func stackPush<T>(_ stack: Stack<T>, _ item: T) -> Stack<T> {
 
 /// Pops the top element, returning `(remainingStack, poppedItem)` or `(stack, nil)` if empty.
 pub func stackPop<T>(_ stack: Stack<T>) -> (Stack<T>, T?) {
-    if stack.items.isEmpty {
-        return (stack, nil)
-    }
-    let top = stack.items.last
-    return (Stack(items: stack.items.removingLast()), top)
+    (Stack(items: stack.items.removingLast()), stack.items.last)
 }
 
 /// Returns the top element of `stack` without removing it, or `nil` if empty.
