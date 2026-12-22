@@ -407,6 +407,12 @@ counter or a lock that the whole process shares. It needs eight cores.
 Two more workloads read one `ConcurrentMap` and one `Cache` from all tasks.
 Their times are shown and have no limit yet.
 
+On Linux the script also runs the [mutex behind an actor](actor_mutex_values.finch)
+30 times on one CPU and 30 times on two. It fails when the runs on two CPUs
+use more than 3.5 times the CPU time. The search for unreachable actors then
+keeps other tasks from a mutex. Correct builds measured 1.8 to 2.1 times. A
+build with that mistake measured 7 times, although each of its runs passed.
+
 ```sh
 python3 -I scripts/test-scaling.py
 ```
