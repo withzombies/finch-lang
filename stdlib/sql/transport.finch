@@ -185,7 +185,8 @@ impl WireStream {
         self.close()
     }
 
-    // Cleanup cannot call a custom transport.
+    // Cleanup cannot call a custom transport, so that one stays open until the
+    // next `close` or its last reference goes away.
     func discard() {
         _ = self.pending.closed.add(1)
         match self.innermost() {
@@ -194,8 +195,9 @@ impl WireStream {
                 input.close()
                 output.close()
             }
-            case .secure(_) | .custom(_) => {}
+            case .secure(_) | .custom(_) => { return }
         }
+        _ = self.pending.released.add(1)
     }
 
     func innermost() -> WireBackend {
@@ -207,7 +209,8 @@ impl WireStream {
 
     /// Closes the underlying transport.
     pub func close() {
-        if self.pending.closed.fetchAdd(1) != 0 { return }
+        _ = self.pending.closed.add(1)
+        if self.pending.released.fetchAdd(1) != 0 { return }
         match self.backend {
             case let .tcp(sock) => sock.close()
             case let .memory(inbox, outbox) => {
@@ -378,6 +381,8 @@ class SecureWire {
 class WireReadBuffer {
     let bytes: io.ReadAhead = io.ReadAhead.new()
     let closed: Atomic<Int> = Atomic(0)
+    // A cancelled exchange can close the stream and leave this to `close`.
+    let released: Atomic<Int> = Atomic(0)
     let turn: Semaphore = Semaphore(1)
     let endpoint: MemoryWireTransport? = nil
 }

@@ -300,3 +300,26 @@ func wireFarewellIsSentOnlyBetweenRequests() {
     #expect(cut == .err(.closed))
     #expect(second.readExact(1) == .err(.closed))
 }
+
+struct SilentTransport { let closes: SilentCloses }
+class SilentCloses { let count: Atomic<Int> = Atomic(0) }
+
+impl WireTransport for SilentTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        tasks.sleep(milliseconds: 10_000)
+        return .ok([])
+    }
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { .ok(()) }
+    func close() { _ = self.closes.count.add(1) }
+}
+
+@Test
+func wireCustomTransportIsClosedAfterACancelledExchange() {
+    let closes = SilentCloses()
+    let stream = WireStream.wrap(SilentTransport(closes: closes))
+    let reply = tasks.withTimeout(milliseconds: 5) { stream.exchange { wire in wire.readExact(1) } }
+    #expect(reply.isErr && stream.isClosed())
+    stream.close()
+    stream.close()
+    #expect(closes.count.read() == 1)
+}
