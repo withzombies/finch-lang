@@ -24,11 +24,11 @@ use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
 /// in a cell, and reading the cell copies the value.
 fn assigns_variable(expr: &HirExpr) -> bool {
     struct Search(bool);
-    impl Visitor for Search {
-        fn statement(&mut self, statement: &HirStmt) {
+    impl<'hir> Visitor<'hir> for Search {
+        fn statement(&mut self, statement: &'hir HirStmt) {
             self.0 |= matches!(statement.kind, HirStmtKind::Assign { .. });
         }
-        fn expression(&mut self, expr: &HirExpr) -> bool {
+        fn expression(&mut self, expr: &'hir HirExpr) -> bool {
             self.0 |= matches!(expr.kind, HirExprKind::Move { .. });
             !self.0 && !matches!(expr.kind, HirExprKind::Closure { .. })
         }
