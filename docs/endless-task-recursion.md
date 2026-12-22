@@ -1,12 +1,14 @@
 # Bug — Recursion that starts tasks still uses all memory
 
-**Status** — Open. No fix is written.
+**Status** — Partly fixed. Examples 1 and 2 now stop with a message and a
+source line. Examples 3, 4 and 5 still use all memory. See
+[what changed](#what-changed).
 
 **Severity** — High. A small mistake can use all the memory on the machine.
 In a server that starts tasks while following user data, a loop in that data
 can do the same.
 
-**Affected** — `main` at `38bf0b2`, in debug and release builds on macOS
+**Affected** — Measured on `main` at `38bf0b2`, in debug and release builds on macOS
 arm64. Linux was not tested.
 
 **Related** — [Endless recursion](endless-recursion.md) covers ordinary calls.
@@ -22,6 +24,45 @@ here every task makes one call and then waits.
 
 **Expected:** the program stops quickly with a message and a source line.
 **Actual:** memory passes 4 GiB in three to four seconds and keeps growing.
+
+## What changed
+
+No new limit was added. Recursive tasks now need fewer stacks:
+
+- The last `par let` before a wait runs on its parent's stack.
+- A queued task has no stack until a worker first runs it.
+- A waiting parent can run a child that no worker has started.
+- More ordinary calls that end a function become loops.
+
+Release builds, one run each, on an 18-core machine that was also running
+tests. A watchdog killed examples 3 and 4 at 4 GiB and example 5 at 20 GiB.
+
+| Example | Result | Time | Peak memory |
+| --- | --- | --- | --- |
+| 1. `par let` | Stack overflow message | 0.8 s | 1.4 GiB |
+| 2. Three functions | Stack overflow message | 0.6 s | 1.4 GiB |
+| 3. `scope.spawn` | Killed | 5.9 s | over 4 GiB |
+| 4. Loop in the data | Killed | 6.0 s | over 4 GiB |
+| 5. Two tasks per call | Killed | 11.4 s | over 20 GiB |
+
+In examples 3 and 4, other workers sometimes take the child before its
+parent can. Each time the chain moves to a new stack, so no single stack
+reaches its limit. Example 5 keeps one deep stack on each worker. With 18
+workers that alone allows about 25 GiB, plus the queued tasks.
+
+Programs that end use much less memory:
+
+| Program | Before | After |
+| --- | --- | --- |
+| Two `par let` calls per level, 17 levels | 1,095 MiB | 75 to 83 MiB |
+| 20,000 nested `scope.spawn` | about 360 MiB | 108 to 171 MiB |
+| 20,000 nested `par let` | about 360 MiB | 17 to 25 MiB |
+
+One case costs more. Starting 200,000 nearly empty children takes the
+same time but about 50% more CPU (3.1 s to 4.6 s).
+
+The sections below describe the original bug. The cause still applies to
+examples 3 to 5.
 
 ## Examples
 
@@ -109,7 +150,7 @@ func total(_ n: Int) -> Int {
 func main() { print(total(0)) }
 ```
 
-## Results
+## Original results
 
 A watchdog killed each program once it passed 4 GiB. The programs measured
 here also counted the tasks they started. Each ran once per profile.
@@ -127,7 +168,7 @@ waiting task costs about 19 KiB of memory.
 
 ### Programs that must keep working
 
-A fix has to allow these. Both finish normally today.
+A fix has to allow these. Both finished normally before the change.
 
 | Program | Time | Peak memory |
 | --- | --- | --- |
@@ -150,9 +191,9 @@ Each new task starts with its own stack and its own count of stack used.
 [`segments.rs`](../crates/finch-rt/src/sched/segments.rs) checks that count
 when a stack grows, but these stacks never need to grow.
 
-`new_task` in [`worker.rs`](../crates/finch-rt/src/sched/worker.rs) starts a
+The scheduler in [`worker.rs`](../crates/finch-rt/src/sched/worker.rs) starts a
 task without checking how many are alive or how deeply they are nested. The
-scheduler already counts live tasks in `live_tasks`, but does not limit them.
+runtime already counts live tasks in `live_tasks`, but does not limit them.
 
 The [guide](../guide/src/green-threads.md) says there is no limit on the
 number of tasks, so this is a gap in the design and not a broken check.
@@ -177,7 +218,8 @@ This finishes in under 0.2 s and 8 MiB. Without a base case it runs forever
 at the same size, like any endless loop.
 
 The examples above do not qualify. Small changes also lose the optimization.
-Each of these passed 4 GiB in about 2.5 s, in both profiles:
+Each of these used to pass 4 GiB in about 2.5 s. Both now stop with the
+stack overflow message at about 1.4 GiB, in both profiles:
 
 - two functions that return each other's `par let` answer
 - a tail call that also passes an array, since only scalar arguments qualify
@@ -187,32 +229,35 @@ fix this bug, because `rest + 1` still needs its parent to wait.
 
 ## Workaround
 
-Run the work in a pool. A worker that already holds a slot runs nested
+For two `par let` calls per level, run the work in a pool. A worker that already holds a slot runs nested
 `par let` calls itself, so the stack limit applies again:
 
 ```finch,ignore
 import tasks
 
 func total(_ n: Int) -> Int {
-    par let rest = total(n + 1)
-    return rest + 1
+    par let left = total(n + 1)
+    par let right = total(n + 1)
+    return left + right
 }
 
 func main() { print(tasks.withPool(limit: 4) { total(0) }) }
 ```
 
-This stopped with the stack overflow message in 0.6 s in debug and 1.2 s in
-release, at 1.4 GiB. It was tested only with `par let`.
+This stops with the stack overflow message in 1.6 s at 4.9 GiB, in both
+profiles. Each of the four slots can fill its own stack, so a smaller limit
+uses less memory. It was tested only with `par let`.
 
 For user data, keep a set of visited items or limit the depth.
 
-## Proposed fix
+## Remaining fix
 
-Use two limits, because neither covers every example.
+Limits were put off until the cheaper changes were in. Two are needed,
+because neither covers every example.
 
 1. **Nesting depth.** Give each task its parent's depth plus one, and stop
    the program past a limit. A task already copies its parent's deadline when
-   it starts, so depth can travel the same way. This stops examples 1 to 4.
+   it starts, so depth can travel the same way. This stops examples 3 and 4.
    A server with many connections is wide but shallow, so it is unaffected.
 2. **Total live tasks or total task memory.** Example 5 passed 4 GiB at
    depth 18, where a depth limit would not notice. This limit must be well

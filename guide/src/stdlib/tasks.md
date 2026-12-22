@@ -53,7 +53,7 @@ func loadDashboard(_ id: Int) -> Result<Dashboard, AppError> {
 
 | Method | Signature | Safe in `onExit` | Description |
 | :--- | :--- | :---: | :--- |
-| `spawn` | `func spawn(_ work: () -> Void)` | No (spawns) | Starts a dynamic child green thread owned by `scope`. Captures must be `Send`. |
+| `spawn` | `func spawn(_ work: () -> Void)` | No (spawns) | Starts a dynamic child green thread owned by `scope`. Captures must be `Send`. If no worker has started the child when the parent waits, it [may run on the parent's stack](../green-threads.md#when-a-child-shares-its-parents-stack). |
 | `serve` | `func serve<State, E: Send>(_ service: Service<State>, _ makeState: () -> Result<State, E>) -> Result<Void, StartupError<E>>` | No (spawns/parks) | Starts a [`Service<State>`](sync.md#servicestate-structured-actors) owner task inside `scope`, runs `makeState` on the owner task, and waits for startup readiness. |
 
 ### Draining Guarantees

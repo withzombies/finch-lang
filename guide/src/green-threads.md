@@ -171,15 +171,65 @@ There is no work for the parent to do while `rest` runs. The compiler
 keeps the first child, including admission to a pool and the join.
 That child updates `n` and `total` in a loop, checking for cancellation
 on each turn. It computes both new arguments from the old values.
-Writing `return sum(n - 1, total + n)` gives the same loop in the
-current task and is simpler here.
+For `par let` this covers a nongeneric free function with scalar
+arguments, simple tests and arithmetic.
 
-This optimization covers direct calls back to the same nongeneric free
-function with scalar arguments, simple tests and arithmetic. A pending
-cleanup, another child, `?` or work after the recursive call can require
-the parent to stay alive. For arbitrary input depth, use an explicit
-loop or worklist. Linked stacks let a task grow. They impose no limit on
-the number of tasks.
+Writing `return sum(n - 1, total + n)` gives the same loop in the
+current task and is simpler here. Ordinary calls qualify more often.
+The function can be generic or a method, take any argument type and do
+other work before the call. The call can sit inside `else` or `match`.
+Taking a `Result` apart and rebuilding it unchanged also counts:
+
+```finch
+func countdown(_ n: Int, _ label: String) -> Result<String, String> {
+    if n < 0 { return .err("negative") }
+    if n == 0 { return .ok(label) }
+    let result = countdown(n - 1, label)?
+    return .ok(result)
+}
+
+func main() {
+    guard case .ok("done") = countdown(1_000_000, "done") else {
+        precondition(false)
+        return
+    }
+}
+```
+
+The call stays a call if the function has cleanup to run, holds a closure
+or a value with a `Drop` hook, or changes the answer on the way back.
+Functions that call each other also keep their calls.
+
+### When a child shares its parent's stack
+
+Often the parent has work left but can do nothing until the child answers.
+Here it adds one:
+
+```finch
+func depth(_ n: Int) -> Int {
+    if n == 0 { return 0 }
+    par let rest = depth(n - 1)
+    return rest + 1
+}
+
+func main() { precondition(depth(20_000) == 20_000) }
+```
+
+Finch runs the child on the parent's stack in two cases:
+
+- The child is the last `par let` before the parent reads an answer.
+  Earlier siblings still go to other workers.
+- The parent starts waiting and a child has not begun. This includes
+  `scope.spawn` children at the end of `withScope`.
+
+The child keeps its own result, failure and cancellation. Endless recursion
+of the first kind stops with a stack overflow message and a source line.
+
+Do not rely on this to bound memory. A free worker can take a waiting child
+first and give it a new stack. A function that starts two children at every
+level can queue tasks faster than they finish. Finch has no limit on the
+number of tasks. If input controls the depth, limit it or use a loop with a
+worklist.
 
 Now both answers matter. At depth ten this tree has 1,024 leaves.
 Give the whole tree one pool so its branches share the same limit.

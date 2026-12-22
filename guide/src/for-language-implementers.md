@@ -508,7 +508,9 @@ different task during the wait. This is the basis of Finch's M:N
 scheduler.
 
 [Each worker has two queues](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/sched/worker.rs).
-Another worker can steal a task that has never started. Once a task
+Another worker can steal a task that has never started. It has no stack
+yet. The worker that first runs it supplies one, so a long queue costs
+little memory. Once a task
 starts, a later wakeup makes it runnable on its original worker.
 This lets an active task keep thread-affine state across a wait.
 There is a cost. A worker stuck in a foreign call can delay its
@@ -625,12 +627,35 @@ Both next arguments have to be computed from the old pair. Assigning
 `a = b` first would turn `a % b` into `b % b`. For a direct
 `return gcd(b, a % b)`, the whole loop runs in the current task.
 
-This is a [local optimization](https://github.com/withzombies/finch-lang/blob/main/crates/finch-mir/src/lower_hir/tail.rs)
-for direct self calls in nongeneric free functions with scalar arguments
-and a restricted prefix of tests and arithmetic. Mutual recursion falls
-outside the recognizer. A pending cleanup, an outstanding sibling or a
-propagating `?` gives the parent work beyond forwarding the answer.
+Two passes do this. The [`par let` rule](https://github.com/withzombies/finch-lang/blob/main/crates/finch-mir/src/lower_hir/tail.rs)
+accepts nongeneric free functions with scalar arguments and a restricted
+prefix of tests and arithmetic. The [ordinary call rule](https://github.com/withzombies/finch-lang/blob/main/crates/finch-mir/src/passes/tail_loop.rs)
+works on MIR and does not look at argument types. It follows the success
+path after the call and checks that the function returns the same value.
+Splitting a `Result` with `?` and rebuilding it with `.ok(r)` passes that
+check. Swapping the two cases does not.
+
+The second pass runs before ownership operations are inserted, so the
+later pass releases each old argument where the loop overwrites it. That
+release now happens before the function returns. If a `Drop` hook could
+notice, the call stays. Closures stay too, since one may point into the
+frame that the next turn reuses. Mutual recursion falls outside both rules.
 A general program cannot rely on constant-space tail calls.
+
+### Can a waiting parent lend its stack?
+
+A parent that must add one to the answer needs its frame. It does not need
+a second stack. If a child is the last one started before a wait, the
+compiler asks the runtime for permission to call it directly. A parent
+that reaches a wait can also claim a child that no worker has started.
+The worker and the parent settle this under the scope lock, and the loser
+leaves the child alone.
+
+Generated code makes the call, so stack checks still work and no Rust
+frame sits below Finch code. The parent claims a child only if its scoped
+values, deadline and cancellation mask match those at launch and no pool
+applies. Otherwise a worker runs it. Cancelling a claimed child targets
+its scope. It must not mark the parent's whole task as cancelled.
 
 ## Who polls a Rust future?
 

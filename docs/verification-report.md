@@ -127,6 +127,27 @@ contract when reasoning about the rest of the heap budget. See
 for the distinction between checking an implementation and using its
 guarantees at a call.
 
+### What the task contracts cover
+
+The scheduler keeps small decisions in functions with contracts:
+
+| Decision | What the contract promises |
+| --- | --- |
+| Grow a stack | The new total is exact and never passes the limit |
+| Choose a segment size | It fits the request and its reserve, or refuses |
+| Admit a sibling | Inline only when the parent would wait, with no mask, cancellation or pool limit. A limited pool decides separately |
+| First dispatch | An empty stack slot is filled once and a filled one is left alone |
+| Claim a child | One runner at most, and a cancelled child is never entered |
+
+`proof_child_has_one_runner` uses the checked claim contract through
+`stub_verified` while it tries the claim, start and cancel orders.
+
+These proofs treat each locked step as one action. They do not model two
+threads racing for the lock, a context switch or generated code calling
+the child. Miri and the native tests in
+[`recursive_tasks.rs`](../crates/finchc/tests/recursive_tasks.rs) exercise
+those parts, which is testing and not proof.
+
 ### When a failure is in the verifier model
 
 On macOS with Kani 0.68 a retain appeared to change the capacity of a
