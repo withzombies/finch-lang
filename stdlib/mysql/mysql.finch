@@ -26,6 +26,7 @@ pub class MySqlConn {
     pub let connectionId: Int
     let deprecateEof: Bool
     let closedFlag: Atomic<Int>
+    let session: sql.SqlSession = sql.SqlSession()
     /// The status flags of the last OK or EOF packet.
     let status: Atomic<Int> = Atomic(0)
 }
@@ -68,7 +69,7 @@ impl MySqlConn {
 
     /// Sends `COM_PING (0x0E)` and checks for `OK_Packet`.
     pub func ping() -> Result<Void, sql.SqlError> {
-        self.stream.request { stream in
+        self.inTurn { stream in
             writePacket(stream, seq: 0, payload: [COM_PING])?
             let reply = self.readReply()?
             return .ok(reply.map { _ in () })
@@ -87,7 +88,7 @@ impl MySqlConn {
         let w = bytes.ByteWriter.empty()
         w.writeU8(COM_QUERY)
         w.writeBytes(sqlText.utf8.toArray())
-        return self.stream.request { stream in
+        return self.inTurn { stream in
             writePacket(stream, seq: 0, payload: w.toBytes())?
             return self.readQueryResult(.text)
         }
@@ -98,7 +99,7 @@ impl MySqlConn {
     pub func executePrepared(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         let (nativeSql, boundParams) = sql.bindPlaceholders(sqlText, params: params, for: .mysql)?
         // One turn covers all three steps.
-        return self.stream.request { _ in self.prepareAndRun(nativeSql, boundParams) }
+        return self.inTurn { _ in self.prepareAndRun(nativeSql, boundParams) }
     }
 
     func prepareAndRun(
@@ -206,6 +207,14 @@ impl MySqlConn {
         return .ok(.ok(sql.QueryResult(columns: columns, rows: rows, rowsAffected: 0, lastInsertId: nil)))
     }
 
+    // Every statement goes through here, so that a transaction of another task
+    // is over before it starts.
+    func inTurn<T>(
+        _ exchange: (sql.WireStream) -> Result<Result<T, sql.SqlError>, sql.SqlError>
+    ) -> Result<T, sql.SqlError> {
+        self.session.run { self.stream.request(exchange) }
+    }
+
     // Only the task whose turn it is writes the flags.
     func remember(_ flags: Int) { _ = self.status.add(flags - self.status.read()) }
 
@@ -237,7 +246,7 @@ enum MySqlRowFormat {
 
 impl sql.SqlExecutor for MySqlConn {
     func pinned<T>(_ body: (MySqlConn) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.stream.exchange { _ in body(self) }
+        self.session.hold { self.stream.exchange { _ in body(self) } }
     }
 
     func dialect() -> sql.SqlDialect {
@@ -260,7 +269,7 @@ impl sql.SqlExecutor for MySqlConn {
     // START TRANSACTION would silently commit an open transaction. Check and
     // send in one turn, so that no other task can begin one in between.
     func beginTransaction() -> Result<Void, sql.SqlError> {
-        self.stream.request { stream in
+        self.inTurn { stream in
             if self.inTransaction() {
                 return .ok(.err(.transaction("a transaction is already open on this connection")))
             }

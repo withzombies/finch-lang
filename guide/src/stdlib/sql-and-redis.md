@@ -243,11 +243,19 @@ transport without waiting for a reply.
 Yes. A connection runs one statement at a time and the other tasks wait
 their turn, so each task gets the answer to its own query. A task that is
 cancelled while it waits has sent nothing, and the connection stays open.
+
+`sql.withTransaction` holds the connection until it has committed or rolled
+back, and so does a SQLite savepoint. Other tasks wait, for a single statement
+as well as for a transaction of their own. Every statement of the block belongs
+to the transaction, through the block's argument or through `db`, and so do the
+statements of tasks that the block starts. A task that runs on after the block
+waits its turn like any other. Do not wait inside the block for a task that
+needs the same connection, because it is waiting for you.
+
 If a task is cancelled while its statement runs, the rest of the answer
 could reach the next caller. `PostgresConn` and `MySqlConn` close for
 that reason, and later calls return `.err(.closed)`. A pool opens a new
-connection instead. Use a pool to run statements at the same time and to
-keep transactions apart, because a transaction belongs to its connection.
+connection instead. Use a pool to run statements at the same time.
 
 For a pool, pass the pool straight to `sql.queryOne`, `sql.exec` or
 `sql.withTransaction`. Each operation borrows a connection and releases
@@ -259,15 +267,14 @@ A pooled call such as `pool.execute("BEGIN", params: [])` leaves a transaction
 open that no later call can finish. The pool asks the server after each
 borrow. If a transaction is still open, the pool closes the connection, which
 rolls the work back, and the call returns `.err(.transaction(...))` instead of
-`.ok`. If the call had already failed, you get its own error. Session settings
+`.ok`. If the call had already failed, you get its own error. The same happens
+in MySQL when autocommit is off, and the message says so. Session settings
 are not reset: `SET`, temporary tables and MySQL's `GET_LOCK` stay on the
 connection for the next caller, so set them on a connection of your own.
 
 Transactions do not nest. A second `sql.withTransaction` on a connection that
 already has one returns `.err(.transaction(...))`, because its `COMMIT` would
-end the outer one. Use `withSavepoint` for that in SQLite. A transaction does
-not reserve a shared connection: a statement from another task joins it and is
-rolled back with it. Give each task its own connection or use a pool. In
+end the outer one. Use `withSavepoint` for that in SQLite. In
 PostgreSQL a transaction with a failed statement cannot commit, so
 `withTransaction` reports an error even if the block ignored that failure.
 

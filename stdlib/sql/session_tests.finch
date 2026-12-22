@@ -1,0 +1,200 @@
+// Try to break the rule of `SqlSession`: a statement runs in the block it belongs
+// to, and in no other. The log shows the order in which statements ran.
+
+import tasks
+
+class Gate { let isOpen: Atomic<Int> = Atomic(0) }
+
+impl Gate {
+    func open() { _ = self.isOpen.add(1) }
+    func wait(_ pause: () -> Void) { while self.isOpen.read() == 0 { pause() } }
+}
+
+class SessionLog {
+    let lines: Mutex<[String]> = Mutex([])
+    let session: SqlSession = SqlSession()
+}
+
+impl SessionLog {
+    func say(_ line: String) { self.lines.withLock { old in (old.appending(line), ()) } }
+
+    func run(_ line: String) -> Result<String, SqlError> {
+        self.session.run {
+            self.say(line)
+            return .ok(line)
+        }
+    }
+
+    func block(_ name: String, _ body: () -> Void) {
+        self.session.hold {
+            self.say("begin " + name)
+            body()
+            self.say("end " + name)
+        }
+    }
+}
+
+@Test
+func sessionBlockKeepsOtherTasksOut() {
+    let log = SessionLog()
+    let begun = Gate()
+    withScope { scope in
+        for n in 0..<3 {
+            scope.spawn {
+                begun.wait { tasks.sleep(milliseconds: 1) }
+                _ = log.run(f"single {n}")
+            }
+            scope.spawn {
+                begun.wait { tasks.sleep(milliseconds: 1) }
+                log.block(f"other {n}") { _ = log.run("inner") }
+            }
+        }
+        log.block("first") {
+            begun.open()
+            _ = log.run("a")
+            tasks.sleep(milliseconds: 20)
+            _ = log.run("b")
+        }
+    }
+    let lines = log.lines.read()
+    #expect(lines.prefix(4) == ["begin first", "a", "b", "end first"])
+    #expect(lines.count == 4 + 3 + 9)
+    // The blocks of the other tasks are not interrupted either.
+    for index in 0..<lines.count {
+        let line = lines[index]
+        if line.hasPrefix("begin other") {
+            #expect(lines[index + 1] == "inner" && lines[index + 2] == line.replacing("begin", with: "end"))
+        }
+    }
+}
+
+@Test
+func sessionChildrenOfABlockBelongToIt() {
+    let log = SessionLog()
+    log.block("outer") {
+        par let left = log.run("child")
+        par let right = tasks.withTimeout(milliseconds: 1000) { log.run("child of a child") }
+        #expect(left.isOk && right.isOk)
+        log.block("inner") { _ = log.run("inside") }
+    }
+    #expect(log.lines.read().last == .some("end outer"))
+    #expect(log.lines.read().contains("inside"))
+}
+
+@Test
+func sessionChildThatOutlivesItsBlockWaits() {
+    let log = SessionLog()
+    let ended = Gate()
+    let second = Gate()
+    withScope { scope in
+        log.block("first") {
+            scope.spawn {
+                ended.wait { tasks.sleep(milliseconds: 1) }
+                par let late = log.run("late")
+                second.open()
+                #expect(late.isOk)
+            }
+        }
+        log.block("second") {
+            ended.open()
+            second.wait { tasks.sleep(milliseconds: 1) }
+            tasks.sleep(milliseconds: 20)
+        }
+    }
+    #expect(log.lines.read() == ["begin first", "end first", "begin second", "end second", "late"])
+}
+
+@Test
+func sessionBlockWithoutItsOuterBlockEnds() {
+    let log = SessionLog()
+    let inside = Gate()
+    let ended = Gate()
+    withScope { scope in
+        log.block("outer") {
+            scope.spawn {
+                log.session.hold {
+                    inside.open()
+                    ended.wait { tasks.sleep(milliseconds: 1) }
+                    // Its transaction is gone. Half of it must not run alone.
+                    #expect(match log.run("orphan") { case .err(.transaction(_)) => true case _ => false })
+                }
+            }
+            inside.wait { tasks.sleep(milliseconds: 1) }
+        }
+        ended.open()
+    }
+    #expect(!log.lines.read().contains("orphan"))
+    #expect(log.run("after").isOk)
+}
+
+@Test
+func sessionCancellationFreesTheTurn() {
+    let log = SessionLog()
+    withScope { scope in
+        let begun = Gate()
+        scope.spawn {
+            log.block("long") {
+                begun.open()
+                tasks.sleep(milliseconds: 60)
+            }
+        }
+        begun.wait { tasks.sleep(milliseconds: 1) }
+        let single = tasks.withTimeout(milliseconds: 5) { log.run("cancelled") }
+        #expect(single.isErr)
+        let block = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, SqlError> in
+            log.block("cancelled") {}
+            return .ok(())
+        }
+        #expect(block.isErr)
+    }
+    let inside = tasks.withTimeout(milliseconds: 5) { () -> Result<Void, SqlError> in
+        log.block("interrupted") { tasks.sleep(milliseconds: 5000) }
+        return .ok(())
+    }
+    #expect(inside.isErr)
+    #expect(log.session.holder.read() == 0)
+    log.block("next") { _ = log.run("works") }
+    #expect(log.lines.read() == ["begin long", "end long", "begin interrupted", "begin next", "works", "end next"])
+}
+
+@Test
+func sessionsOfTwoConnectionsAreIndependent() {
+    let a = SessionLog()
+    let b = SessionLog()
+    a.block("a") {
+        b.block("b") {
+            #expect(a.run("a inside b").isOk && b.run("b inside a").isOk)
+            a.block("a again") { #expect(b.run("b").isOk) }
+        }
+        #expect(a.run("a after b").isOk)
+    }
+    #expect(a.session.holder.read() == 0 && b.session.holder.read() == 0)
+}
+
+@Test
+func sessionManyTasksNeverMix() {
+    let log = SessionLog()
+    let owner = Atomic(0)
+    let mixed = Atomic(0)
+    _ = sessionNumbers().parMap(limit: 32) { n in
+        if n % 3 == 0 {
+            let seen = log.session.run { () -> Result<Int, SqlError> in .ok(owner.read()) }
+            if seen != .ok(0) { _ = mixed.add(1) }
+        } else {
+            log.session.hold {
+                _ = owner.add(n)
+                let seen = [1, 2].parMap(limit: 2) { _ in log.session.run { () -> Result<Int, SqlError> in .ok(owner.read()) } }
+                if seen != [.ok(n), .ok(n)] { _ = mixed.add(1) }
+                _ = owner.add(-n)
+            }
+        }
+        return n
+    }
+    #expect(mixed.read() == 0)
+}
+
+func sessionNumbers() -> [Int] {
+    var out: [Int] = []
+    for n in 0..<200 { out = out.appending(n) }
+    return out
+}

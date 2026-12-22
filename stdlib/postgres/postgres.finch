@@ -84,6 +84,7 @@ pub class PostgresConn {
     let serverParams: Mutex<[String: String]>
     let txStatus: Atomic<Int>
     let closedFlag: Atomic<Int>
+    let session: sql.SqlSession = sql.SqlSession()
 }
 
 impl PostgresConn {
@@ -271,8 +272,16 @@ impl PostgresConn {
     // ReadyForQuery reports a working or failed transaction after every statement.
     func inTransaction() -> Bool { self.txStatus.read() != 73 }
 
+    // Every statement goes through here, so that a transaction of another task
+    // is over before it starts.
+    func inTurn<T>(
+        _ exchange: (sql.WireStream) -> Result<Result<T, sql.SqlError>, sql.SqlError>
+    ) -> Result<T, sql.SqlError> {
+        self.session.run { self.stream.request(exchange) }
+    }
+
     func request(_ messages: [UInt8]) -> Result<sql.QueryResult, sql.SqlError> {
-        self.stream.request { stream in
+        self.inTurn { stream in
             stream.writeAll(messages).mapError { e in sql.sqlErrorFromIO(e) }?
             return self.readQueryCycle()
         }
@@ -281,7 +290,7 @@ impl PostgresConn {
     // Check the state and send the statement in one turn, so that no other
     // task can change the state in between.
     func control(_ sqlText: String, refuse: (Int) -> String?) -> Result<Void, sql.SqlError> {
-        self.stream.request { stream in
+        self.inTurn { stream in
             if let why = refuse(self.txStatus.read()) { return .ok(.err(.transaction(why))) }
             let w = bytes.ByteWriter.empty()
             writeCString(w, sqlText)
@@ -362,7 +371,7 @@ impl PostgresConn {
 
 impl sql.SqlExecutor for PostgresConn {
     func pinned<T>(_ body: (PostgresConn) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.stream.exchange { _ in body(self) }
+        self.session.hold { self.stream.exchange { _ in body(self) } }
     }
 
     func dialect() -> sql.SqlDialect {

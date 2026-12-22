@@ -346,3 +346,24 @@ func leaveOpen(_ text: String, path: String) -> Result<Void, sql.SqlError> {
     #expect(sql.withTransaction(pool) { tx in sql.exec(tx, "INSERT INTO t VALUES (3)") }.isOk)
     return .ok(())
 }
+
+@Test
+func sqliteOtherTasksWaitForATransactionToEnd() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (n INT)")?
+    par let failed: Result<Int, sql.SqlError> = sql.withTransaction(db) { tx in
+        _ = sql.exec(tx, "INSERT INTO t VALUES (1)")?
+        par let child = sql.exec(db, "INSERT INTO t VALUES (2)")
+        _ = child?
+        tasks.sleep(milliseconds: 60)
+        return .err(.decode("undo"))
+    }
+    tasks.sleep(milliseconds: 20)
+    // These wait, so the failed transaction cannot take them with it.
+    par let single = sql.exec(db, "INSERT INTO t VALUES (10)")
+    par let nested = db.withSavepoint("s") { inner in sql.exec(inner, "INSERT INTO t VALUES (20)") }
+    #expect(failed == .err(.decode("undo")))
+    #expect(single.isOk && nested.isOk)
+    #expect(sql.queryOne(db, "SELECT sum(n) AS n FROM t") { row in row.int("n") } == .ok(30))
+    return .ok(())
+}

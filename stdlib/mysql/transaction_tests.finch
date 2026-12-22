@@ -1,6 +1,8 @@
 // The server's status flags say whether a transaction is open. The driver and
 // the pool trust them and not the text of the statement.
 
+@Test import tasks
+
 func isTransactionError<T>(_ result: Result<T, sql.SqlError>) -> Bool {
     match result { case .err(.transaction(_)) => true case _ => false }
 }
@@ -43,4 +45,32 @@ func mysqlPoolRefusesAStatementThatLeavesATransactionOpen() {
         #expect(pool.evictedCount() == 1)
         pool.close()
     }
+}
+
+@Test
+func mysqlOtherTasksWaitForATransactionToEnd() {
+    let (client, server) = sql.WireStream.memoryPair()
+    let db = sharedMyConn(client)
+    let seen: Mutex<[String]> = Mutex([])
+    withScope { scope in
+        scope.spawn {
+            while case let .ok(packet) = readPacket(server) {
+                let text = String.fromUtf8Lossy(packet.1.dropFirst(1))
+                seen.withLock { old in (old.appending(text), ()) }
+                okWithStatus(server, if text == "COMMIT" || text == "ROLLBACK" || text == "other" { 2 } else { 3 })
+            }
+        }
+        par let first = sql.withTransaction(db) { tx in
+            tasks.sleep(milliseconds: 60)
+            _ = sql.exec(tx, "one")?
+            // The outer handle and a child belong to the block too.
+            par let child = sql.exec(db, "two")
+            return child
+        }
+        tasks.sleep(milliseconds: 20)
+        let other = sql.exec(db, "other")
+        #expect(first.isOk && other.isOk)
+        db.close()
+    }
+    #expect(seen.read().prefix(5) == ["START TRANSACTION", "one", "two", "COMMIT", "other"])
 }

@@ -34,6 +34,7 @@ pub func openPool(_ path: String, maxConnections: Int) -> Result<SqlitePool, sql
 pub class SqliteDb {
     let dbId: Int
     let closedFlag: Atomic<Int>
+    let session: sql.SqlSession = sql.SqlSession()
 }
 
 impl SqliteDb {
@@ -94,13 +95,8 @@ impl SqliteDb {
 
     /// Executes a semicolon-separated batch of parameterless DDL/DML statements.
     pub func execBatch(_ ddl: String) -> Result<sql.ExecOutcome, sql.SqlError> {
-        if self.isClosed() {
-            return .err(.closed)
-        }
         // No count prefix selects batch mode. A zero count selects one statement.
-        let emptyWire: [UInt8] = []
-        let wire = rt_sqlite_query(self.dbId, ddl, emptyWire)
-        let res = decodeQueryResultWire(wire)?
+        let res = self.send(ddl, params: [])?
         return .ok(res.outcome())
     }
 
@@ -108,19 +104,25 @@ impl SqliteDb {
     /// Additional statements return `.syntax` before any change. Use `execBatch`
     /// to run a sequence of parameterless statements.
     pub func runQuery(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
-        if self.isClosed() {
-            return .err(.closed)
-        }
+        if self.isClosed() { return .err(.closed) }
         let bound = sql.bindPlaceholders(sqlText, params: params, for: .sqlite)?
-        let paramsWire = encodeParamsWire(bound.1)
-        let wire = rt_sqlite_query(self.dbId, bound.0, paramsWire)
-        return decodeQueryResultWire(wire)
+        return self.send(bound.0, params: encodeParamsWire(bound.1))
+    }
+
+    // Another task can close the connection while this one waits.
+    func send(_ sqlText: String, params: [UInt8]) -> Result<sql.QueryResult, sql.SqlError> {
+        self.session.run {
+            if self.isClosed() { return .err(.closed) }
+            return decodeQueryResultWire(rt_sqlite_query(self.dbId, sqlText, params))
+        }
     }
 
     /// Runs `body` inside a named SQLite `SAVEPOINT`, releasing on `.ok` and
     /// rolling back to the savepoint on `.err`.
     pub func withSavepoint<T>(_ name: String, body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.withLifetime(closeOnReturn: false) { connection in connection.savepoint(name, body) }
+        self.session.hold {
+            self.withLifetime(closeOnReturn: false) { connection in connection.savepoint(name, body) }
+        }
     }
 
     func savepoint<T>(_ name: String, _ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
@@ -156,7 +158,7 @@ impl SqliteDb {
 
 impl sql.SqlExecutor for SqliteDb {
     func pinned<T>(_ body: (SqliteDb) -> Result<T, sql.SqlError>) -> Result<T, sql.SqlError> {
-        self.withLifetime(closeOnReturn: false, body)
+        self.session.hold { self.withLifetime(closeOnReturn: false, body) }
     }
 
     func dialect() -> sql.SqlDialect {
