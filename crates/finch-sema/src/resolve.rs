@@ -397,15 +397,7 @@ pub fn resolve_unqualified_call(
     all_cands.extend(prelude_candidates);
     all_cands.extend(std_candidates);
     if !all_cands.is_empty() {
-        emit_label_mismatch(
-            ctx,
-            base_name,
-            arg_labels,
-            call_span,
-            &args.iter().map(|a| a.span).collect::<Vec<_>>(),
-            &all_cands,
-            bag,
-        );
+        emit_label_mismatch(ctx, base_name, arg_labels, call_span, args, &all_cands, bag);
         return FreeCallResolution::Error;
     }
 
@@ -536,15 +528,7 @@ pub fn resolve_qualified_call(
             return FreeCallResolution::Error;
         }
         if matched.is_empty() {
-            emit_label_mismatch(
-                ctx,
-                base_name,
-                arg_labels,
-                call_span,
-                &args.iter().map(|a| a.span).collect::<Vec<_>>(),
-                defs,
-                bag,
-            );
+            emit_label_mismatch(ctx, base_name, arg_labels, call_span, args, defs, bag);
             return FreeCallResolution::Error;
         }
     }
@@ -581,7 +565,7 @@ pub fn emit_label_mismatch(
     base_name: &str,
     arg_labels: &[Option<String>],
     call_span: Span,
-    arg_spans: &[Span],
+    args: &[CallArg],
     candidates: &[DefId],
     bag: &mut DiagnosticBag,
 ) {
@@ -598,8 +582,8 @@ pub fn emit_label_mismatch(
         let sig = &ctx.funcs[&candidates[0]];
         for (i, (got, p)) in arg_labels.iter().zip(sig.params.iter()).enumerate() {
             if got != &p.ext_label {
-                if let Some(&sp) = arg_spans.get(i) {
-                    bad_span = sp;
+                if let Some(arg) = args.get(i) {
+                    bad_span = arg.span;
                 }
                 detail = match (&p.ext_label, got) {
                     (Some(exp), None) => format!("missing argument label `{exp}:`"),

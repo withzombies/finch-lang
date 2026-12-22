@@ -5,6 +5,7 @@
 //! and compiler inspection subcommands (`dump-ast`, `dump-hir`, `dump-mir`,
 //! `dump-clif`).
 
+use crate::args::{ArgError, Args, Parsed};
 pub use crate::doctest::command::DoctestArgs;
 use core::fmt;
 use std::path::PathBuf;
@@ -173,484 +174,231 @@ where
         return Ok(Command::Help(None));
     };
 
+    let rest = &items[1..];
     match first {
         "--version" | "-V" => {
-            if items.len() > 1 {
+            if let Some(extra) = rest.first() {
                 return Err(CliError::new(format!(
-                    "unexpected argument `{}` after `{first}`",
-                    items[1]
+                    "unexpected argument `{extra}` after `{first}`"
                 )));
             }
             Ok(Command::Version)
         }
-        "--help" | "-h" | "help" => {
-            let topic = items.get(1).cloned();
-            Ok(Command::Help(topic))
-        }
-        "build" => parse_build(&items[1..]),
-        "run" => parse_run(&items[1..]),
-        "interpret" => Ok(crate::interpret::parse(&items[1..])
+        "--help" | "-h" | "help" => Ok(Command::Help(rest.first().cloned())),
+        "build" => finish(first, parse_build(rest), Command::Build),
+        "run" => finish(first, parse_run(rest), Command::Run),
+        "interpret" => Ok(crate::interpret::parse(rest)
             .map_err(CliError::new)?
             .map_or_else(
                 || Command::Help(Some("interpret".into())),
                 Command::Interpret,
             )),
-        "check" => parse_check(&items[1..]),
-        "lint" => parse_lint(&items[1..]),
-        "test" => parse_test(&items[1..]),
-        "doctest" => parse_doctest(&items[1..]),
-        "new" => parse_new(&items[1..]),
-        "init" => parse_init(&items[1..]),
-        "dump-ast" => parse_dump("dump-ast", &items[1..], Command::DumpAst),
-        "dump-hir" => parse_dump("dump-hir", &items[1..], Command::DumpHir),
-        "dump-mir" => parse_dump_mir("dump-mir", &items[1..], Command::DumpMir),
-        "dump-clif" => parse_dump_mir("dump-clif", &items[1..], Command::DumpClif),
+        "check" => finish(first, parse_check(rest), Command::Check),
+        "lint" => finish(first, parse_lint(rest), Command::Lint),
+        "test" => finish(first, parse_test(rest), Command::Test),
+        "doctest" => finish(first, DoctestArgs::parse(rest), Command::Doctest),
+        "new" => finish(first, parse_new(rest), Command::New),
+        "init" => finish(first, parse_init(rest), Command::Init),
+        "dump-ast" => finish(first, parse_dump(rest), Command::DumpAst),
+        "dump-hir" => finish(first, parse_dump(rest), Command::DumpHir),
+        "dump-mir" => finish(first, parse_dump_mir(rest), Command::DumpMir),
+        "dump-clif" => finish(first, parse_dump_mir(rest), Command::DumpClif),
         other => Err(CliError::new(format!("unknown subcommand `{other}`"))
             .with_hint("run `finchc --help` to see available subcommands")),
     }
 }
 
-fn parse_build(args: &[String]) -> Result<Command, CliError> {
+fn finish<T>(cmd: &str, parsed: Parsed<T>, wrap: fn(T) -> Command) -> Result<Command, CliError> {
+    match parsed {
+        Ok(Some(args)) => Ok(wrap(args)),
+        Ok(None) => Ok(Command::Help(Some(cmd.to_owned()))),
+        Err(err) => Err(explain(cmd, err)),
+    }
+}
+
+fn explain(cmd: &str, err: ArgError) -> CliError {
+    match err {
+        ArgError::MissingValue(flag) => CliError::new(format!("option `{flag}` requires a value")),
+        ArgError::MissingArgument(arg) => {
+            let (noun, usage) = match cmd {
+                "new" => (" argument", "[--name <pkg>]"),
+                "dump-mir" | "dump-clif" => ("", "[--release] [--target <name>]"),
+                _ => ("", "[--target <name>]"),
+            };
+            CliError::new(format!(
+                "missing required `<{arg}>`{noun} for `finchc {cmd}`"
+            ))
+            .with_hint(format!("usage: finchc {cmd} <{arg}> {usage}"))
+        }
+        ArgError::UnknownFlag(flag) => {
+            let err = CliError::new(format!("unknown option `{flag}` for `finchc {cmd}`"));
+            match cmd {
+                "build" => err.with_hint("run `finchc build --help` for usage"),
+                "run" => err.with_hint(
+                    "pass application flags after `--` (e.g. `finchc run -- --my-flag`)",
+                ),
+                _ => err,
+            }
+        }
+        ArgError::ExtraPath(path) => {
+            let noun = match cmd {
+                "new" | "init" => "argument",
+                _ => "input path",
+            };
+            let err = CliError::new(format!(
+                "unexpected extra {noun} `{path}` for `finchc {cmd}`"
+            ));
+            match cmd {
+                "run" => err.with_hint("pass application arguments after `--`"),
+                _ => err,
+            }
+        }
+        ArgError::UnknownFormat(format) => CliError::new(format!("unknown format `{format}`")),
+        ArgError::Conflict(detail) => CliError::new(detail),
+    }
+}
+
+fn parse_build(args: &[String]) -> Parsed<BuildArgs> {
     let mut out = BuildArgs::default();
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
         match arg {
-            "-h" | "--help" => return Ok(Command::Help(Some("build".to_string()))),
+            "-h" | "--help" => return Ok(None),
             "--release" => out.release = true,
             "--keep-obj" => out.keep_obj = true,
             "--no-cache" => out.no_cache = true,
-            "-o" | "--output" => {
-                let val = take_value(args, &mut i, arg)?;
-                out.output = Some(PathBuf::from(val));
-            }
-            "--runtime-lib" => {
-                let val = take_value(args, &mut i, arg)?;
-                out.runtime_lib = Some(PathBuf::from(val));
-            }
-            "--target" => {
-                let val = take_value(args, &mut i, arg)?;
-                out.target = Some(val);
-            }
-            _ if arg.starts_with("-o=") => {
-                out.output = Some(PathBuf::from(&arg[3..]));
-            }
-            _ if arg.starts_with("--output=") => {
-                out.output = Some(PathBuf::from(&arg[9..]));
-            }
-            _ if arg.starts_with("--runtime-lib=") => {
-                out.runtime_lib = Some(PathBuf::from(&arg[14..]));
-            }
-            _ if arg.starts_with("--target=") => {
-                out.target = Some(arg[9..].to_string());
-            }
-            _ if arg.starts_with('-') => {
-                return Err(
-                    CliError::new(format!("unknown option `{arg}` for `finchc build`"))
-                        .with_hint("run `finchc build --help` for usage"),
-                );
-            }
-            _ => {
-                if out.path.is_some() {
-                    return Err(CliError::new(format!(
-                        "unexpected extra input path `{arg}` for `finchc build`"
-                    )));
-                }
-                out.path = Some(PathBuf::from(arg));
-            }
+            _ if let Some(v) = args.value(&["-o", "--output"])? => out.output = Some(v.into()),
+            _ if let Some(v) = args.value(&["--runtime-lib"])? => out.runtime_lib = Some(v.into()),
+            _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
+            _ => args.positional(&mut out.path)?,
         }
-        i += 1;
     }
-    Ok(Command::Build(out))
+    Ok(Some(out))
 }
 
-fn parse_run(args: &[String]) -> Result<Command, CliError> {
+fn parse_run(args: &[String]) -> Parsed<RunArgs> {
     let mut out = RunArgs::default();
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        if arg == "--" {
-            out.app_args = args[i + 1..].to_vec();
-            break;
-        }
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
         match arg {
-            "-h" | "--help" => return Ok(Command::Help(Some("run".to_string()))),
+            "-h" | "--help" => return Ok(None),
+            "--" => out.app_args = args.remaining(),
             "--release" => out.release = true,
             "--no-cache" => out.no_cache = true,
-            "--runtime-lib" => {
-                let val = take_value(args, &mut i, arg)?;
-                out.runtime_lib = Some(PathBuf::from(val));
-            }
-            "--target" => {
-                let val = take_value(args, &mut i, arg)?;
-                out.target = Some(val);
-            }
-            _ if arg.starts_with("--runtime-lib=") => {
-                out.runtime_lib = Some(PathBuf::from(&arg[14..]));
-            }
-            _ if arg.starts_with("--target=") => {
-                out.target = Some(arg[9..].to_string());
-            }
-            _ if arg.starts_with('-') => {
-                return Err(
-                    CliError::new(format!("unknown option `{arg}` for `finchc run`")).with_hint(
-                        "pass application flags after `--` (e.g. `finchc run -- --my-flag`)",
-                    ),
-                );
-            }
-            _ => {
-                if out.path.is_some() {
-                    return Err(CliError::new(format!(
-                        "unexpected extra input path `{arg}` for `finchc run`"
-                    ))
-                    .with_hint("pass application arguments after `--`"));
-                }
-                out.path = Some(PathBuf::from(arg));
-            }
+            _ if let Some(v) = args.value(&["--runtime-lib"])? => out.runtime_lib = Some(v.into()),
+            _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
+            _ => args.positional(&mut out.path)?,
         }
-        i += 1;
     }
-    Ok(Command::Run(out))
+    Ok(Some(out))
 }
 
-fn parse_check(args: &[String]) -> Result<Command, CliError> {
+fn parse_check(args: &[String]) -> Parsed<CheckArgs> {
     let mut out = CheckArgs::default();
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
         match arg {
-            "-h" | "--help" => return Ok(Command::Help(Some("check".to_string()))),
+            "-h" | "--help" => return Ok(None),
             "--no-cache" => out.no_cache = true,
-            "--target" => {
-                let val = take_value(args, &mut i, arg)?;
-                out.target = Some(val);
-            }
-            _ if arg.starts_with("--target=") => {
-                out.target = Some(arg[9..].to_string());
-            }
-            _ if arg.starts_with('-') => {
-                return Err(CliError::new(format!(
-                    "unknown option `{arg}` for `finchc check`"
-                )));
-            }
-            _ => {
-                if out.path.is_some() {
-                    return Err(CliError::new(format!(
-                        "unexpected extra input path `{arg}` for `finchc check`"
-                    )));
-                }
-                out.path = Some(PathBuf::from(arg));
-            }
+            _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
+            _ => args.positional(&mut out.path)?,
         }
-        i += 1;
     }
-    Ok(Command::Check(out))
+    Ok(Some(out))
 }
 
-fn parse_lint(args: &[String]) -> Result<Command, CliError> {
+fn parse_lint(args: &[String]) -> Parsed<LintArgs> {
     let mut out = LintArgs::default();
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
         match arg {
-            "-h" | "--help" => return Ok(Command::Help(Some("lint".to_string()))),
+            "-h" | "--help" => return Ok(None),
             "--fix" => out.fix = true,
             "--dry-run" => out.dry_run = true,
             "--list" => out.list = true,
             "--extended" => out.extended = true,
-            "--deny-warnings" => out.deny_warnings = true,
-            "-D" => {
-                let val = take_value(args, &mut i, arg)?;
-                if val == "warnings" {
-                    out.deny_warnings = true;
-                } else {
-                    return Err(CliError::new(format!(
-                        "unknown option `-D {val}` for `finchc lint`"
-                    )));
-                }
-            }
-            "--allow" => {
-                let val = take_value(args, &mut i, arg)?;
-                out.allow.push(val);
-            }
-            "--target" => {
-                let val = take_value(args, &mut i, arg)?;
-                out.target = Some(val);
-            }
-            _ if arg.starts_with("-D") => {
-                if &arg[2..] == "warnings" {
-                    out.deny_warnings = true;
-                } else {
-                    return Err(CliError::new(format!(
-                        "unknown option `{arg}` for `finchc lint`"
-                    )));
-                }
-            }
-            _ if arg.starts_with("--allow=") => {
-                out.allow.push(arg[8..].to_string());
-            }
-            _ if arg.starts_with("--target=") => {
-                out.target = Some(arg[9..].to_string());
-            }
-            _ if arg.starts_with('-') => {
-                return Err(CliError::new(format!(
-                    "unknown option `{arg}` for `finchc lint`"
-                )));
-            }
-            _ => {
-                if out.path.is_some() {
-                    return Err(CliError::new(format!(
-                        "unexpected extra input path `{arg}` for `finchc lint`"
-                    )));
-                }
-                out.path = Some(PathBuf::from(arg));
-            }
+            _ if args.denies_warnings()? => out.deny_warnings = true,
+            _ if let Some(v) = args.value(&["--allow"])? => out.allow.push(v),
+            _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
+            _ => args.positional(&mut out.path)?,
         }
-        i += 1;
     }
-    Ok(Command::Lint(out))
+    Ok(Some(out))
 }
 
-fn parse_test(args: &[String]) -> Result<Command, CliError> {
+fn parse_test(args: &[String]) -> Parsed<TestArgs> {
     let mut out = TestArgs::default();
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
         match arg {
-            "-h" | "--help" => return Ok(Command::Help(Some("test".to_string()))),
+            "-h" | "--help" => return Ok(None),
             "--release" => out.release = true,
-            "--filter" => out.filter = Some(take_value(args, &mut i, arg)?),
-            _ if arg.starts_with("--filter=") => out.filter = Some(arg[9..].to_owned()),
-            "--serial" | "--jobs" | "-j" => {
-                let value = if arg == "--serial" {
-                    "1".to_owned()
-                } else {
-                    take_value(args, &mut i, arg)?
-                };
-                crate::testing::set_worker_count(&mut out.workers, &value)
-                    .map_err(CliError::new)?;
-            }
-            _ if arg.starts_with("--jobs=") => {
-                crate::testing::set_worker_count(&mut out.workers, &arg[7..])
-                    .map_err(CliError::new)?;
-            }
-
             "--no-cache" => out.no_cache = true,
-            "--runtime-lib" => {
-                let val = take_value(args, &mut i, arg)?;
-                out.runtime_lib = Some(PathBuf::from(val));
-            }
-            "--target" => {
-                let val = take_value(args, &mut i, arg)?;
-                out.target = Some(val);
-            }
-            _ if arg.starts_with("--runtime-lib=") => {
-                out.runtime_lib = Some(PathBuf::from(&arg[14..]));
-            }
-            _ if arg.starts_with("--target=") => {
-                out.target = Some(arg[9..].to_string());
-            }
-            _ if arg.starts_with('-') => {
-                return Err(CliError::new(format!(
-                    "unknown option `{arg}` for `finchc test`"
-                )));
-            }
-            _ => {
-                if out.path.is_some() {
-                    return Err(CliError::new(format!(
-                        "unexpected extra input path `{arg}` for `finchc test`"
-                    )));
-                }
-                out.path = Some(PathBuf::from(arg));
-            }
+            _ if args.worker_count(&mut out.workers)? => {}
+            _ if let Some(v) = args.value(&["--filter"])? => out.filter = Some(v),
+            _ if let Some(v) = args.value(&["--runtime-lib"])? => out.runtime_lib = Some(v.into()),
+            _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
+            _ => args.positional(&mut out.path)?,
         }
-        i += 1;
     }
-    Ok(Command::Test(out))
+    Ok(Some(out))
 }
 
-fn parse_doctest(args: &[String]) -> Result<Command, CliError> {
-    use crate::doctest::command::ArgError;
-    let input = DoctestArgs::parse(args).map_err(|err| match err {
-        ArgError::MissingValue(flag) => CliError::new(format!("option `{flag}` requires a value")),
-        ArgError::UnknownFlag(flag) => {
-            CliError::new(format!("unknown option `{flag}` for `finchc doctest`"))
-        }
-        ArgError::ExtraPath(path) => CliError::new(format!(
-            "unexpected extra input path `{path}` for `finchc doctest`"
-        )),
-    })?;
-    Ok(input.map_or_else(
-        || Command::Help(Some("doctest".to_string())),
-        Command::Doctest,
-    ))
-}
-
-fn parse_new(args: &[String]) -> Result<Command, CliError> {
-    let mut dir: Option<PathBuf> = None;
-    let mut name: Option<String> = None;
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        match arg {
-            "-h" | "--help" => return Ok(Command::Help(Some("new".to_string()))),
-            "--name" => {
-                let val = take_value(args, &mut i, arg)?;
-                name = Some(val);
-            }
-            _ if arg.starts_with("--name=") => {
-                name = Some(arg[7..].to_string());
-            }
-            _ if arg.starts_with('-') => {
-                return Err(CliError::new(format!(
-                    "unknown option `{arg}` for `finchc new`"
-                )));
-            }
-            _ => {
-                if dir.is_some() {
-                    return Err(CliError::new(format!(
-                        "unexpected extra argument `{arg}` for `finchc new`"
-                    )));
-                }
-                dir = Some(PathBuf::from(arg));
-            }
-        }
-        i += 1;
-    }
-    let dir = dir.ok_or_else(|| {
-        CliError::new("missing required `<dir>` argument for `finchc new`")
-            .with_hint("usage: finchc new <dir> [--name <pkg>]")
-    })?;
-    Ok(Command::New(NewArgs { dir, name }))
-}
-
-fn parse_init(args: &[String]) -> Result<Command, CliError> {
+fn parse_init(args: &[String]) -> Parsed<InitArgs> {
     let mut out = InitArgs::default();
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
         match arg {
-            "-h" | "--help" => return Ok(Command::Help(Some("init".to_string()))),
-            "--name" => {
-                let val = take_value(args, &mut i, arg)?;
-                out.name = Some(val);
-            }
-            _ if arg.starts_with("--name=") => {
-                out.name = Some(arg[7..].to_string());
-            }
-            _ if arg.starts_with('-') => {
-                return Err(CliError::new(format!(
-                    "unknown option `{arg}` for `finchc init`"
-                )));
-            }
-            _ => {
-                if out.dir.is_some() {
-                    return Err(CliError::new(format!(
-                        "unexpected extra argument `{arg}` for `finchc init`"
-                    )));
-                }
-                out.dir = Some(PathBuf::from(arg));
-            }
+            "-h" | "--help" => return Ok(None),
+            _ if let Some(v) = args.value(&["--name"])? => out.name = Some(v),
+            _ => args.positional(&mut out.dir)?,
         }
-        i += 1;
     }
-    Ok(Command::Init(out))
+    Ok(Some(out))
 }
 
-fn parse_dump(
-    cmd: &str,
-    args: &[String],
-    wrap: fn(DumpArgs) -> Command,
-) -> Result<Command, CliError> {
-    let mut path: Option<PathBuf> = None;
-    let mut target: Option<String> = None;
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        match arg {
-            "-h" | "--help" => return Ok(Command::Help(Some(cmd.to_string()))),
-            "--target" => {
-                target = Some(take_value(args, &mut i, arg)?);
-            }
-            _ if arg.starts_with("--target=") => {
-                target = Some(arg[9..].to_string());
-            }
-            _ if arg.starts_with('-') => {
-                return Err(CliError::new(format!(
-                    "unknown option `{arg}` for `finchc {cmd}`"
-                )));
-            }
-            _ => {
-                if path.is_some() {
-                    return Err(CliError::new(format!(
-                        "unexpected extra input path `{arg}` for `finchc {cmd}`"
-                    )));
-                }
-                path = Some(PathBuf::from(arg));
-            }
-        }
-        i += 1;
-    }
-    let path = path.ok_or_else(|| {
-        CliError::new(format!("missing required `<path>` for `finchc {cmd}`"))
-            .with_hint(format!("usage: finchc {cmd} <path> [--target <name>]"))
-    })?;
-    Ok(wrap(DumpArgs { path, target }))
+fn parse_new(args: &[String]) -> Parsed<NewArgs> {
+    let Some(InitArgs { dir, name }) = parse_init(args)? else {
+        return Ok(None);
+    };
+    let dir = dir.ok_or(ArgError::MissingArgument("dir"))?;
+    Ok(Some(NewArgs { dir, name }))
 }
 
-fn parse_dump_mir(
-    cmd: &str,
-    args: &[String],
-    wrap: fn(DumpMirArgs) -> Command,
-) -> Result<Command, CliError> {
-    let mut path: Option<PathBuf> = None;
+fn parse_dump(args: &[String]) -> Parsed<DumpArgs> {
+    let mut path = None;
+    let mut target = None;
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
+        match arg {
+            "-h" | "--help" => return Ok(None),
+            _ if let Some(v) = args.value(&["--target"])? => target = Some(v),
+            _ => args.positional(&mut path)?,
+        }
+    }
+    let path = path.ok_or(ArgError::MissingArgument("path"))?;
+    Ok(Some(DumpArgs { path, target }))
+}
+
+fn parse_dump_mir(args: &[String]) -> Parsed<DumpMirArgs> {
+    let mut path = None;
     let mut release = false;
-    let mut target: Option<String> = None;
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
+    let mut target = None;
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
         match arg {
-            "-h" | "--help" => return Ok(Command::Help(Some(cmd.to_string()))),
+            "-h" | "--help" => return Ok(None),
             "--release" => release = true,
-            "--target" => {
-                target = Some(take_value(args, &mut i, arg)?);
-            }
-            _ if arg.starts_with("--target=") => {
-                target = Some(arg[9..].to_string());
-            }
-            _ if arg.starts_with('-') => {
-                return Err(CliError::new(format!(
-                    "unknown option `{arg}` for `finchc {cmd}`"
-                )));
-            }
-            _ => {
-                if path.is_some() {
-                    return Err(CliError::new(format!(
-                        "unexpected extra input path `{arg}` for `finchc {cmd}`"
-                    )));
-                }
-                path = Some(PathBuf::from(arg));
-            }
+            _ if let Some(v) = args.value(&["--target"])? => target = Some(v),
+            _ => args.positional(&mut path)?,
         }
-        i += 1;
     }
-    let path = path.ok_or_else(|| {
-        CliError::new(format!("missing required `<path>` for `finchc {cmd}`")).with_hint(format!(
-            "usage: finchc {cmd} <path> [--release] [--target <name>]"
-        ))
-    })?;
-    Ok(wrap(DumpMirArgs {
+    let path = path.ok_or(ArgError::MissingArgument("path"))?;
+    Ok(Some(DumpMirArgs {
         path,
         release,
         target,
     }))
-}
-
-fn take_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, CliError> {
-    *idx += 1;
-    args.get(*idx)
-        .cloned()
-        .ok_or_else(|| CliError::new(format!("option `{flag}` requires a value")))
 }
 
 /// Both drivers accept the same platform names on target-aware commands.

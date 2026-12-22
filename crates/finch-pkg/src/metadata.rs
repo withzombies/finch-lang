@@ -1,7 +1,7 @@
 //! Read-only project discovery for editors. Reuse the package resolver and
 //! build layout. Never ask Cargo to build a shim or execute project code.
-use crate::cli::{CliError, Command, take_value};
 use crate::{BuildConfig, PackageInfo, Workspace};
+use finchc::args::{ArgError, Args, Parsed};
 use serde::Serialize;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -12,48 +12,25 @@ pub struct MetadataArgs {
     pub release: bool,
 }
 
-pub(super) fn parse(args: &[String]) -> Result<Command, CliError> {
+pub(super) fn parse(args: &[String]) -> Parsed<MetadataArgs> {
     let mut out = MetadataArgs::default();
-    let mut i = 0;
-    while let Some(arg) = args.get(i) {
-        let (flag, inline) = arg
-            .split_once('=')
-            .map_or((arg.as_str(), None), |(k, v)| (k, Some(v)));
-        let mut value = || match inline {
-            Some(v) => Ok(v.to_owned()),
-            None => {
-                i += 1;
-                take_value(args, i, "metadata", flag)
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
+        match arg {
+            "-h" | "--help" => return Ok(None),
+            "--release" => out.release = true,
+            _ if let Some(v) = args.value(&["--manifest-path"])? => {
+                out.manifest_path = Some(v.into());
             }
-        };
-        match flag {
-            "-h" | "--help" if inline.is_none() => {
-                return Ok(Command::Help(Some("metadata".into())));
-            }
-            "--release" if inline.is_none() => out.release = true,
-            "--manifest-path" => out.manifest_path = Some(value()?.into()),
-            "--format" => {
-                let format = value()?;
+            _ if let Some(format) = args.value(&["--format"])? => {
                 if format != "json" {
-                    return Err(CliError::InvalidMetadataFormat(format));
+                    return Err(ArgError::UnknownFormat(format));
                 }
             }
-            _ if flag.starts_with('-') => {
-                return Err(CliError::UnknownFlag {
-                    subcommand: "metadata",
-                    flag: arg.clone(),
-                });
-            }
-            _ => {
-                return Err(CliError::UnexpectedPositional {
-                    subcommand: "metadata",
-                    value: arg.clone(),
-                });
-            }
+            _ => return Err(args.unexpected()),
         }
-        i += 1;
     }
-    Ok(Command::Metadata(out))
+    Ok(Some(out))
 }
 
 #[derive(Serialize)]

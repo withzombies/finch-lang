@@ -24,13 +24,7 @@ pub fn check_modules(
                 let DeclKind::Import(imp) = &decl.kind else {
                     continue;
                 };
-                let name = imp
-                    .path
-                    .segments
-                    .iter()
-                    .map(|s| s.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(".");
+                let name = imp.path.dotted();
                 if !imp.is_test {
                     ordinary.entry(name.clone()).or_insert(imp.span);
                 }

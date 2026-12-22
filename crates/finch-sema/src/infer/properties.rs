@@ -3,7 +3,7 @@
 
 use super::{CallContext, FnChecker, OptionalMember, ast};
 use crate::hints::{self, WithHint};
-use crate::hir::{HirExpr, HirExprKind};
+use crate::hir::{HirExpr, HirExprKind, bind_generics};
 use crate::traits::satisfies_trait;
 use crate::{DefId, Diagnostic, Span, Ty, WellKnown};
 
@@ -205,20 +205,13 @@ impl FnChecker<'_> {
                 access: Access::Tuple(index as u32),
             });
         }
-        let (def, args, fields, props) = match ty {
-            Ty::Struct { def, args } => {
-                let s = self.ctx.structs.get(def)?;
-                (*def, args, &s.fields, &s.computed_props)
-            }
-            Ty::Class { def, args } => {
-                let c = self.ctx.classes.get(def)?;
-                (*def, args, &c.fields, &c.computed_props)
-            }
-            _ => return None,
+        let (Ty::Struct { def, args } | Ty::Class { def, args }) = ty else {
+            return None;
         };
+        let def = *def;
         let class = matches!(ty, Ty::Class { .. });
         let (access, member_ty, public, what) =
-            if let Some(f) = fields.iter().find(|f| f.name == name) {
+            if let Some(f) = self.ctx.stored_fields(def).iter().find(|f| f.name == name) {
                 (
                     Access::Stored {
                         index: f.index,
@@ -230,7 +223,11 @@ impl FnChecker<'_> {
                     "field",
                 )
             } else {
-                let prop = props.iter().find(|p| p.name == name)?;
+                let prop = self
+                    .ctx
+                    .computed_properties(def)
+                    .iter()
+                    .find(|p| p.name == name)?;
                 (
                     Access::Getter(prop.def_id),
                     &prop.ty,
@@ -250,13 +247,7 @@ impl FnChecker<'_> {
         let member_ty = if args.is_empty() {
             member_ty.clone()
         } else {
-            let subst = self
-                .ctx
-                .nominal_generics(def)
-                .iter()
-                .zip(args)
-                .map(|(p, arg)| (p.id, arg.clone()))
-                .collect();
+            let subst = bind_generics(self.ctx.nominal_generics(def), args);
             member_ty.substitute(&subst, None)
         };
         if matches!(access, Access::Stored { .. }) && self.ctx.is_actor(ty) {

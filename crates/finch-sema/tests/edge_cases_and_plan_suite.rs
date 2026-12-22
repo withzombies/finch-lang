@@ -1232,6 +1232,23 @@ func ok(_ xs: [Int], _ cond: Bool) {
 }
 "#,
     );
+
+    // The names bound by a condition start over on each turn too.
+    assert_ok(
+        r#"
+func ok(_ xs: [Int?], _ wanted: Int?) -> Int {
+    var total = 0
+    for x in xs {
+        if let want = wanted, let n = x, want != n { continue }
+        total += 1
+    }
+    while total > 10 {
+        if let want = wanted, want != total { total -= 2 } else { total -= 1 }
+    }
+    return total
+}
+"#,
+    );
 }
 
 #[test]

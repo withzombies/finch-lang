@@ -4,11 +4,9 @@
 use std::collections::{HashMap, HashSet};
 
 use finch_diagnostics::Span;
-use finch_sema::hir::{HirAssignTarget, HirCondition};
-use finch_sema::{
-    HirBlock, HirExpr, HirExprKind, HirLocal, HirPattern, HirPatternKind, HirStmt, HirStmtKind,
-    LocalId,
-};
+use finch_sema::hir::HirAssignTarget;
+use finch_sema::visit::{self, Visitor};
+use finch_sema::{HirBlock, HirExpr, HirExprKind, HirLocal, HirStmt, HirStmtKind, LocalId};
 
 use crate::rules::LintContext;
 use crate::{CheckedModules, LintCode};
@@ -30,19 +28,13 @@ pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
 }
 
 fn check_body(root_locals: &[HirLocal], body: &HirBlock, ctx: &mut LintContext<'_>) {
-    let mut local_names: HashMap<LocalId, String> = HashMap::new();
-    for local in root_locals {
-        if local.is_var && !local.is_param && !local.is_self && local.name != "_" {
-            local_names.insert(local.id, local.name.clone());
-        }
-    }
-
     let mut collector = MutabilityCollector {
-        local_names,
+        local_names: HashMap::new(),
         var_decls: Vec::new(),
         mutated: HashSet::new(),
     };
-    collector.visit_block(body);
+    collector.declare(root_locals);
+    visit::visit_block(body, &mut collector);
 
     for decl in collector.var_decls {
         if decl.locals.is_empty() || decl.stmt_span.is_dummy() {
@@ -106,208 +98,48 @@ struct MutabilityCollector {
     mutated: HashSet<LocalId>,
 }
 
-impl MutabilityCollector {
-    fn visit_block(&mut self, block: &HirBlock) {
-        for stmt in &block.stmts {
-            self.visit_stmt(stmt);
-        }
-        if let Some(tail) = &block.tail_expr {
-            self.visit_expr(tail);
-        }
-    }
-
-    fn visit_stmt(&mut self, stmt: &HirStmt) {
+impl Visitor<'_> for MutabilityCollector {
+    fn statement(&mut self, stmt: &HirStmt) {
         match &stmt.kind {
-            HirStmtKind::Var { pattern, init } => {
-                if let Some(expr) = init {
-                    self.visit_expr(expr);
-                    let mut bound = Vec::new();
-                    self.collect_pattern_bindings(pattern, &mut bound);
-                    if !bound.is_empty() {
-                        self.var_decls.push(VarDecl {
-                            locals: bound,
-                            stmt_span: stmt.span,
-                        });
-                    }
-                }
-            }
-            HirStmtKind::Let { init: Some(e), .. }
-            | HirStmtKind::ParLet { init: e, .. }
-            | HirStmtKind::Return(Some(e))
-            | HirStmtKind::Expr(e) => self.visit_expr(e),
-            HirStmtKind::Assign { target, value, .. } => {
-                self.mark_assign_target(target);
-                self.visit_expr(value);
-            }
-            HirStmtKind::Guard {
-                conditions,
-                else_body,
+            HirStmtKind::Var {
+                pattern,
+                init: Some(_),
             } => {
-                for c in conditions {
-                    self.visit_condition(c);
+                let mut locals = Vec::new();
+                pattern.for_each_binding(&mut |id| {
+                    locals.extend(self.local_names.get(&id).map(|name| (id, name.clone())));
+                });
+                if !locals.is_empty() {
+                    self.var_decls.push(VarDecl {
+                        locals,
+                        stmt_span: stmt.span,
+                    });
                 }
-                self.visit_block(else_body);
             }
-            HirStmtKind::While { conditions, body } => {
-                for c in conditions {
-                    self.visit_condition(c);
-                }
-                self.visit_block(body);
-            }
-            HirStmtKind::For { iterable, body, .. } => {
-                self.visit_expr(iterable);
-                self.visit_block(body);
-            }
-            HirStmtKind::Let { init: None, .. }
-            | HirStmtKind::Return(None)
-            | HirStmtKind::Break
-            | HirStmtKind::Continue => {}
+            HirStmtKind::Assign { target, .. } => self.mark_assign_target(target),
+            _ => {}
         }
     }
 
-    fn visit_condition(&mut self, cond: &HirCondition) {
-        match cond {
-            HirCondition::Expr(e)
-            | HirCondition::Let { value: e, .. }
-            | HirCondition::Case { value: e, .. } => self.visit_expr(e),
+    fn expression(&mut self, expr: &HirExpr) -> bool {
+        if let HirExprKind::Closure {
+            locals, captures, ..
+        } = &expr.kind
+        {
+            self.declare(locals);
+            let mutated = captures.iter().filter(|cap| cap.is_mutated);
+            self.mutated.extend(mutated.map(|cap| cap.local));
         }
+        true
     }
+}
 
-    fn visit_expr(&mut self, expr: &HirExpr) {
-        match &expr.kind {
-            HirExprKind::Closure {
-                locals,
-                captures,
-                body,
-                ..
-            } => {
-                for local in locals {
-                    if local.is_var && !local.is_param && !local.is_self && local.name != "_" {
-                        self.local_names.insert(local.id, local.name.clone());
-                    }
-                }
-                for cap in captures {
-                    if cap.is_mutated {
-                        self.mutated.insert(cap.local);
-                    }
-                }
-                self.visit_block(body);
+impl MutabilityCollector {
+    fn declare(&mut self, locals: &[HirLocal]) {
+        for local in locals {
+            if local.is_var && !local.is_param && !local.is_self && local.name != "_" {
+                self.local_names.insert(local.id, local.name.clone());
             }
-            HirExprKind::Block(body) => self.visit_block(body),
-            HirExprKind::InterpolatedString(parts) => {
-                for part in parts {
-                    for e in part.expressions() {
-                        self.visit_expr(e);
-                    }
-                }
-            }
-            HirExprKind::FuncRef {
-                receiver: Some(r), ..
-            } => self.visit_expr(r),
-            HirExprKind::Tuple(elems) | HirExprKind::ArrayLit(elems) => {
-                for e in elems {
-                    self.visit_expr(e);
-                }
-            }
-            HirExprKind::DictLit(entries) => {
-                for (k, v) in entries {
-                    self.visit_expr(k);
-                    self.visit_expr(v);
-                }
-            }
-            HirExprKind::Unary { operand, .. }
-            | HirExprKind::FieldAccess {
-                receiver: operand, ..
-            }
-            | HirExprKind::ComputedPropAccess {
-                receiver: operand, ..
-            }
-            | HirExprKind::TupleIndex {
-                receiver: operand, ..
-            }
-            | HirExprKind::Propagate(operand)
-            | HirExprKind::ForceUnwrap(operand)
-            | HirExprKind::BoxExistential { inner: operand, .. }
-            | HirExprKind::Expect { expr: operand, .. } => self.visit_expr(operand),
-            HirExprKind::Binary { lhs, rhs, .. }
-            | HirExprKind::Index {
-                receiver: lhs,
-                index: rhs,
-                ..
-            } => {
-                self.visit_expr(lhs);
-                self.visit_expr(rhs);
-            }
-            HirExprKind::Call {
-                callee,
-                receiver,
-                args,
-                ..
-            } => {
-                if let Some(c) = callee {
-                    self.visit_expr(c);
-                }
-                if let Some(r) = receiver {
-                    self.visit_expr(r);
-                }
-                for a in args {
-                    self.visit_expr(a);
-                }
-            }
-            HirExprKind::If {
-                conditions,
-                then_branch,
-                else_branch,
-            } => {
-                for c in conditions {
-                    self.visit_condition(c);
-                }
-                self.visit_block(then_branch);
-                if let Some(eb) = else_branch {
-                    self.visit_expr(eb);
-                }
-            }
-            HirExprKind::Match { subject, arms } => {
-                self.visit_expr(subject);
-                for arm in arms {
-                    if let Some(g) = &arm.guard {
-                        self.visit_expr(g);
-                    }
-                    self.visit_expr(&arm.body);
-                }
-            }
-            HirExprKind::IntLit { .. }
-            | HirExprKind::FloatLit(_)
-            | HirExprKind::BoolLit(_)
-            | HirExprKind::NilLit
-            | HirExprKind::StringLit(_)
-            | HirExprKind::Local(_)
-            | HirExprKind::Move { .. }
-            | HirExprKind::ModuleLet(_)
-            | HirExprKind::FuncRef { receiver: None, .. }
-            | HirExprKind::EnumUnit { .. }
-            | HirExprKind::Error => {}
-        }
-    }
-
-    fn collect_pattern_bindings(&self, pat: &HirPattern, out: &mut Vec<(LocalId, String)>) {
-        match &pat.kind {
-            HirPatternKind::Binding(id) => {
-                if let Some(name) = self.local_names.get(id) {
-                    out.push((*id, name.clone()));
-                }
-            }
-            HirPatternKind::Tuple(elems) | HirPatternKind::Or(elems) => {
-                for e in elems {
-                    self.collect_pattern_bindings(e, out);
-                }
-            }
-            HirPatternKind::EnumCase { args, .. } => {
-                for a in args {
-                    self.collect_pattern_bindings(a, out);
-                }
-            }
-            HirPatternKind::Wildcard | HirPatternKind::Literal(_) | HirPatternKind::Error => {}
         }
     }
 
@@ -316,20 +148,8 @@ impl MutabilityCollector {
             HirAssignTarget::Local(id) => {
                 self.mutated.insert(*id);
             }
-            HirAssignTarget::Field { receiver, .. } => {
-                if let Some(root) = root_local(receiver) {
-                    self.mutated.insert(root);
-                }
-                self.visit_expr(receiver);
-            }
-            HirAssignTarget::Index {
-                receiver, index, ..
-            } => {
-                if let Some(root) = root_local(receiver) {
-                    self.mutated.insert(root);
-                }
-                self.visit_expr(receiver);
-                self.visit_expr(index);
+            HirAssignTarget::Field { receiver, .. } | HirAssignTarget::Index { receiver, .. } => {
+                self.mutated.extend(root_local(receiver));
             }
             HirAssignTarget::Tuple(elems) => {
                 for elem in elems {

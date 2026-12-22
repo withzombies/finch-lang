@@ -111,7 +111,7 @@ fn directory_walk_separates_only_root_binaries() -> Result<(), Box<dyn std::erro
     expected.sort();
     assert_eq!(super::collect_non_bin_finch_files(root)?, expected);
     let mut all = Vec::new();
-    super::collect_finch_files_recursive(root, &mut all)?;
+    super::collect_finch_files(root, false, &mut all)?;
     expected.push(root.join("bin/unit.finch"));
     expected.sort();
     all.sort();

@@ -13,7 +13,7 @@ pub mod token;
 use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, Span};
 
 use self::cursor::Cursor;
-use self::token::{Keyword, Token, TokenKind};
+use self::token::{Keyword, PunctKind, Token, TokenKind};
 
 /// Lexes `source` into a complete token stream ending with [`TokenKind::Eof`].
 pub fn lex(file_id: FileId, source: &str, bag: &mut DiagnosticBag) -> Vec<Token> {
@@ -166,7 +166,7 @@ fn lex_tokens(
         }
 
         // Operators and punctuation (longest-match)
-        if let Some(kind) = lex_punct(cursor) {
+        if let Some(kind) = PunctKind::eat(cursor).map(TokenKind::from) {
             if mode != Mode::File {
                 match kind {
                     TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
@@ -286,7 +286,7 @@ fn skip_whitespace_and_comments(
 
 /// If the cursor is positioned at one or more `#` followed immediately by `"`,
 /// returns the count of `#` delimiters; otherwise returns `0`.
-fn count_raw_string_hashes(cursor: &Cursor<'_>) -> usize {
+pub fn count_raw_string_hashes(cursor: &Cursor<'_>) -> usize {
     let mut i = 0;
     while cursor.peek_byte_at(i) == Some(b'#') {
         i += 1;
@@ -298,82 +298,10 @@ fn count_raw_string_hashes(cursor: &Cursor<'_>) -> usize {
     }
 }
 
-fn is_ident_start(ch: char) -> bool {
+pub fn is_ident_start(ch: char) -> bool {
     ch == '_' || ch.is_alphabetic()
 }
 
-fn is_ident_continue(ch: char) -> bool {
+pub fn is_ident_continue(ch: char) -> bool {
     ch == '_' || ch.is_alphanumeric()
-}
-
-fn lex_punct(cursor: &mut Cursor<'_>) -> Option<TokenKind> {
-    // 3-character operators first (longest-match)
-    if cursor.eat_str("..<") {
-        return Some(TokenKind::DotDotLt);
-    }
-    if cursor.eat_str("...") {
-        return Some(TokenKind::DotDotDot);
-    }
-
-    // 2-character operators
-    let two_char = [
-        ("?.", TokenKind::QuestionDot),
-        ("??", TokenKind::QuestionQuestion),
-        ("&+", TokenKind::AmpPlus),
-        ("&-", TokenKind::AmpMinus),
-        ("&*", TokenKind::AmpStar),
-        ("->", TokenKind::Arrow),
-        ("=>", TokenKind::FatArrow),
-        ("+=", TokenKind::PlusEq),
-        ("-=", TokenKind::MinusEq),
-        ("*=", TokenKind::StarEq),
-        ("/=", TokenKind::SlashEq),
-        ("%=", TokenKind::PercentEq),
-        ("==", TokenKind::EqEq),
-        ("!=", TokenKind::BangEq),
-        ("<=", TokenKind::LtEq),
-        (">=", TokenKind::GtEq),
-        ("&&", TokenKind::AmpAmp),
-        ("||", TokenKind::PipePipe),
-        ("<<", TokenKind::LtLt),
-        (">>", TokenKind::GtGt),
-    ];
-    for (pat, kind) in two_char {
-        if cursor.eat_str(pat) {
-            return Some(kind);
-        }
-    }
-
-    // 1-character operators & punctuation
-    let kind = match cursor.peek()? {
-        '?' => TokenKind::Question,
-        '!' => TokenKind::Bang,
-        '+' => TokenKind::Plus,
-        '-' => TokenKind::Minus,
-        '*' => TokenKind::Star,
-        '/' => TokenKind::Slash,
-        '%' => TokenKind::Percent,
-        '<' => TokenKind::Lt,
-        '>' => TokenKind::Gt,
-        '&' => TokenKind::Amp,
-        '|' => TokenKind::Pipe,
-        '^' => TokenKind::Caret,
-        '~' => TokenKind::Tilde,
-        '=' => TokenKind::Eq,
-        ':' => TokenKind::Colon,
-        ',' => TokenKind::Comma,
-        '.' => TokenKind::Dot,
-        ';' => TokenKind::Semi,
-        '@' => TokenKind::At,
-        '#' => TokenKind::Hash,
-        '(' => TokenKind::LParen,
-        ')' => TokenKind::RParen,
-        '[' => TokenKind::LBracket,
-        ']' => TokenKind::RBracket,
-        '{' => TokenKind::LBrace,
-        '}' => TokenKind::RBrace,
-        _ => return None,
-    };
-    cursor.bump();
-    Some(kind)
 }

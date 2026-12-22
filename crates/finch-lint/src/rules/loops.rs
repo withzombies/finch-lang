@@ -3,20 +3,21 @@
 //! otherwise reassigned in the loop body.
 
 use finch_diagnostics::Span;
+use finch_syntax::ast::visit::{self, Visitor};
 use finch_syntax::ast::{
     self, AssignOp, AssignTarget, BinaryOp, Block, Expr, ExprKind, IfCondition, Pattern,
     PatternKind, Stmt, StmtKind,
 };
 
 use crate::LintCode;
-use crate::rules::{LintContext, unwrap_grouped, walk_ast_decls_blocks};
+use crate::rules::{LintContext, unwrap_grouped, walk_ast_blocks};
 
 /// Runs `L0002` (`c-style-index-loop`) on a parsed AST source file.
 pub fn check_file(file: &ast::SourceFile, ctx: &mut LintContext<'_>) {
     if ctx.config.is_allowed(LintCode::L0002) || !ctx.should_lint_file(file.file) {
         return;
     }
-    walk_ast_decls_blocks(&file.decls, &mut |block| check_block(block, ctx));
+    walk_ast_blocks(file, |block| check_block(block, ctx));
 }
 
 fn check_block(block: &Block, ctx: &mut LintContext<'_>) {
@@ -292,89 +293,58 @@ fn count_cond_assigns(cond: &IfCondition, name: &str, shadowed: &mut bool) -> us
 }
 
 fn count_expr_assigns(expr: &Expr, name: &str) -> usize {
-    match &expr.kind {
-        ExprKind::Block(b) => count_block_assigns(b, name),
-        ExprKind::Closure { params, body, .. } => {
-            if params.iter().any(|p| p.name.name == name) {
-                0
-            } else {
-                count_block_assigns(body, name)
+    let mut assigns = Assigns { name, count: 0 };
+    assigns.visit_expr(expr);
+    assigns.count
+}
+
+/// Assignments to `name`, up to each place where another binding hides it.
+struct Assigns<'a> {
+    name: &'a str,
+    count: usize,
+}
+
+impl Visitor<'_> for Assigns<'_> {
+    fn visit_block(&mut self, block: &Block) {
+        self.count = self
+            .count
+            .saturating_add(count_block_assigns(block, self.name));
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Closure { params, .. } if params.iter().any(|p| p.name.name == self.name) => {
             }
-        }
-        ExprKind::If {
-            conditions,
-            then_branch,
-            else_branch,
-        } => {
-            let mut shadowed = false;
-            let mut count = 0usize;
-            for c in conditions {
-                count = count.saturating_add(count_cond_assigns(c, name, &mut shadowed));
-            }
-            if !shadowed {
-                count = count.saturating_add(count_block_assigns(then_branch, name));
-            }
-            if let Some(eb) = else_branch {
-                count = count.saturating_add(count_expr_assigns(eb, name));
-            }
-            count
-        }
-        ExprKind::Match { subject, arms } => {
-            let mut count = count_expr_assigns(subject, name);
-            for arm in arms {
-                if !pattern_binds(&arm.pattern, name) {
-                    if let Some(g) = &arm.guard {
-                        count = count.saturating_add(count_expr_assigns(g, name));
-                    }
-                    count = count.saturating_add(count_expr_assigns(&arm.body, name));
+            ExprKind::If {
+                conditions,
+                then_branch,
+                else_branch,
+            } => {
+                let mut shadowed = false;
+                for c in conditions {
+                    let found = count_cond_assigns(c, self.name, &mut shadowed);
+                    self.count = self.count.saturating_add(found);
+                }
+                if !shadowed {
+                    self.visit_block(then_branch);
+                }
+                if let Some(otherwise) = else_branch {
+                    self.visit_expr(otherwise);
                 }
             }
-            count
-        }
-        ExprKind::Call { callee, args, .. } => {
-            let mut count = count_expr_assigns(callee, name);
-            for a in args {
-                count = count.saturating_add(count_expr_assigns(&a.value, name));
+            ExprKind::Match { subject, arms } => {
+                self.visit_expr(subject);
+                for arm in arms {
+                    if !pattern_binds(&arm.pattern, self.name) {
+                        if let Some(guard) = &arm.guard {
+                            self.visit_expr(guard);
+                        }
+                        self.visit_expr(&arm.body);
+                    }
+                }
             }
-            count
+            _ => visit::walk_expr(self, expr),
         }
-        ExprKind::Grouped(inner)
-        | ExprKind::Unary { operand: inner, .. }
-        | ExprKind::FieldAccess {
-            receiver: inner, ..
-        }
-        | ExprKind::TupleIndex {
-            receiver: inner, ..
-        }
-        | ExprKind::OptionalChain {
-            receiver: inner, ..
-        }
-        | ExprKind::Propagate(inner)
-        | ExprKind::ForceUnwrap(inner)
-        | ExprKind::TypeApply { target: inner, .. }
-        | ExprKind::Expect { expr: inner, .. } => count_expr_assigns(inner, name),
-        ExprKind::Binary { lhs, rhs, .. }
-        | ExprKind::Index {
-            receiver: lhs,
-            index: rhs,
-        } => count_expr_assigns(lhs, name).saturating_add(count_expr_assigns(rhs, name)),
-        ExprKind::Tuple(elems) => elems.iter().fold(0usize, |acc, e| {
-            acc.saturating_add(count_expr_assigns(&e.value, name))
-        }),
-        ExprKind::ArrayLit(elems) => elems.iter().fold(0usize, |acc, e| {
-            acc.saturating_add(count_expr_assigns(e, name))
-        }),
-        ExprKind::DictLit(entries) => entries.iter().fold(0usize, |acc, (k, v)| {
-            acc.saturating_add(count_expr_assigns(k, name))
-                .saturating_add(count_expr_assigns(v, name))
-        }),
-        ExprKind::InterpolatedString(parts) => parts
-            .iter()
-            .flat_map(|p| p.expressions())
-            .fold(0usize, |acc, e| {
-                acc.saturating_add(count_expr_assigns(e, name))
-            }),
-        _ => 0,
     }
 }
 

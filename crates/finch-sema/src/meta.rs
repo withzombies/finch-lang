@@ -17,8 +17,8 @@ use finch_abi::{ABI_VERSION, SupportedTarget};
 use serde::{Deserialize, Serialize};
 
 use crate::hir::{
-    ConstValue, ExitEffectSummary, HirGenericParam, HirModule, HirWherePredicate, ParamSummary,
-    TypeFacts, TypedPackage, Vis,
+    ConstValue, ExitEffectSummary, HirField, HirGenericParam, HirModule, HirWherePredicate,
+    ParamSummary, TypeFacts, TypedPackage, Vis,
 };
 use crate::ids::{CallableKey, DefId, ModuleId};
 use crate::module_loader::{
@@ -46,6 +46,18 @@ pub struct MetaIdentity {
     pub fingerprint: u64,
     pub dependency_fingerprints: BTreeMap<String, u64>,
     pub consulted_prelude_names: Vec<String>,
+}
+
+fn field_entry(field: &HirField) -> MetaFieldEntry {
+    MetaFieldEntry {
+        name: field.name.clone(),
+        is_pub: field.vis.is_pub(),
+        is_var: field.is_var,
+        is_weak: field.is_weak,
+        ty: field.ty.clone(),
+        has_default: field.has_default,
+        default_const: field.default_const.clone(),
+    }
 }
 
 /// Public stored field recorded in `.meta`.
@@ -223,19 +235,7 @@ impl ModuleSummary {
                 name: s.name.clone(),
                 kind: MetaTypeKind::Struct,
                 generics: s.generics.clone(),
-                fields: s
-                    .fields
-                    .iter()
-                    .map(|f| MetaFieldEntry {
-                        name: f.name.clone(),
-                        is_pub: f.vis.is_pub(),
-                        is_var: f.is_var,
-                        is_weak: f.is_weak,
-                        ty: f.ty.clone(),
-                        has_default: f.has_default,
-                        default_const: f.default_const.clone(),
-                    })
-                    .collect(),
+                fields: s.fields.iter().map(field_entry).collect(),
                 cases: vec![],
                 alias_target: None,
                 synthesized_init_pub: syn_pub,
@@ -256,19 +256,7 @@ impl ModuleSummary {
                     MetaTypeKind::Class
                 },
                 generics: c.generics.clone(),
-                fields: c
-                    .fields
-                    .iter()
-                    .map(|f| MetaFieldEntry {
-                        name: f.name.clone(),
-                        is_pub: f.vis.is_pub(),
-                        is_var: f.is_var,
-                        is_weak: f.is_weak,
-                        ty: f.ty.clone(),
-                        has_default: f.has_default,
-                        default_const: f.default_const.clone(),
-                    })
-                    .collect(),
+                fields: c.fields.iter().map(field_entry).collect(),
                 cases: vec![],
                 alias_target: None,
                 synthesized_init_pub: false,

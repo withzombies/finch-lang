@@ -892,10 +892,7 @@ impl<'src> Parser<'src> {
                     span: arg_span,
                 });
 
-                if self.eat(&TokenKind::Comma).is_none() {
-                    break;
-                }
-                if self.at(&TokenKind::RParen) {
+                if !self.eat_comma_in_parens() {
                     break;
                 }
             }

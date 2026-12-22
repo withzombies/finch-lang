@@ -451,6 +451,22 @@ pub struct HirGenericParam {
     pub bounds: Vec<DefId>,
 }
 
+impl HirGenericParam {
+    /// The type that this parameter names in its scope.
+    pub fn ty(&self) -> Ty {
+        Ty::Param {
+            id: self.id,
+            name: self.name.clone(),
+        }
+    }
+}
+
+/// The argument for each parameter of a generic declaration.
+pub fn bind_generics(generics: &[HirGenericParam], args: &[Ty]) -> HashMap<TypeParamId, Ty> {
+    let bound = generics.iter().zip(args);
+    bound.map(|(g, arg)| (g.id, arg.clone())).collect()
+}
+
 /// Trailing `where` constraint in HIR.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HirWherePredicate {
@@ -811,6 +827,23 @@ pub struct HirPattern {
     pub kind: HirPatternKind,
     pub ty: Ty,
     pub span: Span,
+}
+
+impl HirPattern {
+    /// Call `bind` for each variable of the pattern, in source order.
+    pub fn for_each_binding(&self, bind: &mut impl FnMut(LocalId)) {
+        match &self.kind {
+            HirPatternKind::Binding(id) => bind(*id),
+            HirPatternKind::Tuple(parts)
+            | HirPatternKind::Or(parts)
+            | HirPatternKind::EnumCase { args: parts, .. } => {
+                for part in parts {
+                    part.for_each_binding(bind);
+                }
+            }
+            HirPatternKind::Wildcard | HirPatternKind::Literal(_) | HirPatternKind::Error => {}
+        }
+    }
 }
 
 /// Typed pattern literal.

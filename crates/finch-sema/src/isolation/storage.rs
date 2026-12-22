@@ -7,6 +7,7 @@ use finch_diagnostics::{Diagnostic, DiagnosticBag};
 
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
+use crate::hir::bind_generics;
 use crate::ids::{DefId, WellKnown};
 use crate::traits::find_conformance;
 use crate::ty::Ty;
@@ -194,12 +195,7 @@ impl<'a> Storage<'a> {
         }
         self.path.push(ty.clone());
         let ctx = self.ctx;
-        let subst = ctx
-            .nominal_generics(def)
-            .iter()
-            .zip(args)
-            .map(|(p, arg)| (p.id, arg.clone()))
-            .collect();
+        let subst = bind_generics(ctx.nominal_generics(def), args);
         let mut inspect = |field: &Ty| self.normalized(&field.substitute(&subst, Some(ty)));
         let result = if let Some(e) = ctx.enums.get(&def) {
             e.cases
@@ -207,12 +203,7 @@ impl<'a> Storage<'a> {
                 .flat_map(|case| &case.payload)
                 .find_map(inspect)
         } else {
-            let fields = ctx
-                .classes
-                .get(&def)
-                .map(|c| &c.fields)
-                .or_else(|| ctx.structs.get(&def).map(|s| &s.fields));
-            fields.and_then(|fields| super::strong_fields(fields).find_map(|f| inspect(&f.ty)))
+            super::strong_fields(ctx.stored_fields(def)).find_map(|f| inspect(&f.ty))
         };
         self.path.pop();
         self.done.insert(ty.clone());
@@ -271,12 +262,7 @@ impl StoredFields {
             return args.iter().all(|arg| check(arg, self));
         }
         self.path.push((*def, size));
-        let subst = ctx
-            .nominal_generics(*def)
-            .iter()
-            .zip(args)
-            .map(|(param, arg)| (param.id, arg.clone()))
-            .collect();
+        let subst = bind_generics(ctx.nominal_generics(*def), args);
         let mut inspect = |field: &Ty| check(&field.substitute(&subst, None), self);
         let result = if let Some(e) = ctx.enums.get(def) {
             e.cases.iter().flat_map(|case| &case.payload).all(inspect)

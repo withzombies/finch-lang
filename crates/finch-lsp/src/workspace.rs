@@ -855,29 +855,8 @@ impl Workspace {
         apply_overlays_to_package(source_root, &pkg_name, has_src_dir, &mut input, overlays);
         split_dual_bin_lib_package(source_root, &pkg_name, &mut input);
 
-        // Load `[rust.*]` bindings via `finch-bindgen`, recording any errors and Rust source locations.
-        load_rust_bindings(
-            manifest_dir,
-            manifest_path,
-            &manifest,
-            target,
-            &mut input.external_modules,
-            &mut extras,
-        );
-
-        // Load local path `[dependencies]` and `[dev-dependencies]` (including `{ workspace = true }`),
-        // overlaying any open buffers in dependency packages too.
-        let mut visited_deps = BTreeSet::new();
-        visited_deps.insert(canonical_or_normalized(manifest_dir));
-        let mut dep_ctx = DepLoadContext {
-            target,
-            overlays,
-            visited: &mut visited_deps,
-            modules_out: &mut input.modules,
-            external_modules: &mut input.external_modules,
-            extras: &mut extras,
-        };
-        load_local_dependencies(manifest_dir, &manifest, &mut dep_ctx, true);
+        let source = (manifest_dir, manifest_path, &manifest);
+        load_dependencies(source, target, overlays, &mut input, &mut extras);
 
         ensure_non_empty_package(&mut input, overlays, trigger_uri);
         (input, extras)
@@ -927,28 +906,8 @@ impl Workspace {
         strip_bin_main_from_library_module(source_root, &pkg_name, &mut lib_input);
         input.modules.extend(lib_input.modules);
 
-        // Load `[rust.*]` bindings from the enclosing manifest.
-        load_rust_bindings(
-            manifest_dir,
-            manifest_path,
-            &manifest,
-            target,
-            &mut input.external_modules,
-            &mut extras,
-        );
-
-        // Load `[dependencies]` and `[dev-dependencies]` (including `{ workspace = true }`).
-        let mut visited_deps = BTreeSet::new();
-        visited_deps.insert(canonical_or_normalized(manifest_dir));
-        let mut dep_ctx = DepLoadContext {
-            target,
-            overlays,
-            visited: &mut visited_deps,
-            modules_out: &mut input.modules,
-            external_modules: &mut input.external_modules,
-            extras: &mut extras,
-        };
-        load_local_dependencies(manifest_dir, &manifest, &mut dep_ctx, true);
+        let source = (manifest_dir, manifest_path, &manifest);
+        load_dependencies(source, target, overlays, &mut input, &mut extras);
 
         // Add the standalone target file itself as the isolated root module.
         input.modules.push(ModuleInput {
@@ -981,6 +940,34 @@ struct DepLoadContext<'a> {
     modules_out: &'a mut Vec<ModuleInput>,
     external_modules: &'a mut Vec<ExternalModuleSummary>,
     extras: &'a mut PackageLoadExtras,
+}
+
+/// Load the Rust bindings of a package, then its local path dependencies,
+/// including development dependencies, with any open buffers in them.
+fn load_dependencies(
+    (manifest_dir, manifest_path, manifest): (&Path, &Path, &FinchManifest),
+    target: SupportedTarget,
+    overlays: &HashMap<String, OpenDocument>,
+    input: &mut PackageInput,
+    extras: &mut PackageLoadExtras,
+) {
+    load_rust_bindings(
+        manifest_dir,
+        manifest_path,
+        manifest,
+        target,
+        &mut input.external_modules,
+        extras,
+    );
+    let mut dep_ctx = DepLoadContext {
+        target,
+        overlays,
+        visited: &mut BTreeSet::from([canonical_or_normalized(manifest_dir)]),
+        modules_out: &mut input.modules,
+        external_modules: &mut input.external_modules,
+        extras,
+    };
+    load_local_dependencies(manifest_dir, manifest, &mut dep_ctx, true);
 }
 
 fn load_rust_bindings(

@@ -51,16 +51,10 @@ pub fn derive_type_facts_and_check_module_state(
     for &def in &nodes {
         let mut edges = Vec::new();
         let mut opaque_reasons = Vec::new();
-        let fields = ctx
-            .structs
-            .get(&def)
-            .map(|s| &s.fields)
-            .or_else(|| ctx.classes.get(&def).map(|c| &c.fields));
-        if let Some(fields) = fields {
-            for f in strong_fields(fields) {
-                collect_strong_ty_edges(&f.ty, &f.name, &node_set, &mut edges, &mut opaque_reasons);
-            }
-        } else if let Some(e) = ctx.enums.get(&def) {
+        for f in strong_fields(ctx.stored_fields(def)) {
+            collect_strong_ty_edges(&f.ty, &f.name, &node_set, &mut edges, &mut opaque_reasons);
+        }
+        if let Some(e) = ctx.enums.get(&def) {
             for case in &e.cases {
                 for pty in &case.payload {
                     collect_strong_ty_edges(

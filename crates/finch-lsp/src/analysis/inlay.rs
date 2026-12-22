@@ -9,7 +9,6 @@ use finch_syntax::ast::{
     self, DeclKind, ExprKind, IfCondition, PatternKind, StmtKind, visit::Visitor,
 };
 
-use super::iter_module_functions;
 use crate::position::byte_pos_to_utf16;
 use crate::protocol::{InlayHint, Range};
 use crate::workspace::AnalysisSnapshot;
@@ -132,7 +131,7 @@ pub fn type_hints(snap: &AnalysisSnapshot, uri: &str, range: Range) -> Vec<Inlay
             }
         }
     };
-    for func in iter_module_functions(module) {
+    for func in module.callables() {
         if func.span.file != id {
             continue;
         }

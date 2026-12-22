@@ -14,6 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use finch_abi::SupportedTarget;
+use finch_sema::ids::CallableKey;
 use finch_sema::{
     ExternalModuleSummary, ImportGraph, ModuleInput, ModuleSummary, SemaConfig, TypedPackage,
     check_package_for,
@@ -461,113 +462,60 @@ pub fn classify_invalidation(
         reasons.push(InvalidationReason::IdentityChanged);
     }
 
-    // Diff exported types (fields, defaults, enum cases, synthesized init/copy, Send/cycle facts).
-    let prev_types: BTreeMap<&str, _> = previous
-        .types
-        .iter()
-        .map(|t| (t.name.as_str(), t))
-        .collect();
-    let curr_types: BTreeMap<&str, _> =
-        current.types.iter().map(|t| (t.name.as_str(), t)).collect();
-    for (&name, curr) in &curr_types {
-        if prev_types.get(name) != Some(curr) {
-            reasons.push(InvalidationReason::PublicTypeChanged(name.to_string()));
-        }
-    }
-    for &name in prev_types.keys() {
-        if !curr_types.contains_key(name) {
-            reasons.push(InvalidationReason::PublicTypeChanged(name.to_string()));
-        }
-    }
+    // Fields, defaults, enum cases, synthesized init/copy, Send/cycle facts.
+    let types = changed(&previous.types, &current.types, |t| &t.name);
+    reasons.extend(types.map(|name| InvalidationReason::PublicTypeChanged(name.clone())));
+    let traits = changed(&previous.traits, &current.traits, |t| &t.name);
+    reasons.extend(traits.map(|name| InvalidationReason::TraitChanged(name.clone())));
 
-    // Diff exported traits.
-    let prev_traits: BTreeMap<&str, _> = previous
-        .traits
-        .iter()
-        .map(|t| (t.name.as_str(), t))
-        .collect();
-    let curr_traits: BTreeMap<&str, _> = current
-        .traits
-        .iter()
-        .map(|t| (t.name.as_str(), t))
-        .collect();
-    for (&name, curr) in &curr_traits {
-        if prev_traits.get(name) != Some(curr) {
-            reasons.push(InvalidationReason::TraitChanged(name.to_string()));
-        }
-    }
-    for &name in prev_traits.keys() {
-        if !curr_traits.contains_key(name) {
-            reasons.push(InvalidationReason::TraitChanged(name.to_string()));
-        }
-    }
+    let callable = |owner: &Option<String>, key: &CallableKey| match owner {
+        Some(owner) => format!("{owner}.{key}"),
+        None => key.to_string(),
+    };
+    // Signatures, labels, callback summaries, exit summaries.
+    let functions = changed(&previous.functions, &current.functions, |f| {
+        (&f.owner_type, &f.callable_key)
+    });
+    reasons.extend(
+        functions
+            .map(|(owner, key)| InvalidationReason::PublicFunctionChanged(callable(owner, key))),
+    );
 
-    // Diff exported functions & methods (signatures, labels, callback summaries, exit summaries).
-    let prev_funcs: BTreeMap<_, _> = previous
-        .functions
-        .iter()
-        .map(|f| ((&f.owner_type, &f.callable_key), f))
-        .collect();
-    let curr_funcs: BTreeMap<_, _> = current
-        .functions
-        .iter()
-        .map(|f| ((&f.owner_type, &f.callable_key), f))
-        .collect();
-    for (&key, curr) in &curr_funcs {
-        if prev_funcs.get(&key) != Some(curr) {
-            let display = match key.0 {
-                Some(owner) => format!("{owner}.{}", key.1),
-                None => format!("{}", key.1),
-            };
-            reasons.push(InvalidationReason::PublicFunctionChanged(display));
-        }
-    }
-    for &key in prev_funcs.keys() {
-        if !curr_funcs.contains_key(&key) {
-            let display = match key.0 {
-                Some(owner) => format!("{owner}.{}", key.1),
-                None => format!("{}", key.1),
-            };
-            reasons.push(InvalidationReason::PublicFunctionChanged(display));
-        }
-    }
-
-    // Diff conformances (associated-type bindings, witness methods, synthesized flags).
+    // Associated-type bindings, witness methods, synthesized flags.
     if previous.conformances != current.conformances {
         reasons.push(InvalidationReason::ConformanceChanged);
     }
 
-    // Diff generic and trait-default body templates.
-    let prev_tpls: BTreeMap<_, _> = previous
-        .templates
-        .iter()
-        .map(|t| ((&t.owner_type, &t.callable_key, t.is_trait_default), t))
-        .collect();
-    let curr_tpls: BTreeMap<_, _> = current
-        .templates
-        .iter()
-        .map(|t| ((&t.owner_type, &t.callable_key, t.is_trait_default), t))
-        .collect();
-    for (&key, curr) in &curr_tpls {
-        if prev_tpls.get(&key) != Some(curr) {
-            let display = match key.0 {
-                Some(owner) => format!("{owner}.{}", key.1),
-                None => format!("{}", key.1),
-            };
-            reasons.push(InvalidationReason::GenericTemplateChanged(display));
-        }
-    }
-    for &key in prev_tpls.keys() {
-        if !curr_tpls.contains_key(&key) {
-            let display = match key.0 {
-                Some(owner) => format!("{owner}.{}", key.1),
-                None => format!("{}", key.1),
-            };
-            reasons.push(InvalidationReason::GenericTemplateChanged(display));
-        }
-    }
+    // Generic and trait-default body templates.
+    let templates = changed(&previous.templates, &current.templates, |t| {
+        (&t.owner_type, &t.callable_key, t.is_trait_default)
+    });
+    reasons.extend(
+        templates.map(|(owner, key, _)| {
+            InvalidationReason::GenericTemplateChanged(callable(owner, key))
+        }),
+    );
 
     InvalidationStatus::Invalidated { reasons }
+}
+
+/// Keys of the entries that are new or different, then of those that are gone.
+fn changed<'a, T: PartialEq, K: Ord + 'a>(
+    previous: &'a [T],
+    current: &'a [T],
+    key: impl Fn(&'a T) -> K,
+) -> impl Iterator<Item = K> {
+    let index = |entries: &'a [T]| -> BTreeMap<K, &'a T> {
+        entries.iter().map(|entry| (key(entry), entry)).collect()
+    };
+    let (mut old, new) = (index(previous), index(current));
+    let mut keys = Vec::new();
+    for (name, entry) in new {
+        if old.remove(&name) != Some(entry) {
+            keys.push(name);
+        }
+    }
+    keys.into_iter().chain(old.into_keys())
 }
 
 /// Computes a deterministic 64-bit FNV-1a fingerprint over all files in `module_input`.

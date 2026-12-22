@@ -8,7 +8,9 @@ use finch_diagnostics::Span;
 use finch_syntax::ast::{Block, CallArg, Expr, ExprKind};
 
 use crate::collect::{EnumInfo, SemaContext};
-use crate::hir::{CallTarget, HirBlock, HirEnumCase, HirExpr, HirExprKind, HirStmt, HirStmtKind};
+use crate::hir::{
+    CallTarget, HirBlock, HirEnumCase, HirExpr, HirExprKind, HirStmt, HirStmtKind, bind_generics,
+};
 use crate::ids::{TypeParamId, WellKnown};
 use crate::ty::Ty;
 use crate::visit::mutable::{Visitor, visit_block};
@@ -322,12 +324,7 @@ pub(super) fn specialized_payload(info: &EnumInfo, case: &HirEnumCase, args: &[T
     if args.is_empty() || case.payload.is_empty() {
         return case.payload.clone();
     }
-    let subst = info
-        .generics
-        .iter()
-        .zip(args)
-        .map(|(p, ty)| (p.id, ty.clone()))
-        .collect();
+    let subst = bind_generics(&info.generics, args);
     case.payload
         .iter()
         .map(|ty| ty.substitute(&subst, None))

@@ -365,9 +365,7 @@ impl<'src> Parser<'src> {
         bag: &mut DiagnosticBag,
     ) -> FuncDecl {
         self.bump(); // 'func'
-        let name = self
-            .expect_ident(bag)
-            .unwrap_or_else(|| Ident::new("<error>", self.cur_span()));
+        let name = self.expect_name(bag);
         let generics = self.parse_optional_generics(bag);
         let params = self.parse_param_list(bag);
 
@@ -537,10 +535,7 @@ impl<'src> Parser<'src> {
                     span: p_start.merge_or_self(p_end),
                 });
 
-                if self.eat(&TokenKind::Comma).is_none() {
-                    break;
-                }
-                if self.at(&TokenKind::RParen) {
+                if !self.eat_comma_in_parens() {
                     break;
                 }
             }
@@ -550,6 +545,22 @@ impl<'src> Parser<'src> {
         self.grouping_depth = self.grouping_depth.saturating_sub(1);
         super::check_parameter_count(bag, params.iter().map(|p| p.span));
         params
+    }
+
+    /// The name of a declaration, or a placeholder after reporting its absence.
+    fn expect_name(&mut self, bag: &mut DiagnosticBag) -> Ident {
+        self.expect_ident(bag)
+            .unwrap_or_else(|| Ident::new("<error>", self.cur_span()))
+    }
+
+    /// Doc comment and start of the next member before the closing brace.
+    fn next_member(&mut self) -> Option<(Option<String>, Span)> {
+        self.eat_separators();
+        if self.at(&TokenKind::RBrace) || self.at_eof() {
+            return None;
+        }
+        let doc = self.collect_doc_comments();
+        (!self.at(&TokenKind::RBrace) && !self.at_eof()).then(|| (doc, self.cur_span()))
     }
 
     fn parse_synthesized_traits(&mut self, bag: &mut DiagnosticBag) -> Vec<Path> {
@@ -574,9 +585,7 @@ impl<'src> Parser<'src> {
         bag: &mut DiagnosticBag,
     ) -> StructDecl {
         self.bump(); // 'struct'
-        let name = self
-            .expect_ident(bag)
-            .unwrap_or_else(|| Ident::new("<error>", self.cur_span()));
+        let name = self.expect_name(bag);
         let generics = self.parse_optional_generics(bag);
         let synthesized_traits = self.parse_synthesized_traits(bag);
         let where_clause = self.parse_optional_where_clause(bag);
@@ -605,9 +614,7 @@ impl<'src> Parser<'src> {
     ) -> ClassDecl {
         let is_actor = self.at_actor_decl();
         self.bump(); // 'class' or contextual 'actor'
-        let name = self
-            .expect_ident(bag)
-            .unwrap_or_else(|| Ident::new("<error>", self.cur_span()));
+        let name = self.expect_name(bag);
         let generics = self.parse_optional_generics(bag);
         let synthesized_traits = self.parse_synthesized_traits(bag);
         let where_clause = self.parse_optional_where_clause(bag);
@@ -641,18 +648,7 @@ impl<'src> Parser<'src> {
             return (fields, computed_props, open);
         }
 
-        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            self.eat_separators();
-            if self.at(&TokenKind::RBrace) || self.at_eof() {
-                break;
-            }
-
-            let member_doc = self.collect_doc_comments();
-            if self.at(&TokenKind::RBrace) || self.at_eof() {
-                break;
-            }
-
-            let member_start = self.cur_span();
+        while let Some((member_doc, member_start)) = self.next_member() {
             let member_vis = match self.eat_kw(Keyword::Pub) {
                 Some(s) => Visibility::Pub(s),
                 None => Visibility::Private,
@@ -767,9 +763,7 @@ impl<'src> Parser<'src> {
         bag: &mut DiagnosticBag,
     ) -> EnumDecl {
         self.bump(); // 'enum'
-        let name = self
-            .expect_ident(bag)
-            .unwrap_or_else(|| Ident::new("<error>", self.cur_span()));
+        let name = self.expect_name(bag);
         let generics = self.parse_optional_generics(bag);
         let synthesized_traits = self.parse_synthesized_traits(bag);
         let where_clause = self.parse_optional_where_clause(bag);
@@ -790,16 +784,7 @@ impl<'src> Parser<'src> {
             };
         }
 
-        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            self.eat_separators();
-            if self.at(&TokenKind::RBrace) || self.at_eof() {
-                break;
-            }
-            let case_doc = self.collect_doc_comments();
-            if self.at(&TokenKind::RBrace) || self.at_eof() {
-                break;
-            }
-            let case_start = self.cur_span();
+        while let Some((case_doc, case_start)) = self.next_member() {
             if self.expect_kw(Keyword::Case, bag).is_none() {
                 self.bump();
                 self.sync_to_next_stmt();
@@ -827,10 +812,7 @@ impl<'src> Parser<'src> {
                         };
                         labels.push(label);
                         payload.push(self.parse_type(bag));
-                        if self.eat(&TokenKind::Comma).is_none() {
-                            break;
-                        }
-                        if self.at(&TokenKind::RParen) {
+                        if !self.eat_comma_in_parens() {
                             break;
                         }
                     }
@@ -877,9 +859,7 @@ impl<'src> Parser<'src> {
         bag: &mut DiagnosticBag,
     ) -> TraitDecl {
         self.bump(); // 'trait'
-        let name = self
-            .expect_ident(bag)
-            .unwrap_or_else(|| Ident::new("<error>", self.cur_span()));
+        let name = self.expect_name(bag);
         let generics = self.parse_optional_generics(bag);
         let supertraits = if self.eat(&TokenKind::Colon).is_some() {
             self.parse_trait_bound_list(bag)
@@ -907,18 +887,7 @@ impl<'src> Parser<'src> {
             };
         }
 
-        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            self.eat_separators();
-            if self.at(&TokenKind::RBrace) || self.at_eof() {
-                break;
-            }
-            let item_doc = self.collect_doc_comments();
-            if self.at(&TokenKind::RBrace) || self.at_eof() {
-                break;
-            }
-
-            let item_start = self.cur_span();
-
+        while let Some((item_doc, item_start)) = self.next_member() {
             // Reject `type Item` inside `trait` with targeted suggestion for `associatedtype Item`
             if matches!(self.cur_kind(), TokenKind::Ident(s) if s == "type") {
                 let type_span = self.bump().span;
@@ -1057,18 +1026,7 @@ impl<'src> Parser<'src> {
             };
         }
 
-        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            self.eat_separators();
-            if self.at(&TokenKind::RBrace) || self.at_eof() {
-                break;
-            }
-            let item_doc = self.collect_doc_comments();
-            if self.at(&TokenKind::RBrace) || self.at_eof() {
-                break;
-            }
-
-            let item_start = self.cur_span();
-
+        while let Some((item_doc, item_start)) = self.next_member() {
             // Reject explicit `associatedtype Item = Int` inside `impl` (`book/plan.md:378`)
             if let Some(assoc_span) = self.eat_kw(Keyword::Associatedtype) {
                 bag.emit(
@@ -1176,9 +1134,7 @@ impl<'src> Parser<'src> {
         bag: &mut DiagnosticBag,
     ) -> TypeAliasDecl {
         self.bump(); // 'typealias'
-        let name = self
-            .expect_ident(bag)
-            .unwrap_or_else(|| Ident::new("<error>", self.cur_span()));
+        let name = self.expect_name(bag);
         let generics = self.parse_optional_generics(bag);
         self.expect(&TokenKind::Eq, bag);
         let target = self.parse_type(bag);
@@ -1205,9 +1161,7 @@ impl<'src> Parser<'src> {
     ) -> ModuleLetDecl {
         let is_var = self.at_kw(Keyword::Var);
         self.bump(); // 'let' | 'var'
-        let name = self
-            .expect_ident(bag)
-            .unwrap_or_else(|| Ident::new("<error>", self.cur_span()));
+        let name = self.expect_name(bag);
         let ty = if self.eat(&TokenKind::Colon).is_some() {
             Some(self.parse_type(bag))
         } else {

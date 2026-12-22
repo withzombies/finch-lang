@@ -265,10 +265,7 @@ impl<'src> Parser<'src> {
                 if !self.at(&TokenKind::RParen) && !self.at_eof() {
                     loop {
                         elems.push(self.parse_pattern_with_let(in_let, bag));
-                        if self.eat(&TokenKind::Comma).is_none() {
-                            break;
-                        }
-                        if self.at(&TokenKind::RParen) {
+                        if !self.eat_comma_in_parens() {
                             break;
                         }
                     }
@@ -380,10 +377,7 @@ impl<'src> Parser<'src> {
         if !self.at(&TokenKind::RParen) && !self.at_eof() {
             loop {
                 args.push(self.parse_pattern_with_let(in_let, bag));
-                if self.eat(&TokenKind::Comma).is_none() {
-                    break;
-                }
-                if self.at(&TokenKind::RParen) {
+                if !self.eat_comma_in_parens() {
                     break;
                 }
             }

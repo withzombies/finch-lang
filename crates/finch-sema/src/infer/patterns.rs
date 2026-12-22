@@ -88,12 +88,7 @@ impl FnChecker<'_> {
             return;
         }
 
-        let qualifier = path
-            .segments
-            .iter()
-            .map(|segment| segment.name.as_str())
-            .collect::<Vec<_>>()
-            .join(".");
+        let qualifier = path.dotted();
         self.bag.emit(
             Diagnostic::error(format!(
                 "pattern qualifier `{qualifier}` does not match `{}`",

@@ -280,7 +280,7 @@ impl AccumulatorReturns<'_> {
     }
 }
 
-impl Visitor for AccumulatorReturns<'_> {
+impl Visitor<'_> for AccumulatorReturns<'_> {
     fn statement(&mut self, stmt: &HirStmt) {
         if let HirStmtKind::Return(Some(expr)) = &stmt.kind {
             self.safe &= self.proven(expr);
@@ -325,7 +325,7 @@ struct Collector<'a> {
     writes: usize,
 }
 
-impl Visitor for Collector<'_> {
+impl Visitor<'_> for Collector<'_> {
     fn statement(&mut self, stmt: &HirStmt) {
         self.writes += usize::from(super::summaries::is_write(stmt));
         if let HirStmtKind::Let {

@@ -14,7 +14,9 @@
 use std::collections::BTreeSet;
 
 use finch_diagnostics::Span;
+use finch_sema::visit;
 use finch_sema::{HirBlock, HirExpr, HirExprKind, HirStmt, HirStmtKind, Ty};
+use finch_syntax::ast::visit::Visitor;
 use finch_syntax::ast::{self, Block, Expr, ExprKind, IfCondition, NodeId, Stmt, StmtKind};
 
 use crate::rules::{LintContext, unwrap_grouped};
@@ -30,69 +32,20 @@ pub fn check_file(file: &ast::SourceFile, ctx: &mut LintContext<'_>) {
     let mut visitor = GuardVisitor {
         ctx,
         flagged: &mut flagged,
+        stmt: None,
     };
-    visitor.visit_decls(&file.decls);
+    visitor.visit_source_file(file);
 }
 
 struct GuardVisitor<'a, 'b, 'c> {
     ctx: &'a mut LintContext<'b>,
     flagged: &'c mut BTreeSet<NodeId>,
+    /// The statement whose value is the next expression.
+    stmt: Option<Span>,
 }
 
-impl GuardVisitor<'_, '_, '_> {
-    fn visit_decls(&mut self, decls: &[ast::Decl]) {
-        for decl in decls {
-            match &decl.kind {
-                ast::DeclKind::Func(func) => {
-                    if let Some(body) = &func.body {
-                        self.visit_block(body);
-                    }
-                }
-                ast::DeclKind::Struct(s) => {
-                    for prop in &s.computed_props {
-                        self.visit_block(&prop.body);
-                    }
-                }
-                ast::DeclKind::Class(c) => {
-                    for prop in &c.computed_props {
-                        self.visit_block(&prop.body);
-                    }
-                }
-                ast::DeclKind::Trait(t) => {
-                    for m in &t.methods {
-                        if let Some(body) = &m.body {
-                            self.visit_block(body);
-                        }
-                    }
-                }
-                ast::DeclKind::Impl(imp) => {
-                    for item in &imp.items {
-                        match item {
-                            ast::ImplItem::Init(init) => self.visit_block(&init.body),
-                            ast::ImplItem::Method(m) => {
-                                if let Some(body) = &m.body {
-                                    self.visit_block(body);
-                                }
-                            }
-                        }
-                    }
-                }
-                ast::DeclKind::ModuleLet(m) => self.visit_expr(&m.init, None),
-                ast::DeclKind::Import(_)
-                | ast::DeclKind::Enum(_)
-                | ast::DeclKind::TypeAlias(_)
-                | ast::DeclKind::Error => {}
-            }
-        }
-    }
-
-    fn visit_block(&mut self, block: &Block) {
-        for stmt in &block.stmts {
-            self.visit_stmt(stmt);
-        }
-    }
-
-    fn check_loop_body(&mut self, body: &Block, loop_span: Span) {
+impl<'ast> GuardVisitor<'_, '_, '_> {
+    fn check_loop_body(&mut self, body: &'ast Block, loop_span: Span) {
         if let Some(last_stmt) = body.stmts.last()
             && let StmtKind::Expr { expr, .. } = &last_stmt.kind
         {
@@ -118,66 +71,46 @@ impl GuardVisitor<'_, '_, '_> {
         }
         self.visit_block(body);
     }
+}
 
-    fn visit_stmt(&mut self, stmt: &Stmt) {
+impl<'ast> Visitor<'ast> for GuardVisitor<'_, '_, '_> {
+    fn visit_decl(&mut self, decl: &'ast ast::Decl) {
+        ast::visit::walk_bodies(self, decl);
+    }
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match &stmt.kind {
-            StmtKind::Expr { expr, .. } => self.visit_expr(expr, Some(stmt.span)),
-            StmtKind::Let { init: Some(e), .. }
-            | StmtKind::Var { init: Some(e), .. }
-            | StmtKind::ParLet { init: e, .. }
-            | StmtKind::Assign { value: e, .. }
-            | StmtKind::Return(Some(e)) => self.visit_expr(e, Some(stmt.span)),
-            StmtKind::Guard {
-                conditions,
-                else_body,
-            } => {
-                for c in conditions {
-                    self.visit_cond(c);
-                }
-                self.visit_block(else_body);
-            }
             StmtKind::While { conditions, body } => {
-                for c in conditions {
-                    self.visit_cond(c);
-                }
+                ast::visit::walk_conditions(self, conditions);
                 self.check_loop_body(body, stmt.span);
             }
             StmtKind::For { iterable, body, .. } => {
-                self.visit_expr(iterable, None);
+                self.visit_expr(iterable);
                 self.check_loop_body(body, stmt.span);
             }
-            StmtKind::Decl(d) => self.visit_decls(core::slice::from_ref(d.as_ref())),
-            StmtKind::Let { init: None, .. }
-            | StmtKind::Var { init: None, .. }
-            | StmtKind::Return(None)
-            | StmtKind::Break
-            | StmtKind::Continue
-            | StmtKind::Error => {}
+            StmtKind::Guard { .. } | StmtKind::Decl(_) => ast::visit::walk_stmt(self, stmt),
+            _ => {
+                self.stmt = Some(stmt.span);
+                ast::visit::walk_stmt(self, stmt);
+                self.stmt = None;
+            }
         }
     }
 
-    fn visit_cond(&mut self, cond: &IfCondition) {
-        match cond {
-            IfCondition::Expr(e) | IfCondition::Case { value: e, .. } => self.visit_expr(e, None),
-            IfCondition::Let { value: Some(e), .. } => self.visit_expr(e, None),
-            IfCondition::Let { value: None, .. } => {}
-        }
-    }
-
-    fn visit_expr(&mut self, expr: &Expr, stmt_span: Option<Span>) {
-        match &expr.kind {
-            ExprKind::If {
-                conditions,
-                then_branch,
-                else_branch,
-            } => {
-                if else_branch.is_none()
-                    && has_let_condition(conditions)
-                    && wraps_only_if_let(then_branch)
-                    && self.flagged.insert(expr.id)
-                {
-                    let candidates: [Span; 2] = [stmt_span.unwrap_or(expr.span), expr.span];
-                    self.ctx.emit_warning_with_candidates(
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        let statement = self.stmt.take();
+        if let ExprKind::If {
+            conditions,
+            then_branch,
+            else_branch,
+        } = &expr.kind
+            && else_branch.is_none()
+            && has_let_condition(conditions)
+            && wraps_only_if_let(then_branch)
+            && self.flagged.insert(expr.id)
+        {
+            let candidates: [Span; 2] = [statement.unwrap_or(expr.span), expr.span];
+            self.ctx.emit_warning_with_candidates(
                         LintCode::L0011,
                         expr.span,
                         &candidates,
@@ -186,82 +119,8 @@ impl GuardVisitor<'_, '_, '_> {
                         "replace with `guard let ... else { return }` (or `continue`) or combine conditions with `,`",
                         None,
                     );
-                }
-                for c in conditions {
-                    self.visit_cond(c);
-                }
-                self.visit_block(then_branch);
-                if let Some(eb) = else_branch {
-                    self.visit_expr(eb, None);
-                }
-            }
-            ExprKind::Block(b) | ExprKind::Closure { body: b, .. } => self.visit_block(b),
-            ExprKind::Match { subject, arms } => {
-                self.visit_expr(subject, None);
-                for arm in arms {
-                    if let Some(g) = &arm.guard {
-                        self.visit_expr(g, None);
-                    }
-                    self.visit_expr(&arm.body, None);
-                }
-            }
-            ExprKind::Call { callee, args, .. } => {
-                self.visit_expr(callee, None);
-                for a in args {
-                    self.visit_expr(&a.value, None);
-                }
-            }
-            ExprKind::Grouped(inner)
-            | ExprKind::Unary { operand: inner, .. }
-            | ExprKind::FieldAccess {
-                receiver: inner, ..
-            }
-            | ExprKind::TupleIndex {
-                receiver: inner, ..
-            }
-            | ExprKind::OptionalChain {
-                receiver: inner, ..
-            }
-            | ExprKind::Propagate(inner)
-            | ExprKind::ForceUnwrap(inner)
-            | ExprKind::TypeApply { target: inner, .. }
-            | ExprKind::Expect { expr: inner, .. } => self.visit_expr(inner, None),
-            ExprKind::Binary { lhs, rhs, .. }
-            | ExprKind::Index {
-                receiver: lhs,
-                index: rhs,
-            } => {
-                self.visit_expr(lhs, None);
-                self.visit_expr(rhs, None);
-            }
-            ExprKind::Tuple(elems) => {
-                for e in elems {
-                    self.visit_expr(&e.value, None);
-                }
-            }
-            ExprKind::ArrayLit(elems) => {
-                for e in elems {
-                    self.visit_expr(e, None);
-                }
-            }
-            ExprKind::DictLit(entries) => {
-                for (k, v) in entries {
-                    self.visit_expr(k, None);
-                    self.visit_expr(v, None);
-                }
-            }
-            ExprKind::InterpolatedString(parts) => {
-                for p in parts {
-                    for e in p.expressions() {
-                        self.visit_expr(e, None);
-                    }
-                }
-            }
-            ExprKind::MethodSelector {
-                receiver: Some(r), ..
-            } => self.visit_expr(r, None),
-            _ => {}
         }
+        ast::visit::walk_expr(self, expr);
     }
 }
 
@@ -317,167 +176,30 @@ pub fn check_modules(modules: &CheckedModules, ctx: &mut LintContext<'_>) {
     if ctx.config.is_allowed(LintCode::L0012) {
         return;
     }
-    ctx.for_each_body(modules, |_, body, ctx| check_hir_block(body, ctx));
+    ctx.for_each_body(modules, |_, body, ctx| {
+        visit::visit_block(body, &mut SingleLineIfs(ctx));
+    });
 }
 
-fn check_hir_block(block: &HirBlock, ctx: &mut LintContext<'_>) {
-    for stmt in &block.stmts {
-        check_hir_stmt(stmt, ctx);
-    }
-    if let Some(tail) = &block.tail_expr {
+struct SingleLineIfs<'a, 'b>(&'a mut LintContext<'b>);
+
+impl visit::Visitor<'_> for SingleLineIfs<'_, '_> {
+    fn enter_block(&mut self, block: &HirBlock) {
         // In Finch HIR, a single-statement `{ if cond { a() } else { b() } }` block lowers
         // to `tail_expr` even when its type is `Void` or `Never` (no value produced).
         // Real value-producing tail expressions (e.g. `func f() -> Int { if a { 1 } else { 2 } }`)
         // are intentionally skipped.
-        if matches!(tail.ty, Ty::Void | Ty::Never) {
-            maybe_flag_single_line_if(tail, tail.span, ctx);
+        if let Some(tail) = &block.tail_expr
+            && matches!(tail.ty, Ty::Void | Ty::Never)
+        {
+            maybe_flag_single_line_if(tail, tail.span, self.0);
         }
-        check_hir_expr(tail, ctx);
     }
-}
 
-fn check_hir_stmt(stmt: &HirStmt, ctx: &mut LintContext<'_>) {
-    match &stmt.kind {
-        HirStmtKind::Expr(expr) => {
-            maybe_flag_single_line_if(expr, stmt.span, ctx);
-            check_hir_expr(expr, ctx);
+    fn statement(&mut self, stmt: &HirStmt) {
+        if let HirStmtKind::Expr(expr) = &stmt.kind {
+            maybe_flag_single_line_if(expr, stmt.span, self.0);
         }
-        HirStmtKind::Let { init: Some(e), .. }
-        | HirStmtKind::Var { init: Some(e), .. }
-        | HirStmtKind::ParLet { init: e, .. }
-        | HirStmtKind::Return(Some(e)) => check_hir_expr(e, ctx),
-        HirStmtKind::Assign { value, .. } => check_hir_expr(value, ctx),
-        HirStmtKind::Guard {
-            conditions,
-            else_body,
-        } => {
-            for c in conditions {
-                check_hir_condition(c, ctx);
-            }
-            check_hir_block(else_body, ctx);
-        }
-        HirStmtKind::While { conditions, body } => {
-            for c in conditions {
-                check_hir_condition(c, ctx);
-            }
-            check_hir_block(body, ctx);
-        }
-        HirStmtKind::For { iterable, body, .. } => {
-            check_hir_expr(iterable, ctx);
-            check_hir_block(body, ctx);
-        }
-        HirStmtKind::Let { init: None, .. }
-        | HirStmtKind::Var { init: None, .. }
-        | HirStmtKind::Return(None)
-        | HirStmtKind::Break
-        | HirStmtKind::Continue => {}
-    }
-}
-
-fn check_hir_condition(cond: &finch_sema::hir::HirCondition, ctx: &mut LintContext<'_>) {
-    match cond {
-        finch_sema::hir::HirCondition::Expr(e)
-        | finch_sema::hir::HirCondition::Let { value: e, .. }
-        | finch_sema::hir::HirCondition::Case { value: e, .. } => check_hir_expr(e, ctx),
-    }
-}
-
-fn check_hir_expr(expr: &HirExpr, ctx: &mut LintContext<'_>) {
-    match &expr.kind {
-        HirExprKind::Block(b) | HirExprKind::Closure { body: b, .. } => check_hir_block(b, ctx),
-        HirExprKind::If {
-            conditions,
-            then_branch,
-            else_branch,
-        } => {
-            for c in conditions {
-                check_hir_condition(c, ctx);
-            }
-            check_hir_block(then_branch, ctx);
-            if let Some(eb) = else_branch {
-                check_hir_expr(eb, ctx);
-            }
-        }
-        HirExprKind::Match { subject, arms } => {
-            check_hir_expr(subject, ctx);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    check_hir_expr(g, ctx);
-                }
-                check_hir_expr(&arm.body, ctx);
-            }
-        }
-        HirExprKind::Call {
-            callee,
-            receiver,
-            args,
-            ..
-        } => {
-            if let Some(c) = callee {
-                check_hir_expr(c, ctx);
-            }
-            if let Some(r) = receiver {
-                check_hir_expr(r, ctx);
-            }
-            for a in args {
-                check_hir_expr(a, ctx);
-            }
-        }
-        HirExprKind::InterpolatedString(parts) => {
-            for p in parts {
-                for e in p.expressions() {
-                    check_hir_expr(e, ctx);
-                }
-            }
-        }
-        HirExprKind::FuncRef {
-            receiver: Some(r), ..
-        } => check_hir_expr(r, ctx),
-        HirExprKind::Tuple(elems) | HirExprKind::ArrayLit(elems) => {
-            for e in elems {
-                check_hir_expr(e, ctx);
-            }
-        }
-        HirExprKind::DictLit(entries) => {
-            for (k, v) in entries {
-                check_hir_expr(k, ctx);
-                check_hir_expr(v, ctx);
-            }
-        }
-        HirExprKind::Unary { operand, .. }
-        | HirExprKind::FieldAccess {
-            receiver: operand, ..
-        }
-        | HirExprKind::ComputedPropAccess {
-            receiver: operand, ..
-        }
-        | HirExprKind::TupleIndex {
-            receiver: operand, ..
-        }
-        | HirExprKind::Propagate(operand)
-        | HirExprKind::ForceUnwrap(operand)
-        | HirExprKind::BoxExistential { inner: operand, .. }
-        | HirExprKind::Expect { expr: operand, .. } => check_hir_expr(operand, ctx),
-        HirExprKind::Binary { lhs, rhs, .. }
-        | HirExprKind::Index {
-            receiver: lhs,
-            index: rhs,
-            ..
-        } => {
-            check_hir_expr(lhs, ctx);
-            check_hir_expr(rhs, ctx);
-        }
-        HirExprKind::IntLit { .. }
-        | HirExprKind::FloatLit(_)
-        | HirExprKind::BoolLit(_)
-        | HirExprKind::NilLit
-        | HirExprKind::StringLit(_)
-        | HirExprKind::Local(_)
-        | HirExprKind::Move { .. }
-        | HirExprKind::ModuleLet(_)
-        | HirExprKind::FuncRef { receiver: None, .. }
-        | HirExprKind::EnumUnit { .. }
-        | HirExprKind::Error => {}
     }
 }
 

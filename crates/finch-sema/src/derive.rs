@@ -7,13 +7,14 @@
 use std::collections::{HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
+use finch_syntax::ast::Path;
 
 use crate::collect::{
     DefKind, EnumInfo, FieldInfo, FuncSig, ImplInfo, ParamSig, SemaContext, StructInfo,
-    resolve_trait_path,
+    generic_args, resolve_trait_path,
 };
 use crate::hir::{FuncKind, HirGenericParam, Vis};
-use crate::ids::{CallableKey, DefId, ModuleId, PackageId, WellKnown};
+use crate::ids::{DefId, ModuleId, PackageId, WellKnown};
 use crate::ty::Ty;
 
 /// Metadata about a synthesized conformance so we can validate field-level
@@ -43,54 +44,11 @@ pub fn expand_synthesized_traits(
         }
         let target_ty = Ty::Struct {
             def: sid,
-            args: s
-                .generics
-                .iter()
-                .map(|g| Ty::Param {
-                    id: g.id,
-                    name: g.name.clone(),
-                })
-                .collect(),
+            args: generic_args(&s.generics),
         };
-        let mut seen: HashMap<DefId, Span> = HashMap::new();
+        let mut seen = HashMap::new();
         for path in &s.synthesized_trait_paths {
-            let Some(tdef) = resolve_trait_path(ctx, s.module_id, path, bag) else {
-                continue;
-            };
-            if let Some(&prev_span) = seen.get(&tdef) {
-                bag.emit(
-                    Diagnostic::error(format!(
-                        "duplicate synthesized trait `{}` on `{}`",
-                        ctx.def_name(tdef),
-                        s.name
-                    ))
-                    .with_code("E0250")
-                    .with_primary_label(path.span, "listed more than once")
-                    .with_secondary_label(prev_span, "first listed here"),
-                );
-                continue;
-            }
-            seen.insert(tdef, path.span);
-
-            let Some(wk) = WellKnown::from_def_id(tdef).filter(|w| w.is_synthesizable_trait())
-            else {
-                bag.emit(
-                    Diagnostic::error(format!(
-                        "trait `{}` does not support compiler synthesis on `{}`",
-                        ctx.def_name(tdef),
-                        s.name
-                    ))
-                    .with_code("E0251")
-                    .with_primary_label(
-                        path.span,
-                        format!(
-                            "no synthesis rule for `{}`; write `impl {} for {}` explicitly",
-                            ctx.def_name(tdef),
-                            ctx.def_name(tdef),
-                            s.name
-                        ),
-                    ),
-                );
+            let Some(wk) = requested_trait(ctx, s.module_id, &s.name, path, &mut seen, bag) else {
                 continue;
             };
 
@@ -111,7 +69,7 @@ pub fn expand_synthesized_traits(
             );
             pending.push(PendingSynthesisCheck {
                 owner_def: sid,
-                trait_def: tdef,
+                trait_def: wk.def_id(),
                 trait_span: path.span,
                 is_enum: false,
             });
@@ -127,57 +85,13 @@ pub fn expand_synthesized_traits(
         }
         let target_ty = Ty::Enum {
             def: eid,
-            args: e
-                .generics
-                .iter()
-                .map(|g| Ty::Param {
-                    id: g.id,
-                    name: g.name.clone(),
-                })
-                .collect(),
+            args: generic_args(&e.generics),
         };
-        let mut seen: HashMap<DefId, Span> = HashMap::new();
+        let mut seen = HashMap::new();
         for path in &e.synthesized_trait_paths.clone() {
-            let Some(tdef) = resolve_trait_path(ctx, e.module_id, path, bag) else {
+            let Some(wk) = requested_trait(ctx, e.module_id, &e.name, path, &mut seen, bag) else {
                 continue;
             };
-            if let Some(&prev_span) = seen.get(&tdef) {
-                bag.emit(
-                    Diagnostic::error(format!(
-                        "duplicate synthesized trait `{}` on `{}`",
-                        ctx.def_name(tdef),
-                        e.name
-                    ))
-                    .with_code("E0250")
-                    .with_primary_label(path.span, "listed more than once")
-                    .with_secondary_label(prev_span, "first listed here"),
-                );
-                continue;
-            }
-            seen.insert(tdef, path.span);
-
-            let Some(wk) = WellKnown::from_def_id(tdef).filter(|w| w.is_synthesizable_trait())
-            else {
-                bag.emit(
-                    Diagnostic::error(format!(
-                        "trait `{}` does not support compiler synthesis on `{}`",
-                        ctx.def_name(tdef),
-                        e.name
-                    ))
-                    .with_code("E0251")
-                    .with_primary_label(
-                        path.span,
-                        format!(
-                            "no synthesis rule for `{}`; write `impl {} for {}` explicitly",
-                            ctx.def_name(tdef),
-                            ctx.def_name(tdef),
-                            e.name
-                        ),
-                    ),
-                );
-                continue;
-            };
-
             if matches!(wk, WellKnown::Encode | WellKnown::Decode) {
                 derive_case_records(ctx, &mut e, wk, path.span);
             }
@@ -193,7 +107,7 @@ pub fn expand_synthesized_traits(
             );
             pending.push(PendingSynthesisCheck {
                 owner_def: eid,
-                trait_def: tdef,
+                trait_def: wk.def_id(),
                 trait_span: path.span,
                 is_enum: true,
             });
@@ -218,6 +132,45 @@ pub fn expand_synthesized_traits(
     }
 
     pending
+}
+
+/// A trait in the header of `owner` that the compiler can implement.
+fn requested_trait(
+    ctx: &mut SemaContext,
+    module: ModuleId,
+    owner: &str,
+    path: &Path,
+    seen: &mut HashMap<DefId, Span>,
+    bag: &mut DiagnosticBag,
+) -> Option<WellKnown> {
+    let id = resolve_trait_path(ctx, module, path, bag)?;
+    let name = ctx.def_name(id);
+    if let Some(&first) = seen.get(&id) {
+        bag.emit(
+            Diagnostic::error(format!("duplicate synthesized trait `{name}` on `{owner}`"))
+                .with_code("E0250")
+                .with_primary_label(path.span, "listed more than once")
+                .with_secondary_label(first, "first listed here"),
+        );
+        return None;
+    }
+    seen.insert(id, path.span);
+    let known = WellKnown::from_def_id(id).filter(|known| known.is_synthesizable_trait());
+    if known.is_none() {
+        bag.emit(
+            Diagnostic::error(format!(
+                "trait `{name}` does not support compiler synthesis on `{owner}`"
+            ))
+            .with_code("E0251")
+            .with_primary_label(
+                path.span,
+                format!(
+                    "no synthesis rule for `{name}`; write `impl {name} for {owner}` explicitly"
+                ),
+            ),
+        );
+    }
+    known
 }
 
 /// Checks `Decode` record eligibility (`guide/src/stdlib/codecs.md#synthesis--decoding-rules`):
@@ -338,7 +291,7 @@ fn derive_case_records(ctx: &mut SemaContext, e: &mut EnumInfo, wk: WellKnown, s
         });
         let target = Ty::Struct {
             def,
-            args: crate::collect::generic_args(&e.generics),
+            args: generic_args(&e.generics),
         };
         insert_synthesized_impl(
             ctx,
@@ -391,47 +344,27 @@ fn insert_synthesized_impl(
             .params
             .iter()
             .map(|p| ParamSig {
-                ext_label: p.ext_label.clone(),
-                int_name: p.int_name.clone(),
                 ty: p.ty.substitute(&subst, Some(&target_ty)),
-                is_sending: p.is_sending,
-                is_variadic: p.is_variadic,
                 default_expr: None,
                 default_const: None,
                 span,
+                ..p.clone()
             })
             .collect();
         let ret_ty = req.ret_ty.substitute(&subst, Some(&target_ty));
-        let key = CallableKey::new(
-            &req.name,
-            params.iter().map(|p| p.ext_label.clone()).collect(),
-        );
+        let kind = FuncKind::SynthesizedTraitMethod;
         ctx.funcs.insert(
             mdef,
             FuncSig {
-                def_id: mdef,
-                module_id: mid,
-                package_id: pkg_id,
-                kind: FuncKind::SynthesizedTraitMethod,
-                name: req.name.clone(),
-                callable_key: key,
                 vis: Vis::Pub,
-                is_test: false,
                 is_static: req.is_static,
                 owner_def: Some(owner_def),
                 owner_ty: Some(target_ty.clone()),
                 trait_def: Some(trait_def),
                 impl_id: Some(impl_def),
-                generics: req.generics.clone(),
-                where_predicates: vec![],
-                params,
-                ret_ty,
-                ret_sending: false,
+                generics: req.generics,
                 has_body: true,
-                is_external_ffi: false,
-                ffi_c_symbol: None,
-                ffi_is_blocking: false,
-                span,
+                ..FuncSig::new(mdef, (mid, pkg_id), kind, &req.name, params, ret_ty, span)
             },
         );
         methods.push(mdef);

@@ -2,14 +2,13 @@
 //! Positions stay in the receiver's original units, even on a bounded scan.
 
 use super::{
-    ConstValue, HirGenericParam, IntKind, Owner, SemaContext, TupleFieldTy, Ty, WellKnown, arg,
-    labeled, named, signature,
+    Owner, SemaContext, Ty, WellKnown, arg, declare, func, handle, labeled, named, signature,
 };
 
 impl SemaContext {
     pub(super) fn seed_search_methods(&mut self, element: &Ty) {
         use WellKnown::*;
-        let range = Ty::well_known_opaque(Range, vec![Ty::int()]);
+        let range = handle(Range, [Ty::int()]);
         for (name, of, of_in, predicate, predicate_in) in [
             (
                 "firstIndex",
@@ -39,7 +38,7 @@ impl SemaContext {
                     [(keys[0], element.clone(), false), (keys[1], Ty::u8(), true)]
                 {
                     let (label, param, ty) = if by_test {
-                        ("where", "predicate", Ty::func(vec![item], Ty::Bool))
+                        ("where", "predicate", func([item], Ty::Bool))
                     } else {
                         ("of", "value", item)
                     };
@@ -54,142 +53,47 @@ impl SemaContext {
                     };
                     self.register_builtin(
                         owner,
-                        signature(key, name, params, Ty::optional(Ty::int())),
+                        signature(key.def_id(), name, params, Ty::optional(Ty::int())),
                     );
                 }
             }
         }
-        for (bucket, key, name, ty) in [
-            ("Array", ArrayFirstWhereMethod, "first", element.clone()),
-            ("Array", ArrayLastWhereMethod, "last", element.clone()),
-            ("String", StringFirstWhereMethod, "first", Ty::String),
-            ("String", StringLastWhereMethod, "last", Ty::String),
-        ] {
-            self.register_builtin(
-                Owner::Primitive(bucket),
-                signature(
-                    key,
-                    name,
-                    vec![labeled(
-                        "where",
-                        "predicate",
-                        Ty::func(vec![ty.clone()], Ty::Bool),
-                    )],
-                    Ty::optional(ty),
-                ),
-            );
+        let test = || labeled("where", "predicate", func([element.clone()], Ty::Bool));
+        let text_test = || labeled("where", "predicate", func([Ty::String], Ty::Bool));
+        let items = || Ty::array(element.clone());
+        let count = || arg("count", Ty::int());
+        let halves = || Ty::optional(Ty::tuple([items(), items()]));
+        declare! { self, Owner::Primitive("Array");
+            ArrayFirstWhereMethod "first"(test()) -> Ty::optional(element.clone());
+            ArrayLastWhereMethod "last"(test()) -> Ty::optional(element.clone());
+            ArrayPrefixMethod "prefix"(count()) -> items();
+            ArraySuffixMethod "suffix"(count()) -> items();
+            ArrayDropFirstMethod "dropFirst"(count().default_int(1)) -> items();
+            ArrayDropLastMethod "dropLast"(count().default_int(1)) -> items();
+            ArrayHasPrefixMethod "hasPrefix"(arg("other", items())) -> Ty::Bool;
+            ArrayHasSuffixMethod "hasSuffix"(arg("other", items())) -> Ty::Bool;
+            ArraySplitOnceMethod "splitOnce"(named("separator", element.clone())) -> halves();
+            ArraySplitLastMethod "splitLast"(named("separator", element.clone())) -> halves();
         }
 
-        let array = Ty::array(element.clone());
-        for (key, name, default_one) in [
-            (ArrayPrefixMethod, "prefix", false),
-            (ArraySuffixMethod, "suffix", false),
-            (ArrayDropFirstMethod, "dropFirst", true),
-            (ArrayDropLastMethod, "dropLast", true),
-        ] {
-            let default = default_one.then_some(ConstValue::Int {
-                kind: IntKind::Int,
-                value: 1,
-            });
-            self.register_builtin(
-                Owner::Primitive("Array"),
-                signature(
-                    key,
-                    name,
-                    vec![arg("count", Ty::int()).default(default)],
-                    array.clone(),
-                ),
-            );
+        let mapped = self.type_parameter("U", &[]);
+        let offset = || Ty::optional(Ty::int());
+        let substring = || labeled("of", "substring", Ty::String);
+        let within = || labeled("in", "range", range.clone());
+        declare! { self, Owner::Primitive("String");
+            StringFirstWhereMethod "first"(text_test()) -> Ty::optional(Ty::String);
+            StringLastWhereMethod "last"(text_test()) -> Ty::optional(Ty::String);
+            StringByteOffsetOfInMethod "byteOffset"(substring(), within()) -> offset();
+            StringLastByteOffsetOfMethod "lastByteOffset"(substring()) -> offset();
+            StringLastByteOffsetOfInMethod "lastByteOffset"(substring(), within()) -> offset();
+            StringFilterMethod "filter"(arg("predicate", func([Ty::String], Ty::Bool)))
+                -> Ty::String;
+            StringMapMethod "map"(arg("transform", func([Ty::String], mapped.ty())))
+                -> Ty::array(mapped.ty()), generic([mapped]);
+            StringSortedMethod "sorted"() -> Ty::array(Ty::String);
+            StringSortedByMethod "sorted"(
+                labeled("by", "areInIncreasingOrder", func([Ty::String, Ty::String], Ty::Bool)),
+            ) -> Ty::array(Ty::String);
         }
-        for (key, name) in [
-            (ArrayHasPrefixMethod, "hasPrefix"),
-            (ArrayHasSuffixMethod, "hasSuffix"),
-        ] {
-            self.register_builtin(
-                Owner::Primitive("Array"),
-                signature(key, name, vec![arg("other", array.clone())], Ty::Bool),
-            );
-        }
-        for (key, name) in [
-            (ArraySplitOnceMethod, "splitOnce"),
-            (ArraySplitLastMethod, "splitLast"),
-        ] {
-            let pair = Ty::Tuple(vec![
-                TupleFieldTy {
-                    label: None,
-                    ty: array.clone()
-                };
-                2
-            ]);
-            self.register_builtin(
-                Owner::Primitive("Array"),
-                signature(
-                    key,
-                    name,
-                    vec![named("separator", element.clone())],
-                    Ty::optional(pair),
-                ),
-            );
-        }
-
-        for (key, name, bounded) in [
-            (StringByteOffsetOfInMethod, "byteOffset", true),
-            (StringLastByteOffsetOfMethod, "lastByteOffset", false),
-            (StringLastByteOffsetOfInMethod, "lastByteOffset", true),
-        ] {
-            let mut params = vec![labeled("of", "substring", Ty::String)];
-            if bounded {
-                params.push(labeled("in", "range", range.clone()));
-            }
-            self.register_builtin(
-                Owner::Primitive("String"),
-                signature(key, name, params, Ty::optional(Ty::int())),
-            );
-        }
-        self.register_builtin(
-            Owner::Primitive("String"),
-            signature(
-                StringFilterMethod,
-                "filter",
-                vec![arg("predicate", Ty::func(vec![Ty::String], Ty::Bool))],
-                Ty::String,
-            ),
-        );
-        let id = self.alloc_type_param();
-        let item = Ty::Param {
-            id,
-            name: "U".into(),
-        };
-        self.register_builtin(
-            Owner::Primitive("String"),
-            signature(
-                StringMapMethod,
-                "map",
-                vec![arg("transform", Ty::func(vec![Ty::String], item.clone()))],
-                Ty::array(item),
-            )
-            .generic(vec![HirGenericParam {
-                id,
-                name: "U".into(),
-                bounds: vec![],
-            }]),
-        );
-        self.register_builtin(
-            Owner::Primitive("String"),
-            signature(StringSortedMethod, "sorted", vec![], Ty::array(Ty::String)),
-        );
-        self.register_builtin(
-            Owner::Primitive("String"),
-            signature(
-                StringSortedByMethod,
-                "sorted",
-                vec![labeled(
-                    "by",
-                    "areInIncreasingOrder",
-                    Ty::func(vec![Ty::String, Ty::String], Ty::Bool),
-                )],
-                Ty::array(Ty::String),
-            ),
-        );
     }
 }

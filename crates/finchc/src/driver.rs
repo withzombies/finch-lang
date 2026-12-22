@@ -417,58 +417,40 @@ fn build_filtered(
 /// Builds a Finch file or package to a temporary executable and executes it,
 /// streaming stdout/stderr directly to the parent terminal (`finchc run`).
 pub fn run_interactive(args: &RunArgs) -> Result<i32, DriverError> {
-    let tmp = TempRunDir::new("finchc-run")?;
-    let bin_path = tmp.path().join("finch_app");
-    let build_args = BuildArgs {
-        path: args.path.clone(),
-        output: Some(bin_path),
-        release: args.release,
-        keep_obj: false,
-        runtime_lib: args.runtime_lib.clone(),
-        target: args.target.clone(),
-        no_cache: args.no_cache,
-    };
-    let outcome = build(&build_args, false)?;
-
-    let status = Command::new(&outcome.linked.output_path)
-        .args(&args.app_args)
-        .status()
-        .map_err(|source| DriverError::Io {
-            action: "execute compiled binary",
-            path: outcome.linked.output_path.clone(),
-            source,
-        })?;
+    let status = run_with(args, Command::status)?;
     Ok(status.code().unwrap_or(1))
 }
 
 /// Builds and runs a Finch binary while capturing stdout, stderr, and exit code
 /// (ideal for programmatic integration tests).
 pub fn run_captured(args: &RunArgs) -> Result<RunOutcome, DriverError> {
+    let output = run_with(args, Command::output)?;
+    Ok(RunOutcome {
+        exit_code: output.status.code().unwrap_or(1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+fn run_with<T>(
+    args: &RunArgs,
+    execute: impl FnOnce(&mut Command) -> std::io::Result<T>,
+) -> Result<T, DriverError> {
     let tmp = TempRunDir::new("finchc-run")?;
-    let bin_path = tmp.path().join("finch_app");
     let build_args = BuildArgs {
         path: args.path.clone(),
-        output: Some(bin_path),
+        output: Some(tmp.path().join("finch_app")),
         release: args.release,
         keep_obj: false,
         runtime_lib: args.runtime_lib.clone(),
         target: args.target.clone(),
         no_cache: args.no_cache,
     };
-    let outcome = build(&build_args, false)?;
-
-    let output = Command::new(&outcome.linked.output_path)
-        .args(&args.app_args)
-        .output()
-        .map_err(|source| DriverError::Io {
-            action: "execute compiled binary",
-            path: outcome.linked.output_path.clone(),
-            source,
-        })?;
-    Ok(RunOutcome {
-        exit_code: output.status.code().unwrap_or(1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    let binary = build(&build_args, false)?.linked.output_path;
+    execute(Command::new(&binary).args(&args.app_args)).map_err(|source| DriverError::Io {
+        action: "execute compiled binary",
+        path: binary,
+        source,
     })
 }
 

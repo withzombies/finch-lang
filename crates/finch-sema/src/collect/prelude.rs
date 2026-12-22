@@ -1,11 +1,20 @@
 //! Prelude traits, standard types and the five unqualified functions.
 
 use super::{
-    AssocTypeInfo, DefId, DefKind, EnumCaseInfo, EnumInfo, ExitEffectSummary, ExitViolationKind,
-    ExitViolationReason, HirGenericParam, MaxInvocations, ModuleId, ModuleScope, OpaqueInfo, Owner,
-    PackageId, ParamSummary, SemaContext, Span, TraitInfo, Ty, TypeAliasInfo, TypeFacts, Vis,
-    WellKnown, arg, labeled, named, signature,
+    AssocTypeInfo, DefId, DefKind, EnumCaseInfo, EnumInfo, ExitEffectSummary, HirGenericParam,
+    MaxInvocations, ModuleId, ModuleScope, OpaqueInfo, Owner, PackageId, ParamSummary, SemaContext,
+    Span, TraitInfo, Ty, TypeAliasInfo, TypeFacts, Vis, WellKnown, arg, declare, func, handle,
+    labeled, named, plain_enum, projection, scope, signature,
 };
+
+/// Whether tasks can share an opaque value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sharing {
+    TaskLocal,
+    Shared,
+    /// Shared when its generic argument is `Send`.
+    IfItem,
+}
 
 impl SemaContext {
     pub(super) fn seed_prelude_and_stdlib(&mut self) {
@@ -38,834 +47,342 @@ impl SemaContext {
     }
 
     fn seed_language_traits(&mut self) {
-        // ---- Built-in traits ----
-        self.seed_trait(WellKnown::Send, "Send", &[], &[]);
-        self.seed_trait(WellKnown::Drop, "Drop", &[], &[]);
-        self.seed_trait(
-            WellKnown::Cursor,
-            "Cursor",
-            &[("Item", &[])],
-            &[WellKnown::Sequence.def_id()],
-        );
-        self.seed_trait(
-            WellKnown::Sequence,
-            "Sequence",
-            &[("Iter", &[WellKnown::Cursor.def_id()])],
-            &[WellKnown::Iterable.def_id()],
-        );
-        self.seed_trait(
-            WellKnown::Iterable,
-            "Iterable",
-            &[("Iter", &[WellKnown::Cursor.def_id()])],
-            &[],
-        );
-        self.seed_trait(WellKnown::Encode, "Encode", &[], &[]);
-        self.seed_trait(WellKnown::Encoder, "Encoder", &[], &[]);
-        self.seed_trait(WellKnown::Decode, "Decode", &[], &[]);
-        self.seed_trait(WellKnown::RecordDecoder, "RecordDecoder", &[], &[]);
-        self.seed_trait(
-            WellKnown::Decoder,
-            "Decoder",
-            &[("Record", &[WellKnown::RecordDecoder.def_id()])],
-            &[],
-        );
-        self.seed_trait(WellKnown::Debug, "Debug", &[], &[]);
-        self.seed_trait(WellKnown::Display, "Display", &[], &[]);
-        self.seed_trait(WellKnown::Equatable, "Equatable", &[], &[]);
-        self.seed_trait(
-            WellKnown::Hashable,
-            "Hashable",
-            &[],
-            &[WellKnown::Equatable.def_id()],
-        );
-        self.seed_trait(
-            WellKnown::Comparable,
-            "Comparable",
-            &[],
-            &[WellKnown::Equatable.def_id()],
-        );
-        self.seed_trait(WellKnown::DefaultTrait, "Default", &[], &[]);
+        use WellKnown::*;
+        self.seed_trait(Send, "Send", &[], &[]);
+        self.seed_trait(Drop, "Drop", &[], &[]);
+        self.seed_trait(Cursor, "Cursor", &[("Item", &[])], &[Sequence]);
+        self.seed_trait(Sequence, "Sequence", &[("Iter", &[Cursor])], &[Iterable]);
+        self.seed_trait(Iterable, "Iterable", &[("Iter", &[Cursor])], &[]);
+        self.seed_trait(Encode, "Encode", &[], &[]);
+        self.seed_trait(Encoder, "Encoder", &[], &[]);
+        self.seed_trait(Decode, "Decode", &[], &[]);
+        self.seed_trait(RecordDecoder, "RecordDecoder", &[], &[]);
+        self.seed_trait(Decoder, "Decoder", &[("Record", &[RecordDecoder])], &[]);
+        self.seed_trait(Debug, "Debug", &[], &[]);
+        self.seed_trait(Display, "Display", &[], &[]);
+        self.seed_trait(Equatable, "Equatable", &[], &[]);
+        self.seed_trait(Hashable, "Hashable", &[], &[Equatable]);
+        self.seed_trait(Comparable, "Comparable", &[], &[Equatable]);
+        self.seed_trait(DefaultTrait, "Default", &[], &[]);
 
-        // ---- Trait methods ----
-        // Drop.drop()
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Drop),
-            signature(WellKnown::DropMethod, "drop", vec![], Ty::Void),
-        );
-        // Cursor.next() -> Item?
-        let cursor_item = Ty::AssocProj {
-            base: Box::new(Ty::SelfTy),
-            trait_def: WellKnown::Cursor.def_id(),
-            assoc_name: "Item".to_string(),
-        };
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Cursor),
-            signature(
-                WellKnown::CursorNextMethod,
-                "next",
-                vec![],
-                Ty::optional(cursor_item),
-            ),
-        );
+        let associated = |of: WellKnown, name: &str| projection(Ty::SelfTy, of, name);
+        let reply = self.type_parameter("R", &[]);
+        declare! { self, Owner::Requirement(Drop);
+            DropMethod "drop"() -> Ty::Void;
+        }
+        declare! { self, Owner::Requirement(Cursor);
+            CursorNextMethod "next"() -> Ty::optional(associated(Cursor, "Item"));
+        }
         // A Sequence names the cursor type returned by its scope-free factory.
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Sequence),
-            signature(
-                WellKnown::SequenceIterMethod,
-                "iter",
-                vec![],
-                Ty::AssocProj {
-                    base: Box::new(Ty::SelfTy),
-                    trait_def: WellKnown::Sequence.def_id(),
-                    assoc_name: "Iter".to_string(),
-                },
-            ),
-        );
-        // Iterable.cursor(in scope: Scope) -> Iter
-        let iter_proj = Ty::AssocProj {
-            base: Box::new(Ty::SelfTy),
-            trait_def: WellKnown::Iterable.def_id(),
-            assoc_name: "Iter".to_string(),
-        };
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Iterable),
-            signature(
-                WellKnown::IterableCursorMethod,
-                "cursor",
-                vec![labeled(
-                    "in",
-                    "scope",
-                    Ty::well_known_opaque(WellKnown::Scope, vec![]),
-                )],
-                iter_proj.clone(),
-            ),
-        );
-        let result = self.alloc_type_param();
-        let result_ty = Ty::Param {
-            id: result,
-            name: "R".to_string(),
-        };
-        self.register_builtin(
-            Owner::DefaultMethod(WellKnown::Iterable),
-            signature(
-                WellKnown::IterableWithCursorMethod,
-                "withCursor",
-                vec![arg("body", Ty::func(vec![iter_proj], result_ty.clone()))],
-                result_ty,
-            )
-            .generic(vec![HirGenericParam {
-                id: result,
-                name: "R".to_owned(),
-                bounds: vec![],
-            }]),
-        );
-        self.callback_summaries.insert(
-            WellKnown::IterableWithCursorMethod.def_id(),
-            vec![ParamSummary {
-                max_invocations: MaxInvocations::ZeroOrOne,
-                ..ParamSummary::default()
-            }],
-        );
-        self.exit_summaries.insert(
-            WellKnown::IterableWithCursorMethod.def_id(),
-            ExitEffectSummary {
-                can_spawn: true,
-                can_park: true,
-                reasons: vec![ExitViolationReason {
-                    kind: ExitViolationKind::Parks,
-                    detail: "`withCursor` may wait while draining producers".to_string(),
-                    call_chain: vec!["withCursor".to_string()],
-                }],
-                ..ExitEffectSummary::default()
-            },
-        );
-        // Encode.encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError>
-        let (tp_enc, tp_enc_ty) = self.type_parameter("E", vec![WellKnown::Encoder.def_id()]);
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Encode),
-            signature(
-                WellKnown::EncodeMethod,
-                "encode",
-                vec![labeled("to", "encoder", tp_enc_ty)],
-                Ty::result(
-                    Ty::Void,
-                    Ty::well_known_enum(WellKnown::EncodeError, vec![]),
-                ),
-            )
-            .generic(vec![tp_enc]),
-        );
-        // Encoder methods: beginRecord(_:), field(_:value:), endRecord()
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Encoder),
-            signature(
-                WellKnown::EncoderBeginRecordMethod,
-                "beginRecord",
-                vec![arg("name", Ty::String)],
-                Ty::result(
-                    Ty::Void,
-                    Ty::well_known_enum(WellKnown::EncodeError, vec![]),
-                ),
-            ),
-        );
-        let (tp_fv, tp_fv_ty) = self.type_parameter("T", vec![WellKnown::Encode.def_id()]);
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Encoder),
-            signature(
-                WellKnown::EncoderFieldMethod,
-                "field",
-                vec![arg("name", Ty::String), named("value", tp_fv_ty)],
-                Ty::result(
-                    Ty::Void,
-                    Ty::well_known_enum(WellKnown::EncodeError, vec![]),
-                ),
-            )
-            .generic(vec![tp_fv]),
-        );
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Encoder),
-            signature(
-                WellKnown::EncoderEndRecordMethod,
-                "endRecord",
-                vec![],
-                Ty::result(
-                    Ty::Void,
-                    Ty::well_known_enum(WellKnown::EncodeError, vec![]),
-                ),
-            ),
-        );
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Encoder),
-            signature(
-                WellKnown::EncoderIntegerMethod,
-                "integer",
-                vec![arg("value", Ty::int())],
-                Ty::result(
-                    Ty::Void,
-                    Ty::well_known_enum(WellKnown::EncodeError, vec![]),
-                ),
-            ),
-        );
-        self.register_builtin(
-            Owner::DefaultMethod(WellKnown::Encoder),
-            signature(
-                WellKnown::EncoderStringMethod,
-                "string",
-                vec![arg("value", Ty::String)],
-                Ty::result(
-                    Ty::Void,
-                    Ty::well_known_enum(WellKnown::EncodeError, vec![]),
-                ),
-            ),
-        );
-        self.register_builtin(
-            Owner::DefaultMethod(WellKnown::Encoder),
-            signature(
-                WellKnown::EncoderBooleanMethod,
-                "boolean",
-                vec![arg("value", Ty::Bool)],
-                Ty::result(
-                    Ty::Void,
-                    Ty::well_known_enum(WellKnown::EncodeError, vec![]),
-                ),
-            ),
-        );
-        self.register_builtin(
-            Owner::DefaultMethod(WellKnown::Encoder),
-            signature(
-                WellKnown::EncoderFloatMethod,
-                "float",
-                vec![arg("value", Ty::Float64)],
-                Ty::result(
-                    Ty::Void,
-                    Ty::well_known_enum(WellKnown::EncodeError, vec![]),
-                ),
-            ),
-        );
-        self.register_builtin(
-            Owner::DefaultMethod(WellKnown::Encoder),
-            signature(
-                WellKnown::EncoderNullMethod,
-                "null",
-                vec![],
-                Ty::result(
-                    Ty::Void,
-                    Ty::well_known_enum(WellKnown::EncodeError, vec![]),
-                ),
-            ),
-        );
-        // Decoder methods: record(_:), integer(), string(), boolean() (default), optional<T: Decode>()
-        let decoder_record_proj = Ty::AssocProj {
-            base: Box::new(Ty::SelfTy),
-            trait_def: WellKnown::Decoder.def_id(),
-            assoc_name: "Record".to_string(),
-        };
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Decoder),
-            signature(
-                WellKnown::DecoderRecordMethod,
-                "record",
-                vec![arg("name", Ty::String)],
-                Ty::result(
-                    decoder_record_proj,
-                    Ty::well_known_enum(WellKnown::DecodeError, vec![]),
-                ),
-            ),
-        );
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Decoder),
-            signature(
-                WellKnown::DecoderIntegerMethod,
-                "integer",
-                vec![],
-                Ty::result(
-                    Ty::int(),
-                    Ty::well_known_enum(WellKnown::DecodeError, vec![]),
-                ),
-            ),
-        );
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Decoder),
-            signature(
-                WellKnown::DecoderStringMethod,
-                "string",
-                vec![],
-                Ty::result(
-                    Ty::String,
-                    Ty::well_known_enum(WellKnown::DecodeError, vec![]),
-                ),
-            ),
-        );
-        self.register_builtin(
-            Owner::DefaultMethod(WellKnown::Decoder),
-            signature(
-                WellKnown::DecoderFloatMethod,
-                "float",
-                vec![],
-                Ty::result(
-                    Ty::Float64,
-                    Ty::well_known_enum(WellKnown::DecodeError, vec![]),
-                ),
-            ),
-        );
-        self.register_builtin(
-            Owner::DefaultMethod(WellKnown::Decoder),
-            signature(
-                WellKnown::DecoderBooleanMethod,
-                "boolean",
-                vec![],
-                Ty::result(
-                    Ty::Bool,
-                    Ty::well_known_enum(WellKnown::DecodeError, vec![]),
-                ),
-            ),
-        );
-        let (tp_dec_opt, tp_dec_opt_ty) =
-            self.type_parameter("T", vec![WellKnown::Decode.def_id()]);
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Decoder),
-            signature(
-                WellKnown::DecoderOptionalMethod,
-                "optional",
-                vec![],
-                Ty::result(
-                    Ty::optional(tp_dec_opt_ty),
-                    Ty::well_known_enum(WellKnown::DecodeError, vec![]),
-                ),
-            )
-            .generic(vec![tp_dec_opt]),
-        );
-        // RecordDecoder methods: field<T: Decode>(_:), required<T: Decode>(_:) (default)
-        let (tp_rd_field, tp_rd_field_ty) =
-            self.type_parameter("T", vec![WellKnown::Decode.def_id()]);
-        self.register_builtin(
-            Owner::Requirement(WellKnown::RecordDecoder),
-            signature(
-                WellKnown::RecordDecoderFieldMethod,
-                "field",
-                vec![arg("name", Ty::String)],
-                Ty::result(
-                    Ty::well_known_enum(WellKnown::Field, vec![tp_rd_field_ty]),
-                    Ty::well_known_enum(WellKnown::DecodeError, vec![]),
-                ),
-            )
-            .generic(vec![tp_rd_field]),
-        );
-        let (tp_rd_req, tp_rd_req_ty) = self.type_parameter("T", vec![WellKnown::Decode.def_id()]);
-        self.register_builtin(
-            Owner::DefaultMethod(WellKnown::RecordDecoder),
-            signature(
-                WellKnown::RecordDecoderRequiredMethod,
-                "required",
-                vec![arg("name", Ty::String)],
-                Ty::result(
-                    tp_rd_req_ty,
-                    Ty::well_known_enum(WellKnown::DecodeError, vec![]),
-                ),
-            )
-            .generic(vec![tp_rd_req]),
-        );
-        // Decode: static func decode<D: Decoder>(from decoder: D) -> Result<Self, DecodeError>
-        let (tp_dec, tp_dec_ty) = self.type_parameter("D", vec![WellKnown::Decoder.def_id()]);
-        self.register_builtin(
-            Owner::StaticRequirement(WellKnown::Decode),
-            signature(
-                WellKnown::DecodeMethod,
-                "decode",
-                vec![labeled("from", "decoder", tp_dec_ty)],
-                Ty::result(
-                    Ty::SelfTy,
-                    Ty::well_known_enum(WellKnown::DecodeError, vec![]),
-                ),
-            )
-            .generic(vec![tp_dec]),
-        );
-        // Debug.debugDescription() -> String
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Debug),
-            signature(
-                WellKnown::DebugDescriptionMethod,
-                "debugDescription",
-                vec![],
-                Ty::String,
-            ),
-        );
-        // Display.description() -> String
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Display),
-            signature(
-                WellKnown::DisplayDescriptionMethod,
-                "description",
-                vec![],
-                Ty::String,
-            ),
-        );
-        // Equatable.equals(_ other: Self) -> Bool
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Equatable),
-            signature(
-                WellKnown::EquatableEqualsMethod,
-                "equals",
-                vec![arg("other", Ty::SelfTy)],
-                Ty::Bool,
-            ),
-        );
-        // Hashable.hash(into hasher: Hasher) -> Void
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Hashable),
-            signature(
-                WellKnown::HashableHashMethod,
-                "hash",
-                vec![labeled(
-                    "into",
-                    "hasher",
-                    Ty::well_known_opaque(WellKnown::Hasher, vec![]),
-                )],
-                Ty::Void,
-            ),
-        );
-        // Comparable.compare(to other: Self) -> Ordering
-        self.register_builtin(
-            Owner::Requirement(WellKnown::Comparable),
-            signature(
-                WellKnown::ComparableCompareMethod,
-                "compare",
-                vec![labeled("to", "other", Ty::SelfTy)],
-                Ty::well_known_enum(WellKnown::Ordering, vec![]),
-            ),
-        );
-        // Default: static func defaultValue() -> Self
-        self.register_builtin(
-            Owner::StaticRequirement(WellKnown::DefaultTrait),
-            signature(
-                WellKnown::DefaultValueMethod,
-                "defaultValue",
-                vec![],
-                Ty::SelfTy,
-            ),
-        );
+        declare! { self, Owner::Requirement(Sequence);
+            SequenceIterMethod "iter"() -> associated(Sequence, "Iter");
+        }
+        declare! { self, Owner::Requirement(Iterable);
+            IterableCursorMethod "cursor"(labeled("in", "scope", scope()))
+                -> associated(Iterable, "Iter");
+        }
+        // Every witness uses this body, so callers can rely on its effects.
+        declare! { self, Owner::DefaultMethod(Iterable);
+            IterableWithCursorMethod "withCursor"(
+                arg("body", func([associated(Iterable, "Iter")], reply.ty())).at_most_once(),
+            ) -> reply.ty(),
+                generic([reply]),
+                parks("withCursor", "`withCursor` may wait while draining producers"),
+                also_spawns();
+        }
+
+        let encoded = || Ty::result(Ty::Void, plain_enum(EncodeError));
+        let encoder = self.type_parameter("E", &[Encoder]);
+        let field = self.type_parameter("T", &[Encode]);
+        declare! { self, Owner::Requirement(Encode);
+            EncodeMethod "encode"(labeled("to", "encoder", encoder.ty())) -> encoded(),
+                generic([encoder]);
+        }
+        declare! { self, Owner::Requirement(Encoder);
+            EncoderBeginRecordMethod "beginRecord"(arg("name", Ty::String)) -> encoded();
+            EncoderFieldMethod "field"(arg("name", Ty::String), named("value", field.ty()))
+                -> encoded(), generic([field]);
+            EncoderEndRecordMethod "endRecord"() -> encoded();
+            EncoderIntegerMethod "integer"(arg("value", Ty::int())) -> encoded();
+        }
+        declare! { self, Owner::DefaultMethod(Encoder);
+            EncoderStringMethod "string"(arg("value", Ty::String)) -> encoded();
+            EncoderBooleanMethod "boolean"(arg("value", Ty::Bool)) -> encoded();
+            EncoderFloatMethod "float"(arg("value", Ty::Float64)) -> encoded();
+            EncoderNullMethod "null"() -> encoded();
+        }
+
+        let decoded = |ok: Ty| Ty::result(ok, plain_enum(DecodeError));
+        let value = self.type_parameter("T", &[Decode]);
+        let field = self.type_parameter("T", &[Decode]);
+        let required = self.type_parameter("T", &[Decode]);
+        let decoder = self.type_parameter("D", &[Decoder]);
+        declare! { self, Owner::Requirement(Decoder);
+            DecoderRecordMethod "record"(arg("name", Ty::String))
+                -> decoded(associated(Decoder, "Record"));
+            DecoderIntegerMethod "integer"() -> decoded(Ty::int());
+            DecoderStringMethod "string"() -> decoded(Ty::String);
+        }
+        declare! { self, Owner::DefaultMethod(Decoder);
+            DecoderFloatMethod "float"() -> decoded(Ty::Float64);
+            DecoderBooleanMethod "boolean"() -> decoded(Ty::Bool);
+        }
+        declare! { self, Owner::Requirement(Decoder);
+            DecoderOptionalMethod "optional"() -> decoded(Ty::optional(value.ty())),
+                generic([value]);
+        }
+        declare! { self, Owner::Requirement(RecordDecoder);
+            RecordDecoderFieldMethod "field"(arg("name", Ty::String))
+                -> decoded(Ty::well_known_enum(Field, vec![field.ty()])), generic([field]);
+        }
+        declare! { self, Owner::DefaultMethod(RecordDecoder);
+            RecordDecoderRequiredMethod "required"(arg("name", Ty::String))
+                -> decoded(required.ty()), generic([required]);
+        }
+        declare! { self, Owner::StaticRequirement(Decode);
+            DecodeMethod "decode"(labeled("from", "decoder", decoder.ty()))
+                -> decoded(Ty::SelfTy), generic([decoder]);
+        }
+
+        declare! { self, Owner::Requirement(Debug);
+            DebugDescriptionMethod "debugDescription"() -> Ty::String;
+        }
+        declare! { self, Owner::Requirement(Display);
+            DisplayDescriptionMethod "description"() -> Ty::String;
+        }
+        declare! { self, Owner::Requirement(Equatable);
+            EquatableEqualsMethod "equals"(arg("other", Ty::SelfTy)) -> Ty::Bool;
+        }
+        declare! { self, Owner::Requirement(Hashable);
+            HashableHashMethod "hash"(labeled("into", "hasher", handle(Hasher, []))) -> Ty::Void;
+        }
+        declare! { self, Owner::Requirement(Comparable);
+            ComparableCompareMethod "compare"(labeled("to", "other", Ty::SelfTy))
+                -> plain_enum(Ordering);
+        }
+        declare! { self, Owner::StaticRequirement(DefaultTrait);
+            DefaultValueMethod "defaultValue"() -> Ty::SelfTy;
+        }
     }
 
     fn seed_language_types(&mut self) {
-        // ---- Prelude typealias: `pub typealias Map<K, V> = Dictionary<K, V>` ----
-        {
-            let (mk, mk_ty) = self.type_parameter("K", vec![]);
-            let (mv, mv_ty) = self.type_parameter("V", vec![]);
-            let map_def = WellKnown::MapAlias.def_id();
-            self.register_def(
-                map_def,
-                ModuleId::PRELUDE,
-                PackageId::STD,
-                "Map",
-                Vis::Pub,
-                DefKind::TypeAlias,
-                Span::DUMMY,
-            );
-            self.type_aliases.insert(
-                map_def,
-                TypeAliasInfo {
-                    def_id: map_def,
-                    module_id: ModuleId::PRELUDE,
-                    package_id: PackageId::STD,
-                    name: "Map".to_string(),
-                    vis: Vis::Pub,
-                    generics: vec![mk, mv],
-                    target: Ty::dict(mk_ty, mv_ty),
-                    span: Span::DUMMY,
-                },
-            );
-            if let Some(m) = self.modules.get_mut(&ModuleId::PRELUDE) {
-                m.types.insert("Map".to_string(), map_def);
+        let [key, value] = ["K", "V"].map(|name| self.type_parameter(name, &[]));
+        let map_def = WellKnown::MapAlias.def_id();
+        self.register_def(
+            map_def,
+            ModuleId::PRELUDE,
+            PackageId::STD,
+            "Map",
+            Vis::Pub,
+            DefKind::TypeAlias,
+            Span::DUMMY,
+        );
+        self.type_aliases.insert(
+            map_def,
+            TypeAliasInfo {
+                def_id: map_def,
+                module_id: ModuleId::PRELUDE,
+                package_id: PackageId::STD,
+                name: "Map".to_string(),
+                vis: Vis::Pub,
+                target: Ty::dict(key.ty(), value.ty()),
+                generics: vec![key, value],
+                span: Span::DUMMY,
+            },
+        );
+        self.expose_type(ModuleId::PRELUDE, "Map", map_def);
+        self.seed_enums();
+        self.seed_opaques();
+
+        // The modules that work with these prelude types name them too.
+        use WellKnown::*;
+        let modules: [(ModuleId, &[(&str, WellKnown)]); 5] = [
+            (
+                ModuleId::STD_TASKS,
+                &[
+                    ("Cancellation", Cancellation),
+                    ("CancellationError", CancellationError),
+                    ("TimeoutError", TimeoutError),
+                ],
+            ),
+            (
+                ModuleId::STD_SYNC,
+                &[
+                    ("Atomic", Atomic),
+                    ("Mutex", Mutex),
+                    ("Semaphore", Semaphore),
+                    ("Service", Service),
+                    ("ServiceError", ServiceError),
+                    ("StartupError", StartupError),
+                    ("PermitAttempt", PermitAttempt),
+                ],
+            ),
+            (ModuleId::STD_STREAMS, &[("Stream", Stream)]),
+            (
+                ModuleId::STD_IO,
+                &[
+                    ("Socket", Socket),
+                    ("Listener", Listener),
+                    ("File", File),
+                    ("Reader", Reader),
+                    ("IOError", IOError),
+                ],
+            ),
+            (ModuleId::STD_JSON, &[("JsonError", JsonError)]),
+        ];
+        for (module, types) in modules {
+            for (name, id) in types {
+                self.expose_type(module, name, id.def_id());
             }
         }
+    }
 
-        // ---- Built-in enums ----
-        // Never {}
+    fn seed_enums(&mut self) {
+        use WellKnown::*;
+        let text = || Some(Ty::String);
+        self.seed_enum(Never, "Never", [], []);
+        let value = self.type_parameter("T", &[]);
+        let some = Some(value.ty());
         self.seed_enum(
-            WellKnown::Never,
-            ModuleId::PRELUDE,
-            "Never",
-            vec![],
-            vec![],
-            true,
-        );
-        // Optional<T> { case none; case some(T) }
-        let (opt_t, opt_t_ty) = self.type_parameter("T", vec![]);
-        self.seed_enum(
-            WellKnown::Optional,
-            ModuleId::PRELUDE,
+            Optional,
             "Optional",
-            vec![opt_t],
-            vec![("none", vec![]), ("some", vec![opt_t_ty])],
-            true,
+            [value],
+            [("none", None), ("some", some)],
         );
-        // Result<T, E> { case ok(T); case err(E) }
-        let (res_t, res_t_ty) = self.type_parameter("T", vec![]);
-        let (res_e, res_e_ty) = self.type_parameter("E", vec![]);
+        let [value, error] = ["T", "E"].map(|name| self.type_parameter(name, &[]));
+        let cases = [("ok", Some(value.ty())), ("err", Some(error.ty()))];
+        self.seed_enum(Result, "Result", [value, error], cases);
+        let value = self.type_parameter("T", &[]);
+        let cases = [("missing", None), ("present", Some(value.ty()))];
+        self.seed_enum(Field, "Field", [value], cases);
         self.seed_enum(
-            WellKnown::Result,
-            ModuleId::PRELUDE,
-            "Result",
-            vec![res_t, res_e],
-            vec![("ok", vec![res_t_ty]), ("err", vec![res_e_ty])],
-            true,
-        );
-        // Field<T> { case missing; case present(T) }
-        let (field_t, field_t_ty) = self.type_parameter("T", vec![]);
-        self.seed_enum(
-            WellKnown::Field,
-            ModuleId::PRELUDE,
-            "Field",
-            vec![field_t],
-            vec![("missing", vec![]), ("present", vec![field_t_ty])],
-            true,
-        );
-        // NormalizationForm
-        self.seed_enum(
-            WellKnown::NormalizationForm,
-            ModuleId::PRELUDE,
+            NormalizationForm,
             "NormalizationForm",
-            vec![],
-            vec![
-                ("nfc", vec![]),
-                ("nfd", vec![]),
-                ("nfkc", vec![]),
-                ("nfkd", vec![]),
-            ],
-            true,
+            [],
+            ["nfc", "nfd", "nfkc", "nfkd"].map(|name| (name, None)),
         );
-        // Ordering
         self.seed_enum(
-            WellKnown::Ordering,
-            ModuleId::PRELUDE,
+            Ordering,
             "Ordering",
-            vec![],
-            vec![("less", vec![]), ("equal", vec![]), ("greater", vec![])],
-            true,
+            [],
+            ["less", "equal", "greater"].map(|name| (name, None)),
         );
-        // EncodeError / DecodeError / JsonError / IOError / SendError / ServiceError / PermitAttempt
         self.seed_enum(
-            WellKnown::EncodeError,
-            ModuleId::PRELUDE,
+            EncodeError,
             "EncodeError",
-            vec![],
-            vec![
-                ("failed", vec![Ty::String]),
-                ("ambiguousNull", vec![]),
-                ("unsupportedName", vec![Ty::String]),
+            [],
+            [
+                ("failed", text()),
+                ("ambiguousNull", None),
+                ("unsupportedName", text()),
             ],
-            true,
         );
         self.seed_enum(
-            WellKnown::DecodeError,
-            ModuleId::PRELUDE,
+            DecodeError,
             "DecodeError",
-            vec![],
-            vec![
-                ("missingKey", vec![Ty::String]),
-                ("unknownKey", vec![Ty::String]),
-                ("duplicateKey", vec![Ty::String]),
-                ("invalidValue", vec![Ty::String]),
-            ],
-            true,
+            [],
+            ["missingKey", "unknownKey", "duplicateKey", "invalidValue"].map(|name| (name, text())),
         );
         self.seed_enum(
-            WellKnown::JsonError,
-            ModuleId::PRELUDE,
+            JsonError,
             "JsonError",
-            vec![],
-            vec![
-                ("invalidSyntax", vec![Ty::String]),
-                ("missingKey", vec![Ty::String]),
-                ("unknownKey", vec![Ty::String]),
-                ("duplicateKey", vec![Ty::String]),
-                ("invalidValue", vec![Ty::String]),
-                ("ambiguousNull", vec![]),
+            [],
+            [
+                ("invalidSyntax", text()),
+                ("missingKey", text()),
+                ("unknownKey", text()),
+                ("duplicateKey", text()),
+                ("invalidValue", text()),
+                ("ambiguousNull", None),
             ],
-            true,
         );
         self.seed_enum(
-            WellKnown::IOError,
-            ModuleId::PRELUDE,
+            IOError,
             "IOError",
-            vec![],
-            vec![
-                ("closed", vec![]),
-                ("unsupported", vec![]),
-                ("notFound", vec![]),
-                ("other", vec![Ty::String]),
-                ("limitExceeded", vec![]),
+            [],
+            [
+                ("closed", None),
+                ("unsupported", None),
+                ("notFound", None),
+                ("other", text()),
+                ("limitExceeded", None),
             ],
-            true,
         );
         self.seed_enum(
-            WellKnown::SendError,
-            ModuleId::PRELUDE,
+            SendError,
             "SendError",
-            vec![],
-            vec![("closed", vec![]), ("full", vec![])],
-            true,
+            [],
+            [("closed", None), ("full", None)],
         );
         self.seed_enum(
-            WellKnown::ServiceError,
-            ModuleId::PRELUDE,
+            ServiceError,
             "ServiceError",
-            vec![],
-            vec![
-                ("unavailable", vec![]),
-                ("closed", vec![]),
-                ("outcomeUnknown", vec![]),
-            ],
-            true,
+            [],
+            ["unavailable", "closed", "outcomeUnknown"].map(|name| (name, None)),
         );
-        let (se_e, se_e_ty) = self.type_parameter("E", vec![]);
-        self.seed_enum(
-            WellKnown::StartupError,
-            ModuleId::PRELUDE,
-            "StartupError",
-            vec![se_e],
-            vec![
-                (
-                    "service",
-                    vec![Ty::well_known_enum(WellKnown::ServiceError, vec![])],
-                ),
-                ("initialization", vec![se_e_ty]),
-            ],
-            true,
-        );
-        let (te_e, te_e_ty) = self.type_parameter("E", vec![]);
-        self.seed_enum(
-            WellKnown::TimeoutError,
-            ModuleId::PRELUDE,
-            "TimeoutError",
-            vec![te_e],
-            vec![("expired", vec![]), ("operation", vec![te_e_ty])],
-            true,
-        );
-        let (ce_e, ce_e_ty) = self.type_parameter("E", vec![]);
-        self.seed_enum(
-            WellKnown::CancellationError,
-            ModuleId::PRELUDE,
-            "CancellationError",
-            vec![ce_e],
-            vec![("cancelled", vec![]), ("operation", vec![ce_e_ty])],
-            true,
-        );
-        self.seed_enum(
-            WellKnown::PermitAttempt,
-            ModuleId::PRELUDE,
-            "PermitAttempt",
-            vec![],
-            vec![("granted", vec![]), ("busy", vec![])],
-            true,
-        );
-
-        // ---- Built-in opaque / runtime handles ----
-        self.seed_opaque(
-            WellKnown::Range,
-            ModuleId::PRELUDE,
-            "Range",
-            1,
-            true,
-            vec![0],
-            false,
-        );
-        self.seed_opaque(
-            WellKnown::ClosedRange,
-            ModuleId::PRELUDE,
-            "ClosedRange",
-            1,
-            true,
-            vec![0],
-            false,
-        );
-        self.seed_opaque(
-            WellKnown::Utf8View,
-            ModuleId::PRELUDE,
-            "Utf8View",
-            0,
-            true,
-            vec![],
-            false,
-        );
-        for (view, name) in [
-            (WellKnown::Utf16View, "Utf16View"),
-            (WellKnown::Utf32View, "Utf32View"),
+        for (id, name, case, payload, wrapped) in [
+            (
+                StartupError,
+                "StartupError",
+                "service",
+                Some(plain_enum(ServiceError)),
+                "initialization",
+            ),
+            (TimeoutError, "TimeoutError", "expired", None, "operation"),
+            (
+                CancellationError,
+                "CancellationError",
+                "cancelled",
+                None,
+                "operation",
+            ),
         ] {
-            self.seed_opaque(view, ModuleId::PRELUDE, name, 0, true, vec![], false);
+            let error = self.type_parameter("E", &[]);
+            let cases = [(case, payload), (wrapped, Some(error.ty()))];
+            self.seed_enum(id, name, [error], cases);
         }
-        self.seed_opaque(
-            WellKnown::ScalarView,
-            ModuleId::PRELUDE,
-            "ScalarView",
-            0,
-            true,
-            vec![],
-            false,
+        self.seed_enum(
+            PermitAttempt,
+            "PermitAttempt",
+            [],
+            [("granted", None), ("busy", None)],
         );
-        self.seed_opaque(
-            WellKnown::UnicodeScalar,
-            ModuleId::PRELUDE,
-            "UnicodeScalar",
-            0,
-            true,
-            vec![],
-            false,
-        );
-        self.seed_opaque(
-            WellKnown::Hasher,
-            ModuleId::PRELUDE,
-            "Hasher",
-            0,
-            false,
-            vec![],
-            false,
-        );
-        self.seed_opaque(
-            WellKnown::Scope,
-            ModuleId::PRELUDE,
-            "Scope",
-            0,
-            false,
-            vec![],
-            false,
-        );
-        self.seed_opaque(
-            WellKnown::Atomic,
-            ModuleId::PRELUDE,
-            "Atomic",
-            1,
-            true,
-            vec![],
-            false,
-        );
-        self.seed_opaque(
-            WellKnown::Mutex,
-            ModuleId::PRELUDE,
-            "Mutex",
-            1,
-            true,
-            vec![0],
-            false,
-        );
-        self.seed_opaque(
-            WellKnown::Semaphore,
-            ModuleId::PRELUDE,
-            "Semaphore",
-            0,
-            true,
-            vec![],
-            false,
-        );
-        // Service<State> is ALWAYS Send even when State is a task-local class (`guide/src/isolation-and-sending.md#value-sharing-with-send`)!
-        self.seed_opaque(
-            WellKnown::Service,
-            ModuleId::PRELUDE,
-            "Service",
-            1,
-            true,
-            vec![],
-            false,
-        );
-        self.seed_opaque(
-            WellKnown::Channel,
-            ModuleId::PRELUDE,
-            "Channel",
-            1,
-            true,
-            vec![],
-            false,
-        );
-        self.seed_opaque(
-            WellKnown::Cancellation,
-            ModuleId::PRELUDE,
-            "Cancellation",
-            0,
-            true,
-            vec![],
-            false,
-        );
-        // Socket & Listener are trusted Send handles (`guide/src/files-and-networking.md#connecting-a-client-and-full-duplex-socket-sharing`)!
-        self.seed_opaque(
-            WellKnown::Socket,
-            ModuleId::PRELUDE,
-            "Socket",
-            0,
-            true,
-            vec![],
-            true,
-        );
-        self.seed_opaque(
-            WellKnown::Listener,
-            ModuleId::PRELUDE,
-            "Listener",
-            0,
-            true,
-            vec![],
-            true,
-        );
-        // Stream<T> is a lazy Iterable handle, Send when T: Send (`guide/src/actors-locks-and-cleanup.md#pull-based-and-concurrent-streams`, `guide/src/stdlib/streams.md#streamsmerge-2-way--collection-fan-in`).
-        self.seed_opaque(
-            WellKnown::Stream,
-            ModuleId::PRELUDE,
-            "Stream",
-            1,
-            true,
-            vec![0],
-            false,
-        );
-        // tasks.Pool is an opaque Send handle bounding ambient concurrency.
-        self.seed_opaque(
-            WellKnown::Pool,
-            ModuleId::STD_TASKS,
-            "Pool",
-            0,
-            true,
-            vec![],
-            false,
-        );
+    }
+
+    fn seed_opaques(&mut self) {
+        use Sharing::*;
+        use WellKnown::*;
+        let (prelude, tasks) = (ModuleId::PRELUDE, ModuleId::STD_TASKS);
+        for (id, module, name, generics, sharing, has_drop) in [
+            (Range, prelude, "Range", 1, IfItem, false),
+            (ClosedRange, prelude, "ClosedRange", 1, IfItem, false),
+            (Utf8View, prelude, "Utf8View", 0, Shared, false),
+            (Utf16View, prelude, "Utf16View", 0, Shared, false),
+            (Utf32View, prelude, "Utf32View", 0, Shared, false),
+            (ScalarView, prelude, "ScalarView", 0, Shared, false),
+            (UnicodeScalar, prelude, "UnicodeScalar", 0, Shared, false),
+            (Hasher, prelude, "Hasher", 0, TaskLocal, false),
+            (Scope, prelude, "Scope", 0, TaskLocal, false),
+            (Atomic, prelude, "Atomic", 1, Shared, false),
+            (Mutex, prelude, "Mutex", 1, IfItem, false),
+            (Semaphore, prelude, "Semaphore", 0, Shared, false),
+            // A service keeps its state on the owner task, so any state will do.
+            (Service, prelude, "Service", 1, Shared, false),
+            (Channel, prelude, "Channel", 1, Shared, false),
+            (Cancellation, prelude, "Cancellation", 0, Shared, false),
+            (Socket, prelude, "Socket", 0, Shared, true),
+            (Listener, prelude, "Listener", 0, Shared, true),
+            (Stream, prelude, "Stream", 1, IfItem, false),
+            (Pool, tasks, "Pool", 0, Shared, false),
+            (Feeder, ModuleId::STD_STREAMS, "Feeder", 1, IfItem, false),
+            (File, prelude, "File", 0, TaskLocal, true),
+            (Reader, prelude, "Reader", 0, TaskLocal, true),
+        ] {
+            self.seed_opaque(id, module, name, generics, sharing, has_drop);
+        }
         self.register_def(
-            WellKnown::PoolCtor.def_id(),
-            ModuleId::STD_TASKS,
+            PoolCtor.def_id(),
+            tasks,
             PackageId::STD,
             "Pool",
             Vis::Pub,
@@ -873,226 +390,59 @@ impl SemaContext {
             Span::DUMMY,
         );
         self.exit_summaries
-            .insert(WellKnown::PoolCtor.def_id(), ExitEffectSummary::default());
-        // streams.Feeder<T> is an opaque worklist feeder handle, Send when T: Send.
-        self.seed_opaque(
-            WellKnown::Feeder,
-            ModuleId::STD_STREAMS,
-            "Feeder",
-            1,
-            true,
-            vec![0],
-            false,
-        );
-        // File & Reader are task-local resource classes (`guide/src/structs-and-classes.md#classes-identity-and-mutable-state`)!
-        self.seed_opaque(
-            WellKnown::File,
-            ModuleId::PRELUDE,
-            "File",
-            0,
-            false,
-            vec![],
-            true,
-        );
-        self.seed_opaque(
-            WellKnown::Reader,
-            ModuleId::PRELUDE,
-            "Reader",
-            0,
-            false,
-            vec![],
-            true,
-        );
+            .insert(PoolCtor.def_id(), ExitEffectSummary::default());
+    }
 
-        // Expose stdlib types under their respective stdlib modules as well as prelude
-        // (e.g. `tasks.Cancellation()`, `io.Listener.bind(...)`, `sync.Mutex(...)`).
-        for (mid, pairs) in [
-            (
-                ModuleId::STD_TASKS,
-                vec![
-                    ("Cancellation", WellKnown::Cancellation.def_id()),
-                    ("CancellationError", WellKnown::CancellationError.def_id()),
-                    ("TimeoutError", WellKnown::TimeoutError.def_id()),
-                ],
-            ),
-            (
-                ModuleId::STD_SYNC,
-                vec![
-                    ("Atomic", WellKnown::Atomic.def_id()),
-                    ("Mutex", WellKnown::Mutex.def_id()),
-                    ("Semaphore", WellKnown::Semaphore.def_id()),
-                    ("Service", WellKnown::Service.def_id()),
-                    ("ServiceError", WellKnown::ServiceError.def_id()),
-                    ("StartupError", WellKnown::StartupError.def_id()),
-                    ("PermitAttempt", WellKnown::PermitAttempt.def_id()),
-                ],
-            ),
-            (
-                ModuleId::STD_STREAMS,
-                vec![("Stream", WellKnown::Stream.def_id())],
-            ),
-            (
-                ModuleId::STD_IO,
-                vec![
-                    ("Socket", WellKnown::Socket.def_id()),
-                    ("Listener", WellKnown::Listener.def_id()),
-                    ("File", WellKnown::File.def_id()),
-                    ("Reader", WellKnown::Reader.def_id()),
-                    ("IOError", WellKnown::IOError.def_id()),
-                ],
-            ),
-            (
-                ModuleId::STD_JSON,
-                vec![("JsonError", WellKnown::JsonError.def_id())],
-            ),
-        ] {
-            if let Some(m) = self.modules.get_mut(&mid) {
-                for (tname, tid) in pairs {
-                    m.types.insert(tname.to_string(), tid);
-                }
-            }
+    /// The five functions that need no import.
+    fn seed_prelude_functions(&mut self) {
+        let shown = self.type_parameter("T", &[WellKnown::Display]);
+        let result = self.type_parameter("T", &[]);
+        let resource = self.type_parameter("R", &[]);
+        let used = self.type_parameter("T", &[]);
+        let scoped = self.type_parameter("T", &[]);
+        let on_exit = |params: Vec<Ty>, trace: &str| {
+            named("onExit", Ty::func(params, Ty::Void)).usage(ParamSummary {
+                max_invocations: MaxInvocations::ZeroOrOne,
+                forwards_scoped_exit_arg: true,
+                trace: vec![trace.to_string()],
+                ..ParamSummary::default()
+            })
+        };
+        declare! { self, Owner::Free(ModuleId::PRELUDE);
+            Print "print"(arg("value", shown.ty())) -> Ty::Void,
+                generic([shown]), parks("print", "`print(_:)` can park on output I/O");
+            Assert "assert"(arg("condition", Ty::Bool)) -> Ty::Void, exit_safe();
+            Precondition "precondition"(arg("condition", Ty::Bool)) -> Ty::Void, exit_safe();
+            Scoped "scoped"(
+                arg("body", func([], result.ty())).at_most_once(),
+                on_exit(vec![], "prelude `scoped(_:onExit:)` exit action"),
+            ) -> result.ty(), generic([result]);
+            ScopedAcquire "scoped"(
+                named("acquire", func([], resource.ty())).at_most_once(),
+                arg("body", func([resource.ty()], used.ty())).at_most_once(),
+                on_exit(vec![resource.ty()], "prelude `scoped(acquire:_:onExit:)` exit action"),
+            ) -> used.ty(), generic([resource, used]);
+            WithScope "withScope"(arg("body", func([scope()], scoped.ty())).at_most_once())
+                -> scoped.ty(),
+                generic([scoped]),
+                spawns("withScope", "`withScope(_:)` creates a child task scope");
         }
     }
 
-    fn seed_prelude_functions(&mut self) {
-        // ---- Prelude functions (`guide/src/stdlib/prelude.md`) ----
-        // pub func print<T: Display>(_ value: T)
-        let (tp_print, tp_print_ty) = self.type_parameter("T", vec![WellKnown::Display.def_id()]);
-        self.register_builtin(
-            Owner::Free(ModuleId::PRELUDE),
-            signature(
-                WellKnown::Print,
-                "print",
-                vec![arg("value", tp_print_ty)],
-                Ty::Void,
-            )
-            .generic(vec![tp_print])
-            .effects(ExitEffectSummary {
-                can_park: true,
-                reasons: vec![ExitViolationReason {
-                    kind: ExitViolationKind::Parks,
-                    detail: "`print(_:)` can park on output I/O".to_string(),
-                    call_chain: vec!["print".to_string()],
-                }],
-                ..ExitEffectSummary::default()
-            }),
-        );
-        // pub func assert(_ condition: Bool)
-        self.register_builtin(
-            Owner::Free(ModuleId::PRELUDE),
-            signature(
-                WellKnown::Assert,
-                "assert",
-                vec![arg("condition", Ty::Bool)],
-                Ty::Void,
-            )
-            .effects(ExitEffectSummary {
-                audited_safe: true,
-                ..ExitEffectSummary::default()
-            }),
-        );
-        // pub func precondition(_ condition: Bool)
-        self.register_builtin(
-            Owner::Free(ModuleId::PRELUDE),
-            signature(
-                WellKnown::Precondition,
-                "precondition",
-                vec![arg("condition", Ty::Bool)],
-                Ty::Void,
-            )
-            .effects(ExitEffectSummary {
-                audited_safe: true,
-                ..ExitEffectSummary::default()
-            }),
-        );
-        // pub func scoped<T>(_ body: () -> T, onExit: () -> Void) -> T
-        let (tp_st, st_ty) = self.type_parameter("T", vec![]);
-
-        self.register_builtin(
-            Owner::Free(ModuleId::PRELUDE),
-            signature(
-                WellKnown::Scoped,
-                "scoped",
-                vec![
-                    arg("body", Ty::func(vec![], st_ty.clone())).at_most_once(),
-                    named("onExit", Ty::func(vec![], Ty::Void)).usage(ParamSummary {
-                        escapes: false,
-                        crosses_task: false,
-                        max_invocations: MaxInvocations::ZeroOrOne,
-                        forwards_scoped_exit_arg: true,
-                        trace: vec!["prelude `scoped(_:onExit:)` exit action".to_string()],
-                        ..ParamSummary::default()
-                    }),
-                ],
-                st_ty,
-            )
-            .generic(vec![tp_st]),
-        );
-        // pub func scoped<R, T>(acquire: () -> R, _ body: (R) -> T, onExit: (R) -> Void) -> T
-        let (tp_sr, sr_ty) = self.type_parameter("R", vec![]);
-        let (tp_st2, st2_ty) = self.type_parameter("T", vec![]);
-
-        self.register_builtin(
-            Owner::Free(ModuleId::PRELUDE),
-            signature(
-                WellKnown::ScopedAcquire,
-                "scoped",
-                vec![
-                    named("acquire", Ty::func(vec![], sr_ty.clone())).at_most_once(),
-                    arg("body", Ty::func(vec![sr_ty.clone()], st2_ty.clone())).at_most_once(),
-                    named("onExit", Ty::func(vec![sr_ty], Ty::Void)).usage(ParamSummary {
-                        escapes: false,
-                        crosses_task: false,
-                        max_invocations: MaxInvocations::ZeroOrOne,
-                        forwards_scoped_exit_arg: true,
-                        trace: vec!["prelude `scoped(acquire:_:onExit:)` exit action".to_string()],
-                        ..ParamSummary::default()
-                    }),
-                ],
-                st2_ty,
-            )
-            .generic(vec![tp_sr, tp_st2]),
-        );
-        // pub func withScope<T>(_ body: (Scope) -> T) -> T
-        let (tp_ws, ws_ty) = self.type_parameter("T", vec![]);
-
-        self.register_builtin(
-            Owner::Free(ModuleId::PRELUDE),
-            signature(
-                WellKnown::WithScope,
-                "withScope",
-                vec![
-                    arg(
-                        "body",
-                        Ty::func(
-                            vec![Ty::well_known_opaque(WellKnown::Scope, vec![])],
-                            ws_ty.clone(),
-                        ),
-                    )
-                    .at_most_once(),
-                ],
-                ws_ty,
-            )
-            .generic(vec![tp_ws])
-            .effects(ExitEffectSummary {
-                can_spawn: true,
-                reasons: vec![ExitViolationReason {
-                    kind: ExitViolationKind::SpawnsChild,
-                    detail: "`withScope(_:)` creates a child task scope".to_string(),
-                    call_chain: vec!["withScope".to_string()],
-                }],
-                ..ExitEffectSummary::default()
-            }),
-        );
+    fn expose_type(&mut self, module: ModuleId, name: &str, id: DefId) {
+        if let Some(module) = self.modules.get_mut(&module) {
+            module.types.insert(name.to_string(), id);
+        }
     }
 
     fn seed_trait(
         &mut self,
         wk: WellKnown,
         name: &str,
-        assocs: &[(&str, &[DefId])],
-        supertraits: &[DefId],
+        assocs: &[(&str, &[WellKnown])],
+        supertraits: &[WellKnown],
     ) {
+        let ids = |bounds: &[WellKnown]| bounds.iter().map(|bound| bound.def_id()).collect();
         let def_id = wk.def_id();
         self.register_def(
             def_id,
@@ -1118,7 +468,7 @@ impl SemaContext {
             assoc_types.push(AssocTypeInfo {
                 def_id: aid,
                 name: (*aname).to_string(),
-                bounds: bounds.to_vec(),
+                bounds: ids(bounds),
                 span: Span::DUMMY,
             });
         }
@@ -1131,91 +481,70 @@ impl SemaContext {
                 name: name.to_string(),
                 vis: Vis::Pub,
                 generics: vec![],
-                supertraits: supertraits.to_vec(),
+                supertraits: ids(supertraits),
                 assoc_types,
                 methods: vec![],
                 span: Span::DUMMY,
             },
         );
-        if let Some(m) = self.modules.get_mut(&ModuleId::PRELUDE) {
-            m.types.insert(name.to_string(), def_id);
-        }
+        self.expose_type(ModuleId::PRELUDE, name, def_id);
     }
 
-    fn seed_enum(
+    /// A case has at most one payload.
+    fn seed_enum<const G: usize, const C: usize>(
         &mut self,
         wk: WellKnown,
-        module_id: ModuleId,
         name: &str,
-        generics: Vec<HirGenericParam>,
-        cases: Vec<(&str, Vec<Ty>)>,
-        is_send: bool,
+        generics: [HirGenericParam; G],
+        cases: [(&str, Option<Ty>); C],
     ) {
         let def_id = wk.def_id();
         self.register_def(
             def_id,
-            module_id,
+            ModuleId::PRELUDE,
             PackageId::STD,
             name,
             Vis::Pub,
             DefKind::Enum,
             Span::DUMMY,
         );
-        let case_infos: Vec<EnumCaseInfo> = cases
-            .into_iter()
-            .enumerate()
-            .map(|(idx, (cname, payload))| EnumCaseInfo {
-                tag: idx as u32,
-                name: cname.to_string(),
-                labels: vec![None; payload.len()],
+        let cases = (0..)
+            .zip(cases)
+            .map(|(tag, (name, payload))| EnumCaseInfo {
+                tag,
+                name: name.to_string(),
+                labels: payload.iter().map(|_| None).collect(),
                 data_record: None,
-                payload,
+                payload: payload.into_iter().collect(),
                 span: Span::DUMMY,
             })
             .collect();
-        let cond_params: Vec<usize> = (0..generics.len()).collect();
         self.enums.insert(
             def_id,
             EnumInfo {
                 def_id,
-                module_id,
+                module_id: ModuleId::PRELUDE,
                 package_id: PackageId::STD,
                 name: name.to_string(),
                 vis: Vis::Pub,
-                generics,
-                cases: case_infos,
+                generics: generics.into(),
+                cases,
                 synthesized_trait_paths: vec![],
                 span: Span::DUMMY,
             },
         );
-        self.type_facts.insert(
-            def_id,
-            TypeFacts {
-                is_actor: false,
-                can_transfer: is_send,
-                is_send,
-                send_conditional_params: cond_params,
-                can_cycle: false,
-                reaches_cycle: false,
-                has_drop: false,
-                non_send_reason: None,
-                cycle_path: vec![],
-            },
-        );
-        if let Some(m) = self.modules.get_mut(&module_id) {
-            m.types.insert(name.to_string(), def_id);
-        }
+        self.type_facts
+            .insert(def_id, type_facts(true, (0..G).collect()));
+        self.expose_type(ModuleId::PRELUDE, name, def_id);
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn seed_opaque(
         &mut self,
         wk: WellKnown,
         module_id: ModuleId,
         name: &str,
         num_generics: usize,
-        is_send: bool,
-        send_conditional_params: Vec<usize>,
+        sharing: Sharing,
         has_drop: bool,
     ) {
         let def_id = wk.def_id();
@@ -1228,25 +557,19 @@ impl SemaContext {
             DefKind::Opaque,
             Span::DUMMY,
         );
-        let mut generics = Vec::with_capacity(num_generics);
-        for i in 0..num_generics {
-            let tp = self.alloc_type_param();
-            generics.push(HirGenericParam {
-                id: tp,
-                name: format!("T{i}"),
-                bounds: vec![],
-            });
-        }
+        let generics = (0..num_generics)
+            .map(|i| self.type_parameter(&format!("T{i}"), &[]))
+            .collect();
+        let is_send = sharing != Sharing::TaskLocal;
+        let conditions = if sharing == Sharing::IfItem {
+            vec![0]
+        } else {
+            vec![]
+        };
         let facts = TypeFacts {
-            is_actor: false,
-            can_transfer: is_send,
-            is_send,
-            send_conditional_params,
-            can_cycle: false,
-            reaches_cycle: false,
             has_drop,
             non_send_reason: (!is_send).then(|| format!("`{name}` is task-local and not `Send`")),
-            cycle_path: vec![],
+            ..type_facts(is_send, conditions)
         };
         self.opaques.insert(
             def_id,
@@ -1262,8 +585,20 @@ impl SemaContext {
             },
         );
         self.type_facts.insert(def_id, facts);
-        if let Some(m) = self.modules.get_mut(&module_id) {
-            m.types.insert(name.to_string(), def_id);
-        }
+        self.expose_type(module_id, name, def_id);
+    }
+}
+
+fn type_facts(is_send: bool, send_conditional_params: Vec<usize>) -> TypeFacts {
+    TypeFacts {
+        is_actor: false,
+        can_transfer: is_send,
+        is_send,
+        send_conditional_params,
+        can_cycle: false,
+        reaches_cycle: false,
+        has_drop: false,
+        non_send_reason: None,
+        cycle_path: vec![],
     }
 }

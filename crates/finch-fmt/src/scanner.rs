@@ -10,63 +10,12 @@
 #[cfg(any(kani, test))]
 mod contracts;
 
+use finch_syntax::FileId;
+use finch_syntax::lexer::cursor::Cursor;
+use finch_syntax::lexer::strings::has_escape_hashes;
 use finch_syntax::lexer::token::Keyword;
-
-/// Punctuation and operator kinds in longest-match order matching `finch-syntax`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PunctKind {
-    // 3-character
-    DotDotLt,  // ..<
-    DotDotDot, // ...
-    // 2-character
-    QuestionDot,      // ?.
-    QuestionQuestion, // ??
-    AmpPlus,          // &+
-    AmpMinus,         // &-
-    AmpStar,          // &*
-    Arrow,            // ->
-    FatArrow,         // =>
-    PlusEq,           // +=
-    MinusEq,          // -=
-    StarEq,           // *=
-    SlashEq,          // /=
-    PercentEq,        // %=
-    EqEq,             // ==
-    BangEq,           // !=
-    LtEq,             // <=
-    GtEq,             // >=
-    AmpAmp,           // &&
-    PipePipe,         // ||
-    LtLt,             // <<
-    GtGt,             // >>
-    // 1-character
-    Question, // ?
-    Bang,     // !
-    Plus,     // +
-    Minus,    // -
-    Star,     // *
-    Slash,    // /
-    Percent,  // %
-    Lt,       // <
-    Gt,       // >
-    Amp,      // &
-    Pipe,     // |
-    Caret,    // ^
-    Tilde,    // ~
-    Eq,       // =
-    Colon,    // :
-    Comma,    // ,
-    Dot,      // .
-    Semi,     // ;
-    At,       // @
-    Hash,     // #
-    LParen,   // (
-    RParen,   // )
-    LBracket, // [
-    RBracket, // ]
-    LBrace,   // {
-    RBrace,   // }
-}
+pub use finch_syntax::lexer::token::PunctKind;
+use finch_syntax::lexer::{count_raw_string_hashes, is_ident_continue, is_ident_start};
 
 /// Kind of a lossless scanned item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,237 +66,89 @@ impl<'src> Item<'src> {
 
 /// Scans `source` losslessly into an ordered sequence of [`Item`] slices.
 pub fn scan(source: &str) -> Vec<Item<'_>> {
-    let mut cursor = ScanCursor::new(source);
+    let mut cursor = Cursor::new(FileId::new(0), source);
     let mut items = Vec::new();
-
     while let Some(ch) = cursor.peek() {
-        let start = cursor.pos;
-
-        // Newlines
-        if ch == '\n' {
-            cursor.bump();
-            items.push(Item {
-                kind: ItemKind::Newline,
-                text: cursor.slice_from(start),
-            });
-            continue;
-        }
-        if ch == '\r' {
-            cursor.bump();
-            cursor.eat('\n');
-            items.push(Item {
-                kind: ItemKind::Newline,
-                text: cursor.slice_from(start),
-            });
-            continue;
-        }
-
-        // Horizontal whitespace
-        if matches!(ch, ' ' | '\t' | '\u{000B}' | '\u{000C}') {
-            cursor.eat_while(|c| matches!(c, ' ' | '\t' | '\u{000B}' | '\u{000C}'));
-            items.push(Item {
-                kind: ItemKind::Spaces,
-                text: cursor.slice_from(start),
-            });
-            continue;
-        }
-
-        // Line comments (`//`, `///`, `////`)
-        if ch == '/' && cursor.peek_second() == Some('/') {
-            let is_doc = cursor.starts_with("///") && cursor.peek_nth_char(3) != Some('/');
-            cursor.eat_while(|c| c != '\n' && c != '\r');
-            items.push(Item {
-                kind: if is_doc {
-                    ItemKind::DocComment
-                } else {
-                    ItemKind::LineComment
-                },
-                text: cursor.slice_from(start),
-            });
-            continue;
-        }
-
-        // Nestable block comments (`/* ... */`)
-        if ch == '/' && cursor.peek_second() == Some('*') {
-            skip_block_comment(&mut cursor);
-            items.push(Item {
-                kind: ItemKind::BlockComment,
-                text: cursor.slice_from(start),
-            });
-            continue;
-        }
-
-        // Raw strings (`#"..."#`, `#"""..."""#`, etc.)
-        if ch == '#' {
-            let hash_count = count_raw_string_hashes(&cursor);
-            if hash_count > 0 {
-                skip_string_literal(&mut cursor, hash_count);
-                items.push(Item {
-                    kind: ItemKind::StringLit,
-                    text: cursor.slice_from(start),
-                });
-                continue;
-            }
-        }
-
-        // Standard, multiline or formatted strings
-        if ch == '"' || cursor.starts_with("f\"") {
-            skip_string_literal(&mut cursor, 0);
-            items.push(Item {
-                kind: ItemKind::StringLit,
-                text: cursor.slice_from(start),
-            });
-            continue;
-        }
-
-        // Numeric literals
-        if ch.is_ascii_digit() {
-            skip_number(&mut cursor);
-            items.push(Item {
-                kind: ItemKind::Number,
-                text: cursor.slice_from(start),
-            });
-            continue;
-        }
-
-        // Identifiers & keywords
-        if is_ident_start(ch) {
-            cursor.bump();
-            cursor.eat_while(is_ident_continue);
-            let text = cursor.slice_from(start);
-            let kind = match Keyword::parse(text) {
-                Some(kw) => ItemKind::Kw(kw),
-                None => ItemKind::Ident,
-            };
-            items.push(Item { kind, text });
-            continue;
-        }
-
-        // Operators and punctuation
-        if let Some(punct) = scan_punct(&mut cursor) {
-            items.push(Item {
-                kind: ItemKind::Punct(punct),
-                text: cursor.slice_from(start),
-            });
-            continue;
-        }
-
-        // Fallback for unrecognized characters
-        cursor.bump();
+        let start = cursor.pos();
+        let kind = scan_item(&mut cursor, ch);
         items.push(Item {
-            kind: ItemKind::Other,
+            kind,
             text: cursor.slice_from(start),
         });
     }
-
     items
 }
 
-#[derive(Clone)]
-struct ScanCursor<'src> {
-    src: &'src str,
-    pos: usize,
-}
-
-impl<'src> ScanCursor<'src> {
-    const fn new(src: &'src str) -> Self {
-        Self { src, pos: 0 }
+/// Move past the item that starts with `ch`.
+fn scan_item(cursor: &mut Cursor<'_>, ch: char) -> ItemKind {
+    if matches!(ch, '\n' | '\r') {
+        cursor.bump();
+        if ch == '\r' {
+            cursor.eat('\n');
+        }
+        return ItemKind::Newline;
     }
 
-    fn rest(&self) -> &'src str {
-        self.src.get(self.pos..).unwrap_or("")
+    // Horizontal whitespace
+    if matches!(ch, ' ' | '\t' | '\u{000B}' | '\u{000C}') {
+        cursor.eat_while(|c| matches!(c, ' ' | '\t' | '\u{000B}' | '\u{000C}'));
+        return ItemKind::Spaces;
     }
 
-    fn is_eof(&self) -> bool {
-        self.pos >= self.src.len()
-    }
-
-    fn peek(&self) -> Option<char> {
-        self.rest().chars().next()
-    }
-
-    fn peek_second(&self) -> Option<char> {
-        let mut chars = self.rest().chars();
-        let _ = chars.next()?;
-        chars.next()
-    }
-
-    fn peek_nth_char(&self, n: usize) -> Option<char> {
-        self.rest().chars().nth(n)
-    }
-
-    fn peek_byte_at(&self, offset: usize) -> Option<u8> {
-        self.src
-            .as_bytes()
-            .get(self.pos.checked_add(offset)?)
-            .copied()
-    }
-
-    fn starts_with(&self, pat: &str) -> bool {
-        self.rest().starts_with(pat)
-    }
-
-    fn bump(&mut self) -> Option<char> {
-        let ch = self.peek()?;
-        self.pos = self.pos.saturating_add(ch.len_utf8());
-        Some(ch)
-    }
-
-    fn eat(&mut self, expected: char) -> bool {
-        if self.peek() == Some(expected) {
-            let _ = self.bump();
-            true
+    // Line comments (`//`, `///`, `////`)
+    if cursor.starts_with("//") {
+        let is_doc = cursor.starts_with("///") && cursor.peek_nth(3) != Some('/');
+        cursor.eat_while(|c| c != '\n' && c != '\r');
+        return if is_doc {
+            ItemKind::DocComment
         } else {
-            false
-        }
+            ItemKind::LineComment
+        };
     }
 
-    fn eat_str(&mut self, pat: &str) -> bool {
-        if self.starts_with(pat) {
-            self.pos = self.pos.saturating_add(pat.len());
-            true
-        } else {
-            false
-        }
+    // Nestable block comments (`/* ... */`)
+    if cursor.starts_with("/*") {
+        skip_block_comment(cursor);
+        return ItemKind::BlockComment;
     }
 
-    fn eat_while(&mut self, mut pred: impl FnMut(char) -> bool) {
-        while let Some(ch) = self.peek() {
-            if pred(ch) {
-                let _ = self.bump();
-            } else {
-                break;
-            }
-        }
+    // Standard, multiline, formatted or raw strings (`#"..."#`, `#"""..."""#`)
+    if skip_any_string(cursor, ch) {
+        return ItemKind::StringLit;
     }
 
-    fn slice_from(&self, start: usize) -> &'src str {
-        self.src.get(start..self.pos).unwrap_or("")
+    if ch.is_ascii_digit() {
+        skip_number(cursor);
+        return ItemKind::Number;
     }
+
+    if is_ident_start(ch) {
+        let start = cursor.pos();
+        cursor.bump();
+        cursor.eat_while(is_ident_continue);
+        return Keyword::parse(cursor.slice_from(start)).map_or(ItemKind::Ident, ItemKind::Kw);
+    }
+
+    if let Some(punct) = PunctKind::eat(cursor) {
+        return ItemKind::Punct(punct);
+    }
+
+    cursor.bump();
+    ItemKind::Other
 }
 
-fn is_ident_start(ch: char) -> bool {
-    ch == '_' || ch.is_alphabetic()
-}
-
-fn is_ident_continue(ch: char) -> bool {
-    ch == '_' || ch.is_alphanumeric()
-}
-
-fn count_raw_string_hashes(cursor: &ScanCursor<'_>) -> usize {
-    let mut i = 0;
-    while cursor.peek_byte_at(i) == Some(b'#') {
-        i += 1;
+/// Skip a string of any form, if one starts here.
+fn skip_any_string(cursor: &mut Cursor<'_>, ch: char) -> bool {
+    let hash_count = count_raw_string_hashes(cursor);
+    let found = hash_count > 0 || ch == '"' || cursor.starts_with("f\"");
+    if found {
+        skip_string_literal(cursor, hash_count);
     }
-    if i > 0 && cursor.peek_byte_at(i) == Some(b'"') {
-        i
-    } else {
-        0
-    }
+    found
 }
 
 #[cfg_attr(kani, kani::ensures(|result: &bool| *result == contracts::closing_suffix(cursor, quote_bytes, hash_count)))]
-fn has_closing_hashes(cursor: &ScanCursor<'_>, quote_bytes: usize, hash_count: usize) -> bool {
+fn has_closing_hashes(cursor: &Cursor<'_>, quote_bytes: usize, hash_count: usize) -> bool {
     for i in 0..hash_count {
         if cursor.peek_byte_at(quote_bytes.saturating_add(i)) != Some(b'#') {
             return false;
@@ -356,16 +157,7 @@ fn has_closing_hashes(cursor: &ScanCursor<'_>, quote_bytes: usize, hash_count: u
     true
 }
 
-fn has_escape_hashes(cursor: &ScanCursor<'_>, hash_count: usize) -> bool {
-    for i in 0..hash_count {
-        if cursor.peek_byte_at(1usize.saturating_add(i)) != Some(b'#') {
-            return false;
-        }
-    }
-    true
-}
-
-fn skip_block_comment(cursor: &mut ScanCursor<'_>) {
+fn skip_block_comment(cursor: &mut Cursor<'_>) {
     if !cursor.eat_str("/*") {
         return;
     }
@@ -381,12 +173,11 @@ fn skip_block_comment(cursor: &mut ScanCursor<'_>) {
     }
 }
 
-fn skip_string_literal(cursor: &mut ScanCursor<'_>, hash_count: usize) {
+fn skip_string_literal(cursor: &mut Cursor<'_>, hash_count: usize) {
     if cursor.starts_with("f\"") {
         // Delegate nested Finch expressions and specs to the real lexer.
         // The original byte slice, including debug labels, stays intact.
-        let mut input =
-            finch_syntax::lexer::cursor::Cursor::new(finch_syntax::FileId::new(0), cursor.rest());
+        let mut input = Cursor::new(FileId::new(0), cursor.rest());
         finch_syntax::lexer::strings::lex_string(
             &mut input,
             0,
@@ -395,7 +186,7 @@ fn skip_string_literal(cursor: &mut ScanCursor<'_>, hash_count: usize) {
             &mut Vec::new(),
             &mut finch_syntax::DiagnosticBag::new(),
         );
-        cursor.pos += input.pos();
+        let _ = cursor.eat_str(input.slice_from(0));
         return;
     }
     for _ in 0..hash_count {
@@ -408,7 +199,7 @@ fn skip_string_literal(cursor: &mut ScanCursor<'_>, hash_count: usize) {
     }
 }
 
-fn skip_singleline_string_body(cursor: &mut ScanCursor<'_>, hash_count: usize) {
+fn skip_singleline_string_body(cursor: &mut Cursor<'_>, hash_count: usize) {
     while let Some(ch) = cursor.peek() {
         if ch == '"' && has_closing_hashes(cursor, 1, hash_count) {
             let _ = cursor.bump();
@@ -432,7 +223,7 @@ fn skip_singleline_string_body(cursor: &mut ScanCursor<'_>, hash_count: usize) {
     }
 }
 
-fn skip_multiline_string_body(cursor: &mut ScanCursor<'_>, hash_count: usize) {
+fn skip_multiline_string_body(cursor: &mut Cursor<'_>, hash_count: usize) {
     // Opening `"""` is followed by optional horizontal whitespace and a newline.
     cursor.eat_while(|c| c == ' ' || c == '\t');
     if !cursor.eat_str("\r\n") {
@@ -501,7 +292,7 @@ fn skip_multiline_string_body(cursor: &mut ScanCursor<'_>, hash_count: usize) {
     }
 }
 
-fn skip_escape_tail(cursor: &mut ScanCursor<'_>) {
+fn skip_escape_tail(cursor: &mut Cursor<'_>) {
     if let Some(esc) = cursor.bump()
         && esc == 'u'
         && cursor.eat('{')
@@ -511,7 +302,7 @@ fn skip_escape_tail(cursor: &mut ScanCursor<'_>) {
     }
 }
 
-fn skip_number(cursor: &mut ScanCursor<'_>) {
+fn skip_number(cursor: &mut Cursor<'_>) {
     if cursor.peek() == Some('0')
         && matches!(
             cursor.peek_second(),
@@ -538,75 +329,6 @@ fn skip_number(cursor: &mut ScanCursor<'_>) {
         }
         cursor.eat_while(|c| c.is_ascii_digit() || c == '_');
     }
-}
-
-fn scan_punct(cursor: &mut ScanCursor<'_>) -> Option<PunctKind> {
-    if cursor.eat_str("..<") {
-        return Some(PunctKind::DotDotLt);
-    }
-    if cursor.eat_str("...") {
-        return Some(PunctKind::DotDotDot);
-    }
-
-    let two_char = [
-        ("?.", PunctKind::QuestionDot),
-        ("??", PunctKind::QuestionQuestion),
-        ("&+", PunctKind::AmpPlus),
-        ("&-", PunctKind::AmpMinus),
-        ("&*", PunctKind::AmpStar),
-        ("->", PunctKind::Arrow),
-        ("=>", PunctKind::FatArrow),
-        ("+=", PunctKind::PlusEq),
-        ("-=", PunctKind::MinusEq),
-        ("*=", PunctKind::StarEq),
-        ("/=", PunctKind::SlashEq),
-        ("%=", PunctKind::PercentEq),
-        ("==", PunctKind::EqEq),
-        ("!=", PunctKind::BangEq),
-        ("<=", PunctKind::LtEq),
-        (">=", PunctKind::GtEq),
-        ("&&", PunctKind::AmpAmp),
-        ("||", PunctKind::PipePipe),
-        ("<<", PunctKind::LtLt),
-        (">>", PunctKind::GtGt),
-    ];
-    for (pat, kind) in two_char {
-        if cursor.eat_str(pat) {
-            return Some(kind);
-        }
-    }
-
-    let kind = match cursor.peek()? {
-        '?' => PunctKind::Question,
-        '!' => PunctKind::Bang,
-        '+' => PunctKind::Plus,
-        '-' => PunctKind::Minus,
-        '*' => PunctKind::Star,
-        '/' => PunctKind::Slash,
-        '%' => PunctKind::Percent,
-        '<' => PunctKind::Lt,
-        '>' => PunctKind::Gt,
-        '&' => PunctKind::Amp,
-        '|' => PunctKind::Pipe,
-        '^' => PunctKind::Caret,
-        '~' => PunctKind::Tilde,
-        '=' => PunctKind::Eq,
-        ':' => PunctKind::Colon,
-        ',' => PunctKind::Comma,
-        '.' => PunctKind::Dot,
-        ';' => PunctKind::Semi,
-        '@' => PunctKind::At,
-        '#' => PunctKind::Hash,
-        '(' => PunctKind::LParen,
-        ')' => PunctKind::RParen,
-        '[' => PunctKind::LBracket,
-        ']' => PunctKind::RBracket,
-        '{' => PunctKind::LBrace,
-        '}' => PunctKind::RBrace,
-        _ => return None,
-    };
-    let _ = cursor.bump();
-    Some(kind)
 }
 
 #[cfg(test)]

@@ -6,17 +6,17 @@ pub mod diagnostics;
 pub mod goto;
 pub mod hover;
 pub mod inlay;
+mod references;
 pub mod signature;
 pub mod symbols;
 
 use finch_diagnostics::{BytePos, FileId, SourceFile, Span};
 use finch_sema::collect::{FuncSig, SemaContext, StructInfo};
-use finch_sema::hir::HirCondition;
 pub use finch_sema::presentation::{builtin_properties_for_ty, format_func_sig, format_param_sig};
+use finch_sema::visit::{self, Visitor};
 use finch_sema::{
-    CallTarget, DefId, HirBlock, HirExpr, HirExprKind, HirFunction, HirLocal, HirModule, HirParam,
-    HirPattern, HirPatternKind, HirStmt, HirStmtKind, LocalId, ModuleId, Ty, TypeFacts, Vis,
-    WellKnown,
+    CallTarget, DefId, HirExpr, HirExprKind, HirFunction, HirLocal, HirParam, HirPattern,
+    HirPatternKind, LocalId, ModuleId, Ty, TypeFacts, Vis, WellKnown,
 };
 use finch_syntax::ast;
 
@@ -129,9 +129,7 @@ pub const fn is_ident_continue(b: u8) -> bool {
 fn checked_function(snap: &AnalysisSnapshot, def_id: DefId) -> Option<&HirFunction> {
     let module_id = snap.ctx.defs.get(&def_id)?.module_id;
     let module = snap.hir_modules.get(&module_id)?;
-    iter_module_functions(module)
-        .into_iter()
-        .find(|f| f.def_id == def_id)
+    module.callables().find(|f| f.def_id == def_id)
 }
 
 /// Keep inferred ownership out of the declared type. Show callers the
@@ -427,26 +425,6 @@ pub fn builtin_method_key(ty: &Ty) -> Option<&'static str> {
     }
 }
 
-/// Iterates over every [`HirFunction`] (free functions + `impl` methods + trait default methods)
-/// inside `hir_mod`.
-pub fn iter_module_functions(hir_mod: &HirModule) -> Vec<&HirFunction> {
-    let mut out = Vec::new();
-    for f in &hir_mod.functions {
-        out.push(f);
-    }
-    for imp in &hir_mod.impls {
-        for m in &imp.methods {
-            out.push(m);
-        }
-    }
-    for tr in &hir_mod.traits {
-        for m in &tr.methods {
-            out.push(m);
-        }
-    }
-    out
-}
-
 /// Finds the [`HirFunction`] enclosing `(file_id, offset)` in `snap`.
 pub fn find_enclosing_function(
     snap: &AnalysisSnapshot,
@@ -455,8 +433,8 @@ pub fn find_enclosing_function(
 ) -> Option<&HirFunction> {
     let mut best: Option<&HirFunction> = None;
     for hir_mod in snap.hir_modules.values() {
-        for f in iter_module_functions(hir_mod) {
-            if f.span.file == file_id && span_contains_inclusive(f.span, offset) {
+        for f in hir_mod.callables() {
+            if span_covers(f.span, file_id, offset) {
                 match best {
                     None => best = Some(f),
                     Some(prev) if f.span.len() < prev.span.len() => best = Some(f),
@@ -485,250 +463,57 @@ pub fn find_innermost_expr(
     file_id: FileId,
     offset: BytePos,
 ) -> Option<(&HirExpr, Vec<&HirLocal>)> {
-    let body = func.body.as_ref()?;
-    let mut scope_locals: Vec<&HirLocal> = func.locals.iter().collect();
-    let mut best: Option<(&HirExpr, Vec<&HirLocal>)> = None;
-    visit_block_for_expr(body, file_id, offset, &mut scope_locals, &mut best);
-    best
+    let mut search = InnermostExpr {
+        file: file_id,
+        offset,
+        locals: func.locals.iter().collect(),
+        best: None,
+    };
+    visit::visit_block(func.body.as_ref()?, &mut search);
+    search.best
 }
 
-fn visit_block_for_expr<'a>(
-    block: &'a HirBlock,
-    file_id: FileId,
+struct InnermostExpr<'a> {
+    file: FileId,
     offset: BytePos,
-    scope_locals: &mut Vec<&'a HirLocal>,
-    best: &mut Option<(&'a HirExpr, Vec<&'a HirLocal>)>,
-) {
-    for stmt in &block.stmts {
-        visit_stmt_for_expr(stmt, file_id, offset, scope_locals, best);
-    }
-    if let Some(tail) = &block.tail_expr {
-        visit_expr_for_pos(tail, file_id, offset, scope_locals, best);
-    }
+    locals: Vec<&'a HirLocal>,
+    best: Option<(&'a HirExpr, Vec<&'a HirLocal>)>,
 }
 
-fn visit_stmt_for_expr<'a>(
-    stmt: &'a HirStmt,
-    file_id: FileId,
-    offset: BytePos,
-    scope_locals: &mut Vec<&'a HirLocal>,
-    best: &mut Option<(&'a HirExpr, Vec<&'a HirLocal>)>,
-) {
-    match &stmt.kind {
-        HirStmtKind::Let { init, .. } | HirStmtKind::Var { init, .. } => {
-            if let Some(e) = init {
-                visit_expr_for_pos(e, file_id, offset, scope_locals, best);
+impl<'a> Visitor<'a> for InnermostExpr<'a> {
+    fn expression(&mut self, expr: &'a HirExpr) -> bool {
+        let here = |span| span_covers(span, self.file, self.offset);
+        if here(expr.span) || matches!(expr.kind, HirExprKind::Move { marker, .. } if here(marker))
+        {
+            let replace = match &self.best {
+                None => true,
+                // A generated default or variadic pack borrows the function
+                // call's span. Keep the selector, still visiting actual arguments.
+                // Enum cases such as the implicit .some in a?.b are transparent.
+                Some((prev, _)) if expr.span == prev.span => !matches!(
+                    prev.kind,
+                    HirExprKind::Call {
+                        target: CallTarget::Direct { .. }
+                            | CallTarget::TraitConformance { .. }
+                            | CallTarget::GenericTrait { .. }
+                            | CallTarget::ExistentialWitness { .. },
+                        ..
+                    }
+                ),
+                Some((prev, _)) => expr.span.len() <= prev.span.len(),
+            };
+            if replace {
+                self.best = Some((expr, self.locals.clone()));
             }
         }
-        HirStmtKind::ParLet { init, .. } => {
-            visit_expr_for_pos(init, file_id, offset, scope_locals, best);
+        if let HirExprKind::Closure { locals, .. } = &expr.kind {
+            let enclosing = self.locals.len();
+            self.locals.extend(locals);
+            visit::walk_expr(expr, self);
+            self.locals.truncate(enclosing);
+            return false;
         }
-        HirStmtKind::Assign { target, value, .. } => {
-            visit_assign_target_for_expr(target, file_id, offset, scope_locals, best);
-            visit_expr_for_pos(value, file_id, offset, scope_locals, best);
-        }
-        HirStmtKind::Return(Some(e)) | HirStmtKind::Expr(e) => {
-            visit_expr_for_pos(e, file_id, offset, scope_locals, best);
-        }
-        HirStmtKind::Guard {
-            conditions,
-            else_body,
-        } => {
-            for c in conditions {
-                visit_cond_for_expr(c, file_id, offset, scope_locals, best);
-            }
-            visit_block_for_expr(else_body, file_id, offset, scope_locals, best);
-        }
-        HirStmtKind::While { conditions, body } => {
-            for c in conditions {
-                visit_cond_for_expr(c, file_id, offset, scope_locals, best);
-            }
-            visit_block_for_expr(body, file_id, offset, scope_locals, best);
-        }
-        HirStmtKind::For { iterable, body, .. } => {
-            visit_expr_for_pos(iterable, file_id, offset, scope_locals, best);
-            visit_block_for_expr(body, file_id, offset, scope_locals, best);
-        }
-        HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {}
-    }
-}
-
-fn visit_assign_target_for_expr<'a>(
-    target: &'a finch_sema::hir::HirAssignTarget,
-    file_id: FileId,
-    offset: BytePos,
-    scope_locals: &mut Vec<&'a HirLocal>,
-    best: &mut Option<(&'a HirExpr, Vec<&'a HirLocal>)>,
-) {
-    match target {
-        finch_sema::hir::HirAssignTarget::Field { receiver, .. } => {
-            visit_expr_for_pos(receiver, file_id, offset, scope_locals, best);
-        }
-        finch_sema::hir::HirAssignTarget::Index {
-            receiver, index, ..
-        } => {
-            visit_expr_for_pos(receiver, file_id, offset, scope_locals, best);
-            visit_expr_for_pos(index, file_id, offset, scope_locals, best);
-        }
-        finch_sema::hir::HirAssignTarget::Tuple(elems) => {
-            for e in elems {
-                visit_assign_target_for_expr(e, file_id, offset, scope_locals, best);
-            }
-        }
-        finch_sema::hir::HirAssignTarget::Local(_) | finch_sema::hir::HirAssignTarget::Wildcard => {
-        }
-    }
-}
-
-fn visit_cond_for_expr<'a>(
-    cond: &'a HirCondition,
-    file_id: FileId,
-    offset: BytePos,
-    scope_locals: &mut Vec<&'a HirLocal>,
-    best: &mut Option<(&'a HirExpr, Vec<&'a HirLocal>)>,
-) {
-    match cond {
-        HirCondition::Expr(e)
-        | HirCondition::Let { value: e, .. }
-        | HirCondition::Case { value: e, .. } => {
-            visit_expr_for_pos(e, file_id, offset, scope_locals, best);
-        }
-    }
-}
-
-fn visit_expr_for_pos<'a>(
-    expr: &'a HirExpr,
-    file_id: FileId,
-    offset: BytePos,
-    scope_locals: &mut Vec<&'a HirLocal>,
-    best: &mut Option<(&'a HirExpr, Vec<&'a HirLocal>)>,
-) {
-    let on_move = matches!(expr.kind, HirExprKind::Move { marker, .. }
-        if marker.file == file_id && span_contains_inclusive(marker, offset));
-    if on_move || (expr.span.file == file_id && span_contains_inclusive(expr.span, offset)) {
-        let replace = match best {
-            None => true,
-            // A generated default or variadic pack borrows the function
-            // call's span. Keep the selector, still visiting actual arguments.
-            // Enum cases such as the implicit .some in a?.b are transparent.
-            Some((prev, _)) if expr.span == prev.span => !matches!(
-                prev.kind,
-                HirExprKind::Call {
-                    target: CallTarget::Direct { .. }
-                        | CallTarget::TraitConformance { .. }
-                        | CallTarget::GenericTrait { .. }
-                        | CallTarget::ExistentialWitness { .. },
-                    ..
-                }
-            ),
-            Some((prev, _)) => expr.span.len() <= prev.span.len(),
-        };
-        if replace {
-            *best = Some((expr, scope_locals.clone()));
-        }
-    }
-
-    match &expr.kind {
-        HirExprKind::InterpolatedString(parts) => {
-            for part in parts {
-                for e in part.expressions() {
-                    visit_expr_for_pos(e, file_id, offset, scope_locals, best);
-                }
-            }
-        }
-        HirExprKind::FuncRef {
-            receiver: Some(rec),
-            ..
-        }
-        | HirExprKind::Unary { operand: rec, .. }
-        | HirExprKind::FieldAccess { receiver: rec, .. }
-        | HirExprKind::ComputedPropAccess { receiver: rec, .. }
-        | HirExprKind::TupleIndex { receiver: rec, .. }
-        | HirExprKind::Propagate(rec)
-        | HirExprKind::ForceUnwrap(rec)
-        | HirExprKind::BoxExistential { inner: rec, .. }
-        | HirExprKind::Expect { expr: rec, .. } => {
-            visit_expr_for_pos(rec, file_id, offset, scope_locals, best);
-        }
-        HirExprKind::Binary { lhs, rhs, .. } => {
-            visit_expr_for_pos(lhs, file_id, offset, scope_locals, best);
-            visit_expr_for_pos(rhs, file_id, offset, scope_locals, best);
-        }
-        HirExprKind::Tuple(elems) | HirExprKind::ArrayLit(elems) => {
-            for e in elems {
-                visit_expr_for_pos(e, file_id, offset, scope_locals, best);
-            }
-        }
-        HirExprKind::DictLit(entries) => {
-            for (k, v) in entries {
-                visit_expr_for_pos(k, file_id, offset, scope_locals, best);
-                visit_expr_for_pos(v, file_id, offset, scope_locals, best);
-            }
-        }
-        HirExprKind::Index {
-            receiver, index, ..
-        } => {
-            visit_expr_for_pos(receiver, file_id, offset, scope_locals, best);
-            visit_expr_for_pos(index, file_id, offset, scope_locals, best);
-        }
-        HirExprKind::Call {
-            callee,
-            receiver,
-            args,
-            ..
-        } => {
-            if let Some(c) = callee {
-                visit_expr_for_pos(c, file_id, offset, scope_locals, best);
-            }
-            if let Some(r) = receiver {
-                visit_expr_for_pos(r, file_id, offset, scope_locals, best);
-            }
-            for a in args {
-                visit_expr_for_pos(a, file_id, offset, scope_locals, best);
-            }
-        }
-        HirExprKind::Closure { locals, body, .. } => {
-            let prev_len = scope_locals.len();
-            scope_locals.extend(locals.iter());
-            visit_block_for_expr(body, file_id, offset, scope_locals, best);
-            scope_locals.truncate(prev_len);
-        }
-        HirExprKind::Block(b) => {
-            visit_block_for_expr(b, file_id, offset, scope_locals, best);
-        }
-        HirExprKind::If {
-            conditions,
-            then_branch,
-            else_branch,
-        } => {
-            for c in conditions {
-                visit_cond_for_expr(c, file_id, offset, scope_locals, best);
-            }
-            visit_block_for_expr(then_branch, file_id, offset, scope_locals, best);
-            if let Some(eb) = else_branch {
-                visit_expr_for_pos(eb, file_id, offset, scope_locals, best);
-            }
-        }
-        HirExprKind::Match { subject, arms } => {
-            visit_expr_for_pos(subject, file_id, offset, scope_locals, best);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    visit_expr_for_pos(g, file_id, offset, scope_locals, best);
-                }
-                visit_expr_for_pos(&arm.body, file_id, offset, scope_locals, best);
-            }
-        }
-        HirExprKind::IntLit { .. }
-        | HirExprKind::FloatLit(_)
-        | HirExprKind::BoolLit(_)
-        | HirExprKind::NilLit
-        | HirExprKind::StringLit(_)
-        | HirExprKind::Local(_)
-        | HirExprKind::Move { .. }
-        | HirExprKind::ModuleLet(_)
-        | HirExprKind::FuncRef { receiver: None, .. }
-        | HirExprKind::EnumUnit { .. }
-        | HirExprKind::Error => {}
+        true
     }
 }
 
@@ -737,190 +522,35 @@ pub const fn span_contains_inclusive(span: Span, pos: BytePos) -> bool {
     !span.is_dummy() && span.start.0 <= pos.0 && pos.0 <= span.end.0
 }
 
+/// Whether a span of `file` contains `pos`.
+pub fn span_covers(span: Span, file: FileId, pos: BytePos) -> bool {
+    span.file == file && span_contains_inclusive(span, pos)
+}
+
 /// Finds a local in `locals` matching `id`.
 pub fn find_local<'a>(locals: &[&'a HirLocal], id: LocalId) -> Option<&'a HirLocal> {
     locals.iter().copied().find(|l| l.id == id)
 }
 
-/// Finds a local declared at or enclosing `offset` in `func` (including inside closures).
-pub fn find_local_at_span(
-    func: &HirFunction,
-    file_id: FileId,
-    offset: BytePos,
-) -> Option<&HirLocal> {
-    for l in &func.locals {
-        if l.span.file == file_id && span_contains_inclusive(l.span, offset) {
-            return Some(l);
-        }
-    }
-    if let Some(body) = &func.body
-        && let Some(l) = find_closure_local_in_block(body, file_id, offset)
+/// Finds a local of `func` or of a closure inside it.
+pub fn find_declared_local<'a>(
+    func: &'a HirFunction,
+    mut wanted: impl FnMut(&HirLocal) -> bool,
+) -> Option<&'a HirLocal> {
+    let mut found = func.locals.iter().find(|local| wanted(local));
+    if found.is_none()
+        && let Some(body) = &func.body
     {
-        return Some(l);
-    }
-    None
-}
-
-fn find_closure_local_in_block(
-    block: &HirBlock,
-    file_id: FileId,
-    offset: BytePos,
-) -> Option<&HirLocal> {
-    for stmt in &block.stmts {
-        if let Some(l) = find_closure_local_in_stmt(stmt, file_id, offset) {
-            return Some(l);
-        }
-    }
-    if let Some(tail) = &block.tail_expr
-        && let Some(l) = find_closure_local_in_expr(tail, file_id, offset)
-    {
-        return Some(l);
-    }
-    None
-}
-
-fn find_closure_local_in_stmt(
-    stmt: &HirStmt,
-    file_id: FileId,
-    offset: BytePos,
-) -> Option<&HirLocal> {
-    match &stmt.kind {
-        HirStmtKind::Let { init: Some(e), .. }
-        | HirStmtKind::Var { init: Some(e), .. }
-        | HirStmtKind::ParLet { init: e, .. }
-        | HirStmtKind::Return(Some(e))
-        | HirStmtKind::Expr(e) => find_closure_local_in_expr(e, file_id, offset),
-        HirStmtKind::Assign { value, .. } => find_closure_local_in_expr(value, file_id, offset),
-        HirStmtKind::Guard {
-            conditions,
-            else_body,
-        } => {
-            for c in conditions {
-                if let Some(l) = find_closure_local_in_cond(c, file_id, offset) {
-                    return Some(l);
-                }
-            }
-            find_closure_local_in_block(else_body, file_id, offset)
-        }
-        HirStmtKind::While { conditions, body } => {
-            for c in conditions {
-                if let Some(l) = find_closure_local_in_cond(c, file_id, offset) {
-                    return Some(l);
-                }
-            }
-            find_closure_local_in_block(body, file_id, offset)
-        }
-        HirStmtKind::For { iterable, body, .. } => {
-            find_closure_local_in_expr(iterable, file_id, offset)
-                .or_else(|| find_closure_local_in_block(body, file_id, offset))
-        }
-        _ => None,
-    }
-}
-
-fn find_closure_local_in_cond(
-    cond: &HirCondition,
-    file_id: FileId,
-    offset: BytePos,
-) -> Option<&HirLocal> {
-    match cond {
-        HirCondition::Expr(e)
-        | HirCondition::Let { value: e, .. }
-        | HirCondition::Case { value: e, .. } => find_closure_local_in_expr(e, file_id, offset),
-    }
-}
-
-fn find_closure_local_in_expr(
-    expr: &HirExpr,
-    file_id: FileId,
-    offset: BytePos,
-) -> Option<&HirLocal> {
-    match &expr.kind {
-        HirExprKind::Closure { locals, body, .. } => {
-            for l in locals {
-                if l.span.file == file_id && span_contains_inclusive(l.span, offset) {
-                    return Some(l);
-                }
-            }
-            find_closure_local_in_block(body, file_id, offset)
-        }
-        HirExprKind::Call {
-            callee,
-            receiver,
-            args,
-            ..
-        } => {
-            if let Some(c) = callee
-                && let Some(l) = find_closure_local_in_expr(c, file_id, offset)
+        visit::visit_block(body, &mut |expr: &'a HirExpr| {
+            if found.is_none()
+                && let HirExprKind::Closure { locals, .. } = &expr.kind
             {
-                return Some(l);
+                found = locals.iter().find(|local| wanted(local));
             }
-            if let Some(r) = receiver
-                && let Some(l) = find_closure_local_in_expr(r, file_id, offset)
-            {
-                return Some(l);
-            }
-            for a in args {
-                if let Some(l) = find_closure_local_in_expr(a, file_id, offset) {
-                    return Some(l);
-                }
-            }
-            None
-        }
-        HirExprKind::Block(b) => find_closure_local_in_block(b, file_id, offset),
-        HirExprKind::If {
-            conditions,
-            then_branch,
-            else_branch,
-        } => {
-            for c in conditions {
-                if let Some(l) = find_closure_local_in_cond(c, file_id, offset) {
-                    return Some(l);
-                }
-            }
-            find_closure_local_in_block(then_branch, file_id, offset).or_else(|| {
-                else_branch
-                    .as_deref()
-                    .and_then(|e| find_closure_local_in_expr(e, file_id, offset))
-            })
-        }
-        HirExprKind::Match { subject, arms } => {
-            find_closure_local_in_expr(subject, file_id, offset).or_else(|| {
-                arms.iter().find_map(|arm| {
-                    arm.guard
-                        .as_ref()
-                        .and_then(|g| find_closure_local_in_expr(g, file_id, offset))
-                        .or_else(|| find_closure_local_in_expr(&arm.body, file_id, offset))
-                })
-            })
-        }
-        HirExprKind::Binary { lhs, rhs, .. } => find_closure_local_in_expr(lhs, file_id, offset)
-            .or_else(|| find_closure_local_in_expr(rhs, file_id, offset)),
-        HirExprKind::Unary { operand, .. }
-        | HirExprKind::FieldAccess {
-            receiver: operand, ..
-        }
-        | HirExprKind::ComputedPropAccess {
-            receiver: operand, ..
-        }
-        | HirExprKind::TupleIndex {
-            receiver: operand, ..
-        }
-        | HirExprKind::Propagate(operand)
-        | HirExprKind::ForceUnwrap(operand)
-        | HirExprKind::BoxExistential { inner: operand, .. }
-        | HirExprKind::Expect { expr: operand, .. } => {
-            find_closure_local_in_expr(operand, file_id, offset)
-        }
-        HirExprKind::Tuple(elems) | HirExprKind::ArrayLit(elems) => elems
-            .iter()
-            .find_map(|e| find_closure_local_in_expr(e, file_id, offset)),
-        HirExprKind::DictLit(entries) => entries.iter().find_map(|(k, v)| {
-            find_closure_local_in_expr(k, file_id, offset)
-                .or_else(|| find_closure_local_in_expr(v, file_id, offset))
-        }),
-        _ => None,
+            found.is_none()
+        });
     }
+    found
 }
 
 /// Resolves a pattern at `offset` inside `func` (e.g. an enum case pattern or binding).
@@ -929,134 +559,27 @@ pub fn find_pattern_at_offset(
     file_id: FileId,
     offset: BytePos,
 ) -> Option<&HirPattern> {
-    let body = func.body.as_ref()?;
-    find_pattern_in_block(body, file_id, offset)
-}
+    struct PatternAt<'a> {
+        file: FileId,
+        offset: BytePos,
+        found: Option<&'a HirPattern>,
+    }
 
-fn find_pattern_in_block(
-    block: &HirBlock,
-    file_id: FileId,
-    offset: BytePos,
-) -> Option<&HirPattern> {
-    for stmt in &block.stmts {
-        match &stmt.kind {
-            HirStmtKind::Let { pattern, init } | HirStmtKind::Var { pattern, init } => {
-                if let Some(p) = find_innermost_pattern(pattern, file_id, offset) {
-                    return Some(p);
-                }
-                if let Some(e) = init
-                    && let Some(p) = find_pattern_in_expr(e, file_id, offset)
-                {
-                    return Some(p);
-                }
+    impl<'a> Visitor<'a> for PatternAt<'a> {
+        fn pattern(&mut self, pattern: &'a HirPattern) {
+            if self.found.is_none() {
+                self.found = find_innermost_pattern(pattern, self.file, self.offset);
             }
-            HirStmtKind::For {
-                pattern,
-                iterable,
-                body,
-                ..
-            } => {
-                if let Some(p) = find_innermost_pattern(pattern, file_id, offset) {
-                    return Some(p);
-                }
-                if let Some(p) = find_pattern_in_expr(iterable, file_id, offset)
-                    .or_else(|| find_pattern_in_block(body, file_id, offset))
-                {
-                    return Some(p);
-                }
-            }
-            HirStmtKind::Guard {
-                conditions,
-                else_body,
-            } => {
-                for c in conditions {
-                    if let HirCondition::Case { pattern, value } = c
-                        && let Some(p) = find_innermost_pattern(pattern, file_id, offset)
-                            .or_else(|| find_pattern_in_expr(value, file_id, offset))
-                    {
-                        return Some(p);
-                    }
-                }
-                if let Some(p) = find_pattern_in_block(else_body, file_id, offset) {
-                    return Some(p);
-                }
-            }
-            HirStmtKind::While { conditions, body } => {
-                for c in conditions {
-                    if let HirCondition::Case { pattern, value } = c
-                        && let Some(p) = find_innermost_pattern(pattern, file_id, offset)
-                            .or_else(|| find_pattern_in_expr(value, file_id, offset))
-                    {
-                        return Some(p);
-                    }
-                }
-                if let Some(p) = find_pattern_in_block(body, file_id, offset) {
-                    return Some(p);
-                }
-            }
-            HirStmtKind::Expr(e)
-            | HirStmtKind::Return(Some(e))
-            | HirStmtKind::ParLet { init: e, .. } => {
-                if let Some(p) = find_pattern_in_expr(e, file_id, offset) {
-                    return Some(p);
-                }
-            }
-            _ => {}
         }
     }
-    if let Some(tail) = &block.tail_expr {
-        return find_pattern_in_expr(tail, file_id, offset);
-    }
-    None
-}
 
-fn find_pattern_in_expr(expr: &HirExpr, file_id: FileId, offset: BytePos) -> Option<&HirPattern> {
-    match &expr.kind {
-        HirExprKind::Match { subject, arms } => {
-            if let Some(p) = find_pattern_in_expr(subject, file_id, offset) {
-                return Some(p);
-            }
-            for arm in arms {
-                if let Some(p) = find_innermost_pattern(&arm.pattern, file_id, offset) {
-                    return Some(p);
-                }
-                if let Some(p) = find_pattern_in_expr(&arm.body, file_id, offset) {
-                    return Some(p);
-                }
-            }
-            None
-        }
-        HirExprKind::If {
-            conditions,
-            then_branch,
-            else_branch,
-        } => {
-            for c in conditions {
-                if let HirCondition::Case { pattern, value } = c
-                    && let Some(p) = find_innermost_pattern(pattern, file_id, offset)
-                        .or_else(|| find_pattern_in_expr(value, file_id, offset))
-                {
-                    return Some(p);
-                }
-            }
-            find_pattern_in_block(then_branch, file_id, offset).or_else(|| {
-                else_branch
-                    .as_deref()
-                    .and_then(|e| find_pattern_in_expr(e, file_id, offset))
-            })
-        }
-        HirExprKind::Block(b) | HirExprKind::Closure { body: b, .. } => {
-            find_pattern_in_block(b, file_id, offset)
-        }
-        HirExprKind::Call { args, receiver, .. } => receiver
-            .as_deref()
-            .and_then(|r| find_pattern_in_expr(r, file_id, offset))
-            .or_else(|| {
-                args.iter()
-                    .find_map(|a| find_pattern_in_expr(a, file_id, offset))
-            }),
-        _ => None,
-    }
+    let mut search = PatternAt {
+        file: file_id,
+        offset,
+        found: None,
+    };
+    visit::visit_block(func.body.as_ref()?, &mut search);
+    search.found
 }
 
 fn find_innermost_pattern(
@@ -1064,7 +587,7 @@ fn find_innermost_pattern(
     file_id: FileId,
     offset: BytePos,
 ) -> Option<&HirPattern> {
-    if pat.span.file != file_id || !span_contains_inclusive(pat.span, offset) {
+    if !span_covers(pat.span, file_id, offset) {
         return None;
     }
     match &pat.kind {

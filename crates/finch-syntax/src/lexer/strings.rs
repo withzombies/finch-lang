@@ -580,7 +580,7 @@ fn has_closing_hashes(cursor: &Cursor<'_>, quote_len: usize, hash_count: usize) 
     true
 }
 
-fn has_escape_hashes(cursor: &Cursor<'_>, hash_count: usize) -> bool {
+pub fn has_escape_hashes(cursor: &Cursor<'_>, hash_count: usize) -> bool {
     for i in 0..hash_count {
         if cursor.peek_byte_at(1 + i) != Some(b'#') {
             return false;

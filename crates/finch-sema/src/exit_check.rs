@@ -569,7 +569,7 @@ fn contains_type_argument(ty: &Ty, target: &Ty) -> bool {
     }
 }
 
-impl visit::Visitor for Effects<'_> {
+impl visit::Visitor<'_> for Effects<'_> {
     fn statement(&mut self, statement: &HirStmt) {
         match &statement.kind {
             HirStmtKind::ParLet { .. } => self.violation(
@@ -860,7 +860,7 @@ impl ExitSites<'_> {
     }
 }
 
-impl visit::Visitor for ExitSites<'_> {
+impl visit::Visitor<'_> for ExitSites<'_> {
     fn statement(&mut self, statement: &HirStmt) {
         match &statement.kind {
             HirStmtKind::Let {

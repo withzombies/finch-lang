@@ -117,11 +117,11 @@ impl PackageInfo {
         let mut files = Vec::new();
         let src_dir = self.manifest_dir.join("src");
         if src_dir.is_dir() {
-            collect_finch_files_recursive(&src_dir, &mut files)?;
+            collect_finch_files(&src_dir, false, &mut files)?;
         }
         let tests_dir = self.manifest_dir.join("tests");
         if tests_dir.is_dir() {
-            collect_finch_files_recursive(&tests_dir, &mut files)?;
+            collect_finch_files(&tests_dir, false, &mut files)?;
         }
         files.sort();
         files.dedup();
@@ -973,25 +973,12 @@ pub fn discover_package_targets(
     }
 
     // Discover `src/bin/*.finch`.
-    let bin_dir = source_root.join("bin");
-    if bin_dir.is_dir() {
-        let mut entries = read_sorted_dir(&bin_dir)?;
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let path = entry.path();
-            if path.is_file()
-                && path.extension().and_then(|s| s.to_str()) == Some("finch")
-                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                && !stem.is_empty()
-            {
-                bins.push(BinTarget {
-                    name: stem.to_string(),
-                    path,
-                    is_default_main: false,
-                });
-            }
-        }
-    }
+    let programs = finch_programs(&source_root.join("bin"))?;
+    bins.extend(programs.into_iter().map(|(name, path)| BinTarget {
+        name,
+        path,
+        is_default_main: false,
+    }));
 
     // Discover library target:
     // - Explicit `src/lib.finch`, OR
@@ -1014,25 +1001,10 @@ pub fn discover_package_targets(
     };
 
     // Discover integration tests under `tests/*.finch`.
-    let mut integration_tests = Vec::new();
-    let tests_dir = manifest_dir.join("tests");
-    if tests_dir.is_dir() {
-        let mut entries = read_sorted_dir(&tests_dir)?;
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let path = entry.path();
-            if path.is_file()
-                && path.extension().and_then(|s| s.to_str()) == Some("finch")
-                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                && !stem.is_empty()
-            {
-                integration_tests.push(IntegrationTestTarget {
-                    name: stem.to_string(),
-                    path,
-                });
-            }
-        }
-    }
+    let integration_tests = finch_programs(&manifest_dir.join("tests"))?
+        .into_iter()
+        .map(|(name, path)| IntegrationTestTarget { name, path })
+        .collect();
 
     Ok(PackageTargets {
         lib,
@@ -1147,7 +1119,7 @@ fn collect_module_tree(
                 continue;
             }
             subdirs.push((path, name));
-        } else if path.extension().and_then(|s| s.to_str()) == Some("finch") {
+        } else if is_finch_file(&path) {
             if is_src_root && exclude_root_main && name == "main.finch" {
                 continue;
             }
@@ -1181,51 +1153,53 @@ fn collect_module_tree(
 
 fn collect_non_bin_finch_files(source_root: &Path) -> Result<Vec<PathBuf>, WorkspaceError> {
     let mut out = Vec::new();
-    collect_non_bin_inner(source_root, true, &mut out)?;
+    collect_finch_files(source_root, true, &mut out)?;
     out.sort();
     Ok(out)
 }
 
-fn collect_non_bin_inner(
+/// Add every Finch file below `dir`. The root of a library leaves out `bin`.
+pub(crate) fn collect_finch_files(
     dir: &Path,
     is_src_root: bool,
     out: &mut Vec<PathBuf>,
 ) -> Result<(), WorkspaceError> {
-    let entries = read_sorted_dir(dir)?;
-    for entry in entries {
+    for entry in read_sorted_dir(dir)? {
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
         if path.is_dir() {
-            if !include_source_dir(name.as_bytes(), is_src_root) {
-                continue;
+            if include_source_dir(name.as_bytes(), is_src_root) {
+                collect_finch_files(&path, false, out)?;
             }
-            collect_non_bin_inner(&path, false, out)?;
-        } else if path.extension().and_then(|s| s.to_str()) == Some("finch") {
+        } else if is_finch_file(&path) {
             out.push(path);
         }
     }
     Ok(())
 }
 
-fn collect_finch_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), WorkspaceError> {
-    let entries = read_sorted_dir(dir)?;
-    for entry in entries {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if path.is_dir() {
-            if !include_source_dir(name.as_bytes(), false) {
-                continue;
+fn is_finch_file(path: &Path) -> bool {
+    path.extension().and_then(|s| s.to_str()) == Some("finch")
+}
+
+/// Each Finch file directly in `dir`, with its name. A missing directory has none.
+fn finch_programs(dir: &Path) -> Result<Vec<(String, PathBuf)>, WorkspaceError> {
+    let mut programs = Vec::new();
+    if dir.is_dir() {
+        for entry in read_sorted_dir(dir)? {
+            let path = entry.path();
+            if path.is_file()
+                && is_finch_file(&path)
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                && !stem.is_empty()
+            {
+                programs.push((stem.to_string(), path));
             }
-            collect_finch_files_recursive(&path, out)?;
-        } else if path.extension().and_then(|s| s.to_str()) == Some("finch") {
-            out.push(path);
         }
     }
-    Ok(())
+    Ok(programs)
 }
 
 fn read_sorted_dir(dir: &Path) -> Result<Vec<fs::DirEntry>, WorkspaceError> {

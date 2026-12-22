@@ -33,7 +33,7 @@ struct Checks<'a, 's> {
     swaps: BTreeMap<LocalId, Swap>,
 }
 
-impl Visitor for Checks<'_, '_> {
+impl Visitor<'_> for Checks<'_, '_> {
     fn enter_block(&mut self, block: &HirBlock) {
         if !self.ctx.config.is_allowed(LintCode::L0019) {
             for group in block.stmts.windows(3) {
