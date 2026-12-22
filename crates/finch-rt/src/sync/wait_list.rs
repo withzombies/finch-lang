@@ -138,4 +138,24 @@ mod tests {
             assert_eq!(list.pop().map(|entry| entry.1), Some(3));
         });
     }
+
+    #[test]
+    fn an_interrupted_task_leaves_the_tasks_before_and_after_it() {
+        run_in_fresh_task(|_| {
+            let hooks = scheduler_hooks();
+            let mut list = WaitList::new();
+            let mut tickets = [1, 2, 3].map(|value| list.push(value));
+            hooks.notify_task_interrupted(hooks.current_task_id(), Interruption::Cancelled);
+            assert!(matches!(
+                list.check(&mut tickets[1]),
+                Woken::Interrupted(Interruption::Cancelled, 2)
+            ));
+            let left = [list.pop(), list.pop(), list.pop()];
+            assert_eq!(
+                left.map(|entry| entry.map(|(_, value)| value)),
+                [Some(1), Some(3), None],
+                "only the interrupted task gives up its place"
+            );
+        });
+    }
 }
