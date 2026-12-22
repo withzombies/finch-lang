@@ -651,10 +651,11 @@ pub(super) fn proof_string_utf8_validation_and_slice_bounds() {
     }
 }
 
-/// Proves `Input::bytes`, `rt_string_from_utf8_array` null guards, and single-allocation
-/// UTF-8 decoding across null/empty handles and symbolic 0..=3-byte `Array<UInt8>` buffers.
+/// Reading a byte array through the FFI preserves both the bytes and the
+/// UTF-8 result, including the error position. Three bytes need at most
+/// three iterations and the final loop test. Kani checks this bound too.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(8))]
+#[cfg_attr(kani, kani::unwind(4))]
 pub(super) fn proof_string_from_utf8_array_slice_kernel() {
     let raw: [u8; 3] = kani::any();
     let len: usize = kani::any();
@@ -689,10 +690,27 @@ pub(super) fn proof_string_from_utf8_array_slice_kernel() {
             assert_eq!(byte, raw[i]);
         }
 
-        assert_eq!(input.text(), core::str::from_utf8(&raw[..len]));
-        if let Ok(s) = input.text() {
+        let decoded = input.text();
+        assert!(
+            decoded == core::str::from_utf8(&raw[..len]),
+            "array text must preserve UTF-8 results"
+        );
+        #[cfg(kani)]
+        {
+            kani::cover!(len == 0, "decode an empty array");
+            kani::cover!(
+                len == 3 && raw[0] == 0xe2 && decoded.is_ok(),
+                "decode a three-byte scalar"
+            );
+            kani::cover!(
+                len > 0 && raw[len - 1] == 0 && decoded.is_ok(),
+                "keep a trailing NUL as data"
+            );
+            kani::cover!(decoded.is_err(), "refuse malformed UTF-8");
+        }
+        if let Ok(s) = decoded {
             let handle = string_from_str(s);
-            assert_eq!(string_as_bytes(handle).len(), len);
+            assert_eq!(string_as_bytes(handle), s.as_bytes());
             if !handle.is_null() {
                 string_free_storage_only(handle.cast::<ObjHeader>());
             }

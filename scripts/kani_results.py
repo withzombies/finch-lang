@@ -120,6 +120,7 @@ REQUIRED = {
         "kani_proofs::foreign_slots::proof_foreign_destination_contract": 3,
         "kani_proofs::ffi_and_io::proof_ffi_borrow_guard_pin_and_release": 3,
         "kani_proofs::collections::proof_collections_buffer_borrow_pin_conservation": 5,
+        "kani_proofs::collections::proof_string_from_utf8_array_slice_kernel": 4,
         "kani_proofs::array_output::proof_array_item_storage": 2,
         "kani_proofs::array_output::proof_array_builder_publication": 4,
         "kani_proofs::array_output::proof_array_output_contract": 3,

@@ -3093,6 +3093,14 @@
     "expect": "binary input retains every byte"
   },
   {
+    "id": "foreign-strip-trailing-nul",
+    "path": "crates/finch-rt/src/ffi/buffer.rs",
+    "before": "View::Bytes(b) => core::str::from_utf8(b),",
+    "after": "View::Bytes(b) => core::str::from_utf8(b.strip_suffix(&[0]).unwrap_or(b)),",
+    "harness": "kani_proofs::collections::proof_string_from_utf8_array_slice_kernel",
+    "expect": "array text must preserve UTF-8 results"
+  },
+  {
     "id": "foreign-accept-invalid-utf8",
     "path": "crates/finch-rt/src/ffi/buffer.rs",
     "before": "View::Bytes(b) => core::str::from_utf8(b),",

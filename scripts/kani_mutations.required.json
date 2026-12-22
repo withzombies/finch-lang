@@ -191,6 +191,9 @@
     "ffi-pin-early-drop",
     "ffi-pin-skip-manual-release"
   ],
+  "kani_proofs::collections::proof_string_from_utf8_array_slice_kernel": [
+    "foreign-strip-trailing-nul"
+  ],
   "kani_proofs::cycles::proof_cycle_dispatch": [
     "cycle-drop-actor-total"
   ],
