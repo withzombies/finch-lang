@@ -860,10 +860,9 @@ impl<'a> ClosureEnforcer<'a> {
                         );
                     }
 
-                    // 3. Mutable `var` capture!
                     let is_var_local = self.locals.get(cap.local.index()).is_some_and(|l| l.is_var);
-                    if cap.is_mutated {
-                        if ctx_crosses_task {
+                    if ctx_crosses_task {
+                        if cap.is_mutated {
                             self.bag.emit(
                                 Diagnostic::error(format!(
                                     "cannot write to captured `var {}` from a closure that runs on another task",
@@ -876,16 +875,7 @@ impl<'a> ClosureEnforcer<'a> {
                                 )
                                 .with_help("return values from parallel work or use an `Atomic` / `Mutex` / `Service`"),
                             );
-                        } else {
-                            // Same-task mutable capture -> shared task-local box if escaping!
-                            cap.mode = CaptureMode::SharedMutableBox;
-                            if ctx_escapes {
-                                self.locals[cap.local.index()].needs_mutable_box = true;
-                            }
-                        }
-                        share_proof = ValueShareProof::mutable_capture(cap);
-                    } else if is_var_local {
-                        if ctx_crosses_task {
+                        } else if is_var_local {
                             // Direct read of shareable `var` snapshots at admission (`guide/src/functions-and-closures.md#closures`)!
                             cap.mode = CaptureMode::ByValueSnapshot;
                             if !is_ty_send(self.ctx, &cap.ty, &self.where_env) {
@@ -899,15 +889,17 @@ impl<'a> ClosureEnforcer<'a> {
                                     .with_primary_label(cap.span, "not safe to share across tasks"),
                                 );
                             }
-                        } else {
-                            // A same-task reader observes writes by its creator
-                            // and by sibling closures, even when it never writes.
-                            cap.mode = CaptureMode::SharedMutableBox;
-                            if ctx_escapes {
-                                self.locals[cap.local.index()].needs_mutable_box = true;
-                            }
-                            share_proof = ValueShareProof::mutable_capture(cap);
                         }
+                    } else if cap.is_mutated || is_var_local {
+                        // A same-task reader observes writes by its creator
+                        // and by sibling closures, even when it never writes.
+                        cap.mode = CaptureMode::SharedMutableBox;
+                        if ctx_escapes {
+                            self.locals[cap.local.index()].needs_mutable_box = true;
+                        }
+                    }
+                    if cap.is_mutated || (is_var_local && !ctx_crosses_task) {
+                        share_proof = ValueShareProof::mutable_capture(cap);
                     }
 
                     // An immutable callback carries its environment proof into
