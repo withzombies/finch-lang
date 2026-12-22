@@ -181,7 +181,7 @@ impl RedisPool {
 }
 
 /// Connection settings applied on every new connection.
-pub struct RedisOptions: Equatable, Debug {
+pub struct RedisOptions: Equatable {
     /// ACL user name (`nil` = `default`).
     pub let username: String? = nil
     /// Password for `AUTH` / `HELLO ... AUTH` (`nil` = no authentication).
@@ -190,6 +190,14 @@ pub struct RedisOptions: Equatable, Debug {
     pub let database: Int = 0
     /// 2 for RESP2, 3 to negotiate RESP3 with `HELLO 3`.
     pub let protocolVersion: Int = 2
+}
+
+impl Debug for RedisOptions {
+    func debugDescription() -> String {
+        // Say whether a password is set without showing it.
+        let password = if self.password == nil { "nil" } else { "[REDACTED]" }
+        return f"RedisOptions(username: {self.username!r}, password: {password}, database: {self.database}, protocolVersion: {self.protocolVersion})"
+    }
 }
 
 impl RedisOptions {

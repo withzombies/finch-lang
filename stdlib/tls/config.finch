@@ -10,7 +10,7 @@
 // ```
 
 /// Immutable TLS client configuration (root CAs, ALPN, optional mTLS client identity).
-pub struct TlsClientConfig: Equatable, Debug {
+pub struct TlsClientConfig: Equatable {
     /// Whether to load Mozilla's `webpki-roots` trust store.
     pub let useWebpkiRoots: Bool
     /// When `true`, skips server certificate and hostname verification (testing only).
@@ -23,6 +23,14 @@ pub struct TlsClientConfig: Equatable, Debug {
     pub let clientCertPem: String
     /// Optional PEM-encoded client private key for mutual TLS.
     pub let clientKeyPem: String
+}
+
+impl Debug for TlsClientConfig {
+    func debugDescription() -> String {
+        let trust = f"useWebpkiRoots: {self.useWebpkiRoots}, dangerAcceptInvalidCerts: {self.dangerAcceptInvalidCerts}"
+        let certificates = f"rootCaPem: {self.rootCaPem!r}, clientCertPem: {self.clientCertPem!r}"
+        return f"TlsClientConfig({trust}, alpnProtocols: {self.alpnProtocols!r}, {certificates}, clientKeyPem: {hiddenKey(self.clientKeyPem)})"
+    }
 }
 
 impl TlsClientConfig {
@@ -82,13 +90,19 @@ impl TlsClientConfig {
 }
 
 /// Immutable TLS server configuration (PEM certificate chain, private key, and ALPN).
-pub struct TlsServerConfig: Equatable, Debug {
+pub struct TlsServerConfig: Equatable {
     /// PEM-encoded certificate chain.
     pub let certPem: String
     /// PEM-encoded private key.
     pub let keyPem: String
     /// Supported ALPN protocol identifiers in server preference order.
     pub let alpnProtocols: [String]
+}
+
+impl Debug for TlsServerConfig {
+    func debugDescription() -> String {
+        f"TlsServerConfig(certPem: {self.certPem!r}, keyPem: {hiddenKey(self.keyPem)}, alpnProtocols: {self.alpnProtocols!r})"
+    }
 }
 
 impl TlsServerConfig {
@@ -114,11 +128,17 @@ impl TlsServerConfig {
 }
 
 /// A PEM-encoded X.509 certificate and private key pair.
-pub struct SelfSignedIdentity: Equatable, Debug {
+pub struct SelfSignedIdentity: Equatable {
     /// PEM-encoded certificate chain (`-----BEGIN CERTIFICATE-----`).
     pub let certPem: String
     /// PEM-encoded private key (`-----BEGIN PRIVATE KEY-----`).
     pub let keyPem: String
+}
+
+impl Debug for SelfSignedIdentity {
+    func debugDescription() -> String {
+        f"SelfSignedIdentity(certPem: {self.certPem!r}, keyPem: {hiddenKey(self.keyPem)})"
+    }
 }
 
 impl SelfSignedIdentity {
@@ -149,4 +169,11 @@ impl SelfSignedIdentity {
         }
         return .ok(SelfSignedIdentity(certPem: certPem, keyPem: keyPem))
     }
+}
+
+// Private helpers
+
+// Show an absent key as empty and never print a present one.
+func hiddenKey(_ pem: String) -> String {
+    if pem.isEmpty { "\"\"" } else { "[REDACTED]" }
 }

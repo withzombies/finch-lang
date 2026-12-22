@@ -80,6 +80,25 @@ func httpUrlParseAndFormatVariants() {
 }
 
 @Test
+func httpDebugHidesExactlyFourHeaders() {
+    for name in [
+        "Authorization", "aUTHORIZATION", "Cookie", "cOOkie",
+        "Proxy-Authorization", "PROXY-authorization", "Set-Cookie", "set-COOKIE",
+    ] {
+        let field = HeaderField(name: name, value: "swordfish")
+        #expect(f"{field!r}" == f"HeaderField(name: {name!r}, value: [REDACTED])")
+        #expect(field.value == "swordfish")
+        let request = Request.get("https://birds.example/").withHeader(name, "swordfish")
+        #expect(!f"{request!r}".contains("swordfish"))
+        #expect(!f"{ResponseHead(status: 200, headers: request.headers)!r}".contains("swordfish"))
+    }
+    for name in ["X-Authorization", "Cookie-Policy", "Set-Cookie2", "X-Api-Key", "Accept"] {
+        let field = HeaderField(name: name, value: "shown")
+        #expect(f"{field!r}" == f"HeaderField(name: {name!r}, value: \"shown\")")
+    }
+}
+
+@Test
 func httpHeadersCaseInsensitiveOperations() {
     let h = Headers.empty()
         .set("Content-Type", "application/json")

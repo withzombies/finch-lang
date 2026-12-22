@@ -12,11 +12,26 @@
 // ```
 
 /// A single HTTP header name/value pair.
-pub struct HeaderField: Equatable, Debug {
+pub struct HeaderField: Equatable {
     /// Header field name.
     pub let name: String
     /// Header field value.
     pub let value: String
+}
+
+impl Debug for HeaderField {
+    /// Hides the value of `Authorization`, `Cookie`, `Proxy-Authorization`
+    /// and `Set-Cookie`. Every other header prints its value.
+    func debugDescription() -> String {
+        let value = match self.name.lowercased() {
+            case "authorization" => "[REDACTED]"
+            case "cookie" => "[REDACTED]"
+            case "proxy-authorization" => "[REDACTED]"
+            case "set-cookie" => "[REDACTED]"
+            case _ => f"{self.value!r}"
+        }
+        return f"HeaderField(name: {self.name!r}, value: {value})"
+    }
 }
 
 /// Ordered collection of HTTP headers with case-insensitive lookup and immutable updates.
