@@ -344,6 +344,28 @@ func traceWithFallibleSpanAutomaticallyMarksErrorOnErr() {
 }
 
 @Test
+func traceExplicitErrorStatusWinsOverTheErrorText() {
+    let (tracer, exporter) = inMemoryTracer(serviceName: "payments")
+    let failed: Result<Int, DemoRpcError> = tracer.withFallibleSpan(name: "failed") { span in
+        span.setStatus(.error("bank unavailable"))
+        return .err(.timeout(250))
+    }
+    let optimistic: Result<Int, DemoRpcError> = tracer.withFallibleSpan(name: "optimistic") { span in
+        span.setStatus(.ok)
+        return .err(.timeout(250))
+    }
+    let partial: Result<Int, DemoRpcError> = tracer.withFallibleSpan(name: "partial") { span in
+        span.setStatus(.error("one of two failed"))
+        return .ok(1)
+    }
+    #expect(failed == .err(.timeout(250)) && optimistic == .err(.timeout(250)) && partial == .ok(1))
+    let statuses = exporter.spans().map { span in span.status }
+    #expect(statuses[0] == .error("bank unavailable"))
+    #expect(statuses[1] == .error("rpc timeout after 250ms"))
+    #expect(statuses[2] == .error("one of two failed"))
+}
+
+@Test
 func traceRemoteW3cParentContextPropagation() {
     let exp = InMemoryExporter.create()
     let tracer = makeTracer(serviceName: "edge", exporter: exp)

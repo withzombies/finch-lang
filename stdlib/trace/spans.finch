@@ -277,6 +277,15 @@ func formatFloat64(_ value: Float64) -> String {
     return text
 }
 
+// An error status recorded by the body wins over the text of the returned error.
+func fallibleStatus<T, Err: Display>(_ result: Result<T, Err>, _ recorded: SpanStatus) -> SpanStatus {
+    if case .error(_) = recorded { return recorded }
+    return match result {
+        case .ok(_) => .ok
+        case let .err(e) => .error(e.description())
+    }
+}
+
 struct ActiveSpanBuffer {
     let attrs: [TraceAttr]
     let events: [SpanEvent]

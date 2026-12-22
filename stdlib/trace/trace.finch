@@ -153,6 +153,7 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
 
     /// Run `body` in an `.internal` span under the current parent. Record
     /// `SpanStatus.ok` on `.ok(...)` and `SpanStatus.error(err.description())` on `.err(err)`.
+    /// An error status set by `body` is kept, so it can replace text that must not be exported.
     pub func withFallibleSpan<T, Err: Display>(
         name: String,
         _ body: (ActiveSpan) -> Result<T, Err>
@@ -189,12 +190,7 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
         attrs: [TraceAttr],
         _ body: (ActiveSpan) -> Result<T, Err>
     ) -> Result<T, Err> {
-        self.span(name, parent, kind, attrs, body) { result, recorded in
-            match result {
-                case .ok(_) => if recorded == .unset { SpanStatus.ok } else { recorded }
-                case let .err(e) => SpanStatus.error(e.description())
-            }
-        }
+        self.span(name, parent, kind, attrs, body) { result, recorded in fallibleStatus(result, recorded) }
     }
 
     // `outcome` chooses the final status from the result and the recorded status.
