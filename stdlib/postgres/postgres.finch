@@ -218,6 +218,9 @@ impl PostgresConn {
 
     /// Runs a statement using the Simple Query protocol (`'Q'`).
     pub func simpleQuery(_ sqlText: String) -> Result<sql.QueryResult, sql.SqlError> {
+        if sqlText.utf8.count > PG_MAX_MESSAGE {
+            return .err(.syntax(f"a PostgreSQL statement is limited to 1 GiB, not {sqlText.utf8.count} bytes"))
+        }
         let w = bytes.ByteWriter.empty()
         writeCString(w, sqlText)
         return self.request(writeFramed(81, w.toBytes()))
@@ -226,6 +229,15 @@ impl PostgresConn {
     /// Runs a parameterized statement via pipelined `Parse` / `Bind` / `Describe` / `Execute` / `Sync`.
     pub func runExtended(_ sqlText: String, params: [sql.SqlValue]) -> Result<sql.QueryResult, sql.SqlError> {
         let (queryText, values) = sql.bindPlaceholders(sqlText, params: params, for: .postgres)?
+        // The protocol counts parameters in 16 bits and the server refuses a
+        // message of 1 GiB.
+        if values.count > 65535 {
+            return .err(.syntax(f"PostgreSQL allows 65535 parameters in one statement, not {values.count}"))
+        }
+        let cells = values.map(pgEncodeParamText)
+        var size = queryText.utf8.count + 6 * values.count
+        for cell in cells { size += cell?.count ?? 0 }
+        if size > PG_MAX_MESSAGE { return .err(.syntax(f"a PostgreSQL statement with its parameters is limited to 1 GiB, not {size} bytes")) }
 
         let batch = bytes.ByteWriter.empty()
 
@@ -233,7 +245,7 @@ impl PostgresConn {
         let parseW = bytes.ByteWriter.empty()
         parseW.writeU8(0)
         writeCString(parseW, queryText)
-        parseW.writeI16BE(Int16(values.count))
+        parseW.writeU16BE(UInt16(values.count))
         for v in values {
             parseW.writeI32BE(Int32(pgParamOid(v)))
         }
@@ -244,9 +256,9 @@ impl PostgresConn {
         bindW.writeU8(0)
         bindW.writeU8(0)
         bindW.writeI16BE(0)
-        bindW.writeI16BE(Int16(values.count))
-        for v in values {
-            match pgEncodeParamText(v) {
+        bindW.writeU16BE(UInt16(values.count))
+        for cell in cells {
+            match cell {
                 case let .some(raw) => {
                     bindW.writeI32BE(Int32(raw.count))
                     bindW.writeBytes(raw)

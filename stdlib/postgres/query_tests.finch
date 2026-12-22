@@ -419,3 +419,29 @@ func pgTextThatIsNotUtf8NamesItsColumn() {
     let bad = parseDataRow([0, 1, 0, 0, 0, 2, 255, 65], cols: [name])
     #expect(bad == .err(.decode("column 'name' holds text that is not UTF-8")))
 }
+
+@Test
+func pgParameterCountUsesAllSixteenBits() {
+    let (client, server) = sql.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    var many: [sql.SqlValue] = []
+    for n in 0..<65536 { many = many.appending(.int(n)) }
+    // Too many are an error of this call. The connection has sent nothing.
+    #expect(db.runExtended("SELECT ?" + ", ?".repeating(65535), params: many) == .err(.syntax("PostgreSQL allows 65535 parameters in one statement, not 65536")))
+    #expect(!db.isClosed())
+    // The message is larger than the pipe, so the server reads while it is written.
+    withScope { scope in
+        scope.spawn {
+            let parse = readBackendMessage(server)
+            let bind = readBackendMessage(server)
+            for _ in 0..<3 { _ = readBackendMessage(server) }
+            pgSendCmdComplete(server, "SELECT 0")
+            pgSendReady(server, status: 73)
+            // Four bytes for each parameter type follow the count.
+            #expect(match parse { case let .ok((tag, body)) => tag == 80 && body.slice((body.count - 4 * 65535 - 2)..<(body.count - 4 * 65535)) == [255, 255] case _ => false })
+            #expect(match bind { case let .ok((tag, body)) => tag == 66 && body.slice(4..<6) == [255, 255] case _ => false })
+        }
+        #expect(db.runExtended("SELECT ?" + ", ?".repeating(65534), params: many.dropLast(1)).isOk)
+        db.close()
+    }
+}
