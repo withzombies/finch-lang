@@ -143,7 +143,7 @@ pub func printArchiveReport(
     printRow(summaryRow("payload:", f"total={fmt.bytes(s.totalBytes)}  unique_sha256={s.uniqueDigests}  duplicates={report.deduplicatedCount}  gzip={config.gzip}"))
     printRow(summaryRow("latency:", f"avg={fmt.durationMs(s.avgLatencyMs)}  min={fmt.durationMs(s.minLatencyMs)}  max={fmt.durationMs(s.maxLatencyMs)}  wall={fmt.durationMs(report.wallClockMs)}"))
     printRow(summaryRow("concurrency:", f"limit={concLabel}  peak_concurrency={report.peakConcurrency}"))
-    printRow(summaryRow("audit_logs:", f"{auditCount} records captured (redacted fanout)"))
+    printRow(summaryRow("audit_logs:", f"{auditCount} records captured"))
 
     var totalNetMs = 0
     var totalCpuMs = 0

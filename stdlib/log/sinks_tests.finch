@@ -35,9 +35,9 @@ func logFanoutSinkTeesRecordsToBothSinks() {
 }
 
 @Test
-func logRedactingSinkDefaultKeysCaseInsensitive() {
+func logRedactingSinkMatchesListedKeysCaseInsensitively() {
     let mem = MemorySink.create()
-    let redacting = makeRedactingSink(mem)
+    let redacting = makeRedactingSink(mem, keys: ["password", "authorization", "token"])
     let logger = makeLogger(sink: redacting, target: "auth", minLevel: .info)
 
     logger.info(
@@ -47,7 +47,7 @@ func logRedactingSinkDefaultKeysCaseInsensitive() {
             Attr.str("password", "hunter2"),
             Attr.str("Authorization", "Bearer xyz"),
             Attr.str("TOKEN", "tok_123"),
-            Attr.str("secret", "top"),
+            Attr.str("access_token", "printed"),
             Attr.int("status", 200),
         ]
     )
@@ -56,10 +56,10 @@ func logRedactingSinkDefaultKeysCaseInsensitive() {
     #expect(recs.count == 1)
     let attrs = recs[0].attrs
     #expect(attrs[0] == Attr.str("user", "ada"))
-    #expect(attrs[1] == Attr.str("password", "[REDACTED]"))
-    #expect(attrs[2] == Attr.str("Authorization", "[REDACTED]"))
-    #expect(attrs[3] == Attr.str("TOKEN", "[REDACTED]"))
-    #expect(attrs[4] == Attr.str("secret", "[REDACTED]"))
+    #expect(attrs[1] == Attr(key: "password", value: .redacted))
+    #expect(attrs[2] == Attr(key: "Authorization", value: .redacted))
+    #expect(attrs[3] == Attr(key: "TOKEN", value: .redacted))
+    #expect(attrs[4] == Attr.str("access_token", "printed"))
     #expect(attrs[5] == Attr.int("status", 200))
 }
 
@@ -73,8 +73,8 @@ func logRedactingSinkCustomKeysAndInheritedAttrs() {
     logger.info("verify", attrs: [Attr.str("card_number", "4111"), Attr.str("password", "kept")])
 
     let attrs = mem.records()[0].attrs
-    #expect(attrs[0] == Attr.str("SSN", "[REDACTED]"))
-    #expect(attrs[1] == Attr.str("card_number", "[REDACTED]"))
+    #expect(attrs[0] == Attr(key: "SSN", value: .redacted))
+    #expect(attrs[1] == Attr(key: "card_number", value: .redacted))
     #expect(attrs[2] == Attr.str("password", "kept"))
 }
 
@@ -83,7 +83,8 @@ func logComposedPipelineRedactingFanoutAndFilter() {
     let audit = MemorySink.create()
     let alerts = MemorySink.create()
     let pipeline = makeRedactingSink(
-        FanoutSink(first: audit, second: LevelFilterSink(inner: alerts, minLevel: .warn))
+        FanoutSink(first: audit, second: LevelFilterSink(inner: alerts, minLevel: .warn)),
+        keys: ["token"]
     )
     let logger = makeLogger(sink: pipeline, target: "gateway", minLevel: .info)
 
@@ -92,8 +93,8 @@ func logComposedPipelineRedactingFanoutAndFilter() {
 
     #expect(audit.count() == 2)
     #expect(alerts.count() == 1)
-    #expect(audit.records()[0].attrs[0] == Attr.str("token", "[REDACTED]"))
-    #expect(alerts.records()[0].attrs[0] == Attr.str("token", "[REDACTED]"))
+    #expect(audit.records()[0].attrs[0] == Attr(key: "token", value: .redacted))
+    #expect(alerts.records()[0].attrs[0] == Attr(key: "token", value: .redacted))
 }
 
 func logTestBranch(_ base: Logger<MemorySink>, _ branch: String) -> Int {
@@ -290,13 +291,6 @@ func logErgonomicTypealiasesFactoriesAndWithAttrs() {
     let rec = dbgPair.1.records()[0]
     #expect(rec.target == "mem.child")
     #expect(rec.attrs == [Attr.str("a", "1"), Attr.int("b", 2), Attr.bool("c", true)])
-
-    let auditedPair = auditedLogger(formatter: TextFormatter.compact(), target: "audit", minLevel: .info)
-    let audited: AuditedConsoleLogger<TextFormatter> = auditedPair.0
-    let auditSink = auditedPair.1
-    audited.info("login", attrs: [Attr.str("user", "ada"), Attr.str("token", "secret")])
-    #expect(auditSink.count() == 1)
-    #expect(auditSink.records()[0].attrs == [Attr.str("user", "ada"), Attr.str("token", "[REDACTED]")])
 }
 
 @Test

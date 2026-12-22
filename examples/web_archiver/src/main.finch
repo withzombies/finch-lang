@@ -47,11 +47,9 @@ func runCli() -> Result<Void, String> {
     let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
         .withUserAgent("finch-web-archiver/0.1")
         .withRetries()
-    let (logger, auditSink) = log.auditedLogger(
-        formatter: ArchiverLogFormatter.color(),
-        target: "web_archiver",
-        minLevel: .info
-    )
+    let auditSink = log.MemorySink.create()
+    let console = log.ConsoleSink(formatter: ArchiverLogFormatter.color())
+    let logger = log.makeLogger(sink: log.FanoutSink(first: console, second: auditSink), target: "web_archiver")
     let (tracer, exporter) = trace.inMemoryTracer(serviceName: "web-archiver")
 
     let options = ArchiveRunOptions(config: config, manifestDbPath: dbPath)

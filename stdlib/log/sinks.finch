@@ -8,7 +8,7 @@
 //     let sink = log.makeRedactingSink(memory, keys: ["email"])
 //     let logger = log.makeLogger(sink: sink, target: "signup")
 //     logger.info("Joined", attrs: [log.Attr.str("Email", "bird@example.com")])
-//     precondition(memory.records()[0].attrs[0].value == .text("[REDACTED]"))
+//     precondition(memory.records()[0].attrs[0].value == .redacted)
 // }
 // ```
 
@@ -101,33 +101,22 @@ pub struct FanoutSink<A: LogSink, B: LogSink> {
     pub let second: B
 }
 
-/// Default list of sensitive attribute keys scrubbed by `RedactingSink`.
-pub func defaultSensitiveKeys() -> [String] {
-    ["password", "token", "authorization", "secret", "api_key", "cookie"]
-}
-
-/// Composable sink decorator that replaces values of sensitive attribute keys with `"[REDACTED]"`.
+/// Composable sink decorator that marks the values of the keys you list as secret. Use it for
+/// attributes written by code you cannot change. Prefer `Attr.secret` where you write the log call.
 pub struct RedactingSink<S: LogSink> {
     /// Receives the record after sensitive attribute values have been replaced.
     pub let inner: S
     /// Whole attribute names compared after lowercasing. Message text passes through unchanged.
     pub let sensitiveKeys: [String]
-    /// Text substituted for each matching value, regardless of the original type.
-    pub let replacement: String
 }
 
-/// Creates a `RedactingSink` with the default sensitive key list and `"[REDACTED]"` placeholder.
-pub func makeRedactingSink<S: LogSink>(_ inner: S) -> RedactingSink<S> {
-    RedactingSink(inner: inner, sensitiveKeys: defaultSensitiveKeys(), replacement: "[REDACTED]")
-}
-
-/// Creates a `RedactingSink` with custom sensitive keys (matched case-insensitively).
+/// Creates a `RedactingSink` for exactly these keys. Whole names match, ignoring case.
 pub func makeRedactingSink<S: LogSink>(_ inner: S, keys: [String]) -> RedactingSink<S> {
     var lowered: [String] = []
     for k in keys {
         lowered = lowered.appending(k.lowercased())
     }
-    return RedactingSink(inner: inner, sensitiveKeys: lowered, replacement: "[REDACTED]")
+    return RedactingSink(inner: inner, sensitiveKeys: lowered)
 }
 
 impl<F: LogFormatter> LogSink for ConsoleSink<F> {
@@ -162,7 +151,7 @@ impl<S: LogSink> LogSink for RedactingSink<S> {
         var scrubbed: [Attr] = []
         for attr in record.attrs {
             if isSensitiveKey(attr.key, sensitiveKeys: self.sensitiveKeys) {
-                scrubbed = scrubbed.appending(Attr(key: attr.key, value: .text(self.replacement)))
+                scrubbed = scrubbed.appending(Attr.secret(attr.key, attr.value))
             } else {
                 scrubbed = scrubbed.appending(attr)
             }

@@ -51,7 +51,7 @@ A `Logger<S: LogSink>` checks the severity level, builds a `LogRecord` and sends
 | `Attr` | Typed attributes, including `Attr.str`, `.int`, `.bool`, `.float`, `.list` and `.null`. |
 | `LogSink: Send` | Use `ConsoleSink<F>` for formatted lines or `MemorySink` to capture records in a test. `LevelFilterSink<S>` can discard less severe entries. |
 | `makeLogger(sink:target:)` | Creates a structured logger with `.trace`, `.debug`, `.info`, `.warn`, `.error`, and `.withTarget`, `.withAttrs`, `.withAttr`, `.withMinLevel` child scoping. |
-| Convenience aliases & factories | `TextLogger`, `JsonLogger`, `MemoryLogger`, `AuditedConsoleLogger<F>`, plus `consoleLogger`, `jsonLogger`, `memoryLogger`, and `auditedLogger(formatter:target:minLevel:)`. |
+| Convenience aliases & factories | `TextLogger`, `JsonLogger`, `MemoryLogger`, plus `consoleLogger`, `jsonLogger` and `memoryLogger`. |
 
 ```finch
 import log

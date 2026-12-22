@@ -16,7 +16,7 @@ pub struct LogRecord: Equatable, Debug {
     pub let level: Level
     /// Component label inherited from the logger that emitted this event.
     pub let target: String
-    /// Human-readable text. Redacting sinks only inspect structured attributes.
+    /// Human-readable text. It is never redacted, so mark secrets as attributes.
     pub let message: String
     /// Logger, scope and event attributes in that order, including repeated keys.
     pub let attrs: [Attr]

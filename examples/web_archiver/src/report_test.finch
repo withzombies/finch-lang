@@ -7,10 +7,9 @@ func testArchiverLogFormatterAndRedaction() {
         showTimestamp: true,
         fixedTimestamp: .some("2026-12-17T00:00:00Z")
     )
-    let rawSink = log.MemorySink.create()
+    let consoleSink = log.MemorySink.create()
     let auditSink = log.MemorySink.create()
-    let redacted = log.makeRedactingSink(auditSink)
-    let fanout = log.FanoutSink(first: rawSink, second: redacted)
+    let fanout = log.FanoutSink(first: consoleSink, second: auditSink)
     let logger = log.makeLogger(sink: fanout, target: "archiver")
 
     logger.info("fetched /", attrs: [
@@ -20,7 +19,7 @@ func testArchiverLogFormatterAndRedaction() {
         log.Attr.int("bytes", 512),
         log.Attr.str("sha256", "abcdef123456"),
         log.Attr.int("ms", 18),
-        log.Attr.str("authorization", "Bearer secret-token"),
+        log.Attr.secret("authorization", "Bearer secret-token"),
     ])
 
     let auditLine = auditSink.formatAll(using: fmt)[0]
@@ -32,7 +31,8 @@ func testArchiverLogFormatterAndRedaction() {
     assert(auditLine.contains("sha256=abcdef123456"))
     assert(auditLine.contains("ms=18"))
     assert(!auditLine.contains("secret-token"))
-    assert(auditLine.contains("[REDACTED]"))
+    assert(auditLine.contains("authorization=[REDACTED]"))
+    assert(consoleSink.formatAll(using: fmt)[0] == auditLine)
 }
 
 @Test

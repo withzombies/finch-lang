@@ -85,7 +85,7 @@ new jobs and rewrites its page after the turn ends.
 | `hash` & `compress` | Stream a binary asset into `Sha256.streaming()` and `compress.gzipWriter`. Hash rewritten pages after editing their links. |
 | `datetime` & `json` | Physical UTC wall-clock timestamps (`Instant.now().toRfc3339()` / `.toEpochMillis()`) and direct synthesized `json.encode(manifest)`. |
 | `fmt` & `term` | Format sizes and durations with `fmt.bytes` and `fmt.durationMs`. Render logs and timing charts with `term.badgeSpan`, `term.LineBuilder` and `term.bar`. |
-| `log` & `trace` | Custom `LogFormatter`, `FanoutSink`, `RedactingSink`, `InMemoryExporter`, W3C `traceparent`, and span waterfall rendering. |
+| `log` & `trace` | Custom `LogFormatter`, `FanoutSink`, `Attr.secret`, `InMemoryExporter`, W3C `traceparent`, and span waterfall rendering. |
 
 The complete, runnable package lives in `examples/web_archiver/`, alongside a compact standalone companion script (`examples/doh_dns_racer.finch`) that races Cloudflare and Google DNS-over-HTTPS resolvers with `par let`.
 
@@ -534,10 +534,10 @@ The structured record remains available to the audit sink. Resource
 rows use [terminal tables](../stdlib/fmt.md#joining--auto-sized-tables)
 so wide characters in paths occupy the correct number of cells.
 
-1. `log.auditedLogger(formatter:target:minLevel:)` sends each record to
-   two sinks. The console receives the original record. Only the copy
-   kept in memory goes through `RedactingSink`. The example uses a
-   made-up authorization value so you can see that difference.
+1. `log.FanoutSink` sends each record to the console and to a copy kept in
+   memory. The example marks a made-up authorization value with
+   `log.Attr.secret`. The value is dropped when the attribute is created,
+   so neither sink can print it.
 2. `trace.inMemoryTracer(serviceName:)` returns a tracer and an exporter.
    The tracer creates spans. The exporter keeps them for the final report.
 
@@ -582,14 +582,16 @@ func formatSummaryLine(path: String, totalBytes: Int, childMs: Int, wallMs: Int)
 
 func recordSampleCrawl() -> (String, Int) {
     let formatter = BadgeFormatter(tag: "web_archiver")
-    let (logger, audit) = log.auditedLogger(formatter: formatter, target: "archiver", minLevel: .info)
+    let audit = log.MemorySink.create()
+    let sink = log.FanoutSink(first: log.ConsoleSink(formatter: formatter), second: audit)
+    let logger = log.makeLogger(sink: sink, target: "archiver")
     let (tracer, exporter) = trace.inMemoryTracer(serviceName: "web-archiver")
 
     let _: Void = tracer.withSpan(name: "archive.crawl") { root in
         logger.info("fetched /", attrs: [
             log.Attr.int("status", 200),
             log.Attr.str("traceparent", root.context.toTraceparent()),
-            log.Attr.str("authorization", "Bearer top-secret"),
+            log.Attr.secret("authorization", "Bearer top-secret"),
         ])
         return ()
     }

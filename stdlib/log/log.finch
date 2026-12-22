@@ -46,18 +46,6 @@ pub func memoryLogger(target: String, minLevel: Level) -> (MemoryLogger, MemoryS
     return (makeLogger(sink: sink, target: target, minLevel: minLevel), sink)
 }
 
-/// Creates an `AuditedConsoleLogger` fanning out to `ConsoleSink(formatter:)` and a redacted `MemorySink`,
-/// returning both the logger and the underlying audit sink.
-pub func auditedLogger<F: LogFormatter>(
-    formatter: F,
-    target: String,
-    minLevel: Level
-) -> (AuditedConsoleLogger<F>, MemorySink) {
-    let audit = MemorySink.create()
-    let sink = FanoutSink(first: ConsoleSink(formatter: formatter), second: makeRedactingSink(audit))
-    return (makeLogger(sink: sink, target: target, minLevel: minLevel), audit)
-}
-
 /// Creates a root `Logger<S>` defaulting to `minLevel: .info`.
 pub func makeLogger<S: LogSink>(sink: S, target: String) -> Logger<S> {
     makeLogger(sink: sink, target: target, minLevel: .info)
@@ -104,9 +92,6 @@ pub typealias JsonLogger = Logger<ConsoleSink<JsonLogFormatter>>
 
 /// In-memory logger backed by a `MemorySink`.
 pub typealias MemoryLogger = Logger<MemorySink>
-
-/// Logger that tees records to a formatted console sink and a redacted in-memory audit sink.
-pub typealias AuditedConsoleLogger<F: LogFormatter> = Logger<FanoutSink<ConsoleSink<F>, RedactingSink<MemorySink>>>
 
 /// Returns a derived `Logger<S>` with a new `target` (free-function form with full type inference).
 pub func loggerWithTarget<S: LogSink>(_ logger: Logger<S>, _ target: String) -> Logger<S> {
