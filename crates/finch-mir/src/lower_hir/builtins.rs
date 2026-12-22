@@ -3595,6 +3595,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             Ty::Fn { ret, .. } => self.ctx.lower_ty(&ret),
             _ => res_mty.clone(),
         };
+        let promote: Vec<_> = state_mtys
+            .iter()
+            .map(|ty| ty.needs_arc(&self.ctx.module))
+            .collect();
         let outer_cancel = Some(self.make_cancel_block(span));
 
         let outer_err = self.scoped_error_target(span);
@@ -3646,6 +3650,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         && repl_elems.len() == mutex_tmps.len()
                     {
                         for (i, &mtmp) in mutex_tmps.iter().enumerate() {
+                            // Other tasks can read the value as soon as the lock is free.
+                            if promote[i] {
+                                b.make_shared(Place::local(raw_ret).field(0).field(i), span);
+                            }
                             b.set(
                                 Place::local(mtmp).class_field(1),
                                 Operand::Copy(Place::local(raw_ret).field(0).field(i)),

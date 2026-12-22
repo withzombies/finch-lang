@@ -1,0 +1,41 @@
+import process
+import sync
+
+// Several readers keep the array that a writer replaces under two locks.
+// The replacement grows in place, so its owners count it correctly only if
+// it is prepared for other tasks before the locks are released.
+
+func replace(_ log: Mutex<[Int]>, _ total: Mutex<Int>, count: Int) {
+    for n in 0..<count {
+        let reply = sync.withLocks(log, total) { entries, sum in
+            let next = if entries.count == 8 { [n] } else { entries.appending(n) }
+            return ((next, sum + n), next)
+        }
+        precondition(reply.last == .some(n))
+    }
+}
+
+func read(_ log: Mutex<[Int]>, count: Int) {
+    var kept: [[Int]] = []
+    for _ in 0..<count {
+        let entries = log.read()
+        let alias = entries
+        kept = if kept.count == 4 { [alias] } else { kept.appending(entries) }
+        precondition(alias.count <= 8)
+    }
+}
+
+func main() {
+    let count = if process.args().contains("--heavy") { 262_144 } else { 16_384 }
+    let log: Mutex<[Int]> = Mutex([])
+    let total = Mutex(0)
+    withScope { scope in
+        scope.spawn { replace(log, total, count: count) }
+        for _ in 0..<6 {
+            scope.spawn { read(log, count: count) }
+        }
+    }
+    precondition(total.read() == count * (count - 1) / 2)
+    precondition(log.read().last == .some(count - 1))
+    print("ok locked_replies writes=\(count)")
+}
