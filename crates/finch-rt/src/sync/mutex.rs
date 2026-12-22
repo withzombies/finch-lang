@@ -196,7 +196,7 @@ impl RawMutexCore {
         let mut resume_hook = Some(on_resume_after_park);
 
         loop {
-            super::actor::waits::check_mutex_wait(me);
+            super::actor::waits::check_wait(me);
             ticket.park();
             if let Some(cb) = resume_hook.take() {
                 cb();

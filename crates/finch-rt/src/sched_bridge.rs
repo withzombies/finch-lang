@@ -12,7 +12,7 @@
 //!
 //! # Synchronization & Lock Order
 //! To eliminate deadlocks, locks are strictly ordered:
-//! 1. `GREEN_TASKS` map lock is held only to look up/insert/remove `Arc<GreenTaskSlot>`
+//! 1. A `GREEN_TASKS` shard lock is held only to look up/insert/remove `Arc<GreenTaskSlot>`
 //!    and is always released before acquiring `GreenTaskSlot::state`.
 //! 2. `GreenTaskSlot::state` may acquire `Task::park`'s internal lock, never the reverse.
 //! 3. `RuntimeInner::enqueue_task` is always invoked AFTER releasing both locks.
@@ -20,7 +20,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 use crate::sched::OsPoller;
@@ -30,6 +30,7 @@ use crate::sched::task::{Task, TaskId as SchedTaskId};
 use crate::sched::worker::{
     RuntimeInner, active_runtime_inner, current_task, park_current_task, read_current_task,
 };
+use crate::sync::actor::registry::{SHARDS, Shard, shard_of};
 use crate::sync::bridge::{
     Interruption, SchedulerHooks, ScopeId, TaskId as SyncTaskId, TimerHandle, WaitResult,
     WaiterHandle, default_scheduler_hooks, register_scheduler_hooks, run_timer_callback,
@@ -118,9 +119,17 @@ enum TimerEntryState {
 /// Unified [`SchedulerHooks`] routing green-thread operations to `rt-sched` and
 /// external OS-thread operations to the default OS-thread fallback.
 pub struct GreenThreadSchedulerHooks {
-    green_tasks: Mutex<HashMap<SyncTaskId, Arc<GreenTaskSlot>>>,
     next_kqueue_timer_id: AtomicU64,
     kqueue_timers: Mutex<HashMap<u64, TimerEntryState>>,
+}
+
+/// Every live task, for wakes and interruptions from other tasks. Independent
+/// tasks use different shards.
+static GREEN_TASKS: [Shard<HashMap<SyncTaskId, Arc<GreenTaskSlot>>>; SHARDS] =
+    [const { Shard::new() }; SHARDS];
+
+fn green_tasks(id: SyncTaskId) -> MutexGuard<'static, HashMap<SyncTaskId, Arc<GreenTaskSlot>>> {
+    GREEN_TASKS[shard_of(id.0, SHARDS)].lock()
 }
 
 static GREEN_HOOKS: LazyLock<GreenThreadSchedulerHooks> =
@@ -129,7 +138,6 @@ static GREEN_HOOKS: LazyLock<GreenThreadSchedulerHooks> =
 impl GreenThreadSchedulerHooks {
     fn new() -> Self {
         Self {
-            green_tasks: Mutex::new(HashMap::new()),
             next_kqueue_timer_id: AtomicU64::new(1),
             kqueue_timers: Mutex::new(HashMap::new()),
         }
@@ -141,23 +149,29 @@ impl GreenThreadSchedulerHooks {
         runtime: &Arc<RuntimeInner>,
     ) -> &'a Weak<GreenTaskSlot> {
         task.sync_registration.slot.get_or_init(|| {
-            let mut map = self.green_tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let id = to_sync_task_id(task.id);
+            let mut map = green_tasks(id);
             let slot = map
-                .entry(to_sync_task_id(task.id))
+                .entry(id)
                 .or_insert_with(|| Arc::new(GreenTaskSlot::new(task, runtime)));
             Arc::downgrade(slot)
         })
     }
 
     fn lookup_green_slot(&self, id: SyncTaskId) -> Option<Arc<GreenTaskSlot>> {
-        let map = self.green_tasks.lock().unwrap_or_else(|e| e.into_inner());
-        map.get(&id).cloned()
+        // A task that retires its own wait has a direct way to its slot.
+        let own = read_current_task(|task| {
+            (to_sync_task_id(task.id) == id)
+                .then(|| task.sync_registration.slot.get()?.upgrade())
+                .flatten()
+        });
+        own.flatten().or_else(|| green_tasks(id).get(&id).cloned())
     }
 
     fn remove_green_task(&self, id: SchedTaskId) {
         let sync_id = to_sync_task_id(id);
-        let mut map = self.green_tasks.lock().unwrap_or_else(|e| e.into_inner());
-        map.remove(&sync_id);
+        let slot = green_tasks(sync_id).remove(&sync_id);
+        drop(slot);
     }
 
     /// Returns `(sync_id, task, slot)` when called from inside an active green thread.
@@ -189,12 +203,9 @@ pub(crate) fn unregister_green_task(id: SchedTaskId) {
 pub(crate) fn release_idle_storage() {
     // Hold only one registry lock at a time. Another runtime may
     // register a task or retire a timer during this shutdown.
-    crate::sync::release_empty_map(
-        &mut GREEN_HOOKS
-            .green_tasks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()),
-    );
+    for shard in &GREEN_TASKS {
+        crate::sync::release_empty_map(&mut shard.lock());
+    }
     crate::sync::release_empty_map(
         &mut GREEN_HOOKS
             .kqueue_timers

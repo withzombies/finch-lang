@@ -15,7 +15,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 // The standard map asks the system for a random seed. Kani has no model of it.
 #[cfg(kani)]
 use crate::kani_proofs::bounded::Map as HashMap;
-use crate::sync::actor::registry::shard_of;
+use crate::sync::actor::registry::{SHARDS, shard_of};
 use crate::sync::bridge::{ScopeId, TaskId, WaiterHandle};
 
 /// Reason a task is currently parked.
@@ -173,8 +173,6 @@ struct View {
     edges: BTreeMap<TaskId, MutexWait>,
     holds: BTreeMap<u64, HoldRecord>,
 }
-
-const SHARDS: usize = 64;
 
 #[repr(align(128))]
 #[derive(Default)]

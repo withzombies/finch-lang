@@ -110,7 +110,6 @@ impl Mailbox {
 struct Turns {
     queued: HashMap<ActorId, Mailbox>,
     dependencies: waits::Dependencies,
-    fallible: waits::FallibleScopes,
 }
 
 static TURNS: LazyLock<Mutex<Turns>> = LazyLock::new(Mutex::default);

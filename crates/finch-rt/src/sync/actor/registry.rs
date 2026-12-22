@@ -15,7 +15,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use super::{ActorId, Request, TaskId};
 
-pub(super) const SHARDS: usize = 64;
+pub(crate) const SHARDS: usize = 64;
 
 // Mix the high bits as well. Heap addresses are aligned and many actors have
 // the same allocation size. Consecutive task IDs must spread out too.
