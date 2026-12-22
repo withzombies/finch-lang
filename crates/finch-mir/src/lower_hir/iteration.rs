@@ -391,9 +391,11 @@ impl FnLowerer<'_, '_> {
                     Operand::const_i64(1)
                 }
             };
+            // The test above found this position below the length of the
+            // collection, and an element ends at most there.
             self.b.assign(
                 field(1),
-                Rvalue::binary(BinaryOp::Add, Operand::move_local(index), step),
+                Rvalue::binary(BinaryOp::WrapAdd, Operand::move_local(index), step),
                 span,
             );
         }

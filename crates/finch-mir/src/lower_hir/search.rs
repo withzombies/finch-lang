@@ -1,5 +1,6 @@
 //! Short-circuit scans over owned snapshots. The loop carries an index or a
 //! byte offset, never a pointer into an array or a string across user code.
+//! Every step stays within the length, so its sum cannot overflow.
 
 use finch_abi::{builtins::BuiltinId, symbols};
 use finch_diagnostics::Span;
@@ -324,7 +325,7 @@ impl Scan<'_, '_, '_> {
 
     fn split(&mut self, index: LocalId) -> Operand {
         let next = self.arithmetic(
-            BinaryOp::Add,
+            BinaryOp::WrapAdd,
             Operand::copy_local(index),
             Operand::const_i64(1),
         );
@@ -520,9 +521,9 @@ impl Scan<'_, '_, '_> {
         self.f.b.switch_to_block(advance);
         if !reverse || self.units == Units::Clusters {
             let op = if reverse {
-                BinaryOp::Sub
+                BinaryOp::WrapSub
             } else {
-                BinaryOp::Add
+                BinaryOp::WrapAdd
             };
             self.f.b.assign(
                 index,
@@ -634,7 +635,7 @@ impl Scan<'_, '_, '_> {
             success,
         );
         let index = self.arithmetic(
-            BinaryOp::Add,
+            BinaryOp::WrapAdd,
             Operand::copy_local(base),
             Operand::copy_local(i),
         );
@@ -655,7 +656,11 @@ impl Scan<'_, '_, '_> {
         self.f.b.switch_to_block(advance);
         self.f.b.assign(
             i,
-            Rvalue::binary(BinaryOp::Add, Operand::copy_local(i), Operand::const_i64(1)),
+            Rvalue::binary(
+                BinaryOp::WrapAdd,
+                Operand::copy_local(i),
+                Operand::const_i64(1),
+            ),
             span,
         );
         self.next_comparison(i, header);
@@ -728,7 +733,7 @@ impl Scan<'_, '_, '_> {
         self.f.b.assign(
             index,
             Rvalue::binary(
-                BinaryOp::Add,
+                BinaryOp::WrapAdd,
                 Operand::copy_local(index),
                 Operand::move_local(width),
             ),

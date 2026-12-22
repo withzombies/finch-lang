@@ -50,7 +50,12 @@ impl Sort<'_, '_, '_> {
         // Poll even on the first inversion. The predicate may have cancelled
         // its caller, in which case a second comparison must never start.
         let checked = self.f.b.new_block();
-        self.calculate(scan.index, BinaryOp::Add, scan.index, Operand::const_i64(1));
+        self.calculate(
+            scan.index,
+            BinaryOp::WrapAdd,
+            scan.index,
+            Operand::const_i64(1),
+        );
         self.f.poll_loop_back_edge(checked, span);
         self.f.b.switch_to_block(checked);
         self.branch(inverted, merge, scan.header);
@@ -127,7 +132,7 @@ impl Sort<'_, '_, '_> {
         for (block, cursor) in [(take_left, left), (take_right, right)] {
             self.f.b.switch_to_block(block);
             self.set(selected, Operand::copy_local(cursor));
-            self.calculate(cursor, BinaryOp::Add, cursor, Operand::const_i64(1));
+            self.calculate(cursor, BinaryOp::WrapAdd, cursor, Operand::const_i64(1));
             self.f.b.goto(write, span);
         }
         self.f.b.switch_to_block(write);
