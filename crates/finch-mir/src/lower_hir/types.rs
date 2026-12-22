@@ -728,7 +728,7 @@ impl<'pkg> LowerCtx<'pkg> {
         })
     }
 
-    fn concrete_bound(&self, ty: &Ty, bound: DefId) -> bool {
+    pub(super) fn concrete_bound(&self, ty: &Ty, bound: DefId) -> bool {
         if bound == WellKnown::Send.def_id() {
             return self.is_ty_send(ty);
         }

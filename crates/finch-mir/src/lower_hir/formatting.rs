@@ -242,18 +242,25 @@ impl LowerCtx<'_> {
                 result
             }
             _ => {
-                if let Some(fid) = self.resolve_trait_method_func(
-                    WellKnown::Debug.def_id(),
-                    WellKnown::DebugDescriptionMethod.def_id(),
-                    ty,
-                    &[],
-                ) {
+                if let Some(fid) =
+                    self.text_method(WellKnown::Debug, WellKnown::DebugDescriptionMethod, ty)
+                {
                     Self::call_description(b, fid, op, cancel, span)
                 } else {
                     self.emit_report_with_cancel(b, op, ty, cancel, span)
                 }
             }
         }
+    }
+
+    /// A failed expectation and an error from `main` accept any type, so the
+    /// checker has not proved this bound. `BodyError<E>` prints only when `E`
+    /// does.
+    fn text_method(&mut self, wanted: WellKnown, method: WellKnown, ty: &Ty) -> Option<FuncId> {
+        if !matches!(ty, Ty::Existential { .. }) && !self.concrete_bound(ty, wanted.def_id()) {
+            return None;
+        }
+        self.resolve_trait_method_func(wanted.def_id(), method.def_id(), ty, &[])
     }
 
     /// Text for an error that leaves `main` or an operand of `#expect`. Both
@@ -284,9 +291,7 @@ impl LowerCtx<'_> {
                     (WellKnown::Debug, WellKnown::DebugDescriptionMethod),
                 ];
                 for (trait_def, method) in methods {
-                    if let Some(description) =
-                        self.resolve_trait_method_func(trait_def.def_id(), method.def_id(), ty, &[])
-                    {
+                    if let Some(description) = self.text_method(trait_def, method, ty) {
                         return Self::call_description(b, description, op, cancel, span);
                     }
                 }
