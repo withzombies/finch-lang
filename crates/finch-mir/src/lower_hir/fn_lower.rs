@@ -1162,6 +1162,28 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         tail
     }
 
+    pub(super) fn lower_statements(&mut self, block: &HirBlock, par_scope: Option<LocalId>) {
+        for (index, stmt) in block.stmts.iter().enumerate() {
+            if !self.is_live() {
+                break;
+            }
+            self.parent_waits = matches!(
+                stmt.kind,
+                finch_sema::HirStmtKind::ParLet { local, .. }
+                    if super::waits::parent_only_waits(block, index, local)
+            );
+            self.lower_stmt(stmt, par_scope);
+        }
+    }
+
+    /// Whether ending a binding since `depth` can run a user method.
+    pub(super) fn bindings_are_observable(&self, depth: usize) -> bool {
+        self.bindings[depth..].iter().any(|slot| {
+            let ty = &self.b.func().locals[slot.index()].ty;
+            ty.release_is_observable(&self.ctx.module)
+        })
+    }
+
     /// The caller owns the boundary, including any condition or pattern
     /// bindings that precede the first statement. Drain children before it.
     pub(super) fn lower_block_contents(&mut self, block: &HirBlock) -> Option<Operand> {
@@ -1172,18 +1194,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             .any(|s| matches!(s.kind, finch_sema::HirStmtKind::ParLet { .. }));
 
         let par_scope_local = has_par_let.then(|| self.enter_par_scope(block.span));
-
-        for (index, stmt) in block.stmts.iter().enumerate() {
-            if !self.is_live() {
-                break;
-            }
-            self.parent_waits = matches!(
-                stmt.kind,
-                finch_sema::HirStmtKind::ParLet { local, .. }
-                    if super::waits::parent_only_waits(block, index, local)
-            );
-            self.lower_stmt(stmt, par_scope_local);
-        }
+        self.lower_statements(block, par_scope_local);
 
         let tail_op = if self.is_live() {
             block.tail_expr.as_ref().map(|e| {

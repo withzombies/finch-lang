@@ -5,9 +5,9 @@
 use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::hir::{HirCondition, HirPatLiteral};
-use finch_sema::{HirMatchArm, HirPattern, HirPatternKind, Ty};
+use finch_sema::{HirPattern, HirPatternKind, Ty};
 
-use crate::ir::{BinaryOp, BlockId, MirConst, MirType, Operand, Place, Rvalue, TerminatorKind};
+use crate::ir::{BinaryOp, BlockId, MirConst, MirType, Operand, Place, Rvalue};
 
 use super::fn_lower::FnLowerer;
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
@@ -312,94 +312,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             if i + 1 < conditions.len() {
                 self.b.switch_to_block(next_bb);
             }
-        }
-    }
-
-    /// Lowers a `match subject { arms... }` expression into a decision chain of
-    /// `Discriminant` + `SwitchInt` + `VariantPayload` projections.
-    pub fn lower_match(
-        &mut self,
-        subject: &finch_sema::HirExpr,
-        arms: &[HirMatchArm],
-        result_ty: &Ty,
-        span: Span,
-    ) -> Operand {
-        let subj_op = self.lower_expr(subject);
-        if !self.is_live() {
-            return Operand::const_void();
-        }
-        let subj_resolved = self.resolve_ty(&subject.ty);
-        let subj_mty = self.ctx.lower_ty(&subj_resolved);
-        let subj_local = self
-            .b
-            .save_as("match_subj", subj_op, subj_mty, subject.span);
-
-        // Matching an uninhabited `Never` with 0 arms is statically unreachable.
-        if arms.is_empty() || subj_resolved.is_never() {
-            self.b.terminate(TerminatorKind::Unreachable, span);
-            return Operand::const_void();
-        }
-
-        let res_mty = self.lower_ty(result_ty);
-        let res_local = self.result_slot(res_mty, Some("match_res"), span);
-
-        let bb_join = self.b.new_block();
-        let mut any_reaches_join = false;
-
-        let match_depth = self.binding_depth();
-        self.track_binding(subj_local);
-        let arm_depth = self.binding_depth();
-        for (i, arm) in arms.iter().enumerate() {
-            let bb_arm_body = self.b.new_block();
-            let bb_next_arm = self.b.new_block();
-
-            self.test_and_bind_pattern(
-                &arm.pattern,
-                Place::local(subj_local),
-                bb_arm_body,
-                bb_next_arm,
-            );
-
-            self.b.switch_to_block(bb_arm_body);
-            if let Some(guard) = &arm.guard {
-                let gval = self.lower_expr(guard);
-                if self.is_live() {
-                    let bb_guarded = self.b.new_block();
-                    self.b.branch(gval, bb_guarded, bb_next_arm, guard.span);
-                    self.b.switch_to_block(bb_guarded);
-                }
-            }
-
-            if self.is_live() {
-                let body_val = self.lower_expr(&arm.body);
-                if self.is_live() {
-                    if let Some(rl) = res_local {
-                        self.b.set(rl, body_val, arm.span);
-                    }
-                    self.end_bindings_on_edge(arm_depth, arm.span);
-                    self.b.goto(bb_join, arm.span);
-                    any_reaches_join = true;
-                }
-            }
-
-            self.b.switch_to_block(bb_next_arm);
-            self.leave_bindings(arm_depth, arm.span);
-            if i + 1 == arms.len() {
-                // Exhaustive match fallback (statistically unreachable per exhaustiveness checker).
-                self.b.terminate(TerminatorKind::Unreachable, span);
-            }
-        }
-
-        self.b.switch_to_block(bb_join);
-        self.leave_bindings(match_depth, span);
-        if !any_reaches_join {
-            self.b.terminate(TerminatorKind::Unreachable, span);
-            return Operand::const_void();
-        }
-
-        match res_local {
-            Some(rl) => Operand::move_local(rl),
-            None => Operand::const_void(),
         }
     }
 }

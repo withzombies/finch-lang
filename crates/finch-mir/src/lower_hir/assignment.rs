@@ -22,6 +22,14 @@ pub(super) enum Target {
     Discard,
 }
 
+/// Where an assignment puts its value.
+#[derive(Clone, Copy)]
+pub(super) struct Store<'t> {
+    pub target: &'t HirAssignTarget,
+    pub place: &'t Target,
+    pub span: Span,
+}
+
 /// MIR array operations read or replace a whole element. For `a[i][j]`
 /// the inner store changes a temporary row. Install the updated row in
 /// `a[i]` afterwards, proceeding from the innermost array to the root.
@@ -44,19 +52,42 @@ impl FnLowerer<'_, '_> {
         let Some(place) = self.prepare_target(target, span, &mut receivers) else {
             return;
         };
-        let mut retired = Retired::default();
-        let new = if let Some(binary) = op.binary() {
-            self.lower_compound(binary, &place, value, &mut retired, span)
+        if let Some(binary) = op.binary() {
+            let mut retired = Retired::default();
+            let Some(new) = self.lower_compound(binary, &place, value, &mut retired, span) else {
+                return;
+            };
+            self.store_target(place, new, span);
+            self.release_retired(retired, span);
         } else {
-            self.lower_replacement(target, &place, value, &mut retired)
-        };
-        let Some(new) = new else { return };
-        self.store_target(place, new, span);
-        self.release_retired(retired, span);
+            let store = Store {
+                target,
+                place: &place,
+                span,
+            };
+            self.replace(store, value);
+            if !self.is_live() {
+                return;
+            }
+        }
         // Keep every destination alive through tuple stores and
         // writeback, even if the RHS replaced the original reference.
         for receiver in receivers.into_iter().rev() {
             self.b.storage_dead(receiver, span);
+        }
+    }
+
+    /// Evaluate a new value and store it.
+    pub(super) fn replace(&mut self, store: Store<'_>, value: &HirExpr) {
+        if self.stores_in_branches(store.place, value) {
+            self.lower_branches(value, Some(store));
+            return;
+        }
+        let mut retired = Retired::default();
+        let new = self.lower_replacement(store.target, store.place, value, &mut retired);
+        if let Some(new) = new {
+            self.store_target(store.place.clone(), new, store.span);
+            self.release_retired(retired, store.span);
         }
     }
 

@@ -4,9 +4,7 @@
 
 use finch_abi::symbols;
 use finch_diagnostics::Span;
-use finch_sema::hir::{
-    BinaryOp as AstBinOp, HirCondition, HirField, HirStmt, HirStmtKind, UnaryOp as AstUnOp,
-};
+use finch_sema::hir::{BinaryOp as AstBinOp, HirField, HirStmt, HirStmtKind, UnaryOp as AstUnOp};
 use finch_sema::updates::{Operands, UpdateKind, update};
 use finch_sema::visit::{Visitor, visit_expr};
 use finch_sema::{CallTarget, ConstValue, DefId, HirExpr, HirExprKind, Ty, WellKnown};
@@ -344,19 +342,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 .lower_block_value(blk)
                 .unwrap_or_else(Operand::const_void),
 
-            HirExprKind::If {
-                conditions,
-                then_branch,
-                else_branch,
-            } => self.lower_if_expr(
-                conditions,
-                then_branch,
-                else_branch.as_deref(),
-                &expr.ty,
-                span,
-            ),
-
-            HirExprKind::Match { subject, arms } => self.lower_match(subject, arms, &expr.ty, span),
+            HirExprKind::If { .. } | HirExprKind::Match { .. } => self.lower_branches(expr, None),
 
             HirExprKind::Expect {
                 expr: cond_expr,
@@ -1153,62 +1139,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         self.b.switch_to_block(bb_some);
         let out_mty = self.lower_ty(out_ty);
         self.take_payload(opt_tmp, OPT_SOME_TAG, out_mty, span)
-    }
-
-    fn lower_if_expr(
-        &mut self,
-        conditions: &[HirCondition],
-        then_branch: &finch_sema::HirBlock,
-        else_branch: Option<&HirExpr>,
-        res_ty: &Ty,
-        span: Span,
-    ) -> Operand {
-        let bb_then = self.b.new_block();
-        let bb_else = self.b.new_block();
-        let bb_join = self.b.new_block();
-
-        let depth = self.binding_depth();
-        self.lower_conditions(conditions, bb_then, bb_else, span);
-
-        let res_mty = self.lower_ty(res_ty);
-        let res_local = self.result_slot(res_mty, Some("if_res"), span);
-
-        let mut any_reaches_join = false;
-
-        self.b.switch_to_block(bb_then);
-        let then_val = self.lower_block_value(then_branch);
-        if self.is_live() {
-            if let (Some(rl), Some(v)) = (res_local, then_val) {
-                self.b.set(rl, v, then_branch.span);
-            }
-            self.end_bindings_on_edge(depth, then_branch.span);
-            self.b.goto(bb_join, then_branch.span);
-            any_reaches_join = true;
-        }
-
-        self.b.switch_to_block(bb_else);
-        self.leave_bindings(depth, span);
-        if let Some(eb) = else_branch {
-            let else_val = self.lower_expr(eb);
-            if self.is_live() {
-                if let Some(rl) = res_local {
-                    self.b.set(rl, else_val, eb.span);
-                }
-                self.b.goto(bb_join, eb.span);
-                any_reaches_join = true;
-            }
-        } else {
-            self.b.goto(bb_join, span);
-            any_reaches_join = true;
-        }
-
-        self.b.switch_to_block(bb_join);
-        if !any_reaches_join {
-            self.b
-                .terminate(crate::ir::TerminatorKind::Unreachable, span);
-            return Operand::const_void();
-        }
-        Operand::result(res_local)
     }
 
     /// A cancellation edge uses the same cleanup stack as a parking call.

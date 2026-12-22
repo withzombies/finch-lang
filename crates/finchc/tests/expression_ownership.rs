@@ -1478,6 +1478,18 @@ const PLACES: &[[&str; 4]] = &[
         "sync.withLocks(n, m) { c, v in ((c + 1, EXPR), ()) }",
         "m.read()",
     ],
+    [
+        "let a = Field(v: big)",
+        "a.v",
+        "a.v = if i < 0 { a.v } else { EXPR }",
+        "a.v",
+    ],
+    [
+        "var m = [1: big]",
+        "v",
+        "m[1] = match m[1] {\n        case .some(v) => EXPR\n        case .none => EMPTY\n    }",
+        "(m[1] ?? EMPTY)",
+    ],
 ];
 
 /// Repeat each update in each place. `updates` pairs an expression on `OLD`
@@ -1598,6 +1610,169 @@ fn text_updates_do_not_copy_in_any_place() {
         (1 << 25, 10_000),
         &[("OLD + \"x\"", 1), ("f\"{OLD}{i % 10}!\"", 2)],
     );
+}
+
+/// Each branch of an `if` or a `match` can reuse the storage of the field it
+/// updates. Older copies, early exits and values that a branch or an update
+/// drops must behave as if the whole expression ran before the store.
+#[test]
+fn branches_update_a_field_without_exposing_an_empty_one() {
+    let source = r##"class Log { var seen: [Int] = [] }
+class Token {
+    let id: Int
+    let log: Log
+    weak var cart: Cart?
+}
+impl Drop for Token {
+    func drop() {
+        let held = if let cart = self.cart { cart.tokens.count + 100 * cart.items.count } else { -1 }
+        self.log.seen = self.log.seen.appending(self.id).appending(held)
+    }
+}
+
+struct Bag {
+    let items: [Int]
+    let tokens: [Token]
+}
+
+class Cart {
+    var items: [Int] = []
+    var tokens: [Token] = []
+    var names: [String: [Int]] = [:]
+    var text: String = ""
+    let log: Log = Log()
+    var bag: Bag = Bag(items: [], tokens: [])
+}
+
+impl Cart { func token(_ n: Int) -> Token { Token(id: n, log: self.log, cart: .some(self)) } }
+
+enum Step {
+    case add(Int)
+    case addAll([Int])
+    case skip
+    case last
+}
+
+func fails(_ n: Int) -> Result<Int, String> {
+    if n % 5 == 0 { .err("five") } else { .ok(n) }
+}
+
+func apply(_ cart: Cart, _ step: Step) {
+    cart.items = match step {
+        case .add(n) if n > 100 => cart.items.appending(0)
+        case .add(n) => cart.items.appending(n)
+        case .addAll(more) => cart.items.appending(contentsOf: more)
+        case .skip => cart.items
+        case .last => cart.items.removingLast()
+    }
+}
+
+func tryAdd(_ cart: Cart, _ n: Int) -> Result<Int, String> {
+    cart.items = if n > 2 { cart.items.appending(fails(n)?) } else { cart.items.appending(-n) }
+    return .ok(cart.items.count)
+}
+
+func tokens(_ cart: Cart, _ n: Int) {
+    cart.tokens = if n % 2 == 0 {
+        let fresh = cart.token(n)
+        cart.tokens.appending(fresh)
+    } else if cart.tokens.count > 1 {
+        cart.tokens.removing(at: 0)
+    } else {
+        cart.tokens
+    }
+    print(f"tokens {cart.tokens.count}")
+}
+
+func nested(_ cart: Cart, _ a: Bool, _ b: Bool) {
+    cart.bag = if a {
+        let extra = [1, 2, 3]
+        if b { cart.bag.copy(items: cart.bag.items.appending(contentsOf: extra)) } else {
+            cart.bag.copy(tokens: cart.bag.tokens.appending(cart.token(90)))
+        }
+    } else { Bag(items: [], tokens: []) }
+}
+
+func group(_ cart: Cart, _ key: String, _ n: Int) {
+    cart.names[key] = if let old = cart.names[key] { old.appending(n) } else { [n] }
+}
+
+// Ending `held` runs a user method, which must find the old array.
+func choices(_ cart: Cart) {
+    for n in 0..<4 {
+        cart.items = if n % 2 == 0 {
+            let held = cart.token(200 + n)
+            cart.items.appending(held.id)
+        } else { cart.items.appending(n) }
+        cart.items = match Optional<Token>.some(cart.token(300 + n)) {
+            case .some(held) => cart.items.appending(held.id)
+            case .none => cart.items
+        }
+    }
+    let twice = [cart.items.count, 5]
+    cart.items = if twice[0] > 2 { cart.items.appending(contentsOf: cart.items) } else { twice }
+}
+
+func main() {
+    let cart = Cart()
+    cart.tokens = [cart.token(70)]
+    for step in [Step.add(1), .add(500), .addAll([7, 8]), .skip, .last] { apply(cart, step) }
+    let alias = cart.items
+    apply(cart, .add(3))
+    print(f"{alias!r} {cart.items!r}")
+    for n in 0..<8 {
+        match tryAdd(cart, n) {
+            case .ok(c) => print(f"ok {c}")
+            case .err(e) => print(e)
+        }
+    }
+    print(f"{cart.items!r}")
+    for n in 0..<7 { tokens(cart, n) }
+    for (a, b) in [(true, true), (true, false), (true, true), (false, true)] { nested(cart, a, b); print(f"bag {cart.bag.items!r} {cart.bag.tokens.count}") }
+    for n in 0..<9 { group(cart, f"k{n % 3}", n) }
+    print(f"{cart.names["k0"]!r} {cart.names["k2"]!r}")
+    cart.text = if cart.items.isEmpty { "" } else { cart.text + "x" }
+    cart.text = if cart.items.isEmpty { "" } else { f"{cart.text}y{cart.items.count}" }
+    print(cart.text)
+    var rows = [[1], [2, 3]]
+    rows[1] = if rows[0].count == 1 { rows[1].appending(4) } else { rows[1] }
+    print(f"{rows!r}")
+    var captured: [Int] = []
+    [1, 2, 3].forEach { n in captured = if n == 2 { captured } else { captured.appending(n) } }
+    print(f"{captured!r}")
+    choices(cart)
+    print(f"{cart.log.seen!r}")
+}
+"##;
+    let expected = "\
+[1, 0, 7] [1, 0, 7, 3]
+ok 5
+ok 6
+ok 7
+ok 8
+ok 9
+five
+ok 10
+ok 11
+[1, 0, 7, 3, 0, -1, -2, 3, 4, 6, 7]
+tokens 2
+tokens 1
+tokens 2
+tokens 1
+tokens 2
+tokens 1
+tokens 2
+bag [1, 2, 3] 0
+bag [1, 2, 3] 1
+bag [1, 2, 3, 1, 2, 3] 1
+bag [] 0
+some([0, 3, 6]) some([2, 5, 8])
+xy11
+[[1], [2, 3, 4]]
+[1, 3]
+[70, 1101, 0, 1101, 2, 1101, 90, 1102, 200, 1102, 300, 1202, 301, 1402, 202, 1502, 302, 1602, 303, 1802]
+";
+    check_both("branch_updates", source, expected);
 }
 
 /// Values that a nested update displaces are dropped once the whole new value
