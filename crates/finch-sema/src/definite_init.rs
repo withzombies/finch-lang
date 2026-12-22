@@ -118,26 +118,10 @@ pub(crate) fn check_function_definite_init(
     };
 
     let is_init = func.kind == FuncKind::Init;
-    let init_fields = if is_init {
-        if let Some(owner_ty) = &func.owner_ty {
-            match owner_ty {
-                Ty::Struct { def, .. } => ctx
-                    .structs
-                    .get(def)
-                    .map(|s| s.fields.clone())
-                    .unwrap_or_default(),
-                Ty::Class { def, .. } => ctx
-                    .classes
-                    .get(def)
-                    .map(|c| c.fields.clone())
-                    .unwrap_or_default(),
-                _ => Vec::new(),
-            }
-        } else {
-            Vec::new()
-        }
-    } else {
-        Vec::new()
+    let owner = func.owner_ty.as_ref().and_then(Ty::nominal_def);
+    let init_fields = match owner {
+        Some(owner) if is_init => ctx.stored_fields(owner).to_vec(),
+        _ => Vec::new(),
     };
 
     let mut local_is_var = HashMap::new();

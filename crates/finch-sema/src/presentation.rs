@@ -89,133 +89,100 @@ pub fn builtin_properties_for_ty(
     ctx: &SemaContext,
     ty: &Ty,
 ) -> Vec<(String, String, &'static str)> {
-    match ty {
-        Ty::String => vec![
+    let item = |elem: &Ty| format!("{}?", ctx.display_ty(elem));
+    let properties: &[(&str, &str, &'static str)] = match ty {
+        Ty::String => &[
             (
-                "count".to_string(),
-                "Int".to_string(),
+                "count",
+                "Int",
                 "Number of extended grapheme clusters in this string.",
             ),
             (
-                "isEmpty".to_string(),
-                "Bool".to_string(),
+                "isEmpty",
+                "Bool",
                 "Returns `true` if the string has zero bytes.",
             ),
+            ("utf8", "Utf8View", "UTF-8 byte view of the string."),
             (
-                "utf8".to_string(),
-                "Utf8View".to_string(),
-                "UTF-8 byte view of the string.",
-            ),
-            (
-                "utf16".to_string(),
-                "Utf16View".to_string(),
+                "utf16",
+                "Utf16View",
                 "UTF-16 code units. Supplementary scalars occupy two units.",
             ),
             (
-                "utf32".to_string(),
-                "Utf32View".to_string(),
+                "utf32",
+                "Utf32View",
                 "UTF-32 code units, one per Unicode scalar.",
             ),
             (
-                "scalars".to_string(),
-                "ScalarView".to_string(),
+                "scalars",
+                "ScalarView",
                 "Unicode scalar value view of the string.",
             ),
         ],
-        Ty::Array(elem) => vec![
+        Ty::Array(elem) => &[
+            ("count", "Int", "Number of elements in the array."),
+            ("isEmpty", "Bool", "Returns `true` if the array is empty."),
             (
-                "count".to_string(),
-                "Int".to_string(),
-                "Number of elements in the array.",
-            ),
-            (
-                "isEmpty".to_string(),
-                "Bool".to_string(),
-                "Returns `true` if the array is empty.",
-            ),
-            (
-                "first".to_string(),
-                format!("{}?", ctx.display_ty(elem)),
+                "first",
+                &item(elem),
                 "First element of the array, or `nil` if empty.",
             ),
             (
-                "last".to_string(),
-                format!("{}?", ctx.display_ty(elem)),
+                "last",
+                &item(elem),
                 "Last element of the array, or `nil` if empty.",
             ),
         ],
-        Ty::Dict(_, _) | Ty::Set(_) => vec![
+        Ty::Dict(_, _) | Ty::Set(_) => &[
+            ("count", "Int", "Number of entries in the collection."),
             (
-                "count".to_string(),
-                "Int".to_string(),
-                "Number of entries in the collection.",
-            ),
-            (
-                "isEmpty".to_string(),
-                "Bool".to_string(),
+                "isEmpty",
+                "Bool",
                 "Returns `true` if the collection is empty.",
             ),
         ],
-        Ty::Optional(_) => vec![
+        Ty::Optional(_) => &[
             (
-                "isSome".to_string(),
-                "Bool".to_string(),
+                "isSome",
+                "Bool",
                 "Returns `true` if the optional holds a value.",
             ),
-            (
-                "isNone".to_string(),
-                "Bool".to_string(),
-                "Returns `true` if the optional is `nil`.",
-            ),
+            ("isNone", "Bool", "Returns `true` if the optional is `nil`."),
         ],
-        Ty::Result { .. } => vec![
-            (
-                "isOk".to_string(),
-                "Bool".to_string(),
-                "Returns `true` if this result is `.ok`.",
-            ),
-            (
-                "isErr".to_string(),
-                "Bool".to_string(),
-                "Returns `true` if this result is `.err`.",
-            ),
+        Ty::Result { .. } => &[
+            ("isOk", "Bool", "Returns `true` if this result is `.ok`."),
+            ("isErr", "Bool", "Returns `true` if this result is `.err`."),
         ],
-        Ty::Float64 => vec![
+        Ty::Float64 => &[
             (
-                "isNaN".to_string(),
-                "Bool".to_string(),
+                "isNaN",
+                "Bool",
                 "Returns `true` if this `Float64` is IEEE-754 NaN.",
             ),
             (
-                "isInfinite".to_string(),
-                "Bool".to_string(),
+                "isInfinite",
+                "Bool",
                 "Returns `true` if this `Float64` is positive or negative infinity.",
             ),
             (
-                "isFinite".to_string(),
-                "Bool".to_string(),
+                "isFinite",
+                "Bool",
                 "Returns `true` if this `Float64` is neither infinite nor NaN.",
             ),
             (
-                "isSignNegative".to_string(),
-                "Bool".to_string(),
+                "isSignNegative",
+                "Bool",
                 "Returns `true` if the IEEE-754 sign bit is set (including `-0.0`).",
             ),
         ],
-        Ty::Opaque { def, .. } if WellKnown::is_string_view(*def) => {
-            vec![
-                (
-                    "count".to_string(),
-                    "Int".to_string(),
-                    "Number of units in this view.",
-                ),
-                (
-                    "isEmpty".to_string(),
-                    "Bool".to_string(),
-                    "Returns `true` if this view is empty.",
-                ),
-            ]
-        }
-        _ => Vec::new(),
-    }
+        Ty::Opaque { def, .. } if WellKnown::is_string_view(*def) => &[
+            ("count", "Int", "Number of units in this view."),
+            ("isEmpty", "Bool", "Returns `true` if this view is empty."),
+        ],
+        _ => &[],
+    };
+    properties
+        .iter()
+        .map(|&(name, ty, doc)| (name.to_owned(), ty.to_owned(), doc))
+        .collect()
 }

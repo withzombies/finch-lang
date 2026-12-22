@@ -712,6 +712,21 @@ impl SemaContext {
         ty.display_with(&|d| self.def_name(d))
     }
 
+    /// The stored fields of a struct or class. Other types have none.
+    pub(crate) fn stored_fields(&self, id: DefId) -> &[FieldInfo] {
+        let fields = self.structs.get(&id).map(|s| &s.fields);
+        fields
+            .or_else(|| self.classes.get(&id).map(|c| &c.fields))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn computed_properties(&self, id: DefId) -> &[ComputedPropInfo] {
+        let properties = self.structs.get(&id).map(|s| &s.computed_props);
+        properties
+            .or_else(|| self.classes.get(&id).map(|c| &c.computed_props))
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// An actor is a nominal reference with a turn boundary at instance calls.
     pub fn is_actor(&self, ty: &Ty) -> bool {
         matches!(ty, Ty::Class { def, .. } if self.classes.get(def).is_some_and(|c| c.is_actor)
@@ -1348,17 +1363,50 @@ fn register_type_stub(
     }
 }
 
-/// Resolves a list of generic parameters into [`HirGenericParam`]s and a name->id scope map.
+/// Generic parameters that a declaration can name, with their inline bounds.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct TypeParams {
+    pub ids: HashMap<String, TypeParamId>,
+    pub bounds: HashMap<TypeParamId, Vec<DefId>>,
+}
+
+impl TypeParams {
+    /// Add `generics`. A parameter hides an earlier one with the same name.
+    pub fn extend<'a>(&mut self, generics: impl IntoIterator<Item = &'a HirGenericParam>) {
+        for g in generics {
+            self.ids.insert(g.name.clone(), g.id);
+            self.bounds.insert(g.id, g.bounds.clone());
+        }
+    }
+}
+
+impl<'a> FromIterator<&'a HirGenericParam> for TypeParams {
+    fn from_iter<I: IntoIterator<Item = &'a HirGenericParam>>(generics: I) -> Self {
+        let mut params = Self::default();
+        params.extend(generics);
+        params
+    }
+}
+
+/// What a written type can refer to besides the declarations of its module.
+#[derive(Clone, Copy)]
+pub(crate) struct TypeScope<'a> {
+    pub module: ModuleId,
+    pub params: &'a TypeParams,
+    pub self_ty: Option<&'a Ty>,
+    pub in_trait: Option<DefId>,
+}
+
+/// Resolves a list of generic parameters into [`HirGenericParam`]s.
 pub fn resolve_generic_params(
     ctx: &mut SemaContext,
     mid: ModuleId,
     params: &[GenericParam],
     bag: &mut DiagnosticBag,
-) -> (Vec<HirGenericParam>, HashMap<String, TypeParamId>) {
-    let mut out = Vec::with_capacity(params.len());
-    let mut map = HashMap::new();
+) -> Vec<HirGenericParam> {
+    let mut out: Vec<HirGenericParam> = Vec::with_capacity(params.len());
     for gp in params {
-        if map.contains_key(&gp.name.name) {
+        if out.iter().any(|g| g.name == gp.name.name) {
             bag.emit(
                 Diagnostic::error(format!("duplicate generic parameter `{}`", gp.name.name))
                     .with_code("E0211")
@@ -1373,14 +1421,13 @@ pub fn resolve_generic_params(
                 bounds.push(tdef);
             }
         }
-        map.insert(gp.name.name.clone(), id);
         out.push(HirGenericParam {
             id,
             name: gp.name.name.clone(),
             bounds,
         });
     }
-    (out, map)
+    out
 }
 
 /// Resolves a trait [`Path`] in `mid` (local module, imported module, or prelude).
@@ -1544,33 +1591,24 @@ pub fn resolve_type_path_def(
 }
 
 /// Resolves an AST [`TypeExpr`] to a semantic [`Ty`] and returns `(ty, is_sending)`.
-#[allow(clippy::too_many_arguments)]
-pub fn resolve_type_expr(
+pub(crate) fn resolve_type_expr(
     ctx: &mut SemaContext,
-    mid: ModuleId,
+    scope: TypeScope<'_>,
     te: &TypeExpr,
-    tp_scope: &HashMap<String, TypeParamId>,
-    tp_bounds: &HashMap<TypeParamId, Vec<DefId>>,
-    self_ty: Option<&Ty>,
-    in_trait: Option<DefId>,
     bag: &mut DiagnosticBag,
 ) -> (Ty, bool) {
     let resolved = match &te.kind {
         TypeKind::Optional(inner) => {
-            let (ty, _) =
-                resolve_type_expr(ctx, mid, inner, tp_scope, tp_bounds, self_ty, in_trait, bag);
+            let (ty, _) = resolve_type_expr(ctx, scope, inner, bag);
             (Ty::optional(ty), false)
         }
         TypeKind::Array(inner) => {
-            let (ty, _) =
-                resolve_type_expr(ctx, mid, inner, tp_scope, tp_bounds, self_ty, in_trait, bag);
+            let (ty, _) = resolve_type_expr(ctx, scope, inner, bag);
             (Ty::array(ty), false)
         }
         TypeKind::Dict { key, value } => {
-            let (k, _) =
-                resolve_type_expr(ctx, mid, key, tp_scope, tp_bounds, self_ty, in_trait, bag);
-            let (v, _) =
-                resolve_type_expr(ctx, mid, value, tp_scope, tp_bounds, self_ty, in_trait, bag);
+            let (k, _) = resolve_type_expr(ctx, scope, key, bag);
+            let (v, _) = resolve_type_expr(ctx, scope, value, bag);
             (Ty::dict(k, v), false)
         }
         TypeKind::Tuple(elems) => {
@@ -1580,9 +1618,7 @@ pub fn resolve_type_expr(
             let fields = elems
                 .iter()
                 .map(|e| {
-                    let (ty, _) = resolve_type_expr(
-                        ctx, mid, &e.ty, tp_scope, tp_bounds, self_ty, in_trait, bag,
-                    );
+                    let (ty, _) = resolve_type_expr(ctx, scope, &e.ty, bag);
                     TupleFieldTy {
                         label: e.label.as_ref().map(|l| l.name.clone()),
                         ty,
@@ -1595,13 +1631,11 @@ pub fn resolve_type_expr(
             let mut p_tys = Vec::with_capacity(params.len());
             let mut p_sending = Vec::with_capacity(params.len());
             for p in params {
-                let (pt, ps) =
-                    resolve_type_expr(ctx, mid, p, tp_scope, tp_bounds, self_ty, in_trait, bag);
+                let (pt, ps) = resolve_type_expr(ctx, scope, p, bag);
                 p_tys.push(pt);
                 p_sending.push(ps);
             }
-            let (r_ty, r_send) =
-                resolve_type_expr(ctx, mid, ret, tp_scope, tp_bounds, self_ty, in_trait, bag);
+            let (r_ty, r_send) = resolve_type_expr(ctx, scope, ret, bag);
             (
                 Ty::Fn {
                     params: p_tys,
@@ -1616,7 +1650,7 @@ pub fn resolve_type_expr(
             let mut traits = Vec::new();
             let mut is_send = false;
             for b in bounds {
-                if let Some(tdef) = resolve_trait_path(ctx, mid, &b.path, bag) {
+                if let Some(tdef) = resolve_trait_path(ctx, scope.module, &b.path, bag) {
                     if tdef == WellKnown::Send.def_id() {
                         is_send = true;
                     } else {
@@ -1627,9 +1661,7 @@ pub fn resolve_type_expr(
             (Ty::Existential { traits, is_send }, false)
         }
         TypeKind::Path { segments } => {
-            let ty = resolve_type_path(
-                ctx, mid, segments, te.span, tp_scope, tp_bounds, self_ty, in_trait, bag,
-            );
+            let ty = resolve_type_path(ctx, scope, segments, te.span, bag);
             (ty, false)
         }
         TypeKind::Error => (Ty::Error, false),
@@ -1678,18 +1710,19 @@ pub(crate) fn check_type_arity(
     false
 }
 
-#[allow(clippy::too_many_arguments)]
 fn resolve_type_path(
     ctx: &mut SemaContext,
-    mid: ModuleId,
+    scope: TypeScope<'_>,
     segments: &[ast::TypePathSegment],
     span: Span,
-    tp_scope: &HashMap<String, TypeParamId>,
-    tp_bounds: &HashMap<TypeParamId, Vec<DefId>>,
-    self_ty: Option<&Ty>,
-    in_trait: Option<DefId>,
     bag: &mut DiagnosticBag,
 ) -> Ty {
+    let TypeScope {
+        module: mid,
+        self_ty,
+        in_trait,
+        ..
+    } = scope;
     if segments.is_empty() {
         return Ty::Error;
     }
@@ -1705,9 +1738,10 @@ fn resolve_type_path(
         if !check_type_arity(first_name, arity, first.args.len(), span, bag) {
             return Ty::Error;
         }
-        let mut args = first.args.iter().map(|arg| {
-            resolve_type_expr(ctx, mid, arg, tp_scope, tp_bounds, self_ty, in_trait, bag).0
-        });
+        let mut args = first
+            .args
+            .iter()
+            .map(|arg| resolve_type_expr(ctx, scope, arg, bag).0);
         let mut arg = || args.next().unwrap_or(Ty::Error);
         return match first_name {
             "Void" => Ty::Void,
@@ -1726,23 +1760,22 @@ fn resolve_type_path(
     }
 
     // 2. Check if first segment is `Self` or a generic type parameter -> possibly projected (`C.Item`, `A.Iter.Item`).
-    if first_name == "Self" || tp_scope.contains_key(first_name) {
+    let parameter = scope.params.ids.get(first_name);
+    if first_name == "Self" || parameter.is_some() {
         if !check_type_arity(first_name, 0, first.args.len(), first.span, bag) {
             return Ty::Error;
         }
-        let mut base = if first_name == "Self" {
-            self_ty.cloned().unwrap_or(Ty::SelfTy)
-        } else {
-            Ty::Param {
-                id: tp_scope[first_name],
+        let mut base = match parameter {
+            Some(&id) if first_name != "Self" => Ty::Param {
+                id,
                 name: first_name.to_string(),
-            }
+            },
+            _ => self_ty.cloned().unwrap_or(Ty::SelfTy),
         };
         for seg in &segments[1..] {
             let assoc_name = seg.name.name.as_str();
-            let found_trait = find_assoc_trait_for_base(
-                ctx, &base, assoc_name, tp_bounds, in_trait, seg.span, bag,
-            );
+            let found_trait =
+                find_assoc_trait_for_base(ctx, scope, &base, assoc_name, seg.span, bag);
             base = project_type(base, found_trait, assoc_name);
         }
         return base;
@@ -1881,7 +1914,7 @@ fn resolve_type_path(
     let type_args: Vec<Ty> = nominal
         .args
         .iter()
-        .map(|a| resolve_type_expr(ctx, mid, a, tp_scope, tp_bounds, self_ty, in_trait, bag).0)
+        .map(|a| resolve_type_expr(ctx, scope, a, bag).0)
         .collect();
 
     let mut base = instantiate_nominal(ctx, def_id, type_args, span, bag);
@@ -1889,8 +1922,7 @@ fn resolve_type_path(
     // Apply any remaining segments as associated type projections (`Scores.Iter.Item`).
     for seg in &segments[consumed..] {
         let assoc_name = seg.name.name.as_str();
-        let found_trait =
-            find_assoc_trait_for_base(ctx, &base, assoc_name, tp_bounds, in_trait, seg.span, bag);
+        let found_trait = find_assoc_trait_for_base(ctx, scope, &base, assoc_name, seg.span, bag);
         base = project_type(base, found_trait, assoc_name);
     }
 
@@ -1917,24 +1949,23 @@ fn project_type(base: Ty, found: Option<DefId>, name: &str) -> Ty {
 
 fn find_assoc_trait_for_base(
     ctx: &SemaContext,
+    scope: TypeScope<'_>,
     base: &Ty,
     assoc_name: &str,
-    tp_bounds: &HashMap<TypeParamId, Vec<DefId>>,
-    in_trait: Option<DefId>,
     span: Span,
     bag: &mut DiagnosticBag,
 ) -> Option<DefId> {
     let mut candidate_traits: Vec<DefId> = Vec::new();
     match base {
         Ty::Param { id, .. } => {
-            if let Some(bounds) = tp_bounds.get(id) {
+            if let Some(bounds) = scope.params.bounds.get(id) {
                 for &b in bounds {
                     collect_traits_with_assoc(ctx, b, assoc_name, &mut candidate_traits);
                 }
             }
         }
         Ty::SelfTy => {
-            if let Some(tdef) = in_trait {
+            if let Some(tdef) = scope.in_trait {
                 collect_traits_with_assoc(ctx, tdef, assoc_name, &mut candidate_traits);
             }
         }
@@ -2175,11 +2206,15 @@ fn collect_type_alias(
     else {
         return;
     };
-    let (generics, tp_scope) = resolve_generic_params(ctx, mid, &ta.generics, bag);
-    let tp_bounds: HashMap<TypeParamId, Vec<DefId>> =
-        generics.iter().map(|g| (g.id, g.bounds.clone())).collect();
-    let (target, _) =
-        resolve_type_expr(ctx, mid, &ta.target, &tp_scope, &tp_bounds, None, None, bag);
+    let generics = resolve_generic_params(ctx, mid, &ta.generics, bag);
+    let params = generics.iter().collect();
+    let scope = TypeScope {
+        module: mid,
+        params: &params,
+        self_ty: None,
+        in_trait: None,
+    };
+    let (target, _) = resolve_type_expr(ctx, scope, &ta.target, bag);
     ctx.type_aliases.insert(
         def_id,
         TypeAliasInfo {
@@ -2233,14 +2268,20 @@ fn collect_properties<'src>(
     let Some(&def_id) = ctx.modules.get(&mid).and_then(|m| m.types.get(name)) else {
         return;
     };
-    let (generics, tp_scope) = resolve_generic_params(ctx, mid, params, bag);
-    let tp_bounds = generics.iter().map(|g| (g.id, g.bounds.clone())).collect();
+    let generics = resolve_generic_params(ctx, mid, params, bag);
+    let type_params = generics.iter().collect();
     let args = generic_args(&generics);
     let self_ty = match owner {
         PropertyOwner::Struct(_) => Ty::Struct { def: def_id, args },
         PropertyOwner::Class(_) => Ty::Class { def: def_id, args },
     };
 
+    let scope = TypeScope {
+        module: mid,
+        params: &type_params,
+        self_ty: Some(&self_ty),
+        in_trait: None,
+    };
     let mut fields = Vec::with_capacity(stored.len());
     let mut seen_names = HashSet::new();
     for (idx, f) in stored.iter().enumerate() {
@@ -2272,16 +2313,7 @@ fn collect_properties<'src>(
                 PropertyOwner::Class(_) => {}
             }
         }
-        let (ty, _) = resolve_type_expr(
-            ctx,
-            mid,
-            &f.ty,
-            &tp_scope,
-            &tp_bounds,
-            Some(&self_ty),
-            None,
-            bag,
-        );
+        let (ty, _) = resolve_type_expr(ctx, scope, &f.ty, bag);
 
         if ty.is_noncopyable() {
             let invalid_storage = match owner {
@@ -2318,16 +2350,7 @@ fn collect_properties<'src>(
                 .with_primary_label(cp.name.span, "duplicate property"),
             );
         }
-        let (ty, _) = resolve_type_expr(
-            ctx,
-            mid,
-            &cp.ty,
-            &tp_scope,
-            &tp_bounds,
-            Some(&self_ty),
-            None,
-            bag,
-        );
+        let (ty, _) = resolve_type_expr(ctx, scope, &cp.ty, bag);
         let pdef = ctx.def_gen.next_id();
         ctx.register_def(
             pdef,
@@ -2406,14 +2429,19 @@ fn collect_enum(
     else {
         return;
     };
-    let (generics, tp_scope) = resolve_generic_params(ctx, mid, &e.generics, bag);
-    let tp_bounds: HashMap<TypeParamId, Vec<DefId>> =
-        generics.iter().map(|g| (g.id, g.bounds.clone())).collect();
+    let generics = resolve_generic_params(ctx, mid, &e.generics, bag);
+    let params = generics.iter().collect();
     let self_ty = Ty::Enum {
         def: def_id,
         args: generic_args(&generics),
     };
 
+    let scope = TypeScope {
+        module: mid,
+        params: &params,
+        self_ty: Some(&self_ty),
+        in_trait: None,
+    };
     let mut cases = Vec::with_capacity(e.cases.len());
     let mut seen = HashSet::new();
     for (idx, c) in e.cases.iter().enumerate() {
@@ -2430,19 +2458,7 @@ fn collect_enum(
         let payload = c
             .payload
             .iter()
-            .map(|p| {
-                resolve_type_expr(
-                    ctx,
-                    mid,
-                    p,
-                    &tp_scope,
-                    &tp_bounds,
-                    Some(&self_ty),
-                    None,
-                    bag,
-                )
-                .0
-            })
+            .map(|p| resolve_type_expr(ctx, scope, p, bag).0)
             .collect();
         for ty in &payload {
             if Ty::is_noncopyable(ty) {
@@ -2517,7 +2533,7 @@ fn collect_trait<'src>(
     else {
         return;
     };
-    let (generics, tp_scope) = resolve_generic_params(ctx, mid, &t.generics, bag);
+    let generics = resolve_generic_params(ctx, mid, &t.generics, bag);
     let mut supertraits = Vec::new();
     for sup in &t.supertraits {
         if let Some(sdef) = resolve_trait_path(ctx, mid, &sup.path, bag) {
@@ -2597,8 +2613,7 @@ fn collect_trait<'src>(
             Some(Ty::SelfTy),
             Some(def_id),
             None,
-            &generics,
-            &tp_scope,
+            &generics.iter().collect(),
             bag,
         );
         bodies.record(mdef, m.body.as_ref());
@@ -2637,8 +2652,7 @@ fn collect_free_func<'src>(
         None,
         None,
         None,
-        &[],
-        &HashMap::new(),
+        &TypeParams::default(),
         bag,
     );
     bodies.record(fdef, f.body.as_ref());
@@ -2760,8 +2774,7 @@ fn collect_test_cases(
             None,
             None,
             None,
-            &[],
-            &HashMap::new(),
+            &TypeParams::default(),
             bag,
         );
         if let Some(body) = wrapper.body {
@@ -2790,19 +2803,17 @@ fn collect_module_let(
         DefKind::ModuleLet,
         ml.span,
     );
-    let annotated_ty = ml.ty.as_ref().map(|te| {
-        resolve_type_expr(
-            ctx,
-            mid,
-            te,
-            &HashMap::new(),
-            &HashMap::new(),
-            None,
-            None,
-            bag,
-        )
-        .0
-    });
+    let params = TypeParams::default();
+    let scope = TypeScope {
+        module: mid,
+        params: &params,
+        self_ty: None,
+        in_trait: None,
+    };
+    let annotated_ty = ml
+        .ty
+        .as_ref()
+        .map(|te| resolve_type_expr(ctx, scope, te, bag).0);
     if let Some(m) = ctx.modules.get_mut(&mid) {
         if let Some(&prev) = m.values.get(&ml.name.name) {
             let prev_span = ctx.defs[&prev].span;
@@ -2843,35 +2854,27 @@ fn collect_impl<'src>(
     bodies: &mut FunctionBodies<'src>,
     bag: &mut DiagnosticBag,
 ) {
-    let (generics, tp_scope) = resolve_generic_params(ctx, mid, &imp.generics, bag);
-    let tp_bounds: HashMap<TypeParamId, Vec<DefId>> =
-        generics.iter().map(|g| (g.id, g.bounds.clone())).collect();
+    let generics = resolve_generic_params(ctx, mid, &imp.generics, bag);
+    let params = generics.iter().collect();
 
     let trait_def = imp
         .trait_ref
         .as_ref()
         .and_then(|tr| resolve_trait_path(ctx, mid, &tr.path, bag));
-    let (target_ty, _) = resolve_type_expr(
-        ctx,
-        mid,
-        &imp.target_ty,
-        &tp_scope,
-        &tp_bounds,
-        None,
-        None,
-        bag,
-    );
+    let scope = TypeScope {
+        module: mid,
+        params: &params,
+        self_ty: None,
+        in_trait: None,
+    };
+    let (target_ty, _) = resolve_type_expr(ctx, scope, &imp.target_ty, bag);
     let target_nominal = target_ty.nominal_def();
-    let where_predicates = resolve_where_clause(
-        ctx,
-        mid,
-        imp.where_clause.as_ref(),
-        &tp_scope,
-        &tp_bounds,
-        Some(&target_ty),
-        trait_def,
-        bag,
-    );
+    let scope = TypeScope {
+        self_ty: Some(&target_ty),
+        in_trait: trait_def,
+        ..scope
+    };
+    let where_predicates = resolve_where_clause(ctx, scope, imp.where_clause.as_ref(), bag);
 
     // Enforce inherent `impl Type` ownership rule (`guide/src/structs-and-classes.md`, `guide/src/traits-and-generics.md`):
     // ONLY the defining module of the underlying nominal type (resolving through typealias!)
@@ -2932,8 +2935,7 @@ fn collect_impl<'src>(
                     target_nominal,
                     &target_ty,
                     impl_def,
-                    &generics,
-                    &tp_scope,
+                    &params,
                     bag,
                 );
                 bodies.record(idef, Some(&init.body));
@@ -2972,8 +2974,7 @@ fn collect_impl<'src>(
                     Some(target_ty.clone()),
                     trait_def,
                     Some(impl_def),
-                    &generics,
-                    &tp_scope,
+                    &params,
                     bag,
                 );
                 bodies.record(mdef, m.body.as_ref());
@@ -3018,8 +3019,7 @@ fn collect_func_sig(
     owner_ty: Option<Ty>,
     trait_def: Option<DefId>,
     impl_id: Option<DefId>,
-    outer_generics: &[HirGenericParam],
-    outer_tp_scope: &HashMap<String, TypeParamId>,
+    outer: &TypeParams,
     bag: &mut DiagnosticBag,
 ) -> DefId {
     let def_id = ctx.def_gen.next_id();
@@ -3035,51 +3035,21 @@ fn collect_func_sig(
     };
     ctx.register_def(def_id, mid, pkg_id, &f.name.name, vis, dkind, f.span);
 
-    let (own_generics, own_tp_scope) = resolve_generic_params(ctx, mid, &f.generics, bag);
-    let mut combined_tp_scope = outer_tp_scope.clone();
-    combined_tp_scope.extend(own_tp_scope);
-
-    let mut all_generics = outer_generics.to_vec();
-    all_generics.extend(own_generics.clone());
-
-    let tp_bounds: HashMap<TypeParamId, Vec<DefId>> = all_generics
-        .iter()
-        .map(|g| (g.id, g.bounds.clone()))
-        .collect();
-
-    let params = collect_params(
-        ctx,
-        mid,
-        &f.params,
-        &combined_tp_scope,
-        &tp_bounds,
-        owner_ty.as_ref(),
-        trait_def,
-        bag,
-    );
+    let generics = resolve_generic_params(ctx, mid, &f.generics, bag);
+    let mut type_params = outer.clone();
+    type_params.extend(&generics);
+    let scope = TypeScope {
+        module: mid,
+        params: &type_params,
+        self_ty: owner_ty.as_ref(),
+        in_trait: trait_def,
+    };
+    let params = collect_params(ctx, scope, &f.params, bag);
     let (ret_ty, ret_sending) = match &f.ret_ty {
-        Some(rt) => resolve_type_expr(
-            ctx,
-            mid,
-            rt,
-            &combined_tp_scope,
-            &tp_bounds,
-            owner_ty.as_ref(),
-            trait_def,
-            bag,
-        ),
+        Some(rt) => resolve_type_expr(ctx, scope, rt, bag),
         None => (Ty::Void, false),
     };
-    let where_predicates = resolve_where_clause(
-        ctx,
-        mid,
-        f.where_clause.as_ref(),
-        &combined_tp_scope,
-        &tp_bounds,
-        owner_ty.as_ref(),
-        trait_def,
-        bag,
-    );
+    let where_predicates = resolve_where_clause(ctx, scope, f.where_clause.as_ref(), bag);
 
     ctx.funcs.insert(
         def_id,
@@ -3091,7 +3061,7 @@ fn collect_func_sig(
             owner_ty,
             trait_def,
             impl_id,
-            generics: own_generics,
+            generics,
             where_predicates,
             ret_sending,
             has_body: f.body.is_some(),
@@ -3119,38 +3089,21 @@ fn collect_init_sig(
     owner_def: Option<DefId>,
     owner_ty: &Ty,
     impl_id: DefId,
-    outer_generics: &[HirGenericParam],
-    outer_tp_scope: &HashMap<String, TypeParamId>,
+    outer: &TypeParams,
     bag: &mut DiagnosticBag,
 ) -> DefId {
     let def_id = ctx.def_gen.next_id();
     let vis = to_vis(init.vis);
     ctx.register_def(def_id, mid, pkg_id, "init", vis, DefKind::Init, init.span);
-    let tp_bounds: HashMap<TypeParamId, Vec<DefId>> = outer_generics
-        .iter()
-        .map(|g| (g.id, g.bounds.clone()))
-        .collect();
-    let params = collect_params(
-        ctx,
-        mid,
-        &init.params,
-        outer_tp_scope,
-        &tp_bounds,
-        Some(owner_ty),
-        None,
-        bag,
-    );
-    let where_predicates = resolve_where_clause(
-        ctx,
-        mid,
-        init.where_clause.as_ref(),
-        outer_tp_scope,
-        &tp_bounds,
-        Some(owner_ty),
-        None,
-        bag,
-    );
-    let (scope, ret_ty) = ((mid, pkg_id), owner_ty.clone());
+    let scope = TypeScope {
+        module: mid,
+        params: outer,
+        self_ty: Some(owner_ty),
+        in_trait: None,
+    };
+    let params = collect_params(ctx, scope, &init.params, bag);
+    let where_predicates = resolve_where_clause(ctx, scope, init.where_clause.as_ref(), bag);
+    let ret_ty = owner_ty.clone();
     ctx.funcs.insert(
         def_id,
         FuncSig {
@@ -3163,7 +3116,7 @@ fn collect_init_sig(
             has_body: true,
             ..FuncSig::new(
                 def_id,
-                scope,
+                (mid, pkg_id),
                 FuncKind::Init,
                 "init",
                 params,
@@ -3175,15 +3128,10 @@ fn collect_init_sig(
     def_id
 }
 
-#[allow(clippy::too_many_arguments)]
 fn collect_params(
     ctx: &mut SemaContext,
-    mid: ModuleId,
+    scope: TypeScope<'_>,
     params: &[Param],
-    tp_scope: &HashMap<String, TypeParamId>,
-    tp_bounds: &HashMap<TypeParamId, Vec<DefId>>,
-    self_ty: Option<&Ty>,
-    in_trait: Option<DefId>,
     bag: &mut DiagnosticBag,
 ) -> Vec<ParamSig> {
     let mut out = Vec::with_capacity(params.len());
@@ -3203,8 +3151,7 @@ fn collect_params(
                     .with_primary_label(p.span, "variadic parameter only permitted at end of list"),
             );
         }
-        let (mut ty, is_sending) =
-            resolve_type_expr(ctx, mid, &p.ty, tp_scope, tp_bounds, self_ty, in_trait, bag);
+        let (mut ty, is_sending) = resolve_type_expr(ctx, scope, &p.ty, bag);
         if p.is_variadic {
             ty = Ty::array(ty);
         }
@@ -3221,15 +3168,10 @@ fn collect_params(
 
 /// Resolves and validates a trailing `where` clause (`guide/src/traits-and-generics.md#associated-types-and-where-clauses`).
 /// Rejects direct bounds (`where T: Scored`) and direct parameter equalities (`where T == U`).
-#[allow(clippy::too_many_arguments)]
-pub fn resolve_where_clause(
+pub(crate) fn resolve_where_clause(
     ctx: &mut SemaContext,
-    mid: ModuleId,
+    scope: TypeScope<'_>,
     clause: Option<&WhereClause>,
-    tp_scope: &HashMap<String, TypeParamId>,
-    tp_bounds: &HashMap<TypeParamId, Vec<DefId>>,
-    self_ty: Option<&Ty>,
-    in_trait: Option<DefId>,
     bag: &mut DiagnosticBag,
 ) -> Vec<HirWherePredicate> {
     let Some(clause) = clause else {
@@ -3239,8 +3181,7 @@ pub fn resolve_where_clause(
     for pred in &clause.predicates {
         match pred {
             WherePredicate::Bound { ty, bounds, span } => {
-                let (resolved_ty, _) =
-                    resolve_type_expr(ctx, mid, ty, tp_scope, tp_bounds, self_ty, in_trait, bag);
+                let (resolved_ty, _) = resolve_type_expr(ctx, scope, ty, bag);
                 if !resolved_ty.is_error() && !resolved_ty.mentions_assoc_proj() {
                     bag.emit(
                         Diagnostic::error(format!(
@@ -3252,7 +3193,7 @@ pub fn resolve_where_clause(
                     );
                 }
                 for b in bounds {
-                    if let Some(tdef) = resolve_trait_path(ctx, mid, &b.path, bag) {
+                    if let Some(tdef) = resolve_trait_path(ctx, scope.module, &b.path, bag) {
                         out.push(HirWherePredicate::Bound {
                             ty: resolved_ty.clone(),
                             trait_def: tdef,
@@ -3261,10 +3202,8 @@ pub fn resolve_where_clause(
                 }
             }
             WherePredicate::Equal { lhs, rhs, span } => {
-                let (l_ty, _) =
-                    resolve_type_expr(ctx, mid, lhs, tp_scope, tp_bounds, self_ty, in_trait, bag);
-                let (r_ty, _) =
-                    resolve_type_expr(ctx, mid, rhs, tp_scope, tp_bounds, self_ty, in_trait, bag);
+                let (l_ty, _) = resolve_type_expr(ctx, scope, lhs, bag);
+                let (r_ty, _) = resolve_type_expr(ctx, scope, rhs, bag);
                 if !l_ty.is_error()
                     && !r_ty.is_error()
                     && !l_ty.mentions_assoc_proj()

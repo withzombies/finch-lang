@@ -5,12 +5,11 @@
 //! `|` or-patterns, literals (open domains), guards, and reports concrete missing
 //! witness patterns such as `.stale(_, _)` or `.err(.outcomeUnknown)`.
 
-use std::collections::HashMap;
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
 use crate::collect::SemaContext;
-use crate::hir::{HirMatchArm, HirPatLiteral, HirPattern, HirPatternKind};
+use crate::hir::{HirMatchArm, HirPatLiteral, HirPattern, HirPatternKind, bind_generics};
 use crate::ids::{DefId, WellKnown};
 use crate::ty::Ty;
 
@@ -229,10 +228,7 @@ fn all_constructors(ctx: &SemaContext, ty: &Ty) -> Option<Vec<(Ctor, Vec<Ty>)>> 
         ]),
         Ty::Enum { def, args } => {
             let einfo = ctx.enums.get(def)?;
-            let mut subst = HashMap::new();
-            for (gp, arg) in einfo.generics.iter().zip(args.iter()) {
-                subst.insert(gp.id, arg.clone());
-            }
+            let subst = bind_generics(&einfo.generics, args);
             let ctors = einfo
                 .cases
                 .iter()
@@ -377,10 +373,7 @@ fn is_uninhabited(ctx: &SemaContext, ty: &Ty, depth: usize) -> bool {
             if einfo.cases.is_empty() {
                 return true;
             }
-            let mut subst = HashMap::new();
-            for (gp, arg) in einfo.generics.iter().zip(args.iter()) {
-                subst.insert(gp.id, arg.clone());
-            }
+            let subst = bind_generics(&einfo.generics, args);
             einfo.cases.iter().all(|c| {
                 c.payload
                     .iter()

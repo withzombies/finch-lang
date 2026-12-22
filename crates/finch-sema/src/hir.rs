@@ -461,6 +461,12 @@ impl HirGenericParam {
     }
 }
 
+/// The argument for each parameter of a generic declaration.
+pub fn bind_generics(generics: &[HirGenericParam], args: &[Ty]) -> HashMap<TypeParamId, Ty> {
+    let bound = generics.iter().zip(args);
+    bound.map(|(g, arg)| (g.id, arg.clone())).collect()
+}
+
 /// Trailing `where` constraint in HIR.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HirWherePredicate {
