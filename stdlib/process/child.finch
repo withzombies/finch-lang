@@ -84,14 +84,8 @@ impl Child {
 
     /// Writes raw `data` bytes into the child's stdin and flushes.
     pub func writeStdin(_ data: [UInt8]) -> Result<Void, ProcessError> {
-        if self.closed.read() > 0 {
-            return .err(.closed)
-        }
-        let wire = self.writing.withPermit { rt_process_write_stdin(self.handleId, data) }
-        if wire.isEmpty || wire[0] != UInt8(1) {
-            return .err(decodeWireError(wire))
-        }
-        return .ok(())
+        if self.closed.read() > 0 { return .err(.closed) }
+        return decodeDone(self.writing.withPermit { rt_process_write_stdin(self.handleId, data) })
     }
 
     /// Writes UTF-8 `text` into the child's stdin and flushes.
@@ -113,66 +107,26 @@ impl Child {
 
     /// Reads up to `maxBytes` available bytes from child stdout (empty array on EOF).
     pub func readStdout(maxBytes: Int = 4096) -> Result<[UInt8], ProcessError> {
-        if self.closed.read() > 0 {
-            return .err(.closed)
-        }
-        let wire = rt_process_read_stdout(self.handleId, maxBytes)
-        if wire.count < 2 || wire[0] != UInt8(1) {
-            return .err(decodeWireError(wire))
-        }
-        if wire.count <= 2 {
-            return .ok([])
-        }
-        return .ok(wire.slice(2..<wire.count))
+        if self.closed.read() > 0 { return .err(.closed) }
+        return decodeBytes(rt_process_read_stdout(self.handleId, maxBytes)).map { data in data ?? [] }
     }
 
     /// Reads one UTF-8 line (stripping `\r\n` / `\n`) from child stdout, or `nil` at EOF.
     pub func readStdoutLine() -> Result<String?, ProcessError> {
-        if self.closed.read() > 0 {
-            return .err(.closed)
-        }
-        let wire = rt_process_read_stdout_line(self.handleId)
-        if wire.count < 2 || wire[0] != UInt8(1) {
-            return .err(decodeWireError(wire))
-        }
-        if wire[1] == UInt8(0) {
-            return .ok(nil)
-        }
-        let lineBytes: [UInt8] = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
-        let text = decodeUtf8Strict(lineBytes)?
-        return .ok(.some(text))
+        if self.closed.read() > 0 { return .err(.closed) }
+        return decodeLine(rt_process_read_stdout_line(self.handleId))
     }
 
     /// Reads up to `maxBytes` available bytes from child stderr (empty array on EOF).
     pub func readStderr(maxBytes: Int = 4096) -> Result<[UInt8], ProcessError> {
-        if self.closed.read() > 0 {
-            return .err(.closed)
-        }
-        let wire = rt_process_read_stderr(self.handleId, maxBytes)
-        if wire.count < 2 || wire[0] != UInt8(1) {
-            return .err(decodeWireError(wire))
-        }
-        if wire.count <= 2 {
-            return .ok([])
-        }
-        return .ok(wire.slice(2..<wire.count))
+        if self.closed.read() > 0 { return .err(.closed) }
+        return decodeBytes(rt_process_read_stderr(self.handleId, maxBytes)).map { data in data ?? [] }
     }
 
     /// Reads one UTF-8 line (stripping `\r\n` / `\n`) from child stderr, or `nil` at EOF.
     pub func readStderrLine() -> Result<String?, ProcessError> {
-        if self.closed.read() > 0 {
-            return .err(.closed)
-        }
-        let wire = rt_process_read_stderr_line(self.handleId)
-        if wire.count < 2 || wire[0] != UInt8(1) {
-            return .err(decodeWireError(wire))
-        }
-        if wire[1] == UInt8(0) {
-            return .ok(nil)
-        }
-        let lineBytes: [UInt8] = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
-        let text = decodeUtf8Strict(lineBytes)?
-        return .ok(.some(text))
+        if self.closed.read() > 0 { return .err(.closed) }
+        return decodeLine(rt_process_read_stderr_line(self.handleId))
     }
 
     /// Poll once. Only a running child returns nil.
@@ -201,26 +155,14 @@ impl Child {
 
     /// Sends a graceful termination request (`SIGTERM` on Unix; `TerminateProcess` on Windows).
     pub func requestTerminate() -> Result<Void, ProcessError> {
-        if self.closed.read() > 0 {
-            return .err(.closed)
-        }
-        let wire = rt_process_request_terminate(self.handleId)
-        if wire.isEmpty || wire[0] != UInt8(1) {
-            return .err(decodeWireError(wire))
-        }
-        return .ok(())
+        if self.closed.read() > 0 { return .err(.closed) }
+        return decodeDone(rt_process_request_terminate(self.handleId))
     }
 
     /// Force-terminates the child immediately (`SIGKILL` on Unix; `TerminateProcess` on Windows).
     pub func kill() -> Result<Void, ProcessError> {
-        if self.closed.read() > 0 {
-            return .err(.closed)
-        }
-        let wire = rt_process_kill(self.handleId)
-        if wire.isEmpty || wire[0] != UInt8(1) {
-            return .err(decodeWireError(wire))
-        }
-        return .ok(())
+        if self.closed.read() > 0 { return .err(.closed) }
+        return decodeDone(rt_process_kill(self.handleId))
     }
 
     /// Use an already spawned child for this block. Finish reaping on return,
@@ -247,9 +189,7 @@ impl Child {
     /// Wait for the owner to finish reaping under ordinary task control.
     func finish() -> Result<Void, ProcessError> {
         if self.closed.fetchAdd(1) != 0 { return .ok(()) }
-        let wire = rt_process_finish_child(self.handleId)
-        if wire.isEmpty || wire[0] != UInt8(1) { return .err(decodeWireError(wire)) }
-        return .ok(())
+        return decodeDone(rt_process_finish_child(self.handleId))
     }
 }
 
@@ -260,6 +200,22 @@ impl Drop for Child {
 }
 
 // Private helpers
+
+func decodeDone(_ wire: [UInt8]) -> Result<Void, ProcessError> {
+    if wire.first != .some(1) { return .err(decodeWireError(wire)) }
+    return .ok(())
+}
+
+// The bytes after the two header bytes, or nil if the second one is zero.
+func decodeBytes(_ wire: [UInt8]) -> Result<[UInt8]?, ProcessError> {
+    if wire.count < 2 || wire[0] != 1 { return .err(decodeWireError(wire)) }
+    return .ok(if wire[1] == 0 { nil } else { .some(wire.slice(2..<wire.count)) })
+}
+
+func decodeLine(_ wire: [UInt8]) -> Result<String?, ProcessError> {
+    guard let line = decodeBytes(wire)? else { return .ok(nil) }
+    return .ok(.some(decodeUtf8Strict(line)?))
+}
 
 func decodeWait(_ wire: [UInt8], polling: Bool) -> Result<ExitStatus?, ProcessError> {
     if wire.count != 7 || wire[0] != UInt8(1) || wire[1] > UInt8(1) {
