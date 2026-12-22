@@ -92,17 +92,8 @@ pub func quotePowerShell(_ arg: String) -> String {
     if arg.isEmpty {
         return "''"
     }
-    let raw = arg.utf8.toArray()
-    var allSafe = true
-    for b in raw {
-        if !isSafePosixBareChar(b) {
-            allSafe = false
-            break
-        }
-    }
-    if allSafe {
-        return arg
-    }
+    // The same characters need no quotes in either shell.
+    if quotePosix(arg) == arg { return arg }
     return "'" + arg.replacing("'", with: "''") + "'"
 }
 
@@ -124,20 +115,6 @@ pub func quoteForShell(_ arg: String, shell: Shell) -> String {
 }
 
 // Private helpers
-
-func isSafePosixBareChar(_ byte: UInt8) -> Bool {
-    let c = Int(byte)
-    if c >= 48 && c <= 57 {
-        return true
-    }
-    if c >= 65 && c <= 90 {
-        return true
-    }
-    if c >= 97 && c <= 122 {
-        return true
-    }
-    return c == 45 || c == 46 || c == 47 || c == 58 || c == 61 || c == 64 || c == 95 || c == 43
-}
 
 func resolveShellInvocation(_ script: String, shell: Shell, host: PlatformOs) -> (String, [String]) {
     match shell {

@@ -13,7 +13,6 @@
 // }
 // ```
 
-import mem
 import strings
 
 /// Computes the 32-byte RFC 2104 HMAC-SHA256 tag over `data` using `key` (any key length).
@@ -108,38 +107,17 @@ impl MacAlgorithm for HmacSha256 {
     func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
         decodeHmacWire(rt_hash_hmac(0, key, data))
     }
-
-    func verifyMac(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
-        match self.computeMac(key: key, data: data) {
-            case let .ok(computed) => mem.constantTimeEq(computed, expectedTag)
-            case .err(_) => false
-        }
-    }
 }
 
 impl MacAlgorithm for HmacSha512 {
     func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
         decodeHmacWire(rt_hash_hmac(1, key, data))
     }
-
-    func verifyMac(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
-        match self.computeMac(key: key, data: data) {
-            case let .ok(computed) => mem.constantTimeEq(computed, expectedTag)
-            case .err(_) => false
-        }
-    }
 }
 
 impl MacAlgorithm for Blake3KeyedMac {
     func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String> {
         decodeHmacWire(rt_hash_hmac(2, key, data))
-    }
-
-    func verifyMac(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
-        match self.computeMac(key: key, data: data) {
-            case let .ok(computed) => mem.constantTimeEq(computed, expectedTag)
-            case .err(_) => false
-        }
     }
 }
 

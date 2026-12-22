@@ -14,6 +14,7 @@
 
 import io
 import encoding
+import mem
 
 /// Computes the 20-byte SHA-1 digest of `data`. SHA-1 collisions are practical
 /// to construct. Use it only where an existing format requires it, such as a
@@ -117,7 +118,12 @@ pub trait MacAlgorithm: Send {
     /// Computes a MAC tag over `data` under `key`.
     func computeMac(key: [UInt8], data: [UInt8]) -> Result<[UInt8], String>
     /// Verifies `expectedTag` against the MAC of `data` under `key` in constant time.
-    func verifyMac(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool
+    func verifyMac(key: [UInt8], data: [UInt8], expectedTag: [UInt8]) -> Bool {
+        match self.computeMac(key: key, data: data) {
+            case let .ok(computed) => mem.constantTimeEq(computed, expectedTag)
+            case .err(_) => false
+        }
+    }
 }
 
 /// Computes the raw digest of `data` using any `ByteHasher` implementation.

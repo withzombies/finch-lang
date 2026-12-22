@@ -11,28 +11,12 @@
 // }
 // ```
 
+import encoding
+
 /// Percent-encodes `text` preserving RFC 3986 unreserved characters (`A-Za-z0-9-._~`)
 /// and encoding all other UTF-8 bytes as uppercase `%XX`.
 pub func percentEncode(_ text: String) -> String {
-    let raw = text.utf8.toArray()
-    var parts: [String] = []
-    var segStart = 0
-    var idx = 0
-    for b in raw {
-        let code = Int(b)
-        if !isUnreservedByte(code) {
-            if idx > segStart {
-                parts = parts.appending(text.slice(utf8: segStart..<idx) ?? "")
-            }
-            parts = parts.appending(f"%{code:02X}")
-            segStart = idx + 1
-        }
-        idx += 1
-    }
-    if segStart < raw.count {
-        parts = parts.appending(text.slice(utf8: segStart..<raw.count) ?? "")
-    }
-    return parts.join("")
+    encoding.percentEncode(text)
 }
 
 /// Decodes uppercase or lowercase `%XX` percent-escapes into a UTF-8 `String`.
@@ -48,51 +32,8 @@ pub func encodeQuery(_ pairs: [(String, String)]) -> String {
 // Private helpers
 
 func percentDecodeInternal(_ raw: String, plusAsSpace: Bool) -> Result<String, UriError> {
-    let bytes = raw.utf8.toArray()
-    let total = bytes.count
-    var out: [UInt8] = []
-    var pos = 0
-    while pos < total {
-        let code = Int(bytes[pos])
-        if plusAsSpace && code == 43 {
-            out = out.appending(UInt8(32))
-            pos += 1
-        } else if code == 37 {
-            if pos + 2 >= total {
-                return .err(.invalidPercentEncoding(raw))
-            }
-            guard let hi = hexNibble(Int(bytes[pos + 1])) else {
-                return .err(.invalidPercentEncoding(raw))
-            }
-            guard let lo = hexNibble(Int(bytes[pos + 2])) else {
-                return .err(.invalidPercentEncoding(raw))
-            }
-            out = out.appending(UInt8((hi << 4) | lo))
-            pos += 3
-        } else {
-            out = out.appending(bytes[pos])
-            pos += 1
-        }
-    }
-    guard let decoded = String.fromUtf8(out) else {
-        return .err(.invalidPercentEncoding(raw))
-    }
+    let invalid = UriError.invalidPercentEncoding(raw)
+    let bytes = encoding.PercentCodec(plusAsSpace: plusAsSpace).decode(raw).mapError { _ in invalid }?
+    guard let decoded = String.fromUtf8(bytes) else { return .err(invalid) }
     return .ok(decoded)
-}
-
-func isUnreservedByte(_ code: Int) -> Bool {
-    isAsciiAlpha(code) || isAsciiDigit(code) || code == 45 || code == 46 || code == 95 || code == 126
-}
-
-func hexNibble(_ code: Int) -> Int? {
-    if code >= 48 && code <= 57 {
-        return .some(code - 48)
-    }
-    if code >= 65 && code <= 70 {
-        return .some(code - 65 + 10)
-    }
-    if code >= 97 && code <= 102 {
-        return .some(code - 97 + 10)
-    }
-    return nil
 }
