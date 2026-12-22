@@ -26,7 +26,7 @@ Finch provides one **database-agnostic `SqlExecutor` trait** (`sql`) implemented
 | API | Description |
 | :--- | :--- |
 | `SqlExecutor` | Core trait implemented by `SqliteDb`, `SqlitePool`, `PostgresConn`, `PostgresPool`, `MySqlConn`, `MySqlPool`, and `MockSqlDb`. |
-| `SqlValue`, `ToSqlValue`, `SqlRow`, `QueryResult`, `ExecOutcome`, `SqlError` | Typed SQL values, named/indexed row getters (`row.int("id")`, `row.text("name")`), and normalized errors (`.constraint`, `.syntax`, `.transaction`, `.connection`). |
+| `SqlValue`, `ToSqlValue`, `SqlRow`, `QueryResult`, `ExecOutcome`, `SqlError` | Typed SQL values, named/indexed row getters (`row.int("id")`, `row.text("name")`), and normalized errors (`.constraint`, `.syntax`, `.transaction`, `.server`, `.connection`). |
 | `SqlDialect` & `rewritePlaceholders` | Quote- and comment-aware placeholder rewriting between `$1, $2` and `?` across PostgreSQL, MySQL, and SQLite. |
 | `sql.exec`, `sql.execBatch`, `sql.execBatchTransactional` | Single and batched statement execution on any `DB: sql.SqlExecutor`. `execBatch` and `execBatchTransactional` return `Result<Int, SqlError>` (total `rowsAffected`; `.ok(0)` without contacting `db` for an empty batch). |
 | `sql.queryAll`, `sql.queryOne`, `sql.queryOptional`, `sql.withTransaction` | Generic helpers that work unchanged on any `DB: sql.SqlExecutor` (automatically pinning a single pool connection across transactions). |
@@ -224,6 +224,15 @@ no `Int` can hold it. `DATE`, `DATETIME`, `TIMESTAMP`, `TIME`, `DECIMAL` and
 `JSON` are `.text`, written as the MySQL client writes them. `BIT` and spatial
 values are `.blob`. A type that the driver does not know is a `.decode` error
 that names the column.
+
+An error from the server ends with the server's code, such as
+`(SQLSTATE 40001)`, `(1213, SQLSTATE 40001)` or `(SQLite error 5)`. The case
+tells you what to do next. `.constraint`, `.syntax`, `.transaction` and
+`.server` are about this statement, and the connection stays usable. `.server`
+covers everything without a case of its own, such as a division by zero, a
+missing permission or a statement timeout. After `.connection`,
+`.protocolError` or `.closed` the session is gone. A pool opens a new one for
+the next caller.
 
 A column can hold text that is not UTF-8, for example in a PostgreSQL
 database with the encoding `SQL_ASCII`. Every driver then returns

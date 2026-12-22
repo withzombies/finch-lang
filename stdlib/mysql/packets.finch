@@ -126,23 +126,29 @@ func readPacket(_ stream: sql.WireStream) -> Result<(UInt8, [UInt8]), sql.SqlErr
     return .err(.closed)
 }
 
-func classifyMySqlErr(_ code: Int, _ state: String, _ msg: String) -> sql.SqlError {
-    if state.hasPrefix("23") || code == 1062 || code == 1451 || code == 1452 || code == 1048 {
-        return .constraint(msg)
+// Many errors have the general state HY000 and only their number tells them
+// apart. The number comes first for that reason.
+func classifyMySqlErr(_ code: Int, _ state: String, _ text: String) -> sql.SqlError {
+    let msg = f"{text} ({code}, SQLSTATE {state})"
+    match code {
+        // The server is full or stops, or it ended this session.
+        case 1040 | 1053 | 1129 | 1203 | 1226 | 1927 | 3169 | 4031 => { return .connection(msg) }
+        // The host or the account may not log in.
+        case 1044 | 1045 | 1130 | 1862 | 3118 | 4151 => { return .auth(msg) }
+        // A missing permission has the state of a syntax error.
+        case 1142 | 1143 | 1227 | 1370 => { return .server(msg) }
+        // CHECK in MySQL and in MariaDB.
+        case 3819 | 4025 => { return .constraint(msg) }
+        // A lock did not become free in time.
+        case 1205 => { return .transaction(msg) }
+        case _ => {}
     }
-    if state.hasPrefix("28") || code == 1045 || code == 1044 {
-        return .auth(msg)
-    }
-    if state.hasPrefix("42") || code == 1064 || code == 1146 || code == 1054 {
-        return .syntax(msg)
-    }
-    if state.hasPrefix("40") || code == 1213 || code == 1205 {
-        return .transaction(msg)
-    }
-    if state.hasPrefix("08") {
-        return .connection(msg)
-    }
-    return .protocolError(f"mysql({code} #{state}): {msg}")
+    if state.hasPrefix("08") { return .connection(msg) }
+    if state.hasPrefix("23") { return .constraint(msg) }
+    if state.hasPrefix("25") || state.hasPrefix("40") { return .transaction(msg) }
+    if state.hasPrefix("28") { return .auth(msg) }
+    if state.hasPrefix("42") { return .syntax(msg) }
+    return .server(msg)
 }
 
 func parseErrPacket(_ body: [UInt8]) -> sql.SqlError {

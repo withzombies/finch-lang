@@ -154,7 +154,7 @@ impl SqlitePool {
         while true {
             guard let error = db.execBatch("PRAGMA journal_mode=WAL").err() else { return .ok(()) }
             let waited = (rt_monotonic_micros() - start) / 1000
-            if error != .connection("database is locked") || waited >= lockWaitMillis {
+            if error != .server("database is locked (SQLite error 5)") || waited >= lockWaitMillis {
                 return .err(error)
             }
             tasks.sleep(milliseconds: 5)

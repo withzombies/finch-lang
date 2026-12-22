@@ -67,31 +67,25 @@ func readNullTermString(_ data: [UInt8], at start: Int) -> Result<(String, Int),
     return .ok((String.fromUtf8Lossy(slice), i + 1))
 }
 
-func classifySqlState(_ code: String, _ msg: String) -> sql.SqlError {
-    if code.hasPrefix("23") {
-        return .constraint(msg)
-    }
-    if code.hasPrefix("42") {
-        return .syntax(msg)
-    }
-    if code.hasPrefix("28") {
-        return .auth(msg)
-    }
-    if code.hasPrefix("25") || code.hasPrefix("40") {
-        return .transaction(msg)
-    }
-    if code.hasPrefix("08") || code.hasPrefix("57") {
-        return .connection(msg)
-    }
-    if code.isEmpty {
-        return .protocolError(msg)
-    }
-    return .protocolError(f"SQLSTATE {code}: {msg}")
+// `fatal` means that the server ends the session after this error. During a
+// login every error does, so a wrong password or database is still named.
+func classifySqlState(_ code: String, _ text: String, fatal: Bool = false) -> sql.SqlError {
+    let msg = f"{text} (SQLSTATE {code})"
+    if code.hasPrefix("28") { return .auth(msg) }
+    if code.hasPrefix("3D") || code.hasPrefix("3F") { return .syntax(msg) }
+    // Class 08 is a connection failure and 57P a server that shuts down.
+    if fatal || code.hasPrefix("08") || code.hasPrefix("57P") { return .connection(msg) }
+    if code.hasPrefix("23") { return .constraint(msg) }
+    if code.hasPrefix("25") || code.hasPrefix("40") { return .transaction(msg) }
+    // A missing permission has a code between those of syntax errors.
+    if code.hasPrefix("42") && code != "42501" { return .syntax(msg) }
+    return .server(msg)
 }
 
 func parseErrorResponse(_ body: [UInt8]) -> sql.SqlError {
     var code = ""
     var msg = ""
+    var severity = ""
     var i = 0
     while i < body.count {
         let fieldType = body[i]
@@ -105,6 +99,9 @@ func parseErrorResponse(_ body: [UInt8]) -> sql.SqlError {
                     code = pair.0
                 } else if fieldType == 77 {
                     msg = pair.0
+                } else if fieldType == 86 {
+                    // 'V' is never translated, unlike 'S'.
+                    severity = pair.0
                 }
                 i = pair.1
             }
@@ -116,7 +113,7 @@ func parseErrorResponse(_ body: [UInt8]) -> sql.SqlError {
     if msg.isEmpty {
         msg = "postgres server error"
     }
-    return classifySqlState(code, msg)
+    return classifySqlState(code, msg, fatal: severity == "FATAL" || severity == "PANIC")
 }
 
 struct PgColMeta {

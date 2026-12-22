@@ -190,6 +190,10 @@ pub enum SqlError: Equatable, Debug {
     case unexpectedRowCount(Int)
     /// Transaction control (`BEGIN` / `COMMIT` / `ROLLBACK`) failed.
     case transaction(String)
+    /// The server refused or stopped the statement for another reason, such as
+    /// a division by zero, a missing permission or a timeout. The text ends
+    /// with the server's error code and the connection stays usable.
+    case server(String)
     /// The server sent bytes that violate the wire protocol.
     case protocolError(String)
     /// A row could not be decoded into the target `Decode` type.
@@ -233,6 +237,7 @@ impl Display for SqlError {
             case let .columnNotFound(column) => f"column '{column}' not found"
             case let .unexpectedRowCount(count) => f"expected exactly one row, got {count}"
             case let .transaction(msg) => f"transaction error: {msg}"
+            case let .server(msg) => f"server error: {msg}"
             case let .protocolError(msg) => f"protocol error: {msg}"
             case let .decode(msg) => f"decode error: {msg}"
             case let .busy(msg) => f"pool is busy: {msg}"

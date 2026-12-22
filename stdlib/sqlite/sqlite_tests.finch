@@ -404,3 +404,13 @@ func sqliteTextThatIsNotUtf8NamesItsColumn() -> Result<Void, sql.SqlError> {
     #expect(raw == .ok([255, 65]))
     return .ok(())
 }
+
+@Test
+func sqliteErrorsNameTheirCode() {
+    #expect(classifySqliteError(1, "no such table: t") == .syntax("no such table: t (SQLite error 1)"))
+    #expect(classifySqliteError(5, "database is locked") == .server("database is locked (SQLite error 5)"))
+    #expect(classifySqliteError(8, "read only") == .server("read only (SQLite error 8)"))
+    #expect(classifySqliteError(14, "unable to open") == .connection("unable to open (SQLite error 14)"))
+    // Only .connection, .protocolError and .closed make a pool drop a connection.
+    #expect(!sql.isConnectionBroken(classifySqliteError(9, "interrupted")))
+}
