@@ -369,6 +369,9 @@ pub fn check_all_bodies(
     hir_modules
 }
 
+/// The user already knows why there is no result.
+struct Reported;
+
 /// Keep type-qualified integer bounds distinct from contextual integer literals.
 /// A local or module value called `Int` can still have an ordinary `max` field.
 fn integer_limit(
@@ -724,6 +727,24 @@ impl<'a> FnChecker<'a> {
         }
     }
 
+    fn resolve_type(&mut self, ty: &ast::TypeExpr) -> Ty {
+        resolve_type_expr(
+            self.ctx,
+            self.module_id,
+            ty,
+            &self.tp_scope,
+            &self.tp_bounds,
+            self.self_ty.as_ref(),
+            self.in_trait,
+            self.bag,
+        )
+        .0
+    }
+
+    fn resolve_types(&mut self, types: &[ast::TypeExpr]) -> Vec<Ty> {
+        types.iter().map(|ty| self.resolve_type(ty)).collect()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn alloc_local(
         &mut self,
@@ -867,78 +888,12 @@ impl<'a> FnChecker<'a> {
     fn check_stmt(&mut self, stmt: &Stmt) -> Option<HirStmt> {
         let kind = match &stmt.kind {
             StmtKind::Let { pattern, ty, init } => {
-                let ann_ty = ty.as_ref().map(|te| {
-                    resolve_type_expr(
-                        self.ctx,
-                        self.module_id,
-                        te,
-                        &self.tp_scope,
-                        &self.tp_bounds,
-                        self.self_ty.as_ref(),
-                        self.in_trait,
-                        self.bag,
-                    )
-                    .0
-                });
-                let hir_init = init.as_ref().map(|e| self.check_expr(e, ann_ty.as_ref()));
-                let bind_ty = match (&ann_ty, &hir_init) {
-                    (Some(a), Some(e)) => {
-                        self.check_assignable(a, &e.ty, e.span, "initializer");
-                        a.clone()
-                    }
-                    (Some(a), None) => a.clone(),
-                    (None, Some(e)) => e.ty.clone(),
-                    (None, None) => {
-                        self.bag.emit(
-                            Diagnostic::error("`let` declaration requires either a type annotation or an initializer")
-                                .with_code("E0330")
-                                .with_primary_label(stmt.span, "type cannot be inferred"),
-                        );
-                        Ty::Error
-                    }
-                };
-                let hir_pat = self.check_pattern(pattern, &bind_ty, false);
-                HirStmtKind::Let {
-                    pattern: hir_pat,
-                    init: hir_init,
-                }
+                let (pattern, init) = self.check_binding("let", pattern, ty, init, stmt.span);
+                HirStmtKind::Let { pattern, init }
             }
             StmtKind::Var { pattern, ty, init } => {
-                let ann_ty = ty.as_ref().map(|te| {
-                    resolve_type_expr(
-                        self.ctx,
-                        self.module_id,
-                        te,
-                        &self.tp_scope,
-                        &self.tp_bounds,
-                        self.self_ty.as_ref(),
-                        self.in_trait,
-                        self.bag,
-                    )
-                    .0
-                });
-                let hir_init = init.as_ref().map(|e| self.check_expr(e, ann_ty.as_ref()));
-                let bind_ty = match (&ann_ty, &hir_init) {
-                    (Some(a), Some(e)) => {
-                        self.check_assignable(a, &e.ty, e.span, "initializer");
-                        a.clone()
-                    }
-                    (Some(a), None) => a.clone(),
-                    (None, Some(e)) => e.ty.clone(),
-                    (None, None) => {
-                        self.bag.emit(
-                            Diagnostic::error("`var` declaration requires either a type annotation or an initializer")
-                                .with_code("E0330")
-                                .with_primary_label(stmt.span, "type cannot be inferred"),
-                        );
-                        Ty::Error
-                    }
-                };
-                let hir_pat = self.check_pattern(pattern, &bind_ty, true);
-                HirStmtKind::Var {
-                    pattern: hir_pat,
-                    init: hir_init,
-                }
+                let (pattern, init) = self.check_binding("var", pattern, ty, init, stmt.span);
+                HirStmtKind::Var { pattern, init }
             }
             StmtKind::ParLet {
                 name,
@@ -947,19 +902,7 @@ impl<'a> FnChecker<'a> {
                 propagates,
                 propagate_span,
             } => {
-                let ann_ty = ty.as_ref().map(|te| {
-                    resolve_type_expr(
-                        self.ctx,
-                        self.module_id,
-                        te,
-                        &self.tp_scope,
-                        &self.tp_bounds,
-                        self.self_ty.as_ref(),
-                        self.in_trait,
-                        self.bag,
-                    )
-                    .0
-                });
+                let ann_ty = ty.as_ref().map(|te| self.resolve_type(te));
                 let expected_init = if *propagates {
                     let enclosing_err = self.propagation_error().unwrap_or(Ty::Error);
                     ann_ty
@@ -1193,6 +1136,36 @@ impl<'a> FnChecker<'a> {
         })
     }
 
+    /// The pattern and value of a `let` or `var`.
+    fn check_binding(
+        &mut self,
+        keyword: &str,
+        pattern: &ast::Pattern,
+        ty: &Option<ast::TypeExpr>,
+        init: &Option<Expr>,
+        span: Span,
+    ) -> (HirPattern, Option<HirExpr>) {
+        let declared = ty.as_ref().map(|ty| self.resolve_type(ty));
+        let init = init
+            .as_ref()
+            .map(|init| self.check_expr(init, declared.as_ref()));
+        if let (Some(ty), Some(init)) = (&declared, &init) {
+            self.check_assignable(ty, &init.ty, init.span, "initializer");
+        }
+        let ty = declared.or_else(|| Some(init.as_ref()?.ty.clone()));
+        let ty = ty.unwrap_or_else(|| {
+            self.bag.emit(
+                Diagnostic::error(format!(
+                    "`{keyword}` declaration requires either a type annotation or an initializer"
+                ))
+                .with_code("E0330")
+                .with_primary_label(span, "type cannot be inferred"),
+            );
+            Ty::Error
+        });
+        (self.check_pattern(pattern, &ty, keyword == "var"), init)
+    }
+
     fn check_conditions(&mut self, conditions: &[IfCondition]) -> Vec<HirCondition> {
         let mut out = Vec::with_capacity(conditions.len());
         for cond in conditions {
@@ -1221,16 +1194,7 @@ impl<'a> FnChecker<'a> {
                     };
                     let unwrapped = self.unwrap_optional_ty(&hv.ty, *span);
                     let final_ty = if let Some(te) = ty {
-                        let (a, _) = resolve_type_expr(
-                            self.ctx,
-                            self.module_id,
-                            te,
-                            &self.tp_scope,
-                            &self.tp_bounds,
-                            self.self_ty.as_ref(),
-                            self.in_trait,
-                            self.bag,
-                        );
+                        let a = self.resolve_type(te);
                         self.check_assignable(&a, &unwrapped, *span, "`if let` binding");
                         a
                     } else {
@@ -2973,22 +2937,7 @@ impl<'a> FnChecker<'a> {
             return Some(HirExpr::error(span));
         }
         self.check_enum_payload_arguments(field, payload_len, &[], None, span);
-        let args = type_args
-            .iter()
-            .map(|te| {
-                resolve_type_expr(
-                    self.ctx,
-                    self.module_id,
-                    te,
-                    &self.tp_scope,
-                    &self.tp_bounds,
-                    self.self_ty.as_ref(),
-                    self.in_trait,
-                    self.bag,
-                )
-                .0
-            })
-            .collect::<Vec<_>>();
+        let args = self.resolve_types(type_args);
         let ty = self
             .call_alias_target(requested, &args, span)
             .unwrap_or(Ty::Enum { def, args });
@@ -3252,17 +3201,7 @@ impl<'a> FnChecker<'a> {
         let mut param_tys = Vec::with_capacity(params.len());
         for (i, cp) in params.iter().enumerate() {
             let pty = if let Some(te) = &cp.ty {
-                resolve_type_expr(
-                    self.ctx,
-                    self.module_id,
-                    te,
-                    &self.tp_scope,
-                    &self.tp_bounds,
-                    self.self_ty.as_ref(),
-                    self.in_trait,
-                    self.bag,
-                )
-                .0
+                self.resolve_type(te)
             } else if let Some(eps) = exp_params
                 && let Some(t) = self.concrete_hint(eps.get(i))
             {
@@ -3317,19 +3256,7 @@ impl<'a> FnChecker<'a> {
             param_tys.push(Ty::Void);
         }
 
-        let explicit_ret = ret_ty_ast.map(|te| {
-            resolve_type_expr(
-                self.ctx,
-                self.module_id,
-                te,
-                &self.tp_scope,
-                &self.tp_bounds,
-                self.self_ty.as_ref(),
-                self.in_trait,
-                self.bag,
-            )
-            .0
-        });
+        let explicit_ret = ret_ty_ast.map(|te| self.resolve_type(te));
         let (hbody, inferred_ret) = self.check_closure_body(body, explicit_ret, exp_ret);
 
         self.scopes.pop();
@@ -3567,23 +3494,7 @@ impl<'a> FnChecker<'a> {
             .iter()
             .map(|a| a.label.as_ref().map(|l| l.name.clone()))
             .collect();
-        let arg_spans: Vec<Span> = args.iter().map(|a| a.span).collect();
-        let explicit_type_args: Vec<Ty> = type_args_ast
-            .iter()
-            .map(|te| {
-                resolve_type_expr(
-                    self.ctx,
-                    self.module_id,
-                    te,
-                    &self.tp_scope,
-                    &self.tp_bounds,
-                    self.self_ty.as_ref(),
-                    self.in_trait,
-                    self.bag,
-                )
-                .0
-            })
-            .collect();
+        let explicit_type_args: Vec<Ty> = self.resolve_types(type_args_ast);
 
         // Case A: Contextual leading-dot enum constructor `.ok(42)`, `.err(.invalidRange)`, `.some(x)`!
         if let ExprKind::ImplicitMember(member) = &callee.kind {
@@ -3602,7 +3513,6 @@ impl<'a> FnChecker<'a> {
                 &explicit_type_args,
                 args,
                 &arg_labels,
-                &arg_spans,
                 expected,
                 span,
             );
@@ -3622,15 +3532,7 @@ impl<'a> FnChecker<'a> {
                     .get(&target_mid)
                     .and_then(|m| m.types.get(&field.name))
                 {
-                    if target_mid != self.module_id && !self.ctx.defs[&tdef].vis.is_pub() {
-                        self.bag.emit(
-                            Diagnostic::error(format!(
-                                "type `{}.{}` is private",
-                                mod_ident.name, field.name
-                            ))
-                            .with_code("E0216")
-                            .with_primary_label(field.span, "private type"),
-                        );
+                    if self.reject_private_type(target_mid, tdef, mod_ident, field) {
                         return HirExpr::error(span);
                     }
                     return self.check_type_construction(
@@ -3672,83 +3574,15 @@ impl<'a> FnChecker<'a> {
 
             // C2. Static method or enum constructor on a module-qualified type `geometry.Interval.create(...)`
             // or generic module-qualified type `collections.Either<Int, String>.left(1)`!
-            if let ExprKind::FieldAccess {
-                receiver: mod_rec,
-                field: ty_ident,
-            } = &receiver.kind
-                && let ExprKind::Ident(mod_ident) = &mod_rec.kind
-                && self.lookup_local(&mod_ident.name).is_none()
-                && let Some(target_mid) = self.imported_module(mod_ident)
-                && let Some(&tdef) = self
-                    .ctx
-                    .modules
-                    .get(&target_mid)
-                    .and_then(|m| m.types.get(&ty_ident.name))
-            {
-                if target_mid != self.module_id && !self.ctx.defs[&tdef].vis.is_pub() {
-                    self.bag.emit(
-                        Diagnostic::error(format!(
-                            "type `{}.{}` is private",
-                            mod_ident.name, ty_ident.name
-                        ))
-                        .with_code("E0216")
-                        .with_primary_label(ty_ident.span, "private type"),
-                    );
+            let (base, base_args) = match &receiver.kind {
+                ExprKind::TypeApply { target, type_args } => (&**target, Some(type_args)),
+                _ => (&**receiver, None),
+            };
+            if let Some(found) = self.qualified_type(base) {
+                let Ok(tdef) = found else {
                     return HirExpr::error(span);
-                }
-                return self.check_static_or_enum_call(
-                    tdef,
-                    &[],
-                    field,
-                    &explicit_type_args,
-                    args,
-                    &arg_labels,
-                    &arg_spans,
-                    expected,
-                    span,
-                );
-            }
-            if let ExprKind::TypeApply { target, type_args } = &receiver.kind
-                && let ExprKind::FieldAccess {
-                    receiver: mod_rec,
-                    field: ty_ident,
-                } = &target.kind
-                && let ExprKind::Ident(mod_ident) = &mod_rec.kind
-                && self.lookup_local(&mod_ident.name).is_none()
-                && let Some(target_mid) = self.imported_module(mod_ident)
-                && let Some(&tdef) = self
-                    .ctx
-                    .modules
-                    .get(&target_mid)
-                    .and_then(|m| m.types.get(&ty_ident.name))
-            {
-                if target_mid != self.module_id && !self.ctx.defs[&tdef].vis.is_pub() {
-                    self.bag.emit(
-                        Diagnostic::error(format!(
-                            "type `{}.{}` is private",
-                            mod_ident.name, ty_ident.name
-                        ))
-                        .with_code("E0216")
-                        .with_primary_label(ty_ident.span, "private type"),
-                    );
-                    return HirExpr::error(span);
-                }
-                let recv_targs: Vec<Ty> = type_args
-                    .iter()
-                    .map(|te| {
-                        resolve_type_expr(
-                            self.ctx,
-                            self.module_id,
-                            te,
-                            &self.tp_scope,
-                            &self.tp_bounds,
-                            self.self_ty.as_ref(),
-                            self.in_trait,
-                            self.bag,
-                        )
-                        .0
-                    })
-                    .collect();
+                };
+                let recv_targs = self.resolve_types(base_args.map_or(&[], Vec::as_slice));
                 return self.check_static_or_enum_call(
                     tdef,
                     &recv_targs,
@@ -3756,7 +3590,6 @@ impl<'a> FnChecker<'a> {
                     &explicit_type_args,
                     args,
                     &arg_labels,
-                    &arg_spans,
                     expected,
                     span,
                 );
@@ -3769,7 +3602,6 @@ impl<'a> FnChecker<'a> {
                     &explicit_type_args,
                     args,
                     &arg_labels,
-                    &arg_spans,
                     expected,
                     span,
                 );
@@ -3787,117 +3619,48 @@ impl<'a> FnChecker<'a> {
                     &explicit_type_args,
                     args,
                     &arg_labels,
-                    &arg_spans,
                     expected,
                     span,
                 );
             }
 
             // C4a. Built-in static calls on primitive/container types (`Set.from(...)`, `Int.defaultValue()`, `String.decode(from:)`, etc.)
-            if let ExprKind::Ident(ty_ident) = &receiver.kind
+            if let ExprKind::Ident(ty_ident) = &base.kind
                 && self.lookup_local(&ty_ident.name).is_none()
-                && let Some(res) = self.try_builtin_type_static_call(
-                    &ty_ident.name,
-                    &[],
-                    field,
-                    &explicit_type_args,
-                    args,
-                    &arg_labels,
-                    &arg_spans,
-                    expected,
-                    span,
-                )
             {
-                return res;
-            }
-            if let ExprKind::TypeApply { target, type_args } = &receiver.kind
-                && let ExprKind::Ident(ty_ident) = &target.kind
-                && self.lookup_local(&ty_ident.name).is_none()
-                && matches!(
+                let is_container = matches!(
                     ty_ident.name.as_str(),
                     "Set" | "Array" | "Dictionary" | "Map"
-                )
-            {
-                let recv_targs: Vec<Ty> = type_args
-                    .iter()
-                    .map(|te| {
-                        resolve_type_expr(
-                            self.ctx,
-                            self.module_id,
-                            te,
-                            &self.tp_scope,
-                            &self.tp_bounds,
-                            self.self_ty.as_ref(),
-                            self.in_trait,
-                            self.bag,
-                        )
-                        .0
-                    })
-                    .collect();
-                if let Some(res) = self.try_builtin_type_static_call(
-                    &ty_ident.name,
-                    &recv_targs,
-                    field,
-                    &explicit_type_args,
-                    args,
-                    &arg_labels,
-                    &arg_spans,
-                    expected,
-                    span,
-                ) {
-                    return res;
+                );
+                if base_args.is_none() || is_container {
+                    let recv_targs = self.resolve_types(base_args.map_or(&[], Vec::as_slice));
+                    if let Some(res) = self.try_builtin_type_static_call(
+                        &ty_ident.name,
+                        &recv_targs,
+                        field,
+                        &explicit_type_args,
+                        args,
+                        &arg_labels,
+                        expected,
+                        span,
+                    ) {
+                        return res;
+                    }
                 }
-            }
-
-            // C4. Static method or enum constructor on nominal type `Port.parse(443)`, `Job.pending(buf)`, `File.open(p)`!
-            if let ExprKind::Ident(ty_ident) = &receiver.kind
-                && self.lookup_local(&ty_ident.name).is_none()
-                && let Some(tdef) = self.lookup_type_def_unqualified(ty_ident)
-            {
-                return self.check_static_or_enum_call(
-                    tdef,
-                    &[],
-                    field,
-                    &explicit_type_args,
-                    args,
-                    &arg_labels,
-                    &arg_spans,
-                    expected,
-                    span,
-                );
-            }
-            if let ExprKind::TypeApply { target, type_args } = &receiver.kind
-                && let ExprKind::Ident(ty_ident) = &target.kind
-                && self.lookup_local(&ty_ident.name).is_none()
-                && let Some(tdef) = self.lookup_type_def_unqualified(ty_ident)
-            {
-                let recv_targs: Vec<Ty> = type_args
-                    .iter()
-                    .map(|te| {
-                        resolve_type_expr(
-                            self.ctx,
-                            self.module_id,
-                            te,
-                            &self.tp_scope,
-                            &self.tp_bounds,
-                            self.self_ty.as_ref(),
-                            self.in_trait,
-                            self.bag,
-                        )
-                        .0
-                    })
-                    .collect();
-                return self.check_static_or_enum_call(
-                    tdef,
-                    &recv_targs,
-                    field,
-                    &explicit_type_args,
-                    args,
-                    &arg_labels,
-                    &arg_spans,
-                    expected,
-                    span,
-                );
+                // C4b. Static method or enum constructor on a nominal type `Port.parse(443)`, `Job.pending(buf)`, `File.open(p)`!
+                if let Some(tdef) = self.lookup_type_def_unqualified(ty_ident) {
+                    let recv_targs = self.resolve_types(base_args.map_or(&[], Vec::as_slice));
+                    return self.check_static_or_enum_call(
+                        tdef,
+                        &recv_targs,
+                        field,
+                        &explicit_type_args,
+                        args,
+                        &arg_labels,
+                        expected,
+                        span,
+                    );
+                }
             }
 
             // C5. Unimported stdlib module call (`streams.merge(...)`, `time.Duration.seconds(5)`,
@@ -3962,7 +3725,6 @@ impl<'a> FnChecker<'a> {
                 &explicit_type_args,
                 args,
                 &arg_labels,
-                &arg_spans,
                 CallContext::Direct(expected),
                 span,
             );
@@ -4039,46 +3801,11 @@ impl<'a> FnChecker<'a> {
         // Case E: `Service<ProfileCache>()`, `Set<Int>()`, `Map<String, Int>()`, `pkg.Box<Int>(...)`
         // parsed as `Call { callee: TypeApply { ... }, ... }`.
         if let ExprKind::TypeApply { target, type_args } = &callee.kind {
-            let targs: Vec<Ty> = type_args
-                .iter()
-                .map(|te| {
-                    resolve_type_expr(
-                        self.ctx,
-                        self.module_id,
-                        te,
-                        &self.tp_scope,
-                        &self.tp_bounds,
-                        self.self_ty.as_ref(),
-                        self.in_trait,
-                        self.bag,
-                    )
-                    .0
-                })
-                .collect();
-            if let ExprKind::FieldAccess {
-                receiver: mod_rec,
-                field: ty_ident,
-            } = &target.kind
-                && let ExprKind::Ident(mod_ident) = &mod_rec.kind
-                && self.lookup_local(&mod_ident.name).is_none()
-                && let Some(target_mid) = self.imported_module(mod_ident)
-                && let Some(&tdef) = self
-                    .ctx
-                    .modules
-                    .get(&target_mid)
-                    .and_then(|m| m.types.get(&ty_ident.name))
-            {
-                if target_mid != self.module_id && !self.ctx.defs[&tdef].vis.is_pub() {
-                    self.bag.emit(
-                        Diagnostic::error(format!(
-                            "type `{}.{}` is private",
-                            mod_ident.name, ty_ident.name
-                        ))
-                        .with_code("E0216")
-                        .with_primary_label(ty_ident.span, "private type"),
-                    );
+            let targs: Vec<Ty> = self.resolve_types(type_args);
+            if let Some(found) = self.qualified_type(target) {
+                let Ok(tdef) = found else {
                     return HirExpr::error(span);
-                }
+                };
                 return self.check_type_construction(
                     tdef,
                     &targs,
@@ -4125,6 +3852,45 @@ impl<'a> FnChecker<'a> {
         // Case F: General indirect call `(getClosure())(args)`
         let fn_expr = self.check_expr(callee, None);
         self.check_indirect_call(fn_expr, explicit_type_args.len(), args, &arg_labels, span)
+    }
+
+    /// The type that `module.Type` names, or an error after reporting that it
+    /// is private. Other expressions have no result.
+    fn qualified_type(&mut self, expr: &Expr) -> Option<Result<DefId, Reported>> {
+        let ExprKind::FieldAccess { receiver, field } = &expr.kind else {
+            return None;
+        };
+        let ExprKind::Ident(module) = &receiver.kind else {
+            return None;
+        };
+        if self.lookup_local(&module.name).is_some() {
+            return None;
+        }
+        let id = self.imported_module(module)?;
+        let def = *self.ctx.modules.get(&id)?.types.get(&field.name)?;
+        let private = self.reject_private_type(id, def, module, field);
+        Some(if private { Err(Reported) } else { Ok(def) })
+    }
+
+    fn reject_private_type(
+        &mut self,
+        module: ModuleId,
+        def: DefId,
+        qualifier: &ast::Ident,
+        name: &ast::Ident,
+    ) -> bool {
+        let private = module != self.module_id && !self.ctx.defs[&def].vis.is_pub();
+        if private {
+            self.bag.emit(
+                Diagnostic::error(format!(
+                    "type `{}.{}` is private",
+                    qualifier.name, name.name
+                ))
+                .with_code("E0216")
+                .with_primary_label(name.span, "private type"),
+            );
+        }
+        private
     }
 
     /// Callers have already ruled out a shadowing local binding.
@@ -4477,7 +4243,7 @@ impl<'a> FnChecker<'a> {
                 &self.ctx.def_name(tdef),
                 arg_labels,
                 span,
-                &args.iter().map(|arg| arg.span).collect::<Vec<_>>(),
+                args,
                 &inits,
                 self.bag,
             );
@@ -4677,7 +4443,7 @@ impl<'a> FnChecker<'a> {
                 &c.name,
                 arg_labels,
                 span,
-                &args.iter().map(|arg| arg.span).collect::<Vec<_>>(),
+                args,
                 &[init_def],
                 self.bag,
             );
@@ -5032,7 +4798,6 @@ impl<'a> FnChecker<'a> {
         method_targs: &[Ty],
         args: &[CallArg],
         arg_labels: &[Option<String>],
-        arg_spans: &[Span],
         expected: Option<&Ty>,
         span: Span,
     ) -> Option<HirExpr> {
@@ -5063,7 +4828,7 @@ impl<'a> FnChecker<'a> {
                             self.ctx.display_ty(other)
                         ))
                         .with_code("E0371")
-                        .with_primary_label(arg_spans[0], "expected an array"),
+                        .with_primary_label(args[0].span, "expected an array"),
                     );
                     Ty::Error
                 }
@@ -5104,7 +4869,7 @@ impl<'a> FnChecker<'a> {
                         self.ctx.display_ty(&ha.ty)
                     ))
                     .with_code("E0371")
-                    .with_primary_label(arg_spans[0], "expected `UInt64`"),
+                    .with_primary_label(args[0].span, "expected `UInt64`"),
                 );
             }
             return Some(HirExpr {
@@ -5159,7 +4924,7 @@ impl<'a> FnChecker<'a> {
                         self.ctx.display_ty(&ha.ty)
                     ))
                     .with_code("E0371")
-                    .with_primary_label(arg_spans[0], format!("expected `{expected}`")),
+                    .with_primary_label(args[0].span, format!("expected `{expected}`")),
                 );
             }
             return Some(HirExpr {
@@ -5359,7 +5124,6 @@ impl<'a> FnChecker<'a> {
         method_targs: &[Ty],
         args: &[CallArg],
         labels: &[Option<String>],
-        arg_spans: &[Span],
         expected: Option<&Ty>,
         span: Span,
     ) -> HirExpr {
@@ -5379,7 +5143,6 @@ impl<'a> FnChecker<'a> {
                 method_targs,
                 args,
                 labels,
-                arg_spans,
                 expected,
                 span,
             );
@@ -5406,7 +5169,6 @@ impl<'a> FnChecker<'a> {
         method_targs: &[Ty],
         args: &[CallArg],
         arg_labels: &[Option<String>],
-        arg_spans: &[Span],
         expected: Option<&Ty>,
         span: Span,
     ) -> HirExpr {
@@ -5523,7 +5285,7 @@ impl<'a> FnChecker<'a> {
                     &member.name,
                     arg_labels,
                     span,
-                    arg_spans,
+                    args,
                     &static_cands,
                     self.bag,
                 );
@@ -5731,7 +5493,6 @@ impl<'a> FnChecker<'a> {
         method_targs: &[Ty],
         args: &[CallArg],
         arg_labels: &[Option<String>],
-        _arg_spans: &[Span],
         expected: Option<&Ty>,
         span: Span,
     ) -> HirExpr {
@@ -5772,7 +5533,6 @@ impl<'a> FnChecker<'a> {
         type_args: &[Ty],
         args: &[CallArg],
         arg_labels: &[Option<String>],
-        arg_spans: &[Span],
         expected: Option<&Ty>,
         span: Span,
     ) -> HirExpr {
@@ -5790,7 +5550,6 @@ impl<'a> FnChecker<'a> {
                 type_args,
                 args,
                 arg_labels,
-                arg_spans,
                 CallContext::Chained(expected),
                 span,
             )
@@ -5873,7 +5632,6 @@ impl<'a> FnChecker<'a> {
         type_args: &[Ty],
         args: &[CallArg],
         arg_labels: &[Option<String>],
-        arg_spans: &[Span],
         expected: CallContext<'_>,
         span: Span,
     ) -> HirExpr {
@@ -5930,7 +5688,6 @@ impl<'a> FnChecker<'a> {
                         st_args.clone(),
                         args,
                         arg_labels,
-                        arg_spans,
                         span,
                     );
                 }
@@ -5970,7 +5727,7 @@ impl<'a> FnChecker<'a> {
                     &method.name,
                     arg_labels,
                     span,
-                    arg_spans,
+                    args,
                     &matching_base,
                     self.bag,
                 );
@@ -6085,7 +5842,7 @@ impl<'a> FnChecker<'a> {
                     &method.name,
                     arg_labels,
                     span,
-                    arg_spans,
+                    args,
                     &wrong_labels,
                     self.bag,
                 );
@@ -6321,7 +6078,6 @@ impl<'a> FnChecker<'a> {
         st_args: Vec<Ty>,
         args: &[CallArg],
         arg_labels: &[Option<String>],
-        arg_spans: &[Span],
         span: Span,
     ) -> HirExpr {
         let s = self.ctx.structs[&sdef].clone();
@@ -6366,7 +6122,7 @@ impl<'a> FnChecker<'a> {
                 self.bag.emit(
                     Diagnostic::error("`copy` requires labeled field arguments")
                         .with_code("E0236")
-                        .with_primary_label(arg_spans[i], "missing field label"),
+                        .with_primary_label(args[i].span, "missing field label"),
                 );
                 return HirExpr::error(span);
             };
@@ -6374,7 +6130,7 @@ impl<'a> FnChecker<'a> {
                 self.bag.emit(
                     Diagnostic::error(format!("struct `{}` has no stored field `{lname}`", s.name))
                         .with_code("E0341")
-                        .with_primary_label(arg_spans[i], "unknown field label in `copy`"),
+                        .with_primary_label(args[i].span, "unknown field label in `copy`"),
                 );
                 return HirExpr::error(span);
             };
@@ -6386,7 +6142,7 @@ impl<'a> FnChecker<'a> {
                     ))
                     .with_code("E0365")
                     .with_primary_label(
-                        arg_spans[i],
+                        args[i].span,
                         "private field cannot be supplied by importers",
                     ),
                 );
@@ -6397,7 +6153,7 @@ impl<'a> FnChecker<'a> {
                     self.bag.emit(
                         Diagnostic::error(format!("duplicate field label `{lname}:` in `copy`"))
                             .with_code("E0236")
-                            .with_primary_label(arg_spans[i], "repeated field label"),
+                            .with_primary_label(args[i].span, "repeated field label"),
                     );
                     return HirExpr::error(span);
                 }
@@ -6408,7 +6164,7 @@ impl<'a> FnChecker<'a> {
                         ))
                         .with_code("E0236")
                         .with_primary_label(
-                            arg_spans[i],
+                            args[i].span,
                             "fields in `copy` must appear in declaration order",
                         ),
                     );
