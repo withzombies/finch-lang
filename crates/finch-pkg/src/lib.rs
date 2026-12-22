@@ -177,12 +177,9 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
                 cwd.join(&args.path)
             };
             let outcome = create_new_package(&target_dir, args.kind, args.name.as_deref())?;
-            let kind_label = match outcome.kind {
-                TemplateKind::Bin => "binary (application)",
-                TemplateKind::Lib => "library",
-            };
             eprintln!(
-                "     Created {kind_label} `{}` package at {}",
+                "     Created {} `{}` package at {}",
+                args.kind.label(),
                 outcome.package_name,
                 outcome.root_dir.display()
             );
@@ -195,12 +192,9 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
                 None => cwd.to_path_buf(),
             };
             let outcome = init_existing_package(&target_dir, args.kind, args.name.as_deref())?;
-            let kind_label = match outcome.kind {
-                TemplateKind::Bin => "binary (application)",
-                TemplateKind::Lib => "library",
-            };
             eprintln!(
-                "     Created {kind_label} `{}` package in {}",
+                "     Created {} `{}` package in {}",
+                args.kind.label(),
                 outcome.package_name,
                 outcome.root_dir.display()
             );

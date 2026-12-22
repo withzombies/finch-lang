@@ -1,7 +1,8 @@
 //! Project scaffolding for `finchc new <dir>` and `finchc init [<dir>]`.
 //!
 //! Creates a clean `finch.toml`, `src/main.finch`, and `.gitignore` that pass
-//! `finchc check` out of the box.
+//! `finchc check` out of the box. `finch new` and `finch init` write their own
+//! [`Layout`] through the same functions.
 
 use core::fmt;
 use std::fs;
@@ -19,8 +20,9 @@ pub struct ScaffoldOutcome {
 #[derive(Debug)]
 pub enum ScaffoldError {
     AlreadyExists {
+        action: &'static str,
         path: PathBuf,
-        reason: &'static str,
+        reason: String,
     },
     InvalidPackageName {
         name: String,
@@ -34,8 +36,16 @@ pub enum ScaffoldError {
 impl fmt::Display for ScaffoldError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::AlreadyExists { path, reason } => {
-                write!(f, "cannot create package at `{}`: {reason}", path.display())
+            Self::AlreadyExists {
+                action,
+                path,
+                reason,
+            } => {
+                write!(
+                    f,
+                    "cannot {action} package at `{}`: {reason}",
+                    path.display()
+                )
             }
             Self::InvalidPackageName { name } => write!(
                 f,
@@ -50,6 +60,32 @@ impl fmt::Display for ScaffoldError {
 
 impl std::error::Error for ScaffoldError {}
 
+/// What a driver writes into a package. `{name}` stands for the package name.
+pub struct Layout {
+    pub tool: &'static str,
+    /// The verb in error messages.
+    pub action: &'static str,
+    pub manifest: &'static str,
+    pub source_file: &'static str,
+    pub source: &'static str,
+    pub gitignore: &'static str,
+    /// Choose a name for a package in this existing directory.
+    pub default_name: fn(&Path) -> String,
+}
+
+const LAYOUT: Layout = Layout {
+    tool: "finchc",
+    action: "create",
+    manifest: "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n",
+    source_file: "main.finch",
+    source: "func main() {\n    print(\"Hello from Finch!\")\n}\n",
+    gitignore: "/target\n/.finch-cache\n*.o\n",
+    default_name: |dir| {
+        let path = std::env::current_dir().map_or_else(|_| dir.to_path_buf(), |cwd| cwd.join(dir));
+        package_name_for(&path, true)
+    },
+};
+
 /// Creates a brand new Finch package at `dir` (`finchc new <dir>`).
 ///
 /// Refuses to overwrite an existing non-empty directory or an existing `finch.toml`.
@@ -57,31 +93,7 @@ pub fn create_new_package(
     dir: &Path,
     explicit_name: Option<&str>,
 ) -> Result<ScaffoldOutcome, ScaffoldError> {
-    if dir.exists() {
-        if !dir.is_dir() {
-            return Err(ScaffoldError::AlreadyExists {
-                path: dir.to_path_buf(),
-                reason: "destination already exists and is not a directory",
-            });
-        }
-        let mut entries = fs::read_dir(dir).map_err(|source| ScaffoldError::Io {
-            path: dir.to_path_buf(),
-            source,
-        })?;
-        if entries.next().is_some() {
-            return Err(ScaffoldError::AlreadyExists {
-                path: dir.to_path_buf(),
-                reason: "destination directory already exists and is not empty (use `finchc init` instead)",
-            });
-        }
-    }
-
-    fs::create_dir_all(dir).map_err(|source| ScaffoldError::Io {
-        path: dir.to_path_buf(),
-        source,
-    })?;
-
-    scaffold_into_dir(dir, explicit_name, false)
+    LAYOUT.create(dir, explicit_name)
 }
 
 /// Initializes a Finch package in an existing directory (`finchc init [<dir>]`).
@@ -92,131 +104,105 @@ pub fn init_existing_package(
     dir: &Path,
     explicit_name: Option<&str>,
 ) -> Result<ScaffoldOutcome, ScaffoldError> {
-    fs::create_dir_all(dir).map_err(|source| ScaffoldError::Io {
-        path: dir.to_path_buf(),
-        source,
-    })?;
-
-    scaffold_into_dir(dir, explicit_name, true)
+    LAYOUT.write(dir, explicit_name)
 }
 
-fn scaffold_into_dir(
-    dir: &Path,
-    explicit_name: Option<&str>,
-    preserve_existing_sources: bool,
-) -> Result<ScaffoldOutcome, ScaffoldError> {
-    let manifest_path = dir.join("finch.toml");
-    if manifest_path.exists() {
-        return Err(ScaffoldError::AlreadyExists {
-            path: manifest_path,
-            reason: "`finch.toml` already exists in this directory",
-        });
-    }
-
-    let package_name = derive_package_name(dir, explicit_name)?;
-    let mut created_files = Vec::new();
-
-    let src_dir = dir.join("src");
-    fs::create_dir_all(&src_dir).map_err(|source| ScaffoldError::Io {
-        path: src_dir.clone(),
-        source,
-    })?;
-
-    let manifest_contents = format!("[package]\nname = \"{package_name}\"\nversion = \"0.1.0\"\n");
-    fs::write(&manifest_path, manifest_contents).map_err(|source| ScaffoldError::Io {
-        path: manifest_path.clone(),
-        source,
-    })?;
-    created_files.push(manifest_path);
-
-    let main_path = src_dir.join("main.finch");
-    if !preserve_existing_sources || !main_path.exists() {
-        let main_contents = "\
-func main() {
-    print(\"Hello from Finch!\")
-}
-";
-        fs::write(&main_path, main_contents).map_err(|source| ScaffoldError::Io {
-            path: main_path.clone(),
-            source,
-        })?;
-        created_files.push(main_path);
-    }
-
-    let gitignore_path = dir.join(".gitignore");
-    if !gitignore_path.exists() {
-        let gitignore_contents = "/target\n/.finch-cache\n*.o\n";
-        fs::write(&gitignore_path, gitignore_contents).map_err(|source| ScaffoldError::Io {
-            path: gitignore_path.clone(),
-            source,
-        })?;
-        created_files.push(gitignore_path);
-    }
-
-    Ok(ScaffoldOutcome {
-        root_dir: dir.to_path_buf(),
-        package_name,
-        created_files,
-    })
-}
-
-fn derive_package_name(dir: &Path, explicit_name: Option<&str>) -> Result<String, ScaffoldError> {
-    if let Some(name) = explicit_name {
-        if !is_valid_package_name(name) {
-            return Err(ScaffoldError::InvalidPackageName {
-                name: name.to_string(),
-            });
+impl Layout {
+    /// Write the package into a new or empty directory.
+    pub fn create(&self, dir: &Path, name: Option<&str>) -> Result<ScaffoldOutcome, ScaffoldError> {
+        if dir.exists() {
+            if !dir.is_dir() {
+                let reason = "destination already exists and is not a directory";
+                return Err(self.already_exists(dir, reason.into()));
+            }
+            let mut entries = fs::read_dir(dir).map_err(at(dir))?;
+            if entries.next().is_some() {
+                return Err(self.already_exists(
+                    dir,
+                    format!(
+                        "destination directory already exists and is not empty (use `{} init` instead)",
+                        self.tool
+                    ),
+                ));
+            }
         }
-        return Ok(name.to_string());
+        self.write(dir, name)
     }
 
-    let abs = if dir.is_absolute() {
-        dir.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(dir))
-            .unwrap_or_else(|_| dir.to_path_buf())
-    };
-    let raw_name = abs
+    /// Write the package without replacing any file in the directory.
+    pub fn write(&self, dir: &Path, name: Option<&str>) -> Result<ScaffoldOutcome, ScaffoldError> {
+        fs::create_dir_all(dir).map_err(at(dir))?;
+        let manifest_path = dir.join("finch.toml");
+        if manifest_path.exists() {
+            let reason = "`finch.toml` already exists in this directory";
+            return Err(self.already_exists(&manifest_path, reason.into()));
+        }
+
+        let package_name = match name {
+            Some(name) if is_valid_package_name(name) => name.to_owned(),
+            Some(name) => return Err(ScaffoldError::InvalidPackageName { name: name.into() }),
+            None => (self.default_name)(dir),
+        };
+        let src_dir = dir.join("src");
+        fs::create_dir_all(&src_dir).map_err(at(&src_dir))?;
+
+        let mut created_files = Vec::new();
+        for (path, contents) in [
+            (manifest_path, self.manifest),
+            (src_dir.join(self.source_file), self.source),
+            (dir.join(".gitignore"), self.gitignore),
+        ] {
+            if !path.exists() {
+                fs::write(&path, contents.replace("{name}", &package_name)).map_err(at(&path))?;
+                created_files.push(path);
+            }
+        }
+        Ok(ScaffoldOutcome {
+            root_dir: dir.to_path_buf(),
+            package_name,
+            created_files,
+        })
+    }
+
+    fn already_exists(&self, path: &Path, reason: String) -> ScaffoldError {
+        ScaffoldError::AlreadyExists {
+            action: self.action,
+            path: path.to_path_buf(),
+            reason,
+        }
+    }
+}
+
+fn at(path: &Path) -> impl FnOnce(std::io::Error) -> ScaffoldError {
+    let path = path.to_path_buf();
+    |source| ScaffoldError::Io { path, source }
+}
+
+/// Turn the last component of `path` into a valid package name.
+pub fn package_name_for(path: &Path, keep_dashes: bool) -> String {
+    let raw = path
         .file_name()
         .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
-        .unwrap_or("finch_app");
-
-    let sanitized = sanitize_package_name(raw_name);
-    if !is_valid_package_name(&sanitized) {
-        return Err(ScaffoldError::InvalidPackageName {
-            name: raw_name.to_string(),
-        });
+        .unwrap_or_default();
+    if raw.is_empty() {
+        return "finch_app".into();
     }
-    Ok(sanitized)
+    let mut name = raw.replace(
+        |c: char| !(c.is_ascii_alphanumeric() || (c == '-' && keep_dashes)),
+        "_",
+    );
+    if !is_valid_package_name(&name) {
+        name.insert(0, '_');
+    }
+    name
 }
 
-fn sanitize_package_name(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for (idx, ch) in raw.chars().enumerate() {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-            if idx == 0 && !(ch.is_ascii_alphabetic() || ch == '_') {
-                out.push('_');
-            }
-            out.push(ch);
-        } else {
-            out.push('_');
-        }
-    }
-    if out.is_empty() {
-        "finch_app".to_string()
-    } else {
-        out
-    }
-}
-
-fn is_valid_package_name(name: &str) -> bool {
+/// Returns `true` if `name` is a valid Finch package identifier.
+pub fn is_valid_package_name(name: &str) -> bool {
     let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == '_')
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 

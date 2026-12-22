@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use finch_abi::SupportedTarget;
 use finch_bindgen::{BindgenError, PackageSection, RustPackageConfig, validate_target};
+pub use finchc::scaffold::is_valid_package_name;
 use serde::{Deserialize, Serialize};
 
 /// Canonical manifest filename recognized by `finch`.
@@ -333,18 +334,6 @@ fn validate_dep_table(
         }
     }
     Ok(())
-}
-
-/// Returns `true` if `name` is a valid Finch package identifier.
-pub fn is_valid_package_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !first.is_ascii_alphabetic() && first != '_' {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 /// Resolves an explicit `--manifest-path` or walks upward from `cwd` to find
