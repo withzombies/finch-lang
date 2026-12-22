@@ -1,5 +1,7 @@
 // Check short reads and writes, memory transports and loopback sockets.
 
+@Test import tasks
+
 // Exercise the two directions independently with a short-reading source.
 class ShortSource {
     var reads: Int = 0
@@ -449,4 +451,76 @@ func aClosedQueueReturnsWhatItAccepted() {
     tasks.sleep(milliseconds: 5)
     waiting.close()
     #expect(found.isNone)
+}
+
+@Test
+func aWaitingReaderWakesForBytesAndForTheEnd() {
+    let pipe = MemoryPipe.create()
+    withScope { scope in
+        scope.spawn {
+            tasks.sleep(milliseconds: 5)
+            #expect(pipe.write([1, 2]).isOk)
+            tasks.sleep(milliseconds: 5)
+            pipe.close()
+        }
+        #expect(pipe.read(8) == .ok([1, 2]))
+        #expect(pipe.read(8) == .ok([]))
+    }
+}
+
+func handOverOneEnd(to ends: MemoryQueue<MemoryDuplexTransport>) -> MemoryDuplexTransport {
+    let (near, far) = MemoryDuplexTransport.pair()
+    #expect(ends.push(far))
+    return near
+}
+
+@Test
+func aWaitingReaderWakesWhenTheLastReferenceToItsPeerGoes() {
+    let ends = MemoryQueue<MemoryDuplexTransport>.create()
+    let near = handOverOneEnd(to: ends)
+    withScope { scope in
+        scope.spawn {
+            if let far = ends.next() { #expect(far.writeAll([9]).isOk) }
+            tasks.sleep(milliseconds: 5)
+        }
+        #expect(near.read(4) == .ok([9]))
+        #expect(near.read(4) == .ok([]))
+    }
+}
+
+@Test
+func aCancelledReadLeavesThePipeUsable() {
+    let pipe = MemoryPipe.create()
+    let queue = MemoryQueue<Int>.create()
+    for _ in 0..<20 {
+        #expect(tasks.withTimeout(milliseconds: 1) { pipe.read(1) }.isErr)
+        #expect(tasks.withTimeout(milliseconds: 1) { () -> Result<Int?, IOError> in .ok(queue.next()) }.isErr)
+    }
+    #expect(pipe.write([3]).isOk && queue.push(4))
+    #expect(pipe.read(1) == .ok([3]) && queue.next() == .some(4))
+    pipe.close()
+    queue.close()
+    #expect(pipe.read(1) == .ok([]) && queue.next().isNone)
+}
+
+@Test
+func everyWaitingReaderGetsAnItemOrTheEnd() {
+    let queue = MemoryQueue<Int>.create()
+    let sum = Atomic(0)
+    let ended = Atomic(0)
+    withScope { scope in
+        for _ in 0..<8 {
+            scope.spawn {
+                while let item = queue.next() { _ = sum.add(item) }
+                _ = ended.add(1)
+            }
+        }
+        withScope { writers in
+            for writer in 0..<4 {
+                writers.spawn { for i in 1...100 { #expect(queue.push(writer * 100 + i)) } }
+            }
+        }
+        queue.close()
+    }
+    #expect(sum.read() == 80200 && ended.read() == 8)
 }

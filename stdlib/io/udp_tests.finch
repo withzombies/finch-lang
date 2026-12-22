@@ -1,29 +1,29 @@
 // Exercise both native loopback families and the two-buffer datagram result.
 
+@Test import tasks
+
 @Test
 func udpEchoPreservesBinaryPacketsAndRepliesToTheSource() {
-    #expect(udpEcho("127.0.0.1:0") == .ok([0, 1, 255]))
-    #expect(udpEcho("[::1]:0") == .ok([0, 1, 255]))
+    #expect(tasks.withTimeout(milliseconds: 3000) { udpEcho("127.0.0.1:0") } == .ok([0, 1, 255]))
+    #expect(tasks.withTimeout(milliseconds: 3000) { udpEcho("[::1]:0") } == .ok([0, 1, 255]))
 }
 
-func udpEcho(_ host: String) -> Result<[UInt8], TimeoutError<IOError>> {
-    tasks.withTimeout(milliseconds: 3000) { () -> Result<[UInt8], IOError> in
-        return withUdpSocket(host) { server in
-            let destination = server.localAddress()?
-            precondition(destination.port() > 0 && server.peerAddress().isErr)
-            let client = UdpSocket.connect(address: destination)?
-            let local = client.localAddress()?
-            precondition((client.peerAddress()?) == destination)
-            precondition(server.send([]).isErr)
-            precondition(client.send([], to: destination).isErr)
-            client.send([0, 1, 255])?
-            let received = server.receive(maxBytes: 3)?
-            precondition(received.source == local)
-            server.send(received.bytes, to: received.source)?
-            let response = client.receive()?
-            precondition(response.source == destination)
-            return .ok(response.bytes)
-        }
+func udpEcho(_ host: String) -> Result<[UInt8], IOError> {
+    return withUdpSocket(host) { server in
+        let destination = server.localAddress()?
+        precondition(destination.port() > 0 && server.peerAddress().isErr)
+        let client = UdpSocket.connect(address: destination)?
+        let local = client.localAddress()?
+        precondition((client.peerAddress()?) == destination)
+        precondition(server.send([]).isErr)
+        precondition(client.send([], to: destination).isErr)
+        client.send([0, 1, 255])?
+        let received = server.receive(maxBytes: 3)?
+        precondition(received.source == local)
+        server.send(received.bytes, to: received.source)?
+        let response = client.receive()?
+        precondition(response.source == destination)
+        return .ok(response.bytes)
     }
 }
 

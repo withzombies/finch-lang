@@ -10,7 +10,6 @@
 // ```
 
 import bytes
-import tasks
 
 /// One end of an in-memory duplex byte pipe. Create connected ends with
 /// `MemoryDuplexTransport.pair()`; bytes written on one end are read on the other.
@@ -69,7 +68,7 @@ impl Drop for MemoryDuplexTransport {
 /// the pipe to close, and drains what was written before that.
 pub class MemoryPipe {
     let held: Mutex<bytes.ByteQueue> = Mutex(bytes.ByteQueue())
-    let closed: Atomic<Int> = Atomic(0)
+    let arrivals: Arrivals = Arrivals()
 }
 
 impl MemoryPipe {
@@ -82,10 +81,10 @@ impl MemoryPipe {
     }
 
     /// Marks the pipe closed. Queued bytes remain readable.
-    pub func close() { _ = self.closed.add(1) }
+    pub func close() { self.arrivals.close() }
 
     /// `true` once either side closed the pipe.
-    pub func isClosed() -> Bool { self.closed.read() > 0 }
+    pub func isClosed() -> Bool { self.arrivals.isClosed() }
 
     /// Whether the pipe is open and has nothing to read.
     pub func isQuiet() -> Bool { !self.isClosed() && self.held.read().count() == 0 }
@@ -94,14 +93,16 @@ impl MemoryPipe {
     /// every queued byte was read.
     pub func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
         guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
-        var spins = 0
         while true {
             // Observe close before draining. Sampling it after an empty read can
             // lose the last write if the peer appends and closes in between.
             let closed = self.isClosed()
-            let got = self.held.withLock { held in held.take(maxBytes) }
+            let got = self.held.withLock { held in
+                if held.count() == 0 { self.arrivals.expect() }
+                return held.take(maxBytes)
+            }
             if !got.isEmpty || closed { return .ok(got) }
-            spins = idle(after: spins)
+            self.arrivals.wait()
         }
         return .ok([])
     }
@@ -112,6 +113,7 @@ impl MemoryPipe {
         // observes close must wait for any already admitted write to finish.
         let accepted = self.held.withLock { held in
             if self.isClosed() { return (held, false) }
+            self.arrivals.announce()
             return (held.appending(chunk), true)
         }
         return if accepted { .ok(()) } else { .err(.closed) }
@@ -122,7 +124,7 @@ impl MemoryPipe {
 /// `MemoryPipe`: whatever was accepted before the close can still be taken.
 pub class MemoryQueue<T: Send> {
     let items: Mutex<[T]>
-    let closed: Atomic<Int> = Atomic(0)
+    let arrivals: Arrivals = Arrivals()
 }
 
 impl<T: Send> MemoryQueue<T> {
@@ -138,30 +140,30 @@ impl<T: Send> MemoryQueue<T> {
     pub func push(_ item: T) -> Bool {
         self.items.withLock { items in
             if self.isClosed() { return (items, false) }
+            self.arrivals.announce()
             return (items.appending(item), true)
         }
     }
 
     /// Waits for the oldest item. Returns nil once the queue is closed and empty.
     pub func next() -> T? {
-        var spins = 0
         while true {
             let closed = self.isClosed()
             let found: T? = self.items.withLock { items in
-                if items.isEmpty { return (items, nil) }
+                if items.isEmpty { self.arrivals.expect() }
                 return (items.removingFirst(), items.first)
             }
             if found.isSome || closed { return found }
-            spins = idle(after: spins)
+            self.arrivals.wait()
         }
         return nil
     }
 
     /// Refuses new items. Queued items remain available.
-    pub func close() { _ = self.closed.add(1) }
+    pub func close() { self.arrivals.close() }
 
     /// `true` once the queue was closed.
-    pub func isClosed() -> Bool { self.closed.read() > 0 }
+    pub func isClosed() -> Bool { self.arrivals.isClosed() }
 }
 
 /// Wraps any `ByteTransport` and records every byte slice read and written, in order,
@@ -219,7 +221,7 @@ impl<Inner: ByteTransport> RecordingTransport<Inner> {
 
     func recordRead(_ bytes: [UInt8]) {
         if !bytes.isEmpty {
-            let _ = self.readLog.update { log in log.appending(bytes) }
+            self.readLog.withLock { log in (log.appending(bytes), ()) }
         }
     }
 }
@@ -267,7 +269,7 @@ impl<Inner: ByteTransport> ByteReader for RecordingTransport<Inner> {
 
 impl<Inner: ByteTransport> ByteWriter for RecordingTransport<Inner> {
     func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
-        let _ = self.writeLog.update { log in log.appending(bytes) }
+        self.writeLog.withLock { log in (log.appending(bytes), ()) }
         return self.inner.writeAll(bytes)
     }
 }
@@ -296,10 +298,38 @@ impl<Inner: ByteTransport> ByteTransport for RecordingTransport<Inner> {
 
 // Private helpers
 
-// Yield while the other task is probably busy producing, then stop using the CPU.
-func idle(after spins: Int) -> Int {
-    if spins < 64 { tasks.yieldNow() } else { tasks.sleep(milliseconds: 1) }
-    return spins + 1
+// Lets readers wait until something arrives or the end is announced. One of the
+// two permits is out until `close`, the other one while nothing has arrived. A
+// reader passes while either is back. Whoever takes a permit out puts it back,
+// so a cancelled reader changes nothing.
+class Arrivals {
+    let gate: Semaphore = Semaphore(2)
+    let isEmpty: Atomic<Int> = Atomic(0)
+    let closed: Atomic<Int> = Atomic(0)
+}
+
+impl Arrivals {
+    init() { _ = self.gate.tryAcquire() }
+
+    // Call `expect` after finding nothing and `announce` before adding something,
+    // both under the lock of what arrives.
+    func expect() {
+        // Another reader can be passing with the permit. The next round takes it.
+        if self.isEmpty.read() == 0, case .granted = self.gate.tryAcquire() { _ = self.isEmpty.add(1) }
+    }
+
+    func announce() {
+        if self.isEmpty.read() == 0 { return }
+        _ = self.isEmpty.add(-1)
+        self.gate.release()
+    }
+
+    func wait() { self.gate.withPermit {} }
+
+    // This needs no lock, so that an end of a pipe can close it when dropped.
+    func close() { if self.closed.fetchAdd(1) == 0 { self.gate.release() } }
+
+    func isClosed() -> Bool { self.closed.read() > 0 }
 }
 
 func closeBoth(_ inbox: MemoryPipe, _ outbox: MemoryPipe) {
