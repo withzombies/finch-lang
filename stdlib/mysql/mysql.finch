@@ -164,16 +164,27 @@ impl MySqlConn {
                 if body[1] == 3 {
                     // Fast auth succeeded; next packet is OK_Packet
                 } else if body[1] == 4 {
-                    // Full auth requested; allowed over TLS
+                    // The server needs the password itself. TLS protects it.
+                    // Without TLS, encrypt it, but only for this machine.
+                    var sendSeq = pktSeq &+ 1
+                    var secret = config.password.utf8.toArray().appending(0)
                     if !tlsActive {
-                        stream.close()
-                        return .err(.auth("caching_sha2_password full auth requires TLS"))
+                        if !config.dialer.reachesLoopback(stream) {
+                            stream.close()
+                            return .err(.auth("this mysql login requires TLS, except on a direct loopback connection; use withTls"))
+                        }
+                        match requestSealedPassword(stream, config.password, nonce: hs.nonce, seq: sendSeq) {
+                            case let .ok(sealed) => {
+                                sendSeq = sealed.0
+                                secret = sealed.1
+                            }
+                            case let .err(e) => {
+                                stream.close()
+                                return .err(e)
+                            }
+                        }
                     }
-                    let pwW = bytes.ByteWriter.empty()
-                    pwW.writeBytes(config.password.utf8.toArray())
-                    pwW.writeU8(0)
-                    let sendSeq = UInt8((Int(pktSeq) + 1) & 255)
-                    match writePacket(stream, seq: sendSeq, payload: pwW.toBytes()) {
+                    match writePacket(stream, seq: sendSeq, payload: secret) {
                         case .ok(_) => {}
                         case let .err(e) => {
                             stream.close()

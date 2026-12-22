@@ -1,0 +1,105 @@
+// Decrypt the login with an independent OAEP decoder. OpenSSL generated this key
+// for the tests only.
+// ```finch
+// import mysql
+// // The driver uses the encoded password in place of a plaintext one.
+// let nonce = "0123456789abcdefghij".utf8.toArray()
+// precondition(mysql.cachingSha2Scramble(password: "test", nonce: nonce).count == 32)
+// ```
+
+let TEST_KEY: String = "-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCtf+sbIlZeZD0KhwR7JkYUhZyp\nt4Z1tf9RVQf1Ud2Yqz9C42Ebj4ZKvw9Th86zi+h8aeVaD5Q7ufrez3lBp75CxQ6x\nr9vkskLhQDGYWS44uTNQr8ln3vQpUwfsXS2ejwrjCRpfrS7nsuZJJtuyrrFsDsSn\n2iixz+mvkdNXSlvi4QIDAQAB\n-----END PUBLIC KEY-----\n"
+
+let TEST_MODULUS: String = "ad7feb1b22565e643d0a87047b264614859ca9b78675b5ff515507f551dd98ab3f42e3611b8f864abf0f5387ceb38be87c69e55a0f943bb9fadecf7941a7be42c50eb1afdbe4b242e1403198592e38b93350afc967def4295307ec5d2d9e8f0ae3091a5fad2ee7b2e64926dbb2aeb16c0ec4a7da28b1cfe9af91d3574a5be2e1"
+
+let TEST_SECRET: String = "d6a05786c9836e6131e1c404971351be314b0be82c3d9156b69629b22003b0c8a709679ec929534743f301b20ed1ad517c16c3d215539a4f07387a0fd6585bd2d36c7207e48167aa8b481ad394d93c482559ba774420f6899d11bb46cf99c4bf9590d80a226e84a2ea3b55c0c45f2c51c808126a30ec9a07451f041ccc8fddd"
+
+// Return nil unless every part of the OAEP padding is correct.
+func openWithTestKey(_ sealed: [UInt8]) -> [UInt8]? {
+    guard case let .ok(modulus) = bignum.BigUInt.parseRadix(TEST_MODULUS, radix: 16),
+        case let .ok(secret) = bignum.BigUInt.parseRadix(TEST_SECRET, radix: 16),
+        case let .ok(number) = numberFrom(sealed),
+        case let .ok(opened) = number.modPow(exp: secret, modulus: modulus),
+        case let .ok(padded) = numberBytes(opened, size: 128),
+        padded[0] == 0
+    else {
+        return nil
+    }
+    let maskedBlock = padded.slice(21..<128)
+    let seed = xorBytesEqual(padded.slice(1..<21), mgf1(maskedBlock, 20))
+    let block = xorBytesEqual(maskedBlock, mgf1(seed, 107))
+    guard block.slice(0..<20) == hash.sha1([]) else { return nil }
+    var at = 20
+    while at < block.count && block[at] == 0 { at += 1 }
+    guard at < block.count && block[at] == 1 else { return nil }
+    return .some(block.slice(at + 1..<block.count))
+}
+
+func openPassword(_ sealed: [UInt8], nonce: [UInt8]) -> String? {
+    guard let hidden = openWithTestKey(sealed) else { return nil }
+    var plain: [UInt8] = []
+    for i in 0..<hidden.count { plain = plain.appending(hidden[i] ^ nonce[i % nonce.count]) }
+    guard !plain.isEmpty && plain[plain.count - 1] == 0 else { return nil }
+    return .some(String.fromUtf8Lossy(plain.slice(0..<plain.count - 1)))
+}
+
+@Test
+func passwordsSurviveTheKeyExchange() {
+    let nonce = "0123456789abcdefghij".utf8.toArray()
+    let pem = TEST_KEY.utf8.toArray()
+    // The key has room for 86 bytes, including the final zero.
+    for text in ["p", "żółw wren", strings.repeatString("x", count: 85)] {
+        guard case let .ok(first) = sealPassword(text, nonce: nonce, pem: pem),
+            case let .ok(second) = sealPassword(text, nonce: nonce, pem: pem)
+        else {
+            #expect(false)
+            return
+        }
+        #expect(first.count == 128 && first != second)
+        #expect(openPassword(first, nonce: nonce) == .some(text))
+        #expect(openPassword(second, nonce: nonce) == .some(text))
+    }
+    #expect(sealPassword(strings.repeatString("x", count: 86), nonce: nonce, pem: pem).isErr)
+}
+
+@Test
+func brokenServerKeysAreRefused() {
+    let nonce: [UInt8] = [1]
+    let lines = TEST_KEY.split(separator: "\n")
+    for text in ["", "secret", lines[0] + "\n!!\n" + lines[lines.count - 2], TEST_KEY.replacing("MIGf", with: "MIGg")] {
+        #expect(sealPassword("p", nonce: nonce, pem: text.utf8.toArray()).isErr)
+    }
+    #expect(sealPassword("p", nonce: [], pem: TEST_KEY.utf8.toArray()).isErr)
+}
+
+func loginOnce(_ listener: sql.WireListener, _ config: MySqlConfig, serverPassword: String) -> Result<Void, sql.SqlError> {
+    let opts = MyServerOptions(authPlugin: "caching_sha2_password", password: serverPassword, allowSsl: false, sslKey: 0, requireFullAuth: true)
+    return withScope { scope in
+        scope.spawn { runMockMyServer(listener, opts: opts, state: makeMyMockState(), maxConns: 1) }
+        let conn = MySqlConn.connect(config)?
+        conn.close()
+        return .ok(())
+    }
+}
+
+@Test
+func fullLoginWithoutTlsNeedsADirectLoopbackConnection() -> Result<Void, IOError> {
+    let config = MySqlConfig.connect(host: "127.0.0.1", port: 1, user: "root", password: "wren", database: "")
+    let first = sql.WireListener.bindTcp("127.0.0.1:0")?
+    let target = io.HostPort.parse(first.endpoint()).mapError { _ in IOError.other("endpoint") }?
+    #expect(loginOnce(first, config.copy(port: target.port), serverPassword: "wren") == .ok(()))
+
+    let second = sql.WireListener.bindTcp("127.0.0.1:0")?
+    let wrong = io.HostPort.parse(second.endpoint()).mapError { _ in IOError.other("endpoint") }?
+    #expect(loginOnce(second, config.copy(port: wrong.port), serverPassword: "robin").isErr)
+
+    // An address alone is not enough. This connector could lead anywhere.
+    let network = sql.MemoryNetwork.create()
+    let remote: sql.WireListener = .memory(network.listen("127.0.0.1:1"))
+    let refused = loginOnce(remote, config.withDialer(sql.WireDialer.memory(network)), serverPassword: "wren")
+    let explained = match refused {
+        case let .err(.auth(text)) => text.contains("requires TLS")
+        case _ => false
+    }
+    #expect(explained)
+    return .ok(())
+}

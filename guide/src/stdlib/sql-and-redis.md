@@ -146,6 +146,13 @@ func main() {
 MySQL `TEXT`, `VARCHAR` and `CHAR` columns arrive as `.text`. `BLOB`,
 `VARBINARY` and `BINARY` columns arrive as `.blob` with their bytes unchanged.
 
+MySQL sometimes needs the password itself, for example on an account's first
+login after the server starts. With TLS, the driver sends it over the encrypted
+connection. Without TLS, it encrypts the password with a key from the server,
+but only on a direct TCP connection to a loopback address such as `127.0.0.1`
+or `::1`. Nothing proves whose key it is, so any other connection needs
+`withTls`, including one through a local proxy.
+
 | Module | Key Types | Highlights |
 | :--- | :--- | :--- |
 | `import sqlite` | `SqliteDb`, `SqlitePool` (`Send`) | Native `libsqlite3`, `execBatch`, nested `withSavepoint`. File pools use WAL mode, a five second busy timeout and foreign key checks, and opening fails if these cannot be set. Also top-level `sqlite.open(_:)`, `sqlite.inMemory()`, and `sqlite.openPool(_:maxConnections:)`. |

@@ -1,0 +1,124 @@
+// Encrypt a password for the server's RSA key. MySQL asks for this when it does
+// not yet hold the password's digest and the connection has no TLS.
+// ```finch
+// import mysql
+// // Nothing proves who sent a key on a plain connection. The driver therefore
+// // uses this exchange only for a direct TCP connection to a loopback address.
+// let config = mysql.MySqlConfig.connect(
+//     host: "127.0.0.1", port: 3306, user: "reader", password: "secret", database: "birds"
+// )
+// precondition(config.endpoint() == "127.0.0.1:3306")
+// ```
+
+import asn1
+import bignum
+import crypto
+import encoding
+import hash
+
+/// The modulus and exponent from the server's public key.
+struct RsaPublicKey {
+    let modulus: bignum.BigUInt
+    let exponent: bignum.BigUInt
+}
+
+impl RsaPublicKey {
+    // Decode a PEM SubjectPublicKeyInfo. The bounds reject keys too weak to
+    // protect the password or large enough to stall the login.
+    static func parse(_ pem: String) -> Result<RsaPublicKey, sql.SqlError> {
+        let bad = sql.SqlError.protocolError("invalid mysql public key")
+        let start = "-----BEGIN PUBLIC KEY-----"
+        let end = "-----END PUBLIC KEY-----"
+        let lines = pem.split(separator: "\n").map { line in line.trimmed() }.filter { line in !line.isEmpty }
+        guard lines.count > 2 && lines[0] == start && lines[lines.count - 1] == end else { return .err(bad) }
+        let der = encoding.decodeBase64(lines.slice(1..<lines.count - 1).join("")).mapError { _ in bad }?
+        guard case let .ok(.sequence(info)) = asn1.parseDer(der),
+            info.count == 2,
+            case let .sequence(algorithm) = info[0],
+            algorithm.count > 0,
+            algorithm[0] == .oid(asn1.ObjectIdentifier.rsaEncryption()),
+            case let .bitString(0, body) = info[1],
+            case let .ok(.sequence(numbers)) = asn1.parseDer(body),
+            numbers.count == 2,
+            case let .integer(n) = numbers[0],
+            case let .integer(e) = numbers[1],
+            case let .ok(modulus) = numberFrom(n),
+            case let .ok(exponent) = numberFrom(e)
+        else {
+            return .err(bad)
+        }
+        let bits = modulus.bitLength()
+        guard bits >= 1024 && bits <= 16384 && modulus.isOdd() else { return .err(bad) }
+        guard exponent.isOdd() && exponent.bitLength() >= 2 && exponent.bitLength() <= 64 else { return .err(bad) }
+        return .ok(RsaPublicKey(modulus: modulus, exponent: exponent))
+    }
+
+    // RSAES-OAEP with SHA-1, MGF1 and an empty label (RFC 8017, section 7.1.1).
+    func encrypt(_ message: [UInt8], seed: [UInt8]) -> Result<[UInt8], sql.SqlError> {
+        let size = (self.modulus.bitLength() + 7) / 8
+        guard message.count <= size - 42 else {
+            return .err(.auth("password is too long for the server's key"))
+        }
+        var block = hash.sha1([])
+        while block.count < size - 22 - message.count { block = block.appending(0) }
+        block = block.appending(1).appending(contentsOf: message)
+        let maskedBlock = xorBytesEqual(block, mgf1(seed, block.count))
+        let maskedSeed = xorBytesEqual(seed, mgf1(maskedBlock, seed.count))
+        let bad = sql.SqlError.protocolError("mysql password encryption failed")
+        let number = numberFrom(maskedSeed.appending(contentsOf: maskedBlock)).mapError { _ in bad }?
+        let sealed = number.modPow(exp: self.exponent, modulus: self.modulus).mapError { _ in bad }?
+        return numberBytes(sealed, size: size).mapError { _ in bad }
+    }
+}
+
+// Ask for the server's key. Return the next sequence number and the reply.
+func requestSealedPassword(
+    _ stream: sql.WireStream,
+    _ password: String,
+    nonce: [UInt8],
+    seq: UInt8
+) -> Result<(UInt8, [UInt8]), sql.SqlError> {
+    writePacket(stream, seq: seq, payload: [2])?
+    let reply = readPacket(stream)?
+    if reply.1.isEmpty { return .err(.protocolError("empty mysql public key")) }
+    if reply.1[0] == 255 { return .err(parseErrPacket(reply.1)) }
+    if reply.1[0] != 1 { return .err(.protocolError("expected the mysql public key")) }
+    let sealed = sealPassword(password, nonce: nonce, pem: reply.1.slice(1..<reply.1.count))?
+    return .ok((reply.0 &+ 1, sealed))
+}
+
+// MySQL adds a zero byte, then combines the password with the nonce so that a
+// recorded exchange cannot be replayed.
+func sealPassword(_ password: String, nonce: [UInt8], pem: [UInt8]) -> Result<[UInt8], sql.SqlError> {
+    guard !nonce.isEmpty else { return .err(.protocolError("missing mysql nonce")) }
+    let key = RsaPublicKey.parse(String.fromUtf8Lossy(pem))?
+    let seed = crypto.randomBytes(20).mapError { _ in sql.SqlError.auth("no random bytes for the login") }?
+    var message = password.utf8.toArray().appending(0)
+    for i in 0..<message.count {
+        message[i] = message[i] ^ nonce[i % nonce.count]
+    }
+    return key.encrypt(message, seed: seed)
+}
+
+func mgf1(_ seed: [UInt8], _ count: Int) -> [UInt8] {
+    var out: [UInt8] = []
+    var round: UInt32 = 0
+    while out.count < count {
+        let w = bytes.ByteWriter.empty()
+        w.writeBytes(seed)
+        w.writeU32BE(round)
+        out = out.appending(contentsOf: hash.sha1(w.toBytes()))
+        round += 1
+    }
+    return out.slice(0..<count)
+}
+
+func numberFrom(_ raw: [UInt8]) -> Result<bignum.BigUInt, bignum.BigNumError> {
+    bignum.BigUInt.parseRadix(encoding.encodeHex(raw), radix: 16)
+}
+
+func numberBytes(_ number: bignum.BigUInt, size: Int) -> Result<[UInt8], encoding.EncodingError> {
+    var digits = number.toHex()
+    while digits.utf8.count < size * 2 { digits = "0" + digits }
+    return encoding.decodeHex(digits)
+}

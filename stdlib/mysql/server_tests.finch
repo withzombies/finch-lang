@@ -103,10 +103,15 @@ func serveMyStartupRes(_ rawStream: sql.WireStream, _ opts: MyServerOptions, _ s
     var seq = UInt8((Int(pkt.0) + 1) & 255)
     if opts.authPlugin == "caching_sha2_password" && opts.requireFullAuth {
         writePacket(stream, seq: seq, payload: [1, 4])?
-        let pwPkt = readPacket(stream)?
-        let pwStr = match readNullTerm(bytes.ByteReader.fromBytes(pwPkt.1)) {
-            case let .ok(s) => s
-            case .err(_) => ""
+        var pwPkt = readPacket(stream)?
+        var pwStr = ""
+        if pwPkt.1 == [2] {
+            let key: [UInt8] = [1]
+            writePacket(stream, seq: pwPkt.0 &+ 1, payload: key.appending(contentsOf: TEST_KEY.utf8.toArray()))?
+            pwPkt = readPacket(stream)?
+            pwStr = openPassword(pwPkt.1, nonce: nonce) ?? ""
+        } else if case let .ok(text) = readNullTerm(bytes.ByteReader.fromBytes(pwPkt.1)) {
+            pwStr = text
         }
         seq = UInt8((Int(pwPkt.0) + 1) & 255)
         if pwStr != opts.password {

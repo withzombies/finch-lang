@@ -101,6 +101,13 @@ impl WireStream {
         WireStream(backend: self.backend, xorKey: self.xorKey ^ key, pending: self.pending)
     }
 
+    func hasLoopbackPeer() -> Bool {
+        guard case let .tcp(socket) = self.backend, case let .ok(peer) = socket.peerAddress() else {
+            return false
+        }
+        return peer.address().unmapped().isLoopback()
+    }
+
     /// Number of bytes already buffered locally.
     pub func bufferedCount() -> Int {
         self.pending.bytes.read().remaining()

@@ -25,6 +25,8 @@ pub trait WireConnector {
 /// upgrade-on-connect, or any custom `WireConnector`.
 pub struct WireDialer {
     let connector: any WireConnector & Send
+    // Set only for a plain TCP connection without any proxy.
+    let isDirect: Bool = false
 }
 
 /// Direct TCP connector.
@@ -70,7 +72,7 @@ impl WireDialer {
     /// Direct TCP.
     pub static func tcp() -> WireDialer {
         let c: any WireConnector & Send = TcpWireConnector(label: "tcp")
-        return WireDialer(connector: c)
+        return WireDialer(connector: c, isDirect: true)
     }
 
     /// Dials endpoints on an in-memory `network`.
@@ -125,6 +127,13 @@ impl WireDialer {
     /// Opens a stream to `endpoint`.
     pub func dial(_ endpoint: String) -> Result<WireStream, IOError> {
         self.connector.connect(endpoint)
+    }
+
+    /// Whether `stream`, opened by this dialer, goes straight to this machine.
+    /// The connected address decides, not the host name. Proxies and custom
+    /// connectors answer `false`, since they can lead to another machine.
+    pub func reachesLoopback(_ stream: WireStream) -> Bool {
+        self.isDirect && stream.hasLoopbackPeer()
     }
 }
 
