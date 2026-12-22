@@ -85,24 +85,14 @@ impl<'src> Parser<'src> {
             alts.push(self.parse_single_pattern(in_let, bag));
         }
         let end = alts.last().map(|p| p.span).unwrap_or(start);
-        Pattern {
-            id: self.next_id(),
-            kind: PatternKind::Or(alts),
-            span: start.merge_or_self(end),
-        }
+        self.pattern(PatternKind::Or(alts), start.merge_or_self(end))
     }
 
     fn parse_single_pattern(&mut self, in_let: bool, bag: &mut DiagnosticBag) -> Pattern {
-        let Some(parent) = self.enter(bag) else {
-            return Pattern {
-                id: self.next_id(),
-                kind: PatternKind::Error,
-                span: self.cur_span(),
-            };
-        };
-        let result = self.parse_single_pattern_inner(in_let, bag);
-        self.leave(parent);
-        result
+        self.nested(bag, |this, bag| {
+            this.parse_single_pattern_inner(in_let, bag)
+        })
+        .unwrap_or_else(|| self.pattern(PatternKind::Error, self.cur_span()))
     }
 
     fn parse_single_pattern_inner(&mut self, in_let: bool, bag: &mut DiagnosticBag) -> Pattern {
@@ -125,95 +115,64 @@ impl<'src> Parser<'src> {
 
         match self.cur_kind().clone() {
             // Wildcard `_`
-            TokenKind::Kw(Keyword::Underscore) => {
-                let span = self.bump().span;
-                Pattern {
-                    id: self.next_id(),
-                    kind: PatternKind::Wildcard,
-                    span,
-                }
-            }
+            TokenKind::Kw(Keyword::Underscore) => self.token_pattern(PatternKind::Wildcard),
 
             // Boolean / nil / string / numeric literals
             TokenKind::Kw(Keyword::True) => {
-                let span = self.bump().span;
-                Pattern {
-                    id: self.next_id(),
-                    kind: PatternKind::Literal(PatLiteral::Bool(true)),
-                    span,
-                }
+                self.token_pattern(PatternKind::Literal(PatLiteral::Bool(true)))
             }
             TokenKind::Kw(Keyword::False) => {
-                let span = self.bump().span;
-                Pattern {
-                    id: self.next_id(),
-                    kind: PatternKind::Literal(PatLiteral::Bool(false)),
-                    span,
-                }
+                self.token_pattern(PatternKind::Literal(PatLiteral::Bool(false)))
             }
             TokenKind::Kw(Keyword::Nil) => {
-                let span = self.bump().span;
-                Pattern {
-                    id: self.next_id(),
-                    kind: PatternKind::Literal(PatLiteral::Nil),
-                    span,
-                }
+                self.token_pattern(PatternKind::Literal(PatLiteral::Nil))
             }
             TokenKind::StringLit(s) => {
-                let span = self.bump().span;
-                Pattern {
-                    id: self.next_id(),
-                    kind: PatternKind::Literal(PatLiteral::String(s)),
-                    span,
-                }
+                self.token_pattern(PatternKind::Literal(PatLiteral::String(s)))
             }
             TokenKind::IntLit { raw, value, base } => {
                 let span = self.bump().span;
-                Pattern {
-                    id: self.next_id(),
-                    kind: PatternKind::Literal(PatLiteral::Int {
+                self.pattern(
+                    PatternKind::Literal(PatLiteral::Int {
                         raw,
                         value,
                         base,
                         negated: false,
                     }),
                     span,
-                }
+                )
             }
             TokenKind::FloatLit { raw } => {
                 let span = self.bump().span;
-                Pattern {
-                    id: self.next_id(),
-                    kind: PatternKind::Literal(PatLiteral::Float {
+                self.pattern(
+                    PatternKind::Literal(PatLiteral::Float {
                         raw,
                         negated: false,
                     }),
                     span,
-                }
+                )
             }
             TokenKind::Minus => {
                 self.bump();
                 match self.cur_kind().clone() {
                     TokenKind::IntLit { raw, value, base } => {
                         let end = self.bump().span;
-                        Pattern {
-                            id: self.next_id(),
-                            kind: PatternKind::Literal(PatLiteral::Int {
+                        self.pattern(
+                            PatternKind::Literal(PatLiteral::Int {
                                 raw,
                                 value,
                                 base,
                                 negated: true,
                             }),
-                            span: start.merge_or_self(end),
-                        }
+                            start.merge_or_self(end),
+                        )
                     }
                     TokenKind::FloatLit { raw } => {
                         let end = self.bump().span;
-                        Pattern {
-                            id: self.next_id(),
-                            kind: PatternKind::Literal(PatLiteral::Float { raw, negated: true }),
-                            span: start.merge_or_self(end),
-                        }
+                        self.pattern(
+                            PatternKind::Literal(PatLiteral::Float { raw, negated: true }),
+                            start.merge_or_self(end),
+                        )
                     }
                     other => {
                         let span = self.cur_span();
@@ -225,11 +184,7 @@ impl<'src> Parser<'src> {
                             .with_code("E0104")
                             .with_primary_label(span, "expected number"),
                         );
-                        Pattern {
-                            id: self.next_id(),
-                            kind: PatternKind::Error,
-                            span: start.merge_or_self(span),
-                        }
+                        self.pattern(PatternKind::Error, start.merge_or_self(span))
                     }
                 }
             }
@@ -238,57 +193,32 @@ impl<'src> Parser<'src> {
             TokenKind::Dot => {
                 self.bump();
                 let Some(case_name) = self.expect_ident(bag) else {
-                    return Pattern {
-                        id: self.next_id(),
-                        kind: PatternKind::Error,
-                        span: start,
-                    };
+                    return self.pattern(PatternKind::Error, start);
                 };
                 let (args, end) = self.parse_optional_pattern_args(in_let, case_name.span, bag);
-                Pattern {
-                    id: self.next_id(),
-                    kind: PatternKind::EnumCase {
+                self.pattern(
+                    PatternKind::EnumCase {
                         path: None,
                         case_name,
                         args,
                         has_leading_let: false,
                     },
-                    span: start.merge_or_self(end),
-                }
+                    start.merge_or_self(end),
+                )
             }
 
             // Tuple pattern `(a, b)` or `(name, _)`
             TokenKind::LParen => {
                 self.bump();
-                self.grouping_depth += 1;
-                let mut elems = Vec::new();
-                if !self.at(&TokenKind::RParen) && !self.at_eof() {
-                    loop {
-                        elems.push(self.parse_pattern_with_let(in_let, bag));
-                        if !self.eat_comma_in_parens() {
-                            break;
-                        }
-                    }
-                }
-                let end = self
-                    .expect(&TokenKind::RParen, bag)
-                    .unwrap_or_else(|| self.cur_span());
-                self.grouping_depth = self.grouping_depth.saturating_sub(1);
-                Pattern {
-                    id: self.next_id(),
-                    kind: PatternKind::Tuple(elems),
-                    span: start.merge_or_self(end),
-                }
+                let (elems, end) =
+                    self.finish_list(bag, |this, bag| this.parse_pattern_with_let(in_let, bag));
+                self.pattern(PatternKind::Tuple(elems), start.merge_or_self(end))
             }
 
             // Identifier binding `x` OR qualified enum case `Lookup.found(value)`
             TokenKind::Ident(_) => {
                 let Some(first_name) = self.eat_ident() else {
-                    return Pattern {
-                        id: self.next_id(),
-                        kind: PatternKind::Error,
-                        span: start,
-                    };
+                    return self.pattern(PatternKind::Error, start);
                 };
 
                 if self.at(&TokenKind::Dot) {
@@ -302,18 +232,10 @@ impl<'src> Parser<'src> {
                     }
                     if segments.len() < 2 {
                         let end = segments.last().map_or(start, |s| s.span);
-                        return Pattern {
-                            id: self.next_id(),
-                            kind: PatternKind::Error,
-                            span: start.merge_or_self(end),
-                        };
+                        return self.pattern(PatternKind::Error, start.merge_or_self(end));
                     }
                     let Some(case_name) = segments.pop() else {
-                        return Pattern {
-                            id: self.next_id(),
-                            kind: PatternKind::Error,
-                            span: start,
-                        };
+                        return self.pattern(PatternKind::Error, start);
                     };
                     let path_span = match (segments.first(), segments.last()) {
                         (Some(first), Some(last)) => first.span.merge_or_self(last.span),
@@ -324,26 +246,24 @@ impl<'src> Parser<'src> {
                         span: path_span,
                     };
                     let (args, end) = self.parse_optional_pattern_args(in_let, case_name.span, bag);
-                    Pattern {
-                        id: self.next_id(),
-                        kind: PatternKind::EnumCase {
+                    self.pattern(
+                        PatternKind::EnumCase {
                             path: Some(path),
                             case_name,
                             args,
                             has_leading_let: false,
                         },
-                        span: start.merge_or_self(end),
-                    }
+                        start.merge_or_self(end),
+                    )
                 } else {
                     let span = first_name.span;
-                    Pattern {
-                        id: self.next_id(),
-                        kind: PatternKind::Binding {
+                    self.pattern(
+                        PatternKind::Binding {
                             name: first_name,
                             is_let: in_let,
                         },
                         span,
-                    }
+                    )
                 }
             }
 
@@ -353,11 +273,7 @@ impl<'src> Parser<'src> {
                         .with_code("E0104")
                         .with_primary_label(start, "expected a pattern"),
                 );
-                Pattern {
-                    id: self.next_id(),
-                    kind: PatternKind::Error,
-                    span: start,
-                }
+                self.pattern(PatternKind::Error, start)
             }
         }
     }
@@ -372,20 +288,6 @@ impl<'src> Parser<'src> {
             return (Vec::new(), fallback_end);
         }
         self.bump(); // '('
-        self.grouping_depth += 1;
-        let mut args = Vec::new();
-        if !self.at(&TokenKind::RParen) && !self.at_eof() {
-            loop {
-                args.push(self.parse_pattern_with_let(in_let, bag));
-                if !self.eat_comma_in_parens() {
-                    break;
-                }
-            }
-        }
-        let end = self
-            .expect(&TokenKind::RParen, bag)
-            .unwrap_or_else(|| self.cur_span());
-        self.grouping_depth = self.grouping_depth.saturating_sub(1);
-        (args, end)
+        self.finish_list(bag, |this, bag| this.parse_pattern_with_let(in_let, bag))
     }
 }

@@ -109,44 +109,32 @@ fn lex_based_int(
     let raw = cursor.slice_from(start).to_string();
     let span = cursor.span_from(start);
 
-    let mut has_digit = false;
-    let mut invalid_digit = None;
-    for ch in digits_raw.chars() {
-        if ch == '_' {
-            continue;
-        }
-        if ch.is_digit(radix) {
-            has_digit = true;
-        } else {
-            invalid_digit = Some(ch);
-            break;
-        }
-    }
-
-    if let Some(bad) = invalid_digit {
-        bag.emit(
-            Diagnostic::error(format!(
+    let mut digits = digits_raw.chars().filter(|&ch| ch != '_').peekable();
+    let has_digit = digits.peek().is_some();
+    let error = if let Some(bad) = digits.find(|ch| !ch.is_digit(radix)) {
+        Some((
+            format!(
                 "invalid digit `{bad}` in {} integer literal",
                 base_name(base)
-            ))
-            .with_code("E0001")
-            .with_primary_label(span, "invalid digit for base"),
-        );
-        return TokenKind::IntLit {
-            raw,
-            value: 0,
-            base,
-        };
-    }
-
-    if !has_digit {
-        bag.emit(
-            Diagnostic::error(format!(
+            ),
+            "invalid digit for base",
+        ))
+    } else if !has_digit {
+        Some((
+            format!(
                 "expected at least one digit after {} prefix",
                 base_name(base)
-            ))
-            .with_code("E0001")
-            .with_primary_label(span, "missing digits"),
+            ),
+            "missing digits",
+        ))
+    } else {
+        None
+    };
+    if let Some((message, label)) = error {
+        bag.emit(
+            Diagnostic::error(message)
+                .with_code("E0001")
+                .with_primary_label(span, label),
         );
         return TokenKind::IntLit {
             raw,

@@ -12,7 +12,10 @@ use std::borrow::Cow;
 
 use finch_diagnostics::{BytePos, Diagnostic, DiagnosticBag, FileId, Span};
 
-use crate::ast::{Ident, NodeId, NodeIdGen, Path, SourceFile};
+use crate::ast::{
+    Block, Expr, ExprKind, Ident, NodeId, NodeIdGen, Path, Pattern, PatternKind, SourceFile,
+    TypeExpr, TypeKind, Visibility,
+};
 use crate::lexer::newlines;
 use crate::lexer::token::{Keyword, Token, TokenKind};
 
@@ -137,6 +140,94 @@ impl<'src> Parser<'src> {
         self.ids.next_id()
     }
 
+    fn expr(&mut self, kind: ExprKind, span: Span) -> Expr {
+        let id = self.next_id();
+        Expr { id, kind, span }
+    }
+
+    /// An expression that is the current token.
+    fn token_expr(&mut self, kind: ExprKind) -> Expr {
+        let span = self.bump().span;
+        self.expr(kind, span)
+    }
+
+    fn token_pattern(&mut self, kind: PatternKind) -> Pattern {
+        let span = self.bump().span;
+        self.pattern(kind, span)
+    }
+
+    fn pattern(&mut self, kind: PatternKind, span: Span) -> Pattern {
+        let id = self.next_id();
+        Pattern { id, kind, span }
+    }
+
+    fn empty_block(&mut self, span: Span) -> Block {
+        Block {
+            id: self.next_id(),
+            stmts: Vec::new(),
+            span,
+        }
+    }
+
+    fn type_expr(&mut self, kind: TypeKind, span: Span) -> TypeExpr {
+        let id = self.next_id();
+        TypeExpr { id, kind, span }
+    }
+
+    /// Read the content of brackets, whose first token is already consumed,
+    /// and the closing token. Newlines and trailing closures are allowed.
+    fn finish_brackets<T>(
+        &mut self,
+        close: &TokenKind,
+        bag: &mut DiagnosticBag,
+        content: impl FnOnce(&mut Self, &mut DiagnosticBag) -> T,
+    ) -> (T, Span) {
+        self.grouping_depth += 1;
+        let allowed = std::mem::replace(&mut self.allow_trailing_closure, true);
+        let value = content(self, bag);
+        let end = self.expect_or_here(close, bag);
+        self.grouping_depth = self.grouping_depth.saturating_sub(1);
+        self.allow_trailing_closure = allowed;
+        (value, end)
+    }
+
+    /// Read the content of braces like a new statement context, and the
+    /// closing token. The opening one is already consumed.
+    fn finish_braces<T>(
+        &mut self,
+        bag: &mut DiagnosticBag,
+        content: impl FnOnce(&mut Self, &mut DiagnosticBag) -> T,
+    ) -> (T, Span) {
+        let depth = std::mem::take(&mut self.grouping_depth);
+        let allowed = std::mem::replace(&mut self.allow_trailing_closure, true);
+        let value = content(self, bag);
+        let end = self.expect_or_here(&TokenKind::RBrace, bag);
+        self.grouping_depth = depth;
+        self.allow_trailing_closure = allowed;
+        (value, end)
+    }
+
+    /// Like [`Self::finish_brackets`] for zero or more items in parentheses,
+    /// with an optional final comma.
+    fn finish_list<T>(
+        &mut self,
+        bag: &mut DiagnosticBag,
+        mut item: impl FnMut(&mut Self, &mut DiagnosticBag) -> T,
+    ) -> (Vec<T>, Span) {
+        self.finish_brackets(&TokenKind::RParen, bag, |this, bag| {
+            let mut items = Vec::new();
+            if !this.at(&TokenKind::RParen) && !this.at_eof() {
+                loop {
+                    items.push(item(this, bag));
+                    if !this.eat_comma_in_parens() {
+                        break;
+                    }
+                }
+            }
+            items
+        })
+    }
+
     pub(crate) fn source_slice(&self, span: Span) -> &'src str {
         if span.is_dummy() {
             return "";
@@ -182,6 +273,18 @@ impl<'src> Parser<'src> {
     fn leave(&mut self, parent: usize) {
         self.nesting.depth -= 1;
         self.nesting.height = parent.max(self.nesting.height + 1);
+    }
+
+    /// Parse one nested node, or `None` past the limit for the depth.
+    fn nested<T>(
+        &mut self,
+        bag: &mut DiagnosticBag,
+        parse: impl FnOnce(&mut Self, &mut DiagnosticBag) -> T,
+    ) -> Option<T> {
+        let parent = self.enter(bag)?;
+        let node = parse(self, bag);
+        self.leave(parent);
+        Some(node)
     }
 
     fn wrap_node(&mut self, span: Span, bag: &mut DiagnosticBag) {
@@ -307,6 +410,21 @@ impl<'src> Parser<'src> {
         }
     }
 
+    fn eat_visibility(&mut self) -> Visibility {
+        self.eat_kw(Keyword::Pub)
+            .map_or(Visibility::Private, Visibility::Pub)
+    }
+
+    /// `label:` before an element or an argument.
+    fn eat_label_colon(&mut self) -> Option<Ident> {
+        if self.peek_nth(1).kind != TokenKind::Colon {
+            return None;
+        }
+        let label = self.eat_label_ident()?;
+        self.bump();
+        Some(label)
+    }
+
     pub(crate) fn expect(&mut self, kind: &TokenKind, bag: &mut DiagnosticBag) -> Option<Span> {
         if self.at(kind) {
             Some(self.bump().span)
@@ -320,6 +438,11 @@ impl<'src> Parser<'src> {
             );
             None
         }
+    }
+
+    /// The expected token, or the place where it is missing.
+    fn expect_or_here(&mut self, kind: &TokenKind, bag: &mut DiagnosticBag) -> Span {
+        self.expect(kind, bag).unwrap_or_else(|| self.cur_span())
     }
 
     pub(crate) fn expect_kw(&mut self, kw: Keyword, bag: &mut DiagnosticBag) -> Option<Span> {

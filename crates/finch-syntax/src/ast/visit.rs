@@ -54,52 +54,41 @@ pub fn walk_decl<'ast, V: Visitor<'ast>>(v: &mut V, decl: &'ast Decl) {
     match &decl.kind {
         DeclKind::Import(_) | DeclKind::Error => {}
         DeclKind::Func(f) => v.visit_func_decl(f),
-        DeclKind::Struct(s) => {
-            walk_generics(v, &s.generics);
-            for path in &s.synthesized_traits {
-                v.visit_trait_name(path);
-            }
-            if let Some(wc) = &s.where_clause {
-                walk_where_clause(v, wc);
-            }
-            for f in &s.fields {
+        DeclKind::Struct(StructDecl {
+            generics,
+            synthesized_traits,
+            where_clause,
+            fields,
+            computed_props,
+            ..
+        })
+        | DeclKind::Class(ClassDecl {
+            generics,
+            synthesized_traits,
+            where_clause,
+            fields,
+            computed_props,
+            ..
+        }) => {
+            walk_type_header(v, generics, synthesized_traits, where_clause.as_ref());
+            for f in fields {
                 v.visit_type(&f.ty);
                 if let Some(d) = &f.default {
                     v.visit_expr(d);
                 }
             }
-            for p in &s.computed_props {
-                v.visit_type(&p.ty);
-                v.visit_block(&p.body);
-            }
-        }
-        DeclKind::Class(c) => {
-            walk_generics(v, &c.generics);
-            for path in &c.synthesized_traits {
-                v.visit_trait_name(path);
-            }
-            if let Some(wc) = &c.where_clause {
-                walk_where_clause(v, wc);
-            }
-            for f in &c.fields {
-                v.visit_type(&f.ty);
-                if let Some(d) = &f.default {
-                    v.visit_expr(d);
-                }
-            }
-            for p in &c.computed_props {
+            for p in computed_props {
                 v.visit_type(&p.ty);
                 v.visit_block(&p.body);
             }
         }
         DeclKind::Enum(e) => {
-            walk_generics(v, &e.generics);
-            for path in &e.synthesized_traits {
-                v.visit_trait_name(path);
-            }
-            if let Some(wc) = &e.where_clause {
-                walk_where_clause(v, wc);
-            }
+            walk_type_header(
+                v,
+                &e.generics,
+                &e.synthesized_traits,
+                e.where_clause.as_ref(),
+            );
             for case in &e.cases {
                 for ty in &case.payload {
                     v.visit_type(ty);
@@ -208,6 +197,21 @@ pub fn walk_func_decl<'ast, V: Visitor<'ast>>(v: &mut V, func: &'ast FuncDecl) {
     }
     if let Some(body) = &func.body {
         v.visit_block(body);
+    }
+}
+
+fn walk_type_header<'ast, V: Visitor<'ast>>(
+    v: &mut V,
+    generics: &'ast [GenericParam],
+    traits: &'ast [Path],
+    where_clause: Option<&'ast WhereClause>,
+) {
+    walk_generics(v, generics);
+    for path in traits {
+        v.visit_trait_name(path);
+    }
+    if let Some(wc) = where_clause {
+        walk_where_clause(v, wc);
     }
 }
 

@@ -50,10 +50,7 @@ impl<'src> Parser<'src> {
             Vec::new()
         };
 
-        let vis = match self.eat_kw(Keyword::Pub) {
-            Some(s) => Visibility::Pub(s),
-            None => Visibility::Private,
-        };
+        let vis = self.eat_visibility();
 
         // Check for standalone `pub init` or `init` outside `impl` (`book/plan.md:214`)
         if self.at_kw(Keyword::Init) {
@@ -383,11 +380,7 @@ impl<'src> Parser<'src> {
             );
         }
 
-        let ret_ty = if self.eat(&TokenKind::Arrow).is_some() {
-            Some(self.parse_type(bag))
-        } else {
-            None
-        };
+        let ret_ty = self.eat(&TokenKind::Arrow).map(|_| self.parse_type(bag));
 
         let where_clause = self.parse_optional_where_clause(bag);
 
@@ -469,80 +462,73 @@ impl<'src> Parser<'src> {
         if self.expect(&TokenKind::LParen, bag).is_none() {
             return params;
         }
-        self.grouping_depth += 1;
+        self.finish_brackets(&TokenKind::RParen, bag, |this, bag| {
+            if !this.at(&TokenKind::RParen) && !this.at_eof() {
+                loop {
+                    let p_start = this.cur_span();
 
-        if !self.at(&TokenKind::RParen) && !self.at_eof() {
-            loop {
-                let p_start = self.cur_span();
+                    let (ext_label, int_name) =
+                        if let Some(us_span) = this.eat_kw(Keyword::Underscore) {
+                            if this.at(&TokenKind::Colon) {
+                                // `_ : Type`
+                                (ParamLabel::Omitted(us_span), Ident::new("_", us_span))
+                            } else if let Some(us2) = this.eat_kw(Keyword::Underscore) {
+                                (ParamLabel::Omitted(us_span), Ident::new("_", us2))
+                            } else if let Some(internal) = this.expect_ident(bag) {
+                                (ParamLabel::Omitted(us_span), internal)
+                            } else {
+                                break;
+                            }
+                        } else if let Some(first) = this.eat_label_ident() {
+                            if this.at(&TokenKind::Colon) {
+                                // `value: Int`
+                                (ParamLabel::SameAsName, first)
+                            } else if let Some(us_span) = this.eat_kw(Keyword::Underscore) {
+                                (ParamLabel::Explicit(first), Ident::new("_", us_span))
+                            } else if let Some(internal) = this.expect_ident(bag) {
+                                // `withCollection items: [Int]`
+                                (ParamLabel::Explicit(first), internal)
+                            } else {
+                                break;
+                            }
+                        } else {
+                            let span = this.cur_span();
+                            bag.emit(
+                                Diagnostic::error(format!(
+                                    "expected parameter name or `_`, found {}",
+                                    this.cur_kind().describe()
+                                ))
+                                .with_code("E0100")
+                                .with_primary_label(span, "expected parameter"),
+                            );
+                            break;
+                        };
 
-                let (ext_label, int_name) = if let Some(us_span) = self.eat_kw(Keyword::Underscore)
-                {
-                    if self.at(&TokenKind::Colon) {
-                        // `_ : Type`
-                        (ParamLabel::Omitted(us_span), Ident::new("_", us_span))
-                    } else if let Some(us2) = self.eat_kw(Keyword::Underscore) {
-                        (ParamLabel::Omitted(us_span), Ident::new("_", us2))
-                    } else if let Some(internal) = self.expect_ident(bag) {
-                        (ParamLabel::Omitted(us_span), internal)
-                    } else {
+                    this.expect(&TokenKind::Colon, bag);
+                    let ty = this.parse_type(bag);
+
+                    let is_variadic = this.eat(&TokenKind::DotDotDot).is_some();
+
+                    let default = this.eat(&TokenKind::Eq).map(|_| this.parse_expr(bag));
+
+                    let p_end = default.as_ref().map(|d| d.span).unwrap_or(ty.span);
+
+                    params.push(Param {
+                        id: this.next_id(),
+                        ext_label,
+                        int_name,
+                        ty,
+                        default,
+                        is_variadic,
+                        span: p_start.merge_or_self(p_end),
+                    });
+
+                    if !this.eat_comma_in_parens() {
                         break;
                     }
-                } else if let Some(first) = self.eat_label_ident() {
-                    if self.at(&TokenKind::Colon) {
-                        // `value: Int`
-                        (ParamLabel::SameAsName, first)
-                    } else if let Some(us_span) = self.eat_kw(Keyword::Underscore) {
-                        (ParamLabel::Explicit(first), Ident::new("_", us_span))
-                    } else if let Some(internal) = self.expect_ident(bag) {
-                        // `withCollection items: [Int]`
-                        (ParamLabel::Explicit(first), internal)
-                    } else {
-                        break;
-                    }
-                } else {
-                    let span = self.cur_span();
-                    bag.emit(
-                        Diagnostic::error(format!(
-                            "expected parameter name or `_`, found {}",
-                            self.cur_kind().describe()
-                        ))
-                        .with_code("E0100")
-                        .with_primary_label(span, "expected parameter"),
-                    );
-                    break;
-                };
-
-                self.expect(&TokenKind::Colon, bag);
-                let ty = self.parse_type(bag);
-
-                let is_variadic = self.eat(&TokenKind::DotDotDot).is_some();
-
-                let default = if self.eat(&TokenKind::Eq).is_some() {
-                    Some(self.parse_expr(bag))
-                } else {
-                    None
-                };
-
-                let p_end = default.as_ref().map(|d| d.span).unwrap_or(ty.span);
-
-                params.push(Param {
-                    id: self.next_id(),
-                    ext_label,
-                    int_name,
-                    ty,
-                    default,
-                    is_variadic,
-                    span: p_start.merge_or_self(p_end),
-                });
-
-                if !self.eat_comma_in_parens() {
-                    break;
                 }
             }
-        }
-
-        self.expect(&TokenKind::RParen, bag);
-        self.grouping_depth = self.grouping_depth.saturating_sub(1);
+        });
         super::check_parameter_count(bag, params.iter().map(|p| p.span));
         params
     }
@@ -561,6 +547,23 @@ impl<'src> Parser<'src> {
         }
         let doc = self.collect_doc_comments();
         (!self.at(&TokenKind::RBrace) && !self.at_eof()).then(|| (doc, self.cur_span()))
+    }
+
+    /// Read `{ member ... }` and return the closing brace. A member that
+    /// cannot be read skips to the next one.
+    fn parse_members(
+        &mut self,
+        bag: &mut DiagnosticBag,
+        mut member: impl FnMut(&mut Self, &mut DiagnosticBag, Option<String>, Span),
+    ) -> Span {
+        let open = self.cur_span();
+        if self.expect(&TokenKind::LBrace, bag).is_none() {
+            return open;
+        }
+        while let Some((doc, start)) = self.next_member() {
+            member(self, bag, doc, start);
+        }
+        self.expect_or_here(&TokenKind::RBrace, bag)
     }
 
     fn parse_synthesized_traits(&mut self, bag: &mut DiagnosticBag) -> Vec<Path> {
@@ -642,22 +645,13 @@ impl<'src> Parser<'src> {
     ) -> (Vec<FieldDecl>, Vec<ComputedPropDecl>, Span) {
         let mut fields = Vec::new();
         let mut computed_props = Vec::new();
-        let open = self.cur_span();
+        let close = self.parse_members(bag, |this, bag, member_doc, member_start| {
+            let member_vis = this.eat_visibility();
 
-        if self.expect(&TokenKind::LBrace, bag).is_none() {
-            return (fields, computed_props, open);
-        }
-
-        while let Some((member_doc, member_start)) = self.next_member() {
-            let member_vis = match self.eat_kw(Keyword::Pub) {
-                Some(s) => Visibility::Pub(s),
-                None => Visibility::Private,
-            };
-
-            let weak_span = self.eat_kw(Keyword::Weak);
+            let weak_span = this.eat_kw(Keyword::Weak);
             let is_weak = weak_span.is_some();
 
-            let is_var = if self.eat_kw(Keyword::Let).is_some() {
+            let is_var = if this.eat_kw(Keyword::Let).is_some() {
                 if let Some(ws) = weak_span {
                     bag.emit(
                         Diagnostic::error("`weak` properties must be declared with `var`")
@@ -666,21 +660,21 @@ impl<'src> Parser<'src> {
                     );
                 }
                 false
-            } else if self.eat_kw(Keyword::Var).is_some() {
+            } else if this.eat_kw(Keyword::Var).is_some() {
                 true
             } else {
-                let span = self.cur_span();
+                let span = this.cur_span();
                 bag.emit(
                     Diagnostic::error(format!(
                         "expected `let`, `var`, or `weak var` field declaration, found {}",
-                        self.cur_kind().describe()
+                        this.cur_kind().describe()
                     ))
                     .with_code("E0100")
                     .with_primary_label(span, "expected field declaration"),
                 );
-                self.bump();
-                self.sync_to_next_stmt();
-                continue;
+                this.bump();
+                this.sync_to_next_stmt();
+                return;
             };
 
             if let Some(ws) = weak_span
@@ -693,15 +687,15 @@ impl<'src> Parser<'src> {
                 );
             }
 
-            let Some(name) = self.expect_ident(bag) else {
-                self.sync_to_next_stmt();
-                continue;
+            let Some(name) = this.expect_ident(bag) else {
+                this.sync_to_next_stmt();
+                return;
             };
-            self.expect(&TokenKind::Colon, bag);
-            let ty = self.parse_type(bag);
+            this.expect(&TokenKind::Colon, bag);
+            let ty = this.parse_type(bag);
 
-            // Computed property `var area: Int { self.width * self.height }`
-            if self.at(&TokenKind::LBrace) {
+            // Computed property `var area: Int { this.width * this.height }`
+            if this.at(&TokenKind::LBrace) {
                 if !is_var {
                     bag.emit(
                         Diagnostic::error("computed properties must be declared with `var`")
@@ -716,10 +710,10 @@ impl<'src> Parser<'src> {
                             .with_primary_label(ws, "remove `weak` from computed property"),
                     );
                 }
-                let body = self.parse_block(bag);
+                let body = this.parse_block(bag);
                 let span = member_start.merge_or_self(body.span);
                 computed_props.push(ComputedPropDecl {
-                    id: self.next_id(),
+                    id: this.next_id(),
                     doc: member_doc,
                     vis: member_vis,
                     name,
@@ -728,15 +722,11 @@ impl<'src> Parser<'src> {
                     span,
                 });
             } else {
-                let default = if self.eat(&TokenKind::Eq).is_some() {
-                    Some(self.parse_expr(bag))
-                } else {
-                    None
-                };
+                let default = this.eat(&TokenKind::Eq).map(|_| this.parse_expr(bag));
                 let end = default.as_ref().map(|d| d.span).unwrap_or(ty.span);
-                self.eat(&TokenKind::Semi);
+                this.eat(&TokenKind::Semi);
                 fields.push(FieldDecl {
-                    id: self.next_id(),
+                    id: this.next_id(),
                     doc: member_doc,
                     vis: member_vis,
                     is_weak,
@@ -747,11 +737,7 @@ impl<'src> Parser<'src> {
                     span: member_start.merge_or_self(end),
                 });
             }
-        }
-
-        let close = self
-            .expect(&TokenKind::RBrace, bag)
-            .unwrap_or_else(|| self.cur_span());
+        });
         (fields, computed_props, close)
     }
 
@@ -769,74 +755,38 @@ impl<'src> Parser<'src> {
         let where_clause = self.parse_optional_where_clause(bag);
 
         let mut cases = Vec::new();
-        let open = self.cur_span();
-        if self.expect(&TokenKind::LBrace, bag).is_none() {
-            return EnumDecl {
-                id: self.next_id(),
-                doc,
-                vis,
-                name,
-                generics,
-                synthesized_traits,
-                where_clause,
-                cases,
-                span: start.merge_or_self(open),
-            };
-        }
-
-        while let Some((case_doc, case_start)) = self.next_member() {
-            if self.expect_kw(Keyword::Case, bag).is_none() {
-                self.bump();
-                self.sync_to_next_stmt();
-                continue;
+        let end = self.parse_members(bag, |this, bag, case_doc, case_start| {
+            if this.expect_kw(Keyword::Case, bag).is_none() {
+                this.bump();
+                this.sync_to_next_stmt();
+                return;
             }
-            let Some(case_name) = self.expect_ident(bag) else {
-                self.sync_to_next_stmt();
-                continue;
+            let Some(case_name) = this.expect_ident(bag) else {
+                this.sync_to_next_stmt();
+                return;
             };
 
             let mut payload = Vec::new();
             let mut labels = Vec::new();
             let mut case_end = case_name.span;
-            if self.eat(&TokenKind::LParen).is_some() {
-                self.grouping_depth += 1;
-                if !self.at(&TokenKind::RParen) && !self.at_eof() {
-                    loop {
-                        let label = if self.peek_nth(1).kind == TokenKind::Colon
-                            && let Some(label) = self.eat_label_ident()
-                        {
-                            self.bump();
-                            Some(label)
-                        } else {
-                            None
-                        };
-                        labels.push(label);
-                        payload.push(self.parse_type(bag));
-                        if !self.eat_comma_in_parens() {
-                            break;
-                        }
-                    }
-                }
-                case_end = self
-                    .expect(&TokenKind::RParen, bag)
-                    .unwrap_or_else(|| self.cur_span());
-                self.grouping_depth = self.grouping_depth.saturating_sub(1);
+            if this.eat(&TokenKind::LParen).is_some() {
+                let (values, end) = this.finish_list(bag, |this, bag| {
+                    (this.eat_label_colon(), this.parse_type(bag))
+                });
+                (labels, payload) = values.into_iter().unzip();
+                case_end = end;
             }
 
-            self.eat(&TokenKind::Semi);
+            this.eat(&TokenKind::Semi);
             cases.push(EnumCaseDecl {
-                id: self.next_id(),
+                id: this.next_id(),
                 doc: case_doc,
                 name: case_name,
                 labels,
                 payload,
                 span: case_start.merge_or_self(case_end),
             });
-        }
-
-        let end = self
-            .expect(&TokenKind::RBrace, bag)
-            .unwrap_or_else(|| self.cur_span());
+        });
 
         EnumDecl {
             id: self.next_id(),
@@ -861,37 +811,17 @@ impl<'src> Parser<'src> {
         self.bump(); // 'trait'
         let name = self.expect_name(bag);
         let generics = self.parse_optional_generics(bag);
-        let supertraits = if self.eat(&TokenKind::Colon).is_some() {
-            self.parse_trait_bound_list(bag)
-        } else {
-            Vec::new()
-        };
+        let supertraits = self.parse_optional_bounds(bag);
         let where_clause = self.parse_optional_where_clause(bag);
 
         let mut assoc_types = Vec::new();
         let mut methods = Vec::new();
 
-        let open = self.cur_span();
-        if self.expect(&TokenKind::LBrace, bag).is_none() {
-            return TraitDecl {
-                id: self.next_id(),
-                doc,
-                vis,
-                name,
-                generics,
-                supertraits,
-                where_clause,
-                assoc_types,
-                methods,
-                span: start.merge_or_self(open),
-            };
-        }
-
-        while let Some((item_doc, item_start)) = self.next_member() {
+        let end = self.parse_members(bag, |this, bag, item_doc, item_start| {
             // Reject `type Item` inside `trait` with targeted suggestion for `associatedtype Item`
-            if matches!(self.cur_kind(), TokenKind::Ident(s) if s == "type") {
-                let type_span = self.bump().span;
-                let item_name = if let TokenKind::Ident(n) = self.cur_kind() {
+            if matches!(this.cur_kind(), TokenKind::Ident(s) if s == "type") {
+                let type_span = this.bump().span;
+                let item_name = if let TokenKind::Ident(n) = this.cur_kind() {
                     n.clone()
                 } else {
                     "Item".to_string()
@@ -907,75 +837,43 @@ impl<'src> Parser<'src> {
                     )),
                 );
                 // Recover by parsing the associated type name and bounds anyway
-                if let Some(assoc_name) = self.expect_ident(bag) {
-                    let bounds = if self.eat(&TokenKind::Colon).is_some() {
-                        self.parse_trait_bound_list(bag)
-                    } else {
-                        Vec::new()
-                    };
-                    let end = bounds.last().map(|b| b.span).unwrap_or(assoc_name.span);
-                    assoc_types.push(AssocTypeDecl {
-                        id: self.next_id(),
-                        doc: item_doc,
-                        name: assoc_name,
-                        bounds,
-                        span: item_start.merge_or_self(end),
-                    });
+                assoc_types.extend(this.parse_assoc_type(item_doc, item_start, bag));
+                this.eat(&TokenKind::Semi);
+                return;
+            }
+
+            if this.eat_kw(Keyword::Associatedtype).is_some() {
+                match this.parse_assoc_type(item_doc, item_start, bag) {
+                    Some(assoc) => {
+                        this.eat(&TokenKind::Semi);
+                        assoc_types.push(assoc);
+                    }
+                    None => this.sync_to_next_stmt(),
                 }
-                self.eat(&TokenKind::Semi);
-                continue;
+                return;
             }
 
-            if self.eat_kw(Keyword::Associatedtype).is_some() {
-                let Some(assoc_name) = self.expect_ident(bag) else {
-                    self.sync_to_next_stmt();
-                    continue;
-                };
-                let bounds = if self.eat(&TokenKind::Colon).is_some() {
-                    self.parse_trait_bound_list(bag)
-                } else {
-                    Vec::new()
-                };
-                let end = bounds.last().map(|b| b.span).unwrap_or(assoc_name.span);
-                self.eat(&TokenKind::Semi);
-                assoc_types.push(AssocTypeDecl {
-                    id: self.next_id(),
-                    doc: item_doc,
-                    name: assoc_name,
-                    bounds,
-                    span: item_start.merge_or_self(end),
-                });
-                continue;
-            }
+            let m_vis = this.eat_visibility();
+            let is_static = this.eat_kw(Keyword::Static).is_some();
 
-            let m_vis = match self.eat_kw(Keyword::Pub) {
-                Some(s) => Visibility::Pub(s),
-                None => Visibility::Private,
-            };
-            let is_static = self.eat_kw(Keyword::Static).is_some();
-
-            if self.at_kw(Keyword::Func) {
+            if this.at_kw(Keyword::Func) {
                 let method =
-                    self.parse_func_decl(item_doc, None, m_vis, is_static, true, item_start, bag);
+                    this.parse_func_decl(item_doc, None, m_vis, is_static, true, item_start, bag);
                 methods.push(method);
             } else {
-                let span = self.cur_span();
+                let span = this.cur_span();
                 bag.emit(
                     Diagnostic::error(format!(
                         "expected `associatedtype` or `func` inside `trait`, found {}",
-                        self.cur_kind().describe()
+                        this.cur_kind().describe()
                     ))
                     .with_code("E0100")
                     .with_primary_label(span, "unexpected item in trait"),
                 );
-                self.bump();
-                self.sync_to_next_stmt();
+                this.bump();
+                this.sync_to_next_stmt();
             }
-        }
-
-        let end = self
-            .expect(&TokenKind::RBrace, bag)
-            .unwrap_or_else(|| self.cur_span());
+        });
 
         TraitDecl {
             id: self.next_id(),
@@ -989,6 +887,25 @@ impl<'src> Parser<'src> {
             methods,
             span: start.merge_or_self(end),
         }
+    }
+
+    /// The name and the bounds after `associatedtype`.
+    fn parse_assoc_type(
+        &mut self,
+        doc: Option<String>,
+        start: Span,
+        bag: &mut DiagnosticBag,
+    ) -> Option<AssocTypeDecl> {
+        let name = self.expect_ident(bag)?;
+        let bounds = self.parse_optional_bounds(bag);
+        let end = bounds.last().map_or(name.span, |b| b.span);
+        Some(AssocTypeDecl {
+            id: self.next_id(),
+            doc,
+            name,
+            bounds,
+            span: start.merge_or_self(end),
+        })
     }
 
     fn parse_impl_decl(
@@ -1012,23 +929,9 @@ impl<'src> Parser<'src> {
         let where_clause = self.parse_optional_where_clause(bag);
         let mut items = Vec::new();
 
-        let open = self.cur_span();
-        if self.expect(&TokenKind::LBrace, bag).is_none() {
-            return ImplDecl {
-                id: self.next_id(),
-                doc,
-                generics,
-                trait_ref,
-                target_ty,
-                where_clause,
-                items,
-                span: start.merge_or_self(open),
-            };
-        }
-
-        while let Some((item_doc, item_start)) = self.next_member() {
+        let end = self.parse_members(bag, |this, bag, item_doc, item_start| {
             // Reject explicit `associatedtype Item = Int` inside `impl` (`book/plan.md:378`)
-            if let Some(assoc_span) = self.eat_kw(Keyword::Associatedtype) {
+            if let Some(assoc_span) = this.eat_kw(Keyword::Associatedtype) {
                 bag.emit(
                     Diagnostic::error(
                         "explicit `associatedtype` bindings are not allowed in `impl` blocks",
@@ -1042,16 +945,13 @@ impl<'src> Parser<'src> {
                         "remove this line; Finch infers associated types from the declared `impl` method signatures",
                     ),
                 );
-                self.sync_to_next_stmt();
-                continue;
+                this.sync_to_next_stmt();
+                return;
             }
 
-            let m_vis = match self.eat_kw(Keyword::Pub) {
-                Some(s) => Visibility::Pub(s),
-                None => Visibility::Private,
-            };
+            let m_vis = this.eat_visibility();
 
-            if self.at_kw(Keyword::Init) {
+            if this.at_kw(Keyword::Init) {
                 if trait_ref.is_some() {
                     bag.emit(
                         Diagnostic::error(
@@ -1059,18 +959,18 @@ impl<'src> Parser<'src> {
                         )
                         .with_code("E0120")
                         .with_primary_label(
-                            self.cur_span(),
+                            this.cur_span(),
                             "`init` cannot appear in `impl Trait for Type`",
                         ),
                     );
                 }
-                let init = self.parse_init_decl(item_doc, m_vis, item_start, bag);
+                let init = this.parse_init_decl(item_doc, m_vis, item_start, bag);
                 items.push(ImplItem::Init(init));
-                continue;
+                return;
             }
 
-            if matches!(self.cur_kind(), TokenKind::Ident(word) if word == "mutating") {
-                let span = self.bump().span;
+            if matches!(this.cur_kind(), TokenKind::Ident(word) if word == "mutating") {
+                let span = this.bump().span;
                 bag.emit(
                     Diagnostic::error("struct methods cannot change `self`")
                         .with_code("E0100")
@@ -1080,20 +980,20 @@ impl<'src> Parser<'src> {
                         ),
                 );
             }
-            let is_static = self.eat_kw(Keyword::Static).is_some();
-            if self.at_kw(Keyword::Func) {
+            let is_static = this.eat_kw(Keyword::Static).is_some();
+            if this.at_kw(Keyword::Func) {
                 let method =
-                    self.parse_func_decl(item_doc, None, m_vis, is_static, false, item_start, bag);
+                    this.parse_func_decl(item_doc, None, m_vis, is_static, false, item_start, bag);
                 items.push(ImplItem::Method(method));
             } else {
-                let span = self.cur_span();
+                let span = this.cur_span();
                 let mut diagnostic = Diagnostic::error(format!(
                     "expected `init` or `func` inside `impl`, found {}",
-                    self.cur_kind().describe()
+                    this.cur_kind().describe()
                 ))
                 .with_code("E0100")
                 .with_primary_label(span, "unexpected item in `impl`");
-                if let Some(help) = match self.cur_kind() {
+                if let Some(help) = match this.cur_kind() {
                     TokenKind::Kw(Keyword::Typealias) => {
                         Some("declare the `typealias` outside the `impl`")
                     }
@@ -1105,14 +1005,10 @@ impl<'src> Parser<'src> {
                     diagnostic = diagnostic.with_help(help);
                 }
                 bag.emit(diagnostic);
-                self.bump();
-                self.sync_to_next_stmt();
+                this.bump();
+                this.sync_to_next_stmt();
             }
-        }
-
-        let end = self
-            .expect(&TokenKind::RBrace, bag)
-            .unwrap_or_else(|| self.cur_span());
+        });
 
         ImplDecl {
             id: self.next_id(),
@@ -1162,11 +1058,7 @@ impl<'src> Parser<'src> {
         let is_var = self.at_kw(Keyword::Var);
         self.bump(); // 'let' | 'var'
         let name = self.expect_name(bag);
-        let ty = if self.eat(&TokenKind::Colon).is_some() {
-            Some(self.parse_type(bag))
-        } else {
-            None
-        };
+        let ty = self.eat(&TokenKind::Colon).map(|_| self.parse_type(bag));
         self.expect(&TokenKind::Eq, bag);
         let init = self.parse_expr(bag);
         let span = start.merge_or_self(init.span);

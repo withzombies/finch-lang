@@ -14,16 +14,8 @@ impl<'src> Parser<'src> {
     /// Parses a full [`TypeExpr`], including `any Trait & Send`,
     /// `(A, B) -> C`, tuples, `[T]`, `[K: V]`, `T?`, and associated projections `T.Iter.Item`.
     pub fn parse_type(&mut self, bag: &mut DiagnosticBag) -> TypeExpr {
-        let Some(parent) = self.enter(bag) else {
-            return TypeExpr {
-                id: self.next_id(),
-                kind: TypeKind::Error,
-                span: self.cur_span(),
-            };
-        };
-        let result = self.parse_type_inner(bag);
-        self.leave(parent);
-        result
+        self.nested(bag, |this, bag| this.parse_type_inner(bag))
+            .unwrap_or_else(|| self.type_expr(TypeKind::Error, self.cur_span()))
     }
 
     fn parse_type_inner(&mut self, bag: &mut DiagnosticBag) -> TypeExpr {
@@ -69,11 +61,7 @@ impl<'src> Parser<'src> {
         if self.eat_kw(Keyword::Any).is_some() {
             let bounds = self.parse_trait_bound_list(bag);
             let end_span = bounds.last().map(|b| b.span).unwrap_or(start);
-            let ty = TypeExpr {
-                id: self.next_id(),
-                kind: TypeKind::Existential(bounds),
-                span: start.merge_or_self(end_span),
-            };
+            let ty = self.type_expr(TypeKind::Existential(bounds), start.merge_or_self(end_span));
             return self.parse_optional_type_suffixes(ty, bag);
         }
 
@@ -93,11 +81,7 @@ impl<'src> Parser<'src> {
             if let Some(q_span) = self.eat(&TokenKind::Question) {
                 self.wrap_node(q_span, bag);
                 let span = ty.span.merge_or_self(q_span);
-                ty = TypeExpr {
-                    id: self.next_id(),
-                    kind: TypeKind::Optional(Box::new(ty)),
-                    span,
-                };
+                ty = self.type_expr(TypeKind::Optional(Box::new(ty)), span);
             } else if let Some(qq_span) = self.eat(&TokenKind::QuestionQuestion) {
                 self.wrap_node(qq_span, bag);
                 self.wrap_node(qq_span, bag);
@@ -109,17 +93,9 @@ impl<'src> Parser<'src> {
                     qq_span.start,
                     mid,
                 ));
-                let first = TypeExpr {
-                    id: self.next_id(),
-                    kind: TypeKind::Optional(Box::new(ty)),
-                    span: first_span,
-                };
+                let first = self.type_expr(TypeKind::Optional(Box::new(ty)), first_span);
                 let second_span = first.span.merge_or_self(qq_span);
-                ty = TypeExpr {
-                    id: self.next_id(),
-                    kind: TypeKind::Optional(Box::new(first)),
-                    span: second_span,
-                };
+                ty = self.type_expr(TypeKind::Optional(Box::new(first)), second_span);
             } else {
                 break;
             }
@@ -141,11 +117,7 @@ impl<'src> Parser<'src> {
                         .with_code("E0101")
                         .with_primary_label(start, "expected a type expression"),
                 );
-                TypeExpr {
-                    id: self.next_id(),
-                    kind: TypeKind::Error,
-                    span: start,
-                }
+                self.type_expr(TypeKind::Error, start)
             }
         }
     }
@@ -154,48 +126,21 @@ impl<'src> Parser<'src> {
     /// `(A, B) -> C` or `((A, B) -> C) & Send`.
     fn parse_paren_or_func_type(&mut self, bag: &mut DiagnosticBag) -> TypeExpr {
         let start = self.bump().span; // '('
-        self.grouping_depth += 1;
-
-        let mut elems: Vec<TupleTypeElem> = Vec::new();
-        let mut has_label = false;
-
-        if !self.at(&TokenKind::RParen) && !self.at_eof() {
-            loop {
-                let elem_start = self.cur_span();
-                // Check for labeled tuple element `label: Type`
-                let label = if self.peek_nth(1).kind == TokenKind::Colon
-                    && let Some(lbl) = self.eat_label_ident()
-                {
-                    self.bump(); // ':'
-                    has_label = true;
-                    Some(lbl)
-                } else {
-                    None
-                };
-
-                let elem_ty = self.parse_type(bag);
-                let elem_span = elem_start.merge_or_self(elem_ty.span);
-                elems.push(TupleTypeElem {
-                    label,
-                    ty: elem_ty,
-                    span: elem_span,
-                });
-
-                if !self.eat_comma_in_parens() {
-                    break;
-                }
+        let (mut elems, end) = self.finish_list(bag, |this, bag| {
+            let start = this.cur_span();
+            let label = this.eat_label_colon();
+            let ty = this.parse_type(bag);
+            TupleTypeElem {
+                label,
+                span: start.merge_or_self(ty.span),
+                ty,
             }
-        }
-
-        let end = self
-            .expect(&TokenKind::RParen, bag)
-            .unwrap_or_else(|| self.cur_span());
-        self.grouping_depth = self.grouping_depth.saturating_sub(1);
+        });
 
         // Function type `(A, B) -> Ret`
         if self.eat(&TokenKind::Arrow).is_some() {
             super::check_parameter_count(bag, elems.iter().map(|elem| elem.span));
-            if has_label {
+            if elems.iter().any(|e| e.label.is_some()) {
                 bag.emit(
                     Diagnostic::error("function types cannot have labeled parameters")
                         .with_code("E0101")
@@ -219,20 +164,19 @@ impl<'src> Parser<'src> {
                         .with_help("write `((Input) -> Output) & Send`"),
                 );
             }
-            return TypeExpr {
-                id: self.next_id(),
-                kind: TypeKind::Func {
+            return self.type_expr(
+                TypeKind::Func {
                     params,
                     ret: Box::new(ret),
                     bounds: Vec::new(),
                 },
                 span,
-            };
+            );
         }
 
         // Single unlabeled parenthesized type `(T)` unwraps to `T` (e.g. `(any Scored)?`, `((Int) -> Int)?`)
         if elems.len() == 1
-            && !has_label
+            && elems.iter().all(|e| e.label.is_none())
             && let Some(elem) = elems.pop()
         {
             let mut inner = elem.ty;
@@ -257,39 +201,22 @@ impl<'src> Parser<'src> {
             return inner;
         }
 
-        TypeExpr {
-            id: self.next_id(),
-            kind: TypeKind::Tuple(elems),
-            span: start.merge_or_self(end),
-        }
+        self.type_expr(TypeKind::Tuple(elems), start.merge_or_self(end))
     }
 
     /// Parses `[T]` array shorthand or `[K: V]` dictionary shorthand.
     fn parse_bracket_type(&mut self, bag: &mut DiagnosticBag) -> TypeExpr {
         let start = self.bump().span; // '['
-        self.grouping_depth += 1;
-
-        let first = self.parse_type(bag);
-        let kind = if self.eat(&TokenKind::Colon).is_some() {
-            let value = self.parse_type(bag);
-            TypeKind::Dict {
-                key: Box::new(first),
-                value: Box::new(value),
+        let (kind, end) = self.finish_brackets(&TokenKind::RBracket, bag, |this, bag| {
+            let first = Box::new(this.parse_type(bag));
+            if this.eat(&TokenKind::Colon).is_none() {
+                return TypeKind::Array(first);
             }
-        } else {
-            TypeKind::Array(Box::new(first))
-        };
+            let value = Box::new(this.parse_type(bag));
+            TypeKind::Dict { key: first, value }
+        });
 
-        let end = self
-            .expect(&TokenKind::RBracket, bag)
-            .unwrap_or_else(|| self.cur_span());
-        self.grouping_depth = self.grouping_depth.saturating_sub(1);
-
-        TypeExpr {
-            id: self.next_id(),
-            kind,
-            span: start.merge_or_self(end),
-        }
+        self.type_expr(kind, start.merge_or_self(end))
     }
 
     /// Parses a named type or associated-type projection path: `Int`, `Self`,
@@ -329,11 +256,7 @@ impl<'src> Parser<'src> {
         }
 
         let end_span = segments.last().map(|s| s.span).unwrap_or(start);
-        TypeExpr {
-            id: self.next_id(),
-            kind: TypeKind::Path { segments },
-            span: start.merge_or_self(end_span),
-        }
+        self.type_expr(TypeKind::Path { segments }, start.merge_or_self(end_span))
     }
 
     /// Parses `<T, U>` generic type arguments, handling nested `>>` splits.
@@ -389,11 +312,7 @@ impl<'src> Parser<'src> {
                 let Some(name) = self.expect_ident(bag) else {
                     break;
                 };
-                let bounds = if self.eat(&TokenKind::Colon).is_some() {
-                    self.parse_trait_bound_list(bag)
-                } else {
-                    Vec::new()
-                };
+                let bounds = self.parse_optional_bounds(bag);
                 let end = bounds.last().map(|b| b.span).unwrap_or(name.span);
                 params.push(GenericParam {
                     id: self.next_id(),
@@ -423,6 +342,14 @@ impl<'src> Parser<'src> {
         }
 
         params
+    }
+
+    /// Parses `: Bound1 & Bound2`, if there is a colon.
+    pub(crate) fn parse_optional_bounds(&mut self, bag: &mut DiagnosticBag) -> Vec<TraitBound> {
+        if self.eat(&TokenKind::Colon).is_none() {
+            return Vec::new();
+        }
+        self.parse_trait_bound_list(bag)
     }
 
     /// Parses `Bound1 & Bound2 & ...`.

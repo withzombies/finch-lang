@@ -4,8 +4,8 @@
 use finch_diagnostics::{BytePos, Diagnostic, DiagnosticBag, Span, Suggestion};
 
 use crate::ast::{
-    BinaryOp, CallArg, Expr, ExprKind, Ident, IfCondition, MatchArm, OptionalMember, Pattern,
-    PatternKind, SelectorLabel, StringPart, TupleElem, TypeExpr, UnaryOp,
+    BinaryOp, CallArg, Expr, ExprKind, Ident, IfCondition, MatchArm, OptionalMember, PatternKind,
+    SelectorLabel, StringPart, TupleElem, TypeExpr, UnaryOp,
 };
 use crate::lexer::token::{Keyword, TokenKind};
 
@@ -28,16 +28,8 @@ impl<'src> Parser<'src> {
 
     /// Core Pratt precedence-climbing expression parser.
     pub(crate) fn parse_expr_bp(&mut self, min_bp: u8, bag: &mut DiagnosticBag) -> Expr {
-        let Some(parent) = self.enter(bag) else {
-            return Expr {
-                id: self.next_id(),
-                kind: ExprKind::Error,
-                span: self.cur_span(),
-            };
-        };
-        let result = self.parse_expr_bp_inner(min_bp, bag);
-        self.leave(parent);
-        result
+        self.nested(bag, |this, bag| this.parse_expr_bp_inner(min_bp, bag))
+            .unwrap_or_else(|| self.expr(ExprKind::Error, self.cur_span()))
     }
 
     fn parse_expr_bp_inner(&mut self, min_bp: u8, bag: &mut DiagnosticBag) -> Expr {
@@ -68,120 +60,46 @@ impl<'src> Parser<'src> {
             let rhs = self.parse_expr_bp(r_bp, bag);
             self.wrap_node(operator, bag);
             let span = lhs.span.merge_or_self(rhs.span);
-            lhs = Expr {
-                id: self.next_id(),
-                kind: ExprKind::Binary {
+            lhs = self.expr(
+                ExprKind::Binary {
                     op,
                     lhs: Box::new(lhs),
                     rhs: Box::new(rhs),
                 },
                 span,
-            };
+            );
         }
 
         lhs
     }
 
     fn parse_prefix(&mut self, bag: &mut DiagnosticBag) -> Expr {
-        let start = self.cur_span();
-        match self.cur_kind() {
-            TokenKind::Minus => {
-                self.bump();
-                let operand = self.parse_expr_bp(80, bag);
-                let span = start.merge_or_self(operand.span);
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::Unary {
-                        op: UnaryOp::Neg,
-                        operand: Box::new(operand),
-                    },
-                    span,
-                }
-            }
-            TokenKind::Bang => {
-                self.bump();
-                let operand = self.parse_expr_bp(80, bag);
-                let span = start.merge_or_self(operand.span);
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::Unary {
-                        op: UnaryOp::Not,
-                        operand: Box::new(operand),
-                    },
-                    span,
-                }
-            }
-            TokenKind::Tilde => {
-                self.bump();
-                let operand = self.parse_expr_bp(80, bag);
-                let span = start.merge_or_self(operand.span);
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::Unary {
-                        op: UnaryOp::BitNot,
-                        operand: Box::new(operand),
-                    },
-                    span,
-                }
-            }
+        let op = match self.cur_kind() {
+            TokenKind::Minus => UnaryOp::Neg,
+            TokenKind::Bang => UnaryOp::Not,
+            TokenKind::Tilde => UnaryOp::BitNot,
             _ => {
                 let primary = self.parse_primary(bag);
-                self.parse_postfix(primary, bag)
+                return self.parse_postfix(primary, bag);
             }
-        }
+        };
+        let start = self.bump().span;
+        let operand = Box::new(self.parse_expr_bp(80, bag));
+        let span = start.merge_or_self(operand.span);
+        self.expr(ExprKind::Unary { op, operand }, span)
     }
 
     fn parse_primary(&mut self, bag: &mut DiagnosticBag) -> Expr {
         let start = self.cur_span();
         match self.cur_kind().clone() {
             TokenKind::IntLit { raw, value, base } => {
-                let span = self.bump().span;
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::IntLit { raw, value, base },
-                    span,
-                }
+                self.token_expr(ExprKind::IntLit { raw, value, base })
             }
-            TokenKind::FloatLit { raw } => {
-                let span = self.bump().span;
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::FloatLit { raw },
-                    span,
-                }
-            }
-            TokenKind::Kw(Keyword::True) => {
-                let span = self.bump().span;
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::BoolLit(true),
-                    span,
-                }
-            }
-            TokenKind::Kw(Keyword::False) => {
-                let span = self.bump().span;
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::BoolLit(false),
-                    span,
-                }
-            }
-            TokenKind::Kw(Keyword::Nil) => {
-                let span = self.bump().span;
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::NilLit,
-                    span,
-                }
-            }
-            TokenKind::StringLit(s) => {
-                let span = self.bump().span;
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::StringLit(s),
-                    span,
-                }
-            }
+            TokenKind::FloatLit { raw } => self.token_expr(ExprKind::FloatLit { raw }),
+            TokenKind::Kw(Keyword::True) => self.token_expr(ExprKind::BoolLit(true)),
+            TokenKind::Kw(Keyword::False) => self.token_expr(ExprKind::BoolLit(false)),
+            TokenKind::Kw(Keyword::Nil) => self.token_expr(ExprKind::NilLit),
+            TokenKind::StringLit(s) => self.token_expr(ExprKind::StringLit(s)),
             TokenKind::StringStart => self.parse_interpolated_string(bag),
             TokenKind::Ident(name) => {
                 if self.at_move_marker() && !self.peek_nth(1).has_leading_newline {
@@ -193,52 +111,19 @@ impl<'src> Parser<'src> {
                     );
                 }
                 let span = self.bump().span;
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::Ident(Ident::new(name, span)),
-                    span,
-                }
+                self.expr(ExprKind::Ident(Ident::new(name, span)), span)
             }
-            TokenKind::Kw(Keyword::SelfLower) => {
-                let span = self.bump().span;
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::SelfVal,
-                    span,
-                }
-            }
-            TokenKind::Kw(Keyword::SelfUpper) => {
-                let span = self.bump().span;
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::SelfType,
-                    span,
-                }
-            }
-            TokenKind::Kw(Keyword::Underscore) => {
-                let span = self.bump().span;
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::Wildcard,
-                    span,
-                }
-            }
+            TokenKind::Kw(Keyword::SelfLower) => self.token_expr(ExprKind::SelfVal),
+            TokenKind::Kw(Keyword::SelfUpper) => self.token_expr(ExprKind::SelfType),
+            TokenKind::Kw(Keyword::Underscore) => self.token_expr(ExprKind::Wildcard),
             TokenKind::Dot => {
                 self.bump();
                 match self.expect_ident(bag) {
                     Some(member) => {
                         let span = start.merge_or_self(member.span);
-                        Expr {
-                            id: self.next_id(),
-                            kind: ExprKind::ImplicitMember(member),
-                            span,
-                        }
+                        self.expr(ExprKind::ImplicitMember(member), span)
                     }
-                    None => Expr {
-                        id: self.next_id(),
-                        kind: ExprKind::Error,
-                        span: start,
-                    },
+                    None => self.expr(ExprKind::Error, start),
                 }
             }
             TokenKind::LParen => self.parse_paren_or_tuple_expr(bag),
@@ -253,11 +138,7 @@ impl<'src> Parser<'src> {
                         .with_code("E0106")
                         .with_primary_label(start, "expected expression"),
                 );
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::Error,
-                    span: start,
-                }
+                self.expr(ExprKind::Error, start)
             }
         }
     }
@@ -297,169 +178,77 @@ impl<'src> Parser<'src> {
         let end = self
             .eat(&TokenKind::StringEnd)
             .unwrap_or_else(|| self.cur_span());
-        Expr {
-            id: self.next_id(),
-            kind: ExprKind::InterpolatedString(parts),
-            span: start.merge_or_self(end),
-        }
+        self.expr(
+            ExprKind::InterpolatedString(parts),
+            start.merge_or_self(end),
+        )
     }
 
     /// Parses `()`, `(expr)` (as `Grouped`), `(a, b)`, or `(low: a, high: b)`.
     fn parse_paren_or_tuple_expr(&mut self, bag: &mut DiagnosticBag) -> Expr {
         let start = self.bump().span; // '('
-        self.grouping_depth += 1;
-        let prev_allow = self.allow_trailing_closure;
-        self.allow_trailing_closure = true;
-
-        if let Some(end) = self.eat(&TokenKind::RParen) {
-            self.grouping_depth = self.grouping_depth.saturating_sub(1);
-            self.allow_trailing_closure = prev_allow;
-            return Expr {
-                id: self.next_id(),
-                kind: ExprKind::Tuple(Vec::new()),
-                span: start.merge_or_self(end),
-            };
-        }
-
-        let mut elems = Vec::new();
         let mut has_comma = false;
-        let mut has_label = false;
-
-        loop {
-            let elem_start = self.cur_span();
-            let label = if self.peek_nth(1).kind == TokenKind::Colon
-                && let Some(lbl) = self.eat_label_ident()
-            {
-                self.bump(); // ':'
-                has_label = true;
-                Some(lbl)
-            } else {
-                None
-            };
-
-            let value = self.parse_expr(bag);
-            let elem_span = elem_start.merge_or_self(value.span);
-            elems.push(TupleElem {
-                label,
-                value,
-                span: elem_span,
-            });
-
-            if self.eat(&TokenKind::Comma).is_some() {
-                has_comma = true;
-                if self.at(&TokenKind::RParen) {
+        let (mut elems, end) = self.finish_brackets(&TokenKind::RParen, bag, |this, bag| {
+            let mut elems = Vec::new();
+            while !this.at(&TokenKind::RParen) {
+                let start = this.cur_span();
+                let label = this.eat_label_colon();
+                let value = this.parse_expr(bag);
+                let span = start.merge_or_self(value.span);
+                elems.push(TupleElem { label, value, span });
+                if this.eat(&TokenKind::Comma).is_none() {
                     break;
                 }
-            } else {
-                break;
+                has_comma = true;
             }
-        }
-
-        let end = self
-            .expect(&TokenKind::RParen, bag)
-            .unwrap_or_else(|| self.cur_span());
-        self.grouping_depth = self.grouping_depth.saturating_sub(1);
-        self.allow_trailing_closure = prev_allow;
+            elems
+        });
 
         if elems.len() == 1
             && !has_comma
-            && !has_label
+            && elems.iter().all(|e| e.label.is_none())
             && let Some(inner_elem) = elems.pop()
         {
-            Expr {
-                id: self.next_id(),
-                kind: ExprKind::Grouped(Box::new(inner_elem.value)),
-                span: start.merge_or_self(end),
-            }
+            self.expr(
+                ExprKind::Grouped(Box::new(inner_elem.value)),
+                start.merge_or_self(end),
+            )
         } else {
-            Expr {
-                id: self.next_id(),
-                kind: ExprKind::Tuple(elems),
-                span: start.merge_or_self(end),
-            }
+            self.expr(ExprKind::Tuple(elems), start.merge_or_self(end))
         }
     }
 
     /// Parses `[]`, `[:]`, `[a, b, c]`, or `["a": 1, "b": 2]`.
     fn parse_array_or_dict_expr(&mut self, bag: &mut DiagnosticBag) -> Expr {
         let start = self.bump().span; // '['
-        self.grouping_depth += 1;
-        let prev_allow = self.allow_trailing_closure;
-        self.allow_trailing_closure = true;
-
-        // Empty array `[]`
-        if let Some(end) = self.eat(&TokenKind::RBracket) {
-            self.grouping_depth = self.grouping_depth.saturating_sub(1);
-            self.allow_trailing_closure = prev_allow;
-            return Expr {
-                id: self.next_id(),
-                kind: ExprKind::ArrayLit(Vec::new()),
-                span: start.merge_or_self(end),
+        let (kind, end) = self.finish_brackets(&TokenKind::RBracket, bag, |this, bag| {
+            if this.at(&TokenKind::RBracket) {
+                return ExprKind::ArrayLit(Vec::new());
+            }
+            if this.eat(&TokenKind::Colon).is_some() {
+                return ExprKind::DictLit(Vec::new());
+            }
+            let first = this.parse_expr(bag);
+            // Whether another element follows. Allows a final comma.
+            let more = |this: &mut Self| {
+                this.eat(&TokenKind::Comma).is_some() && !this.at(&TokenKind::RBracket)
             };
-        }
-
-        // Empty dictionary `[:]`
-        if self.eat(&TokenKind::Colon).is_some() {
-            let end = self
-                .expect(&TokenKind::RBracket, bag)
-                .unwrap_or_else(|| self.cur_span());
-            self.grouping_depth = self.grouping_depth.saturating_sub(1);
-            self.allow_trailing_closure = prev_allow;
-            return Expr {
-                id: self.next_id(),
-                kind: ExprKind::DictLit(Vec::new()),
-                span: start.merge_or_self(end),
-            };
-        }
-
-        let first = self.parse_expr(bag);
-
-        // Dictionary literal `[k: v, ...]`
-        if self.eat(&TokenKind::Colon).is_some() {
-            let first_val = self.parse_expr(bag);
-            let mut entries = vec![(first, first_val)];
-
-            while self.eat(&TokenKind::Comma).is_some() {
-                if self.at(&TokenKind::RBracket) {
-                    break;
+            if this.eat(&TokenKind::Colon).is_none() {
+                let mut elems = vec![first];
+                while more(this) {
+                    elems.push(this.parse_expr(bag));
                 }
-                let k = self.parse_expr(bag);
-                self.expect(&TokenKind::Colon, bag);
-                let v = self.parse_expr(bag);
-                entries.push((k, v));
+                return ExprKind::ArrayLit(elems);
             }
-
-            let end = self
-                .expect(&TokenKind::RBracket, bag)
-                .unwrap_or_else(|| self.cur_span());
-            self.grouping_depth = self.grouping_depth.saturating_sub(1);
-            self.allow_trailing_closure = prev_allow;
-            return Expr {
-                id: self.next_id(),
-                kind: ExprKind::DictLit(entries),
-                span: start.merge_or_self(end),
-            };
-        }
-
-        // Array literal `[e1, e2, ...]`
-        let mut elems = vec![first];
-        while self.eat(&TokenKind::Comma).is_some() {
-            if self.at(&TokenKind::RBracket) {
-                break;
+            let mut entries = vec![(first, this.parse_expr(bag))];
+            while more(this) {
+                let key = this.parse_expr(bag);
+                this.expect(&TokenKind::Colon, bag);
+                entries.push((key, this.parse_expr(bag)));
             }
-            elems.push(self.parse_expr(bag));
-        }
-
-        let end = self
-            .expect(&TokenKind::RBracket, bag)
-            .unwrap_or_else(|| self.cur_span());
-        self.grouping_depth = self.grouping_depth.saturating_sub(1);
-        self.allow_trailing_closure = prev_allow;
-        Expr {
-            id: self.next_id(),
-            kind: ExprKind::ArrayLit(elems),
-            span: start.merge_or_self(end),
-        }
+            ExprKind::DictLit(entries)
+        });
+        self.expr(kind, start.merge_or_self(end))
     }
 
     /// Parses postfix chains: `.field`, `.0`, `?.field`, `<T>(args)`, `(args)`,
@@ -528,28 +317,26 @@ impl<'src> Parser<'src> {
                 }
                 if self.allow_trailing_closure && self.at(&TokenKind::LBrace) {
                     let span = expr.span.merge_or_self(gt_span);
-                    let call = Expr {
-                        id: self.next_id(),
-                        kind: ExprKind::Call {
+                    let call = self.expr(
+                        ExprKind::Call {
                             callee: Box::new(expr),
                             type_args,
                             args: Vec::new(),
                         },
                         span,
-                    };
+                    );
                     expr = self.parse_trailing_closures(call, bag);
                     continue;
                 }
                 // Followed by `.` (e.g. `Result<Int, Never>.ok(42)`): distinct from a zero-arg call.
                 let span = expr.span.merge_or_self(gt_span);
-                expr = Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::TypeApply {
+                expr = self.expr(
+                    ExprKind::TypeApply {
                         target: Box::new(expr),
                         type_args,
                     },
                     span,
-                };
+                );
                 continue;
             }
 
@@ -580,24 +367,16 @@ impl<'src> Parser<'src> {
             // Subscript `receiver[index]`
             if self.at(&TokenKind::LBracket) {
                 self.bump(); // '['
-                self.grouping_depth += 1;
-                let prev_allow = self.allow_trailing_closure;
-                self.allow_trailing_closure = true;
-                let index = self.parse_expr(bag);
-                let end = self
-                    .expect(&TokenKind::RBracket, bag)
-                    .unwrap_or_else(|| self.cur_span());
-                self.grouping_depth = self.grouping_depth.saturating_sub(1);
-                self.allow_trailing_closure = prev_allow;
+                let (index, end) =
+                    self.finish_brackets(&TokenKind::RBracket, bag, Self::parse_expr);
                 let span = expr.span.merge_or_self(end);
-                expr = Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::Index {
+                expr = self.expr(
+                    ExprKind::Index {
                         receiver: Box::new(expr),
                         index: Box::new(index),
                     },
                     span,
-                };
+                );
                 continue;
             }
 
@@ -605,11 +384,7 @@ impl<'src> Parser<'src> {
             if self.at(&TokenKind::Question) {
                 let q_span = self.bump().span;
                 let span = expr.span.merge_or_self(q_span);
-                expr = Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::Propagate(Box::new(expr)),
-                    span,
-                };
+                expr = self.expr(ExprKind::Propagate(Box::new(expr)), span);
                 continue;
             }
 
@@ -617,11 +392,7 @@ impl<'src> Parser<'src> {
             if self.at(&TokenKind::Bang) && !self.cur_has_leading_whitespace() {
                 let b_span = self.bump().span;
                 let span = expr.span.merge_or_self(b_span);
-                expr = Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::ForceUnwrap(Box::new(expr)),
-                    span,
-                };
+                expr = self.expr(ExprKind::ForceUnwrap(Box::new(expr)), span);
                 continue;
             }
 
@@ -674,11 +445,7 @@ impl<'src> Parser<'src> {
                 ExprKind::Error
             }
         };
-        Expr {
-            id: self.next_id(),
-            kind,
-            span,
-        }
+        self.expr(kind, span)
     }
 
     fn parse_dot_member(&mut self, receiver: Expr, bag: &mut DiagnosticBag) -> Expr {
@@ -705,14 +472,13 @@ impl<'src> Parser<'src> {
             _ => match self.expect_member_name(bag) {
                 Some(field) => {
                     let span = receiver.span.merge_or_self(field.span);
-                    Expr {
-                        id: self.next_id(),
-                        kind: ExprKind::FieldAccess {
+                    self.expr(
+                        ExprKind::FieldAccess {
                             receiver: Box::new(receiver),
                             field,
                         },
                         span,
-                    }
+                    )
                 }
                 None => receiver,
             },
@@ -728,14 +494,13 @@ impl<'src> Parser<'src> {
             _ => match self.expect_member_name(bag) {
                 Some(field) => {
                     let span = receiver.span.merge_or_self(field.span);
-                    Expr {
-                        id: self.next_id(),
-                        kind: ExprKind::OptionalChain {
+                    self.expr(
+                        ExprKind::OptionalChain {
                             receiver: Box::new(receiver),
                             member: OptionalMember::Field(field),
                         },
                         span,
-                    }
+                    )
                 }
                 None => receiver,
             },
@@ -772,15 +537,14 @@ impl<'src> Parser<'src> {
     ) -> Expr {
         let (args, end) = self.parse_call_arg_list(bag);
         let span = callee.span.merge_or_self(end);
-        Expr {
-            id: self.next_id(),
-            kind: ExprKind::Call {
+        self.expr(
+            ExprKind::Call {
                 callee: Box::new(callee),
                 type_args,
                 args,
             },
             span,
-        }
+        )
     }
 
     /// A selector has one or more labels, each immediately followed by a
@@ -816,15 +580,14 @@ impl<'src> Parser<'src> {
             self.bump(); // ':'
         }
         let end = self.bump().span; // ')'
-        Expr {
-            id: self.next_id(),
-            kind: ExprKind::MethodSelector {
+        self.expr(
+            ExprKind::MethodSelector {
                 receiver,
                 name,
                 labels,
             },
-            span: start.merge_or_self(end),
-        }
+            start.merge_or_self(end),
+        )
     }
 
     /// A bare `move`, a label `move:` and a call `move(x)` all remain ordinary
@@ -851,73 +614,38 @@ impl<'src> Parser<'src> {
 
     fn parse_call_arg_list(&mut self, bag: &mut DiagnosticBag) -> (Vec<CallArg>, Span) {
         self.bump(); // '('
-        self.grouping_depth += 1;
-        let prev_allow = self.allow_trailing_closure;
-        self.allow_trailing_closure = true;
-
-        let mut args = Vec::new();
-        if !self.at(&TokenKind::RParen) && !self.at_eof() {
-            loop {
-                let arg_start = self.cur_span();
-                let label = if self.peek_nth(1).kind == TokenKind::Colon
-                    && let Some(lbl) = self.eat_label_ident()
-                {
-                    self.bump(); // ':'
-                    Some(lbl)
-                } else {
-                    None
-                };
-
-                let move_span = self.at_move_marker().then(|| self.bump().span);
-                let value = self.parse_expr(bag);
-                if let Some(marker) = move_span
-                    && !matches!(&value.kind, ExprKind::Ident(_))
-                {
-                    bag.emit(
-                        Diagnostic::error("`move` requires a whole local name or parameter")
-                            .with_code("E0113")
-                            .with_primary_label(
-                                marker.merge_or_self(value.span),
-                                "cannot move this expression",
-                            )
-                            .with_help("pass a name, as in `submit(job: move batch)`"),
-                    );
-                }
-                let arg_span = arg_start.merge_or_self(value.span);
-                args.push(CallArg {
-                    label,
-                    move_span,
-                    value,
-                    is_trailing_closure: false,
-                    span: arg_span,
-                });
-
-                if !self.eat_comma_in_parens() {
-                    break;
-                }
+        self.finish_list(bag, |this, bag| {
+            let start = this.cur_span();
+            let label = this.eat_label_colon();
+            let move_span = this.at_move_marker().then(|| this.bump().span);
+            let value = this.parse_expr(bag);
+            if let Some(marker) = move_span
+                && !matches!(&value.kind, ExprKind::Ident(_))
+            {
+                bag.emit(
+                    Diagnostic::error("`move` requires a whole local name or parameter")
+                        .with_code("E0113")
+                        .with_primary_label(
+                            marker.merge_or_self(value.span),
+                            "cannot move this expression",
+                        )
+                        .with_help("pass a name, as in `submit(job: move batch)`"),
+                );
             }
-        }
-
-        let end = self
-            .expect(&TokenKind::RParen, bag)
-            .unwrap_or_else(|| self.cur_span());
-        self.grouping_depth = self.grouping_depth.saturating_sub(1);
-        self.allow_trailing_closure = prev_allow;
-        (args, end)
+            CallArg {
+                label,
+                move_span,
+                span: start.merge_or_self(value.span),
+                value,
+                is_trailing_closure: false,
+            }
+        })
     }
 
     /// Parses `if <conditions> { ... } [else if ... | else { ... }]`.
     pub(crate) fn parse_if_expr(&mut self, bag: &mut DiagnosticBag) -> Expr {
-        let Some(parent) = self.enter(bag) else {
-            return Expr {
-                id: self.next_id(),
-                kind: ExprKind::Error,
-                span: self.cur_span(),
-            };
-        };
-        let result = self.parse_if_expr_inner(bag);
-        self.leave(parent);
-        result
+        self.nested(bag, |this, bag| this.parse_if_expr_inner(bag))
+            .unwrap_or_else(|| self.expr(ExprKind::Error, self.cur_span()))
     }
 
     fn parse_if_expr_inner(&mut self, bag: &mut DiagnosticBag) -> Expr {
@@ -931,11 +659,7 @@ impl<'src> Parser<'src> {
             } else {
                 let b = self.parse_block(bag);
                 let span = b.span;
-                Some(Box::new(Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::Block(b),
-                    span,
-                }))
+                Some(Box::new(self.expr(ExprKind::Block(b), span)))
             }
         } else {
             None
@@ -945,15 +669,14 @@ impl<'src> Parser<'src> {
             .as_ref()
             .map(|e| e.span)
             .unwrap_or(then_branch.span);
-        Expr {
-            id: self.next_id(),
-            kind: ExprKind::If {
+        self.expr(
+            ExprKind::If {
                 conditions,
                 then_branch,
                 else_branch,
             },
-            span: start.merge_or_self(end),
-        }
+            start.merge_or_self(end),
+        )
     }
 
     /// Parses comma-separated conditions for `if`, `guard`, and `while`,
@@ -973,16 +696,10 @@ impl<'src> Parser<'src> {
                 let Some(name) = self.expect_ident(bag) else {
                     break;
                 };
-                let ty = if self.eat(&TokenKind::Colon).is_some() {
-                    Some(self.parse_type(bag))
-                } else {
-                    None
-                };
-                let value = if self.eat(&TokenKind::Eq).is_some() {
-                    Some(self.parse_expr_no_trailing_closure(bag))
-                } else {
-                    None
-                };
+                let ty = self.eat(&TokenKind::Colon).map(|_| self.parse_type(bag));
+                let value = self
+                    .eat(&TokenKind::Eq)
+                    .map(|_| self.parse_expr_no_trailing_closure(bag));
                 let end = value
                     .as_ref()
                     .map(|v| v.span)
@@ -1026,16 +743,16 @@ impl<'src> Parser<'src> {
                 .with_primary_label(tuple.span, "tuple pattern needs `case let`")
                 .with_help("write `case let .some((a, b)) = value`"),
         );
-        let pattern = Pattern {
-            id: self.next_id(),
-            span: tuple.span,
-            kind: PatternKind::EnumCase {
+        let tuple_span = tuple.span;
+        let pattern = self.pattern(
+            PatternKind::EnumCase {
                 path: None,
                 case_name: Ident::new("some", tuple.span),
                 args: vec![tuple],
                 has_leading_let: true,
             },
-        };
+            tuple_span,
+        );
         self.expect(&TokenKind::Eq, bag);
         let value = self.parse_expr_no_trailing_closure(bag);
         let span = start.merge_or_self(value.span);
@@ -1059,94 +776,82 @@ impl<'src> Parser<'src> {
         }
 
         if self.expect(&TokenKind::LBrace, bag).is_none() {
-            return Expr {
-                id: self.next_id(),
-                kind: ExprKind::Match {
+            return self.expr(
+                ExprKind::Match {
                     subject: Box::new(subject),
                     arms: Vec::new(),
                 },
-                span: start,
-            };
+                start,
+            );
         }
 
-        let prev_depth = self.grouping_depth;
-        let prev_allow = self.allow_trailing_closure;
-        self.grouping_depth = 0;
-        self.allow_trailing_closure = true;
-
-        let mut arms = Vec::new();
-        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            self.eat_separators();
-            self.skip_stray_doc_comments();
-            if self.at(&TokenKind::RBrace) || self.at_eof() {
-                break;
-            }
-
-            let arm_start = self.cur_span();
-            let misplaced_else = self.at_match_else();
-            let pattern = if misplaced_else {
-                let span = self.bump().span;
-                bag.emit(
-                    Diagnostic::error("a match fallback must start with `case _`")
-                        .with_code("E0100")
-                        .with_primary_label(span, "`else` cannot start a match arm")
-                        .with_suggestion(Suggestion::replace(
-                            span,
-                            "case _",
-                            "use `case _ =>` to match all remaining values",
-                        )),
-                );
-                Pattern {
-                    id: self.next_id(),
-                    kind: PatternKind::Error,
-                    span,
+        let (arms, end) = self.finish_braces(bag, |this, bag| {
+            let mut arms = Vec::new();
+            while !this.at(&TokenKind::RBrace) && !this.at_eof() {
+                this.eat_separators();
+                this.skip_stray_doc_comments();
+                if this.at(&TokenKind::RBrace) || this.at_eof() {
+                    break;
                 }
-            } else {
-                if self.expect_kw(Keyword::Case, bag).is_none() {
-                    self.skip_invalid_match_arm();
+
+                let arm_start = this.cur_span();
+                let misplaced_else = this.at_match_else();
+                let pattern = if misplaced_else {
+                    let span = this.bump().span;
+                    bag.emit(
+                        Diagnostic::error("a match fallback must start with `case _`")
+                            .with_code("E0100")
+                            .with_primary_label(span, "`else` cannot start a match arm")
+                            .with_suggestion(Suggestion::replace(
+                                span,
+                                "case _",
+                                "use `case _ =>` to match all remaining values",
+                            )),
+                    );
+                    this.pattern(PatternKind::Error, span)
+                } else {
+                    if this.expect_kw(Keyword::Case, bag).is_none() {
+                        this.skip_invalid_match_arm();
+                        continue;
+                    }
+                    let pattern = this.parse_pattern(bag);
+                    if let Some(error) = this.match_range_error(&pattern) {
+                        bag.emit(error);
+                        this.skip_invalid_match_arm();
+                        continue;
+                    }
+                    pattern
+                };
+                let guard = if this.eat_kw(Keyword::If).is_some() {
+                    Some(this.parse_expr(bag))
+                } else {
+                    None
+                };
+
+                this.expect(&TokenKind::FatArrow, bag);
+                let body = this.parse_arm_body(bag);
+                let arm_span = arm_start.merge_or_self(body.span);
+
+                // Optional `,` or `;` between arms.
+                this.eat(&TokenKind::Comma);
+                this.eat_separators();
+                // Exhaustiveness treats an error pattern as a wildcard. Keep a
+                // final fallback to avoid a spurious missing-case error, but
+                // never let a misplaced `else` hide subsequent valid arms.
+                if misplaced_else && !this.at(&TokenKind::RBrace) {
                     continue;
                 }
-                let pattern = self.parse_pattern(bag);
-                if let Some(error) = self.match_range_error(&pattern) {
-                    bag.emit(error);
-                    self.skip_invalid_match_arm();
-                    continue;
-                }
-                pattern
-            };
-            let guard = if self.eat_kw(Keyword::If).is_some() {
-                Some(self.parse_expr(bag))
-            } else {
-                None
-            };
-
-            self.expect(&TokenKind::FatArrow, bag);
-            let body = self.parse_arm_body(bag);
-            let arm_span = arm_start.merge_or_self(body.span);
-
-            // Optional `,` or `;` between arms.
-            self.eat(&TokenKind::Comma);
-            self.eat_separators();
-            // Exhaustiveness treats an error pattern as a wildcard. Keep a
-            // final fallback to avoid a spurious missing-case error, but
-            // never let a misplaced `else` hide subsequent valid arms.
-            if misplaced_else && !self.at(&TokenKind::RBrace) {
-                continue;
+                arms.push(MatchArm {
+                    id: this.next_id(),
+                    pattern,
+                    guard,
+                    body,
+                    span: arm_span,
+                });
             }
-            arms.push(MatchArm {
-                id: self.next_id(),
-                pattern,
-                guard,
-                body,
-                span: arm_span,
-            });
-        }
 
-        let end = self
-            .expect(&TokenKind::RBrace, bag)
-            .unwrap_or_else(|| self.cur_span());
-        self.grouping_depth = prev_depth;
-        self.allow_trailing_closure = prev_allow;
+            arms
+        });
 
         // Detect accidental second `{` right after a misparsed 0-param trailing closure
         if self.at(&TokenKind::LBrace) && !self.cur_has_leading_newline() {
@@ -1155,14 +860,13 @@ impl<'src> Parser<'src> {
             let _ = self.parse_block(bag);
         }
 
-        Expr {
-            id: self.next_id(),
-            kind: ExprKind::Match {
+        self.expr(
+            ExprKind::Match {
                 subject: Box::new(subject),
                 arms,
             },
-            span: start.merge_or_self(end),
-        }
+            start.merge_or_self(end),
+        )
     }
 
     fn at_match_else(&self) -> bool {
@@ -1202,15 +906,9 @@ impl<'src> Parser<'src> {
                     .with_help("put it in braces, as in `case .a => { return 1 }`"),
             );
         }
-        Expr {
-            id: self.next_id(),
-            kind: ExprKind::Block(crate::ast::Block {
-                id: self.next_id(),
-                stmts: statement.into_iter().collect(),
-                span,
-            }),
-            span,
-        }
+        let mut block = self.empty_block(span);
+        block.stmts.extend(statement);
+        self.expr(ExprKind::Block(block), span)
     }
 
     /// A missing `case` can occur at the first token on a line. Statement
@@ -1245,30 +943,17 @@ impl<'src> Parser<'src> {
             TokenKind::Ident(name) if name == "expect" => {
                 self.bump();
                 if self.expect(&TokenKind::LParen, bag).is_none() {
-                    return Expr {
-                        id: self.next_id(),
-                        kind: ExprKind::Error,
-                        span: start,
-                    };
+                    return self.expr(ExprKind::Error, start);
                 }
-                self.grouping_depth += 1;
-                let prev_allow = self.allow_trailing_closure;
-                self.allow_trailing_closure = true;
-                let inner = self.parse_expr(bag);
+                let (inner, end) = self.finish_brackets(&TokenKind::RParen, bag, Self::parse_expr);
                 let source_text = self.source_slice(inner.span).to_string();
-                let end = self
-                    .expect(&TokenKind::RParen, bag)
-                    .unwrap_or_else(|| self.cur_span());
-                self.grouping_depth = self.grouping_depth.saturating_sub(1);
-                self.allow_trailing_closure = prev_allow;
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::Expect {
+                self.expr(
+                    ExprKind::Expect {
                         expr: Box::new(inner),
                         source_text,
                     },
-                    span: start.merge_or_self(end),
-                }
+                    start.merge_or_self(end),
+                )
             }
             _ => {
                 let span = self.cur_span();
@@ -1277,11 +962,7 @@ impl<'src> Parser<'src> {
                         .with_code("E0106")
                         .with_primary_label(start.merge_or_self(span), "unknown `#` expression"),
                 );
-                Expr {
-                    id: self.next_id(),
-                    kind: ExprKind::Error,
-                    span: start.merge_or_self(span),
-                }
+                self.expr(ExprKind::Error, start.merge_or_self(span))
             }
         }
     }

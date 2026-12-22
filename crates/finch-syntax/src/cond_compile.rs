@@ -103,6 +103,11 @@ pub fn preprocess(
             }
             let cond_slice = &tokens[line_start..i];
 
+            let extra = match cond_slice {
+                [first, .., last] => Some(first.span.merge_or_self(last.span)),
+                [only] => Some(only.span),
+                [] => None,
+            };
             match dir {
                 Directive::If => {
                     let parent_active = stack.last().is_none_or(|f| f.currently_active);
@@ -116,85 +121,59 @@ pub fn preprocess(
                         seen_else: false,
                     });
                 }
-                Directive::ElseIf => {
-                    let cond_val = eval_condition_line(cond_slice, dir_span, env, bag);
-                    match stack.last_mut() {
-                        None => {
-                            bag.emit(
-                                Diagnostic::error("`#elseif` without matching `#if`")
-                                    .with_code("E0010")
-                                    .with_primary_label(dir_span, "unexpected `#elseif`"),
-                            );
-                        }
-                        Some(frame) => {
-                            if frame.seen_else {
-                                bag.emit(
-                                    Diagnostic::error("`#elseif` cannot appear after `#else`")
-                                        .with_code("E0010")
-                                        .with_primary_label(dir_span, "`#elseif` after `#else`"),
-                                );
-                                frame.currently_active = false;
-                            } else if frame.parent_active && !frame.branch_taken && cond_val {
-                                frame.branch_taken = true;
-                                frame.currently_active = true;
-                            } else {
-                                frame.currently_active = false;
-                            }
-                        }
-                    }
-                }
-                Directive::Else => {
-                    if let (Some(first), Some(last)) = (cond_slice.first(), cond_slice.last()) {
-                        let extra_span = first.span.merge_or_self(last.span);
-                        bag.emit(
-                            Diagnostic::error("unexpected tokens after `#else`")
-                                .with_code("E0011")
-                                .with_primary_label(
-                                    extra_span,
-                                    "`#else` does not accept a condition; use `#elseif`",
-                                ),
+                Directive::ElseIf | Directive::Else => {
+                    let is_else = dir == Directive::Else;
+                    let name = if is_else { "`#else`" } else { "`#elseif`" };
+                    if is_else && let Some(span) = extra {
+                        error(
+                            bag,
+                            "E0011",
+                            "unexpected tokens after `#else`".into(),
+                            span,
+                            "`#else` does not accept a condition; use `#elseif`".into(),
                         );
                     }
+                    let holds = is_else || eval_condition_line(cond_slice, dir_span, env, bag);
                     match stack.last_mut() {
-                        None => {
-                            bag.emit(
-                                Diagnostic::error("`#else` without matching `#if`")
-                                    .with_code("E0010")
-                                    .with_primary_label(dir_span, "unexpected `#else`"),
-                            );
+                        None => error(
+                            bag,
+                            "E0010",
+                            format!("{name} without matching `#if`"),
+                            dir_span,
+                            format!("unexpected {name}"),
+                        ),
+                        Some(frame) if frame.seen_else => {
+                            frame.currently_active = false;
+                            let (message, label) = if is_else {
+                                ("duplicate `#else` in `#if` block", "duplicate `#else`")
+                            } else {
+                                (
+                                    "`#elseif` cannot appear after `#else`",
+                                    "`#elseif` after `#else`",
+                                )
+                            };
+                            error(bag, "E0010", message.into(), dir_span, label.into());
                         }
                         Some(frame) => {
-                            if frame.seen_else {
-                                bag.emit(
-                                    Diagnostic::error("duplicate `#else` in `#if` block")
-                                        .with_code("E0010")
-                                        .with_primary_label(dir_span, "duplicate `#else`"),
-                                );
-                                frame.currently_active = false;
-                            } else {
-                                frame.seen_else = true;
-                                frame.currently_active = frame.parent_active && !frame.branch_taken;
-                                if frame.currently_active {
-                                    frame.branch_taken = true;
-                                }
-                            }
+                            frame.currently_active =
+                                frame.parent_active && !frame.branch_taken && holds;
+                            frame.branch_taken |= frame.currently_active;
+                            frame.seen_else = is_else;
                         }
                     }
                 }
                 Directive::EndIf => {
-                    if let (Some(first), Some(last)) = (cond_slice.first(), cond_slice.last()) {
-                        let extra_span = first.span.merge_or_self(last.span);
-                        bag.emit(
-                            Diagnostic::error("unexpected tokens after `#endif`")
-                                .with_code("E0011")
-                                .with_primary_label(extra_span, "unexpected tokens after `#endif`"),
-                        );
+                    if let Some(span) = extra {
+                        let text = "unexpected tokens after `#endif`";
+                        error(bag, "E0011", text.into(), span, text.into());
                     }
                     if stack.pop().is_none() {
-                        bag.emit(
-                            Diagnostic::error("`#endif` without matching `#if`")
-                                .with_code("E0010")
-                                .with_primary_label(dir_span, "unexpected `#endif`"),
+                        error(
+                            bag,
+                            "E0010",
+                            "`#endif` without matching `#if`".into(),
+                            dir_span,
+                            "unexpected `#endif`".into(),
                         );
                     }
                 }
@@ -231,6 +210,11 @@ pub fn preprocess(
 
     tokens.truncate(kept);
     tokens
+}
+
+fn error(bag: &mut DiagnosticBag, code: &'static str, text: String, span: Span, label: String) {
+    let error = Diagnostic::error(text).with_code(code);
+    bag.emit(error.with_primary_label(span, label));
 }
 
 fn match_directive(tokens: &[Token], idx: usize) -> Option<Directive> {

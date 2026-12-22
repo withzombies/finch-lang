@@ -13,11 +13,7 @@ impl<'src> Parser<'src> {
     pub fn parse_block(&mut self, bag: &mut DiagnosticBag) -> Block {
         let start = self.cur_span();
         if self.expect(&TokenKind::LBrace, bag).is_none() {
-            return Block {
-                id: self.next_id(),
-                stmts: Vec::new(),
-                span: start,
-            };
+            return self.empty_block(start);
         }
         self.parse_block_body_after_lbrace(start, bag)
     }
@@ -28,16 +24,10 @@ impl<'src> Parser<'src> {
         lbrace_span: Span,
         bag: &mut DiagnosticBag,
     ) -> Block {
-        let Some(parent) = self.enter(bag) else {
-            return Block {
-                id: self.next_id(),
-                stmts: Vec::new(),
-                span: self.cur_span(),
-            };
-        };
-        let result = self.parse_block_body_after_lbrace_inner(lbrace_span, bag);
-        self.leave(parent);
-        result
+        self.nested(bag, |this, bag| {
+            this.parse_block_body_after_lbrace_inner(lbrace_span, bag)
+        })
+        .unwrap_or_else(|| self.empty_block(self.cur_span()))
     }
 
     fn parse_block_body_after_lbrace_inner(
@@ -45,33 +35,22 @@ impl<'src> Parser<'src> {
         lbrace_span: Span,
         bag: &mut DiagnosticBag,
     ) -> Block {
-        let prev_depth = self.grouping_depth;
-        let prev_allow = self.allow_trailing_closure;
-        self.grouping_depth = 0;
-        self.allow_trailing_closure = true;
-
-        let mut stmts = Vec::new();
-        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            self.eat_separators();
-            if self.at(&TokenKind::RBrace) || self.at_eof() {
-                break;
+        let (stmts, end) = self.finish_braces(bag, |this, bag| {
+            let mut stmts = Vec::new();
+            while !this.at(&TokenKind::RBrace) && !this.at_eof() {
+                this.eat_separators();
+                if this.at(&TokenKind::RBrace) || this.at_eof() {
+                    break;
+                }
+                let before = this.pos;
+                stmts.push(this.parse_stmt(bag));
+                // Guarantee forward progress on malformed input
+                if this.pos == before && !this.at(&TokenKind::RBrace) && !this.at_eof() {
+                    this.bump();
+                }
             }
-            let before = self.pos;
-            let stmt = self.parse_stmt(bag);
-            stmts.push(stmt);
-            // Guarantee forward progress on malformed input
-            if self.pos == before && !self.at(&TokenKind::RBrace) && !self.at_eof() {
-                self.bump();
-            }
-        }
-
-        let end = self
-            .expect(&TokenKind::RBrace, bag)
-            .unwrap_or_else(|| self.cur_span());
-
-        self.grouping_depth = prev_depth;
-        self.allow_trailing_closure = prev_allow;
-
+            stmts
+        });
         Block {
             id: self.next_id(),
             stmts,
@@ -93,11 +72,7 @@ impl<'src> Parser<'src> {
             if self.at(&TokenKind::LBrace) {
                 return self.parse_block(bag);
             }
-            return Block {
-                id: self.next_id(),
-                stmts: Vec::new(),
-                span: brace_span,
-            };
+            return self.empty_block(brace_span);
         }
 
         let block = self.parse_block(bag);
@@ -193,17 +168,9 @@ impl<'src> Parser<'src> {
         let start = self.bump().span; // 'let' | 'var'
         let pattern = self.parse_pattern(bag);
 
-        let ty = if self.eat(&TokenKind::Colon).is_some() {
-            Some(self.parse_type(bag))
-        } else {
-            None
-        };
+        let ty = self.eat(&TokenKind::Colon).map(|_| self.parse_type(bag));
 
-        let init = if self.eat(&TokenKind::Eq).is_some() {
-            Some(self.parse_expr(bag))
-        } else {
-            None
-        };
+        let init = self.eat(&TokenKind::Eq).map(|_| self.parse_expr(bag));
 
         let end = init
             .as_ref()
@@ -247,11 +214,7 @@ impl<'src> Parser<'src> {
             };
         };
 
-        let ty = if self.eat(&TokenKind::Colon).is_some() {
-            Some(self.parse_type(bag))
-        } else {
-            None
-        };
+        let ty = self.eat(&TokenKind::Colon).map(|_| self.parse_type(bag));
 
         self.expect(&TokenKind::Eq, bag);
         let raw_init = self.parse_expr(bag);

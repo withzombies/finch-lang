@@ -30,14 +30,7 @@ impl<'src> Parser<'src> {
 
         // First trailing closure (unlabeled)
         let first_closure = self.parse_closure_expr(bag);
-        let first_span = first_closure.span;
-        trailing_args.push(CallArg {
-            label: None,
-            move_span: None,
-            value: first_closure,
-            is_trailing_closure: true,
-            span: first_span,
-        });
+        trailing_args.push(closure_arg(None, first_closure));
 
         // Subsequent labeled trailing closures: `label: { ... }`
         loop {
@@ -48,14 +41,7 @@ impl<'src> Parser<'src> {
             {
                 self.bump(); // ':'
                 let closure = self.parse_closure_expr(bag);
-                let arg_span = label.span.merge_or_self(closure.span);
-                trailing_args.push(CallArg {
-                    label: Some(label),
-                    move_span: None,
-                    value: closure,
-                    is_trailing_closure: true,
-                    span: arg_span,
-                });
+                trailing_args.push(closure_arg(Some(label), closure));
                 continue;
             }
 
@@ -73,14 +59,7 @@ impl<'src> Parser<'src> {
                     .with_help("write `label: { ... }` for every trailing closure after the first"),
                 );
                 let closure = self.parse_closure_expr(bag);
-                let arg_span = closure.span;
-                trailing_args.push(CallArg {
-                    label: None,
-                    move_span: None,
-                    value: closure,
-                    is_trailing_closure: true,
-                    span: arg_span,
-                });
+                trailing_args.push(closure_arg(None, closure));
                 continue;
             }
 
@@ -108,15 +87,14 @@ impl<'src> Parser<'src> {
                     span: full_span,
                 }
             }
-            _ => Expr {
-                id: self.next_id(),
-                kind: ExprKind::Call {
+            _ => self.expr(
+                ExprKind::Call {
                     callee: Box::new(base),
                     type_args: Vec::new(),
                     args: trailing_args,
                 },
-                span: full_span,
-            },
+                full_span,
+            ),
         }
     }
 
@@ -124,11 +102,7 @@ impl<'src> Parser<'src> {
     pub(crate) fn parse_closure_expr(&mut self, bag: &mut DiagnosticBag) -> Expr {
         let start = self.cur_span();
         if self.expect(&TokenKind::LBrace, bag).is_none() {
-            return Expr {
-                id: self.next_id(),
-                kind: ExprKind::Error,
-                span: start,
-            };
+            return self.expr(ExprKind::Error, start);
         }
 
         let (params, ret_ty) = self
@@ -139,15 +113,14 @@ impl<'src> Parser<'src> {
         let body = self.parse_block_body_after_lbrace(start, bag);
         let span = start.merge_or_self(body.span);
 
-        Expr {
-            id: self.next_id(),
-            kind: ExprKind::Closure {
+        self.expr(
+            ExprKind::Closure {
                 params,
                 ret_ty: ret_ty.map(Box::new),
                 body,
             },
             span,
-        }
+        )
     }
 
     /// Speculatively checks if the tokens immediately inside `{` form a closure signature
@@ -157,97 +130,68 @@ impl<'src> Parser<'src> {
         bag: &mut DiagnosticBag,
     ) -> Option<(Vec<ClosureParam>, Option<TypeExpr>)> {
         let cp = self.checkpoint(bag);
-        let mut params = Vec::new();
+        let header = self.closure_header(bag);
+        if header.is_none() {
+            self.restore(cp, bag);
+        }
+        header
+    }
 
-        if self.at(&TokenKind::LParen) {
-            self.bump(); // '('
+    fn closure_header(
+        &mut self,
+        bag: &mut DiagnosticBag,
+    ) -> Option<(Vec<ClosureParam>, Option<TypeExpr>)> {
+        let mut params = Vec::new();
+        if self.eat(&TokenKind::LParen).is_some() {
             self.grouping_depth += 1;
             if !self.at(&TokenKind::RParen) {
                 loop {
-                    let p_start = self.cur_span();
-                    let name = if let Some(ident) = self.eat_ident() {
-                        ident
-                    } else if let Some(sp) = self.eat_kw(Keyword::Underscore) {
-                        Ident::new("_", sp)
-                    } else {
-                        self.restore(cp, bag);
-                        return None;
+                    let name = self.eat_closure_param()?;
+                    let ty = match self.eat(&TokenKind::Colon) {
+                        Some(_) => Some(self.parse_valid_type(bag)?),
+                        None => None,
                     };
-
-                    let ty = if self.eat(&TokenKind::Colon).is_some() {
-                        let diag_before = bag.len();
-                        let t = self.parse_type(bag);
-                        if bag.len() > diag_before {
-                            self.restore(cp, bag);
-                            return None;
-                        }
-                        Some(t)
-                    } else {
-                        None
-                    };
-
-                    let p_end = ty.as_ref().map(|t| t.span).unwrap_or(name.span);
-                    params.push(ClosureParam {
-                        name,
-                        ty,
-                        span: p_start.merge_or_self(p_end),
-                    });
-
+                    let end = ty.as_ref().map_or(name.span, |t| t.span);
+                    let span = name.span.merge_or_self(end);
+                    params.push(ClosureParam { name, ty, span });
                     if !self.eat_comma_in_parens() {
                         break;
                     }
                 }
             }
-            if self.eat(&TokenKind::RParen).is_none() {
-                self.restore(cp, bag);
-                return None;
-            }
+            self.eat(&TokenKind::RParen)?;
             self.grouping_depth = self.grouping_depth.saturating_sub(1);
-        } else if matches!(
-            self.cur_kind(),
-            TokenKind::Ident(_) | TokenKind::Kw(Keyword::Underscore)
-        ) {
+        } else {
             loop {
-                let name = if let Some(ident) = self.eat_ident() {
-                    ident
-                } else if let Some(sp) = self.eat_kw(Keyword::Underscore) {
-                    Ident::new("_", sp)
-                } else {
-                    self.restore(cp, bag);
-                    return None;
-                };
+                let name = self.eat_closure_param()?;
                 let span = name.span;
-                params.push(ClosureParam {
-                    name,
-                    ty: None,
-                    span,
-                });
+                let ty = None;
+                params.push(ClosureParam { name, ty, span });
                 if self.eat(&TokenKind::Comma).is_none() {
                     break;
                 }
             }
-        } else {
-            return None;
         }
-
-        let ret_ty = if self.eat(&TokenKind::Arrow).is_some() {
-            let diag_before = bag.len();
-            let t = self.parse_type(bag);
-            if bag.len() > diag_before {
-                self.restore(cp, bag);
-                return None;
-            }
-            Some(t)
-        } else {
-            None
+        let ret_ty = match self.eat(&TokenKind::Arrow) {
+            Some(_) => Some(self.parse_valid_type(bag)?),
+            None => None,
         };
+        self.eat_kw(Keyword::In)?;
+        Some((params, ret_ty))
+    }
 
-        if self.eat_kw(Keyword::In).is_some() {
-            Some((params, ret_ty))
-        } else {
-            self.restore(cp, bag);
-            None
+    fn eat_closure_param(&mut self) -> Option<Ident> {
+        match self.eat_kw(Keyword::Underscore) {
+            Some(span) => Some(Ident::new("_", span)),
+            None => self.eat_ident(),
         }
+    }
+
+    /// A type, or `None` if it has an error.
+    fn parse_valid_type(&mut self, bag: &mut DiagnosticBag) -> Option<TypeExpr> {
+        let before = bag.len();
+        let ty = self.parse_type(bag);
+        (bag.len() == before).then_some(ty)
     }
 
     /// Peeks whether the `{` at the current position begins with a closure parameter header
@@ -286,5 +230,16 @@ impl<'src> Parser<'src> {
                 "wrap the call in parentheses, e.g. `{keyword} (users.contains {{ ... }}) {{ ... }}`, or pass the closure inside the argument list `{keyword} users.contains({{ ... }}) {{ ... }}`"
             )),
         );
+    }
+}
+
+fn closure_arg(label: Option<Ident>, closure: Expr) -> CallArg {
+    let start = label.as_ref().map_or(closure.span, |l| l.span);
+    CallArg {
+        label,
+        move_span: None,
+        span: start.merge_or_self(closure.span),
+        value: closure,
+        is_trailing_closure: true,
     }
 }

@@ -117,11 +117,7 @@ impl Parser<'_> {
                     .with_primary_label(span, "expected a value before this token")
                     .with_help("use `{{` and `}}` to write literal braces"),
             );
-            Expr {
-                id: self.next_id(),
-                span,
-                kind: ExprKind::Error,
-            }
+            self.expr(ExprKind::Error, span)
         } else {
             self.parse_expr(bag)
         }
@@ -179,14 +175,13 @@ impl Parser<'_> {
             );
             0
         });
-        Some(Expr {
-            id: self.next_id(),
-            kind: ExprKind::IntLit {
+        Some(self.expr(
+            ExprKind::IntLit {
                 raw,
                 value: value as u128,
                 base: IntBase::Decimal,
             },
             span,
-        })
+        ))
     }
 }
