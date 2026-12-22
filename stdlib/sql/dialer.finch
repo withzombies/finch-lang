@@ -15,6 +15,8 @@
 // }
 // ```
 
+import tls
+
 /// Opens a `WireStream` to an endpoint. Implementations must be `Send` structs.
 pub trait WireConnector {
     /// Open a byte stream to `endpoint` or return the connection error to the driver.
@@ -143,6 +145,12 @@ pub trait WireUpgrader {
     func upgradeStream(_ stream: WireStream, serverName: String) -> Result<WireStream, IOError>
 }
 
+/// Secures a stream with TLS. The certificate must match the server name.
+pub struct TlsWireUpgrader {
+    /// Trusted roots and an optional client certificate.
+    pub let config: tls.TlsClientConfig
+}
+
 /// Identity upgrader (no transformation).
 pub struct IdentityWireUpgrader {
     /// Descriptive tag, usually `"none"`. The upgrader always returns the original stream.
@@ -181,12 +189,21 @@ impl WireTlsPolicy {
         return WireTlsPolicy(mode: .disable, serverName: "", upgrader: u)
     }
 
+    /// Requires TLS with a certificate for `serverName`, which can be a host name
+    /// or an IP address. Without `config`, only public certificate authorities
+    /// are trusted.
+    pub static func verified(serverName: String, config: tls.TlsClientConfig? = nil) -> WireTlsPolicy {
+        let trust = config ?? tls.TlsClientConfig.defaultWebpki()
+        return WireTlsPolicy.require(TlsWireUpgrader(config: trust), serverName: serverName)
+    }
+
     /// Requires an upgrade performed by `upgrader`.
     pub static func require(_ upgrader: any WireUpgrader & Send, serverName: String) -> WireTlsPolicy {
         WireTlsPolicy(mode: .require, serverName: serverName, upgrader: upgrader)
     }
 
-    /// Upgrades with `upgrader` when the server allows it.
+    /// Upgrades with `upgrader` when the server allows it. Anyone between you and
+    /// the server can force plaintext, so use `verified` across a network.
     pub static func prefer(_ upgrader: any WireUpgrader & Send, serverName: String) -> WireTlsPolicy {
         WireTlsPolicy(mode: .prefer, serverName: serverName, upgrader: upgrader)
     }
@@ -309,6 +326,12 @@ impl WireConnector for UpgradingWireConnector {
     func connect(_ endpoint: String) -> Result<WireStream, IOError> {
         let stream = self.inner.dial(endpoint)?
         return stream.upgradeWith(self.upgrader, serverName: self.serverName)
+    }
+}
+
+impl WireUpgrader for TlsWireUpgrader {
+    func upgradeStream(_ stream: WireStream, serverName: String) -> Result<WireStream, IOError> {
+        stream.secured(serverName: serverName, config: self.config)
     }
 }
 

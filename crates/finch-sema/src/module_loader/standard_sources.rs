@@ -288,6 +288,7 @@ standard_modules! {
         "redis/connection_tests",
         "redis/proxy_tests",
         "redis/tunnel_tests",
+        "redis/tls_tests",
     ],
     "postgres" => STD_POSTGRES [
         "postgres/postgres",
@@ -315,6 +316,7 @@ standard_modules! {
         "sql/query_tests",
         "sql/wire_tests",
         "sql/transport_tests",
+        "sql/tls_tests",
     ],
     "mysql" => STD_MYSQL [
         "mysql/mysql",
@@ -337,6 +339,7 @@ standard_modules! {
         "tls/session",
         "tls/wire",
         "tls/writer",
+        "tls/connection",
         "tls/tls_tests",
         "tls/lifetime_tests",
         "tls/stream_tests",

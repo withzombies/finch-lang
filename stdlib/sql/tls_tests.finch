@@ -1,0 +1,81 @@
+// Real TLS between two ends of a wire stream, with a certificate made here.
+
+func identityFor(_ name: String) -> (tls.SelfSignedIdentity, tls.TlsClientConfig)? {
+    guard let id = tls.SelfSignedIdentity.generate([name]).ok() else { return nil }
+    let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
+    return .some((id, trust))
+}
+
+// Agree in plaintext first, as PostgreSQL and MySQL do, then echo one line.
+func serveUpgrade(_ stream: WireStream, _ id: tls.SelfSignedIdentity) -> Result<Void, IOError> {
+    if stream.readByte()? != 83 { return .err(.other("no request")) }
+    stream.writeText("S")?
+    let secure = tls.TlsConnection.server(over: stream, config: tls.TlsServerConfig.fromIdentity(id))
+        .mapError { e in IOError.other(e.description()) }?
+    let echoed = secure.use { wire in wire.read(1000).andThen { data in wire.writeAll(data) } }
+    return if secure.isClosed() { echoed } else { .err(.other("still open")) }
+}
+
+func ask(_ stream: WireStream, _ policy: WireTlsPolicy) -> Result<String, IOError> {
+    stream.writeText("S")?
+    _ = stream.readByte()?
+    let secure = policy.apply(stream)?
+    return secure.use { wire in
+        wire.writeText("password\n")?
+        return wire.readLine()
+    }
+}
+
+@Test
+func verifiedPolicyEncryptsAfterAPlaintextRequest() {
+    guard case let .some((id, trust)) = identityFor("db.example") else {
+        #expect(false)
+        return
+    }
+    let (client, server) = WireStream.memoryPair()
+    par let served = serveUpgrade(server, id)
+    #expect(ask(client, WireTlsPolicy.verified(serverName: "db.example", config: .some(trust))) == .ok("password"))
+    #expect(served.isOk)
+    #expect(client.isClosed())
+}
+
+@Test
+func verifiedPolicyRefusesTheWrongNameOrAnUnknownAuthority() {
+    guard case let .some((id, trust)) = identityFor("db.example") else {
+        #expect(false)
+        return
+    }
+    let policies: [WireTlsPolicy] = [WireTlsPolicy.verified(serverName: "other.example", config: .some(trust)),
+        WireTlsPolicy.verified(serverName: "db.example")]
+    for policy in policies {
+        let (client, server) = WireStream.memoryPair()
+        par let served = serveUpgrade(server, id)
+        let answer = client.use { stream in ask(stream, policy) }
+        #expect(answer.isErr)
+        #expect(served.isErr)
+    }
+}
+
+@Test
+func cancellingASecureExchangeClosesTheConnectionUnderneath() {
+    guard case let .some((id, trust)) = identityFor("db.example") else {
+        #expect(false)
+        return
+    }
+    let run = tasks.withTimeout(milliseconds: 10_000) { () -> Result<Bool, IOError> in
+        io.withListener("127.0.0.1:0") { listener in
+            par let served = { () -> Bool in
+                guard let socket = listener.accept().ok() else { return false }
+                let config = tls.TlsServerConfig.fromIdentity(id)
+                guard let secure = tls.TlsConnection.server(over: WireStream.tcp(socket), config: config).ok() else { return false }
+                // The client gives up without a closing alert.
+                return secure.read(10) == .ok([])
+            }()
+            let stream = WireStream.tcp(io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?)
+            let secure = stream.secured(serverName: "db.example", config: trust)?
+            let waited = tasks.withTimeout(milliseconds: 50) { secure.exchange { wire in wire.readByte() } }
+            return .ok(waited.isErr && secure.isClosed() && secure.writeText("x") == .err(.closed) && served)
+        }
+    }
+    #expect(run == .ok(true))
+}

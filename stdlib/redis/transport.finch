@@ -8,7 +8,9 @@
 // precondition(client.readValue() == .ok(.integer(42)))
 // ```
 
+import io
 import tasks
+import tls
 
 /// A byte transport a `RedisStream` reads from and writes to. Implementations
 /// that are `Send` structs can be pooled and shared across green threads.
@@ -113,6 +115,15 @@ impl RedisStream {
     pub static func overSocket(_ socket: Socket) -> RedisStream {
         let t: any RedisTransport & Send = TcpTransport(socket: socket)
         return RedisStream(transport: t, cleanup: .tcp(socket))
+    }
+
+    /// Completes a TLS client handshake over this stream, as `rediss://` does.
+    /// Read and write only through the returned stream.
+    pub func secured(serverName: String, config: tls.TlsClientConfig) -> Result<RedisStream, RedisError> {
+        let secure = tls.TlsConnection.client(over: RedisLink(raw: self), serverName: serverName, config: config)
+            .mapError { e in RedisError.connection(e.description()) }?
+        let t: any RedisTransport & Send = SecureTransport(tls: secure, raw: self)
+        return .ok(RedisStream(transport: t, cleanup: self.cleanup))
     }
 
     static func overMemory(_ endpoint: MemoryTransport) -> RedisStream {
@@ -258,6 +269,43 @@ impl RedisTransport for TcpTransport {
 
     func close() {
         self.socket.close()
+    }
+}
+
+// Encrypted bytes on their way between TLS and the stream underneath.
+struct RedisLink { let raw: RedisStream }
+
+impl io.ByteReader for RedisLink {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        match self.raw.readAvailable(maxBytes) {
+            case .err(.closed) => .ok([])
+            case let other => other.mapError { e in IOError.other(e.description()) }
+        }
+    }
+}
+
+impl io.ByteWriter for RedisLink {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        self.raw.writeAll(chunk).mapError { e in IOError.other(e.description()) }
+    }
+}
+
+struct SecureTransport {
+    let tls: tls.TlsConnection
+    let raw: RedisStream
+}
+
+impl RedisTransport for SecureTransport {
+    func readSome(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        let got = self.tls.read(maxBytes)?
+        return if got.isEmpty { .err(.closed) } else { .ok(got) }
+    }
+
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { self.tls.writeAll(bytes) }
+
+    func close() {
+        self.tls.close()
+        self.raw.close()
     }
 }
 

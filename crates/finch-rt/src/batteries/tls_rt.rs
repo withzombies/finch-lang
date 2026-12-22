@@ -437,14 +437,23 @@ buffer_export! {
 
 fn write_plaintext(id: i64, in_bytes: &[u8]) -> *mut ObjHeader {
     with_session(id, |session| {
-        if !in_bytes.is_empty()
-            && let Err(e) = session.conn.writer().write_all(in_bytes)
-        {
-            return wire_err(ERR_INTERNAL, &format!("tls write plaintext failed: {e}"));
-        }
-        match drain_outbound_tls(&mut session.conn) {
-            Ok(out_cipher) => wire_ok(&out_cipher),
-            Err(msg) => wire_err(ERR_INTERNAL, &msg),
+        // rustls holds at most 64 KiB of unsent data. Take each part out as
+        // records before adding the next.
+        let mut out_cipher = Vec::new();
+        let mut rest = in_bytes;
+        loop {
+            let (part, later) = rest.split_at(rest.len().min(32 * 1024));
+            if let Err(e) = session.conn.writer().write_all(part) {
+                return wire_err(ERR_INTERNAL, &format!("tls write plaintext failed: {e}"));
+            }
+            match drain_outbound_tls(&mut session.conn) {
+                Ok(records) => out_cipher.extend_from_slice(&records),
+                Err(msg) => return wire_err(ERR_INTERNAL, &msg),
+            }
+            if later.is_empty() {
+                return wire_ok(&out_cipher);
+            }
+            rest = later;
         }
     })
 }

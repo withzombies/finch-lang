@@ -8,6 +8,7 @@
 // ```
 
 import io
+import tls
 
 /// One proxy hop of a `RedisDialer`, in the order the client reaches them.
 pub enum ProxyHop: Equatable, Debug {
@@ -22,6 +23,12 @@ pub enum ProxyHop: Equatable, Debug {
 pub struct RedisDialer {
     let base: DialBase
     let hops: [ProxyHop]
+    let secure: RedisTls? = nil
+}
+
+struct RedisTls {
+    let serverName: String
+    let config: tls.TlsClientConfig
 }
 
 impl RedisDialer {
@@ -39,12 +46,20 @@ impl RedisDialer {
 
     /// Reaches `proxyAddr` with `inner`, then asks it (SOCKS5 CONNECT) for the target.
     pub static func socks5(proxyAddr: String, inner: RedisDialer) -> RedisDialer {
-        RedisDialer(base: inner.base, hops: inner.hops.appending(.socks5(proxyAddr)))
+        inner.copy(hops: inner.hops.appending(.socks5(proxyAddr)))
     }
 
     /// Reaches `proxyAddr` with `inner`, then tunnels with HTTP `CONNECT`.
     pub static func httpConnect(proxyAddr: String, inner: RedisDialer) -> RedisDialer {
-        RedisDialer(base: inner.base, hops: inner.hops.appending(.httpConnect(proxyAddr)))
+        inner.copy(hops: inner.hops.appending(.httpConnect(proxyAddr)))
+    }
+
+    /// Requires TLS all the way to the Redis server, through any proxies. The
+    /// certificate must match `serverName`, a host name or an IP address. Without
+    /// `config`, only public certificate authorities are trusted.
+    pub func withTls(serverName: String, config: tls.TlsClientConfig? = nil) -> RedisDialer {
+        let trust = config ?? tls.TlsClientConfig.defaultWebpki()
+        return self.copy(secure: .some(RedisTls(serverName: serverName, config: trust)))
     }
 
     /// Proxy hops in contact order.
@@ -52,8 +67,17 @@ impl RedisDialer {
         self.hops
     }
 
-    /// Opens a stream to `address`, negotiating every proxy hop.
+    /// Opens a stream to `address`, negotiating every proxy hop and then TLS.
     pub func dial(_ address: String) -> Result<RedisStream, RedisError> {
+        let stream = self.dialPlain(address)?
+        guard let secure = self.secure else { return .ok(stream) }
+        return stream.secured(serverName: secure.serverName, config: secure.config).mapError { e in
+            stream.close()
+            return e
+        }
+    }
+
+    func dialPlain(_ address: String) -> Result<RedisStream, RedisError> {
         if self.hops.isEmpty {
             return self.dialBase(address)
         }

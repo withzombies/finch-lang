@@ -60,7 +60,7 @@ func lineLimitAppliesBeforeConsumingACompleteTlsRecord() {
     #expect(result == .ok(true))
 }
 
-// Each task sends lines of one letter. The first is longer than one record,
+// Each task sends lines of one letter. The first is longer than rustls can hold,
 // and many short ones make the tasks compete for the next.
 func collectLines(_ client: TlsStream, tasks count: Int, lines: Int) -> Result<Int, IOError> {
     guard let writer = client.writer() else { return .err(.unsupported) }
@@ -69,7 +69,7 @@ func collectLines(_ client: TlsStream, tasks count: Int, lines: Int) -> Result<I
             scope.spawn {
                 let letter = ["a", "b", "c", "d"][task % 4]
                 for n in 0..<lines {
-                    let line = letter.repeating(if n == 0 { 20_000 } else { 20 }) + "\n"
+                    let line = letter.repeating(if n == 0 { 200_000 } else { 20 }) + "\n"
                     _ = writer.writeAll(line.utf8.toArray())
                 }
             }
@@ -78,7 +78,7 @@ func collectLines(_ client: TlsStream, tasks count: Int, lines: Int) -> Result<I
         while whole < count * lines {
             let line = (client.readLine()?).utf8.toArray()
             guard let letter = line.first else { return .ok(whole) }
-            if (line.count == 20_000 || line.count == 20) && line.allSatisfy({ byte in byte == letter }) { whole += 1 }
+            if (line.count == 200_000 || line.count == 20) && line.allSatisfy({ byte in byte == letter }) { whole += 1 }
         }
         return .ok(whole)
     }

@@ -1,0 +1,106 @@
+// Secure an open connection that tasks hand to one another, such as one in
+// a database pool. The caller closes the link underneath.
+// ```finch
+// import tls
+// import io
+// func secure(_ socket: Socket) -> Result<tls.TlsConnection, tls.TlsError> {
+//     tls.TlsConnection.client(over: io.SocketTransport.wrap(socket), serverName: "db.example",
+//         config: tls.TlsClientConfig.defaultWebpki())
+// }
+// ```
+
+import io
+
+/// A TLS connection that tasks can share, over any shareable byte link.
+/// Use `TlsStream` when one task owns the connection and its socket.
+pub class TlsConnection {
+    let output: TlsWriter
+    let input: Mutex<TlsInput>
+    // One read at a time, so that data arrives in order.
+    let reading: Semaphore = Semaphore(1)
+}
+
+struct TlsInput {
+    let plain: [UInt8]
+    let ended: Bool = false
+}
+
+impl TlsConnection {
+    /// Completes a client handshake over an open `link`. The certificate must
+    /// match `serverName`, which can be a host name or an IP address.
+    pub static func client(
+        over link: any ByteReader & ByteWriter & Send, serverName: String, config: TlsClientConfig
+    ) -> Result<TlsConnection, TlsError> {
+        let (session, hello) = TlsSession.client(serverName: serverName, config: config)?
+        link.writeAll(hello).mapError(tlsLinkError)?
+        return TlsConnection.handshake(session, link)
+    }
+
+    /// Completes a server handshake over an open `link`.
+    pub static func server(
+        over link: any ByteReader & ByteWriter & Send, config: TlsServerConfig
+    ) -> Result<TlsConnection, TlsError> {
+        TlsConnection.handshake(TlsSession.server(config: config)?, link)
+    }
+
+    static func handshake(
+        _ session: TlsSession, _ link: any ByteReader & ByteWriter & Send
+    ) -> Result<TlsConnection, TlsError> {
+        let early = tlsDriveHandshake(session, { n in link.read(n) }, { data in link.writeAll(data) })?
+        return .ok(TlsConnection(
+            output: TlsWriter(session: session, link: link), input: Mutex(TlsInput(plain: early))
+        ))
+    }
+
+    /// Use the connection, then send a closing alert. Cancellation ends it for
+    /// every task without writing. The link stays open for its owner to close.
+    pub func use<T>(_ body: (TlsConnection) -> T) -> T {
+        scoped {
+            let result = body(self)
+            self.close()
+            return result
+        } onExit: {
+            self.output.abort()
+        }
+    }
+
+    /// Sends a closing alert unless a write is stuck. Later calls fail with
+    /// `.closed`. The link stays open for its owner to close.
+    pub func close() { self.output.close() }
+
+    /// True once the connection has ended for every task that uses it.
+    pub func isClosed() -> Bool { self.output.isClosed() }
+
+    func takePlain(_ limit: Int) -> [UInt8] {
+        self.input.withLock { held in
+            let n = if held.plain.count < limit { held.plain.count } else { limit }
+            return (held.copy(plain: held.plain.slice(n..<held.plain.count)), held.plain.prefix(n))
+        }
+    }
+}
+
+impl ByteReader for TlsConnection {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
+        return self.reading.withPermit {
+            while true {
+                if self.isClosed() { return .err(.closed) }
+                let ready = self.takePlain(maxBytes)
+                if !ready.isEmpty || self.input.read().ended { return .ok(ready) }
+                let records = self.output.link.read(16384)?
+                let next = if records.isEmpty { TlsInput(plain: [], ended: true) } else {
+                    let step = self.output.receive(records)?
+                    TlsInput(plain: step.plaintext, ended: step.isPeerClosed())
+                }
+                _ = self.input.update { _ in next }
+            }
+            return .err(.closed)
+        }
+    }
+}
+
+impl ByteWriter for TlsConnection {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> { self.output.writeAll(chunk) }
+}
+
+func tlsLinkError(_ error: IOError) -> TlsError { .io(io.errorMessage(error)) }

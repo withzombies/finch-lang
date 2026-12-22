@@ -8,7 +8,9 @@
 // precondition(client.readExact(4) == .ok("body".utf8.toArray()))
 // ```
 
+import io
 import tasks
+import tls
 
 /// A duplex byte transport. Implementations must be `Send` structs so pooled
 /// connections can move between green threads.
@@ -62,7 +64,7 @@ pub struct MemoryWireTransport {
 }
 
 /// Toy reversible XOR "cipher" used to exercise STARTTLS upgrade plumbing in tests.
-/// It provides NO security; real deployments plug in the `tls` module's upgrader.
+/// It provides NO security. Use `TlsWireUpgrader` for a real connection.
 pub struct XorWireTransport {
     let inner: any WireTransport & Send
     /// Byte applied to each incoming and outgoing byte in protocol tests.
@@ -198,18 +200,25 @@ impl WireStream {
             returned = true
             return result
         } onExit: {
-            if !returned {
-                _ = self.pending.closed.add(1)
-                match self.backend {
-                    case let .tcp(socket) => socket.close()
-                    case let .memory(input, output) => {
-                        input.close()
-                        output.close()
-                    }
-                    case .custom(_) => {}
-                }
-            }
+            if !returned { self.discard() }
         }
+    }
+
+    // Cleanup cannot call a custom transport.
+    func discard() {
+        _ = self.pending.closed.add(1)
+        match self.innermost() {
+            case let .tcp(socket) => socket.close()
+            case let .memory(input, output) => {
+                input.close()
+                output.close()
+            }
+            case .secure(_) | .custom(_) => {}
+        }
+    }
+
+    func innermost() -> WireBackend {
+        if case let .secure(layer) = self.backend { layer.innermost } else { self.backend }
     }
 
     /// Whether the local end of this stream was closed or cancelled.
@@ -223,6 +232,10 @@ impl WireStream {
             case let .memory(inbox, outbox) => {
                 outbox.close()
                 inbox.close()
+            }
+            case let .secure(layer) => {
+                layer.tls.close()
+                layer.raw.close()
             }
             case let .custom(t) => t.close()
         }
@@ -239,6 +252,15 @@ impl WireStream {
         upgrader.upgradeStream(self, serverName: serverName)
     }
 
+    /// Completes a TLS client handshake over this stream. Read and write only
+    /// through the returned stream, which closes this one when it closes.
+    pub func secured(serverName: String, config: tls.TlsClientConfig) -> Result<WireStream, IOError> {
+        let secure = tls.TlsConnection.client(over: self, serverName: serverName, config: config)
+            .mapError { e in IOError.other(e.description()) }?
+        let layer = SecureWire(tls: secure, raw: self, innermost: self.innermost())
+        return .ok(WireStream(backend: .secure(layer), xorKey: 0, pending: WireReadBuffer()))
+    }
+
     func fill() -> Result<Void, IOError> {
         let more = self.rawReadSome(16384)?
         if more.isEmpty { return .err(.closed) }
@@ -251,6 +273,7 @@ impl WireStream {
         let raw = match self.backend {
             case let .tcp(sock) => sock.read(maxBytes: maxBytes)?
             case let .memory(inbox, _) => memoryPipeRead(inbox, maxBytes)?
+            case let .secure(layer) => layer.tls.read(maxBytes)?
             case let .custom(t) => t.readSome(maxBytes)?
         }
         return .ok(raw)
@@ -274,6 +297,7 @@ impl WireStream {
         return match self.backend {
             case let .tcp(sock) => socketWriteBytes(sock, payload)
             case let .memory(_, outbox) => memoryPipeWrite(outbox, payload)
+            case let .secure(layer) => layer.tls.writeAll(payload)
             case let .custom(t) => t.writeAll(payload)
         }
     }
@@ -342,6 +366,14 @@ impl WireTransport for WireStream {
     }
 }
 
+impl io.ByteReader for WireStream {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> { self.readBytes(maxBytes: maxBytes) }
+}
+
+impl io.ByteWriter for WireStream {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> { self.rawWriteAll(chunk) }
+}
+
 // Private helpers
 
 func socketWriteBytes(_ socket: Socket, _ bytes: [UInt8]) -> Result<Void, IOError> {
@@ -361,7 +393,15 @@ func xorBytes(_ bytes: [UInt8], _ key: UInt8) -> [UInt8] {
 enum WireBackend {
     case tcp(Socket)
     case memory(MemoryPipe, MemoryPipe)
+    case secure(SecureWire)
     case custom(any WireTransport & Send)
+}
+
+class SecureWire {
+    let tls: tls.TlsConnection
+    let raw: WireStream
+    // The transport below every layer of TLS.
+    let innermost: WireBackend
 }
 
 // A small read advances the offset instead of copying every unread byte.

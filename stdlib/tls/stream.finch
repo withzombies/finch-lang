@@ -87,7 +87,7 @@ impl TlsStream {
             writeFn: { b in socket.writeBytes(b) },
             closeFn: { socket.close() }
         )?
-        stream.output = .some(TlsWriter(sessionId: stream.session.sessionId, socket: socket))
+        stream.output = .some(TlsWriter.over(socket, session: stream.session))
         return .ok(stream)
     }
 
@@ -102,7 +102,7 @@ impl TlsStream {
             writeFn: { b in socket.writeBytes(b) },
             closeFn: { socket.close() }
         )?
-        stream.output = .some(TlsWriter(sessionId: stream.session.sessionId, socket: socket))
+        stream.output = .some(TlsWriter.over(socket, session: stream.session))
         return .ok(stream)
     }
 
@@ -242,7 +242,7 @@ impl TlsStream {
                 return .ok(false)
             }
             let step = if let output = self.output {
-                output.receive(chunk, for: self.session)?
+                output.receive(chunk)?
             } else {
                 let step = self.session.feedCiphertext(chunk).mapError(tlsTransportError)?
                 if !step.outboundCiphertext.isEmpty { wf(step.outboundCiphertext)? }

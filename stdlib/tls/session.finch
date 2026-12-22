@@ -20,7 +20,7 @@
 /// encryption/decryption purely via byte slices with zero I/O assumptions.
 pub class TlsSession {
     let sessionId: Int
-    var freed: Bool
+    let freed: Atomic<Int> = Atomic(0)
 }
 
 impl TlsSession {
@@ -31,10 +31,7 @@ impl TlsSession {
     }
 
     func dispose() {
-        if !self.freed {
-            self.freed = true
-            let _ = rt_tls_dispose(self.sessionId)
-        }
+        if self.freed.fetchAdd(1) == 0 { let _ = rt_tls_dispose(self.sessionId) }
     }
 
     /// Creates a new TLS client state machine for `serverName`, returning the session and
@@ -50,7 +47,7 @@ impl TlsSession {
         let payload = tlsCheckWireOk(wire)?
         let (sessionId, helloStart) = tlsReadI64BE(payload, 0)?
         let clientHello = payload.slice(helloStart..<payload.count)
-        return .ok((TlsSession(sessionId: sessionId, freed: false), clientHello))
+        return .ok((TlsSession(sessionId: sessionId), clientHello))
     }
 
     /// Creates a new TLS server state machine using `config`.
@@ -61,12 +58,12 @@ impl TlsSession {
         let wire = rt_tls_server_new(config.certPem, config.keyPem, config.encodeAlpnWire())
         let payload = tlsCheckWireOk(wire)?
         let (sessionId, _) = tlsReadI64BE(payload, 0)?
-        return .ok(TlsSession(sessionId: sessionId, freed: false))
+        return .ok(TlsSession(sessionId: sessionId))
     }
 
     /// Returns `true` once `close()` has freed the underlying runtime session.
     pub func isClosed() -> Bool {
-        self.freed
+        self.freed.read() > 0
     }
 
     /// Feeds encrypted bytes from the peer and drains any outbound handshake/alert
@@ -77,7 +74,7 @@ impl TlsSession {
 
     /// Held output stays in the session and comes before its next record.
     func feed(_ ciphertext: [UInt8], holdOutput: Bool) -> Result<TlsStepResult, TlsError> {
-        if self.freed {
+        if self.isClosed() {
             return .err(.closed)
         }
         let wire = rt_tls_feed_ciphertext(self.sessionId, ciphertext, if holdOutput { 1 } else { 0 })
@@ -93,7 +90,7 @@ impl TlsSession {
 
     /// Encrypts application `plaintext` into outbound TLS record ciphertext.
     pub func writePlaintext(_ plaintext: [UInt8]) -> Result<[UInt8], TlsError> {
-        if self.freed {
+        if self.isClosed() {
             return .err(.closed)
         }
         if plaintext.isEmpty {
@@ -106,7 +103,7 @@ impl TlsSession {
 
     /// Queues a TLS `close_notify` alert and returns the resulting ciphertext to send.
     pub func sendCloseNotify() -> Result<[UInt8], TlsError> {
-        if self.freed {
+        if self.isClosed() {
             let empty: [UInt8] = []
             return .ok(empty)
         }
@@ -116,7 +113,7 @@ impl TlsSession {
 
     /// Queries the current handshake state, negotiated TLS version, and ALPN protocol.
     pub func info() -> Result<TlsSessionInfo, TlsError> {
-        if self.freed {
+        if self.isClosed() {
             return .err(.closed)
         }
         let wire = rt_tls_session_info(self.sessionId)
@@ -148,16 +145,13 @@ impl TlsSession {
 
     /// Frees the underlying `rustls` session handle idempotently.
     pub func close() {
-        if !self.freed {
-            self.freed = true
-            let _ = rt_tls_free(self.sessionId)
-        }
+        if self.freed.fetchAdd(1) == 0 { let _ = rt_tls_free(self.sessionId) }
     }
 }
 
 impl Drop for TlsSession {
     func drop() {
-        if !self.freed { let _ = rt_tls_dispose(self.sessionId) }
+        if self.freed.fetchAdd(1) == 0 { let _ = rt_tls_dispose(self.sessionId) }
     }
 }
 

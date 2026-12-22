@@ -14,38 +14,45 @@
 import io
 import sync
 
-/// The sending half of a `TlsStream`, which any number of tasks can share.
+/// The sending half of a TLS connection, which any number of tasks can share.
 /// The peer checks records in the order they were encrypted. One turn therefore
 /// covers encrypting and writing, for data, alerts and replies to the peer.
 pub class TlsWriter {
-    let sessionId: Int
-    let socket: Socket
+    let session: TlsSession
+    let link: any ByteReader & ByteWriter & Send
+    // Cleanup can close a known socket, but cannot call a custom link.
+    let socket: Socket? = nil
     let turn: Semaphore = Semaphore(1)
     let ended: Atomic<Int> = Atomic(0)
 }
 
 impl TlsWriter {
+    static func over(_ socket: Socket, session: TlsSession) -> TlsWriter {
+        TlsWriter(session: session, link: io.SocketTransport.wrap(socket), socket: .some(socket))
+    }
+
     /// Encrypts and writes all of `bytes`. A slow peer makes this wait. An
     /// interrupted write ends the connection, since a record may be incomplete.
     pub func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> {
         if bytes.isEmpty { return if self.isClosed() { .err(.closed) } else { .ok(()) } }
         return self.turn.withPermit {
-            self.send(rt_tls_write_plaintext(self.sessionId, bytes))
+            if self.isClosed() { return .err(.closed) }
+            return self.send(self.session.writePlaintext(bytes))
         }
     }
 
     /// True once the connection has ended for every task that uses it.
     pub func isClosed() -> Bool { self.ended.read() > 0 }
 
-    /// Decrypt input for the stream that owns this writer. A peer that does not
-    /// read can block a write, and must not stop this task from reading. While
-    /// another task writes, any reply stays queued and precedes the next record.
-    func receive(_ ciphertext: [UInt8], for session: TlsSession) -> Result<TlsStepResult, IOError> {
+    /// Decrypt input for the task that reads. A peer that does not read can
+    /// block a write, and must not stop this task from reading. While another
+    /// task writes, any reply stays queued and precedes the next record.
+    func receive(_ ciphertext: [UInt8]) -> Result<TlsStepResult, IOError> {
         if self.turn.tryAcquire() == .busy {
-            return session.feed(ciphertext, holdOutput: true).mapError(tlsTransportError)
+            return self.session.feed(ciphertext, holdOutput: true).mapError(tlsTransportError)
         }
         return scoped {
-            let step = session.feed(ciphertext, holdOutput: false).mapError(tlsTransportError)?
+            let step = self.session.feed(ciphertext, holdOutput: false).mapError(tlsTransportError)?
             if !step.outboundCiphertext.isEmpty { self.put(step.outboundCiphertext)? }
             return .ok(step)
         } onExit: {
@@ -55,14 +62,17 @@ impl TlsWriter {
 
     /// Tell the peer that no more data follows. Later writes fail.
     func finish() -> Result<Void, IOError> {
-        self.turn.withPermit { self.send(rt_tls_send_close_notify(self.sessionId)) }
+        self.turn.withPermit {
+            if self.isClosed() { return .err(.closed) }
+            return self.send(self.session.sendCloseNotify())
+        }
     }
 
-    /// As `finish`, but skip the alert if a write is stuck, and close the socket.
+    /// As `finish`, but skip the alert if a write is stuck, and end the connection.
     func close() {
-        if self.turn.tryAcquire() == .granted {
+        if !self.isClosed() && self.turn.tryAcquire() == .granted {
             scoped {
-                _ = self.send(rt_tls_send_close_notify(self.sessionId))
+                _ = self.send(self.session.sendCloseNotify())
             } onExit: {
                 self.turn.release()
             }
@@ -72,17 +82,16 @@ impl TlsWriter {
 
     func abort() {
         _ = self.ended.add(1)
-        self.socket.close()
+        if let socket = self.socket { socket.close() }
     }
 
-    func send(_ wire: [UInt8]) -> Result<Void, IOError> {
-        if self.isClosed() { return .err(.closed) }
-        match tlsCheckWireOk(wire) {
-            case let .ok(records) => {
-                return if records.isEmpty { .ok(()) } else { self.put(records) }
+    func send(_ records: Result<[UInt8], TlsError>) -> Result<Void, IOError> {
+        match records {
+            case let .ok(bytes) => {
+                return if bytes.isEmpty { .ok(()) } else { self.put(bytes) }
             }
             case let .err(e) => {
-                // The stream and its session are gone.
+                // The session is gone, so nothing more can be sent.
                 self.abort()
                 return .err(tlsTransportError(e))
             }
@@ -92,7 +101,7 @@ impl TlsWriter {
     func put(_ records: [UInt8]) -> Result<Void, IOError> {
         var sent = false
         return scoped {
-            let result = self.socket.writeBytes(records)
+            let result = self.link.writeAll(records)
             sent = result.isOk
             return result
         } onExit: {
@@ -101,4 +110,9 @@ impl TlsWriter {
     }
 }
 
-func tlsTransportError(_ error: TlsError) -> IOError { .other(error.description()) }
+func tlsTransportError(_ error: TlsError) -> IOError {
+    match error {
+        case .closed => .closed
+        case _ => .other(error.description())
+    }
+}

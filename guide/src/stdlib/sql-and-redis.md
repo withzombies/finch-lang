@@ -166,6 +166,47 @@ dialers use the same [host and port rules](ip-and-dns.md) for direct
 connections and proxies. A SOCKS5 proxy receives an IP literal as
 address bytes and a host name as text for remote resolution.
 
+### Connecting over TLS
+
+Connections are plaintext unless you ask for TLS. Across a network, use
+`verified`. It fails if the server has no TLS, or if its certificate comes
+from an unknown authority or names another server.
+
+```finch
+import postgres
+import sql
+import tls
+
+func settings(password: String, companyCa: String) -> postgres.PostgresConfig {
+    let trust = tls.TlsClientConfig.defaultWebpki().withRootCaPem(companyCa)
+    return postgres.PostgresConfig.connect(
+        host: "db.example.com", port: 5432, user: "app", password: password, database: "birds"
+    ).withTls(sql.WireTlsPolicy.verified(serverName: "db.example.com", config: .some(trust)))
+}
+```
+
+`MySqlConfig` has the same `withTls`. Leave out `config` if a public authority
+signed the certificate. For a server that asks for a client certificate, add
+`withClientIdentity(certPem:keyPem:)` to the TLS settings. `WireTlsPolicy.prefer`
+continues in plaintext when the server declines, and anyone on the network
+between you can cause that.
+
+Redis has no upgrade step, so its dialer starts TLS as soon as it connects.
+Point it at the server's TLS port, as a `rediss://` address does.
+
+```finch
+import redis
+
+func cache(password: String) -> redis.RedisPool {
+    let dialer = redis.RedisDialer.tcp().withTls(serverName: "cache.example.com")
+    return redis.RedisPool.create("cache.example.com:6380",
+        options: redis.RedisOptions().withPassword(password), dialer: dialer, maxConnections: 8)
+}
+```
+
+With a proxy, TLS runs through it to the database, so the proxy cannot read
+the data.
+
 ### Reading binary columns
 
 Use `row.blob("photo")` to read a byte array. Use `row.optionalBlob("photo")`

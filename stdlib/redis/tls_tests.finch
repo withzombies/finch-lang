@@ -1,0 +1,44 @@
+// A pool that reaches a Redis server over TLS, directly and through a proxy.
+
+func serveSecureRedis(_ hub: MemoryHub, _ id: tls.SelfSignedIdentity, _ engine: KvEngine) {
+    withScope { scope in
+        while case let .ok(raw) = hub.accept() {
+            scope.spawn {
+                let config = tls.TlsServerConfig.fromIdentity(id)
+                if let secure = tls.TlsConnection.server(over: RedisLink(raw: raw), config: config).ok() {
+                    let stream = RedisStream.wrap(SecureTransport(tls: secure, raw: raw))
+                    serveRedisSession(stream, engine: engine, password: .some("s3cret"))
+                }
+                raw.close()
+            }
+        }
+    }
+}
+
+@Test
+func redisPoolRequiresAVerifiedServer() {
+    guard let id = tls.SelfSignedIdentity.generate(["cache.example"]).ok() else {
+        #expect(false)
+        return
+    }
+    let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots().withRootCaPem(id.certPem)
+    let hub = MemoryHub.create()
+    withScope { scope in
+        scope.spawn { serveSecureRedis(hub, id, KvEngine.create()) }
+        hub.use { network in
+            let options = RedisOptions().withPassword("s3cret")
+            let plain = RedisDialer.memory(network)
+            let dialer = plain.withTls(serverName: "cache.example", config: .some(trust))
+            let pool = RedisPool.create("cache.example:6380", options: options, dialer: dialer, maxConnections: 2)
+            #expect(pool.set("bird", value: "wren").isOk)
+            #expect(pool.get("bird") == .ok(.some("wren")))
+            pool.close()
+            let wrongName = plain.withTls(serverName: "other.example", config: .some(trust))
+            #expect(wrongName.dial("cache.example:6380").isErr)
+            #expect(plain.withTls(serverName: "cache.example").dial("cache.example:6380").isErr)
+            // Adding a proxy afterwards must not lose the TLS requirement.
+            let tunnel = RedisDialer.httpConnect(proxyAddr: "proxy:3128", inner: dialer)
+            #expect(tunnel.secure.isSome)
+        }
+    }
+}

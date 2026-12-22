@@ -115,6 +115,7 @@ only a prefix to its destination.
 | `TlsServerConfig` | `.fromPem(certPem:keyPem:)`, `.fromIdentity(_:)`, `.withAlpn(_:)`. |
 | `TlsConnector` / `TlsAcceptor` / `TlsStream` | Direct TLS connect/accept, `upgradeClient` / `acceptServer` / `upgradeTransportClient<T>` for STARTTLS, `.negotiatedVersion()`, `.negotiatedAlpn()`. |
 | `tls.connect(_:port:)` / `tls.connectHttps(_:)` | One-liner TCP+TLS client helpers using Mozilla `webpki-roots` (`connectHttps` connects to port 443 with ALPN `["h2", "http/1.1"]`). |
+| `TlsConnection` | Shareable client or server connection over any byte link, for pools and drivers. Its owner closes the link. |
 | `TlsWriter` | Shareable sending half from `stream.writer()`. Other tasks can write while one task reads. `nil` for a stream over custom callbacks. |
 | `TlsSession` | Low-level sans-IO state machine (`feedCiphertext`, `writePlaintext`, `sendCloseNotify`, `info`). |
 
