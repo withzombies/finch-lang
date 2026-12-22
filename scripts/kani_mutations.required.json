@@ -868,6 +868,10 @@
     "table-compact-retains",
     "table-compact-too-early"
   ],
+  "kani_proofs::table::proof_table_copy_one_counted_column": [
+    "table-copy-forgets-key-claims",
+    "table-copy-forgets-value-claims"
+  ],
   "kani_proofs::table::proof_table_edit_claims": [
     "table-remove-leaks-entry",
     "table-shared-remove-skips-retain",

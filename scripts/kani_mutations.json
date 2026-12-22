@@ -4099,6 +4099,22 @@
     "expect": "an edit changed the wrong claims"
   },
   {
+    "id": "table-copy-forgets-value-claims",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "ops.key().retain.is_some() || ops.val().retain.is_some()",
+    "after": "ops.key().retain.is_some()",
+    "harness": "kani_proofs::table::proof_table_copy_one_counted_column",
+    "expect": "a copy owns what its only counted column holds"
+  },
+  {
+    "id": "table-copy-forgets-key-claims",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "ops.key().retain.is_some() || ops.val().retain.is_some()",
+    "after": "ops.val().retain.is_some()",
+    "harness": "kani_proofs::table::proof_table_copy_one_counted_column",
+    "expect": "a copy owns what its only counted column holds"
+  },
+  {
     "id": "array-push-growth-retains",
     "path": "crates/finch-rt/src/collections/array_edit.rs",
     "before": "transfer(ops, new, slot, 1, Transfer::Move);",

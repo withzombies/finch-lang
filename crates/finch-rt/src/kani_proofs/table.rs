@@ -520,6 +520,65 @@ fn check_edit_claims(shared: bool, removes: bool) {
     }
 }
 
+/// A copy takes claims in each column that holds references, also when the
+/// other column has plain values.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(9))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::with_aligned_temp, byte_temp)
+)]
+pub(super) fn proof_table_copy_one_counted_column() {
+    both_choices(|counts_values| {
+        let ops = if counts_values {
+            DictOps {
+                val: COUNTED,
+                ..DICT_OPS
+            }
+        } else {
+            DictOps {
+                key: COUNTED,
+                ..DICT_OPS
+            }
+        };
+        let mut table = ByteDict::new(ops, [(3, 15), (9, 81)]).shared(true);
+        let old = (&raw mut table).cast();
+        RETAINED.store(0, Relaxed);
+        RELEASED.store(0, Relaxed);
+        // SAFETY: The edit consumes one of the fixture's two claims. The copy
+        // is freed once, and the stack storage is never released.
+        unsafe {
+            let next = rt_dict_remove(old, &9);
+            assert!(next != old && rt_dict_len(next) == 1);
+            assert!(
+                RETAINED.load(Relaxed) == 1 && RELEASED.load(Relaxed) == 0,
+                "a copy owns what its only counted column holds"
+            );
+            free_storage::<DictOps>(next.cast());
+        }
+        #[cfg(kani)]
+        {
+            kani::cover!(counts_values, "plain keys and counted values");
+            kani::cover!(!counts_values, "counted keys and plain values");
+        }
+    });
+    no_leak();
+}
+
 /// A sparse table moves its entries to a small one. A table that is not
 /// sparse, or that somebody else still reads, stays as it is.
 #[cfg_attr(kani, kani::proof)]
@@ -664,6 +723,7 @@ pub(super) fn smoke() {
     proof_table_first_entry();
     proof_table_growth();
     proof_table_edit_claims();
+    proof_table_copy_one_counted_column();
     proof_table_compact();
     proof_table_equal_key();
 }
