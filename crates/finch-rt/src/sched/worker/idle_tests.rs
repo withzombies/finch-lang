@@ -219,7 +219,16 @@ fn a_blocked_parent_always_gets_another_worker_for_its_child() {
         assert_eq!(parent.join_blocking(), TaskTerminal::Completed);
     }
     rt.wait_idle();
-    assert_eq!(rt.inner.searching.load(Ordering::SeqCst), 0);
+    // The last wake may have come for a task that another worker took. The
+    // woken worker then still looks around, but it has to stop.
+    let start = Instant::now();
+    while rt.inner.searching.load(Ordering::SeqCst) > 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "a search never ends"
+        );
+        thread::yield_now();
+    }
     rt.shutdown();
 }
 
