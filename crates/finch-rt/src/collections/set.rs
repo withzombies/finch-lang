@@ -166,13 +166,7 @@ pub unsafe extern "C" fn rt_set_insert(
     // KANI: proof_set_unique_edit
     unsafe {
         let entry = Entry::borrowed(key_ptr, core::ptr::dangling());
-        let Some(table) = Table::<SetOps>::open(buf) else {
-            return Table::singleton(*ops, entry);
-        };
-        match table.find(key_ptr) {
-            Ok(_) => buf,
-            Err(vacant) => table.insert(vacant, entry),
-        }
+        table::insert(buf, &*ops, entry, 0)
     }
 }
 
@@ -239,9 +233,9 @@ pub unsafe extern "C" fn rt_set_union(
     lhs: *mut BufferHeader,
     rhs: *const BufferHeader,
 ) -> *mut BufferHeader {
-    // SAFETY: `rhs` has its own claim. Each insertion gets a live element.
+    // SAFETY: The caller satisfies the same contract.
     // KANI: proof_set_union
-    unsafe { fold(rhs, lhs, |out, key, ops| rt_set_insert(out, key, ops)) }
+    unsafe { table::merge::<SetOps>(lhs, rhs) }
 }
 
 /// Copies those elements of each source whose membership in the set next to

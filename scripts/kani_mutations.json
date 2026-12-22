@@ -1668,9 +1668,9 @@
   },
   {
     "id": "set-discard-borrowed-duplicate",
-    "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "Ok(_) => buf,",
-    "after": "Ok(_) => EMPTY_BUFFER_HANDLE,",
+    "path": "crates/finch-rt/src/collections/table.rs",
+    "before": "Ok(_) if ops.val().elem_size == 0 => buf,",
+    "after": "Ok(_) if ops.val().elem_size == 0 => EMPTY_BUFFER_HANDLE,",
     "harness": "kani_proofs::set::proof_set_unique_edit",
     "expect": "duplicate preserves the original handle"
   },
@@ -1685,8 +1685,8 @@
   {
     "id": "set-copy-removed-key",
     "path": "crates/finch-rt/src/collections/table/edit.rs",
-    "before": "if slot != found {",
-    "after": "if slot == found {",
+    "before": "duplicate(&self, Some(found))",
+    "after": "duplicate(&self, None)",
     "harness": "kani_proofs::set::proof_set_shared_remove",
     "expect": "copy only the surviving key"
   },
@@ -1701,14 +1701,22 @@
   {
     "id": "set-ignore-right-input",
     "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "fold(rhs, lhs, |out, key, ops| rt_set_insert(out, key, ops))",
-    "after": "fold(lhs, lhs, |out, key, ops| rt_set_insert(out, key, ops))",
+    "before": "table::merge::<SetOps>(lhs, rhs)",
+    "after": "table::merge::<SetOps>(lhs, lhs)",
     "harness": "kani_proofs::set::algebra::proof_set_union",
     "expect": "the result has exactly its elements",
     "related": [
       "copy only for another owner",
       "release the consumed claim once"
     ]
+  },
+  {
+    "id": "table-copy-forgets-count",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "(*next.buf).len = table.len();",
+    "after": "(*next.buf).len = 0;",
+    "harness": "kani_proofs::set::algebra::proof_set_union_shared",
+    "expect": "count each once"
   },
   {
     "id": "set-invert-intersection",
@@ -1805,8 +1813,8 @@
   {
     "id": "dict-copy-removed-slot",
     "path": "crates/finch-rt/src/collections/table/edit.rs",
-    "before": "if slot != found {",
-    "after": "if slot <= found {",
+    "before": "next.close_gap(slot);",
+    "after": "let _ = slot;",
     "harness": "kani_proofs::dictionary::proof_dict_shared_remove",
     "expect": "copy only the surviving key"
   },
@@ -1820,9 +1828,9 @@
   },
   {
     "id": "dict-merge-key-as-value",
-    "path": "crates/finch-rt/src/collections/dict.rs",
-    "before": "rt_dict_insert(out, entry.key, entry.val, &table.meta.ops)",
-    "after": "rt_dict_insert(out, entry.key, entry.key, &table.meta.ops)",
+    "path": "crates/finch-rt/src/collections/table.rs",
+    "before": "out = insert(out, &table.meta.ops, entry, more);",
+    "after": "let val = entry.key;\n            out = insert(out, &table.meta.ops, Entry { val, ..entry }, more);",
     "harness": "kani_proofs::dictionary::proof_dict_merge_right_wins",
     "expect": "right value wins on duplicate keys"
   },
@@ -3828,8 +3836,8 @@
   {
     "id": "table-replace-wrong-slot",
     "path": "crates/finch-rt/src/collections/table/edit.rs",
-    "before": "if at == slot {",
-    "after": "if at != slot {",
+    "before": "val: val.cast_mut(),",
+    "after": "val: self.entry(slot).val,",
     "harness": "kani_proofs::table::proof_table_equal_key",
     "expect": "the new value replaces the old one"
   },
@@ -3927,8 +3935,8 @@
   {
     "id": "table-compact-too-early",
     "path": "crates/finch-rt/src/collections/table/edit.rs",
-    "before": "self.cap() / SPARSE < cap",
-    "after": "self.cap() / 2 < cap",
+    "before": "self.cap() / SPARSE >= cap",
+    "after": "self.cap() / 2 >= cap",
     "harness": "kani_proofs::table::proof_table_compact",
     "expect": "move only out of a sparse table without another owner"
   },
@@ -3943,16 +3951,16 @@
   {
     "id": "table-shared-remove-skips-retain",
     "path": "crates/finch-rt/src/collections/table/edit.rs",
-    "before": "if slot != found {\n                        next.add(entry, Transfer::Copy);",
-    "after": "if slot != found {\n                        next.add(entry, Transfer::Move);",
+    "before": "elem::retain(ops.key(), entry.key);",
+    "after": "let _ = entry.key;",
     "harness": "kani_proofs::table::proof_table_edit_claims",
     "expect": "an edit changed the wrong claims"
   },
   {
     "id": "table-shared-replace-skips-retain",
     "path": "crates/finch-rt/src/collections/table/edit.rs",
-    "before": "entry.val = val.cast_mut();\n                }\n                next.add(entry, Transfer::Copy);",
-    "after": "entry.val = val.cast_mut();\n                }\n                next.add(entry, Transfer::Move);",
+    "before": "                Transfer::Copy,\n            );\n            rt_rc_dec",
+    "after": "                Transfer::Move,\n            );\n            rt_rc_dec",
     "harness": "kani_proofs::table::proof_table_edit_claims",
     "expect": "an edit changed the wrong claims"
   },

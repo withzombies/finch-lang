@@ -707,6 +707,9 @@
   "kani_proofs::set::algebra::proof_set_union": [
     "set-ignore-right-input"
   ],
+  "kani_proofs::set::algebra::proof_set_union_shared": [
+    "table-copy-forgets-count"
+  ],
   "kani_proofs::set::proof_set_key_adapters": [
     "set-ignore-integer-rhs"
   ],

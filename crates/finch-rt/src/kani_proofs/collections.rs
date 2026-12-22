@@ -350,7 +350,7 @@ fn check_pair<O: TableOps, V: Copy + PartialEq>(ops: O, k1: i64, k2: i64, val: V
             *slot = match table.find(bytes(k)) {
                 Ok(found) => found,
                 Err(vacant) => {
-                    let out = table.insert(vacant, Entry::borrowed(bytes(k), bytes(&val)));
+                    let out = table.insert(vacant, Entry::borrowed(bytes(k), bytes(&val)), 0);
                     assert!(out == table.buf, "insert in place");
                     vacant
                 }
@@ -405,6 +405,13 @@ fn check_pair<O: TableOps, V: Copy + PartialEq>(ops: O, k1: i64, k2: i64, val: V
     kani,
     kani::stub(crate::collections::array::with_aligned_temp, super::table::word_temp)
 )]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::table::edit::duplicate,
+        super::table::unexpected_copy
+    )
+)]
 pub(super) fn proof_dict_two_keys() {
     let ops = DictOps {
         key: array_elem_ops_copy::<i64>(),
@@ -434,6 +441,13 @@ pub(super) fn proof_dict_two_keys() {
 #[cfg_attr(
     kani,
     kani::stub(crate::collections::array::with_aligned_temp, super::table::word_temp)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::table::edit::duplicate,
+        super::table::unexpected_copy
+    )
 )]
 pub(super) fn proof_set_two_keys() {
     let ops = SetOps {

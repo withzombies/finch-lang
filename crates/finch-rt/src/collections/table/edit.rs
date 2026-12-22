@@ -88,7 +88,7 @@ impl<O: TableOps> Table<O> {
         Self::allocate(cap, self.meta.ops, self.meta.shape.seeds)
     }
 
-    /// A table of capacity `cap` with the entries of this one.
+    /// A table of another capacity with the entries of this one.
     ///
     /// # Safety
     /// All entries must leave a bucket of the new table empty. After a move
@@ -102,6 +102,16 @@ impl<O: TableOps> Table<O> {
         next
     }
 
+    /// The capacity for `len` entries, if this table is much too large for
+    /// them.
+    fn sparse(&self, len: usize) -> Option<usize> {
+        if self.cap() <= MIN_CAP {
+            return None;
+        }
+        let cap = capacity::<O>(len);
+        (self.cap() / SPARSE >= cap).then_some(cap)
+    }
+
     /// Moves the entries of a sparse table to a small one, so that a reader
     /// need not visit all the empty buckets. The result has the claim.
     ///
@@ -109,14 +119,13 @@ impl<O: TableOps> Table<O> {
     /// The caller owns the claim.
     // KANI: proof_table_compact
     pub(crate) unsafe fn compact(self) -> *mut BufferHeader {
-        if self.cap() <= MIN_CAP {
+        let Some(cap) = self.sparse(self.len()) else {
             return self.buf;
-        }
-        let cap = capacity::<O>(self.len());
+        };
         // SAFETY: Only a table without other owners is emptied and freed.
         // KANI: proof_table_compact
         unsafe {
-            if self.cap() / SPARSE < cap || !try_demote_unique_cow_buffer(self.buf) {
+            if !try_demote_unique_cow_buffer(self.buf) {
                 return self.buf;
             }
             let next = self.resized(cap, Transfer::Move);
@@ -125,35 +134,47 @@ impl<O: TableOps> Table<O> {
         }
     }
 
-    /// The capacity needed to add one entry.
-    fn room(&self) -> usize {
-        let cap = self.cap();
-        if should_grow(self.len(), cap) {
-            cap * 2
+    /// The capacity needed to add one entry. A larger table also gets room
+    /// for half of the `more` entries that may follow, since some of them can
+    /// be present already.
+    fn room(&self, more: usize) -> usize {
+        let (len, cap) = (self.len(), self.cap());
+        if should_grow(len, cap) {
+            capacity::<O>(len + 1 + more / 2).max(cap * 2)
         } else {
             cap
         }
     }
 
     /// Adds a copy of `entry` at `vacant`, consuming one claim on this table.
-    /// Growth moves the entries of a table that has no other owner.
+    /// Growth moves the entries of a table that has no other owner. `more`
+    /// is how many insertions the caller still expects.
     ///
     /// # Safety
     /// The caller owns the claim. `entry` must hold an initialized key and
     /// value and may point into this table. [`Self::find`] must have
     /// returned `vacant` for its key.
     // KANI: proof_dict_shared_insert
-    pub(crate) unsafe fn insert(self, vacant: usize, entry: Entry) -> *mut BufferHeader {
+    pub(crate) unsafe fn insert(
+        self,
+        vacant: usize,
+        entry: Entry,
+        more: usize,
+    ) -> *mut BufferHeader {
         // SAFETY: Only a table without other owners is changed. The new entry
         // is copied before the old table is given up, so a value that points
         // into it is still valid. The larger table has an empty bucket left.
         // KANI: proof_dict_shared_insert
         unsafe {
             let unique = try_demote_unique_cow_buffer(self.buf);
-            let room = self.room();
-            if unique && room == self.cap() {
-                self.fill(vacant, entry, Transfer::Copy);
-                return self.buf;
+            let room = self.room(more);
+            if room == self.cap() {
+                let to = if unique { self } else { duplicate(&self, None) };
+                to.fill(vacant, entry, Transfer::Copy);
+                if !unique {
+                    rt_rc_dec(self.buf.cast());
+                }
+                return to.buf;
             }
             let how = if unique {
                 Transfer::Move
@@ -187,14 +208,14 @@ impl<O: TableOps> Table<O> {
                 elem::replace(self.meta.ops.val(), self.entry(slot).val, val);
                 return self.buf;
             }
-            let next = self.sibling(self.room());
-            self.all(|at, mut entry| {
-                if at == slot {
-                    entry.val = val.cast_mut();
-                }
-                next.add(entry, Transfer::Copy);
-                true
-            });
+            let next = duplicate(&self, Some(slot));
+            next.add(
+                Entry {
+                    key: self.entry(slot).key,
+                    val: val.cast_mut(),
+                },
+                Transfer::Copy,
+            );
             rt_rc_dec(self.buf.cast());
             next.buf
         }
@@ -227,8 +248,8 @@ impl<O: TableOps> Table<O> {
             }
             let rest = if last {
                 EMPTY_BUFFER_HANDLE
-            } else {
-                let next = self.sibling(capacity::<O>(self.len() - 1));
+            } else if let Some(cap) = self.sparse(self.len() - 1) {
+                let next = self.sibling(cap);
                 self.all(|slot, entry| {
                     if slot != found {
                         next.add(entry, Transfer::Copy);
@@ -236,6 +257,8 @@ impl<O: TableOps> Table<O> {
                     true
                 });
                 next.buf
+            } else {
+                duplicate(&self, Some(found)).buf
             };
             rt_rc_dec(self.buf.cast());
             rest
@@ -294,4 +317,40 @@ impl<O: TableOps> Table<O> {
             (*self.buf).len -= 1;
         }
     }
+}
+
+/// A copy with the same capacity. Every entry stays in its bucket, so no
+/// key is hashed. The bucket `except` is empty in the copy.
+// KANI: proof_table_edit_claims
+pub(crate) fn duplicate<O: TableOps>(table: &Table<O>, except: Option<usize>) -> Table<O> {
+    let cap = table.cap();
+    let next = table.sibling(cap);
+    let ops = &table.meta.ops;
+    let retains = ops.key().retain.is_some() || ops.val().retain.is_some();
+    // SAFETY: Both tables have the same capacity. Only this function can
+    // reach the copy. Its entries get their own claims, and the bytes of the
+    // exception own nothing before its bucket is emptied.
+    // KANI: proof_table_edit_claims
+    unsafe {
+        let (from, to) = (table.entry(0), next.entry(0));
+        for slot in 0..cap {
+            *next.state(slot) = *table.state(slot);
+        }
+        elem::transfer(ops.key(), from.key, to.key, cap, Transfer::Move);
+        elem::transfer(ops.val(), from.val, to.val, cap, Transfer::Move);
+        (*next.buf).len = table.len();
+        if retains {
+            next.all(|slot, entry| {
+                if except != Some(slot) {
+                    elem::retain(ops.key(), entry.key);
+                    elem::retain(ops.val(), entry.val);
+                }
+                true
+            });
+        }
+        if let Some(slot) = except {
+            next.close_gap(slot);
+        }
+    }
+    next
 }
