@@ -5995,8 +5995,7 @@ impl<'a> FnChecker<'a> {
                         && !nt.contains_infer()
                         && !satisfies_trait(self.ctx, &nt, *trait_def, &self.where_env)
                     {
-                        self.bag.emit(
-                            Diagnostic::error(format!(
+                        let mut diag = Diagnostic::error(format!(
                                 "`where` bound not satisfied in call to `{}`: `{}` (`{}`) does not conform to `{}`",
                                 sig.callable_key,
                                 self.ctx.display_ty(ty),
@@ -6011,8 +6010,11 @@ impl<'a> FnChecker<'a> {
                                     self.ctx.display_ty(&nt),
                                     self.ctx.def_name(*trait_def)
                                 ),
-                            ),
-                        );
+                            );
+                        if *trait_def == WellKnown::Send.def_id() {
+                            diag = self.ctx.explain_missing_send(diag, &nt, &self.where_env);
+                        }
+                        self.bag.emit(diag);
                     }
                 }
             }

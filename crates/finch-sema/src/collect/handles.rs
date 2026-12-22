@@ -31,6 +31,7 @@ impl SemaContext {
                 Ty::Void,
                 Ty::well_known_enum(WellKnown::StartupError, vec![error.ty()]),
             ),
+                stays([state.ty()], "the owner task makes the state and keeps it"),
                 generic([state, error]),
                 spawns(
                     "Scope.serve",
@@ -46,6 +47,7 @@ impl SemaContext {
                 arg("work", func([state.ty()], reply.ty())).retained().at_most_once()
                     .on_child_task("`Service.call` submits closure to the owner task"),
             ) -> Ty::result(reply.ty(), plain_enum(WellKnown::ServiceError)),
+                stays([state.ty()], "only the owner task sees the state"),
                 generic([reply]),
                 parks("Service.call", "`Service.call` waits for mailbox capacity and reply");
         }
@@ -165,8 +167,9 @@ impl SemaContext {
         let stage = "concurrent stream stage spawns child tasks";
         declare! { self, Owner::Method(WellKnown::Stream);
             StreamBufferMethod "buffer"(named("capacity", Ty::int())) -> stream(item.ty()),
-                spawns("Stream", stage);
-            StreamLatestMethod "latest"() -> stream(item.ty()), spawns("Stream", stage);
+                bound(item.ty(), Send), spawns("Stream", stage);
+            StreamLatestMethod "latest"() -> stream(item.ty()),
+                bound(item.ty(), Send), spawns("Stream", stage);
             StreamMapMethod "map"(
                 arg("transform", func([item.ty()], mapped.ty())).retained(),
             ) -> stream(mapped.ty()), generic([mapped]);
@@ -179,7 +182,8 @@ impl SemaContext {
                 arg("transform", func([item.ty()], par_mapped.ty())).retained().on_child_task(
                     "`Stream.parMap` runs transform concurrently across worker tasks",
                 ),
-            ) -> stream(par_mapped.ty()), generic([par_mapped]), spawns("Stream", stage);
+            ) -> stream(par_mapped.ty()),
+                generic([par_mapped]), bound(item.ty(), Send), spawns("Stream", stage);
             StreamParMapOrderedMethod "parMapOrdered"(
                 limit(),
                 in_flight(),
@@ -236,17 +240,22 @@ impl SemaContext {
                 step("merge", func([total.ty(), total.ty()], total.ty())),
             ) -> total.ty(),
                 generic([total]), bound(item.ty(), Send), spawns("Stream", stage);
-            StreamBatchedMethod "batched"(
+            // The consumer fills these batches itself.
+            StreamBatchedMethod "batched"(named("size", Ty::int()))
+                -> stream(Ty::array(item.ty())),
+                parks("Stream.batched", "`Stream.batched` may wait for its source");
+            // A producer task fills these, so that a timer can end the wait.
+            StreamBatchedTimedMethod "batched"(
                 named("size", Ty::int()),
-                named("flushAfterMs", Ty::int()).default_int(0),
+                named("flushAfterMs", Ty::int()),
             ) -> stream(Ty::array(item.ty())),
-                parks("Stream.batched", "`Stream.batched` may wait for a flush timeout");
+                bound(item.ty(), Send), spawns("Stream", stage), also_parks();
             StreamStreamMethod "stream"() -> stream(item.ty()), exit_safe();
             StreamParEachMethod "parEach"(
                 limit(),
                 arg("body", func([item.ty()], Ty::Void))
                     .on_child_task("`Stream.parEach` runs body concurrently across worker tasks"),
-            ) -> Ty::Void, spawns("Stream", stage);
+            ) -> Ty::Void, bound(item.ty(), Send), spawns("Stream", stage);
             StreamToArrayMethod "toArray"() -> Ty::array(item.ty());
         }
 

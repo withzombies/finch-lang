@@ -110,6 +110,7 @@ pub(super) struct Builtin<'a> {
     params: Vec<Parameter>,
     result: Ty,
     effects: ExitEffectSummary,
+    stays: Vec<Ty>,
 }
 
 pub(super) fn signature(id: DefId, name: &str, params: Vec<Parameter>, result: Ty) -> Builtin<'_> {
@@ -122,6 +123,7 @@ pub(super) fn signature(id: DefId, name: &str, params: Vec<Parameter>, result: T
         params,
         result,
         effects: ExitEffectSummary::default(),
+        stays: Vec::new(),
     }
 }
 
@@ -138,6 +140,50 @@ impl Builtin<'_> {
             trait_def: bound.def_id(),
         });
         self
+    }
+
+    /// Values of these types never reach another task, for the reason given.
+    /// A declaration that starts a task needs this or `Send` for each of its
+    /// type parameters. See [`Self::unchecked_crossing`].
+    pub(super) fn stays<const N: usize>(mut self, types: [Ty; N], _reason: &str) -> Self {
+        self.stays.extend(types);
+        self
+    }
+
+    /// A type whose values this declaration may give to another task although
+    /// nothing requires `Send`. The other task could then change an object
+    /// while the caller uses it.
+    fn unchecked_crossing(&self) -> Option<Ty> {
+        let starts_task =
+            self.effects.can_spawn || self.params.iter().any(|p| p.usage.crosses_task);
+        if !starts_task {
+            return None;
+        }
+        let send = WellKnown::Send.def_id();
+        let bounded = |ty: &Ty| {
+            self.stays.contains(ty)
+                || self
+                    .generics
+                    .iter()
+                    .any(|p| p.ty() == *ty && p.bounds.contains(&send))
+                || self.predicates.iter().any(|p| {
+                    matches!(p, HirWherePredicate::Bound { ty: bound, trait_def }
+                        if bound == ty && *trait_def == send)
+                })
+        };
+        let checked = |ty: &Ty| {
+            bounded(ty)
+                || self.predicates.iter().any(|p| {
+                    matches!(p, HirWherePredicate::Equal { lhs, rhs }
+                        if (lhs == ty && bounded(rhs)) || (rhs == ty && bounded(lhs)))
+                })
+        };
+        let mut open = Vec::new();
+        let types = self.params.iter().map(|p| &p.signature.ty);
+        for ty in types.chain([&self.result]).chain(&self.receiver) {
+            element_types(ty, &mut open);
+        }
+        open.into_iter().find(|ty| !checked(ty))
     }
 
     /// `where lhs == rhs`
@@ -193,6 +239,19 @@ impl Builtin<'_> {
             call_chain: vec![callee.to_owned()],
         });
         self
+    }
+}
+
+/// The generic types that `ty` names. An associated type counts as a whole.
+fn element_types(ty: &Ty, found: &mut Vec<Ty>) {
+    match ty {
+        Ty::Param { .. } | Ty::AssocProj { .. } => found.push(ty.clone()),
+        _ => {
+            ty.all_parts(ty, &mut |part, _| {
+                element_types(part, found);
+                true
+            });
+        }
     }
 }
 
@@ -261,6 +320,12 @@ impl SemaContext {
     pub(super) fn register_builtin(&mut self, owner: Owner, decl: Builtin<'_>) {
         use Owner::*;
         let def_id = decl.id;
+        debug_assert_eq!(
+            decl.unchecked_crossing(),
+            None,
+            "`{}` starts a task: require `Send`, or say with `stays` why the value stays here",
+            decl.name
+        );
         let (module_id, vis) = match owner {
             Free(module) => (module, Vis::Pub),
             Private(module) => (module, Vis::Private),
@@ -362,5 +427,70 @@ impl SemaContext {
             self.callback_summaries.insert(def_id, usage);
             self.exit_summaries.insert(def_id, decl.effects);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn starts_task(item: &HirGenericParam) -> Builtin<'static> {
+        signature(
+            WellKnown::StreamBufferMethod.def_id(),
+            "buffer",
+            vec![arg("capacity", Ty::int())],
+            stream(Ty::array(item.ty())),
+        )
+        .spawns("Stream", "starts a producer")
+    }
+
+    #[test]
+    fn a_declaration_that_starts_a_task_states_what_may_cross() {
+        let item = placeholder(0, "T");
+        assert_eq!(starts_task(&item).unchecked_crossing(), Some(item.ty()));
+        let bounded = starts_task(&item).bound(item.ty(), WellKnown::Send);
+        assert_eq!(bounded.unchecked_crossing(), None);
+        let kept = starts_task(&item).stays([item.ty()], "the caller keeps it");
+        assert_eq!(kept.unchecked_crossing(), None);
+        let other = starts_task(&item).bound(item.ty(), WellKnown::Hashable);
+        assert_eq!(other.unchecked_crossing(), Some(item.ty()));
+    }
+
+    #[test]
+    fn a_callback_on_a_child_task_counts_even_without_a_spawn_effect() {
+        let item = placeholder(0, "T");
+        let call = |work: Parameter| {
+            signature(
+                WellKnown::ServiceCallMethod.def_id(),
+                "call",
+                vec![work],
+                Ty::Void,
+            )
+        };
+        let work = || arg("work", func([item.ty()], Ty::Void));
+        assert_eq!(call(work()).unchecked_crossing(), None);
+        assert_eq!(
+            call(work().on_child_task("runs elsewhere")).unchecked_crossing(),
+            Some(item.ty())
+        );
+    }
+
+    #[test]
+    fn an_associated_type_needs_its_own_bound_or_an_equal_type_with_one() {
+        let [a, b] = [placeholder(0, "A"), placeholder(1, "B")];
+        let item = |p: &HirGenericParam| projection(p.ty(), WellKnown::Cursor, "Item");
+        let merge = || {
+            signature(
+                WellKnown::StreamsMerge.def_id(),
+                "merge",
+                vec![arg("first", item(&a)), arg("second", item(&b))],
+                Ty::Void,
+            )
+            .spawns("streams.merge", "starts producers")
+        };
+        let one = || merge().bound(item(&a), WellKnown::Send);
+        assert_eq!(merge().unchecked_crossing(), Some(item(&a)));
+        assert_eq!(one().unchecked_crossing(), Some(item(&b)));
+        assert_eq!(one().equal(item(&a), item(&b)).unchecked_crossing(), None);
     }
 }

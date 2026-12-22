@@ -599,6 +599,7 @@ well_known! {
     SemaphoreWithPermitWithinMethod = 490,
     SocketIsQuietMethod = 491,
     JsonErrorPlace = 492,
+    StreamBatchedTimedMethod = 493,
 }
 
 impl WellKnown {
@@ -738,6 +739,7 @@ impl WellKnown {
                 | Self::ListenerBindMethod
                 | Self::ListenerAcceptMethod
                 | Self::StreamBatchedMethod
+                | Self::StreamBatchedTimedMethod
         )
     }
 
@@ -771,6 +773,7 @@ impl WellKnown {
                 | Self::StreamParReduceMethod
                 | Self::StreamTryParMapMethod
                 | Self::StreamTryParMapOrderedMethod
+                | Self::StreamBatchedTimedMethod
         )
     }
 }

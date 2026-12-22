@@ -53,6 +53,7 @@ impl SemaContext {
                     .on_child_task("`Array.parMap` runs transform concurrently across worker tasks"),
             ) -> Ty::array(par_mapped.ty()),
                 generic([par_mapped]),
+                bound(item.ty(), Send),
                 spawns("Array.parMap", "`Array.parMap` spawns parallel worker tasks");
             ArrayParMapOrderedMethod "parMapOrdered"(
                 limit(),
@@ -76,7 +77,9 @@ impl SemaContext {
                 limit(),
                 arg("body", func([item.ty()], Ty::Void))
                     .on_child_task("`Array.parEach` runs body concurrently across worker tasks"),
-            ) -> Ty::Void, spawns("Array.parEach", "`Array.parEach` spawns parallel worker tasks");
+            ) -> Ty::Void,
+                bound(item.ty(), Send),
+                spawns("Array.parEach", "`Array.parEach` spawns parallel worker tasks");
         }
 
         let compact = self.type_parameter("U", &[]);
@@ -129,8 +132,9 @@ impl SemaContext {
             ArrayCursorInMethod "cursor"(labeled("in", "scope", scope()))
                 -> projection(items(), WellKnown::Iterable, "Iter");
             ArrayBufferMethod "buffer"(named("capacity", Ty::int())) -> stream(item.ty()),
-                spawns("Array.stream", buffered);
-            ArrayLatestMethod "latest"() -> stream(item.ty()), spawns("Array.stream", buffered);
+                bound(item.ty(), Send), spawns("Array.stream", buffered);
+            ArrayLatestMethod "latest"() -> stream(item.ty()),
+                bound(item.ty(), Send), spawns("Array.stream", buffered);
             ArrayStreamMethod "stream"() -> stream(item.ty()), exit_safe();
         }
     }

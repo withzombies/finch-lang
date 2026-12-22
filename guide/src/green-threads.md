@@ -534,6 +534,11 @@ To process a collection concurrently while capping maximum concurrency (so you d
 - **`parMapOrdered(limit:)`** runs work concurrently while preserving exact **input index order**.
 - **`parReduce(limit:identity:fold:merge:)`** folds partitions concurrently and combines partial accumulators with `merge`.
 
+These operations and `parEach` need elements that are `Send`, because a
+worker can use an element while the caller still holds it. A class with a
+mutable field is not `Send`. [The streams chapter](stdlib/streams.md#elements-that-cross-to-another-task)
+shows the error and what to do.
+
 ```finch
 func main() {
     let nums = [1, 2, 3, 4]

@@ -80,3 +80,20 @@ fn callback_effects_follow_the_argument_past_defaulted_limits() {
     let spawn = &ctx.callback_summaries[&WellKnown::ScopeSpawnMethod.def_id()][0];
     assert!(spawn.crosses_task && !spawn.retains_env_in_return);
 }
+
+/// `can_spawn` drives the ownership check. The declaration drives the check of
+/// the element type. A stage that is missing from one of them loses a check.
+#[test]
+fn both_tables_agree_on_what_starts_a_task() {
+    let ctx = builtins();
+    let mut checked = 0;
+    for id in (0..WellKnown::FIRST_USER_DEF).map(DefId) {
+        let (Some(wk), Some(effects)) = (WellKnown::from_def_id(id), ctx.exit_summaries.get(&id))
+        else {
+            continue;
+        };
+        assert_eq!(effects.can_spawn, wk.can_spawn(), "{wk:?}");
+        checked += usize::from(effects.can_spawn);
+    }
+    assert!(checked > 25, "only {checked} declarations start a task");
+}

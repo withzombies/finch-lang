@@ -524,6 +524,7 @@ reason. A type that contains one of them stays on one task too.
 | A child captures a private class | Pass a snapshot, transfer ownership with `move`, or give the shared state an actor |
 | A stored closure or a struct that holds one | Declare the function type with `& Send`, as in `let run: ((Int) -> Int) & Send` |
 | A trait method starts a task with its closure parameter | Add `& Send` to that parameter in the trait, or call the closure on the same task |
+| An element enters `parMap`, `parEach`, `buffer` or another stage that starts a task | Make its type `Send`, or use `map`, `forEach` or `batched(size:)` in the calling task |
 | A helper needs ownership | Follow the diagnostic to its inner handoff, then pass a fresh value or use `move` |
 | A binding has already been transferred | Read it before the handoff or use the returned binding |
 | A second argument or callback still reaches the object | Finish the other use first or separate the state |

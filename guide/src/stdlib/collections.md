@@ -119,12 +119,12 @@ let _ = values.firstIndex(where: { value in value })
 | `parMap` | `func parMap<U: Send>(limit: Int = 0, _ transform: (T) -> U) -> [U]` | No (spawns) | Runs `transform` concurrently across green threads (bounded by `limit` when `limit > 0`). Requires `T: Send` and shareable captures; results are collected in **completion order**. |
 | `parMapOrdered` | `func parMapOrdered<U: Send>(limit: Int = 0, _ transform: (T) -> U) -> [U]` | No (spawns) | Runs `transform` concurrently and returns results in **exact input order**. Requires `T: Send` and shareable captures. |
 | `parReduce` | `func parReduce<Acc: Send>(limit: Int = 0, identity: () -> Acc, fold: (Acc, T) -> Acc, merge: (Acc, Acc) -> Acc) -> Acc` | No (spawns) | Folds elements concurrently into partition accumulators created by `identity()`, then combines them with `merge`. Requires `T: Send` and shareable captures. |
-| `parEach` | `func parEach(limit: Int = 0, _ body: (T) -> Void)` | No (spawns) | Runs `body` concurrently for every element, draining all workers before returning. |
+| `parEach` | `func parEach(limit: Int = 0, _ body: (T) -> Void)` | No (spawns) | Runs `body` concurrently for every element, draining all workers before returning. Requires `T: Send` and shareable captures. |
 | `stream` | `func stream() -> Stream<T>` | **Yes** | Lazily wraps the array as a [`Stream<T>`](streams.md#creating-streams-with-stream) without spawning a task. |
 | `iter` | `func iter() -> Iter` | Yes | Opens an independent cursor over a snapshot of the array. |
 | `cursor` | `func cursor(in scope: Scope) -> Iter` | Yes | Opens an array cursor in the supplied scope. |
-| `buffer` | `func buffer(capacity: Int) -> Stream<T>` | No (spawns) | Wraps the array as a bounded buffered [`Stream<T>`](streams.md#buffering-and-backpressure). |
-| `latest` | `func latest() -> Stream<T>` | No (spawns) | Wraps the array as a latest-snapshot [`Stream<T>`](streams.md#buffering-and-backpressure). |
+| `buffer` | `func buffer(capacity: Int) -> Stream<T>` | No (spawns) | Wraps the array as a bounded buffered [`Stream<T>`](streams.md#buffering-and-backpressure). Requires `T: Send`. |
+| `latest` | `func latest() -> Stream<T>` | No (spawns) | Wraps the array as a latest-snapshot [`Stream<T>`](streams.md#buffering-and-backpressure). Requires `T: Send`. |
 
 ```finch
 let scores = [12, 5, 29, 8]

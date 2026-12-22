@@ -38,6 +38,7 @@ impl SemaContext {
                 named("milliseconds", Ty::int()),
                 arg("work", func([], Ty::result(timed.ty(), timed_error.ty()))).at_most_once(),
             ) -> wraps(&timed, WellKnown::TimeoutError, &timed_error),
+                stays([timed.ty(), timed_error.ty()], "the work runs on the calling task"),
                 generic([timed, timed_error]),
                 parks("tasks.withTimeout", "`tasks.withTimeout` waits on a timer"),
                 also_spawns();
@@ -57,11 +58,17 @@ impl SemaContext {
             TasksWithPoolLimit "withPool"(
                 named("limit", Ty::int()),
                 arg("body", func([], limited.ty())).at_most_once(),
-            ) -> limited.ty(), generic([limited]), spawns("tasks.withPool", pool);
+            ) -> limited.ty(),
+                stays([limited.ty()], "the body runs on the calling task"),
+                generic([limited]),
+                spawns("tasks.withPool", pool);
             TasksWithPoolHandle "withPool"(
                 arg("pool", handle(WellKnown::Pool, [])),
                 arg("body", func([], pooled.ty())).at_most_once(),
-            ) -> pooled.ty(), generic([pooled]), spawns("tasks.withPool", pool);
+            ) -> pooled.ty(),
+                stays([pooled.ty()], "the body runs on the calling task"),
+                generic([pooled]),
+                spawns("tasks.withPool", pool);
         }
     }
 

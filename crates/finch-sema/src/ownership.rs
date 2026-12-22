@@ -2107,8 +2107,7 @@ impl<'a> Checker<'a> {
         };
         state.arguments.extend(&rec);
         let wk = def.and_then(WellKnown::from_def_id);
-        let concurrent =
-            wk.is_some_and(WellKnown::can_spawn) || wk == Some(WellKnown::StreamBatchedMethod);
+        let concurrent = wk.is_some_and(WellKnown::can_spawn);
         if concurrent || summary.is_some_and(|s| s.receiver_crosses_task) {
             self.check_task_boundary(&rec, expr.span);
         }

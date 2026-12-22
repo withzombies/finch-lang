@@ -66,6 +66,7 @@ fn tbb_well_known_ids_roundtrip() {
         (360, WellKnown::ArrayParReduceMethod),
         (361, WellKnown::StreamParReduceMethod),
         (362, WellKnown::StreamBatchedMethod),
+        (493, WellKnown::StreamBatchedTimedMethod),
     ];
     for &(raw, wk) in cases {
         assert_eq!(wk as u32, raw);
@@ -77,6 +78,8 @@ fn tbb_well_known_ids_roundtrip() {
     assert!(WellKnown::ClosedRangeStreamMethod.is_audited_exit_safe());
     assert!(WellKnown::StreamStreamMethod.is_audited_exit_safe());
     assert!(WellKnown::StreamBatchedMethod.can_park());
+    assert!(!WellKnown::StreamBatchedMethod.can_spawn());
+    assert!(WellKnown::StreamBatchedTimedMethod.can_spawn());
     assert!(WellKnown::TasksWithPoolLimit.can_spawn());
     assert!(WellKnown::TasksWithPoolHandle.can_spawn());
     assert!(WellKnown::StreamsWorklist.can_spawn());

@@ -1,6 +1,6 @@
 Array.allSatisfy	Tests every element until the predicate fails. An empty array succeeds.
 Array.appending	Returns a new array with one value or the contents of another array added at the end.
-Array.buffer	Streams the elements in order, making the producer wait when the buffer fills.
+Array.buffer	Streams the elements in order, making the producer wait when the buffer fills. Elements must be `Send`.
 Array.compactMap	Transforms each element in order and keeps only the non-`nil` results.
 Array.contains	Checks for an equal value or any element that satisfies the predicate.
 Array.cursor	Opens a cursor over the array in index order within the supplied scope.
@@ -19,12 +19,12 @@ Array.inserting	Returns an array with a value inserted before the given index. U
 Array.join	Combines strings with the separator between neighbors. An empty array gives `""`.
 Array.last	Returns the last element satisfying the predicate, or `nil` if none qualifies.
 Array.lastIndex	Returns the original index of the last match. A miss or invalid search range gives `nil`.
-Array.latest	Streams snapshots to a consumer, replacing any unread snapshot with the newest one.
+Array.latest	Streams snapshots to a consumer, replacing any unread snapshot with the newest one. Elements must be `Send`.
 Array.map	Transforms each element on the current task and collects the results in index order.
-Array.parEach	Runs the body concurrently for each element and waits for all workers to finish.
-Array.parMap	Runs transforms concurrently and collects results in completion order.
-Array.parMapOrdered	Runs transforms concurrently and places each result at its original input index.
-Array.parReduce	Folds partitions concurrently from separate initial values and merges the partial results.
+Array.parEach	Runs the body concurrently for each element and waits for all workers to finish. Elements must be `Send`.
+Array.parMap	Runs transforms concurrently and collects results in completion order. Elements must be `Send`.
+Array.parMapOrdered	Runs transforms concurrently and places each result at its original input index. Elements must be `Send`.
+Array.parReduce	Folds partitions concurrently from separate initial values and merges the partial results. Elements must be `Send`.
 Array.prefix	Keeps up to the requested number of leading elements. A negative count gives an empty array.
 Array.reduce	Combines the initial value with each element in index order. Empty input returns the initial value.
 Array.removing	Returns the array without the element at the specified index.
@@ -265,15 +265,15 @@ StartupError	Distinguishes failure to start a service from an error returned by 
 StartupError.case.initialization	The state factory returned its own error.
 StartupError.case.service	The service could not start its owner.
 Stream	A sequence of items pulled on demand. Concurrent producers belong to the traversal scope.
-Stream.batched	Groups items up to the requested size. A positive timeout in milliseconds or end of input flushes a partial batch.
-Stream.buffer	Queues up to the specified capacity and pauses the producer when the queue fills.
+Stream.batched	Groups items up to the requested size. A positive timeout in milliseconds or end of input flushes a partial batch. With `flushAfterMs` the elements must be `Send`.
+Stream.buffer	Queues up to the specified capacity and pauses the producer when the queue fills. Elements must be `Send`.
 Stream.filter	Tests items on demand and yields those that pass, preserving source order.
-Stream.latest	Keeps only the newest pending item when the consumer falls behind.
+Stream.latest	Keeps only the newest pending item when the consumer falls behind. Elements must be `Send`.
 Stream.map	Transforms each item on demand on the consumer's task.
-Stream.parEach	Processes items concurrently and drains the workers before returning.
-Stream.parMap	Transforms items concurrently and yields results in completion order. Use `maxInFlight` to bound outstanding work.
-Stream.parMapOrdered	Transforms items concurrently and yields results in source order. An early slow item can delay later results.
-Stream.parReduce	Folds items into independent accumulators and merges their partial results.
+Stream.parEach	Processes items concurrently and drains the workers before returning. Elements must be `Send`.
+Stream.parMap	Transforms items concurrently and yields results in completion order. Use `maxInFlight` to bound outstanding work. Elements must be `Send`.
+Stream.parMapOrdered	Transforms items concurrently and yields results in source order. An early slow item can delay later results. Elements must be `Send`.
+Stream.parReduce	Folds items into independent accumulators and merges their partial results. Elements must be `Send`.
 Stream.stream	Returns the same stream without starting a new traversal.
 Stream.toArray	Consumes the entire stream and collects items in delivery order.
 Stream.tryMap	Transforms success values on demand and forwards upstream errors unchanged.

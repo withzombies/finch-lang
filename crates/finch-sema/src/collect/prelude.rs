@@ -86,6 +86,7 @@ impl SemaContext {
             IterableWithCursorMethod "withCursor"(
                 arg("body", func([associated(Iterable, "Iter")], reply.ty())).at_most_once(),
             ) -> reply.ty(),
+                stays([associated(Iterable, "Iter"), reply.ty()], "the body runs on the calling task"),
                 generic([reply]),
                 parks("withCursor", "`withCursor` may wait while draining producers"),
                 also_spawns();
@@ -424,6 +425,7 @@ impl SemaContext {
             ) -> used.ty(), generic([resource, used]);
             WithScope "withScope"(arg("body", func([scope()], scoped.ty())).at_most_once())
                 -> scoped.ty(),
+                stays([scoped.ty()], "the body runs on the calling task"),
                 generic([scoped]),
                 spawns("withScope", "`withScope(_:)` creates a child task scope");
         }

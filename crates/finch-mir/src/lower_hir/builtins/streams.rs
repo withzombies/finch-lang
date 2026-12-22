@@ -19,7 +19,7 @@ pub(super) fn operation(wk: WellKnown) -> Option<&'static str> {
         StreamToArrayMethod => RT_STREAM_TO_ARRAY,
         StreamMapMethod | StreamTryMapMethod => RT_STREAM_MAP,
         StreamFilterMethod => RT_STREAM_FILTER,
-        StreamBatchedMethod => RT_STREAM_BATCHED,
+        StreamBatchedMethod | StreamBatchedTimedMethod => RT_STREAM_BATCHED,
         StreamParMapMethod
         | StreamParMapOrderedMethod
         | StreamTryParMapMethod

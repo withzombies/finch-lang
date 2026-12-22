@@ -161,6 +161,7 @@ An input can still start workers or wait for data. `buffer`, `latest`,
 the parallel operations, `streams.worklist` and `streams.merge` use
 scoped tasks. A positive `flushAfterMs` also gives `batched` a producer
 so a deadline can flush a partial batch while the next read waits.
+[Their elements must be `Send`](#elements-that-cross-to-another-task).
 Keep these operations out of `onExit` and `Drop.drop()`.
 
 ### Creating Streams with `.stream()`
@@ -187,19 +188,65 @@ func main() {
 | `stream` | `func stream() -> Stream<T>` | **Yes** | Returns the stream itself as a lazy bridge. |
 | `map` | `func map<U>(_ transform: (T) -> U) -> Stream<U>` | Yes | Lazily transforms each pulled item on the consumer's task. |
 | `filter` | `func filter(_ predicate: (T) -> Bool) -> Stream<T>` | Yes | Lazily yields only items where `predicate` returns `true`. |
-| `buffer` | `func buffer(capacity: Int) -> Stream<T>` | No (spawns) | Decouples producer and consumer with a bounded queue of `capacity` items; the producer parks when full (bounded backpressure). |
-| `latest` | `func latest() -> Stream<T>` | No (spawns) | Keeps only the single most recent snapshot; a fast producer overwrites unread older values instead of blocking. |
+| `buffer` | `func buffer(capacity: Int) -> Stream<T>` | No (spawns) | Decouples producer and consumer with a bounded queue of `capacity` items; the producer parks when full (bounded backpressure). Requires `T: Send`. |
+| `latest` | `func latest() -> Stream<T>` | No (spawns) | Keeps only the single most recent snapshot; a fast producer overwrites unread older values instead of blocking. Requires `T: Send`. |
 | `parMap` | `func parMap<U: Send>(limit: Int = 0, maxInFlight: Int = 0, _ transform: (T) -> U) -> Stream<U>` | No (spawns) | Applies `transform` concurrently (bounded by `limit`, `maxInFlight`, and any enclosing [`tasks.Pool`](tasks.md#shared-worker-pools-taskspool--taskswithpool)), yielding results in **completion order** to avoid head-of-line blocking. Requires `T: Send`. |
 | `parMapOrdered` | `func parMapOrdered<U: Send>(limit: Int = 0, maxInFlight: Int = 0, _ transform: (T) -> U) -> Stream<U>` | No (spawns) | Applies `transform` concurrently and reorders results through a bounded sliding window so items are yielded in **exact input order**. Requires `T: Send`. |
 | `tryMap` | `func tryMap<U, Ok, E>(_ transform: (Ok) -> Result<U, E>) -> Stream<Result<U, E>>` *(on `Stream<Result<Ok, E>>`)* | Yes | Lazily transforms `.ok(value)` items with `transform` on the consumer's task; passes `.err(e)` items through unchanged without calling `transform`. |
 | `tryParMap` | `func tryParMap<U: Send, Ok: Send, E: Send>(limit: Int = 0, maxInFlight: Int = 0, _ transform: (Ok) -> Result<U, E>) -> Stream<Result<U, E>>` *(on `Stream<Result<Ok, E>>`)* | No (spawns) | Concurrent, completion-ordered fallible map: invokes `transform` only for `.ok(value)` and forwards upstream `.err(e)` unchanged. |
 | `tryParMapOrdered` | `func tryParMapOrdered<U: Send, Ok: Send, E: Send>(limit: Int = 0, maxInFlight: Int = 0, _ transform: (Ok) -> Result<U, E>) -> Stream<Result<U, E>>` *(on `Stream<Result<Ok, E>>`)* | No (spawns) | Concurrent, input-ordered fallible map: preserves exact input order across both `.ok` and `.err` items. |
 | `parReduce` | `func parReduce<Acc: Send>(limit: Int = 0, identity: () -> Acc, fold: (Acc, T) -> Acc, merge: (Acc, Acc) -> Acc) -> Acc` | No (spawns) | Consumes the stream concurrently across worker partitions initialized with `identity()`, folded with `fold`, and combined via `merge`. Requires `T: Send`. |
-| `parEach` | `func parEach(limit: Int = 0, _ body: (T) -> Void)` | No (spawns) | Consumes the entire stream concurrently across up to `limit` workers, draining all workers before returning. |
-| `batched` | `func batched(size: Int, flushAfterMs: Int = 0) -> Stream<[T]>` | No (parks) | Groups incoming items into arrays of up to `size`. When `flushAfterMs > 0`, flushes a non-empty partial batch if `flushAfterMs` milliseconds pass before reaching `size`. Always flushes any remaining partial batch at end of stream. |
+| `parEach` | `func parEach(limit: Int = 0, _ body: (T) -> Void)` | No (spawns) | Consumes the entire stream concurrently across up to `limit` workers, draining all workers before returning. Requires `T: Send`. |
+| `batched` | `func batched(size: Int) -> Stream<[T]>` | No (parks) | Groups incoming items into arrays of up to `size` on the consumer's task. Flushes any remaining partial batch at end of stream. |
+| `batched` | `func batched(size: Int, flushAfterMs: Int) -> Stream<[T]>` | No (spawns) | Also flushes a non-empty partial batch if `flushAfterMs` milliseconds pass before it reaches `size`. Zero or less sets no time limit. Requires `T: Send`, whatever the time. |
 | `toArray` | `func toArray() -> [T]` | Yes | Drains the stream into an `[T]` array. |
 
 > **Collection bridges**: `Array<T>` also exposes `.buffer(capacity:)` and `.latest()` directly alongside `.stream()`.
+
+### Elements that cross to another task
+
+`buffer`, `latest`, `parMap`, `parMapOrdered`, `tryParMap`,
+`tryParMapOrdered`, `parEach`, `parReduce`, `streams.merge`,
+`streams.worklist` and `batched` with `flushAfterMs:` give each element
+to another task. You may still hold the same element at that moment, so
+its type must be [`Send`](../isolation-and-sending.md#value-sharing-with-send).
+The same rule applies to the source and to every earlier closure, because
+the new task runs those too.
+
+**Reject:** `Draft` has a mutable field. A worker could change it while
+the caller reads it.
+
+```finch,compile_fail
+class Draft { var text: String }
+
+func main() {
+    let draft = Draft(text: "first")
+    let drafts = [draft, draft]
+    drafts.parEach { d in d.text = "changed" }
+    print(draft.text)
+}
+```
+
+The compiler reports E0369 at the call and points at `text`. Declare the
+field with `let`, keep the shared state in an actor or a `Mutex`, or do
+the work in the calling task:
+
+```finch
+class Draft { var text: String }
+
+func main() {
+    let draft = Draft(text: "first")
+    let drafts = [draft, draft]
+    drafts.forEach { d in d.text = "changed" }
+    for pair in drafts.stream().batched(size: 2) {
+        assert(pair.count == 2)
+    }
+    assert(draft.text == "changed")
+}
+```
+
+A generic function states the same bound for its callers, as in
+`func sendAll<T: Send>(_ items: [T])`.
 
 ### Ordered vs. Unordered `parMap`, `parReduce`, and `batched`
 

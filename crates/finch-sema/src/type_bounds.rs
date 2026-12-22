@@ -5,13 +5,14 @@
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
 use crate::hir::HirGenericParam;
+use crate::isolation::{ReferenceSharing, class_sharing};
 use crate::traits::satisfies_trait;
 use crate::visit::{visit_block, visit_expr};
 use crate::{
     CallTarget, DefId, Diagnostic, DiagnosticBag, HirExpr, HirExprKind, HirFunction, HirModule,
     Span, Ty, WellKnown,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 impl SemaContext {
     pub(crate) fn nominal_generics(&self, id: DefId) -> &[HirGenericParam] {
@@ -45,11 +46,6 @@ impl SemaContext {
             }
             for &req_trait in &gp.bounds {
                 if !satisfies_trait(self, ty, req_trait, env) {
-                    let extra_note = if req_trait == WellKnown::Send.def_id() {
-                        self.explain_non_send(ty)
-                    } else {
-                        None
-                    };
                     let mut diag = Diagnostic::error(format!(
                         "type `{}` does not satisfy required bound `{}` for parameter `{}` of `{owner_name}`",
                         self.display_ty(ty),
@@ -65,8 +61,8 @@ impl SemaContext {
                             self.def_name(req_trait)
                         ),
                     );
-                    if let Some(note) = extra_note {
-                        diag = diag.with_note(note);
+                    if req_trait == WellKnown::Send.def_id() {
+                        diag = self.explain_missing_send(diag, ty, env);
                     }
                     bag.emit(diag);
                 }
@@ -74,42 +70,131 @@ impl SemaContext {
         }
     }
 
-    fn explain_non_send(&self, ty: &Ty) -> Option<String> {
-        match ty {
-            Ty::Fn { is_send: false, .. } => Some(
-                "a plain function type admits mutable captures. A sendable one is written `((Input) -> Output) & Send`"
-                    .to_string(),
-            ),
-            Ty::Class { def, .. } => Some(format!(
-                "class `{}` is task-local and cannot be shared across tasks",
-                self.def_name(*def)
-            )),
-            Ty::Struct { def, .. } => {
-                if let Some(s) = self.structs.get(def) {
-                    for f in &s.fields {
-                        if matches!(f.ty, Ty::Fn { is_send: false, .. }) {
-                            return Some(format!(
-                                "struct `{}` has unrestricted function field `{}: {}`, preventing derived `Send`",
-                                s.name,
-                                f.name,
-                                self.display_ty(&f.ty)
-                            ));
-                        }
-                        if matches!(f.ty, Ty::Class { .. }) {
-                            return Some(format!(
-                                "struct `{}` contains task-local class field `{}: {}`",
-                                s.name,
-                                f.name,
-                                self.display_ty(&f.ty)
-                            ));
-                        }
-                    }
-                }
-                None
-            }
-            _ => None,
-        }
+    /// Explain a failed `Send` bound. Point at the field that keeps the value
+    /// in one task and say what to change.
+    pub(crate) fn explain_missing_send(
+        &self,
+        diag: Diagnostic,
+        ty: &Ty,
+        env: &WhereEnv,
+    ) -> Diagnostic {
+        let Some(part) = self.task_local_part(ty, env, &mut HashSet::new()) else {
+            return diag;
+        };
+        let diag = match part.span {
+            Some(span) => diag.with_secondary_label(span, "this field keeps it in one task"),
+            None => diag,
+        };
+        diag.with_note(part.reason).with_help(part.advice)
     }
+
+    fn task_local_part(
+        &self,
+        ty: &Ty,
+        env: &WhereEnv,
+        visited: &mut HashSet<Ty>,
+    ) -> Option<TaskLocal> {
+        let ty = env.normalize(self, ty);
+        if satisfies_trait(self, &ty, WellKnown::Send.def_id(), env) || !visited.insert(ty.clone())
+        {
+            return None;
+        }
+        let cause = |reason: String, advice| {
+            Some(TaskLocal {
+                reason,
+                advice,
+                span: None,
+            })
+        };
+        let bind = |generics: &[HirGenericParam], args: &[Ty]| -> HashMap<_, _> {
+            let ids = generics.iter().map(|p| p.id);
+            ids.zip(args.iter().cloned()).collect()
+        };
+        let name = self.display_ty(&ty);
+        let (owner, fields, subst) = match &ty {
+            Ty::Fn { .. } => {
+                return cause(
+                    format!("`{name}` can capture values that it changes"),
+                    "write the type as `((Input) -> Output) & Send`",
+                );
+            }
+            Ty::Existential { .. } => {
+                return cause(
+                    format!("the value behind `{name}` may belong to one task"),
+                    "write the type as `any Trait & Send`",
+                );
+            }
+            Ty::Param { .. } | Ty::AssocProj { .. } => {
+                return cause(
+                    format!("nothing requires `{name}` to be `Send`"),
+                    "add the bound to the declaration, as in `<T: Send>`",
+                );
+            }
+            Ty::Class { def, args } => {
+                let class = self.classes.get(def)?;
+                match class_sharing(self, class) {
+                    ReferenceSharing::Mutable(field) => {
+                        let span = class
+                            .fields
+                            .iter()
+                            .find(|f| f.name == field)
+                            .map(|f| f.span);
+                        return Some(TaskLocal {
+                            reason: format!("class `{}` has mutable field `{field}`", class.name),
+                            advice: "declare the field with `let`, keep shared state in an `actor` or a `Mutex`, or do this work in one task",
+                            span: span.filter(|span| !span.is_dummy()),
+                        });
+                    }
+                    ReferenceSharing::Cursor => {
+                        return cause(
+                            format!("class `{}` is a cursor and belongs to one task", class.name),
+                            "share the collection and open a new cursor in each task",
+                        );
+                    }
+                    ReferenceSharing::Isolated | ReferenceSharing::CheckFields => {}
+                }
+                (&class.name, &class.fields, bind(&class.generics, args))
+            }
+            Ty::Struct { def, args } => {
+                let value = self.structs.get(def)?;
+                (&value.name, &value.fields, bind(&value.generics, args))
+            }
+            Ty::Enum { def, args } => {
+                let choice = self.enums.get(def)?;
+                let subst = bind(&choice.generics, args);
+                let mut payloads = choice.cases.iter().flat_map(|case| &case.payload);
+                return payloads.find_map(|payload| {
+                    self.task_local_part(&payload.substitute(&subst, None), env, visited)
+                });
+            }
+            _ => {
+                let mut found = None;
+                ty.all_parts(&ty, &mut |part, _| {
+                    found = self.task_local_part(part, env, visited);
+                    found.is_none()
+                });
+                return found.or_else(|| {
+                    cause(
+                        format!("`{name}` belongs to one task"),
+                        "use it in the task that made it",
+                    )
+                });
+            }
+        };
+        fields.iter().find_map(|field| {
+            let mut part =
+                self.task_local_part(&field.ty.substitute(&subst, None), env, visited)?;
+            part.reason = format!("field `{owner}.{}`: {}", field.name, part.reason);
+            Some(part)
+        })
+    }
+}
+
+/// The stored value that keeps its owner in one task.
+struct TaskLocal {
+    reason: String,
+    advice: &'static str,
+    span: Option<Span>,
 }
 
 /// One cache per declaration. Never reuse a conclusion under a different
