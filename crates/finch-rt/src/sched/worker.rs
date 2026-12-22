@@ -53,21 +53,42 @@ enum TaskExitAction {
 /// Shared worker metadata accessible from peer workers, poller, and `sysmon`.
 pub(crate) struct WorkerSlot {
     pub(crate) index: usize,
+    /// For wakes of tasks that were registered on this worker.
+    pub(crate) runtime: Weak<RuntimeInner>,
     local: Mutex<LocalQueues<Arc<Task>>>,
+    /// The length of the stealable lane when its lock was last released.
+    /// Thieves pass over a worker with nothing to take.
+    fresh: AtomicUsize,
     pub(crate) control: Mutex<WorkerControl>,
     sleeping: Mutex<bool>,
+    /// True from before the last look at the queues until the wake.
+    asleep: AtomicBool,
+    /// This worker was woken to look for unstarted work and holds the
+    /// runtime's only place in `searching`.
+    searches: AtomicBool,
     wake_cv: Condvar,
 }
 
 impl WorkerSlot {
-    fn new(index: usize) -> Self {
+    fn new(index: usize, runtime: Weak<RuntimeInner>) -> Self {
         Self {
             index,
+            runtime,
             local: Mutex::new(LocalQueues::new()),
+            fresh: AtomicUsize::new(0),
             control: Mutex::new(WorkerControl::new()),
             sleeping: Mutex::new(false),
+            asleep: AtomicBool::new(false),
+            searches: AtomicBool::new(false),
             wake_cv: Condvar::new(),
         }
+    }
+
+    fn with_queues<R>(&self, f: impl FnOnce(&mut LocalQueues<Arc<Task>>) -> R) -> R {
+        let mut queues = self.local.lock().unwrap_or_else(|e| e.into_inner());
+        let result = f(&mut queues);
+        self.fresh.store(queues.stealable.len(), Ordering::Relaxed);
+        result
     }
 
     /// Only a sleeping worker can accept a notification. An Idle control
@@ -75,24 +96,39 @@ impl WorkerSlot {
     /// publish Running. A wake sent to that worker could strand a second
     /// task indefinitely if the first waits for it at a native barrier.
     fn wake(&self) -> bool {
+        self.wake_for(false)
+    }
+
+    /// Whoever publishes work and then reads false here comes before the
+    /// worker's own last look at the queues, which will find that work.
+    fn is_asleep(&self) -> bool {
+        self.asleep.load(Ordering::SeqCst)
+    }
+
+    fn wake_for(&self, search: bool) -> bool {
+        if !self.is_asleep() {
+            return false;
+        }
         let mut sleeping = self.sleeping.lock().unwrap_or_else(|e| e.into_inner());
         if !*sleeping {
             return false;
         }
         *sleeping = false;
+        self.asleep.store(false, Ordering::SeqCst);
+        self.searches.store(search, Ordering::Relaxed);
         self.wake_cv.notify_one();
         true
     }
 
-    /// Recheck the queues and permit *under the same lock* as wake. Either
+    /// Recheck the queues and permit after announcing the sleep. Either
     /// we see a new arrival or the sender sees a sleeping worker. Pinned
     /// work always joins the fair permit queue, even with no free permit.
     fn wait_if_idle(&self, runtime: &RuntimeInner) {
+        runtime.end_search(self);
         let mut sleeping = self.sleeping.lock().unwrap_or_else(|e| e.into_inner());
-        if runtime.shutdown.load(Ordering::Acquire)
-            || self.has_pinned()
-            || (runtime.has_stealable() && runtime.permits.stats().available_permits > 0)
-        {
+        self.asleep.store(true, Ordering::SeqCst);
+        if runtime.shutdown.load(Ordering::SeqCst) || self.has_pinned() || runtime.has_startable() {
+            self.asleep.store(false, Ordering::SeqCst);
             return;
         }
         *sleeping = true;
@@ -105,12 +141,7 @@ impl WorkerSlot {
     }
 
     fn has_pinned(&self) -> bool {
-        !self
-            .local
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pinned
-            .is_empty()
+        self.with_queues(|queues| !queues.pinned.is_empty())
     }
 }
 
@@ -256,6 +287,27 @@ pub(crate) fn active_runtime_inner() -> Option<Arc<RuntimeInner>> {
         .and_then(Weak::upgrade)
 }
 
+/// Lends the runtime and the slot of this worker to a task that runs on it.
+/// All workers write to the count of a cloned runtime, so work that every
+/// child needs borrows it. The callback must not park.
+pub(crate) fn with_current_worker<R>(
+    f: impl FnOnce(&Arc<RuntimeInner>, &Arc<WorkerSlot>) -> R,
+) -> Option<R> {
+    ACTIVE_WORKER_TLS.with(|cell| {
+        let ptr = cell.get();
+        // SAFETY: `ptr` is null or this worker's live record. Its runtime and
+        // worker never change while the pointer is installed.
+        // KANI: proof_worker_tls_null_and_field_access_safety
+        let (runtime, worker) = unsafe {
+            if read_tls_current_task_ptr(ptr).is_null() {
+                return None;
+            }
+            (&(*ptr).runtime, &(*ptr).worker)
+        };
+        Some(f(runtime, worker))
+    })
+}
+
 /// Returns a clone of the currently executing green thread's `Arc<Task>`, if running
 /// inside a Finch green thread.
 pub fn current_task() -> Option<Arc<Task>> {
@@ -312,21 +364,29 @@ pub fn current_worker_index() -> Option<usize> {
     })
 }
 
-// Wakes and steal attempts only need a snapshot. Clone the worker list
-// when a new spare starts while a reader holds it, never once per spawn.
-type WorkerSnapshot = Arc<Vec<Arc<WorkerSlot>>>;
-
 /// Shared internal state of an M:N `Runtime`.
 pub(crate) struct RuntimeInner {
     pub(crate) config: RuntimeConfig,
     pub(crate) permits: PermitPool,
     global_stealable: Mutex<VecDeque<Arc<Task>>>,
+    /// The length of the global queue when its lock was last released.
+    global_fresh: AtomicUsize,
     // Includes unstarted tasks in flight between queues during a batch
     // steal or foreign handoff. Moving a batch never changes this count.
     unstarted: AtomicUsize,
-    // A child may finish on a different worker from its spawning parent.
-    // Only completed roots go here. Never wait for a cache hit.
-    workers: Mutex<WorkerSnapshot>,
+    /// One place for each worker that may ever start, filled in order and
+    /// read without a lock at every spawn and steal.
+    workers: Box<[OnceLock<Arc<WorkerSlot>>]>,
+    /// The filled places in `workers`. A new worker is counted before it can
+    /// fall asleep, in the same global order as the sleep itself.
+    started: AtomicUsize,
+    /// Workers are added one at a time. A new thread and a shutdown both
+    /// wait for this, so that neither can miss a half registered worker.
+    adding_worker: Mutex<()>,
+    /// Zero or one worker that was woken and has not found work yet. While
+    /// there is one, a new task wakes nobody else. A searcher that finds
+    /// work wakes the next one if more is left.
+    searching: AtomicUsize,
     worker_threads: Mutex<Vec<JoinHandle<()>>>,
     pub(crate) poller: Arc<OsPoller>,
     pub(crate) blocking_pool: Arc<BlockingPool>,
@@ -350,12 +410,20 @@ impl RuntimeInner {
             config.blocking_pool_queue,
         ));
         let permits = PermitPool::new(config.worker_permits);
+        let most = config
+            .worker_permits
+            .saturating_add(config.max_spare_workers);
+        let workers = (0..most).map(|_| OnceLock::new()).collect();
         Ok(Arc::new(Self {
             config,
             permits,
             global_stealable: Mutex::new(VecDeque::new()),
+            global_fresh: AtomicUsize::new(0),
             unstarted: AtomicUsize::new(0),
-            workers: Mutex::new(Arc::new(Vec::new())),
+            workers,
+            started: AtomicUsize::new(0),
+            adding_worker: Mutex::new(()),
+            searching: AtomicUsize::new(0),
             worker_threads: Mutex::new(Vec::new()),
             poller,
             blocking_pool,
@@ -405,28 +473,28 @@ impl RuntimeInner {
         Ok(())
     }
 
-    fn worker_snapshot(&self) -> WorkerSnapshot {
-        Arc::clone(&self.workers.lock().unwrap_or_else(|e| e.into_inner()))
+    fn workers(&self) -> impl Iterator<Item = &Arc<WorkerSlot>> {
+        let started = self.started.load(Ordering::SeqCst);
+        self.workers.iter().take(started).filter_map(OnceLock::get)
     }
 
-    fn max_total_workers(&self) -> usize {
-        self.config
-            .worker_permits
-            .saturating_add(self.config.max_spare_workers)
+    fn worker(&self, index: usize) -> Option<&Arc<WorkerSlot>> {
+        self.workers.get(index)?.get()
     }
 
     fn spawn_worker_thread(self: &Arc<Self>) -> io::Result<Option<usize>> {
-        let mut workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-        if self.shutdown.load(Ordering::Acquire) || workers.len() >= self.max_total_workers() {
+        let _adding = self.adding_worker.lock().unwrap_or_else(|e| e.into_inner());
+        let count = self.started.load(Ordering::SeqCst);
+        if self.shutdown.load(Ordering::SeqCst) || count >= self.workers.len() {
             return Ok(None);
         }
         // Free permits and Idle states were sampled separately. A worker
         // can claim the last permit between those reads. While serializing
         // spawns, replace only workers still in a handed-off foreign call.
         let target = self.config.worker_permits;
-        if workers.len() >= target {
-            let handed_off = workers
-                .iter()
+        if count >= target {
+            let handed_off = self
+                .workers()
                 .filter(|w| {
                     matches!(
                         w.control.lock().unwrap_or_else(|e| e.into_inner()).state,
@@ -434,13 +502,13 @@ impl RuntimeInner {
                     )
                 })
                 .count();
-            if workers.len() - handed_off >= target {
+            if count - handed_off >= target {
                 return Ok(None);
             }
         }
         let native_call_stack = GuardedStack::allocate_native_call_stack()?;
-        let idx = workers.len();
-        let slot = Arc::new(WorkerSlot::new(idx));
+        let idx = count;
+        let slot = Arc::new(WorkerSlot::new(idx, Arc::downgrade(self)));
         // Do not advertise an idle worker if the OS refused the thread.
         // Keep registration and saving the join handle together, so a
         // concurrent shutdown sees both or prevents this spawn.
@@ -457,7 +525,8 @@ impl RuntimeInner {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(handle);
-        Arc::make_mut(&mut workers).push(slot);
+        let _ = self.workers[idx].set(slot);
+        self.started.store(count + 1, Ordering::SeqCst);
         Ok(Some(idx))
     }
 
@@ -472,20 +541,12 @@ impl RuntimeInner {
     /// Enqueues a `Runnable` task into its pinned worker's lane (if already started) or
     /// into a stealable lane / global queue (if unstarted), and wakes an appropriate worker.
     pub(crate) fn enqueue_task(self: &Arc<Self>, task: Arc<Task>) {
-        if let Some(pinned_idx) = task.pinned_worker() {
-            let worker = {
-                let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-                workers.get(pinned_idx).cloned()
-            };
-            if let Some(w) = worker {
-                w.local
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pinned
-                    .push_back(task);
-                w.wake();
-                return;
-            }
+        if let Some(pinned_idx) = task.pinned_worker()
+            && let Some(w) = self.worker(pinned_idx)
+        {
+            w.with_queues(|queues| queues.pinned.push_back(task));
+            w.wake();
+            return;
         }
 
         // A Rust host may spawn on a different runtime from a Finch worker.
@@ -517,8 +578,7 @@ impl RuntimeInner {
 
     /// Explicitly places an unstarted task on the specified worker when possible.
     pub(crate) fn enqueue_local_stealable(self: &Arc<Self>, worker_idx: usize, task: Arc<Task>) {
-        let workers = self.worker_snapshot();
-        let owner = workers.get(worker_idx);
+        let owner = self.worker(worker_idx);
         self.offer_stealable(owner.map(Arc::as_ref), task);
         self.wake_idle_worker(owner.map(|w| w.index));
     }
@@ -528,49 +588,78 @@ impl RuntimeInner {
         // Publish under the queue lock so a claim cannot debit the task first.
         let publish = |queue: &mut VecDeque<Arc<Task>>| {
             queue.push_back(task);
-            self.unstarted.fetch_add(1, Ordering::Release);
+            self.unstarted.fetch_add(1, Ordering::SeqCst);
         };
         if let Some(worker) = owner {
-            publish(
-                &mut worker
-                    .local
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .stealable,
-            );
+            worker.with_queues(|queues| publish(&mut queues.stealable));
         } else {
-            publish(
-                &mut self
-                    .global_stealable
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()),
-            );
+            self.with_global(publish);
         }
+    }
+
+    fn with_global<R>(&self, f: impl FnOnce(&mut VecDeque<Arc<Task>>) -> R) -> R {
+        let mut queue = self
+            .global_stealable
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let result = f(&mut queue);
+        self.global_fresh.store(queue.len(), Ordering::Relaxed);
+        result
     }
 
     fn has_stealable(&self) -> bool {
-        self.unstarted.load(Ordering::Acquire) != 0
+        self.unstarted.load(Ordering::SeqCst) != 0
     }
 
-    fn wake_idle_worker(self: &Arc<Self>, skip_worker: Option<usize>) {
-        let snapshot = self.worker_snapshot();
-        if snapshot
-            .iter()
-            .any(|w| Some(w.index) != skip_worker && w.wake())
-        {
-            return;
+    /// Unstarted work and a permit for another worker to run it.
+    fn has_startable(&self) -> bool {
+        self.has_stealable() && self.permits.available() > 0
+    }
+
+    /// Give up the place as searcher. The caller must then look for
+    /// startable work once more, because others relied on this worker.
+    fn end_search(&self, worker: &WorkerSlot) {
+        if worker.searches.load(Ordering::Relaxed) {
+            worker.searches.store(false, Ordering::Relaxed);
+            self.searching.fetch_sub(1, Ordering::SeqCst);
         }
-        if let Some(owner) = skip_worker.and_then(|idx| snapshot.get(idx))
-            && owner.wake()
-        {
-            return;
+    }
+
+    /// The worker found something to run. Let the next one look for more.
+    fn pass_on_search(self: &Arc<Self>, worker: &WorkerSlot) {
+        self.end_search(worker);
+        if self.has_startable() {
+            self.wake_idle_worker(Some(worker.index));
+        }
+    }
+
+    /// Call after publishing a task or a permit. Every check below is
+    /// sequentially consistent with those of a worker that falls asleep.
+    fn wake_idle_worker(self: &Arc<Self>, skip_worker: Option<usize>) {
+        while self.workers().any(|w| w.is_asleep()) {
+            let place = self
+                .searching
+                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst);
+            if place.is_err() {
+                return;
+            }
+            let others = self.workers().filter(|w| Some(w.index) != skip_worker);
+            let own = skip_worker.and_then(|index| self.worker(index));
+            if others.chain(own).any(|w| w.wake_for(true)) {
+                return;
+            }
+            // Someone may have counted on this search and then found that
+            // the place was taken. Look again after giving it back.
+            self.searching.fetch_sub(1, Ordering::SeqCst);
+            if !self.has_startable() {
+                return;
+            }
         }
         // A worker between tasks or already waking up can take work. Only
         // spawn a spare if a foreign call left a permit with no such worker.
-        let permits = self.permits.stats();
-        if permits.available_permits > 0
-            && (permits.handoff_count > 0 || snapshot.len() < permits.total_permits)
-            && !snapshot.iter().any(|w| {
+        if self.permits.available() > 0
+            && (self.permits.handoffs() > 0 || self.workers().count() < self.config.worker_permits)
+            && !self.workers().any(|w| {
                 matches!(
                     w.control.lock().unwrap_or_else(|e| e.into_inner()).state,
                     WorkerState::Idle
@@ -583,12 +672,11 @@ impl RuntimeInner {
 
     /// A handoff can leave multiple permits available at the same time.
     fn wake_or_spawn_for_handoff(self: &Arc<Self>) {
-        let snapshot = self.worker_snapshot();
-        if snapshot.iter().any(|w| w.wake()) {
+        if self.workers().any(|w| w.wake()) {
             return;
         }
-        let waking = snapshot
-            .iter()
+        let waking = self
+            .workers()
             .filter(|w| {
                 matches!(
                     w.control.lock().unwrap_or_else(|e| e.into_inner()).state,
@@ -596,7 +684,7 @@ impl RuntimeInner {
                 )
             })
             .count();
-        if self.permits.stats().available_permits > waking {
+        if self.permits.available() > waking {
             let _ = self.spawn_worker_thread();
         }
     }
@@ -608,11 +696,7 @@ impl RuntimeInner {
         {
             task
         } else {
-            let local = worker
-                .local
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .pop_local(tick);
+            let local = worker.with_queues(|queues| queues.pop_local(tick));
             local
                 .or_else(|| self.pop_global_batch(worker))
                 .or_else(|| self.steal_from_peer(worker, tick))?
@@ -621,42 +705,36 @@ impl RuntimeInner {
     }
 
     fn pop_global_batch(&self, worker: &WorkerSlot) -> Option<Dispatch<Arc<Task>>> {
-        let mut global = self
-            .global_stealable
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let first = global.pop_front()?;
-        let extra_count = (global.len() / 2).min(STEAL_BATCH_LIMIT.saturating_sub(1));
-        if extra_count > 0 {
-            let mut local = worker.local.lock().unwrap_or_else(|e| e.into_inner());
-            for _ in 0..extra_count {
-                if let Some(t) = global.pop_front() {
-                    local.stealable.push_back(t);
-                }
-            }
+        if self.global_fresh.load(Ordering::Relaxed) == 0 {
+            return None;
         }
-        Some(Dispatch::Fresh(first))
+        self.with_global(|global| {
+            let first = global.pop_front()?;
+            let extra_count = (global.len() / 2).min(STEAL_BATCH_LIMIT.saturating_sub(1));
+            if extra_count > 0 {
+                worker.with_queues(|local| local.stealable.extend(global.drain(..extra_count)));
+            }
+            Some(Dispatch::Fresh(first))
+        })
     }
 
     fn steal_from_peer(&self, thief: &WorkerSlot, seed: usize) -> Option<Dispatch<Arc<Task>>> {
-        let snapshot = self.worker_snapshot();
-        let n = snapshot.len();
+        let n = self.workers().count();
         if n <= 1 {
             return None;
         }
         for victim_idx in peer_order(thief.index, seed, n) {
-            let victim = &snapshot[victim_idx];
-            let batch = victim
-                .local
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .steal_batch();
-            let Some((first, rest)) = batch else {
+            let Some(victim) = self.worker(victim_idx) else {
+                continue;
+            };
+            if victim.fresh.load(Ordering::Relaxed) == 0 {
+                continue;
+            }
+            let Some((first, rest)) = victim.with_queues(LocalQueues::steal_batch) else {
                 continue;
             };
             if !rest.is_empty() {
-                let mut lq = thief.local.lock().unwrap_or_else(|e| e.into_inner());
-                lq.accept_stolen(rest);
+                thief.with_queues(|queues| queues.accept_stolen(rest));
             }
             return Some(first);
         }
@@ -719,13 +797,10 @@ impl RuntimeInner {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .len();
-        let snapshot = self.worker_snapshot();
-        let mut workers_dump = Vec::with_capacity(snapshot.len());
-        for w in snapshot.iter() {
-            let (stealable_len, pinned_len) = {
-                let q = w.local.lock().unwrap_or_else(|e| e.into_inner());
-                (q.stealable.len(), q.pinned.len())
-            };
+        let mut workers_dump = Vec::new();
+        for w in self.workers() {
+            let (stealable_len, pinned_len) =
+                w.with_queues(|q| (q.stealable.len(), q.pinned.len()));
             let ctrl = w.control.lock().unwrap_or_else(|e| e.into_inner());
             workers_dump.push(WorkerDump {
                 worker_index: w.index,
@@ -763,14 +838,14 @@ impl RuntimeInner {
     }
 
     fn shutdown(&self) {
-        if self.shutdown.swap(true, Ordering::AcqRel) {
+        if self.shutdown.swap(true, Ordering::SeqCst) {
             return;
         }
         self.poller.wake();
         self.monitor.wake_for_shutdown();
         self.permits.notify_all_waiters();
-        let snapshot = self.worker_snapshot();
-        for w in snapshot.iter() {
+        drop(self.adding_worker.lock());
+        for w in self.workers() {
             w.wake();
         }
         if let Some(h) = self
@@ -877,11 +952,7 @@ impl Runtime {
 
     /// Returns the total number of spawned OS workers (initial + spare).
     pub fn worker_count(&self) -> usize {
-        self.inner
-            .workers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .len()
+        self.inner.started.load(Ordering::SeqCst)
     }
 
     /// Cleanly shuts down background threads, workers, and the blocking pool.
@@ -1271,6 +1342,7 @@ fn worker_thread_main(
     let tls_ptr: *mut WorkerTls = &mut *tls;
     ACTIVE_WORKER_TLS.with(|cell| cell.set(tls_ptr));
 
+    drop(runtime.adding_worker.lock());
     let mut dispatch_tick: usize = 0;
     // A task stays on the worker that starts it, so its root comes back here.
     let mut spare_roots = SparePool::new();
@@ -1279,6 +1351,10 @@ fn worker_thread_main(
         // Acquire an execution permit before claiming work.
         let mut owed_dispatch = worker.has_pinned();
         let acquired = if owed_dispatch {
+            // The wait for a permit can be long. Leave the search to others.
+            if worker.searches.load(Ordering::Relaxed) {
+                runtime.pass_on_search(&worker);
+            }
             runtime.permits.acquire_fair(&runtime.shutdown)
         } else {
             runtime.permits.try_acquire()
@@ -1342,9 +1418,7 @@ fn worker_thread_main(
             runtime.monitor.worker_started();
             // A pinned continuation can take a worker that woke for other
             // work. Pass on that wake before entering possibly blocking code.
-            if runtime.has_stealable() && runtime.permits.stats().available_permits > 0 {
-                runtime.wake_idle_worker(Some(worker.index));
-            }
+            runtime.pass_on_search(&worker);
             tls.current_task = Arc::as_ptr(&task);
             tls.exit_action = None;
 
@@ -1375,22 +1449,12 @@ fn worker_thread_main(
                 TaskExitAction::Yield => {
                     task.clear_yield_request();
                     task.park.commit_yield_after_switch();
-                    worker
-                        .local
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .pinned
-                        .push_back(task);
+                    worker.with_queues(|queues| queues.pinned.push_back(task));
                 }
                 TaskExitAction::Park { wait_gen } => {
                     match task.park.commit_park_after_switch(wait_gen) {
                         ParkCommit::EnqueueNow => {
-                            worker
-                                .local
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .pinned
-                                .push_back(task);
+                            worker.with_queues(|queues| queues.pinned.push_back(task));
                         }
                         ParkCommit::Parked => {
                             // Task stays off all run queues until woken by poller/waker.
@@ -1443,9 +1507,7 @@ fn sysmon_loop(runtime: &Arc<RuntimeInner>) {
     while !runtime.shutdown.load(Ordering::Acquire) {
         runtime.monitor.begin_scan();
         let mut active = false;
-        let snapshot = runtime.worker_snapshot();
-
-        for worker in snapshot.iter() {
+        for worker in runtime.workers() {
             enum MonitorAction {
                 None,
                 RequestYield { task: Arc<Task>, epoch: u64 },
@@ -1498,18 +1560,10 @@ fn sysmon_loop(runtime: &Arc<RuntimeInner>) {
                 MonitorAction::HandedOff => {
                     // Drain eligible unstarted tasks from the stuck worker's stealable lane
                     // into the global ready queue; pinned continuations remain explicitly tracked.
-                    let rescued: Vec<Arc<Task>> = {
-                        let mut lq = worker.local.lock().unwrap_or_else(|e| e.into_inner());
-                        lq.stealable.drain(..).collect()
-                    };
+                    let rescued: Vec<Arc<Task>> =
+                        worker.with_queues(|queues| queues.stealable.drain(..).collect());
                     if !rescued.is_empty() {
-                        let mut gq = runtime
-                            .global_stealable
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        for t in rescued {
-                            gq.push_back(t);
-                        }
+                        runtime.with_global(|queue| queue.extend(rescued));
                     }
 
                     // Transfer the worker's execution permit once and wake/spawn a spare worker.
@@ -1522,7 +1576,6 @@ fn sysmon_loop(runtime: &Arc<RuntimeInner>) {
                 }
             }
         }
-        drop(snapshot);
         runtime.monitor.wait(active, tick, &runtime.shutdown);
     }
 }
@@ -1647,6 +1700,10 @@ pub(crate) fn interrupted_at_poll() -> bool {
     yield_and_check()
 }
 
+/// Every loop polls and few polls yield. Keep the frame of the switch out of
+/// the common path.
+#[cold]
+#[inline(never)]
 fn yield_and_check() -> bool {
     crate::arc::actors::collect();
     yield_current_task();
@@ -1718,8 +1775,24 @@ pub unsafe extern "C" fn rt_cancel_is_requested(_task: *mut c_void) -> u8 {
 }
 
 #[cfg(test)]
+mod idle_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fall_asleep(slot: &WorkerSlot) {
+        *slot.sleeping.lock().unwrap() = true;
+        slot.asleep.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(not(any(miri, kani)))]
+    fn add_workers(runtime: &RuntimeInner, slots: [Arc<WorkerSlot>; 2]) {
+        for (place, slot) in runtime.workers.iter().zip(slots) {
+            assert!(place.set(slot).is_ok());
+            runtime.started.fetch_add(1, Ordering::SeqCst);
+        }
+    }
 
     #[test]
     fn assigning_the_same_permit_twice_preserves_the_task() {
@@ -1753,11 +1826,10 @@ mod tests {
     #[test]
     fn a_worker_between_claim_and_dispatch_cannot_swallow_a_peers_wake() -> io::Result<()> {
         let runtime = RuntimeInner::new(RuntimeConfig::default())?;
-        let claiming = Arc::new(WorkerSlot::new(0));
-        let idle = Arc::new(WorkerSlot::new(1));
-        *idle.sleeping.lock().unwrap() = true;
-        Arc::make_mut(&mut runtime.workers.lock().unwrap())
-            .extend([Arc::clone(&claiming), Arc::clone(&idle)]);
+        let claiming = Arc::new(WorkerSlot::new(0, Weak::new()));
+        let idle = Arc::new(WorkerSlot::new(1, Weak::new()));
+        fall_asleep(&idle);
+        add_workers(&runtime, [Arc::clone(&claiming), Arc::clone(&idle)]);
         // Both control records still say Idle. Only the peer is asleep.
         let ready = Task::new(Box::new(|| {}), finch_task_entry_trampoline)?;
         runtime.enqueue_task(ready);
@@ -1821,10 +1893,9 @@ mod tests {
     #[test]
     fn stealing_considers_every_peer_on_each_dispatch() -> io::Result<()> {
         let runtime = RuntimeInner::new(RuntimeConfig::default())?;
-        let thief = Arc::new(WorkerSlot::new(0));
-        let peer = Arc::new(WorkerSlot::new(1));
-        Arc::make_mut(&mut runtime.workers.lock().unwrap())
-            .extend([Arc::clone(&thief), Arc::clone(&peer)]);
+        let thief = Arc::new(WorkerSlot::new(0, Weak::new()));
+        let peer = Arc::new(WorkerSlot::new(1, Weak::new()));
+        add_workers(&runtime, [Arc::clone(&thief), Arc::clone(&peer)]);
         for seed in [0, 1, 2, usize::MAX] {
             let task = Task::new(Box::new(|| {}), finch_task_entry_trampoline)?;
             runtime.offer_stealable(Some(&peer), Arc::clone(&task));
@@ -1843,10 +1914,9 @@ mod tests {
     #[test]
     fn global_poll_precedes_both_local_lanes_and_batches_stay_counted() -> io::Result<()> {
         let runtime = RuntimeInner::new(RuntimeConfig::default())?;
-        let owner = Arc::new(WorkerSlot::new(0));
-        let peer = Arc::new(WorkerSlot::new(1));
-        Arc::make_mut(&mut runtime.workers.lock().unwrap())
-            .extend([Arc::clone(&owner), Arc::clone(&peer)]);
+        let owner = Arc::new(WorkerSlot::new(0, Weak::new()));
+        let peer = Arc::new(WorkerSlot::new(1, Weak::new()));
+        add_workers(&runtime, [Arc::clone(&owner), Arc::clone(&peer)]);
         let make = || Task::new(Box::new(|| {}), finch_task_entry_trampoline);
         let pinned = make()?;
         pinned.pin_to_worker(0);
@@ -1961,9 +2031,9 @@ mod tests {
 
     #[test]
     fn a_notification_reserves_one_sleeping_worker() {
-        let slot = WorkerSlot::new(0);
+        let slot = WorkerSlot::new(0, Weak::new());
         assert!(!slot.wake());
-        *slot.sleeping.lock().unwrap() = true;
+        fall_asleep(&slot);
         assert!(slot.wake());
         assert!(!slot.wake());
     }

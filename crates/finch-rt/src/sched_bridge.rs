@@ -28,7 +28,8 @@ use crate::sched::park::{WaitPolicy, WakeDecision, WakeReason};
 use crate::sched::poller_kqueue::TimerToken;
 use crate::sched::task::{Task, TaskId as SchedTaskId};
 use crate::sched::worker::{
-    RuntimeInner, active_runtime_inner, current_task, park_current_task, read_current_task,
+    RuntimeInner, WorkerSlot, active_runtime_inner, current_task, park_current_task,
+    read_current_task, with_current_worker,
 };
 use crate::sync::actor::registry::{SHARDS, Shard, shard_of};
 use crate::sync::bridge::{
@@ -91,15 +92,17 @@ pub(crate) struct TaskRegistration {
 
 struct GreenTaskSlot {
     task: Weak<Task>,
-    runtime: Weak<RuntimeInner>,
+    /// The worker of its first registration, which knows the runtime. A
+    /// direct reference would make all tasks write to one count.
+    worker: Arc<WorkerSlot>,
     state: Mutex<GreenWaitState>,
 }
 
 impl GreenTaskSlot {
-    fn new(task: &Arc<Task>, runtime: &Arc<RuntimeInner>) -> Self {
+    fn new(task: &Arc<Task>, worker: &Arc<WorkerSlot>) -> Self {
         Self {
             task: Arc::downgrade(task),
-            runtime: Arc::downgrade(runtime),
+            worker: Arc::clone(worker),
             state: Mutex::new(GreenWaitState::new()),
         }
     }
@@ -146,14 +149,14 @@ impl GreenThreadSchedulerHooks {
     fn register_green_task<'a>(
         &self,
         task: &'a Arc<Task>,
-        runtime: &Arc<RuntimeInner>,
+        worker: &Arc<WorkerSlot>,
     ) -> &'a Weak<GreenTaskSlot> {
         task.sync_registration.slot.get_or_init(|| {
             let id = to_sync_task_id(task.id);
             let mut map = green_tasks(id);
             let slot = map
                 .entry(id)
-                .or_insert_with(|| Arc::new(GreenTaskSlot::new(task, runtime)));
+                .or_insert_with(|| Arc::new(GreenTaskSlot::new(task, worker)));
             Arc::downgrade(slot)
         })
     }
@@ -181,7 +184,7 @@ impl GreenThreadSchedulerHooks {
         // call. Reuse that slot even if this task changed workers.
         let slot = match task.sync_registration.slot.get() {
             Some(registered) => registered,
-            None => self.register_green_task(&task, &active_runtime_inner()?),
+            None => with_current_worker(|_, worker| self.register_green_task(&task, worker))?,
         }
         .upgrade()?;
         Some((to_sync_task_id(task.id), task, slot))
@@ -231,29 +234,26 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
     }
 
     fn spawn_child_task(&self, work: Box<dyn FnOnce(SyncTaskId) + Send + 'static>) -> SyncTaskId {
-        if let (Some(_), Some(rt)) = (current_task(), active_runtime_inner()) {
+        let mut work = Some(work);
+        let spawned = with_current_worker(|runtime, worker| {
+            let work = work.take()?;
             let sched_id = SchedTaskId::next();
-            let child_sync_id = to_sync_task_id(sched_id);
-            let rt_for_reg = Arc::clone(&rt);
-
-            let spawn_res = rt.spawn_task_with_id(
-                sched_id,
-                move || {
-                    work(child_sync_id);
-                },
-                |task| {
-                    // Register the child's bridge slot BEFORE the task is enqueued so
-                    // immediate parent cancellation before first start always finds it.
-                    self.register_green_task(task, &rt_for_reg);
-                },
-            );
-            if let Err(err) = spawn_res {
+            let id = to_sync_task_id(sched_id);
+            // Register the child's bridge slot BEFORE the task is enqueued so
+            // immediate parent cancellation before first start always finds it.
+            let register = |task: &Arc<Task>| {
+                self.register_green_task(task, worker);
+            };
+            if let Err(err) = runtime.spawn_task_with_id(sched_id, move || work(id), register) {
                 eprintln!("finch runtime fatal: failed to spawn green-thread child task: {err}");
                 std::process::abort();
             }
-            child_sync_id
-        } else {
-            default_scheduler_hooks().spawn_child_task(work)
+            Some(id)
+        });
+        match (spawned.flatten(), work) {
+            (Some(id), _) => id,
+            (None, Some(work)) => default_scheduler_hooks().spawn_child_task(work),
+            (None, None) => std::process::abort(),
         }
     }
 
@@ -340,7 +340,7 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
                 {
                     let decision = task.park.wake(sched_gen, WakeReason::Ready);
                     if decision == WakeDecision::EnqueueOnce
-                        && let Some(rt) = slot.runtime.upgrade()
+                        && let Some(rt) = slot.worker.runtime.upgrade()
                     {
                         to_enqueue = Some((rt, task));
                     }
@@ -434,7 +434,7 @@ impl SchedulerHooks for GreenThreadSchedulerHooks {
         // A direct Runtime::cancel and an interruption from an enclosing
         // scope must update the same state, including when an earlier
         // targeted interruption is already pending.
-        if let (Some(rt), Some(task)) = (slot.runtime.upgrade(), slot.task.upgrade()) {
+        if let (Some(rt), Some(task)) = (slot.worker.runtime.upgrade(), slot.task.upgrade()) {
             let target = match cause {
                 Interruption::Cancelled => 0,
                 Interruption::Targeted(scope) => scope.0,

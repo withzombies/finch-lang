@@ -11,8 +11,9 @@
 //!    a spare worker so timers, `kqueue` sockets, and queued tasks keep making progress.
 
 use std::collections::VecDeque;
+use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::sched::task::{Task, TaskId};
@@ -128,8 +129,45 @@ struct PermitInner {
 /// Fair execution-permit pool enforcing `available + in_use == total_permits` at every step.
 pub struct PermitPool {
     inner: Mutex<PermitInner>,
+    /// Copies of the counts in `inner`, written under its lock. Workers read
+    /// them at every dispatch and before they sleep.
+    available: AtomicUsize,
+    waiting: AtomicUsize,
     handoff_count: AtomicUsize,
     permit_wait_count: AtomicUsize,
+}
+
+/// Publishes the counts at the end of every change.
+struct PermitGuard<'a> {
+    pool: &'a PermitPool,
+    inner: MutexGuard<'a, PermitInner>,
+}
+
+impl Deref for PermitGuard<'_> {
+    type Target = PermitInner;
+
+    fn deref(&self) -> &PermitInner {
+        &self.inner
+    }
+}
+
+impl DerefMut for PermitGuard<'_> {
+    fn deref_mut(&mut self) -> &mut PermitInner {
+        &mut self.inner
+    }
+}
+
+impl Drop for PermitGuard<'_> {
+    fn drop(&mut self) {
+        // Reads change nothing and leave the shared words alone.
+        let publish = |word: &AtomicUsize, now: usize| {
+            if word.load(Ordering::Relaxed) != now {
+                word.store(now, Ordering::SeqCst);
+            }
+        };
+        publish(&self.pool.available, self.inner.available);
+        publish(&self.pool.waiting, self.inner.waiters.len());
+    }
 }
 
 impl PermitPool {
@@ -143,15 +181,34 @@ impl PermitPool {
                 in_use: 0,
                 waiters: VecDeque::new(),
             }),
+            available: AtomicUsize::new(total),
+            waiting: AtomicUsize::new(0),
             handoff_count: AtomicUsize::new(0),
             permit_wait_count: AtomicUsize::new(0),
         }
     }
 
+    fn lock(&self) -> PermitGuard<'_> {
+        PermitGuard {
+            pool: self,
+            inner: self.inner.lock().unwrap_or_else(|e| e.into_inner()),
+        }
+    }
+
+    /// Permits that nobody holds. A worker that publishes work or a permit
+    /// and one that is about to sleep read this in one global order.
+    pub(crate) fn available(&self) -> usize {
+        self.available.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn handoffs(&self) -> usize {
+        self.handoff_count.load(Ordering::Acquire)
+    }
+
     /// Attempts to immediately acquire a permit if available and no returning pinned
     /// worker is waiting ahead in the fair queue.
     pub fn try_acquire(&self) -> bool {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.lock();
         if inner.available > 0 && inner.waiters.is_empty() {
             inner.available -= 1;
             inner.in_use += 1;
@@ -168,7 +225,7 @@ impl PermitPool {
     /// Returns `true` if a permit was acquired, or `false` if aborted due to `shutdown`.
     pub fn acquire_fair(&self, shutdown: &AtomicBool) -> bool {
         let waiter = {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut inner = self.lock();
             if inner.available > 0 && inner.waiters.is_empty() {
                 inner.available -= 1;
                 inner.in_use += 1;
@@ -198,7 +255,7 @@ impl PermitPool {
 
         // Shutdown interrupted wait: check under pool lock whether a permit was transferred
         // concurrently so we never leak a permit!
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.lock();
         let already_granted = *waiter.granted.lock().unwrap_or_else(|e| e.into_inner());
         if already_granted {
             // Release the transferred permit cleanly back to the pool.
@@ -219,7 +276,7 @@ impl PermitPool {
     /// if returned to `available`.
     pub fn release(&self) -> bool {
         let transferred = {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut inner = self.lock();
             assert!(
                 inner.in_use > 0,
                 "permit pool underflow: release called with in_use == 0"
@@ -256,18 +313,13 @@ impl PermitPool {
 
     /// Returns `true` if any returning worker is currently waiting for a permit.
     pub fn has_waiters(&self) -> bool {
-        !self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .waiters
-            .is_empty()
+        self.waiting.load(Ordering::SeqCst) != 0
     }
 
     /// Wakes all waiters so they can observe a `shutdown` flag promptly.
     pub fn notify_all_waiters(&self) {
         let waiters: Vec<_> = {
-            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let inner = self.lock();
             inner.waiters.iter().cloned().collect()
         };
         for w in waiters {
@@ -280,7 +332,7 @@ impl PermitPool {
 
     /// Returns a consistent snapshot of permit accounting and handoff telemetry.
     pub fn stats(&self) -> PermitStats {
-        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let inner = self.lock();
         debug_assert_eq!(inner.available + inner.in_use, inner.total);
         PermitStats {
             total_permits: inner.total,
