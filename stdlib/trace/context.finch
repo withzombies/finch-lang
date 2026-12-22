@@ -172,6 +172,12 @@ impl Display for SpanId {
 
 // Private helpers
 
+// Seeds from the operating system keep the IDs of different processes apart.
+// Without entropy, tracing still works but another process may use the same IDs.
+func idSeed() -> UInt64 {
+    random.nextU64().unwrapOr(0)
+}
+
 func nextNonZeroU64(_ counter: Atomic<Int>, salt: UInt64) -> UInt64 {
     let ticket = UInt64(counter.add(1))
     let mixed = SplitMix64.seeded(ticket ^ salt).nextU64()

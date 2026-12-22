@@ -46,7 +46,10 @@ pub func makeTracer<E: SpanExporter, S: Sampler>(
         exporter: exporter,
         sampler: sampler,
         current: tasks.Scoped<SpanContext?>(default: nil),
-        counts: TracerCounts(idCounter: Atomic(0), activeSpans: Atomic(0))
+        counts: TracerCounts(
+            idCounter: Atomic(0), activeSpans: Atomic(0),
+            traceHigh: idSeed(), traceLow: idSeed(), span: idSeed()
+        )
     )
 }
 
@@ -88,17 +91,14 @@ impl<E: SpanExporter, S: Sampler> Tracer<E, S> {
 
     /// Generates a fresh non-zero 128-bit `TraceId` using lock-free SplitMix64 mixing.
     pub func nextTraceId() -> TraceId {
-        let saltHi: UInt64 = 0x243f6a8885a308d3
-        let saltLo: UInt64 = 0x13198a2e03707344
-        let hi = nextNonZeroU64(self.counts.idCounter, salt: saltHi)
-        let lo = nextNonZeroU64(self.counts.idCounter, salt: saltLo)
+        let hi = nextNonZeroU64(self.counts.idCounter, salt: self.counts.traceHigh)
+        let lo = nextNonZeroU64(self.counts.idCounter, salt: self.counts.traceLow)
         return TraceId(high: hi, low: lo)
     }
 
     /// Generates a fresh non-zero 64-bit `SpanId` using lock-free SplitMix64 mixing.
     pub func nextSpanId() -> SpanId {
-        let salt: UInt64 = 0xa4093822299f31d0
-        let raw = nextNonZeroU64(self.counts.idCounter, salt: salt)
+        let raw = nextNonZeroU64(self.counts.idCounter, salt: self.counts.span)
         return SpanId(value: raw)
     }
 
@@ -283,4 +283,7 @@ impl Display for TraceError {
 class TracerCounts {
     let idCounter: Atomic<Int>
     let activeSpans: Atomic<Int>
+    let traceHigh: UInt64
+    let traceLow: UInt64
+    let span: UInt64
 }

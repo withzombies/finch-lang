@@ -400,3 +400,23 @@ func traceRemoteW3cParentContextPropagation() {
         case .err(_) => #expect(false)
     }
 }
+
+@Test
+func traceIdsDifferBetweenTracersAndNeverRepeatWithinOne() {
+    // Each tracer takes its own seeds, so two of them stand in for two processes.
+    let (first, _) = inMemoryTracer(serviceName: "a")
+    let (second, _) = inMemoryTracer(serviceName: "b")
+    var traces: Set<String> = Set.from([])
+    var spans: Set<String> = Set.from([])
+    for _ in 0..<200 {
+        for tracer in [first, second] {
+            let traceId = tracer.nextTraceId()
+            let spanId = tracer.nextSpanId()
+            #expect(traceId.high != 0 && traceId.low != 0 && spanId.isValid())
+            traces = traces.inserting(traceId.toHex())
+            spans = spans.inserting(spanId.toHex())
+        }
+    }
+    #expect(traces.count == 400)
+    #expect(spans.count == 400)
+}
