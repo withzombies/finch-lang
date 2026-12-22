@@ -1,7 +1,7 @@
 # RFC — Taking paths apart and putting them back together
 
-**Status** — Implemented in [`path`](../stdlib/path/path.finch). The
-[guide](../guide/src/stdlib/path.md) describes the shipped API. The
+**Status** — Implemented in [`path`](../../../stdlib/path/path.finch). The
+[guide](../../../guide/src/stdlib/path.md) describes the shipped API. The
 comparison below records the original problem at `1a4f209`.
 
 ## The short version
@@ -41,8 +41,8 @@ There is no mandatory `Path` conversion, operator or new keyword.
 ## What went wrong in the archiver
 
 Two URLs can differ only in the query string. The web archiver
-[turns the URL into a local filename](../examples/web_archiver/src/url_rewrite.finch)
-and [inserts a short hash of the query](../examples/web_archiver/src/url_rewrite.finch)
+[turns the URL into a local filename](../../../examples/web_archiver/src/url_rewrite.finch)
+and [inserts a short hash of the query](../../../examples/web_archiver/src/url_rewrite.finch)
 to keep the files apart. Its search for the **first dot in the entire
 path** can rename a directory. Here are actual results of running that
 helper with `v=2`, alongside the proposed filenames.
@@ -76,14 +76,14 @@ func main() {
 
 This helper takes a local file name after the archiver has chosen
 `index.html` for a directory. Keep URL parsing, percent escaping and
-[links relative to a source **file**](../stdlib/uri/uri.finch) in `uri`.
+[links relative to a source **file**](../../../stdlib/uri/uri.finch) in `uri`.
 Regenerate local links alongside renamed files when rebuilding an archive.
 Hash collisions and decisions about which URLs share a file belong to
 the archiver.
 
 ## What already works
 
-*Today.* [`io` has seven path helpers](../guide/src/stdlib/io.md#posix-path-helpers).
+*Today.* [`io` has seven path helpers](../../../guide/src/stdlib/io.md#posix-path-helpers).
 Here is the complete equivalent of joining a list and reading four fields.
 
 ```finch
@@ -110,7 +110,7 @@ func main() {
 It prints `archive/2026/05/app.min.js`, `archive/2026/05`,
 `app.min.js`, `app.min` and `js` on separate lines. The new `ext`
 includes the dot, so adding it back works even for a name with no
-extension. Keep [`io.fileExtension`](../stdlib/io/path_and_addr.finch)
+extension. Keep [`io.fileExtension`](../../../stdlib/io/path_and_addr.finch)
 returning `"js"` or `nil` for existing callers.
 
 ## What other languages taught us
@@ -121,7 +121,7 @@ join, with no separate cleanup step.
 
 | Library | `"/out", "/img/a.png"` | `"a", "../b"` | `"a", ""` | `"a", "b/"` |
 | --- | --- | --- | --- | --- |
-| [Finch `io.joinPath`](../stdlib/io/path_and_addr.finch) | `/img/a.png` | `a/../b` | `a` | `a/b/` |
+| [Finch `io.joinPath`](../../../stdlib/io/path_and_addr.finch) | `/img/a.png` | `a/../b` | `a` | `a/b/` |
 | [Python `os.path.join`](https://docs.python.org/3/library/os.path.html#os.path.join) | `/img/a.png` | `a/../b` | `a/` | `a/b/` |
 | [Rust `Path::join`](https://doc.rust-lang.org/std/path/struct.Path.html#method.join) | `/img/a.png` | `a/../b` | `a/` | `a/b/` |
 | [Go `filepath.Join`](https://pkg.go.dev/path/filepath#Join) | `/out/img/a.png` | `b` | `a` | `a/b` |
@@ -208,7 +208,7 @@ func main() {
 
 ### Relative to what?
 
-Reuse the [lexical rules in `io.normalizePath`](../stdlib/io/path_and_addr.finch).
+Reuse the [lexical rules in `io.normalizePath`](../../../stdlib/io/path_and_addr.finch).
 Remove empty components and `.`, cancel a normal component against a
 following `..` and keep excess `..` only for relative paths. An empty
 relative result becomes `"."`. An empty absolute result becomes `"/"`.
@@ -246,7 +246,7 @@ entry that cannot be represented as a Finch string needs a
 [filesystem error](files-and-directories.md), never a replacement
 character that might identify another file.
 
-The archiver’s [private join](../examples/web_archiver/src/crawler.finch)
+The archiver’s [private join](../../../examples/web_archiver/src/crawler.finch)
 strips a leading slash. Replacing it blindly with `path.join` would let
 `"/img/a.png"` discard the output directory. Let [`fs.Root`](files-and-directories.md#writing-under-one-directory)
 receive the original relative name at the write. Reject absolute
@@ -255,7 +255,7 @@ cannot enforce that rule.
 
 ## Implementation and acceptance
 
-See the [path checks](kani-regressions.md#paths) for the extension rule
+See the [path checks](../../kani-regressions.md#paths) for the extension rule
 and the separate compiler regression for variadic arguments.
 
 1. Add `stdlib/path` and its module registration. Scan `/` and `.` as
@@ -264,8 +264,8 @@ and the separate compiler regression for variadic arguments.
    the entire prefix at every iteration. Share internal logic with
    `io` where the contracts agree. Keep the old optional results and
    extension spelling intact.
-2. Ship the list form independently. The [parser accepts variadic parameters](../crates/finch-syntax/src/parser/decl.rs)
-   and the [checker has a variadic test](../crates/finch-sema/tests/edge_cases_and_plan_suite.rs).
+2. Ship the list form independently. The [parser accepts variadic parameters](../../../crates/finch-syntax/src/parser/decl.rs)
+   and the [checker has a variadic test](../../../crates/finch-sema/tests/edge_cases_and_plan_suite.rs).
    In a native probe, `func join(_ parts: String...)` passed checking.
    The caller passed four strings where the callee expected one array.
    Cranelift rejected the call in both debug and release. Pack the
@@ -279,4 +279,4 @@ and the separate compiler regression for variadic arguments.
 4. Add archiver tests for a dotted parent, dotfiles, multiple suffixes,
    an empty query and a renamed target referenced from another page.
    Verify extraction under a restricted root separately. Document the
-   module next to [I/O](../guide/src/stdlib/io.md) when it ships.
+   module next to [I/O](../../../guide/src/stdlib/io.md) when it ships.

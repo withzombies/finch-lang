@@ -1,6 +1,6 @@
 # RFC — Ranges and lazy collection operations
 
-**Status** — Implemented. See [Ranges and lazy views](../guide/src/stdlib/ranges.md) for integer bounds, lazy operations, early termination and [manual iteration](../guide/src/stdlib/streams.md).
+**Status** — Implemented. See [Ranges and lazy views](../../../guide/src/stdlib/ranges.md) for integer bounds, lazy operations, early termination and [manual iteration](../../../guide/src/stdlib/streams.md).
 
 ## Stop after the second match
 
@@ -41,7 +41,7 @@ Continuing the same already exhausted view cursor always returns `nil`.
 ## Pull adapters and streams
 
 This prints `1`, `9`, `4` in both native profiles.
-[PullSource](../stdlib/iter/iter.finch) already implements
+[PullSource](../../../stdlib/iter/iter.finch) already implements
 `Cursor`. The pull adapters preserve exactly the position we want.
 
 ```finch
@@ -57,7 +57,7 @@ func main() {
 }
 ```
 
-[Streams](../guide/src/stdlib/streams.md) have lazy
+[Streams](../../../guide/src/stdlib/streams.md) have lazy
 `filter` and `map`. This prints `0`, `4`, `16`, `36`.
 
 ```finch
@@ -78,9 +78,9 @@ Choose according to when the work should happen.
 | `items.filter(...).map(...)` | Produces two arrays eagerly. Good when the intermediate result is useful. |
 | `iter.pullTake`, `pullMap` and `pullFilter` | A call to `next` drives each stage. |
 | `iter.chunked` and `iter.windows` | Build all chunks or windows eagerly. |
-| [`iter.streamTake`](../stdlib/iter/iter.finch) | Pulls no more than the requested count and stops without a lookahead. |
-| [`iter.streamDrop` and `streamChunked`](../stdlib/iter/iter.finch) | Skip elements or build one chunk when the caller asks for a result. |
-| [`streams.takeStream`](../stdlib/streams/streams.finch) | An explicit terminal operation returning an array. |
+| [`iter.streamTake`](../../../stdlib/iter/iter.finch) | Pulls no more than the requested count and stops without a lookahead. |
+| [`iter.streamDrop` and `streamChunked`](../../../stdlib/iter/iter.finch) | Skip elements or build one chunk when the caller asks for a result. |
+| [`streams.takeStream`](../../../stdlib/streams/streams.finch) | An explicit terminal operation returning an array. |
 
 Keep eager [string and array operations](string-and-array-search.md).
 Use `.view()` for a chain whose results should be computed on demand.
@@ -178,7 +178,7 @@ A window is an owned snapshot. Holding the first one cannot change
 what it contains when the ring advances. Output copying can cost
 `O(k)` per window. A later specialized reduction can avoid that copy.
 Define nonpositive sizes and strides to yield empty views without
-opening the source, matching the [existing helpers](../stdlib/iter/iter.finch).
+opening the source, matching the [existing helpers](../../../stdlib/iter/iter.finch).
 Apply this uniformly to streams. A filter that never matches on an
 infinite source can wait forever. Place `take` **before** it to limit
 input work, **after** it to limit matches.
@@ -210,7 +210,7 @@ cursor keeps its remaining position.
 
 ## Implementation and acceptance
 
-1. Reuse [`pullTake` and related adapters](../stdlib/iter/iter.finch)
+1. Reuse [`pullTake` and related adapters](../../../stdlib/iter/iter.finch)
    on the cursor path. Open a cursor once. Give range expressions
    direct bound access. Check any inferred associated types before
    lowering. A generic call must never lower to an empty placeholder.
@@ -223,7 +223,7 @@ cursor keeps its remaining position.
    empty windows, final short groups, both zip orders and a source
    that refuses an extra read. Compare finite results to the current
    eager algorithms. Run the same cases on closure-backed cursors
-   and a scoped stream. Validate cleanup with [the proof plan](kani-regressions.md).
+   and a scoped stream. Validate cleanup with [the proof plan](../../kani-regressions.md).
 4. Measure peak storage and the number of pulls on a million inputs
    with `take(5)`. Fuse adjacent stages only if the observable order
    of calls, cancellation and releases is identical. Defer products,

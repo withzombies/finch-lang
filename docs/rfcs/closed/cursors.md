@@ -1,13 +1,13 @@
 # RFC — Iterables and cursors in Finch
 
-**Status** — Implemented. See [pull iteration and manual reads](../guide/src/stdlib/streams.md#manual-reads-and-cleanup).
+**Status** — Implemented. See [pull iteration and manual reads](../../../guide/src/stdlib/streams.md#manual-reads-and-cleanup).
 Standard collections implement `Sequence`. Cursors return themselves
 from `iter()`, including through generic helpers. Streams require a
 traversal scope. A cursor borrowed by `withCursor` cannot escape that
 call or cross a task boundary.
 
-The [semantic checks](../crates/finch-sema/tests/sequence_and_cursor.rs)
-and [native regressions](../crates/finchc/tests/ergo_compiler_e2e.rs)
+The [semantic checks](../../../crates/finch-sema/tests/sequence_and_cursor.rs)
+and [native regressions](../../../crates/finchc/tests/ergo_compiler_e2e.rs)
 cover generic construction, aliases, Unicode and unordered collections,
 exhaustion, early exit and stream cleanup. Custom cursor authors are
 responsible for keeping `next()` exhausted. *Today* refers to the
@@ -87,7 +87,7 @@ pub trait Sequence {
 
 `Iter` names the kind of cursor you get back. Finch infers it from
 the return type of `iter()`. Two rules connect this trait to Finch’s
-[existing traits](../guide/src/stdlib/prelude.md#iterable-and-cursor).
+[existing traits](../../../guide/src/stdlib/prelude.md#iterable-and-cursor).
 
 1. **Implement `Cursor` to keep a position.** Supply `next()`.
    Finch supplies `Sequence` for you. Its `iter()` returns `self`.
@@ -140,7 +140,7 @@ here `Int`. The same function works for other item types.
 **Which collections get `.iter()`?** Include arrays, dictionaries,
 sets, strings, their UTF-8 and scalar views, both kinds of range,
 queues, stacks and ring buffers. Each call opens an independent
-traversal. Keep the [usual item types and order](../guide/src/stdlib/prelude.md#iterable-and-cursor).
+traversal. Keep the [usual item types and order](../../../guide/src/stdlib/prelude.md#iterable-and-cursor).
 A string yields one `String` per grapheme cluster. A dictionary yields
 `(key, value)` pairs. Sets and dictionaries remain unordered.
 
@@ -322,7 +322,7 @@ func main() {
 }
 ```
 
-[`iter.pullFromArray`](../stdlib/iter/iter.finch) opens a fresh
+[`iter.pullFromArray`](../../../stdlib/iter/iter.finch) opens a fresh
 position. `pullFilter` skips hidden names as it reads. Its result,
 `iter.PullSource<String>`, already implements `Cursor`. Finch infers
 `InputFiles.Iter` from the method and `InputFiles.Item` from the
@@ -424,7 +424,7 @@ would conflict with the automatic implementation.
 
 ## Let a parser and a loop share a position
 
-The [command-line parser](../stdlib/cli/cli.finch) has its own
+The [command-line parser](../../../stdlib/cli/cli.finch) has its own
 `ArgCursor`. It encounters `--output` in the loop, reads one extra
 argument for its value, then continues with the remaining arguments.
 
@@ -536,12 +536,12 @@ pass. Neither `Iterable` nor `Sequence` guarantees a second pass.
 
 ### Who stops the producer?
 
-A loop owns [the work started for that traversal](../guide/src/stdlib/streams.md#early-exit-producer-draining).
+A loop owns [the work started for that traversal](../../../guide/src/stdlib/streams.md#early-exit-producer-draining).
 On exit Finch cancels those producers and waits for them to finish.
 That wait is called *draining*. It does not read the remaining items.
 In the example, the producer may already have queued `20`. The next
-loop starts at `10` because the [array can be read again](../crates/finch-rt/src/stream/lazy.rs).
-A [buffer](../crates/finch-rt/src/stream/par_stage.rs) cannot rewind a
+loop starts at `10` because the [array can be read again](../../../crates/finch-rt/src/stream/lazy.rs).
+A [buffer](../../../crates/finch-rt/src/stream/par_stage.rs) cannot rewind a
 live feed or recover data already read from it.
 
 - `continue` keeps the same traversal open. A `break` in a nested loop
@@ -568,7 +568,7 @@ the first row and breaking, can the caller commit the transaction?
   finishes reading or releases the last reference.
 
 This illustrates the cost of preserving a saved cursor. Finch’s current
-[`QueryResult.rows`](../stdlib/sql/sql.finch) is an array of rows the
+[`QueryResult.rows`](../../../stdlib/sql/sql.finch) is an array of rows the
 driver has already collected. Looping over that array again starts at
 the first row.
 
@@ -609,7 +609,7 @@ func main() {
 The inner `break` leaves the buffer open. Returning from the block
 ends the traversal. A producer might be waiting for room to write
 `40`. Waiting for it to finish without first stopping it could block
-forever. Use the [cleanup rules of `for`](../guide/src/stdlib/streams.md#early-exit-producer-draining)
+forever. Use the [cleanup rules of `for`](../../../guide/src/stdlib/streams.md#early-exit-producer-draining)
 on normal exit, early return, a propagated error or cancellation.
 
 ### When is a scope needed?
@@ -619,7 +619,7 @@ on normal exit, early return, a propagated error or cancellation.
 - Use `S: Sequence` for `items.iter()`. If a helper also needs
   to work directly with streams, use `S: Iterable` and open one
   traversal with `source.withCursor`. A loop alone needs no setup.
-- Keep [`cursor(in:)`](../guide/src/stdlib/streams.md#the-pull-model-iterablecursorin)
+- Keep [`cursor(in:)`](../../../guide/src/stdlib/streams.md#the-pull-model-iterablecursorin)
   for code that supplies a scope explicitly. Only `for` supplies one
   implicitly. The new `withCursor` method creates its own scope and
   calls `cursor(in:)` once. It runs the body once on the caller’s
@@ -704,8 +704,8 @@ class references on one task.
 
 ### Check the existing implementation
 
-**Resolve the item type once.** Use the [loop type checker](../crates/finch-sema/src/infer.rs)
-and [associated type lookup](../crates/finch-sema/src/traits.rs) to
+**Resolve the item type once.** Use the [loop type checker](../../../crates/finch-sema/src/infer.rs)
+and [associated type lookup](../../../crates/finch-sema/src/traits.rs) to
 give `S.Item` and `S.Iter.Item` the same meaning in return types,
 closures and `where` clauses. If another bound also supplies `Item`
 and the two types may differ, diagnose the ambiguity and suggest
@@ -729,7 +729,7 @@ visited zero items for these nonempty sources.
 | `"a😎".utf8` | 5 | 0 |
 | `"a😎".scalars` | 2 | 0 |
 
-The [loop compiler](../crates/finch-mir/src/lower_hir/stmt.rs) can
+The [loop compiler](../../../crates/finch-mir/src/lower_hir/stmt.rs) can
 emit an empty loop when it cannot find the cursor or `next` method.
 Implement the missing paths and report a diagnostic for any unresolved
 operation. Test both direct and generic loops against the expected
@@ -762,13 +762,13 @@ func main() {
 ### Preserve the owner of each traversal
 
 When lowering a loop, distinguish opening a producer from receiving
-an existing cursor. [Loop cleanup](../crates/finch-mir/src/lower_hir/fn_lower.rs)
+an existing cursor. [Loop cleanup](../../../crates/finch-mir/src/lower_hir/fn_lower.rs)
 closes only the stream handle that traversal opened and drains only
 its scope. An inner loop over the caller’s cursor releases its local
 reference. Never mark that cursor exhausted on `break` or `return`.
 Apply the same rule to nested `withCursor` calls on an existing cursor.
 
-**Use the same cleanup as `for`.** The [compiler](../crates/finch-mir/src/lower_hir/stmt.rs)
+**Use the same cleanup as `for`.** The [compiler](../../../crates/finch-mir/src/lower_hir/stmt.rs)
 already selects different operations for arrays, streams and user types.
 Reuse that selection and the loop’s cleanup paths for `withCursor`.
 Recognize the standard method by declaration. Keep `Scope` out of user
@@ -783,21 +783,21 @@ even for a class with only immutable fields. A caller cannot use the
 [actor RFC’s `move`](actors-and-sharing.md#what-a-move-consumes) to
 transfer a cursor to another task.
 
-**Preserve the [cursor optimization](../crates/finch-mir/src/passes/cursor_sroa.rs).**
+**Preserve the [cursor optimization](../../../crates/finch-mir/src/passes/cursor_sroa.rs).**
 When the compiler can replace an array or range cursor with local
 variables, keep one shared index, the array snapshot where applicable,
 and the loop’s cancellation checks.
 
 ## Checking the proposal
 
-The [iteration checks](kani-regressions.md#language-and-library-regressions) cover early
+The [iteration checks](../../kani-regressions.md#language-and-library-regressions) cover early
 exit and list the native regressions for generic cursors.
 
 Run both commands from the repository root.
 
 ```sh
-finch doctest docs/cursors.md --run
-finch doctest docs/cursors.md --run --release
+finch doctest docs/rfcs/closed/cursors.md --run
+finch doctest docs/rfcs/closed/cursors.md --run --release
 ```
 
 The `finch` examples exercise manual and generic iteration. The

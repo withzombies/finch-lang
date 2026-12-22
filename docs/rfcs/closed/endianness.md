@@ -1,6 +1,6 @@
 # RFC — Reading and writing numbers in byte order
 
-**Status** — Implemented. See [reading one field at an offset](../guide/src/stdlib/binary-and-bignum.md#reading-one-field-at-an-offset-import-endian) for the shared `Endian` type, checked integer and floating-point operations and the `bytes.Endian` alias.
+**Status** — Implemented. See [reading one field at an offset](../../../guide/src/stdlib/binary-and-bignum.md#reading-one-field-at-an-offset-import-endian) for the shared `Endian` type, checked integer and floating-point operations and the `bytes.Endian` alias.
 
 ## Why hashing needs a simpler reader
 
@@ -16,7 +16,7 @@ Big-endian gives `0x01020304`, or 16,909,060. Little-endian gives
 `0x04030201`, or 67,305,985. The bytes stay put. What changes is
 which byte carries the most weight.
 
-[Hash](../stdlib/hash/hash.finch) uses `endian` for big-endian
+[Hash](../../../stdlib/hash/hash.finch) uses `endian` for big-endian
 CRC32, FNV and xxHash digests. Its xxHash loop reads 64-bit
 little-endian words at offsets `pos`, `pos + 8`, `pos + 16` and
 `pos + 24`. It needs a number at an offset, without creating a
@@ -24,7 +24,7 @@ reader, changing a cursor or allocating a four-byte slice.
 
 ## Reading through a cursor
 
-[ByteWriter and ByteReader](../guide/src/stdlib/binary-and-bignum.md)
+[ByteWriter and ByteReader](../../../guide/src/stdlib/binary-and-bignum.md)
 already handle both orders. Use them for a sequence of fields.
 
 ```finch
@@ -92,7 +92,7 @@ change the prior value, including through an alias.
 ### Two callers after migration
 
 Widen the loaded 32-bit word **after** reading it. The [xxHash
-tail](../stdlib/hash/hash.finch) converts the word to `UInt64` for
+tail](../../../stdlib/hash/hash.finch) converts the word to `UInt64` for
 its own arithmetic. Rotation and mixing also stay in `hash`.
 
 ```finch,ignore
@@ -118,19 +118,19 @@ length validation, variable-width fields and flags local.
 
 ## What belongs where
 
-1. `endian` imports only core types. [`bytes.Endian`](../stdlib/bytes/bytes.finch)
-   is a public alias for [`endian.Endian`](../stdlib/endian/endian.finch). Resolve both paths to one declaration, including when both
+1. `endian` imports only core types. [`bytes.Endian`](../../../stdlib/bytes/bytes.finch)
+   is a public alias for [`endian.Endian`](../../../stdlib/endian/endian.finch). Resolve both paths to one declaration, including when both
    modules are imported. Require no new keyword.
 2. `bytes` keeps cursor ownership, `seek`, varints, length prefixes,
    packing formats, `BinaryPackable` and hex dumps. Delegate existing
-   methods like [`readU32BE`](../stdlib/bytes/bytes.finch)
+   methods like [`readU32BE`](../../../stdlib/bytes/bytes.finch)
    to the checked operation. Advance only after success. Keep its
    convenient fixed-order names. An append implementation should write
    straight into its destination, avoiding a temporary array per word.
-3. Migrate [hash](../stdlib/hash/hash.finch),
-   [TLS](../stdlib/tls/tls.finch),
-   [HTTP/2](../stdlib/http/http.finch) and the
-   [random word reader](../stdlib/crypto/crypto.finch).
+3. Migrate [hash](../../../stdlib/hash/hash.finch),
+   [TLS](../../../stdlib/tls/tls.finch),
+   [HTTP/2](../../../stdlib/http/http.finch) and the
+   [random word reader](../../../stdlib/crypto/crypto.finch).
    Reuse it in [string conversions](string-conversions.md) for UTF-16
    and UTF-32 and in [IP and DNS](ip-and-dns.md) for network fields.
    Keep a 24-bit HTTP/2 length local until a second format needs it.
@@ -157,5 +157,5 @@ odd offsets, each possible one-byte truncation and offsets near the
 maximum `Int`. Verify prefix and suffix bytes survive an overwrite
 and a failed read leaves the cursor alone. Run existing hash, TLS,
 HTTP/2 and byte library tests in both profiles. Include
-[bounded checks](kani-regressions.md) for byte positions, valid
+[bounded checks](../../kani-regressions.md) for byte positions, valid
 shift counts, offset overflow and a value surviving both directions.

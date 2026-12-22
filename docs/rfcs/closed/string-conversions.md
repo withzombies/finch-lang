@@ -1,11 +1,11 @@
 # RFC — Converting strings, bytes and Unicode
 
-**Status** — Implemented. See [Converting text and bytes](../guide/src/stdlib/strings.md#converting-text-and-bytes)
-and [Unicode views](../guide/src/stdlib/strings.md#properties--views).
+**Status** — Implemented. See [Converting text and bytes](../../../guide/src/stdlib/strings.md#converting-text-and-bytes)
+and [Unicode views](../../../guide/src/stdlib/strings.md#properties--views).
 
 ## Delete a decoder from TLS
 
-A certificate arrives as bytes. The [TLS reader](../stdlib/tls/tls.finch)
+A certificate arrives as bytes. The [TLS reader](../../../stdlib/tls/tls.finch)
 uses the strict UTF-8 constructor to preserve its certificate-specific
 errors. It used to construct a quoted JSON string one escape at a time.
 The constructor answers the same question directly.
@@ -52,7 +52,7 @@ func main() {
 }
 ```
 
-The [process decoder](../stdlib/process/process.finch) keeps strict
+The [process decoder](../../../stdlib/process/process.finch) keeps strict
 decoding separate from diagnostics. The latter display a byte-count
 message when the whole input is invalid. Lossy decoding preserves the
 valid parts and replaces malformed sequences.
@@ -72,14 +72,14 @@ code units. No implicit normalization takes place.
 | UTF-32 unit | `text.utf32` | `00000065 00000301 0001F426` |
 | ASCII byte | Checked encoding | First failure at byte 1, the combining mark |
 
-The [guide](../guide/src/stdlib/strings.md) defines grapheme iteration,
+The [guide](../../../guide/src/stdlib/strings.md) defines grapheme iteration,
 scalar and UTF-8 views, checked byte slicing and explicit normalization.
 Keep those rules. A scalar is one legal Unicode code point. A `UInt32`
 can also hold a surrogate or a number above `0x10FFFF`.
 
 ## A small set of conversions
 
-Keep the [strict and replacement constructors](../guide/src/stdlib/strings.md#converting-text-and-bytes).
+Keep the [strict and replacement constructors](../../../guide/src/stdlib/strings.md#converting-text-and-bytes).
 Put conversions with an explicit error reason or a named external
 encoding in `import strings`. Do not make applications import `json`,
 `process` or `fs` to turn bytes into text.
@@ -206,21 +206,21 @@ short one and keep replacement visible.
 
 ## Migration and tests
 
-1. Reuse the [existing runtime constructors](../crates/finch-rt/src/collections/string.rs)
+1. Reuse the [existing runtime constructors](../../../crates/finch-rt/src/collections/string.rs)
    and the strict validator behind them. Return positions from that
    validator for detailed errors. The optional path can discard
    metadata. Avoid an extra decode or array copy just to validate.
-   Keep [encoding.validateUtf8](../stdlib/encoding/encoding.finch)
+   Keep [encoding.validateUtf8](../../../stdlib/encoding/encoding.finch)
    as a validation-only path sharing the same decisions.
-2. Replace duplicate decoding in [TLS](../stdlib/tls/tls.finch),
-   [process](processes.md), [fs](../stdlib/fs/fs.finch)
-   and [HTTP](../stdlib/http/http.finch). Leave protocol
+2. Replace duplicate decoding in [TLS](../../../stdlib/tls/tls.finch),
+   [process](processes.md), [fs](../../../stdlib/fs/fs.finch)
+   and [HTTP](../../../stdlib/http/http.finch). Leave protocol
    framing, error mapping and maximum sizes local. Route ASCII
    helpers in `hash` and `crypto` through the common policy only
    after checking their existing fallback bytes.
-3. [Transport](../stdlib/io/transport.finch) and
-   [ASN.1](../stdlib/asn1/asn1.finch) already delegate
-   strict decoding. [Regex](../stdlib/regex/regex.finch)
+3. [Transport](../../../stdlib/io/transport.finch) and
+   [ASN.1](../../../stdlib/asn1/asn1.finch) already delegate
+   strict decoding. [Regex](../../../stdlib/regex/regex.finch)
    now uses lossy decoding. The unused scalar helpers and their
    JSON import have been removed.
 4. Run the table through every split position, including empty
@@ -230,5 +230,5 @@ short one and keep replacement visible.
    NUL and composed/decomposed text. Assert that a valid string makes
    a byte-exact round trip. Exercise the view iteration regressions
    in [the cursor proposal](cursors.md) directly, including generic
-   loops. See [Kani and native checks](kani-regressions.md) for which
+   loops. See [Kani and native checks](../../kani-regressions.md) for which
    operations can be proved at the runtime boundary.

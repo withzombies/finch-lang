@@ -1,16 +1,16 @@
 # RFC — Running programs and pipelines in Finch
 
-**Status** — Implemented. Read [Programs, pipes and command text](../guide/src/stdlib/process.md)
-for current behavior and run [the pipeline example](../examples/command_pipeline.finch).
+**Status** — Implemented. Read [Programs, pipes and command text](../../../guide/src/stdlib/process.md)
+for current behavior and run [the pipeline example](../../../examples/command_pipeline.finch).
 The comparison below records the problems at `1a4f209`. “Today” refers
 to that original baseline.
 
-The [Finch API](../stdlib/process/process.finch) uses a separate
-[lexer](../stdlib/shlex/shlex.finch). The [runtime](../crates/finch-rt/src/batteries_sys/process_rt)
+The [Finch API](../../../stdlib/process/process.finch) uses a separate
+[lexer](../../../stdlib/shlex/shlex.finch). The [runtime](../../../crates/finch-rt/src/batteries_sys/process_rt)
 selects a literal executable path and keeps one owner for all child
-descriptors and statuses. [Native regressions](../crates/finch-rt/src/batteries_sys/process_rt/tests.rs)
+descriptors and statuses. [Native regressions](../../../crates/finch-rt/src/batteries_sys/process_rt/tests.rs)
 cover pipe pressure, descendant-held pipes, interpreter fallback and
-single-permit cancellation. The [warning test](../crates/finch-sema/tests/process_text.rs)
+single-permit cancellation. The [warning test](../../../crates/finch-sema/tests/process_text.rs)
 checks source spans and the literal argv overload.
 
 ## What should be easy?
@@ -76,9 +76,9 @@ found no matching line. A missing executable would have returned
 | Set a working directory, input or time limit | `process.runCommand(process.Command.new("tool").cwd("work").stdinText("hello").timeoutMs(2000))` |
 | Connect commands | `process.pipeline([producer, consumer])` |
 | Talk to a child | `process.withChild` or `process.spawn` |
-| Inspect the parent | `process.args()`, `currentDir()`, `currentPid()`, `envVar`, `envMap`, `platform()` and `which` in [`process`](../stdlib/process/process.finch) |
+| Inspect the parent | `process.args()`, `currentDir()`, `currentPid()`, `envVar`, `envMap`, `platform()` and `which` in [`process`](../../../stdlib/process/process.finch) |
 
-[`Command.new`](../stdlib/process/process.finch) starts with
+[`Command.new`](../../../stdlib/process/process.finch) starts with
 empty input, captured stdout and stderr and no timeout. `.arg` and
 `.args` pass each value literally. The argument `"*.csv"` stays one
 argument. Use `fs.glob` to enumerate files. Use `process.shell` only
@@ -181,7 +181,7 @@ Add a small `shlex` module with no process or I/O dependencies.
   Reject CR, LF and NUL for this line format. For all accepted inputs,
   `split(join(words)?)` must recover the original array, including `[]`
   and `[""]`. A rendered string is never the transport between processes.
-- Reuse [the current POSIX quoting code](../stdlib/process/process.finch)
+- Reuse [the current POSIX quoting code](../../../stdlib/process/process.finch)
   internally where the formats agree. Never feed already quoted words
   to `.arg`. Keep diagnostic logs redacted before rendering them.
 
@@ -260,8 +260,8 @@ For `"May; notes"` the result is `"May; notes done"`. On supported
 targets, run `/bin/sh` with `["-c", script, "finch"]` followed by the
 literal values. Under [POSIX `sh -c`](https://man7.org/linux/man-pages/man1/sh.1p.html),
 the placeholder occupies `$0` and the first value is `$1`. Quote positional
-expansions in the script. Keep the [script-only calls](../stdlib/process/process.finch)
-and [explicit interpreter selection](../stdlib/process/process.finch). Passing a string
+expansions in the script. Keep the [script-only calls](../../../stdlib/process/process.finch)
+and [explicit interpreter selection](../../../stdlib/process/process.finch). Passing a string
 as shell source gives it the shell’s full semantics. No quoting
 function can turn arbitrary source into a safe script.
 
@@ -300,9 +300,9 @@ breaks, shell operators, a leading dash and Unicode. I also passed 680
 values through Finch’s existing `quotePosix`. Python’s `shlex.split`
 recovered every word both separately and joined with spaces. That
 exercise covers representable words, including every printable ASCII
-character. The [Finch parser](../stdlib/shlex/shlex.finch) also tests the rejection rules.
+character. The [Finch parser](../../../stdlib/shlex/shlex.finch) also tests the rejection rules.
 
-Keep [the proof plan](kani-regressions.md#processes) alongside the native tests.
+Keep [the proof plan](../../kani-regressions.md#processes) alongside the native tests.
 
 ## A pipeline can hide a failure
 
@@ -367,7 +367,7 @@ func main() -> Result<Void, process.ProcessError> {
 
 ## Everyday calls
 
-Keep the [existing helpers](../stdlib/process/process.finch)
+Keep the [existing helpers](../../../stdlib/process/process.finch)
 with the explicit `args:` label. The [one-argument forms](#one-command-by-default)
 parse one command line. Add `process.runText(_ program: String, args: [String])` returning
 `Result<String, process.ProcessError>`. It calls `runChecked` then
@@ -383,7 +383,7 @@ for both output streams, mapping a failure to `.invalidUtf8`.
 | Exits 0, emits invalid UTF-8 | Original bytes | Original bytes | `.invalidUtf8` |
 | Program missing | `.notFound` | `.notFound` | `.notFound` |
 
-Keep [`ExitStatus`](../stdlib/process/process.finch) as the
+Keep [`ExitStatus`](../../../stdlib/process/process.finch) as the
 authority. A normal exit with code 143 and termination by signal 15
 can have the same shell-style number. They are different events.
 
@@ -411,7 +411,7 @@ func main() -> Result<Void, process.ProcessError> {
 }
 ```
 
-The [builder](../stdlib/process/process.finch) removes superseded
+The [builder](../../../stdlib/process/process.finch) removes superseded
 settings and keeps only the last operation on
 each key. `clearEnv()` discards inherited values and all earlier edits.
 An empty value differs from removing the key. **Reject before launch**
@@ -480,7 +480,7 @@ reconstruct the writer’s order.
 
 ### Measuring the streaming example
 
-[`process_stream.finch`](../examples/process_stream.finch) counts the
+[`process_stream.finch`](../../../examples/process_stream.finch) counts the
 output of `dd` without retaining the chunks. It leaves the block size
 at 64 KiB and changes the number of blocks from 32 to 2,048. In five
 alternating runs on macOS arm64 with an optimized Finch executable and
@@ -529,7 +529,7 @@ func main() -> Result<Void, process.ProcessError> {
 
 It prints `hello`. `closeStdin()` tells `cat` there will be no more
 input. `waitWithTimeout` limits the wait for exit. It cannot interrupt
-an earlier blocked read. [`withChild`](../stdlib/process/process.finch)
+an earlier blocked read. [`withChild`](../../../stdlib/process/process.finch)
 owns cleanup if the body exits early.
 
 Keep one task in charge of `Child`. **Reject at compile time** sharing
@@ -554,8 +554,8 @@ Keep a final line without a newline. Empty lines return `.some("")`.
 *Regression.* Run `sleep 1` with `.timeoutMs(50)` feeding a `printf`
 that writes `done` and exits immediately. On macOS both native builds
 return success after waiting for the sleeping child. Finch [chooses the
-largest stage timeout](../stdlib/process/process.finch),
-[checks only the last process](../crates/finch-rt/src/batteries_sys/process_rt.rs)
+largest stage timeout](../../../stdlib/process/process.finch),
+[checks only the last process](../../../crates/finch-rt/src/batteries_sys/process_rt.rs)
 and then waits for the others without that deadline.
 
 Start a monotonic timer before the first launch. The
@@ -583,7 +583,7 @@ limit. Reject a negative duration. The example must return
    function can return later than the requested limit. No promise
    extends to independently launched grandchildren.
 
-The [process owner](../crates/finch-rt/src/batteries_sys/process_rt/owner.rs)
+The [process owner](../../../crates/finch-rt/src/batteries_sys/process_rt/owner.rs)
 waits for the child. `Drop` and `onExit` signal the owner and release
 a handle. `withChild` waits for cleanup on the ordinary task path,
 including when the body fails. The owner also reaps a standalone child
@@ -622,7 +622,7 @@ func main() -> Result<Void, process.ProcessError> {
 ```
 
 It prints `1a4f209`, the reply supplied by the test.
-Keep [`ProcessRunner`](../stdlib/process/process.finch).
+Keep [`ProcessRunner`](../../../stdlib/process/process.finch).
 Change its pipeline result with the OS implementation. Give the mock
 a separate queue for complete pipeline replies, including per-stage
 errors. A single-command fixture must never manufacture successful
@@ -634,10 +634,10 @@ upstream statuses.
    calls one validation path. Have the direct forms pass the resulting
    words to the existing argument-list API. Keep `Command.new` literal.
    Validate a whole pipeline before launching its first stage.
-2. Fix builder ordering and validation in [`stdlib/process`](../stdlib/process/process.finch).
+2. Fix builder ordering and validation in [`stdlib/process`](../../../stdlib/process/process.finch).
    Exercise both edit orders, `clearEnv`, empty values, arguments
    containing spaces, a missing executable and conflicting redirections.
-3. Change the [runtime message format](../crates/finch-rt/src/batteries_sys/process_rt.rs)
+3. Change the [runtime message format](../../../crates/finch-rt/src/batteries_sys/process_rt.rs)
    and Finch decoder together. Encode a bounded stage count followed
    by ordered status and stderr records and final stdout. Check lengths,
    tags, indices, truncated records and trailing bytes. Keep the
@@ -651,6 +651,6 @@ upstream statuses.
    beyond the limit. Measure memory under sustained output. Verify
    every direct child is reaped and every descriptor is released.
    Use real helper executables for these tests. A mock never fills a pipe.
-6. Update the [process guide](../guide/src/stdlib/fs-and-process.md).
+6. Update the [process guide](../../../guide/src/stdlib/fs-and-process.md).
    Port the existing pipeline examples and mock tests. Keep `runText`
    as a library convenience, with no new language syntax.

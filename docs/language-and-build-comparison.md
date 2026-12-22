@@ -7,7 +7,7 @@ The difference is how much control each team has over what it builds next week.
 
 This assessment covers [revision `b52c8e8`](https://github.com/withzombies/finch-lang/commit/b52c8e81c3117ba897788a144223f309f7652032).
 The target is a native CLI or network service on Finch’s three supported platforms.
-The [web archiver](../examples/web_archiver/) and [Finch Agent](../examples/finch_agent/)
+The [web archiver](../examples/web_archiver) and [Finch Agent](../examples/finch_agent)
 are the reference applications. An iOS app, numerical notebook or embedded system
 would give very different results.
 
@@ -214,7 +214,7 @@ an unchanged app can still select a different patch version later.
 
 ### Is the cache helping after an edit?
 
-| Change | [Workspace demo](../examples/workspace_demo/) | Targets compiled out of 5 | [Web archiver](../examples/web_archiver/) |
+| Change | [Workspace demo](../examples/workspace_demo) | Targets compiled out of 5 | [Web archiver](../examples/web_archiver) |
 | --- | ---: | ---: | ---: |
 | Empty project target directory | 193 ms | 5 | 727 ms |
 | Unchanged build | 5 ms | 0 | 5 ms |

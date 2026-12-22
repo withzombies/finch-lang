@@ -1,6 +1,6 @@
 # RFC — Mark secrets in logs and traces
 
-**Status** — Implemented. See [Keep a value secret](../guide/src/stdlib/observability.md#keep-a-value-secret).
+**Status** — Implemented. See [Keep a value secret](../../../guide/src/stdlib/observability.md#keep-a-value-secret).
 *Today* and the Motivation describe the library at `cc1fe49` (December 2026),
 before the change.
 

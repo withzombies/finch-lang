@@ -1,6 +1,6 @@
 # RFC — Random values, repeatable generators and sampling
 
-**Status** — Implemented. See [Sampling and identifiers](../guide/src/stdlib/random-and-identifiers.md) for seeded generators, bounded draws, sampling, and the distinction between reproducible and OS-backed values.
+**Status** — Implemented. See [Sampling and identifiers](../../../guide/src/stdlib/random-and-identifiers.md) for seeded generators, bounded draws, sampling, and the distinction between reproducible and OS-backed values.
 
 ## The first five minutes
 
@@ -32,7 +32,7 @@ The input is unchanged.
 
 ## Why this deserves a module
 
-The [OS entropy functions](../stdlib/crypto/crypto.finch)
+The [OS entropy functions](../../../stdlib/crypto/crypto.finch)
 are part of `crypto`. They provide bytes, a word, bounded integers
 and hex text. This example prints `true`, `7` and `0`.
 
@@ -46,7 +46,7 @@ func main() {
 }
 ```
 
-Both OS and seeded draws now use [checked interval bounds](../stdlib/crypto/crypto.finch).
+Both OS and seeded draws now use [checked interval bounds](../../../stdlib/crypto/crypto.finch).
 
 1. `randomInt(in:)` reads the [range endpoints](ranges.md) directly.
    Even a billion-element interval takes no traversal.
@@ -230,7 +230,7 @@ Scheduling should not decide which child gets the next word.
 - Round-trip empty and partial byte blocks. A failed OS seed must
   produce a visible error. Test alias sharing, replay with an
   independent generator and task isolation.
-- The [Kani checks](kani-regressions.md) cover the accepted width
+- The [Kani checks](../../kani-regressions.md) cover the accepted width
   and signed translation. They do not measure generator quality.
   Keep a native regression for the wide interval and require zero
   traversal calls for range access.

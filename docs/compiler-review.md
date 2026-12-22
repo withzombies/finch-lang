@@ -13,7 +13,7 @@ Use the [single-case replay commands](../stress/README.md#replay-one-case)
 when a failure names a program. The [measurements](#measurements) cover
 compilation, editor work and generated code separately.
 
-For an everyday example, building and linking the [web archiver](../examples/web_archiver/)
+For an everyday example, building and linking the [web archiver](../examples/web_archiver)
 took 0.70 seconds on this machine, down from 1.28 seconds.
 Its editor replay took 34% less time and still reported the deliberate
 error on the right edit. The largest improvements came from eliminating
@@ -96,7 +96,7 @@ manually editing the intermediate code in the test.
 | Failure | Change | Regression |
 | --- | --- | --- |
 | Reusing a callback after spawning a task could release the caller's capture. | Record the handoff on the call itself. [ARC](../crates/finch-mir/src/passes/arc_elaborate.rs) distinguishes copies from transfers and retires aliases on the affected path. | [Closures and services](../stress/closure_reuse.finch) |
-| A wrapper could reject a safe callback or hide a mutable capture. | [Callback analysis](../crates/finch-sema/src/closures/) follows resolved calls, possible assignments, and returned captures. A local cursor can supply shareable elements. Reduction also checks what the next iteration receives. | [Accepted and rejected programs](../crates/finch-sema/tests/closures_isolation_exit_meta.rs) |
+| A wrapper could reject a safe callback or hide a mutable capture. | [Callback analysis](../crates/finch-sema/src/closures) follows resolved calls, possible assignments, and returned captures. A local cursor can supply shareable elements. Reduction also checks what the next iteration receives. | [Accepted and rejected programs](../crates/finch-sema/tests/closures_isolation_exit_meta.rs) |
 | A loop could fail verification when it reassigned a value returned by a child. | [MIR verification](../crates/finch-mir/src/verify.rs) tracks whether this child has been joined separately from whether the slot owns a previous value. Resetting the join flag never frees an object. | [Parcel handoff](../stress/parcel_handoff.finch) and [verifier tests](../crates/finch-mir/tests/verifier_dataflow.rs) |
 | A cancelled actor could wait forever for a nested child queued behind that actor. | [Scope draining](../crates/finch-rt/src/scope/scope.rs) forwards cancellation into nested scopes while cleanup remains mandatory. The [wait graph](../crates/finch-rt/src/sync/actor/waits.rs) accounts for children that can still fail and break a wait. | [Actor cancellation, successful siblings and genuine deadlocks](../crates/finchc/tests/actor_cancel_cycles.rs) |
 | A slow consumer could let a merged stream pull two items from one source. | A [producer](../crates/finch-rt/src/stream/merge_buf.rs) waits after publishing. Taking an item wakes its producer. | [Eight and 128 sources, early exit and error cleanup](../stress/stream_drain.finch) |
@@ -226,7 +226,7 @@ uses the working tree at the start of the review. The source count includes
 inline tests and proof code. The separate Finch programs in `stress/`
 are outside both counts.
 
-* [Builtin declarations](../crates/finch-sema/src/collect/) describe a
+* [Builtin declarations](../crates/finch-sema/src/collect) describe a
   signature and its owner. [Registration](../crates/finch-sema/src/collect/builtin.rs)
   installs names, labels, receiver types and callback metadata together.
   Comparing the old and new declaration inventories found identical

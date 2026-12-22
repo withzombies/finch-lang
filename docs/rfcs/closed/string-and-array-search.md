@@ -1,12 +1,12 @@
 # RFC — Finding, slicing and transforming strings and arrays
 
-**Status** — Implemented. See [array searches](../guide/src/stdlib/collections.md#searching-transforming--sorting),
-[UTF-8 offsets](../guide/src/stdlib/strings.md#checked-utf-8-slicing) and
-[cluster transforms](../guide/src/stdlib/strings.md#searching-and-transforming-grapheme-clusters).
+**Status** — Implemented. See [array searches](../../../guide/src/stdlib/collections.md#searching-transforming--sorting),
+[UTF-8 offsets](../../../guide/src/stdlib/strings.md#checked-utf-8-slicing) and
+[cluster transforms](../../../guide/src/stdlib/strings.md#searching-and-transforming-grapheme-clusters).
 
 ## Start with a real parser
 
-The [URI parser](../stdlib/uri/uri.finch) used to copy the entire
+The [URI parser](../../../stdlib/uri/uri.finch) used to copy the entire
 string for each slash, colon, closing bracket or dot. It now uses
 the same directional search methods as other code.
 
@@ -48,8 +48,8 @@ func main() {
 ```
 
 This prints `fig, pear`, `1`, `a/🐦`, `/b` and `pear`, in order. Reuse
-[the array methods](../guide/src/stdlib/collections.md) and [the
-string methods](../guide/src/stdlib/strings.md).
+[the array methods](../../../guide/src/stdlib/collections.md) and [the
+string methods](../../../guide/src/stdlib/strings.md).
 
 ## One name per question
 
@@ -141,14 +141,14 @@ optional element containing `nil` from an absent result.
    the same capture and suspension rules as `filter`. Keep the
    receiver alive across calls. No borrowed pointer may survive a
    reallocation. Check reverse-loop termination before decrementing.
-2. Extend the [existing string search](../crates/finch-rt/src/collections/string.rs)
+2. Extend the [existing string search](../../../crates/finch-rt/src/collections/string.rs)
    with bounded reverse search. Reuse checked slicing and string
    construction. For `filter` and `join`, build the result once.
    Do not split a string into all its clusters to find the first.
-3. Migrate [bracketed hosts](../stdlib/uri/uri.finch),
-   [scheme and authority](../stdlib/uri/uri.finch) and
-   [filename logic](../stdlib/uri/uri.finch). Replace
-   manual loops in [HostPort](../stdlib/io/path_and_addr.finch)
+3. Migrate [bracketed hosts](../../../stdlib/uri/uri.finch),
+   [scheme and authority](../../../stdlib/uri/uri.finch) and
+   [filename logic](../../../stdlib/uri/uri.finch). Replace
+   manual loops in [HostPort](../../../stdlib/io/path_and_addr.finch)
    and path helpers too. Leave URI percent escaping, default ports,
    dotfile policy and filesystem root behavior in their own modules.
    Searching for `"/"` must not turn the spelling `"%2F"` into a slash.
@@ -161,4 +161,4 @@ optional element containing `nil` from an absent result.
    Test embedded NUL, decomposed text, emoji and invalid ranges.
    Run URI, I/O and strings tests and count allocations on a long
    authority with no delimiter. The search itself should allocate
-   nothing. See [verification cases](kani-regressions.md).
+   nothing. See [verification cases](../../kani-regressions.md).

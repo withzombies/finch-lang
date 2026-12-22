@@ -1,7 +1,7 @@
 # RFC — Colored spans and a line builder for term
 
-**Status** — Implemented. See [spans, lines and builders](../guide/src/stdlib/term.md#spans-lines-and-builders)
-and [terminal tables](../guide/src/stdlib/fmt.md#joining--auto-sized-tables).
+**Status** — Implemented. See [spans, lines and builders](../../../guide/src/stdlib/term.md#spans-lines-and-builders)
+and [terminal tables](../../../guide/src/stdlib/fmt.md#joining--auto-sized-tables).
 
 ## Write the log line once
 
@@ -57,8 +57,8 @@ func main() {
 ```
 
 This prints `ok GET /birds`, `13`, `1` and `1` in both native profiles.
-[Style.paint](../stdlib/term/term.finch) produces a string with its own
-controls and reset. [The archiver's logger](../examples/web_archiver/src/logger.finch)
+[Style.paint](../../../stdlib/term/term.finch) produces a string with its own
+controls and reset. [The archiver's logger](../../../examples/web_archiver/src/logger.finch)
 now builds one line, lays it out before rendering and checks the actual
 destination for color support.
 
@@ -143,7 +143,7 @@ finished line to the task that owns the terminal.
 
 ## Layout is measured in terminal cells
 
-[visibleWidth](../stdlib/term/term.finch) counts clusters.
+[visibleWidth](../../../stdlib/term/term.finch) counts clusters.
 Keep its documented behavior. Introduce `columns()`, `paddedRight(to:)`,
 `paddedLeft(to:)` and `truncated(to:ellipsis:)` on `Line`. Segment
 the concatenated text into [extended grapheme clusters](https://www.unicode.org/reports/tr29/)

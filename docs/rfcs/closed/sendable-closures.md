@@ -1,8 +1,8 @@
 # RFC — Storing closures that several tasks can call
 
 **Status** — Accepted and implemented in December 2026. The guide has the
-rules in force: [storing a closure](../guide/src/functions-and-closures.md#storing-a-closure-that-several-tasks-call)
-and [closures in trait methods](../guide/src/traits-and-generics.md#closures-passed-to-a-trait-method).
+rules in force: [storing a closure](../../../guide/src/functions-and-closures.md#storing-a-closure-that-several-tasks-call)
+and [closures in trait methods](../../../guide/src/traits-and-generics.md#closures-passed-to-a-trait-method).
 Below, *today* describes the compiler at `91738a1`, before the change. The
 sections after the results are the proposal as it was reviewed.
 
@@ -278,7 +278,7 @@ for closures it shares today.
 That promotion had a bug until `ee7db68`: an environment holding another
 closure kept a count that was not atomic, and HTTP servers crashed under
 load. An implementation must extend the
-[shared closure test](../crates/finchc/tests/shared_closures.rs) and run
+[shared closure test](../../../crates/finchc/tests/shared_closures.rs) and run
 the full memory checks in debug and release.
 
 ## Drawbacks
@@ -359,7 +359,7 @@ Finch already writes this idea as `& Send`, and one spelling is enough.
 - Port `wisp` route storage and closure middleware on a branch. Compare the
   code with its trait version.
 - Remove `checked_route_action` from the
-  [closure checks](../crates/finch-sema/src/closures.rs) and pass the HTTP
+  [closure checks](../../../crates/finch-sema/src/closures.rs) and pass the HTTP
   tests.
 - Cover each row of the table with an accepted and a rejected program,
   including a closure that captures another closure.

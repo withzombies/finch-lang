@@ -1,19 +1,19 @@
 # RFC — Actors and caller-side `move` in Finch
 
-**Status** — Implemented. See [isolation and ownership](../guide/src/isolation-and-sending.md)
-and [actor turns](../guide/src/actors-locks-and-cleanup.md). Actors
+**Status** — Implemented. See [isolation and ownership](../../../guide/src/isolation-and-sending.md)
+and [actor turns](../../../guide/src/actors-locks-and-cleanup.md). Actors
 serialize calls through suspension. Fixed, shareable class storage permits
 concurrent access. The compiler checks explicit moves through helpers,
 aliases and captures. An unresolved ownership requirement rejects the
 handoff, including a conversion to a plain callback that could hide it.
 
-The [semantic tests](../crates/finch-sema/tests/actors_and_moves.rs) and
-[native regressions](../crates/finchc/tests/ergo_compiler_e2e.rs) cover
+The [semantic tests](../../../crates/finch-sema/tests/actors_and_moves.rs) and
+[native regressions](../../../crates/finchc/tests/ergo_compiler_e2e.rs) cover
 exclusive transfers, actor turns, a one-worker pool, cancellation, and
 destruction of unread child results. Kani and Miri exercise the child
 payload handoff. In the design record below, *today* describes
 `1a4f209` and *proposed* describes the implemented rules. The archiver
-appendix records a design sketch. See the [running project](../examples/web_archiver)
+appendix records a design sketch. See the [running project](../../../examples/web_archiver)
 for its current implementation.
 
 ## Summary
@@ -127,7 +127,7 @@ func main() {
 **What does `book` return?** The `_` lets the caller write `book(flight)`.
 Finch returns the last expression of a function, so `book` returns exactly
 what `flight.reserve()` returns. Its type, `Flight?`, is short for
-[`Optional<Flight>`](../guide/src/stdlib/option-and-result.md).
+[`Optional<Flight>`](../../../guide/src/stdlib/option-and-result.md).
 
 | Call | Seats before | What `reserve()` does | Result of `book` | `.isSome` |
 | --- | --- | --- | --- | --- |
@@ -867,7 +867,7 @@ func request(_ customer: Int, on flight: Flight) -> Bool {
 
 ### Let a class lock just the shared data
 
-*Proposed.* For a single count, a [`Mutex<Int>`](../guide/src/stdlib/sync.md)
+*Proposed.* For a single count, a [`Mutex<Int>`](../../../guide/src/stdlib/sync.md)
 can own the seats. Use the same `eligible` and `main`. Add `import sync`
 alongside `import tasks`. The desk’s methods can overlap. Only access to
 the number has to wait for the lock.
@@ -933,7 +933,7 @@ because a method suspended.
 ## The web archiver
 
 A seat is easy to count. A real program often has to update two pieces
-of state together. Finch’s [web archiver](../examples/web_archiver/src/crawler.finch)
+of state together. Finch’s [web archiver](../../../examples/web_archiver/src/crawler.finch)
 downloads pages and rewrites their links for offline reading. It must
 remember which URLs it has accepted **and** how much of its page budget
 remains. The set of accepted URLs is called the *frontier*.
@@ -1034,7 +1034,7 @@ alone would not fix that mismatch.
 ### A server still joins its workers
 
 An actor can outlive the function that creates it. In the
-[key-value server](../examples/kv_network_server.finch), a factory could
+[key-value server](../../../examples/kv_network_server.finch), a factory could
 return a plain `KvStore` actor reference. A handler could then call
 `store.set(key: key, value: val)`. Today the handler submits that call
 through `Service<KvStore>`.
@@ -1220,7 +1220,7 @@ state again after `await`. Finch keeps the same turn until the call ends.
 ### Which request goes next
 
 Each actor has a bounded mailbox. Start with **64 queued requests**,
-matching the [current service default](../crates/finch-rt/src/sync/service.rs).
+matching the [current service default](../../../crates/finch-rt/src/sync/service.rs).
 The active turn and callers waiting for space are outside that count.
 The runtime can tune the capacity. There is no public setting.
 
@@ -1295,8 +1295,8 @@ first.
 
 ### 1. Recognize the syntax
 
-In [`finch-syntax`](../crates/finch-syntax/src/), add an actor declaration
-and a transfer flag on each [call argument](../crates/finch-syntax/src/ast/expr.rs).
+In [`finch-syntax`](../../../crates/finch-syntax/src), add an actor declaration
+and a transfer flag on each [call argument](../../../crates/finch-syntax/src/ast/expr.rs).
 Keep the location of the marker for error messages.
 
 - Recognize `actor` where a type declaration can start, including after
@@ -1310,9 +1310,9 @@ Keep the location of the marker for error messages.
 
 ### 2. Prove who can still use an object
 
-Today [`isolation.rs`](../crates/finch-sema/src/isolation.rs) reads transfer
+Today [`isolation.rs`](../../../crates/finch-sema/src/isolation.rs) reads transfer
 flags from the receiving function. When a child uses a variable from
-its parent, it *captures* that variable. The [capture check](../crates/finch-sema/src/closures.rs)
+its parent, it *captures* that variable. The [capture check](../../../crates/finch-sema/src/closures.rs)
 and the call checker must agree about who owns it. Both need to see
 the caller’s marker before deciding whether two tasks could use the object.
 
@@ -1340,7 +1340,7 @@ One current bug shows why step 4 matters. A callback of type
 `(sending Buffer) -> Int` takes the buffer away.
 Change the type of the variable holding it to `(Buffer) -> Int`. Finch
 at `1a4f209` then accepts a read through the old alias.
-[Function comparison](../crates/finch-sema/src/assoc.rs) checks inputs
+[Function comparison](../../../crates/finch-sema/src/assoc.rs) checks inputs
 and outputs but skips the transfer flags. The new checker must reject a
 conversion that hides a required move.
 
@@ -1348,9 +1348,9 @@ conversion that hides a required move.
 
 Finch turns checked source into an intermediate representation called
 **MIR**. It lists the operations and branches of a program.
-[`finch-mir`](../crates/finch-mir/src/) must make ownership, task creation
+[`finch-mir`](../../../crates/finch-mir/src) must make ownership, task creation
 and cleanup explicit before
-[`finch-codegen`](../crates/finch-codegen/src/) emits machine code.
+[`finch-codegen`](../../../crates/finch-codegen/src) emits machine code.
 
 | Source operation | Required behavior |
 | --- | --- |
@@ -1373,7 +1373,7 @@ can observe.
 ### 4. Schedule turns and diagnose waits
 
 Reuse the queue and reply machinery in
-[`service.rs`](../crates/finch-rt/src/sync/service.rs) where its behavior
+[`service.rs`](../../../crates/finch-rt/src/sync/service.rs) where its behavior
 matches the proposal. An idle actor needs no dedicated worker. Enqueuing
 the first request must start one turn, even if the previous turn is just
 finishing. Each turn follows its own caller’s cancellation state.
@@ -1387,7 +1387,7 @@ so a request cannot both run and be withdrawn.
 **Track the request across worker changes.** A green thread is a
 task the runtime can pause and resume on another operating system thread.
 Keep the current actor and request together as the turn’s identity.
-[The worker pool](../crates/finch-rt/src/scope/pool.rs) can run a child on
+[The worker pool](../../../crates/finch-rt/src/scope/pool.rs) can run a child on
 its parent’s stack when full. Save the parent’s permission, clear it for
 the child and restore it afterward.
 
@@ -1396,7 +1396,7 @@ a waiting client could hold the only slot the actor needs. The scheduler
 must allow a turn to run even if every caller is waiting for queue space
 or a reply. One option is to lend a waiting caller’s slot to the turn.
 
-Extend today’s [mutex diagnostics](../crates/finch-rt/src/sync/diagnostics.rs)
+Extend today’s [mutex diagnostics](../../../crates/finch-rt/src/sync/diagnostics.rs)
 to follow waits for admission, turns, replies, children and locks. Record
 each dependency and its source location when a task parks. Remove it
 when the wait ends. Include a parent waiting for its children at scope
@@ -1416,10 +1416,10 @@ an actor handle. The actor keeps one logical owner for its private state
 across all turns.
 
 A strong reference keeps its target alive. Finch’s
-[`rt_make_shared`](../crates/finch-rt/src/arc/header.rs) normally follows
+[`rt_make_shared`](../../../crates/finch-rt/src/arc/header.rs) normally follows
 strong references and changes how it counts them so multiple tasks can
 hold them safely. It must stop at the public handle instead of walking
-into the private fields. The [cycle collector](../crates/finch-rt/src/arc/cycles.rs)
+into the private fields. The [cycle collector](../../../crates/finch-rt/src/arc/cycles.rs)
 looks for groups of objects that keep each other alive. It runs within
 one task and stops at shared objects.
 
@@ -1477,14 +1477,14 @@ starts moving an argument. Editor hints and precise diagnostics matter.
 
 ### Running the examples
 
-The guide describes [task isolation](../guide/src/isolation-and-sending.md),
-[parallel calls](../guide/src/green-threads.md) and
-[scoped services](../guide/src/actors-locks-and-cleanup.md).
+The guide describes [task isolation](../../../guide/src/isolation-and-sending.md),
+[parallel calls](../../../guide/src/green-threads.md) and
+[scoped services](../../../guide/src/actors-locks-and-cleanup.md).
 From the repository root with `finch` on the path, run both commands.
 
 ```sh
-finch doctest docs/actors-and-sharing.md --run
-finch doctest docs/actors-and-sharing.md --run --release
+finch doctest docs/rfcs/closed/actors-and-sharing.md --run
+finch doctest docs/rfcs/closed/actors-and-sharing.md --run --release
 ```
 
 The runnable blocks cover a local class, service, struct, actor,
@@ -1530,12 +1530,12 @@ The other passed the context explicitly to free functions for `crawl`,
 `writeStage` and `save`. The latter also ran the CLI against a local site.
 It matched the five original files. A separate PDF test verified the
 rewritten link, file bytes, compressed copy and both JSON and SQLite
-records. The [current crawler](../examples/web_archiver) uses a real actor, a shared
+records. The [current crawler](../../../examples/web_archiver) uses a real actor, a shared
 context and generic dependencies.
 
 ### Acceptance criteria
 
-See the [ownership checks](kani-regressions.md#language-and-library-regressions) for the
+See the [ownership checks](../../kani-regressions.md#language-and-library-regressions) for the
 callback conversion that previously lost a transfer requirement.
 
 | Test the proposed compiler and runtime | Required result |
@@ -1555,7 +1555,7 @@ callback conversion that previously lost a transfer requirement.
 | Run the [web archiver](#the-web-archiver) with the proposed frontier | Pass the package and regression tests without a service substitute. Check limits, duplicate paths, failures and cancellation. |
 
 For changes to low-level memory or scheduler code, extend the runtime’s
-[verification checks](../scripts/verify-unsafe.sh). Use Miri to exercise
+[verification checks](../../../scripts/verify-unsafe.sh). Use Miri to exercise
 unsafe memory operations and Kani to check bounded cases, including
 competing cancellation and dispatch. Measure the cost of a local call,
 an idle actor and several clients competing for one actor before making
@@ -1565,9 +1565,9 @@ performance claims.
 
 ## Appendix
 
-These are the proposed changes to the [actual web archiver](../examples/web_archiver/src/crawler.finch).
+These are the proposed changes to the [actual web archiver](../../../examples/web_archiver/src/crawler.finch).
 The excerpts follow the shared data from startup to the worker pool.
-They use the package’s existing [URL helpers](../examples/web_archiver/src/url_rewrite.finch)
+They use the package’s existing [URL helpers](../../../examples/web_archiver/src/url_rewrite.finch)
 and omit unrelated logging, codecs and reporting. They need the proposed
 compiler. See [what ran in the experiments](#checking-the-crawler).
 

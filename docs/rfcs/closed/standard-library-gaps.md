@@ -1,16 +1,16 @@
 # RFC — Filling the gaps in Finch’s standard library
 
 **Status** — Implemented. The comparisons marked *today* describe the
-original audit at `1a4f209`. The [guide](../guide/src/SUMMARY.md) follows
-the current compiler. Start with the [HTTP server](../guide/src/stdlib/tls-and-http.md),
-[streaming I/O](../guide/src/stdlib/io.md#copying-bytes-with-a-limit),
-[task deadlines and scoped values](../guide/src/stdlib/tasks.md) or
-[parameterized tests](../guide/src/testing-formatting-and-editors.md).
+original audit at `1a4f209`. The [guide](../../../guide/src/SUMMARY.md) follows
+the current compiler. Start with the [HTTP server](../../../guide/src/stdlib/tls-and-http.md),
+[streaming I/O](../../../guide/src/stdlib/io.md#copying-bytes-with-a-limit),
+[task deadlines and scoped values](../../../guide/src/stdlib/tasks.md) or
+[parameterized tests](../../../guide/src/testing-formatting-and-editors.md).
 
 ## Summary
 
-The [telemetry service](../examples/http_json_microservice.finch)
-uses a router and a bounded server. The [web archiver](../examples/web_archiver/src/crawler.finch)
+The [telemetry service](../../../examples/http_json_microservice.finch)
+uses a router and a bounded server. The [web archiver](../../../examples/web_archiver/src/crawler.finch)
 downloads, hashes and compresses binary resources incrementally. Small
 responses can still use the buffered API.
 
@@ -46,13 +46,13 @@ and the [iterator RFC](cursors.md).
 | Store a closure that several tasks can call | [Sendable closures](sendable-closures.md), not accepted |
 | Put a value inside a string | [One string interpolation](one-string-interpolation.md), implemented |
 | Keep a secret out of logs and traces | [Secrets in logs](log-privacy.md), implemented |
-| Maintain the library or verify a fix | [Runtime builtins](runtime-builtins.md), [test-only imports](test-only-imports.md) and [Kani checks and native regressions](kani-regressions.md) |
+| Maintain the library or verify a fix | [Runtime builtins](runtime-builtins.md), [test-only imports](test-only-imports.md) and [Kani checks and native regressions](../../kani-regressions.md) |
 
 ## Serve requests until asked to stop
 
 ### What works today
 
-Finch has [fixed-count helpers](../stdlib/http/http.finch) for HTTP/1.1.
+Finch has [fixed-count helpers](../../../stdlib/http/http.finch) for HTTP/1.1.
 `serveOnce` accepts one connection. `serveN` handles a fixed number
 in sequence. `serveConcurrent` starts a child for each accepted
 connection. Its `maxRequests` limits how many times the accept loop
@@ -92,7 +92,7 @@ func main() {
 }
 ```
 
-The [telemetry example](../examples/http_json_microservice.finch)
+The [telemetry example](../../../examples/http_json_microservice.finch)
 goes further. It splits a request line, looks up the content length
 and calls `readLine()` once for a nonempty body. One JSON value can
 span several lines. The server should handle the message boundaries.
@@ -138,7 +138,7 @@ func main() -> Result<Void, http.HttpError> {
 
 A route closure receives a `RoutedRequest` with the original
 `Request` and its path parameters. Here `pathParam("id")` returns
-`.some("42")`. The handler checks the result because [`Response.json`](../stdlib/http/http.finch)
+`.some("42")`. The handler checks the result because [`Response.json`](../../../stdlib/http/http.finch)
 returns a `Result`. A handler always returns one `Response`.
 
 - Match the path without its query. A parameter consumes one nonempty
@@ -186,10 +186,10 @@ request cancellation of the remaining work and wait for cleanup.
 A malformed request only ends its connection. A listener failure
 must reach the caller after cleanup.
 
-The [telemetry example](../examples/http_json_microservice.finch)
+The [telemetry example](../../../examples/http_json_microservice.finch)
 uses this router for `POST /ingest`, `GET /stats` and `GET /query?tag=…`.
 Its clients send multiline JSON and check SQLite results. The
-[native regression tests](../crates/finchc/tests/plan_milestones_e2e.rs)
+[native regression tests](../../../crates/finchc/tests/plan_milestones_e2e.rs)
 exercise a slow handler with one worker, malformed or oversized
 requests, idle shutdown, forced cancellation and listener failure.
 
@@ -197,8 +197,8 @@ requests, idle shutdown, forced cancellation and listener failure.
 
 ### Choosing when to buffer
 
-The [crawler](../examples/web_archiver/src/crawler.finch)
-buffers bounded text for rewriting. The [binary transfer](../examples/web_archiver/src/storage.finch)
+The [crawler](../../../examples/web_archiver/src/crawler.finch)
+buffers bounded text for rewriting. The [binary transfer](../../../examples/web_archiver/src/storage.finch)
 writes and hashes chunks, optionally producing a gzip sidecar.
 
 *Today.* This small version uses a mock HTTP client. It downloads
@@ -226,12 +226,12 @@ func main() -> Result<Void, String> {
 ```
 
 The printed digest begins with `ba7816bf`. The same code on a large
-file has to wait for the entire [`Response.body`](../stdlib/http/http.finch)
+file has to wait for the entire [`Response.body`](../../../stdlib/http/http.finch)
 before it can start the hash.
 
 ### A source only has to read and a sink only has to write
 
-**Implemented.** [`io.pumpBytes`](../guide/src/stdlib/io.md#copying-bytes-with-a-limit)
+**Implemented.** [`io.pumpBytes`](../../../guide/src/stdlib/io.md#copying-bytes-with-a-limit)
 reads up to 16 KiB at a time. It writes each chunk before reading again.
 A source can just read and a sink can just write.
 
@@ -255,7 +255,7 @@ first error. The caller still owns closing and finishing the endpoints.
 positional `io.Reader` only needs the former, and a file output or
 compressor only needs the latter. `bytes.ByteWriter` is a concrete
 buffer that implements `io.ByteWriter`. Neither trait requires `Send`.
-The [scoped copy example](../examples/scoped_copy.finch) uses both.
+The [scoped copy example](../../../examples/scoped_copy.finch) uses both.
 
 ### A download with a size limit
 
@@ -331,14 +331,14 @@ Reject negative limits before reading. A limit of zero accepts an
 empty source only. Adding `.limitExceeded` to `IOError` requires
 updating exhaustive matches in the standard library and examples.
 
-The [streaming client](../guide/src/stdlib/tls-and-http.md#reading-a-response-in-chunks)
+The [streaming client](../../../guide/src/stdlib/tls-and-http.md#reading-a-response-in-chunks)
 distinguishes `.request(HttpError)` from `.consumer(E)`. Retries stop
 before the callback starts. **Reject** escaping readers, including
 ones saved in a closure, using the [borrowed cursor](cursors.md#what-the-compiler-rejects)
 lifetime checks. The mock and green HTTP/1.1 transport implement
 `StreamingTransport`. The native transport remains buffered.
 
-The [archiver](../guide/src/projects/website-archiver.md)
+The [archiver](../../../guide/src/projects/website-archiver.md)
 limits decoded bytes after incremental gzip decompression. It hashes
 rewritten text and streams binary assets into staged files. It publishes
 the gzip sidecar and original before inserting a row. Publication
@@ -346,23 +346,23 @@ records let it reconcile with SQLite after a failure or interruption.
 Tests cover a competing writer at either rename, partial writes and a
 failed SQL insert.
 
-The [loopback test](../crates/finchc/tests/plan_milestones_e2e.rs)
+The [loopback test](../../../crates/finchc/tests/plan_milestones_e2e.rs)
 generates 64 KiB and 2 MiB downloads with one slow file sink. The
 producer waits after its first block until the sink confirms a real
 write. Both sizes keep each pull and write at or below 16 KiB. The
 HTTP reader keeps one bounded input buffer per active transfer.
 
-The [archiver measurement](../examples/web_archiver/measure_streaming.py)
+The [archiver measurement](../../../examples/web_archiver/measure_streaming.py)
 drives a chunked gzip response through decompression, digest, recompression,
 staged publication and SQLite. With one active worker on macOS arm64, the
 release archiver used 19.69 MiB peak resident memory for a 1 MiB binary
-and 19.94 MiB for 40 MiB. The [reproduction steps](../guide/src/projects/website-archiver.md#measuring-a-single-binary-download)
+and 19.94 MiB for 40 MiB. The [reproduction steps](../../../guide/src/projects/website-archiver.md#measuring-a-single-binary-download)
 explain what the measurement includes.
 
 ## Understand a failing test
 
-**Implemented** — See [explaining failures](../guide/src/testing-formatting-and-editors.md#explaining-a-failed-comparison)
-and [running tests with different arguments](../guide/src/testing-formatting-and-editors.md#running-tests-with-different-arguments).
+**Implemented** — See [explaining failures](../../../guide/src/testing-formatting-and-editors.md#explaining-a-failed-comparison)
+and [running tests with different arguments](../../../guide/src/testing-formatting-and-editors.md#running-tests-with-different-arguments).
 
 Previously, with `let n = 41` and `#expect(n == 42)`, `finchc test`
 reported `assertion failed: #expect(n == 42)`. To find out what `n`
@@ -404,8 +404,8 @@ argument at compile time. Case names include the zero-based index and
 argument spelling. Use `finch test 'successStatus[2]'` to rerun one.
 Serial execution in a shared process remains the default. After a trap,
 the remaining cases share a fresh process. Use `--jobs 2` to run
-independent cases in up to two processes. The [package tests](../crates/finch-pkg/tests/finch_cli_e2e.rs)
-and [single-file tests](../crates/finchc/tests/cli_driver_e2e.rs)
+independent cases in up to two processes. The [package tests](../../../crates/finch-pkg/tests/finch_cli_e2e.rs)
+and [single-file tests](../../../crates/finchc/tests/cli_driver_e2e.rs)
 compare case names, failure counts and indexed reruns in both modes.
 
 Treat `@Bench` and `finch bench`, fuzzing with saved failing inputs,
@@ -416,7 +416,7 @@ would report bytes per second and peak memory for the archiver.
 
 ### Let children see the time left
 
-*Today.* [`tasks.withTimeout`](../guide/src/stdlib/tasks.md#taskswithtimeout)
+*Today.* [`tasks.withTimeout`](../../../guide/src/stdlib/tasks.md#taskswithtimeout)
 can cancel and drain an operation already. The following example
 checks that a failure from the operation stays distinguishable from
 a timeout.
@@ -455,7 +455,7 @@ finish after the deadline.
 
 ### Keep a trace ID with a task
 
-The [crawler’s context](../examples/web_archiver/src/crawler.finch)
+The [crawler’s context](../../../examples/web_archiver/src/crawler.finch)
 contains a parent span alongside a filesystem, HTTP client and other
 dependencies. A trace ID should follow the work across worker threads.
 A test should still be able to supply its own client and filesystem.
@@ -490,13 +490,13 @@ internal state. Start with trace IDs and span metadata.
 
 ### Stop on Control-C
 
-The existing [`ProcessSignal`](../stdlib/process/process.finch)
+The existing [`ProcessSignal`](../../../stdlib/process/process.finch)
 describes how a child process ended. A running server needs to
 respond to signals sent to **itself**.
 
 The following helper uses the server from the
 [listener example](#who-owns-the-listener). It hands the server a
-standard [cancellation token](../guide/src/stdlib/tasks.md#cancellation-and-cancellationerrore).
+standard [cancellation token](../../../guide/src/stdlib/tasks.md#cancellation-and-cancellationerrore).
 
 ```finch
 import http
@@ -527,9 +527,9 @@ interrupts, an idle server and shutdown during a database write.
 
 ### Paths and directory searches
 
-*Today.* [`io.joinPath`](../stdlib/io/path_and_addr.finch),
-[`fs.walk`](../stdlib/fs/fs.finch) and
-[`fs.glob`](../stdlib/fs/fs.finch) already exist. Their
+*Today.* [`io.joinPath`](../../../stdlib/io/path_and_addr.finch),
+[`fs.walk`](../../../stdlib/fs/fs.finch) and
+[`fs.glob`](../../../stdlib/fs/fs.finch) already exist. Their
 `fs.walkIn` and `fs.globIn` variants accept a filesystem, so the following
 test needs no files on disk.
 
@@ -582,7 +582,7 @@ keeping pipeline failures visible and bounding captured output.
 
 ### CSV under the names already in the guide
 
-**Implemented.** [CSV records](../guide/src/stdlib/codecs.md#csv-records)
+**Implemented.** [CSV records](../../../guide/src/stdlib/codecs.md#csv-records)
 documents `encoding.parseCsv`, `encoding.formatCsv` and the incremental
 `CsvParser`. The same parser accepts text or byte chunks.
 
@@ -615,7 +615,7 @@ reads so a record can span chunks without collecting the whole file.
 
 ### Tar and zip
 
-**Implemented.** [Tar and ZIP Archives](../guide/src/stdlib/archives.md)
+**Implemented.** [Tar and ZIP Archives](../../../guide/src/stdlib/archives.md)
 covers sequential ustar and seekable ZIP32 readers, streaming writers
 and `archive.extract`. Readers expose metadata before extraction.
 Stored and deflated entries use bounded byte transfers. Extraction
@@ -630,9 +630,9 @@ Opening a new OS registration on every poll loses changes made while
 the application handles the previous batch. In the original reproducer
 a write changed the file but neither poll reported the change.
 
-[`watch.withSubscription`](../guide/src/stdlib/fs-and-process.md#file-watching-import-watch)
+[`watch.withSubscription`](../../../guide/src/stdlib/fs-and-process.md#file-watching-import-watch)
 registers before entering the body and stays active between reads. The
-[file watcher example](../examples/watch_changes.finch) appends text
+[file watcher example](../../../examples/watch_changes.finch) appends text
 before the first poll. `watch.batches` gives each traversal a fresh
 registration. A failed registration yields one error. Overflow yields
 `.rescan` so callers can reload current state. Tests cover a write
@@ -642,7 +642,7 @@ between reads, renames, removal, cancellation, overflow and early exit.
 
 ### Count matching elements
 
-[`collections.count`](../stdlib/core/collections.finch) visits its source
+[`collections.count`](../../../stdlib/core/collections.finch) visits its source
 once and keeps a single counter. The predicate receives `S.Item` for any
 `S: Iterable`. It can also consume the remaining items in a saved iterator.
 
@@ -661,10 +661,10 @@ func main() {
 
 ### Collect results with existing functions
 
-*Today.* The [manifest loop](../examples/web_archiver/src/crawler.finch)
+*Today.* The [manifest loop](../../../examples/web_archiver/src/crawler.finch)
 can use `collections.collectResults(batch)?` and append the resulting
 rows to the manifest in one call. A stream of results already has
-[`streams.collectFallibleStream`](../stdlib/streams/streams.finch).
+[`streams.collectFallibleStream`](../../../stdlib/streams/streams.finch).
 The first error ends collection and leaves the loop to drain any
 producers.
 
@@ -686,8 +686,8 @@ database can make progress while more pages arrive.
 
 ### Repeatable sampling and identifiers
 
-[`math`](../guide/src/stdlib/primitives-and-math.md) already exists.
-[`crypto`](../stdlib/crypto/crypto.finch) already supplies
+[`math`](../../../guide/src/stdlib/primitives-and-math.md) already exists.
+[`crypto`](../../../stdlib/crypto/crypto.finch) already supplies
 OS randomness, including `randomBytes`, `randomInt`, `randomU64`
 and `randomHex`. Tests need a way to reproduce the same choices.
 
@@ -724,8 +724,8 @@ clock rollback.
 
 ## Verifying the changes
 
-The [telemetry example](../examples/http_json_microservice.finch) and
-[archiver tests](../examples/web_archiver) exercise the APIs together.
+The [telemetry example](../../../examples/http_json_microservice.finch) and
+[archiver tests](../../../examples/web_archiver) exercise the APIs together.
 
 | Question | Acceptance check |
 | --- | --- |
@@ -736,8 +736,8 @@ The [telemetry example](../examples/http_json_microservice.finch) and
 | Do the file APIs agree? | Run the same absolute and relative glob fixtures against `MemFs` and a temporary directory. Check CSV across chunk boundaries and archive cleanup after errors. |
 | Are data operations reproducible? | Use fixed seeds and UUID test vectors. Check empty collections, an error before the final item and input arrays unchanged by sampling. |
 
-[Kani and Miri checks](kani-regressions.md) cover the runtime helpers.
-The [guide](../guide/src/SUMMARY.md) contains the current API signatures
+[Kani and Miri checks](../../kani-regressions.md) cover the runtime helpers.
+The [guide](../../../guide/src/SUMMARY.md) contains the current API signatures
 and executable examples.
 
 ### Scope of this RFC
@@ -756,8 +756,8 @@ language questions.
 ### Run the examples
 
 ```sh
-finch doctest docs/standard-library-gaps.md --run
-finch doctest docs/standard-library-gaps.md --run --release
+finch doctest docs/rfcs/closed/standard-library-gaps.md --run
+finch doctest docs/rfcs/closed/standard-library-gaps.md --run --release
 finchc test stdlib/watch/watch.finch
 finchc test stdlib/encoding/encoding.finch
 ```

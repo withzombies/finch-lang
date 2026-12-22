@@ -1,12 +1,12 @@
 # RFC — Floor division, modular arithmetic and saturation
 
-**Status** — Implemented. See [splitting a signed interval](../guide/src/stdlib/primitives-and-math.md#splitting-a-signed-interval), [modular arithmetic](../guide/src/stdlib/primitives-and-math.md#wrapping-a-clock-and-clamping-a-channel) and [saturating integer methods](../guide/src/stdlib/primitives-and-math.md#integer-methods). The meanings of `/` and `%` are unchanged.
+**Status** — Implemented. See [splitting a signed interval](../../../guide/src/stdlib/primitives-and-math.md#splitting-a-signed-interval), [modular arithmetic](../../../guide/src/stdlib/primitives-and-math.md#wrapping-a-clock-and-clamping-a-channel) and [saturating integer methods](../../../guide/src/stdlib/primitives-and-math.md#integer-methods). The meanings of `/` and `%` are unchanged.
 
 ## One second before midnight
 
 An instant one second before the Unix epoch belongs to day `-1`, at
 second `86399`. Taking `-1 / 86400` gives day `0`. The
-[calendar](../stdlib/datetime/datetime.finch) now uses `math.divModFloor`
+[calendar](../../../stdlib/datetime/datetime.finch) now uses `math.divModFloor`
 to split a timestamp in one operation. Billing periods and grid cells
 can use the same function.
 
@@ -66,13 +66,13 @@ give the floor pair. [Java Math](https://docs.oracle.com/en/java/javase/21/docs/
 and [Kotlin](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin/floor-div.html)
 give the operation a name. [Rust’s Euclidean integer methods](https://doc.rust-lang.org/std/primitive.i64.html#method.div_euclid)
 explain the other convention. Retain all three meanings explicitly.
-Finch’s [BigInt](../stdlib/bignum/bignum.finch) already distinguishes
+Finch’s [BigInt](../../../stdlib/bignum/bignum.finch) already distinguishes
 truncating and Euclidean pairs. A corresponding `floorDivRem` can
 reuse the same correction when big integers need it.
 
 ## Computing the floor pair
 
-The [math module](../stdlib/core/math.finch) implements `divFloor` by
+The [math module](../../../stdlib/core/math.finch) implements `divFloor` by
 returning the first component of `divModFloor`. In the adjustment branch the truncated quotient has room
 to decrease. The remainder and the divisor have opposite signs, so
 their sum fits. No absolute value or reconstructed product is needed.
@@ -120,7 +120,7 @@ alone is representable and returns `.ok(0)`.
 
 Both calls below previously stopped a native process in debug and release on
 macOS arm64. Here `min` means `-9223372036854775807 - 1`. The
-[remainder code](../stdlib/core/math.finch) handles both cases without
+[remainder code](../../../stdlib/core/math.finch) handles both cases without
 taking the absolute value of the smallest signed integer.
 
 | Call | Expected | Change |
@@ -168,7 +168,7 @@ generic code and always produces zero, including for exponent zero.
 Otherwise `pow(x, exponent: 0)` returns one, including `x == 0`.
 Use `UInt` for the exponent. Division is absent because a divisor
 can lack an inverse. Keep the existing [big integer modular
-operations](../stdlib/bignum/bignum.finch).
+operations](../../../stdlib/bignum/bignum.finch).
 
 `(a * b) % m` can overflow before reduction. Even wrapping multiplication
 followed by reduction can give the wrong answer. With `m = 7`, the
@@ -217,7 +217,7 @@ in the cryptography library.
 
 ## Saturating operations
 
-[Add, subtract and multiply](../guide/src/stdlib/primitives-and-math.md#integer-methods)
+[Add, subtract and multiply](../../../guide/src/stdlib/primitives-and-math.md#integer-methods)
 already clamp on every fixed-width integer. This code printed `14`,
 `255`, `255`, `0` and `true` in both profiles.
 
@@ -265,10 +265,10 @@ The multiplication example also matched Python’s arbitrary precision
 integers for all 144 combinations of those operands and moduli 1, 7, 24
 and the maximum Int. Exhaust all 8-bit saturating operations against
 wider results with explicit clamping. Include MIN times -1, negative odd
-powers, 0/0, and maximum plus zero. The [signed channel example](../guide/src/stdlib/primitives-and-math.md#wrapping-a-clock-and-clamping-a-channel)
+powers, 0/0, and maximum plus zero. The [signed channel example](../../../guide/src/stdlib/primitives-and-math.md#wrapping-a-clock-and-clamping-a-channel)
 now writes the minimum directly as `let low: Int8 = -128`.
 
-The [Kani checks](kani-regressions.md) exhaust small signed pairs and
-exercise both full-width traps. [Native tests](../stdlib/core/math.finch)
+The [Kani checks](../../kani-regressions.md) exhaust small signed pairs and
+exercise both full-width traps. [Native tests](../../../stdlib/core/math.finch)
 cover both regressions and compare signed and unsigned byte operations
 with wider arithmetic.

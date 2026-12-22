@@ -1,7 +1,7 @@
 # RFC — Files, directories and filesystem operations in Finch
 
-**Status** — Implemented. Read the [filesystem guide](../guide/src/stdlib/fs-and-process.md)
-and [byte I/O guide](../guide/src/stdlib/io.md) for current behavior.
+**Status** — Implemented. Read the [filesystem guide](../../../guide/src/stdlib/fs-and-process.md)
+and [byte I/O guide](../../../guide/src/stdlib/io.md) for current behavior.
 The comparisons below use `1a4f209` as the original baseline.
 See [paths](paths.md) for manipulating names and [processes](processes.md)
 for running a program in a particular directory.
@@ -80,11 +80,11 @@ breaks. The last assertion runs after the temporary directory is gone.
 | Find names | `fs.readDir`, `fs.walk`, `fs.glob` | One sorted level, a whole tree or matching paths. All three collect arrays. |
 | Remove | `fs.removeFile`, `fs.removeDir`, `fs.removeDirAll`, `fs.removeAll` | A file or link, an empty folder, a tree, or either kind of entry. |
 | Work with a handle | `io.withFile`, `file.reader()` | The file has a shared position within one task. A reader has its own position starting at zero. |
-| Test without a disk | `fs.MemFs.empty()`, `fs.walkIn`, `fs.globIn` | Use the same [`FileSystem` operations](../stdlib/fs/fs.finch) against injected storage. |
+| Test without a disk | `fs.MemFs.empty()`, `fs.walkIn`, `fs.globIn` | Use the same [`FileSystem` operations](../../../stdlib/fs/fs.finch) against injected storage. |
 
 Prefer `metadata` when the difference between absence and a permissions
 error matters. An absent path reports `.ok` with `exists == false`.
-[`exists`, `isFile` and `isDir`](../stdlib/fs/fs.finch)
+[`exists`, `isFile` and `isDir`](../../../stdlib/fs/fs.finch)
 also return false on errors. To claim a filename, create it exclusively.
 Checking `exists` first gives someone else time to create it.
 
@@ -101,9 +101,9 @@ pairs of names. Both native builds on macOS gave these results.
 | Symlink pointing to that OS file | `.ok(0)` | Empty |
 | Same `MemFs` file via another spelling | `.ok(5)` | `Hello` |
 
-[The OS backend](../crates/finch-rt/src/batteries_sys/fs_rt.rs)
+[The OS backend](../../../crates/finch-rt/src/batteries_sys/fs_rt.rs)
 uses [Rust’s `fs::copy`](https://doc.rust-lang.org/std/fs/fn.copy.html).
-[`MemFs`](../stdlib/fs/fs.finch) already has the source
+[`MemFs`](../../../stdlib/fs/fs.finch) already has the source
 bytes when it replaces the destination. [Python raises `SameFileError`](https://docs.python.org/3/library/shutil.html#shutil.SameFileError).
 
 **Reject** the same file with `.invalidInput` before changing a byte.
@@ -118,7 +118,7 @@ distinct regular files. Add a test for each row and a hard link.
 
 With `archive/pages/index.html` in `MemFs`, searching for `pages/*.html`
 under `archive` returns zero matches. Under `/archive` it returns one.
-[`globIn`](../stdlib/fs/fs.finch) subtracts a string prefix
+[`globIn`](../../../stdlib/fs/fs.finch) subtracts a string prefix
 from an entry whose spelling can differ from the root.
 
 Carry the relative components down the traversal from the first child.
@@ -159,7 +159,7 @@ To measure a folder, walk its entries and add file sizes.
 ### What gets copied?
 
 `copyTree` takes a directory and an optional `ignoring: [String] = []`.
-Match each pattern with [`fs.globMatch`](../stdlib/fs/fs.finch)
+Match each pattern with [`fs.globMatch`](../../../stdlib/fs/fs.finch)
 against a single entry name at every level. Reject a pattern containing
 `/`. Skip a matching directory before opening it. Include empty folders
 and dotfiles by default. The directory count excludes the root.
@@ -192,7 +192,7 @@ staging name in the diagnostic. A crash can leave a staging directory.
 
 ### Crossing a volume boundary
 
-The [current rename](../crates/finch-rt/src/batteries_sys/fs_rt.rs)
+The [current rename](../../../crates/finch-rt/src/batteries_sys/fs_rt.rs)
 can fail across filesystems. Keep that behavior. A new `move` offers
 no-replacement semantics and one explicit fallback.
 
@@ -228,8 +228,8 @@ classification. Matching the words in an OS message is unreliable.
 
 ## Searching a large tree
 
-[`fs.walk`](../stdlib/fs/fs.finch) collects every entry before
-the caller can inspect the first one. [`fs.glob`](../stdlib/fs/fs.finch)
+[`fs.walk`](../../../stdlib/fs/fs.finch) collects every entry before
+the caller can inspect the first one. [`fs.glob`](../../../stdlib/fs/fs.finch)
 also builds that full list. Keep both convenient array results. Add
 `fs.walkEntries` for a caller that only needs the first hit.
 
@@ -289,7 +289,7 @@ returns `.limitExceeded`. An earlier destination stays intact.
 
 - `io.withReader` opens read-only and gives the body a task-local
   `io.Reader` starting at zero. Add `ByteReader.read(_:)` by forwarding
-  to [`readBytes(maxBytes:)`](../guide/src/stdlib/io.md#ioreader).
+  to [`readBytes(maxBytes:)`](../../../guide/src/stdlib/io.md#ioreader).
   Allow short reads. An empty successful read means EOF.
 - `io.withWriter` gives the body a task-local `io.FileWriter` implementing
   `ByteWriter`. This avoids a type-only overload of `io.File.writeAll`,
@@ -316,8 +316,8 @@ for a separate decision.
 
 ## Writing under one directory
 
-The web archiver currently [joins a name onto its output directory](../examples/web_archiver/src/crawler.finch),
-[creates parents and writes two files in parallel](../examples/web_archiver/src/crawler.finch).
+The web archiver currently [joins a name onto its output directory](../../../examples/web_archiver/src/crawler.finch),
+[creates parents and writes two files in parallel](../../../examples/web_archiver/src/crawler.finch).
 The URL chooses part of the name. Make the output directory a value
 that can be handed to workers.
 
@@ -374,12 +374,12 @@ for [archive extraction](standard-library-gaps.md#tar-and-zip).
 
 ## Implementation and tests
 
-See [the copy and watch checks](kani-regressions.md#files-and-directories)
+See [the copy and watch checks](../../kani-regressions.md#files-and-directories)
 for the properties that need real files as well as bounded proofs.
 
 1. Fix alias copies and relative globs in both backends. Test them
    in debug and release on macOS and Linux. Keep the current
-   [guide](../guide/src/stdlib/fs-and-process.md) accurate during rollout.
+   [guide](../../../guide/src/stdlib/fs-and-process.md) accurate during rollout.
 2. Add separate backend capabilities for opening roots and exclusive
    publication. `fs.openRoot` delegates to `OsFs`. `files.openRoot`
    gives tests a `MemFs` equivalent. A custom `FileSystem` cannot
@@ -393,7 +393,7 @@ for the properties that need real files as well as bounded proofs.
    for live changes.
 4. Inject read, write, close, rename and cleanup failures. Test a full
    disk, a missing parent, a file used as a parent, invalid UTF-8
-   [directory entries](../crates/finch-rt/src/batteries_sys/fs_rt.rs),
+   [directory entries](../../../crates/finch-rt/src/batteries_sys/fs_rt.rs),
    link swaps, duplicate creators, cancellation in each move phase
    and a consumer stopping after one entry. Verify the original data,
    what remains visible, and open descriptor counts after each case.

@@ -1,6 +1,6 @@
 # RFC — Remove `"\(value)"` and keep f-strings
 
-**Status** — Implemented. See [Using `print` and f-strings](../guide/src/printing-and-formatting.md).
+**Status** — Implemented. See [Using `print` and f-strings](../../../guide/src/printing-and-formatting.md).
 *Today* and the examples of the old form describe the compiler at `91738a1`
 (December 2026), before the change.
 
@@ -58,7 +58,7 @@ This has already caused two bugs:
 
 ### There are two ways to do one thing
 
-The [project rules](../AGENTS.md) prefer one spelling per operation.
+The [project rules](../../../AGENTS.md) prefer one spelling per operation.
 Readers now need to know both forms, and the two disagree. For an optional
 holding 3, `"\(o)"` gives `3` and `f"{o!r}"` gives `some(3)`. Only f-strings
 can set a width, a precision or a debug form, so changing `"\(cost)"` to show

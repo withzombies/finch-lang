@@ -1,15 +1,15 @@
 # RFC — Imports used only by inline tests
 
-**Status** — Implemented. See [test-only imports](../guide/src/testing-formatting-and-editors.md#test-only-imports) and [development dependencies](../guide/src/modules-and-workspaces.md#local-dependencies-and-dev-dependencies).
+**Status** — Implemented. See [test-only imports](../../../guide/src/testing-formatting-and-editors.md#test-only-imports) and [development dependencies](../../../guide/src/modules-and-workspaces.md#local-dependencies-and-dev-dependencies).
 The original proposal below records the previous behavior and motivation.
 
 ## Does importing time bring in JSON?
 
 An application does not get to call `json.encode` just because it
 imports `time`. Finch requires its own `import json`. But the import
-in [duration.finch](../stdlib/time/duration.finch) is an
+in [duration.finch](../../../stdlib/time/duration.finch) is an
 ordinary module dependency today, even though only
-[one test](../stdlib/time/duration.finch) needs it.
+[one test](../../../stdlib/time/duration.finch) needs it.
 
 ```finch
 import time
@@ -35,7 +35,7 @@ func main() {
 }
 ```
 
-The [embedded module loader](../crates/finch-sema/src/module_loader.rs)
+The [embedded module loader](../../../crates/finch-sema/src/module_loader.rs)
 removes `@Test` functions before collecting imports. The import
 declaration survives. When checking a file directly, Finch checks
 its inline tests too. I checked a temporary copy of `duration.finch`
@@ -46,10 +46,10 @@ ten tests.
 
 ## What to use today
 
-[Integration tests and development dependencies](../guide/src/modules-and-workspaces.md#local-dependencies-and-dev-dependencies)
+[Integration tests and development dependencies](../../../guide/src/modules-and-workspaces.md#local-dependencies-and-dev-dependencies)
 let a package put public-API tests in `tests/` with their own imports.
 An external helper package used there belongs in `[dev-dependencies]`.
-The [package loader](../crates/finch-pkg/src/linker.rs)
+The [package loader](../../../crates/finch-pkg/src/linker.rs)
 has a distinct path for those edges. A standard-library import has
 no such manifest switch. Moving an import into a second ordinary file
 in the same module still contributes an import to that module.
@@ -81,7 +81,7 @@ func durationRoundTrip() {
 ```
 
 In `duration.finch` itself, omit the example’s `import time`.
-The [parser today](../crates/finch-syntax/src/parser/decl.rs)
+The [parser today](../../../crates/finch-syntax/src/parser/decl.rs)
 rejects `@Test import json` with `E0122`. This RFC extends the
 attribute to one additional declaration kind. It adds no keyword.
 

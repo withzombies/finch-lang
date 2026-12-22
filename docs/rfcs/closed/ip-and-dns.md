@@ -1,11 +1,11 @@
 # RFC — IP addresses, host names and DNS on green threads
 
-**Status** — Implemented in [`ip` and `dns`](../guide/src/stdlib/ip-and-dns.md),
-with [socket and listener integration](../guide/src/stdlib/io.md#iosocket).
-[Local fixtures](../crates/finch-rt/src/io/network_tests.rs) exercise
+**Status** — Implemented in [`ip` and `dns`](../../../guide/src/stdlib/ip-and-dns.md),
+with [socket and listener integration](../../../guide/src/stdlib/io.md#iosocket).
+[Local fixtures](../../../crates/finch-rt/src/io/network_tests.rs) exercise
 saturated resolver workers and both address families. The [native client
-suite](../crates/finchc/tests/plan_milestones_e2e.rs) uses loopback DNS.
-[SQL and Redis](../guide/src/stdlib/sql-and-redis.md) use the shared
+suite](../../../crates/finchc/tests/plan_milestones_e2e.rs) uses loopback DNS.
+[SQL and Redis](../../../guide/src/stdlib/sql-and-redis.md) use the shared
 host and port parser, including for IPv6 proxy targets.
 
 ## A connection should read like a connection
@@ -56,10 +56,10 @@ func main() {
 ```
 
 It prints `finch.test:443`, `[::1]:443`, `invalid` and `invalid`.
-[HostPort](../stdlib/io/path_and_addr.finch) validates IPv6 inside
+[HostPort](../../../stdlib/io/path_and_addr.finch) validates IPv6 inside
 brackets and accepts destination ports 1 through 65535.
-[Direct TCP](../crates/finch-rt/src/io/dial.rs) resolves names under
-one deadline. [SOCKS5](../stdlib/io/transport.finch) passes remote
+[Direct TCP](../../../crates/finch-rt/src/io/dial.rs) resolves names under
+one deadline. [SOCKS5](../../../stdlib/io/transport.finch) passes remote
 names to the proxy and encodes both numeric families. The native
 HTTP transport delegates resolution to libcurl.
 
@@ -199,29 +199,29 @@ backend is slow.
 
 ## One slow resolver must not freeze the scheduler
 
-The [system resolver](../crates/finch-rt/src/io/resolver.rs) owns a pool
+The [system resolver](../../../crates/finch-rt/src/io/resolver.rs) owns a pool
 of four workers with room for 32 queued jobs. Concurrent lookups have
 independent requests. A caller waiting for capacity joins a FIFO without
 allocating a worker job. A vacancy wakes the head, which keeps its turn
 until submission or cancellation. Cancellation after dispatch leaves
-ownership with the worker. [Native scheduler tests](../crates/finch-rt/src/io/network_tests.rs)
+ownership with the worker. [Native scheduler tests](../../../crates/finch-rt/src/io/network_tests.rs)
 exercise cancellation on both sides of the grant and pool shutdown.
-[Bounded checks](../crates/finch-rt/src/kani_proofs/network.rs) cover
+[Bounded checks](../../../crates/finch-rt/src/kani_proofs/network.rs) cover
 admission, job ownership, masks and address copies.
 
-[Explicit queries](../stdlib/dns/transport.finch) use Finch's connected
-UDP socket, TCP stream, authenticated TLS stream or [binary HTTP POST](../stdlib/dns/https.finch).
-All four transports share one [Finch packet encoder and decoder](../stdlib/dns/wire.finch).
+[Explicit queries](../../../stdlib/dns/transport.finch) use Finch's connected
+UDP socket, TCP stream, authenticated TLS stream or [binary HTTP POST](../../../stdlib/dns/https.finch).
+All four transports share one [Finch packet encoder and decoder](../../../stdlib/dns/wire.finch).
 This keeps question matching, compression, typed records and alias limits
 in the library. Only `dns.lookup` needs a DNS-specific runtime function.
-The [packet tests](../stdlib/dns/wire_tests.finch) exercise every short
-prefix of a reply. The [transport tests](../stdlib/dns/transport_tests.finch)
+The [packet tests](../../../stdlib/dns/wire_tests.finch) exercise every short
+prefix of a reply. The [transport tests](../../../stdlib/dns/transport_tests.finch)
 check peer filtering, trust, timeouts and split TLS records.
 
 ### Runtime requirements
 
 1. Parse literals first. For a name, submit an owned request to a
-   bounded resolver queue using the [existing blocking pool model](../crates/finch-rt/src/sched/blocking_pool.rs).
+   bounded resolver queue using the [existing blocking pool model](../../../crates/finch-rt/src/sched/blocking_pool.rs).
    Give lookup a separate concurrency limit and reserved capacity
    for non-DNS jobs. With one worker available, give DNS a dedicated
    bounded worker instead of monopolizing file I/O. Waiting for a
@@ -279,9 +279,9 @@ without a local lookup. Send numeric IPv6 in the SOCKS5 IPv6 field.
 Keep URI brackets and literal IPv6 separate from TLS names. Retain
 `localhost` behavior in offline tests.
 
-[SQL](../stdlib/sql/sql.finch), [Redis](../stdlib/redis/redis.finch)
-and [HTTP](../stdlib/http/http.finch) use the same checked endpoint and
-[SOCKS5 encoder](../stdlib/io/transport.finch). The SQL and Redis test
+[SQL](../../../stdlib/sql/sql.finch), [Redis](../../../stdlib/redis/redis.finch)
+and [HTTP](../../../stdlib/http/http.finch) use the same checked endpoint and
+[SOCKS5 encoder](../../../stdlib/io/transport.finch). The SQL and Redis test
 proxies round-trip IPv6 over in-memory streams. HTTP decodes the URI
 zone on the dial path only and preserves interface case in redirects.
 
@@ -301,7 +301,7 @@ zone on the dial path only and preserves interface case in redirects.
   bounded jobs, one release, no stale wake and no double free.
   Distinguish system timeouts from DNS failures.
 - Run native tests on all three targets. Include malformed replies,
-  compressed names and TCP fallback. Use [bounded verification](kani-regressions.md)
+  compressed names and TCP fallback. Use [bounded verification](../../kani-regressions.md)
   for address masks, integer reads at arbitrary offsets and request
   ownership. Use Miri for memory ownership. The actual resolver’s behavior and
   scheduler progress require real integration tests.

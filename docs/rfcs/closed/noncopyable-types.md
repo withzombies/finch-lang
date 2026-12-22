@@ -1,14 +1,14 @@
 # RFC — Noncopyable types in Finch
 
-**Status** — Implemented. The [synchronization guide](../guide/src/stdlib/sync.md#owning-and-borrowing-synchronization-storage)
+**Status** — Implemented. The [synchronization guide](../../../guide/src/stdlib/sync.md#owning-and-borrowing-synchronization-storage)
 covers owning, borrowing and moving `Mutex<T>` and `Atomic<Int>`.
 These are the only two noncopyable storage types. They can live in
 classes and actors. Generic containers and value fields require copyable
 elements.
 
-The [semantic checks](../crates/finch-sema/tests/noncopyable_storage.rs)
+The [semantic checks](../../../crates/finch-sema/tests/noncopyable_storage.rs)
 cover duplicate owners, escaping borrows, forwarding and child lifetimes.
-[Native tests](../crates/finchc/tests/ergo_compiler_e2e.rs) exercise one
+[Native tests](../../../crates/finchc/tests/ergo_compiler_e2e.rs) exercise one
 worker, replacement, cancellation and discarded results. The two struct
 programs below are now rejection tests. *Today* refers to the historical
 baseline `1a4f209`. *Proposed* describes the implemented rules.
@@ -72,9 +72,9 @@ func main() {
 ```
 
 The first two desks both read zero. The third reads one. Finch copies
-each field according to its type. A [mutex is a handle](../crates/finch-rt/src/sync/mutex.rs),
+each field according to its type. A [mutex is a handle](../../../crates/finch-rt/src/sync/mutex.rs),
 so copying the field gives another way to reach the same lock and count.
-Repeating the experiment with [`Atomic<Int>`](../guide/src/stdlib/sync.md#atomicint)
+Repeating the experiment with [`Atomic<Int>`](../../../guide/src/stdlib/sync.md#atomicint)
 shows the same behavior.
 
 ```finch,compile_fail
@@ -229,7 +229,7 @@ the object whose state they protect. Make the shared identity explicit
 at that object. To create an independent value, read the contents and
 initialize fresh storage.
 
-This is a language design choice. [Today’s reference semantics](../guide/src/stdlib/intro.md)
+This is a language design choice. [Today’s reference semantics](../../../guide/src/stdlib/intro.md)
 already keep the handle alive for each user. The change makes it harder
 to hide mutable shared state inside an otherwise ordinary value.
 
@@ -237,12 +237,12 @@ to hide mutable shared state inside an otherwise ordinary value.
 
 | Type | What copying should mean |
 | --- | --- |
-| [`Semaphore`](../guide/src/stdlib/sync.md#semaphore-and-permitattempt) and [`tasks.Pool`](../guide/src/stdlib/tasks.md) | Another caller competes for the same quota. No extra permit appears. |
-| [`Cancellation`](../guide/src/stdlib/tasks.md#cancellation-and-cancellationerrore) | Every client sees the same cancellation signal. |
-| [`Service<State>`](../guide/src/actors-locks-and-cleanup.md) and proposed actor references | Another client can send a request. The private state remains with the owner. |
-| [`Socket` and `Listener`](../guide/src/files-and-networking.md) | The references reach the same endpoint. A reader and writer can use one socket concurrently. |
-| [`Stream<T>` and `Feeder<T>`](../guide/src/stdlib/streams.md) | Share the pipeline or worklist. Use a cursor for a particular traversal. |
-| Queues, concurrent maps and [connection pools](../stdlib/sql/sql.finch) | All clients see the same queue, entries or capacity. Copy a reference to the object that owns the internal locks. |
+| [`Semaphore`](../../../guide/src/stdlib/sync.md#semaphore-and-permitattempt) and [`tasks.Pool`](../../../guide/src/stdlib/tasks.md) | Another caller competes for the same quota. No extra permit appears. |
+| [`Cancellation`](../../../guide/src/stdlib/tasks.md#cancellation-and-cancellationerrore) | Every client sees the same cancellation signal. |
+| [`Service<State>`](../../../guide/src/actors-locks-and-cleanup.md) and proposed actor references | Another client can send a request. The private state remains with the owner. |
+| [`Socket` and `Listener`](../../../guide/src/files-and-networking.md) | The references reach the same endpoint. A reader and writer can use one socket concurrently. |
+| [`Stream<T>` and `Feeder<T>`](../../../guide/src/stdlib/streams.md) | Share the pipeline or worklist. Use a cursor for a particular traversal. |
+| Queues, concurrent maps and [connection pools](../../../stdlib/sql/sql.finch) | All clients see the same queue, entries or capacity. Copy a reference to the object that owns the internal locks. |
 
 `Semaphore` is the closest call. Like a mutex it can make a task wait,
 but its public job is to let many clients compete for a shared limit.
@@ -279,12 +279,12 @@ func main() {
 
 | Type | Recommendation and reason |
 | --- | --- |
-| [`Scope`](../guide/src/stdlib/tasks.md#scope-and-withscope) | Keep it confined to its block and task. Even a single reference would be unsafe after the scope ended. |
-| [`File` and `Reader`](../guide/src/files-and-networking.md#independent-positional-readers) | Keep task-local aliases. Ask for a new reader for an independent position. |
+| [`Scope`](../../../guide/src/stdlib/tasks.md#scope-and-withscope) | Keep it confined to its block and task. Even a single reference would be unsafe after the scope ended. |
+| [`File` and `Reader`](../../../guide/src/files-and-networking.md#independent-positional-readers) | Keep task-local aliases. Ask for a new reader for an independent position. |
 | [`Cursor`](cursors.md) | Keep references copyable on one task. The separate cursor RFC covers shared positions and cleanup. |
-| [`Hasher`](../guide/src/stdlib/prelude.md#hasher) | Keep task-local for now. `hash(into:)` intentionally updates one accumulator. If users need to fork a partial calculation, define an explicit snapshot operation first. |
-| [`TempFile` and `TempDir`](../stdlib/tempfile/tempfile.finch), [`process.Child`](../stdlib/process/process.finch) | Keep one class instance. All aliases see the same cleanup state. Use `scoped` for prompt cleanup and [`Drop`](../guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop) for eligible final releases. |
-| [`SecretBytes`](../stdlib/mem/mem.finch) and byte buffers | A class reference aliases the same object. `expose()` can separately return an array. Preventing a reference copy would leave that operation unchanged. Keep ordinary arrays as values. |
+| [`Hasher`](../../../guide/src/stdlib/prelude.md#hasher) | Keep task-local for now. `hash(into:)` intentionally updates one accumulator. If users need to fork a partial calculation, define an explicit snapshot operation first. |
+| [`TempFile` and `TempDir`](../../../stdlib/tempfile/tempfile.finch), [`process.Child`](../../../stdlib/process/process.finch) | Keep one class instance. All aliases see the same cleanup state. Use `scoped` for prompt cleanup and [`Drop`](../../../guide/src/structs-and-classes.md#deterministic-final-cleanup-with-drop) for eligible final releases. |
+| [`SecretBytes`](../../../stdlib/mem/mem.finch) and byte buffers | A class reference aliases the same object. `expose()` can separately return an array. Preventing a reference copy would leave that operation unchanged. Keep ordinary arrays as values. |
 
 ### When a single-use right would help
 
@@ -295,9 +295,9 @@ that must be destroyed once. Defer those changes until a real API needs
 them. A future design would have to carry such a right through a fallible
 result and define who releases it if the caller abandons the result.
 
-Today [`sql.poolWithConnection`](../stdlib/sql/sql.finch) lends a
+Today [`sql.poolWithConnection`](../../../stdlib/sql/sql.finch) lends a
 connection to a callback and chooses whether to reuse or discard it.
-[`withTransaction`](../stdlib/sql/sql.finch) coordinates the transaction.
+[`withTransaction`](../../../stdlib/sql/sql.finch) coordinates the transaction.
 Keep that responsibility with the library. Preventing a copy of the pool
 would still let a callback retain a connection beyond its checkout.
 That needs a separate check on what may escape the callback.
@@ -329,7 +329,7 @@ Finch needs three separate answers.
 
 - **Can I copy it?** Keeping both `a` and `b` after `let b = a` requires
   a copyable value. A fresh constructor can initialize either kind.
-- **Can another task use it?** The [`Send` check](../guide/src/isolation-and-sending.md)
+- **Can another task use it?** The [`Send` check](../../../guide/src/isolation-and-sending.md)
   governs concurrent use.
 - **How long may it use it?** Every borrow must end before ownership
   moves or storage is released.
@@ -357,7 +357,7 @@ Finch needs three separate answers.
   optional payloads and nested types such as `[Mutex<Int>]`. A type
   alias for a lock is legal and has exactly the same restrictions.
   Storing a reference to the owner preserves the usual `copy` operation.
-- **Module.** Preserve the [module state rules](../guide/src/actors-locks-and-cleanup.md#module-level-state-rules).
+- **Module.** Preserve the [module state rules](../../../guide/src/actors-locks-and-cleanup.md#module-level-state-rules).
   A module-level `let hits = Atomic(0)` lives for the process. Borrow it
   in place. Reject moving it out. A module-level mutex stays forbidden.
 
@@ -378,7 +378,7 @@ A fallible factory can return `Result<Inventory, E>` instead.
 | `Inventory(seats: move seats)` | Give up the whole local at argument evaluation. Preserve the same lock, contents and wait state. Reject further uses of the name. |
 | `return Mutex(1)` or `return seats` from a function owning the local | Deliver one owned result. The receiving binding becomes the owner. No return annotation is needed. |
 | Return a raw lock or counter borrowed from a caller or held in a field | Reject. A caller can receive a snapshot or an owner reference. |
-| Pass a raw lock or counter into an external actor request | The request takes ownership. Pass new storage or `move` a whole local. To keep sharing it, [pass its owner](../guide/src/stdlib/sync.md#sending-a-request-that-uses-a-counter). Calls on `self` within the same turn can borrow. |
+| Pass a raw lock or counter into an external actor request | The request takes ownership. Pass new storage or `move` a whole local. To keep sharing it, [pass its owner](../../../guide/src/stdlib/sync.md#sending-a-request-that-uses-a-counter). Calls on `self` within the same turn can borrow. |
 | Capture a lock or counter in an escaping closure, or send it as a service or actor reply | Reject. Those uses can retain or copy it. Pass a shareable owner reference or a snapshot. |
 
 `move` stays in call arguments. Reject `let b = move seats`. For a new
@@ -463,7 +463,7 @@ The runtime has three responsibilities.
 - **Borrow.** Wait for the borrower to finish cleanup before releasing
   the owner. A cancelled waiter must leave the wait queue.
 - **Lock grant.** A grant already assigned to a task follows
-  [existing cleanup rules](../guide/src/stdlib/sync.md#mutext). Release
+  [existing cleanup rules](../../../guide/src/stdlib/sync.md#mutext). Release
   it once even when the task never enters the body.
 - **Ownership.** After a move, cancellation or failure releases the
   value at its current owner. If a child returns a fresh lock, the result
@@ -476,7 +476,7 @@ never relax Finch’s cleanup checks.
 
 ## Standard library and application changes
 
-At `1a4f209`, **36 structs** in [`stdlib/`](../stdlib/) store at least one of the two
+At `1a4f209`, **36 structs** in [`stdlib/`](../../../stdlib) store at least one of the two
 types. This count includes test helpers in those sources. It counts
 declared fields, including arrays of locks. It excludes locals, parameters,
 module constants and fields reached only through another type.
@@ -493,7 +493,7 @@ type represents.
 
 ### Keep configuration as a value
 
-[`Logger`](../stdlib/log/log.finch) uses `copy(target:)` and
+[`Logger`](../../../stdlib/log/log.finch) uses `copy(target:)` and
 `copy(minLevel:)` to create different settings. Those copies intentionally
 share sequence numbers and the count of active operations. Move both
 atomics into a private class. Here is a runnable example with one counter.
@@ -535,9 +535,9 @@ copy a raw atomic.
 
 ### Give a shared object one identity
 
-Use a class for [`TokenBucket`, `OnceFlag` and `BoundedQueue`](../stdlib/sync/sync.finch).
+Use a class for [`TokenBucket`, `OnceFlag` and `BoundedQueue`](../../../stdlib/sync/sync.finch).
 Callers should agree on the number of tokens, the first claim and the
-contents of the queue. A [`SqlPool`](../stdlib/sql/sql.finch) likewise
+contents of the queue. A [`SqlPool`](../../../stdlib/sql/sql.finch) likewise
 needs one set of idle connections and counts. A public struct can still
 hold a private owner reference when its other fields have value semantics.
 
@@ -549,10 +549,10 @@ about which URLs to admit.
 
 ### Keep separate locks for separate parts of a map
 
-[`ConcurrentMap` and `ConcurrentSet`](../stdlib/sync/sync.finch) divide
+[`ConcurrentMap` and `ConcurrentSet`](../../../stdlib/sync/sync.finch) divide
 their contents into 32 parts called *shards*. Today each stores an array
 of locks. Give each shard a class that owns one lock. The array then
-contains ordinary references. [`Combinable`](../stdlib/tasks/tasks.finch)
+contains ordinary references. [`Combinable`](../../../stdlib/tasks/tasks.finch)
 can use the same pattern for its 32 independent slots.
 
 This two-shard example runs today on one task.
@@ -592,7 +592,7 @@ make all keys compete for the same lock.
 
 ### Keep both ends of a pipe connected
 
-[`MemoryDuplexTransport.pair()`](../stdlib/io/transport.finch) stores
+[`MemoryDuplexTransport.pair()`](../../../stdlib/io/transport.finch) stores
 the same mutex in A’s outbox and B’s inbox. It does the same thing in
 reverse and shares two atomic flags. Just changing the endpoints from
 structs to classes would still try to give each mutex two owners.
@@ -651,24 +651,24 @@ from the actor RFC.
 ## Compiler and runtime work
 
 1. **Record copyability separately from `Send`.** Mark the two built-in
-   [type identities](../crates/finch-sema/src/ids.rs). Follow aliases and
-   substitutions. In [declaration checking](../crates/finch-sema/src/collect.rs)
+   [type identities](../../../crates/finch-sema/src/ids.rs). Follow aliases and
+   substitutions. In [declaration checking](../../../crates/finch-sema/src/collect.rs)
    reject invalid fields before generating initializers or `copy`.
    Stop at a class or actor reference. Still check that object’s own
    declaration and whether it is safe to share.
-2. **Check uses and lifetimes.** Extend [ownership checking](../crates/finch-sema/src/isolation.rs)
-   and [capture analysis](../crates/finch-sema/src/closures.rs) to track
+2. **Check uses and lifetimes.** Extend [ownership checking](../../../crates/finch-sema/src/isolation.rs)
+   and [capture analysis](../../../crates/finch-sema/src/closures.rs) to track
    owners, live borrows and moves across branches, loops, task joins and
    cleanup. Record which parameters a function consumes or retains.
    Export that information for other modules. Reject indirect calls,
    type erasure or foreign calls that could conceal an escaping borrow.
-3. **Make cleanup explicit.** In [MIR](../crates/finch-mir/src/), Finch’s
+3. **Make cleanup explicit.** In [MIR](../../../crates/finch-mir/src), Finch’s
    intermediate code, represent a borrow separately from creating another
    owner. A transfer passes responsibility for cleanup exactly once.
-   Check this before [optimizing reference counts](../crates/finch-mir/src/passes/arc_elaborate.rs).
+   Check this before [optimizing reference counts](../../../crates/finch-mir/src/passes/arc_elaborate.rs).
    A last-use optimization cannot make an illegal source copy valid.
 4. **Preserve the underlying storage.** Keep a stable address for the
-   [lock](../crates/finch-rt/src/sync/mutex.rs) and [counter](../crates/finch-rt/src/sync/atomic.rs).
+   [lock](../../../crates/finch-rt/src/sync/mutex.rs) and [counter](../../../crates/finch-rt/src/sync/atomic.rs).
    The runtime can keep internal references while a worker parks. Moving
    the owner transfers the existing storage. It never reads the protected
    value, acquires the lock or changes the arithmetic of `add` and `fetchAdd`.
@@ -680,14 +680,14 @@ from the actor RFC.
 
 ## Checking the proposal
 
-See the [bounded copyability check](kani-regressions.md#language-and-library-regressions)
+See the [bounded copyability check](../../kani-regressions.md#language-and-library-regressions)
 for the difference between a stored handle and a reference to its owner.
 
 These commands exercise the current compiler from the repository root.
 
 ```sh
-finch doctest docs/noncopyable-types.md --run
-finch doctest docs/noncopyable-types.md --run --release
+finch doctest docs/rfcs/closed/noncopyable-types.md --run
+finch doctest docs/rfcs/closed/noncopyable-types.md --run --release
 ```
 
 The two `finch,compile_fail` programs reject storage in copyable
@@ -706,6 +706,6 @@ The following cases define the acceptance criteria.
 | Exercise a logger, map, duplex transport and crawler concurrently | Preserve one sequence, independent shards, connected endpoints and one peak count. Check both success and cancellation. |
 | Borrow a module atomic from `onExit` and try a lock acquisition there | Accept the counter update. Reject the potentially blocking acquisition. |
 
-Extend the [runtime verification suite](../scripts/verify-unsafe.sh) for
+Extend the [runtime verification suite](../../../scripts/verify-unsafe.sh) for
 any changes to lifetime or grant handling. Include cancellation and moves
 in the bounded Kani cases and exercise actual storage lifetimes under Miri.

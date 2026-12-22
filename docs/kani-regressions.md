@@ -1,6 +1,6 @@
 # How to check the Finch RFCs with Kani and native tests
 
-**Status** — The [feature RFCs](standard-library-gaps.md#related-proposals)
+**Status** — The [feature RFCs](rfcs/closed/standard-library-gaps.md#related-proposals)
 are implemented. Read the [guide](../guide/src/SUMMARY.md) for current syntax.
 The reproducers describe problems observed in the original audit at
 `1a4f209`. A passing design model and a passing test of generated code
@@ -94,14 +94,14 @@ would leave a byte unread.
 
 ## Paths
 
-The [archiver](paths.md#what-went-wrong-in-the-archiver) must
+The [archiver](rfcs/closed/paths.md#what-went-wrong-in-the-archiver) must
 preserve a dotted directory when replacing a file extension.
 `proof_extension_keeps_directories` compares forward and backward
 scans of eight arbitrary bytes. Add native tests for multiple leading
 dots, an empty final component, Unicode and a trailing dot.
 
 A variadic call is a different problem. Compare the [array and variadic
-forms](paths.md#implementation-and-acceptance) using `finchc dump-mir`.
+forms](rfcs/closed/paths.md#implementation-and-acceptance) using `finchc dump-mir`.
 Check that the caller packs trailing arguments into one array and the
 callee reads that array. Run zero, one and several arguments, including
 owned strings. The [label matcher](../crates/finch-sema/src/kani_proofs.rs)
@@ -113,13 +113,13 @@ number and ownership of arguments passed to the generated function.
 ## Files and directories
 
 - **Preserve a file when source and destination alias.** The
-  [original copy](files-and-directories.md#a-copy-must-never-empty-its-source)
+  [original copy](rfcs/closed/files-and-directories.md#a-copy-must-never-empty-its-source)
   could empty the file. `proof_copy_plan_preserves_source` models the
   decision using device and inode pairs from already open handles.
   It assumes that opening the destination did not truncate it. Test
   that assumption with the same name, a hard link and a symlink to
   the source in a disposable directory. Verify the bytes on disk.
-- **Keep a watch open.** The [gap between polls](standard-library-gaps.md#keep-a-watch-open-between-reads)
+- **Keep a watch open.** The [gap between polls](rfcs/closed/standard-library-gaps.md#keep-a-watch-open-between-reads)
   can hide a write. `proof_watch_between_polls` considers eight events,
   a two-entry queue and a sticky rescan flag. Exercise kernel registration,
   coalescing, cancellation and descriptor cleanup separately.
@@ -140,11 +140,11 @@ number and ownership of arguments passed to the generated function.
 
 | Feature | Native regression | Bounded checks |
 | --- | --- | --- |
-| [Actors and ownership](actors-and-sharing.md#evidence-and-acceptance-tests) | Reject a second alias read after `move`, including through a forwarding helper. Run the one-seat race. Drop a result without joining it. | `proof_forwarded_moves` models aliases. `proof_actor_static_site_and_mailbox` and `proof_par_result_ownership` exercise runtime state and disposal. |
-| [Noncopyable handles](noncopyable-types.md#checking-the-proposal) | Reject copying a mutex or atomic through a value type. A reference to a shared owner remains usable. | `proof_copy_requirements` models propagation through eight fields. |
-| [Iteration](cursors.md) and [ranges](ranges.md) | Resume a saved iterator after `break` and `return`. Check generic traversal, cancellation and cleanup. | `proof_resume_after_take` models which elements are consumed. |
-| [Formatting](f-strings.md) | Check the full unsigned value of `UInt64.max`, floating-point precision, quoting and nested debug output. | Compare the decimal model with the [production formatting harnesses](../crates/finch-rt/src/kani_proofs/formatting.rs). |
-| [CSV and archives](standard-library-gaps.md#work-with-files-and-records) | Split records across chunks. Verify failed extraction leaves the destination untouched. | Check byte transfer bounds and staging separately from the format tests. |
+| [Actors and ownership](rfcs/closed/actors-and-sharing.md#evidence-and-acceptance-tests) | Reject a second alias read after `move`, including through a forwarding helper. Run the one-seat race. Drop a result without joining it. | `proof_forwarded_moves` models aliases. `proof_actor_static_site_and_mailbox` and `proof_par_result_ownership` exercise runtime state and disposal. |
+| [Noncopyable handles](rfcs/closed/noncopyable-types.md#checking-the-proposal) | Reject copying a mutex or atomic through a value type. A reference to a shared owner remains usable. | `proof_copy_requirements` models propagation through eight fields. |
+| [Iteration](rfcs/closed/cursors.md) and [ranges](rfcs/closed/ranges.md) | Resume a saved iterator after `break` and `return`. Check generic traversal, cancellation and cleanup. | `proof_resume_after_take` models which elements are consumed. |
+| [Formatting](rfcs/closed/f-strings.md) | Check the full unsigned value of `UInt64.max`, floating-point precision, quoting and nested debug output. | Compare the decimal model with the [production formatting harnesses](../crates/finch-rt/src/kani_proofs/formatting.rs). |
+| [CSV and archives](rfcs/closed/standard-library-gaps.md#work-with-files-and-records) | Split records across chunks. Verify failed extraction leaves the destination untouched. | Check byte transfer bounds and staging separately from the format tests. |
 
 The [reference storage proof](../crates/finch-sema/src/kani_proofs.rs)
 runs the same [classification](../crates/finch-sema/src/isolation.rs) as
@@ -199,7 +199,7 @@ such as an in-place wipe behind their own exclusive-access checks.
 | [`proof_finch_io_string_and_error_encoding`](../crates/finch-rt/src/kani_proofs/ffi_and_io.rs) | Checks string copies and ownership after releasing the source. |
 | [Codec lifecycle and slot checks](../crates/finch-rt/src/kani_proofs/codec_and_core_io.rs) | Check absent result slots and handle ownership. Three harnesses replace the string allocator with an assertion that fails if it is called. This isolates the no-output paths. Test real allocated output separately. |
 | [Typed output slots](../crates/finch-rt/src/kani_proofs/batteries_crypto_regex.rs) | `proof_battery_output_adapter` checks the actual macro with absent and present slots, initialization and the success and failure paths. |
-| [Big-number validation](../crates/finch-rt/src/kani_proofs/batteries_crypto_regex.rs) | Checks argument guards. [Native tests](../crates/finch-rt/tests/wave2_tls_bignum_mem_test.rs) compare the [20 direct operations](runtime-builtins.md#retire-both-big-number-switches) against small-integer oracles and round-trip large magnitudes in every base. |
+| [Big-number validation](../crates/finch-rt/src/kani_proofs/batteries_crypto_regex.rs) | Checks argument guards. [Native tests](../crates/finch-rt/tests/wave2_tls_bignum_mem_test.rs) compare the [20 direct operations](rfcs/closed/runtime-builtins.md#retire-both-big-number-switches) against small-integer oracles and round-trip large magnitudes in every base. |
 
 Run the repository checks from the root. The full script requires Miri
 and Kani. Use `--native-miri` to run just the native and Miri stages.
@@ -236,13 +236,13 @@ cargo kani -p finch-sema --harness proof_copy_requirements \
 
 | Proposal | Executable check | Still required in Finch |
 | --- | --- | --- |
-| [Floor division](floor-division.md) | `proof_floor_pair` tries every signed 8-bit pair. `proof_euclidean_remainder_extremes` tries every signed 64-bit dividend with divisors `-1` and `Int.min`. | Keep quotient overflow distinct from a representable remainder. Exercise both current traps and negative dates. Check the direct `-128` diagnostic separately. |
-| [Modular and saturating math](floor-division.md) | `proof_add_residues` uses a wider oracle on reduced 64-bit operands. `proof_signed_saturation` compares six signed 8-bit operations with explicit clamping. | Check reduction of negative operands, multiplication, exponentiation, every width and zero policy. Keep native large-product fixtures. |
-| [Random](random.md) | `proof_uniform_offset` checks the accepted interval for every nonzero 8-bit width. `proof_random_signed_bounds` checks the sign-bit transform for 64-bit intervals. | Test published generator vectors and scripted retries, including width one and a range crossing zero. A uniform input assumption says nothing about entropy quality. |
-| [Endian operations](endianness.md) | `proof_endian_offset_and_bytes` checks signed offsets, shifts and both byte orders for 1, 2, 4 and 8 bytes against Rust’s byte arrays. | Check signed decoding, untouched prefix and suffix, no partial write and no cursor advance on a short input. |
-| [String and array search](string-and-array-search.md) | `proof_byte_search_bounds` checks first and last byte matches in every valid subrange of an eight-byte input. | Exercise repeated substrings, overlapping matches, graphemes, absent delimiters and callback order. Test [conversions](string-conversions.md) independently of JSON. |
-| [IP and DNS](ip-and-dns.md) | [Production proofs](../crates/finch-rt/src/kani_proofs/network.rs) cover IP masks, native sockaddr copies and the dispatch-versus-cancel transition. [Integer read proofs](../crates/finch-rt/src/kani_proofs/batteries_crypto_regex.rs) check the 2-, 4- and 8-byte native reads used by `endian`. [Finch tests](../stdlib/dns/wire_tests.finch) check DNS name compression and record bounds. `proof_resolver_admission_handoff` checks two FIFO waiters, cancellation before and after a grant, and delivery of at most one wake per registration. The design model below explores longer event sequences. | Reject malformed bracketed addresses, exercise a saturated pool, late replies, shutdown and protocol bounds with local fixtures. Eventual return from the OS remains an assumption. |
-| [Terminal styling](terminal-styling.md) and [test-only imports](test-only-imports.md) | Use exact output bytes and module-graph assertions. | Verify style reset and plain output, then verify the `Duration` JSON test runs without adding a normal dependency for consumers. |
+| [Floor division](rfcs/closed/floor-division.md) | `proof_floor_pair` tries every signed 8-bit pair. `proof_euclidean_remainder_extremes` tries every signed 64-bit dividend with divisors `-1` and `Int.min`. | Keep quotient overflow distinct from a representable remainder. Exercise both current traps and negative dates. Check the direct `-128` diagnostic separately. |
+| [Modular and saturating math](rfcs/closed/floor-division.md) | `proof_add_residues` uses a wider oracle on reduced 64-bit operands. `proof_signed_saturation` compares six signed 8-bit operations with explicit clamping. | Check reduction of negative operands, multiplication, exponentiation, every width and zero policy. Keep native large-product fixtures. |
+| [Random](rfcs/closed/random.md) | `proof_uniform_offset` checks the accepted interval for every nonzero 8-bit width. `proof_random_signed_bounds` checks the sign-bit transform for 64-bit intervals. | Test published generator vectors and scripted retries, including width one and a range crossing zero. A uniform input assumption says nothing about entropy quality. |
+| [Endian operations](rfcs/closed/endianness.md) | `proof_endian_offset_and_bytes` checks signed offsets, shifts and both byte orders for 1, 2, 4 and 8 bytes against Rust’s byte arrays. | Check signed decoding, untouched prefix and suffix, no partial write and no cursor advance on a short input. |
+| [String and array search](rfcs/closed/string-and-array-search.md) | `proof_byte_search_bounds` checks first and last byte matches in every valid subrange of an eight-byte input. | Exercise repeated substrings, overlapping matches, graphemes, absent delimiters and callback order. Test [conversions](rfcs/closed/string-conversions.md) independently of JSON. |
+| [IP and DNS](rfcs/closed/ip-and-dns.md) | [Production proofs](../crates/finch-rt/src/kani_proofs/network.rs) cover IP masks, native sockaddr copies and the dispatch-versus-cancel transition. [Integer read proofs](../crates/finch-rt/src/kani_proofs/batteries_crypto_regex.rs) check the 2-, 4- and 8-byte native reads used by `endian`. [Finch tests](../stdlib/dns/wire_tests.finch) check DNS name compression and record bounds. `proof_resolver_admission_handoff` checks two FIFO waiters, cancellation before and after a grant, and delivery of at most one wake per registration. The design model below explores longer event sequences. | Reject malformed bracketed addresses, exercise a saturated pool, late replies, shutdown and protocol bounds with local fixtures. Eventual return from the OS remains an assumption. |
+| [Terminal styling](rfcs/closed/terminal-styling.md) and [test-only imports](rfcs/closed/test-only-imports.md) | Use exact output bytes and module-graph assertions. | Verify style reset and plain output, then verify the `Duration` JSON test runs without adding a normal dependency for consumers. |
 
 ## Run the design checks
 

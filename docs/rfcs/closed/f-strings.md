@@ -2,8 +2,8 @@
 
 **Status** — Implemented. F-strings are now the only way to put a value
 inside text. [One string interpolation](one-string-interpolation.md) removed
-`"\(value)"`, which this document shows only as earlier code. See [Formatting with f-strings](../guide/src/strings-and-collections.md#formatting-with-f-strings)
-and [Debug](../guide/src/stdlib/prelude.md#debug).
+`"\(value)"`, which this document shows only as earlier code. See [Formatting with f-strings](../../../guide/src/strings-and-collections.md#formatting-with-f-strings)
+and [Debug](../../../guide/src/stdlib/prelude.md#debug).
 
 ## Summary
 
@@ -53,7 +53,7 @@ the format against the type of the value.
 
 ### A row from the web archiver
 
-The [trace waterfall](../examples/web_archiver/src/logger.finch)
+The [trace waterfall](../../../examples/web_archiver/src/logger.finch)
 prints a label, a bar, a duration with its unit and a span ID. The
 duration column is eight characters wide **including the unit**.
 Here is the former padding expression and the field used after
@@ -118,7 +118,7 @@ For `let name = "fetch"`, each `·` in the output column represents a space.
 | `f"{name:3}"` | `fetch` | A short width keeps the whole value. |
 | `f"{name:>8.3s}"` | `·····fet` | Take at most three characters, then align. |
 
-A character here means one [extended grapheme cluster](../guide/src/strings-and-collections.md#grapheme-clusters-scalars-and-utf-8-bytes).
+A character here means one [extended grapheme cluster](../../../guide/src/strings-and-collections.md#grapheme-clusters-scalars-and-utf-8-bytes).
 Use the same unit for width, text precision and the single fill
 character. For example, `f"{name:_<8}"` yields `fetch___`. A fill
 is followed by an alignment symbol. The default fill is a space.
@@ -134,9 +134,9 @@ func main() {
 }
 ```
 
-Keep [`fmt.column`](../stdlib/fmt/fmt.finch) for an exact
+Keep [`fmt.column`](../../../stdlib/fmt/fmt.finch) for an exact
 width with an ellipsis. The real archiver still needs that behavior
-for long labels. Keep [`term`](../guide/src/stdlib/term.md#ansi-aware-layout--bars)
+for long labels. Keep [`term`](../../../guide/src/stdlib/term.md#ansi-aware-layout--bars)
 for text with ANSI styling. A grapheme count alone cannot predict
 how many cells a terminal will use.
 
@@ -191,7 +191,7 @@ single ratio. For a value already expressed as `87.5`, write
 | `{1234567:_d}` | `1_234_567` | Group decimal digits in threes. |
 
 Use decimal by default. Support all [signed and unsigned integer
-types](../guide/src/basics.md) at their original widths. Negative
+types](../../../guide/src/basics.md) at their original widths. Negative
 values use a sign and magnitude in every base. The `#` flag adds
 `0b`, `0o`, `0x` or `0X` for the corresponding base. Use `,` or `_`
 for decimal groups of three. Use `_` for groups of four binary,
@@ -233,7 +233,7 @@ two exponent digits.
 
 ## Inspect a value
 
-Finch already distinguishes [`Display` and `Debug`](../guide/src/stdlib/prelude.md#display).
+Finch already distinguishes [`Display` and `Debug`](../../../guide/src/stdlib/prelude.md#display).
 `Display.description()` gives a reader the useful value.
 `Debug.debugDescription()` can include the type name and its fields.
 
@@ -422,7 +422,7 @@ before formatting. The format itself remains a literal.
 
 ### Which strings recognize fields?
 
-Keep the behavior of [ordinary, raw and multiline strings](../guide/src/strings-and-collections.md#literals-f-strings-and-raw-strings).
+Keep the behavior of [ordinary, raw and multiline strings](../../../guide/src/strings-and-collections.md#literals-f-strings-and-raw-strings).
 Only an immediately adjacent lowercase `f` before `"` or `"""`
 enables brace fields. The letter `f` remains available as a variable
 name. An ordinary JSON string keeps its braces.
@@ -518,27 +518,27 @@ runtime templates and arbitrary nesting.
 
 ## Compiler and library work
 
-1. Teach the [lexer](../crates/finch-syntax/src/lexer/strings.rs)
-   and [parser](../crates/finch-syntax/src/parser/expr.rs)
+1. Teach the [lexer](../../../crates/finch-syntax/src/lexer/strings.rs)
+   and [parser](../../../crates/finch-syntax/src/parser/expr.rs)
    to separate literal text, expressions and format tokens. Preserve
    source ranges for the label, conversion, flags and each dynamic
    expression. Extend existing tests for nested strings, braces,
    escapes and unterminated fields.
-2. Carry each field through the [syntax tree](../crates/finch-syntax/src/ast/expr.rs)
-   and [typed representation](../crates/finch-sema/src/hir.rs).
-   Resolve traits and validate flags during [type checking](../crates/finch-sema/src/infer.rs).
+2. Carry each field through the [syntax tree](../../../crates/finch-syntax/src/ast/expr.rs)
+   and [typed representation](../../../crates/finch-sema/src/hir.rs).
+   Resolve traits and validate flags during [type checking](../../../crates/finch-sema/src/infer.rs).
    Include dynamic width and precision expressions in name resolution,
    capture checking, initialization and isolation.
-3. Reuse the [interpolation builder](../crates/finch-mir/src/lower_hir/expr.rs).
+3. Reuse the [interpolation builder](../../../crates/finch-mir/src/lower_hir/expr.rs).
    Evaluate into temporaries in source order. Emit typed formatting
    operations and append to the same buffer. A literal format is
    parsed once at compile time. Release partial results on every exit.
-4. Preserve signedness through [numeric conversion](../crates/finch-mir/src/lower_hir/builtins/integers.rs).
+4. Preserve signedness through [numeric conversion](../../../crates/finch-mir/src/lower_hir/builtins/integers.rs).
    Use an unsigned magnitude for the smallest signed integer. Handle
    finite floats, infinity, NaN and negative zero consistently. Share
    one debug implementation between interpolated values, synthesized
-   fields and [ordinary trait calls](../stdlib/core/traits.finch).
-5. Update the [formatter’s string scanner](../crates/finch-fmt/src/scanner.rs)
+   fields and [ordinary trait calls](../../../stdlib/core/traits.finch).
+5. Update the [formatter’s string scanner](../../../crates/finch-fmt/src/scanner.rs)
    and the language server. Keep the literal parts, spaces in a spec
    and the source of `{expr=}` intact. Add highlighting for the
    fields and type-aware suggestions after `:`. Update the guide and
@@ -546,7 +546,7 @@ runtime templates and arbitrary nesting.
 
 ### Regression cases from the current compiler
 
-The [unsigned conversion check](kani-regressions.md#language-and-library-regressions)
+The [unsigned conversion check](../../kani-regressions.md#language-and-library-regressions)
 exercises the full decimal spelling of the largest unsigned integer.
 
 These are observations from native debug and release builds at
@@ -563,11 +563,11 @@ conversion paths in both profiles.
 ### How to check this RFC
 
 ```sh
-finch doctest docs/f-strings.md --run
-finch doctest docs/f-strings.md --run --release
+finch doctest docs/rfcs/closed/f-strings.md --run
+finch doctest docs/rfcs/closed/f-strings.md --run --release
 ```
 
-All examples are runnable. The [diagnostic tests](../crates/finch-sema/tests/f_strings.rs)
+All examples are runnable. The [diagnostic tests](../../../crates/finch-sema/tests/f_strings.rs)
 cover the rejection table. Check the examples on every target, including
 the exact spaces in the waterfall row, limits of each integer type,
 halfway rounding, escaped braces, one evaluation per expression and

@@ -1,8 +1,8 @@
 # RFC — Who can call a Finch runtime builtin?
 
 **Status** — Implemented through ordinary Finch declarations. See the
-[public API](../guide/src/stdlib/binary-and-bignum.md) and the
-[compiler registry](../crates/finch-abi/src/builtins.rs).
+[public API](../../../guide/src/stdlib/binary-and-bignum.md) and the
+[compiler registry](../../../crates/finch-abi/src/builtins.rs).
 
 ## Recommendation
 
@@ -60,7 +60,7 @@ func main() {
 }
 ```
 
-The [module loader](../crates/finch-sema/src/module_loader.rs) identifies
+The [module loader](../../../crates/finch-sema/src/module_loader.rs) identifies
 the toolchain sources. A sibling file, a directory named `stdlib/bignum`
 or a package with that name cannot introduce private operations.
 A Rust dependency can shadow a standard module name.
@@ -79,18 +79,18 @@ func main() -> Result<Void, bignum.BigNumError> {
 }
 ```
 
-1. [`BigUInt.parseRadix`](../stdlib/bignum/bignum.finch) checks the
+1. [`BigUInt.parseRadix`](../../../stdlib/bignum/bignum.finch) checks the
    base and calls `rt_bignum_parse_radix(s, radix: radix)`.
-2. [The type checker](../crates/finch-sema/src/collect.rs) installs a
+2. [The type checker](../../../crates/finch-sema/src/collect.rs) installs a
    private declaration in `bignum`. The compiler records the association
    of its resolved declaration with a typed operation ID.
-3. [MIR](../crates/finch-mir/src/lower_hir/expr.rs) preserves the ID.
+3. [MIR](../../../crates/finch-mir/src/lower_hir/expr.rs) preserves the ID.
    A local function or a Rust import goes through ordinary call lowering.
-4. [Code generation](../crates/finch-codegen/src/lower/builtins.rs)
+4. [Code generation](../../../crates/finch-codegen/src/lower/builtins.rs)
    checks the argument and result shapes before calling the C symbol.
    It passes the borrowed text, an `i64` radix and a writable output
    slot. The returned byte records whether parsing succeeded.
-5. [The runtime](../crates/finch-rt/src/batteries/bignum_rt.rs) checks
+5. [The runtime](../../../crates/finch-rt/src/batteries/bignum_rt.rs) checks
    the base before invoking `num-bigint`. For `ff` it writes a handle
    to the magnitude `[255]` and returns `1`. For `0` it stores an empty
    handle and still returns `1`. Invalid input gives an empty handle
@@ -104,7 +104,7 @@ Remove both the spelling translation and the numeric operation
 selector. Keep a registry for declaration identity, type checking,
 effects and linkage. Its compiler ID never travels as an argument.
 
-The [registry](../crates/finch-abi/src/builtins.rs) also tells MIR where
+The [registry](../../../crates/finch-abi/src/builtins.rs) also tells MIR where
 a cancellation can take effect. Check the budget after evaluating the
 arguments to new blocking work. A `Wait` returns an owned result, so ARC
 must see that result before a second cancellation check. `Suspend` uses
@@ -126,13 +126,13 @@ in a Mach-O symbol table, is applied by the platform. No extra
 other operation needed. In particular, do not hide a shared
 `match op` inside two wrappers.
 
-See the [actual wrappers](../stdlib/bignum/bignum.finch) for the parse
+See the [actual wrappers](../../../stdlib/bignum/bignum.finch) for the parse
 and format calls. A private formatting helper checks that the runtime
 returned at least one digit.
 
 ### Retire both big-number switches
 
-The [runtime](../crates/finch-rt/src/batteries/bignum_rt.rs) exposes
+The [runtime](../../../crates/finch-rt/src/batteries/bignum_rt.rs) exposes
 one C symbol per operation. The former numeric selectors are included
 for migration history. `M` means unsigned
 magnitude bytes in little-endian order, with zero represented by an
@@ -195,16 +195,16 @@ outcomes. They never select which operation runs. For signed values
 pass the sign and magnitude as separate typed arguments. The caller
 owns each input until the call returns.
 
-The [common C adapter](../crates/finch-rt/src/batteries/input.rs)
-borrows [inputs](../crates/finch-rt/src/ffi/buffer.rs) for one call.
+The [common C adapter](../../../crates/finch-rt/src/batteries/input.rs)
+borrows [inputs](../../../crates/finch-rt/src/ffi/buffer.rs) for one call.
 It initializes all typed output slots before validating other slots.
-The [link test](../crates/finch-rt/tests/runtime_builtins.rs) checks
+The [link test](../../../crates/finch-rt/tests/runtime_builtins.rs) checks
 the C prototypes against Rust and the compiler and links each symbol.
 
 ### Direct operations in the other batteries
 
 All nine numeric selectors in the 44 original hooks have been retired.
-The [registry](../crates/finch-abi/src/builtins.rs) gives each replacement
+The [registry](../../../crates/finch-abi/src/builtins.rs) gives each replacement
 its own prototype and owning toolchain module.
 
 | Retired family | Replacement |
@@ -271,7 +271,7 @@ source declaration.
 
 ### Expose an operation the runtime already supports
 
-[`BigUInt.toRadixString`](../guide/src/stdlib/binary-and-bignum.md#arbitrary-precision-numbers-import-bignum)
+[`BigUInt.toRadixString`](../../../guide/src/stdlib/binary-and-bignum.md#arbitrary-precision-numbers-import-bignum)
 returns `Result<String, BigNumError>`.
 
 ```finch
@@ -318,7 +318,7 @@ func main() {
 }
 ```
 
-The [`bits` module](../stdlib/bits/bits.finch) contains this fallback.
+The [`bits` module](../../../stdlib/bits/bits.finch) contains this fallback.
 In a debug build, it executes the loop. In a release build, the compiler
 can emit Cranelift’s `popcnt` for the exact registered declaration.
 The source body still works for targets without a hardware instruction.
@@ -380,11 +380,11 @@ func main() {
 
 Run `finch run` and `finch run --release` from the package directory.
 The example needs its local crate, so the standalone document runner
-skips this one block. The [binding generator](../crates/finch-bindgen/src/inventory.rs)
+skips this one block. The [binding generator](../../../crates/finch-bindgen/src/inventory.rs)
 maps Rust `u64` to Finch `UInt`. Passing `UInt64(13)` in this example
 produces `E0371`. The distinction matters even on a 64-bit machine.
 
-The author may [select exports or request a compatible whole crate](../guide/src/rust-interop.md).
+The author may [select exports or request a compatible whole crate](../../../guide/src/rust-interop.md).
 This example transfers two integers. A wrapper for a buffer or native
 resource also has to specify ownership, validity, thread safety,
 blocking and failure handling. Keep Rust layout and unwinding behind
@@ -393,26 +393,26 @@ arbitrary function as safe inside `onExit`.
 
 ## Compiler and runtime checks
 
-Each [entry](../crates/finch-abi/src/builtins.rs) supplies a module,
+Each [entry](../../../crates/finch-abi/src/builtins.rs) supplies a module,
 typed parameters and labels, a result, ownership, effects, target
 availability and a native symbol or compiler lowering. Only the five
 ordinary prelude functions are implicit. Calls to external code retain
 their own cleanup checks. An unknown or inconsistent private operation
 fails before object emission.
 
-The [sema tests](../crates/finch-sema/tests/stdlib_typecheck.rs)
-cover toolchain membership and diagnostics. The [LSP tests](../crates/finch-lsp/tests/lsp_features_comprehensive.rs)
-check standalone editing and consumer completions. The [native program](../crates/finchc/tests/plan_milestones_e2e.rs)
+The [sema tests](../../../crates/finch-sema/tests/stdlib_typecheck.rs)
+cover toolchain membership and diagnostics. The [LSP tests](../../../crates/finch-lsp/tests/lsp_features_comprehensive.rs)
+check standalone editing and consumer completions. The [native program](../../../crates/finchc/tests/plan_milestones_e2e.rs)
 checks nested side effects, ignored parameters, ordinary local functions,
 both bit-count implementations and large integer round trips.
 
 ## Acceptance
 
-Run `finch doctest docs/runtime-builtins.md --run` and repeat with
+Run `finch doctest docs/rfcs/closed/runtime-builtins.md --run` and repeat with
 `--release`. Test the native package separately. Keep the same-name
 example passing and the private call rejected. The [big-number
-tests](../crates/finch-rt/tests/wave2_tls_bignum_mem_test.rs) cover
+tests](../../../crates/finch-rt/tests/wave2_tls_bignum_mem_test.rs) cover
 parse and format round trips for bases 2 through 36, zero, large
-magnitudes and invalid bases. The [native tests](../crates/finchc/tests/plan_milestones_e2e.rs)
-compare software and accelerated bit counts on the same inputs. See [the Kani plan](kani-regressions.md#runtime-builtins)
+magnitudes and invalid bases. The [native tests](../../../crates/finchc/tests/plan_milestones_e2e.rs)
+compare software and accelerated bit counts on the same inputs. See [the Kani plan](../../kani-regressions.md#runtime-builtins)
 for what an ABI guard proves and what still needs a native program.
