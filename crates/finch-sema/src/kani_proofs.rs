@@ -1499,7 +1499,6 @@ pub fn proof_exit_effect_audited_safe_never_poisons_caller() {
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_well_known_exit_safety_disjoint_from_park_and_spawn() {
     let all_audited = [
-        WellKnown::MutexUnlockMethod,
         WellKnown::SemaphoreReleaseMethod,
         WellKnown::AtomicReadMethod,
         WellKnown::AtomicAddMethod,

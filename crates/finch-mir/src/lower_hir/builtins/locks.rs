@@ -134,10 +134,6 @@ impl FnLowerer<'_, '_> {
         span: Span,
     ) -> Option<Operand> {
         let (mutex, state) = self.save_mutex(value, &ty, span);
-        if wk == WellKnown::MutexUnlockMethod {
-            self.emit_runtime_call(RT_MUTEX_UNLOCK, vec![lock(mutex)], None, span);
-            return Some(Operand::const_void());
-        }
         let guard = Guard {
             acquire: Some(RT_MUTEX_LOCK),
             release: RT_MUTEX_UNLOCK,

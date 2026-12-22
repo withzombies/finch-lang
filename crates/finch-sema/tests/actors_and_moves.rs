@@ -829,3 +829,16 @@ fn named_callbacks_pass_element_retention_to_callers() {
         accept(&src);
     }
 }
+
+/// `withLock` stores the new value while it holds the lock. A task that could
+/// give the lock up inside the body would let others read half an update.
+#[test]
+fn a_program_cannot_unlock_a_mutex_itself() {
+    let source = r"
+class Box { let m: Mutex<[Int]> = Mutex([1]) }
+class Early { let home: Box }
+impl Drop for Early { func drop() { self.home.m.unlock() } }
+";
+    reject(source, "E0358");
+    accept(&source.replace("self.home.m.unlock()", ""));
+}

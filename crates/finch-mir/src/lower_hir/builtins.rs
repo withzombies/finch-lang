@@ -81,7 +81,7 @@ impl FnLowerer<'_, '_> {
             ClosedRangeContainsMethod | ClosedRangeExactCountMethod => {
                 self.lower_range_query(true, (value, ty), args, ret_ty, span)
             }
-            MutexReadMethod | MutexUpdateMethod | MutexWithLockMethod | MutexUnlockMethod => {
+            MutexReadMethod | MutexUpdateMethod | MutexWithLockMethod => {
                 self.lower_mutex_method(wk, (value, ty), args, ret_ty, span)
             }
             SemaphoreWithPermitMethod | SemaphoreTryWithPermitMethod => {

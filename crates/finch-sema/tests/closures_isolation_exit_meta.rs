@@ -1216,7 +1216,7 @@ let profiles = Service<ProfileCache>()
 
 #[test]
 fn transitive_on_exit_indirect_scoped_and_drop_hook_verification() {
-    // Valid bounded `onExit` with helper & audited runtime primitive (`atomic.add`, `mutex.unlock`, `sem.release`)
+    // Valid bounded `onExit` with helper & audited runtime primitive (`atomic.add`, `sem.release`)
     assert_ok(
         r#"
 let finished = Atomic(0)
@@ -1225,13 +1225,12 @@ func recordDone() {
     let _ = finished.add(1)
 }
 
-func run(_ sem: Semaphore, _ m: Mutex<Int>) {
+func run(_ sem: Semaphore) {
     scoped {
         print("working")
     } onExit: {
         recordDone()
         sem.release()
-        m.unlock()
     }
 }
 "#,

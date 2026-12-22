@@ -325,7 +325,6 @@ well_known! {
     MutexReadMethod = 141,
     MutexUpdateMethod = 142,
     MutexWithLockMethod = 143,
-    MutexUnlockMethod = 144,
     SemaphoreAcquireMethod = 145,
     SemaphoreTryAcquireMethod = 146,
     SemaphoreReleaseMethod = 147,
@@ -628,8 +627,7 @@ impl WellKnown {
     pub const fn is_audited_exit_safe(self) -> bool {
         matches!(
             self,
-            Self::MutexUnlockMethod
-                | Self::SemaphoreReleaseMethod
+            Self::SemaphoreReleaseMethod
                 | Self::AtomicReadMethod
                 | Self::AtomicAddMethod
                 | Self::AtomicFetchAddMethod

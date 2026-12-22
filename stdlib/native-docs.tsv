@@ -173,7 +173,6 @@ Listener.localPort	Returns the actual TCP port, including the one chosen when bi
 Map	An alias for `Dictionary<K, V>`, also written `[K: V]`.
 Mutex	Protects a value with a lock. Use `withLock` to update it and compute a reply in one operation.
 Mutex.read	Locks briefly to copy a snapshot of the protected value.
-Mutex.unlock	Releases a held lock. Scoped helpers such as `withLock` perform this step automatically.
 Mutex.update	Stores the result of transforming the protected value and returns the previous value.
 Mutex.withLock	Runs the body under the lock, stores the first tuple element and returns the second as the reply.
 Never	A type with no possible values. Use it as the error type for an operation that cannot fail.

@@ -68,7 +68,6 @@ impl SemaContext {
                 arg("body", func([value.ty()], Ty::tuple([value.ty(), reply.ty()])))
                     .at_most_once(),
             ) -> reply.ty(), generic([reply]), parks("Mutex.lock", locks);
-            MutexUnlockMethod "unlock"() -> Ty::Void, exit_safe();
         }
 
         let work = self.type_parameter("T", &[]);
