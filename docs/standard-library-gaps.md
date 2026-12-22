@@ -44,6 +44,7 @@ and the [iterator RFC](cursors.md).
 | Parse IP addresses or look up a host | [IP and DNS](ip-and-dns.md) |
 | Share mutable state or protect ownership | [Actors and sharing](actors-and-sharing.md) and [noncopyable types](noncopyable-types.md) |
 | Store a closure that several tasks can call | [Sendable closures](sendable-closures.md), not accepted |
+| Put a value inside a string | [One string interpolation](one-string-interpolation.md), not implemented |
 | Maintain the library or verify a fix | [Runtime builtins](runtime-builtins.md), [test-only imports](test-only-imports.md) and [Kani checks and native regressions](kani-regressions.md) |
 
 ## Serve requests until asked to stop

@@ -2,7 +2,7 @@
 
 **Status** — Proposed, not accepted. Finch does not support the syntax in
 this document. Today's rules stay in force until a decision is made.
-*Today* describes the compiler at `6d30219` (December 2026). *Proposed*
+*Today* describes the compiler at `91738a1` (December 2026). *Proposed*
 describes a possible design. The rules in force are in
 [isolation and sending](../guide/src/isolation-and-sending.md).
 
@@ -37,7 +37,7 @@ compiler exception that only `stdlib/http` can use.
 Event handlers, job queues, retry policies and validators have the same
 shape: a value holds some behavior, and many tasks use the value.
 
-## Why the compiler refuses
+### Why the compiler refuses
 
 Copying a struct copies its fields. For a closure, that field is a
 reference to the variables it captured. Both copies change the same ones.
@@ -64,7 +64,7 @@ shared mutable state with no lock, and nothing in the type
 `() -> Int` would warn the reader. **Refusing to share it is correct.**
 The problem is that `() -> Int` describes a harmless closure too.
 
-## Today
+### What works today
 
 The compiler already follows a closure from the place it is written. It
 accepts a safe one as long as it can see that place.
@@ -151,7 +151,43 @@ func main() {
 This is safe and complete. The cost is a named type for each behavior and
 a field for each captured value.
 
-## Proposed design
+## Guide-level explanation
+
+A struct can keep a closure and call it later. If several tasks will use the
+struct, say so in the field's type:
+
+```finch,ignore
+struct Hook { let run: ((Int) -> Int) & Send }
+
+func adding(_ amount: Int) -> Hook { Hook(run: { n in n + amount }) }
+
+func main() {
+    let hook = adding(1)
+    par let first = call(hook)
+    par let second = call(hook)
+    print(first + second)
+}
+```
+
+`& Send` means *any number of tasks may call this at the same time*. The
+closure may use fixed values, actors and atomics. It may not change a `var`
+from outside, because two tasks could change it at once:
+
+```finch,ignore
+var hits = 0
+let hook = Hook(run: { n in
+    hits += n    // error: a sendable closure cannot capture `var hits`
+    return hits
+})
+```
+
+To count across tasks, capture an actor or an `Atomic` owner instead.
+
+Leave `& Send` off when one task owns the struct. The closure may then
+change what it captures. Function parameters never need it, since the
+compiler works out what each function does with its closure.
+
+## Reference-level explanation
 
 ### The type
 
@@ -172,15 +208,7 @@ Check a closure where it is converted to the sendable type:
 - It may not `move` a capture out, since it can be called more than once.
 
 These are today's rules for a closure that several tasks call. Report the
-error at the capture, as `E0422` does now:
-
-```finch,ignore
-var hits = 0
-let hook = Hook(run: { n in
-    hits += n    // rejected here, not where the hook is later shared
-    return hits
-})
-```
+error at the capture, as `E0422` does now.
 
 ### Conversions
 
@@ -229,7 +257,7 @@ the full memory checks in debug and release.
 - Beginners may add `& Send` everywhere because an error mentioned it.
 - `Send` would appear in more signatures. Finch has tried to infer it.
 
-## Alternatives
+## Rationale and alternatives
 
 **Store data instead of a closure.** A route table can hold a pattern and an
 enum case, with one method that matches on the case. The table is `Send`
@@ -261,7 +289,18 @@ worth doing on its own.
 **Use an attribute**, such as Swift's `@Sendable`. It means the same thing.
 Finch already writes this idea as `& Send`, and one spelling is enough.
 
-## Open questions
+## Prior art
+
+- **Swift** marks such a closure `@Sendable`. It checks captures where the
+  closure is written and rejects a captured `var`. It is the closest match.
+- **Rust** writes `Box<dyn Fn(i32) -> i32 + Send + Sync>`. The bound is part
+  of the stored type, and the compiler checks the captures at the conversion.
+  Axum and similar frameworks store their handlers this way.
+- **Go** has no such rule. A stored function can change a shared variable,
+  and the race detector finds it only if a test runs that path.
+- **Kotlin** also allows it and leaves the locking to the programmer.
+
+## Unresolved questions
 
 1. Can a shared class or actor that stores a closure capturing itself form
    a cycle the runtime never reclaims? What would the compiler report?
@@ -272,6 +311,15 @@ Finch already writes this idea as `& Send`, and one spelling is enough.
 4. Can the `RouteAction` exception be deleted, with `http.Router` storing
    an ordinary sendable closure? If not, the design is missing something.
 5. Is there enough demand beyond `wisp` to justify a second function type?
+
+## Future possibilities
+
+- `http.Router` and `wisp` could store handlers in the same way, with no
+  compiler exception for the standard library.
+- A closure that runs once and may move its captures could follow the same
+  pattern with a different promise.
+- The compiler could suggest `& Send` when `E0421` names a closure field
+  declared in the same package.
 
 ## Checks before accepting
 
