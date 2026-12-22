@@ -322,3 +322,34 @@ func sqlPoolShutdownRejectsQueuedCheckoutsAndDiscardsLiveOnes() {
     #expect(poolOpenedCount(pool) == 1)
     #expect(poolIdleCount(pool) == 0)
 }
+
+struct OpenedStream {
+    let stream: WireStream
+}
+
+impl WireConnector for OpenedStream {
+    func connect(_ endpoint: String) -> Result<WireStream, IOError> { .ok(self.stream) }
+}
+
+@Test
+func sqlDialersCloseTheStreamWhenTheProxyHangsUp() {
+    for viaSocks in [true, false] {
+        let net = MemoryNetwork.create()
+        let listener = net.listen("proxy:1080")
+        guard case let .ok(client) = net.connect("proxy:1080"), case let .ok(proxy) = listener.accept() else {
+            #expect(false)
+            return
+        }
+        #expect(proxy.writeAll([5]).isOk)
+        proxy.close()
+        let inner = WireDialer.custom(OpenedStream(stream: client))
+        let dialer = if viaSocks {
+            WireDialer.socks5(proxyAddr: "proxy:1080", inner: inner)
+        } else {
+            WireDialer.httpConnect(proxyAddr: "proxy:1080", inner: inner)
+        }
+        #expect(dialer.dial("db:5432").isErr)
+        #expect(client.isClosed())
+        listener.close()
+    }
+}
