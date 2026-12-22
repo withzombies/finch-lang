@@ -356,7 +356,7 @@ waits with them. Use `SqlitePool.openReadOnly` for those. Keep slow work, such a
 an HTTP request, outside the block.
 
 Another pool or process can have the lock too. A write then keeps trying for up to
-five seconds and returns `.err(.connection("database is locked"))`.
+five seconds and returns `.err(.server("database is locked (SQLite error 5)"))`.
 From `withTransaction` it is a `.transaction` error.
 
 Three kinds of work still wait inside SQLite, on a thread: `execBatch`, a statement

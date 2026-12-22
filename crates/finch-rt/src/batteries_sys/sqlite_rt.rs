@@ -231,6 +231,7 @@ mod os_impl {
         fn sqlite3_column_bytes(stmt: *mut Sqlite3Stmt, col: c_int) -> c_int;
         fn sqlite3_get_autocommit(db: *mut Sqlite3Db) -> c_int;
         fn sqlite3_changes(db: *mut Sqlite3Db) -> c_int;
+        fn sqlite3_total_changes(db: *mut Sqlite3Db) -> c_int;
         fn sqlite3_last_insert_rowid(db: *mut Sqlite3Db) -> i64;
     }
 
@@ -281,10 +282,12 @@ mod os_impl {
         )
     }
 
-    // SQLite invokes this synchronously on the calling thread. It only
-    // observes monotonic time, never calls SQLite or borrows task storage.
+    // SQLite invokes this synchronously on the calling thread. It observes
+    // the time and the task's cancellation request, and never calls SQLite.
     extern "C" fn check_progress(_: *mut c_void) -> c_int {
-        c_int::from(crate::scope::deadline::expired())
+        c_int::from(
+            crate::scope::deadline::expired() || crate::io::deadline::check_cancellation().is_err(),
+        )
     }
 
     /// A statement can wait in preparation or execution. Scope every
@@ -771,6 +774,9 @@ mod os_impl {
                 cols.push(col_name);
             }
 
+            // SAFETY: `db` is live.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            let changes_before = unsafe { sqlite3_total_changes(db) };
             let mut rows: Vec<Vec<SqlValue>> = Vec::new();
             loop {
                 budget.refresh()?;
@@ -844,7 +850,11 @@ mod os_impl {
             // Finalize statement before reading `changes` / `last_insert_rowid` or preparing next.
             drop(stmt_guard);
 
-            if col_count == 0 {
+            // `changes` keeps the count of an earlier INSERT, UPDATE or DELETE
+            // after any other statement. The total tells whether this one counts.
+            // SAFETY: `db` is live.
+            // KANI: proof_batt_sys_sqlite_tlv_and_flags
+            if unsafe { sqlite3_total_changes(db) } != changes_before {
                 // SAFETY: `db` is live.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
                 let ch = unsafe { sqlite3_changes(db) };
@@ -852,7 +862,8 @@ mod os_impl {
                 // SAFETY: `db` is live.
                 // KANI: proof_batt_sys_sqlite_tlv_and_flags
                 last_rowid = unsafe { sqlite3_last_insert_rowid(db) };
-            } else {
+            }
+            if col_count > 0 {
                 final_cols = cols;
                 final_rows = rows;
             }

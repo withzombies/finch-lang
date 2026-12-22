@@ -414,3 +414,35 @@ func sqliteErrorsNameTheirCode() {
     // Only .connection, .protocolError and .closed make a pool drop a connection.
     #expect(!sql.isConnectionBroken(classifySqliteError(9, "interrupted")))
 }
+
+@Test
+func sqliteCancelledQueryStopsAndTheConnectionStaysUsable() {
+    guard case let .ok(db) = inMemory() else {
+        #expect(false)
+        return
+    }
+    let endless = "WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n) SELECT COUNT(*) AS c FROM n"
+    let first = tasks.parRace({ () -> Bool in db.query(endless, params: []).isErr }, { () -> Bool in
+        tasks.sleep(milliseconds: 50)
+        return true
+    })
+    #expect(first)
+    #expect(sql.queryOne(db, "SELECT 1 AS n", decodeRow: { row in row.int("n") }) == .ok(1))
+    db.close()
+}
+
+@Test
+func sqliteCountsOnlyTheRowsOfItsOwnStatement() {
+    guard case let .ok(db) = inMemory() else {
+        #expect(false)
+        return
+    }
+    let count = { (text: String) -> Int in sql.exec(db, text).map({ done in done.rowsAffected }).unwrapOr(-1) }
+    #expect(count("CREATE TABLE t (n INT)") == 0)
+    #expect(count("INSERT INTO t VALUES (1), (2), (3)") == 3)
+    #expect(count("CREATE INDEX t_n ON t (n)") == 0)
+    #expect(count("INSERT INTO t VALUES (4), (5) RETURNING n") == 2)
+    #expect(count("UPDATE t SET n = 0 WHERE n > 100") == 0)
+    #expect(count("DELETE FROM t") == 5)
+    db.close()
+}
