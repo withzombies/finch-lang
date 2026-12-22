@@ -235,6 +235,7 @@ REQUIRED = {
         "kani_proofs::table::proof_table_compact": 3,
         "kani_proofs::table::proof_table_copy_one_counted_column": 2,
         "kani_proofs::table::proof_table_edit_claims": 4,
+        "kani_proofs::text::proof_unicode_units_adapter": 1,
         "kani_proofs::table::proof_table_equal_key": 2,
         "kani_proofs::table::proof_table_first_entry": 2,
         "kani_proofs::table::proof_table_growth": 2,

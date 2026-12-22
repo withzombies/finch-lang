@@ -4115,6 +4115,14 @@
     "expect": "a copy owns what its only counted column holds"
   },
   {
+    "id": "array-bytes-of-a-string",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "if len == 0 || !is_array((*buf).header.desc().type_id) {",
+    "after": "let _ = is_array;\n        if len == 0 {",
+    "harness": "kani_proofs::text::proof_unicode_units_adapter",
+    "expect": "a string has no array elements"
+  },
+  {
     "id": "array-push-growth-retains",
     "path": "crates/finch-rt/src/collections/array_edit.rs",
     "before": "transfer(ops, new, slot, 1, Transfer::Move);",
