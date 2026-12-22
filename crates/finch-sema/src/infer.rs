@@ -6878,11 +6878,17 @@ impl<'a> FnChecker<'a> {
                 .normalize(self.ctx, &owner.substitute(&subst, self_ty));
             *static_receiver = Some(Box::new(resolved));
         }
-        // A broken argument was already reported and explains the gap.
+        // A broken argument was already reported. Say no more if it would
+        // have settled every type parameter that is still unknown.
         let unknown = |id| subst.get(&id).is_none_or(Ty::contains_infer);
-        if hargs.iter().any(|arg| arg.ty.contains_error())
-            && sig.generics.iter().any(|param| unknown(param.id))
-        {
+        let explained = |param: &crate::hir::HirGenericParam| {
+            sig.params.iter().zip(&hargs).any(|(p, arg)| {
+                arg.ty.contains_error()
+                    && mentions_unbound_param(&p.ty, std::slice::from_ref(param))
+            })
+        };
+        let mut unknown = sig.generics.iter().filter(|p| unknown(p.id)).peekable();
+        if unknown.peek().is_some() && unknown.all(explained) {
             return HirExpr::error(span);
         }
         let resolved_targs = self.validate_callable(&sig, &subst, self_ty, span);

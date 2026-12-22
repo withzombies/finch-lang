@@ -58,7 +58,7 @@ func main() {
             assert_eq!(out.status.signal(), Some(nix::libc::SIGABRT), "{error}");
             assert!(out.stdout.is_empty());
             assert!(error.contains("precondition failed at "), "{error}");
-            assert!(error.contains(&format!("雪.finch:{line}:")), "{error}");
+            assert!(error.contains(&format!("雪.finch:{line}\n")), "{error}");
         }
     }
 }
