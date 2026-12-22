@@ -1775,6 +1775,101 @@ xy11
     check_both("branch_updates", source, expected);
 }
 
+/// Reading an optional, an element or a size leaves the value in its field.
+/// Replacing that field afterwards, and the last use of a variable, must drop
+/// everything at the same time as before.
+#[test]
+fn reads_inside_a_stored_value_keep_the_drop_order() {
+    let source = r##"class Log { var seen: [Int] = [] }
+class Token {
+    let id: Int
+    let log: Log
+}
+impl Drop for Token {
+    func drop() { self.log.seen = self.log.seen.appending(self.id) }
+}
+struct Holder {
+    let token: Token?
+    let result: Result<Token, String>
+    let tokens: [Token]
+    let range: Range<Int>
+    let text: String
+}
+class Node {
+    var next: Node? = nil
+    var token: Token? = nil
+    var items: [[Int]] = []
+    var names: [String: Token] = [:]
+    var text: String = ""
+    let id: Int
+}
+func first(_ log: Log) -> Int {
+    let tokens = [Token(id: 1, log: log), Token(id: 2, log: log)]
+    let last = tokens.last
+    log.seen = log.seen.appending(1000)
+    return last?.id ?? 0
+}
+func some(_ log: Log) -> Bool {
+    let token: Token? = .some(Token(id: 3, log: log))
+    let found = token.isSome
+    log.seen = log.seen.appending(1001)
+    return found
+}
+func dict(_ log: Log) -> Int {
+    let all = [1: Token(id: 4, log: log), 2: Token(id: 5, log: log)]
+    let one = all[1]
+    log.seen = log.seen.appending(1002)
+    return one!.id
+}
+func walk(_ node: Node) -> Int {
+    if let next = node.next {
+        node.next = nil
+        return node.id + walk(next)
+    }
+    return node.id
+}
+func replace(_ node: Node, _ log: Log) {
+    if let old = node.token {
+        node.token = .some(Token(id: old.id + 1, log: log))
+        log.seen = log.seen.appending(old.id * 100)
+    }
+    let id = (node.token ?? Token(id: -1, log: log)).id
+    node.token = nil
+    log.seen = log.seen.appending(id * 1000)
+}
+func main() {
+    let log = Log()
+    print(f"{first(log)} {some(log)} {dict(log)}")
+    let node = Node(next: .some(Node(next: .some(Node(id: 3)), id: 2)), token: .some(Token(id: 20, log: log)), items: [[1], [2, 3]], names: ["a": Token(id: 30, log: log)], text: "héllo", id: 1)
+    print(walk(node))
+    replace(node, log)
+    let n = 0
+    print(f"{node.items[n + 1].count} {node.items[node.items.count - 1][n]} {node.items.first!.count} {node.items.last!.count}")
+    node.items[1] = node.items[n + 1].appending(4)
+    let was = node.items
+    node.items[0] = (node.items.first ?? []).appending(9)
+    print(f"{was!r} {node.items!r}")
+    print(f"{node.names["a"]!.id} {node.names["b"].isNone} {node.text.utf8.count} {node.text.utf16.count} {node.text.scalars.count} {node.text.utf8.isEmpty} {node.text.utf8[n + 1]}")
+    let holder = Holder(token: nil, result: .ok(Token(id: 40, log: log)), tokens: [], range: 3..<3, text: "x")
+    print(f"{holder.token.isNone} {holder.result.isOk} {holder.tokens.first.isNone} {holder.range.isEmpty} {holder.text.utf8.count}")
+    let view = holder.text.utf8
+    print(f"{view.count} {view[0]} {view.isEmpty}")
+    print(f"{log.seen!r}")
+}
+"##;
+    let expected = "\
+2 true 4
+6
+2 2 1 2
+[[1], [2, 3, 4]] [[1, 9], [2, 3, 4]]
+30 true 6 5 5 false 195
+true true true true 1
+1 120 false
+[1000, 2, 1, 1001, 3, 1002, 5, 4, 2000, 20, 21, 21000]
+";
+    check_both("stored_reads", source, expected);
+}
+
 /// Values that a nested update displaces are dropped once the whole new value
 /// is stored. Stopping early keeps every element.
 #[test]

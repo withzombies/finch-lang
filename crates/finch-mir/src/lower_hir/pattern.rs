@@ -232,17 +232,12 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     }
                 }
                 HirCondition::Let { local, value } => {
-                    let opt_val = self.lower_expr(value);
-                    if !self.is_live() {
+                    let Some(optional) = self.inspect(value, "cond_opt") else {
                         return;
-                    }
-                    let opt_mty = self.lower_ty(&value.ty);
-                    let opt_tmp = self
-                        .b
-                        .save_as("cond_opt", opt_val, opt_mty.clone(), value.span);
-                    let discr = self.b.tag(opt_tmp, value.span);
+                    };
+                    let discr = self.b.tag(optional.place.clone(), value.span);
                     let bb_some = self.b.new_block();
-                    let bb_none = if opt_mty.needs_arc(&self.ctx.module) {
+                    let bb_none = if self.owns_claim(&optional) {
                         self.b.new_block()
                     } else {
                         on_fail
@@ -255,7 +250,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     );
                     if bb_none != on_fail {
                         self.b.switch_to_block(bb_none);
-                        self.release_snapshot(opt_tmp, &opt_mty, value.span);
+                        self.end_inspection(&optional, value.span);
                         self.b.goto(on_fail, value.span);
                     }
                     self.b.switch_to_block(bb_some);
@@ -265,7 +260,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     };
                     let inner_mty = self.ctx.lower_ty(&inner_ty);
                     let mut payload =
-                        self.take_payload(opt_tmp, OPT_SOME_TAG, inner_mty, value.span);
+                        self.take_inspected(&optional, OPT_SOME_TAG, inner_mty, value.span);
                     if let Some(expected @ Ty::Existential { .. }) =
                         self.local_tys.get(local).cloned()
                     {

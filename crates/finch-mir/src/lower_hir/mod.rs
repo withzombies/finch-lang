@@ -20,6 +20,7 @@ pub(crate) mod fn_lower;
 mod formatting;
 mod hashing;
 mod inline;
+mod inspect;
 mod integer_codecs;
 mod iteration;
 mod keys;

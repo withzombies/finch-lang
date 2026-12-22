@@ -4,9 +4,8 @@
 
 use finch_abi::symbols;
 use finch_diagnostics::Span;
-use finch_sema::hir::{BinaryOp as AstBinOp, HirField, HirStmt, HirStmtKind, UnaryOp as AstUnOp};
-use finch_sema::updates::{Operands, UpdateKind, update};
-use finch_sema::visit::{Visitor, visit_expr};
+use finch_sema::hir::{BinaryOp as AstBinOp, HirField, UnaryOp as AstUnOp};
+use finch_sema::updates::{self, Operands, UpdateKind, update};
 use finch_sema::{CallTarget, ConstValue, DefId, HirExpr, HirExprKind, Ty, WellKnown};
 
 use crate::ir::{
@@ -14,27 +13,9 @@ use crate::ir::{
     Rvalue, TrapReason, UnaryOp,
 };
 
-use super::fn_lower::{FnLowerer, LocalBinding};
+use super::fn_lower::FnLowerer;
+use super::inspect::Inspected;
 use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
-
-/// Whether evaluating `expr` can give a variable another value or move it
-/// away. A closure in `expr` does not count: a variable that it assigns lives
-/// in a cell, and reading the cell copies the value.
-fn assigns_variable(expr: &HirExpr) -> bool {
-    struct Search(bool);
-    impl<'hir> Visitor<'hir> for Search {
-        fn statement(&mut self, statement: &'hir HirStmt) {
-            self.0 |= matches!(statement.kind, HirStmtKind::Assign { .. });
-        }
-        fn expression(&mut self, expr: &'hir HirExpr) -> bool {
-            self.0 |= matches!(expr.kind, HirExprKind::Move { .. });
-            !self.0 && !matches!(expr.kind, HirExprKind::Closure { .. })
-        }
-    }
-    let mut search = Search(false);
-    visit_expr(expr, &mut search);
-    search.0
-}
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// Source closures always take an outcome pointer, including when
@@ -223,13 +204,29 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     let ty = self.lower_ty(&expr.ty);
                     return Operand::move_local(self.read_projected_place(place, ty, None, span));
                 }
-                let rec = match self.stored_place(receiver) {
-                    // Nothing runs between finding the collection and reading
-                    // its size, so its owner can keep the only claim.
-                    Some(place) if matches!(field_name.as_str(), "count" | "isEmpty") => {
-                        Some((Operand::Copy(place), self.resolve_ty(&receiver.ty)))
-                    }
-                    _ => self.eval_receiver(receiver),
+                let ty = self.resolve_ty(&receiver.ty);
+                if matches!(field_name.as_str(), "count" | "isEmpty")
+                    && let Ty::Opaque { def, .. } = &ty
+                    && WellKnown::is_string_view(*def)
+                    && let Some(text) = self.viewed_text(receiver)
+                {
+                    let text = Operand::Copy(text);
+                    return self.lower_view_size(*def, text, field_name == "isEmpty", span);
+                }
+                // Nothing runs between finding a value and reading one of
+                // these from it, so its owner can keep the only claim.
+                let looks_inside = matches!(
+                    field_name.as_str(),
+                    "count" | "isEmpty" | "isSome" | "isNone" | "isOk" | "isErr" | "first" | "last"
+                );
+                let stored = if looks_inside && !*is_weak {
+                    self.stored_place(receiver)
+                } else {
+                    None
+                };
+                let rec = match stored {
+                    Some(place) => Some((Operand::Copy(place), ty)),
+                    None => self.eval_receiver(receiver),
                 };
                 let Some(rec) = rec else {
                     return Operand::const_void();
@@ -395,7 +392,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// caller can read the result more than once, as with a variable.
     pub(super) fn eval_before(&mut self, expr: &HirExpr, later: &[HirExpr]) -> Option<Operand> {
         let value = self.eval(expr)?;
-        if !matches!(value, Operand::Copy(_)) || !later.iter().any(assigns_variable) {
+        if !matches!(value, Operand::Copy(_)) || !later.iter().any(updates::assigns_locals) {
             return Some(value);
         }
         let ty = self.lower_ty(&expr.ty);
@@ -539,26 +536,25 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
         // 2. Lazy nil-coalescing `??` (evaluates RHS ONLY when LHS is `.none`!).
         if op == AstBinOp::Coalesce {
-            let lval = self.lower_expr(lhs);
-            if !self.is_live() {
+            let Some(optional) = self.inspect(lhs, "coal_opt") else {
                 return Operand::const_void();
-            }
-            let opt_mty = self.lower_ty(&lhs.ty);
-            let opt_tmp = self.b.save_as("coal_opt", lval, opt_mty, lhs.span);
+            };
 
             let res_mty = self.lower_ty(res_ty);
             let out = self
                 .b
                 .new_temp(res_mty.clone(), Some("coal_res".into()), span);
-            let (bb_some, bb_none) = self.b.branch_on_tag(opt_tmp, OPT_SOME_TAG, span);
+            let (bb_some, bb_none) =
+                self.b
+                    .branch_on_tag(optional.place.clone(), OPT_SOME_TAG, span);
             let bb_join = self.b.new_block();
             self.b.switch_to_block(bb_some);
-            let payload = self.take_payload(opt_tmp, OPT_SOME_TAG, res_mty, span);
+            let payload = self.take_inspected(&optional, OPT_SOME_TAG, res_mty, span);
             self.b.set(out, payload, span);
             self.b.goto(bb_join, span);
 
             self.b.switch_to_block(bb_none);
-            self.b.storage_dead(opt_tmp, span);
+            self.forget(&optional, span);
             let rval = self.lower_expr(rhs);
             if self.is_live() {
                 self.b.set(out, rval, span);
@@ -716,6 +712,24 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         Operand::move_local(out)
     }
 
+    /// The size of a string in the unit of a view on it.
+    fn lower_view_size(&mut self, view: DefId, text: Operand, empty: bool, span: Span) -> Operand {
+        if !empty && view == WellKnown::Utf16View.def_id() {
+            return self.unicode_call(
+                finch_abi::builtins::BuiltinId::rt_text_utf16_count,
+                text,
+                MirType::i64(),
+                span,
+            );
+        }
+        let symbol = if empty || view == WellKnown::Utf8View.def_id() {
+            symbols::RT_STRING_BYTE_LEN
+        } else {
+            symbols::RT_STRING_SCALAR_COUNT
+        };
+        self.lower_size_property(text, symbol, empty, span)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn lower_field_access(
         &mut self,
@@ -731,16 +745,16 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             (Ty::Opaque { def, .. }, "isEmpty")
                 if *def == WellKnown::Range.def_id() || *def == WellKnown::ClosedRange.def_id() =>
             {
-                let mty = self.lower_ty(&rec_ty);
-                let range = self.b.save_as("range", rec_op, mty, span);
+                let range = self.inspect_value(rec_op, &rec_ty, span);
+                let end = |index| Operand::Copy(range.place.clone().field(index));
                 let out = self.b.test(
                     if *def == WellKnown::Range.def_id() {
                         BinaryOp::Ge
                     } else {
                         BinaryOp::Gt
                     },
-                    Operand::field(range, 0),
-                    Operand::field(range, 1),
+                    end(0),
+                    end(1),
                     span,
                 );
                 return Operand::move_local(out);
@@ -772,10 +786,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 return self.lower_float64_classify(rec_op, field_name, span);
             }
             (Ty::Optional(_), "isSome" | "isNone") | (Ty::Result { .. }, "isOk" | "isErr") => {
-                let ty = self.ctx.lower_ty(&rec_ty);
-                let snapshot = self.b.save(rec_op, ty.clone(), span);
-                let discr = self.b.tag(snapshot, span);
-                self.release_snapshot(snapshot, &ty, span);
+                let value = self.inspect_value(rec_op, &rec_ty, span);
+                let discr = self.b.tag(value.place.clone(), span);
+                self.end_inspection(&value, span);
                 let tag = match field_name {
                     "isSome" => OPT_SOME_TAG,
                     "isNone" => OPT_NONE_TAG,
@@ -791,14 +804,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 return Operand::move_local(out);
             }
             (Ty::Array(elem_ty), "first" | "last") => {
-                let arr_mty = self.ctx.lower_ty(&rec_ty);
-                let arr_tmp = self.b.save(rec_op, arr_mty.clone(), span);
-                let len = self.b.runtime_value(
-                    symbols::RT_ARRAY_LEN,
-                    vec![Operand::copy_local(arr_tmp)],
-                    MirType::i64(),
-                    span,
-                );
+                let array = match rec_op {
+                    Operand::Copy(place) if !place.is_local() => Inspected::stored(place),
+                    _ => {
+                        let ty = self.ctx.lower_ty(&rec_ty);
+                        self.hold_value(rec_op, ty, None, span)
+                    }
+                };
+                let len = self.b.array_length(array.place.clone(), span);
                 let is_empty = self.b.test(
                     BinaryOp::Eq,
                     Operand::copy_local(len),
@@ -836,11 +849,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     );
                 }
                 let elem_mty = self.ctx.lower_ty(elem_ty);
-                let elem_val = self.b.save(
-                    Operand::Copy(Place::local(arr_tmp).index(idx)),
-                    elem_mty,
-                    span,
-                );
+                let elem_val = self.b.array_item(array.place.clone(), idx, elem_mty, span);
                 self.b.set_variant(
                     out,
                     opt_eid,
@@ -853,30 +862,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.b.switch_to_block(bb_join);
                 // The selected value has its own reference. A temporary
                 // array must not keep its other elements alive.
-                self.release_snapshot(arr_tmp, &arr_mty, span);
+                self.end_inspection(&array, span);
                 return Operand::move_local(out);
             }
             (Ty::Opaque { def, .. }, "count" | "isEmpty") if WellKnown::is_string_view(*def) => {
-                let view_mty = self.ctx.lower_ty(&rec_ty);
-                let view = self.b.save(rec_op, view_mty.clone(), span);
-                let text = Operand::field(view, 0);
-                let empty = field_name == "isEmpty";
-                let result = if !empty && *def == WellKnown::Utf16View.def_id() {
-                    self.unicode_call(
-                        finch_abi::builtins::BuiltinId::rt_text_utf16_count,
-                        text,
-                        MirType::i64(),
-                        span,
-                    )
-                } else {
-                    let symbol = if empty || *def == WellKnown::Utf8View.def_id() {
-                        symbols::RT_STRING_BYTE_LEN
-                    } else {
-                        symbols::RT_STRING_SCALAR_COUNT
-                    };
-                    self.lower_size_property(text, symbol, empty, span)
-                };
-                self.release_snapshot(view, &view_mty, span);
+                let view = self.inspect_value(rec_op, &rec_ty, span);
+                let text = Operand::Copy(view.place.clone().field(0));
+                let result = self.lower_view_size(*def, text, field_name == "isEmpty", span);
+                self.end_inspection(&view, span);
                 return result;
             }
             _ => {}
@@ -929,40 +922,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             .then(|| (value, self.resolve_ty(&receiver.ty)))
     }
 
-    /// The storage of a variable, or of a field inside it. Reading through
-    /// this place takes no claims on the values around it. The caller must
-    /// read it before other code can run.
-    fn stored_place(&mut self, expr: &HirExpr) -> Option<Place> {
-        match &expr.kind {
-            HirExprKind::Local(id) => match self.ensure_local(*id, expr.span) {
-                LocalBinding::ParLet { .. } | LocalBinding::InitSelf { .. } => None,
-                _ => Some(self.local_place(*id, expr.span)),
-            },
-            HirExprKind::FieldAccess {
-                receiver,
-                field_index,
-                is_class_field,
-                is_weak: false,
-                ..
-            } if matches!(
-                self.resolve_ty(&receiver.ty),
-                Ty::Struct { .. } | Ty::Class { .. }
-            ) =>
-            {
-                let owner = self.stored_place(receiver)?;
-                Some(if *is_class_field {
-                    owner.class_field(*field_index)
-                } else {
-                    owner.field(*field_index)
-                })
-            }
-            HirExprKind::TupleIndex { receiver, index } => {
-                Some(self.stored_place(receiver)?.field(*index as usize))
-            }
-            _ => None,
-        }
-    }
-
     fn lower_index_expr(
         &mut self,
         receiver: &HirExpr,
@@ -971,20 +930,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         expr_ty: &Ty,
         span: Span,
     ) -> Operand {
-        if !is_dict
-            && matches!(self.resolve_ty(&receiver.ty), Ty::Array(_))
-            && matches!(
-                index.kind,
-                HirExprKind::Local(_) | HirExprKind::IntLit { .. }
-            )
-            && let Some(array) = self.stored_place(receiver)
-        {
-            let Some(position) = self.save_expr(index) else {
-                return Operand::const_void();
-            };
-            let ty = self.lower_ty(expr_ty);
-            let item = Operand::Copy(array.index(position));
-            return Operand::move_local(self.b.save_as("arr_elem", item, ty, span));
+        let rec_ty = self.resolve_ty(&receiver.ty);
+        if let Some(item) = self.index_in_place(receiver, &rec_ty, index, expr_ty, span) {
+            return item;
         }
         // The subscript expression may rebind the receiver. Always read the
         // container first, and release that snapshot when the read finishes.
@@ -995,7 +943,6 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         if !self.is_live() {
             return Operand::const_void();
         }
-        let rec_ty = self.resolve_ty(&receiver.ty);
         let out_mty = self.lower_ty(expr_ty);
 
         // Keep the string alive for the entire checked access, without
@@ -1075,12 +1022,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         ty: MirType,
         span: Span,
     ) -> Operand {
-        let value = if ty.is_void() {
-            Operand::const_void()
-        } else {
-            let place = Place::local(slot).variant_payload(tag, 0);
-            Operand::move_local(self.read_projected_place(place, ty, None, span))
-        };
+        let value = self.read_payload(&Place::local(slot), tag, ty, span);
         self.b.storage_dead(slot, span);
         value
     }
@@ -1125,20 +1067,19 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
     /// Lowers postfix `!` force-unwrap on `Optional<T>`, trapping on `.none`.
     fn lower_force_unwrap(&mut self, inner: &HirExpr, out_ty: &Ty, span: Span) -> Operand {
-        let opt_op = self.lower_expr(inner);
-        if !self.is_live() {
+        let Some(optional) = self.inspect(inner, "unwrap_opt") else {
             return Operand::const_void();
-        }
-        let opt_mty = self.lower_ty(&inner.ty);
-        let opt_tmp = self.b.save_as("unwrap_opt", opt_op, opt_mty, span);
+        };
 
-        let (bb_some, bb_none) = self.b.branch_on_tag(opt_tmp, OPT_SOME_TAG, span);
+        let (bb_some, bb_none) = self
+            .b
+            .branch_on_tag(optional.place.clone(), OPT_SOME_TAG, span);
         self.b.switch_to_block(bb_none);
         self.b.trap(TrapReason::ForceUnwrapNil, span);
 
         self.b.switch_to_block(bb_some);
         let out_mty = self.lower_ty(out_ty);
-        self.take_payload(opt_tmp, OPT_SOME_TAG, out_mty, span)
+        self.take_inspected(&optional, OPT_SOME_TAG, out_mty, span)
     }
 
     /// A cancellation edge uses the same cleanup stack as a parking call.
