@@ -367,3 +367,16 @@ func sqliteOtherTasksWaitForATransactionToEnd() -> Result<Void, sql.SqlError> {
     #expect(sql.queryOne(db, "SELECT sum(n) AS n FROM t") { row in row.int("n") } == .ok(30))
     return .ok(())
 }
+
+@Test
+func sqliteDeferredConstraintKeepsItsCaseAtCommit() {
+    guard case let .ok(db) = inMemory() else {
+        #expect(false)
+        return
+    }
+    _ = db.execBatch("PRAGMA foreign_keys = ON; CREATE TABLE a (id INTEGER PRIMARY KEY); CREATE TABLE b (id INT REFERENCES a (id) DEFERRABLE INITIALLY DEFERRED)")
+    let result = sql.withTransaction(db) { tx in sql.exec(tx, "INSERT INTO b VALUES (7)") }
+    #expect(match result { case .err(.constraint(_)) => true case _ => false })
+    #expect(sql.queryOne(db, "SELECT COUNT(*) FROM b", decodeRow: { row in row.intAt(0) }) == .ok(0))
+    db.close()
+}

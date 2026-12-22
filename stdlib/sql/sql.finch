@@ -142,7 +142,8 @@ pub func queryOptional<DB: SqlExecutor, T>(
 
 /// Runs `body` inside `BEGIN` ... `COMMIT`, rolling back automatically when `body`
 /// returns `.err`. Pools pin a single connection for the whole transaction. Transactions
-/// do not nest: a second one on the same connection returns `.transaction`.
+/// do not nest: a second one on the same connection returns `.transaction`. A failed
+/// `COMMIT` is `.transaction` too, except for a deferred constraint, which is `.constraint`.
 ///
 /// Use the argument of `body` for every statement, also in child tasks. Inside the block
 /// `db` returns `.transaction`, and so does the argument once the block has ended.
@@ -160,6 +161,8 @@ pub func withTransaction<DB: SqlExecutor, T>(_ db: DB, body: (DB) -> Result<T, S
                     case .ok(_) => { return .ok(value) }
                     case let .err(e) => {
                         let _ = conn.execute("ROLLBACK", params: empty)
+                        // A deferred constraint is checked only here.
+                        if case .constraint(_) = e { return .err(e) }
                         return .err(.transaction(f"COMMIT failed: {e}"))
                     }
                 }
