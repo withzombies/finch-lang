@@ -248,6 +248,42 @@ fn epoll_disarm_preserves_the_other_direction_and_close_recycles_cleanly() {
 }
 
 #[test]
+fn epoll_disarm_removes_the_interest_in_the_kernel() {
+    let poller = epoll_poller().unwrap();
+    let Backend::Epoll(epoll) = &poller.backend else {
+        panic!("expected epoll")
+    };
+    let (socket, mut peer) = UnixStream::pair().unwrap();
+    let token = poller.register_fd(socket.as_raw_fd());
+    let reader = running_task().unwrap();
+    let writer = running_task().unwrap();
+    let read = arm(&poller, token, PollDirection::Read, &reader).unwrap();
+    let write = arm(&poller, token, PollDirection::Write, &writer).unwrap();
+    let ready = || {
+        let mut event = libc::epoll_event { events: 0, u64: 0 };
+        // SAFETY: The descriptor is open and there is room for one event.
+        match unsafe { libc::epoll_wait(epoll.epfd, &mut event, 1, 0) } {
+            0 => 0,
+            count => {
+                assert_eq!(count, 1);
+                event.events & (libc::EPOLLIN | libc::EPOLLOUT) as u32
+            }
+        }
+    };
+
+    // The socket stays ready. Only the interest decides what is reported.
+    peer.write_all(b"a").unwrap();
+    assert_eq!(ready(), (libc::EPOLLIN | libc::EPOLLOUT) as u32);
+    poller.disarm_waiter(token, PollDirection::Write, write);
+    writer.park.abort_wait_before_switch(write);
+    assert_eq!(ready(), libc::EPOLLIN as u32, "only the reader still waits");
+    poller.disarm_waiter(token, PollDirection::Read, read);
+    reader.park.abort_wait_before_switch(read);
+    assert_eq!(ready(), 0, "nobody waits for this socket");
+    poller.close_token(token);
+}
+
+#[test]
 fn epoll_consuming_readiness_keeps_the_other_waiter_armed() {
     let poller = epoll_poller().unwrap();
     let (socket, mut peer) = UnixStream::pair().unwrap();
