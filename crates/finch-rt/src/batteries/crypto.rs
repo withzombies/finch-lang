@@ -23,9 +23,9 @@ use sha3::{Sha3_256, Sha3_384, Sha3_512};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::batteries::wire::{
-    ERR_AUTH_FAILED, ERR_INTERNAL, ERR_INVALID_INPUT, alloc_u8_array, is_all_zero_32,
+    ERR_AUTH_FAILED, ERR_INTERNAL, ERR_INVALID_INPUT, Fault, alloc_u8_array, is_all_zero_32,
     validate_aead_inputs, validate_argon2_params, validate_hkdf_out_len,
-    validate_random_bytes_count, wire_err, wire_ok,
+    validate_random_bytes_count, wire_err, wire_ok, wire_reply,
 };
 
 type HmacSha256 = Hmac<Sha256>;
@@ -176,6 +176,18 @@ fn crypto_hkdf_sha256(
     wire_ok(&okm)
 }
 
+/// The checked algorithm, key and nonce of an AEAD call.
+fn aead_inputs(alg: i64, key: &[u8], nonce: &[u8]) -> Result<(u8, [u8; 32], [u8; 12]), Fault> {
+    let alg = validate_aead_inputs(alg, key.len(), nonce.len())?;
+    let key = key
+        .try_into()
+        .map_err(|_| (ERR_INVALID_INPUT, "aead key must be 32 bytes"))?;
+    let nonce = nonce
+        .try_into()
+        .map_err(|_| (ERR_INVALID_INPUT, "aead nonce must be 12 bytes"))?;
+    Ok((alg, key, nonce))
+}
+
 buffer_export! {
     /// Authenticates and encrypts `plaintext` with `aad`:
     /// - `alg == 0`: ChaCha20-Poly1305 (32-byte key, 12-byte nonce)
@@ -198,34 +210,25 @@ fn crypto_aead_seal(
     aad_bytes: &[u8],
     pt_bytes: &[u8],
 ) -> *mut ObjHeader {
-    let alg_id = match validate_aead_inputs(alg, key_bytes.len(), nonce_bytes.len()) {
-        Ok(id) => id,
-        Err((code, msg)) => return wire_err(code, msg),
-    };
-    let Ok(key_arr): Result<[u8; 32], _> = key_bytes.try_into() else {
-        return wire_err(ERR_INVALID_INPUT, "aead key must be 32 bytes");
-    };
-    let Ok(nonce_arr): Result<[u8; 12], _> = nonce_bytes.try_into() else {
-        return wire_err(ERR_INVALID_INPUT, "aead nonce must be 12 bytes");
-    };
-    let payload = Payload {
-        msg: pt_bytes,
-        aad: aad_bytes,
-    };
-    let encrypted = match alg_id {
-        0 => {
-            let cipher = ChaCha20Poly1305::new((&key_arr).into());
-            cipher.encrypt((&nonce_arr).into(), payload)
-        }
-        _ => {
-            let cipher = Aes256Gcm::new((&key_arr).into());
-            cipher.encrypt((&nonce_arr).into(), payload)
-        }
-    };
-    match encrypted {
-        Ok(ct) => wire_ok(&ct),
-        Err(_) => wire_err(ERR_INTERNAL, "aead encryption failed"),
-    }
+    wire_reply(|| {
+        let (alg_id, key_arr, nonce_arr) = aead_inputs(alg, key_bytes, nonce_bytes)?;
+        let payload = Payload {
+            msg: pt_bytes,
+            aad: aad_bytes,
+        };
+        let encrypted = match alg_id {
+            0 => {
+                let cipher = ChaCha20Poly1305::new((&key_arr).into());
+                cipher.encrypt((&nonce_arr).into(), payload)
+            }
+            _ => {
+                let cipher = Aes256Gcm::new((&key_arr).into());
+                cipher.encrypt((&nonce_arr).into(), payload)
+            }
+        };
+        let sealed = encrypted.map_err(|_| (ERR_INTERNAL, "aead encryption failed"))?;
+        Ok(wire_ok(&sealed))
+    })
 }
 
 buffer_export! {
@@ -250,34 +253,25 @@ fn crypto_aead_open(
     aad_bytes: &[u8],
     ct_bytes: &[u8],
 ) -> *mut ObjHeader {
-    let alg_id = match validate_aead_inputs(alg, key_bytes.len(), nonce_bytes.len()) {
-        Ok(id) => id,
-        Err((code, msg)) => return wire_err(code, msg),
-    };
-    let Ok(key_arr): Result<[u8; 32], _> = key_bytes.try_into() else {
-        return wire_err(ERR_INVALID_INPUT, "aead key must be 32 bytes");
-    };
-    let Ok(nonce_arr): Result<[u8; 12], _> = nonce_bytes.try_into() else {
-        return wire_err(ERR_INVALID_INPUT, "aead nonce must be 12 bytes");
-    };
-    let payload = Payload {
-        msg: ct_bytes,
-        aad: aad_bytes,
-    };
-    let decrypted = match alg_id {
-        0 => {
-            let cipher = ChaCha20Poly1305::new((&key_arr).into());
-            cipher.decrypt((&nonce_arr).into(), payload)
-        }
-        _ => {
-            let cipher = Aes256Gcm::new((&key_arr).into());
-            cipher.decrypt((&nonce_arr).into(), payload)
-        }
-    };
-    match decrypted {
-        Ok(pt) => wire_ok(&pt),
-        Err(_) => wire_err(ERR_AUTH_FAILED, "authentication failed"),
-    }
+    wire_reply(|| {
+        let (alg_id, key_arr, nonce_arr) = aead_inputs(alg, key_bytes, nonce_bytes)?;
+        let payload = Payload {
+            msg: ct_bytes,
+            aad: aad_bytes,
+        };
+        let decrypted = match alg_id {
+            0 => {
+                let cipher = ChaCha20Poly1305::new((&key_arr).into());
+                cipher.decrypt((&nonce_arr).into(), payload)
+            }
+            _ => {
+                let cipher = Aes256Gcm::new((&key_arr).into());
+                cipher.decrypt((&nonce_arr).into(), payload)
+            }
+        };
+        let opened = decrypted.map_err(|_| (ERR_AUTH_FAILED, "authentication failed"))?;
+        Ok(wire_ok(&opened))
+    })
 }
 
 buffer_export! {

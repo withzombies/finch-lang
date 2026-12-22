@@ -15,9 +15,9 @@ use finch_abi::ObjHeader;
 use regex::{Regex, RegexBuilder};
 
 use crate::batteries::wire::{
-    ERR_INVALID_INPUT, ERR_REGEX_SYNTAX, RegexFlags, encode_regex_captures_matched_payload,
+    ERR_INVALID_INPUT, ERR_REGEX_SYNTAX, Fault, RegexFlags, encode_regex_captures_matched_payload,
     encode_regex_find_all_payload, encode_regex_split_payload, encode_regex_validate_payload,
-    parse_regex_flags, validate_non_negative_limit, wire_err, wire_ok,
+    parse_regex_flags, validate_non_negative_limit, wire_ok, wire_reply,
 };
 
 /// Maximum number of compiled regular expressions retained in the process cache.
@@ -56,7 +56,12 @@ fn regex_cache() -> &'static Mutex<RegexCache> {
     CACHE.get_or_init(|| Mutex::new(RegexCache::default()))
 }
 
-fn compile_cached(pattern: &str, flags: RegexFlags) -> Result<Arc<Regex>, String> {
+/// An array of bytes is accepted as well, so the text has to be checked.
+fn utf8<'a>(input: &'a Input<'_>, message: &'static str) -> Result<&'a str, Fault> {
+    Ok(input.text().map_err(|_| (ERR_INVALID_INPUT, message))?)
+}
+
+fn compile_cached(pattern: &str, flags: RegexFlags) -> Result<Arc<Regex>, Fault> {
     let key = (pattern.to_owned(), flags.bits());
     if let Ok(guard) = regex_cache().lock()
         && let Some(cached) = guard.get(&key)
@@ -69,7 +74,9 @@ fn compile_cached(pattern: &str, flags: RegexFlags) -> Result<Arc<Regex>, String
         .case_insensitive(flags.case_insensitive)
         .multi_line(flags.multi_line)
         .dot_matches_new_line(flags.dot_matches_newline);
-    let compiled = builder.build().map_err(|e| e.to_string())?;
+    let compiled = builder
+        .build()
+        .map_err(|e| (ERR_REGEX_SYNTAX, e.to_string()))?;
     let arc = Arc::new(compiled);
 
     if let Ok(mut guard) = regex_cache().lock() {
@@ -90,22 +97,12 @@ buffer_export! {
 }
 
 fn regex_validate(pattern: Input<'_>, flags: i64) -> *mut ObjHeader {
-    let parsed_flags = match parse_regex_flags(flags) {
-        Ok(f) => f,
-        Err((code, msg)) => return wire_err(code, msg),
-    };
-    let pat = match pattern.text() {
-        Ok(s) => s,
-        Err(_) => return wire_err(ERR_INVALID_INPUT, "regex pattern is not valid utf-8"),
-    };
-    let re = match compile_cached(pat, parsed_flags) {
-        Ok(r) => r,
-        Err(msg) => return wire_err(ERR_REGEX_SYNTAX, &msg),
-    };
-    match encode_regex_validate_payload(re.capture_names()) {
-        Ok(payload) => wire_ok(&payload),
-        Err((code, msg)) => wire_err(code, msg),
-    }
+    wire_reply(|| {
+        let parsed_flags = parse_regex_flags(flags)?;
+        let pat = utf8(&pattern, "regex pattern is not valid utf-8")?;
+        let re = compile_cached(pat, parsed_flags)?;
+        Ok(wire_ok(&encode_regex_validate_payload(re.capture_names())?))
+    })
 }
 
 buffer_export! {
@@ -149,40 +146,23 @@ fn regex_find_all(
     text: Input<'_>,
     max_matches: i64,
 ) -> *mut ObjHeader {
-    let parsed_flags = match parse_regex_flags(flags) {
-        Ok(f) => f,
-        Err((code, msg)) => return wire_err(code, msg),
-    };
-    let limit = match validate_non_negative_limit(max_matches) {
-        Ok(l) => l,
-        Err((code, msg)) => return wire_err(code, msg),
-    };
-    let (pat_res, text_res) = (pattern.text(), text.text());
-    let pat = match pat_res {
-        Ok(s) => s,
-        Err(_) => return wire_err(ERR_INVALID_INPUT, "regex pattern is not valid utf-8"),
-    };
-    let haystack = match text_res {
-        Ok(s) => s,
-        Err(_) => return wire_err(ERR_INVALID_INPUT, "regex text is not valid utf-8"),
-    };
-    let re = match compile_cached(pat, parsed_flags) {
-        Ok(r) => r,
-        Err(msg) => return wire_err(ERR_REGEX_SYNTAX, &msg),
-    };
-    let payload_res = if limit == 0 {
-        encode_regex_find_all_payload(re.find_iter(haystack).map(|m| (m.start(), m.end())))
-    } else {
-        encode_regex_find_all_payload(
-            re.find_iter(haystack)
-                .take(limit)
-                .map(|m| (m.start(), m.end())),
-        )
-    };
-    match payload_res {
-        Ok(payload) => wire_ok(&payload),
-        Err((code, msg)) => wire_err(code, msg),
-    }
+    wire_reply(|| {
+        let parsed_flags = parse_regex_flags(flags)?;
+        let limit = validate_non_negative_limit(max_matches)?;
+        let pat = utf8(&pattern, "regex pattern is not valid utf-8")?;
+        let haystack = utf8(&text, "regex text is not valid utf-8")?;
+        let re = compile_cached(pat, parsed_flags)?;
+        let payload_res = if limit == 0 {
+            encode_regex_find_all_payload(re.find_iter(haystack).map(|m| (m.start(), m.end())))
+        } else {
+            encode_regex_find_all_payload(
+                re.find_iter(haystack)
+                    .take(limit)
+                    .map(|m| (m.start(), m.end())),
+            )
+        };
+        Ok(wire_ok(&payload_res?))
+    })
 }
 
 buffer_export! {
@@ -200,34 +180,20 @@ buffer_export! {
 }
 
 fn regex_captures(pattern: Input<'_>, flags: i64, text: Input<'_>) -> *mut ObjHeader {
-    let parsed_flags = match parse_regex_flags(flags) {
-        Ok(f) => f,
-        Err((code, msg)) => return wire_err(code, msg),
-    };
-    let (pat_res, text_res) = (pattern.text(), text.text());
-    let pat = match pat_res {
-        Ok(s) => s,
-        Err(_) => return wire_err(ERR_INVALID_INPUT, "regex pattern is not valid utf-8"),
-    };
-    let haystack = match text_res {
-        Ok(s) => s,
-        Err(_) => return wire_err(ERR_INVALID_INPUT, "regex text is not valid utf-8"),
-    };
-    let re = match compile_cached(pat, parsed_flags) {
-        Ok(r) => r,
-        Err(msg) => return wire_err(ERR_REGEX_SYNTAX, &msg),
-    };
-    let Some(caps) = re.captures(haystack) else {
-        return wire_ok(&[0u8]);
-    };
-    let iter = re.capture_names().enumerate().map(|(idx, opt_name)| {
-        let span = caps.get(idx).map(|m| (m.start(), m.end()));
-        (span, opt_name)
-    });
-    match encode_regex_captures_matched_payload(iter) {
-        Ok(payload) => wire_ok(&payload),
-        Err((code, msg)) => wire_err(code, msg),
-    }
+    wire_reply(|| {
+        let parsed_flags = parse_regex_flags(flags)?;
+        let pat = utf8(&pattern, "regex pattern is not valid utf-8")?;
+        let haystack = utf8(&text, "regex text is not valid utf-8")?;
+        let re = compile_cached(pat, parsed_flags)?;
+        let Some(caps) = re.captures(haystack) else {
+            return Ok(wire_ok(&[0u8]));
+        };
+        let iter = re.capture_names().enumerate().map(|(idx, opt_name)| {
+            let span = caps.get(idx).map(|m| (m.start(), m.end()));
+            (span, opt_name)
+        });
+        Ok(wire_ok(&encode_regex_captures_matched_payload(iter)?))
+    })
 }
 
 buffer_export! {
@@ -251,33 +217,16 @@ fn regex_replace(
     replacement: Input<'_>,
     limit: i64,
 ) -> *mut ObjHeader {
-    let parsed_flags = match parse_regex_flags(flags) {
-        Ok(f) => f,
-        Err((code, msg)) => return wire_err(code, msg),
-    };
-    let max_repl = match validate_non_negative_limit(limit) {
-        Ok(l) => l,
-        Err((code, msg)) => return wire_err(code, msg),
-    };
-    let (pat_res, text_res, rep_res) = (pattern.text(), text.text(), replacement.text());
-    let pat = match pat_res {
-        Ok(s) => s,
-        Err(_) => return wire_err(ERR_INVALID_INPUT, "regex pattern is not valid utf-8"),
-    };
-    let haystack = match text_res {
-        Ok(s) => s,
-        Err(_) => return wire_err(ERR_INVALID_INPUT, "regex text is not valid utf-8"),
-    };
-    let rep = match rep_res {
-        Ok(s) => s,
-        Err(_) => return wire_err(ERR_INVALID_INPUT, "regex replacement is not valid utf-8"),
-    };
-    let re = match compile_cached(pat, parsed_flags) {
-        Ok(r) => r,
-        Err(msg) => return wire_err(ERR_REGEX_SYNTAX, &msg),
-    };
-    let replaced = re.replacen(haystack, max_repl, rep);
-    wire_ok(replaced.as_bytes())
+    wire_reply(|| {
+        let parsed_flags = parse_regex_flags(flags)?;
+        let max_repl = validate_non_negative_limit(limit)?;
+        let pat = utf8(&pattern, "regex pattern is not valid utf-8")?;
+        let haystack = utf8(&text, "regex text is not valid utf-8")?;
+        let rep = utf8(&replacement, "regex replacement is not valid utf-8")?;
+        let re = compile_cached(pat, parsed_flags)?;
+        let replaced = re.replacen(haystack, max_repl, rep);
+        Ok(wire_ok(replaced.as_bytes()))
+    })
 }
 
 buffer_export! {
@@ -296,34 +245,17 @@ buffer_export! {
 }
 
 fn regex_split(pattern: Input<'_>, flags: i64, text: Input<'_>, limit: i64) -> *mut ObjHeader {
-    let parsed_flags = match parse_regex_flags(flags) {
-        Ok(f) => f,
-        Err((code, msg)) => return wire_err(code, msg),
-    };
-    let max_parts = match validate_non_negative_limit(limit) {
-        Ok(l) => l,
-        Err((code, msg)) => return wire_err(code, msg),
-    };
-    let (pat_res, text_res) = (pattern.text(), text.text());
-    let pat = match pat_res {
-        Ok(s) => s,
-        Err(_) => return wire_err(ERR_INVALID_INPUT, "regex pattern is not valid utf-8"),
-    };
-    let haystack = match text_res {
-        Ok(s) => s,
-        Err(_) => return wire_err(ERR_INVALID_INPUT, "regex text is not valid utf-8"),
-    };
-    let re = match compile_cached(pat, parsed_flags) {
-        Ok(r) => r,
-        Err(msg) => return wire_err(ERR_REGEX_SYNTAX, &msg),
-    };
-    let payload_res = if max_parts == 0 {
-        encode_regex_split_payload(re.split(haystack))
-    } else {
-        encode_regex_split_payload(re.splitn(haystack, max_parts))
-    };
-    match payload_res {
-        Ok(payload) => wire_ok(&payload),
-        Err((code, msg)) => wire_err(code, msg),
-    }
+    wire_reply(|| {
+        let parsed_flags = parse_regex_flags(flags)?;
+        let max_parts = validate_non_negative_limit(limit)?;
+        let pat = utf8(&pattern, "regex pattern is not valid utf-8")?;
+        let haystack = utf8(&text, "regex text is not valid utf-8")?;
+        let re = compile_cached(pat, parsed_flags)?;
+        let payload_res = if max_parts == 0 {
+            encode_regex_split_payload(re.split(haystack))
+        } else {
+            encode_regex_split_payload(re.splitn(haystack, max_parts))
+        };
+        Ok(wire_ok(&payload_res?))
+    })
 }

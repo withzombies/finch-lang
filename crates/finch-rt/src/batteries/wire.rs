@@ -110,6 +110,26 @@ pub(crate) fn wire_err(err_code: u8, msg: &str) -> *mut ObjHeader {
     alloc_u8_array_from_parts(&[0u8, err_code], msg.as_bytes())
 }
 
+/// Why a request failed, as [`wire_err`] reports it.
+#[cfg(feature = "batteries")]
+pub(crate) struct Fault(pub(crate) u8, pub(crate) std::borrow::Cow<'static, str>);
+
+#[cfg(feature = "batteries")]
+impl<M: Into<std::borrow::Cow<'static, str>>> From<(u8, M)> for Fault {
+    fn from((code, message): (u8, M)) -> Self {
+        Self(code, message.into())
+    }
+}
+
+/// Runs a request whose checks return with `?`, and reports the first one
+/// that failed.
+#[cfg(feature = "batteries")]
+pub(crate) fn wire_reply(
+    request: impl FnOnce() -> Result<*mut ObjHeader, Fault>,
+) -> *mut ObjHeader {
+    request().unwrap_or_else(|Fault(code, message)| wire_err(code, &message))
+}
+
 // ---------------------------------------------------------------------------
 // Pure Parameter Validation & Wire Payload Encoders (Kani-Verified)
 // ---------------------------------------------------------------------------
