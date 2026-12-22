@@ -14,7 +14,7 @@ use std::fs;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::backend::{LoweredProgram, Product};
 use finch_abi::SupportedTarget;
@@ -28,7 +28,7 @@ use finch_syntax::lexer::newlines::insert_virtual_semicolons;
 use finch_syntax::lexer::token::{Keyword, Token, TokenKind};
 use serde_json::Value as JsonValue;
 
-use crate::driver::DriverError;
+use crate::driver::{DriverError, unique_name};
 use crate::runtime_locator::{RuntimeSearchConfig, locate_runtime_lib};
 use crate::stdlib_docs::{Origins, Reference};
 
@@ -37,8 +37,6 @@ mod fence;
 mod lint;
 
 use fence::{is_closing_fence, parse_opening_fence};
-
-static DOCTEST_RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Execution/check mode parsed from a Markdown fenced code block info string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -860,19 +858,11 @@ fn default_doctest_root() -> Result<PathBuf, DriverError> {
 }
 
 fn collect_markdown_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), DriverError> {
-    let entries = fs::read_dir(dir).map_err(|source| DriverError::Io {
-        action: "read directory",
-        path: dir.to_path_buf(),
-        source,
-    })?;
+    let entries = fs::read_dir(dir).map_err(DriverError::io("read directory", dir))?;
 
     let mut paths = Vec::new();
     for entry_res in entries {
-        let entry = entry_res.map_err(|source| DriverError::Io {
-            action: "read directory entry",
-            path: dir.to_path_buf(),
-            source,
-        })?;
+        let entry = entry_res.map_err(DriverError::io("read directory entry", dir))?;
         paths.push(entry.path());
     }
     paths.sort();
@@ -921,11 +911,8 @@ pub fn run_doctests(opts: &DoctestOptions, color: ColorMode) -> Result<DoctestRe
     let mut reference = Reference::default();
     let mut blocks = Vec::new();
     for file in &files {
-        let mut markdown = fs::read_to_string(file).map_err(|source| DriverError::Io {
-            action: "read markdown file",
-            path: file.clone(),
-            source,
-        })?;
+        let mut markdown =
+            fs::read_to_string(file).map_err(DriverError::io("read markdown file", file))?;
 
         for block in chapter_doctests(&mut reference, file, &mut markdown, target)? {
             if opts.filter.as_ref().is_some_and(|filter| {
@@ -1094,9 +1081,7 @@ fn compile_and_execute_doctest(program: LoweredProgram, runtime_lib: &Path) -> R
     let compiled = compile_verified(&program.mir, &program.options)
         .map_err(|err| format!("codegen failed for doctest: {err}"))?;
 
-    let seq = DOCTEST_RUN_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let bin_path = std::env::temp_dir().join(format!("finch_doctest_{pid}_{seq}"));
+    let bin_path = std::env::temp_dir().join(unique_name("finch_doctest"));
 
     let link_opts = LinkOptions::new(target, bin_path).with_runtime_lib(runtime_lib.to_path_buf());
     let linked = link_executable(&compiled, &link_opts)
@@ -1314,11 +1299,10 @@ fn run_preprocessor(opts: &DoctestOptions, color: ColorMode) -> Result<u8, Drive
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)
-        .map_err(|source| DriverError::Io {
-            action: "read mdBook preprocessor JSON from",
-            path: PathBuf::from("<stdin>"),
-            source,
-        })?;
+        .map_err(DriverError::io(
+            "read mdBook preprocessor JSON from",
+            &PathBuf::from("<stdin>"),
+        ))?;
 
     let (report, book_json) = check_mdbook(&input, opts, color)?;
     eprint!("{}", report.render_warnings());
@@ -1339,11 +1323,10 @@ fn run_preprocessor(opts: &DoctestOptions, color: ColorMode) -> Result<u8, Drive
         stdout
             .write_all(book_json.as_bytes())
             .and_then(|()| stdout.flush())
-            .map_err(|source| DriverError::Io {
-                action: "write mdBook book JSON to",
-                path: PathBuf::from("<stdout>"),
-                source,
-            })?;
+            .map_err(DriverError::io(
+                "write mdBook book JSON to",
+                &PathBuf::from("<stdout>"),
+            ))?;
         Ok(0)
     } else {
         eprint!(

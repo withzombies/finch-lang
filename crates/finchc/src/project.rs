@@ -159,15 +159,17 @@ pub enum ProjectError {
     },
 }
 
-impl From<TargetError> for ProjectError {
-    fn from(err: TargetError) -> Self {
-        Self::Target(err)
-    }
-}
+crate::wrap_errors!(ProjectError {
+    Target(TargetError),
+    Bindgen(BindgenError),
+});
 
-impl From<BindgenError> for ProjectError {
-    fn from(err: BindgenError) -> Self {
-        Self::Bindgen(err)
+impl ProjectError {
+    fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Self {
+        move |source| Self::Io {
+            path: path.to_path_buf(),
+            source,
+        }
     }
 }
 
@@ -242,10 +244,7 @@ pub fn load_project_for(
     let resolved_path = match input_path {
         Some(p) => p.to_path_buf(),
         None => {
-            let cwd = std::env::current_dir().map_err(|source| ProjectError::Io {
-                path: PathBuf::from("."),
-                source,
-            })?;
+            let cwd = std::env::current_dir().map_err(ProjectError::io(&PathBuf::from(".")))?;
             let manifest = cwd.join("finch.toml");
             if manifest.is_file() {
                 cwd
@@ -292,10 +291,7 @@ fn load_single_file_project(
     explicit_target: Option<&str>,
 ) -> Result<LoadedProject, ProjectError> {
     let target = validate_target(explicit_target)?;
-    let source = fs::read_to_string(file_path).map_err(|source| ProjectError::Io {
-        path: file_path.to_path_buf(),
-        source,
-    })?;
+    let source = fs::read_to_string(file_path).map_err(ProjectError::io(file_path))?;
 
     let stem = file_path
         .file_stem()
@@ -339,17 +335,10 @@ fn load_bare_directory_project(
         .map(sanitize_ident)
         .unwrap_or_else(|| "main".to_string());
 
-    let src_root = if root_dir.join("src").is_dir() {
-        root_dir.join("src")
-    } else {
-        root_dir.to_path_buf()
-    };
+    let src_root = source_root_of(root_dir);
 
     let package_input =
-        load_directory_input(&src_root, &pkg_name).map_err(|source| ProjectError::Io {
-            path: src_root.clone(),
-            source,
-        })?;
+        load_directory_input(&src_root, &pkg_name).map_err(ProjectError::io(&src_root))?;
     if package_input.modules.is_empty() {
         return Err(ProjectError::NoSourceFiles { root: src_root });
     }
@@ -381,19 +370,10 @@ fn load_manifest_project(
         }
     }
 
-    let source_root = if manifest_dir.join("src").is_dir() {
-        manifest_dir.join("src")
-    } else {
-        manifest_dir.to_path_buf()
-    };
+    let source_root = source_root_of(manifest_dir);
 
-    let mut package_input =
-        load_directory_input(&source_root, &manifest.package.name).map_err(|source| {
-            ProjectError::Io {
-                path: source_root.clone(),
-                source,
-            }
-        })?;
+    let mut package_input = load_directory_input(&source_root, &manifest.package.name)
+        .map_err(ProjectError::io(&source_root))?;
     if package_input.modules.is_empty() {
         return Err(ProjectError::NoSourceFiles { root: source_root });
     }
@@ -524,11 +504,7 @@ fn resolve_finch_dependencies(
             None
         };
 
-        let dep_src = if dep_dir.join("src").is_dir() {
-            dep_dir.join("src")
-        } else {
-            dep_dir.clone()
-        };
+        let dep_src = source_root_of(&dep_dir);
 
         let dep_pkg_name = dep_manifest
             .as_ref()
@@ -536,10 +512,7 @@ fn resolve_finch_dependencies(
             .unwrap_or_else(|| dep_name.clone());
 
         let dep_input =
-            load_directory_input(&dep_src, dep_name).map_err(|source| ProjectError::Io {
-                path: dep_src.clone(),
-                source,
-            })?;
+            load_directory_input(&dep_src, dep_name).map_err(ProjectError::io(&dep_src))?;
         if dep_input.modules.is_empty() {
             return Err(ProjectError::NoSourceFiles { root: dep_src });
         }
@@ -593,6 +566,16 @@ fn sanitize_ident(raw: &str) -> String {
         "main".to_string()
     } else {
         out
+    }
+}
+
+/// The sources of a package stand in `src`, or beside the manifest without it.
+fn source_root_of(package_dir: &Path) -> PathBuf {
+    let src = package_dir.join("src");
+    if src.is_dir() {
+        src
+    } else {
+        package_dir.to_path_buf()
     }
 }
 

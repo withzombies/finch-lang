@@ -216,15 +216,17 @@ pub enum WorkspaceError {
     },
 }
 
-impl From<ManifestError> for WorkspaceError {
-    fn from(err: ManifestError) -> Self {
-        Self::Manifest(err)
-    }
-}
+finchc::wrap_errors!(WorkspaceError {
+    Manifest(ManifestError),
+    Bindgen(BindgenError),
+});
 
-impl From<BindgenError> for WorkspaceError {
-    fn from(err: BindgenError) -> Self {
-        Self::Bindgen(err)
+impl WorkspaceError {
+    fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Self {
+        move |source| Self::Io {
+            path: path.to_path_buf(),
+            source,
+        }
     }
 }
 
@@ -954,10 +956,7 @@ pub fn discover_package_targets(
     let has_main_file = main_file.is_file();
 
     let main_has_entry_fn = if has_main_file {
-        let src = fs::read_to_string(&main_file).map_err(|source| WorkspaceError::Io {
-            path: main_file.clone(),
-            source,
-        })?;
+        let src = fs::read_to_string(&main_file).map_err(WorkspaceError::io(&main_file))?;
         source_defines_top_level_main(&src)
     } else {
         false
@@ -1123,10 +1122,7 @@ fn collect_module_tree(
             if is_src_root && exclude_root_main && name == "main.finch" {
                 continue;
             }
-            let content = fs::read_to_string(&path).map_err(|source| WorkspaceError::Io {
-                path: path.clone(),
-                source,
-            })?;
+            let content = fs::read_to_string(&path).map_err(WorkspaceError::io(&path))?;
             files.push((path.display().to_string(), content));
         }
     }
@@ -1203,16 +1199,10 @@ fn finch_programs(dir: &Path) -> Result<Vec<(String, PathBuf)>, WorkspaceError> 
 }
 
 fn read_sorted_dir(dir: &Path) -> Result<Vec<fs::DirEntry>, WorkspaceError> {
-    let rd = fs::read_dir(dir).map_err(|source| WorkspaceError::Io {
-        path: dir.to_path_buf(),
-        source,
-    })?;
+    let rd = fs::read_dir(dir).map_err(WorkspaceError::io(dir))?;
     let mut entries = Vec::new();
     for item in rd {
-        let entry = item.map_err(|source| WorkspaceError::Io {
-            path: dir.to_path_buf(),
-            source,
-        })?;
+        let entry = item.map_err(WorkspaceError::io(dir))?;
         entries.push(entry);
     }
     entries.sort_by_key(|e| e.file_name());

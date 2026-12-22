@@ -9,6 +9,7 @@ use finch_codegen::{CompiledObject, link_executable};
 use finch_diagnostics::{DiagnosticBag, FileId};
 use finch_sema::{ImportGraph, target_env_for};
 use finch_syntax::{ast::DeclKind, parse_with_target};
+use finchc::DriverError;
 use finchc::backend::Product;
 
 use crate::linker::{
@@ -210,11 +211,10 @@ impl TestSession<'_> {
             .target_dir
             .join(self.config.profile_dir_name())
             .join("deps");
-        fs::create_dir_all(&deps_dir).map_err(|source| BuildError::Io {
-            action: "create deps directory for test binary",
-            path: deps_dir.clone(),
-            source,
-        })?;
+        fs::create_dir_all(&deps_dir).map_err(DriverError::io(
+            "create deps directory for test binary",
+            &deps_dir,
+        ))?;
         let options = self.native.link_options(
             self.ws,
             self.config,
@@ -257,11 +257,7 @@ impl TestSession<'_> {
                 }
             },
         )
-        .map_err(|source| BuildError::Io {
-            action: "execute test binary",
-            path: linked.output_path.clone(),
-            source,
-        })?;
+        .map_err(DriverError::io("execute test binary", &linked.output_path))?;
         let result = if failed == 0 { "ok" } else { "FAILED" };
         println!("test result: {result}. {passed} passed; {failed} failed\n");
         Ok(failed == 0)

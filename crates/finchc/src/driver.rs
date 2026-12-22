@@ -110,11 +110,15 @@ pub enum DriverError {
     },
 }
 
-impl From<CliError> for DriverError {
-    fn from(err: CliError) -> Self {
-        Self::Cli(err)
-    }
-}
+crate::wrap_errors!(DriverError {
+    Cli(CliError),
+    Bindgen(BindgenError),
+    Codegen(CodegenError),
+    Link(LinkError),
+    Runtime(RuntimeLocateError),
+    Scaffold(ScaffoldError),
+    Cache(CacheError),
+});
 
 impl From<ProjectError> for DriverError {
     fn from(err: ProjectError) -> Self {
@@ -122,12 +126,6 @@ impl From<ProjectError> for DriverError {
             ProjectError::Bindgen(b) => Self::Bindgen(b),
             other => Self::Project(other),
         }
-    }
-}
-
-impl From<BindgenError> for DriverError {
-    fn from(err: BindgenError) -> Self {
-        Self::Bindgen(err)
     }
 }
 
@@ -140,37 +138,16 @@ impl From<LoweringError> for DriverError {
     }
 }
 
-impl From<CodegenError> for DriverError {
-    fn from(err: CodegenError) -> Self {
-        Self::Codegen(err)
-    }
-}
-
-impl From<LinkError> for DriverError {
-    fn from(err: LinkError) -> Self {
-        Self::Link(err)
-    }
-}
-
-impl From<RuntimeLocateError> for DriverError {
-    fn from(err: RuntimeLocateError) -> Self {
-        Self::Runtime(err)
-    }
-}
-
-impl From<ScaffoldError> for DriverError {
-    fn from(err: ScaffoldError) -> Self {
-        Self::Scaffold(err)
-    }
-}
-
-impl From<CacheError> for DriverError {
-    fn from(err: CacheError) -> Self {
-        Self::Cache(err)
-    }
-}
-
 impl DriverError {
+    /// Say what failed at `path`, as in `failed to {action} {path}`.
+    pub fn io(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Self {
+        move |source| Self::Io {
+            action,
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+
     /// Renders this error into deterministic plain-text or ANSI diagnostic output.
     pub fn render(&self, color: ColorMode) -> String {
         match self {
@@ -430,7 +407,11 @@ fn run_with<T>(
     args: &RunArgs,
     execute: impl FnOnce(&mut Command) -> std::io::Result<T>,
 ) -> Result<T, DriverError> {
-    let tmp = TempRunDir::new("finchc-run")?;
+    let tmp = ScopedDir::create_in(
+        &std::env::temp_dir(),
+        "finchc-run",
+        "create temporary run directory",
+    )?;
     let build_args = BuildArgs {
         path: args.path.clone(),
         output: Some(tmp.path().join("finch_app")),
@@ -441,16 +422,17 @@ fn run_with<T>(
         no_cache: args.no_cache,
     };
     let binary = build(&build_args, false)?.linked.output_path;
-    execute(Command::new(&binary).args(&args.app_args)).map_err(|source| DriverError::Io {
-        action: "execute compiled binary",
-        path: binary,
-        source,
-    })
+    execute(Command::new(&binary).args(&args.app_args))
+        .map_err(DriverError::io("execute compiled binary", &binary))
 }
 
 /// Builds and runs `@Test` suites (`finchc test`).
 pub fn test_interactive(args: &TestArgs) -> Result<i32, DriverError> {
-    let tmp = TempRunDir::new("finchc-test")?;
+    let tmp = ScopedDir::create_in(
+        &std::env::temp_dir(),
+        "finchc-test",
+        "create temporary run directory",
+    )?;
     let bin_path = tmp.path().join("finch_tests");
     let build_args = BuildArgs {
         path: args.path.clone(),
@@ -482,11 +464,10 @@ pub fn test_interactive(args: &TestArgs) -> Result<i32, DriverError> {
             }
         },
     )
-    .map_err(|source| DriverError::Io {
-        action: "execute test binary",
-        path: outcome.linked.output_path.clone(),
-        source,
-    })?;
+    .map_err(DriverError::io(
+        "execute test binary",
+        &outcome.linked.output_path,
+    ))?;
     println!("tests passed:\n{passed}");
     if failed > 0 {
         println!("tests failed:\n{failed}");
@@ -494,33 +475,39 @@ pub fn test_interactive(args: &TestArgs) -> Result<i32, DriverError> {
     Ok(i32::from(failed > 0))
 }
 
-struct TempRunDir {
+/// A new directory that is deleted with its contents when dropped.
+pub struct ScopedDir {
     path: PathBuf,
 }
 
-impl TempRunDir {
-    fn new(prefix: &str) -> Result<Self, DriverError> {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let pid = std::process::id();
-        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("{prefix}-{pid}-{seq}"));
-        fs::create_dir_all(&dir).map_err(|source| DriverError::Io {
-            action: "create temporary run directory",
-            path: dir.clone(),
-            source,
-        })?;
-        Ok(Self { path: dir })
+impl ScopedDir {
+    /// Create a directory in `parent` whose name no other build uses.
+    pub fn create_in(
+        parent: &Path,
+        prefix: &str,
+        action: &'static str,
+    ) -> Result<Self, DriverError> {
+        let path = parent.join(unique_name(prefix));
+        fs::create_dir_all(&path).map_err(DriverError::io(action, &path))?;
+        Ok(Self { path })
     }
 
-    fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         &self.path
     }
 }
 
-impl Drop for TempRunDir {
+impl Drop for ScopedDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+/// `prefix` followed by the process and a number that this process uses once.
+pub fn unique_name(prefix: &str) -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{}-{sequence}", std::process::id())
 }
 
 /// Parses all source files in `args.path` and returns a deterministic AST dump

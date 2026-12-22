@@ -160,6 +160,15 @@ impl fmt::Display for CacheError {
 
 impl std::error::Error for CacheError {}
 
+impl CacheError {
+    fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Self {
+        move |source| Self::Io {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+}
+
 /// Incremental `.meta` summary cache rooted at a `.finch-cache/` directory.
 #[derive(Debug, Clone)]
 pub struct MetaCache {
@@ -277,10 +286,7 @@ impl MetaCache {
         source_fingerprint: u64,
     ) -> Result<InvalidationStatus, CacheError> {
         let meta_dir = self.meta_dir();
-        fs::create_dir_all(&meta_dir).map_err(|source| CacheError::Io {
-            path: meta_dir.clone(),
-            source,
-        })?;
+        fs::create_dir_all(&meta_dir).map_err(CacheError::io(&meta_dir))?;
 
         let previous = self.load_summary(
             &summary.identity.package_name,
@@ -300,10 +306,7 @@ impl MetaCache {
             path: summary_path.clone(),
             message: err.to_string(),
         })?;
-        fs::write(&summary_path, summary_json).map_err(|source| CacheError::Io {
-            path: summary_path,
-            source,
-        })?;
+        fs::write(&summary_path, summary_json).map_err(CacheError::io(&summary_path))?;
 
         let inputs_path = self.inputs_path(
             &summary.identity.package_name,
@@ -322,10 +325,7 @@ impl MetaCache {
                 path: inputs_path.clone(),
                 message: err.to_string(),
             })?;
-        fs::write(&inputs_path, inputs_json).map_err(|source| CacheError::Io {
-            path: inputs_path,
-            source,
-        })?;
+        fs::write(&inputs_path, inputs_json).map_err(CacheError::io(&inputs_path))?;
 
         Ok(status)
     }

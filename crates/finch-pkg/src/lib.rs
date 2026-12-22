@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 
 use finch_diagnostics::ColorMode;
+use finchc::DriverError;
 
 pub use cli::{
     BuildArgs, CheckArgs, CleanArgs, CliError, Command, DoctestArgs, FmtArgs, InitArgs, LintArgs,
@@ -62,60 +63,21 @@ pub enum AppError {
     Scaffold(ScaffoldError),
     Workspace(WorkspaceError),
     Build(BuildError),
-    Doctest(finchc::DriverError),
+    Driver(DriverError),
     Fmt(FmtCmdError),
     Lint(LintCmdError),
-    LspNotFound {
-        searched: Vec<PathBuf>,
-    },
-    Io {
-        action: &'static str,
-        path: PathBuf,
-        source: std::io::Error,
-    },
+    LspNotFound { searched: Vec<PathBuf> },
 }
 
-impl From<CliError> for AppError {
-    fn from(err: CliError) -> Self {
-        Self::Cli(err)
-    }
-}
-
-impl From<ScaffoldError> for AppError {
-    fn from(err: ScaffoldError) -> Self {
-        Self::Scaffold(err)
-    }
-}
-
-impl From<WorkspaceError> for AppError {
-    fn from(err: WorkspaceError) -> Self {
-        Self::Workspace(err)
-    }
-}
-
-impl From<BuildError> for AppError {
-    fn from(err: BuildError) -> Self {
-        Self::Build(err)
-    }
-}
-
-impl From<finchc::DriverError> for AppError {
-    fn from(err: finchc::DriverError) -> Self {
-        Self::Doctest(err)
-    }
-}
-
-impl From<FmtCmdError> for AppError {
-    fn from(err: FmtCmdError) -> Self {
-        Self::Fmt(err)
-    }
-}
-
-impl From<LintCmdError> for AppError {
-    fn from(err: LintCmdError) -> Self {
-        Self::Lint(err)
-    }
-}
+finchc::wrap_errors!(AppError {
+    Cli(CliError),
+    Scaffold(ScaffoldError),
+    Workspace(WorkspaceError),
+    Build(BuildError),
+    Driver(DriverError),
+    Fmt(FmtCmdError),
+    Lint(LintCmdError),
+});
 
 impl AppError {
     /// Renders this error into plain or ANSI text suitable for stderr.
@@ -125,7 +87,7 @@ impl AppError {
             Self::Scaffold(err) => format!("error: {err}\n"),
             Self::Workspace(err) => format!("error: {err}\n"),
             Self::Build(err) => err.render(color),
-            Self::Doctest(err) => err.render(color),
+            Self::Driver(err) => err.render(color),
             Self::Fmt(err) => format!("{err}"),
             Self::Lint(err) => err.render(color),
             Self::LspNotFound { searched } => {
@@ -139,11 +101,6 @@ impl AppError {
                 msg.push_str("hint: build or install `finch-lsp` (`cargo install --path crates/finch-lsp`) or place it on PATH\n");
                 msg
             }
-            Self::Io {
-                action,
-                path,
-                source,
-            } => format!("error: failed to {action} `{}`: {source}\n", path.display()),
         }
     }
 }
@@ -246,11 +203,10 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             let status = ProcessCommand::new(&built.binary_path)
                 .args(&args.app_args)
                 .status()
-                .map_err(|source| AppError::Io {
-                    action: "execute compiled binary",
-                    path: built.binary_path.clone(),
-                    source,
-                })?;
+                .map_err(DriverError::io(
+                    "execute compiled binary",
+                    &built.binary_path,
+                ))?;
             Ok(status.code().unwrap_or(1))
         }
         Command::Test(args) => {
@@ -325,13 +281,9 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             let ws = Workspace::discover(cwd, args.manifest_path.as_deref(), None)?;
             let members = ws.members.clone();
             let ws = ws.with_dev_dependencies(&members)?;
-            metadata::write(&ws, args.release, std::io::stdout().lock()).map_err(|source| {
-                AppError::Io {
-                    action: "write workspace metadata for",
-                    path: ws.root_dir.clone(),
-                    source,
-                }
-            })?;
+            metadata::write(&ws, args.release, std::io::stdout().lock()).map_err(
+                DriverError::io("write workspace metadata for", &ws.root_dir),
+            )?;
             Ok(0)
         }
         Command::Tree(args) => {
@@ -347,11 +299,8 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             let mut removed_any = false;
             for dir in [&ws.target_dir, &ws.cache_dir] {
                 if dir.exists() {
-                    fs::remove_dir_all(dir).map_err(|source| AppError::Io {
-                        action: "remove build artifact directory",
-                        path: dir.clone(),
-                        source,
-                    })?;
+                    fs::remove_dir_all(dir)
+                        .map_err(DriverError::io("remove build artifact directory", dir))?;
                     removed_any = true;
                     if args.verbose {
                         eprintln!("     Removed {}", dir.display());
@@ -370,61 +319,32 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
 /// Locates and executes `finch-lsp` from the sibling directory of `finch`,
 /// `~/.cargo/bin/finch-lsp`, or `PATH`, forwarding arguments and stdio.
 pub fn run_lsp(forward_args: &[String]) -> Result<i32, AppError> {
-    let mut searched = Vec::new();
-    let exe_name = "finch-lsp";
+    let beside_finch = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.to_path_buf()));
+    let cargo_bin = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo/bin"));
+    let on_path = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .unwrap_or_default();
 
-    // 1. Sibling next to the current `finch` executable.
-    let mut resolved: Option<PathBuf> = None;
-    if let Ok(cur_exe) = std::env::current_exe()
-        && let Some(dir) = cur_exe.parent()
-    {
-        let sibling = dir.join(exe_name);
-        if sibling.is_file() {
-            resolved = Some(sibling);
-        } else {
-            searched.push(sibling);
-        }
-    }
-
-    // 2. `~/.cargo/bin/finch-lsp`.
-    if resolved.is_none()
-        && let Some(home) = std::env::var_os("HOME")
-    {
-        let cargo_bin = PathBuf::from(home)
-            .join(".cargo")
-            .join("bin")
-            .join(exe_name);
-        if cargo_bin.is_file() {
-            resolved = Some(cargo_bin);
-        } else {
-            searched.push(cargo_bin);
-        }
-    }
-
-    // 3. `PATH`.
-    if resolved.is_none()
-        && let Some(path_var) = std::env::var_os("PATH")
-    {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(exe_name);
-            if candidate.is_file() {
-                resolved = Some(candidate);
-                break;
-            }
-        }
-    }
-
-    let Some(lsp_bin) = resolved else {
-        return Err(AppError::LspNotFound { searched });
+    let named: Vec<PathBuf> = beside_finch
+        .into_iter()
+        .chain(cargo_bin)
+        .map(|dir| dir.join("finch-lsp"))
+        .collect();
+    let on_path = on_path.into_iter().map(|dir| dir.join("finch-lsp"));
+    let Some(lsp_bin) = named
+        .iter()
+        .cloned()
+        .chain(on_path)
+        .find(|path| path.is_file())
+    else {
+        return Err(AppError::LspNotFound { searched: named });
     };
 
     let status = ProcessCommand::new(&lsp_bin)
         .args(forward_args)
         .status()
-        .map_err(|source| AppError::Io {
-            action: "launch `finch-lsp`",
-            path: lsp_bin,
-            source,
-        })?;
+        .map_err(DriverError::io("launch `finch-lsp`", &lsp_bin))?;
     Ok(status.code().unwrap_or(1))
 }

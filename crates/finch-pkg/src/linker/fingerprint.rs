@@ -7,6 +7,7 @@ use std::path::Path;
 use finch_abi::{ABI_VERSION, SupportedTarget};
 use finch_codegen::LinkOptions;
 use finch_sema::PackageInput;
+use finchc::DriverError;
 
 use super::{BuildConfig, BuildError, COMPILER_VERSION, ResolvedRustBinding};
 use crate::workspace::{BinTarget, PackageInfo};
@@ -86,21 +87,15 @@ pub(super) fn binary(source_key: &str, options: &LinkOptions) -> Result<String, 
     }
     if let Some(runtime) = &options.runtime_lib {
         hash.update_bytes(runtime.as_os_str().as_encoded_bytes());
-        hash.runtime(runtime).map_err(|source| BuildError::Io {
-            action: "fingerprint runtime archive",
-            path: runtime.clone(),
-            source,
-        })?;
+        hash.runtime(runtime)
+            .map_err(DriverError::io("fingerprint runtime archive", runtime))?;
     }
     // Cargo may copy a fresh staticlib back to its output path even on a
     // cache hit. The file identity can change while the program stays identical.
     for archive in &options.extra_libs {
         hash.update_bytes(archive.as_os_str().as_encoded_bytes());
-        hash.contents(archive).map_err(|source| BuildError::Io {
-            action: "fingerprint native archive",
-            path: archive.clone(),
-            source,
-        })?;
+        hash.contents(archive)
+            .map_err(DriverError::io("fingerprint native archive", archive))?;
     }
     Ok(format!("{source_key} {}", hash.finish_hex()))
 }

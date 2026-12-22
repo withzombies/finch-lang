@@ -76,17 +76,10 @@ pub enum LintCmdError {
     },
 }
 
-impl From<WorkspaceError> for LintCmdError {
-    fn from(err: WorkspaceError) -> Self {
-        Self::Workspace(err)
-    }
-}
-
-impl From<BuildError> for LintCmdError {
-    fn from(err: BuildError) -> Self {
-        Self::Build(err)
-    }
-}
+finchc::wrap_errors!(LintCmdError {
+    Workspace(WorkspaceError),
+    Build(BuildError),
+});
 
 impl LintCmdError {
     /// Renders this error into plain or ANSI text suitable for stderr.

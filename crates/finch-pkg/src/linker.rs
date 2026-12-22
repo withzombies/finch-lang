@@ -5,23 +5,23 @@
 mod fingerprint;
 
 use core::fmt;
+use finchc::driver::{ScopedDir, unique_name};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use finch_abi::{ABI_VERSION, SupportedTarget};
 use finch_bindgen::{BindgenError, build_generated_wrapper_staticlib};
 use finch_codegen::{CodegenError, LinkError, LinkOptions, LinkedExecutable, link_executable};
-use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, SourceMap};
+use finch_diagnostics::ColorMode;
 use finch_sema::{
     ExternalModuleSummary, ImportGraph, ModuleInput, ModuleSummary, PackageInput, SemaConfig,
     SemaOutput, check_package_for,
 };
 pub use finchc::ResolvedRustDep as ResolvedRustBinding;
 use finchc::backend::{LoweringError, Product};
-use finchc::{RuntimeLocateError, RuntimeSearchConfig, locate_runtime_lib};
+use finchc::{DriverError, RuntimeLocateError, RuntimeSearchConfig, locate_runtime_lib};
 use serde::{Deserialize, Serialize};
 
 use crate::workspace::{
@@ -103,18 +103,8 @@ pub struct CheckReport {
 #[derive(Debug)]
 pub enum BuildError {
     Workspace(WorkspaceError),
-    Bindgen(BindgenError),
-    Diagnostics {
-        source_map: SourceMap,
-        diagnostics: DiagnosticBag,
-    },
-    MirLowering {
-        source_map: SourceMap,
-        diagnostics: DiagnosticBag,
-    },
-    Codegen(CodegenError),
-    Link(LinkError),
-    Runtime(RuntimeLocateError),
+    /// The compiler, the linker or a file failed.
+    Driver(DriverError),
     ArchiveFailed {
         archive: PathBuf,
         tool: String,
@@ -125,74 +115,24 @@ pub enum BuildError {
         path: PathBuf,
         message: String,
     },
-    Io {
-        action: &'static str,
-        path: PathBuf,
-        source: std::io::Error,
-    },
 }
 
-impl From<WorkspaceError> for BuildError {
-    fn from(err: WorkspaceError) -> Self {
-        Self::Workspace(err)
-    }
-}
-
-impl From<BindgenError> for BuildError {
-    fn from(err: BindgenError) -> Self {
-        Self::Bindgen(err)
-    }
-}
-
-impl From<LoweringError> for BuildError {
-    fn from(error: LoweringError) -> Self {
-        Self::MirLowering {
-            source_map: error.source_map,
-            diagnostics: error.diagnostics,
-        }
-    }
-}
-
-impl From<CodegenError> for BuildError {
-    fn from(err: CodegenError) -> Self {
-        Self::Codegen(err)
-    }
-}
-
-impl From<LinkError> for BuildError {
-    fn from(err: LinkError) -> Self {
-        Self::Link(err)
-    }
-}
-
-impl From<RuntimeLocateError> for BuildError {
-    fn from(err: RuntimeLocateError) -> Self {
-        Self::Runtime(err)
-    }
-}
+finchc::wrap_errors!(BuildError {
+    Workspace(WorkspaceError),
+    Driver(DriverError),
+    Driver(BindgenError),
+    Driver(LoweringError),
+    Driver(CodegenError),
+    Driver(LinkError),
+    Driver(RuntimeLocateError),
+});
 
 impl BuildError {
     /// Renders this error into plain or ANSI diagnostic text.
     pub fn render(&self, color: ColorMode) -> String {
         match self {
-            Self::Diagnostics {
-                source_map,
-                diagnostics,
-            }
-            | Self::MirLowering {
-                source_map,
-                diagnostics,
-            } => DiagnosticEmitter::new(source_map, color).render_bag(diagnostics),
-            Self::Bindgen(err) => {
-                let empty_map = SourceMap::new();
-                let mut bag = DiagnosticBag::new();
-                bag.emit(err.to_diagnostic());
-                DiagnosticEmitter::new(&empty_map, color).render_bag(&bag)
-            }
+            Self::Driver(err) => err.render(color),
             Self::Workspace(err) => format!("error: {err}\n"),
-            Self::Codegen(err) => format!("error: code generation failed: {err}\n"),
-            Self::Link(err) => format!("error: linking failed: {err}\n"),
-            Self::Runtime(err) => format!("error: {err}\n"),
             Self::ArchiveFailed {
                 archive,
                 tool,
@@ -210,11 +150,6 @@ impl BuildError {
                     path.display()
                 )
             }
-            Self::Io {
-                action,
-                path,
-                source,
-            } => format!("error: failed to {action} `{}`: {source}\n", path.display()),
         }
     }
 }
@@ -336,17 +271,8 @@ pub fn build_workspace_packages(
     for pkg_name in selected_packages {
         let pkg = ws.package(pkg_name)?;
 
-        // Always build upstream shared Finch library dependencies in topological order.
-        let topo = ws.topo_order_for(pkg_name, false)?;
-        for dep_name in &topo {
-            if dep_name == pkg_name {
-                continue;
-            }
-            let dep_pkg = ws.package(dep_name)?;
-            if dep_pkg.targets.lib.is_some() {
-                let _ = session.ensure_library_built(dep_pkg)?;
-            }
-        }
+        // Always build upstream shared Finch library dependencies.
+        session.ensure_upstream_built(pkg)?;
 
         if !filter.bins_only && pkg.targets.lib.is_some() {
             let _ = session.ensure_library_built(pkg)?;
@@ -485,24 +411,29 @@ impl<'a> BuildSession<'a> {
         })
     }
 
+    /// Build the libraries that `pkg` uses, in topological order, and return
+    /// their fingerprints by package name.
+    fn ensure_upstream_built(
+        &mut self,
+        pkg: &PackageInfo,
+    ) -> Result<BTreeMap<String, String>, BuildError> {
+        let mut fingerprints = BTreeMap::new();
+        for name in self.ws.topo_order_for(&pkg.name, false)? {
+            let dep = self.ws.package(&name)?;
+            if name != pkg.name && dep.targets.lib.is_some() {
+                fingerprints.insert(name, self.ensure_library_built(dep)?.fingerprint);
+            }
+        }
+        Ok(fingerprints)
+    }
+
     fn ensure_library_built(&mut self, pkg: &PackageInfo) -> Result<BuiltLibrary, BuildError> {
         if let Some(existing) = self.built_libs.get(&pkg.name) {
             return Ok(existing.clone());
         }
 
         // 1. Build direct & transitive upstream library dependencies first (topological order).
-        let mut upstream_fps: BTreeMap<String, String> = BTreeMap::new();
-        let topo = self.ws.topo_order_for(&pkg.name, false)?;
-        for dep_name in &topo {
-            if dep_name == &pkg.name {
-                continue;
-            }
-            let dep_pkg = self.ws.package(dep_name)?;
-            if dep_pkg.targets.lib.is_some() {
-                let dep_built = self.ensure_library_built(dep_pkg)?;
-                upstream_fps.insert(dep_pkg.name.clone(), dep_built.fingerprint);
-            }
-        }
+        let upstream_fps = self.ensure_upstream_built(pkg)?;
 
         // 2. Resolve `[rust.*]` bindings for `pkg` and compute deterministic fingerprint.
         let (pkg_input, rust_bindings) = assemble_library_package_input(
@@ -554,11 +485,8 @@ impl<'a> BuildSession<'a> {
                 .lower(sema, self.ws.target, self.config.release)?
                 .emit()?;
 
-            fs::create_dir_all(&deps_dir).map_err(|source| BuildError::Io {
-                action: "create deps directory",
-                path: deps_dir.clone(),
-                source,
-            })?;
+            fs::create_dir_all(&deps_dir)
+                .map_err(DriverError::io("create deps directory", &deps_dir))?;
 
             archive_object_to_staticlib(&pkg.name, &compiled_obj.object_bytes, &archive_path)?;
 
@@ -590,14 +518,10 @@ impl<'a> BuildSession<'a> {
         bin: &BinTarget,
     ) -> Result<BuiltBinary, BuildError> {
         // 1. Ensure all upstream shared Finch libraries AND `pkg`'s own lib (if present) are built first!
-        let mut dep_fps: BTreeMap<String, String> = BTreeMap::new();
-        let topo = self.ws.topo_order_for(&pkg.name, false)?;
-        for dep_name in &topo {
-            let dep_pkg = self.ws.package(dep_name)?;
-            if dep_pkg.targets.lib.is_some() {
-                let built_lib = self.ensure_library_built(dep_pkg)?;
-                dep_fps.insert(dep_pkg.name.clone(), built_lib.fingerprint);
-            }
+        let mut dep_fps = self.ensure_upstream_built(pkg)?;
+        if pkg.targets.lib.is_some() {
+            let own = self.ensure_library_built(pkg)?;
+            dep_fps.insert(pkg.name.clone(), own.fingerprint);
         }
 
         // 2. Assemble full binary `PackageInput` and compute binary fingerprint.
@@ -672,11 +596,8 @@ impl<'a> BuildSession<'a> {
         };
         let linked: LinkedExecutable = link_executable(&compiled_obj, &link.options)?;
 
-        fs::create_dir_all(&deps_dir).map_err(|source| BuildError::Io {
-            action: "create deps directory",
-            path: deps_dir.clone(),
-            source,
-        })?;
+        fs::create_dir_all(&deps_dir)
+            .map_err(DriverError::io("create deps directory", &deps_dir))?;
         write_bytes_atomic(&fp_path, link.fingerprint.as_bytes())?;
 
         Ok(BuiltBinary {
@@ -698,7 +619,7 @@ pub(crate) fn run_sema_reporting(
     Ok(checked)
 }
 
-/// Runs `finch_sema::check_package_for` and converts diagnostics to [`BuildError::Diagnostics`].
+/// Runs `finch_sema::check_package_for` and converts diagnostics to an error.
 pub fn run_sema_checked(
     pkg_input: &PackageInput,
     target: SupportedTarget,
@@ -706,10 +627,10 @@ pub fn run_sema_checked(
 ) -> Result<SemaOutput, BuildError> {
     let sema = check_package_for(pkg_input, SemaConfig { target }, graph);
     if !sema.is_ok() {
-        return Err(BuildError::Diagnostics {
+        return Err(BuildError::Driver(DriverError::Diagnostics {
             source_map: sema.source_map,
             diagnostics: sema.diagnostics,
-        });
+        }));
     }
     Ok(sema)
 }
@@ -768,11 +689,7 @@ pub(crate) fn assemble_integration_test_input(
 }
 
 pub(crate) fn read_source(path: &Path, action: &'static str) -> Result<String, BuildError> {
-    fs::read_to_string(path).map_err(|source| BuildError::Io {
-        action,
-        path: path.to_path_buf(),
-        source,
-    })
+    Ok(fs::read_to_string(path).map_err(DriverError::io(action, path))?)
 }
 
 /// A module of one file, followed by the library that it can import.
@@ -914,11 +831,10 @@ fn write_check_metadata(
         .target_dir
         .join(config.profile_dir_name())
         .join("deps/check");
-    fs::create_dir_all(&check_dir).map_err(|source| BuildError::Io {
-        action: "create check metadata directory",
-        path: check_dir.clone(),
-        source,
-    })?;
+    fs::create_dir_all(&check_dir).map_err(DriverError::io(
+        "create check metadata directory",
+        &check_dir,
+    ))?;
     let meta_path = check_dir.join(format!("{}.meta", pkg.name));
     let meta_file = build_package_meta_file(pkg, &sema.package, ws.target, "check");
     write_json_atomic(&meta_path, &meta_file)
@@ -961,20 +877,14 @@ pub fn archive_object_to_staticlib(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|source| BuildError::Io {
-        action: "create archive parent directory",
-        path: parent.to_path_buf(),
-        source,
-    })?;
+    fs::create_dir_all(parent)
+        .map_err(DriverError::io("create archive parent directory", parent))?;
 
-    let tmp_dir = ScopedTempDir::create_in(parent, "finch-ar")?;
+    let tmp_dir = ScopedDir::create_in(parent, ".finch-ar", "create temporary archive directory")?;
 
     let obj_path = tmp_dir.path().join(format!("{pkg_name}.o"));
-    fs::write(&obj_path, object_bytes).map_err(|source| BuildError::Io {
-        action: "write library object file",
-        path: obj_path.clone(),
-        source,
-    })?;
+    fs::write(&obj_path, object_bytes)
+        .map_err(DriverError::io("write library object file", &obj_path))?;
 
     let staged_archive = tmp_dir.path().join(format!("lib{pkg_name}.a"));
     let ar_bin = if Path::new("/usr/bin/ar").is_file() {
@@ -988,11 +898,7 @@ pub fn archive_object_to_staticlib(
         .arg(&staged_archive)
         .arg(&obj_path)
         .output()
-        .map_err(|source| BuildError::Io {
-            action: "invoke archiver `ar`",
-            path: PathBuf::from(ar_bin),
-            source,
-        })?;
+        .map_err(DriverError::io("invoke archiver `ar`", Path::new(ar_bin)))?;
 
     if !output.status.success() {
         return Err(BuildError::ArchiveFailed {
@@ -1003,11 +909,8 @@ pub fn archive_object_to_staticlib(
         });
     }
 
-    fs::rename(&staged_archive, archive_path).map_err(|source| BuildError::Io {
-        action: "install static archive",
-        path: archive_path.to_path_buf(),
-        source,
-    })?;
+    fs::rename(&staged_archive, archive_path)
+        .map_err(DriverError::io("install static archive", archive_path))?;
 
     Ok(())
 }
@@ -1025,60 +928,15 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), BuildError> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|source| BuildError::Io {
-        action: "create output parent directory",
-        path: parent.to_path_buf(),
-        source,
-    })?;
+    fs::create_dir_all(parent)
+        .map_err(DriverError::io("create output parent directory", parent))?;
 
-    let seq = next_temp_seq();
-    let pid = std::process::id();
-    let staged_path = parent.join(format!(".finch-tmp-{pid}-{seq}"));
-    fs::write(&staged_path, bytes).map_err(|source| BuildError::Io {
-        action: "write temporary file",
-        path: staged_path.clone(),
-        source,
-    })?;
+    let staged_path = parent.join(unique_name(".finch-tmp"));
+    fs::write(&staged_path, bytes)
+        .map_err(DriverError::io("write temporary file", &staged_path))?;
     if let Err(source) = fs::rename(&staged_path, path) {
         let _ = fs::remove_file(&staged_path);
-        return Err(BuildError::Io {
-            action: "install output file",
-            path: path.to_path_buf(),
-            source,
-        });
+        return Err(DriverError::io("install output file", path)(source).into());
     }
     Ok(())
-}
-
-fn next_temp_seq() -> u64 {
-    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
-}
-
-struct ScopedTempDir {
-    path: PathBuf,
-}
-
-impl ScopedTempDir {
-    fn create_in(parent: &Path, prefix: &str) -> Result<Self, BuildError> {
-        let seq = next_temp_seq();
-        let pid = std::process::id();
-        let dir = parent.join(format!(".{prefix}-{pid}-{seq}"));
-        fs::create_dir_all(&dir).map_err(|source| BuildError::Io {
-            action: "create temporary archive directory",
-            path: dir.clone(),
-            source,
-        })?;
-        Ok(Self { path: dir })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for ScopedTempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
 }

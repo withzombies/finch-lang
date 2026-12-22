@@ -5,6 +5,18 @@
 //! `finchc check`, `finchc test`, `finchc new`, `finchc init`, and `dump-*`
 //! compiler inspection subcommands).
 
+/// Let `?` turn each of these errors into the named variant of `$target`.
+#[macro_export]
+macro_rules! wrap_errors {
+    ($target:ident { $($variant:ident($error:ty),)+ }) => {
+        $(impl From<$error> for $target {
+            fn from(error: $error) -> Self {
+                Self::$variant(error.into())
+            }
+        })+
+    };
+}
+
 pub mod args;
 pub mod backend;
 pub mod cache;
