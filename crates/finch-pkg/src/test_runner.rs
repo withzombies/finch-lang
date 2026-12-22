@@ -120,7 +120,9 @@ fn filter_tests_for_target(
         // Leave malformed source untouched for the normal diagnostic pass.
         if drop
             && !bag.has_errors()
-            && let Some(slice) = bytes.get_mut(decl.span.start.to_usize()..decl.span.end.to_usize())
+            && let Some(slice) = bytes.get_mut(
+                comments_above(source, decl.span.start.to_usize())..decl.span.end.to_usize(),
+            )
         {
             for byte in slice {
                 if !matches!(*byte, b'\n' | b'\r') {
@@ -133,6 +135,25 @@ fn filter_tests_for_target(
         source: String::from_utf8(bytes).unwrap_or_else(|_| source.to_string()),
         kept_tests,
     }
+}
+
+/// Start of the comment lines directly above `start`. A declaration's span
+/// omits its `///` lines. Left behind, they would document the next
+/// declaration or stand alone at the end of the file, which is an error.
+fn comments_above(source: &str, start: usize) -> usize {
+    let mut at = start;
+    let mut lines = source.get(..start).unwrap_or_default();
+    while let Some(line) = lines.split_inclusive('\n').next_back() {
+        let text = line.trim();
+        if !(text.is_empty() || text.starts_with("//")) {
+            break;
+        }
+        lines = &lines[..lines.len() - line.len()];
+        if !text.is_empty() {
+            at = lines.len();
+        }
+    }
+    at
 }
 
 fn filter_tests_in_modules(

@@ -664,6 +664,22 @@ fn failing_test_exits_nonzero_and_preserves_source_offsets_when_filtering() {
     assert!(!stripped.source.contains("func "));
     assert!(filtered.source.contains("@Test\npub func beta()"));
 
+    // A test's comments go with it, wherever it sits in the file.
+    let commented = "/// One.\nfunc one() {}\n\n/// Alpha.\n\n// Note.\n@Test\nfunc alpha() {}\n\n/// Beta.\n@Test\nfunc beta() {}\n";
+    for (keep, lost) in [("alpha", "Beta."), ("beta", "Alpha.")] {
+        let mode = finch_pkg::TestStripMode::Filter(keep);
+        let left = finch_pkg::filter_test_attributes(commented, mode).source;
+        assert_eq!(left.len(), commented.len());
+        assert!(left.contains("/// One.\nfunc one() {}"), "{left}");
+        assert!(
+            left.contains(&format!("func {keep}")) && !left.contains(lost),
+            "{left}"
+        );
+        // Filtering again reports nothing if what is left still parses.
+        let again = finch_pkg::filter_test_attributes(&left, mode);
+        assert_eq!(again.kept_tests, vec![keep.to_string()], "{left}");
+    }
+
     // 2. Failing `@Test` returns non-zero exit code from `finch test`
     let tmp = TempDir::new().expect("tempdir");
     let pkg = tmp.path().join("failing_pkg");
@@ -678,6 +694,13 @@ fn failing_test_exits_nonzero_and_preserves_source_offsets_when_filtering() {
         "@Test\nfunc testPasses() {\n    #expect(1 + 1 == 2)\n}\n\n@Test\nfunc testBoom() {\n    #expect(2 + 2 == 5)\n}\n",
     )
     .expect("lib");
+    fs::write(
+        pkg.join("src/last_tests.finch"),
+        "/// Runs last in its file.\n@Test\nfunc testDocumented() {\n    #expect(true)\n}\n",
+    )
+    .expect("documented test");
+    let chosen = run_finch(&pkg, &["test", "testPasses"]);
+    assert_ok(&chosen, "a filter that leaves out a documented test");
 
     let out = run_finch(&pkg, &["test"]);
     assert!(
