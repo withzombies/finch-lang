@@ -96,9 +96,26 @@ func sqlRewriteSkipsQuotesAndComments() {
     #expect(rewritePlaceholders("SELECT price::numeric, $$ FROM t", to: .postgres) == .ok(("SELECT price::numeric, $$ FROM t", [])))
 }
 
+@Test(arguments: [
+    // In MySQL a backslash escapes in both kinds of quotes.
+    ("SELECT \"a\\\"?\", 'b\\'?', ? # it's ?\n, 5--?", SqlDialect.mysql, "SELECT \"a\\\"?\", 'b\\'?', ? # it's ?\n, 5--?", 2),
+    ("SELECT 1 --\n, ? -- ?", .mysql, "SELECT 1 --\n, ? -- ?", 1),
+    // In PostgreSQL only E'...' has escapes, and only there does the quote continue.
+    ("SELECT E'a\\'?', 'b\\', ?, type'c\\'", .postgres, "SELECT E'a\\'?', 'b\\', $1, type'c\\'", 1),
+    ("SELECT $$?$$, $a$ $1 $b$ ? $a$, $1", .postgres, "SELECT $$?$$, $a$ $1 $b$ ? $a$, $1", 1),
+    ("SELECT ?, $a$ ? $b$ ?", .postgres, "SELECT $1, $a$ ? $b$ ?", 1),
+    ("SELECT cost$1, /* a /* ? */ ? */ ?", .postgres, "SELECT cost$1, /* a /* ? */ ? */ $1", 1),
+    ("SELECT tags ? $1, data @? $2", .postgres, "SELECT tags ? $1, data @? $2", 2),
+    ("SELECT [a?], ?, `b?` /* /* ? */", .sqlite, "SELECT [a?], ?1, `b?` /* /* ? */", 1),
+    ("SELECT 'a\\', ?", .sqlite, "SELECT 'a\\', ?1", 1),
+])
+func sqlRewriteKnowsTheQuotesOfEachDialect(_ query: String, _ target: SqlDialect, _ want: String, _ count: Int) {
+    #expect(rewritePlaceholders(query, to: target) == .ok((want, [0, 1].slice(0..<count))))
+}
+
 @Test
 func sqlRewriteRejectsMalformedPlaceholders() {
-    let mixed = rewritePlaceholders("SELECT $1, ?", to: .postgres)
+    let mixed = rewritePlaceholders("SELECT $1, ?", to: .sqlite)
     #expect(mixed.isErr)
     let zero = rewritePlaceholders("SELECT $0", to: .mysql)
     #expect(zero.isErr)

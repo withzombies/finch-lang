@@ -234,6 +234,11 @@ missing permission or a statement timeout. After `.connection`,
 `.protocolError` or `.closed` the session is gone. A pool opens a new one for
 the next caller.
 
+Write parameters as `$1` or as `?`. The drivers know the quotes and comments
+of their own server and leave them alone, so `'really?'` stays text. Some
+PostgreSQL operators contain a `?`. Use `$1` for the parameters of such a
+statement, as in `SELECT tags ? $1`.
+
 A column can hold text that is not UTF-8, for example in a PostgreSQL
 database with the encoding `SQL_ASCII`. Every driver then returns
 `.err(.decode("column 'name' holds text that is not UTF-8"))` and changes
