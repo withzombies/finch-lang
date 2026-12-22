@@ -466,6 +466,16 @@ fn resolve_on_name(
     Some((SymbolTarget::Def(def_id), name.span))
 }
 
+fn enum_case(snap: &AnalysisSnapshot, enum_def: DefId, tag: u32) -> SymbolTarget {
+    let info = snap.ctx.enums.get(&enum_def);
+    let case = info.and_then(|e| e.cases.iter().find(|c| c.tag == tag));
+    SymbolTarget::EnumCase {
+        enum_def,
+        tag,
+        case_name: case.map(|c| c.name.clone()).unwrap_or_default(),
+    }
+}
+
 /// The name of a type, or of one of its fields or computed properties.
 fn resolve_on_type_name(
     snap: &AnalysisSnapshot,
@@ -548,83 +558,39 @@ fn resolve_in_hir_expr(
             Some((SymbolTarget::Def(*prop_def), span))
         }
         HirExprKind::EnumUnit { enum_def, tag } => {
-            let case_name = snap
-                .ctx
-                .enums
-                .get(enum_def)
-                .and_then(|e| e.cases.iter().find(|c| c.tag == *tag))
-                .map(|c| c.name.clone())
-                .unwrap_or_default();
-            Some((
-                SymbolTarget::EnumCase {
-                    enum_def: *enum_def,
-                    tag: *tag,
-                    case_name,
-                },
-                expr.span,
-            ))
+            Some((enum_case(snap, *enum_def, *tag), expr.span))
         }
         HirExprKind::Call { target, .. } => {
             let span = ident_at_offset(file, offset)
                 .map(|(_, s)| s)
                 .unwrap_or(expr.span);
             match target {
-                CallTarget::StructInit { struct_def, .. }
-                | CallTarget::StructCopy { struct_def, .. } => {
-                    // If cursor is on an argument label matching a field name, resolve to that field!
-                    if let Some((ident, id_span)) = ident_at_offset(file, offset)
-                        && let Some(st) = snap.ctx.structs.get(struct_def)
-                        && let Some((idx, f)) =
-                            st.fields.iter().enumerate().find(|(_, f)| f.name == ident)
-                    {
-                        // Only treat as field label if followed by `:`!
-                        if followed_by_colon(file.source(), id_span.end.to_usize()) {
-                            return Some((
-                                SymbolTarget::Field {
-                                    owner_def: *struct_def,
-                                    field_index: idx,
-                                    field_name: f.name.clone(),
-                                },
-                                id_span,
-                            ));
-                        }
-                    }
-                    Some((SymbolTarget::Def(*struct_def), span))
+                CallTarget::StructInit {
+                    struct_def: def, ..
                 }
-                CallTarget::ClassInit { class_def, .. } => {
+                | CallTarget::StructCopy {
+                    struct_def: def, ..
+                }
+                | CallTarget::ClassInit { class_def: def, .. } => {
+                    // A label before `:` names a field.
                     if let Some((ident, id_span)) = ident_at_offset(file, offset)
-                        && let Some(cl) = snap.ctx.classes.get(class_def)
-                        && let Some((idx, f)) =
-                            cl.fields.iter().enumerate().find(|(_, f)| f.name == ident)
+                        && let fields = snap.ctx.stored_fields(*def)
+                        && let Some(field_index) = fields.iter().position(|f| f.name == ident)
                         && followed_by_colon(file.source(), id_span.end.to_usize())
                     {
                         return Some((
                             SymbolTarget::Field {
-                                owner_def: *class_def,
-                                field_index: idx,
-                                field_name: f.name.clone(),
+                                owner_def: *def,
+                                field_index,
+                                field_name: ident,
                             },
                             id_span,
                         ));
                     }
-                    Some((SymbolTarget::Def(*class_def), span))
+                    Some((SymbolTarget::Def(*def), span))
                 }
                 CallTarget::EnumVariant { enum_def, tag } => {
-                    let case_name = snap
-                        .ctx
-                        .enums
-                        .get(enum_def)
-                        .and_then(|e| e.cases.iter().find(|c| c.tag == *tag))
-                        .map(|c| c.name.clone())
-                        .unwrap_or_default();
-                    Some((
-                        SymbolTarget::EnumCase {
-                            enum_def: *enum_def,
-                            tag: *tag,
-                            case_name,
-                        },
-                        span,
-                    ))
+                    Some((enum_case(snap, *enum_def, *tag), span))
                 }
                 other => {
                     let def_id = resolve_call_target_def(&snap.ctx, other)?;

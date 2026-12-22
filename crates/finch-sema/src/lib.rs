@@ -59,7 +59,7 @@ pub use meta::{MetaError, ModuleSummary};
 pub use module_loader::{
     ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ExternalTraitSummary,
     ExternalTypeSummary, ExternalUnselectedHint, ImportGraph, ModuleInput, PackageInput,
-    load_directory_input,
+    child_module_name, load_directory_input,
 };
 pub use ty::{IntKind, TupleFieldTy, Ty};
 

@@ -858,3 +858,39 @@ fn case_parameters(ctx: &SemaContext, case: &finch_sema::hir::HirEnumCase) -> Ve
         })
         .collect()
 }
+
+/// The type of the innermost expression at `pos`, if inference finished.
+fn hir_ty_at_offset(snap: &AnalysisSnapshot, file_id: FileId, pos: BytePos) -> Option<Ty> {
+    let func = find_enclosing_function(snap, file_id, pos)?;
+    let (expr, _locals) = find_innermost_expr(func, file_id, pos)?;
+    known(&expr.ty)
+}
+
+/// The type of `self`, a local or a module binding that `ident` names at `pos`.
+fn lookup_ident_ty(
+    snap: &AnalysisSnapshot,
+    file_id: FileId,
+    mod_id: ModuleId,
+    pos: BytePos,
+    ident: &str,
+) -> Option<Ty> {
+    if let Some(func) = find_enclosing_function(snap, file_id, pos) {
+        if ident == "self"
+            && let Some(owner) = &func.owner_ty
+        {
+            return Some(owner.clone());
+        }
+        let mut locals = func.locals.iter();
+        if let Some(local) = locals.find(|l| !l.is_temporary && l.name == ident)
+            && let Some(ty) = known(&local.ty)
+        {
+            return Some(ty);
+        }
+    }
+    let binding = snap.ctx.modules.get(&mod_id)?.values.get(ident)?;
+    known(&snap.ctx.module_lets.get(binding)?.ty)
+}
+
+fn known(ty: &Ty) -> Option<Ty> {
+    (!ty.is_error() && !ty.contains_infer()).then(|| ty.clone())
+}

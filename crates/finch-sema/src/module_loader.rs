@@ -511,6 +511,16 @@ pub fn load_directory_input(
     })
 }
 
+/// The name of the module in subdirectory `dir` of module `parent`. The files
+/// of `main` have no name for others to import, so it adds no prefix.
+pub fn child_module_name(parent: &str, dir: &str) -> String {
+    if parent.is_empty() || parent == "main" {
+        dir.to_string()
+    } else {
+        format!("{parent}.{dir}")
+    }
+}
+
 fn collect_dir_modules(
     dir: &Path,
     mod_name: &str,
@@ -549,11 +559,7 @@ fn collect_dir_modules(
     }
 
     for (sub_path, sub_name) in subdirs {
-        let child_mod = if mod_name.is_empty() || mod_name == "main" {
-            sub_name
-        } else {
-            format!("{mod_name}.{sub_name}")
-        };
+        let child_mod = child_module_name(mod_name, &sub_name);
         collect_dir_modules(&sub_path, &child_mod, out)?;
     }
 

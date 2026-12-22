@@ -2,6 +2,7 @@
 //! calls, synthesized `init`/`copy`, fields, enum variants, `TypeFacts`, and prelude/stdlib items.
 
 use finch_diagnostics::{BytePos, FileId, Span};
+use finch_sema::collect::FieldInfo;
 use finch_sema::{CallTarget, DefId, HirExprKind, HirFunction, HirLocal, ModuleId, WellKnown};
 
 use crate::analysis::goto::{SymbolTarget, resolve_symbol_at};
@@ -233,20 +234,7 @@ fn render_def_hover(snap: &AnalysisSnapshot, mod_id: ModuleId, def_id: DefId) ->
         let generics = format_generics(&snap.ctx, &st.generics);
         let mut sig = format!("{vis}struct {}{generics}", st.name);
         if !st.fields.is_empty() {
-            sig.push_str(" {\n");
-            for f in &st.fields {
-                if !crate::analysis::is_visible_from(f.vis, st.module_id, mod_id) {
-                    continue;
-                }
-                let fv = if f.vis.is_pub() { "pub " } else { "" };
-                let kw = if f.is_var { "var" } else { "let" };
-                sig.push_str(&format!(
-                    "    {fv}{kw} {}: {}\n",
-                    f.name,
-                    snap.ctx.display_ty(&f.ty)
-                ));
-            }
-            sig.push('}');
+            sig.push_str(&visible_fields(snap, &st.fields, st.module_id, mod_id));
         }
         let doc = snap.doc_for_span(st.span).or(wk_doc);
         let facts = snap.ctx.type_facts.get(&def_id).and_then(format_type_facts);
@@ -259,21 +247,7 @@ fn render_def_hover(snap: &AnalysisSnapshot, mod_id: ModuleId, def_id: DefId) ->
         let kind = if cl.is_actor { "actor" } else { "class" };
         let mut sig = format!("{vis}{kind} {}{generics}", cl.name);
         if !cl.is_actor && !cl.fields.is_empty() {
-            sig.push_str(" {\n");
-            for f in &cl.fields {
-                if !crate::analysis::is_visible_from(f.vis, cl.module_id, mod_id) {
-                    continue;
-                }
-                let fv = if f.vis.is_pub() { "pub " } else { "" };
-                let wk = if f.is_weak { "weak " } else { "" };
-                let kw = if f.is_var { "var" } else { "let" };
-                sig.push_str(&format!(
-                    "    {fv}{wk}{kw} {}: {}\n",
-                    f.name,
-                    snap.ctx.display_ty(&f.ty)
-                ));
-            }
-            sig.push('}');
+            sig.push_str(&visible_fields(snap, &cl.fields, cl.module_id, mod_id));
         }
         let doc = snap.doc_for_span(cl.span).or(wk_doc);
         let facts = snap.ctx.type_facts.get(&def_id).and_then(format_type_facts);
@@ -345,34 +319,49 @@ fn render_def_hover(snap: &AnalysisSnapshot, mod_id: ModuleId, def_id: DefId) ->
     }
 
     // Computed properties stored on structs/classes.
-    for st in snap.ctx.structs.values() {
-        if let Some(prop) = st.computed_props.iter().find(|p| p.def_id == def_id) {
+    let structs = snap.ctx.structs.values();
+    let classes = snap.ctx.classes.values();
+    let owners = structs
+        .map(|s| (&s.name, &s.computed_props))
+        .chain(classes.map(|c| (&c.name, &c.computed_props)));
+    for (owner, props) in owners {
+        if let Some(prop) = props.iter().find(|p| p.def_id == def_id) {
             let vis = if prop.vis.is_pub() { "pub " } else { "" };
             let sig = format!("{vis}var {}: {}", prop.name, snap.ctx.display_ty(&prop.ty));
             let doc = snap.doc_for_span(prop.span);
-            return Some(format_markdown_hover(
-                &sig,
-                doc,
-                Some(&format!("Computed property on `{}`", st.name)),
-            ));
-        }
-    }
-    for cl in snap.ctx.classes.values() {
-        if let Some(prop) = cl.computed_props.iter().find(|p| p.def_id == def_id) {
-            let vis = if prop.vis.is_pub() { "pub " } else { "" };
-            let sig = format!("{vis}var {}: {}", prop.name, snap.ctx.display_ty(&prop.ty));
-            let doc = snap.doc_for_span(prop.span);
-            return Some(format_markdown_hover(
-                &sig,
-                doc,
-                Some(&format!("Computed property on `{}`", cl.name)),
-            ));
+            let extra = format!("Computed property on `{owner}`");
+            return Some(format_markdown_hover(&sig, doc, Some(&extra)));
         }
     }
 
     let info = snap.ctx.defs.get(&def_id)?;
     let sig = info.name.clone();
     Some(format_markdown_hover(&sig, wk_doc, None))
+}
+
+/// The body of a type in a hover, with the fields that `from` can see.
+fn visible_fields(
+    snap: &AnalysisSnapshot,
+    fields: &[FieldInfo],
+    owner: ModuleId,
+    from: ModuleId,
+) -> String {
+    let mut text = String::from(" {\n");
+    for f in fields {
+        if crate::analysis::is_visible_from(f.vis, owner, from) {
+            text.push_str(&format!("    {}\n", field_signature(snap, f)));
+        }
+    }
+    text.push('}');
+    text
+}
+
+fn field_signature(snap: &AnalysisSnapshot, field: &FieldInfo) -> String {
+    let vis = if field.vis.is_pub() { "pub " } else { "" };
+    let weak = if field.is_weak { "weak " } else { "" };
+    let kw = if field.is_var { "var" } else { "let" };
+    let ty = snap.ctx.display_ty(&field.ty);
+    format!("{vis}{weak}{kw} {}: {ty}", field.name)
 }
 
 fn render_field_hover(
@@ -388,19 +377,12 @@ fn render_field_hover(
         return None;
     };
 
-    let vis = if field.vis.is_pub() { "pub " } else { "" };
-    let weak = if field.is_weak { "weak " } else { "" };
-    let kw = if field.is_var { "var" } else { "let" };
-    let def_suffix = if field.default_expr.is_some() || field.default_const.is_some() {
+    let default = if field.default_expr.is_some() || field.default_const.is_some() {
         " = ..."
     } else {
         ""
     };
-    let sig = format!(
-        "{vis}{weak}{kw} {}: {}{def_suffix}",
-        field.name,
-        snap.ctx.display_ty(&field.ty)
-    );
+    let sig = format!("{}{default}", field_signature(snap, field));
     let doc = snap.doc_for_span(field.span);
     Some(format_markdown_hover(
         &sig,

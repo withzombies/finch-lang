@@ -15,10 +15,10 @@ use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span};
 use finch_sema::collect::SemaContext;
 use finch_sema::{
     DefId, ExternalModuleSummary, HirModule, ModuleId, ModuleInput, PackageAnalysis, PackageInput,
-    SemaConfig, analyze_loaded_package, module_loader, target_env_for,
+    SemaConfig, analyze_loaded_package, child_module_name, module_loader, target_env_for,
 };
 use finch_syntax::TargetEnv;
-use finch_syntax::ast::{self, DeclKind, ImplItem};
+use finch_syntax::ast::{self, ClassDecl, DeclKind, ImplItem, StructDecl};
 
 use crate::position::{apply_range_edit, file_uri_to_path, path_to_file_uri};
 use crate::protocol::{Location, Position, Range, TextDocumentContentChangeEvent};
@@ -340,12 +340,7 @@ impl Workspace {
                 | PackageRootKey::SingleFile { .. }
                 | PackageRootKey::ManifestStandalone { .. }
         ) {
-            self.uri_to_package.remove(uri);
-            let mut prev = self
-                .package_caches
-                .remove(&pkg_key)
-                .map(|c| c.published_uris)
-                .unwrap_or_default();
+            let mut prev = self.retire(&pkg_key);
             prev.insert(uri.to_string());
             return (None, prev);
         }
@@ -428,11 +423,22 @@ impl Workspace {
             );
         }
 
-        let (input, extras) = self.build_package_input(&pkg_key, &overlay_docs, Some(uri));
-        let preferred_uris = build_preferred_uri_map(&overlay_docs);
+        // A temporary completion query never publishes diagnostics.
+        Some(self.analyze(&pkg_key, &overlay_docs, Some(uri), None))
+    }
+
+    fn analyze(
+        &self,
+        pkg_key: &PackageRootKey,
+        docs: &HashMap<String, OpenDocument>,
+        trigger_uri: Option<&str>,
+        lint: Option<&finch_lint::LintConfig>,
+    ) -> AnalysisSnapshot {
+        let (input, extras) = self.build_package_input(pkg_key, docs, trigger_uri);
+        let preferred_uris = build_preferred_uri_map(docs);
         let standalone_target_uri =
-            standalone_target_uri_for_key(&pkg_key, &preferred_uris, Some(uri));
-        Some(run_full_analysis_with_extras_and_scope(
+            standalone_target_uri_for_key(pkg_key, &preferred_uris, trigger_uri);
+        run_full_analysis_with_extras_and_scope(
             &input,
             SemaConfig {
                 target: self.target,
@@ -440,8 +446,15 @@ impl Workspace {
             &preferred_uris,
             &extras,
             standalone_target_uri,
-            None, // A temporary completion query never publishes diagnostics.
-        ))
+            lint,
+        )
+    }
+
+    /// Remove a cached package and return the files whose diagnostics it published.
+    fn retire(&mut self, key: &PackageRootKey) -> HashSet<String> {
+        self.uri_to_package.retain(|_, k| k != key);
+        let cache = self.package_caches.remove(key);
+        cache.map(|c| c.published_uris).unwrap_or_default()
     }
 
     fn reanalyze_for_uri(&mut self, uri: &str) -> (Arc<AnalysisSnapshot>, HashSet<String>) {
@@ -452,10 +465,7 @@ impl Workspace {
         if let Some(prev_key) = &old_key
             && prev_key != &new_key
         {
-            if let Some(old_cache) = self.package_caches.remove(prev_key) {
-                stale_published.extend(old_cache.published_uris);
-            }
-            self.uri_to_package.retain(|_, k| k != prev_key);
+            stale_published.extend(self.retire(prev_key));
         }
 
         // If transitioning INTO a Directory, also retire any obsolete SingleFile caches
@@ -473,10 +483,7 @@ impl Workspace {
                 .cloned()
                 .collect();
             for obsolete in obsolete_single_keys {
-                if let Some(old_cache) = self.package_caches.remove(&obsolete) {
-                    stale_published.extend(old_cache.published_uris);
-                }
-                self.uri_to_package.retain(|_, k| k != &obsolete);
+                stale_published.extend(self.retire(&obsolete));
             }
         }
 
@@ -493,18 +500,10 @@ impl Workspace {
         pkg_key: &PackageRootKey,
         trigger_uri: Option<&str>,
     ) -> Arc<AnalysisSnapshot> {
-        let (input, extras) = self.build_package_input(pkg_key, &self.open_docs, trigger_uri);
-        let preferred_uris = build_preferred_uri_map(&self.open_docs);
-        let standalone_target_uri =
-            standalone_target_uri_for_key(pkg_key, &preferred_uris, trigger_uri);
-        Arc::new(run_full_analysis_with_extras_and_scope(
-            &input,
-            SemaConfig {
-                target: self.target,
-            },
-            &preferred_uris,
-            &extras,
-            standalone_target_uri,
+        Arc::new(self.analyze(
+            pkg_key,
+            &self.open_docs,
+            trigger_uri,
             Some(&self.lint_config),
         ))
     }
@@ -903,7 +902,7 @@ impl Workspace {
         // `import <pkg_name>` and its submodules with full live overlays!
         let mut lib_input = load_bounded_directory_input(source_root, &pkg_name, true);
         apply_overlays_to_package(source_root, &pkg_name, true, &mut lib_input, overlays);
-        strip_bin_main_from_library_module(source_root, &pkg_name, &mut lib_input);
+        take_main_beside_lib(source_root, &pkg_name, &mut lib_input);
         input.modules.extend(lib_input.modules);
 
         let source = (manifest_dir, manifest_path, &manifest);
@@ -1115,7 +1114,7 @@ fn load_local_dependencies(
             &mut dep_input,
             dep_ctx.overlays,
         );
-        strip_bin_main_from_library_module(&dep_src, dep_name, &mut dep_input);
+        take_main_beside_lib(&dep_src, dep_name, &mut dep_input);
         for mut m in dep_input.modules {
             m.package_name = Some(dep_pkg_name.clone());
             dep_ctx.modules_out.push(m);
@@ -1203,29 +1202,24 @@ fn apply_overlays_to_package(
     }
 }
 
-/// Removes `src/main.finch` from a package's library module when `src/lib.finch` is
+/// Takes `src/main.finch` out of a package's library module when `src/lib.finch` is
 /// also present, so external standalone targets (`examples/*.finch`, `tests/*.finch`,
 /// `src/bin/*.finch`) and downstream dependents import the library cleanly without
 /// colliding on `func main()`.
-fn strip_bin_main_from_library_module(
+fn take_main_beside_lib(
     source_root: &Path,
     pkg_name: &str,
     input: &mut PackageInput,
-) {
-    let canon_lib = canonical_or_normalized(&source_root.join("lib.finch"));
-    let canon_main = canonical_or_normalized(&source_root.join("main.finch"));
-    let Some(lib_mod) = input.modules.iter_mut().find(|m| m.name == pkg_name) else {
-        return;
+) -> Option<(String, String)> {
+    let library = input.modules.iter_mut().find(|m| m.name == pkg_name)?;
+    let find = |name: &str| {
+        let wanted = canonical_or_normalized(&source_root.join(name));
+        let mut files = library.files.iter();
+        files.position(|(p, _)| canonical_or_normalized(Path::new(p)) == wanted)
     };
-    let has_lib = lib_mod
-        .files
-        .iter()
-        .any(|(p, _)| canonical_or_normalized(Path::new(p)) == canon_lib);
-    if has_lib {
-        lib_mod
-            .files
-            .retain(|(p, _)| canonical_or_normalized(Path::new(p)) != canon_main);
-    }
+    find("lib.finch")?;
+    let main = find("main.finch")?;
+    Some(library.files.remove(main))
 }
 
 /// When a package defines BOTH `src/lib.finch` and `src/main.finch` (and its
@@ -1233,31 +1227,14 @@ fn strip_bin_main_from_library_module(
 /// module `"main"` so `main.finch` can cleanly `import <pkg_name>` without
 /// triggering a self-import error (matching `finch-pkg` target layout).
 fn split_dual_bin_lib_package(source_root: &Path, pkg_name: &str, input: &mut PackageInput) {
-    if pkg_name == "main" {
-        return;
-    }
-    let canon_lib = canonical_or_normalized(&source_root.join("lib.finch"));
-    let canon_main = canonical_or_normalized(&source_root.join("main.finch"));
-
-    let Some(lib_mod) = input.modules.iter_mut().find(|m| m.name == pkg_name) else {
-        return;
-    };
-    let has_lib = lib_mod
-        .files
-        .iter()
-        .any(|(p, _)| canonical_or_normalized(Path::new(p)) == canon_lib);
-    let main_idx = lib_mod
-        .files
-        .iter()
-        .position(|(p, _)| canonical_or_normalized(Path::new(p)) == canon_main);
-
-    if has_lib && let Some(idx) = main_idx {
-        let main_entry = lib_mod.files.remove(idx);
+    if pkg_name != "main"
+        && let Some(main) = take_main_beside_lib(source_root, pkg_name, input)
+    {
         input.root_module_name = "main".to_string();
         input.modules.push(ModuleInput {
             name: "main".to_string(),
             package_name: None,
-            files: vec![main_entry],
+            files: vec![main],
         });
     }
 }
@@ -1290,23 +1267,16 @@ fn module_name_for_relative_path(root_mod_name: &str, rel_file: &Path) -> String
     let Some(parent) = rel_file.parent() else {
         return root_mod_name.to_string();
     };
-    let mut segments = Vec::new();
-    for comp in parent.components() {
-        if let Some(seg) = comp.as_os_str().to_str()
-            && !seg.is_empty()
-            && seg != "."
+    let mut name = root_mod_name.to_string();
+    for part in parent.components() {
+        if let Some(part) = part.as_os_str().to_str()
+            && !part.is_empty()
+            && part != "."
         {
-            segments.push(seg.to_string());
+            name = child_module_name(&name, part);
         }
     }
-    if segments.is_empty() {
-        return root_mod_name.to_string();
-    }
-    if root_mod_name.is_empty() || root_mod_name == "main" {
-        segments.join(".")
-    } else {
-        format!("{root_mod_name}.{}", segments.join("."))
-    }
+    name
 }
 
 /// Bounded directory loader that applies Finch's directory-as-module rule WITHOUT
@@ -1391,11 +1361,7 @@ fn collect_bounded_dir_modules(
     }
 
     for (sub_path, sub_name) in subdirs {
-        let child_mod = if mod_name.is_empty() || mod_name == "main" {
-            sub_name
-        } else {
-            format!("{mod_name}.{sub_name}")
-        };
+        let child_mod = child_module_name(mod_name, &sub_name);
         let _ =
             collect_bounded_dir_modules(&sub_path, &child_mod, depth + 1, false, visited_dirs, out);
     }
@@ -1830,108 +1796,65 @@ fn collect_doc_comments_from_ast(sf: &ast::SourceFile, out: &mut HashMap<Span, S
         if let Some(doc) = &decl.doc {
             out.insert(decl.span, doc.clone());
         }
+        // Both the whole declaration and its name lead to the comment.
+        let mut add = |doc: Option<&String>, span: Span, name: Span| {
+            if let Some(doc) = doc {
+                out.insert(span, doc.clone());
+                out.insert(name, doc.clone());
+            }
+        };
+        let outer = decl.doc.as_ref();
         match &decl.kind {
-            DeclKind::Func(f) => {
-                if let Some(doc) = f.doc.as_ref().or(decl.doc.as_ref()) {
-                    out.insert(f.span, doc.clone());
-                    out.insert(f.name.span, doc.clone());
+            DeclKind::Func(f) => add(f.doc.as_ref().or(outer), f.span, f.name.span),
+            DeclKind::Struct(StructDecl {
+                doc,
+                span,
+                name,
+                fields,
+                computed_props,
+                ..
+            })
+            | DeclKind::Class(ClassDecl {
+                doc,
+                span,
+                name,
+                fields,
+                computed_props,
+                ..
+            }) => {
+                add(doc.as_ref().or(outer), *span, name.span);
+                for field in fields {
+                    add(field.doc.as_ref(), field.span, field.name.span);
                 }
-            }
-            DeclKind::Struct(s) => {
-                if let Some(doc) = s.doc.as_ref().or(decl.doc.as_ref()) {
-                    out.insert(s.span, doc.clone());
-                    out.insert(s.name.span, doc.clone());
-                }
-                for field in &s.fields {
-                    if let Some(doc) = &field.doc {
-                        out.insert(field.span, doc.clone());
-                        out.insert(field.name.span, doc.clone());
-                    }
-                }
-                for prop in &s.computed_props {
-                    if let Some(doc) = &prop.doc {
-                        out.insert(prop.span, doc.clone());
-                        out.insert(prop.name.span, doc.clone());
-                    }
-                }
-            }
-            DeclKind::Class(c) => {
-                if let Some(doc) = c.doc.as_ref().or(decl.doc.as_ref()) {
-                    out.insert(c.span, doc.clone());
-                    out.insert(c.name.span, doc.clone());
-                }
-                for field in &c.fields {
-                    if let Some(doc) = &field.doc {
-                        out.insert(field.span, doc.clone());
-                        out.insert(field.name.span, doc.clone());
-                    }
-                }
-                for prop in &c.computed_props {
-                    if let Some(doc) = &prop.doc {
-                        out.insert(prop.span, doc.clone());
-                        out.insert(prop.name.span, doc.clone());
-                    }
+                for prop in computed_props {
+                    add(prop.doc.as_ref(), prop.span, prop.name.span);
                 }
             }
             DeclKind::Enum(e) => {
-                if let Some(doc) = e.doc.as_ref().or(decl.doc.as_ref()) {
-                    out.insert(e.span, doc.clone());
-                    out.insert(e.name.span, doc.clone());
-                }
+                add(e.doc.as_ref().or(outer), e.span, e.name.span);
                 for case in &e.cases {
-                    if let Some(doc) = &case.doc {
-                        out.insert(case.span, doc.clone());
-                        out.insert(case.name.span, doc.clone());
-                    }
+                    add(case.doc.as_ref(), case.span, case.name.span);
                 }
             }
             DeclKind::Trait(t) => {
-                if let Some(doc) = t.doc.as_ref().or(decl.doc.as_ref()) {
-                    out.insert(t.span, doc.clone());
-                    out.insert(t.name.span, doc.clone());
-                }
+                add(t.doc.as_ref().or(outer), t.span, t.name.span);
                 for assoc in &t.assoc_types {
-                    if let Some(doc) = &assoc.doc {
-                        out.insert(assoc.span, doc.clone());
-                        out.insert(assoc.name.span, doc.clone());
-                    }
+                    add(assoc.doc.as_ref(), assoc.span, assoc.name.span);
                 }
                 for m in &t.methods {
-                    if let Some(doc) = &m.doc {
-                        out.insert(m.span, doc.clone());
-                        out.insert(m.name.span, doc.clone());
-                    }
+                    add(m.doc.as_ref(), m.span, m.name.span);
                 }
             }
             DeclKind::Impl(imp) => {
                 for item in &imp.items {
                     match item {
-                        ImplItem::Init(init) => {
-                            if let Some(doc) = &init.doc {
-                                out.insert(init.span, doc.clone());
-                            }
-                        }
-                        ImplItem::Method(m) => {
-                            if let Some(doc) = &m.doc {
-                                out.insert(m.span, doc.clone());
-                                out.insert(m.name.span, doc.clone());
-                            }
-                        }
+                        ImplItem::Init(init) => add(init.doc.as_ref(), init.span, init.span),
+                        ImplItem::Method(m) => add(m.doc.as_ref(), m.span, m.name.span),
                     }
                 }
             }
-            DeclKind::TypeAlias(ta) => {
-                if let Some(doc) = ta.doc.as_ref().or(decl.doc.as_ref()) {
-                    out.insert(ta.span, doc.clone());
-                    out.insert(ta.name.span, doc.clone());
-                }
-            }
-            DeclKind::ModuleLet(ml) => {
-                if let Some(doc) = ml.doc.as_ref().or(decl.doc.as_ref()) {
-                    out.insert(ml.span, doc.clone());
-                    out.insert(ml.name.span, doc.clone());
-                }
-            }
+            DeclKind::TypeAlias(ta) => add(ta.doc.as_ref().or(outer), ta.span, ta.name.span),
+            DeclKind::ModuleLet(ml) => add(ml.doc.as_ref().or(outer), ml.span, ml.name.span),
             DeclKind::Import(_) | DeclKind::Error => {}
         }
     }

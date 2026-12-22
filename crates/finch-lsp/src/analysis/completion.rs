@@ -6,14 +6,14 @@
 use std::collections::HashSet;
 
 use finch_diagnostics::{BytePos, FileId};
-use finch_sema::collect::{FuncSig, SemaContext};
+use finch_sema::collect::{EnumInfo, FuncSig, SemaContext};
 use finch_sema::{DefId, IntKind, ModuleId, Ty, WellKnown};
 
 use crate::analysis::{
     FINCH_KEYWORDS, STDLIB_MODULES, builtin_method_key, builtin_properties_for_ty,
     find_enclosing_function, find_innermost_expr, format_func_sig, format_struct_copy_sig,
-    in_test_body, is_ident_continue, is_visible_from, resolve_module_qualifier,
-    resolve_qualified_def, resolve_visible_type, well_known_doc,
+    hir_ty_at_offset, in_test_body, is_ident_continue, is_visible_from, lookup_ident_ty,
+    resolve_module_qualifier, resolve_qualified_def, resolve_visible_type, well_known_doc,
 };
 use crate::position::utf16_pos_to_byte_offset_str;
 use crate::protocol::{
@@ -614,7 +614,7 @@ fn complete_dot_member(
             }
         }
         && !dctx.file_id.is_some_and(|fid| {
-            lookup_ident_ty_in_snapshot(
+            lookup_ident_ty(
                 dctx.snap,
                 fid,
                 dctx.mod_id,
@@ -708,8 +708,7 @@ fn resolve_receiver_ty(
     // Strategy C: Look up simple receiver identifier in current or `last_good` enclosing function / module.
     if let Some(ident) = simple_ident {
         if let Some(fid) = dctx.file_id
-            && let Some(ty) =
-                lookup_ident_ty_in_snapshot(dctx.snap, fid, dctx.mod_id, probe_pos, ident)
+            && let Some(ty) = lookup_ident_ty(dctx.snap, fid, dctx.mod_id, probe_pos, ident)
         {
             return Some(ty);
         }
@@ -717,56 +716,12 @@ fn resolve_receiver_ty(
             && let Some(lg_fid) = lg.file_id_for_uri(dctx.uri)
         {
             let lg_mod = lg.module_for_file(lg_fid).unwrap_or(lg.ctx.root_module);
-            if let Some(ty) = lookup_ident_ty_in_snapshot(lg, lg_fid, lg_mod, probe_pos, ident) {
+            if let Some(ty) = lookup_ident_ty(lg, lg_fid, lg_mod, probe_pos, ident) {
                 return Some(ty);
             }
         }
     }
 
-    None
-}
-
-fn hir_ty_at_offset(snap: &AnalysisSnapshot, file_id: FileId, pos: BytePos) -> Option<Ty> {
-    let func = find_enclosing_function(snap, file_id, pos)?;
-    let (expr, _locals) = find_innermost_expr(func, file_id, pos)?;
-    if !expr.ty.is_error() && !expr.ty.contains_infer() {
-        Some(expr.ty.clone())
-    } else {
-        None
-    }
-}
-
-fn lookup_ident_ty_in_snapshot(
-    snap: &AnalysisSnapshot,
-    file_id: FileId,
-    mod_id: ModuleId,
-    pos: BytePos,
-    ident: &str,
-) -> Option<Ty> {
-    if let Some(func) = find_enclosing_function(snap, file_id, pos) {
-        if ident == "self"
-            && let Some(owner) = &func.owner_ty
-        {
-            return Some(owner.clone());
-        }
-        if let Some(local) = func
-            .locals
-            .iter()
-            .find(|l| !l.is_temporary && l.name == ident)
-            && !local.ty.is_error()
-            && !local.ty.contains_infer()
-        {
-            return Some(local.ty.clone());
-        }
-    }
-    if let Some(scope) = snap.ctx.modules.get(&mod_id)
-        && let Some(&ml_def) = scope.values.get(ident)
-        && let Some(ml) = snap.ctx.module_lets.get(&ml_def)
-        && !ml.ty.is_error()
-        && !ml.ty.contains_infer()
-    {
-        return Some(ml.ty.clone());
-    }
     None
 }
 
@@ -895,6 +850,27 @@ fn complete_leading_dot(
     let mut items = Vec::new();
     let mut seen = HashSet::new();
 
+    let mut add = |en: &EnumInfo, rank: &str| {
+        for case in &en.cases {
+            if !case.name.to_ascii_lowercase().starts_with(&prefix_lower)
+                || !seen.insert(format!("{}.{}", en.name, case.name))
+            {
+                continue;
+            }
+            let label = if case.payload.is_empty() {
+                case.name.clone()
+            } else {
+                format!("{}(...)", case.name)
+            };
+            items.push(CompletionItem {
+                label,
+                detail: Some(format_enum_case_detail(&snap.ctx, &en.name, case)),
+                documentation: snap.doc_for_span(case.span).map(MarkupContent::markdown),
+                ..CompletionItem::named(&case.name, CompletionItemKind::EnumMember, rank)
+            });
+        }
+    };
+
     // 1. High-priority prelude enum cases (`.ok`, `.err`, `.some`, `.none`, `.nfc`, `.missing`, `.present`, etc.).
     let well_known_enums = [
         WellKnown::Result,
@@ -905,27 +881,7 @@ fn complete_leading_dot(
     ];
     for wk in well_known_enums {
         if let Some(en) = snap.ctx.enums.get(&wk.def_id()) {
-            for case in &en.cases {
-                if !prefix_lower.is_empty()
-                    && !case.name.to_ascii_lowercase().starts_with(&prefix_lower)
-                {
-                    continue;
-                }
-                let key = format!("{}.{}", en.name, case.name);
-                if seen.insert(key) {
-                    let detail = format_enum_case_detail(&snap.ctx, &en.name, case);
-                    let label = if case.payload.is_empty() {
-                        case.name.clone()
-                    } else {
-                        format!("{}(...)", case.name)
-                    };
-                    items.push(CompletionItem {
-                        label,
-                        detail: Some(detail),
-                        ..CompletionItem::named(&case.name, CompletionItemKind::EnumMember, "0")
-                    });
-                }
-            }
+            add(en, "0");
         }
     }
 
@@ -949,28 +905,7 @@ fn complete_leading_dot(
             if !same_mod && !en.vis.is_pub() {
                 continue;
             }
-            for case in &en.cases {
-                if !prefix_lower.is_empty()
-                    && !case.name.to_ascii_lowercase().starts_with(&prefix_lower)
-                {
-                    continue;
-                }
-                let key = format!("{}.{}", en.name, case.name);
-                if seen.insert(key) {
-                    let detail = format_enum_case_detail(&snap.ctx, &en.name, case);
-                    let label = if case.payload.is_empty() {
-                        case.name.clone()
-                    } else {
-                        format!("{}(...)", case.name)
-                    };
-                    items.push(CompletionItem {
-                        label,
-                        detail: Some(detail),
-                        documentation: snap.doc_for_span(case.span).map(MarkupContent::markdown),
-                        ..CompletionItem::named(&case.name, CompletionItemKind::EnumMember, "1")
-                    });
-                }
-            }
+            add(en, "1");
         }
     }
 

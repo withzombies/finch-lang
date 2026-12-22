@@ -191,144 +191,80 @@ impl Server {
         }
 
         match req.method.as_str() {
-            "textDocument/codeAction" => {
-                let params: CodeActionParams = match parse_params(req.params) {
-                    Ok(p) => p,
-                    Err(msg) => {
-                        return ResponseMessage::err(Some(id), error_codes::INVALID_PARAMS, msg);
-                    }
-                };
-                let actions =
-                    actions::quick_fixes(&mut self.workspace, &params, self.document_changes);
-                serialize_ok(id, &actions)
-            }
-            "textDocument/inlayHint" => {
-                let params: InlayHintParams = match parse_params(req.params) {
-                    Ok(p) => p,
-                    Err(msg) => {
-                        return ResponseMessage::err(Some(id), error_codes::INVALID_PARAMS, msg);
-                    }
-                };
+            "textDocument/codeAction" => answer(id, req.params, |params: CodeActionParams| {
+                actions::quick_fixes(&mut self.workspace, &params, self.document_changes)
+            }),
+            "textDocument/inlayHint" => answer(id, req.params, |params: InlayHintParams| {
                 let uri = &params.text_document.uri;
-                let hints = self
-                    .workspace
+                self.workspace
                     .snapshot_for_uri(uri)
                     .map(|snap| inlay::type_hints(&snap, uri, params.range))
-                    .unwrap_or_default();
-                serialize_ok(id, &hints)
-            }
-            "textDocument/hover" => {
-                let params: TextDocumentPositionParams = match parse_params(req.params) {
-                    Ok(p) => p,
-                    Err(msg) => {
-                        return ResponseMessage::err(Some(id), error_codes::INVALID_PARAMS, msg);
-                    }
-                };
-                let result = self
-                    .workspace
+                    .unwrap_or_default()
+            }),
+            "textDocument/hover" => answer(id, req.params, |params: TextDocumentPositionParams| {
+                self.workspace
                     .snapshot_for_uri(&params.text_document.uri)
                     .and_then(|snap| {
                         hover::hover_at(&snap, &params.text_document.uri, params.position)
-                    });
-                serialize_ok(id, &result)
-            }
+                    })
+            }),
             "textDocument/definition" => {
-                let params: TextDocumentPositionParams = match parse_params(req.params) {
-                    Ok(p) => p,
-                    Err(msg) => {
-                        return ResponseMessage::err(Some(id), error_codes::INVALID_PARAMS, msg);
-                    }
-                };
-                let result = self
-                    .workspace
-                    .snapshot_for_uri(&params.text_document.uri)
-                    .and_then(|snap| {
-                        goto::goto_definition(&snap, &params.text_document.uri, params.position)
-                    });
-                serialize_ok(id, &result)
+                answer(id, req.params, |params: TextDocumentPositionParams| {
+                    self.workspace
+                        .snapshot_for_uri(&params.text_document.uri)
+                        .and_then(|snap| {
+                            goto::goto_definition(&snap, &params.text_document.uri, params.position)
+                        })
+                })
             }
-            "textDocument/references" => {
-                let params: ReferenceParams = match parse_params(req.params) {
-                    Ok(p) => p,
-                    Err(msg) => {
-                        return ResponseMessage::err(Some(id), error_codes::INVALID_PARAMS, msg);
-                    }
-                };
-                let result = self.workspace.references(
+            "textDocument/references" => answer(id, req.params, |params: ReferenceParams| {
+                self.workspace.references(
                     &params.text_document.uri,
                     params.position,
                     params.context.include_declaration,
-                );
-                serialize_ok(id, &result)
-            }
+                )
+            }),
             "textDocument/documentHighlight" => {
-                let params: TextDocumentPositionParams = match parse_params(req.params) {
-                    Ok(p) => p,
-                    Err(msg) => {
-                        return ResponseMessage::err(Some(id), error_codes::INVALID_PARAMS, msg);
-                    }
-                };
-                let result = self
-                    .workspace
-                    .snapshot_for_uri(&params.text_document.uri)
-                    .map(|snap| {
-                        goto::document_highlights(&snap, &params.text_document.uri, params.position)
-                    })
-                    .unwrap_or_default();
-                serialize_ok(id, &result)
+                answer(id, req.params, |params: TextDocumentPositionParams| {
+                    self.workspace
+                        .snapshot_for_uri(&params.text_document.uri)
+                        .map(|snap| {
+                            goto::document_highlights(
+                                &snap,
+                                &params.text_document.uri,
+                                params.position,
+                            )
+                        })
+                        .unwrap_or_default()
+                })
             }
             "textDocument/documentSymbol" => {
-                let params: DocumentSymbolParams = match parse_params(req.params) {
-                    Ok(p) => p,
-                    Err(msg) => {
-                        return ResponseMessage::err(Some(id), error_codes::INVALID_PARAMS, msg);
-                    }
-                };
-                let result = self
-                    .workspace
-                    .snapshot_for_uri(&params.text_document.uri)
-                    .map(|snap| symbols::document_symbols(&snap, &params.text_document.uri))
-                    .unwrap_or_default();
-                serialize_ok(id, &result)
+                answer(id, req.params, |params: DocumentSymbolParams| {
+                    self.workspace
+                        .snapshot_for_uri(&params.text_document.uri)
+                        .map(|snap| symbols::document_symbols(&snap, &params.text_document.uri))
+                        .unwrap_or_default()
+                })
             }
-            "workspace/symbol" => {
-                let params: WorkspaceSymbolParams = match parse_params(req.params) {
-                    Ok(p) => p,
-                    Err(msg) => {
-                        return ResponseMessage::err(Some(id), error_codes::INVALID_PARAMS, msg);
-                    }
-                };
+            "workspace/symbol" => answer(id, req.params, |params: WorkspaceSymbolParams| {
                 let snaps = self.workspace.all_snapshots();
-                let result = symbols::workspace_symbols(&snaps, &params.query);
-                serialize_ok(id, &result)
-            }
-            "textDocument/completion" => {
-                let params: CompletionParams = match parse_params(req.params) {
-                    Ok(p) => p,
-                    Err(msg) => {
-                        return ResponseMessage::err(Some(id), error_codes::INVALID_PARAMS, msg);
-                    }
-                };
-                let result = completion::complete_at(
+                symbols::workspace_symbols(&snaps, &params.query)
+            }),
+            "textDocument/completion" => answer(id, req.params, |params: CompletionParams| {
+                completion::complete_at(
                     &mut self.workspace,
                     &params.text_document.uri,
                     params.position,
-                );
-                serialize_ok(id, &result)
-            }
+                )
+            }),
             "textDocument/signatureHelp" => {
-                let params: SignatureHelpParams = match parse_params(req.params) {
-                    Ok(p) => p,
-                    Err(msg) => {
-                        return ResponseMessage::err(Some(id), error_codes::INVALID_PARAMS, msg);
-                    }
-                };
-                let result = signature::signature_help_at(
-                    &mut self.workspace,
-                    &params.text_document.uri,
-                    params.position,
-                );
-                serialize_ok(id, &result)
+                answer(id, req.params, |params: SignatureHelpParams| {
+                    signature::signature_help_at(
+                        &mut self.workspace,
+                        &params.text_document.uri,
+                        params.position,
+                    )
+                })
             }
             other => ResponseMessage::err(
                 Some(id),
@@ -427,6 +363,18 @@ impl Server {
 
 fn parse_params<T: DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|err| format!("invalid params: {err}"))
+}
+
+/// Answer a request whose parameters have type `P`.
+fn answer<P: DeserializeOwned, R: serde::Serialize>(
+    id: protocol::RequestId,
+    params: Value,
+    handle: impl FnOnce(P) -> R,
+) -> ResponseMessage {
+    match parse_params(params) {
+        Ok(params) => serialize_ok(id, &handle(params)),
+        Err(msg) => ResponseMessage::err(Some(id), error_codes::INVALID_PARAMS, msg),
+    }
 }
 
 fn serialize_ok<T: serde::Serialize>(id: protocol::RequestId, value: &T) -> ResponseMessage {

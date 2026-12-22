@@ -6,10 +6,10 @@ use finch_sema::collect::{FuncSig, SemaContext};
 use finch_sema::{ModuleId, Ty, WellKnown};
 
 use crate::analysis::{
-    builtin_method_key, checked_function, find_enclosing_function, find_innermost_expr,
-    format_func_sig, format_param_sig, format_struct_copy_sig, format_struct_init_sig,
-    in_test_body, is_ident_continue, is_visible_from, move_requirement, resolve_module_qualifier,
-    resolve_visible_type, well_known_doc,
+    builtin_method_key, checked_function, format_func_sig, format_param_sig,
+    format_struct_copy_sig, format_struct_init_sig, hir_ty_at_offset, in_test_body,
+    is_ident_continue, is_visible_from, lookup_ident_ty, move_requirement,
+    resolve_module_qualifier, resolve_visible_type, well_known_doc,
 };
 use crate::position::utf16_pos_to_byte_offset_str;
 use crate::protocol::{
@@ -338,17 +338,14 @@ fn resolve_receiver_ty_inner(
 ) -> Option<Ty> {
     let probe_pos = super::receiver_end(args.text, dot_offset);
     if let Some(fid) = args.file_id
-        && let Some(func) = find_enclosing_function(args.snap, fid, probe_pos)
-        && let Some((expr, _)) = find_innermost_expr(func, fid, probe_pos)
-        && !expr.ty.is_error()
-        && !expr.ty.contains_infer()
+        && let Some(ty) = hir_ty_at_offset(args.snap, fid, probe_pos)
     {
-        return Some(expr.ty.clone());
+        return Some(ty);
     }
 
     if let Some(ident) = simple_ident {
         if let Some(fid) = args.file_id
-            && let Some(ty) = lookup_local_or_mod_ty(args.snap, fid, args.mod_id, probe_pos, ident)
+            && let Some(ty) = lookup_ident_ty(args.snap, fid, args.mod_id, probe_pos, ident)
         {
             return Some(ty);
         }
@@ -356,7 +353,7 @@ fn resolve_receiver_ty_inner(
             && let Some(lg_fid) = lg.file_id_for_uri(args.uri)
         {
             let lg_mod = lg.module_for_file(lg_fid).unwrap_or(lg.ctx.root_module);
-            if let Some(ty) = lookup_local_or_mod_ty(lg, lg_fid, lg_mod, probe_pos, ident) {
+            if let Some(ty) = lookup_ident_ty(lg, lg_fid, lg_mod, probe_pos, ident) {
                 return Some(ty);
             }
         }
@@ -368,56 +365,12 @@ fn resolve_receiver_ty_inner(
         .get(dot_offset..)
         .and_then(|rest| rest.find('\n').map(|i| dot_offset + i))
         .unwrap_or(args.text.len());
-    if args.text.is_char_boundary(dot_offset) && args.text.is_char_boundary(line_end) {
-        let mut patched = String::with_capacity(args.text.len());
-        if let (Some(head), Some(tail)) = (args.text.get(..dot_offset), args.text.get(line_end..)) {
-            patched.push_str(head);
-            for _ in dot_offset..line_end {
-                patched.push(' ');
-            }
-            patched.push_str(tail);
-            if let Some(psnap) = args.workspace.probe_with_patched_text(args.uri, patched)
-                && let Some(pfid) = psnap.file_id_for_uri(args.uri)
-                && let Some(func) = find_enclosing_function(&psnap, pfid, probe_pos)
-                && let Some((expr, _)) = find_innermost_expr(func, pfid, probe_pos)
-                && !expr.ty.is_error()
-                && !expr.ty.contains_infer()
-            {
-                return Some(expr.ty.clone());
-            }
-        }
-    }
-
-    None
-}
-
-fn lookup_local_or_mod_ty(
-    snap: &AnalysisSnapshot,
-    file_id: FileId,
-    mod_id: ModuleId,
-    pos: BytePos,
-    ident: &str,
-) -> Option<Ty> {
-    if let Some(func) = find_enclosing_function(snap, file_id, pos) {
-        if ident == "self"
-            && let Some(owner) = &func.owner_ty
-        {
-            return Some(owner.clone());
-        }
-        if let Some(local) = func.locals.iter().find(|l| l.name == ident)
-            && !local.ty.is_error()
-            && !local.ty.contains_infer()
-        {
-            return Some(local.ty.clone());
-        }
-    }
-    if let Some(scope) = snap.ctx.modules.get(&mod_id)
-        && let Some(&ml_def) = scope.values.get(ident)
-        && let Some(ml) = snap.ctx.module_lets.get(&ml_def)
-    {
-        return Some(ml.ty.clone());
-    }
-    None
+    let head = args.text.get(..dot_offset)?;
+    let tail = args.text.get(line_end..)?;
+    let patched = format!("{head}{:1$}{tail}", "", line_end - dot_offset);
+    let probe = args.workspace.probe_with_patched_text(args.uri, patched)?;
+    let file = probe.file_id_for_uri(args.uri)?;
+    hir_ty_at_offset(&probe, file, probe_pos)
 }
 
 fn func_sig_to_signature_info(snap: &AnalysisSnapshot, sig: &FuncSig) -> SignatureInformation {
