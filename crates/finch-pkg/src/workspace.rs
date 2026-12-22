@@ -366,44 +366,17 @@ impl Workspace {
         // Check if this manifest IS a workspace root, or is enclosed by an ancestor workspace.
         let (ws_root_opt, ws_manifest_opt) = if manifest.workspace.is_some() {
             (Some(manifest_dir.clone()), Some(manifest.clone()))
-        } else if let Some(parent) = manifest_dir.parent()
-            && let Some((anc_dir, anc_manifest)) = find_enclosing_workspace(parent)?
-        {
-            // Only attach to an ancestor that explicitly lists this package.
-            let is_member = anc_manifest.workspace.as_ref().is_some_and(|ws| {
-                ws.members
-                    .iter()
-                    .any(|m| canonicalize_best_effort(&anc_dir.join(m)) == manifest_dir)
-            });
-            if is_member {
-                (Some(anc_dir), Some(anc_manifest))
-            } else {
-                (None, None)
-            }
         } else {
-            (None, None)
+            owning_workspace(&manifest_dir)?.unzip()
         };
 
         let root_dir = ws_root_opt.clone().unwrap_or_else(|| manifest_dir.clone());
         let target = manifest.resolve_target(explicit_target)?;
 
-        let mut workspace_deps = BTreeMap::new();
-        if let (Some(ws_root), Some(ws_manifest)) = (&ws_root_opt, &ws_manifest_opt)
-            && let Some(ws_sec) = &ws_manifest.workspace
-        {
-            for (dep_name, spec) in &ws_sec.dependencies {
-                if let WorkspaceDependencySpec::Detailed(d) = spec
-                    && let Some(rel) = &d.path
-                {
-                    let resolved = if rel.is_absolute() {
-                        rel.clone()
-                    } else {
-                        ws_root.join(rel)
-                    };
-                    workspace_deps.insert(dep_name.clone(), canonicalize_best_effort(&resolved));
-                }
-            }
-        }
+        let workspace_deps = match (&ws_root_opt, &ws_manifest_opt) {
+            (Some(root), Some(manifest)) => shared_dependencies(root, manifest),
+            _ => BTreeMap::new(),
+        };
 
         let is_package = manifest.package.is_some();
         let mut loader = GraphLoader {
@@ -412,6 +385,7 @@ impl Workspace {
             workspace_deps: &workspace_deps,
             packages: BTreeMap::new(),
             dir_to_name: BTreeMap::new(),
+            other_workspaces: BTreeMap::new(),
             visiting_stack: Vec::new(),
         };
 
@@ -488,6 +462,7 @@ impl Workspace {
             workspace_deps: &self.workspace_deps,
             packages: self.packages,
             dir_to_name: self.dir_to_name,
+            other_workspaces: BTreeMap::new(),
             visiting_stack: Vec::new(),
         };
         for name in selected {
@@ -682,7 +657,35 @@ struct GraphLoader<'a> {
     workspace_deps: &'a BTreeMap<String, PathBuf>,
     packages: BTreeMap<String, PackageInfo>,
     dir_to_name: BTreeMap<PathBuf, String>,
+    /// Shared dependencies of packages that belong to another workspace.
+    other_workspaces: BTreeMap<PathBuf, Option<BTreeMap<String, PathBuf>>>,
     visiting_stack: Vec<(PathBuf, String)>,
+}
+
+/// The nearest workspace above a package, if its member list names it.
+fn owning_workspace(package: &Path) -> Result<Option<(PathBuf, RawManifest)>, WorkspaceError> {
+    let found = find_enclosing_workspace(package)?;
+    Ok(found.filter(|(root, manifest)| {
+        root == package
+            || manifest.workspace.as_ref().is_some_and(|section| {
+                let mut members = section.members.iter();
+                members.any(|member| canonicalize_best_effort(&root.join(member)) == package)
+            })
+    }))
+}
+
+fn shared_dependencies(root: &Path, manifest: &RawManifest) -> BTreeMap<String, PathBuf> {
+    let mut paths = BTreeMap::new();
+    let section = manifest.workspace.iter();
+    for (name, spec) in section.flat_map(|section| &section.dependencies) {
+        if let WorkspaceDependencySpec::Detailed(detail) = spec
+            && let Some(path) = &detail.path
+        {
+            // Joining an absolute path replaces the root.
+            paths.insert(name.clone(), canonicalize_best_effort(&root.join(path)));
+        }
+    }
+    paths
 }
 
 impl<'a> GraphLoader<'a> {
@@ -776,8 +779,31 @@ impl<'a> GraphLoader<'a> {
         Ok(pkg_sec.name)
     }
 
+    /// `workspace = true` refers to the package's own workspace, which can
+    /// differ from the one being built. A package below the current root
+    /// that no member list names keeps using the current one.
+    fn workspace_paths(
+        &mut self,
+        package: &Path,
+    ) -> Result<Option<&BTreeMap<String, PathBuf>>, WorkspaceError> {
+        if !self.other_workspaces.contains_key(package) {
+            let owner = owning_workspace(package)?;
+            let current = match (&owner, &self.workspace_root) {
+                (Some((root, _)), Some(current)) => root == current,
+                (None, Some(current)) => package.starts_with(current),
+                (_, None) => false,
+            };
+            if current {
+                return Ok(Some(self.workspace_deps));
+            }
+            let paths = owner.map(|(root, manifest)| shared_dependencies(&root, &manifest));
+            self.other_workspaces.insert(package.to_path_buf(), paths);
+        }
+        Ok(self.other_workspaces.get(package).and_then(Option::as_ref))
+    }
+
     fn resolve_dep_path(
-        &self,
+        &mut self,
         pkg_name: &str,
         pkg_dir: &Path,
         dep_alias: &str,
@@ -796,13 +822,13 @@ impl<'a> GraphLoader<'a> {
             }
             PkgDependencySpec::Detailed(d) => {
                 if d.workspace == Some(true) {
-                    if self.workspace_root.is_none() {
+                    let Some(paths) = self.workspace_paths(pkg_dir)? else {
                         return Err(WorkspaceError::WorkspaceDependencyOutsideWorkspace {
                             package: pkg_name.to_string(),
                             dependency: dep_alias.to_string(),
                         });
-                    }
-                    self.workspace_deps.get(dep_alias).cloned().ok_or_else(|| {
+                    };
+                    paths.get(dep_alias).cloned().ok_or_else(|| {
                         WorkspaceError::UnknownWorkspaceDependency {
                             package: pkg_name.to_string(),
                             dependency: dep_alias.to_string(),

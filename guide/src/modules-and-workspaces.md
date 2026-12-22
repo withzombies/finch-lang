@@ -166,6 +166,10 @@ finch_metrics = { workspace = true }
 finch_wire = { workspace = true }
 ```
 
+`workspace = true` always refers to the workspace that lists the package as a
+member. A package from another workspace, used through `path`, therefore keeps
+its own shared dependencies.
+
 Here `pulse_hub` depends on both `finch_metrics` and `finch_wire`, and `finch_wire` also depends on `finch_metrics`. Finch resolves the diamond dependency graph cleanly, compiles each shared library once into `target/debug/deps/`, and links the final executable.
 
 ### Everyday workspace commands

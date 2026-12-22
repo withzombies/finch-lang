@@ -1368,3 +1368,80 @@ func find(_ n: Int) -> (Int, Bool) {
     assert_eq!(strict.status.code(), Some(1));
     assert_eq!(String::from_utf8(strict.stderr).unwrap(), warnings);
 }
+
+/// `workspace = true` means the workspace of the package that says so, also
+/// if the package being built is outside it or in a workspace of its own.
+#[test]
+fn a_path_dependency_keeps_its_own_workspace() {
+    let tmp = tempfile::tempdir().expect("make a directory");
+    let write = |path: &str, text: &str| {
+        let path = tmp.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("make parents");
+        std::fs::write(path, text).expect("write file");
+    };
+    let package = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n");
+    write(
+        "lib/finch.toml",
+        "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.dependencies]\nshared = { path = \"a\" }\n",
+    );
+    write("lib/a/finch.toml", &package("shared"));
+    write("lib/a/src/lib.finch", "pub func one() -> Int { 1 }\n");
+    write(
+        "lib/b/finch.toml",
+        &format!(
+            "{}[dependencies]\nshared = {{ workspace = true }}\n",
+            package("b")
+        ),
+    );
+    write(
+        "lib/b/src/lib.finch",
+        "import shared\npub func two() -> Int { shared.one() + 1 }\n",
+    );
+    let main = "import b\nfunc main() { print(b.two()) }\n";
+    let uses_b = "[dependencies]\nb = { path = \"../../lib/b\" }\n";
+
+    write(
+        "solo/app/finch.toml",
+        &format!("{}{uses_b}", package("app")),
+    );
+    write("solo/app/src/main.finch", main);
+    // This workspace gives the same name to a package that does not exist.
+    write(
+        "other/finch.toml",
+        "[workspace]\nmembers = [\"app\"]\n[workspace.dependencies]\nshared = { path = \"wrong\" }\n",
+    );
+    write(
+        "other/app/finch.toml",
+        &format!("{}{uses_b}", package("app")),
+    );
+    write("other/app/src/main.finch", main);
+    for app in ["solo/app", "other/app"] {
+        let out = run_finch(&tmp.path().join(app), &["run"]);
+        assert_ok(&out, app);
+        assert!(
+            String::from_utf8_lossy(&out.stdout).ends_with("2\n"),
+            "{app}: {out:?}"
+        );
+    }
+
+    // A package that no workspace lists cannot inherit from one.
+    write(
+        "loose/b/finch.toml",
+        &format!(
+            "{}[dependencies]\nshared = {{ workspace = true }}\n",
+            package("b")
+        ),
+    );
+    write("loose/b/src/lib.finch", "pub func two() -> Int { 2 }\n");
+    write(
+        "other/app/finch.toml",
+        &format!(
+            "{}[dependencies]\nb = {{ path = \"../../loose/b\" }}\n",
+            package("app")
+        ),
+    );
+    let out = run_finch(&tmp.path().join("other/app"), &["check"]);
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("no enclosing `[workspace]`"), "{error}");
+}
