@@ -86,10 +86,7 @@ impl FileSystem for MemFs {
             if st.nodes.containsKey(norm) {
                 return (st, .err(.alreadyExists(norm)))
             }
-            match memCheckAncestorsAreDirs(st.nodes, norm) {
-                case let .err(e) => { return (st, .err(e)) }
-                case .ok(_) => {}
-            }
+            if let error = memCheckAncestorsAreDirs(st.nodes, norm).err() { return (st, .err(error)) }
             let nextClock = st.clock + 1
             let updated = st.nodes.inserting(.dir(0o755, nextClock), forKey: norm)
             return (MemFsState(nodes: updated, clock: nextClock), .ok(()))
@@ -107,21 +104,11 @@ impl FileSystem for MemFs {
     func removeFile(_ path: String) -> Result<Void, FsError> {
         let norm = memNormalizePath(path)?
         return self.state.withLock { st in
-            var nextSt = st
-            var res: Result<Void, FsError> = .ok(())
             match st.nodes[norm] {
-                case .none => {
-                    res = .err(.notFound(norm))
-                }
-                case .some(.dir(_, _)) => {
-                    res = .err(.isDirectory(norm))
-                }
-                case .some(.file(_)) => {
-                    let updated = st.nodes.removing(norm)
-                    nextSt = MemFsState(nodes: updated, clock: st.clock + 1)
-                }
+                case .none => (st, .err(.notFound(norm)))
+                case .some(.dir(_, _)) => (st, .err(.isDirectory(norm)))
+                case .some(.file(_)) => (MemFsState(nodes: st.nodes.removing(norm), clock: st.clock + 1), .ok(()))
             }
-            return (nextSt, res)
         }
     }
 
@@ -132,11 +119,7 @@ impl FileSystem for MemFs {
         }
         let childPrefix = norm + "/"
         return self.state.withLock { st in
-            match st.nodes[norm] {
-                case .none => { return (st, .err(.notFound(norm))) }
-                case .some(.file(_)) => { return (st, .err(.notDirectory(norm))) }
-                case .some(.dir(_, _)) => {}
-            }
+            if let error = memNotDirectory(st, norm) { return (st, .err(error)) }
             for k in st.nodes.keys() {
                 if k.hasPrefix(childPrefix) {
                     return (st, .err(.io("directory not empty: \(norm)")))
@@ -154,11 +137,7 @@ impl FileSystem for MemFs {
         }
         let childPrefix = norm + "/"
         return self.state.withLock { st in
-            match st.nodes[norm] {
-                case .none => { return (st, .err(.notFound(norm))) }
-                case .some(.file(_)) => { return (st, .err(.notDirectory(norm))) }
-                case .some(.dir(_, _)) => {}
-            }
+            if let error = memNotDirectory(st, norm) { return (st, .err(error)) }
             var updated = st.nodes.removing(norm)
             for k in st.nodes.keys() {
                 if k.hasPrefix(childPrefix) {
@@ -178,16 +157,9 @@ impl FileSystem for MemFs {
         }
         let prefix = src + "/"
         return self.state.withLock { st in
-            match st.nodes[src] {
-                case .none => { return (st, .err(.notFound(src))) }
-                case .some(.file(_)) => { return (st, .err(.notDirectory(src))) }
-                case .some(.dir(_, _)) => {}
-            }
+            if let error = memNotDirectory(st, src) { return (st, .err(error)) }
             if st.nodes[dst].isSome { return (st, .err(.alreadyExists(dst))) }
-            match memCheckAncestorsAreDirs(st.nodes, dst) {
-                case let .err(e) => { return (st, .err(e)) }
-                case .ok(_) => {}
-            }
+            if let error = memCheckAncestorsAreDirs(st.nodes, dst).err() { return (st, .err(error)) }
             var clock = st.clock + 1
             var updated = st.nodes.inserting(MemNode.dir(0o700, clock), forKey: dst)
             var files = 0
@@ -252,10 +224,7 @@ impl FileSystem for MemFs {
             if src == dst {
                 return (st, .err(.invalidInput("source and destination identify the same file")))
             }
-            match memCheckAncestorsAreDirs(st.nodes, dst) {
-                case let .err(e) => { return (st, .err(e)) }
-                case .ok(_) => {}
-            }
+            if let error = memCheckAncestorsAreDirs(st.nodes, dst).err() { return (st, .err(error)) }
             // Like the OS backend, copyFile truncates an existing destination.
             let tick = st.clock + 1
             var birth = tick

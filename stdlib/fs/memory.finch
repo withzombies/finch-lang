@@ -239,6 +239,15 @@ func memLookup(_ state: MemFsState, _ name: String) -> Result<MemNode, FsError> 
     return .err(.notFound(name))
 }
 
+// Why `path` is not a directory, or nil if it is one.
+func memNotDirectory(_ st: MemFsState, _ path: String) -> FsError? {
+    match st.nodes[path] {
+        case .none => .some(.notFound(path))
+        case .some(.file(_)) => .some(.notDirectory(path))
+        case .some(.dir(_, _)) => nil
+    }
+}
+
 func memCheckAncestorsAreDirs(_ nodes: Map<String, MemNode>, _ normalized: String) -> Result<Void, FsError> {
     let prefixes = memAncestorPrefixes(normalized)
     var i = 0
