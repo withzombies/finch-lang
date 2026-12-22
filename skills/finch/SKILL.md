@@ -385,6 +385,30 @@ and that includes optionals. `f"{error}"` describes a `JsonError`.
 Name the result type before chaining. `json.decode(text).mapError { ... }`
 cannot infer it, so bind `let read: Result<Profile, JsonError>` first.
 
+## Log without leaking secrets
+
+```finch
+import log
+import mem
+
+func main() {
+    let logger = log.consoleLogger(target: "auth")
+    let password = mem.Secret("hunter2")
+    logger.info("signed in", attrs: [
+        log.Attr.str("user", "wren"),
+        log.Attr.secret("password", password),
+    ])
+    precondition(f"{password!r}" == "[REDACTED]")
+    precondition(password.expose() == "hunter2")
+}
+```
+
+- Every log value is printed unless you mark it. Use `log.Attr.secret` and
+  `trace.TraceAttr.secret` for tokens, cookies and personal data. Never put
+  them in the message text.
+- Wrap a credential in `mem.Secret` where it enters the program. Printing,
+  encoding or comparing it does not compile. `expose()` returns the value.
+
 ## Test
 
 ```finch

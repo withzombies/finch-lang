@@ -138,6 +138,7 @@ func main() {
 | :--- | :--- |
 | `mem.constantTimeEq(_:_:) -> Bool` | Branchless constant-time byte-slice comparison (prevents timing leaks on MACs and tokens). |
 | `SecretBytes` | Wrapper for sensitive key material that redacts output (`[REDACTED]`) and wipes storage on `.wipe()` / `Drop`. |
+| `Secret<T>` | Holds a password or token that must not be printed. See [Keep a value secret](observability.md#keep-a-value-secret). |
 | `RingBuffer<T>`, `BytePool`, `Slab<T>`, `ByteSize` | Bounded FIFO ring buffer, scrubbed reusable byte-buffer pool, ABA-safe generational arena, and human-readable byte sizes. |
 
 ```finch

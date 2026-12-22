@@ -93,6 +93,9 @@ impl Encode for User {
 }
 ```
 
+For a single secret value, [`mem.Secret<String>`](stdlib/observability.md#keep-a-value-secret)
+already has the redacted `Debug` form and no `Encode`. It can be decoded.
+
 ## Enum cases on the wire
 
 Finch writes the case name under `"case"`. A case with a payload also

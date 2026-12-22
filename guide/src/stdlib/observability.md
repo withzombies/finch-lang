@@ -48,8 +48,8 @@ A `Logger<S: LogSink>` checks the severity level, builds a `LogRecord` and sends
 | API | Description |
 | :--- | :--- |
 | `Level` | `.trace`, `.debug`, `.info`, `.warn`, `.error` (`Level.parse(_:)`, ordered comparison). |
-| `Attr` | Typed attributes, including `Attr.str`, `.int`, `.bool`, `.float`, `.list` and `.null`. |
-| `LogSink: Send` | Use `ConsoleSink<F>` for formatted lines or `MemorySink` to capture records in a test. `LevelFilterSink<S>` can discard less severe entries. |
+| `Attr` | Typed attributes, including `Attr.str`, `.int`, `.bool`, `.float`, `.list` and `.null`. `Attr.secret` hides its value. |
+| `LogSink: Send` | Use `ConsoleSink<F>` for formatted lines or `MemorySink` to capture records in a test. `LevelFilterSink<S>` can discard less severe entries. `makeRedactingSink(_:keys:)` hides the keys you list. |
 | `makeLogger(sink:target:)` | Creates a structured logger with `.trace`, `.debug`, `.info`, `.warn`, `.error`, and `.withTarget`, `.withAttrs`, `.withAttr`, `.withMinLevel` child scoping. |
 | Convenience aliases & factories | `TextLogger`, `JsonLogger`, `MemoryLogger`, plus `consoleLogger`, `jsonLogger` and `memoryLogger`. |
 
@@ -67,6 +67,79 @@ func main() {
 ```
 
 ---
+
+### Keep a value secret
+
+Log values are printed unless you mark them. Use `Attr.secret` for one
+attribute. It drops the value and keeps the key, so no sink, formatter or test
+can read it. It accepts any type.
+
+```finch
+import log
+
+func main() {
+    let (logger, sink) = log.memoryLogger(target: "auth")
+    let token = "tok_9f2c"
+    logger.info("signed in", attrs: [
+        log.Attr.str("user", "wren"),
+        log.Attr.secret("token", token),
+    ])
+    let record = sink.records()[0]
+    precondition(record.attrs[1].value == .redacted)
+    let line = log.TextFormatter.compact().format(record)
+    precondition(line == "INFO [auth] signed in user=wren token=[REDACTED]")
+}
+```
+
+**If you forget the mark, the secret is written.** Nothing warns you. Wrap a
+password or an API key in `mem.Secret` where it enters the program, so one
+mark covers every later use:
+
+```finch
+import json
+import mem
+
+struct Login: Decode, Debug {
+    let user: String
+    let password: mem.Secret<String>
+}
+
+func main() {
+    let read: Result<Login, JsonError> = json.decode(#"{"user":"wren","password":"hunter2"}"#)
+    guard case let .ok(login) = read else {
+        precondition(false)
+        return
+    }
+    precondition(f"{login!r}" == "Login(user: \"wren\", password: [REDACTED])")
+    precondition(login.password.expose() == "hunter2")
+}
+```
+
+A `Secret` has no text form. Printing it, encoding it as JSON or comparing it
+with `==` does not compile. Call `expose()` where the real value is needed.
+
+```finch,compile_fail
+import mem
+
+func main() {
+    let token = mem.Secret("tok_9f2c")
+    print(f"token {token}")
+}
+```
+
+**Reject** with `E0398`: *f-string expression of type `Secret<String>`
+requires `Display`*.
+
+- Message text, targets and span names are printed as written. A plain
+  `String` in `f"token {token}"` is not protected.
+- A mark belongs to a value, not to its key. Another attribute with the same
+  key and no mark is printed.
+- `log.makeRedactingSink(sink, keys: ["ssn"])` hides attributes written by code
+  you cannot change. It matches whole names, ignoring case, and has no
+  built-in list.
+- `Secret` does not wipe memory. `mem.SecretBytes` can.
+- To match lines about one hidden value, log a keyed hash from `hash.hmacSha256Hex`.
+  An unkeyed hash of a guessable value can be reversed by trying them all.
 
 ### Inheriting attributes across tasks
 
@@ -93,6 +166,12 @@ func main() {
     assert(sink.records()[1].attrs.isEmpty)
 }
 ```
+
+### One record per line
+
+`TextFormatter` writes control characters in a message, target or key as
+escapes such as `\n`. Text from a user cannot start a line that looks like
+another record. The JSON formatter escapes them too.
 
 ### Writing JSON attributes
 
@@ -136,6 +215,38 @@ omitted. Pass `parent: nil` for an independent root, or supply a remote
 context parsed from the incoming header.
 
 An `ActiveSpan` accepts events and attributes inside the callback. A sampled span becomes a `CompletedSpan` that the tracer sends to a `SpanExporter`. Use `SpanContext` to propagate the W3C `traceparent` header.
+
+`trace.TraceAttr.secret` hides a span or event attribute in the same way as
+`log.Attr.secret`. `withFallibleSpan` exports the text of a returned error.
+Call `setStatus(.error(...))` in the body to export a safe message instead.
+
+```finch
+import trace
+
+enum LoginError: Debug { case rejected(String) }
+
+impl Display for LoginError {
+    func description() -> String {
+        match self { case let .rejected(token) => f"rejected {token}" }
+    }
+}
+
+func main() {
+    let (tracer, output) = trace.inMemoryTracer(serviceName: "auth")
+    let result: Result<Int, LoginError> = tracer.withFallibleSpan(name: "login") { span in
+        span.addAttr(trace.TraceAttr.secret("token", "tok_1"))
+        span.setStatus(.error("login failed"))
+        return .err(.rejected("tok_1"))
+    }
+    precondition(result.isErr)
+    let span = output.spans()[0]
+    precondition(span.status == .error("login failed"))
+    precondition(span.attrs[0].description() == "token=[REDACTED]")
+}
+```
+
+Each tracer seeds its IDs from the operating system, so separate processes do
+not repeat them.
 
 | API | Description |
 | :--- | :--- |

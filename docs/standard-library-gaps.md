@@ -45,6 +45,7 @@ and the [iterator RFC](cursors.md).
 | Share mutable state or protect ownership | [Actors and sharing](actors-and-sharing.md) and [noncopyable types](noncopyable-types.md) |
 | Store a closure that several tasks can call | [Sendable closures](sendable-closures.md), not accepted |
 | Put a value inside a string | [One string interpolation](one-string-interpolation.md), implemented |
+| Keep a secret out of logs and traces | [Secrets in logs](log-privacy.md), implemented |
 | Maintain the library or verify a fix | [Runtime builtins](runtime-builtins.md), [test-only imports](test-only-imports.md) and [Kani checks and native regressions](kani-regressions.md) |
 
 ## Serve requests until asked to stop

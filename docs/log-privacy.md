@@ -1,8 +1,8 @@
 # RFC — Mark secrets in logs and traces
 
-**Status** — Proposed, not implemented. None of the new names below exist.
-*Today* describes the library at `cc1fe49` (December 2026). *Proposed* code
-is labeled `finch,ignore`. Examples of today's behavior compile and run.
+**Status** — Implemented. See [Keep a value secret](../guide/src/stdlib/observability.md#keep-a-value-secret).
+*Today* and the Motivation describe the library at `cc1fe49` (December 2026),
+before the change.
 
 ## Summary
 
@@ -31,7 +31,7 @@ hash in one line.
 `authorization`, `secret`, `api_key` and `cookie`. It compares whole names,
 so a close relative gets through:
 
-```finch
+```finch,ignore
 import log
 
 func main() {
@@ -148,12 +148,14 @@ pub enum TraceAttrValue: Equatable, Debug { /* existing cases */ case redacted }
 impl TraceAttr { pub static func secret<T>(_ key: String, _ value: T) -> TraceAttr }
 
 // mem
+pub let redactedText: String      // "[REDACTED]", used by log and trace
 pub struct Secret<T> { let value: T }
 impl<T> Secret<T> {
     pub init(_ value: T)
     pub func expose() -> T
 }
-impl<T> Debug for Secret<T> { /* [REDACTED] */ }
+impl<T> Debug for Secret<T> { /* redactedText */ }
+impl<T: Decode> Decode for Secret<T> { /* reads a plain T */ }
 ```
 
 `secret` is generic so that one function covers every type. It places no
@@ -162,8 +164,9 @@ whole list.
 
 `Secret` has no `Display`, `Encode`, `Equatable` or `Hashable`. The compiler
 then rejects printing it, writing it to JSON or comparing it in variable
-time. Use `mem.constantTimeEq` on the exposed bytes. `mem.SecretBytes`
-remains the type for bytes that should be wiped.
+time. Use `mem.constantTimeEq` on the exposed bytes. A `Secret` can cross
+tasks when `T` is `Send`. `mem.SecretBytes` remains the type for bytes that
+should be wiped with `wipe()`.
 
 ### How the marks combine
 
@@ -207,13 +210,13 @@ Span names, event names and status messages are plain text and are not
 covered.
 
 `withFallibleSpan` exports `error.description()` for every failure, so an
-error that includes a token leaks it. Two changes help:
+error that includes a token leaks it. Two things help:
 
 1. Store the token in the error as `Secret<String>`. A `Display` body that
    prints it then fails to compile, and derived `Debug` shows
    `LoginError.rejected([REDACTED])`.
-2. Let an explicit `setStatus(.error("login failed"))` win over the error's
-   text. Today it is overwritten, so a caller cannot supply a safe message.
+2. An explicit `setStatus(.error("login failed"))` now wins over the error's
+   text. It used to be overwritten. A returned error still replaces `.ok`.
 
 ### RedactingSink and migration
 
@@ -232,18 +235,17 @@ useful when a dependency writes attributes you cannot mark.
 redaction, and existing programs would store secrets without warning. Use
 `FanoutSink(first: log.textConsoleSink(), second: audit)` and mark the values.
 
-Do this in two steps: add the marks, then convert callers and remove the old
-names in one release. In this repository the callers are the `web_archiver`
-example, its guide chapter and the sink tests.
+In this repository the callers were the `web_archiver` example, its guide
+chapter and the sink tests.
 
 ### Performance
 
 A disabled `debug` call still builds its attributes, because Finch evaluates
-arguments first. In a prototype on one Apple M5 Max, that took about 120 ns
-with one attribute, marked or not, and 60 ns with none. An enabled call took
-about 250 ns either way. Marking formats and copies nothing. An
-HMAC-SHA-256 attribute took about 1,200 ns even with the level disabled.
-These are rough figures from one run.
+arguments first. On an Apple M4 that took about 150 ns with one attribute,
+marked or not, and 73 ns with none. An enabled call took about 300 ns either
+way. Marking formats and copies nothing. An HMAC-SHA-256 attribute took about
+1,400 ns even with the level disabled. These are rough figures from a shared
+machine.
 
 ## Drawbacks
 
@@ -365,18 +367,20 @@ replacement "comes at a computational cost". Pino reports about 2% overhead
 for exact paths and 50% in one wildcard case. OWASP lists tokens and
 passwords among the data to remove, mask, hash or encrypt [16].
 
+## Decisions
+
+1. `auditedLogger` is removed rather than given a required `keys:` list.
+2. `mem.Secret` is in the first version. Without it, message text has no
+   protection.
+3. `Secret<T>` supports `Decode`, so a configuration file can load one. It
+   never supports `Encode`.
+4. An explicit error status on a span wins over the error's text.
+
 ## Unresolved questions
 
-1. Should `auditedLogger` be removed, or take a required `keys:` list?
-   Recommended: remove it.
-2. Does `mem.Secret` belong in the first version? Recommended: yes. Without
-   it, message text has no protection.
-3. Should `Secret<T>` support `Decode`, so a configuration file can load one
-   directly? Recommended: yes, and never `Encode`.
-4. Should an explicit span status win over the error's text? Recommended: yes.
-5. Should the debug form of an HTTP header hide `Authorization`, `Cookie`,
-   `Proxy-Authorization` and `Set-Cookie`? Those names have a fixed meaning in
-   HTTP, so this is not guessing. Decide it with the HTTP module.
+1. Should a caller be able to mark one HTTP header value as secret? The debug
+   form of a header already hides `Authorization`, `Cookie`,
+   `Proxy-Authorization` and `Set-Cookie`, whose meaning HTTP fixes.
 
 ## Future possibilities
 
