@@ -5,24 +5,15 @@
 #[cfg(not(kani))]
 use super::kani;
 use crate::collections::dict::*;
+use crate::collections::keys::*;
 use crate::collections::string::{siphash_1_3, string_free_storage_only, string_from_str};
 use core::sync::atomic::Ordering::Relaxed;
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 
 mod fixtures;
+use super::table::*;
+use crate::collections::table::{Table, free_storage};
 use fixtures::*;
-
-// Native smoke defaults would otherwise skip the owned return, one array
-// projection and actual removal of a shared singleton.
-fn both_choices(run: impl Fn(bool)) {
-    #[cfg(kani)]
-    run(kani::any());
-    #[cfg(not(kani))]
-    {
-        run(false);
-        run(true);
-    }
-}
 
 /// Full-width equality for each key width. The asymmetric byte fixtures
 /// detect a swapped seed, a truncated value or use of the wrong endianness.
@@ -52,18 +43,22 @@ pub(super) fn proof_dict_scalar_key_adapters() {
         );
         assert_eq!(eq64, left == right, "compare all 64 key bits");
         assert_eq!(
-            rt_key_hash_u8(bytes(&0xceu8), A, B),
-            siphash_1_3(&[0xce], A, B),
+            rt_key_hash_u8(bytes(&0xceu8), SEEDS[0], SEEDS[1]),
+            siphash_1_3(&[0xce], SEEDS[0], SEEDS[1]),
             "hash a single byte"
         );
         assert_eq!(
-            rt_key_hash_u32(bytes(&0xfe12_3456u32), A, B),
-            siphash_1_3(&[0x56, 0x34, 0x12, 0xfe], A, B),
+            rt_key_hash_u32(bytes(&0xfe12_3456u32), SEEDS[0], SEEDS[1]),
+            siphash_1_3(&[0x56, 0x34, 0x12, 0xfe], SEEDS[0], SEEDS[1]),
             "hash four little-endian bytes"
         );
         assert_eq!(
-            rt_key_hash_i64(bytes(&(-2i64)), A, B),
-            siphash_1_3(&[0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], A, B),
+            rt_key_hash_i64(bytes(&(-2i64)), SEEDS[0], SEEDS[1]),
+            siphash_1_3(
+                &[0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+                SEEDS[0],
+                SEEDS[1]
+            ),
             "hash eight signed key bytes"
         );
         #[cfg(kani)]
@@ -92,13 +87,13 @@ pub(super) fn proof_dict_string_key_adapters() {
             assert!(!rt_key_eq_string(bytes(&left), bytes(&empty)));
             assert!(rt_key_eq_string(bytes(&empty), bytes(&empty)));
             assert_eq!(
-                rt_key_hash_string(bytes(&left), A, B),
-                siphash_1_3(&[0xc3, 0xa9], A, B),
+                rt_key_hash_string(bytes(&left), SEEDS[0], SEEDS[1]),
+                siphash_1_3(&[0xc3, 0xa9], SEEDS[0], SEEDS[1]),
                 "hash UTF-8 bytes through the string handle"
             );
             assert_eq!(
-                rt_key_hash_string(bytes(&empty), A, B),
-                siphash_1_3(&[], A, B),
+                rt_key_hash_string(bytes(&empty), SEEDS[0], SEEDS[1]),
+                siphash_1_3(&[], SEEDS[0], SEEDS[1]),
                 "hash the empty string sentinel"
             );
             #[cfg(kani)]
@@ -121,7 +116,7 @@ pub(super) fn proof_dict_string_key_adapters() {
 pub(super) fn proof_dict_lookup_wrappers() {
     let value: u8 = kani::any();
     let mut out = 77u8;
-    let mut data = Bytes::pair(value);
+    let mut data = ByteDict::pair(value);
     let d = (&raw mut data).cast::<BufferHeader>();
     // SAFETY: The fixture holds two complete byte entries with valid
     // offsets. None of these observations consumes a claim on the fixture.
@@ -146,13 +141,12 @@ pub(super) fn proof_dict_lookup_wrappers() {
     }
 }
 
-/// Allocation and final storage release are real. During symbolic runs only,
-/// skip registration of the collector hook, which no scalar fixture needs.
+/// Allocation and final storage release are real.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(kani, kani::unwind(17))]
 pub(super) fn proof_dict_allocation_wrappers() {
     both_choices(|small| {
-        let ops = byte_ops();
+        let ops = DICT_OPS;
         let reserve = if small { 1 } else { 6 };
         // SAFETY: The operations describe byte keys and values. No reference
         // or callback survives destruction of the one owned allocation.
@@ -165,21 +159,13 @@ pub(super) fn proof_dict_allocation_wrappers() {
             assert!(!d.is_null());
             assert_eq!((*d).cap, 8, "reserve the minimum eight buckets");
             assert_eq!(rt_dict_len(d), 0, "reserve without creating entries");
-            let meta = *dict_meta_ptr(d);
-            // Check the typed collision fixture against the actual heap layout.
-            assert_eq!(meta.states_offset, core::mem::offset_of!(Bytes, states));
-            assert_eq!(meta.keys_offset, core::mem::offset_of!(Bytes, keys));
-            assert_eq!(meta.vals_offset, core::mem::offset_of!(Bytes, values));
-            assert_eq!(meta.total_alloc_size, size_of::<Bytes>());
-            assert_eq!(meta.alloc_align, align_of::<Bytes>());
-            assert_eq!(meta.seed0, DEFAULT_HASH_SEED0);
-            assert_eq!(meta.seed1, DEFAULT_HASH_SEED1);
+            let Some(table) = Table::<DictOps>::open(d) else {
+                return;
+            };
+            let seeds = [DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1];
+            assert_eq!(table.meta.shape.seeds, seeds);
             let slot = usize::from(kani::any::<u8>() & 7);
-            assert_eq!(
-                *dict_state_ptr(d, &meta, slot),
-                0,
-                "initialize all buckets as empty"
-            );
+            assert!(bucket(d, slot).is_none(), "initialize all buckets as empty");
             #[cfg(kani)]
             {
                 kani::cover!(
@@ -191,50 +177,59 @@ pub(super) fn proof_dict_allocation_wrappers() {
                     "full initial load threshold"
                 );
             }
-            dict_free_storage_only(d.cast());
+            free_storage::<DictOps>(d.cast());
         }
-        #[cfg(kani)]
-        assert_eq!(crate::arc::header::live_allocations(), 0);
+        no_leak();
     });
 }
 
-/// Exercise insertion through the actual metadata pointer and both
-/// branches of the byte-copy kernel.
+/// A new key goes to the first empty bucket of its chain, in place.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(4))]
-pub(super) fn proof_dict_owned_insertion() {
+#[cfg_attr(kani, kani::unwind(9))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::with_aligned_temp, byte_temp)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+pub(super) fn proof_dict_insert_in_place() {
     let value: u8 = kani::any();
-    let mut data = Bytes::pair(44);
+    let mut data = ByteDict::pair(44);
     let d = (&raw mut data).cast::<BufferHeader>();
-    // SAFETY: The fixture owns all slots. At most three are occupied.
+    // SAFETY: The fixture has one owner and room for a third entry.
     unsafe {
-        put(d, 5, value);
+        let written = rt_dict_insert(d, &5, &value, &DICT_OPS);
+        assert_eq!(written, d, "reuse unique storage for a new key");
         assert_eq!(rt_dict_len(d), 3, "advance length on first insertion");
         assert_eq!(data.states[1], 1, "mark the next vacant bucket occupied");
         assert_eq!(data.keys[1], 5, "install the third colliding key");
-        assert_eq!(
-            data.values[1], value,
-            "install the new value at the matching slot"
-        );
-        put(d, 9, value);
-        assert_eq!(rt_dict_len(d), 3, "replace without inserting a duplicate");
-        assert_eq!(data.values[0], value, "replace the existing value");
-        assert_eq!(data.values[7], 15, "preserve the first colliding entry");
+        assert_eq!(data.vals[1], value, "install the value with its key");
+        assert_eq!(data.vals[0], 44, "preserve the other wrapped entry");
+        assert_eq!(data.vals[7], 15, "preserve the first colliding entry");
     }
+    no_leak();
     #[cfg(kani)]
     {
-        kani::cover!(data.values[0] == 0, "replace with zero");
-        kani::cover!(data.values[1] == u8::MAX, "store the largest byte");
+        kani::cover!(data.vals[1] == 0, "store zero");
+        kani::cover!(data.vals[1] == u8::MAX, "store the largest byte");
     }
 }
 
 /// Editing a unique table with spare slots needs no allocation.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(5))]
-#[cfg_attr(
-    kani,
-    kani::stub(crate::collections::dict::alloc_dict_buffer, unexpected_allocation)
-)]
 #[cfg_attr(
     kani,
     kani::stub(
@@ -255,14 +250,14 @@ pub(super) fn proof_dict_owned_insertion() {
 )]
 pub(super) fn proof_dict_unique_edit() {
     let value: u8 = kani::any();
-    let mut data = Bytes::pair(44);
+    let mut data = ByteDict::pair(44);
     let d = (&raw mut data).cast::<BufferHeader>();
     // SAFETY: Byte slots have no release hooks. Removing the first of two
     // entries leaves live storage. No operation can free this fixture.
     unsafe {
-        let written = rt_dict_insert(d, &9, &value, &byte_ops());
+        let written = rt_dict_insert(d, &9, &value, &DICT_OPS);
         assert_eq!(written, d, "reuse unique storage for replacement");
-        assert_eq!(data.values[0], value, "replace after the wrapped collision");
+        assert_eq!(data.vals[0], value, "replace after the wrapped collision");
         let removed = rt_dict_remove(d, &3);
         assert_eq!(removed, d, "reuse unique storage for deletion");
         assert_eq!(data.header.len, 1, "remove exactly one key");
@@ -270,13 +265,13 @@ pub(super) fn proof_dict_unique_edit() {
             data.keys[7], 9,
             "close the hole across the end of the table"
         );
-        assert_eq!(data.values[7], value, "move each value with its key");
+        assert_eq!(data.vals[7], value, "move each value with its key");
         assert_eq!(data.states[0], 0, "clear the vacated wrapped bucket");
     }
     #[cfg(kani)]
     {
-        kani::cover!(data.values[7] == 0, "move zero through a wrapped hole");
-        kani::cover!(data.values[7] == 255, "preserve all eight bits");
+        kani::cover!(data.vals[7] == 0, "move zero through a wrapped hole");
+        kani::cover!(data.vals[7] == 255, "preserve all eight bits");
     }
 }
 
@@ -286,7 +281,7 @@ pub(super) fn proof_dict_unique_edit() {
 #[cfg_attr(kani, kani::unwind(10))]
 pub(super) fn proof_dict_live_entries() {
     let value: u8 = kani::any();
-    let data = Bytes::pair(value);
+    let data = ByteDict::pair(value);
     // SAFETY: data is a live read-only dictionary fixture throughout iteration.
     unsafe {
         assert!(dict_entries(EMPTY_BUFFER_HANDLE).is_empty());
@@ -311,10 +306,6 @@ pub(super) fn proof_dict_live_entries() {
 #[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::collections::dict::alloc_dict_buffer, unexpected_allocation)
-)]
-#[cfg_attr(
-    kani,
     kani::stub(
         crate::arc::worklist::destroy_object_iterative,
         unexpected_final_release
@@ -333,8 +324,7 @@ pub(super) fn proof_dict_live_entries() {
 )]
 pub(super) fn proof_dict_shared_singleton() {
     both_choices(|remove| {
-        let mut data = Bytes::single(3, 15);
-        data.header.header.count.store(2, Relaxed);
+        let mut data = ByteDict::single(3, 15).shared(true);
         let d = (&raw mut data).cast::<BufferHeader>();
         // SAFETY: One unconsumed alias keeps the source alive on either path.
         unsafe {
@@ -346,7 +336,7 @@ pub(super) fn proof_dict_shared_singleton() {
                 "only a matching singleton becomes empty"
             );
             assert_eq!(
-                data.header.header.count.load(Relaxed),
+                claims(d),
                 if remove { 1 } else { 2 },
                 "consume the original claim only on removal"
             );
@@ -381,24 +371,15 @@ pub(super) fn proof_dict_shared_singleton() {
     kani,
     kani::stub(crate::collections::array::with_aligned_temp, byte_temp)
 )]
-#[cfg_attr(
-    kani,
-    kani::stub(crate::collections::dict::dict_insert_owned_in_place, insert_byte)
-)]
 pub(super) fn proof_dict_shared_remove() {
     let value: u8 = kani::any();
-    let mut data = Bytes::pair(value);
-    data.header.header.count.store(2, Relaxed);
+    let mut data = ByteDict::pair(value).shared(true);
     let d = (&raw mut data).cast::<BufferHeader>();
     // SAFETY: Two local aliases own the fixture. The operation consumes one
     // claim and leaves the original live. The new scalar allocation is freed once.
     unsafe {
         let removed = rt_dict_remove(d, &3);
-        assert_eq!(
-            data.header.header.count.load(Relaxed),
-            1,
-            "release only the caller's original claim"
-        );
+        assert_eq!(claims(d), 1, "release only the caller's original claim");
         assert_eq!(data.header.len, 2, "preserve the source length");
         assert_eq!(data.states[7], 1, "do not remove an aliased key");
         assert!(
@@ -406,16 +387,10 @@ pub(super) fn proof_dict_shared_remove() {
             "copy a shared table before removal"
         );
         assert_eq!(rt_dict_len(removed), 1, "copy only the surviving key");
-        let meta = *dict_meta_ptr(removed);
         assert_eq!(
-            *dict_key_ptr(removed, &meta, 7),
-            9,
-            "rehash the retained key"
-        );
-        assert_eq!(
-            *dict_val_ptr(removed, &meta, 7),
-            value,
-            "copy its value into the new table"
+            bucket(removed, 7),
+            Some((9, value)),
+            "rehash the retained key with its value"
         );
         #[cfg(kani)]
         {
@@ -428,10 +403,9 @@ pub(super) fn proof_dict_shared_remove() {
                 "retain the largest byte"
             );
         }
-        dict_free_storage_only(removed.cast());
+        free_storage::<DictOps>(removed.cast());
     }
-    #[cfg(kani)]
-    assert_eq!(crate::arc::header::live_allocations(), 0);
+    no_leak();
 }
 
 /// A second colliding key belongs only to the new table.
@@ -455,24 +429,15 @@ pub(super) fn proof_dict_shared_remove() {
     kani,
     kani::stub(crate::collections::array::with_aligned_temp, byte_temp)
 )]
-#[cfg_attr(
-    kani,
-    kani::stub(crate::collections::dict::dict_insert_owned_in_place, insert_byte)
-)]
 pub(super) fn proof_dict_shared_insert() {
     let value: u8 = kani::any();
-    let mut data = Bytes::single(3, 15);
-    data.header.header.count.store(2, Relaxed);
+    let mut data = ByteDict::single(3, 15).shared(true);
     let d = (&raw mut data).cast::<BufferHeader>();
     // SAFETY: Two local aliases own the fixture. The operation consumes one
     // claim and leaves the original live. The new scalar allocation is freed once.
     unsafe {
-        let inserted = rt_dict_insert(d, &9, &value, &byte_ops());
-        assert_eq!(
-            data.header.header.count.load(Relaxed),
-            1,
-            "release one original claim on insertion"
-        );
+        let inserted = rt_dict_insert(d, &9, &value, &DICT_OPS);
+        assert_eq!(claims(d), 1, "release one original claim on insertion");
         assert_eq!(data.header.len, 1, "leave the shared source length alone");
         assert_eq!(data.states[0], 0, "do not insert into an aliased table");
         assert!(
@@ -484,46 +449,30 @@ pub(super) fn proof_dict_shared_insert() {
             2,
             "retain the original and incoming keys"
         );
-        let meta = *dict_meta_ptr(inserted);
         assert_eq!(
-            *dict_key_ptr(inserted, &meta, 7),
-            3,
-            "copy the original key first"
+            bucket(inserted, 7),
+            Some((3, 15)),
+            "copy the original entry first"
         );
         assert_eq!(
-            *dict_val_ptr(inserted, &meta, 7),
-            15,
-            "preserve the original value"
-        );
-        assert_eq!(
-            *dict_key_ptr(inserted, &meta, 0),
-            9,
+            bucket(inserted, 0),
+            Some((9, value)),
             "insert beyond the collision"
-        );
-        assert_eq!(
-            *dict_val_ptr(inserted, &meta, 0),
-            value,
-            "pair the new value with its own key"
         );
         #[cfg(kani)]
         {
             kani::cover!(value == 0 && inserted != d, "insert a colliding zero");
             kani::cover!(value == 255 && inserted != d, "insert the largest byte");
         }
-        dict_free_storage_only(inserted.cast());
+        free_storage::<DictOps>(inserted.cast());
     }
-    #[cfg(kani)]
-    assert_eq!(crate::arc::header::live_allocations(), 0);
+    no_leak();
 }
 
 /// A right-hand entry replaces a key beyond a collision, preserving the
 /// unrelated first key and the borrowed right table.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(10))]
-#[cfg_attr(
-    kani,
-    kani::stub(crate::collections::dict::alloc_dict_buffer, unexpected_allocation)
-)]
 #[cfg_attr(
     kani,
     kani::stub(
@@ -544,8 +493,8 @@ pub(super) fn proof_dict_shared_insert() {
 )]
 pub(super) fn proof_dict_merge_right_wins() {
     let value: u8 = kani::any();
-    let mut left = Bytes::pair(44);
-    let right = Bytes::single(9, value);
+    let mut left = ByteDict::pair(44);
+    let right = ByteDict::single(9, value);
     let lhs = (&raw mut left).cast::<BufferHeader>();
     let rhs = (&raw const right).cast::<BufferHeader>();
     // SAFETY: Matching independent byte tables. The unique left table has
@@ -554,14 +503,14 @@ pub(super) fn proof_dict_merge_right_wins() {
         let merged = rt_dict_merge(lhs, rhs);
         assert_eq!(merged, lhs, "merge into the unique left table");
         assert_eq!(left.header.len, 2, "do not duplicate the common key");
-        assert_eq!(left.values[7], 15, "keep the unrelated left value");
-        assert_eq!(left.values[0], value, "right value wins on duplicate keys");
-        assert_eq!(right.values[7], value, "preserve borrowed right storage");
+        assert_eq!(left.vals[7], 15, "keep the unrelated left value");
+        assert_eq!(left.vals[0], value, "right value wins on duplicate keys");
+        assert_eq!(right.vals[7], value, "preserve borrowed right storage");
     }
     #[cfg(kani)]
     {
-        kani::cover!(left.values[0] == 0, "replace with zero");
-        kani::cover!(left.values[0] == 255, "replace with all bits set");
+        kani::cover!(left.vals[0] == 0, "replace with zero");
+        kani::cover!(left.vals[0] == 255, "replace with all bits set");
     }
 }
 
@@ -591,7 +540,7 @@ pub(super) fn proof_dict_projection_arrays() {
     both_choices(|keys| {
         use crate::collections::array::{array_free_storage_only, rt_array_data_ptr, rt_array_len};
         let value: u8 = kani::any();
-        let data = Bytes::single(3, value);
+        let data = ByteDict::single(3, value);
         let d = (&raw const data).cast::<BufferHeader>();
         // SAFETY: A single live byte entry is borrowed for the projection.
         // The returned array owns one initialized byte and has no drop hooks.
@@ -620,8 +569,7 @@ pub(super) fn proof_dict_projection_arrays() {
             }
             array_free_storage_only(array.cast());
         }
-        #[cfg(kani)]
-        assert_eq!(crate::arc::header::live_allocations(), 0);
+        no_leak();
     });
 }
 
@@ -658,7 +606,7 @@ pub(super) fn proof_dict_visit_children() {
         } else {
             seen.value
         };
-        let mut data = Handles::single(seen.key, child);
+        let mut data = handles(seen.key, child);
         if let Some(visit) = DICT_TYPE_DESC.visit_strong {
             visit((&raw mut data).cast(), count_child, (&raw mut seen).cast());
         }
@@ -685,10 +633,6 @@ pub(super) fn proof_dict_visit_children() {
 #[cfg_attr(kani, kani::unwind(10))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::collections::dict::dict_free_storage_only, observe_final_free)
-)]
-#[cfg_attr(
-    kani,
     kani::stub(
         crate::arc::worklist::destroy_object_iterative,
         unexpected_final_release
@@ -701,28 +645,17 @@ pub(super) fn proof_dict_visit_children() {
         super::leaf::reject_suspect
     )
 )]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::table::free_storage, release_stack)
+)]
 pub(super) fn proof_dict_release_children() {
     both_choices(|shared| {
         let mut key = ObjHeader::new_local(&LEAF);
         let mut value = ObjHeader::new_local(&LEAF);
         key.count.store(2, Relaxed);
         value.count.store(if shared { 3 } else { 2 }, Relaxed);
-        let data = Handles::single(&raw mut key, &raw mut value);
-        data.header.header.count.store(0, Relaxed);
-        #[cfg(kani)]
-        let mut disposal = Disposal::watch(data, if shared { 2 } else { 1 });
-        #[cfg(kani)]
-        let d = (&raw mut disposal).cast::<Handles>();
-        #[cfg(not(kani))]
-        let d = {
-            // The repr(C) box and its recorded layout match. Transfer ownership
-            // to the runtime, which releases this table through the global allocator.
-            crate::arc::header::record_allocation();
-            Box::into_raw(Box::new(data))
-        };
-        if let Some(destroy) = DICT_TYPE_DESC.destroy_fields {
-            destroy(d.cast());
-        }
+        handles(&raw mut key, &raw mut value).destroy();
         assert_eq!(
             key.count.load(Relaxed),
             1,
@@ -735,13 +668,10 @@ pub(super) fn proof_dict_release_children() {
         );
         #[cfg(kani)]
         {
-            assert!(
-                disposal.requested,
-                "request disposal after releasing both children"
-            );
             kani::cover!(value.count.load(Relaxed) == 1, "one surviving owner");
             kani::cover!(value.count.load(Relaxed) == 2, "two surviving owners");
         }
+        no_leak();
     });
 }
 
@@ -769,7 +699,7 @@ pub(super) fn proof_dict_retained_lookup() {
         let mut value = ObjHeader::new_local(&LEAF);
         let query = &raw mut key;
         let stored = &raw mut value;
-        let data = Handles::single(query, stored);
+        let data = handles(query, stored);
         let mut out = core::ptr::null_mut::<ObjHeader>();
         let dest = if want {
             (&raw mut out).cast()
@@ -814,10 +744,6 @@ pub(super) fn proof_dict_retained_lookup() {
 #[cfg_attr(kani, kani::unwind(5))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::collections::dict::alloc_dict_buffer, unexpected_allocation)
-)]
-#[cfg_attr(
-    kani,
     kani::stub(
         crate::arc::worklist::destroy_object_iterative,
         unexpected_final_release
@@ -846,7 +772,7 @@ pub(super) fn proof_dict_replace_children() {
         }
         let original = &raw mut old;
         let incoming = &raw mut new;
-        let mut data = Handles::single(&raw mut key, original);
+        let mut data = handles(&raw mut key, original);
         let ops = data.meta.ops;
         let table = &raw mut data;
         // SAFETY: The unique table has one occupied slot. The key and
@@ -855,7 +781,7 @@ pub(super) fn proof_dict_replace_children() {
         unsafe {
             let k = (&raw const (*table).keys[7]).cast();
             let v = if alias {
-                (&raw const (*table).values[7]).cast()
+                (&raw const (*table).vals[7]).cast()
             } else {
                 bytes(&incoming)
             };
@@ -864,7 +790,7 @@ pub(super) fn proof_dict_replace_children() {
         }
         assert_eq!(data.header.len, 1, "preserve length on replacement");
         assert_eq!(
-            data.values[7],
+            data.vals[7],
             if alias { original } else { incoming },
             "install the incoming handle"
         );
@@ -886,11 +812,11 @@ pub(super) fn proof_dict_replace_children() {
         #[cfg(kani)]
         {
             kani::cover!(
-                alias && data.values[7] == original,
+                alias && data.vals[7] == original,
                 "write back the borrowed slot"
             );
             kani::cover!(
-                !alias && data.values[7] == incoming,
+                !alias && data.vals[7] == incoming,
                 "replace with a distinct handle"
             );
         }
@@ -903,7 +829,7 @@ pub(super) fn run_smoke_proofs() {
     proof_dict_string_key_adapters();
     proof_dict_lookup_wrappers();
     proof_dict_allocation_wrappers();
-    proof_dict_owned_insertion();
+    proof_dict_insert_in_place();
     proof_dict_unique_edit();
     proof_dict_live_entries();
     proof_dict_shared_remove();

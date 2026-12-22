@@ -46,6 +46,7 @@ DIRECT = {
         "kani_proofs::uring::proof_file_admission": "crate::io::file::lease::admit",
         "kani_proofs::uring::proof_descriptor_ownership": "crate::io::descriptor::take_new",
         "kani_proofs::codec_handles::proof_codec_list_bounds": "crate::codec::indexed",
+        "kani_proofs::string::proof_string_growth_contract": "crate::collections::string::grown_capacity",
         "kani_proofs::string::proof_string_layout_contract": "crate::collections::string::string_buffer_layout",
         "kani_proofs::string::proof_string_slice_contract": "crate::collections::string::validate_utf8_slice_range",
         "kani_proofs::ffi_and_io::proof_socket_address_contract": "crate::io::socket::native::connect_address",
@@ -91,6 +92,7 @@ CALLER_CHECKS = {
         "kani_proofs::shims::spans::text",
     },
     "finch-rt": {
+        "collections::string::append_to_unique",
         "collections::string::rt_string_byte_offset_of",
         "collections::string::rt_string_concat",
         "collections::string::rt_string_from_utf8",

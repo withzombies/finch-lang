@@ -336,7 +336,7 @@ fn check_pop(value: u8, copy: bool) {
 
 /// A one-slot assignment can overwrite itself. Retain the input before releasing the displaced value.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(2))]
+#[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(
     kani,
     kani::stub(

@@ -9,11 +9,12 @@ use crate::collections::string::*;
 mod fixtures;
 #[cfg(all(test, not(kani)))]
 mod tests;
+use super::table::both_choices;
 use core::ptr;
 use core::sync::atomic::Ordering::Relaxed;
 use fixtures::*;
 #[cfg(kani)]
-pub(crate) use fixtures::{exact_layout, exact_slice, live_string};
+pub(crate) use fixtures::{exact_layout, exact_slice, live_string, only_owner, separate_claims};
 
 #[cfg_attr(
     kani,
@@ -105,12 +106,78 @@ pub(super) fn proof_string_lossy_decoding() {
 )]
 pub(super) fn proof_string_concat_ownership() {
     #[cfg(kani)]
-    check_concat(kani::any(), kani::any());
+    check_concat(kani::any(), kani::any(), kani::any());
     #[cfg(not(kani))]
-    for left in [false, true] {
-        for right in [false, true] {
-            check_concat(left, right);
+    for case in 0..8 {
+        check_concat(case & 1 != 0, case & 2 != 0, case & 4 != 0);
+    }
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(5))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::worklist::destroy_object_iterative, fixtures::reject_final)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+pub(super) fn proof_string_concat_alias() {
+    check_double();
+}
+
+/// With enough spare bytes an append writes in place, up to the last one.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(8))]
+pub(super) fn proof_string_append_in_place() {
+    both_choices(|full| {
+        let same = if full {
+            check_append(7, "\0z\0", "éxy\0z\0", 7)
+        } else {
+            check_append(7, "z", "éxyz", 7)
+        };
+        assert!(same, "append in place while the text fits");
+        #[cfg(kani)]
+        {
+            kani::cover!(full, "use every spare byte");
+            kani::cover!(!full, "leave spare bytes");
         }
+    });
+}
+
+/// Growth moves the text and frees the old bytes. It adds half the capacity,
+/// or more if the new text needs it.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(9))]
+pub(super) fn proof_string_append_growth() {
+    both_choices(|long| {
+        if long {
+            check_append(4, "zzz", "éxyzzz", 7);
+        } else {
+            check_append(4, "z", "éxyz", 6);
+        }
+        #[cfg(kani)]
+        {
+            kani::cover!(long, "grow to fit");
+            kani::cover!(!long, "grow by half");
+        }
+    });
+}
+
+#[cfg_attr(
+    kani,
+    kani::proof_for_contract(crate::collections::string::grown_capacity)
+)]
+pub(super) fn proof_string_growth_contract() {
+    #[cfg(kani)]
+    check_growth(kani::any(), kani::any());
+    #[cfg(not(kani))]
+    for (cap, needed) in [(4, 5), (4, 9), (usize::MAX - 1, usize::MAX)] {
+        check_growth(cap, needed);
     }
 }
 
@@ -478,6 +545,10 @@ pub(super) fn smoke() {
     proof_string_array_decoding();
     proof_string_lossy_decoding();
     proof_string_concat_ownership();
+    proof_string_concat_alias();
+    proof_string_append_in_place();
+    proof_string_append_growth();
+    proof_string_growth_contract();
     proof_string_cursor_step();
     proof_string_crlf_counts();
     proof_string_search();

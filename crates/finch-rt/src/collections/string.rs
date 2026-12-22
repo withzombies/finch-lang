@@ -69,6 +69,31 @@ pub(crate) fn string_buffer_layout(cap: usize) -> Option<Layout> {
     Layout::from_size_align(total, core::mem::align_of::<BufferHeader>()).ok()
 }
 
+/// The layout for a new or larger buffer. Traps if it cannot exist.
+fn allocation_layout(cap: usize) -> Layout {
+    string_buffer_layout(cap).unwrap_or_else(|| {
+        eprintln!("finch runtime trap: string buffer allocation size overflow");
+        std::process::abort();
+    })
+}
+
+fn joined_len(first: usize, second: usize) -> usize {
+    first.checked_add(second).unwrap_or_else(|| {
+        eprintln!("finch runtime trap: string concatenation length overflow");
+        std::process::abort();
+    })
+}
+
+/// The capacity for `needed` bytes in a buffer of `cap` that is too small.
+/// Growing by half keeps a sequence of appends linear and leaves at most a
+/// third of the bytes unused.
+#[cfg_attr(kani, kani::requires(needed > cap))]
+#[cfg_attr(kani, kani::ensures(|grown| *grown >= needed && (*grown == needed || *grown - cap <= cap / 2)))]
+#[cfg_attr(kani, kani::ensures(|grown| cap > usize::MAX - cap / 2 || *grown - cap >= cap / 2))]
+pub(crate) fn grown_capacity(cap: usize, needed: usize) -> usize {
+    needed.max(cap.saturating_add(cap / 2))
+}
+
 /// Destructor and storage deallocator for `String` CoW buffers (`VARIABLE_SIZE`).
 extern "C" fn string_destroy_and_dealloc(payload: *mut u8) {
     if payload.is_null() {
@@ -140,17 +165,11 @@ fn copy_case(text: &str, case: AsciiCase) -> *mut BufferHeader {
 // intermediate String. Neither mapping changes byte lengths or UTF-8 validity.
 #[inline]
 fn copy_string_parts(first: &str, second: &str, case: Option<AsciiCase>) -> *mut BufferHeader {
-    let Some(len) = first.len().checked_add(second.len()) else {
-        eprintln!("finch runtime trap: string concatenation length overflow");
-        std::process::abort();
-    };
+    let len = joined_len(first.len(), second.len());
     if len == 0 {
         return EMPTY_BUFFER_HANDLE;
     }
-    let Some(layout) = string_buffer_layout(len) else {
-        eprintln!("finch runtime trap: string buffer allocation size overflow");
-        std::process::abort();
-    };
+    let layout = allocation_layout(len);
     // SAFETY: `layout.size() >= BUFFER_HEADER_SIZE + 2 > 0` with valid alignment.
     // KANI: proof_string_utf8_validation_and_slice_bounds
     let raw = unsafe { alloc(layout) };
@@ -440,39 +459,31 @@ pub unsafe extern "C" fn rt_string_bytes_ptr(handle: *const BufferHeader) -> *co
     unsafe { buffer_data_ptr(handle.cast_mut(), 1).cast_const() }
 }
 
-/// Append to a string nobody else can see. Growing by half keeps a sequence
-/// of appends linear and leaves at most a third of the bytes unused.
+/// Appends to a string that has no other owner, and returns its claim.
 ///
 /// # Safety
 /// `buf` must be the only claim on a live `String` buffer, already checked
 /// by [`try_demote_unique_cow_buffer`]. `more` must not borrow from `buf`.
+#[cfg_attr(kani, kani::requires(crate::kani_proofs::string::only_owner(buf)))]
 // KANI: proof_string_append_in_place
-unsafe fn append_to_unique(buf: *mut BufferHeader, more: &str) -> *mut BufferHeader {
+pub(crate) unsafe fn append_to_unique(mut buf: *mut BufferHeader, more: &str) -> *mut BufferHeader {
     // SAFETY: The caller owns the live header.
     // KANI: proof_string_append_in_place
     let (len, cap) = unsafe { ((*buf).len, (*buf).cap) };
-    let Some(needed) = len.checked_add(more.len()) else {
-        eprintln!("finch runtime trap: string concatenation length overflow");
-        std::process::abort();
-    };
-    let mut buf = buf;
+    let needed = joined_len(len, more.len());
     if needed > cap {
-        let grown = needed.max(cap.saturating_add(cap / 2));
-        let (Some(old), Some(new)) = (string_buffer_layout(cap), string_buffer_layout(grown))
-        else {
-            eprintln!("finch runtime trap: string buffer allocation size overflow");
-            std::process::abort();
-        };
+        let grown = grown_capacity(cap, needed);
+        let (old, new) = (allocation_layout(cap), allocation_layout(grown));
         // SAFETY: `cap` gives the layout of the original allocation. Both
         // layouts have the same alignment. The old address is not used again.
-        // KANI: proof_string_append_in_place
+        // KANI: proof_string_append_growth
         let raw = unsafe { realloc(buf.cast::<u8>(), old, new.size()) };
         if raw.is_null() {
             handle_alloc_error(new);
         }
         buf = raw.cast();
         // SAFETY: The reallocation moved the initialized header.
-        // KANI: proof_string_append_in_place
+        // KANI: proof_string_append_growth
         unsafe { (*buf).cap = grown };
     }
     // SAFETY: `needed <= cap`, with room for the terminator. `more` belongs
@@ -496,6 +507,10 @@ unsafe fn append_to_unique(buf: *mut BufferHeader, more: &str) -> *mut BufferHea
 #[unsafe(no_mangle)]
 #[cfg_attr(kani, kani::requires(crate::kani_proofs::string::live_string(lhs)))]
 #[cfg_attr(kani, kani::requires(crate::kani_proofs::string::live_string(rhs)))]
+#[cfg_attr(
+    kani,
+    kani::requires(crate::kani_proofs::string::separate_claims(lhs, rhs))
+)]
 // KANI: proof_string_concat_ownership
 pub unsafe extern "C" fn rt_string_concat(
     lhs: *mut BufferHeader,

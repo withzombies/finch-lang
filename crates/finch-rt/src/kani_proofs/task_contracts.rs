@@ -154,6 +154,7 @@ pub(super) fn proof_first_dispatch_contract() {
     let mut slot = before;
     let made = fill_once(&mut slot, || fresh);
     assert_eq!(slot, before.or(Some(fresh)), "keep the first stack");
+    assert_eq!(made, before.is_none(), "report only the first dispatch");
     #[cfg(kani)]
     {
         kani::cover!(made, "first dispatch");
@@ -182,6 +183,7 @@ pub(super) fn proof_child_claim_contract() {
 
 #[cfg(not(kani))]
 pub(super) fn run_smoke_proofs() {
+    proof_task_nesting_contract();
     proof_child_claim_contract();
     proof_first_dispatch_contract();
     proof_stack_extension_contract();

@@ -1,0 +1,425 @@
+//! Set algebra on real tables. An operation gets one claim on its left
+//! operand and borrows the right one. Each proof checks the elements, the
+//! storage of the result and both operands afterwards.
+
+use super::super::table::*;
+use crate::collections::set::*;
+use crate::collections::table::{Table, free_storage};
+use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE};
+
+#[cfg(all(feature = "kani-check", not(kani)))]
+use super::kani;
+
+type Operation = unsafe extern "C" fn(*mut BufferHeader, *const BufferHeader) -> *mut BufferHeader;
+
+/// The same operation on bit masks.
+type Oracle = fn(u8, u8) -> u8;
+
+/// One bit for each element, read from the buckets without a callback.
+// SAFETY: The caller holds a claim on this byte set, or passes null.
+unsafe fn elements(set: *const BufferHeader) -> u8 {
+    let mut bits = 0u8;
+    // SAFETY: See above. Every occupied bucket holds one byte.
+    unsafe {
+        if let Some(table) = Table::<SetOps>::open(set) {
+            table.for_each(|entry| bits |= 1 << *entry.key);
+            assert!(table.len() == bits.count_ones() as usize, "count each once");
+        }
+    }
+    bits
+}
+
+/// Checks a finished edit of `lhs`, which held `before` and one claim or two.
+/// The result now has the elements `after` and lies in `lhs` unless a change
+/// had to spare another owner. The stack storage of `lhs` is never freed.
+// SAFETY: The caller passes the consumed operand and the live result.
+unsafe fn check_edit(
+    lhs: *mut BufferHeader,
+    shared: bool,
+    out: *mut BufferHeader,
+    [before, after]: [u8; 2],
+) {
+    // SAFETY: See above. A copy has one owner and is freed once.
+    unsafe {
+        assert!(
+            elements(out) == after,
+            "the result has exactly its elements"
+        );
+        let copied = shared && before != after;
+        assert!((out != lhs) == copied, "copy only for another owner");
+        if copied {
+            assert!(claims(out) == 1, "the result has one owner");
+            assert!(claims(lhs) == 1, "release the consumed claim once");
+            assert!(elements(lhs) == before, "the other owner keeps its set");
+            free_storage::<SetOps>(out.cast());
+        } else {
+            let held = if shared { 2 } else { 1 };
+            assert!(claims(lhs) == held, "the claim moves into the result");
+        }
+    }
+}
+
+/// Runs `operation` on {1, 2} and on {2} or {2, 3}.
+fn check(operation: Operation, oracle: Oracle, subset: bool) {
+    both_choices(|shared| {
+        let mut left = ByteSet::of([1, 2]).shared(shared);
+        let (mut right, other) = if subset {
+            (ByteSet::of([2]), 4)
+        } else {
+            (ByteSet::of([2, 3]), 12)
+        };
+        let lhs = (&raw mut left).cast::<BufferHeader>();
+        let rhs = (&raw mut right).cast::<BufferHeader>();
+        // SAFETY: The operation consumes one claim on the left table and
+        // borrows the right one.
+        unsafe {
+            let out = operation(lhs, rhs);
+            check_edit(lhs, shared, out, [6, oracle(6, other)]);
+            let kept = claims(rhs) == 1 && elements(rhs) == other;
+            assert!(kept, "the right operand is only read");
+        }
+        no_leak();
+        #[cfg(kani)]
+        {
+            kani::cover!(shared, "another owner");
+            kani::cover!(!shared, "no other owner");
+        }
+    });
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(9))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::with_aligned_temp, byte_temp)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::table::Table::allocate, arena::allocate)
+)]
+#[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
+pub(in crate::kani_proofs) fn proof_set_union() {
+    both_choices(|subset| {
+        check(rt_set_union, |a, b| a | b, subset);
+        #[cfg(kani)]
+        {
+            kani::cover!(subset, "every right element is common");
+            kani::cover!(!subset, "each side has its own element");
+        }
+    });
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(9))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::with_aligned_temp, byte_temp)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::table::Table::allocate, arena::allocate)
+)]
+#[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
+pub(in crate::kani_proofs) fn proof_set_subtracting() {
+    both_choices(|subset| {
+        check(rt_set_subtracting, |a, b| a & !b, subset);
+        #[cfg(kani)]
+        {
+            kani::cover!(subset, "every right element is common");
+            kani::cover!(!subset, "each side has its own element");
+        }
+    });
+}
+
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(9))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::with_aligned_temp, byte_temp)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::table::Table::allocate, arena::allocate)
+)]
+#[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
+pub(in crate::kani_proofs) fn proof_set_symmetric_difference() {
+    both_choices(|subset| {
+        check(rt_set_symmetric_difference, |a, b| a ^ b, subset);
+        #[cfg(kani)]
+        {
+            kani::cover!(subset, "every right element is common");
+            kani::cover!(!subset, "each side has its own element");
+        }
+    });
+}
+
+/// An intersection borrows both operands and always makes a new set.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(9))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::with_aligned_temp, byte_temp)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::table::Table::allocate, arena::allocate)
+)]
+#[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
+pub(in crate::kani_proofs) fn proof_set_intersection() {
+    both_choices(|equal| {
+        let mut left = ByteSet::of([1, 2]);
+        let mut right = ByteSet::of(if equal { [2, 1] } else { [2, 3] });
+        let lhs = (&raw mut left).cast::<BufferHeader>();
+        let rhs = (&raw mut right).cast::<BufferHeader>();
+        // SAFETY: Two live byte sets. The result has one owner.
+        unsafe {
+            let out = rt_set_intersection(lhs, rhs);
+            let bits = elements(out);
+            let common = if equal { 6 } else { 4 };
+            assert!(bits == common, "keep the common elements");
+            assert!(out != lhs && out != rhs && claims(out) == 1);
+            assert!(claims(lhs) == 1 && elements(lhs) == 6);
+            assert!(claims(rhs) == 1);
+            #[cfg(kani)]
+            {
+                kani::cover!(equal && bits == 6, "same elements in opposite order");
+                kani::cover!(!equal && bits == 4, "one exclusive element on each side");
+            }
+            free_storage::<SetOps>(out.cast());
+        }
+        no_leak();
+    });
+}
+
+/// A larger right operand makes the runtime select the remaining elements of
+/// the left one. The left table is then given up, even without another owner.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(9))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::arc::worklist::destroy_object_iterative, dispose_byte_set)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::with_aligned_temp, byte_temp)
+)]
+pub(in crate::kani_proofs) fn proof_set_subtract_larger() {
+    both_choices(|shared| {
+        both_choices(|found| {
+            let lhs = ByteSet::of([1]).shared(shared).boxed();
+            let mut right = ByteSet::of(if found { [1, 2] } else { [3, 2] });
+            let rhs = (&raw mut right).cast::<BufferHeader>();
+            // SAFETY: The operation consumes one claim on the left table. A
+            // second one keeps it for the later checks.
+            unsafe {
+                let out = rt_set_subtracting(lhs, rhs);
+                let rest = if found { 0 } else { 2 };
+                assert!(elements(out) == rest, "select the elements that remain");
+                assert!(out.is_null() == found, "an empty result has no table");
+                if shared {
+                    assert!(claims(lhs) == 1, "release the consumed claim once");
+                    assert!(elements(lhs) == 2, "the other owner keeps its set");
+                    free_storage::<SetOps>(lhs.cast());
+                }
+                if !out.is_null() {
+                    assert!(claims(out) == 1, "the result has one owner");
+                    free_storage::<SetOps>(out.cast());
+                }
+                assert!(claims(rhs) == 1, "the right operand is only read");
+                assert!(elements(rhs) == if found { 6 } else { 12 });
+            }
+            no_leak();
+            #[cfg(kani)]
+            {
+                kani::cover!(!shared && !found, "keep an element and free the operand");
+                kani::cover!(shared && found, "nothing left for this owner");
+            }
+        });
+    });
+}
+
+/// Both operands can name one table with two claims. The borrowed claim must
+/// survive, and so must the elements that the operation still has to read.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(9))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::with_aligned_temp, byte_temp)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::table::Table::allocate, arena::allocate)
+)]
+#[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
+pub(in crate::kani_proofs) fn proof_set_algebra_aliases() {
+    let operations: [(Operation, bool); 3] = [
+        (rt_set_union, true),
+        (rt_set_subtracting, false),
+        (rt_set_symmetric_difference, false),
+    ];
+    let choice = usize::from(kani::any::<u8>() % 3);
+    for (at, (operation, keeps)) in operations.into_iter().enumerate() {
+        if cfg!(kani) && at != choice {
+            continue;
+        }
+        let mut table = ByteSet::of([1, 2]).shared(true);
+        let set = (&raw mut table).cast::<BufferHeader>();
+        // SAFETY: The operation consumes one of two claims. Without a copy
+        // the result is that same claim again.
+        unsafe {
+            let out = operation(set, set);
+            assert!(out == if keeps { set } else { EMPTY_BUFFER_HANDLE });
+            assert!(
+                claims(set) == if keeps { 2 } else { 1 },
+                "the borrowed operand keeps its own claim"
+            );
+            assert!(elements(set) == 6, "the borrowed operand is unchanged");
+        }
+        no_leak();
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(choice == 0, "union with itself");
+        kani::cover!(choice == 1, "difference with itself");
+        kani::cover!(choice == 2, "symmetric difference with itself");
+    }
+}
+
+#[cfg(all(feature = "kani-check", not(kani)))]
+pub(super) fn smoke() {
+    proof_set_union();
+    proof_set_subtracting();
+    proof_set_symmetric_difference();
+    proof_set_intersection();
+    proof_set_subtract_larger();
+    proof_set_algebra_aliases();
+}
+
+/// All 64 ordered pairs of subsets of three elements, with a shared and an
+/// unshared left operand, against the bit operations.
+#[cfg(all(test, not(kani)))]
+#[test]
+fn native_algebra_all_three_key_subsets() {
+    use crate::arc::header::{rt_rc_dec, rt_rc_inc};
+
+    fn build(mask: u8) -> *mut BufferHeader {
+        (1..=3u8)
+            .filter(|key| mask & 1 << key != 0)
+            .fold(EMPTY_BUFFER_HANDLE, |set, key| {
+                // SAFETY: Each insertion consumes the previous byte set.
+                unsafe { rt_set_insert(set, &key, &SET_OPS) }
+            })
+    }
+
+    // SAFETY: Every handle built here is consumed once. Null has no claim.
+    let release = |set: *mut BufferHeader| unsafe { rt_rc_dec(set.cast()) };
+    let edits: [(Operation, Oracle); 3] = [
+        (rt_set_union, |a, b| a | b),
+        (rt_set_subtracting, |a, b| a & !b),
+        (rt_set_symmetric_difference, |a, b| a ^ b),
+    ];
+    for (a, b) in (0..64u8).map(|pair| (pair % 8 * 2, pair / 8 * 2)) {
+        let (l, r) = (build(a), build(b));
+        // SAFETY: Each edit gets its own claim on the left operand.
+        unsafe {
+            for (edit, oracle) in edits {
+                let unique = edit(build(a), r);
+                assert_eq!(elements(unique), oracle(a, b));
+                release(unique);
+                rt_rc_inc(l.cast());
+                let copied = edit(l, r);
+                assert_eq!(elements(copied), oracle(a, b));
+                release(copied);
+                rt_rc_inc(l.cast());
+                let own = edit(l, l);
+                assert_eq!(elements(own), oracle(a, a));
+                release(own);
+                assert_eq!((elements(l), elements(r)), (a, b));
+            }
+            let common = rt_set_intersection(l, r);
+            assert_eq!(elements(common), a & b);
+            release(common);
+            assert_eq!(rt_set_is_subset(l, r), a & !b == 0);
+            assert_eq!(rt_set_is_disjoint(l, r), a & b == 0);
+        }
+        release(l);
+        release(r);
+    }
+}

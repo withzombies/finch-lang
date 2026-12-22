@@ -249,9 +249,9 @@ pub(crate) unsafe fn dealloc_raw_storage_only(obj: *mut ObjHeader) {
     let desc = unsafe { (*obj).desc() };
     if desc.flags.is_variable_size() {
         use crate::collections::{
-            array, dict, set,
+            DictOps, SetOps, array,
             storage::{self, Storage},
-            string,
+            string, table,
         };
         let Some(layout) = storage::for_descriptor(desc) else {
             eprintln!(
@@ -266,8 +266,8 @@ pub(crate) unsafe fn dealloc_raw_storage_only(obj: *mut ObjHeader) {
         unsafe {
             match layout {
                 Storage::Array => array::array_free_storage_only(obj),
-                Storage::Dictionary => dict::dict_free_storage_only(obj),
-                Storage::Set => set::set_free_storage_only(obj),
+                Storage::Dictionary => table::free_storage::<DictOps>(obj),
+                Storage::Set => table::free_storage::<SetOps>(obj),
                 Storage::String => string::string_free_storage_only(obj),
                 #[cfg(all(feature = "kani-check", not(kani)))]
                 Storage::Probe => crate::kani_proofs::retire::free(obj),

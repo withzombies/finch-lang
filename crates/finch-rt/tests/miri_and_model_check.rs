@@ -823,6 +823,8 @@ fn miri_collections_nested_arc_cow_and_codec_zero_leaks() {
         assert_eq!(rt_string_hash(s1, 1, 2), rt_string_hash(norm, 1, 2));
         assert_eq!(rt_string_cluster_count(s1), 4);
 
+        // The left operand is consumed, and `s1` is used again below.
+        rt_rc_inc(s1.cast());
         let joined = rt_string_concat(s1, s2);
         assert_eq!(
             rt_string_byte_len(joined),

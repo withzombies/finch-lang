@@ -5,11 +5,14 @@ pub mod array;
 pub mod array_edit;
 pub mod array_par;
 pub mod dict;
+pub(crate) mod elem;
+pub mod keys;
 mod ownership;
 pub(crate) mod pin;
 pub mod set;
 pub(crate) mod storage;
 pub mod string;
+pub(crate) mod table;
 
 pub use array::{
     ElemOps, ElemReleaseFn, ElemRetainFn, ElemVisitFn, ElementOwnership, array_elem_ops_copy,

@@ -5,19 +5,26 @@ use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 
 #[cfg(all(feature = "kani-check", not(kani)))]
 use super::kani;
-mod fixtures;
+mod algebra;
+use super::table::*;
 use crate::collections::set::*;
 use crate::collections::string::{siphash_1_3, string_free_storage_only, string_from_str};
-use fixtures::*;
+use crate::collections::table::free_storage;
 
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_arc_path)
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::cycles::record_suspect_current, unexpected_arc_path)
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
 )]
 #[cfg_attr(kani, kani::unwind(10))]
 pub(super) fn proof_set_key_adapters() {
@@ -32,18 +39,18 @@ pub(super) fn proof_set_key_adapters() {
     // Each allocated string is live through the last lookup and freed once.
     unsafe {
         assert!(
-            (integers.eq)(key(&a), key(&b)) == (a == b),
+            (integers.eq)(bytes(&a), bytes(&b)) == (a == b),
             "compare all bits of both integer keys"
         );
-        let digest = (integers.hash)(key(&-2i64), 1, 2);
+        let digest = (integers.hash)(bytes(&-2i64), 1, 2);
         assert_eq!(
             digest,
             siphash_1_3(&[0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], 1, 2)
         );
-        let matched = (strings.eq)(key(&left), key(&right));
+        let matched = (strings.eq)(bytes(&left), bytes(&right));
         assert_eq!(matched, equal, "match only equal UTF-8 byte strings");
-        assert!(!(strings.eq)(key(&left), key(&EMPTY_BUFFER_HANDLE)));
-        let hash = (strings.hash)(key(&left), 1, 2);
+        assert!(!(strings.eq)(bytes(&left), bytes(&EMPTY_BUFFER_HANDLE)));
+        let hash = (strings.hash)(bytes(&left), 1, 2);
         assert_eq!(hash, siphash_1_3("é".as_bytes(), 1, 2));
         #[cfg(kani)]
         {
@@ -66,10 +73,10 @@ pub(super) fn proof_set_key_adapters() {
 pub(super) fn proof_set_relations() {
     let x: u8 = kani::any();
     let y: u8 = kani::any();
-    let left = Pair::new(1, 2);
+    let left = ByteSet::of([1, 2]);
     let y = if y == x { y ^ 1 } else { y };
-    let right = Pair::new(x, y);
-    let (l, r) = (left.handle(), right.handle());
+    let right = ByteSet::of([x, y]);
+    let (l, r) = ((&raw const left).cast(), (&raw const right).cast());
     // SAFETY: l and r point into live tables with the same byte key ops.
     unsafe {
         let subset = rt_set_is_subset(l, r);
@@ -95,84 +102,23 @@ pub(super) fn proof_set_relations() {
 
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(10))]
-#[cfg_attr(kani, kani::stub(crate::collections::set::rt_set_insert, collect_byte))]
-pub(super) fn proof_set_union() {
-    let equal = kani::any();
-    let (left, right, a, b) = operands(equal);
-    // SAFETY: Read-only tables with byte keys. Consume the output once.
-    let keys = unsafe { output_bits(rt_set_union(left.handle(), right.handle())) };
-    assert!(keys == (a | b), "union emits all keys");
-    #[cfg(kani)]
-    {
-        kani::cover!(equal && keys == 6, "same keys in opposite order");
-        kani::cover!(!equal && keys == 14, "one exclusive key per input");
-    }
-}
-
-#[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(10))]
-#[cfg_attr(kani, kani::stub(crate::collections::set::rt_set_insert, collect_byte))]
-pub(super) fn proof_set_intersection() {
-    let equal = kani::any();
-    let (left, right, a, b) = operands(equal);
-    // SAFETY: Read-only tables with byte keys. Consume the output once.
-    let keys = unsafe { output_bits(rt_set_intersection(left.handle(), right.handle())) };
-    assert!(keys == (a & b), "intersection emits common keys");
-    #[cfg(kani)]
-    {
-        kani::cover!(equal && keys == 6, "same keys in opposite order");
-        kani::cover!(!equal && keys == 4, "one exclusive key per input");
-    }
-}
-
-#[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(10))]
-#[cfg_attr(kani, kani::stub(crate::collections::set::rt_set_insert, collect_byte))]
-pub(super) fn proof_set_subtracting() {
-    let equal = kani::any();
-    let (left, right, a, b) = operands(equal);
-    // SAFETY: Read-only tables with byte keys. Consume the output once.
-    let keys = unsafe { output_bits(rt_set_subtracting(left.handle(), right.handle())) };
-    assert!(keys == (a & !b), "subtraction emits left-exclusive keys");
-    #[cfg(kani)]
-    {
-        kani::cover!(equal && keys == 0, "same keys in opposite order");
-        kani::cover!(!equal && keys == 2, "one exclusive key per input");
-    }
-}
-
-#[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(10))]
-#[cfg_attr(kani, kani::stub(crate::collections::set::rt_set_insert, collect_byte))]
-pub(super) fn proof_set_symmetric_difference() {
-    let equal = kani::any();
-    let (left, right, a, b) = operands(equal);
-    // SAFETY: Read-only tables with byte keys. Consume the output once.
-    let keys = unsafe { output_bits(rt_set_symmetric_difference(left.handle(), right.handle())) };
-    assert!(
-        keys == (a ^ b),
-        "symmetric difference emits only exclusive keys"
-    );
-    #[cfg(kani)]
-    {
-        kani::cover!(equal && keys == 0, "same keys in opposite order");
-        kani::cover!(!equal && keys == 10, "one exclusive key per input");
-    }
-}
-
-#[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(10))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::collections::set::set_free_storage_only, observe_free)
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_arc_path)
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::cycles::record_suspect_current, unexpected_arc_path)
+    kani::stub(crate::collections::table::free_storage, release_stack)
 )]
 pub(super) fn proof_set_key_lifetime() {
     let child = string_from_str("a");
@@ -181,71 +127,54 @@ pub(super) fn proof_set_key_lifetime() {
     // SAFETY: Local header for an immutable string. One claim transfers to
     // the set, and the external owners keep the child alive for inspection.
     unsafe { (*child).header.count.store(owners + 1, Relaxed) };
-    type Handles = Table<*mut BufferHeader>;
-    let mut data = Handles {
-        header: BufferHeader::new_local(&SET_TYPE_DESC, 1, 8),
-        meta: Handles::meta(SetOps {
-            hash: last_bucket,
-            ..set_ops_string()
-        }),
-        states: [0, 0, 0, 0, 0, 0, 0, 1],
-        keys: [EMPTY_BUFFER_HANDLE; 8],
+    let ops = SetOps {
+        hash: last_bucket,
+        ..set_ops_string()
     };
-    data.keys[7] = child;
+    let mut set = Fixture::new(ops, [(child, ())]);
     let mut seen = core::ptr::null_mut::<ObjHeader>();
     if let Some(visit) = SET_TYPE_DESC.visit_strong {
-        visit((&raw mut data).cast(), count_child, (&raw mut seen).cast());
+        visit((&raw mut set).cast(), count_child, (&raw mut seen).cast());
     }
     assert!(seen == child.cast(), "enumerate the retained child");
-    // SAFETY: The synchronous visit borrows the occupied key.
-    assert_eq!(unsafe { (*child).header.count.load(Relaxed) }, owners + 1);
-    data.header.header.count.store(0, Relaxed);
+    assert_eq!(claims(child), owners + 1);
+    set.destroy();
+    let remaining = claims(child);
+    assert!(
+        remaining == owners,
+        "release one occupied key at destruction"
+    );
     #[cfg(kani)]
-    let set = &raw mut data;
-    #[cfg(not(kani))]
-    let set = {
-        crate::arc::header::record_allocation();
-        Box::into_raw(Box::new(data))
-    };
-    if let Some(destroy) = SET_TYPE_DESC.destroy_fields {
-        destroy(set.cast());
+    {
+        kani::cover!(remaining == 1, "one surviving owner");
+        kani::cover!(remaining == 2, "two surviving owners");
     }
-    // SAFETY: All remaining claims belong to this fixture. No other
-    // reference to the string survives cleanup.
-    unsafe {
-        let remaining = (*child).header.count.load(Relaxed);
-        assert!(
-            remaining == owners,
-            "release one occupied key at destruction"
-        );
-        #[cfg(kani)]
-        {
-            assert_eq!(
-                data.header.header.count.load(Relaxed),
-                1,
-                "request storage disposal"
-            );
-            kani::cover!(remaining == 1, "one surviving owner");
-            kani::cover!(remaining == 2, "two surviving owners");
-        }
-        (*child).header.count.store(1, Relaxed);
-        string_free_storage_only(child.cast());
-    }
+    // SAFETY: The remaining claims all belong to this proof.
+    unsafe { string_free_storage_only(child.cast()) };
+    no_leak();
+}
+
+/// Record the only child that a visit may report.
+extern "C" fn count_child(child: *mut ObjHeader, ctx: *mut u8) {
+    // SAFETY: The visit runs synchronously with a live output slot.
+    let found = unsafe { &mut *ctx.cast::<*mut ObjHeader>() };
+    assert!(found.is_null(), "visit a single occupied slot once");
+    *found = child;
 }
 
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(3))]
 pub(super) fn proof_set_reserve() {
     let x: u8 = kani::any();
-    // SAFETY: OPS describes plain bytes. Newly reserved tables have no
+    // SAFETY: SET_OPS describes plain bytes. Newly reserved tables have no
     // initialized elements and can be deallocated without any releases.
     unsafe {
-        assert!(rt_set_new(0, &OPS).is_null());
-        let small = rt_set_new(6, &OPS);
+        assert!(rt_set_new(0, &SET_OPS).is_null());
+        let small = rt_set_new(6, &SET_OPS);
         assert_eq!(rt_set_len(small), 0);
         assert_eq!((*small).cap, 8);
         assert!(!rt_set_contains(small, &x));
-        let larger = rt_set_new(7, &OPS);
+        let larger = rt_set_new(7, &SET_OPS);
         assert!((*larger).cap == 16, "reserve across the growth boundary");
         assert_eq!(rt_set_len(larger), 0);
         assert!(!rt_set_contains(larger, &x));
@@ -257,8 +186,8 @@ pub(super) fn proof_set_reserve() {
                 "the seventh needs a larger table"
             );
         }
-        set_free_storage_only(small.cast());
-        set_free_storage_only(larger.cast());
+        free_storage::<SetOps>(small.cast());
+        free_storage::<SetOps>(larger.cast());
     }
 }
 
@@ -266,15 +195,17 @@ pub(super) fn proof_set_reserve() {
 #[cfg_attr(kani, kani::unwind(4))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::collections::set::alloc_set_buffer, unexpected_allocation)
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_arc_path)
-)]
-#[cfg_attr(
-    kani,
-    kani::stub(crate::arc::cycles::record_suspect_current, unexpected_arc_path)
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
 )]
 #[cfg_attr(
     kani,
@@ -282,9 +213,9 @@ pub(super) fn proof_set_reserve() {
 )]
 pub(super) fn proof_set_unique_edit() {
     let x: u8 = kani::any();
-    let mut table = Pair::single(1);
+    let mut table = ByteSet::of([1]);
     let s = (&raw mut table).cast::<BufferHeader>();
-    let ops = OPS;
+    let ops = SET_OPS;
     // SAFETY: One claim on a live single-key table. Inserting a second byte
     // fits without resizing. Removing one present key leaves a live singleton.
     unsafe {
@@ -315,15 +246,17 @@ pub(super) fn proof_set_unique_edit() {
 #[cfg_attr(kani, kani::unwind(4))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::collections::set::alloc_set_buffer, unexpected_allocation)
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_arc_path)
-)]
-#[cfg_attr(
-    kani,
-    kani::stub(crate::arc::cycles::record_suspect_current, unexpected_arc_path)
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
 )]
 #[cfg_attr(
     kani,
@@ -331,16 +264,15 @@ pub(super) fn proof_set_unique_edit() {
 )]
 pub(super) fn proof_set_shared_singleton() {
     let x: u8 = kani::any();
-    let mut table = Pair::single(1);
-    table.header.header.count.store(2, Relaxed);
+    let mut table = ByteSet::of([1]).shared(true);
     let s = (&raw mut table).cast::<BufferHeader>();
     // SAFETY: One alias keeps the table alive. Even a hit cannot drop it.
     unsafe {
         let out = rt_set_remove(s, &x);
-        let claims = table.header.header.count.load(Relaxed);
+        let held = claims(s);
         assert_eq!(out, if x == 1 { EMPTY_BUFFER_HANDLE } else { s });
         assert!(
-            claims == if x == 1 { 1 } else { 2 },
+            held == if x == 1 { 1 } else { 2 },
             "only a match consumes one claim"
         );
         assert_eq!(table.header.len, 1);
@@ -348,10 +280,10 @@ pub(super) fn proof_set_shared_singleton() {
         #[cfg(kani)]
         {
             kani::cover!(
-                out.is_null() && claims == 1,
+                out.is_null() && held == 1,
                 "drop one claim on a shared singleton"
             );
-            kani::cover!(out == s && claims == 2, "no-op preserves both claims");
+            kani::cover!(out == s && held == 2, "no-op preserves both claims");
         }
     }
 }
@@ -360,11 +292,17 @@ pub(super) fn proof_set_shared_singleton() {
 #[cfg_attr(kani, kani::unwind(10))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_arc_path)
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::cycles::record_suspect_current, unexpected_arc_path)
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
 )]
 #[cfg_attr(
     kani,
@@ -372,8 +310,7 @@ pub(super) fn proof_set_shared_singleton() {
 )]
 pub(super) fn proof_set_shared_remove() {
     let x: u8 = kani::any();
-    let mut table = Pair::new(1, 2);
-    table.header.header.count.store(2, Relaxed);
+    let mut table = ByteSet::of([1, 2]).shared(true);
     let s = (&raw mut table).cast::<BufferHeader>();
     // SAFETY: Two local claims on a live pair. Drop the private result
     // allocation only. One original claim keeps the stack fixture live.
@@ -383,11 +320,7 @@ pub(super) fn proof_set_shared_remove() {
             !out.is_null() && out != s,
             "detach the result from its alias"
         );
-        assert_eq!(
-            table.header.header.count.load(Relaxed),
-            1,
-            "release the old set once"
-        );
+        assert_eq!(claims(s), 1, "release the old set once");
         assert_eq!(table.header.len, 2);
         assert_eq!(table.states[7], 1);
         assert_eq!(rt_set_len(out), 1);
@@ -398,30 +331,7 @@ pub(super) fn proof_set_shared_remove() {
             kani::cover!(found && x == 2, "copied key remains findable");
             kani::cover!(!found && x == 1, "removed key absent from detached set");
         }
-        set_free_storage_only(out.cast());
-    }
-}
-
-#[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(4))]
-pub(super) fn proof_set_owned_duplicate() {
-    let mut table = Pair::single(1);
-    table.meta.ops.key.release = Some(invalidate);
-    let s = (&raw mut table).cast::<BufferHeader>();
-    let mut incoming = 1u8;
-    // SAFETY: Transfer a separate owned byte into an exclusive table
-    // with a spare slot. Invalidate the single surviving slot manually.
-    unsafe {
-        set_insert_owned_in_place(s, &raw mut incoming);
-        assert!(incoming == 0, "release the redundant owned key");
-        assert_eq!(table.keys[7], 1, "retain the original equal key");
-        assert_eq!(table.header.len, 1);
-        #[cfg(kani)]
-        kani::cover!(
-            incoming == 0 && table.keys[7] == 1,
-            "consume only the redundant claim"
-        );
-        invalidate(&raw mut table.keys[7]);
+        free_storage::<SetOps>(out.cast());
     }
 }
 
@@ -430,8 +340,8 @@ pub(super) fn proof_set_owned_duplicate() {
 pub(super) fn proof_set_iteration() {
     let x: u8 = kani::any();
     let y = x ^ 1;
-    let table = Pair::new(x, y);
-    let s = table.handle();
+    let table = ByteSet::of([x, y]);
+    let s = (&raw const table).cast();
     // SAFETY: All borrowed element pointers stay live until the last use.
     unsafe {
         assert!(set_elements(EMPTY_BUFFER_HANDLE).is_empty());
@@ -454,11 +364,17 @@ pub(super) fn proof_set_iteration() {
 #[cfg_attr(kani, kani::unwind(10))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_arc_path)
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::cycles::record_suspect_current, unexpected_arc_path)
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
 )]
 #[cfg_attr(
     kani,
@@ -467,11 +383,11 @@ pub(super) fn proof_set_iteration() {
 pub(super) fn proof_set_to_array() {
     use crate::collections::array::{array_free_storage_only, rt_array_data_ptr, rt_array_len};
     let x: u8 = kani::any();
-    let table = Pair::single(x);
+    let table = ByteSet::of([x]);
     // SAFETY: A live byte table. The new array owns one trivially copyable key.
     unsafe {
         assert!(rt_set_to_array(EMPTY_BUFFER_HANDLE).is_null());
-        let array = rt_set_to_array(table.handle());
+        let array = rt_set_to_array((&raw const table).cast());
         assert_eq!(rt_array_len(array), 1, "copy the occupied key");
         let copied = *rt_array_data_ptr(array);
         assert_eq!(copied, x, "preserve the key's byte value");
@@ -490,11 +406,17 @@ pub(super) fn proof_set_to_array() {
 #[cfg_attr(kani, kani::unwind(10))]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::worklist::destroy_object_iterative, unexpected_arc_path)
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        unexpected_final_release
+    )
 )]
 #[cfg_attr(
     kani,
-    kani::stub(crate::arc::cycles::record_suspect_current, unexpected_arc_path)
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
 )]
 #[cfg_attr(
     kani,
@@ -502,19 +424,15 @@ pub(super) fn proof_set_to_array() {
 )]
 pub(super) fn proof_set_shared_insert() {
     let x: u8 = kani::any();
-    let mut table = Pair::single(1);
-    table.header.header.count.store(2, Relaxed);
+    let mut table = ByteSet::of([1]).shared(true);
     let s = (&raw mut table).cast::<BufferHeader>();
-    let ops = OPS;
+    let ops = SET_OPS;
     // SAFETY: One unconsumed claim keeps the original table live. The
     // result must be a new heap allocation containing only plain bytes.
     unsafe {
         let out = rt_set_insert(s, &2, &ops);
         assert!(!out.is_null() && out != s);
-        assert!(
-            table.header.header.count.load(Relaxed) == 1,
-            "consume the old set once on insertion"
-        );
+        assert!(claims(s) == 1, "consume the old set once on insertion");
         assert_eq!(table.header.len, 1);
         assert_eq!(table.keys[7], 1);
         assert_eq!(rt_set_len(out), 2);
@@ -529,7 +447,7 @@ pub(super) fn proof_set_shared_insert() {
             kani::cover!(found && x == 1, "old member copied");
             kani::cover!(found && x == 2, "new member added");
         }
-        set_free_storage_only(out.cast());
+        free_storage::<SetOps>(out.cast());
     }
 }
 
@@ -537,16 +455,12 @@ pub(super) fn proof_set_shared_insert() {
 pub(super) fn run_smoke_proofs() {
     proof_set_key_adapters();
     proof_set_relations();
-    proof_set_intersection();
-    proof_set_subtracting();
-    proof_set_symmetric_difference();
+    algebra::smoke();
     proof_set_key_lifetime();
     proof_set_reserve();
     proof_set_unique_edit();
     proof_set_shared_singleton();
     proof_set_shared_remove();
-    proof_set_union();
-    proof_set_owned_duplicate();
     proof_set_iteration();
     proof_set_to_array();
     proof_set_shared_insert();

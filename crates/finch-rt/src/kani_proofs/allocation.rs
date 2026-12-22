@@ -190,17 +190,7 @@ fn constructor(actor: bool) {
 )]
 #[cfg_attr(
     kani,
-    kani::stub(
-        crate::collections::dict::dict_destroy_and_dealloc,
-        boundary::unexpected_collection
-    )
-)]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::set::set_destroy_and_dealloc,
-        boundary::unexpected_collection
-    )
+    kani::stub(crate::collections::table::destroy, boundary::unexpected_table)
 )]
 pub(super) fn proof_arc_object_rollback() {
     #[cfg(kani)]

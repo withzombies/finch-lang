@@ -206,6 +206,12 @@
     "ffi-pin-early-drop",
     "ffi-pin-skip-manual-release"
   ],
+  "kani_proofs::collections::proof_dict_two_keys": [
+    "table-gap-never-closed"
+  ],
+  "kani_proofs::collections::proof_set_two_keys": [
+    "table-gap-takes-any-entry"
+  ],
   "kani_proofs::collections::proof_string_from_utf8_array_slice_kernel": [
     "foreign-strip-trailing-nul"
   ],
@@ -243,6 +249,9 @@
   "kani_proofs::dictionary::proof_dict_allocation_wrappers": [
     "dict-round-up-at-threshold"
   ],
+  "kani_proofs::dictionary::proof_dict_insert_in_place": [
+    "dict-uncounted-insertion"
+  ],
   "kani_proofs::dictionary::proof_dict_live_entries": [
     "dict-entry-pairs-two-keys"
   ],
@@ -251,9 +260,6 @@
   ],
   "kani_proofs::dictionary::proof_dict_merge_right_wins": [
     "dict-merge-key-as-value"
-  ],
-  "kani_proofs::dictionary::proof_dict_owned_insertion": [
-    "dict-uncounted-insertion"
   ],
   "kani_proofs::dictionary::proof_dict_projection_arrays": [
     "dict-project-wrong-column"
@@ -667,8 +673,24 @@
     "timeout-on-cancel",
     "timeout-on-err"
   ],
-  "kani_proofs::set::proof_set_intersection": [
+  "kani_proofs::set::algebra::proof_set_algebra_aliases": [
+    "set-subtract-alias-shortcut"
+  ],
+  "kani_proofs::set::algebra::proof_set_intersection": [
     "set-invert-intersection"
+  ],
+  "kani_proofs::set::algebra::proof_set_subtract_larger": [
+    "set-invert-subtraction",
+    "set-subtract-keeps-claim"
+  ],
+  "kani_proofs::set::algebra::proof_set_subtracting": [
+    "set-subtract-replaces-table"
+  ],
+  "kani_proofs::set::algebra::proof_set_symmetric_difference": [
+    "set-keep-common-members"
+  ],
+  "kani_proofs::set::algebra::proof_set_union": [
+    "set-ignore-right-input"
   ],
   "kani_proofs::set::proof_set_key_adapters": [
     "set-ignore-integer-rhs"
@@ -676,9 +698,6 @@
   "kani_proofs::set::proof_set_key_lifetime": [
     "set-omit-release",
     "set-omit-visit"
-  ],
-  "kani_proofs::set::proof_set_owned_duplicate": [
-    "set-leak-owned-duplicate"
   ],
   "kani_proofs::set::proof_set_relations": [
     "set-ignore-overlap",
@@ -695,15 +714,6 @@
   ],
   "kani_proofs::set::proof_set_shared_singleton": [
     "set-keep-singleton-claim"
-  ],
-  "kani_proofs::set::proof_set_subtracting": [
-    "set-invert-subtraction"
-  ],
-  "kani_proofs::set::proof_set_symmetric_difference": [
-    "set-keep-common-members"
-  ],
-  "kani_proofs::set::proof_set_union": [
-    "set-ignore-right-input"
   ],
   "kani_proofs::set::proof_set_unique_edit": [
     "set-discard-borrowed-duplicate"
@@ -732,12 +742,22 @@
     "storage-skip-cyclic-array",
     "storage-swap-key-layouts"
   ],
+  "kani_proofs::string::proof_string_append_growth": [
+    "string-growth-stale-capacity"
+  ],
+  "kani_proofs::string::proof_string_append_in_place": [
+    "string-append-grows-early",
+    "string-append-no-terminator"
+  ],
   "kani_proofs::string::proof_string_array_decoding": [
     "string-invalid-array-as-empty"
   ],
   "kani_proofs::string::proof_string_case_and_trim": [
     "string-only-trim-leading",
     "string-uppercase-as-lowercase"
+  ],
+  "kani_proofs::string::proof_string_concat_alias": [
+    "string-concat-keeps-claim"
   ],
   "kani_proofs::string::proof_string_concat_ownership": [
     "string-concat-consumes-borrow",
@@ -750,6 +770,9 @@
   "kani_proofs::string::proof_string_cursor_step": [
     "string-cursor-leaves-stale-result",
     "string-cursor-loses-position"
+  ],
+  "kani_proofs::string::proof_string_growth_contract": [
+    "string-double-growth"
   ],
   "kani_proofs::string::proof_string_join": [
     "string-skip-first-separator"
@@ -790,6 +813,21 @@
   "kani_proofs::string::proof_string_units": [
     "string-drop-continuation"
   ],
+  "kani_proofs::table::proof_table_capacity_and_layout": [
+    "table-fill-every-bucket",
+    "table-overlap-columns",
+    "table-reserve-without-headroom"
+  ],
+  "kani_proofs::table::proof_table_equal_key": [
+    "table-replace-wrong-slot"
+  ],
+  "kani_proofs::table::proof_table_first_entry": [
+    "table-first-entry-unowned"
+  ],
+  "kani_proofs::table::proof_table_growth": [
+    "table-growth-copies-claims",
+    "table-growth-leaks-storage"
+  ],
   "kani_proofs::task_contracts::proof_child_admission_contract": [
     "admit-after-cancel",
     "admit-inline-in-cleanup",
@@ -807,6 +845,11 @@
   ],
   "kani_proofs::task_contracts::proof_stack_extension_contract": [
     "contract-extension-wraps"
+  ],
+  "kani_proofs::task_contracts::proof_task_nesting_contract": [
+    "nesting-count-wraps",
+    "nesting-warn-again",
+    "nesting-warn-late"
   ],
   "kani_proofs::tbb_engine::proof_module_handle_publication": [
     "module-keep-losing-handle"
@@ -927,10 +970,5 @@
   "workspace::contracts::proof_directory_scope_contract": [
     "pkg-include-target",
     "pkg-skip-nested-bin"
-  ],
-  "kani_proofs::task_contracts::proof_task_nesting_contract": [
-    "nesting-count-wraps",
-    "nesting-warn-again",
-    "nesting-warn-late"
   ]
 }

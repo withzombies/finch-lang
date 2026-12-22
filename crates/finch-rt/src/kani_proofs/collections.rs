@@ -3,12 +3,7 @@
 //! - `array.rs`: `next_growth_cap`, `shared_cow_push_cap`, `compute_array_layout`,
 //!   `alloc_array_buffer`, `array_meta_ptr`/`array_elem_ptr`, `with_aligned_temp`,
 //!   `rt_array_len`, `rt_array_data_ptr`, `rt_array_get`, `rt_array_set`, `array_free_storage_only`
-//! - `dict.rs`: `capacity_for_entries`, `dict_should_grow`, `dict_probe_next`,
-//!   `compute_dict_layout`, `alloc_dict_buffer`, `dict_insert_owned_in_place`,
-//!   `dict_probe`, `rt_dict_get`, `dict_backward_shift_remove`, `dict_free_storage_only`
-//! - `set.rs`: `capacity_for_elements`, `set_should_grow`, `set_probe_next`,
-//!   `compute_set_layout`, `alloc_set_buffer`, `set_insert_owned_in_place`,
-//!   `set_probe`, `rt_set_contains`, `set_backward_shift_remove`, `set_free_storage_only`
+//! - `table.rs`: `Table::allocate`, `find`, `insert`, `remove` and `free_storage`
 //! - `string.rs`: `validate_raw_utf8_input`, `validate_utf8_slice_range`,
 //!   `string_from_str`, `string_as_bytes`, `string_as_str`, `rt_string_byte_len`,
 //!   `rt_string_bytes_ptr`, `rt_string_eq`, `rt_string_cmp`, `string_free_storage_only`
@@ -19,28 +14,21 @@ use finch_abi::{
     BUFFER_HEADER_SIZE, BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader, TypeDesc, TypeFlags,
 };
 
+use super::table::{Fixture, bytes};
 use crate::collections::array::{
     ArrayMeta, ElemOps, alloc_array_buffer, array_elem_ops_copy, array_elem_ptr,
-    array_free_storage_only, array_get_with_meta, array_meta_ptr, array_set_in_place_kernel,
-    compute_array_layout, next_growth_cap, rt_array_data_ptr, rt_array_len, shared_cow_push_cap,
-    with_aligned_temp,
+    array_free_storage_only, array_get_with_meta, array_meta_ptr, compute_array_layout,
+    next_growth_cap, rt_array_data_ptr, rt_array_len, shared_cow_push_cap, with_aligned_temp,
 };
-use crate::collections::dict::{
-    DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1, DictMeta, DictOps, alloc_dict_buffer,
-    checked_capacity_for_entries, compute_dict_layout, dict_backward_shift_remove,
-    dict_free_storage_only, dict_get_with_meta, dict_insert_with_meta, dict_meta_ptr, dict_probe,
-    dict_probe_next, dict_should_grow, rt_dict_get, rt_dict_len,
-};
-use crate::collections::set::{
-    SetMeta, SetOps, alloc_set_buffer, checked_capacity_for_elements, compute_set_layout,
-    rt_set_contains, rt_set_len, set_backward_shift_remove, set_free_storage_only,
-    set_insert_with_meta, set_meta_ptr, set_probe, set_probe_next, set_should_grow,
-};
+use crate::collections::dict::{DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1, DictOps};
+use crate::collections::elem::replace;
+use crate::collections::set::SetOps;
 use crate::collections::string::{
     rt_string_byte_len, rt_string_bytes_ptr, rt_string_cmp, rt_string_eq, rt_string_has_prefix,
     rt_string_has_suffix, string_as_bytes, string_as_str, string_free_storage_only,
     string_from_str, validate_raw_utf8_input, validate_utf8_slice_range,
 };
+use crate::collections::table::{Entry, Table, TableOps, contains, free_storage};
 use crate::collections::{rt_buffer_borrow_pin, rt_buffer_borrow_unpin};
 
 #[cfg(all(feature = "kani-check", not(kani)))]
@@ -115,20 +103,18 @@ pub(super) fn proof_collection_ownership_descriptors() {
         assert_eq!((*array_meta_ptr(a)).ops.ownership, k);
         array_free_storage_only(a.cast());
 
-        let s = alloc_set_buffer(8, set, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1);
-        check((*s).header.desc(), k.is_send, k.reaches_cycle);
-        assert_eq!((*set_meta_ptr(s)).ops.key.ownership, k);
-        set_free_storage_only(s.cast());
+        let seeds = [DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1];
+        let s = Table::allocate(8, set, seeds);
+        check((*s.buf).header.desc(), k.is_send, k.reaches_cycle);
+        free_storage::<SetOps>(s.buf.cast());
 
-        let d = alloc_dict_buffer(8, dict, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1);
+        let d = Table::allocate(8, dict, seeds);
         check(
-            (*d).header.desc(),
+            (*d.buf).header.desc(),
             k.is_send && v.is_send,
             k.reaches_cycle || v.reaches_cycle,
         );
-        assert_eq!((*dict_meta_ptr(d)).ops.key.ownership, k);
-        assert_eq!((*dict_meta_ptr(d)).ops.val.ownership, v);
-        dict_free_storage_only(d.cast());
+        free_storage::<DictOps>(d.buf.cast());
     }
     #[cfg(kani)]
     {
@@ -292,8 +278,8 @@ pub(super) fn proof_array_layout_and_temp_alignment() {
 }
 
 /// Proves live `alloc_array_buffer` / `array_meta_ptr` / `array_elem_ptr` /
-/// `rt_array_get` / `array_set_in_place_kernel` / `array_free_storage_only`
-/// operations on symbolic `i64` values and null empty-array handles.
+/// `rt_array_get` / `array_free_storage_only`
+/// and element replacement on symbolic `i64` values and null empty-array handles.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(8))]
 pub(super) fn proof_array_layout_and_cow_operations() {
@@ -325,7 +311,8 @@ pub(super) fn proof_array_layout_and_cow_operations() {
         array_get_with_meta(arr, &meta, 0, core::ptr::addr_of_mut!(got0).cast::<u8>());
         assert_eq!(got0, v0);
 
-        array_set_in_place_kernel(arr, &meta, 1, core::ptr::addr_of!(v2).cast::<u8>());
+        let slot = array_elem_ptr(arr, &meta, 1);
+        replace(&meta.ops, slot, core::ptr::addr_of!(v2).cast::<u8>());
         let mut got1 = 0i64;
         array_get_with_meta(arr, &meta, 1, core::ptr::addr_of_mut!(got1).cast::<u8>());
         assert_eq!(got1, v2);
@@ -334,261 +321,127 @@ pub(super) fn proof_array_layout_and_cow_operations() {
     }
 }
 
-/// Proves `Dictionary` power-of-two capacity math, overflow-free 75% load factor
-/// (`!dict_should_grow(len, cap) => len < cap`, guaranteeing an empty probe
-/// terminator slot), full-period linear probe wrapping, and non-overlapping
-/// aligned `(states, keys, vals)` layout calculation.
-#[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(12))]
-pub(super) fn proof_dict_capacity_load_factor_and_layout() {
-    let entries: usize = kani::any();
-    if let Some(sized) = checked_capacity_for_entries(entries) {
-        assert!(sized >= 8);
-        assert!(sized.is_power_of_two());
-        assert!(sized > entries);
-        assert!(entries <= (sized >> 2) * 3);
-    } else {
-        assert!(entries > (usize::MAX >> 2));
+/// Two integer keys in an empty table. The hash is the key itself. The pairs
+/// are an equal key, one in the next bucket and one in the same bucket, and
+/// then the last two again at the end of the table. Removing the first key
+/// must not hide the second.
+fn check_two_keys<O: TableOps, V: Copy + PartialEq>(ops: O, val: V) {
+    let pairs = [(3, 3), (3, 4), (3, 11), (7, 8), (7, 15)];
+    let choice = usize::from(kani::any::<u8>() % 5);
+    for (at, (k1, k2)) in pairs.into_iter().enumerate() {
+        if cfg!(not(kani)) || at == choice {
+            check_pair(ops, k1, k2, val);
+        }
     }
-
-    let cap_shift: u32 = kani::any();
-    let shift_ok = (3..usize::BITS).contains(&cap_shift);
-    kani::assume(shift_ok);
-    if !shift_ok {
-        return;
-    }
-    let cap = 1usize << cap_shift;
-    let threshold = (cap >> 2) * 3;
-    assert!(threshold < cap);
-
-    let len: usize = kani::any();
-    if !dict_should_grow(len, cap) {
-        assert!(len < threshold);
-        assert!(len < cap);
-    }
-
-    let small_cap = 8usize;
-    let start: usize = kani::any();
-    let start_ok = start < small_cap;
-    kani::assume(start_ok);
-    if !start_ok {
-        return;
-    }
-    let mut cur = start;
-    let mut mask = 0u8;
-    for _ in 0..small_cap {
-        assert!(cur < small_cap);
-        mask |= 1u8 << cur;
-        cur = dict_probe_next(cur, small_cap);
-    }
-    assert_eq!(mask, 0xFF);
-    assert_eq!(cur, start);
-
-    let ops = DictOps {
-        key: array_elem_ops_copy::<i64>(),
-        val: array_elem_ops_copy::<i64>(),
-        hash: kani_i64_hash,
-        eq: kani_i64_eq,
-    };
-    let Some((states_off, keys_off, vals_off, layout)) = compute_dict_layout(small_cap, ops) else {
-        return;
-    };
-    assert!(states_off + small_cap <= keys_off);
-    assert_eq!(keys_off % ops.key.elem_align, 0);
-    assert!(keys_off + small_cap * ops.key.elem_size <= vals_off);
-    assert_eq!(vals_off % ops.val.elem_align, 0);
-    assert!(vals_off + small_cap * ops.val.elem_size <= layout.size());
 }
 
-/// Proves live `Dictionary` kernel operations (`alloc_dict_buffer`,
-/// `dict_insert_owned_in_place`, `rt_dict_get`, `dict_probe`,
-/// `dict_backward_shift_remove`, `dict_free_storage_only`) across symbolic keys
-/// covering all 8 buckets, equal keys, and distinct-key hash collisions.
-#[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(5))]
-pub(super) fn proof_dict_cow_insert_get_and_remove() {
-    let ops = DictOps {
-        key: array_elem_ops_copy::<i64>(),
-        val: array_elem_ops_copy::<i64>(),
-        hash: kani_i64_hash,
-        eq: kani_i64_eq,
-    };
-    let mut k1: i64 = 3;
-    let mut k2: i64 = kani::any();
-    let keys_ok = (0..=11).contains(&k2);
-    kani::assume(keys_ok);
-    if !keys_ok {
-        return;
-    }
-    let mut v1: i64 = kani::any();
-    let mut v2: i64 = kani::any();
-
-    // SAFETY: All dictionary buffers are allocated with capacity 8 and freed once.
+fn check_pair<O: TableOps, V: Copy + PartialEq>(ops: O, k1: i64, k2: i64, val: V) {
+    let mut fixture = Fixture::new(ops, [(k1, val)]).emptied();
+    let buf = (&raw mut fixture).cast::<BufferHeader>();
+    // SAFETY: The table has eight buckets, one owner and at most two entries
+    // of plain bytes.
     unsafe {
-        assert_eq!(rt_dict_len(EMPTY_BUFFER_HANDLE), 0);
-        let mut out_val = 0i64;
-        assert!(!rt_dict_get(
-            EMPTY_BUFFER_HANDLE,
-            core::ptr::addr_of!(k1).cast::<u8>(),
-            core::ptr::addr_of_mut!(out_val).cast::<u8>(),
-        ));
-
-        let d = alloc_dict_buffer(8, ops, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1);
-        assert!(!d.is_null());
-        let stored_meta = *dict_meta_ptr(d);
-        assert_eq!(stored_meta.ops.key.elem_size, ops.key.elem_size);
-        assert_eq!(stored_meta.ops.val.elem_size, ops.val.elem_size);
-        let meta = DictMeta { ops, ..stored_meta };
-
-        dict_insert_with_meta(
-            d,
-            &meta,
-            core::ptr::addr_of_mut!(k1).cast::<u8>(),
-            core::ptr::addr_of_mut!(v1).cast::<u8>(),
+        let Some(table) = Table::<O>::open(buf) else {
+            return;
+        };
+        assert!(!contains::<O>(EMPTY_BUFFER_HANDLE, bytes(&k1)));
+        let mut slots = [0; 2];
+        for (slot, k) in slots.iter_mut().zip([&k1, &k2]) {
+            *slot = match table.find(bytes(k)) {
+                Ok(found) => found,
+                Err(vacant) => {
+                    let out = table.insert(vacant, Entry::borrowed(bytes(k), bytes(&val)));
+                    assert!(out == table.buf, "insert in place");
+                    vacant
+                }
+            };
+        }
+        let same = k1 == k2;
+        assert!(
+            table.len() == if same { 1 } else { 2 },
+            "count each key once"
         );
-        dict_insert_with_meta(
-            d,
-            &meta,
-            core::ptr::addr_of_mut!(k2).cast::<u8>(),
-            core::ptr::addr_of_mut!(v2).cast::<u8>(),
+        assert!(
+            table.find(bytes(&k2)) == Ok(slots[1]),
+            "find the second key"
         );
-
-        let mut got2 = 0i64;
-        assert!(dict_get_with_meta(
-            d,
-            &meta,
-            core::ptr::addr_of!(k2).cast::<u8>(),
-            core::ptr::addr_of_mut!(got2).cast::<u8>(),
-        ));
-        assert_eq!(got2, v2);
-
-        if k1 == k2 {
-            assert_eq!(rt_dict_len(d), 1);
-        } else {
-            assert_eq!(rt_dict_len(d), 2);
-            let slot1 = dict_probe(d, &meta, core::ptr::addr_of!(k1).cast::<u8>());
-            assert!(slot1.is_ok());
-            if let Ok(found_slot) = slot1 {
-                dict_backward_shift_remove(d, &meta, found_slot);
+        if !same {
+            let out = table.remove(bytes(&k1));
+            assert!(out == table.buf && table.len() == 1);
+            assert!(table.find(bytes(&k1)).is_err(), "the removed key is gone");
+            let moved = table.find(bytes(&k2));
+            assert!(moved.is_ok(), "removal keeps later keys reachable");
+            if let Ok(slot) = moved {
+                assert!(table.entry(slot).val.cast::<V>().read() == val);
             }
-            assert_eq!(rt_dict_len(d), 1);
-            assert!(!dict_get_with_meta(
-                d,
-                &meta,
-                core::ptr::addr_of!(k1).cast::<u8>(),
-                core::ptr::addr_of_mut!(got2).cast::<u8>(),
-            ));
-            assert!(dict_get_with_meta(
-                d,
-                &meta,
-                core::ptr::addr_of!(k2).cast::<u8>(),
-                core::ptr::addr_of_mut!(got2).cast::<u8>(),
-            ));
-            assert_eq!(got2, v2);
+            #[cfg(kani)]
+            {
+                kani::cover!(k2 == 15 && moved == Ok(7), "move back across the end");
+                kani::cover!(k2 == 8 && moved == Ok(0), "stay in its own bucket");
+            }
         }
-
-        dict_free_storage_only(d.cast::<ObjHeader>());
+        #[cfg(kani)]
+        kani::cover!(same, "equal keys");
     }
 }
 
-/// Proves `Set` power-of-two capacity math, overflow-free 75% load factor
-/// (`!set_should_grow(len, cap) => len < cap`), linear-probe wrapping, and layout
-/// non-overlap.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(10))]
-pub(super) fn proof_set_capacity_and_layout_invariants() {
-    let count: usize = kani::any();
-    if let Some(sized) = checked_capacity_for_elements(count) {
-        assert!(sized >= 8 && sized.is_power_of_two() && sized > count);
-        assert!(count <= (sized >> 2) * 3);
-    } else {
-        assert!(count > (usize::MAX >> 2));
-    }
+#[cfg_attr(kani, kani::unwind(9))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        super::table::unexpected_final_release
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::with_aligned_temp, super::table::word_temp)
+)]
+pub(super) fn proof_dict_two_keys() {
+    let ops = DictOps {
+        key: array_elem_ops_copy::<i64>(),
+        val: array_elem_ops_copy::<i64>(),
+        hash: kani_i64_hash,
+        eq: kani_i64_eq,
+    };
+    check_two_keys(ops, kani::any::<i64>());
+}
 
-    let cap_shift: u32 = kani::any();
-    let shift_ok = (3..usize::BITS).contains(&cap_shift);
-    kani::assume(shift_ok);
-    if !shift_ok {
-        return;
-    }
-    let cap = 1usize << cap_shift;
-    let len: usize = kani::any();
-    if !set_should_grow(len, cap) {
-        assert!(len < cap);
-    }
-
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(9))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::worklist::destroy_object_iterative,
+        super::table::unexpected_final_release
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::with_aligned_temp, super::table::word_temp)
+)]
+pub(super) fn proof_set_two_keys() {
     let ops = SetOps {
         key: array_elem_ops_copy::<i64>(),
         hash: kani_i64_hash,
         eq: kani_i64_eq,
     };
-    let small_cap = 8usize;
-    let start: usize = kani::any();
-    let start_ok = start < small_cap;
-    kani::assume(start_ok);
-    if !start_ok {
-        return;
-    }
-    assert!(set_probe_next(start, small_cap) < small_cap);
-
-    if let Some((states_off, keys_off, layout)) = compute_set_layout(small_cap, ops) {
-        assert!(states_off + small_cap <= keys_off);
-        assert_eq!(keys_off % ops.key.elem_align, 0);
-        assert!(keys_off + small_cap * ops.key.elem_size <= layout.size());
-    }
-}
-
-/// Proves live `alloc_set_buffer` / `set_insert_owned_in_place` /
-/// `rt_set_contains` / `set_backward_shift_remove` / `set_free_storage_only`
-/// across symbolic elements covering all 8 buckets, duplicates, and collisions.
-#[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(5))]
-pub(super) fn proof_set_capacity_layout_and_cow_operations() {
-    let ops = SetOps {
-        key: array_elem_ops_copy::<i64>(),
-        hash: kani_i64_hash,
-        eq: kani_i64_eq,
-    };
-
-    let mut e1: i64 = 3;
-    let mut e2: i64 = kani::any();
-    let elems_ok = (0..=11).contains(&e2);
-    kani::assume(elems_ok);
-    if !elems_ok {
-        return;
-    }
-    // SAFETY: Buffer is allocated with capacity 8 and freed once via `set_free_storage_only`.
-    unsafe {
-        assert_eq!(rt_set_len(EMPTY_BUFFER_HANDLE), 0);
-        assert!(!rt_set_contains(
-            EMPTY_BUFFER_HANDLE,
-            core::ptr::addr_of!(e1).cast::<u8>(),
-        ));
-
-        let s = alloc_set_buffer(8, ops, DEFAULT_HASH_SEED0, DEFAULT_HASH_SEED1);
-        assert!(!s.is_null());
-        let stored_meta = *set_meta_ptr(s);
-        assert_eq!(stored_meta.ops.key.elem_size, ops.key.elem_size);
-        let meta = SetMeta { ops, ..stored_meta };
-
-        set_insert_with_meta(s, &meta, core::ptr::addr_of_mut!(e1).cast::<u8>());
-        set_insert_with_meta(s, &meta, core::ptr::addr_of_mut!(e2).cast::<u8>());
-        assert!(set_probe(s, &meta, core::ptr::addr_of!(e1).cast::<u8>()).is_ok());
-        assert!(set_probe(s, &meta, core::ptr::addr_of!(e2).cast::<u8>()).is_ok());
-
-        if let Ok(slot1) = set_probe(s, &meta, core::ptr::addr_of!(e1).cast::<u8>()) {
-            set_backward_shift_remove(s, &meta, slot1);
-        }
-        if e1 == e2 {
-            assert_eq!(rt_set_len(s), 0);
-        } else {
-            assert_eq!(rt_set_len(s), 1);
-            assert!(set_probe(s, &meta, core::ptr::addr_of!(e1).cast::<u8>()).is_err());
-            assert!(set_probe(s, &meta, core::ptr::addr_of!(e2).cast::<u8>()).is_ok());
-        }
-
-        set_free_storage_only(s.cast::<ObjHeader>());
-    }
+    check_two_keys(ops, ());
 }
 
 /// Proves `validate_raw_utf8_input`, `string_from_str`, `string_as_bytes`,
@@ -812,10 +665,8 @@ pub(super) fn run_smoke_proofs() {
     proof_array_growth_cap_and_shared_cow_preservation();
     proof_array_layout_and_temp_alignment();
     proof_array_layout_and_cow_operations();
-    proof_dict_capacity_load_factor_and_layout();
-    proof_dict_cow_insert_get_and_remove();
-    proof_set_capacity_and_layout_invariants();
-    proof_set_capacity_layout_and_cow_operations();
+    proof_dict_two_keys();
+    proof_set_two_keys();
     proof_string_utf8_validation_and_slice_bounds();
     proof_string_from_utf8_array_slice_kernel();
     proof_string_concat_cmp_and_c_abi_null_guards();

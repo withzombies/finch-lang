@@ -363,7 +363,7 @@ pub(super) fn proof_child_has_one_runner() {
     assert!(!child.publish_task(admission, task));
     let stop_at: u8 = kani::any();
     let whole: bool = kani::any();
-    let mut stop = |now: u8, admission: &mut Admission, child: &mut ChildSlot| {
+    let stop = |now: u8, admission: &mut Admission, child: &mut ChildSlot| {
         if now == stop_at {
             if whole {
                 admission.cancel();

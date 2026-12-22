@@ -1620,127 +1620,127 @@
   },
   {
     "id": "set-ignore-integer-rhs",
-    "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "let b = unsafe { core::ptr::read(rhs.cast::<i64>()) };",
-    "after": "let b = unsafe { core::ptr::read(lhs.cast::<i64>()) };",
+    "path": "crates/finch-rt/src/collections/keys.rs",
+    "before": "core::ptr::read(lhs.cast::<i64>()) == core::ptr::read(rhs.cast::<i64>())",
+    "after": "core::ptr::read(lhs.cast::<i64>()) == core::ptr::read(lhs.cast::<i64>())",
     "harness": "kani_proofs::set::proof_set_key_adapters",
     "expect": "compare all bits of both integer keys"
   },
   {
     "id": "set-reject-equal-size-subset",
     "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "if len > unsafe { buffer_len(rhs) }",
-    "after": "if len >= unsafe { buffer_len(rhs) }",
+    "before": "buffer_len(lhs) <= buffer_len(rhs) &&",
+    "after": "buffer_len(lhs) < buffer_len(rhs) &&",
     "harness": "kani_proofs::set::proof_set_relations",
     "expect": "match every member for subset"
   },
   {
     "id": "set-ignore-overlap",
     "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "if unsafe { rt_set_contains(rhs, kptr) } {\n                return false;",
-    "after": "if unsafe { rt_set_contains(rhs, kptr) } {\n                return true;",
+    "before": "rt_set_contains(rhs, entry.key) == present))",
+    "after": "rt_set_contains(rhs, entry.key) == present || !present))",
     "harness": "kani_proofs::set::proof_set_relations",
     "expect": "reject overlap at either bucket"
   },
   {
     "id": "set-under-reserve",
     "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "let buckets = capacity_for_elements(cap);",
-    "after": "let buckets = capacity_for_elements(cap.saturating_sub(1));",
+    "before": "table::capacity::<SetOps>(cap)",
+    "after": "table::capacity::<SetOps>(cap - 1)",
     "harness": "kani_proofs::set::proof_set_reserve",
     "expect": "reserve across the growth boundary"
   },
   {
-    "id": "set-leak-owned-duplicate",
-    "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "release_k(key_bytes);",
-    "after": "let _ = (release_k, key_bytes);",
-    "harness": "kani_proofs::set::proof_set_owned_duplicate",
-    "expect": "release the redundant owned key"
-  },
-  {
     "id": "set-omit-visit",
-    "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "visit_k(k, cb, ctx);",
-    "after": "let _ = (visit_k, k, cb, ctx);",
+    "path": "crates/finch-rt/src/collections/table.rs",
+    "before": "visit(entry.key, cb, ctx);",
+    "after": "let _ = visit;",
     "harness": "kani_proofs::set::proof_set_key_lifetime",
     "expect": "enumerate the retained child"
   },
   {
     "id": "set-omit-release",
-    "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "release_k(k);",
-    "after": "let _ = (release_k, k);",
+    "path": "crates/finch-rt/src/collections/table.rs",
+    "before": "table.for_each(|entry| table.release(entry));",
+    "after": "table.for_each(|_| {});",
     "harness": "kani_proofs::set::proof_set_key_lifetime",
     "expect": "release one occupied key at destruction"
   },
   {
     "id": "set-discard-borrowed-duplicate",
     "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "set_probe(buf, &meta, key_ptr).is_ok() } {\n            return buf;",
-    "after": "set_probe(buf, &meta, key_ptr).is_ok() } {\n            return EMPTY_BUFFER_HANDLE;",
+    "before": "Ok(_) => buf,",
+    "after": "Ok(_) => EMPTY_BUFFER_HANDLE,",
     "harness": "kani_proofs::set::proof_set_unique_edit",
     "expect": "duplicate preserves the original handle"
   },
   {
     "id": "set-keep-singleton-claim",
-    "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "rt_rc_dec(buf.cast::<ObjHeader>());\n            }\n            return EMPTY_BUFFER_HANDLE;",
-    "after": "rt_rc_dec(core::ptr::null_mut());\n            }\n            return EMPTY_BUFFER_HANDLE;",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "let Ok(found) = self.find(key) else {\n                return self.buf;",
+    "after": "let Ok(found) = self.find(key) else {\n                rt_rc_dec(self.buf.cast());\n                return self.buf;",
     "harness": "kani_proofs::set::proof_set_shared_singleton",
     "expect": "only a match consumes one claim"
   },
   {
     "id": "set-copy-removed-key",
-    "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "if slot == found_slot {",
-    "after": "if slot != found_slot {",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "if slot != found {",
+    "after": "if slot == found {",
     "harness": "kani_proofs::set::proof_set_shared_remove",
     "expect": "copy only the surviving key"
   },
   {
     "id": "set-keep-old-insert-claim",
-    "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "rt_rc_dec(buf.cast::<ObjHeader>());\n                new_buf",
-    "after": "rt_rc_dec(core::ptr::null_mut());\n                new_buf",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "} else {\n                rt_rc_dec(self.buf.cast());\n            }",
+    "after": "}",
     "harness": "kani_proofs::set::proof_set_shared_insert",
     "expect": "consume the old set once on insertion"
   },
   {
     "id": "set-ignore-right-input",
     "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "for src in [lhs, rhs] {",
-    "after": "for src in [lhs, lhs] {",
-    "harness": "kani_proofs::set::proof_set_union",
-    "expect": "union emits all keys"
+    "before": "fold(rhs, lhs, |out, key, ops| rt_set_insert(out, key, ops))",
+    "after": "fold(lhs, lhs, |out, key, ops| rt_set_insert(out, key, ops))",
+    "harness": "kani_proofs::set::algebra::proof_set_union",
+    "expect": "the result has exactly its elements",
+    "related": [
+      "copy only for another owner",
+      "release the consumed claim once"
+    ]
   },
   {
     "id": "set-invert-intersection",
     "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "if rt_set_contains(rhs, kptr) {",
-    "after": "if !rt_set_contains(rhs, kptr) {",
-    "harness": "kani_proofs::set::proof_set_intersection",
-    "expect": "intersection emits common keys"
+    "before": "select(lhs, rhs, true)",
+    "after": "select(lhs, rhs, false)",
+    "harness": "kani_proofs::set::algebra::proof_set_intersection",
+    "expect": "keep the common elements"
   },
   {
     "id": "set-invert-subtraction",
     "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "if !rt_set_contains(rhs, kptr) {",
-    "after": "if rt_set_contains(rhs, kptr) {",
-    "harness": "kani_proofs::set::proof_set_subtracting",
-    "expect": "subtraction emits left-exclusive keys"
+    "before": "select(lhs, rhs, false)",
+    "after": "select(lhs, rhs, true)",
+    "harness": "kani_proofs::set::algebra::proof_set_subtract_larger",
+    "expect": "select the elements that remain"
   },
   {
     "id": "set-keep-common-members",
     "path": "crates/finch-rt/src/collections/set.rs",
-    "before": "if !rt_set_contains(other, kptr) {",
-    "after": "if rt_set_contains(other, kptr) {",
-    "harness": "kani_proofs::set::proof_set_symmetric_difference",
-    "expect": "symmetric difference emits only exclusive keys"
+    "before": "if rt_set_contains(out, key) {\n                rt_set_remove(out, key)",
+    "after": "if rt_set_contains(out, key) {\n                out",
+    "harness": "kani_proofs::set::algebra::proof_set_symmetric_difference",
+    "expect": "the result has exactly its elements",
+    "related": [
+      "copy only for another owner",
+      "release the consumed claim once"
+    ]
   },
   {
     "id": "dict-truncate-byte-key",
-    "path": "crates/finch-rt/src/collections/dict.rs",
+    "path": "crates/finch-rt/src/collections/keys.rs",
     "before": "unsafe { *lhs == *rhs }",
     "after": "unsafe { (*lhs & 0x7f) == (*rhs & 0x7f) }",
     "harness": "kani_proofs::dictionary::proof_dict_scalar_key_adapters",
@@ -1748,137 +1748,137 @@
   },
   {
     "id": "dict-string-identity-only",
-    "path": "crates/finch-rt/src/collections/dict.rs",
-    "before": "unsafe { rt_string_eq(a, b) }",
-    "after": "a == b",
+    "path": "crates/finch-rt/src/collections/keys.rs",
+    "before": "rt_string_eq(\n            lhs.cast::<*const BufferHeader>().read(),\n            rhs.cast::<*const BufferHeader>().read(),\n        )",
+    "after": "core::ptr::eq(\n            lhs.cast::<*const BufferHeader>().read(),\n            rhs.cast::<*const BufferHeader>().read(),\n        )",
     "harness": "kani_proofs::dictionary::proof_dict_string_key_adapters",
     "expect": "compare the encoded string bytes"
   },
   {
     "id": "dict-skip-wrapped-key",
-    "path": "crates/finch-rt/src/collections/dict.rs",
-    "before": "idx = (idx + 1) & mask;",
-    "after": "idx = (idx + 2) & mask;",
+    "path": "crates/finch-rt/src/collections/table.rs",
+    "before": "(slot + 1) & (cap - 1)",
+    "after": "(slot + 2) & (cap - 1)",
     "harness": "kani_proofs::dictionary::proof_dict_lookup_wrappers",
     "expect": "probe past a collision and stop at the first hole"
   },
   {
     "id": "dict-round-up-at-threshold",
     "path": "crates/finch-rt/src/collections/dict.rs",
-    "before": "let buckets = capacity_for_entries(cap);",
-    "after": "let buckets = capacity_for_entries(cap + 1);",
+    "before": "table::capacity::<DictOps>(cap)",
+    "after": "table::capacity::<DictOps>(cap + 1)",
     "harness": "kani_proofs::dictionary::proof_dict_allocation_wrappers",
     "expect": "reserve the minimum eight buckets"
   },
   {
     "id": "dict-uncounted-insertion",
-    "path": "crates/finch-rt/src/collections/dict.rs",
-    "before": "(*dst).len += 1;",
-    "after": "(*dst).len += 0;",
-    "harness": "kani_proofs::dictionary::proof_dict_owned_insertion",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "(*self.buf).len += 1;",
+    "after": "(*self.buf).len += 0;",
+    "harness": "kani_proofs::dictionary::proof_dict_insert_in_place",
     "expect": "advance length on first insertion"
   },
   {
     "id": "dict-wrapped-bucket-stays-live",
-    "path": "crates/finch-rt/src/collections/dict.rs",
-    "before": "*dict_state_ptr(buf, meta, hole) = SLOT_EMPTY;",
-    "after": "*dict_state_ptr(buf, meta, hole) = SLOT_OCCUPIED;",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "*self.state(hole) = EMPTY;",
+    "after": "*self.state(hole) = OCCUPIED;",
     "harness": "kani_proofs::dictionary::proof_dict_unique_edit",
     "expect": "clear the vacated wrapped bucket"
   },
   {
     "id": "dict-entry-pairs-two-keys",
     "path": "crates/finch-rt/src/collections/dict.rs",
-    "before": "out.push((k, v));",
-    "after": "out.push((k, k));",
+    "before": "out.push((entry.key.cast_const(), entry.val.cast_const()))",
+    "after": "out.push((entry.key.cast_const(), entry.key.cast_const()))",
     "harness": "kani_proofs::dictionary::proof_dict_live_entries",
     "expect": "pair each borrowed key with its own value"
   },
   {
     "id": "dict-singleton-owner-leak",
-    "path": "crates/finch-rt/src/collections/dict.rs",
-    "before": "rt_rc_dec(buf.cast::<ObjHeader>());\n            }\n            return EMPTY_BUFFER_HANDLE;",
-    "after": "let _ = buf;\n            }\n            return EMPTY_BUFFER_HANDLE;",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "rt_rc_dec(self.buf.cast());\n            rest",
+    "after": "rest",
     "harness": "kani_proofs::dictionary::proof_dict_shared_singleton",
     "expect": "consume the original claim only on removal"
   },
   {
     "id": "dict-copy-removed-slot",
-    "path": "crates/finch-rt/src/collections/dict.rs",
-    "before": "if slot == found_slot {",
-    "after": "if slot != found_slot {",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "if slot != found {",
+    "after": "if slot <= found {",
     "harness": "kani_proofs::dictionary::proof_dict_shared_remove",
-    "expect": "rehash the retained key"
+    "expect": "copy only the surviving key"
   },
   {
     "id": "dict-shared-insert-owner-leak",
-    "path": "crates/finch-rt/src/collections/dict.rs",
-    "before": "rt_rc_dec(buf.cast::<ObjHeader>());\n                    new_buf",
-    "after": "let _ = buf;\n                    new_buf",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "} else {\n                rt_rc_dec(self.buf.cast());\n            }",
+    "after": "} else {\n                rt_rc_dec(core::ptr::null_mut());\n            }",
     "harness": "kani_proofs::dictionary::proof_dict_shared_insert",
     "expect": "release one original claim on insertion"
   },
   {
     "id": "dict-merge-key-as-value",
     "path": "crates/finch-rt/src/collections/dict.rs",
-    "before": "acc = rt_dict_insert(acc, kptr, vptr, &rmeta.ops);",
-    "after": "acc = rt_dict_insert(acc, kptr, kptr, &rmeta.ops);",
+    "before": "rt_dict_insert(out, entry.key, entry.val, &table.meta.ops)",
+    "after": "rt_dict_insert(out, entry.key, entry.key, &table.meta.ops)",
     "harness": "kani_proofs::dictionary::proof_dict_merge_right_wins",
     "expect": "right value wins on duplicate keys"
   },
   {
     "id": "dict-project-wrong-column",
     "path": "crates/finch-rt/src/collections/dict.rs",
-    "before": "let vptr = dict_val_ptr(bh, &meta, slot);",
-    "after": "let vptr = dict_key_ptr(bh, &meta, slot);",
+    "before": "(ops.val, entry.val)",
+    "after": "(ops.val, entry.key)",
     "harness": "kani_proofs::dictionary::proof_dict_projection_arrays",
     "expect": "project the requested side of the entry"
   },
   {
     "id": "dict-unvisited-value",
-    "path": "crates/finch-rt/src/collections/dict.rs",
-    "before": "visit_v(v, cb, ctx);",
-    "after": "let _ = (visit_v, v);",
+    "path": "crates/finch-rt/src/collections/table.rs",
+    "before": "visit(entry.val, cb, ctx);",
+    "after": "let _ = visit;",
     "harness": "kani_proofs::dictionary::proof_dict_visit_children",
     "expect": "visit only a present value"
   },
   {
     "id": "dict-unreleased-key",
-    "path": "crates/finch-rt/src/collections/dict.rs",
-    "before": "release_k(k);",
-    "after": "let _ = (release_k, k);",
+    "path": "crates/finch-rt/src/collections/table.rs",
+    "before": "elem::release(self.meta.ops.key(), entry.key);",
+    "after": "let _ = entry.key;",
     "harness": "kani_proofs::dictionary::proof_dict_release_children",
     "expect": "release exactly one owned key claim"
   },
   {
     "id": "dict-unretained-output",
     "path": "crates/finch-rt/src/collections/dict.rs",
-    "before": "retain_v(out_val);",
-    "after": "let _ = retain_v;",
+    "before": "elem::transfer(&table.meta.ops.val, val, out_val, 1, Transfer::Copy);",
+    "after": "elem::transfer(&table.meta.ops.val, val, out_val, 1, Transfer::Move);",
     "harness": "kani_proofs::dictionary::proof_dict_retained_lookup",
     "expect": "retain a requested owned value once"
   },
   {
     "id": "dict-unreleased-displaced-value",
-    "path": "crates/finch-rt/src/collections/dict.rs",
-    "before": "release_v(old_val_tmp);",
-    "after": "let _ = (release_v, old_val_tmp);",
+    "path": "crates/finch-rt/src/collections/elem.rs",
+    "before": "release(ops, old);",
+    "after": "let _ = old;",
     "expect": "release only the displaced value",
     "harness": "kani_proofs::dictionary::proof_dict_replace_children"
   },
   {
     "id": "array-lose-first-length",
     "path": "crates/finch-rt/src/collections/array.rs",
-    "before": "(*new_buf).len = 1;",
-    "after": "(*new_buf).len = 0;",
+    "before": "(*buf).len = len + 1;",
+    "after": "(*buf).len = len;",
     "harness": "kani_proofs::array::proof_array_push_first",
     "expect": "first push length"
   },
   {
     "id": "array-get-skips-retain",
     "path": "crates/finch-rt/src/collections/array.rs",
-    "before": "unsafe {\n            retain(out_elem);",
-    "after": "unsafe {\n            let _ = retain;",
+    "before": "buf.cast_mut(), meta, index);\n        transfer(&meta.ops, slot, out_elem, 1, Transfer::Copy);",
+    "after": "buf.cast_mut(), meta, index);\n        transfer(&meta.ops, slot, out_elem, 1, Transfer::Move);",
     "harness": "kani_proofs::array::proof_array_owned_edges",
     "expect": "get missed its own claim"
   },
@@ -1900,24 +1900,24 @@
   },
   {
     "id": "array-skip-set-replacement-retain",
-    "path": "crates/finch-rt/src/collections/array.rs",
-    "before": "if let Some(retain) = ops.retain {\n                retain(new_tmp);",
-    "after": "if let Some(retain) = ops.retain {\n                let _ = retain;",
+    "path": "crates/finch-rt/src/collections/elem.rs",
+    "before": "                retain(slot);",
+    "after": "                let _ = retain;",
     "harness": "kani_proofs::array::proof_array_set_snapshot",
     "expect": "set retained or released wrong claims"
   },
   {
     "id": "array-pop-tail-claim",
     "path": "crates/finch-rt/src/collections/array.rs",
-    "before": "unsafe {\n                retain(out_elem);",
-    "after": "unsafe {\n                let _ = retain;",
+    "before": "} else {\n            transfer(&meta.ops, slot, out_elem, 1, Transfer::Copy);",
+    "after": "} else {\n            transfer(&meta.ops, slot, out_elem, 1, Transfer::Move);",
     "harness": "kani_proofs::array::proof_array_pop_transfer",
     "expect": "pop retained wrong claims"
   },
   {
     "id": "array-pop-stale-length",
     "path": "crates/finch-rt/src/collections/array.rs",
-    "before": "(*buf).len = last_idx;",
+    "before": "(*buf).len = last;",
     "after": "(*buf).len = len;",
     "harness": "kani_proofs::array::proof_array_pop_transfer",
     "expect": "pop lost the prefix"
@@ -1925,8 +1925,8 @@
   {
     "id": "array-slice-omits-retain",
     "path": "crates/finch-rt/src/collections/array.rs",
-    "before": "retain(array_elem_ptr(new_buf, &new_meta, i));",
-    "after": "let _ = (retain,i);",
+    "before": "transfer(&meta.ops, from, to, count, Transfer::Copy);",
+    "after": "transfer(&meta.ops, from, to, count, Transfer::Move);",
     "harness": "kani_proofs::array::proof_array_slice_claims",
     "expect": "slice retained wrong elements"
   },
@@ -3267,8 +3267,8 @@
   {
     "id": "string-reverse-concat",
     "path": "crates/finch-rt/src/collections/string.rs",
-    "before": "    copy_string_parts(a, b, None)",
-    "after": "    copy_string_parts(b, a, None)",
+    "before": "copy_string_parts(start, more, None)",
+    "after": "copy_string_parts(more, start, None)",
     "harness": "kani_proofs::string::proof_string_concat_ownership",
     "expect": "owned string must preserve the exact bytes"
   },
@@ -3283,8 +3283,8 @@
   {
     "id": "string-concat-consumes-borrow",
     "path": "crates/finch-rt/src/collections/string.rs",
-    "before": "Claim::<true>::retain(other.cast_mut().cast())",
-    "after": "Claim::<true>::take(other.cast_mut().cast())",
+    "before": "return Claim::<true>::retain(rhs.cast_mut().cast())\n",
+    "after": "return Claim::<true>::take(rhs.cast_mut().cast())\n",
     "harness": "kani_proofs::string::proof_string_concat_ownership",
     "expect": "concatenation must retain the surviving string",
     "related": [
@@ -3705,16 +3705,16 @@
   {
     "id": "array-remove-skips-release",
     "path": "crates/finch-rt/src/collections/array_edit.rs",
-    "before": "release(removed);",
-    "after": "let _ = (release, removed);",
+    "before": "release(ops, removed);",
+    "after": "let _ = removed;",
     "harness": "kani_proofs::array::edit::proof_array_remove_claims",
     "expect": "remove changed wrong claims"
   },
   {
     "id": "array-remove-skips-retain",
-    "path": "crates/finch-rt/src/collections/array_edit.rs",
-    "before": "retain(slot);",
-    "after": "let _ = (retain, slot);",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "                count,\n                Transfer::Copy,",
+    "after": "                count,\n                Transfer::Move,",
     "harness": "kani_proofs::array::edit::proof_array_remove_claims",
     "expect": "remove changed wrong claims"
   },
@@ -3725,5 +3725,147 @@
     "after": "let _ = index;",
     "harness": "kani_proofs::array::edit::proof_array_insert_order",
     "expect": "insert chose the wrong position"
+  },
+  {
+    "id": "set-subtract-replaces-table",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "buffer_len(rhs) <= buffer_len(lhs)",
+    "after": "buffer_len(rhs) < buffer_len(lhs)",
+    "harness": "kani_proofs::set::algebra::proof_set_subtracting",
+    "expect": "unexpected final release of a table that is still in use"
+  },
+  {
+    "id": "set-subtract-keeps-claim",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "            rt_rc_dec(lhs.cast());\n",
+    "after": "            let _ = rt_rc_dec;\n",
+    "harness": "kani_proofs::set::algebra::proof_set_subtract_larger",
+    "expect": "release the consumed claim once",
+    "related": [
+      "every table is freed once"
+    ]
+  },
+  {
+    "id": "set-subtract-alias-shortcut",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "        if buffer_len(rhs) <= buffer_len(lhs) {",
+    "after": "        if core::ptr::eq(lhs, rhs) {\n            return EMPTY_BUFFER_HANDLE;\n        }\n        if buffer_len(rhs) <= buffer_len(lhs) {",
+    "harness": "kani_proofs::set::algebra::proof_set_algebra_aliases",
+    "expect": "the borrowed operand keeps its own claim"
+  },
+  {
+    "id": "table-reserve-without-headroom",
+    "path": "crates/finch-rt/src/collections/table.rs",
+    "before": "count.checked_mul(4)?.checked_add(2)? / 3",
+    "after": "count.checked_mul(4)? / 4",
+    "harness": "kani_proofs::table::proof_table_capacity_and_layout",
+    "expect": "the reserved buckets hold every entry"
+  },
+  {
+    "id": "table-overlap-columns",
+    "path": "crates/finch-rt/src/collections/table.rs",
+    "before": "let vals = aligned_payload_offset(keys_end, val.elem_align);",
+    "after": "let vals = aligned_payload_offset(keys, val.elem_align);",
+    "harness": "kani_proofs::table::proof_table_capacity_and_layout",
+    "expect": "values start after the last key"
+  },
+  {
+    "id": "table-fill-every-bucket",
+    "path": "crates/finch-rt/src/collections/table.rs",
+    "before": "len >= (cap >> 2) * 3",
+    "after": "len >= cap",
+    "harness": "kani_proofs::table::proof_table_capacity_and_layout",
+    "expect": "an empty bucket ends every search"
+  },
+  {
+    "id": "table-first-entry-unowned",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "table.add(entry, Transfer::Copy) };",
+    "after": "table.add(entry, Transfer::Move) };",
+    "harness": "kani_proofs::table::proof_table_first_entry",
+    "expect": "the table owns its first entry"
+  },
+  {
+    "id": "table-growth-copies-claims",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "let how = if unique {\n                Transfer::Move",
+    "after": "let how = if unique {\n                Transfer::Copy",
+    "harness": "kani_proofs::table::proof_table_growth",
+    "expect": "growth copies claims only for another owner"
+  },
+  {
+    "id": "table-growth-leaks-storage",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "if unique {\n                free_storage::<O>(self.buf.cast());\n            } else",
+    "after": "if unique {\n            } else",
+    "harness": "kani_proofs::table::proof_table_growth",
+    "expect": "every table is freed once"
+  },
+  {
+    "id": "table-replace-wrong-slot",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "if at == slot {",
+    "after": "if at != slot {",
+    "harness": "kani_proofs::table::proof_table_equal_key",
+    "expect": "the new value replaces the old one"
+  },
+  {
+    "id": "table-gap-never-closed",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "if (hole.wrapping_sub(home) & mask) < (slot.wrapping_sub(home) & mask) {",
+    "after": "if (hole.wrapping_sub(home) & mask) > (slot.wrapping_sub(home) & mask) {",
+    "harness": "kani_proofs::collections::proof_dict_two_keys",
+    "expect": "removal keeps later keys reachable"
+  },
+  {
+    "id": "table-gap-takes-any-entry",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "if (hole.wrapping_sub(home) & mask) < (slot.wrapping_sub(home) & mask) {",
+    "after": "if home < cap {",
+    "harness": "kani_proofs::collections::proof_set_two_keys",
+    "expect": "removal keeps later keys reachable"
+  },
+  {
+    "id": "string-concat-keeps-claim",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "        drop(old);\n        joined",
+    "after": "        let _ = old.into_raw();\n        joined",
+    "harness": "kani_proofs::string::proof_string_concat_alias",
+    "expect": "a string result must have exactly one surviving claim",
+    "related": [
+      "copy must have exactly one owner"
+    ]
+  },
+  {
+    "id": "string-append-grows-early",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "if needed > cap {",
+    "after": "if needed >= cap {",
+    "harness": "kani_proofs::string::proof_string_append_in_place",
+    "expect": "needed > cap"
+  },
+  {
+    "id": "string-append-no-terminator",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "*data.add(needed) = 0;",
+    "after": "*data.add(needed) = 1;",
+    "harness": "kani_proofs::string::proof_string_append_in_place",
+    "expect": "owned string needs a trailing NUL"
+  },
+  {
+    "id": "string-growth-stale-capacity",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "(*buf).cap = grown",
+    "after": "(*buf).cap = cap",
+    "harness": "kani_proofs::string::proof_string_append_growth",
+    "expect": "append must reserve the expected bytes"
+  },
+  {
+    "id": "string-double-growth",
+    "path": "crates/finch-rt/src/collections/string.rs",
+    "before": "cap.saturating_add(cap / 2)",
+    "after": "cap.saturating_add(cap)",
+    "harness": "kani_proofs::string::proof_string_growth_contract",
+    "expect": "|grown| *grown >= needed && (*grown == needed || *grown - cap <= cap / 2)"
   }
 ]

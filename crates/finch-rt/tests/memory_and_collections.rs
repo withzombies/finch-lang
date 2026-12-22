@@ -1348,7 +1348,6 @@ fn string_utf8_validation_exact_equality_hash_normalization_graphemes_and_slice(
             mixed,
             p1,
             s1,
-            c1,
             c2,
             rejoined,
             s_num,

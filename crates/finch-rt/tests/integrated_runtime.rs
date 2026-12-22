@@ -1094,7 +1094,6 @@ fn zero_live_allocations_after_array_push_slice_and_utf8_loops() {
             assert!(!joined.is_null());
             rt_rc_dec(joined.cast());
             rt_rc_dec(lossy.cast());
-            rt_rc_dec(strict.cast());
             rt_rc_dec(sub.cast());
         }
         rt_rc_dec(arr.cast());

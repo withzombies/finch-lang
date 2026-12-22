@@ -70,6 +70,11 @@ pub(super) extern "C" fn unexpected_collection(_: *mut u8) {
     panic!("a fixed allocation cannot run a collection destructor");
 }
 
+// The same boundary for the generic table destructor.
+pub(super) extern "C" fn unexpected_table<O>(payload: *mut u8) {
+    unexpected_collection(payload);
+}
+
 // SAFETY: The queue receives exactly one dead acyclic leaf. Hook dispatch
 // is checked in proof_worklist_leaf_drop. Here the payload is a borrowed
 // event pointer with no owned fields, so raw deallocation suffices.

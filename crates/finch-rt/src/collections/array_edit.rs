@@ -2,14 +2,15 @@
 //! return the resulting owned handle. A unique buffer keeps its storage and
 //! shifts the elements after the edit. Any other owner forces a copy.
 
-use core::ptr::{copy, copy_nonoverlapping};
+use core::ptr::copy;
 
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader, buffer_len};
 
 use super::array::{
-    ArrayMeta, ElemOps, alloc_array_buffer, array_elem_ptr, read_array_meta, rt_array_push,
-    with_aligned_temp,
+    ArrayMeta, ElemOps, alloc_array_buffer, array_elem_ptr, copy_around, read_array_meta,
+    rt_array_push, with_aligned_temp,
 };
+use super::elem::{Transfer, release, transfer};
 use crate::arc::header::{rt_rc_dec, try_demote_unique_cow_buffer};
 
 /// The position an insertion uses. One before the start or past the end moves
@@ -37,9 +38,15 @@ pub(crate) unsafe fn move_last_to(buf: *mut BufferHeader, meta: &ArrayMeta, inde
         }
         let slot = array_elem_ptr(buf, meta, index);
         with_aligned_temp(size, meta.ops.elem_align, |moved| {
-            copy_nonoverlapping(array_elem_ptr(buf, meta, last), moved, size);
+            transfer(
+                &meta.ops,
+                array_elem_ptr(buf, meta, last),
+                moved,
+                1,
+                Transfer::Move,
+            );
             copy(slot, slot.add(size), (last - index) * size);
-            copy_nonoverlapping(moved, slot, size);
+            transfer(&meta.ops, moved, slot, 1, Transfer::Move);
         });
     }
 }
@@ -104,7 +111,7 @@ pub unsafe extern "C" fn rt_array_remove(
 /// The same requirements as [`move_last_to`].
 // KANI: proof_array_remove_claims
 unsafe fn remove_in_place(buf: *mut BufferHeader, meta: &ArrayMeta, index: usize) {
-    let ops = meta.ops;
+    let ops = &meta.ops;
     // SAFETY: The removed value moves to separate storage before its slot is
     // overwritten. The length then covers only the elements that remain.
     // KANI: proof_array_remove_claims
@@ -112,8 +119,8 @@ unsafe fn remove_in_place(buf: *mut BufferHeader, meta: &ArrayMeta, index: usize
         let last = (*buf).len - 1;
         let slot = array_elem_ptr(buf, meta, index);
         with_aligned_temp(ops.elem_size, ops.elem_align, |removed| {
-            if ops.elem_size > 0 {
-                copy_nonoverlapping(slot, removed, ops.elem_size);
+            transfer(ops, slot, removed, 1, Transfer::Move);
+            if index < last && ops.elem_size > 0 {
                 copy(
                     slot.add(ops.elem_size),
                     slot,
@@ -121,9 +128,7 @@ unsafe fn remove_in_place(buf: *mut BufferHeader, meta: &ArrayMeta, index: usize
                 );
             }
             (*buf).len = last;
-            if let Some(release) = ops.release {
-                release(removed);
-            }
+            release(ops, removed);
         });
     }
 }
@@ -137,27 +142,18 @@ unsafe fn copy_without(
     meta: &ArrayMeta,
     index: usize,
 ) -> *mut BufferHeader {
-    let ops = meta.ops;
     // SAFETY: The caller's claim keeps every source element alive. The new
-    // buffer has one slot for each and is not published until all are owned.
+    // buffer has one slot for each, and its length covers them only after
+    // each owns its claim.
     // KANI: proof_array_remove_claims
     unsafe {
-        let len = (*buf).len;
-        if len == 1 {
+        let rest = (*buf).len - 1;
+        if rest == 0 {
             return EMPTY_BUFFER_HANDLE;
         }
-        let rest = alloc_array_buffer(len - 1, ops);
-        let rest_meta = read_array_meta(rest);
-        for (to, from) in (0..len).filter(|&at| at != index).enumerate() {
-            let slot = array_elem_ptr(rest, &rest_meta, to);
-            if ops.elem_size > 0 {
-                copy_nonoverlapping(array_elem_ptr(buf, meta, from), slot, ops.elem_size);
-            }
-            if let Some(retain) = ops.retain {
-                retain(slot);
-            }
-        }
-        (*rest).len = len - 1;
-        rest
+        let next = alloc_array_buffer(rest, meta.ops);
+        copy_around(buf, meta, index, next, index);
+        (*next).len = rest;
+        next
     }
 }

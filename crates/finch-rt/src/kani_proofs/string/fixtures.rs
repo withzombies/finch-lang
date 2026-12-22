@@ -137,6 +137,21 @@ pub(crate) fn live_string(handle: *const BufferHeader) -> bool {
     }
 }
 
+/// Two operands that name one buffer need two claims, because the operation
+/// consumes the first one.
+#[cfg(kani)]
+pub(crate) fn separate_claims(lhs: Handle, rhs: *const BufferHeader) -> bool {
+    // SAFETY: The other preconditions establish that `lhs` is live.
+    lhs.is_null() || !ptr::eq(lhs, rhs) || unsafe { (*lhs).header.strong_count(Relaxed) } > 1
+}
+
+/// Nothing else can read the buffer, so it may be written or moved.
+#[cfg(kani)]
+pub(crate) fn only_owner(handle: Handle) -> bool {
+    // SAFETY: `live_string` checks that the header is readable.
+    live_string(handle) && !handle.is_null() && unsafe { (*handle).is_uniquely_owned() }
+}
+
 const ALIGN: usize = align_of::<BufferHeader>();
 const PREFIX: usize = size_of::<BufferHeader>();
 // Layout requires the size *rounded up* to alignment to fit in isize.
@@ -200,10 +215,25 @@ pub(super) fn check_range(start: usize, end: usize) {
     }
 }
 
-// SAFETY: The fixture transfers one freshly owned string or the empty
-// sentinel. Strings have no children, so direct storage release is enough.
+// SAFETY: The caller transfers one freshly owned string or the empty handle.
+// Strings have no children, so direct storage release is enough.
 pub(super) unsafe fn check_owned(handle: Handle, bytes: &[u8]) {
     // SAFETY: The caller gives us all of the live, initialized allocation.
+    unsafe {
+        assert!(
+            handle.is_null() || (*handle).len == (*handle).cap,
+            "a copy has no spare bytes"
+        );
+        check_text(handle, bytes);
+        if !handle.is_null() {
+            string_free_storage_only(handle.cast());
+        }
+    }
+}
+
+// SAFETY: The caller owns the only claim on this string, or passes null.
+pub(super) unsafe fn check_text(handle: Handle, bytes: &[u8]) {
+    // SAFETY: See above.
     unsafe {
         assert_eq!(handle.is_null(), bytes.is_empty());
         assert!(
@@ -215,10 +245,9 @@ pub(super) unsafe fn check_owned(handle: Handle, bytes: &[u8]) {
                 (*handle).header.strong_count(Relaxed) == 1,
                 "a string result must have exactly one surviving claim"
             );
-            assert_eq!((*handle).len, (*handle).cap);
+            assert!((*handle).len <= (*handle).cap, "the text fits");
             let end = rt_string_bytes_ptr(handle).add((*handle).len);
             assert!(end.read() == 0, "owned string needs a trailing NUL");
-            string_free_storage_only(handle.cast());
         }
     }
 }
@@ -288,59 +317,113 @@ pub(super) fn check_array(tail: u8, empty: bool) {
     }
 }
 
-pub(super) fn check_concat(left: bool, right: bool) {
-    let lhs = Sample::new(if left { "é" } else { "" });
-    let rhs = Sample::new(if right { "\0" } else { "" });
-    let (a, b) = (lhs.handle(), rhs.handle());
-    let expected = match (left, right) {
-        (false, false) => "",
-        (true, false) => "é",
-        (false, true) => "\0",
-        (true, true) => "é\0",
-    };
-    // SAFETY: Each sample remains live under its own claim. Release
-    // only the separate claim returned by the operation.
-    unsafe {
-        let result = rt_string_concat(a, b);
-        if left != right {
-            assert!(
-                result == if left { a } else { b },
-                "empty concatenation must reuse its operand"
-            );
-            assert!(
-                (*result).header.strong_count(Relaxed) == 2,
-                "concatenation must retain the surviving string"
-            );
-        }
-        #[cfg(kani)]
-        {
-            kani::cover!(
-                left && right && result != a && result != b,
-                "copy both inputs"
-            );
-            kani::cover!(left && !right && result == a, "retain left");
-            kani::cover!(!left && right && result == b, "retain right");
-            kani::cover!(!left && !right && result.is_null(), "both empty");
-        }
-        if left != right {
-            assert_eq!(string_as_bytes(result), expected.as_bytes());
-            crate::arc::header::rt_rc_dec_acyclic(result.cast());
-        } else {
-            check_owned(result, expected.as_bytes());
-        }
-        lhs.check_owner();
-        rhs.check_owner();
+pub(super) fn check_growth(cap: usize, needed: usize) {
+    let grown = grown_capacity(cap, needed);
+    assert!(grown >= needed, "the larger buffer holds the text");
+    #[cfg(kani)]
+    {
+        kani::cover!(cap == 4 && grown == 6, "half more");
+        kani::cover!(cap == 4 && needed == 9 && grown == 9, "a long addition");
+        kani::cover!(cap > usize::MAX / 2 && grown == usize::MAX, "saturate");
     }
 }
 
-pub(super) fn both_choices(run: impl Fn(bool)) {
-    #[cfg(kani)]
-    run(kani::any());
-    #[cfg(not(kani))]
-    {
-        run(false);
-        run(true);
+/// Appends `more` to "éxy", which fills four of `cap` bytes. Tells whether
+/// the text stayed in its allocation.
+pub(super) fn check_append(cap: usize, more: &str, expected: &str, expected_cap: usize) -> bool {
+    let start = string_from_str(if cap == 4 { "éxy" } else { "éxy???" });
+    // SAFETY: The proof owns the only claim. The second text leaves its last
+    // bytes spare, behind a new terminator. The result is freed once.
+    unsafe {
+        assert_eq!((*start).cap, cap);
+        (*start).len = 4;
+        rt_string_bytes_ptr(start).cast_mut().add(4).write(0);
+        let joined = append_to_unique(start, more);
+        assert!(
+            (*joined).cap == expected_cap,
+            "append must reserve the expected bytes"
+        );
+        check_text(joined, expected.as_bytes());
+        string_free_storage_only(joined.cast());
+        super::super::table::no_leak();
+        // Only for comparison. Neither address is allocated any more.
+        ptr::addr_eq(joined, start)
     }
+}
+
+/// Joins two operands of at most two bytes. `shared` gives the left one a
+/// second owner, which must keep its text.
+pub(super) fn check_concat(left: bool, right: bool, shared: bool) {
+    let rhs = Sample::new(if right { "\0" } else { "" });
+    let b = rhs.handle();
+    let a = string_from_str(if left { "é" } else { "" });
+    let shared = shared && left;
+    // SAFETY: The operation consumes one claim on the left operand. Release
+    // the result, and then the other claim if there is one.
+    unsafe {
+        if shared {
+            (*a).header.count.store(2, Relaxed);
+        }
+        let result = rt_string_concat(a, b);
+        match (left, right) {
+            (true, true) => {
+                assert!(result != a || !shared, "copy a string with another owner");
+                check_text(result, "é\0".as_bytes());
+                string_free_storage_only(result.cast());
+            }
+            (true, false) => {
+                assert!(result == a, "an empty right operand changes nothing");
+                let held = (*a).header.strong_count(Relaxed);
+                assert!(held == if shared { 2 } else { 1 });
+                (*a).header.count.store(1, Relaxed);
+                if !shared {
+                    check_owned(a, "é".as_bytes());
+                }
+            }
+            (false, true) => {
+                assert!(result == b, "an empty left operand gives the right one");
+                assert!(
+                    (*b).header.strong_count(Relaxed) == 2,
+                    "concatenation must retain the surviving string"
+                );
+                crate::arc::header::rt_rc_dec_acyclic(b.cast());
+            }
+            (false, false) => assert!(result.is_null()),
+        }
+        if shared {
+            check_owned(a, "é".as_bytes());
+        }
+        rhs.check_owner();
+        super::super::table::no_leak();
+    }
+    #[cfg(kani)]
+    {
+        kani::cover!(left && right && shared, "copy both inputs");
+        kani::cover!(left && right && !shared, "append to the left input");
+        kani::cover!(left && !right, "keep left");
+        kani::cover!(!left && right, "retain right");
+        kani::cover!(!left && !right, "both empty");
+    }
+}
+
+/// A string joined with itself through a second claim.
+pub(super) fn check_double() {
+    let text = string_from_str("é");
+    // SAFETY: The operation consumes one of two claims. The other one keeps
+    // the borrowed operand alive until its final check.
+    unsafe {
+        (*text).header.count.store(2, Relaxed);
+        let joined = rt_string_concat(text, text);
+        assert!(joined != text, "copy a string with another owner");
+        #[cfg(kani)]
+        kani::cover!(
+            rt_string_byte_len(joined) == 4,
+            "both operands are one buffer"
+        );
+        check_owned(joined, "éé".as_bytes());
+        check_owned(text, "é".as_bytes());
+    }
+    super::super::table::no_leak();
 }
 
 pub(super) fn check_mapping(operation: u8) {

@@ -17,9 +17,9 @@
 //! - On proven exclusive access (`try_demote_unique_cow_buffer`), unique
 //!   unpinned buffers lazily demote `Shared(1) -> Local(1)` and reuse storage in
 //!   place when capacity permits (leaving elements in their existing RC modes).
-//! - Incoming elements are copied & retained *before* resizing or mutating, so
-//!   pushing an element that aliases an entry in the same array across a
-//!   reallocation preserves its claim cleanly (`guide/src/stdlib/intro.md#value-vs-reference-semantics`).
+//! - An incoming element is copied and retained before the old buffer is given
+//!   up, so it may be an entry of the same array
+//!   (`guide/src/stdlib/intro.md#value-vs-reference-semantics`).
 
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 
@@ -28,6 +28,7 @@ use finch_abi::{
     VisitCallbackFn, aligned_payload_offset, buffer_len,
 };
 
+use super::elem::{self, Transfer, transfer};
 use super::ownership::{BufferDescriptors, CYCLIC_FLAGS};
 use crate::arc::header::{
     record_allocation, record_deallocation, rt_rc_dec, rt_rc_inc, try_demote_unique_cow_buffer,
@@ -401,9 +402,9 @@ pub(crate) fn next_growth_cap(current_cap: usize, required: usize) -> usize {
     doubled.max(required)
 }
 
-/// Computes the target capacity for a shared/pinned CoW `rt_array_push`:
-/// preserves `cap` whenever `len < cap` to rule out exponential capacity blowup
-/// under repeated aliased CoW pushes, growing only when full (`len >= cap`).
+/// The capacity of the buffer that replaces one in `rt_array_push`. A copy of
+/// a buffer with spare room keeps its capacity. Doubling it each time would
+/// let repeated pushes to a shared array grow without bound.
 #[inline]
 pub(crate) fn shared_cow_push_cap(len: usize, cap: usize) -> usize {
     if len < cap {
@@ -451,9 +452,8 @@ pub unsafe extern "C" fn rt_array_len(buf: *const BufferHeader) -> usize {
     unsafe { buffer_len(buf) }
 }
 
-/// Pure `ArrayMeta`-parameterized element read kernel (allows callers and Kani
-/// proofs with statically known [`ElemOps`] to avoid dynamic function-pointer
-/// over-approximation while sharing the exact production copy + retain code).
+/// Copies the element at `index` for the caller. Proofs with known [`ElemOps`]
+/// call it directly, so the solver need not guess the callbacks.
 ///
 /// # Safety
 /// - `buf` must be a live non-null `Array` buffer matching `meta`.
@@ -465,22 +465,11 @@ pub(crate) unsafe fn array_get_with_meta(
     index: usize,
     out_elem: *mut u8,
 ) {
-    // SAFETY: `index < len <= cap`.
+    // SAFETY: The slot is initialized and `out_elem` is separate storage.
     // KANI: proof_array_layout_and_cow_operations
-    let src = unsafe { array_elem_ptr(buf.cast_mut(), meta, index) };
-    if meta.ops.elem_size > 0 {
-        // SAFETY: Caller guarantees `out_elem` is writable for `elem_size` bytes.
-        // KANI: proof_array_layout_and_cow_operations
-        unsafe {
-            core::ptr::copy_nonoverlapping(src, out_elem, meta.ops.elem_size);
-        }
-    }
-    if let Some(retain) = meta.ops.retain {
-        // SAFETY: `out_elem` now holds a copy of element `index`; acquire caller's claim.
-        // KANI: proof_array_owned_edges
-        unsafe {
-            retain(out_elem);
-        }
+    unsafe {
+        let slot = array_elem_ptr(buf.cast_mut(), meta, index);
+        transfer(&meta.ops, slot, out_elem, 1, Transfer::Copy);
     }
 }
 
@@ -514,39 +503,6 @@ pub unsafe extern "C" fn rt_array_get(buf: *const BufferHeader, index: usize, ou
     }
 }
 
-/// Pure unique-in-place replacement-order swap kernel: saves the displaced
-/// element into a temporary slot, writes `new_tmp` completely into `buf[index]`,
-/// and only then runs `ops.release` on the displaced old value.
-///
-/// # Safety
-/// - `buf` must be a uniquely owned, live `Array` buffer with matching `meta`.
-/// - `index < (*buf).len` and `new_tmp` must point to an owned element of `meta.ops`.
-// KANI: proof_array_layout_and_cow_operations
-pub(crate) unsafe fn array_set_in_place_kernel(
-    buf: *mut BufferHeader,
-    meta: &ArrayMeta,
-    index: usize,
-    new_tmp: *const u8,
-) {
-    let ops = meta.ops;
-    // SAFETY: Caller guarantees `buf` is unique and `index < len`.
-    // KANI: proof_array_layout_and_cow_operations
-    unsafe {
-        let slot = array_elem_ptr(buf, meta, index);
-        with_aligned_temp(ops.elem_size, ops.elem_align, |old_tmp| {
-            if ops.elem_size > 0 {
-                // Save displaced element, install new element completely first.
-                core::ptr::copy_nonoverlapping(slot, old_tmp, ops.elem_size);
-                core::ptr::copy_nonoverlapping(new_tmp, slot, ops.elem_size);
-            }
-            // Release displaced element ONLY AFTER replacement is visible.
-            if let Some(release) = ops.release {
-                release(old_tmp);
-            }
-        });
-    }
-}
-
 /// Returns a CoW `Array` with `index` replaced by `*elem_ptr`.
 ///
 /// Consumes one owned claim on `buf` and returns the resulting owned handle.
@@ -575,51 +531,57 @@ pub unsafe extern "C" fn rt_array_set(
     // SAFETY: `index < len` implies `buf` is non-null and live.
     // KANI: proof_array_set_snapshot
     let meta = unsafe { read_array_meta(buf) };
-    let ops = meta.ops;
-
-    // Step 1: copy & retain incoming element into a temporary slot BEFORE mutating
-    // (protects against self-aliasing `arr[i] = arr[j]` and ensures strict replacement order).
-    // SAFETY: `ops.elem_size` and `ops.elem_align` are valid layout parameters.
+    let ops = &meta.ops;
+    // SAFETY: Only a buffer without other owners is changed. The snapshot
+    // copies every element before the claim that keeps them alive is
+    // released, so `elem_ptr` may point into the old buffer.
     // KANI: proof_array_set_snapshot
     unsafe {
-        with_aligned_temp(ops.elem_size, ops.elem_align, |new_tmp| {
-            if ops.elem_size > 0 {
-                core::ptr::copy_nonoverlapping(elem_ptr, new_tmp, ops.elem_size);
-            }
-            if let Some(retain) = ops.retain {
-                retain(new_tmp);
-            }
+        if try_demote_unique_cow_buffer(buf) {
+            elem::replace(ops, array_elem_ptr(buf, &meta, index), elem_ptr);
+            return buf;
+        }
+        let next = alloc_array_buffer(len, *ops);
+        let next_meta = read_array_meta(next);
+        let slot = array_elem_ptr(next, &next_meta, index);
+        transfer(ops, elem_ptr, slot, 1, Transfer::Copy);
+        copy_around(buf, &meta, index, next, index + 1);
+        (*next).len = len;
+        rt_rc_dec(buf.cast::<ObjHeader>());
+        next
+    }
+}
 
-            // Step 2: attempt exclusive in-place update (with lazy CoW demotion).
-            if try_demote_unique_cow_buffer(buf) {
-                array_set_in_place_kernel(buf, &meta, index, new_tmp);
-                buf
-            } else {
-                // Shared or pinned: copy-on-write snapshot allocation.
-                let new_buf = alloc_array_buffer(len, ops);
-                let new_meta = read_array_meta(new_buf);
-                for i in 0..len {
-                    let dst = array_elem_ptr(new_buf, &new_meta, i);
-                    if i == index {
-                        if ops.elem_size > 0 {
-                            core::ptr::copy_nonoverlapping(new_tmp, dst, ops.elem_size);
-                        }
-                    } else {
-                        let src = array_elem_ptr(buf, &meta, i);
-                        if ops.elem_size > 0 {
-                            core::ptr::copy_nonoverlapping(src, dst, ops.elem_size);
-                        }
-                        if let Some(retain) = ops.retain {
-                            retain(dst);
-                        }
-                    }
-                }
-                (*new_buf).len = len;
-                // Release caller's claim on old shared buffer AFTER new buffer is complete.
-                rt_rc_dec(buf.cast::<ObjHeader>());
-                new_buf
-            }
-        })
+/// Copies the elements before `index` to the start of `to`, and those after it
+/// to `rest_at` and up.
+///
+/// # Safety
+/// - `buf` must be a live `Array` buffer with matching `meta` and
+///   `index < (*buf).len`. The caller keeps its claim.
+/// - `to` must be a new buffer for the same elements with room for both parts.
+// KANI: proof_array_set_snapshot
+pub(crate) unsafe fn copy_around(
+    buf: *mut BufferHeader,
+    meta: &ArrayMeta,
+    index: usize,
+    to: *mut BufferHeader,
+    rest_at: usize,
+) {
+    let after = index + 1;
+    // SAFETY: Every source slot is initialized, and the caller provides
+    // the destination slots in a separate allocation.
+    // KANI: proof_array_set_snapshot
+    unsafe {
+        let to_meta = read_array_meta(to);
+        for (from, at, count) in [(0, 0, index), (after, rest_at, (*buf).len - after)] {
+            transfer(
+                &meta.ops,
+                array_elem_ptr(buf, meta, from),
+                array_elem_ptr(to, &to_meta, at),
+                count,
+                Transfer::Copy,
+            );
+        }
     }
 }
 
@@ -649,94 +611,60 @@ pub unsafe extern "C" fn rt_array_push(
         eprintln!("finch runtime trap: rt_array_push called with null ElemOps");
         std::process::abort();
     }
-    // SAFETY: Caller guarantees `ops` is valid.
-    // KANI: proof_array_push_first
-    let ops_val = unsafe { *ops };
-
-    // Step 1: evaluate, copy, and own the incoming element BEFORE modifying or
-    // resizing `buf` so an incoming element aliasing `buf[i]` stays valid across realloc!
-    // SAFETY: `ops_val` specifies valid size & alignment.
+    // SAFETY: Only a buffer without other owners is changed. A full or shared
+    // one is replaced. The new element is copied before the old buffer is
+    // given up, so `elem_ptr` may point into it.
     // KANI: proof_array_push_first
     unsafe {
-        with_aligned_temp(ops_val.elem_size, ops_val.elem_align, |new_tmp| {
-            if ops_val.elem_size > 0 {
-                core::ptr::copy_nonoverlapping(elem_ptr, new_tmp, ops_val.elem_size);
-            }
-            if let Some(retain) = ops_val.retain {
-                retain(new_tmp);
-            }
+        if buf.is_null() {
+            let first = alloc_array_buffer(next_growth_cap(0, 1), *ops);
+            append(first, &*ops, 0, elem_ptr);
+            return first;
+        }
+        let meta = read_array_meta(buf);
+        let (len, cap) = ((*buf).len, (*buf).cap);
+        let unique = try_demote_unique_cow_buffer(buf);
+        if unique && len < cap {
+            append(buf, &meta.ops, len, elem_ptr);
+            return buf;
+        }
+        let next = alloc_array_buffer(shared_cow_push_cap(len, cap), meta.ops);
+        let next_meta = read_array_meta(next);
+        append(next, &meta.ops, len, elem_ptr);
+        let how = if unique {
+            Transfer::Move
+        } else {
+            Transfer::Copy
+        };
+        let (from, to) = (
+            array_elem_ptr(buf, &meta, 0),
+            array_elem_ptr(next, &next_meta, 0),
+        );
+        transfer(&meta.ops, from, to, len, how);
+        if unique {
+            array_free_storage_only(buf.cast::<ObjHeader>());
+        } else {
+            rt_rc_dec(buf.cast::<ObjHeader>());
+        }
+        next
+    }
+}
 
-            if buf.is_null() {
-                let new_buf = alloc_array_buffer(4, ops_val);
-                let new_meta = read_array_meta(new_buf);
-                let dst = array_elem_ptr(new_buf, &new_meta, 0);
-                if ops_val.elem_size > 0 {
-                    core::ptr::copy_nonoverlapping(new_tmp, dst, ops_val.elem_size);
-                }
-                (*new_buf).len = 1;
-                return new_buf;
-            }
-
-            let len = (*buf).len;
-            let cap = (*buf).cap;
-            let meta = read_array_meta(buf);
-
-            if try_demote_unique_cow_buffer(buf) {
-                if len < cap {
-                    // Fast path: unique, unpinned, spare capacity -> append in place!
-                    let dst = array_elem_ptr(buf, &meta, len);
-                    if ops_val.elem_size > 0 {
-                        core::ptr::copy_nonoverlapping(new_tmp, dst, ops_val.elem_size);
-                    }
-                    (*buf).len = len + 1;
-                    buf
-                } else {
-                    // Unique, unpinned, full -> allocate larger buffer & MOVE prefix.
-                    let new_cap = next_growth_cap(cap, len + 1);
-                    let new_buf = alloc_array_buffer(new_cap, meta.ops);
-                    let new_meta = read_array_meta(new_buf);
-                    if len > 0 && ops_val.elem_size > 0 {
-                        let src = array_elem_ptr(buf, &meta, 0);
-                        let dst = array_elem_ptr(new_buf, &new_meta, 0);
-                        core::ptr::copy_nonoverlapping(src, dst, len * ops_val.elem_size);
-                    }
-                    let tail_dst = array_elem_ptr(new_buf, &new_meta, len);
-                    if ops_val.elem_size > 0 {
-                        core::ptr::copy_nonoverlapping(new_tmp, tail_dst, ops_val.elem_size);
-                    }
-                    (*new_buf).len = len + 1;
-                    // Retire old unique buffer WITHOUT releasing moved elements again!
-                    array_free_storage_only(buf.cast::<ObjHeader>());
-                    new_buf
-                }
-            } else {
-                // Shared or pinned -> CoW copy with element retains.
-                // Preserve `cap` whenever `len < cap` so repeated aliased CoW pushes
-                // (e.g. `self.items = self.items.appending(x)`) only double capacity
-                // when actually full, avoiding O(2^n) capacity blowup.
-                let new_cap = shared_cow_push_cap(len, cap);
-                let new_buf = alloc_array_buffer(new_cap, meta.ops);
-                let new_meta = read_array_meta(new_buf);
-                for i in 0..len {
-                    let src = array_elem_ptr(buf, &meta, i);
-                    let dst = array_elem_ptr(new_buf, &new_meta, i);
-                    if ops_val.elem_size > 0 {
-                        core::ptr::copy_nonoverlapping(src, dst, ops_val.elem_size);
-                    }
-                    if let Some(retain) = ops_val.retain {
-                        retain(dst);
-                    }
-                }
-                let tail_dst = array_elem_ptr(new_buf, &new_meta, len);
-                if ops_val.elem_size > 0 {
-                    core::ptr::copy_nonoverlapping(new_tmp, tail_dst, ops_val.elem_size);
-                }
-                (*new_buf).len = len + 1;
-                // Release caller's claim on old shared buffer.
-                rt_rc_dec(buf.cast::<ObjHeader>());
-                new_buf
-            }
-        })
+/// Stores a copy of `*elem` at `len` and makes it the last element.
+///
+/// # Safety
+/// - Only the caller may be able to reach `buf`, an array with elements for
+///   `ops` and more than `len` slots. The caller fills those before `len`.
+/// - `elem` must point to an initialized element for `ops`.
+#[inline]
+// KANI: proof_array_push_first
+unsafe fn append(buf: *mut BufferHeader, ops: &ElemOps, len: usize, elem: *const u8) {
+    // SAFETY: The slot at `len` is within the capacity and owns nothing yet.
+    // KANI: proof_array_push_first
+    unsafe {
+        let slot = array_elem_ptr(buf, &read_array_meta(buf), len);
+        transfer(ops, elem, slot, 1, Transfer::Copy);
+        (*buf).len = len + 1;
     }
 }
 
@@ -768,88 +696,56 @@ pub unsafe extern "C" fn rt_array_pop(
         return false;
     }
 
-    // SAFETY: `len > 0` implies `buf` is non-null and live.
+    let last = len - 1;
+    // SAFETY: The array has an element, so `buf` is live. Its last element
+    // moves to the caller only if there is no other owner. Otherwise the
+    // caller gets a copy, and its slot is updated before the old claim is
+    // released.
     // KANI: proof_array_pop_transfer
-    let meta = unsafe { read_array_meta(buf) };
-    let ops = meta.ops;
-    let last_idx = len - 1;
-
-    // SAFETY: `buf` is owned exclusively by caller's claim in `*buf_inout`.
-    // KANI: proof_array_pop_transfer
-    if unsafe { try_demote_unique_cow_buffer(buf) } {
-        // Move last element directly to caller without extra retain/release.
-        // SAFETY: `last_idx < len`.
-        // KANI: proof_array_pop_transfer
-        let src = unsafe { array_elem_ptr(buf, &meta, last_idx) };
-        if ops.elem_size > 0 {
-            // SAFETY: Caller guarantees `out_elem` is writable.
-            // KANI: proof_array_pop_transfer
-            unsafe {
-                core::ptr::copy_nonoverlapping(src, out_elem, ops.elem_size);
-            }
-        }
-        // SAFETY: `buf` is uniquely owned.
-        // KANI: proof_array_pop_transfer
-        unsafe {
-            (*buf).len = last_idx;
-        }
-        true
-    } else {
-        // Shared or pinned: copy & retain popped element, then CoW copy prefix.
-        // SAFETY: `last_idx < len`.
-        // KANI: proof_array_pop_transfer
-        let src = unsafe { array_elem_ptr(buf, &meta, last_idx) };
-        if ops.elem_size > 0 {
-            // SAFETY: Caller guarantees `out_elem` is writable.
-            // KANI: proof_array_pop_transfer
-            unsafe {
-                core::ptr::copy_nonoverlapping(src, out_elem, ops.elem_size);
-            }
-        }
-        if let Some(retain) = ops.retain {
-            // SAFETY: Acquire caller's claim on popped element.
-            // KANI: proof_array_pop_transfer
-            unsafe {
-                retain(out_elem);
-            }
-        }
-
-        let replacement = if last_idx == 0 {
-            EMPTY_BUFFER_HANDLE
+    unsafe {
+        let meta = read_array_meta(buf);
+        let slot = array_elem_ptr(buf, &meta, last);
+        if try_demote_unique_cow_buffer(buf) {
+            transfer(&meta.ops, slot, out_elem, 1, Transfer::Move);
+            (*buf).len = last;
         } else {
-            let new_buf = alloc_array_buffer(last_idx, ops);
-            // SAFETY: `new_buf` is newly allocated with capacity `last_idx`.
-            // KANI: proof_array_pop_transfer
-            let new_meta = unsafe { read_array_meta(new_buf) };
-            for i in 0..last_idx {
-                // SAFETY: `i < last_idx < len`.
-                // KANI: proof_array_pop_transfer
-                unsafe {
-                    let s = array_elem_ptr(buf, &meta, i);
-                    let d = array_elem_ptr(new_buf, &new_meta, i);
-                    if ops.elem_size > 0 {
-                        core::ptr::copy_nonoverlapping(s, d, ops.elem_size);
-                    }
-                    if let Some(retain) = ops.retain {
-                        retain(d);
-                    }
-                }
-            }
-            // SAFETY: All `last_idx` elements are initialized.
-            // KANI: proof_array_pop_transfer
-            unsafe {
-                (*new_buf).len = last_idx;
-            }
-            new_buf
-        };
-
-        // SAFETY: Update caller's slot first, then release old shared claim.
-        // KANI: proof_array_pop_transfer
-        unsafe {
-            *buf_inout = replacement;
+            transfer(&meta.ops, slot, out_elem, 1, Transfer::Copy);
+            *buf_inout = copy_range(buf, &meta, 0, last);
             rt_rc_dec(buf.cast::<ObjHeader>());
         }
-        true
+    }
+    true
+}
+
+/// Copies `count` elements from `start` into a new array of exactly that
+/// capacity. No elements give the empty handle.
+///
+/// # Safety
+/// `buf` must be a live `Array` buffer with matching `meta` that holds at
+/// least `start + count` elements.
+// KANI: proof_array_slice_claims
+unsafe fn copy_range(
+    buf: *mut BufferHeader,
+    meta: &ArrayMeta,
+    start: usize,
+    count: usize,
+) -> *mut BufferHeader {
+    if count == 0 {
+        return EMPTY_BUFFER_HANDLE;
+    }
+    // SAFETY: The source elements are initialized. The length covers the
+    // new ones only after each owns its claim.
+    // KANI: proof_array_slice_claims
+    unsafe {
+        let next = alloc_array_buffer(count, meta.ops);
+        let next_meta = read_array_meta(next);
+        let (from, to) = (
+            array_elem_ptr(buf, meta, start),
+            array_elem_ptr(next, &next_meta, 0),
+        );
+        transfer(&meta.ops, from, to, count, Transfer::Copy);
+        (*next).len = count;
+        next
     }
 }
 
@@ -875,47 +771,15 @@ pub unsafe extern "C" fn rt_array_slice(
             "array slice {start}..<{end} out of bounds for length {len}"
         ));
     }
-    let slice_len = end - start;
-    if slice_len == 0 {
+    if start == end {
         return EMPTY_BUFFER_HANDLE;
     }
-
-    // SAFETY: `slice_len > 0` implies `buf` is non-null and live.
-    // KANI: proof_array_slice_claims
-    let meta = unsafe { read_array_meta(buf.cast_mut()) };
-    let ops = meta.ops;
-    let new_buf = alloc_array_buffer(slice_len, ops);
-    // SAFETY: `new_buf` is newly allocated with capacity `slice_len`.
-    // KANI: proof_array_slice_claims
-    let new_meta = unsafe { read_array_meta(new_buf) };
-
-    if let Some(byte_len) = slice_len.checked_mul(ops.elem_size)
-        && byte_len > 0
-    {
-        // SAFETY: `start + slice_len <= len`, `new_buf` is freshly allocated with capacity
-        // `slice_len`, and source and destination allocations do not overlap.
-        // KANI: proof_array_slice_claims
-        unsafe {
-            let src = array_elem_ptr(buf.cast_mut(), &meta, start);
-            let dst = array_elem_ptr(new_buf, &new_meta, 0);
-            core::ptr::copy_nonoverlapping(src, dst, byte_len);
-        }
-    }
-    if let Some(retain) = ops.retain {
-        for i in 0..slice_len {
-            // SAFETY: `i < slice_len` and the element was just copied into `new_buf`.
-            // KANI: proof_array_slice_claims
-            unsafe {
-                retain(array_elem_ptr(new_buf, &new_meta, i));
-            }
-        }
-    }
-    // SAFETY: All `slice_len` elements are initialized.
+    // SAFETY: The range is not empty, so `buf` is live and holds it.
     // KANI: proof_array_slice_claims
     unsafe {
-        (*new_buf).len = slice_len;
+        let buf = buf.cast_mut();
+        copy_range(buf, &read_array_meta(buf), start, end - start)
     }
-    new_buf
 }
 
 #[cfg(test)]
