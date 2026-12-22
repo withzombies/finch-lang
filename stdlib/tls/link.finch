@@ -16,7 +16,7 @@ import ip
 pub class SocketLink {
     let socket: Socket
     let secure: TlsConnection?
-    let pending: Mutex<[UInt8]> = Mutex([])
+    let pending: io.ReadAhead = io.ReadAhead.new()
 }
 
 impl SocketLink {
@@ -59,11 +59,7 @@ impl SocketLink {
 
     /// Reads up to `maxBytes`. An empty result means the peer has finished.
     pub func read(maxBytes: Int) -> Result<[UInt8], IOError> {
-        guard maxBytes > 0 else { return .err(.other("read size must be positive")) }
-        let held = self.take(maxBytes)
-        if !held.isEmpty { return .ok(held) }
-        guard let secure = self.secure else { return self.socket.read(maxBytes: maxBytes) }
-        return secure.read(maxBytes)
+        self.pending.read(maxBytes, from: { n in self.receive(n) })
     }
 
     /// Writes every byte.
@@ -84,21 +80,9 @@ impl SocketLink {
         self.socket.close()
     }
 
-    func take(_ limit: Int) -> [UInt8] {
-        self.pending.withLock { held in
-            let n = if held.count < limit { held.count } else { limit }
-            return (held.slice(n..<held.count), held.prefix(n))
-        }
-    }
-
-    // Keep a short prefix for the next read when the input ends.
-    func fill() -> Result<Bool, IOError> {
-        let more = match self.secure {
-            case let .some(secure) => secure.read(16384)?
-            case .none => self.socket.read(maxBytes: 16384)?
-        }
-        _ = self.pending.update { held in held.appending(contentsOf: more) }
-        return .ok(!more.isEmpty)
+    func receive(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        guard let secure = self.secure else { return self.socket.read(maxBytes: maxBytes) }
+        return secure.read(maxBytes)
     }
 }
 
@@ -112,35 +96,11 @@ impl ByteWriter for SocketLink {
 
 impl ByteTransport for SocketLink {
     func readExact(_ count: Int) -> Result<[UInt8], IOError> {
-        if count <= 0 { return .ok([]) }
-        while self.pending.read().count < count {
-            if !self.fill()? { return .err(.closed) }
-        }
-        return .ok(self.take(count))
+        self.pending.readExact(count, chunk: 16384, from: { n in self.receive(n) })
     }
 
     func readLine() -> Result<String, IOError> {
-        let limit = 1_048_576
-        var seen = 0
-        var ended = false
-        while true {
-            let held = self.pending.read()
-            let newline = held.firstIndex(of: 10, in: seen..<held.count)
-            let size = newline ?? held.count
-            if size > limit + 1 { return .err(.other("line exceeds 1 MiB")) }
-            if newline.isSome || ended {
-                if held.isEmpty { return .err(.closed) }
-                let line = self.take(if newline.isSome { size + 1 } else { size })
-                let cr = newline.isSome && size > 0 && line[size - 1] == 13
-                guard let text = String.fromUtf8(line.prefix(if cr { size - 1 } else { size })) else {
-                    return .err(.other("invalid UTF-8 in line"))
-                }
-                return .ok(text)
-            }
-            seen = size
-            ended = !self.fill()?
-        }
-        return .err(.closed)
+        self.pending.readLine(chunk: 16384, from: { n in self.receive(n) })
     }
 
     func flush() -> Result<Void, IOError> { .ok(()) }

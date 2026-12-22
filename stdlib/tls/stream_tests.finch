@@ -19,13 +19,13 @@ func aPartialTlsLineRequestsMorePlaintextAndKeepsTheFinalBytes() {
             },
             writeFn: { _ in .ok(()) },
             closeFn: {},
-            plainBuf: [],
-            peerClosed: false,
-            closed: false
+            input: TlsInput()
         )
         // Check progress separately so a broken pump fails before readLine can spin.
-        guard stream.pumpMorePlaintext() == .ok(true) && next == 1 else { return .ok(false) }
-        guard stream.pumpMorePlaintext() == .ok(true) && next == 2 else { return .ok(false) }
+        stream.input.held.append(stream.decryptMore().mapError(tlsLinkError)?)
+        guard next == 1 && stream.input.held.count() == 2 else { return .ok(false) }
+        stream.input.held.append(stream.decryptMore().mapError(tlsLinkError)?)
+        guard next == 2 && stream.input.held.count() == 5 else { return .ok(false) }
         guard stream.readLine() == .ok("🪶") else { return .ok(false) }
         guard stream.readExact(3) == .err(.closed) else { return .ok(false) }
         guard stream.readLine() == .ok("a\r") else { return .ok(false) }
@@ -43,15 +43,14 @@ func lineLimitAppliesBeforeConsumingACompleteTlsRecord() {
             readFn: { _ in .ok([]) },
             writeFn: { _ in .ok(()) },
             closeFn: {},
-            plainBuf: (payload + "\r\nok\n").utf8.toArray(),
-            peerClosed: true,
-            closed: false
+            input: TlsInput(ended: Atomic(1))
         )
+        stream.input.held.append((payload + "\r\nok\n").utf8.toArray())
         guard stream.readLine() == .ok(payload) else { return .ok(false) }
         guard stream.readLine() == .ok("ok") else { return .ok(false) }
         for tail in ["x\n", "\r"] {
             let data = (payload + tail).utf8.toArray()
-            stream.plainBuf = data
+            stream.input.held.append(data)
             guard stream.readLine() == .err(.other("TLS line exceeds 1 MiB")) else { return .ok(false) }
             guard stream.readExact(data.count) == .ok(data) else { return .ok(false) }
         }
