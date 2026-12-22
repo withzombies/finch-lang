@@ -1,5 +1,6 @@
-//! Eliminate direct self calls that only forward a result. A recursive
-//! `par let` still starts its first child. Further children would only park
+//! Eliminate `par let` calls to the same function that only forward a result.
+//! [`crate::passes::tail_loop`] handles ordinary calls. A recursive `par let`
+//! still starts its first child. Further children would only park
 //! their parents, so let that child iterate on the scalar arguments.
 //!
 //! The proof is deliberately local. No user calls, outstanding siblings,
@@ -21,7 +22,6 @@ pub(super) struct TailCall<'a> {
     prefix: &'a [HirStmt],
     args: &'a [HirExpr],
     call: &'a HirExpr,
-    pub parallel: bool,
 }
 
 impl<'a> TailCall<'a> {
@@ -38,7 +38,10 @@ impl<'a> TailCall<'a> {
             };
             (value, rest)
         };
-        let (call, prefix, parallel) = if let HirExprKind::Local(id) = &result.kind {
+        let HirExprKind::Local(id) = &result.kind else {
+            return None;
+        };
+        let (call, prefix) = {
             let (last, rest) = before.split_last()?;
             let HirStmtKind::ParLet {
                 local,
@@ -52,9 +55,7 @@ impl<'a> TailCall<'a> {
             if local != id {
                 return None;
             }
-            (init, rest, true)
-        } else {
-            (result, before, false)
+            (init, rest)
         };
         let HirExprKind::Call {
             target: CallTarget::Direct { def_id, .. },
@@ -82,7 +83,6 @@ impl<'a> TailCall<'a> {
             prefix,
             args,
             call,
-            parallel,
         })
     }
 }
@@ -151,8 +151,7 @@ fn step(ctx: &LowerCtx<'_>, stmt: &HirStmt) -> bool {
 impl FnLowerer<'_, '_> {
     pub(super) fn lower_tail_loop(&mut self, plan: TailCall<'_>) {
         let span = plan.call.span;
-        // The first iteration starts with the function's parameters for
-        // a normal call, or the evaluated initializer arguments for a child.
+        // The first iteration starts with the evaluated initializer arguments.
         let slots: Vec<_> = plan
             .params
             .iter()
@@ -162,17 +161,10 @@ impl FnLowerer<'_, '_> {
                     .new_temp(ty, Some(param.int_name.clone()), param.span)
             })
             .collect();
-        if plan.parallel {
-            self.tail_arguments(plan.args, &slots);
-            // The child received captures from the original prefix. It will
-            // now compute its own prefix bindings for every iteration.
-            self.locals.clear();
-        } else {
-            for (param, &slot) in plan.params.iter().zip(&slots) {
-                let value = self.read_local(param.local_id, param.span);
-                self.b.assign(slot, Rvalue::Use(value), param.span);
-            }
-        }
+        self.tail_arguments(plan.args, &slots);
+        // The child received captures from the original prefix. It will
+        // now compute its own prefix bindings for every iteration.
+        self.locals.clear();
         for (param, &slot) in plan.params.iter().zip(&slots) {
             self.locals
                 .insert(param.local_id, LocalBinding::Direct(slot));

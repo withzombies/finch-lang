@@ -11,6 +11,7 @@
 pub mod arc_elaborate;
 pub mod cursor_sroa;
 pub mod handoff;
+pub mod tail_loop;
 
 pub use arc_elaborate::{ArcElaborateStats, run_arc_elaboration};
 pub use cursor_sroa::{CursorSroaStats, run_cursor_sroa};
@@ -96,6 +97,7 @@ fn transform(
     calls: &CallConventions,
     optimize: bool,
 ) -> PipelineStats {
+    tail_loop::run_tail_loops(module, func);
     handoff::publish_initial_state(module, func);
     let cursor_sroa = if optimize {
         run_cursor_sroa(module, func)

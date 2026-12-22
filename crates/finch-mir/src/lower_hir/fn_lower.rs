@@ -1009,15 +1009,10 @@ impl<'pkg> LowerCtx<'pkg> {
         }
 
         let turn = fl.begin_turn(span);
-        match TailCall::recognize(fl.ctx, hf, body) {
-            Some(call) if !call.parallel => fl.lower_tail_loop(call),
-            child => {
-                fl.par_tail = child;
-                let tail_val = fl.lower_block_contents(body);
-                if fl.is_live() {
-                    fl.emit_return(tail_val, body.span);
-                }
-            }
+        fl.par_tail = TailCall::recognize(fl.ctx, hf, body);
+        let tail_val = fl.lower_block_contents(body);
+        if fl.is_live() {
+            fl.emit_return(tail_val, body.span);
         }
 
         fl.end_turn_on_all_exits(turn);
