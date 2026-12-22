@@ -10,6 +10,7 @@ use crate::sched::worker::spread::may_start;
 use crate::scope::admission::{Launch, admit};
 use crate::scope::claim::{Runner, take_child};
 use crate::scope::nesting::{DEEP, step};
+use crate::sync::actor::waits::verdict::{Found, Verdict, decide};
 use crate::sync::bridge::{Interruption, ScopeId};
 use crate::sync::hold::{Held, Hold, acts};
 use crate::sync::interruptions::PendingInterruptions;
@@ -302,10 +303,37 @@ pub(super) fn proof_key_callbacks_restore_the_outer_mark() {
     }
 }
 
+/// Only a cycle that nothing can end may stop the program.
+#[cfg_attr(
+    kani,
+    kani::proof_for_contract(crate::sync::actor::waits::verdict::decide)
+)]
+pub(super) fn proof_wait_cycle_verdict_contract() {
+    let at = Found {
+        changed: kani::any(),
+        way_out: kani::any(),
+        reported: kani::any(),
+    };
+    let verdict = decide(at);
+    assert!(
+        verdict != Verdict::Trap || !at.way_out,
+        "a cycle with a way out never stops the program"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(verdict == Verdict::SearchAgain, "a wait has changed");
+        kani::cover!(verdict == Verdict::Trap && !at.reported, "a deadlock");
+        kani::cover!(verdict == Verdict::Trap && at.reported, "after a warning");
+        kani::cover!(verdict == Verdict::Warn, "the first report");
+        kani::cover!(verdict == Verdict::Defer, "a known cycle");
+    }
+}
+
 #[cfg(not(kani))]
 pub(super) fn run_smoke_proofs() {
     proof_held_signal_contract();
     proof_key_callbacks_restore_the_outer_mark();
+    proof_wait_cycle_verdict_contract();
     proof_task_nesting_contract();
     proof_child_claim_contract();
     proof_first_dispatch_contract();

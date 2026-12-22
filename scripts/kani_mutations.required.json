@@ -962,6 +962,10 @@
     "nesting-warn-again",
     "nesting-warn-late"
   ],
+  "kani_proofs::task_contracts::proof_wait_cycle_verdict_contract": [
+    "cycle-trap-on-stale-reading",
+    "cycle-warning-traps"
+  ],
   "kani_proofs::tbb_engine::proof_module_handle_publication": [
     "module-keep-losing-handle"
   ],

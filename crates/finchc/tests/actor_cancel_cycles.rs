@@ -76,6 +76,13 @@ func exercise(_ desk: Desk, _ relay: Relay, _ args: [String]) -> Result<Int, Str
         par let value = recursiveCall(desk, relay, nested)?
         return .ok(value)
     }
+    if args.contains("--last") {
+        // The caller only waits from here on, so it may run the second child
+        // itself. That must not change who can still cancel the first one.
+        par let value = invoke(desk, relay, nested)
+        par let result = decision(args.contains("--success"))?
+        return .ok(value + result)
+    }
 
     par let result = decision(args.contains("--success"))?
     if args.contains("--parent") {
@@ -158,6 +165,11 @@ func exercise(_ desk: Desk, _ relay: Relay, _ args: [String]) -> Result<Int, Str
     }
 
     let lock = Mutex(1)
+    if args.contains("--last") {
+        par let value = desk.start(relay)
+        par let result = check(desk, lock, args)?
+        return .ok(value + result)
+    }
     par let result = check(desk, lock, args)?
     if args.contains("--mutex") {
         let value = lock.withLock { n in (n, desk.start(relay)) }
@@ -205,7 +217,18 @@ fn check_cycles(name: &str, exercise: &str, cancelled: &[&[&str]], trapped: &[&[
                 "{name} release={release} {args:?}: {output:?}"
             );
             assert_eq!(output.stdout, b"cancelled by sibling\n");
-            assert!(output.stderr.is_empty(), "{name} {args:?}: {output:?}");
+            // The cycle may close before or after the sibling fails.
+            let error = String::from_utf8_lossy(&output.stderr);
+            let warnings = error
+                .matches("finch runtime warning: these tasks wait")
+                .count();
+            let cycles = 1 + usize::from(args.contains(&"--two-cycles"));
+            assert!(warnings <= cycles, "{name} {args:?}: {output:?}");
+            assert_eq!(
+                error.is_empty(),
+                warnings == 0,
+                "{name} {args:?}: {output:?}"
+            );
         }
 
         for &args in trapped {
@@ -213,7 +236,7 @@ fn check_cycles(name: &str, exercise: &str, cancelled: &[&[&str]], trapped: &[&[
             let error = String::from_utf8_lossy(&output.stderr);
             assert!(
                 output.status.signal() == Some(nix::libc::SIGABRT)
-                    && error.contains("actor deadlock")
+                    && error.contains("trap: deadlock")
                     && error.contains("(held at ")
                     && error.matches(&format!("{name}.finch:")).count() >= 2,
                 "{name} release={release} {args:?}: {output:?}"
@@ -226,6 +249,7 @@ fn check_cycles(name: &str, exercise: &str, cancelled: &[&[&str]], trapped: &[&[
             }
             // A parent can run an unstarted child itself. The task then
             // waits for its own turn, with no join between two tasks.
+            let (_, error) = error.split_once("runtime trap").expect("a trap");
             let own_turn = error.matches(" waiting for ").count() == 1;
             if args.contains(&"--join") {
                 assert!(own_turn || error.contains("child join"), "{error}");
@@ -242,7 +266,14 @@ fn actor_cycle_waits_for_a_possible_sibling_failure() {
     check_cycles(
         "actor_cancel_cycles",
         INDEPENDENT,
-        &[&[], &["--parent"], &["--nested"], &["--nested", "--parent"]],
+        &[
+            &[],
+            &["--parent"],
+            &["--nested"],
+            &["--nested", "--parent"],
+            &["--last"],
+            &["--last", "--nested"],
+        ],
         &[
             &["--alone"],
             &["--alone", "--nested"],
@@ -250,6 +281,8 @@ fn actor_cycle_waits_for_a_possible_sibling_failure() {
             &["--parent", "--success"],
             &["--nested", "--success"],
             &["--nested", "--parent", "--success"],
+            &["--last", "--success"],
+            &["--last", "--nested", "--success"],
         ],
     );
 }
@@ -264,6 +297,8 @@ fn actor_cycle_checks_what_the_fallible_child_needs() {
             &["--cascade"],
             &["--cascade", "--parent"],
             &["--two-cycles", "--third"],
+            &["--last", "--unrelated"],
+            &["--last", "--cascade"],
         ],
         &[
             &[],
@@ -276,6 +311,9 @@ fn actor_cycle_checks_what_the_fallible_child_needs() {
             &["--unrelated", "--success"],
             &["--cascade", "--success"],
             &["--cascade", "--parent", "--success"],
+            &["--last"],
+            &["--last", "--unrelated", "--success"],
+            &["--last", "--cascade", "--success"],
         ],
     );
 }

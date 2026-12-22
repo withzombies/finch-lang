@@ -204,7 +204,9 @@ fn enter(actor: ActorId, site: &'static str) -> bool {
         let request = Request { waiter, site };
         mailbox.submit(request, DEFAULT_MAILBOX_CAPACITY);
         state.dependencies.add_request(task, actor, request);
-        state.check_wait_cycle(task);
+        let warnings = state.check_wait_cycle(task);
+        drop(state);
+        warnings.print();
         waiter
     };
 
@@ -247,7 +249,9 @@ fn enter(actor: ActorId, site: &'static str) -> bool {
         request.waiter = waiter;
         let refreshed = *request;
         state.dependencies.add_request(task, actor, refreshed);
-        state.check_wait_cycle(task);
+        let warnings = state.check_wait_cycle(task);
+        drop(state);
+        warnings.print();
     }
 }
 
@@ -643,7 +647,7 @@ mod tests {
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(!out.status.success(), "{case} unexpectedly succeeded");
             for text in [
-                "actor deadlock",
+                "trap: deadlock",
                 "task ",
                 "Flight.outer at flight.finch:11:3",
                 "Flight.child at flight.finch:17:7",

@@ -382,6 +382,8 @@ impl<State: 'static> Service<State> {
         let ready_for_owner = Arc::clone(&ready);
         let owner_handle = scope.spawn(move |ctx| {
             let owner_tid = ctx.task_id();
+            // Any task with a handle may close the service.
+            let _external_wake = crate::sync::actor::waits::interruptible();
             {
                 let mut st = service_for_owner
                     .inner

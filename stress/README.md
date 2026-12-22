@@ -620,11 +620,15 @@ also control when a waiter can resume. The stream test deliberately fills
 the current runtime's eager producers before pulling more data.
 
 [Actor cancellation tests](../crates/finchc/tests/actor_cancel_cycles.rs)
-run 34 scenarios per build mode. They run separately because some programs
+run 43 scenarios per build mode. They run separately because some programs
 **should** trap. For example, a pending
 child can still return an error and release two nested turns. When that child
-succeeds, the same calls must produce an actor deadlock diagnostic. Each
+succeeds, the same calls must produce a deadlock diagnostic. Each
 case runs in a bounded subprocess so a trap cannot terminate the test runner.
+[Deadlock tests](../crates/finchc/tests/deadlocks.rs) do the same for
+mutexes and mixed waits. They check that a cycle which can still end is
+reported once and that a server with a stuck handler goes on. On Linux
+every case also runs on a single CPU.
 
 [Conversion tests](../crates/finchc/tests/numeric_conversions.rs) compare
 1,292 native results for all 100 integer type pairs with an independent

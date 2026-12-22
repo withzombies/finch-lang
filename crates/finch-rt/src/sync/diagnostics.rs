@@ -286,16 +286,19 @@ impl LockDiagnostics {
         }
     }
 
+    /// The owner of the mutex that this task waits for. Every waiter of a busy
+    /// mutex asks this, so it leaves the shared reference count alone.
+    pub(crate) fn mutex_owner(&self, task: TaskId) -> Option<TaskId> {
+        let waits = self.shard(task);
+        let owner = waits.get(&task)?.lock.as_ref()?.read().owner?;
+        (owner.task != task).then_some(owner.task)
+    }
+
     /// The mutex that this task waits for, unless it is free.
     pub(crate) fn mutex_wait(&self, task: TaskId) -> Option<MutexWait> {
         let wait = self.shard(task).get(&task)?.clone();
         let holding = wait.lock.as_ref()?.read();
         wait.mutex(holding)
-    }
-
-    /// Every mutex wait. The entries were read at different moments.
-    pub(crate) fn mutex_waits(&self) -> BTreeMap<TaskId, MutexWait> {
-        self.view().edges
     }
 
     /// Release buckets that no task uses, once a runtime has ended.

@@ -169,7 +169,7 @@ impl RawMutexCore {
         // Read before the queue lock, which stays a leaf for this. A signal
         // that arrives later finds a waiter or a committed owner.
         let interrupted = hooks.check_interruption();
-        let mut ticket = {
+        let (mut ticket, mut holder) = {
             let mut st = self.lock_queue();
             // Recursion comes before cancellation, so that self-lock bugs are
             // always diagnosed with both sites (`guide/src/stdlib/sync.md`).
@@ -190,13 +190,13 @@ impl RawMutexCore {
                 return Ok(());
             }
             let ticket = st.waiters.push((me, site));
-            self.start_wait(&mut st, ticket.waiter, site);
-            ticket
+            let holder = self.start_wait(&mut st, ticket.waiter, site);
+            (ticket, holder)
         };
         let mut resume_hook = Some(on_resume_after_park);
 
         loop {
-            super::actor::waits::check_wait(me);
+            super::actor::waits::check_mutex_wait(me, holder);
             ticket.park();
             if let Some(cb) = resume_hook.take() {
                 cb();
@@ -206,13 +206,20 @@ impl RawMutexCore {
             let generation = ticket.waiter.generation;
             let woken = st.waiters.check(&mut ticket);
             self.diagnostics().record_wait_end(me, generation);
+            // To park again continues the same wait.
+            if matches!(woken, Woken::Waiting) {
+                holder = self.start_wait(&mut st, ticket.waiter, site);
+                continue;
+            }
+            drop(st);
+            super::actor::waits::wait_is_over(me);
             match woken {
                 // Ownership was ALREADY committed to us by `unlock`!
                 // Do NOT withdraw even if cancellation is pending.
                 Woken::Answered => return Ok(()),
                 // Withdrawal wins before grant and owes nothing.
                 Woken::Interrupted(intr, _) => return Err(MutexError::Interrupted(intr)),
-                Woken::Waiting => self.start_wait(&mut st, ticket.waiter, site),
+                Woken::Waiting => {}
             }
         }
     }
@@ -226,14 +233,20 @@ impl RawMutexCore {
     }
 
     /// Publish the wait before this task looks for a cycle. The last task to
-    /// close a cycle then sees all the others.
-    fn start_wait(&self, st: &mut MutexQueueState, waiter: WaiterHandle, site: &'static str) {
+    /// close a cycle then sees all the others. Returns the owner it waits for.
+    fn start_wait(
+        &self,
+        st: &mut MutexQueueState,
+        waiter: WaiterHandle,
+        site: &'static str,
+    ) -> Option<TaskId> {
         let owner = st.owner;
         let record = st
             .record
             .get_or_insert_with(|| OwnerRecord::new(self.id, owner));
         self.diagnostics()
             .wait_for_mutex(waiter, record, site, self.now_ns());
+        owner.map(|owner| owner.task)
     }
 
     /// Standard lock acquisition at source location `site`.

@@ -153,14 +153,37 @@ pub(crate) fn actor_invariant(reason: &str) -> ! {
     std::process::abort();
 }
 
-/// Confirmed actor wait cycles are fatal programming errors. The runtime
-/// never transfers the turn to break a deadlock or unwinds across a C ABI.
+/// Tasks that wait for each other, where nothing can cancel any of them. The
+/// runtime never takes a turn or a mutex away and never unwinds across a C ABI.
 #[cold]
 #[inline(never)]
-pub(crate) fn actor_deadlock(edges: impl Iterator<Item = String>) -> ! {
-    eprintln!("finch runtime trap: actor deadlock (confirmed wait cycle)");
+pub(crate) fn deadlock(edges: &[String]) -> ! {
+    eprintln!("finch runtime trap: deadlock (confirmed wait cycle)");
     for edge in edges {
         eprintln!("  {edge}");
     }
     std::process::abort();
+}
+
+/// The same report for a cycle that a cancellation could still end. A closed
+/// stderr is no reason to stop the program.
+#[cold]
+#[inline(never)]
+pub(crate) fn warn_wait_cycle(edges: &[String], last: bool) {
+    use std::io::Write as _;
+    const EDGES: usize = 32;
+    let mut text = String::from(
+        "finch runtime warning: these tasks wait for each other. \
+         They continue only if one of them is cancelled.\n",
+    );
+    for edge in edges.iter().take(EDGES) {
+        text.push_str(&format!("  {edge}\n"));
+    }
+    if edges.len() > EDGES {
+        text.push_str(&format!("  and {} more waits\n", edges.len() - EDGES));
+    }
+    if last {
+        text.push_str("  Further warnings of this kind are not printed.\n");
+    }
+    let _ = std::io::stderr().lock().write_all(text.as_bytes());
 }

@@ -133,8 +133,10 @@ review:
   unread. A plain `Result` remains data. Drain children on scope exit.
 - Preserve [actor semantics](guide/src/actors-locks-and-cleanup.md). Bound
   the mailbox at 64 waiting requests, admit the oldest live waiter first
-  and skip cancellations. A proven wait cycle reports the call sites and
-  traps. Reclaim unreachable actor groups. Use `Service<State>` for an
+  and skip cancellations. A wait cycle of actors, mutexes and joins reports
+  the call sites. It traps if nothing can cancel one of its tasks and
+  otherwise warns once. Waits for permits, streams, timers and sockets end
+  the search. Reclaim unreachable actor groups. Use `Service<State>` for an
   explicit scoped owner and fallible startup. The factory returns
   `Result<State, E>`. Keep call captures and replies shareable.
 - [Mutexes and atomics](guide/src/stdlib/sync.md) own noncopyable storage.

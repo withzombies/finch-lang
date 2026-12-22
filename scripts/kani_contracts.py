@@ -41,6 +41,7 @@ DIRECT = {
         "kani_proofs::task_contracts::proof_new_task_worker_contract": "crate::sched::worker::spread::may_start",
         "kani_proofs::task_contracts::proof_child_claim_contract": "crate::scope::claim::take_child",
         "kani_proofs::task_contracts::proof_held_signal_contract": "crate::sync::hold::acts",
+        "kani_proofs::task_contracts::proof_wait_cycle_verdict_contract": "crate::sync::actor::waits::verdict::decide",
         "kani_proofs::task_contracts::proof_stack_extension_contract": "crate::sched::segments::extend",
         "kani_proofs::task_contracts::proof_segment_size_contract": "crate::sched::segments::segment_size",
         "kani_proofs::task_contracts::proof_child_admission_contract": "crate::scope::admission::admit",

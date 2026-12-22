@@ -612,7 +612,7 @@ func main() {
     );
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
-    assert!(error.contains("actor deadlock"), "{error}");
+    assert!(error.contains("trap: deadlock"), "{error}");
     assert!(error.contains("wait_cycle.finch:5:25"), "{error}");
     assert!(error.contains("wait_cycle.finch:11:11"), "{error}");
 }

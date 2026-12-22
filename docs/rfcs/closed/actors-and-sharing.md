@@ -1260,8 +1260,11 @@ then **traps and stops the program**. This is a programming error, like a
 failed `precondition`. The program loses unrelated work too. Methods keep
 their declared result types and no second turn enters the actor.
 
-A slow response, a full queue or a timeout alone proves nothing. A cycle
-that an independent event can still break is insufficient evidence.
+A slow response, a full queue or a timeout alone proves nothing. If a
+cancellation could still end the cycle, the runtime prints the report once
+as a warning and the program goes on. The guide lists
+[what can end a cycle](../guide/src/actors-locks-and-cleanup.md#when-tasks-wait-for-each-other).
+Mutexes follow the same rule.
 [Go’s runtime](https://go.dev/src/runtime/proc.go#L6519) stops on certain
 program-wide deadlocks. Finch can prove this particular cycle even while
 unrelated tasks are making progress.

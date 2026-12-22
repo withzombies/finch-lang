@@ -262,7 +262,7 @@ func main() {
         );
         let error = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.signal(), Some(nix::libc::SIGABRT), "{error}");
-        assert!(error.contains("actor deadlock"), "{error}");
+        assert!(error.contains("trap: deadlock"), "{error}");
         assert!(error.contains("inline_actor.finch:7:25"), "{error}");
         assert!(error.contains("inline_actor.finch:15:25"), "{error}");
     }

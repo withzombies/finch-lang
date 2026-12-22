@@ -64,6 +64,7 @@ REQUIRED = {
         "kani_proofs::task_contracts::proof_new_task_worker_contract": 3,
         "kani_proofs::task_contracts::proof_held_signal_contract": 3,
         "kani_proofs::task_contracts::proof_key_callbacks_restore_the_outer_mark": 3,
+        "kani_proofs::task_contracts::proof_wait_cycle_verdict_contract": 5,
         "kani_proofs::task_contracts::proof_stack_extension_contract": 3,
         "kani_proofs::task_contracts::proof_segment_size_contract": 3,
         "kani_proofs::task_contracts::proof_child_admission_contract": 4,

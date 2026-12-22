@@ -14,8 +14,8 @@ use crate::collections::array::{
     ElemOps, array_elem_ops_rc, array_new_cyclic, extend, next_growth_cap,
 };
 use crate::collections::elem::Transfer;
+use crate::scope::Scope;
 use crate::scope::pool::enter_stage_depth;
-use crate::scope::{ChildContext, Scope};
 use crate::stream::elem_box::ElemBox;
 use crate::sync::bridge::{Interruption, Seat, TaskId, scheduler_hooks};
 use crate::sync::monitor::{Monitor, WaitError};
@@ -260,20 +260,13 @@ where
     F: FnOnce() + Send + 'static,
 {
     let ctl = Arc::clone(ctl);
-    scope.spawn_at(seat, stage_work(ctl, depth, f)).is_some()
-}
-
-fn stage_work<F>(ctl: Arc<StageCtl>, depth: u32, f: F) -> impl FnOnce(&ChildContext) + Send
-where
-    F: FnOnce() + Send + 'static,
-{
-    move |cx| {
+    scope.spawn_stage(seat, move |cx| {
         let Some(_reg) = ctl.enter(cx.task_id()) else {
             return;
         };
         let _depth = enter_stage_depth(depth);
         f();
-    }
+    })
 }
 
 /// Incrementally builds an owned Finch `Array<T>` from [`ElemBox`] values.

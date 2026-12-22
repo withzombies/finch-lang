@@ -263,15 +263,56 @@ receive an alias to mutable state that this flight still owns.
 
 A child task, even one that runs on the parent's worker, has to wait for a new turn.
 If the parent also needs that child to finish, neither can proceed.
-Finch reports both calls and traps when it proves a cycle of waits.
-A slow network response by itself is no evidence of a cycle.
 
-An unfinished `par let result = fetch()?` can still interrupt its parent
-and cancel its siblings. If `fetch` fails, blocked calls withdraw and
-release the turns they already hold during cleanup. If it succeeds, Finch
-checks the remaining waits again. If `fetch` itself needs a turn held by
-the blocked calls, it cannot break that cycle. The same reasoning applies
-when a helper starts another child.
+### When tasks wait for each other
+
+Tasks form a cycle when each one waits for the next: for its actor turn,
+for a mutex that it holds or for a child to finish. These waits can be
+mixed. Such a cycle never ends by itself. It ends only if one of its tasks
+is cancelled, gives up its wait and releases what it holds during cleanup.
+Finch looks for a cycle whenever a task starts to wait, and then asks
+whether anything could still cancel one of its tasks:
+
+- a `withTimeout`, `withCancellation` or race around the task
+- a parent, or a parent's parent, that may leave its scope by returning
+  early, with `?` or with `break`
+- an unfinished `par let result = fetch()?` of one of these parents. If
+  `fetch` fails, it cancels its siblings. The order of the declarations
+  makes no difference.
+- the `close` of a service, for the task that owns it
+
+**If nothing can,** the cycle is a deadlock and the program stops:
+
+```text
+finch runtime trap: deadlock (confirmed wait cycle)
+  task 7 waiting for mutex 1 at ... (held at ...) -> task 8
+  task 8 waiting for actor 0x1014bdbf0 turn at ... (held at ...) -> task 7
+```
+
+A parent that waits for one of the stuck tasks cannot cancel it. The same
+is true of a `fetch` that needs something the stuck tasks hold.
+
+**If something still can,** Finch prints the same lines once as a warning
+and the program goes on:
+
+```text
+finch runtime warning: these tasks wait for each other. They continue only if one of them is cancelled.
+```
+
+A server with two handlers in a cycle therefore reports them and keeps
+answering other requests. A call under `withTimeout` is reported too and
+returns when its time is up. Finch looks again when a further task gets
+stuck or a fallible child ends, and traps once nothing is left that could
+end the cycle.
+
+A process prints at most 16 of these warnings, and the last one says so.
+After that, further cycles of this kind stay silent. A server that runs for
+weeks should not rely on the warnings to notice a new one. The limit does
+not apply to deadlocks. They always stop the program.
+
+Elapsed time plays no part in this. A slow network response is no evidence
+of a cycle. Finch does not follow a wait for a semaphore permit, a stream,
+a timer or a socket. A cycle through one of these is never reported.
 
 An actor admits up to 64 waiting requests. When the mailbox is full,
 additional callers park until space opens. The oldest waiting request

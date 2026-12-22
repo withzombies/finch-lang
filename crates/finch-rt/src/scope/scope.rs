@@ -149,7 +149,7 @@ enum FirstErrorSlot {
         child_id: u64,
         // Cancellation reaches a nested scope when its interrupted owner
         // resumes. Keep the winning child's wake live through that drain.
-        cancellation: Option<waits::FallibleChild>,
+        cancellation: Option<waits::Canceller>,
         /// Populated only when the winning child finishes cleanup and publishes
         /// its terminal outcome (historical design archive: `book/plan.md` line 494).
         payload: Option<Payload>,
@@ -264,7 +264,7 @@ struct Launch {
     compiled: Option<Compiled>,
     /// Where generated code may also run on the owner's stack.
     place: Option<Place>,
-    source: Option<waits::FallibleChild>,
+    source: Option<waits::Canceller>,
 }
 
 /// The scheduler's entry for a child.
@@ -539,17 +539,6 @@ impl Scope {
         })
     }
 
-    /// Like [`Self::spawn`], with a wish where the child starts.
-    pub(crate) fn spawn_at<F>(self: &Arc<Self>, seat: Seat, work: F) -> Option<ChildHandle>
-    where
-        F: FnOnce(&ChildContext) + Send + 'static,
-    {
-        self.spawn_work(false, seat, None, move |ctx, _| {
-            work(ctx);
-            ChildOutcome::Value(Payload::Empty)
-        })
-    }
-
     /// Spawns a `par let` child whose return value (including any `Result::Err`)
     /// is treated as ordinary `Value` data without immediate sibling cancellation.
     pub fn spawn_par_let<T, F>(self: &Arc<Self>, work: F) -> Option<ChildHandle>
@@ -588,9 +577,29 @@ impl Scope {
     where
         F: FnOnce(&ChildContext) -> ChildOutcome + Send + 'static,
     {
-        self.spawn_work(propagates_err, Seat::Even, None, move |child, _| {
-            work(child)
-        })
+        self.spawn_work(
+            propagates_err,
+            propagates_err,
+            Seat::Even,
+            None,
+            move |child, _| work(child),
+        )
+    }
+
+    /// Spawns a stage of a stream. A later stage may close the one before it,
+    /// which is its sibling. No public method lets it do so while the consumer
+    /// goes on, but the deadlock search treats every stage as able to. A stage
+    /// that still runs then leads to a warning and never to a wrong trap.
+    pub(crate) fn spawn_stage(
+        self: &Arc<Self>,
+        seat: Seat,
+        work: impl FnOnce(&ChildContext) + Send + 'static,
+    ) -> bool {
+        let child = self.spawn_work(false, true, seat, None, move |child, _| {
+            work(child);
+            ChildOutcome::Value(Payload::Empty)
+        });
+        child.is_some()
     }
 
     /// Spawns generated code that the owner may run itself while it waits.
@@ -599,14 +608,19 @@ impl Scope {
         propagates_err: bool,
         work: Compiled,
     ) -> Option<ChildHandle> {
-        self.spawn_work(propagates_err, Seat::Even, Some(work), |child, work| {
-            work.map_or(ChildOutcome::Cancelled, |work| work.run(child))
-        })
+        self.spawn_work(
+            propagates_err,
+            propagates_err,
+            Seat::Even,
+            Some(work),
+            |child, work| work.map_or(ChildOutcome::Cancelled, |work| work.run(child)),
+        )
     }
 
     fn spawn_work<F>(
         self: &Arc<Self>,
         propagates_err: bool,
+        stops_siblings: bool,
         seat: Seat,
         compiled: Option<Compiled>,
         work: F,
@@ -633,8 +647,8 @@ impl Scope {
             // Anything that would refuse the claim at the drain queues now.
             let hold =
                 std::mem::take(&mut inner.hold_next) && admit(at) == Some(SiblingAdmission::Inline);
-            let source = propagates_err
-                .then(|| waits::register_fallible(self.id, child_id, self.owner_task_id));
+            let source = stops_siblings
+                .then(|| waits::register_canceller(self.id, child_id, self.owner_task_id));
             inner.children.push(Child {
                 slot: ChildSlot::new(propagates_err),
                 launch: Some(Launch {
@@ -790,7 +804,7 @@ impl Scope {
                     .child(child_id)
                     .is_some_and(|slot| slot.runner == Runner::Owner);
                 let cancellation = on_owner
-                    .then(|| waits::register_fallible(self.id, child_id, self.owner_task_id));
+                    .then(|| waits::register_canceller(self.id, child_id, self.owner_task_id));
                 inner.first_error = Some(FirstErrorSlot::Child {
                     child_id,
                     cancellation,
@@ -838,7 +852,7 @@ impl Scope {
         &self,
         child_id: u64,
         mut outcome: ChildOutcome,
-        source: Option<waits::FallibleChild>,
+        source: Option<waits::Canceller>,
     ) {
         // A join may return a local graph to another worker as soon as
         // the slot is marked finished. Drain before taking the scope lock.

@@ -3783,6 +3783,22 @@
     "expect": "the outer mark applies again"
   },
   {
+    "id": "cycle-warning-traps",
+    "path": "crates/finch-rt/src/sync/actor/waits/verdict.rs",
+    "before": "} else if !at.way_out {",
+    "after": "} else if !at.way_out || !at.reported {",
+    "harness": "kani_proofs::task_contracts::proof_wait_cycle_verdict_contract",
+    "expect": "|out: &Verdict| match *out { Verdict::SearchAgain => at.changed, Verdict::Trap => !at.changed && !at.way_out, Verdict::Warn => !at.changed && at.way_out && !at.reported, Verdict::Defer => !at.changed && at.way_out && at.reported, }"
+  },
+  {
+    "id": "cycle-trap-on-stale-reading",
+    "path": "crates/finch-rt/src/sync/actor/waits/verdict.rs",
+    "before": "    if at.changed {\n        Verdict::SearchAgain\n    } else if !at.way_out {\n        Verdict::Trap",
+    "after": "    if !at.way_out {\n        Verdict::Trap\n    } else if at.changed {\n        Verdict::SearchAgain",
+    "harness": "kani_proofs::task_contracts::proof_wait_cycle_verdict_contract",
+    "expect": "|out: &Verdict| match *out { Verdict::SearchAgain => at.changed, Verdict::Trap => !at.changed && !at.way_out, Verdict::Warn => !at.changed && at.way_out && !at.reported, Verdict::Defer => !at.changed && at.way_out && at.reported, }"
+  },
+  {
     "id": "claim-started-child",
     "path": "crates/finch-rt/src/scope/claim.rs",
     "before": "(now == Runner::Queue && !cancelled)",
