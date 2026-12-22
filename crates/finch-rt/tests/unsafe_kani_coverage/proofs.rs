@@ -7,10 +7,22 @@ use std::path::Path;
 
 use super::collect_rs_files;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProofKind {
+    Ordinary,
+    Contract,
+}
+
 /// Keep the stream proofs in a separate process to release their working set.
 /// The extra mega suites run with seeded inputs, except for proofs explicitly
 /// promoted to symbolic checks. A smoke-only proof cannot justify an unsafe tag.
-fn batch(module: &str, name: &str) -> Option<&'static str> {
+fn batch(module: &str, name: &str, kind: ProofKind) -> Option<&'static str> {
+    // The runtime job checks every finch-rt contract against the compiled
+    // metadata and the solver receipts from that same job. This includes
+    // contracts next to ordinary scheduler and stream proofs.
+    if kind == ProofKind::Contract {
+        return Some("runtime");
+    }
     match module {
         "tbb_engine" => Some("streams"),
         "ring_queue" | "sched" | "sched_x64" | "scope_and_sync" | "uring" => Some("scheduler"),
@@ -83,7 +95,7 @@ pub(super) fn schedule(
     }
 
     let mut selected = BTreeMap::new();
-    for (name, module) in &proofs {
+    for (name, (module, kind)) in &proofs {
         // Identifier parsing and full package fingerprints currently run
         // with concrete inputs only. Do not accept either as a safety proof.
         if package == "finch-bindgen"
@@ -97,7 +109,7 @@ pub(super) fn schedule(
         }
         let group = if package == "finch-rt" {
             let root = module.split("::").nth(1).unwrap_or_default();
-            let Some(group) = batch(root, name) else {
+            let Some(group) = batch(root, name, *kind) else {
                 continue;
             };
             group
@@ -122,24 +134,24 @@ pub(super) fn schedule(
 fn collect_annotated_proofs(
     items: &[syn::Item],
     module: &str,
-    proofs: &mut BTreeMap<String, String>,
+    proofs: &mut BTreeMap<String, (String, ProofKind)>,
 ) {
     for item in items {
         match item {
             syn::Item::Fn(f) => {
                 let name = f.sig.ident.to_string();
-                if !f.attrs.iter().any(is_proof_attribute) {
+                let Some(kind) = f.attrs.iter().find_map(proof_kind) else {
                     assert!(
                         !name.starts_with("proof_"),
                         "missing Kani annotation on {module}::{name}"
                     );
                     continue;
-                }
+                };
                 assert!(
                     name.starts_with("proof_"),
                     "unexpected Kani harness name {name}"
                 );
-                let previous = proofs.insert(name.clone(), module.to_owned());
+                let previous = proofs.insert(name.clone(), (module.to_owned(), kind));
                 assert!(
                     previous.is_none(),
                     "ambiguous Kani tag {name} in {previous:?} and {module}"
@@ -155,31 +167,33 @@ fn collect_annotated_proofs(
     }
 }
 
-fn is_proof_attribute(attr: &syn::Attribute) -> bool {
+fn proof_kind(attr: &syn::Attribute) -> Option<ProofKind> {
     use syn::{Meta, Token, punctuated::Punctuated};
-    let is_proof = |meta: &Meta| {
+    let classify = |meta: &Meta| {
         let path = meta.path();
         if path.segments.len() != 2 || path.segments[0].ident != "kani" {
-            return false;
+            return None;
         }
         let name = &path.segments[1].ident;
         match meta {
-            Meta::Path(_) => name == "proof",
-            Meta::List(args) => name == "proof_for_contract" && !args.tokens.is_empty(),
-            Meta::NameValue(_) => false,
+            Meta::Path(_) if name == "proof" => Some(ProofKind::Ordinary),
+            Meta::List(args) if name == "proof_for_contract" && !args.tokens.is_empty() => {
+                Some(ProofKind::Contract)
+            }
+            _ => None,
         }
     };
-    if is_proof(&attr.meta) {
-        return true;
-    }
     if !attr.path().is_ident("cfg_attr") {
-        return false;
+        return classify(&attr.meta);
     }
-    let Ok(args) = attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
-        return false;
-    };
+    let args = attr
+        .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+        .ok()?;
     let mut args = args.iter();
-    matches!(args.next(), Some(Meta::Path(path)) if path.is_ident("kani")) && args.any(is_proof)
+    if !matches!(args.next(), Some(Meta::Path(path)) if path.is_ident("kani")) {
+        return None;
+    }
+    args.find_map(classify)
 }
 
 #[test]
@@ -229,13 +243,42 @@ fn proof_recognition_follows_attributes_across_stubs_but_never_between_items() {
     assert_eq!(
         names,
         BTreeMap::from([
-            ("proof_nested".into(), "example::inner".into()),
-            ("proof_previous".into(), "example".into()),
-            ("proof_narrow".into(), "example".into()),
-            ("proof_widen".into(), "example".into()),
-            ("proof_wrapped".into(), "example".into()),
+            (
+                "proof_nested".into(),
+                ("example::inner".into(), ProofKind::Ordinary)
+            ),
+            (
+                "proof_previous".into(),
+                ("example".into(), ProofKind::Ordinary)
+            ),
+            (
+                "proof_narrow".into(),
+                ("example".into(), ProofKind::Contract)
+            ),
+            (
+                "proof_widen".into(),
+                ("example".into(), ProofKind::Contract)
+            ),
+            (
+                "proof_wrapped".into(),
+                ("example".into(), ProofKind::Ordinary)
+            ),
         ])
     );
+}
+
+#[test]
+fn runtime_contracts_stay_with_their_metadata_audit() {
+    for (module, ordinary) in [("uring", "scheduler"), ("tbb_engine", "streams")] {
+        assert_eq!(
+            batch(module, "proof_example", ProofKind::Ordinary),
+            Some(ordinary)
+        );
+        assert_eq!(
+            batch(module, "proof_example", ProofKind::Contract),
+            Some("runtime")
+        );
+    }
 }
 
 #[test]

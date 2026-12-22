@@ -59,6 +59,8 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
+        "kani_proofs::uring::proof_file_admission": 5,
+        "kani_proofs::uring::proof_descriptor_ownership": 3,
         "kani_proofs::io_calls::file::proof_io_file_leases": 4,
         "kani_proofs::codec_handles::proof_codec_document_reads": 2,
         "kani_proofs::codec_handles::outputs::proof_codec_unknown_field": 2,
@@ -223,8 +225,6 @@ REQUIRED = {
         "kani_proofs::ring_queue::proof_uring_submission_accepted": 1,
         "kani_proofs::ring_queue::proof_uring_submission_blocked": 1,
         "kani_proofs::ring_queue::proof_uring_submission_order": 1,
-        "kani_proofs::uring::proof_file_admission": 5,
-        "kani_proofs::uring::proof_descriptor_ownership": 3,
         "kani_proofs::uring::proof_file_worker_completion": 10,
         "kani_proofs::sched::proof_guarded_segment_handoff": 8,
         "kani_proofs::sched::proof_guarded_segment_pool_lifetime": 2,
