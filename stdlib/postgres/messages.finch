@@ -263,6 +263,33 @@ func pgEncodeParamText(_ val: sql.SqlValue) -> [UInt8]? {
     }
 }
 
+// Ask for TLS as `policy` says. Without it, go on with the stream as it is.
+func pgSecure(_ stream: sql.WireStream, _ policy: sql.WireTlsPolicy) -> Result<sql.WireStream, sql.SqlError> {
+    if policy.mode == .disable { return .ok(stream) }
+    // 8-byte PostgreSQL SSLRequest: 00 00 00 08 04 d2 16 2f
+    stream.writeAll([0, 0, 0, 8, 4, 210, 22, 47]).mapError { e in sql.sqlErrorFromIO(e) }?
+    let reply = stream.readByte().mapError { e in sql.sqlErrorFromIO(e) }?
+    // 'S' accepts the upgrade and 'N' declines it.
+    if reply == 83 { return policy.apply(stream).mapError { e in sql.sqlErrorFromIO(e) } }
+    if reply != 78 { return .err(.protocolError("unexpected SSLRequest reply byte \(Int(reply))")) }
+    if policy.mode == .require { return .err(.connection("postgres server refused SSLRequest")) }
+    return .ok(stream)
+}
+
+// The kind of an Authentication message, or nil if it is too short.
+func authCode(_ payload: [UInt8]) -> Int? {
+    if payload.count < 4 { return nil }
+    return .some(Int(bytes.ByteReader.fromBytes(payload).readI32BE().unwrapOr(-1)))
+}
+
+// The kind and text of the next SASL message.
+func readSasl(_ stream: sql.WireStream, _ expected: String) -> Result<(Int, String), sql.SqlError> {
+    let (tag, payload) = readBackendMessage(stream)?
+    if tag == 69 { return .err(parseErrorResponse(payload)) }
+    guard tag == 82, let code = authCode(payload) else { return .err(.protocolError("expected \(expected)")) }
+    return .ok((code, String.fromUtf8Lossy(payload.slice(4..<payload.count))))
+}
+
 func performSaslScram(_ stream: sql.WireStream, _ config: PostgresConfig, _ mechBody: [UInt8]) -> Result<Void, sql.SqlError> {
     var hasScram = false
     var pos = 0
@@ -287,22 +314,10 @@ func performSaslScram(_ stream: sql.WireStream, _ config: PostgresConfig, _ mech
     initWriter.writeBytes(cfBytes)
     stream.writeAll(writeFramed(112, initWriter.toBytes())).mapError { e in sql.sqlErrorFromIO(e) }?
 
-    let msg1 = readBackendMessage(stream)?
-    if msg1.0 == 69 {
-        return .err(parseErrorResponse(msg1.1))
+    let (step, serverFirst) = readSasl(stream, "AuthenticationSASLContinue")?
+    if step != 11 {
+        return .err(.protocolError("expected SASLContinue (11), got \(step)"))
     }
-    if msg1.0 != 82 || msg1.1.count < 4 {
-        return .err(.protocolError("expected AuthenticationSASLContinue"))
-    }
-    let r1 = bytes.ByteReader.fromBytes(msg1.1.slice(0..<4))
-    let authType1 = match r1.readI32BE() {
-        case let .ok(v) => Int(v)
-        case .err(_) => -1
-    }
-    if authType1 != 11 {
-        return .err(.protocolError("expected SASLContinue (11), got \(authType1)"))
-    }
-    let serverFirst = String.fromUtf8Lossy(msg1.1.slice(4..<msg1.1.count))
     let attrs = parseScramAttrs(serverFirst)
     guard let combinedNonce = attrs["r"] else {
         return .err(.protocolError("SCRAM server-first-message missing nonce"))
@@ -333,22 +348,10 @@ func performSaslScram(_ stream: sql.WireStream, _ config: PostgresConfig, _ mech
     let clientFinal = "\(clientFinalNoProof),p=\(encoding.encodeBase64(clientProof))"
     stream.writeAll(writeFramed(112, clientFinal.utf8.toArray())).mapError { e in sql.sqlErrorFromIO(e) }?
 
-    let msg2 = readBackendMessage(stream)?
-    if msg2.0 == 69 {
-        return .err(parseErrorResponse(msg2.1))
+    let (outcome, serverFinal) = readSasl(stream, "AuthenticationSASLFinal")?
+    if outcome != 12 {
+        return .err(.auth("SCRAM authentication rejected (code \(outcome))"))
     }
-    if msg2.0 != 82 || msg2.1.count < 4 {
-        return .err(.protocolError("expected AuthenticationSASLFinal"))
-    }
-    let r2 = bytes.ByteReader.fromBytes(msg2.1.slice(0..<4))
-    let authType2 = match r2.readI32BE() {
-        case let .ok(v) => Int(v)
-        case .err(_) => -1
-    }
-    if authType2 != 12 {
-        return .err(.auth("SCRAM authentication rejected (code \(authType2))"))
-    }
-    let serverFinal = String.fromUtf8Lossy(msg2.1.slice(4..<msg2.1.count))
     let finalAttrs = parseScramAttrs(serverFinal)
     if let errVal = finalAttrs["e"] {
         return .err(.auth("SCRAM error: \(errVal)"))

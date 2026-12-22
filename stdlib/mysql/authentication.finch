@@ -9,15 +9,13 @@
 // precondition(mysql.cachingSha2Scramble(password: "", nonce: nonce).isEmpty)
 // ```
 
+import bytes
 import hash
 
 /// Computes the MySQL 8.0 `caching_sha2_password` scramble:
 /// `SHA256(password) XOR SHA256(SHA256(SHA256(password)) || nonce)`.
 pub func cachingSha2Scramble(password: String, nonce: [UInt8]) -> [UInt8] {
-    if password.isEmpty {
-        let empty: [UInt8] = []
-        return empty
-    }
+    if password.isEmpty { return [] }
     let s1 = hash.sha256(password.utf8.toArray())
     let s2 = hash.sha256(s1)
     let combined = s2.appending(contentsOf: nonce)
@@ -28,10 +26,7 @@ pub func cachingSha2Scramble(password: String, nonce: [UInt8]) -> [UInt8] {
 /// Computes the legacy `mysql_native_password` scramble:
 /// `SHA1(password) XOR SHA1(nonce || SHA1(SHA1(password)))`.
 pub func mysqlNativeScramble(password: String, nonce: [UInt8]) -> [UInt8] {
-    if password.isEmpty {
-        let empty: [UInt8] = []
-        return empty
-    }
+    if password.isEmpty { return [] }
     let s1 = hash.sha1(password.utf8.toArray())
     let s2 = hash.sha1(s1)
     let combined = nonce.appending(contentsOf: s2)
@@ -50,4 +45,89 @@ func xorBytesEqual(_ a: [UInt8], _ b: [UInt8]) -> [UInt8] {
         i += 1
     }
     return out
+}
+
+// A connection that has greeted the server and may already use TLS.
+struct MySqlLogin {
+    let stream: sql.WireStream
+    let server: MySqlHandshake
+    let capabilities: Int
+    let nextSeq: UInt8
+    let encrypted: Bool
+}
+
+impl MySqlLogin {
+    static func greet(_ stream: sql.WireStream, _ config: MySqlConfig) -> Result<MySqlLogin, sql.SqlError> {
+        let (_, greeting) = readPacket(stream)?
+        let server = parseInitialHandshake(greeting)?
+        var capabilities = CLIENT_LONG_PASSWORD | CLIENT_FOUND_ROWS | CLIENT_LONG_FLAG | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH
+        if !config.database.isEmpty { capabilities = capabilities | CLIENT_CONNECT_WITH_DB }
+        capabilities = capabilities | (server.capabilities & CLIENT_DEPRECATE_EOF)
+        let plain = MySqlLogin(stream: stream, server: server, capabilities: capabilities, nextSeq: 1, encrypted: false)
+        if config.tls.mode == .disable { return .ok(plain) }
+        if (server.capabilities & CLIENT_SSL) == 0 {
+            if config.tls.mode != .require { return .ok(plain) }
+            return .err(.connection("mysql server does not support CLIENT_SSL"))
+        }
+        let asking = plain.copy(capabilities: capabilities | CLIENT_SSL)
+        writePacket(stream, seq: 1, payload: asking.header().toBytes())?
+        let secured = config.tls.apply(stream).mapError { e in sql.sqlErrorFromIO(e) }?
+        return .ok(asking.copy(stream: secured, nextSeq: 2, encrypted: true))
+    }
+
+    // Both the TLS request and the full response begin with these 32 bytes.
+    func header() -> bytes.ByteWriter {
+        let out = bytes.ByteWriter.empty()
+        out.writeU32LE(UInt32(self.capabilities))
+        out.writeU32LE(16777216)
+        out.writeU8(45) // utf8mb4
+        for _ in 0..<23 { out.writeU8(0) }
+        return out
+    }
+
+    func authenticate(_ config: MySqlConfig) -> Result<Void, sql.SqlError> {
+        let proof = if self.server.authPlugin == "caching_sha2_password" {
+            cachingSha2Scramble(password: config.password, nonce: self.server.nonce)
+        } else {
+            mysqlNativeScramble(password: config.password, nonce: self.server.nonce)
+        }
+        let response = self.header()
+        writeNullTerm(response, config.user)
+        response.writeU8(UInt8(proof.count))
+        response.writeBytes(proof)
+        if !config.database.isEmpty { writeNullTerm(response, config.database) }
+        writeNullTerm(response, self.server.authPlugin)
+        writePacket(self.stream, seq: self.nextSeq, payload: response.toBytes())?
+
+        // Read the result: OK, ERR or caching_sha2 AuthMoreData (0x01).
+        while true {
+            let (seq, body) = readPacket(self.stream)?
+            if body.isEmpty { return .err(.protocolError("empty mysql auth response")) }
+            let tag = body[0]
+            if tag == 0 { return .ok(()) }
+            if tag == 255 { return .err(parseErrPacket(body)) }
+            if tag != 1 || body.count < 2 {
+                return .err(.protocolError("unexpected mysql handshake reply tag \(Int(tag))"))
+            }
+            // Fast authentication succeeded. The next packet is OK.
+            if body[1] == 3 { continue }
+            if body[1] != 4 {
+                return .err(.protocolError("unexpected mysql AuthMoreData code \(Int(body[1]))"))
+            }
+            // The server needs the password itself. TLS protects it.
+            // Without TLS, encrypt it, but only for this machine.
+            var sendSeq = seq &+ 1
+            var secret = config.password.utf8.toArray().appending(0)
+            if !self.encrypted {
+                if !config.dialer.reachesLoopback(self.stream) {
+                    return .err(.auth("this mysql login requires TLS, except on a direct loopback connection; use withTls"))
+                }
+                let sealed = requestSealedPassword(self.stream, config.password, nonce: self.server.nonce, seq: sendSeq)?
+                sendSeq = sealed.0
+                secret = sealed.1
+            }
+            writePacket(self.stream, seq: sendSeq, payload: secret)?
+        }
+        return .err(.closed)
+    }
 }

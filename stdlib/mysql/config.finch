@@ -49,36 +49,17 @@ impl MySqlConfig {
 
     /// Returns a copy dialed through `dialer` (e.g. SOCKS5, HTTP CONNECT, or memory).
     pub func withDialer(_ dialer: sql.WireDialer) -> MySqlConfig {
-        MySqlConfig(
-            host: self.host,
-            port: self.port,
-            user: self.user,
-            password: self.password,
-            database: self.database,
-            dialer: dialer,
-            tls: self.tls
-        )
+        self.copy(dialer: dialer)
     }
 
     /// Returns a copy using `tls` for mid-connection `CLIENT_SSL` STARTTLS negotiation.
     pub func withTls(_ tls: sql.WireTlsPolicy) -> MySqlConfig {
-        MySqlConfig(
-            host: self.host,
-            port: self.port,
-            user: self.user,
-            password: self.password,
-            database: self.database,
-            dialer: self.dialer,
-            tls: tls
-        )
+        self.copy(tls: tls)
     }
 
     /// Pass the host without brackets. IPv6 needs brackets only in the
     /// combined endpoint. A custom dialer can also accept opaque names.
     pub func endpoint() -> String {
-        if case let .ok(pair) = io.HostPort.of(self.host, port: self.port) {
-            return pair.format()
-        }
-        return "\(self.host):\(self.port)"
+        io.HostPort.of(self.host, port: self.port).map { pair in pair.format() }.unwrapOr("\(self.host):\(self.port)")
     }
 }

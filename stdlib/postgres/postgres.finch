@@ -53,37 +53,18 @@ impl PostgresConfig {
 
     /// Returns a copy dialed through `dialer` (e.g. SOCKS5, HTTP CONNECT, or memory).
     pub func withDialer(_ dialer: sql.WireDialer) -> PostgresConfig {
-        PostgresConfig(
-            host: self.host,
-            port: self.port,
-            user: self.user,
-            password: self.password,
-            database: self.database,
-            dialer: dialer,
-            tls: self.tls
-        )
+        self.copy(dialer: dialer)
     }
 
     /// Returns a copy using `tls` for mid-connection `SSLRequest` STARTTLS negotiation.
     pub func withTls(_ tls: sql.WireTlsPolicy) -> PostgresConfig {
-        PostgresConfig(
-            host: self.host,
-            port: self.port,
-            user: self.user,
-            password: self.password,
-            database: self.database,
-            dialer: self.dialer,
-            tls: tls
-        )
+        self.copy(tls: tls)
     }
 
     /// Pass the host without brackets. IPv6 needs brackets only in the
     /// combined endpoint. A custom dialer can also accept opaque names.
     pub func endpoint() -> String {
-        if case let .ok(pair) = io.HostPort.of(self.host, port: self.port) {
-            return pair.format()
-        }
-        return "\(self.host):\(self.port)"
+        io.HostPort.of(self.host, port: self.port).map { pair in pair.format() }.unwrapOr("\(self.host):\(self.port)")
     }
 }
 
@@ -99,50 +80,16 @@ impl PostgresConn {
     /// Connects, optionally performs `SSLRequest` STARTTLS, authenticates, and waits
     /// for `ReadyForQuery`.
     pub static func connect(_ config: PostgresConfig) -> Result<PostgresConn, sql.SqlError> {
-        var stream = config.dialer.dial(config.endpoint()).mapError { e in sql.sqlErrorFromIO(e) }?
+        let plain = config.dialer.dial(config.endpoint()).mapError { e in sql.sqlErrorFromIO(e) }?
+        let secured = pgSecure(plain, config.tls)
+        if secured.isErr { plain.close() }
+        let stream = secured?
+        let opened = PostgresConn.start(stream, config)
+        if opened.isErr { stream.close() }
+        return opened
+    }
 
-        if config.tls.mode != .disable {
-            // 8-byte PostgreSQL SSLRequest: 00 00 00 08 04 d2 16 2f
-            let sslReq: [UInt8] = [0, 0, 0, 8, 4, 210, 22, 47]
-            match stream.writeAll(sslReq) {
-                case .ok(_) => {}
-                case let .err(e) => {
-                    stream.close()
-                    return .err(sql.sqlErrorFromIO(e))
-                }
-            }
-            let replyRes = stream.readByte()
-            var reply: UInt8 = 0
-            match replyRes {
-                case let .ok(b) => { reply = b }
-                case let .err(e) => {
-                    stream.close()
-                    return .err(sql.sqlErrorFromIO(e))
-                }
-            }
-            if reply == 83 {
-                // 'S': server agrees to TLS upgrade
-                match config.tls.apply(stream) {
-                    case let .ok(upgraded) => {
-                        stream = upgraded
-                    }
-                    case let .err(e) => {
-                        stream.close()
-                        return .err(sql.sqlErrorFromIO(e))
-                    }
-                }
-            } else if reply == 78 {
-                // 'N': server declined TLS
-                if config.tls.mode == .require {
-                    stream.close()
-                    return .err(.connection("postgres server refused SSLRequest"))
-                }
-            } else {
-                stream.close()
-                return .err(.protocolError("unexpected SSLRequest reply byte \(Int(reply))"))
-            }
-        }
-
+    static func start(_ stream: sql.WireStream, _ config: PostgresConfig) -> Result<PostgresConn, sql.SqlError> {
         // Send StartupMessage (protocol 3.0 = 0x00030000)
         let body = bytes.ByteWriter.empty()
         body.writeI32BE(196608)
@@ -159,79 +106,36 @@ impl PostgresConn {
         let startup = bytes.ByteWriter.empty()
         startup.writeI32BE(Int32(4 + bodyBytes.count))
         startup.writeBytes(bodyBytes)
-        match stream.writeAll(startup.toBytes()) {
-            case .ok(_) => {}
-            case let .err(e) => {
-                stream.close()
-                return .err(sql.sqlErrorFromIO(e))
-            }
-        }
+        stream.writeAll(startup.toBytes()).mapError { e in sql.sqlErrorFromIO(e) }?
 
         var paramsMap: [String: String] = [:]
         var readyStatus = 73
         var ready = false
         while !ready {
-            var tag: UInt8 = 0
-            var payload: [UInt8] = []
-            match readBackendMessage(stream) {
-                case let .ok(m) => {
-                    tag = m.0
-                    payload = m.1
-                }
-                case let .err(e) => {
-                    stream.close()
-                    return .err(e)
-                }
-            }
+            let (tag, payload) = readBackendMessage(stream)?
             if tag == 82 {
                 // 'R' Authentication*
-                if payload.count < 4 {
-                    stream.close()
+                guard let code = authCode(payload) else {
                     return .err(.protocolError("truncated Authentication message"))
                 }
-                let r = bytes.ByteReader.fromBytes(payload.slice(0..<4))
-                let authCode = match r.readI32BE() {
-                    case let .ok(v) => Int(v)
-                    case .err(_) => -1
-                }
-                if authCode == 0 {
+                if code == 0 {
                     // AuthenticationOk
-                } else if authCode == 3 {
+                } else if code == 3 {
                     // AuthenticationCleartextPassword
                     let pw = bytes.ByteWriter.empty()
                     writeCString(pw, config.password)
-                    match stream.writeAll(writeFramed(112, pw.toBytes())) {
-                        case .ok(_) => {}
-                        case let .err(e) => {
-                            stream.close()
-                            return .err(sql.sqlErrorFromIO(e))
-                        }
-                    }
-                } else if authCode == 10 {
+                    stream.writeAll(writeFramed(112, pw.toBytes())).mapError { e in sql.sqlErrorFromIO(e) }?
+                } else if code == 10 {
                     // AuthenticationSASL
-                    match performSaslScram(stream, config, payload.slice(4..<payload.count)) {
-                        case .ok(_) => {}
-                        case let .err(e) => {
-                            stream.close()
-                            return .err(e)
-                        }
-                    }
+                    performSaslScram(stream, config, payload.slice(4..<payload.count))?
                 } else {
-                    stream.close()
-                    return .err(.auth("unsupported postgres authentication method \(authCode)"))
+                    return .err(.auth("unsupported postgres authentication method \(code)"))
                 }
             } else if tag == 83 {
                 // 'S' ParameterStatus
-                match readNullTermString(payload, at: 0) {
-                    case let .ok(kPair) => {
-                        match readNullTermString(payload, at: kPair.1) {
-                            case let .ok(vPair) => {
-                                paramsMap[kPair.0] = vPair.0
-                            }
-                            case .err(_) => {}
-                        }
-                    }
-                    case .err(_) => {}
+                if case let .ok(name) = readNullTermString(payload, at: 0),
+                    case let .ok(value) = readNullTermString(payload, at: name.1) {
+                    paramsMap[name.0] = value.0
                 }
             } else if tag == 75 || tag == 78 {
                 // 'K' BackendKeyData, 'N' NoticeResponse
@@ -243,10 +147,8 @@ impl PostgresConn {
                 ready = true
             } else if tag == 69 {
                 // 'E' ErrorResponse
-                stream.close()
                 return .err(parseErrorResponse(payload))
             } else {
-                stream.close()
                 return .err(.protocolError("unexpected startup message tag \(Int(tag))"))
             }
         }
