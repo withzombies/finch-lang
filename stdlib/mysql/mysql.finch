@@ -209,6 +209,8 @@ impl MySqlConn {
     // Only the task whose turn it is writes the flags.
     func remember(_ flags: Int) { _ = self.status.add(flags - self.status.read()) }
 
+    func autocommits() -> Bool { (self.status.read() & SERVER_STATUS_AUTOCOMMIT) != 0 }
+
     func inTransaction() -> Bool { (self.status.read() & SERVER_STATUS_IN_TRANS) != 0 }
 
     // An error packet ends the reply and leaves the session usable, unless it

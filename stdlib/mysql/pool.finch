@@ -68,7 +68,8 @@ impl MySqlPool {
                 let result = body(conn)
                 if !conn.inTransaction() { return result }
                 conn.close()
-                return sql.transactionLeftOpen(result)
+                if conn.autocommits() { return sql.transactionLeftOpen(result) }
+                return sql.transactionLeftOpen(result, because: "autocommit is off in this session and the statement was not committed")
             }
         )
     }

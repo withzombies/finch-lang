@@ -95,9 +95,11 @@ pub func poolWithConnection<C: Send, T>(
 
 /// The answer for a borrower that left a transaction open. The driver closes such a
 /// connection, which rolls the work back, so `.ok` would claim something that is gone.
-pub func transactionLeftOpen<T>(_ result: Result<T, SqlError>) -> Result<T, SqlError> {
+pub func transactionLeftOpen<T>(
+    _ result: Result<T, SqlError>, because cause: String = "a transaction was still open"
+) -> Result<T, SqlError> {
     if result.isErr { return result }
-    return .err(.transaction("a transaction was still open, so its work was rolled back; use sql.withTransaction"))
+    return .err(.transaction(f"{cause}, so its work was rolled back; use sql.withTransaction"))
 }
 
 /// Number of idle connections currently cached.
