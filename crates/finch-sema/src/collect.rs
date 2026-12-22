@@ -31,7 +31,10 @@ mod search;
 mod standard;
 mod values;
 
-use builtin::{Owner, arg, labeled, named, signature};
+use builtin::{
+    Owner, arg, declare, func, handle, io_result, labeled, named, placeholder, plain_enum,
+    projection, scope, signature, stream,
+};
 
 /// Classification of a collected declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -626,22 +629,7 @@ impl SemaContext {
                 ctx.seed_udp_operations(mid);
             }
             if lm.trusted_toolchain.contains(&ModuleId::STD_PROCESS) {
-                let wk = WellKnown::SignalRegister;
-                ctx.register_builtin(
-                    Owner::Private(mid),
-                    signature(
-                        wk,
-                        "registerSignalCancel",
-                        vec![
-                            arg("mask", Ty::int()),
-                            arg(
-                                "token",
-                                Ty::well_known_opaque(WellKnown::Cancellation, vec![]),
-                            ),
-                        ],
-                        Ty::int(),
-                    ),
-                );
+                ctx.seed_signal_registration(mid);
             }
             if lm.trusted_toolchain.contains(&ModuleId::STD_TASKS) {
                 ctx.seed_scoped_slots(mid);
@@ -650,7 +638,7 @@ impl SemaContext {
                 ctx.seed_pull_stream_factory(mid);
             }
             if mid.raw() >= ModuleId::FIRST_USER && !lm.trusted_toolchain.is_empty() {
-                ctx.seed_runtime_builtins(&lm.trusted_toolchain, mid, lm.package_id);
+                ctx.seed_runtime_builtins(&lm.trusted_toolchain, mid);
             }
         }
 

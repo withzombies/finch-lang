@@ -269,6 +269,12 @@ impl Ty {
         Self::Set(Box::new(elem))
     }
 
+    /// Convenience constructor for a tuple without labels.
+    pub fn tuple(fields: impl IntoIterator<Item = Ty>) -> Self {
+        let field = |ty| TupleFieldTy { label: None, ty };
+        Self::Tuple(fields.into_iter().map(field).collect())
+    }
+
     /// Convenience constructor for an ordinary function type without `sending` flags.
     pub fn func(params: Vec<Ty>, ret: Ty) -> Self {
         let len = params.len();
