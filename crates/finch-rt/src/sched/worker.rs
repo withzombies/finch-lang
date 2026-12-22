@@ -989,6 +989,9 @@ unsafe extern "C" fn finch_task_entry_trampoline(arg: *mut c_void) -> ! {
 /// Switches the currently executing green thread back onto its worker's scheduler stack.
 ///
 /// Must NOT be called while holding any scheduler or resource mutex.
+// The terminal ASan handoff destroys this continuation's fake stack.
+// Keep the Saved return slot and the remaining switch on the physical stack.
+#[cfg_attr(finch_sanitize = "address", sanitize(address = "off"))]
 fn switch_to_scheduler(action: TaskExitAction) {
     // The worker reuses its native stack for the very next task. Never
     // save a context there or let a borrowed TLS lease migrate with a task.

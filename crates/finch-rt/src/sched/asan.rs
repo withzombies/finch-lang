@@ -75,6 +75,9 @@ pub(super) fn enter_task() {
     WORKER.set(worker);
 }
 
+// A terminal leave destroys the departing fake stack before this function
+// returns. Its return slot and epilogue must stay on the physical stack.
+#[sanitize(address = "off")]
 pub(super) fn to_worker(complete: bool) -> Saved {
     Saved::leave(WORKER.get(), complete)
 }
