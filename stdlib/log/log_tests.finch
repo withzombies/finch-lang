@@ -298,7 +298,7 @@ func logSecretAttributeNeverStoresTheValue() {
     logger.info("signed in", attrs: [
         Attr.str("user", "wren"),
         Attr.secret("token", mem.Secret("tok_1")),
-        Attr.secret("pin", 1234),
+        Attr.secret("pin", 918273645546372819),
         Attr.secret("tags", ["a", "b"]),
     ])
     let record = sink.records()[0]
@@ -313,7 +313,7 @@ func logSecretAttributeNeverStoresTheValue() {
     #expect(text == "INFO [auth] signed in api_key=[REDACTED] user=wren token=[REDACTED] pin=[REDACTED] tags=[REDACTED]")
     #expect(line.contains(#""user":"wren","token":"[REDACTED]","pin":"[REDACTED]","tags":"[REDACTED]""#))
     let everything = text + line + f"{record!r}"
-    for value in ["key_1", "tok_1", "1234"] { #expect(!everything.contains(value)) }
+    for value in ["key_1", "tok_1", "918273645546372819"] { #expect(!everything.contains(value)) }
 }
 
 @Test
