@@ -303,3 +303,26 @@ func syncConcurrentMap32GreenThreadsUpsertAndInsertIfAbsent() {
         c += 1
     }
 }
+
+@Test
+func syncConcurrentMapKeepsReadersMovingWhileACallbackRuns() {
+    let map: ConcurrentMap<String, Int> = ConcurrentMap.from([("k", 1)])
+    let started = Semaphore(1)
+    let finish = Semaphore(1)
+    precondition(started.tryAcquire() == .granted && finish.tryAcquire() == .granted)
+    withScope { scope in
+        scope.spawn {
+            let stored = map.upsert("k", default: { 0 }, update: { n in
+                started.release()
+                finish.withPermit {}
+                return n + 10
+            })
+            #expect(stored == 11)
+        }
+        started.withPermit {}
+        scope.spawn { #expect(map.set("k", 5) == .some(11)) }
+        #expect(map.get("k") == .some(1) && map.snapshot() == ["k": 1])
+        finish.release()
+    }
+    #expect(map.get("k") == .some(5))
+}

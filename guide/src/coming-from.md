@@ -220,7 +220,7 @@ func countReachable(_ seeds: [String]) -> Int {
 # }
 ```
 
-In `fetchBoth`, both branches run concurrently on green threads, either failure cancels and drains the sibling immediately, and there is no shared mutable `var` across goroutines to guard or forget. For dynamic worker pools and fan-out/fan-in pipelines (replacing Go's channels, `sync.WaitGroup`, and `sync.Map`), `countReachable` composes `tasks.withPool`, `streams.worklist`, and a lock-sharded `sync.ConcurrentMap` with `<K, V>` supplied directly on the right-hand side so the `let` binding is inferred.
+In `fetchBoth`, both branches run concurrently on green threads, either failure cancels and drains the sibling immediately, and there is no shared mutable `var` across goroutines to guard or forget. For dynamic worker pools and fan-out/fan-in pipelines (replacing Go's channels, `sync.WaitGroup`, and `sync.Map`), `countReachable` composes `tasks.withPool`, `streams.worklist`, and a sharded `sync.ConcurrentMap` with `<K, V>` supplied directly on the right-hand side so the `let` binding is inferred.
 
 ---
 

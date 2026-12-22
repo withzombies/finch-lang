@@ -13,7 +13,7 @@ func main() {
 }
 ```
 
-The `sync` module provides `Atomic<Int>`, `Mutex<T>`, deadlock-free multi-lock acquisition via `sync.withLocks`, `Semaphore`, `Service<State>`, 32-shard lock-striped `ConcurrentSet<T>` and `ConcurrentMap<K, V>`, and higher-level concurrency utilities including `OnceFlag`, `TokenBucket`, `BoundedQueue`, and `ActorCell`.
+The `sync` module provides `Atomic<Int>`, `Mutex<T>`, deadlock-free multi-lock acquisition via `sync.withLocks`, `Semaphore`, `Service<State>`, 32-shard `ConcurrentSet<T>` and `ConcurrentMap<K, V>`, and higher-level concurrency utilities including `OnceFlag`, `TokenBucket`, `BoundedQueue`, and `ActorCell`.
 
 > **Guide:** See [Scoped cleanup, actors, mutexes, and streams](../actors-locks-and-cleanup.md) and [Task isolation and `move`](../isolation-and-sending.md) for patterns and examples.
 
@@ -361,11 +361,13 @@ func runServiceExample() -> Result<Int, ServiceError> {
 ## Sharded Concurrent Collections (`ConcurrentSet<T>` & `ConcurrentMap<K, V>`)
 
 `ConcurrentSet` and `ConcurrentMap` divide their entries among **32 shards**.
-Each shard owns a `Mutex`. A key's hash selects its shard with
+An actor owns each shard. A key's hash selects its shard with
 `hasher.finish() & 31`. Copies of the collection share the same shards.
 Tasks working on different shards can make progress independently.
 
-A single-key update holds one lock. Operations such as `count`, `snapshot`
+A single-key change waits only for other changes to its shard. While a callback
+of `upsert` or `getOrInsert` runs, readers still see the old value. The callback
+must not change the same map, because its key can share the shard. Operations such as `count`, `snapshot`
 and `clear` visit one shard at a time. A snapshot can therefore include
 changes made while it was being collected. For a consistent snapshot, wait
 for writers to finish or keep the whole dictionary in one `Mutex`.
@@ -373,7 +375,7 @@ for writers to finish or keep the whole dictionary in one `Mutex`.
 ### `ConcurrentSet<T: Hashable & Send>`
 
 - **`Send`**: Always `Send` (requires `T: Hashable & Send`).
-- **`onExit` safety**: Methods acquire shard mutexes and are **not allowed** inside `onExit` or `Drop.drop()`.
+- **`onExit` safety**: Methods wait for a shard and are **not allowed** inside `onExit` or `Drop.drop()`.
 
 | Member | Signature | Description |
 | :--- | :--- | :--- |
@@ -392,7 +394,7 @@ for writers to finish or keep the whole dictionary in one `Mutex`.
 ### `ConcurrentMap<K: Hashable & Send, V: Send>`
 
 - **`Send`**: Always `Send` (requires `K: Hashable & Send`, `V: Send`).
-- **`onExit` safety**: Methods acquire shard mutexes and are **not allowed** inside `onExit` or `Drop.drop()`.
+- **`onExit` safety**: Methods wait for a shard and are **not allowed** inside `onExit` or `Drop.drop()`.
 
 | Member | Signature | Description |
 | :--- | :--- | :--- |

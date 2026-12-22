@@ -473,9 +473,9 @@ func moveOne(_ source: Mutex<Int>, to destination: Mutex<Int>) -> Transfer {
 
 Even if Task A calls `moveOne(acctA, to: acctB)` at the exact same instant Task B calls `moveOne(acctB, to: acctA)`, `sync.withLocks` acquires both locks in the same global order and never deadlocks.
 
-### Lock-sharded sets and maps: `ConcurrentSet` and `ConcurrentMap`
+### Sharded sets and maps: `ConcurrentSet` and `ConcurrentMap`
 
-When many green threads read and update a shared deduplication set or lookup cache concurrently, a single `Mutex` or `Service<State>` mailbox can become a contention point. Use **`sync.ConcurrentSet<T>`** and **`sync.ConcurrentMap<K, V>`**, which stripe entries across **32 independent `Mutex` shards** indexed by `Hasher`:
+When many green threads read and update a shared deduplication set or lookup cache concurrently, a single `Mutex` or `Service<State>` mailbox can become a contention point. Use **`sync.ConcurrentSet<T>`** and **`sync.ConcurrentMap<K, V>`**, which stripe entries across **32 independent shards** selected by `Hasher`:
 
 - Use **`Mutex<T>`** for small, tightly coupled values or multi-key atomic invariants (with `sync.withLocks`).
 - Use **`Service<State>`** when state is a non-`Send` class (such as a database handle or stateful connection) or needs serialized multi-step workflows.
