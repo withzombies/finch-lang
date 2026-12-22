@@ -271,13 +271,13 @@ pub enum HttpError: Equatable, Debug {
 impl Display for HttpError {
     func description() -> String {
         match self {
-            case let .invalidUrl(msg) => "http invalid url: \(msg)"
-            case let .invalidRoute(first, second) => "invalid HTTP route \(first), conflicts with \(second)"
-            case let .transport(msg) => "http transport error: \(msg)"
+            case let .invalidUrl(msg) => f"http invalid url: {msg}"
+            case let .invalidRoute(first, second) => f"invalid HTTP route {first}, conflicts with {second}"
+            case let .transport(msg) => f"http transport error: {msg}"
             case .timeout => "http request timed out"
-            case let .protocolError(msg) => "http protocol error: \(msg)"
-            case let .statusError(code, msg) => "http status \(code): \(msg)"
-            case let .codec(msg) => "http codec error: \(msg)"
+            case let .protocolError(msg) => f"http protocol error: {msg}"
+            case let .statusError(code, msg) => f"http status {code}: {msg}"
+            case let .codec(msg) => f"http codec error: {msg}"
         }
     }
 }
@@ -292,7 +292,7 @@ func httpJoinBaseUrl(_ baseUrl: String, _ target: String) -> String {
         return baseUrl + (target.slice(utf8: 1..<target.utf8.count) ?? "")
     }
     if !baseUrl.hasSuffix("/") && !target.hasPrefix("/") {
-        return "\(baseUrl)/\(target)"
+        return f"{baseUrl}/{target}"
     }
     return baseUrl + target
 }

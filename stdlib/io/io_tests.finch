@@ -133,7 +133,7 @@ func listenerUseKeepsAcceptedSocketsLiveUntilTheirOwnBlockEnds() {
     let response = tasks.withTimeout(milliseconds: 3000) { () -> Result<String, IOError> in
         let bound = Listener.bind("127.0.0.1:0")?
         let pair: Result<(Socket, Socket), IOError> = bound.use { listener in
-            let address = "127.0.0.1:\(listener.localPort())"
+            let address = f"127.0.0.1:{listener.localPort()}"
             let client = Socket.connect(address)?
             return .ok((client, listener.accept()?))
         }
@@ -200,7 +200,7 @@ func ioWithListenerBindsEphemeralPortAndClosesOnExit() {
 @Test
 func ioLoopbackAcceptConnectReadLineAndWriteAll() {
     let exchange: Result<String, IOError> = withListener("127.0.0.1:0", body: { listener in
-        let addr = "127.0.0.1:\(listener.localPort())"
+        let addr = f"127.0.0.1:{listener.localPort()}"
         let pair: Result<(Socket, Socket), IOError> = withScope { _ in
             par let accepted = listener.accept()?
             par let connected = io.Socket.connect(addr)?
@@ -209,7 +209,7 @@ func ioLoopbackAcceptConnectReadLineAndWriteAll() {
         let (server, client) = pair?
         client.writeAll("hello-finch\n")?
         let received = server.readLine()?
-        server.writeAll("ack:\(received)\n")?
+        server.writeAll(f"ack:{received}\n")?
         return client.readLine()
     })
     match exchange {
@@ -222,7 +222,7 @@ func ioLoopbackAcceptConnectReadLineAndWriteAll() {
 func socketOnlyStripsCarriageReturnBeforeLineFeed() {
     let response = tasks.withTimeout(milliseconds: 3000) { () -> Result<String, IOError> in
         return withListener("127.0.0.1:0") { listener in
-            let client = Socket.connect("127.0.0.1:\(listener.localPort())")?
+            let client = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
             let server = listener.accept()?
             let write = server.use { peer in peer.writeAll("\r\none\r\r\ntwo\r") }
             write?
@@ -239,7 +239,7 @@ func socketOnlyStripsCarriageReturnBeforeLineFeed() {
 @Test
 func ioLoopbackSendAndReceiveLineWithConnectionWrapper() {
     let reply: Result<String, IOError> = withListener("127.0.0.1:0", body: { listener in
-        let addr = "127.0.0.1:\(listener.localPort())"
+        let addr = f"127.0.0.1:{listener.localPort()}"
         let result: Result<String, IOError> = withScope { scope in
             scope.spawn {
                 match listener.accept() {
@@ -247,7 +247,7 @@ func ioLoopbackSendAndReceiveLineWithConnectionWrapper() {
                         server.use { peer in
                             match peer.readLine() {
                                 case let .ok(req) => {
-                                    let _ = peer.writeAll("echo:\(req)\n")
+                                    let _ = peer.writeAll(f"echo:{req}\n")
                                 }
                                 case .err(_) => {}
                             }
@@ -271,7 +271,7 @@ func ioLoopbackSendAndReceiveLineWithConnectionWrapper() {
 @Test
 func socketReadsLeaveTheFollowingBytesForAliases() {
     let reply: Result<[UInt8], IOError> = withListener("127.0.0.1:0") { listener in
-        let client = Socket.connect("127.0.0.1:\(listener.localPort())")?
+        let client = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
         let alias = client
         let server = listener.accept()?
         let prefix = "x".repeating(4095)
@@ -287,7 +287,7 @@ func socketReadsLeaveTheFollowingBytesForAliases() {
 @Test
 func ioLoopbackReadByteAndBoundedReadChunk() {
     let outcome: Result<(Int, Int), IOError> = withListener("127.0.0.1:0", body: { listener in
-        let addr = "127.0.0.1:\(listener.localPort())"
+        let addr = f"127.0.0.1:{listener.localPort()}"
         let pair: Result<(Socket, Socket), IOError> = withScope { _ in
             par let accepted = listener.accept()?
             par let connected = io.Socket.connect(addr)?
@@ -312,7 +312,7 @@ func ioLoopbackReadByteAndBoundedReadChunk() {
 @Test
 func ioLoopbackFullDuplexParLetOverSharedSocket() {
     let replyByteRes: Result<Int, IOError> = withListener("127.0.0.1:0", body: { listener in
-        let addr = "127.0.0.1:\(listener.localPort())"
+        let addr = f"127.0.0.1:{listener.localPort()}"
         let pair: Result<(Socket, Socket), IOError> = withScope { _ in
             par let accepted = listener.accept()?
             par let connected = io.Socket.connect(addr)?
@@ -338,7 +338,7 @@ func ioLoopbackFullDuplexParLetOverSharedSocket() {
 func ioLoopbackMultiClientConcurrentExchange() {
     let served = Atomic(0)
     let res: Result<Int, IOError> = withListener("127.0.0.1:0", body: { listener in
-        let addr = "127.0.0.1:\(listener.localPort())"
+        let addr = f"127.0.0.1:{listener.localPort()}"
         let okReplies = Atomic(0)
         withScope { scope in
             // Server loop handling 4 accepts and spawning a green thread per socket inside a nested scope
@@ -352,7 +352,7 @@ func ioLoopbackMultiClientConcurrentExchange() {
                                     sock.use { peer in
                                         match peer.readLine() {
                                             case let .ok(msg) => {
-                                                let _ = peer.writeAll("ok:\(msg)\n")
+                                                let _ = peer.writeAll(f"ok:{msg}\n")
                                                 _ = served.add(1)
                                             }
                                             case .err(_) => {}
@@ -373,11 +373,11 @@ func ioLoopbackMultiClientConcurrentExchange() {
                 let id = c
                 scope.spawn {
                     let reply = withConnection(addr, body: { client in
-                        sendAndReceiveLine(client, line: "c\(id)")
+                        sendAndReceiveLine(client, line: f"c{id}")
                     })
                     match reply {
                         case let .ok(text) => {
-                            if text == "ok:c\(id)" {
+                            if text == f"ok:c{id}" {
                                 _ = okReplies.add(1)
                             }
                         }

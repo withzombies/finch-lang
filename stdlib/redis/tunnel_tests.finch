@@ -6,14 +6,14 @@ func testHttpConnectProxiedRedisPoolLoopbackTcp() {
         #expect(false)
         return
     }
-    let redisAddr = "127.0.0.1:\(redisListener.localPort())"
+    let redisAddr = f"127.0.0.1:{redisListener.localPort()}"
 
     guard case let .ok(proxyListener) = io.Listener.bind("127.0.0.1:0") else {
         redisListener.close()
         #expect(false)
         return
     }
-    let proxyAddr = "127.0.0.1:\(proxyListener.localPort())"
+    let proxyAddr = f"127.0.0.1:{proxyListener.localPort()}"
     let engine = KvEngine.create()
     let emptyTargets: [String] = []
     let seenTargets = Mutex(emptyTargets)

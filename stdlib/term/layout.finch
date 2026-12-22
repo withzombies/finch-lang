@@ -66,7 +66,7 @@ pub func gray(_ text: String, enabled: Bool = true) -> String {
 pub func badge(_ label: String, color: Color, bold isBold: Bool = true, enabled: Bool = true) -> String {
     let base = Style.new().fg(color)
     let styled = if isBold { base.bold() } else { base }
-    return styled.paint("[\(label)]", enabled: enabled)
+    return styled.paint(f"[{label}]", enabled: enabled)
 }
 
 /// Strips ANSI CSI escape sequences (`\u{001B}[...m`) from `text`.

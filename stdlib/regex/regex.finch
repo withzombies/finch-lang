@@ -271,7 +271,7 @@ impl TextPattern for Regex {
 impl Display for RegexError {
     func description() -> String {
         match self {
-            case let .invalidPattern(msg) => "invalid regular expression: \(msg)"
+            case let .invalidPattern(msg) => f"invalid regular expression: {msg}"
         }
     }
 }

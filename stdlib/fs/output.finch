@@ -130,7 +130,7 @@ impl PendingFile {
         if self.closed { return .err(.io("closed file writer")) }
         return match self.storage {
             case let .disk(file) => unwrapWireString(rt_fs_output_file_token(file.id))
-            case let .memory(_, _, _, _, birth) => .ok("memory-\(birth)")
+            case let .memory(_, _, _, _, birth) => .ok(f"memory-{birth}")
         }
     }
 

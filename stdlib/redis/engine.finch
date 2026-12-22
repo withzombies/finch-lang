@@ -36,7 +36,7 @@ impl KvEngine {
         }
         let now = self.clock.read()
         let reply: RespValue = self.data.withLock { data in
-            applyKv(data, args, "\(database)\u{1F}", now, protocolVersion)
+            applyKv(data, args, f"{database}\u{1F}", now, protocolVersion)
         }
         return reply
     }
@@ -250,7 +250,7 @@ func applyKv(
         guard let updated = checkedAdd(current, delta) else {
             return (data, .serverError("ERR increment or decrement would overflow"))
         }
-        return (data.inserting(.text("\(updated)", expiresAt), forKey: key), .integer(updated))
+        return (data.inserting(.text(f"{updated}", expiresAt), forKey: key), .integer(updated))
     }
     if name == "hset" {
         if argc < 4 || (argc - 2) % 2 != 0 {

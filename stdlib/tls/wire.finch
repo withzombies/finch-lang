@@ -88,7 +88,7 @@ func tlsCheckWireOk(_ wire: [UInt8]) -> Result<[UInt8], TlsError> {
         return .ok(wire.slice(1..<wire.count))
     }
     let msgBytes = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
-    let msg = String.fromUtf8(msgBytes) ?? "TLS runtime error code \(if wire.count > 1 { Int(wire[1]) } else { 0 })"
+    let msg = String.fromUtf8(msgBytes) ?? f"TLS runtime error code {if wire.count > 1 { Int(wire[1]) } else { 0 }}"
     return .err(tlsClassifyError(msg))
 }
 

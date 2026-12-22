@@ -153,6 +153,6 @@ pub func slabValues<T>(_ slab: Slab<T>) -> [T] {
 
 impl Display for SlabKey {
     func description() -> String {
-        "SlabKey(\(self.index)@gen\(self.generation))"
+        f"SlabKey({self.index}@gen{self.generation})"
     }
 }

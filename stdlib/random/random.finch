@@ -263,9 +263,9 @@ impl Display for RandomError {
         match self {
             case .emptyPopulation => "cannot choose from an empty population"
             case .emptyRange => "random integer range is empty"
-            case let .invalidSampleCount(n, size) => "cannot sample \(n) positions from \(size) items"
-            case let .invalidByteCount(n) => "byte count \(n) is outside 0...67108864"
-            case let .entropy(error) => "OS seed unavailable: \(error)"
+            case let .invalidSampleCount(n, size) => f"cannot sample {n} positions from {size} items"
+            case let .invalidByteCount(n) => f"byte count {n} is outside 0...67108864"
+            case let .entropy(error) => f"OS seed unavailable: {error}"
         }
     }
 }

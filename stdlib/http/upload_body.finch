@@ -94,12 +94,12 @@ impl UploadRequest {
                 let suffix = crypto.randomHex(24).mapError { _ in HttpError.codec("multipart boundary unavailable") }?
                 let boundary = "finch-" + suffix
                 builder.addForm(form, boundary: boundary)?
-                "multipart/form-data; boundary=\(boundary)"
+                f"multipart/form-data; boundary={boundary}"
             }
         }
         let request = req.copy(url: url, followRedirects: false)
             .withHeader("Content-Type", media)
-            .withHeader("Content-Length", "\(builder.length)")
+            .withHeader("Content-Length", f"{builder.length}")
         return .ok((request, UploadBody(byteCount: builder.length, segments: builder.segments)))
     }
 }
@@ -133,7 +133,7 @@ impl UploadBuilder {
     func addForm(_ form: MultipartForm, boundary: String) -> Result<Void, HttpError> {
         if form.parts.isEmpty { return .err(.protocolError("add at least one part to the multipart form")) }
         for part in form.parts {
-            self.addText("--\(boundary)\r\n")?
+            self.addText(f"--{boundary}\r\n")?
             match part {
                 case let .field(name, text) => {
                     self.addText(disposition(name)? + "\r\n\r\n")?
@@ -151,13 +151,13 @@ impl UploadBuilder {
             }
             self.addText("\r\n")?
         }
-        return self.addText("--\(boundary)--\r\n")
+        return self.addText(f"--{boundary}--\r\n")
     }
 }
 
 func disposition(_ name: String) -> Result<String, HttpError> {
     if !safeFormParameter(name) { return .err(.protocolError("invalid multipart field name")) }
-    return .ok("Content-Disposition: form-data; name=\"\(name)\"")
+    return .ok(f"Content-Disposition: form-data; name=\"{name}\"")
 }
 
 func fileHeaders(_ field: String, _ filename: String, _ media: String) -> Result<String, HttpError> {
@@ -166,7 +166,7 @@ func fileHeaders(_ field: String, _ filename: String, _ media: String) -> Result
     }
     validateMediaType(media)?
     let prefix = disposition(field)?
-    return .ok("\(prefix); filename=\"\(filename)\"\r\nContent-Type: \(media)\r\n\r\n")
+    return .ok(f"{prefix}; filename=\"{filename}\"\r\nContent-Type: {media}\r\n\r\n")
 }
 
 func safeFormParameter(_ text: String) -> Bool {

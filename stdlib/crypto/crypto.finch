@@ -108,13 +108,13 @@ impl Debug for SymmetricKey {
 impl Display for CryptoError {
     func description() -> String {
         match self {
-            case let .invalidKeyLength(expected, actual) => "invalid key length: expected \(expected) bytes, got \(actual)"
-            case let .invalidNonceLength(expected, actual) => "invalid nonce length: expected \(expected) bytes, got \(actual)"
+            case let .invalidKeyLength(expected, actual) => f"invalid key length: expected {expected} bytes, got {actual}"
+            case let .invalidNonceLength(expected, actual) => f"invalid nonce length: expected {expected} bytes, got {actual}"
             case .authenticationFailed => "AEAD authentication failed"
             case .invalidSignature => "invalid cryptographic signature"
             case .lowOrderPoint => "X25519 low-order peer public key rejected"
-            case let .invalidParameter(msg) => "invalid cryptographic parameter: \(msg)"
-            case let .passwordHashError(msg) => "password hash error: \(msg)"
+            case let .invalidParameter(msg) => f"invalid cryptographic parameter: {msg}"
+            case let .passwordHashError(msg) => f"password hash error: {msg}"
         }
     }
 }

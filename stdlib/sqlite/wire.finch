@@ -55,7 +55,7 @@ func classifySqliteError(_ code: Int, _ msg: String) -> sql.SqlError {
         code == SQLITE_CANTOPEN || code == SQLITE_NOTADB || code == SQL_BRIDGE_FAILURE {
         return .connection(msg)
     }
-    return .protocolError("sqlite(\(code)): \(msg)")
+    return .protocolError(f"sqlite({code}): {msg}")
 }
 
 func decodeWireError(_ wire: [UInt8]) -> sql.SqlError {
@@ -132,7 +132,7 @@ func readWireValue(_ r: bytes.ByteReader) -> Result<sql.SqlValue, sql.SqlError> 
         let raw = mapPack(r.readExact(len), "truncated sqlite blob payload")?
         return .ok(.blob(raw))
     }
-    return .err(.protocolError("unknown sqlite value tag \(Int(tag))"))
+    return .err(.protocolError(f"unknown sqlite value tag {Int(tag)}"))
 }
 
 func decodeQueryResultWire(_ wire: [UInt8]) -> Result<sql.QueryResult, sql.SqlError> {
@@ -143,7 +143,7 @@ func decodeQueryResultWire(_ wire: [UInt8]) -> Result<sql.QueryResult, sql.SqlEr
         return .err(decodeWireError(wire))
     }
     if wire[0] != 1 {
-        return .err(.protocolError("invalid sqlite response status byte \(Int(wire[0]))"))
+        return .err(.protocolError(f"invalid sqlite response status byte {Int(wire[0])}"))
     }
     let r = bytes.ByteReader.fromBytes(wire)
     let _ = r.readU8()

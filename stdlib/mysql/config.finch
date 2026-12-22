@@ -79,6 +79,6 @@ impl MySqlConfig {
         if case let .ok(pair) = io.HostPort.of(self.host, port: self.port) {
             return pair.format()
         }
-        return "\(self.host):\(self.port)"
+        return f"{self.host}:{self.port}"
     }
 }

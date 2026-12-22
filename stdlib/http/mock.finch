@@ -139,7 +139,7 @@ impl MockHttpTransport {
             let none: MockOutcome? = nil
             return (list, none)
         }
-        return matched ?? .respond(Response.text(self.defaultStatus, "no mock route for \(request.method.asString()) \(request.url)"))
+        return matched ?? .respond(Response.text(self.defaultStatus, f"no mock route for {request.method.asString()} {request.url}"))
     }
 }
 

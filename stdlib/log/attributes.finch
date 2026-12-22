@@ -85,7 +85,7 @@ pub enum AttrScalar: Equatable, Debug {
 
 impl Display for Attr {
     func description() -> String {
-        "\(self.key)=\(formatAttrValueText(self.value))"
+        f"{self.key}={formatAttrValueText(self.value)}"
     }
 }
 
@@ -93,7 +93,7 @@ impl Display for AttrScalar {
     func description() -> String {
         match self {
             case let .text(s) => s
-            case let .int(n) => "\(n)"
+            case let .int(n) => f"{n}"
             case let .float(f) => formatFloat64(f)
             case let .flag(b) => if b { "true" } else { "false" }
             case .nullValue => "null"
@@ -105,7 +105,7 @@ impl Display for AttrValue {
     func description() -> String {
         match self {
             case let .text(s) => s
-            case let .int(n) => "\(n)"
+            case let .int(n) => f"{n}"
             case let .float(f) => formatFloat64(f)
             case let .flag(b) => if b { "true" } else { "false" }
             case let .list(items) => formatAttrScalarListDisplay(items)
@@ -130,7 +130,7 @@ func formatFloat64(_ value: Float64) -> String {
 func formatAttrScalarText(_ value: AttrScalar) -> String {
     match value {
         case let .text(s) => formatTextScalar(s)
-        case let .int(n) => "\(n)"
+        case let .int(n) => f"{n}"
         case let .float(f) => formatFloat64(f)
         case let .flag(b) => if b { "true" } else { "false" }
         case .nullValue => "null"
@@ -148,7 +148,7 @@ func formatAttrScalarListText(_ items: [AttrScalar]) -> String {
 func formatAttrValueText(_ value: AttrValue) -> String {
     match value {
         case let .text(s) => formatTextScalar(s)
-        case let .int(n) => "\(n)"
+        case let .int(n) => f"{n}"
         case let .float(f) => formatFloat64(f)
         case let .flag(b) => if b { "true" } else { "false" }
         case let .list(items) => formatAttrScalarListText(items)

@@ -58,7 +58,7 @@ impl SocketTransport {
 /// Split a validated destination into an unbracketed host and a TCP port.
 pub func splitHostPort(_ endpoint: String) -> Result<(String, Int), IOError> {
     guard case let .ok(pair) = HostPort.parse(endpoint) else {
-        return .err(.other("invalid endpoint '\(endpoint)'"))
+        return .err(.other(f"invalid endpoint '{endpoint}'"))
     }
     return .ok((pair.host, pair.port))
 }

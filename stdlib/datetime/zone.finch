@@ -75,13 +75,13 @@ impl TimeZone {
             // the following block with 64-bit transitions and optional DST rules.
             let skip = header.timeCnt * 5 + header.typeCnt * 6 + header.charCnt +
                 header.leapCnt * 8 + header.isStdCnt + header.isUtCnt
-            mapTzPack(reader.skip(skip), "truncated v1 section in TZif v\(header.version) for '\(name)'")?
+            mapTzPack(reader.skip(skip), f"truncated v1 section in TZif v{header.version} for '{name}'")?
             header = readTzifHeader(reader, tzName: name)?
         }
         let block = parseTzifBlock(reader, header: header, is64Bit: wide, tzName: name)?
         var footerRule: PosixTzRule? = nil
         if wide && reader.remaining() > 0 {
-            let remBytes = mapTzPack(reader.readExact(reader.remaining()), "truncated TZif footer for '\(name)'")?
+            let remBytes = mapTzPack(reader.readExact(reader.remaining()), f"truncated TZif footer for '{name}'")?
             // Trim leading/trailing '\n' (0x0A)
             var s = 0
             var e = remBytes.count
@@ -96,7 +96,7 @@ impl TimeZone {
                 footerRule = parsePosixTzFooter(footerStr)
                 if let rule = footerRule {
                     if UtcOffset.fromSeconds(rule.stdOffset).isErr || UtcOffset.fromSeconds(rule.dstOffset).isErr {
-                        return .err(.unknownTimeZone("invalid UTC offset in TZif footer for '\(name)'"))
+                        return .err(.unknownTimeZone(f"invalid UTC offset in TZif footer for '{name}'"))
                     }
                 }
             }
@@ -218,7 +218,7 @@ impl TimeZone {
                 case .reject => {
                     return .err(
                         .ambiguousLocalTime(
-                            "\(dt.formatIso()) is ambiguous in \(self.zoneName) (offsets \(UtcOffset(totalSeconds: offLo).formatIso()) and \(UtcOffset(totalSeconds: offHi).formatIso()))"
+                            f"{dt.formatIso()} is ambiguous in {self.zoneName} (offsets {UtcOffset(totalSeconds: offLo).formatIso()} and {UtcOffset(totalSeconds: offHi).formatIso()})"
                         )
                     )
                 }
@@ -238,7 +238,7 @@ impl TimeZone {
             case .reject => {
                 return .err(
                     .skippedLocalTime(
-                        "\(dt.formatIso()) does not exist in \(self.zoneName) due to DST gap"
+                        f"{dt.formatIso()} does not exist in {self.zoneName} due to DST gap"
                     )
                 )
             }

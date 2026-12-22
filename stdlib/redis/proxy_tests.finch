@@ -59,7 +59,7 @@ func parseSocks5Target(_ stream: RedisStream) -> Result<String, RedisError> {
             return .err(.protocolError("socks5 proxy: invalid domain"))
         }
     } else {
-        return .err(.protocolError("socks5 proxy: unsupported ATYP \(atyp)"))
+        return .err(.protocolError(f"socks5 proxy: unsupported ATYP {atyp}"))
     }
     let portBytes = stream.readExact(2)?
     guard let value = endian.readU16(portBytes, at: 0, order: .big) else {
@@ -203,14 +203,14 @@ func testSocks5ProxiedRedisPoolLoopbackTcp() {
     }
     let redisListener = redisBound.0
     let redisPort = redisBound.1
-    let redisAddr = "127.0.0.1:\(redisPort)"
+    let redisAddr = f"127.0.0.1:{redisPort}"
 
     guard case let .ok(proxyListener) = io.Listener.bind("127.0.0.1:0") else {
         redisListener.close()
         #expect(false)
         return
     }
-    let proxyAddr = "127.0.0.1:\(proxyListener.localPort())"
+    let proxyAddr = f"127.0.0.1:{proxyListener.localPort()}"
     let engine = KvEngine.create()
     let emptyTargets: [String] = []
     let seenTargets = Mutex(emptyTargets)
@@ -251,7 +251,7 @@ func testSocks5ProxiedRedisPoolLoopbackTcp() {
                 while i < 6 {
                     let id = i
                     workers.spawn {
-                        if pool.incrBy("socks5:hits", by: 1).isOk && pool.set("socks5:w\(id)", value: "ok").isOk {
+                        if pool.incrBy("socks5:hits", by: 1).isOk && pool.set(f"socks5:w{id}", value: "ok").isOk {
                             _ = okWorkers.add(1)
                         }
                     }

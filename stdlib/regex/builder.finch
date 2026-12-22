@@ -160,13 +160,13 @@ impl PatternWriter {
             case let .optional(parts) => self.wrap(parts, open: "(?:", close: ")?")
             case let .exactly(count, parts) => {
                 if count < 0 { return .err(.invalidPattern("exactly needs a nonnegative count")) }
-                self.wrap(parts, open: "(?:", close: "){\(count)}")
+                self.wrap(parts, open: "(?:", close: f"){{{count}}}")
             }
             case let .between(low, high, parts) => {
                 if low < 0 || high < low {
                     return .err(.invalidPattern("between needs 0 <= minimum <= maximum"))
                 }
-                self.wrap(parts, open: "(?:", close: "){\(low),\(high)}")
+                self.wrap(parts, open: "(?:", close: f"){{{low},{high}}}")
             }
             case let .group(parts) => self.wrap(parts, open: "(", close: ")")
             case let .capture(name, parts) => {

@@ -169,7 +169,7 @@ impl Display for WatchEventKind {
 
 impl Display for WatchEvent {
     func description() -> String {
-        "\(self.kind.description()): \(self.path) (flags=\(self.rawFlags))"
+        f"{self.kind.description()}: {self.path} (flags={self.rawFlags})"
     }
 }
 

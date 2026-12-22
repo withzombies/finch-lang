@@ -70,9 +70,9 @@ impl HostPort {
     /// Formats this endpoint as `"host:port"`, bracketing IPv6 addresses that contain `":"`.
     pub func format() -> String {
         if self.host.contains(":") {
-            return "[\(self.host)]:\(self.port)"
+            return f"[{self.host}]:{self.port}"
         }
-        return "\(self.host):\(self.port)"
+        return f"{self.host}:{self.port}"
     }
 
     init(host: String, port: Int) {

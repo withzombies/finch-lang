@@ -26,23 +26,23 @@ func multipartPreservesOrderBytesAndFileNamesWithoutDirectories() {
             #expect(false)
             return .ok(())
         }
-        #expect(media == "multipart/form-data; boundary=\(boundary)")
+        #expect(media == f"multipart/form-data; boundary={boundary}")
         #expect(sent.url == "https://birds.example/images" && sent.method == .post)
         #expect(sent.headers.get("X-Client") == .some("finch"))
         #expect(sent.headers.get("Authorization") == .some("Bearer test"))
         let disposition = "Content-Disposition: form-data; name="
-        let first = "--\(boundary)\r\n\(disposition)\"title\"\r\n\r\nPinzón\r\n"
-        let second = "--\(boundary)\r\n\(disposition)\"photo\"; filename=\"\(leaf)\"\r\n"
-        let third = "\r\n--\(boundary)\r\n\(disposition)\"photo\"; filename=\"wing.bin\"\r\n"
+        let first = f"--{boundary}\r\n{disposition}\"title\"\r\n\r\nPinzón\r\n"
+        let second = f"--{boundary}\r\n{disposition}\"photo\"; filename=\"{leaf}\"\r\n"
+        let third = f"\r\n--{boundary}\r\n{disposition}\"photo\"; filename=\"wing.bin\"\r\n"
         let part = first + second + "Content-Type: application/octet-stream\r\n\r\n"
         let last = third + "Content-Type: image/png\r\n\r\n"
         let expected = part.utf8.toArray()
             .appending(contentsOf: [0, 255, 33])
             .appending(contentsOf: last.utf8.toArray())
             .appending(contentsOf: [9, 10])
-            .appending(contentsOf: "\r\n--\(boundary)--\r\n".utf8.toArray())
+            .appending(contentsOf: f"\r\n--{boundary}--\r\n".utf8.toArray())
         #expect(sent.body == expected && !sent.followRedirects)
-        #expect(sent.headers.getAll("content-length") == ["\(expected.count)"])
+        #expect(sent.headers.getAll("content-length") == [f"{expected.count}"])
         #expect(reports.first == .some(UploadProgress(sent: 0, total: expected.count)))
         #expect(reports.last == .some(UploadProgress(sent: expected.count, total: expected.count)))
         #expect(client.upload(plan).isOk)
@@ -171,7 +171,7 @@ func liveUploadSendsBinaryBodyAndReturnsRedirectWithoutFollowingIt() {
 
 func uploadToRedirect(_ path: String, payload: [UInt8]) -> Result<Void, IOError> {
     io.withListener("127.0.0.1:0") { listener in
-        let url = "http://127.0.0.1:\(listener.localPort())/images"
+        let url = f"http://127.0.0.1:{listener.localPort()}/images"
         return withScope { scope in
             scope.spawn {
                 let _ = serveOnce(listener) { req in

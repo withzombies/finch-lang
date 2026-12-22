@@ -252,14 +252,14 @@ impl Display for ArchiveError {
             case .duplicate => "duplicate or conflicting destination"
             case .truncated => "truncated data"
             case .checksum => "checksum mismatch"
-            case let .malformed(reason) => "malformed archive: \(reason)"
-            case let .unsupported(reason) => "unsupported archive feature: \(reason)"
-            case let .limit(which) => "archive limit exceeded: \(which)"
+            case let .malformed(reason) => f"malformed archive: {reason}"
+            case let .unsupported(reason) => f"unsupported archive feature: {reason}"
+            case let .limit(which) => f"archive limit exceeded: {which}"
             case .io => "archive I/O failure"
             case let .file(error) => error.description()
             case .closed => "closed archive"
         }
-        return "\(self.entry): \(message)"
+        return f"{self.entry}: {message}"
     }
 }
 

@@ -21,9 +21,9 @@ impl SqlDialect {
     /// Native placeholder for 1-based parameter `n`.
     pub func placeholder(_ n: Int) -> String {
         match self {
-            case .postgres => "$\(n)"
+            case .postgres => f"${n}"
             case .mysql => "?"
-            case .sqlite => "?\(n)"
+            case .sqlite => f"?{n}"
         }
     }
 
@@ -82,7 +82,7 @@ pub func rewritePlaceholders(_ query: String, to target: SqlDialect) -> Result<(
                 j += 1
             }
             if !closed {
-                return .err(.syntax("unterminated block comment starting at byte \(i)"))
+                return .err(.syntax(f"unterminated block comment starting at byte {i}"))
             }
             i = j + 2
         } else if c == 36 && i + 1 < n && isDigitByte(Int(raw[i + 1])) {
@@ -91,7 +91,7 @@ pub func rewritePlaceholders(_ query: String, to target: SqlDialect) -> Result<(
             while j < n && isDigitByte(Int(raw[j])) {
                 num = num * 10 + (Int(raw[j]) - 48)
                 if num > Int(UInt16.max) {
-                    return .err(.syntax("placeholder number too large at byte \(i)"))
+                    return .err(.syntax(f"placeholder number too large at byte {i}"))
                 }
                 j += 1
             }
@@ -108,10 +108,10 @@ pub func rewritePlaceholders(_ query: String, to target: SqlDialect) -> Result<(
             parts = parts.appending(query.slice(utf8: segStart..<i) ?? "")
             match target {
                 case .postgres => {
-                    parts = parts.appending("$\(num)")
+                    parts = parts.appending(f"${num}")
                 }
                 case .sqlite => {
-                    parts = parts.appending("?\(num)")
+                    parts = parts.appending(f"?{num}")
                 }
                 case .mysql => {
                     parts = parts.appending("?")
@@ -132,10 +132,10 @@ pub func rewritePlaceholders(_ query: String, to target: SqlDialect) -> Result<(
             parts = parts.appending(query.slice(utf8: segStart..<i) ?? "")
             match target {
                 case .postgres => {
-                    parts = parts.appending("$\(questionCount)")
+                    parts = parts.appending(f"${questionCount}")
                 }
                 case .sqlite => {
-                    parts = parts.appending("?\(questionCount)")
+                    parts = parts.appending(f"?{questionCount}")
                 }
                 case .mysql => {
                     parts = parts.appending("?")
@@ -173,7 +173,7 @@ pub func bindPlaceholders(_ query: String, params: [SqlValue], for target: SqlDi
     var bound: [SqlValue] = []
     for idx in rewritten.1 {
         if idx < 0 || idx >= params.count {
-            return .err(.syntax("statement references parameter \(idx + 1) but only \(params.count) supplied"))
+            return .err(.syntax(f"statement references parameter {idx + 1} but only {params.count} supplied"))
         }
         bound = bound.appending(params[idx])
     }
@@ -214,5 +214,5 @@ func scanQuotedLiteral(_ raw: [UInt8], start: Int, quote: Int, target: SqlDialec
         }
         j += 1
     }
-    return .err(.syntax("unterminated quoted literal starting at byte \(start)"))
+    return .err(.syntax(f"unterminated quoted literal starting at byte {start}"))
 }

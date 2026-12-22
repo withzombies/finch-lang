@@ -41,7 +41,7 @@ func sqlMemoryNetworkRebindKeepsPendingConnectionsWithTheirListener() {
 
 func handleEchoConn(_ conn: WireStream) {
     match conn.readLine() {
-        case let .ok(line) => { let _ = conn.writeText("echo:\(line)\n") }
+        case let .ok(line) => { let _ = conn.writeText(f"echo:{line}\n") }
         case .err(_) => {}
     }
     conn.close()
@@ -196,7 +196,7 @@ func handleTlsUpstream(_ upstream: MemoryListener) -> Result<Void, IOError> {
     let raw = upstream.accept()?
     let s = XorWireUpgrader(key: 0x33).upgradeStream(raw, serverName: "secure-db")?
     let line = s.readLine()?
-    let _ = s.writeText("tls:\(line)\n")
+    let _ = s.writeText(f"tls:{line}\n")
     s.close()
     return .ok(())
 }

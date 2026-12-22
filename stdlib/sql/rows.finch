@@ -50,7 +50,7 @@ impl SqlRow {
     /// Returns the raw value at zero-based `index`.
     pub func getAt(_ index: Int) -> Result<SqlValue, SqlError> {
         if index < 0 || index >= self.values.count {
-            return .err(.columnNotFound("#\(index)"))
+            return .err(.columnNotFound(f"#{index}"))
         }
         return .ok(self.values[index])
     }
@@ -261,7 +261,7 @@ impl SqlRow {
         if index >= 0 && index < self.columns.count {
             return self.columns[index]
         }
-        return "#\(index)"
+        return f"#{index}"
     }
 }
 

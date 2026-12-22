@@ -148,7 +148,7 @@ impl Display for SplitError {
             prefix = prefix + "."
             i += 1
         }
-        return "\(self.reason) at byte \(self.offset)\n\(prefix)^"
+        return f"{self.reason} at byte {self.offset}\n{prefix}^"
     }
 }
 

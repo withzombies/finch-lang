@@ -70,7 +70,7 @@ func speak<T: io.ByteTransport>(_ peer: T, _ what: Exchange) -> Result<Void, IOE
         return peer.writeAll(declined.utf8.toArray())
     }
     let head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: WebSocket\r\nConnection: Upgrade\r\n" +
-        "Sec-WebSocket-Accept: \(answer)\r\nSec-WebSocket-Protocol: chat\r\n\r\n"
+        f"Sec-WebSocket-Accept: {answer}\r\nSec-WebSocket-Protocol: chat\r\n\r\n"
     // Coalesce with the upgrade so losing a prefetched prefix breaks the test.
     peer.writeAll(head.utf8.toArray().appending(contentsOf: peerFrames(what)))?
     match what {
@@ -162,7 +162,7 @@ func checkClient(_ address: String, _ config: tls.TlsClientConfig?, _ what: Exch
 func runExchange(_ what: Exchange, _ identity: tls.SelfSignedIdentity? = nil) -> Bool {
     let run = tasks.withTimeout(milliseconds: 5000) { () -> Result<Bool, IOError> in
         io.withListener("127.0.0.1:0") { listener in
-            let host = "127.0.0.1:\(listener.localPort())/feed?k=1"
+            let host = f"127.0.0.1:{listener.localPort()}/feed?k=1"
             if let id = identity {
                 let server = tls.TlsAcceptor.fromIdentity(id)
                 let trust = tls.TlsClientConfig.defaultWebpki().withoutWebpkiRoots()
@@ -215,7 +215,7 @@ func closeAndCancellationRespectAliases() {
 func openingDeadlineClosesAnUnresponsivePeer() {
     let result = tasks.withTimeout(milliseconds: 3000) { () -> Result<Bool, IOError> in
         io.withListener("127.0.0.1:0") { listener in
-            let address = "ws://127.0.0.1:\(listener.localPort())/"
+            let address = f"ws://127.0.0.1:{listener.localPort()}/"
             let attempt = connect(address, options: Options(timeoutMs: 100))
             guard case .err(.timeout) = attempt else { return .ok(false) }
             let socket = listener.accept()?

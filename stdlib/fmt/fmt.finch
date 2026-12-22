@@ -88,7 +88,7 @@ pub func column(_ text: String, width: Int, align: Alignment, ellipsis: String =
 /// Formats a byte count using binary (1024-based) units (`B`, `KB`, `MB`, `GB`, `TB`).
 pub func bytes(_ n: Int) -> String {
     if n > -1024 && n < 1024 {
-        return "\(n) B"
+        return f"{n} B"
     }
     var divisor = 1024
     var chosenUnit = "KB"
@@ -100,16 +100,16 @@ pub func bytes(_ n: Int) -> String {
         }
         divisor = nextDivisor
     }
-    return "\(ratio(n, divisor, decimals: 1)) \(chosenUnit)"
+    return f"{ratio(n, divisor, decimals: 1)} {chosenUnit}"
 }
 
 /// Formats a millisecond duration (`"0ms"`, `"42ms"`, `"1.85s"`, `"2m 04s"`).
 pub func durationMs(_ ms: Int) -> String {
     if ms < 1000 {
-        return "\(ms)ms"
+        return f"{ms}ms"
     }
     if ms < 60000 {
-        return "\(ratio(ms, 1000))s"
+        return f"{ratio(ms, 1000)}s"
     }
     let totalSeconds = ms / 1000 + (ms % 1000 + 500) / 1000
     let minutes = totalSeconds / 60
@@ -324,7 +324,7 @@ func fmtFullWidthQuantitiesAndExactRounding() {
 
 @Test
 func fmtJoinMappedAndRenderTable() {
-    let joined = joinMapped([1, 2, 3], separator: ", ") { n in "#\(n)" }
+    let joined = joinMapped([1, 2, 3], separator: ", ") { n in f"#{n}" }
     #expect(joined == "#1, #2, #3")
 
     let table = renderTable(

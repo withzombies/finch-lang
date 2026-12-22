@@ -58,7 +58,7 @@ func formatTomlKey(_ key: String) -> String {
 }
 
 func formatTomlFloat(_ f: Float64) -> String {
-    let text = "\(f)"
+    let text = f"{f}"
     if text.contains(".") || text.contains("e") || text.contains("E") || text.contains("inf") || text.contains("nan") {
         return text
     }

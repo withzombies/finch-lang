@@ -244,9 +244,9 @@ func stringsDropPrefixSuffixAndRawMultilineLiterals() {
 
     let raw = #"\d+\.finch"#
     let lang = "Finch"
-    let interp = #"Lang: "\#(lang)""#
+    let named = f"Lang: \"{lang}\""
     #expect(raw.contains(".finch"))
-    #expect(interp.contains("Finch"))
+    #expect(named == #"Lang: "Finch""#)
 }
 
 @Test
@@ -497,20 +497,14 @@ func finiteDecimalRoundsOnce() {
     }
 }
 
-struct NoTextForm {
-    let id: Int
-}
-
 @Test
-func interpolationShowsContentsInsteadOfATypeName() {
+func debugFieldsShowTheContentsOfAValue() {
     let scalars = "hé".scalars.toArray()
-    #expect("\(scalars[1])" == "é")
+    #expect(f"{scalars[1]}" == "é")
     #expect(f"{scalars[0]:>3}|{scalars[1]!r}" == "  h|\"é\"")
-    #expect("\([1, 2]) \(["a": 1])" == "[1, 2] [\"a\": 1]")
+    #expect(f"{[1, 2]!r} {["a": 1]!r}" == "[1, 2] [\"a\": 1]")
     let ok: Result<Int, String> = .ok(1)
     let failed: Result<Int, String> = .err("gone")
-    #expect("\(ok) \(failed)" == f"{ok!r} {failed!r}")
-    #expect("\(failed)".contains("gone"))
-    #expect("\(scalars)" == "[\"h\", \"é\"]")
-    #expect("\(NoTextForm(id: 1))" == "NoTextForm")
+    #expect(f"{ok!r} {failed!r}" == "ok(1) err(\"gone\")")
+    #expect(f"{scalars!r}" == "[\"h\", \"é\"]")
 }

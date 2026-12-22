@@ -118,14 +118,14 @@ impl RedisDialer {
 
 /// Splits `host:port` (or `[v6]:port`) into its parts.
 pub func splitHostPort(_ address: String) -> Result<(String, Int), RedisError> {
-    io.splitHostPort(address).mapError { _ in RedisError.connection("invalid endpoint '\(address)'") }
+    io.splitHostPort(address).mapError { _ in RedisError.connection(f"invalid endpoint '{address}'") }
 }
 
 /// Builds an RFC 1928 CONNECT request for an IPv4 literal, IPv6 literal or domain name.
 pub func socks5ConnectRequest(_ target: String) -> Result<[UInt8], RedisError> {
     let hp = splitHostPort(target)?
     return io.socks5ConnectRequest(host: hp.0, port: hp.1).mapError { _ in
-        RedisError.connection("invalid SOCKS5 endpoint '\(target)'")
+        RedisError.connection(f"invalid SOCKS5 endpoint '{target}'")
     }
 }
 
@@ -239,7 +239,7 @@ func socksReplyText(_ code: Int) -> String {
     if code == 8 {
         return "address type not supported"
     }
-    return "reply code \(code)"
+    return f"reply code {code}"
 }
 
 func socks5Connect(_ stream: RedisStream, _ target: String) -> Result<Void, RedisError> {
@@ -247,13 +247,13 @@ func socks5Connect(_ stream: RedisStream, _ target: String) -> Result<Void, Redi
     stream.writeAll([5, 1, 0])?
     let choice = stream.readExact(2)?
     if Int(choice[0]) != 5 {
-        return .err(.protocolError("socks5: proxy answered with version \(Int(choice[0]))"))
+        return .err(.protocolError(f"socks5: proxy answered with version {Int(choice[0])}"))
     }
     if Int(choice[1]) == 255 {
         return .err(.connection("socks5: proxy rejected the no-authentication method"))
     }
     if Int(choice[1]) != 0 {
-        return .err(.connection("socks5: proxy selected unsupported method \(Int(choice[1]))"))
+        return .err(.connection(f"socks5: proxy selected unsupported method {Int(choice[1])}"))
     }
     stream.writeAll(request)?
     let head = stream.readExact(4)?
@@ -273,7 +273,7 @@ func socks5Connect(_ stream: RedisStream, _ target: String) -> Result<Void, Redi
         let len = stream.readExact(1)?
         _ = stream.readExact(Int(len[0]) + 2)?
     } else {
-        return .err(.protocolError("socks5: unknown bound address type \(atyp)"))
+        return .err(.protocolError(f"socks5: unknown bound address type {atyp}"))
     }
     return .ok(())
 }

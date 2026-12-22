@@ -33,7 +33,7 @@ func echo(_ channel: Connection) -> Result<Void, WebSocketError> {
 func dial<T>(
     _ port: Int, options: Options? = nil, _ body: (Connection) -> Result<T, WebSocketError>
 ) -> Result<T, WebSocketError> {
-    let peer = connect("ws://127.0.0.1:\(port)/live/birds", options: options ?? Options())?
+    let peer = connect(f"ws://127.0.0.1:{port}/live/birds", options: options ?? Options())?
     return peer.use(body)
 }
 
@@ -41,11 +41,11 @@ func dial<T>(
 func rawOpening(_ extra: String = "") -> String {
     "GET /live/birds HTTP/1.1\r\nHost: bird.test\r\nUpgrade: WebSocket\r\n" +
         "Connection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\n" +
-        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\(extra)\r\n"
+        f"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{extra}\r\n"
 }
 
 func rawExchange(_ port: Int, _ frames: [UInt8], reply count: Int) -> Result<[UInt8], IOError> {
-    let socket = io.Socket.connect("127.0.0.1:\(port)")?
+    let socket = io.Socket.connect(f"127.0.0.1:{port}")?
     return io.SocketTransport.wrap(socket).use { peer in
         peer.writeAll(rawOpening().utf8.toArray().appending(contentsOf: frames))?
         if peer.readLine()? != "HTTP/1.1 101 Switching Protocols" { return .err(.other("no upgrade")) }
@@ -71,7 +71,7 @@ func acceptedConnectionsShareThePortWithRoutes() {
     }
     let passed = withServer(route) { port, _ in
         let client = http.clientWithTransport(http.GreenHttp1Transport.direct())
-        let base = "http://127.0.0.1:\(port)"
+        let base = f"http://127.0.0.1:{port}"
         let health = client.get(base + "/health").ok()?.status == .some(200)
         let plain = client.get(base + "/live/birds").ok()?.status == .some(426)
         let talked = dial(port, options: .some(Options(protocols: ["v1", "v2"]))) { channel in
@@ -190,7 +190,7 @@ func pingsEndADeadConnectionAndKeepALiveOne() {
     }
     let result = withServer(route) { port, _ in
         // This peer reads the ping and never answers. EOF must follow.
-        let silent: Result<Bool, IOError> = io.withConnection("127.0.0.1:\(port)") { socket in
+        let silent: Result<Bool, IOError> = io.withConnection(f"127.0.0.1:{port}") { socket in
             socket.writeBytes(rawOpening().utf8.toArray())?
             while !(socket.read(maxBytes: 4096)?).isEmpty {}
             return .ok(true)
@@ -232,7 +232,7 @@ func requestCloseLetsTheReceivingTaskSeeTheReply() {
 @Test
 func interruptedSendEndsOnlyAPartlyWrittenConnection() {
     let outcome: Result<Bool, IOError> = io.withListener("127.0.0.1:0") { listener in
-        let near = io.Socket.connect("127.0.0.1:\(listener.localPort())")?
+        let near = io.Socket.connect(f"127.0.0.1:{listener.localPort()}")?
         let far = listener.accept()?
         return near.use { socket in
             let line = Sender(link: tls.SocketLink.plain(socket), toClient: true, limit: 64 * 1024 * 1024)

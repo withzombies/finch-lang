@@ -241,7 +241,7 @@ impl WireConnector for Socks5WireConnector {
         let choice = stream.readExact(2)?
         if Int(choice[0]) != 5 {
             stream.close()
-            return .err(.other("SOCKS5 proxy replied with version \(Int(choice[0]))"))
+            return .err(.other(f"SOCKS5 proxy replied with version {Int(choice[0])}"))
         }
         let method = Int(choice[1])
         if method == 2 {
@@ -274,7 +274,7 @@ impl WireConnector for Socks5WireConnector {
         let rep = Int(head[1])
         if rep != 0 {
             stream.close()
-            return .err(.other("SOCKS5 CONNECT failed: \(socks5ReplyText(rep))"))
+            return .err(.other(f"SOCKS5 CONNECT failed: {socks5ReplyText(rep)}"))
         }
         let atyp = Int(head[3])
         if atyp == 1 {
@@ -286,7 +286,7 @@ impl WireConnector for Socks5WireConnector {
             let _ = stream.readExact(Int(len) + 2)?
         } else {
             stream.close()
-            return .err(.other("SOCKS5 reply has unknown address type \(atyp)"))
+            return .err(.other(f"SOCKS5 reply has unknown address type {atyp}"))
         }
         return .ok(stream)
     }
@@ -296,9 +296,9 @@ impl WireConnector for HttpConnectWireConnector {
     func connect(_ endpoint: String) -> Result<WireStream, IOError> {
         let _ = splitHostPort(endpoint)?
         let stream = self.inner.dial(self.proxyAddr)?
-        var req = "CONNECT \(endpoint) HTTP/1.1\r\nHost: \(endpoint)\r\n"
+        var req = f"CONNECT {endpoint} HTTP/1.1\r\nHost: {endpoint}\r\n"
         if !self.proxyAuthorization.isEmpty {
-            req = req + "Proxy-Authorization: \(self.proxyAuthorization)\r\n"
+            req = req + f"Proxy-Authorization: {self.proxyAuthorization}\r\n"
         }
         req = req + "\r\n"
         stream.writeText(req)?
@@ -306,11 +306,11 @@ impl WireConnector for HttpConnectWireConnector {
         let fields = status.split(separator: " ")
         if fields.count < 2 || !fields[0].hasPrefix("HTTP/1.") {
             stream.close()
-            return .err(.other("malformed HTTP CONNECT response: \(status)"))
+            return .err(.other(f"malformed HTTP CONNECT response: {status}"))
         }
         if fields[1] != "200" {
             stream.close()
-            return .err(.other("HTTP CONNECT refused: \(status)"))
+            return .err(.other(f"HTTP CONNECT refused: {status}"))
         }
         while true {
             let line = stream.readLine()?
@@ -359,6 +359,6 @@ func socks5ReplyText(_ code: Int) -> String {
         case 6 => "TTL expired"
         case 7 => "command not supported"
         case 8 => "address type not supported"
-        case _ => "unknown SOCKS5 reply \(code)"
+        case _ => f"unknown SOCKS5 reply {code}"
     }
 }

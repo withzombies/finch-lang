@@ -348,10 +348,10 @@ func tempfileConcurrentCreationUniquePathsAndZeroLeaks() {
         while i < 8 {
             let id = i
             scope.spawn {
-                let res: Result<String, fs.FsError> = withTempFile(prefix: "conc-\(id)-", body: { tf in
-                    tf.writeString("worker-\(id)")?
+                let res: Result<String, fs.FsError> = withTempFile(prefix: f"conc-{id}-", body: { tf in
+                    tf.writeString(f"worker-{id}")?
                     let text = tf.readString()?
-                    if text == "worker-\(id)" {
+                    if text == f"worker-{id}" {
                         return .ok(tf.path())
                     }
                     return .err(.io("mismatch"))
@@ -384,8 +384,8 @@ func tempdirConcurrentCreationUniquePathsAndZeroLeaks() {
         while i < 6 {
             let id = i
             scope.spawn {
-                let res: Result<String, fs.FsError> = withTempDir(prefix: "conc-d-\(id)-", body: { td in
-                    fs.writeString(td.childPath("f.txt"), "d-\(id)")?
+                let res: Result<String, fs.FsError> = withTempDir(prefix: f"conc-d-{id}-", body: { td in
+                    fs.writeString(td.childPath("f.txt"), f"d-{id}")?
                     return .ok(td.path())
                 })
                 match res {

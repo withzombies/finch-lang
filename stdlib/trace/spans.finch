@@ -230,7 +230,7 @@ impl Display for SpanStatus {
         match self {
             case .unset => "UNSET"
             case .ok => "OK"
-            case let .error(msg) => "ERROR: \(msg)"
+            case let .error(msg) => f"ERROR: {msg}"
         }
     }
 }
@@ -239,7 +239,7 @@ impl Display for TraceAttrValue {
     func description() -> String {
         match self {
             case let .text(s) => s
-            case let .int(n) => "\(n)"
+            case let .int(n) => f"{n}"
             case let .bool(b) => if b { "true" } else { "false" }
             case let .float(f) => formatFloat64(f)
         }
@@ -248,7 +248,7 @@ impl Display for TraceAttrValue {
 
 impl Display for TraceAttr {
     func description() -> String {
-        "\(self.key)=\(self.value.description())"
+        f"{self.key}={self.value.description()}"
     }
 }
 

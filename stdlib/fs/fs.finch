@@ -302,16 +302,16 @@ impl DirEntry {
 impl Display for FsError {
     func description() -> String {
         match self {
-            case let .notFound(msg) => "not found: \(msg)"
-            case let .permissionDenied(msg) => "permission denied: \(msg)"
-            case let .isDirectory(msg) => "is a directory: \(msg)"
-            case let .notDirectory(msg) => "not a directory: \(msg)"
-            case let .alreadyExists(msg) => "already exists: \(msg)"
-            case let .invalidInput(msg) => "invalid input: \(msg)"
-            case let .io(msg) => "io error: \(msg)"
-            case let .crossDevice(msg) => "cross-device move: \(msg)"
-            case let .unsupported(msg) => "unsupported operation: \(msg)"
-            case let .sourceCleanupFailed(source, destination, detail) => "published \(destination), could not finish removing \(source): \(detail)"
+            case let .notFound(msg) => f"not found: {msg}"
+            case let .permissionDenied(msg) => f"permission denied: {msg}"
+            case let .isDirectory(msg) => f"is a directory: {msg}"
+            case let .notDirectory(msg) => f"not a directory: {msg}"
+            case let .alreadyExists(msg) => f"already exists: {msg}"
+            case let .invalidInput(msg) => f"invalid input: {msg}"
+            case let .io(msg) => f"io error: {msg}"
+            case let .crossDevice(msg) => f"cross-device move: {msg}"
+            case let .unsupported(msg) => f"unsupported operation: {msg}"
+            case let .sourceCleanupFailed(source, destination, detail) => f"published {destination}, could not finish removing {source}: {detail}"
         }
     }
 }

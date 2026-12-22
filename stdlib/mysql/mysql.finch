@@ -193,11 +193,11 @@ impl MySqlConn {
                     }
                 } else {
                     stream.close()
-                    return .err(.protocolError("unexpected mysql AuthMoreData code \(Int(body[1]))"))
+                    return .err(.protocolError(f"unexpected mysql AuthMoreData code {Int(body[1])}"))
                 }
             } else {
                 stream.close()
-                return .err(.protocolError("unexpected mysql handshake reply tag \(Int(tag))"))
+                return .err(.protocolError(f"unexpected mysql handshake reply tag {Int(tag)}"))
             }
         }
 

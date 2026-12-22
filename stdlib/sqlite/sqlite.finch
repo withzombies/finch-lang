@@ -126,25 +126,25 @@ impl SqliteDb {
         }
         let quoted = sql.SqlDialect.sqlite.quoteIdentifier(name)
         let empty: [sql.SqlValue] = []
-        match self.execute("SAVEPOINT \(quoted)", params: empty) {
+        match self.execute(f"SAVEPOINT {quoted}", params: empty) {
             case .ok(_) => {}
-            case let .err(e) => { return .err(.transaction("SAVEPOINT failed: \(e)")) }
+            case let .err(e) => { return .err(.transaction(f"SAVEPOINT failed: {e}")) }
         }
         let result = body(self)
         match result {
             case let .ok(v) => {
-                match self.execute("RELEASE SAVEPOINT \(quoted)", params: empty) {
+                match self.execute(f"RELEASE SAVEPOINT {quoted}", params: empty) {
                     case .ok(_) => { return .ok(v) }
                     case let .err(e) => {
-                        let _ = self.execute("ROLLBACK TO SAVEPOINT \(quoted)", params: empty)
-                        let _ = self.execute("RELEASE SAVEPOINT \(quoted)", params: empty)
-                        return .err(.transaction("RELEASE SAVEPOINT failed: \(e)"))
+                        let _ = self.execute(f"ROLLBACK TO SAVEPOINT {quoted}", params: empty)
+                        let _ = self.execute(f"RELEASE SAVEPOINT {quoted}", params: empty)
+                        return .err(.transaction(f"RELEASE SAVEPOINT failed: {e}"))
                     }
                 }
             }
             case let .err(e) => {
-                let _ = self.execute("ROLLBACK TO SAVEPOINT \(quoted)", params: empty)
-                let _ = self.execute("RELEASE SAVEPOINT \(quoted)", params: empty)
+                let _ = self.execute(f"ROLLBACK TO SAVEPOINT {quoted}", params: empty)
+                let _ = self.execute(f"RELEASE SAVEPOINT {quoted}", params: empty)
                 return .err(e)
             }
         }

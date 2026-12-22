@@ -318,7 +318,7 @@ impl Display for BigUInt {
 
 impl Debug for BigUInt {
     func debugDescription() -> String {
-        "BigUInt(\(self.toString()))"
+        f"BigUInt({self.toString()})"
     }
 }
 

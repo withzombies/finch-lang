@@ -163,7 +163,7 @@ func decodeHmacWire(_ wire: [UInt8]) -> Result<[UInt8], String> {
     let msgBytes = wire.slice(2..<wire.count)
     let msg = decodeAsciiLossy(msgBytes)
     if msg.isEmpty {
-        return .err("mac computation failed (code \(Int(wire[1])))")
+        return .err(f"mac computation failed (code {Int(wire[1])})")
     }
     return .err(msg)
 }

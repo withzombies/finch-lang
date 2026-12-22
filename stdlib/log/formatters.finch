@@ -66,9 +66,9 @@ pub func escapeJsonString(_ text: String) -> String {
 
 impl LogFormatter for TextFormatter {
     func format(_ record: LogRecord) -> String {
-        var line = "\(record.level.shortName()) [\(record.target)] \(record.message)"
+        var line = f"{record.level.shortName()} [{record.target}] {record.message}"
         if self.includeMetadata {
-            line = "#\(record.sequence) +\(record.elapsedMicros)us " + line
+            line = f"#{record.sequence} +{record.elapsedMicros}us " + line
         }
         if !record.attrs.isEmpty {
             var pairs: [String] = []
@@ -84,15 +84,15 @@ impl LogFormatter for TextFormatter {
 impl LogFormatter for JsonLogFormatter {
     func format(_ record: LogRecord) -> String {
         var fields = [
-            "\"level\":\(json.quote(record.level.shortName()))",
-            "\"target\":\(json.quote(record.target))",
-            "\"msg\":\(json.quote(record.message))",
+            f"\"level\":{json.quote(record.level.shortName())}",
+            f"\"target\":{json.quote(record.target)}",
+            f"\"msg\":{json.quote(record.message)}",
         ]
         if self.includeMetadata {
-            fields = fields.appending("\"seq\":\(record.sequence)")
-            fields = fields.appending("\"elapsed_us\":\(record.elapsedMicros)")
+            fields = fields.appending(f"\"seq\":{record.sequence}")
+            fields = fields.appending(f"\"elapsed_us\":{record.elapsedMicros}")
         }
-        fields = fields.appending("\"attrs\":\(formatAttrsJson(record.attrs))")
+        fields = fields.appending(f"\"attrs\":{formatAttrsJson(record.attrs)}")
         return "{" + fields.join(",") + "}"
     }
 }
@@ -105,7 +105,7 @@ func formatAttrsJson(_ attrs: [Attr]) -> String {
     var positions: [String: Int] = [:]
     var fields: [String] = []
     for attr in attrs {
-        let field = "\(json.quote(attr.key)):\(formatAttrValueJson(attr.value))"
+        let field = f"{json.quote(attr.key)}:{formatAttrValueJson(attr.value)}"
         if let index = positions[attr.key] {
             fields = fields.replacing(at: index, with: field)
         } else {
@@ -123,7 +123,7 @@ func formatFloat64Json(_ value: Float64) -> String {
 func formatAttrScalarJson(_ value: AttrScalar) -> String {
     match value {
         case let .text(s) => json.quote(s)
-        case let .int(n) => "\(n)"
+        case let .int(n) => f"{n}"
         case let .float(f) => formatFloat64Json(f)
         case let .flag(b) => if b { "true" } else { "false" }
         case .nullValue => "null"
@@ -141,7 +141,7 @@ func formatAttrScalarListJson(_ items: [AttrScalar]) -> String {
 func formatAttrValueJson(_ value: AttrValue) -> String {
     match value {
         case let .text(s) => json.quote(s)
-        case let .int(n) => "\(n)"
+        case let .int(n) => f"{n}"
         case let .float(f) => formatFloat64Json(f)
         case let .flag(b) => if b { "true" } else { "false" }
         case let .list(items) => formatAttrScalarListJson(items)

@@ -183,7 +183,7 @@ func tlsTestLoopbackConnect() -> Result<(String, String?, TlsVersion), TlsError>
             .withAlpn(["h2"])
     )
     let ioRes: Result<(String, String?, TlsVersion), IOError> = io.withListener("127.0.0.1:0", body: { listener in
-        let addr = "127.0.0.1:\(listener.localPort())"
+        let addr = f"127.0.0.1:{listener.localPort()}"
         let out: Result<(String, String?, TlsVersion), IOError> = withScope { scope in
             scope.spawn {
                 match listener.accept() {
@@ -192,7 +192,7 @@ func tlsTestLoopbackConnect() -> Result<(String, String?, TlsVersion), TlsError>
                             case let .ok(stream) => {
                                 match stream.readLine() {
                                     case let .ok(line) => {
-                                        let _ = stream.writeString("tls:\(line)\n")
+                                        let _ = stream.writeString(f"tls:{line}\n")
                                     }
                                     case .err(_) => {}
                                 }
@@ -232,7 +232,7 @@ func tlsTestLoopbackStartTls() -> Result<(String, String), TlsError> {
         .withoutWebpkiRoots()
         .withRootCaPem(id.certPem)
     let ioRes: Result<(String, String), IOError> = io.withListener("127.0.0.1:0", body: { listener in
-        let addr = "127.0.0.1:\(listener.localPort())"
+        let addr = f"127.0.0.1:{listener.localPort()}"
         let out: Result<(String, String), IOError> = withScope { scope in
             scope.spawn {
                 match listener.accept() {
@@ -246,7 +246,7 @@ func tlsTestLoopbackStartTls() -> Result<(String, String), TlsError> {
                                         case let .ok(tlsSock) => {
                                             match tlsSock.readLine() {
                                                 case let .ok(secret) => {
-                                                    let _ = tlsSock.writeString("ENC:\(secret)\n")
+                                                    let _ = tlsSock.writeString(f"ENC:{secret}\n")
                                                 }
                                                 case .err(_) => {}
                                             }
@@ -270,7 +270,7 @@ func tlsTestLoopbackStartTls() -> Result<(String, String), TlsError> {
             let goAhead = sock.readLine()?
             if goAhead != "220 go ahead" {
                 sock.close()
-                return .err(.other("unexpected STARTTLS reply: \(goAhead)"))
+                return .err(.other(f"unexpected STARTTLS reply: {goAhead}"))
             }
             match TlsStream.upgradeClient(sock, serverName: "localhost", config: clientCfg) {
                 case let .ok(tlsSock) => {
@@ -312,7 +312,7 @@ func tlsTestLoopbackLargePayload() -> Result<Bool, TlsError> {
     }
     let expected = payload
     let ioRes: Result<[UInt8], IOError> = io.withListener("127.0.0.1:0", body: { listener in
-        let addr = "127.0.0.1:\(listener.localPort())"
+        let addr = f"127.0.0.1:{listener.localPort()}"
         let out: Result<[UInt8], IOError> = withScope { scope in
             scope.spawn {
                 match listener.accept() {

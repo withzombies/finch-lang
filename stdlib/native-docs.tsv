@@ -85,7 +85,7 @@ Dict.mapValues	Transforms each value while preserving the original keys.
 Dict.merging	Combines both dictionaries. Values from the argument win when a key appears in both.
 Dict.removing	Returns a dictionary without this key. An absent key leaves the contents unchanged.
 Dict.values	Collects the values in an array with no guaranteed order. Repeated values are preserved.
-Display	Supplies the human-readable text used by ordinary printing and interpolation.
+Display	Supplies the human-readable text used by `print` and f-string fields.
 Display.description	Returns the text to show when displaying this value.
 Drop	Defines final cleanup for a class that cannot participate in a strong reference cycle.
 Drop.drop	Runs once on final release. Only the runtime invokes this bounded, non-suspending hook.

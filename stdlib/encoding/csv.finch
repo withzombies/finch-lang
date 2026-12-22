@@ -171,7 +171,7 @@ impl Display for CsvErrorReason {
             case .bareCarriageReturn => "expected LF after CR"
             case .invalidUtf8 => "invalid UTF-8 in field"
             case .emptyRecord => "a record must have at least one field"
-            case let .wrongWidth(expected, found) => "expected \(expected) fields, found \(found)"
+            case let .wrongWidth(expected, found) => f"expected {expected} fields, found {found}"
             case .closed => "CSV parser is closed"
         }
     }

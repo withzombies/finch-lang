@@ -70,12 +70,12 @@ pub func validateUtf8(_ bytes: [UInt8]) -> Bool {
 impl Display for EncodingError {
     func description() -> String {
         match self {
-            case let .invalidCharacter(ch, idx) => "invalid character '\(ch)' at index \(idx)"
-            case let .invalidLength(len) => "invalid encoded length \(len)"
+            case let .invalidCharacter(ch, idx) => f"invalid character '{ch}' at index {idx}"
+            case let .invalidLength(len) => f"invalid encoded length {len}"
             case .invalidPadding => "invalid padding or non-zero trailing pad bits"
             case .invalidUtf8 => "invalid UTF-8 byte sequence"
-            case let .csv(record, field, reason) => "CSV record \(record), field \(field): \(reason)"
-            case let .malformedEscape(idx) => "malformed percent escape at index \(idx)"
+            case let .csv(record, field, reason) => f"CSV record {record}, field {field}: {reason}"
+            case let .malformedEscape(idx) => f"malformed percent escape at index {idx}"
         }
     }
 }

@@ -267,7 +267,7 @@ func equalLeaves(_ left: Asn1Value, _ right: Asn1Value) -> Bool {
 }
 
 func containerName(_ tag: Asn1Tag) -> String {
-    if tag.tagClass == .contextSpecific { return "Asn1Value.explicitContext[\(tag.number)]" }
+    if tag.tagClass == .contextSpecific { return f"Asn1Value.explicitContext[{tag.number}]" }
     if tag.number == TAG_SET { return "Asn1Value.set" }
     return "Asn1Value.sequence"
 }
@@ -280,7 +280,7 @@ func debugLeaf(_ value: Asn1Value) -> String {
             "Asn1Value.boolean(false)"
         }
         case let .integer(bs) => "Asn1Value.integer(0x" + encoding.encodeHexUpper(bs) + ")"
-        case let .bitString(u, bs) => "Asn1Value.bitString(unused:\(u), 0x" + encoding.encodeHexUpper(bs) + ")"
+        case let .bitString(u, bs) => f"Asn1Value.bitString(unused:{u}, 0x" + encoding.encodeHexUpper(bs) + ")"
         case let .octetString(bs) => "Asn1Value.octetString(0x" + encoding.encodeHexUpper(bs) + ")"
         case .nullValue => "Asn1Value.nullValue"
         case let .oid(o) => "Asn1Value.oid(" + o.toString() + ")"

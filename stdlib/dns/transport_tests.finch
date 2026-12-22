@@ -22,7 +22,7 @@ func replyOverTls(_ stream: tls.TlsStream) -> Result<Void, IOError> {
 func checkTlsResolver(_ identity: tls.SelfSignedIdentity, _ name: String, _ ca: String?) -> Result<DnsAnswer, ResolveError> {
     let serverSocket = io.Listener.bind("127.0.0.1:0").mapError(transportError)?
     return serverSocket.use { listener in
-        let local = "127.0.0.1:\(listener.localPort())"
+        let local = f"127.0.0.1:{listener.localPort()}"
         guard case let .ok(address) = SocketAddress.parse(local) else { return .err(.invalidHost(local)) }
         let client = DnsClient.tls(address, serverName: name, rootCaPem: ca)?
         let server = tls.TlsAcceptor(config: tls.TlsServerConfig.fromIdentity(identity))
@@ -90,7 +90,7 @@ func dnsTlsRejectsMixedTransportsAndInvalidNames() {
 func dnsTlsDeadlineCoversHandshakeAndClosesTheSocket() {
     let res = tasks.withTimeout(milliseconds: 3000) { () -> Result<Bool, IOError> in
         return io.withListener("127.0.0.1:0") { listener in
-            let local = "127.0.0.1:\(listener.localPort())"
+            let local = f"127.0.0.1:{listener.localPort()}"
             guard case let .ok(address) = SocketAddress.parse(local),
                 case let .ok(client) = DnsClient.tls(address, serverName: "resolver.test") else { return .ok(false) }
             // Keep the TCP listener open without completing a TLS handshake.

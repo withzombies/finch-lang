@@ -18,7 +18,7 @@ impl HttpHandler for HttpEchoHandler {
     func handle(_ request: Request) -> Response {
         let seq = self.counter.add(1)
         let tag = request.headers.get("x-client-id") ?? "anon"
-        return Response.ok("seq=\(seq);tag=\(tag);path=\(request.url)")
+        return Response.ok(f"seq={seq};tag={tag};path={request.url}")
             .withHeader("X-Handled-By", "finch-http1")
     }
 }
@@ -71,7 +71,7 @@ func httpUrlParseAndFormatVariants() {
         case .err(_) => #expect(false)
     }
     for bad in ["[bad:ip]", "::1:8080", "300.1.1.1", "[127.0.0.1]", "[::1%En0]", "[::1%25]", "[::1%25ab%5D]"] {
-        #expect(Url.parse("http://\(bad)/path").isErr)
+        #expect(Url.parse(f"http://{bad}/path").isErr)
     }
     #expect(Url.parse("").isErr)
     #expect(Url.parse("ftp://example.com/a").isErr)

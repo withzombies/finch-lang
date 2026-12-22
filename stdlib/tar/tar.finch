@@ -167,7 +167,7 @@ impl<R: io.ByteReader> TarReader<R> {
             return .err(ArchiveError(entry: self.name, issue: .malformed("nonzero tar padding")))
         }
         self.number += 1
-        let label = "tar header \(self.number)"
+        let label = f"tar header {self.number}"
         let block = archive.readExact(self.source, count: 512, entry: label)?
         if isZero(block) {
             let end = archive.readExact(self.source, count: 512, entry: "tar terminator")?
@@ -258,7 +258,7 @@ func parseHeader(_ block: [UInt8], _ label: String, _ index: archive.Index) -> R
     }
     let tag = block[156]
     guard (tag == 0 || tag == 48 || tag == 53) && isZero(block.slice(157..<257)) else {
-        return .err(ArchiveError(entry: path, issue: .unsupported("tar type \(tag)")))
+        return .err(ArchiveError(entry: path, issue: .unsupported(f"tar type {tag}")))
     }
     let kind: Kind = if tag == 53 { .directory } else { .file }
     let size = octal(block.slice(124..<136), path)?

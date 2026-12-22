@@ -57,7 +57,7 @@ impl MemoryNetwork {
     /// Connects to a listening `endpoint`, returning the client end.
     pub func connect(_ endpoint: String) -> Result<WireStream, IOError> {
         guard let queue = self.activeQueue(endpoint) else {
-            return .err(.other("connection refused: \(endpoint)"))
+            return .err(.other(f"connection refused: {endpoint}"))
         }
         let pair = WireStream.memoryPair()
         let item = MemoryPendingConnection(endpoint: endpoint, stream: pair.1)
@@ -68,7 +68,7 @@ impl MemoryNetwork {
             return (items.appending(item), true)
         }
         if !accepted {
-            return .err(.other("connection refused: \(endpoint)"))
+            return .err(.other(f"connection refused: {endpoint}"))
         }
         return .ok(pair.0)
     }
@@ -159,7 +159,7 @@ impl WireListener {
     /// The dialable endpoint (`"127.0.0.1:<port>"` or the memory endpoint name).
     pub func endpoint() -> String {
         match self {
-            case let .tcp(l) => "127.0.0.1:\(l.localPort())"
+            case let .tcp(l) => f"127.0.0.1:{l.localPort()}"
             case let .memory(m) => m.endpoint
         }
     }

@@ -110,7 +110,7 @@ impl HttpBufReader {
             // A proxy handshake can return the socket directly to its caller.
             let left = count - self.unread()
             let got = self.fillMore(maxBytes: if left < 16384 { left } else { 16384 })?
-            if !got { return .err(.protocolError("unexpected EOF reading \(count) HTTP body bytes")) }
+            if !got { return .err(.protocolError(f"unexpected EOF reading {count} HTTP body bytes")) }
         }
         return .ok(self.take(count))
     }
@@ -156,7 +156,7 @@ func http1ReadHeaders(_ reader: HttpBufReader) -> Result<Headers, HttpError> {
             return .err(.protocolError("too many HTTP headers"))
         }
         guard let colon = line.byteOffset(of: ":") else {
-            return .err(.protocolError("malformed HTTP header line '\(line)'"))
+            return .err(.protocolError(f"malformed HTTP header line '{line}'"))
         }
         let name = line.slice(utf8: 0..<colon) ?? ""
         let value = line.slice(utf8: (colon + 1)..<line.utf8.count) ?? ""
@@ -283,7 +283,7 @@ func http1ContentCoding(_ head: ResponseHead, isHead: Bool) -> Result<ContentCod
     let coding = encodings[0].trimmed().lowercased()
     if coding == "identity" { return .ok(.identity) }
     if coding == "gzip" || coding == "x-gzip" { return .ok(.gzip) }
-    return .err(.codec("unsupported content encoding \(coding)"))
+    return .err(.codec(f"unsupported content encoding {coding}"))
 }
 
 func http1Body(_ reader: HttpBufReader, _ head: ResponseHead, isHead: Bool, limit: Int = Int.max) -> Result<HttpBodyState, HttpError> {
@@ -295,7 +295,7 @@ func http1Body(_ reader: HttpBufReader, _ head: ResponseHead, isHead: Bool, limi
 }
 
 func http1SerializeRequest(_ request: Request, _ url: Url) -> [UInt8] {
-    var head = "\(request.method.asString()) \(url.requestTarget()) HTTP/1.1\r\n"
+    var head = f"{request.method.asString()} {url.requestTarget()} HTTP/1.1\r\n"
     var hdrs = request.headers
     if !hdrs.contains("host") {
         hdrs = hdrs.set("Host", url.hostHeader())
@@ -307,20 +307,20 @@ func http1SerializeRequest(_ request: Request, _ url: Url) -> [UInt8] {
         hdrs = hdrs.set("Accept-Encoding", "gzip")
     }
     if !request.body.isEmpty && !hdrs.contains("content-length") && !hdrs.contains("transfer-encoding") {
-        hdrs = hdrs.set("Content-Length", "\(request.body.count)")
+        hdrs = hdrs.set("Content-Length", f"{request.body.count}")
     }
     for field in hdrs.entries {
-        head = head + "\(field.name): \(field.value)\r\n"
+        head = head + f"{field.name}: {field.value}\r\n"
     }
     head = head + "\r\n"
     return head.utf8.toArray().appending(contentsOf: request.body)
 }
 
 func http1ResponseHeader(_ status: Int, _ headers: Headers) -> [UInt8] {
-    var head = "HTTP/1.1 \(status) \(httpReasonPhrase(status))\r\n"
+    var head = f"HTTP/1.1 {status} {httpReasonPhrase(status)}\r\n"
     if !headers.contains("connection") { head = head + "Connection: close\r\n" }
     for field in headers.entries {
-        head = head + "\(field.name): \(field.value)\r\n"
+        head = head + f"{field.name}: {field.value}\r\n"
     }
     return (head + "\r\n").utf8.toArray()
 }
@@ -340,7 +340,7 @@ func http1SerializeResponse(_ response: Response, chunked: Bool, isHead: Bool = 
     } else {
         hdrs = hdrs.removing("transfer-encoding")
         if !isHead || !hdrs.contains("content-length") {
-            hdrs = hdrs.set("Content-Length", "\(response.body.count)")
+            hdrs = hdrs.set("Content-Length", f"{response.body.count}")
         }
     }
     var out = http1ResponseHeader(response.status, hdrs)
@@ -348,7 +348,7 @@ func http1SerializeResponse(_ response: Response, chunked: Bool, isHead: Bool = 
     if chunked {
         if !response.body.isEmpty {
             let chunkSizeHex = httpFormatHex(response.body.count)
-            out = out.appending(contentsOf: "\(chunkSizeHex)\r\n".utf8.toArray())
+            out = out.appending(contentsOf: f"{chunkSizeHex}\r\n".utf8.toArray())
             out = out.appending(contentsOf: response.body)
             out = out.appending(contentsOf: "\r\n".utf8.toArray())
         }
@@ -377,7 +377,7 @@ func http1ReadResponse(_ reader: HttpBufReader, isHead: Bool, limit: Int? = nil)
                 body = plain
             }
             case let .err(e) => {
-                return .err(.codec("gzip decompression failed: \(e.description())"))
+                return .err(.codec(f"gzip decompression failed: {e.description()}"))
             }
         }
     }
@@ -388,7 +388,7 @@ func http1ReadRequestFromReader(_ reader: HttpBufReader) -> Result<Request, Http
     let reqLine = reader.readHeaderLine()?
     let parts = reqLine.split(separator: " ")
     if parts.count != 3 || (parts[2] != "HTTP/1.1" && parts[2] != "HTTP/1.0") || parts[1].isEmpty {
-        return .err(.protocolError("malformed HTTP/1.1 request line '\(reqLine)'"))
+        return .err(.protocolError(f"malformed HTTP/1.1 request line '{reqLine}'"))
     }
     reader.http1_0 = parts[2] == "HTTP/1.0"
     let method = Method.parse(parts[0])?
@@ -496,6 +496,6 @@ func httpReasonPhrase(_ status: Int) -> String {
         case 502 => "Bad Gateway"
         case 503 => "Service Unavailable"
         case 504 => "Gateway Timeout"
-        case _ => "Status \(status)"
+        case _ => f"Status {status}"
     }
 }

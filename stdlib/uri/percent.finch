@@ -44,7 +44,7 @@ pub func percentDecode(_ raw: String) -> Result<String, UriError> {
 pub func encodeQuery(_ pairs: [(String, String)]) -> String {
     var parts: [String] = []
     for pair in pairs {
-        parts = parts.appending("\(percentEncode(pair.0))=\(percentEncode(pair.1))")
+        parts = parts.appending(f"{percentEncode(pair.0)}={percentEncode(pair.1)}")
     }
     return parts.join("&")
 }

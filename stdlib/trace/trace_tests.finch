@@ -8,7 +8,7 @@ enum DemoRpcError: Equatable, Debug {
 impl Display for DemoRpcError {
     func description() -> String {
         match self {
-            case let .timeout(ms) => "rpc timeout after \(ms)ms"
+            case let .timeout(ms) => f"rpc timeout after {ms}ms"
             case .unauthorized => "unauthorized"
         }
     }
@@ -270,7 +270,7 @@ func traceConcurrentWithScopeUniqueIdsZeroLockContention() {
             while i < 20 {
                 let idx = i
                 scope.spawn {
-                    tracer.withSpan(name: "item-\(idx)", parent: .some(rootCtx)) { s in
+                    tracer.withSpan(name: f"item-{idx}", parent: .some(rootCtx)) { s in
                         s.addAttr(TraceAttr.int("idx", idx))
                         tasks.yieldNow()
                     }

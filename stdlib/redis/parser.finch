@@ -82,7 +82,7 @@ func parseFrame(_ buf: [UInt8], from start: Int, depthLimit: Int?) -> RespParse 
             if n == -1 && kind == 42 {
                 completed = .nullValue
             } else if n < 0 || n > RESP_MAX_ELEMENTS {
-                return .invalid("aggregate length \(n) out of range")
+                return .invalid(f"aggregate length {n} out of range")
             } else if n == 0 && kind != 124 {
                 let emptyVals: [RespValue] = []
                 let emptyEntries: [RespEntry] = []
@@ -97,7 +97,7 @@ func parseFrame(_ buf: [UInt8], from start: Int, depthLimit: Int?) -> RespParse 
                 }
             } else {
                 if let limit = depthLimit, depth >= limit {
-                    return .invalid("RESP nesting exceeds \(limit) levels")
+                    return .invalid(f"RESP nesting exceeds {limit} levels")
                 }
                 let total = if kind == 37 {
                     n * 2
@@ -141,7 +141,7 @@ func parseFrame(_ buf: [UInt8], from start: Int, depthLimit: Int?) -> RespParse 
             }
             completed = .bigNumber(text)
         } else {
-            return .invalid("unknown RESP type byte \(kind)")
+            return .invalid(f"unknown RESP type byte {kind}")
         }
 
         while let top = stack {
@@ -192,7 +192,7 @@ let RESP_MAX_ELEMENTS = 1073741824
 func readBulk(_ buf: [UInt8], kind: Int, length: Int, start: Int) -> RespParse {
     if length == -1 && kind == 36 { return .complete(.nullValue, start) }
     if length < 0 || length > RESP_MAX_BULK {
-        return .invalid("bulk length \(length) out of range")
+        return .invalid(f"bulk length {length} out of range")
     }
     let end = start + length
     if end + 2 > buf.count { return .incomplete }

@@ -150,12 +150,12 @@ impl Drop for SecretBytes {
 
 impl Display for SecretBytes {
     func description() -> String {
-        "SecretBytes([REDACTED len=\(self.raw.count)])"
+        f"SecretBytes([REDACTED len={self.raw.count}])"
     }
 }
 
 impl Debug for SecretBytes {
     func debugDescription() -> String {
-        "SecretBytes([REDACTED len=\(self.raw.count)])"
+        f"SecretBytes([REDACTED len={self.raw.count}])"
     }
 }

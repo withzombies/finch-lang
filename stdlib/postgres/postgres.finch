@@ -83,7 +83,7 @@ impl PostgresConfig {
         if case let .ok(pair) = io.HostPort.of(self.host, port: self.port) {
             return pair.format()
         }
-        return "\(self.host):\(self.port)"
+        return f"{self.host}:{self.port}"
     }
 }
 
@@ -139,7 +139,7 @@ impl PostgresConn {
                 }
             } else {
                 stream.close()
-                return .err(.protocolError("unexpected SSLRequest reply byte \(Int(reply))"))
+                return .err(.protocolError(f"unexpected SSLRequest reply byte {Int(reply)}"))
             }
         }
 
@@ -218,7 +218,7 @@ impl PostgresConn {
                     }
                 } else {
                     stream.close()
-                    return .err(.auth("unsupported postgres authentication method \(authCode)"))
+                    return .err(.auth(f"unsupported postgres authentication method {authCode}"))
                 }
             } else if tag == 83 {
                 // 'S' ParameterStatus
@@ -247,7 +247,7 @@ impl PostgresConn {
                 return .err(parseErrorResponse(payload))
             } else {
                 stream.close()
-                return .err(.protocolError("unexpected startup message tag \(Int(tag))"))
+                return .err(.protocolError(f"unexpected startup message tag {Int(tag)}"))
             }
         }
 
@@ -422,7 +422,7 @@ impl PostgresConn {
                 }
                 done = true
             } else {
-                return .err(.protocolError("unexpected postgres message tag \(Int(tag))"))
+                return .err(.protocolError(f"unexpected postgres message tag {Int(tag)}"))
             }
         }
 

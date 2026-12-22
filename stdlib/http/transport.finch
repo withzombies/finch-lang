@@ -302,7 +302,7 @@ func httpDecodeNativeResponseWire(_ wire: [UInt8]) -> Result<Response, HttpError
     if wire[0] == UInt8(0) {
         let code = if wire.count > 1 { Int(wire[1]) } else { 0 }
         let msgBytes = if wire.count > 2 { wire.slice(2..<wire.count) } else { [] }
-        let msg = String.fromUtf8(msgBytes) ?? "native HTTP error code \(code)"
+        let msg = String.fromUtf8(msgBytes) ?? f"native HTTP error code {code}"
         if code == 28 || msg.lowercased().contains("timed out") {
             return .err(.timeout)
         }
@@ -387,7 +387,7 @@ func httpSocks5Tunnel(
     }
     let head = reader.readExact(4)?
     if head[0] != UInt8(5) || head[1] != UInt8(0) {
-        return .err(.transport("socks5 CONNECT failed with code \(Int(head[1]))"))
+        return .err(.transport(f"socks5 CONNECT failed with code {Int(head[1])}"))
     }
     let atyp = Int(head[3])
     if atyp == 1 {
@@ -407,10 +407,10 @@ func httpConnectTunnel(
     username: String,
     password: String
 ) -> Result<Void, HttpError> {
-    var req = "CONNECT \(authority) HTTP/1.1\r\nHost: \(authority)\r\n"
+    var req = f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n"
     if !username.isEmpty {
-        let b64 = encoding.encodeBase64("\(username):\(password)".utf8.toArray())
-        req = req + "Proxy-Authorization: Basic \(b64)\r\n"
+        let b64 = encoding.encodeBase64(f"{username}:{password}".utf8.toArray())
+        req = req + f"Proxy-Authorization: Basic {b64}\r\n"
     }
     req = req + "\r\n"
     match httpSocketWrite(sock, req.utf8.toArray()) {
@@ -423,14 +423,14 @@ func httpConnectTunnel(
     let statusLine = reader.readHeaderLine()?
     let parts = statusLine.split(separator: " ")
     if parts.count < 2 || !parts[0].hasPrefix("HTTP/1.") {
-        return .err(.transport("malformed CONNECT proxy status '\(statusLine)'"))
+        return .err(.transport(f"malformed CONNECT proxy status '{statusLine}'"))
     }
     guard let code = httpParseNonNegInt(parts[1]) else {
-        return .err(.transport("invalid CONNECT status '\(parts[1])'"))
+        return .err(.transport(f"invalid CONNECT status '{parts[1]}'"))
     }
     let _ = http1ReadHeaders(reader)?
     if code < 200 || code >= 300 {
-        return .err(.transport("HTTP CONNECT proxy returned status \(code)"))
+        return .err(.transport(f"HTTP CONNECT proxy returned status {code}"))
     }
     return .ok(())
 }

@@ -14,7 +14,7 @@ impl Default for TraitPriority {
 
 impl Display for TraitPriority {
     func description() -> String {
-        "\(self.label)#\(self.level)"
+        f"{self.label}#{self.level}"
     }
 }
 
@@ -118,7 +118,7 @@ class TraitTrackedToken {
 
 impl Drop for TraitTrackedToken {
     func drop() {
-        self.recorder.record("drop:\(self.name)")
+        self.recorder.record(f"drop:{self.name}")
     }
 }
 

@@ -199,7 +199,7 @@ func mapDecodeError(_ err: DecodeError) -> CodecError {
 
 func mapTomlError(_ err: TomlError) -> CodecError {
     return match err {
-        case let .syntax(line, col, msg) => .syntax("line \(line):\(col): " + msg)
+        case let .syntax(line, col, msg) => .syntax(f"line {line}:{col}: " + msg)
         case let .duplicateKey(k) => .duplicateKey(k)
         case let .conflictingTable(k) => .syntax("conflicting table: " + k)
         case let .typeMismatch(msg) => .invalidValue(msg)

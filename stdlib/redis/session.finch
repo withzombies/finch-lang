@@ -34,7 +34,7 @@ pub func redisHandshake(_ stream: RedisStream, options: RedisOptions) -> Result<
         expectOkReply(reply, "AUTH")?
     }
     if options.database != 0 {
-        let reply = runCommand(stream, ["SELECT", "\(options.database)"])?
+        let reply = runCommand(stream, ["SELECT", f"{options.database}"])?
         expectOkReply(reply, "SELECT")?
     }
     return .ok(())

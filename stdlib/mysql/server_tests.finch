@@ -187,7 +187,7 @@ func myHandleTextQuery(_ stream: sql.WireStream, _ q: String, _ state: MyMockSta
         var seq: UInt8 = 4
         for a in state.accounts.read() {
             let rw = bytes.ByteWriter.empty()
-            writeLenEncBytes(rw, "\(a.id)".utf8.toArray())
+            writeLenEncBytes(rw, f"{a.id}".utf8.toArray())
             writeLenEncBytes(rw, a.owner.utf8.toArray())
             let _ = writePacket(stream, seq: seq, payload: rw.toBytes())
             seq = UInt8((Int(seq) + 1) & 255)
@@ -236,7 +236,7 @@ func myHandleStmtExecute(_ stream: sql.WireStream, _ q: String, _ params: [sql.S
             }
         }
         if dup {
-            let _ = writePacket(stream, seq: 1, payload: myBuildErrPacket(code: 1062, state: "23000", msg: "Duplicate entry '\(owner)'"))
+            let _ = writePacket(stream, seq: 1, payload: myBuildErrPacket(code: 1062, state: "23000", msg: f"Duplicate entry '{owner}'"))
             return
         }
         let newId = state.nextId.fetchAdd(1)

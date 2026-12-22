@@ -142,7 +142,7 @@ impl SqlExecutor for MockSqlDb {
             case nil => if isTransactionControl(sqlText) {
                 .ok(ExecOutcome(rowsAffected: 0, lastInsertId: nil))
             } else {
-                .err(.protocolError("MockSqlDb: unexpected statement: \(sqlText)"))
+                .err(.protocolError(f"MockSqlDb: unexpected statement: {sqlText}"))
             }
         }
     }
@@ -152,7 +152,7 @@ impl SqlExecutor for MockSqlDb {
             case let .some(.rows(result)) => .ok(result)
             case let .some(.exec(outcome)) => .ok(QueryResult(columns: QueryResult.empty().columns, rows: QueryResult.empty().rows, rowsAffected: outcome.rowsAffected, lastInsertId: outcome.lastInsertId))
             case let .some(.failure(e)) => .err(e)
-            case nil => .err(.protocolError("MockSqlDb: unexpected query: \(sqlText)"))
+            case nil => .err(.protocolError(f"MockSqlDb: unexpected query: {sqlText}"))
         }
     }
 }
