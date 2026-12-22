@@ -633,6 +633,9 @@
     "child-entry-reject-drain",
     "child-entry-run-cancelled"
   ],
+  "kani_proofs::scope_and_sync::proof_semaphore_c_abi_lifecycle_and_permit_conservation": [
+    "semaphore-reject-one"
+  ],
   "kani_proofs::scope_and_sync::proof_timeout_three_exit_env_cleanup_and_trampoline": [
     "timeout-no-ran",
     "timeout-no-release",

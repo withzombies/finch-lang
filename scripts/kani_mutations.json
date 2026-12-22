@@ -245,6 +245,14 @@
     "expect": "shared allocation must start with one shared claim"
   },
   {
+    "id": "semaphore-reject-one",
+    "path": "crates/finch-rt/src/sync/semaphore.rs",
+    "before": "if capacity == 0 {",
+    "after": "if capacity <= 1 {",
+    "harness": "kani_proofs::scope_and_sync::proof_semaphore_c_abi_lifecycle_and_permit_conservation",
+    "expect": "positive semaphore capacity must not trap"
+  },
+  {
     "id": "semaphore-phantom-grant",
     "path": "crates/finch-rt/src/sync/semaphore.rs",
     "before": "self.permits.release(granted.is_some());",
