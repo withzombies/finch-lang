@@ -19,19 +19,12 @@
 /// Concurrent set with one lock per shard. Copies share the same 32 shards.
 /// Operations across shards read or update one shard at a time.
 pub struct ConcurrentSet<T: Hashable & Send> {
-    let shards: [SetShard<T>]
+    let shards: Shards<Set<T>>
 }
 
 /// Creates an empty 32-shard `ConcurrentSet<T>`.
 pub func makeConcurrentSet<T: Hashable & Send>() -> ConcurrentSet<T> {
-    var shards: [SetShard<T>] = []
-    var i = 0
-    while i < 32 {
-        let empty: Set<T> = Set()
-        shards = shards.appending(SetShard(entries: Mutex(empty)))
-        i += 1
-    }
-    return ConcurrentSet(shards: shards)
+    ConcurrentSet(shards: Shards.of(Set()))
 }
 
 /// Creates a 32-shard `ConcurrentSet<T>` populated with `items`.
@@ -54,8 +47,7 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
 
     /// Atomically inserts `value`, returning `true` iff it was not previously present.
     pub func insert(_ value: T) -> Bool {
-        let idx = shardIndexFor(value)
-        return self.shards[idx].entries.withLock { current in
+        self.shards.holding(value).entries.withLock { current in
             if current.contains(value) {
                 return (current, false)
             }
@@ -76,8 +68,7 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
 
     /// Atomically removes `value`, returning `true` iff it was present and removed.
     pub func remove(_ value: T) -> Bool {
-        let idx = shardIndexFor(value)
-        return self.shards[idx].entries.withLock { current in
+        self.shards.holding(value).entries.withLock { current in
             if !current.contains(value) {
                 return (current, false)
             }
@@ -87,56 +78,33 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
 
     /// Returns `true` if `value` is currently present in its shard.
     pub func contains(_ value: T) -> Bool {
-        let idx = shardIndexFor(value)
-        return self.shards[idx].entries.read().contains(value)
+        self.shards.holding(value).entries.read().contains(value)
     }
 
     /// Returns the total element count summed across all shards.
     pub func count() -> Int {
-        var total = 0
-        for shard in self.shards {
-            total += shard.entries.read().count
-        }
-        return total
+        self.shards.total { entries in entries.count }
     }
 
     /// Returns `true` when every shard is currently empty.
     pub func isEmpty() -> Bool {
-        for shard in self.shards {
-            if !shard.entries.read().isEmpty {
-                return false
-            }
-        }
-        return true
+        self.shards.all.allSatisfy { shard in shard.entries.read().isEmpty }
     }
 
     /// Removes all elements from every shard.
     pub func clear() {
-        let empty: Set<T> = Set()
-        let n = self.shards.count
-        var i = 0
-        while i < n {
-            _ = self.shards[i].entries.update { _ in empty }
-            i += 1
-        }
+        self.shards.reset(to: Set())
     }
 
     /// Collects a snapshot of all elements across shards into an array (unordered).
     pub func toArray() -> [T] {
-        var out: [T] = []
-        for shard in self.shards {
-            let chunk = shard.entries.read().toArray()
-            if !chunk.isEmpty {
-                out = out.appending(contentsOf: chunk)
-            }
-        }
-        return out
+        self.shards.gather { entries in entries.toArray() }
     }
 
     /// Collects a snapshot of all elements across shards into a `Set<T>`.
     pub func toSet() -> Set<T> {
         var out: Set<T> = Set()
-        for shard in self.shards {
+        for shard in self.shards.all {
             out = out.union(shard.entries.read())
         }
         return out
@@ -146,19 +114,12 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
 /// Concurrent dictionary with one lock per shard. Copies share the same 32
 /// shards. Operations across shards read or update one shard at a time.
 pub struct ConcurrentMap<K: Hashable & Send, V: Send> {
-    let shards: [MapShard<K, V>]
+    let shards: Shards<[K: V]>
 }
 
 /// Creates an empty 32-shard `ConcurrentMap<K, V>`.
 pub func makeConcurrentMap<K: Hashable & Send, V: Send>() -> ConcurrentMap<K, V> {
-    var shards: [MapShard<K, V>] = []
-    var i = 0
-    while i < 32 {
-        let empty: [K: V] = [:]
-        shards = shards.appending(MapShard(entries: Mutex(empty)))
-        i += 1
-    }
-    return ConcurrentMap(shards: shards)
+    ConcurrentMap(shards: Shards.of([:]))
 }
 
 /// Creates a 32-shard `ConcurrentMap<K, V>` populated from `(key, value)` pairs.
@@ -184,20 +145,17 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
 
     /// Returns the value associated with `key`, or `nil` if absent.
     pub func get(_ key: K) -> V? {
-        let idx = shardIndexFor(key)
-        return self.shards[idx].entries.read()[key]
+        self.shards.holding(key).entries.read()[key]
     }
 
     /// Returns `true` if `key` is currently present in its shard.
     pub func containsKey(_ key: K) -> Bool {
-        let idx = shardIndexFor(key)
-        return self.shards[idx].entries.read().containsKey(key)
+        self.shards.holding(key).entries.read().containsKey(key)
     }
 
     /// Inserts or replaces the value for `key`, returning the previous value if any.
     pub func set(_ key: K, _ value: V) -> V? {
-        let idx = shardIndexFor(key)
-        return self.shards[idx].entries.withLock { current in
+        self.shards.holding(key).entries.withLock { current in
             let prev = current[key]
             return (current.inserting(value, forKey: key), prev)
         }
@@ -205,8 +163,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
 
     /// Inserts `(key, value)` only when `key` is absent, returning `true` iff inserted.
     pub func insertIfAbsent(_ key: K, _ value: V) -> Bool {
-        let idx = shardIndexFor(key)
-        return self.shards[idx].entries.withLock { current in
+        self.shards.holding(key).entries.withLock { current in
             if current.containsKey(key) {
                 return (current, false)
             }
@@ -218,8 +175,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     /// The key's shard stays locked during `make`. Read any other values from
     /// this map beforehand. Reacquiring the same shard aborts the program.
     pub func getOrInsert(_ key: K, default make: () -> V) -> V {
-        let idx = shardIndexFor(key)
-        return self.shards[idx].entries.withLock { current in
+        self.shards.holding(key).entries.withLock { current in
             if let existing = current[key] {
                 return (current, existing)
             }
@@ -232,8 +188,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
     /// Return the new value. Both callbacks run under the key's shard lock.
     /// Avoid calling this map from either callback, even for a different key.
     pub func upsert(_ key: K, default make: () -> V, update: (V) -> V) -> V {
-        let idx = shardIndexFor(key)
-        return self.shards[idx].entries.withLock { current in
+        self.shards.holding(key).entries.withLock { current in
             if let existing = current[key] {
                 let next = update(existing)
                 return (current.inserting(next, forKey: key), next)
@@ -245,8 +200,7 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
 
     /// Removes `key` from its shard, returning its previous value if present.
     pub func remove(_ key: K) -> V? {
-        let idx = shardIndexFor(key)
-        return self.shards[idx].entries.withLock { current in
+        self.shards.holding(key).entries.withLock { current in
             if !current.containsKey(key) {
                 return (current, nil)
             }
@@ -257,63 +211,34 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
 
     /// Returns the total entry count summed across all shards.
     pub func count() -> Int {
-        var total = 0
-        for shard in self.shards {
-            total += shard.entries.read().count
-        }
-        return total
+        self.shards.total { entries in entries.count }
     }
 
     /// Returns `true` when every shard is currently empty.
     pub func isEmpty() -> Bool {
-        for shard in self.shards {
-            if !shard.entries.read().isEmpty {
-                return false
-            }
-        }
-        return true
+        self.shards.all.allSatisfy { shard in shard.entries.read().isEmpty }
     }
 
     /// Removes all entries from every shard.
     pub func clear() {
-        let empty: [K: V] = [:]
-        let n = self.shards.count
-        var i = 0
-        while i < n {
-            _ = self.shards[i].entries.update { _ in empty }
-            i += 1
-        }
+        self.shards.reset(to: [:])
     }
 
     /// Collects a snapshot of all keys across shards into an array (unordered).
     pub func keys() -> [K] {
-        var out: [K] = []
-        for shard in self.shards {
-            let chunk = shard.entries.read().keys()
-            if !chunk.isEmpty {
-                out = out.appending(contentsOf: chunk)
-            }
-        }
-        return out
+        self.shards.gather { entries in entries.keys() }
     }
 
     /// Collects a snapshot of all values across shards into an array (unordered).
     pub func values() -> [V] {
-        var out: [V] = []
-        for shard in self.shards {
-            let chunk = shard.entries.read().values()
-            if !chunk.isEmpty {
-                out = out.appending(contentsOf: chunk)
-            }
-        }
-        return out
+        self.shards.gather { entries in entries.values() }
     }
 
     /// Copy entries one shard at a time. Concurrent writes can appear in some
     /// shards while other shards still reflect earlier values.
     pub func snapshot() -> [K: V] {
         var out: [K: V] = [:]
-        for shard in self.shards {
+        for shard in self.shards.all {
             out = out.merging(shard.entries.read())
         }
         return out
@@ -322,23 +247,46 @@ impl<K: Hashable & Send, V: Send> ConcurrentMap<K, V> {
 
 // Private helpers
 
-/// Maps any signed 64-bit hash (including minimum `Int`) to a shard index in `0..<32`
-/// without overflow or branching.
-func shardMask(_ raw: Int) -> Int {
-    raw & 31
+// One lock per part of a collection. A key always belongs to the same part.
+struct Shards<C: Send> {
+    let all: [Shard<C>]
 }
 
-/// Computes the 32-way shard index for `key` using `Hasher`.
+class Shard<C: Send> {
+    let entries: Mutex<C>
+}
+
+impl<C: Send> Shards<C> {
+    static func of(_ empty: C) -> Shards<C> {
+        var all: [Shard<C>] = []
+        for _ in 0..<32 { all = all.appending(Shard(entries: Mutex(empty))) }
+        return Shards(all: all)
+    }
+
+    func holding<K: Hashable>(_ key: K) -> Shard<C> { self.all[shardIndexFor(key)] }
+
+    func total(_ size: (C) -> Int) -> Int {
+        var sum = 0
+        for shard in self.all { sum += size(shard.entries.read()) }
+        return sum
+    }
+
+    func gather<T>(_ items: (C) -> [T]) -> [T] {
+        var out: [T] = []
+        for shard in self.all { out = out.appending(contentsOf: items(shard.entries.read())) }
+        return out
+    }
+
+    func reset(to empty: C) {
+        for shard in self.all { _ = shard.entries.update { _ in empty } }
+    }
+}
+
+// Any hash, including the minimum `Int`, selects one of the 32 parts.
+func shardMask(_ raw: Int) -> Int { raw & 31 }
+
 func shardIndexFor<K: Hashable>(_ key: K) -> Int {
     let hasher = Hasher()
     key.hash(into: hasher)
     return shardMask(hasher.finish())
-}
-
-class SetShard<T: Hashable & Send> {
-    let entries: Mutex<Set<T>>
-}
-
-class MapShard<K: Hashable & Send, V: Send> {
-    let entries: Mutex<[K: V]>
 }
