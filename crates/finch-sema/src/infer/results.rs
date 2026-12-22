@@ -207,19 +207,15 @@ impl FnChecker<'_> {
                 args: final_args,
             }
         };
-        HirExpr {
-            kind: HirExprKind::Call {
-                callee: None,
-                receiver: None,
-                target: CallTarget::EnumVariant {
-                    enum_def: tdef,
-                    tag: case.tag,
-                },
-                args: hargs,
+        HirExpr::call(
+            CallTarget::EnumVariant {
+                enum_def: tdef,
+                tag: case.tag,
             },
-            ty: result_ty,
+            hargs,
+            result_ty,
             span,
-        }
+        )
     }
 
     pub(super) fn check_closure_body(

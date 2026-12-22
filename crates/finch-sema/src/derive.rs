@@ -9,12 +9,14 @@ use std::collections::{HashMap, HashSet};
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 use finch_syntax::ast::Path;
 
+use crate::assoc::WhereEnv;
 use crate::collect::{
     DefKind, EnumInfo, FieldInfo, FuncSig, ImplInfo, ParamSig, SemaContext, StructInfo,
     generic_args, resolve_trait_path,
 };
 use crate::hir::{FuncKind, HirGenericParam, Vis};
 use crate::ids::{DefId, ModuleId, PackageId, WellKnown};
+use crate::traits::satisfies_trait;
 use crate::ty::Ty;
 
 /// Metadata about a synthesized conformance so we can validate field-level
@@ -24,7 +26,6 @@ pub struct PendingSynthesisCheck {
     pub owner_def: DefId,
     pub trait_def: DefId,
     pub trait_span: Span,
-    pub is_enum: bool,
 }
 
 /// Expands all `: Trait1, Trait2` synthesis lists on structs, classes, and enums
@@ -71,7 +72,6 @@ pub fn expand_synthesized_traits(
                 owner_def: sid,
                 trait_def: wk.def_id(),
                 trait_span: path.span,
-                is_enum: false,
             });
         }
     }
@@ -109,7 +109,6 @@ pub fn expand_synthesized_traits(
                 owner_def: eid,
                 trait_def: wk.def_id(),
                 trait_span: path.span,
-                is_enum: true,
             });
         }
         ctx.enums.insert(eid, e);
@@ -415,79 +414,42 @@ pub fn verify_synthesized_field_bounds(
             continue;
         }
         let trait_name = ctx.def_name(check.trait_def);
-        if check.is_enum {
-            let Some(e) = ctx.enums.get(&check.owner_def) else {
+        // Every stored value: its type, where it is declared and how to name it.
+        let (owner, generics, span, parts): (_, _, _, Vec<(&Ty, Span, [String; 2])>) =
+            if let Some(e) = ctx.enums.get(&check.owner_def) {
+                let parts = e.cases.iter().flat_map(|c| {
+                    c.payload.iter().map(|ty| {
+                        let place = format!(" in case `{}`", c.name);
+                        (ty, c.span, ["payload type".to_string(), place])
+                    })
+                });
+                (&e.name, &e.generics, e.span, parts.collect())
+            } else if let Some(s) = ctx.structs.get(&check.owner_def) {
+                let parts = s.fields.iter().map(|f| {
+                    let name = format!("stored field `{}` of type", f.name);
+                    (&f.ty, f.span, [name, String::new()])
+                });
+                (&s.name, &s.generics, s.span, parts.collect())
+            } else {
                 continue;
             };
-            let where_env = crate::assoc::WhereEnv::build(
-                ctx,
-                &e.generics,
-                &[],
-                e.span,
-                &mut DiagnosticBag::new(),
-            );
-            for c in &e.cases {
-                for pty in &c.payload {
-                    if !pty.is_error()
-                        && !crate::traits::satisfies_trait(ctx, pty, check.trait_def, &where_env)
-                    {
-                        bag.emit(
-                            Diagnostic::error(format!(
-                                "cannot synthesize `{trait_name}` for `{}`: payload type `{}` in case `{}` does not conform to `{trait_name}`",
-                                e.name,
-                                ctx.display_ty(pty),
-                                c.name
-                            ))
-                            .with_code("E0255")
-                            .with_primary_label(
-                                c.span,
-                                format!("`{}` does not implement `{trait_name}`", ctx.display_ty(pty)),
-                            )
-                            .with_secondary_label(
-                                check.trait_span,
-                                format!("synthesis of `{trait_name}` requested here"),
-                            ),
-                        );
-                    }
-                }
-            }
-        } else {
-            let Some(s) = ctx.structs.get(&check.owner_def) else {
+        let where_env = WhereEnv::build(ctx, generics, &[], span, &mut DiagnosticBag::new());
+        for (ty, span, [what, place]) in parts {
+            if ty.is_error() || satisfies_trait(ctx, ty, check.trait_def, &where_env) {
                 continue;
-            };
-            let where_env = crate::assoc::WhereEnv::build(
-                ctx,
-                &s.generics,
-                &[],
-                s.span,
-                &mut DiagnosticBag::new(),
-            );
-            for field in &s.fields {
-                if !field.ty.is_error()
-                    && !crate::traits::satisfies_trait(ctx, &field.ty, check.trait_def, &where_env)
-                {
-                    bag.emit(
-                        Diagnostic::error(format!(
-                            "cannot synthesize `{trait_name}` for `{}`: stored field `{}` of type `{}` does not conform to `{trait_name}`",
-                            s.name,
-                            field.name,
-                            ctx.display_ty(&field.ty)
-                        ))
-                        .with_code("E0255")
-                        .with_primary_label(
-                            field.span,
-                            format!(
-                                "`{}` does not implement `{trait_name}`",
-                                ctx.display_ty(&field.ty)
-                            ),
-                        )
-                        .with_secondary_label(
-                            check.trait_span,
-                            format!("synthesis of `{trait_name}` requested here"),
-                        ),
-                    );
-                }
             }
+            let shown = ctx.display_ty(ty);
+            bag.emit(
+                Diagnostic::error(format!(
+                    "cannot synthesize `{trait_name}` for `{owner}`: {what} `{shown}`{place} does not conform to `{trait_name}`"
+                ))
+                .with_code("E0255")
+                .with_primary_label(span, format!("`{shown}` does not implement `{trait_name}`"))
+                .with_secondary_label(
+                    check.trait_span,
+                    format!("synthesis of `{trait_name}` requested here"),
+                ),
+            );
         }
     }
 }

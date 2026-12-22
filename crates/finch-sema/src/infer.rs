@@ -43,6 +43,7 @@ mod or_patterns;
 mod patterns;
 mod properties;
 mod results;
+mod static_calls;
 
 pub use constants::eval_const_expr;
 use constants::{eval_all_module_lets_and_defaults, integer_literal};
@@ -134,27 +135,18 @@ pub fn check_all_bodies(
 
         // Check structs (including computed properties & field defaults)
         let mut structs = Vec::new();
-        let s_ids: Vec<DefId> = ctx
-            .structs
-            .values()
-            .filter(|s| s.module_id == mid)
-            .map(|s| s.def_id)
-            .collect();
-        for sid in s_ids {
-            let s = ctx.structs[&sid].clone();
+        let owned = ctx.structs.values().filter(|s| s.module_id == mid);
+        for s in owned.cloned().collect::<Vec<_>>() {
             let self_ty = Ty::Struct {
-                def: sid,
+                def: s.def_id,
                 args: generic_args(&s.generics),
             };
             let fields = check_fields(ctx, mid, s.fields, &self_ty, bag);
-            let computed_props = s
-                .computed_props
-                .into_iter()
-                .map(|cp| {
-                    let sig = cp.getter_signature(mid, scope.package_id, &self_ty, &s.generics);
-                    check_callable(ctx, bodies, sig, None, bag)
-                })
-                .collect();
+            let mut computed_props = Vec::new();
+            for cp in s.computed_props {
+                let sig = cp.getter_signature(mid, scope.package_id, &self_ty, &s.generics);
+                computed_props.push(check_callable(ctx, bodies, sig, None, bag));
+            }
             structs.push(HirStruct {
                 def_id: s.def_id,
                 module_id: mid,
@@ -171,27 +163,18 @@ pub fn check_all_bodies(
 
         // Check classes
         let mut classes = Vec::new();
-        let c_ids: Vec<DefId> = ctx
-            .classes
-            .values()
-            .filter(|c| c.module_id == mid)
-            .map(|c| c.def_id)
-            .collect();
-        for cid in c_ids {
-            let c = ctx.classes[&cid].clone();
+        let owned = ctx.classes.values().filter(|c| c.module_id == mid);
+        for c in owned.cloned().collect::<Vec<_>>() {
             let self_ty = Ty::Class {
-                def: cid,
+                def: c.def_id,
                 args: generic_args(&c.generics),
             };
             let fields = check_fields(ctx, mid, c.fields, &self_ty, bag);
-            let computed_props = c
-                .computed_props
-                .into_iter()
-                .map(|cp| {
-                    let sig = cp.getter_signature(mid, scope.package_id, &self_ty, &c.generics);
-                    check_callable(ctx, bodies, sig, None, bag)
-                })
-                .collect();
+            let mut computed_props = Vec::new();
+            for cp in c.computed_props {
+                let sig = cp.getter_signature(mid, scope.package_id, &self_ty, &c.generics);
+                computed_props.push(check_callable(ctx, bodies, sig, None, bag));
+            }
             classes.push(HirClass {
                 def_id: c.def_id,
                 is_actor: c.is_actor,
@@ -233,17 +216,11 @@ pub fn check_all_bodies(
 
         // Traits (including checking default method bodies ONCE against trait bounds!)
         let mut traits = Vec::new();
-        let t_ids: Vec<DefId> = ctx
-            .traits
-            .values()
-            .filter(|t| t.module_id == mid)
-            .map(|t| t.def_id)
-            .collect();
-        for tid in t_ids {
-            let t = ctx.traits[&tid].clone();
+        let owned = ctx.traits.values().filter(|t| t.module_id == mid);
+        for t in owned.cloned().collect::<Vec<_>>() {
             let mut methods = Vec::new();
             for &mdef in &t.methods {
-                let hf = check_function_body(ctx, bodies, mdef, Some(tid), bag);
+                let hf = check_function_body(ctx, bodies, mdef, Some(t.def_id), bag);
                 methods.push(hf);
             }
             traits.push(HirTrait {
@@ -270,13 +247,8 @@ pub fn check_all_bodies(
 
         // Impls (methods + inits)
         let mut impls = Vec::new();
-        let mod_impls: Vec<crate::collect::ImplInfo> = ctx
-            .impls
-            .values()
-            .filter(|i| i.module_id == mid)
-            .cloned()
-            .collect();
-        for imp in mod_impls {
+        let owned = ctx.impls.values().filter(|i| i.module_id == mid);
+        for imp in owned.cloned().collect::<Vec<_>>() {
             let mut methods = Vec::new();
             for &idef in &imp.inits {
                 let hf = check_function_body(ctx, bodies, idef, None, bag);
@@ -370,6 +342,17 @@ pub fn check_all_bodies(
     hir_modules
 }
 
+/// `value.member<T>(label: arg)` before its declaration is known.
+#[derive(Clone, Copy)]
+struct MemberCall<'a> {
+    member: &'a ast::Ident,
+    type_args: &'a [Ty],
+    args: &'a [CallArg],
+    labels: &'a [Option<String>],
+    expected: Option<&'a Ty>,
+    span: Span,
+}
+
 /// The user already knows why there is no result.
 struct Reported;
 
@@ -460,26 +443,7 @@ fn check_standalone_expr(
     expected: Option<&Ty>,
     bag: &mut DiagnosticBag,
 ) -> HirExpr {
-    let mut checker = FnChecker {
-        ctx,
-        module_id: mid,
-        func_kind: FuncKind::Free,
-        where_env: WhereEnv::default(),
-        type_params: TypeParams::default(),
-        self_ty: None,
-        in_trait: None,
-        ret_ty: Ty::Void,
-        pending_returns: false,
-        scopes: vec![HashMap::new()],
-        locals: Vec::new(),
-        closure_capture_frames: Vec::new(),
-        next_infer: 1,
-        optional_hints: Vec::new(),
-        next_closure: 0,
-        in_loop: false,
-        discards: false,
-        bag,
-    };
+    let mut checker = FnChecker::new(ctx, mid, bag);
     let value = checker.check_expr(expr, expected);
     let value = checker.convert_function(value, expected);
     if let Some(ty) = expected {
@@ -560,30 +524,15 @@ fn check_callable(
         .chain(&sig.generics)
         .collect();
 
-    let mut checker = FnChecker {
-        ctx,
-        module_id: sig.module_id,
-        func_kind: sig.kind,
-        where_env,
-        type_params,
-        self_ty: sig.owner_ty.clone(),
-        in_trait,
-        pending_returns: false,
-        ret_ty: if sig.kind == FuncKind::Init {
-            Ty::Void
-        } else {
-            sig.ret_ty.clone()
-        },
-        scopes: vec![HashMap::new()],
-        locals: Vec::new(),
-        closure_capture_frames: Vec::new(),
-        next_infer: 1,
-        optional_hints: Vec::new(),
-        next_closure: 0,
-        in_loop: false,
-        discards: false,
-        bag,
-    };
+    let mut checker = FnChecker::new(ctx, sig.module_id, bag);
+    checker.func_kind = sig.kind;
+    checker.where_env = where_env;
+    checker.type_params = type_params;
+    checker.self_ty = sig.owner_ty.clone();
+    checker.in_trait = in_trait;
+    if sig.kind != FuncKind::Init {
+        checker.ret_ty = sig.ret_ty.clone();
+    }
 
     if !sig.is_static && sig.kind != FuncKind::Init {
         checker.check_actor_reply(&sig.ret_ty, sig.span);
@@ -593,37 +542,19 @@ fn check_callable(
     if let Some(st) = &sig.owner_ty
         && (!sig.is_static || sig.kind == FuncKind::Init)
     {
-        let self_loc = checker.alloc_local(
-            "self".to_string(),
-            st.clone(),
-            sig.kind == FuncKind::Init,
-            false,
-            true,
-            false,
-            false,
-            false,
-            sig.span,
-        );
-        checker.bind_local("self", self_loc);
+        let local = checker.declare("self", st.clone(), sig.span);
+        local.is_self = true;
+        local.is_var = sig.kind == FuncKind::Init;
     }
 
     // Bind parameters.
     let mut hir_params = Vec::with_capacity(sig.params.len());
     for p in &sig.params {
-        let loc = checker.alloc_local(
-            p.int_name.clone(),
-            p.ty.clone(),
-            false,
-            true,
-            false,
-            p.is_sending,
-            false,
-            false,
-            p.span,
-        );
-        checker.bind_local(&p.int_name, loc);
+        let local = checker.declare(&p.int_name, p.ty.clone(), p.span);
+        local.is_param = true;
+        local.is_sending = p.is_sending;
         hir_params.push(HirParam {
-            local_id: loc,
+            local_id: local.id,
             ext_label: p.ext_label.clone(),
             int_name: p.int_name.clone(),
             ty: p.ty.clone(),
@@ -685,6 +616,30 @@ fn check_callable(
 }
 
 impl<'a> FnChecker<'a> {
+    /// A body outside any function or type.
+    fn new(ctx: &'a mut SemaContext, module_id: ModuleId, bag: &'a mut DiagnosticBag) -> Self {
+        Self {
+            ctx,
+            module_id,
+            func_kind: FuncKind::Free,
+            where_env: WhereEnv::default(),
+            type_params: TypeParams::default(),
+            self_ty: None,
+            in_trait: None,
+            ret_ty: Ty::Void,
+            pending_returns: false,
+            scopes: vec![HashMap::new()],
+            locals: Vec::new(),
+            closure_capture_frames: Vec::new(),
+            next_infer: 1,
+            optional_hints: Vec::new(),
+            next_closure: 0,
+            in_loop: false,
+            discards: false,
+            bag,
+        }
+    }
+
     fn check_actor_reply(&mut self, ty: &Ty, span: Span) {
         if !self
             .self_ty
@@ -739,37 +694,33 @@ impl<'a> FnChecker<'a> {
         types.iter().map(|ty| self.resolve_type(ty)).collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn alloc_local(
-        &mut self,
-        name: String,
-        ty: Ty,
-        is_var: bool,
-        is_param: bool,
-        is_self: bool,
-        is_sending: bool,
-        is_par_let: bool,
-        par_let_propagates: bool,
-        span: Span,
-    ) -> LocalId {
+    /// Add an immutable local that is not in any scope yet.
+    fn add_local(&mut self, name: &str, ty: Ty, span: Span) -> LocalId {
         let id = LocalId::new(self.locals.len() as u32);
         self.locals.push(HirLocal {
             id,
             is_temporary: false,
-            name,
+            name: name.to_string(),
             ty,
-            is_var,
-            is_param,
-            is_self,
-            is_sending,
-            is_par_let,
-            par_let_propagates,
+            is_var: false,
+            is_param: false,
+            is_self: false,
+            is_sending: false,
+            is_par_let: false,
+            par_let_propagates: false,
             needs_mutable_box: false,
             cell_rebindings: None,
             first_stores: Vec::new(),
             span,
         });
         id
+    }
+
+    /// Declare a local in the current scope.
+    fn declare(&mut self, name: &str, ty: Ty, span: Span) -> &mut HirLocal {
+        let id = self.add_local(name, ty, span);
+        self.bind_local(name, id);
+        &mut self.locals[id.index()]
     }
 
     fn bind_local(&mut self, name: &str, id: LocalId) {
@@ -924,18 +875,10 @@ impl<'a> FnChecker<'a> {
                     self.check_assignable(a, &bind_ty, init.span, "`par let` binding");
                 }
                 let final_ty = ann_ty.unwrap_or(bind_ty);
-                let loc = self.alloc_local(
-                    name.name.clone(),
-                    final_ty,
-                    false,
-                    false,
-                    false,
-                    false,
-                    true,
-                    *propagates,
-                    name.span,
-                );
-                self.bind_local(&name.name, loc);
+                let local = self.declare(&name.name, final_ty, name.span);
+                local.is_par_let = true;
+                local.par_let_propagates = *propagates;
+                let loc = local.id;
                 HirStmtKind::ParLet {
                     local: loc,
                     init: hir_init,
@@ -1309,18 +1252,7 @@ impl<'a> FnChecker<'a> {
                     } else {
                         unwrapped
                     };
-                    let loc = self.alloc_local(
-                        name.name.clone(),
-                        final_ty,
-                        false,
-                        false,
-                        false,
-                        false,
-                        false,
-                        false,
-                        name.span,
-                    );
-                    self.bind_local(&name.name, loc);
+                    let loc = self.declare(&name.name, final_ty, name.span).id;
                     out.push(HirCondition::Let {
                         local: loc,
                         value: hv,
@@ -3183,18 +3115,9 @@ impl<'a> FnChecker<'a> {
                 );
                 Ty::Error
             };
-            let loc = self.alloc_local(
-                cp.name.name.clone(),
-                pty.clone(),
-                false,
-                true,
-                false,
-                false,
-                false,
-                false,
-                cp.span,
-            );
-            self.bind_local(&cp.name.name, loc);
+            let local = self.declare(&cp.name.name, pty.clone(), cp.span);
+            local.is_param = true;
+            let loc = local.id;
             param_tys.push(pty.clone());
             hir_params.push(HirParam {
                 local_id: loc,
@@ -3484,6 +3407,14 @@ impl<'a> FnChecker<'a> {
 
         // Case C: Member / qualified / static call `lhs.name(args)`!
         if let ExprKind::FieldAccess { receiver, field } = &callee.kind {
+            let call = MemberCall {
+                member: field,
+                type_args: &explicit_type_args,
+                args,
+                labels: &arg_labels,
+                expected,
+                span,
+            };
             // C1. Module-qualified call: `scores.readScore(for: 7)`, `geometry.Point(x: 3, y: 4)`, `json.encode(p)`!
             if let ExprKind::Ident(mod_ident) = &receiver.kind
                 && self.lookup_local(&mod_ident.name).is_none()
@@ -3547,28 +3478,12 @@ impl<'a> FnChecker<'a> {
                     return HirExpr::error(span);
                 };
                 let recv_targs = self.resolve_types(base_args.map_or(&[], Vec::as_slice));
-                return self.check_static_or_enum_call(
-                    tdef,
-                    &recv_targs,
-                    field,
-                    &explicit_type_args,
-                    args,
-                    &arg_labels,
-                    expected,
-                    span,
-                );
+                return self.check_static_or_enum_call(tdef, &recv_targs, call);
             }
 
             // `Self.make(...)` names the implementing type.
             if matches!(receiver.kind, ExprKind::SelfType) {
-                return self.check_self_call(
-                    field,
-                    &explicit_type_args,
-                    args,
-                    &arg_labels,
-                    expected,
-                    span,
-                );
+                return self.check_self_call(call);
             }
 
             // C3. Static method on generic type parameter `T.decode(from: reader)` (`guide/src/traits-and-generics.md#static-trait-methods`)!
@@ -3576,16 +3491,7 @@ impl<'a> FnChecker<'a> {
                 && self.lookup_local(&tp_ident.name).is_none()
                 && let Some(&tp_id) = self.type_params.ids.get(&tp_ident.name)
             {
-                return self.check_generic_static_trait_call(
-                    tp_id,
-                    &tp_ident.name,
-                    field,
-                    &explicit_type_args,
-                    args,
-                    &arg_labels,
-                    expected,
-                    span,
-                );
+                return self.check_generic_static_trait_call(tp_id, &tp_ident.name, call);
             }
 
             // C4a. Built-in static calls on primitive/container types (`Set.from(...)`, `Int.defaultValue()`, `String.decode(from:)`, etc.)
@@ -3598,32 +3504,16 @@ impl<'a> FnChecker<'a> {
                 );
                 if base_args.is_none() || is_container {
                     let recv_targs = self.resolve_types(base_args.map_or(&[], Vec::as_slice));
-                    if let Some(res) = self.try_builtin_type_static_call(
-                        &ty_ident.name,
-                        &recv_targs,
-                        field,
-                        &explicit_type_args,
-                        args,
-                        &arg_labels,
-                        expected,
-                        span,
-                    ) {
+                    if let Some(res) =
+                        self.try_builtin_type_static_call(&ty_ident.name, &recv_targs, call)
+                    {
                         return res;
                     }
                 }
                 // C4b. Static method or enum constructor on a nominal type `Port.parse(443)`, `Job.pending(buf)`, `File.open(p)`!
                 if let Some(tdef) = self.lookup_type_def_unqualified(ty_ident) {
                     let recv_targs = self.resolve_types(base_args.map_or(&[], Vec::as_slice));
-                    return self.check_static_or_enum_call(
-                        tdef,
-                        &recv_targs,
-                        field,
-                        &explicit_type_args,
-                        args,
-                        &arg_labels,
-                        expected,
-                        span,
-                    );
+                    return self.check_static_or_enum_call(tdef, &recv_targs, call);
                 }
             }
 
@@ -4027,16 +3917,12 @@ impl<'a> FnChecker<'a> {
                 }
                 hargs.push(ha);
             }
-            return HirExpr {
-                kind: HirExprKind::Call {
-                    callee: None,
-                    receiver: None,
-                    target: CallTarget::EnumVariant { enum_def, tag },
-                    args: hargs,
-                },
-                ty: resolved_exp,
+            return HirExpr::call(
+                CallTarget::EnumVariant { enum_def, tag },
+                hargs,
+                resolved_exp,
                 span,
-            };
+            );
         }
 
         let shown = self.ctx.display_ty(exp);
@@ -4330,23 +4216,19 @@ impl<'a> FnChecker<'a> {
             ) else {
                 return HirExpr::error(span);
             };
-            return HirExpr {
-                kind: HirExprKind::Call {
-                    callee: None,
-                    receiver: None,
-                    target: CallTarget::StructInit {
-                        struct_def: tdef,
-                        type_args: final_targs.clone(),
-                        supplied_fields: matched_fields.iter().map(|(_, f)| f.index).collect(),
-                    },
-                    args: hargs,
+            return HirExpr::call(
+                CallTarget::StructInit {
+                    struct_def: tdef,
+                    type_args: final_targs.clone(),
+                    supplied_fields: matched_fields.iter().map(|(_, f)| f.index).collect(),
                 },
-                ty: Ty::Struct {
+                hargs,
+                Ty::Struct {
                     def: tdef,
                     args: final_targs,
                 },
                 span,
-            };
+            );
         }
 
         // 3. Synthesized class memberwise `init` (ALWAYS module-private, `guide/src/structs-and-classes.md`)!
@@ -4379,23 +4261,19 @@ impl<'a> FnChecker<'a> {
                 ) else {
                     return HirExpr::error(span);
                 };
-                return HirExpr {
-                    kind: HirExprKind::Call {
-                        callee: None,
-                        receiver: None,
-                        target: CallTarget::ClassInit {
-                            class_def: tdef,
-                            type_args: final_targs.clone(),
-                            supplied_fields: mapping,
-                        },
-                        args: hargs,
+                return HirExpr::call(
+                    CallTarget::ClassInit {
+                        class_def: tdef,
+                        type_args: final_targs.clone(),
+                        supplied_fields: mapping,
                     },
-                    ty: Ty::Class {
+                    hargs,
+                    Ty::Class {
                         def: tdef,
                         args: final_targs,
                     },
                     span,
-                };
+                );
             }
             emit_label_mismatch(
                 self.ctx,
@@ -4528,20 +4406,16 @@ impl<'a> FnChecker<'a> {
                     .with_primary_label(arg.span, format!("expected {expected}")),
             );
         }
-        HirExpr {
-            kind: HirExprKind::Call {
-                callee: None,
-                receiver: None,
-                target: CallTarget::NumericConversion(mode),
-                args: vec![arg],
-            },
-            ty: if mode == NumericConversion::Exact {
+        HirExpr::call(
+            CallTarget::NumericConversion(mode),
+            vec![arg],
+            if mode == NumericConversion::Exact {
                 Ty::optional(target)
             } else {
                 target
             },
             span,
-        }
+        )
     }
 
     fn invalid_constructor(
@@ -4670,16 +4544,12 @@ impl<'a> FnChecker<'a> {
             }
         };
         let ty = Ty::well_known_opaque(wk, generics.clone());
-        HirExpr {
-            kind: HirExprKind::Call {
-                callee: None,
-                receiver: None,
-                target: CallTarget::direct(constructor.def_id(), generics),
-                args: inputs,
-            },
+        HirExpr::call(
+            CallTarget::direct(constructor.def_id(), generics),
+            inputs,
             ty,
             span,
-        }
+        )
     }
 
     fn invalid_int_handle(&mut self, wk: WellKnown, span: Span) -> HirExpr {
@@ -4736,736 +4606,12 @@ impl<'a> FnChecker<'a> {
                 );
                 Ty::Error
             });
-        HirExpr {
-            kind: HirExprKind::Call {
-                callee: None,
-                receiver: None,
-                target: CallTarget::direct(WellKnown::SetCtor.def_id(), vec![elem_ty.clone()]),
-                args: vec![],
-            },
-            ty: Ty::set(elem_ty),
-            span,
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn try_builtin_type_static_call(
-        &mut self,
-        type_name: &str,
-        recv_targs: &[Ty],
-        member: &ast::Ident,
-        method_targs: &[Ty],
-        args: &[CallArg],
-        arg_labels: &[Option<String>],
-        expected: Option<&Ty>,
-        span: Span,
-    ) -> Option<HirExpr> {
-        let builtin_hint = self.concrete_hint(expected);
-        // 1. `Set.from(_:)` / `Set<T>.from(_:)`
-        if type_name == "Set" && member.name == "from" {
-            if args.len() != 1 || arg_labels[0].is_some() {
-                self.bag.emit(
-                    Diagnostic::error("`Set.from(_:)` expects one unlabeled array argument")
-                        .with_code("E0236")
-                        .with_primary_label(span, "expected `Set.from(items)`"),
-                );
-                return Some(HirExpr::error(span));
-            }
-            let expected_elem = recv_targs.first().cloned().or_else(|| match builtin_hint {
-                Some(Ty::Set(inner)) => Some((**inner).clone()),
-                _ => None,
-            });
-            let exp_arr = expected_elem.as_ref().map(|e| Ty::array(e.clone()));
-            let ha = self.check_call_arg(&args[0], exp_arr.as_ref());
-            let elem_ty = match &ha.ty {
-                Ty::Array(inner) => (**inner).clone(),
-                Ty::Error => expected_elem.unwrap_or(Ty::Error),
-                other => {
-                    self.bag.emit(
-                        Diagnostic::error(format!(
-                            "`Set.from(_:)` expects an array `[T]`, found `{}`",
-                            self.ctx.display_ty(other)
-                        ))
-                        .with_code("E0371")
-                        .with_primary_label(args[0].span, "expected an array"),
-                    );
-                    Ty::Error
-                }
-            };
-            return Some(HirExpr {
-                kind: HirExprKind::Call {
-                    callee: None,
-                    receiver: None,
-                    target: CallTarget::direct(
-                        WellKnown::SetFromMethod.def_id(),
-                        vec![elem_ty.clone()],
-                    ),
-                    args: vec![ha],
-                },
-                ty: Ty::set(elem_ty),
-                span,
-            });
-        }
-
-        // 1b. `Float64.fromBits(_ bits: UInt64) -> Float64`
-        if type_name == "Float64" && member.name == "fromBits" {
-            if args.len() != 1 || arg_labels[0].is_some() {
-                self.bag.emit(
-                    Diagnostic::error(
-                        "`Float64.fromBits(_:)` expects one unlabeled `UInt64` argument",
-                    )
-                    .with_code("E0236")
-                    .with_primary_label(span, "expected `Float64.fromBits(bits)`"),
-                );
-                return Some(HirExpr::error(span));
-            }
-            let u64_ty = Ty::Int(IntKind::UInt64);
-            let ha = self.check_call_arg(&args[0], Some(&u64_ty));
-            if ha.ty != Ty::Error && ha.ty != u64_ty {
-                self.bag.emit(
-                    Diagnostic::error(format!(
-                        "`Float64.fromBits(_:)` expects `UInt64`, found `{}`",
-                        self.ctx.display_ty(&ha.ty)
-                    ))
-                    .with_code("E0371")
-                    .with_primary_label(args[0].span, "expected `UInt64`"),
-                );
-            }
-            return Some(HirExpr {
-                kind: HirExprKind::Call {
-                    callee: None,
-                    receiver: None,
-                    target: CallTarget::direct(WellKnown::Float64FromBitsMethod.def_id(), vec![]),
-                    args: vec![ha],
-                },
-                ty: Ty::Float64,
-                span,
-            });
-        }
-
-        if type_name == "String"
-            && matches!(
-                member.name.as_str(),
-                "fromUtf8" | "fromUtf8Lossy" | "fromScalars"
-            )
-        {
-            let (wk, element, ret_ty) = match member.name.as_str() {
-                "fromScalars" => (
-                    WellKnown::StringFromScalarsMethod,
-                    Ty::well_known_opaque(WellKnown::UnicodeScalar, vec![]),
-                    Ty::String,
-                ),
-                "fromUtf8Lossy" => (WellKnown::StringFromUtf8LossyMethod, Ty::u8(), Ty::String),
-                _ => (
-                    WellKnown::StringFromUtf8Method,
-                    Ty::u8(),
-                    Ty::optional(Ty::String),
-                ),
-            };
-            let array = Ty::array(element);
-            let label_sig = format!("String.{}(_:)", member.name);
-            let expected = self.ctx.display_ty(&array);
-            if args.len() != 1 || arg_labels[0].is_some() {
-                self.bag.emit(
-                    Diagnostic::error(format!(
-                        "`{label_sig}` expects one unlabeled `{expected}` argument"
-                    ))
-                    .with_code("E0236")
-                    .with_primary_label(span, "provide an array without an argument label"),
-                );
-                return Some(HirExpr::error(span));
-            }
-            let ha = self.check_call_arg(&args[0], Some(&array));
-            if ha.ty != Ty::Error && ha.ty != array {
-                self.bag.emit(
-                    Diagnostic::error(format!(
-                        "`{label_sig}` expects `{expected}`, found `{}`",
-                        self.ctx.display_ty(&ha.ty)
-                    ))
-                    .with_code("E0371")
-                    .with_primary_label(args[0].span, format!("expected `{expected}`")),
-                );
-            }
-            return Some(HirExpr {
-                kind: HirExprKind::Call {
-                    callee: None,
-                    receiver: None,
-                    target: CallTarget::direct(wk.def_id(), vec![]),
-                    args: vec![ha],
-                },
-                ty: ret_ty,
-                span,
-            });
-        }
-
-        // 2. Resolve primitive / container type for built-in static trait methods (`defaultValue`, `decode`)
-        let target_ty = match type_name {
-            "Bool" => Ty::Bool,
-            "Float64" => Ty::Float64,
-            "String" => Ty::String,
-            "Array" => {
-                let e = recv_targs.first().cloned().or_else(|| match builtin_hint {
-                    Some(Ty::Array(inner)) => Some((**inner).clone()),
-                    _ => None,
-                })?;
-                Ty::array(e)
-            }
-            "Set" => {
-                let e = recv_targs.first().cloned().or_else(|| match builtin_hint {
-                    Some(Ty::Set(inner)) => Some((**inner).clone()),
-                    _ => None,
-                })?;
-                Ty::set(e)
-            }
-            "Dictionary" | "Map" => {
-                let (k, v) = if recv_targs.len() >= 2 {
-                    (recv_targs[0].clone(), recv_targs[1].clone())
-                } else if let Some(Ty::Dict(k, v)) = builtin_hint {
-                    ((**k).clone(), (**v).clone())
-                } else {
-                    return None;
-                };
-                Ty::dict(k, v)
-            }
-            other => Ty::Int(IntKind::from_name(other)?),
-        };
-
-        self.check_builtin_static_trait_call(
-            target_ty,
-            member,
-            method_targs,
-            args,
-            arg_labels,
-            expected,
+        HirExpr::call(
+            CallTarget::direct(WellKnown::SetCtor.def_id(), vec![elem_ty.clone()]),
+            vec![],
+            Ty::set(elem_ty),
             span,
         )
-    }
-
-    /// `T.defaultValue()` or `T.decode(...)` for a type whose conformance
-    /// the compiler supplies.
-    #[allow(clippy::too_many_arguments)]
-    fn check_builtin_static_trait_call(
-        &mut self,
-        target_ty: Ty,
-        member: &ast::Ident,
-        method_targs: &[Ty],
-        args: &[CallArg],
-        arg_labels: &[Option<String>],
-        expected: Option<&Ty>,
-        span: Span,
-    ) -> Option<HirExpr> {
-        if member.name == "defaultValue"
-            && arg_labels.is_empty()
-            && satisfies_trait(
-                self.ctx,
-                &target_ty,
-                WellKnown::DefaultTrait.def_id(),
-                &self.where_env,
-            )
-        {
-            return Some(HirExpr {
-                kind: HirExprKind::Call {
-                    callee: None,
-                    receiver: None,
-                    target: CallTarget::direct(
-                        WellKnown::DefaultValueMethod.def_id(),
-                        vec![target_ty.clone()],
-                    ),
-                    args: vec![],
-                },
-                ty: target_ty,
-                span,
-            });
-        }
-
-        if member.name == "decode"
-            && satisfies_trait(
-                self.ctx,
-                &target_ty,
-                WellKnown::Decode.def_id(),
-                &self.where_env,
-            )
-        {
-            let sig = self.ctx.funcs[&WellKnown::DecodeMethod.def_id()].clone();
-            if let Some(mapping) = match_call_arguments(&sig, arg_labels, args) {
-                return Some(self.check_trait_method_call(
-                    None,
-                    &target_ty,
-                    None,
-                    WellKnown::Decode.def_id(),
-                    WellKnown::DecodeMethod.def_id(),
-                    method_targs,
-                    args,
-                    &mapping,
-                    CallContext::Direct(expected),
-                    false,
-                    span,
-                ));
-            }
-        }
-
-        None
-    }
-
-    /// The type arguments to the left of the dot instantiate the nominal
-    /// type. An impl may bind them in a different order, nest a parameter,
-    /// or require repeated arguments to agree.
-    fn bind_static_receiver(
-        &mut self,
-        def: DefId,
-        sig: &FuncSig,
-        args: &[Ty],
-        span: Span,
-    ) -> (Option<Ty>, HashMap<TypeParamId, Ty>) {
-        if args.is_empty() {
-            return (None, HashMap::new());
-        }
-        let receiver =
-            crate::collect::instantiate_nominal(self.ctx, def, args.to_vec(), span, self.bag);
-        // Inside impl<T> Holder<T>, Holder<T>.make(...) explicitly binds
-        // T to itself. A general inference pass would skip that binding.
-        let subst = sig
-            .owner_ty
-            .as_ref()
-            .and_then(|pattern| crate::traits::match_conformance_head(pattern, &receiver))
-            .unwrap_or_default();
-        (Some(receiver), subst)
-    }
-
-    fn check_explicit_type_arg_arity(
-        &mut self,
-        type_name: &str,
-        expected: usize,
-        found: usize,
-        span: Span,
-    ) -> bool {
-        found == 0 || crate::collect::check_type_arity(type_name, expected, found, span, self.bag)
-    }
-
-    /// The receiver can determine type arguments introduced by an
-    /// inherent impl. Its bounds need checking even when the method
-    /// introduces no type parameters of its own.
-    fn check_inherent_impl_bounds(
-        &mut self,
-        sig: &FuncSig,
-        subst: &HashMap<TypeParamId, Ty>,
-        self_ty: Option<&Ty>,
-        span: Span,
-    ) {
-        let Some(id) = sig.impl_id else { return };
-        let Some(owner) = self.ctx.impls.get(&id).filter(|i| i.trait_def.is_none()) else {
-            return;
-        };
-        if let Some(actual) = self_ty
-            && !actual.is_error()
-            && !actual.contains_infer()
-            && crate::traits::match_conformance_head(&owner.target_ty, actual).is_none()
-        {
-            self.bag.emit(
-                Diagnostic::error(format!(
-                    "method `{}` requires `{}`, found `{}`",
-                    sig.callable_key,
-                    self.ctx.display_ty(&owner.target_ty),
-                    self.ctx.display_ty(actual)
-                ))
-                .with_code("E0368")
-                .with_primary_label(span, "receiver does not match the impl type"),
-            );
-            return;
-        }
-        let bindings = owner
-            .generics
-            .iter()
-            .filter(|gp| !gp.bounds.is_empty())
-            .filter_map(|gp| subst.get(&gp.id).map(|ty| (gp, ty)));
-        self.ctx
-            .check_type_arguments(&sig.name, bindings, &self.where_env, span, self.bag);
-    }
-
-    fn check_generic_param_bounds(
-        &mut self,
-        owner_name: &str,
-        generics: &[crate::hir::HirGenericParam],
-        targs: &[Ty],
-        span: Span,
-    ) {
-        self.ctx.check_type_arguments(
-            owner_name,
-            generics.iter().zip(targs),
-            &self.where_env,
-            span,
-            self.bag,
-        );
-    }
-
-    /// In a trait, only its requirements are known. An impl also sees the
-    /// cases and static methods of its own type.
-    #[allow(clippy::too_many_arguments)]
-    fn check_self_call(
-        &mut self,
-        member: &ast::Ident,
-        method_targs: &[Ty],
-        args: &[CallArg],
-        labels: &[Option<String>],
-        expected: Option<&Ty>,
-        span: Span,
-    ) -> HirExpr {
-        let Some(owner) = self.self_ty.clone() else {
-            self.bag.emit(
-                Diagnostic::error("`Self` is only available in a method")
-                    .with_code("E0359")
-                    .with_primary_label(span, "name the type here"),
-            );
-            return HirExpr::error(span);
-        };
-        if let Some((def, targs)) = Self::nominal_parts(owner.clone()) {
-            return self.check_static_or_enum_call(
-                def,
-                &targs,
-                member,
-                method_targs,
-                args,
-                labels,
-                expected,
-                span,
-            );
-        }
-        if let Some(call) =
-            self.try_static_trait_call(&owner, member, method_targs, args, labels, expected, span)
-        {
-            return call;
-        }
-        self.bag.emit(
-            Diagnostic::error(format!("`Self` has no static method `{}`", member.name))
-                .with_code("E0358")
-                .with_primary_label(member.span, "not found on the implementing type"),
-        );
-        HirExpr::error(span)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn check_static_or_enum_call(
-        &mut self,
-        tdef: DefId,
-        recv_targs: &[Ty],
-        member: &ast::Ident,
-        method_targs: &[Ty],
-        args: &[CallArg],
-        arg_labels: &[Option<String>],
-        expected: Option<&Ty>,
-        span: Span,
-    ) -> HirExpr {
-        let expanded = self.call_alias_target(tdef, recv_targs, span);
-        if expanded.as_ref().is_some_and(Ty::is_error) {
-            return HirExpr::error(span);
-        }
-        let owner = expanded.and_then(Self::nominal_parts);
-        let (tdef, recv_targs) = owner
-            .as_ref()
-            .map_or((tdef, recv_targs), |(def, args)| (*def, args.as_slice()));
-        // 1. Enum variant constructor (`Job.pending(buf)`, `ConfigError.input(e)`, `Result<Int, Never>.ok(42)`)
-        if let Some(einfo) = self.ctx.enums.get(&tdef).cloned()
-            && let Some(c) = einfo.cases.iter().find(|c| c.name == member.name)
-        {
-            self.check_enum_payload_arguments(member, c.payload.len(), &c.labels, Some(args), span);
-            if !self.check_explicit_type_arg_arity(
-                &einfo.name,
-                einfo.generics.len(),
-                recv_targs.len(),
-                span,
-            ) || !self.check_explicit_type_arg_arity(&c.name, 0, method_targs.len(), member.span)
-            {
-                return HirExpr::error(span);
-            }
-            let mut subst = bind_generics(&einfo.generics, recv_targs);
-            // Also seed from expected type if available!
-            if let Some(exp) = self.concrete_hint(expected) {
-                match exp {
-                    Ty::Result { ok, err } if tdef == WellKnown::Result.def_id() => {
-                        if let Some(g0) = einfo.generics.first() {
-                            subst.entry(g0.id).or_insert_with(|| (**ok).clone());
-                        }
-                        if let Some(g1) = einfo.generics.get(1) {
-                            subst.entry(g1.id).or_insert_with(|| (**err).clone());
-                        }
-                    }
-                    Ty::Optional(inner) if tdef == WellKnown::Optional.def_id() => {
-                        if let Some(g0) = einfo.generics.first() {
-                            subst.entry(g0.id).or_insert_with(|| (**inner).clone());
-                        }
-                    }
-                    Ty::Enum { def, args: eargs } if *def == tdef => {
-                        for (gp, a) in einfo.generics.iter().zip(eargs.iter()) {
-                            subst.entry(gp.id).or_insert_with(|| a.clone());
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            return self.check_enum_arguments(&einfo, c, subst, args, span);
-        }
-
-        // 2. Static inherent method (`Port.parse(443)`, `Interval.create(low: 9, high: 2)`)
-        if let Some(methods) = self.ctx.inherent_methods.get(&tdef).cloned() {
-            let static_cands: Vec<DefId> = methods
-                .into_iter()
-                .filter(|&m| self.ctx.funcs[&m].is_static && self.ctx.funcs[&m].name == member.name)
-                .collect();
-            for &mdef in &static_cands {
-                let sig = self.ctx.funcs[&mdef].clone();
-                if let Some(mapping) = match_call_arguments(&sig, arg_labels, args) {
-                    if sig.module_id != self.module_id && !sig.vis.is_pub() {
-                        self.bag.emit(
-                            Diagnostic::error(format!(
-                                "static method `{}.{}` is private",
-                                self.ctx.def_name(tdef),
-                                sig.callable_key
-                            ))
-                            .with_code("E0234")
-                            .with_primary_label(span, "private static method"),
-                        );
-                        return HirExpr::error(span);
-                    }
-                    let nominal = self.ctx.nominal_generics(tdef);
-                    if !self.check_explicit_type_arg_arity(
-                        &self.ctx.def_name(tdef),
-                        nominal.len(),
-                        recv_targs.len(),
-                        span,
-                    ) {
-                        return HirExpr::error(span);
-                    }
-                    let (receiver, subst) = self.bind_static_receiver(tdef, &sig, recv_targs, span);
-                    let target = if sig.is_external_ffi {
-                        CallTarget::ExternalFfi {
-                            module_id: sig.module_id,
-                            c_symbol: sig.ffi_c_symbol.clone().unwrap_or_default(),
-                            is_blocking: sig.ffi_is_blocking,
-                        }
-                    } else {
-                        CallTarget::direct(mdef, vec![])
-                    };
-                    return self.check_call_with_sig(
-                        sig,
-                        None,
-                        receiver.as_ref(),
-                        target,
-                        subst,
-                        method_targs,
-                        args,
-                        &mapping,
-                        CallContext::Direct(expected),
-                        span,
-                    );
-                }
-            }
-            if !static_cands.is_empty() {
-                emit_label_mismatch(
-                    self.ctx,
-                    &member.name,
-                    arg_labels,
-                    span,
-                    args,
-                    &static_cands,
-                    self.bag,
-                );
-                return HirExpr::error(span);
-            }
-        }
-
-        // 3. Reject static call on a trait name directly (e.g. `Decode.decode(from:)` without `T: Decode`)
-        if self.ctx.traits.contains_key(&tdef) {
-            self.bag.emit(
-                Diagnostic::error(format!(
-                    "cannot call static trait method `{}` directly on trait `{}`",
-                    member.name,
-                    self.ctx.def_name(tdef)
-                ))
-                .with_code("E0277")
-                .with_primary_label(span, "call static trait methods through a concrete type or generic parameter `<T: Trait>`"),
-            );
-            return HirExpr::error(span);
-        }
-
-        // 4. Static trait method on concrete type (`Port.decode(from: reader)`)
-        let target_ty = crate::collect::instantiate_nominal(
-            self.ctx,
-            tdef,
-            recv_targs.to_vec(),
-            span,
-            self.bag,
-        );
-        if let Some(expr) = self.try_static_trait_call(
-            &target_ty,
-            member,
-            method_targs,
-            args,
-            arg_labels,
-            expected,
-            span,
-        ) {
-            return expr;
-        }
-
-        // 4b. Built-in static trait methods on concrete nominal types (e.g. `Optional<Int>.defaultValue()`, `Optional<Int>.decode(from:)`)
-        if !target_ty.is_error()
-            && let Some(expr) = self.check_builtin_static_trait_call(
-                target_ty,
-                member,
-                method_targs,
-                args,
-                arg_labels,
-                expected,
-                span,
-            )
-        {
-            return expr;
-        }
-
-        self.bag.emit(
-            Diagnostic::error(format!(
-                "type `{}` has no static method or case `{}`",
-                self.ctx.def_name(tdef),
-                member.name
-            ))
-            .with_code("E0358")
-            .with_primary_label(member.span, "not found on type"),
-        );
-        HirExpr::error(span)
-    }
-
-    /// Apply the same visibility, ambiguity and conformance rules to calls
-    /// on a value, a named type, and a type parameter.
-    fn select_trait_method(
-        &mut self,
-        receiver: &Ty,
-        name: &str,
-        labels: &[Option<String>],
-        args: &[CallArg],
-        is_static: bool,
-        span: Span,
-    ) -> Result<Option<TraitMethod>, ()> {
-        let mut candidates = lookup_trait_method_on_ty(
-            self.ctx,
-            receiver,
-            name,
-            labels,
-            args,
-            &self.where_env,
-            is_static,
-        );
-        if candidates.len() > 1 {
-            let visible = |candidate: &TraitMethod| {
-                self.ctx
-                    .def_module(candidate.trait_def)
-                    .is_some_and(|module| {
-                        module == self.module_id
-                            || self
-                                .ctx
-                                .modules
-                                .get(&self.module_id)
-                                .is_some_and(|m| m.imports.contains(&module))
-                    })
-            };
-            if candidates.iter().any(visible) {
-                candidates.retain(visible);
-            }
-        }
-        // The import can supply the only matching trait on a prelude
-        // receiver. Removing it would make the previously valid call fail.
-        if let [selected] = candidates.as_slice() {
-            self.ctx
-                .note_imported_type(self.module_id, selected.trait_def, span);
-        }
-        if candidates.len() <= 1 {
-            return Ok(candidates.pop());
-        }
-        let names: Vec<_> = candidates
-            .iter()
-            .map(|c| self.ctx.def_name(c.trait_def))
-            .collect();
-        self.bag.emit(
-            Diagnostic::error(format!(
-                "ambiguous call to trait method `{}` on `{}` (provided by traits: {})",
-                CallableKey::new(name, labels.to_vec()),
-                self.ctx.display_ty(receiver),
-                names.join(", ")
-            ))
-            .with_code("E0278")
-            .with_primary_label(span, "ambiguous trait method call"),
-        );
-        Err(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn try_static_trait_call(
-        &mut self,
-        receiver: &Ty,
-        member: &ast::Ident,
-        type_args: &[Ty],
-        args: &[CallArg],
-        labels: &[Option<String>],
-        expected: Option<&Ty>,
-        span: Span,
-    ) -> Option<HirExpr> {
-        match self.select_trait_method(receiver, &member.name, labels, args, true, span) {
-            Ok(Some(hit)) => Some(self.check_trait_method_call(
-                None,
-                receiver,
-                hit.conformance,
-                hit.trait_def,
-                hit.method,
-                type_args,
-                args,
-                &hit.mapping,
-                CallContext::Direct(expected),
-                false,
-                span,
-            )),
-            Ok(None) => None,
-            Err(()) => Some(HirExpr::error(span)),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn check_generic_static_trait_call(
-        &mut self,
-        tp_id: TypeParamId,
-        tp_name: &str,
-        member: &ast::Ident,
-        method_targs: &[Ty],
-        args: &[CallArg],
-        arg_labels: &[Option<String>],
-        expected: Option<&Ty>,
-        span: Span,
-    ) -> HirExpr {
-        let self_ty = Ty::Param {
-            id: tp_id,
-            name: tp_name.to_string(),
-        };
-        if let Some(expr) = self.try_static_trait_call(
-            &self_ty,
-            member,
-            method_targs,
-            args,
-            arg_labels,
-            expected,
-            span,
-        ) {
-            return expr;
-        }
-        self.bag.emit(
-            Diagnostic::error(format!(
-                "type parameter `{tp_name}` has no static trait method `{}`",
-                member.name
-            ))
-            .with_code("E0358")
-            .with_primary_label(
-                member.span,
-                "missing trait bound providing this static method",
-            ),
-        );
-        HirExpr::error(span)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5509,17 +4655,7 @@ impl<'a> FnChecker<'a> {
         span: Span,
         check: impl FnOnce(&mut Self, HirExpr) -> HirExpr,
     ) -> HirExpr {
-        let local = self.alloc_local(
-            "_receiver".into(),
-            inner.clone(),
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            Span::DUMMY,
-        );
+        let local = self.add_local("_receiver", inner.clone(), Span::DUMMY);
         self.locals[local.index()].is_temporary = true;
         let member = check(
             self,

@@ -88,6 +88,10 @@ fn resolve(
     };
     let view = is_view(receiver, "View") || is_view(receiver, "ReversibleView");
     let mut owner = ModuleId::STD_RANGES;
+    let mut in_iter = |function| {
+        owner = ModuleId::STD_ITER;
+        function
+    };
     let function = match name {
         "view" if satisfies_trait(ctx, receiver, WellKnown::Sequence.def_id(), env) => {
             match receiver {
@@ -125,42 +129,18 @@ fn resolve(
         {
             name
         }
-        "compactMap" if stream => {
-            owner = ModuleId::STD_ITER;
-            "streamCompactMap"
-        }
-        "enumerated" if stream => {
-            owner = ModuleId::STD_ITER;
-            "streamEnumerate"
-        }
+        "compactMap" if stream => in_iter("streamCompactMap"),
+        "enumerated" if stream => in_iter("streamEnumerate"),
         "take" if stream => "streamTake",
         "drop" if stream => "streamDrop",
-        "takeWhile" if stream => {
-            owner = ModuleId::STD_ITER;
-            "streamTakeWhile"
-        }
-        "dropWhile" if stream => {
-            owner = ModuleId::STD_ITER;
-            "streamDropWhile"
-        }
-        "stepBy" if stream => {
-            owner = ModuleId::STD_ITER;
-            "streamStepBy"
-        }
-        "chunked" if stream => {
-            owner = ModuleId::STD_ITER;
-            "streamChunked"
-        }
-        "windows" if stream => {
-            owner = ModuleId::STD_ITER;
-            "streamWindows"
-        }
+        "takeWhile" if stream => in_iter("streamTakeWhile"),
+        "dropWhile" if stream => in_iter("streamDropWhile"),
+        "stepBy" if stream => in_iter("streamStepBy"),
+        "chunked" if stream => in_iter("streamChunked"),
+        "windows" if stream => in_iter("streamWindows"),
         "chain" if stream => "streamChain",
         "zip" if stream => "streamZip",
-        "flatMap" if stream => {
-            owner = ModuleId::STD_ITER;
-            "streamFlatMap"
-        }
+        "flatMap" if stream => in_iter("streamFlatMap"),
         _ => return None,
     };
     ctx.modules

@@ -39,17 +39,9 @@ impl FnChecker<'_> {
     }
 
     fn new_pattern_local(&mut self, name: &ast::Ident, ty: &Ty, is_var: bool) -> LocalId {
-        self.alloc_local(
-            name.name.clone(),
-            ty.clone(),
-            is_var,
-            false,
-            false,
-            false,
-            false,
-            false,
-            name.span,
-        )
+        let id = self.add_local(&name.name, ty.clone(), name.span);
+        self.locals[id.index()].is_var = is_var;
+        id
     }
 
     pub(super) fn pattern_binding(

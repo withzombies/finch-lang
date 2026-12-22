@@ -105,6 +105,24 @@ pub struct MetaTypeEntry {
     pub facts: TypeFacts,
 }
 
+impl MetaTypeEntry {
+    /// An entry without members or facts.
+    fn new(id: DefId, name: &str, kind: MetaTypeKind, generics: &[HirGenericParam]) -> Self {
+        Self {
+            source_def_id: id,
+            name: name.to_string(),
+            kind,
+            generics: generics.to_vec(),
+            fields: Vec::new(),
+            cases: Vec::new(),
+            alias_target: None,
+            synthesized_init_pub: false,
+            synthesized_copy_pub: false,
+            facts: TypeFacts::default(),
+        }
+    }
+}
+
 /// Parameter signature recorded in `.meta`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetaParamEntry {
@@ -222,88 +240,46 @@ impl ModuleSummary {
 
         // ---- Section 2: Public Types ----
         let mut types = Vec::new();
-        for s in &hmod.structs {
-            if !s.vis.is_pub() {
-                continue;
-            }
-            let syn_pub = s
-                .synthesized_ops
-                .as_ref()
-                .is_some_and(|ops| ops.vis.is_pub());
+        let facts = |def| pkg.type_facts.get(&def).cloned().unwrap_or_default();
+        for s in hmod.structs.iter().filter(|s| s.vis.is_pub()) {
+            let ops = s.synthesized_ops.as_ref();
+            let syn_pub = ops.is_some_and(|ops| ops.vis.is_pub());
             types.push(MetaTypeEntry {
-                source_def_id: s.def_id,
-                name: s.name.clone(),
-                kind: MetaTypeKind::Struct,
-                generics: s.generics.clone(),
                 fields: s.fields.iter().map(field_entry).collect(),
-                cases: vec![],
-                alias_target: None,
                 synthesized_init_pub: syn_pub,
                 synthesized_copy_pub: syn_pub,
-                facts: pkg.type_facts.get(&s.def_id).cloned().unwrap_or_default(),
+                facts: facts(s.def_id),
+                ..MetaTypeEntry::new(s.def_id, &s.name, MetaTypeKind::Struct, &s.generics)
             });
         }
-        for c in &hmod.classes {
-            if !c.vis.is_pub() {
-                continue;
-            }
+        for c in hmod.classes.iter().filter(|c| c.vis.is_pub()) {
+            let kind = if c.is_actor {
+                MetaTypeKind::Actor
+            } else {
+                MetaTypeKind::Class
+            };
             types.push(MetaTypeEntry {
-                source_def_id: c.def_id,
-                name: c.name.clone(),
-                kind: if c.is_actor {
-                    MetaTypeKind::Actor
-                } else {
-                    MetaTypeKind::Class
-                },
-                generics: c.generics.clone(),
                 fields: c.fields.iter().map(field_entry).collect(),
-                cases: vec![],
-                alias_target: None,
-                synthesized_init_pub: false,
-                synthesized_copy_pub: false,
-                facts: pkg.type_facts.get(&c.def_id).cloned().unwrap_or_default(),
+                facts: facts(c.def_id),
+                ..MetaTypeEntry::new(c.def_id, &c.name, kind, &c.generics)
             });
         }
-        for e in &hmod.enums {
-            if !e.vis.is_pub() {
-                continue;
-            }
+        for e in hmod.enums.iter().filter(|e| e.vis.is_pub()) {
+            let cases = e.cases.iter().map(|c| MetaEnumCaseEntry {
+                tag: c.tag,
+                name: c.name.clone(),
+                payload: c.payload.clone(),
+            });
             types.push(MetaTypeEntry {
-                source_def_id: e.def_id,
-                name: e.name.clone(),
-                kind: MetaTypeKind::Enum,
-                generics: e.generics.clone(),
-                fields: vec![],
-                cases: e
-                    .cases
-                    .iter()
-                    .map(|c| MetaEnumCaseEntry {
-                        tag: c.tag,
-                        name: c.name.clone(),
-                        payload: c.payload.clone(),
-                    })
-                    .collect(),
-                alias_target: None,
-                synthesized_init_pub: false,
-                synthesized_copy_pub: false,
-                facts: pkg.type_facts.get(&e.def_id).cloned().unwrap_or_default(),
+                cases: cases.collect(),
+                facts: facts(e.def_id),
+                ..MetaTypeEntry::new(e.def_id, &e.name, MetaTypeKind::Enum, &e.generics)
             });
         }
-        for ta in &hmod.type_aliases {
-            if !ta.vis.is_pub() {
-                continue;
-            }
+        for ta in hmod.type_aliases.iter().filter(|ta| ta.vis.is_pub()) {
             types.push(MetaTypeEntry {
-                source_def_id: ta.def_id,
-                name: ta.name.clone(),
-                kind: MetaTypeKind::TypeAlias,
-                generics: ta.generics.clone(),
-                fields: vec![],
-                cases: vec![],
                 alias_target: Some(ta.target.clone()),
-                synthesized_init_pub: false,
-                synthesized_copy_pub: false,
-                facts: TypeFacts::default(),
+                ..MetaTypeEntry::new(ta.def_id, &ta.name, MetaTypeKind::TypeAlias, &ta.generics)
             });
         }
         types.sort_by(|a, b| a.name.cmp(&b.name));

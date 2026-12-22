@@ -1018,6 +1018,20 @@ pub struct HirExpr {
 }
 
 impl HirExpr {
+    /// A call without a receiver.
+    pub(crate) fn call(target: CallTarget, args: Vec<Self>, ty: Ty, span: Span) -> Self {
+        Self {
+            kind: HirExprKind::Call {
+                callee: None,
+                receiver: None,
+                target,
+                args,
+            },
+            ty,
+            span,
+        }
+    }
+
     /// Rebuild an expression from a folded constant with its contextual type.
     /// Aggregates must go through ordinary HIR lowering so their tags, fields
     /// and ownership all use the same layout as an explicit constructor.
