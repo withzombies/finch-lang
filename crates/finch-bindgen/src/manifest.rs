@@ -313,22 +313,22 @@ pub fn validate_rust_package_config(
     pkg_name: &str,
     cfg: &RustPackageConfig,
 ) -> Result<(), BindgenError> {
-    if !is_valid_finch_ident(pkg_name) {
-        return Err(BindgenError::ManifestValidation {
+    let invalid = |message: String| {
+        Err(BindgenError::ManifestValidation {
             package: Some(pkg_name.to_string()),
-            message: format!(
-                "Finch package name `{pkg_name}` must be a valid Finch identifier (start with ASCII letter or `_`, followed by ASCII alphanumerics or `_`)"
-            ),
-        });
+            message,
+        })
+    };
+    if !is_valid_finch_ident(pkg_name) {
+        return invalid(format!(
+            "Finch package name `{pkg_name}` must be a valid Finch identifier (start with ASCII letter or `_`, followed by ASCII alphanumerics or `_`)"
+        ));
     }
 
     if let Some(crate_name) = &cfg.crate_name
         && (crate_name.trim().is_empty() || !is_valid_package_ident(crate_name))
     {
-        return Err(BindgenError::ManifestValidation {
-            package: Some(pkg_name.to_string()),
-            message: format!("invalid Rust crate name `{crate_name}`"),
-        });
+        return invalid(format!("invalid Rust crate name `{crate_name}`"));
     }
 
     let has_path = cfg.path.is_some();
@@ -336,49 +336,31 @@ pub fn validate_rust_package_config(
     let has_crate = cfg.crate_name.is_some();
 
     if !has_path && !has_version {
-        return Err(BindgenError::ManifestValidation {
-            package: Some(pkg_name.to_string()),
-            message: "must specify either `path` or `version` (with `crate`)".to_string(),
-        });
+        return invalid("must specify either `path` or `version` (with `crate`)".to_string());
     }
     if has_version && !has_crate && !has_path {
-        return Err(BindgenError::ManifestValidation {
-            package: Some(pkg_name.to_string()),
-            message: "registry dependency with `version` must also specify `crate`".to_string(),
-        });
+        return invalid("registry dependency with `version` must also specify `crate`".to_string());
     }
 
     if let ExportPolicy::Selected(items) = &cfg.exports {
         if items.is_empty() {
-            return Err(BindgenError::ManifestValidation {
-                package: Some(pkg_name.to_string()),
-                message: "`exports` list cannot be empty; list at least one public Rust path or use `exports = \"*\"`".to_string(),
-            });
+            return invalid("`exports` list cannot be empty; list at least one public Rust path or use `exports = \"*\"`".to_string());
         }
         let mut seen = BTreeSet::new();
         for item in items {
             let trimmed = item.trim();
             if trimmed.is_empty() || trimmed != item || !is_valid_rust_path(trimmed) {
-                return Err(BindgenError::ManifestValidation {
-                    package: Some(pkg_name.to_string()),
-                    message: format!("invalid Rust export path `{item}` in `exports`"),
-                });
+                return invalid(format!("invalid Rust export path `{item}` in `exports`"));
             }
             if !seen.insert(trimmed) {
-                return Err(BindgenError::ManifestValidation {
-                    package: Some(pkg_name.to_string()),
-                    message: format!("duplicate export path `{item}` in `exports`"),
-                });
+                return invalid(format!("duplicate export path `{item}` in `exports`"));
             }
         }
     }
 
     for (rust_path, finch_name) in &cfg.renames {
         if !is_valid_rust_path(rust_path) {
-            return Err(BindgenError::ManifestValidation {
-                package: Some(pkg_name.to_string()),
-                message: format!("invalid Rust path `{rust_path}` in `renames`"),
-            });
+            return invalid(format!("invalid Rust path `{rust_path}` in `renames`"));
         }
         if !is_valid_finch_ident(finch_name) {
             return Err(BindgenError::InvalidRename {
@@ -392,37 +374,27 @@ pub fn validate_rust_package_config(
 
     for blocking_path in &cfg.blocking {
         if !is_valid_rust_path(blocking_path) {
-            return Err(BindgenError::ManifestValidation {
-                package: Some(pkg_name.to_string()),
-                message: format!("invalid Rust path `{blocking_path}` in `blocking`"),
-            });
+            return invalid(format!("invalid Rust path `{blocking_path}` in `blocking`"));
         }
     }
 
     for send_ty in &cfg.send_types {
         if !is_valid_rust_path(send_ty) {
-            return Err(BindgenError::ManifestValidation {
-                package: Some(pkg_name.to_string()),
-                message: format!("invalid Rust type path `{send_ty}` in `send_types`"),
-            });
+            return invalid(format!(
+                "invalid Rust type path `{send_ty}` in `send_types`"
+            ));
         }
     }
 
     for (rust_path, labels) in &cfg.labels {
         if !is_valid_rust_path(rust_path) {
-            return Err(BindgenError::ManifestValidation {
-                package: Some(pkg_name.to_string()),
-                message: format!("invalid Rust path `{rust_path}` in `labels`"),
-            });
+            return invalid(format!("invalid Rust path `{rust_path}` in `labels`"));
         }
         for label in labels {
             if label != "_" && !is_valid_finch_ident(label) {
-                return Err(BindgenError::ManifestValidation {
-                    package: Some(pkg_name.to_string()),
-                    message: format!(
-                        "invalid external label `{label}` for `{rust_path}` in `labels`"
-                    ),
-                });
+                return invalid(format!(
+                    "invalid external label `{label}` for `{rust_path}` in `labels`"
+                ));
             }
         }
     }
@@ -430,46 +402,30 @@ pub fn validate_rust_package_config(
     Ok(())
 }
 
+/// Checks whether `name` starts like an ASCII identifier and continues with
+/// letters, digits, `_` or a character that `also` accepts.
+fn is_ascii_ident(name: &str, also: impl Fn(char) -> bool) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || also(c))
+}
+
 /// Checks whether `name` is a valid package/crate name (allows `-` as in Cargo).
 fn is_valid_package_ident(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_alphabetic() || first == '_') {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    is_ascii_ident(name, |c| c == '-')
 }
 
 /// Checks whether `name` is a valid Finch identifier.
 pub(crate) fn is_valid_finch_ident(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_alphabetic() || first == '_') {
-        return false;
-    }
-    if name == "_" {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    name != "_" && is_ascii_ident(name, |_| false)
 }
 
 /// Checks whether `path` is a non-empty `::`-separated Rust path of valid identifiers.
 pub(crate) fn is_valid_rust_path(path: &str) -> bool {
-    if path.is_empty() {
-        return false;
-    }
-    path.split("::").all(|seg| {
-        let mut chars = seg.chars();
-        let Some(first) = chars.next() else {
-            return false;
-        };
-        (first.is_ascii_alphabetic() || first == '_')
-            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-    })
+    path.split("::")
+        .all(|segment| is_ascii_ident(segment, |_| false))
 }
 
 #[cfg(test)]

@@ -220,9 +220,19 @@ pub fn generate_rust_external_module(
     rust_dep: &RustPackageConfig,
     target: SupportedTarget,
 ) -> Result<(GeneratedPackageBinding, ExternalModuleSummary), BindgenError> {
+    bind_package(manifest_dir, package_name, rust_dep, target, None)
+}
+
+fn bind_package(
+    manifest_dir: &Path,
+    package_name: &str,
+    rust_dep: &RustPackageConfig,
+    target: SupportedTarget,
+    finch_abi_path: Option<&Path>,
+) -> Result<(GeneratedPackageBinding, ExternalModuleSummary), BindgenError> {
     let options = ShimGenOptions {
         manifest_dir: Some(manifest_dir.to_path_buf()),
-        finch_abi_path: None,
+        finch_abi_path: finch_abi_path.map(Path::to_path_buf),
         target_crate_ident: None,
     };
     let binding = generate_package_binding_from_dir(
@@ -267,18 +277,8 @@ pub fn build_rust_wrapper_staticlib_with_options(
     release: bool,
     finch_abi_path: Option<&Path>,
 ) -> Result<(ExternalModuleSummary, PathBuf), BindgenError> {
-    let options = ShimGenOptions {
-        manifest_dir: Some(manifest_dir.to_path_buf()),
-        finch_abi_path: finch_abi_path.map(Path::to_path_buf),
-        target_crate_ident: None,
-    };
-    let binding = generate_package_binding_from_dir(
-        package_name,
-        rust_dep,
-        Some(target.canonical_triple()),
-        &options,
-    )?;
-    let external = binding_summary_to_external_module(&binding.summary);
+    let (binding, external) =
+        bind_package(manifest_dir, package_name, rust_dep, target, finch_abi_path)?;
     let archive_path = build_generated_wrapper_staticlib(&binding, target, cache_dir, release)?;
     Ok((external, archive_path))
 }

@@ -852,18 +852,7 @@ fn emit_param_marshaling(
     call_args: &mut Vec<String>,
 ) {
     match ty {
-        RustType::I8
-        | RustType::I16
-        | RustType::I32
-        | RustType::I64
-        | RustType::U8
-        | RustType::U16
-        | RustType::U32
-        | RustType::U64
-        | RustType::Isize
-        | RustType::Usize
-        | RustType::F64
-        | RustType::Bool => {
+        scalar if scalar.is_scalar() => {
             c_params.push(cname, ty);
             call_args.push(cname.to_string());
         }
@@ -948,18 +937,7 @@ fn emit_param_marshaling(
 fn leaf_c_type(ty: &RustType) -> Option<String> {
     match ty {
         RustType::Unit => None,
-        RustType::I8
-        | RustType::I16
-        | RustType::I32
-        | RustType::I64
-        | RustType::U8
-        | RustType::U16
-        | RustType::U32
-        | RustType::U64
-        | RustType::Isize
-        | RustType::Usize
-        | RustType::F64
-        | RustType::Bool => Some(ty.to_string()),
+        scalar if scalar.is_scalar() => Some(ty.to_string()),
         RustType::StrRef | RustType::ByteSliceRef | RustType::StringOwned | RustType::VecU8 => {
             Some("FinchOwnedBuf".to_string())
         }
@@ -1016,18 +994,7 @@ fn emit_return_marshaling(
 ) -> (String, Vec<String>) {
     match ret_ty {
         RustType::Unit => ("()".to_string(), vec!["__finch_res".to_string()]),
-        RustType::I8
-        | RustType::I16
-        | RustType::I32
-        | RustType::I64
-        | RustType::U8
-        | RustType::U16
-        | RustType::U32
-        | RustType::U64
-        | RustType::Isize
-        | RustType::Usize
-        | RustType::F64
-        | RustType::Bool => (ret_ty.to_string(), vec!["__finch_res".to_string()]),
+        scalar if scalar.is_scalar() => (ret_ty.to_string(), vec!["__finch_res".to_string()]),
         RustType::StrRef | RustType::ByteSliceRef | RustType::StringOwned | RustType::VecU8 => {
             c_params.push("out_ret", "*mut FinchOwnedBuf");
             let body = emit_out_write("out_ret", ret_ty, "__finch_res");

@@ -651,6 +651,15 @@ pub struct RustFunctionItem {
 }
 
 impl RustFunctionItem {
+    /// The opaque types that a call needs: the owner, the parameters and the result.
+    fn collect_opaque_types(&self, out: &mut BTreeSet<String>) {
+        out.extend(self.owner_type.clone());
+        for param in &self.params {
+            param.ty.collect_opaque_types(out);
+        }
+        self.return_type.collect_opaque_types(out);
+    }
+
     /// Formats a canonical Rust signature string for API snapshots and diffs.
     pub fn canonical_signature(&self) -> String {
         let mut parts = Vec::new();
@@ -1134,14 +1143,7 @@ pub fn resolve_exports(
                     }
                     // Pulling in a method or signature type pulls in the opaque type
                     // itself, WITHOUT pulling in unselected methods on that type.
-                    if let Some(owner) = &func.owner_type {
-                        required_type_names.insert(owner.clone());
-                    }
-                    for param in &func.params {
-                        param.ty.collect_opaque_types(&mut required_type_names);
-                    }
-                    func.return_type
-                        .collect_opaque_types(&mut required_type_names);
+                    func.collect_opaque_types(&mut required_type_names);
                     exported_func_map.insert(func.rust_path.clone(), func.clone());
                 } else if let Some(ty) = inventory.types.get(path) {
                     if !ty.is_pub {
@@ -1204,14 +1206,7 @@ pub fn resolve_exports(
             for func in inventory.functions.values().filter(|f| f.is_pub) {
                 match func.validate_bridgeable(package_name) {
                     Ok(()) => {
-                        if let Some(owner) = &func.owner_type {
-                            required_type_names.insert(owner.clone());
-                        }
-                        for param in &func.params {
-                            param.ty.collect_opaque_types(&mut required_type_names);
-                        }
-                        func.return_type
-                            .collect_opaque_types(&mut required_type_names);
+                        func.collect_opaque_types(&mut required_type_names);
                         exported_func_map.insert(func.rust_path.clone(), func.clone());
                     }
                     Err(info) => {
@@ -1564,7 +1559,7 @@ impl CrateSourceCollector {
     ) -> Result<(), BindgenError> {
         let mut active_cfg = true;
 
-        'items: while *idx < tokens.len() {
+        while *idx < tokens.len() {
             if stop_at_rbrace.is_some() && is_punct(&tokens[*idx], '}') {
                 *idx += 1;
                 return Ok(());
@@ -1598,46 +1593,11 @@ impl CrateSourceCollector {
             }
 
             // Skip optional qualifiers (`const`, `async`, `unsafe`, `extern "..."`, `default`).
-            let mut is_async = false;
-            let mut is_unsafe = false;
-            loop {
-                if *idx >= tokens.len() {
-                    break;
-                }
-                match &tokens[*idx].kind {
-                    TokKind::Ident(kw) if kw == "async" => {
-                        is_async = true;
-                        *idx += 1;
-                    }
-                    TokKind::Ident(kw) if kw == "unsafe" => {
-                        is_unsafe = true;
-                        *idx += 1;
-                    }
-                    TokKind::Ident(kw) if kw == "const" => {
-                        // Distinguish `const fn` from `const FOO: T = ...;`
-                        if matches!(
-                            tokens.get(*idx + 1).map(|t| &t.kind),
-                            Some(TokKind::Ident(next)) if next == "fn" || next == "unsafe" || next == "extern"
-                        ) {
-                            *idx += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    TokKind::Ident(kw) if kw == "extern" => {
-                        *idx += 1;
-                        if matches!(tokens.get(*idx).map(|t| &t.kind), Some(TokKind::Literal(_))) {
-                            *idx += 1;
-                        }
-                        // A foreign block is a complete item. Restart at the
-                        // next item's attributes and visibility (or module end).
-                        if *idx < tokens.len() && is_punct(&tokens[*idx], '{') {
-                            skip_balanced(tokens, idx, '{', '}');
-                            continue 'items;
-                        }
-                    }
-                    _ => break,
-                }
+            let qualifiers = parse_qualifiers(tokens, idx);
+            // A foreign block is a complete item.
+            if qualifiers.is_extern && tokens.get(*idx).is_some_and(|tok| is_punct(tok, '{')) {
+                skip_balanced(tokens, idx, '{', '}');
+                continue;
             }
 
             if *idx >= tokens.len() {
@@ -1655,8 +1615,7 @@ impl CrateSourceCollector {
                         &[],
                         mod_path,
                         effectively_pub,
-                        is_async,
-                        is_unsafe,
+                        &qualifiers,
                         Some(file_path.display().to_string()),
                         Some(line),
                     ) && cfg_enabled
@@ -1902,41 +1861,7 @@ impl CrateSourceCollector {
             let cfg_ok = item_cfg;
             item_cfg = true;
 
-            let mut is_async = false;
-            let mut is_unsafe = false;
-            loop {
-                if *idx >= tokens.len() {
-                    break;
-                }
-                match &tokens[*idx].kind {
-                    TokKind::Ident(kw) if kw == "async" => {
-                        is_async = true;
-                        *idx += 1;
-                    }
-                    TokKind::Ident(kw) if kw == "unsafe" => {
-                        is_unsafe = true;
-                        *idx += 1;
-                    }
-                    TokKind::Ident(kw) if kw == "const" => {
-                        if matches!(
-                            tokens.get(*idx + 1).map(|t| &t.kind),
-                            Some(TokKind::Ident(next)) if next == "fn" || next == "unsafe"
-                        ) {
-                            *idx += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    TokKind::Ident(kw) if kw == "extern" => {
-                        *idx += 1;
-                        if matches!(tokens.get(*idx).map(|t| &t.kind), Some(TokKind::Literal(_))) {
-                            *idx += 1;
-                        }
-                    }
-                    _ => break,
-                }
-            }
-
+            let qualifiers = parse_qualifiers(tokens, idx);
             if *idx >= tokens.len() {
                 break;
             }
@@ -1950,8 +1875,7 @@ impl CrateSourceCollector {
                     &impl_generics,
                     mod_path,
                     mod_is_pub && method_is_pub,
-                    is_async,
-                    is_unsafe,
+                    &qualifiers,
                     Some(file_path.display().to_string()),
                     Some(line),
                 ) && cfg_ok
@@ -2110,8 +2034,7 @@ fn parse_fn_item(
     impl_generics: &[String],
     mod_path: &[String],
     is_pub: bool,
-    is_async: bool,
-    is_unsafe: bool,
+    qualifiers: &Qualifiers,
     source_file: Option<String>,
     line: Option<usize>,
 ) -> Option<RustFunctionItem> {
@@ -2161,9 +2084,9 @@ fn parse_fn_item(
         is_pub,
         receiver,
         generics,
-        is_async,
+        is_async: qualifiers.is_async,
         requires_static_input,
-        is_unsafe,
+        is_unsafe: qualifiers.is_unsafe,
         params,
         return_type,
         source_file,
@@ -2367,6 +2290,42 @@ fn parse_visibility(tokens: &[Tok], idx: &mut usize) -> bool {
     }
 }
 
+/// The words that may stand between the visibility and `fn`.
+#[derive(Default)]
+struct Qualifiers {
+    is_async: bool,
+    is_unsafe: bool,
+    is_extern: bool,
+}
+
+fn parse_qualifiers(tokens: &[Tok], idx: &mut usize) -> Qualifiers {
+    let mut found = Qualifiers::default();
+    while let Some(TokKind::Ident(word)) = tokens.get(*idx).map(|tok| &tok.kind) {
+        match word.as_str() {
+            "async" => found.is_async = true,
+            "unsafe" => found.is_unsafe = true,
+            "extern" => {
+                found.is_extern = true;
+                if matches!(
+                    tokens.get(*idx + 1).map(|tok| &tok.kind),
+                    Some(TokKind::Literal(_))
+                ) {
+                    *idx += 1;
+                }
+            }
+            // `const FOO: T = ...;` is an item of its own.
+            "const"
+                if matches!(
+                    tokens.get(*idx + 1).map(|tok| &tok.kind),
+                    Some(TokKind::Ident(next)) if matches!(next.as_str(), "fn" | "unsafe" | "extern")
+                ) => {}
+            _ => break,
+        }
+        *idx += 1;
+    }
+    found
+}
+
 fn parse_generic_params(tokens: &[Tok], idx: &mut usize) -> Vec<String> {
     if *idx >= tokens.len() || !is_punct(&tokens[*idx], '<') {
         return Vec::new();
@@ -2476,46 +2435,69 @@ fn collect_until_semicolon(tokens: &[Tok], idx: &mut usize) -> Vec<Tok> {
     out
 }
 
+/// How many brackets of each kind are open. A closing bracket without an
+/// opening one, such as the `>` of a comparison, is ignored.
+#[derive(Default)]
+struct Nesting {
+    angle: usize,
+    paren: usize,
+    bracket: usize,
+    brace: usize,
+}
+
+impl Nesting {
+    fn is_top_level(&self) -> bool {
+        self.angle == 0 && self.in_angles_only()
+    }
+
+    /// Nothing but `<` is open. An item can compare values with `<`.
+    fn in_angles_only(&self) -> bool {
+        self.paren == 0 && self.bracket == 0 && self.brace == 0
+    }
+
+    fn step(&mut self, tok: &Tok) {
+        let TokKind::Punct(punct) = tok.kind else {
+            return;
+        };
+        let (depth, opens) = match punct {
+            '<' => (&mut self.angle, true),
+            '>' => (&mut self.angle, false),
+            '(' => (&mut self.paren, true),
+            ')' => (&mut self.paren, false),
+            '[' => (&mut self.bracket, true),
+            ']' => (&mut self.bracket, false),
+            '{' => (&mut self.brace, true),
+            '}' => (&mut self.brace, false),
+            _ => return,
+        };
+        *depth = if opens {
+            *depth + 1
+        } else {
+            depth.saturating_sub(1)
+        };
+    }
+}
+
 fn collect_type_until_body_or_where(tokens: &[Tok], idx: &mut usize) -> String {
-    let mut out = Vec::new();
-    let mut angle = 0usize;
-    let mut paren = 0usize;
-    let mut bracket = 0usize;
-    while *idx < tokens.len() {
-        let tok = &tokens[*idx];
-        if angle == 0 && paren == 0 && bracket == 0 {
-            if is_punct(tok, '{') || is_punct(tok, ';') {
-                break;
-            }
-            if matches!(&tok.kind, TokKind::Ident(kw) if kw == "where") {
-                break;
-            }
+    let start = *idx;
+    let mut nesting = Nesting::default();
+    while let Some(tok) = tokens.get(*idx) {
+        let ends = is_punct(tok, '{')
+            || is_punct(tok, ';')
+            || matches!(&tok.kind, TokKind::Ident(kw) if kw == "where");
+        if ends && nesting.is_top_level() {
+            break;
         }
-        if is_punct(tok, '<') {
-            angle += 1;
-        } else if is_punct(tok, '>') {
-            angle = angle.saturating_sub(1);
-        } else if is_punct(tok, '(') {
-            paren += 1;
-        } else if is_punct(tok, ')') {
-            paren = paren.saturating_sub(1);
-        } else if is_punct(tok, '[') {
-            bracket += 1;
-        } else if is_punct(tok, ']') {
-            bracket = bracket.saturating_sub(1);
-        }
-        out.push(tok.clone());
+        nesting.step(tok);
         *idx += 1;
     }
-    render_tokens(&out)
+    render_tokens(&tokens[start..*idx])
 }
 
 fn skip_item_tail(tokens: &[Tok], idx: &mut usize) {
-    let mut paren = 0usize;
-    let mut bracket = 0usize;
-    while *idx < tokens.len() {
-        let tok = &tokens[*idx];
-        if paren == 0 && bracket == 0 {
+    let mut nesting = Nesting::default();
+    while let Some(tok) = tokens.get(*idx) {
+        if nesting.in_angles_only() {
             if is_punct(tok, ';') {
                 *idx += 1;
                 return;
@@ -2525,15 +2507,7 @@ fn skip_item_tail(tokens: &[Tok], idx: &mut usize) {
                 return;
             }
         }
-        if is_punct(tok, '(') {
-            paren += 1;
-        } else if is_punct(tok, ')') {
-            paren = paren.saturating_sub(1);
-        } else if is_punct(tok, '[') {
-            bracket += 1;
-        } else if is_punct(tok, ']') {
-            bracket = bracket.saturating_sub(1);
-        }
+        nesting.step(tok);
         *idx += 1;
     }
 }
@@ -2541,33 +2515,13 @@ fn skip_item_tail(tokens: &[Tok], idx: &mut usize) {
 fn split_tokens_top_level_comma(tokens: &[Tok]) -> Vec<Vec<Tok>> {
     let mut res = Vec::new();
     let mut cur = Vec::new();
-    let mut angle = 0usize;
-    let mut paren = 0usize;
-    let mut bracket = 0usize;
-    let mut brace = 0usize;
-
+    let mut nesting = Nesting::default();
     for tok in tokens {
-        if angle == 0 && paren == 0 && bracket == 0 && brace == 0 && is_punct(tok, ',') {
+        if is_punct(tok, ',') && nesting.is_top_level() {
             res.push(std::mem::take(&mut cur));
             continue;
         }
-        if is_punct(tok, '<') {
-            angle += 1;
-        } else if is_punct(tok, '>') {
-            angle = angle.saturating_sub(1);
-        } else if is_punct(tok, '(') {
-            paren += 1;
-        } else if is_punct(tok, ')') {
-            paren = paren.saturating_sub(1);
-        } else if is_punct(tok, '[') {
-            bracket += 1;
-        } else if is_punct(tok, ']') {
-            bracket = bracket.saturating_sub(1);
-        } else if is_punct(tok, '{') {
-            brace += 1;
-        } else if is_punct(tok, '}') {
-            brace = brace.saturating_sub(1);
-        }
+        nesting.step(tok);
         cur.push(tok.clone());
     }
     if !cur.is_empty() {
@@ -2577,28 +2531,12 @@ fn split_tokens_top_level_comma(tokens: &[Tok]) -> Vec<Vec<Tok>> {
 }
 
 fn find_top_level_colon(tokens: &[Tok]) -> Option<usize> {
-    let mut paren = 0usize;
-    let mut bracket = 0usize;
-    let mut angle = 0usize;
-    for (i, tok) in tokens.iter().enumerate() {
-        if paren == 0 && bracket == 0 && angle == 0 && is_punct(tok, ':') {
-            return Some(i);
-        }
-        if is_punct(tok, '(') {
-            paren += 1;
-        } else if is_punct(tok, ')') {
-            paren = paren.saturating_sub(1);
-        } else if is_punct(tok, '[') {
-            bracket += 1;
-        } else if is_punct(tok, ']') {
-            bracket = bracket.saturating_sub(1);
-        } else if is_punct(tok, '<') {
-            angle += 1;
-        } else if is_punct(tok, '>') {
-            angle = angle.saturating_sub(1);
-        }
-    }
-    None
+    let mut nesting = Nesting::default();
+    tokens.iter().position(|tok| {
+        let found = is_punct(tok, ':') && nesting.is_top_level();
+        nesting.step(tok);
+        found
+    })
 }
 
 fn render_tokens(tokens: &[Tok]) -> String {
@@ -3248,6 +3186,29 @@ exports = ["private_add"]
             resolve_exports("sample", &m.rust["sample"], &inv),
             Err(BindgenError::PrivateExport { ref rust_path, .. }) if rust_path == "private_add"
         ));
+    }
+
+    #[test]
+    fn reads_the_type_after_a_struct_pattern() {
+        let source = "pub fn area(Size { width: w, height: h }: Size) -> i64 { w * h }";
+        let context = ExtractContext::new(SupportedTarget::LinuxArm64, []);
+        let inventory = parse_rust_source("shapes", source, &context).unwrap();
+        let params = &inventory.functions["area"].params;
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].ty, RustType::Opaque("Size".to_string()));
+    }
+
+    #[test]
+    fn a_constant_method_can_name_its_calling_convention() {
+        let source = r#"
+            pub struct Size;
+            impl Size {
+                pub const extern "C" fn side() -> i64 { 1 }
+            }
+        "#;
+        let context = ExtractContext::new(SupportedTarget::LinuxArm64, []);
+        let inventory = parse_rust_source("shapes", source, &context).unwrap();
+        assert!(inventory.functions["Size::side"].is_pub);
     }
 
     #[test]
