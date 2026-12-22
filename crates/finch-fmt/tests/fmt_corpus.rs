@@ -837,3 +837,16 @@ fn f_strings_keep_source_labels_nested_quotes_and_sign_flags() {
         fmt_default(&format!("func test() {{\n    print({multiline})\n}}\n")).contains(multiline)
     );
 }
+
+#[test]
+fn sendable_function_types_keep_their_parentheses() {
+    let src = "struct Route {\nlet run:( (Int)->Int )&Send\nlet other: (((Int) -> Int)& Send)?\n}\ntypealias Work=(()->Void)&Send\n";
+    let expected = "\
+struct Route {
+    let run: ((Int) -> Int) & Send
+    let other: (((Int) -> Int) & Send)?
+}
+typealias Work = (() -> Void) & Send
+";
+    assert_eq!(fmt_default(src), expected);
+}

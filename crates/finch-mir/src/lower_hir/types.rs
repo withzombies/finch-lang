@@ -191,13 +191,19 @@ impl<'pkg> LowerCtx<'pkg> {
             }
             Ty::Enum { def, args } => MirType::Enum(self.ensure_enum(*def, args)),
             Ty::Opaque { def, args } => self.lower_opaque_ty(*def, args),
-            Ty::Fn { params, ret, .. } => {
+            Ty::Fn {
+                params,
+                ret,
+                is_send,
+                ..
+            } => {
                 let mparams = params.iter().map(|p| self.lower_ty(p)).collect();
                 let mret = self.lower_ty(ret);
                 MirType::Closure {
                     abi: crate::ClosureAbi::Outcome(None),
                     params: mparams,
                     ret: Box::new(mret),
+                    is_send: *is_send,
                 }
             }
             Ty::Existential { traits, is_send } => MirType::Existential {
@@ -903,7 +909,7 @@ impl<'pkg> LowerCtx<'pkg> {
             Ty::Dict(k, v) => self.is_ty_send(k) && self.is_ty_send(v),
             Ty::Result { ok, err } => self.is_ty_send(ok) && self.is_ty_send(err),
             Ty::Tuple(fs) => fs.iter().all(|f| self.is_ty_send(&f.ty)),
-            Ty::Existential { is_send, .. } => *is_send,
+            Ty::Existential { is_send, .. } | Ty::Fn { is_send, .. } => *is_send,
             Ty::Struct { def, args }
             | Ty::Enum { def, args }
             | Ty::Class { def, args }

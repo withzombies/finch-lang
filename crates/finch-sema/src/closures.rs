@@ -268,6 +268,8 @@ struct ClosureEnforcer<'a> {
     calls: &'a calls::CallTargets,
     /// Incoming reducers whose call sites must validate the next iteration.
     reducer_params: HashSet<LocalId>,
+    /// Where the errors about the captures of the last closure begin.
+    capture_errors: usize,
     ctx: &'a SemaContext,
     factories: &'a BTreeMap<DefId, ValueShareProof>,
     where_env: WhereEnv,
@@ -360,6 +362,7 @@ fn check_fn_closures(
     let mut enforcer = ClosureEnforcer {
         calls: &calls,
         reducer_params,
+        capture_errors: 0,
         ctx,
         factories,
         where_env,
@@ -682,6 +685,54 @@ impl<'a> ClosureEnforcer<'a> {
         }
     }
 
+    /// `((A) -> B) & Send` can be stored anywhere and called by several
+    /// tasks. Check the source exactly like an argument which a callee
+    /// gives to parallel tasks. Dropping the promise needs no proof.
+    fn check_conversion(
+        &mut self,
+        inner: &mut HirExpr,
+        adds_send: bool,
+        ctx_crosses_task: bool,
+        in_loop: bool,
+    ) {
+        let before = self.bag.len();
+        let (proof, group) = self.check_expr(
+            inner,
+            true,
+            adds_send || ctx_crosses_task,
+            MaxInvocations::Many,
+            in_loop,
+        );
+        if !adds_send {
+            return;
+        }
+        // Errors about work inside the closure's body need no explanation.
+        let from = match inner.kind {
+            HirExprKind::Closure { .. } => self.capture_errors,
+            _ => before,
+        };
+        for error in self.bag.split_off(from) {
+            self.bag.emit(error.with_secondary_label(
+                inner.span,
+                "several tasks can call this closure, because its type is `& Send`",
+            ));
+        }
+        if let Some(group) = group {
+            self.check_consuming_argument(group, inner, MaxInvocations::Many, in_loop);
+        }
+        if let HirExprKind::Move { .. } = inner.kind {
+            // A transfer to one task says nothing about calls from several.
+            self.bag.emit(
+                Diagnostic::error("cannot make a transferred closure sendable")
+                    .with_code("E0421")
+                    .with_primary_label(inner.span, "its captures may be usable on one task only")
+                    .with_help("write the closure where the `& Send` type is expected"),
+            );
+        } else {
+            self.check_shared_argument(inner, &proof);
+        }
+    }
+
     /// Checks `expr` under the expected context `(escapes, crosses_task, max_invocations)`
     /// and returns `(ValueShareProof, Option<consuming_group_id>)`.
     fn check_expr(
@@ -693,7 +744,12 @@ impl<'a> ClosureEnforcer<'a> {
         in_loop: bool,
     ) -> (ValueShareProof, Option<usize>) {
         let span = expr.span;
+        let sendable = expr.ty.function_is_send() == Some(true);
         match &mut expr.kind {
+            HirExprKind::ConvertFunction(inner) => {
+                self.check_conversion(inner, sendable, ctx_crosses_task, in_loop);
+                (ValueShareProof::ProvenShareable, None)
+            }
             HirExprKind::Move { local, .. } => {
                 // The ownership pass verifies exclusive control and destination
                 // safety. A transfer does not establish a sharing proof.
@@ -794,6 +850,7 @@ impl<'a> ClosureEnforcer<'a> {
                 // Check inner body of closure on its own task (fresh allocations inside
                 // the closure belong to that task; only captured outer locals cross the boundary!).
                 self.check_block(body, false, in_loop);
+                self.capture_errors = self.bag.len();
 
                 // Analyze every capture on this closure!
                 let mut share_proof = ValueShareProof::ProvenShareable;
@@ -1038,11 +1095,14 @@ impl<'a> ClosureEnforcer<'a> {
                             .unwrap_or(ValueShareProof::Unknown)
                             .join(&agg_proof)
                     }
-                    CallTarget::Direct { def_id, .. } if matches!(expr.ty, Ty::Fn { .. }) => self
-                        .factories
-                        .get(def_id)
-                        .cloned()
-                        .unwrap_or(ValueShareProof::Unknown),
+                    CallTarget::Direct { def_id, .. }
+                        if matches!(expr.ty, Ty::Fn { is_send: false, .. }) =>
+                    {
+                        self.factories
+                            .get(def_id)
+                            .cloned()
+                            .unwrap_or(ValueShareProof::Unknown)
+                    }
                     _ => self.result_share_proof(&expr.ty),
                 };
                 (ret_proof, None)
@@ -1105,6 +1165,7 @@ impl<'a> ClosureEnforcer<'a> {
                 let proof = self
                     .factories
                     .get(prop_def)
+                    .filter(|_| !sendable)
                     .cloned()
                     .unwrap_or_else(|| self.result_share_proof(&expr.ty));
                 (proof, None)

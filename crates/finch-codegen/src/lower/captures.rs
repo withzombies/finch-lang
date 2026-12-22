@@ -344,7 +344,10 @@ impl Sites {
         let MirType::Class(id) = input.ty else {
             return None;
         };
-        let MirType::Closure { abi, params, ret } = closure(f, dest)? else {
+        let MirType::Closure {
+            abi, params, ret, ..
+        } = closure(f, dest)?
+        else {
             return None;
         };
         let class = module.class_def(id)?;

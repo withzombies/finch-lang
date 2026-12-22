@@ -1627,7 +1627,11 @@ pub(crate) fn resolve_type_expr(
                 .collect();
             (Ty::Tuple(fields), false)
         }
-        TypeKind::Func { params, ret } => {
+        TypeKind::Func {
+            params,
+            ret,
+            bounds,
+        } => {
             let mut p_tys = Vec::with_capacity(params.len());
             let mut p_sending = Vec::with_capacity(params.len());
             for p in params {
@@ -1642,6 +1646,7 @@ pub(crate) fn resolve_type_expr(
                     ret: Box::new(r_ty),
                     param_sending: p_sending,
                     ret_sending: r_send,
+                    is_send: resolve_function_bounds(ctx, scope.module, bounds, bag),
                 },
                 false,
             )
@@ -3520,6 +3525,32 @@ fn check_ty_not_private(
     }
 }
 
+/// A closure can promise only that several tasks may call it.
+fn resolve_function_bounds(
+    ctx: &mut SemaContext,
+    mid: ModuleId,
+    bounds: &[ast::TraitBound],
+    bag: &mut DiagnosticBag,
+) -> bool {
+    let mut is_send = false;
+    for bound in bounds {
+        match resolve_trait_path(ctx, mid, &bound.path, bag) {
+            Some(def) if def == WellKnown::Send.def_id() => is_send = true,
+            Some(def) => bag.emit(
+                Diagnostic::error(format!(
+                    "a function type cannot conform to `{}`",
+                    ctx.def_name(def)
+                ))
+                .with_code("E0368")
+                .with_primary_label(bound.span, "only `Send` can follow a function type")
+                .with_help("use `any` with a trait whose method does this work"),
+            ),
+            None => {}
+        }
+    }
+    is_send
+}
+
 /// Remaps synthetic or source `DefId`s inside an `ExternalModuleSummary` type
 /// to the newly allocated `DefId`s in `def_remap` so methods on returned opaque
 /// Rust handles resolve identically.
@@ -3608,6 +3639,7 @@ fn remap_external_ty(ty: &Ty, def_remap: &HashMap<DefId, DefId>) -> Ty {
             ret,
             param_sending,
             ret_sending,
+            is_send,
         } => Ty::Fn {
             params: params
                 .iter()
@@ -3616,6 +3648,7 @@ fn remap_external_ty(ty: &Ty, def_remap: &HashMap<DefId, DefId>) -> Ty {
             ret: Box::new(remap_external_ty(ret, def_remap)),
             param_sending: param_sending.clone(),
             ret_sending: *ret_sending,
+            is_send: *is_send,
         },
         Ty::Existential { traits, is_send } => Ty::Existential {
             traits: traits

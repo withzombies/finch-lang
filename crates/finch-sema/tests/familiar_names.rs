@@ -231,9 +231,9 @@ const DECLARATIONS: &[(&str, &str, &str)] = &[
         "func f(_ x: [Int: Int]) -> Int { 1 }\nfunc f() -> Int { f([:]) }",
     ),
     (
-        "store `any Trait & Send`",
+        "((Input) -> Output) & Send",
         "struct H { let f: () -> Int }\nfunc make() -> H { H(f: { 1 }) }\nfunc call(_ h: H) -> Int { 1 }\nfunc go() { let h = make()\npar let a = call(h)\nprint(a) }",
-        "trait Step { func run() -> Int }\nstruct One { }\nimpl Step for One { func run() -> Int { 1 } }\nstruct H { let f: any Step & Send }\nfunc make() -> H { H(f: One()) }\nfunc call(_ h: H) -> Int { h.f.run() }\nfunc go() { let h = make()\npar let a = call(h)\nprint(a) }",
+        "struct H { let f: (() -> Int) & Send }\nfunc make() -> H { H(f: { 1 }) }\nfunc call(_ h: H) -> Int { 1 }\nfunc go() { let h = make()\npar let a = call(h)\nprint(a) }",
     ),
     (
         "use `trait`",

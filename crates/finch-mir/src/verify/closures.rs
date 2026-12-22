@@ -42,15 +42,25 @@ pub(super) fn assignment(
     f: &MirFunction,
     dest: &Place,
     value: &Rvalue,
+    promoted: bool,
 ) -> Check {
     let Some(ty) = module.place_ty_ref(f, dest) else {
         return Ok(());
     };
     match value {
         Rvalue::AllocClosure { func, captures } => {
-            let MirType::Closure { abi, params, ret } = ty else {
+            let MirType::Closure {
+                abi,
+                params,
+                ret,
+                is_send,
+            } = ty
+            else {
                 return Err("AllocClosure requires a closure destination");
             };
+            if *is_send {
+                return Err("a new closure has to be promoted before it becomes sendable");
+            }
             let entry = module.function(*func).ok_or("unknown closure entry")?;
             if !abi.matches_entry(entry) {
                 return Err("closure entry calling convention or error payload mismatch");
@@ -81,6 +91,10 @@ pub(super) fn assignment(
                         }) => {}
                 _ => return Err("closure captures do not match the entry environment"),
             }
+        }
+        // Atomic counts for the whole environment earn the `& Send` type.
+        Rvalue::Use(op) if promoted && ty.is_closure() => {
+            check_value(module, f, &ty.clone().without_send(), op)?;
         }
         Rvalue::Use(op) => check_value(module, f, ty, op)?,
         Rvalue::AllocClass { fields, .. }

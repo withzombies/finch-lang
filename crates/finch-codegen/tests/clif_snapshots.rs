@@ -299,6 +299,7 @@ fn discarded_aggregate_still_gets_a_full_result_slot() {
             },
             params: vec![MirType::i64()],
             ret: Box::new(wide),
+            is_send: false,
         };
         let mut caller = MirBuilder::new_function(
             FuncId::new(1),

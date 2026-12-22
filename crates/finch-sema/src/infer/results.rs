@@ -286,6 +286,12 @@ pub(super) fn complete_argument(ctx: &SemaContext, expr: &mut HirExpr, expected:
     else {
         return complete_expr(ctx, expr, expected);
     };
+    if let HirExprKind::ConvertFunction(inner) = &mut expr.kind {
+        complete_argument(ctx, inner, expected);
+        let promise = expr.ty.function_is_send().unwrap_or(false);
+        expr.ty = inner.ty.clone().with_function_send(promise);
+        return;
+    }
     if let HirExprKind::Closure { ret_ty, body, .. } = &mut expr.kind
         && let Ty::Fn { params, ret, .. } = &mut expr.ty
         && params == inputs

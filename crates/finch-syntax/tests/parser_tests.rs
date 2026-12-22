@@ -1609,3 +1609,31 @@ fn malformed_selector_still_reports_a_missing_argument_at_the_comma() {
     assert_eq!(diag.code.as_ref().map(|c| c.0), Some("E0106"));
     assert_eq!(&src[diag.labels[0].span.range()], ",");
 }
+
+#[test]
+fn a_function_type_takes_a_bound_after_its_parentheses() {
+    let ast = parse_ok(
+        "func hold(
+    _ a: ((Int) -> Int) & Send,
+    _ b: (((Int) -> Int) & Send)?,
+    _ c: [((Int) -> Int) & Send],
+    _ d: ((Int) -> Int) & Send?,
+    _ e: () -> any Step & Send
+) {}
+",
+    );
+    let DeclKind::Func(f) = &ast.decls[0].kind else {
+        panic!("expected Func");
+    };
+    let sendable =
+        |ty: &TypeExpr| matches!(&ty.kind, TypeKind::Func { bounds, .. } if bounds.len() == 1);
+    assert!(sendable(&f.params[0].ty));
+    for param in [&f.params[1], &f.params[3]] {
+        assert!(matches!(&param.ty.kind, TypeKind::Optional(inner) if sendable(inner)));
+    }
+    assert!(matches!(&f.params[2].ty.kind, TypeKind::Array(inner) if sendable(inner)));
+    // Here the bound belongs to the result.
+    assert!(matches!(&f.params[4].ty.kind,
+        TypeKind::Func { ret, bounds, .. } if bounds.is_empty()
+            && matches!(&ret.kind, TypeKind::Existential(b) if b.len() == 2)));
+}

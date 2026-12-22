@@ -219,6 +219,9 @@ pub enum Ty {
         param_sending: Vec<bool>,
         #[serde(default)]
         ret_sending: bool,
+        /// `((A) -> B) & Send`. Several tasks may call the value at once.
+        #[serde(default)]
+        is_send: bool,
     },
     /// Existential type `any Trait` or `any Trait & Send`.
     Existential { traits: Vec<DefId>, is_send: bool },
@@ -283,7 +286,24 @@ impl Ty {
             ret: Box::new(ret),
             param_sending: vec![false; len],
             ret_sending: false,
+            is_send: false,
         }
+    }
+
+    /// Whether this is a function type, and which promise it makes.
+    pub fn function_is_send(&self) -> Option<bool> {
+        match self {
+            Self::Fn { is_send, .. } => Some(*is_send),
+            _ => None,
+        }
+    }
+
+    /// The same function type with or without its `& Send` promise.
+    pub fn with_function_send(mut self, send: bool) -> Self {
+        if let Self::Fn { is_send, .. } = &mut self {
+            *is_send = send;
+        }
+        self
     }
 
     /// Convenience constructor for a well-known opaque handle type.
@@ -440,7 +460,8 @@ impl Ty {
     }
 
     /// Whether two tuples have the same labels, or two function types
-    /// transfer the same values. Other pairs have nothing to compare.
+    /// transfer the same values and make the same promise about tasks.
+    /// Other pairs have nothing to compare.
     pub(crate) fn same_labels_and_transfers(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Tuple(xs), Self::Tuple(ys)) => {
@@ -450,14 +471,16 @@ impl Ty {
                 Self::Fn {
                     param_sending: xs,
                     ret_sending: x,
+                    is_send: p,
                     ..
                 },
                 Self::Fn {
                     param_sending: ys,
                     ret_sending: y,
+                    is_send: q,
                     ..
                 },
-            ) => xs == ys && x == y,
+            ) => xs == ys && x == y && p == q,
             _ => true,
         }
     }
@@ -633,11 +656,13 @@ impl Ty {
                 ret,
                 param_sending,
                 ret_sending,
+                is_send,
             } => Self::Fn {
                 params: params.iter().map(&mut map).collect(),
                 ret: Box::new(map(ret)),
                 param_sending: param_sending.clone(),
                 ret_sending: *ret_sending,
+                is_send: *is_send,
             },
         }
     }
@@ -669,7 +694,10 @@ impl Ty {
                     .collect();
                 format!("({})", parts.join(", "))
             }
-            Self::Optional(inner) => format!("{}?", inner.display_with(name_of)),
+            Self::Optional(inner) => match inner.as_ref() {
+                Self::Fn { .. } => format!("({})?", inner.display_with(name_of)),
+                _ => format!("{}?", inner.display_with(name_of)),
+            },
             Self::Result { ok, err } => {
                 format!(
                     "Result<{}, {}>",
@@ -699,6 +727,7 @@ impl Ty {
                 ret,
                 param_sending,
                 ret_sending,
+                is_send,
             } => {
                 let ps: Vec<String> = params
                     .iter()
@@ -713,10 +742,15 @@ impl Ty {
                     })
                     .collect();
                 let r = ret.display_with(name_of);
-                if *ret_sending {
+                let plain = if *ret_sending {
                     format!("({}) -> sending {r}", ps.join(", "))
                 } else {
                     format!("({}) -> {r}", ps.join(", "))
+                };
+                if *is_send {
+                    format!("({plain}) & Send")
+                } else {
+                    plain
                 }
             }
             Self::Existential { traits, is_send } => {

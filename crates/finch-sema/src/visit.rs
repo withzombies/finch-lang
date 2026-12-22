@@ -159,6 +159,7 @@ macro_rules! traversal {
                 HirExprKind::Unary { operand, .. }
                 | HirExprKind::Propagate(operand)
                 | HirExprKind::ForceUnwrap(operand)
+                | HirExprKind::ConvertFunction(operand)
                 | HirExprKind::BoxExistential { inner: operand, .. }
                 | HirExprKind::FieldAccess {
                     receiver: operand, ..

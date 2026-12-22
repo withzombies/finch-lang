@@ -35,10 +35,67 @@ func main() {
 }
 "#;
 
-#[test]
-fn nested_closures_keep_one_environment_across_tasks() {
+/// The type alone carries these closures into arrays, actors and mutexes.
+/// Each one keeps a heap string alive that the creator has already dropped.
+const STORED: &str = r#"
+import sync
+
+struct Step { let run: ((Int) -> Int) & Send }
+class Slot { let value: sync.Mutex<((Int) -> Int) & Send> }
+actor Owner { var step: ((Int) -> Int) & Send }
+
+impl Owner {
+    func current() -> ((Int) -> Int) & Send { self.step }
+    func replace(_ next: ((Int) -> Int) & Send) { self.step = next }
+}
+
+func sized(_ text: String) -> ((Int) -> Int) & Send { { n in n + text.utf8.count } }
+
+func nested(_ text: String) -> Step {
+    let inner = sized(text.repeating(2))
+    let again = { (n: Int) -> Int in inner(n) + text.utf8.count }
+    return Step(run: { n in again(n) + inner(0) })
+}
+
+/// The plain closure already has other owners when it becomes sendable.
+func converted(_ text: String) -> [Step] {
+    let plain = { (n: Int) -> Int in n + text.utf8.count }
+    let holder = [plain, plain]
+    let step = Step(run: plain)
+    precondition(holder[1](1) == 7)
+    return [step, Step(run: plain), nested(text)]
+}
+
+func hammer(_ steps: [Step], _ owner: Owner, _ slot: Slot) {
+    for n in 0..<20000 {
+        let step = steps[n % 3]
+        let run = step.run
+        precondition(run(1) == (if n % 3 == 2 { 31 } else { 7 }))
+        let held = owner.current()
+        precondition(held(1) == 7)
+        if n % 16 == 0 { owner.replace(run2(steps)) }
+        let kept = slot.value.withLock { old in (steps[n % 2].run, old) }
+        precondition(kept(1) == 7)
+    }
+}
+
+func run2(_ steps: [Step]) -> ((Int) -> Int) & Send { steps[1].run }
+
+func main() {
+    let text = "he".repeating(3)
+    let steps = converted(text)
+    let owner = Owner(step: sized(text))
+    let slot = Slot(value: sync.Mutex(sized(text)))
+    withScope { scope in
+        for _ in 0..<8 { scope.spawn { hammer(steps, owner, slot) } }
+    }
+    print("stored")
+}
+"#;
+
+fn repeated(name: &str, source: &str, expected: &str) {
     for release in [false, true] {
-        let (_dir, binary) = common::build_finch_profile("shared_closures", PROGRAM, release);
+        let (_dir, binary) = common::build_finch_profile(name, source, release);
         // The count was racy, so one clean run proved little.
         for round in 0..5 {
             let run = common::run_bounded(&mut Command::new(&binary), Duration::from_secs(60));
@@ -46,7 +103,17 @@ fn nested_closures_keep_one_environment_across_tasks() {
                 run.status.success(),
                 "release={release}, round={round}, {run:?}"
             );
-            assert_eq!(String::from_utf8_lossy(&run.stdout), "shared\n");
+            assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
         }
     }
+}
+
+#[test]
+fn nested_closures_keep_one_environment_across_tasks() {
+    repeated("shared_closures", PROGRAM, "shared\n");
+}
+
+#[test]
+fn stored_sendable_closures_keep_their_environments_across_tasks() {
+    repeated("stored_closures", STORED, "stored\n");
 }

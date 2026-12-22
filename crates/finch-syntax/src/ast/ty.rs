@@ -46,10 +46,12 @@ pub enum TypeKind {
     },
     /// Tuple type `()`, `(A, B)`, or `(low: Int, high: Int)`.
     Tuple(Vec<TupleTypeElem>),
-    /// Function type `(A, B) -> C`.
+    /// Function type `(A, B) -> C` or `((A, B) -> C) & Send`.
     Func {
         params: Vec<TypeExpr>,
         ret: Box<TypeExpr>,
+        /// Bounds after the closing parenthesis. Only `Send` has a meaning.
+        bounds: Vec<TraitBound>,
     },
     /// Existential type `any Trait` or `any Trait & Send`.
     Existential(Vec<TraitBound>),

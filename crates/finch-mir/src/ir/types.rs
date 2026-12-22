@@ -191,6 +191,8 @@ pub enum MirType {
         params: Vec<MirType>,
         /// Return type.
         ret: Box<MirType>,
+        /// Whether several tasks may hold and call the closure.
+        is_send: bool,
     },
     /// Boxed existential `{ payload_ptr, witness_table_ptr }` (`any Trait`).
     Existential {
@@ -388,6 +390,20 @@ impl MirType {
         }
     }
 
+    /// Returns `true` for a closure of any signature.
+    pub fn is_closure(&self) -> bool {
+        matches!(self, Self::Closure { .. })
+    }
+
+    /// The same closure type without its `& Send` promise.
+    #[must_use]
+    pub fn without_send(mut self) -> Self {
+        if let Self::Closure { is_send, .. } = &mut self {
+            *is_send = false;
+        }
+        self
+    }
+
     /// Returns `true` if values of this type conform to `Send` and may be
     /// safely shared across tasks.
     pub fn is_send(&self, module: &MirModule) -> bool {
@@ -405,8 +421,7 @@ impl MirType {
             Self::Struct(id) => module.struct_def(*id).is_some_and(|def| def.is_send),
             Self::Enum(id) => module.enum_def(*id).is_some_and(|def| def.is_send),
             Self::Class(id) => module.class_def(*id).is_some_and(|def| def.is_send),
-            Self::Closure { .. } => false,
-            Self::Existential { is_send, .. } => *is_send,
+            Self::Closure { is_send, .. } | Self::Existential { is_send, .. } => *is_send,
             Self::OpaqueHandle(id) => module.opaque_def(*id).is_some_and(|def| def.is_send),
         }
     }

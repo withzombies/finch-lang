@@ -135,7 +135,9 @@ fn is_portable(expr: &HirExpr) -> bool {
         HirExprKind::Index {
             receiver, index, ..
         } => is_portable(receiver) && is_portable(index),
-        HirExprKind::BoxExistential { inner, .. } => is_portable(inner),
+        HirExprKind::ConvertFunction(inner) | HirExprKind::BoxExistential { inner, .. } => {
+            is_portable(inner)
+        }
         HirExprKind::Call {
             callee: None,
             receiver,

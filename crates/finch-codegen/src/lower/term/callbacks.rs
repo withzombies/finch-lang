@@ -62,6 +62,7 @@ fn prepare(
             abi: ClosureAbi::Outcome(None),
             params,
             ret,
+            is_send: false,
         },
         LoweredValue::Addr { addr, .. },
     ) = (ty, closure)

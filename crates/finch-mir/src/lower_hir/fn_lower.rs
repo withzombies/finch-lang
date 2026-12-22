@@ -840,6 +840,32 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         val
     }
 
+    /// Count the owners of the environment and everything it captures
+    /// atomically before any other task can see the closure. The type then
+    /// records that no later handoff has to.
+    pub(super) fn convert_function(
+        &mut self,
+        value: Operand,
+        actual: &Ty,
+        expected: &Ty,
+        span: Span,
+    ) -> Operand {
+        let adds_send = self.resolve_ty(actual).function_is_send() == Some(false)
+            && self.resolve_ty(expected).function_is_send() == Some(true);
+        if !adds_send {
+            return value;
+        }
+        let plain = self.lower_ty(actual);
+        let source = self.b.new_temp(plain, Some("closure".into()), span);
+        self.b.assign(source, Rvalue::Use(value), span);
+        let ty = self.lower_ty(expected);
+        let shared = self.b.new_temp(ty, Some("sendable".into()), span);
+        self.b.make_shared(source, span);
+        self.b
+            .assign(shared, Rvalue::Use(Operand::move_local(source)), span);
+        Operand::move_local(shared)
+    }
+
     /// Emits function return with full active scope draining and `InitSelf` handling.
     pub fn emit_return(&mut self, val: Option<Operand>, span: Span) {
         if self.is_init {

@@ -1014,6 +1014,7 @@ fn check_no_self_resurrection_expr(
         HirExprKind::Unary { operand, .. }
         | HirExprKind::Propagate(operand)
         | HirExprKind::ForceUnwrap(operand)
+        | HirExprKind::ConvertFunction(operand)
         | HirExprKind::BoxExistential { inner: operand, .. } => {
             check_no_self_resurrection_expr(operand, self_loc, false, bag);
         }

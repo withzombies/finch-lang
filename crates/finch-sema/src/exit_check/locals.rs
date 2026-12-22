@@ -106,7 +106,9 @@ impl BoundedLocals<'_> {
                 .map(|c| self.binding(c.local, &c.ty))
                 .max()
                 .unwrap_or(Cleanup::NoHooks),
-            HirExprKind::BoxExistential { inner, .. } => self.value(inner),
+            HirExprKind::ConvertFunction(inner) | HirExprKind::BoxExistential { inner, .. } => {
+                self.value(inner)
+            }
             _ => self.stored(&expr.ty),
         }
     }

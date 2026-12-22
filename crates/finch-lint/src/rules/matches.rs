@@ -381,6 +381,7 @@ fn contains_control_flow(expr: &HirExpr) -> bool {
         }
         | HirExprKind::Propagate(operand)
         | HirExprKind::ForceUnwrap(operand)
+        | HirExprKind::ConvertFunction(operand)
         | HirExprKind::BoxExistential { inner: operand, .. }
         | HirExprKind::Expect { expr: operand, .. } => contains_control_flow(operand),
         HirExprKind::Binary { lhs, rhs, .. }

@@ -33,6 +33,7 @@ fn candidate() -> (MirModule, FuncId, LocalId) {
         abi: finch_mir::ClosureAbi::Outcome(None),
         params: vec![],
         ret: Box::new(MirType::Void),
+        is_send: false,
     };
     let mut sink = |name: &str, ty: MirType| {
         let mut b = MirBuilder::new_function(

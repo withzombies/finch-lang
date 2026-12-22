@@ -313,6 +313,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 }
             }
 
+            HirExprKind::ConvertFunction(inner) => {
+                let value = self.lower_expr(inner);
+                if !self.is_live() {
+                    return Operand::const_void();
+                }
+                self.convert_function(value, &inner.ty, &expr.ty, span)
+            }
+
             HirExprKind::BoxExistential { inner, .. } => {
                 let val_op = self.lower_expr(inner);
                 if !self.is_live() {

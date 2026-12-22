@@ -146,6 +146,7 @@ pub(super) fn lower(
                 abi: ClosureAbi::Outcome(None),
                 params,
                 ret,
+                ..
             },
         ),
     ] = call.args

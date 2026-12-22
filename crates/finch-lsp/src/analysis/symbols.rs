@@ -377,7 +377,10 @@ fn render_type_expr(ty: &ast::TypeExpr) -> String {
                 .collect();
             parts.join(".")
         }
-        TypeKind::Optional(inner) => format!("{}?", render_type_expr(inner)),
+        TypeKind::Optional(inner) => match inner.kind {
+            TypeKind::Func { .. } => format!("({})?", render_type_expr(inner)),
+            _ => format!("{}?", render_type_expr(inner)),
+        },
         TypeKind::Array(elem) => format!("[{}]", render_type_expr(elem)),
         TypeKind::Dict { key, value } => {
             format!("[{}: {}]", render_type_expr(key), render_type_expr(value))
@@ -392,9 +395,18 @@ fn render_type_expr(ty: &ast::TypeExpr) -> String {
                 .collect();
             format!("({})", parts.join(", "))
         }
-        TypeKind::Func { params, ret } => {
+        TypeKind::Func {
+            params,
+            ret,
+            bounds,
+        } => {
             let ps: Vec<String> = params.iter().map(render_type_expr).collect();
-            format!("({}) -> {}", ps.join(", "), render_type_expr(ret))
+            let plain = format!("({}) -> {}", ps.join(", "), render_type_expr(ret));
+            if bounds.is_empty() {
+                return plain;
+            }
+            let parts: Vec<String> = bounds.iter().map(|b| b.path.dotted()).collect();
+            format!("({plain}) & {}", parts.join(" & "))
         }
         TypeKind::Existential(bounds) => {
             let parts: Vec<String> = bounds.iter().map(|b| b.path.dotted()).collect();

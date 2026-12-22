@@ -152,7 +152,7 @@ fn find_wide_tuple(ty: &TypeExpr) -> Option<(Span, usize)> {
             }
             None
         }
-        TypeKind::Func { params, ret } => {
+        TypeKind::Func { params, ret, .. } => {
             for p in params {
                 if let Some(found) = find_wide_tuple(p) {
                     return Some(found);

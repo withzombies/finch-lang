@@ -3,8 +3,8 @@
 
 use finch_diagnostics::{FileId, Span};
 use finch_mir::{
-    AggregateKind, ClosureAbi, MirBuilder, MirCallee, MirModule, MirType, Operand, Place, Rvalue,
-    VerifyErrorKind, verify_module,
+    AggregateKind, ClosureAbi, LocalId, MirBuilder, MirCallee, MirModule, MirType, Operand, Place,
+    Rvalue, Statement, StatementKind, VerifyErrorKind, verify_module,
 };
 
 const S: Span = Span::DUMMY;
@@ -18,6 +18,7 @@ fn callback(abi: ClosureAbi) -> MirType {
         abi,
         params: vec![],
         ret: Box::new(MirType::Void),
+        is_send: false,
     }
 }
 
@@ -214,4 +215,42 @@ fn error_writes_match_the_space_declared_by_the_entry() {
     verify_module(&m).expect("matching error payload");
     m.functions[id.index()].error_ty = None;
     rejected(&m, CALL, "error payload");
+}
+
+/// The `& Send` type promises atomic counts for the whole environment. A
+/// plain closure earns it right after `MakeShared` and in no other way.
+#[test]
+fn a_closure_becomes_sendable_only_after_promotion() {
+    let abi = ClosureAbi::Outcome(None);
+    let sendable = |ty: MirType| match ty {
+        MirType::Closure {
+            abi, params, ret, ..
+        } => MirType::Closure {
+            abi,
+            params,
+            ret,
+            is_send: true,
+        },
+        other => other,
+    };
+    let original = forwarded(abi.clone(), false, true);
+
+    // The helper takes the plain type, so the alias also drops the promise.
+    let mut promoted = original.clone();
+    let owner = &mut promoted.functions[2];
+    owner.locals[2].ty = sendable(callback(abi.clone()));
+    let share = Statement {
+        kind: StatementKind::MakeShared(Place::local(LocalId::new(1))),
+        span: ALIAS,
+    };
+    owner.blocks[0].statements.insert(1, share);
+    verify_module(&promoted).expect("promoted before the conversion");
+
+    let mut unshared = original.clone();
+    unshared.functions[2].locals[2].ty = sendable(callback(abi.clone()));
+    rejected(&unshared, ALIAS, "incompatible signature");
+
+    let mut allocated = original;
+    allocated.functions[2].locals[1].ty = sendable(callback(abi));
+    rejected(&allocated, ALLOC, "promoted");
 }

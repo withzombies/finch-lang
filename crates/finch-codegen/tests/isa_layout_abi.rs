@@ -224,6 +224,7 @@ fn concrete_machine_layouts_for_structs_enums_classes_closures_and_existentials(
             abi: finch_mir::ClosureAbi::Outcome(None),
             params: vec![MirType::i64()],
             ret: Box::new(MirType::i64()),
+            is_send: false,
         },
     );
     assert_eq!(closure_l.size, 16);

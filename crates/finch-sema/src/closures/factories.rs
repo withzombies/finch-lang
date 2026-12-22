@@ -71,7 +71,12 @@ impl<'a> Origins<'a> {
     }
 
     fn origin(&self, expr: &HirExpr) -> Origin {
+        if expr.ty.function_is_send() == Some(true) {
+            return Origin::Known(ValueShareProof::ProvenShareable);
+        }
         match &expr.kind {
+            // Only a sendable closure loses its promise here.
+            HirExprKind::ConvertFunction(_) => Origin::Known(ValueShareProof::ProvenShareable),
             HirExprKind::Closure { captures, .. } => Origin::Known(
                 captures
                     .iter()

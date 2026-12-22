@@ -66,11 +66,11 @@ pub(crate) fn labels(name: &str, count: usize) -> Option<&'static str> {
     }
 }
 
-/// A function type cannot promise that its captures are safe to share.
+/// A plain function type does not promise that its captures are safe to share.
 pub(crate) fn sharing(reason: &str) -> Option<&'static str> {
-    reason.contains("unrestricted function type").then_some(
-        "build the value in the function that starts the tasks, or store `any Trait & Send` in place of the closure",
-    )
+    reason
+        .contains("unrestricted function type")
+        .then_some("give the function type `& Send`, as in `let run: ((Input) -> Output) & Send`")
 }
 
 pub(crate) fn type_name(name: &str) -> Option<&'static str> {

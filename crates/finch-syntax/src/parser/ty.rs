@@ -150,7 +150,8 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Parses `()`, `(T)`, `(A, B)`, `(low: Int, high: Int)`, or function type `(A, B) -> C`.
+    /// Parses `()`, `(T)`, `(A, B)`, `(low: Int, high: Int)`, or a function type
+    /// `(A, B) -> C` or `((A, B) -> C) & Send`.
     fn parse_paren_or_func_type(&mut self, bag: &mut DiagnosticBag) -> TypeExpr {
         let start = self.bump().span; // '('
         self.grouping_depth += 1;
@@ -207,11 +208,23 @@ impl<'src> Parser<'src> {
             let params = elems.into_iter().map(|e| e.ty).collect();
             let ret = self.parse_type(bag);
             let span = start.merge_or_self(ret.span);
+            if let Some(amp) = self.eat(&TokenKind::Amp) {
+                // The bound could belong to the result, as in `-> any Step & Send`.
+                let bounds = self.parse_trait_bound_list(bag);
+                let end = bounds.last().map_or(amp, |b| b.span);
+                bag.emit(
+                    Diagnostic::error("a sendable function type needs parentheses")
+                        .with_code("E0101")
+                        .with_primary_label(amp.merge_or_self(end), "this follows the result type")
+                        .with_help("write `((Input) -> Output) & Send`"),
+                );
+            }
             return TypeExpr {
                 id: self.next_id(),
                 kind: TypeKind::Func {
                     params,
                     ret: Box::new(ret),
+                    bounds: Vec::new(),
                 },
                 span,
             };
@@ -224,6 +237,23 @@ impl<'src> Parser<'src> {
         {
             let mut inner = elem.ty;
             inner.span = start.merge_or_self(end);
+            if let Some(amp) = self.eat(&TokenKind::Amp) {
+                let added = self.parse_trait_bound_list(bag);
+                let end = added.last().map_or(amp, |b| b.span);
+                if let TypeKind::Func { bounds, .. } = &mut inner.kind {
+                    bounds.extend(added);
+                    inner.span = inner.span.merge_or_self(end);
+                } else {
+                    bag.emit(
+                        Diagnostic::error("`&` can only follow a function type written here")
+                            .with_code("E0101")
+                            .with_primary_label(amp.merge_or_self(end), "this type cannot take a bound")
+                            .with_help(
+                                "put `& Send` in the alias, as in `typealias Work = ((Input) -> Output) & Send`",
+                            ),
+                    );
+                }
+            }
             return inner;
         }
 

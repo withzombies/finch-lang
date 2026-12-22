@@ -1139,6 +1139,9 @@ pub enum HirExprKind {
         enum_def: DefId,
         tag: u32,
     },
+    /// Add or drop the `& Send` promise of a function type. Adding it asks
+    /// for the same proof of the captures as passing the closure to a task.
+    ConvertFunction(Box<HirExpr>),
     BoxExistential {
         inner: Box<HirExpr>,
         conformance: Option<ConformanceId>,

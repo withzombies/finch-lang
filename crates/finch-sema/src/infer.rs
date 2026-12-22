@@ -481,6 +481,7 @@ fn check_standalone_expr(
         bag,
     };
     let value = checker.check_expr(expr, expected);
+    let value = checker.convert_function(value, expected);
     if let Some(ty) = expected {
         checker.check_assignable(ty, &value.ty, expr.span, "initializer");
     }
@@ -981,9 +982,10 @@ impl<'a> FnChecker<'a> {
                 } else {
                     Some(self.ret_ty.clone())
                 };
-                let hir_expr = opt_expr
-                    .as_ref()
-                    .map(|e| self.check_expr(e, expected.as_ref()));
+                let hir_expr = opt_expr.as_ref().map(|e| {
+                    let value = self.check_expr(e, expected.as_ref());
+                    self.convert_function(value, expected.as_ref())
+                });
                 match (&hir_expr, &self.ret_ty) {
                     // A bare return constrains a fresh result exactly as
                     // `return ()` does. A known wrapper such as Result<T, E>
@@ -1254,7 +1256,8 @@ impl<'a> FnChecker<'a> {
         let declared = ty.as_ref().map(|ty| self.resolve_type(ty));
         let init = init
             .as_ref()
-            .map(|init| self.check_expr(init, declared.as_ref()));
+            .map(|init| self.check_expr(init, declared.as_ref()))
+            .map(|init| self.convert_function(init, declared.as_ref()));
         if let (Some(ty), Some(init)) = (&declared, &init) {
             self.check_assignable(ty, &init.ty, init.span, "initializer");
         }
@@ -1834,7 +1837,33 @@ impl<'a> FnChecker<'a> {
     /// operands of an addition are still concrete when the result is boxed.
     fn check_value(&mut self, expr: &Expr, expected: Option<&Ty>) -> HirExpr {
         let value = self.check_expr(expr, expected);
+        self.convert(value, expected)
+    }
+
+    fn convert(&mut self, value: HirExpr, expected: Option<&Ty>) -> HirExpr {
+        let value = self.convert_function(value, expected);
         self.box_existential(value, expected)
+    }
+
+    /// A sendable function can stand for a plain one. The other direction
+    /// needs a proof for the captures, which the closure checks supply later.
+    fn convert_function(&mut self, value: HirExpr, expected: Option<&Ty>) -> HirExpr {
+        let Some(wanted) = expected
+            .map(|ty| self.where_env.normalize(self.ctx, ty))
+            .and_then(|ty| ty.function_is_send())
+        else {
+            return value;
+        };
+        let ty = self.where_env.normalize(self.ctx, &value.ty);
+        if ty.function_is_send().is_none_or(|held| held == wanted) {
+            return value;
+        }
+        let span = value.span;
+        HirExpr {
+            ty: ty.with_function_send(wanted),
+            kind: HirExprKind::ConvertFunction(Box::new(value)),
+            span,
+        }
     }
 
     fn box_existential(&mut self, value: HirExpr, expected: Option<&Ty>) -> HirExpr {
@@ -1871,6 +1900,7 @@ impl<'a> FnChecker<'a> {
     ) -> HirExpr {
         let hint = ty.as_ref().filter(|t| self.has_hint(t));
         let item = self.check_expr(expr, hint);
+        let item = self.convert_function(item, ty.as_ref());
         if let Some(expected) = ty {
             self.check_assignable(expected, &item.ty, expr.span, context);
             if results::refine(expected, &item.ty) {
@@ -3259,6 +3289,7 @@ impl<'a> FnChecker<'a> {
             ret: Box::new(sig.ret_ty.clone()),
             param_sending: sig.params.iter().map(|p| p.is_sending).collect(),
             ret_sending: sig.ret_sending,
+            is_send: false,
         };
         if !sig.generics.is_empty()
             && let Some(expected) = expected
@@ -3412,7 +3443,7 @@ impl<'a> FnChecker<'a> {
                 );
             }
         }
-        self.box_existential(value, expected)
+        self.convert(value, expected)
     }
 
     fn check_call(
@@ -6470,6 +6501,8 @@ impl<'a> FnChecker<'a> {
                 final_pty
             };
             if !expected_elem.contains_infer() {
+                // Inference may have read this argument without its context.
+                ha = self.convert_function(ha, Some(&expected_elem));
                 results::complete_argument(self.ctx, &mut ha, &expected_elem);
                 if sig.module_id == ModuleId::STD_TERM
                     && sig.name == "append"
@@ -7170,6 +7203,7 @@ fn mentions_unbound_param(ty: &Ty, generics: &[crate::hir::HirGenericParam]) -> 
 fn ty_matches_with_infer(expected: &Ty, actual: &Ty) -> bool {
     match (expected, actual) {
         (Ty::Error | Ty::Infer(_), _) | (_, Ty::Error | Ty::Never) => true,
+        _ if expected.function_is_send() != actual.function_is_send() => false,
         _ => expected
             .all_parts(actual, &mut ty_matches_with_infer)
             .unwrap_or_else(|| expected == actual),

@@ -3477,3 +3477,31 @@ fn integer_type_completions_expose_typed_limits() {
         comp.items
     );
 }
+
+#[test]
+fn sendable_function_types_in_hover_and_symbols() {
+    let src = r#"struct Route {
+    let run: ((Int) -> Int) & Send
+    let after: (((Int) -> Int) & Send)?
+}
+
+func main() {
+    let route = Route(run: { n in n + 1 }, after: nil)
+    let work = route.run
+    print(work(1))
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+    for (site, expected) in [
+        ("run: ((", "let run: ((Int) -> Int) & Send"),
+        ("after: (((", "let after: (((Int) -> Int) & Send)?"),
+        ("work(1)", "let work: ((Int) -> Int) & Send"),
+    ] {
+        let hover = h.hover(&uri, find_pos(src, site)).unwrap();
+        assert!(
+            hover.contents.value.contains(expected),
+            "{site}: {}",
+            hover.contents.value
+        );
+    }
+}

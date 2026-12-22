@@ -922,6 +922,7 @@ fn native_closure_capture_and_witness_table_dispatch() {
         abi: finch_mir::ClosureAbi::Direct,
         params: vec![MirType::i64()],
         ret: Box::new(MirType::i64()),
+        is_send: false,
     };
     let f = b_main.new_local(closure_ty, false, Some("f".into()), Span::DUMMY);
     let r1 = b_main.new_temp(MirType::i64(), Some("r1".into()), Span::DUMMY);
@@ -1038,6 +1039,7 @@ fn native_fallible_closure_reserves_its_own_error_payload() {
             abi: finch_mir::ClosureAbi::Outcome(Some(Box::new(wide))),
             params: vec![],
             ret: Box::new(MirType::Void),
+            is_send: false,
         },
         None,
         span,

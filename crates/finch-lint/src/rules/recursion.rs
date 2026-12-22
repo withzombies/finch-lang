@@ -312,6 +312,7 @@ impl<'a> Paths<'a> {
             HirExprKind::Binary { lhs, rhs, .. } => self.all([&**lhs, &**rhs]),
             HirExprKind::Unary { operand, .. }
             | HirExprKind::ForceUnwrap(operand)
+            | HirExprKind::ConvertFunction(operand)
             | HirExprKind::BoxExistential { inner: operand, .. }
             | HirExprKind::FieldAccess {
                 receiver: operand, ..

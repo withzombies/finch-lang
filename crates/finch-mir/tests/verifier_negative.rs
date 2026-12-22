@@ -948,6 +948,7 @@ fn calls_distinguish_a_discard_from_an_explicit_void_slot() {
         abi: finch_mir::ClosureAbi::Direct,
         params: vec![],
         ret: ret.clone(),
+        is_send: false,
     };
     let pointer = MirType::FnPtr {
         params: vec![],

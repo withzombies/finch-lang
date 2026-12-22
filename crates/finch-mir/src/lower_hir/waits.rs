@@ -136,6 +136,7 @@ fn expr(value: &HirExpr, child: SemaLocalId) -> Next {
         } => all([&**receiver, &**index], child).before_work(),
         HirExprKind::Propagate(inner)
         | HirExprKind::ForceUnwrap(inner)
+        | HirExprKind::ConvertFunction(inner)
         | HirExprKind::BoxExistential { inner, .. }
         | HirExprKind::ComputedPropAccess {
             receiver: inner, ..

@@ -412,8 +412,12 @@ fn lower_call(
 
         MirCallee::Closure(place) => {
             let (value, ty) = fl.read_place(fb, place, span)?;
-            let (LoweredValue::Addr { addr, .. }, MirType::Closure { abi, params, ret }) =
-                (value, &ty)
+            let (
+                LoweredValue::Addr { addr, .. },
+                MirType::Closure {
+                    abi, params, ret, ..
+                },
+            ) = (value, &ty)
             else {
                 return Err(fl.invalid(format!("closure call through type {ty:?}"), span));
             };

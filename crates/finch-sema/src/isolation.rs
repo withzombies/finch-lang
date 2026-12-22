@@ -399,6 +399,7 @@ fn check_field_ty_send(
                 Err("unbounded generic type parameter".to_string())
             }
         }
+        Ty::Fn { is_send: true, .. } => Ok(()),
         Ty::Fn { .. } => Err("unrestricted function type admits mutable captures".to_string()),
         Ty::Class { .. } if ctx.is_actor(ty) => Ok(()),
         Ty::Existential { is_send, .. } => {

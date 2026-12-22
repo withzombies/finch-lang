@@ -115,7 +115,12 @@ impl Collections {
                 self.visit(value);
             }
             MirType::Tuple(items) => items.iter().for_each(|item| self.visit(item)),
-            MirType::Closure { params, ret, abi } => {
+            MirType::Closure {
+                params,
+                ret,
+                abi,
+                is_send: false,
+            } => {
                 if let ClosureAbi::Outcome(Some(error)) = abi {
                     self.visit(error);
                 }

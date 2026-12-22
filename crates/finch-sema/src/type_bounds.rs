@@ -76,8 +76,8 @@ impl SemaContext {
 
     fn explain_non_send(&self, ty: &Ty) -> Option<String> {
         match ty {
-            Ty::Fn { .. } => Some(
-                "function types admit mutable captures and do not conform to `Send` at the type level"
+            Ty::Fn { is_send: false, .. } => Some(
+                "a plain function type admits mutable captures. A sendable one is written `((Input) -> Output) & Send`"
                     .to_string(),
             ),
             Ty::Class { def, .. } => Some(format!(
@@ -87,7 +87,7 @@ impl SemaContext {
             Ty::Struct { def, .. } => {
                 if let Some(s) = self.structs.get(def) {
                     for f in &s.fields {
-                        if matches!(f.ty, Ty::Fn { .. }) {
+                        if matches!(f.ty, Ty::Fn { is_send: false, .. }) {
                             return Some(format!(
                                 "struct `{}` has unrestricted function field `{}: {}`, preventing derived `Send`",
                                 s.name,

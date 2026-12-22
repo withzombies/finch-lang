@@ -439,7 +439,12 @@ impl<'m> Heap<'m> {
                 }
                 _ => false,
             },
-            (T::Closure { abi, params, ret }, V::Closure(id, env)) => {
+            (
+                T::Closure {
+                    abi, params, ret, ..
+                },
+                V::Closure(id, env),
+            ) => {
                 if let Some(env) = env {
                     self.object(*env)?;
                 }

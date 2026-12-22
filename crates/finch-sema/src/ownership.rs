@@ -1839,6 +1839,7 @@ impl<'a> Checker<'a> {
                 operand: receiver, ..
             }
             | HirExprKind::ForceUnwrap(receiver)
+            | HirExprKind::ConvertFunction(receiver)
             | HirExprKind::Expect { expr: receiver, .. } => self.expr(receiver, state),
             HirExprKind::BoxExistential { inner, .. } => {
                 if inner.ty.is_noncopyable() {

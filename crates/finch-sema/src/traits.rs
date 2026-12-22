@@ -745,8 +745,9 @@ pub fn is_ty_send(ctx: &SemaContext, ty: &Ty, where_env: &WhereEnv) -> bool {
     let norm = where_env.normalize(ctx, ty);
     match &norm {
         Ty::Error | Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
-        // Unrestricted function types admit mutable captures -> never `Send` at the type level!
-        Ty::Fn { .. } => false,
+        // A plain function type admits mutable captures. `& Send` was checked
+        // where the closure was converted to it.
+        Ty::Fn { is_send, .. } => *is_send,
         Ty::Array(inner) | Ty::Set(inner) | Ty::Optional(inner) => {
             is_ty_send(ctx, inner, where_env)
         }

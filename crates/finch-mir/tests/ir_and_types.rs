@@ -196,6 +196,7 @@ fn mir_type_ownership_queries_cover_all_variants() {
         abi: finch_mir::ClosureAbi::Outcome(None),
         params: vec![MirType::i64()],
         ret: Box::new(MirType::Void),
+        is_send: false,
     };
     assert!(closure_ty.needs_arc(&m));
     assert!(!closure_ty.is_send(&m));

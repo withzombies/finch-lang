@@ -279,6 +279,11 @@ impl DiagnosticBag {
         self.diagnostics.truncate(len);
     }
 
+    /// Take the diagnostics recorded after a saved checkpoint.
+    pub fn split_off(&mut self, len: usize) -> Vec<Diagnostic> {
+        self.diagnostics.split_off(len.min(self.diagnostics.len()))
+    }
+
     /// Appends a diagnostic to the bag.
     pub fn emit(&mut self, diagnostic: Diagnostic) {
         self.diagnostics.push(diagnostic);

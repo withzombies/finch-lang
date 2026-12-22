@@ -671,6 +671,7 @@ impl<'a> InitChecker<'a> {
             | HirExprKind::Propagate(operand)
             | HirExprKind::ForceUnwrap(operand)
             | HirExprKind::Expect { expr: operand, .. }
+            | HirExprKind::ConvertFunction(operand)
             | HirExprKind::BoxExistential { inner: operand, .. } => {
                 self.check_expr(operand, state);
             }

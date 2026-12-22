@@ -576,6 +576,7 @@ impl FnLowerer<'_, '_> {
                 abi: crate::ClosureAbi::Outcome(None),
                 params: vec![cursor_mty],
                 ret: Box::new(result.clone()),
+                is_send: false,
             },
             span,
         );

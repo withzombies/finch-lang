@@ -376,7 +376,7 @@ pub(crate) fn check_storage_borrows(module: &MirModule, func: &MirFunction) -> V
     errors
 }
 
-/// A boxed value can drop a Send guarantee or trailing bounds without
+/// A closure can drop its Send guarantee. A boxed value can drop that or trailing bounds without
 /// changing its slot layout. Other conversions must explicitly box again.
 pub(crate) fn compatible_value(expected: &MirType, actual: &MirType) -> bool {
     match (expected, actual) {
@@ -387,6 +387,22 @@ pub(crate) fn compatible_value(expected: &MirType, actual: &MirType) -> bool {
                 is_send: send,
             },
         ) => (!is_send || *send) && source.starts_with(traits),
+        (
+            MirType::Closure {
+                abi,
+                params,
+                ret,
+                is_send,
+            },
+            MirType::Closure {
+                abi: source_abi,
+                params: source_params,
+                ret: source_ret,
+                is_send: send,
+            },
+        ) => {
+            (!is_send || *send) && abi == source_abi && params == source_params && ret == source_ret
+        }
         _ => expected == actual,
     }
 }
@@ -534,7 +550,9 @@ fn check_publication(
     }
     let payload = publication.payload();
     if publication.is_callback(payload)
-        && let Some(MirType::Closure { abi, params, ret }) = args
+        && let Some(MirType::Closure {
+            abi, params, ret, ..
+        }) = args
             .get(payload)
             .and_then(Operand::place)
             .and_then(|p| module.place_ty_ref(func, p))
@@ -784,7 +802,14 @@ fn check_structure(module: &MirModule, func: &MirFunction, errors: &mut Vec<Veri
                 StatementKind::Assign { dest, value } => {
                     check_place(dest, bb, Some(s_idx), stmt.span, errors);
                     value.for_each_place(|p| check_place(p, bb, Some(s_idx), stmt.span, errors));
-                    if let Err(message) = closures::assignment(module, func, dest, value) {
+                    let promoted = matches!(value, Rvalue::Use(Operand::Move(source))
+                    if valid_promotion(
+                        block.statements[..s_idx].iter().rev().map(promotion),
+                        Some(source),
+                        Some(Promotion::Whole),
+                    ));
+                    if let Err(message) = closures::assignment(module, func, dest, value, promoted)
+                    {
                         push_struct_err(errors, bb, Some(s_idx), stmt.span, message.into());
                     }
                     match value {

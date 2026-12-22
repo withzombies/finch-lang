@@ -494,11 +494,18 @@ pub fn walk_type<'ast, V: Visitor<'ast>>(v: &mut V, ty: &'ast TypeExpr) {
                 v.visit_type(&elem.ty);
             }
         }
-        TypeKind::Func { params, ret } => {
+        TypeKind::Func {
+            params,
+            ret,
+            bounds,
+        } => {
             for p in params {
                 v.visit_type(p);
             }
             v.visit_type(ret);
+            for b in bounds {
+                walk_trait_bound(v, b);
+            }
         }
         TypeKind::Existential(bounds) => {
             for b in bounds {

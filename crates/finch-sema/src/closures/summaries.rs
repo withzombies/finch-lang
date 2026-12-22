@@ -624,6 +624,26 @@ impl<'a> Summary<'a> {
                     source
                 }
             }
+            HirExprKind::ConvertFunction(inner) => {
+                // The result can be stored and called anywhere. A parameter
+                // reaching it needs what a callback on several tasks needs.
+                let adds_send = expr.ty.function_is_send() == Some(true);
+                let origins = self.expr(inner, inv_counts, in_loop, in_cross_task || adds_send);
+                if !adds_send {
+                    return origins;
+                }
+                for origin in origins.params {
+                    inv_counts[origin.param] = MaxInvocations::Many;
+                    let summary = &mut self.computed[origin.param];
+                    summary.escapes = true;
+                    summary.crosses_task = true;
+                    summary.required_sharing = ShareRequirement::Value;
+                    summary
+                        .trace
+                        .push(format!("became a sendable closure in `{}`", self.name));
+                }
+                Sources::default()
+            }
             HirExprKind::FuncRef {
                 receiver: Some(receiver),
                 ..
