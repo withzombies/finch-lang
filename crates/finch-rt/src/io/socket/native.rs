@@ -19,8 +19,18 @@ fn configured(socket: Native) -> Result<Native, IoError> {
     Ok(socket)
 }
 
+/// Send each write at once. Otherwise a small write after another one that
+/// needs no answer waits for the peer's delayed acknowledgment, about 40 ms.
+/// A peer that is already gone can make this fail, and the next read or write
+/// reports that better.
+pub(crate) fn send_at_once(socket: &Native) {
+    let _ = socket.set_tcp_nodelay(true);
+}
+
 pub(super) fn open() -> Result<Native, IoError> {
-    configured(Native::new(Domain::IPV4, stream(), Some(Protocol::TCP)).map_err(io_error)?)
+    let socket = Native::new(Domain::IPV4, stream(), Some(Protocol::TCP)).map_err(io_error)?;
+    send_at_once(&socket);
+    configured(socket)
 }
 
 pub(super) fn pair() -> Result<(Native, Native), IoError> {
@@ -35,6 +45,7 @@ pub(super) fn accept(listener: &Native) -> Result<Native, IoError> {
         #[cfg(not(target_os = "linux"))]
         listener.accept()
     })?;
+    send_at_once(&socket);
     configured(socket)
 }
 
@@ -154,6 +165,11 @@ mod tests {
         let accepted = listener.accept().unwrap();
         assert_ready(&client.inner);
         assert_ready(&accepted.inner);
+        let dialed = Socket::connect(addr.into()).unwrap();
+        for socket in [&client, &accepted, &dialed] {
+            let guard = socket.inner.fd.read().unwrap();
+            assert!(guard.as_ref().unwrap().tcp_nodelay().unwrap());
+        }
         assert_eq!(client.peer_addr().unwrap(), addr.into());
         let alias = listener.clone();
         listener.close();

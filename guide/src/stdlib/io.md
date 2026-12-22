@@ -216,7 +216,7 @@ each child open its own file.
 
 ## Non-Blocking TCP Networking (`Listener` & `Socket`)
 
-`Listener` and `Socket` are **`Send` runtime handles** backed by non-blocking sockets registered with the platform poller. Because `Socket` is `Send`, one connection can be shared across two green threads for **full-duplex** concurrent reading and writing (for example, via `par let`).
+`Listener` and `Socket` are **`Send` runtime handles** backed by non-blocking sockets registered with the platform poller. Because `Socket` is `Send`, one connection can be shared across two green threads for **full-duplex** concurrent reading and writing (for example, via `par let`). A socket sends each write at once (`TCP_NODELAY`), so join small parts into one array before writing them.
 
 ### `io.Listener`
 

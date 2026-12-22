@@ -123,6 +123,7 @@ fn start(target: SocketAddr) -> Result<Attempt, IoError> {
         Some(Protocol::TCP),
     )
     .map_err(io_error)?;
+    super::socket::native::send_at_once(&sock);
     sock.set_nonblocking(true).map_err(io_error)?;
     match sock.connect(&target.into()) {
         Ok(()) => Ok(sock),
