@@ -112,9 +112,7 @@ impl LowerCtx<'_> {
         if let Some(values) = values {
             fields.push(FieldDef::immutable("values", values));
         }
-        let cid =
-            self.module
-                .add_class(name, fields, false, false, false, false, kind, Span::DUMMY);
+        let cid = self.add_own_class(name, fields, false, false, kind);
         self.snapshot_cursor_class.insert(source.clone(), cid);
         MirType::Class(cid)
     }
@@ -307,7 +305,6 @@ impl FnLowerer<'_, '_> {
         let field = |n| Place::local(cur).class_field(n);
         let some = self.b.new_block();
         let none = self.b.new_block();
-        let join = self.b.new_block();
         let range = is_range(source);
         let available = if range.is_some() {
             Operand::Copy(field(2))
@@ -400,18 +397,10 @@ impl FnLowerer<'_, '_> {
                 span,
             );
         }
-        self.b.set_variant(
-            out,
-            eid,
-            OPT_SOME_TAG,
-            vec![Operand::move_local(value)],
-            span,
-        );
-        self.b.goto(join, span);
-        self.b.switch_to_block(none);
-        self.b.set_variant(out, eid, OPT_NONE_TAG, vec![], span);
-        self.b.goto(join, span);
-        self.b.switch_to_block(join);
+        let blocks = (self.b.current_block(), none);
+        let some = Rvalue::variant(eid, OPT_SOME_TAG, vec![Operand::move_local(value)]);
+        let none = Rvalue::variant(eid, OPT_NONE_TAG, vec![]);
+        self.b.choose(out, blocks, (some, none), span);
         out
     }
 

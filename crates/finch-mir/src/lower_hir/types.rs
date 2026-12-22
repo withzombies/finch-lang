@@ -235,22 +235,12 @@ impl<'pkg> LowerCtx<'pkg> {
     /// Lowers a well-known or external opaque type (`Range`, `ClosedRange`, `Utf8View`, `Mutex`, `Scope`, ...).
     fn lower_opaque_ty(&mut self, def: DefId, args: &[Ty]) -> MirType {
         if let Some(wk) = WellKnown::from_def_id(def) {
+            let mut element = |default| args.first().map_or(default, |ty| self.lower_ty(ty));
             match wk {
-                WellKnown::Range => {
-                    let elem = args
-                        .first()
-                        .map(|t| self.lower_ty(t))
-                        .unwrap_or_else(MirType::i64);
-                    let sid = self.ensure_range_struct(false, elem);
-                    return MirType::Struct(sid);
-                }
-                WellKnown::ClosedRange => {
-                    let elem = args
-                        .first()
-                        .map(|t| self.lower_ty(t))
-                        .unwrap_or_else(MirType::i64);
-                    let sid = self.ensure_range_struct(true, elem);
-                    return MirType::Struct(sid);
+                WellKnown::Range | WellKnown::ClosedRange => {
+                    let element = element(MirType::i64());
+                    let inclusive = wk == WellKnown::ClosedRange;
+                    return MirType::Struct(self.ensure_range_struct(inclusive, element));
                 }
                 WellKnown::Utf8View
                 | WellKnown::Utf16View
@@ -261,21 +251,14 @@ impl<'pkg> LowerCtx<'pkg> {
                 }
                 WellKnown::UnicodeScalar => return MirType::u32(),
                 WellKnown::Stream => {
-                    let elem = args
-                        .first()
-                        .map(|t| self.lower_ty(t))
-                        .unwrap_or(MirType::Void);
-                    return MirType::stream(elem);
+                    return MirType::stream(element(MirType::Void));
                 }
                 WellKnown::Hasher => {
                     let cid = self.ensure_hasher_class();
                     return MirType::Class(cid);
                 }
                 WellKnown::Mutex => {
-                    let elem = args
-                        .first()
-                        .map(|t| self.lower_ty(t))
-                        .unwrap_or(MirType::Void);
+                    let elem = element(MirType::Void);
                     let cid = self.ensure_mutex_box_class(elem);
                     return MirType::Class(cid);
                 }
@@ -330,6 +313,22 @@ impl<'pkg> LowerCtx<'pkg> {
         sid
     }
 
+    /// A class of the compiler. It has no `drop` method and is not part of a
+    /// cycle. `reaches` says whether its fields lead to one that needs a check
+    /// after a release.
+    pub(super) fn add_own_class(
+        &mut self,
+        name: impl Into<String>,
+        fields: Vec<FieldDef>,
+        reaches: bool,
+        is_send: bool,
+        kind: ClassKind,
+    ) -> ClassId {
+        let span = Span::DUMMY;
+        self.module
+            .add_class(name, fields, false, false, reaches, is_send, kind, span)
+    }
+
     /// Ensures the compiler-known `RangeCursor` class (`ClassKind::RangeCursor`) so
     /// `run_cursor_sroa` can scalar-replace direct range loops with zero heap allocation.
     pub fn ensure_range_cursor_class(&mut self, inclusive: bool) -> ClassId {
@@ -341,7 +340,7 @@ impl<'pkg> LowerCtx<'pkg> {
         } else {
             "RangeCursor"
         };
-        let cid = self.module.add_class(
+        let cid = self.add_own_class(
             name,
             vec![
                 FieldDef::mutable("index", MirType::i64()),
@@ -350,10 +349,7 @@ impl<'pkg> LowerCtx<'pkg> {
             ],
             false,
             false,
-            false,
-            false,
             ClassKind::RangeCursor { inclusive },
-            Span::DUMMY,
         );
         self.range_cursor_class.insert(inclusive, cid);
         cid
@@ -366,7 +362,7 @@ impl<'pkg> LowerCtx<'pkg> {
             return cid;
         }
         let arr_ty = MirType::array(elem_ty.clone());
-        let cid = self.module.add_class(
+        let cid = self.add_own_class(
             "ArrayCursor",
             vec![
                 FieldDef::immutable("snapshot", arr_ty),
@@ -375,12 +371,9 @@ impl<'pkg> LowerCtx<'pkg> {
             ],
             false,
             false,
-            false,
-            false,
             ClassKind::ArrayCursor {
                 elem_ty: elem_ty.clone(),
             },
-            Span::DUMMY,
         );
         self.array_cursor_class.insert(elem_ty, cid);
         cid
@@ -391,16 +384,13 @@ impl<'pkg> LowerCtx<'pkg> {
         if let Some(&cid) = self.mutable_box_class.get(&inner_ty) {
             return cid;
         }
-        let reaches_cycle = inner_ty.reaches_cycle(&self.module);
-        let cid = self.module.add_class(
+        let reaches = inner_ty.reaches_cycle(&self.module);
+        let cid = self.add_own_class(
             "MutableBox",
             vec![FieldDef::mutable("value", inner_ty.clone())],
-            false,
-            false,
-            reaches_cycle,
+            reaches,
             false,
             ClassKind::ClosureEnv,
-            Span::DUMMY,
         );
         self.mutable_box_class.insert(inner_ty, cid);
         cid
@@ -412,18 +402,16 @@ impl<'pkg> LowerCtx<'pkg> {
         if let Some(&cid) = self.mutex_box_class.get(&inner_ty) {
             return cid;
         }
-        let cid = self.module.add_class(
+        let reaches = inner_ty.reaches_cycle(&self.module);
+        let cid = self.add_own_class(
             "MutexBox",
             vec![
                 FieldDef::immutable("lock", MirType::RawPtr),
                 FieldDef::mutable("value", inner_ty.clone()),
             ],
-            false,
-            false,
-            inner_ty.reaches_cycle(&self.module),
+            reaches,
             true,
             ClassKind::MutexStorage,
-            Span::DUMMY,
         );
         self.mutex_box_class.insert(inner_ty, cid);
         cid
@@ -434,15 +422,12 @@ impl<'pkg> LowerCtx<'pkg> {
         if let Some(cid) = self.hasher_class {
             return cid;
         }
-        let cid = self.module.add_class(
+        let cid = self.add_own_class(
             "Hasher",
             vec![FieldDef::mutable("state", MirType::u64())],
             false,
             false,
-            false,
-            false,
             ClassKind::User,
-            Span::DUMMY,
         );
         self.hasher_class = Some(cid);
         cid
@@ -455,18 +440,15 @@ impl<'pkg> LowerCtx<'pkg> {
             return cid;
         }
         let listener = self.ensure_opaque(WellKnown::Listener.def_id(), &[]);
-        let cid = self.module.add_class(
+        let cid = self.add_own_class(
             "ListenerBox",
             vec![FieldDef::immutable(
                 "listener",
                 MirType::OpaqueHandle(listener),
             )],
             false,
-            false,
-            false,
             true,
             ClassKind::User,
-            Span::DUMMY,
         );
         self.listener_box_class = Some(cid);
         cid
@@ -505,16 +487,13 @@ impl<'pkg> LowerCtx<'pkg> {
             .enumerate()
             .map(|(i, ty)| FieldDef::immutable(format!("cap{i}"), ty.clone()))
             .collect();
-        let reaches_cycle = cap_tys.iter().any(|t| t.reaches_cycle(&self.module));
-        let cid = self.module.add_class(
+        let reaches = cap_tys.iter().any(|ty| ty.reaches_cycle(&self.module));
+        let cid = self.add_own_class(
             format!("ClosureEnv_{}", self.closure_env_class.len()),
             fields,
-            false,
-            false,
-            reaches_cycle,
+            reaches,
             false,
             ClassKind::ClosureEnv,
-            Span::DUMMY,
         );
         self.closure_env_class.insert(key, cid);
         cid
@@ -617,7 +596,11 @@ impl<'pkg> LowerCtx<'pkg> {
         // Phase 2: populate concrete fields.
         if let Some(hs) = self.structs.get(&def).copied() {
             let fields = self.lower_fields(&hs.fields, &owner);
-            let cond_send = self.compute_concrete_send(&facts, args, &fields);
+            let mut fields_are_send = fields
+                .iter()
+                .map(|f| f.is_weak || f.ty.is_send(&self.module));
+            let cond_send =
+                self.arguments_are_send(&facts, args) && fields_are_send.all(|send| send);
             let reaches_cycle =
                 facts.reaches_cycle || fields.iter().any(|f| f.ty.reaches_cycle(&self.module));
             let sdef = &mut self.module.structs[sid.index()];
@@ -887,20 +870,13 @@ impl<'pkg> LowerCtx<'pkg> {
         oid
     }
 
-    fn compute_concrete_send(&self, facts: &TypeFacts, args: &[Ty], fields: &[FieldDef]) -> bool {
-        if !facts.is_send {
-            return false;
-        }
-        for &idx in &facts.send_conditional_params {
-            if let Some(arg_ty) = args.get(idx)
-                && !self.is_ty_send(arg_ty)
-            {
-                return false;
-            }
-        }
-        fields
+    /// Whether a type is `Send` for these arguments.
+    fn arguments_are_send(&self, facts: &TypeFacts, args: &[Ty]) -> bool {
+        let mut conditions = facts
+            .send_conditional_params
             .iter()
-            .all(|f| f.is_weak || f.ty.is_send(&self.module))
+            .filter_map(|&index| args.get(index));
+        facts.is_send && conditions.all(|ty| self.is_ty_send(ty))
     }
 
     /// Quick semantic check whether a concrete `Ty` is `Send`.
@@ -915,23 +891,10 @@ impl<'pkg> LowerCtx<'pkg> {
             Ty::Struct { def, args }
             | Ty::Enum { def, args }
             | Ty::Class { def, args }
-            | Ty::Opaque { def, args } => {
-                if let Some(facts) = self.package.type_facts.get(def) {
-                    if !facts.is_send {
-                        return false;
-                    }
-                    for &idx in &facts.send_conditional_params {
-                        if let Some(a) = args.get(idx)
-                            && !self.is_ty_send(a)
-                        {
-                            return false;
-                        }
-                    }
-                    true
-                } else {
-                    !matches!(ty, Ty::Class { .. })
-                }
-            }
+            | Ty::Opaque { def, args } => match self.package.type_facts.get(def) {
+                Some(facts) => self.arguments_are_send(facts, args),
+                None => !matches!(ty, Ty::Class { .. }),
+            },
             _ => false,
         }
     }

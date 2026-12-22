@@ -371,27 +371,20 @@ fn lower_binary(
 
     let signed = is_signed_int(&lhs_ty);
     match op {
-        BinaryOp::Add | BinaryOp::AddOverflows => {
-            let result = if signed {
-                fb.ins().sadd_overflow(lhs, rhs)
-            } else {
-                fb.ins().uadd_overflow(lhs, rhs)
-            };
-            Ok(overflow_result(fb, op, result))
-        }
-        BinaryOp::Sub | BinaryOp::SubOverflows => {
-            let result = if signed {
-                fb.ins().ssub_overflow(lhs, rhs)
-            } else {
-                fb.ins().usub_overflow(lhs, rhs)
-            };
-            Ok(overflow_result(fb, op, result))
-        }
-        BinaryOp::Mul | BinaryOp::MulOverflows => {
-            let result = if signed {
-                fb.ins().smul_overflow(lhs, rhs)
-            } else {
-                fb.ins().umul_overflow(lhs, rhs)
+        BinaryOp::Add
+        | BinaryOp::AddOverflows
+        | BinaryOp::Sub
+        | BinaryOp::SubOverflows
+        | BinaryOp::Mul
+        | BinaryOp::MulOverflows => {
+            let ins = fb.ins();
+            let result = match (op, signed) {
+                (BinaryOp::Add | BinaryOp::AddOverflows, true) => ins.sadd_overflow(lhs, rhs),
+                (BinaryOp::Add | BinaryOp::AddOverflows, false) => ins.uadd_overflow(lhs, rhs),
+                (BinaryOp::Sub | BinaryOp::SubOverflows, true) => ins.ssub_overflow(lhs, rhs),
+                (BinaryOp::Sub | BinaryOp::SubOverflows, false) => ins.usub_overflow(lhs, rhs),
+                (_, true) => ins.smul_overflow(lhs, rhs),
+                (_, false) => ins.umul_overflow(lhs, rhs),
             };
             Ok(overflow_result(fb, op, result))
         }

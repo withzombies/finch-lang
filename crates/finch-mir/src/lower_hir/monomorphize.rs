@@ -738,74 +738,31 @@ impl<'pkg> LowerCtx<'pkg> {
             }
         }
 
-        if method_def == WellKnown::EquatableEqualsMethod.def_id()
-            && trait_def == WellKnown::Equatable.def_id()
-            && concrete_self.is_prelude_enum()
-        {
-            return Some(self.request_synthesized_trait_method(
-                trait_def,
-                concrete_self.clone(),
-                method_def,
-                vec![],
-            ));
-        }
-
-        let compiler_text = match WellKnown::from_def_id(trait_def) {
+        // Types of the prelude and the runtime have these implementations
+        // without a declaration.
+        let built_in = match WellKnown::from_def_id(trait_def) {
+            Some(WellKnown::Equatable) => {
+                method_def == WellKnown::EquatableEqualsMethod.def_id()
+                    && concrete_self.is_prelude_enum()
+            }
             Some(WellKnown::Display) => concrete_self.is_prelude_error(),
             Some(WellKnown::Debug) => concrete_self.is_prelude_enum() || concrete_self.is_range(),
+            Some(WellKnown::Encoder | WellKnown::Decoder | WellKnown::RecordDecoder) => {
+                matches!(concrete_self, Ty::Opaque { def, .. } if *def == trait_def)
+            }
+            Some(WellKnown::Encode | WellKnown::Decode) => matches!(
+                concrete_self,
+                Ty::Int(_)
+                    | Ty::Bool
+                    | Ty::String
+                    | Ty::Float64
+                    | Ty::Optional(_)
+                    | Ty::Array(_)
+                    | Ty::Dict(_, _)
+            ),
             _ => false,
         };
-        if compiler_text {
-            return Some(self.request_synthesized_trait_method(
-                trait_def,
-                concrete_self.clone(),
-                method_def,
-                vec![],
-            ));
-        }
-
-        // Built-in runtime `Encoder` / `Decoder` / `RecordDecoder` handles (`Json` / `Tiny`).
-        if matches!(
-            (WellKnown::from_def_id(trait_def), concrete_self),
-            (
-                Some(WellKnown::Encoder),
-                Ty::Opaque { def, .. }
-            ) if *def == WellKnown::Encoder.def_id()
-        ) || matches!(
-            (WellKnown::from_def_id(trait_def), concrete_self),
-            (
-                Some(WellKnown::Decoder),
-                Ty::Opaque { def, .. }
-            ) if *def == WellKnown::Decoder.def_id()
-        ) || matches!(
-            (WellKnown::from_def_id(trait_def), concrete_self),
-            (
-                Some(WellKnown::RecordDecoder),
-                Ty::Opaque { def, .. }
-            ) if *def == WellKnown::RecordDecoder.def_id()
-        ) {
-            return Some(self.request_synthesized_trait_method(
-                trait_def,
-                concrete_self.clone(),
-                method_def,
-                type_args.to_vec(),
-            ));
-        }
-
-        // Built-in `Encode` / `Decode` for primitives, `Optional<T>`, `[T]`, and `[String: V]`.
-        if matches!(
-            WellKnown::from_def_id(trait_def),
-            Some(WellKnown::Encode | WellKnown::Decode)
-        ) && matches!(
-            concrete_self,
-            Ty::Int(_)
-                | Ty::Bool
-                | Ty::String
-                | Ty::Float64
-                | Ty::Optional(_)
-                | Ty::Array(_)
-                | Ty::Dict(_, _)
-        ) {
+        if built_in {
             return Some(self.request_synthesized_trait_method(
                 trait_def,
                 concrete_self.clone(),

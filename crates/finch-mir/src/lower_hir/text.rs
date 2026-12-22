@@ -41,28 +41,18 @@ impl FnLowerer<'_, '_> {
         let scalar_ty = Ty::well_known_opaque(WellKnown::UnicodeScalar, vec![]);
         let enum_id = self.ctx.ensure_optional_enum(&scalar_ty);
         let out = self.b.new_temp(MirType::Enum(enum_id), None, span);
-        let some = self.b.new_block();
-        let none = self.b.new_block();
-        let end = self.b.new_block();
-        self.b.branch(valid, some, none, span);
-        self.b.switch_to_block(some);
+        let blocks = (self.b.new_block(), self.b.new_block());
+        self.b.branch(valid, blocks.0, blocks.1, span);
+
+        self.b.switch_to_block(blocks.0);
         let scalar = self.b.compute(
             MirType::u32(),
             Rvalue::int_cast(32, false, Operand::move_local(saved)),
             span,
         );
-        self.b.set_variant(
-            out,
-            enum_id,
-            OPT_SOME_TAG,
-            vec![Operand::move_local(scalar)],
-            span,
-        );
-        self.b.goto(end, span);
-        self.b.switch_to_block(none);
-        self.b.set_variant(out, enum_id, OPT_NONE_TAG, vec![], span);
-        self.b.goto(end, span);
-        self.b.switch_to_block(end);
+        let some = Rvalue::variant(enum_id, OPT_SOME_TAG, vec![Operand::move_local(scalar)]);
+        let none = Rvalue::variant(enum_id, OPT_NONE_TAG, vec![]);
+        self.b.choose(out, blocks, (some, none), span);
         Operand::move_local(out)
     }
 }

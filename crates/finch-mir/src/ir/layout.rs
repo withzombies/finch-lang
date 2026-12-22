@@ -8,6 +8,24 @@ use crate::ir::types::{
     ClassId, EnumId, FuncId, MirType, OpaqueId, StructId, TraitId, WitnessTableId,
 };
 
+/// Add the flags for a type that is shareable, can be part of a cycle, can
+/// reach one and has a `drop` method, in this order.
+const fn with_flags(mut bits: u32, [send, cycles, reaches, drops]: [bool; 4]) -> TypeFlags {
+    if send {
+        bits |= TypeFlags::SHAREABLE.bits();
+    }
+    if cycles {
+        bits |= TypeFlags::CAN_CYCLE.bits();
+    }
+    if reaches {
+        bits |= TypeFlags::REACHES_CYCLE.bits();
+    }
+    if drops {
+        bits |= TypeFlags::HAS_DROP.bits();
+    }
+    TypeFlags::from_bits(bits)
+}
+
 /// Stored field metadata for a `struct` or `class`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldDef {
@@ -24,37 +42,29 @@ pub struct FieldDef {
 }
 
 impl FieldDef {
-    /// Constructs a strong immutable (`let`) field definition.
-    pub fn immutable(name: impl Into<String>, ty: MirType) -> Self {
+    const fn new(name: String, ty: MirType, is_mutable: bool, is_weak: bool) -> Self {
         Self {
-            name: name.into(),
+            name,
             ty,
-            is_mutable: false,
-            is_weak: false,
+            is_mutable,
+            is_weak,
             span: Span::DUMMY,
         }
+    }
+
+    /// Constructs a strong immutable (`let`) field definition.
+    pub fn immutable(name: impl Into<String>, ty: MirType) -> Self {
+        Self::new(name.into(), ty, false, false)
     }
 
     /// Constructs a strong mutable (`var`) field definition.
     pub fn mutable(name: impl Into<String>, ty: MirType) -> Self {
-        Self {
-            name: name.into(),
-            ty,
-            is_mutable: true,
-            is_weak: false,
-            span: Span::DUMMY,
-        }
+        Self::new(name.into(), ty, true, false)
     }
 
     /// Constructs a `weak var` field definition (class properties only).
     pub fn weak(name: impl Into<String>, ty: MirType) -> Self {
-        Self {
-            name: name.into(),
-            ty,
-            is_mutable: true,
-            is_weak: true,
-            span: Span::DUMMY,
-        }
+        Self::new(name.into(), ty, true, true)
     }
 
     /// Attaches a declaration span.
@@ -88,20 +98,15 @@ pub struct StructDef {
 impl StructDef {
     /// Computes [`TypeFlags`] for descriptor emission when boxed (e.g. inside an existential).
     pub const fn type_flags(&self) -> TypeFlags {
-        let mut bits = 0u32;
-        if self.is_send {
-            bits |= TypeFlags::SHAREABLE.bits();
-        }
-        if self.can_cycle {
-            bits |= TypeFlags::CAN_CYCLE.bits();
-        }
-        if self.reaches_cycle {
-            bits |= TypeFlags::REACHES_CYCLE.bits();
-        }
-        if self.has_drop {
-            bits |= TypeFlags::HAS_DROP.bits();
-        }
-        TypeFlags::from_bits(bits)
+        with_flags(
+            0,
+            [
+                self.is_send,
+                self.can_cycle,
+                self.reaches_cycle,
+                self.has_drop,
+            ],
+        )
     }
 }
 
@@ -162,20 +167,15 @@ impl EnumDef {
 
     /// Computes [`TypeFlags`] for descriptor emission.
     pub const fn type_flags(&self) -> TypeFlags {
-        let mut bits = 0u32;
-        if self.is_send {
-            bits |= TypeFlags::SHAREABLE.bits();
-        }
-        if self.can_cycle {
-            bits |= TypeFlags::CAN_CYCLE.bits();
-        }
-        if self.reaches_cycle {
-            bits |= TypeFlags::REACHES_CYCLE.bits();
-        }
-        if self.has_drop {
-            bits |= TypeFlags::HAS_DROP.bits();
-        }
-        TypeFlags::from_bits(bits)
+        with_flags(
+            0,
+            [
+                self.is_send,
+                self.can_cycle,
+                self.reaches_cycle,
+                self.has_drop,
+            ],
+        )
     }
 }
 
@@ -246,19 +246,15 @@ impl ClassDef {
         if matches!(self.kind, ClassKind::MutexStorage) {
             bits |= TypeFlags::IS_MUTEX.bits();
         }
-        if self.is_send {
-            bits |= TypeFlags::SHAREABLE.bits();
-        }
-        if self.can_cycle {
-            bits |= TypeFlags::CAN_CYCLE.bits();
-        }
-        if self.reaches_cycle {
-            bits |= TypeFlags::REACHES_CYCLE.bits();
-        }
-        if self.has_drop {
-            bits |= TypeFlags::HAS_DROP.bits();
-        }
-        TypeFlags::from_bits(bits)
+        with_flags(
+            bits,
+            [
+                self.is_send,
+                self.can_cycle,
+                self.reaches_cycle,
+                self.has_drop,
+            ],
+        )
     }
 }
 

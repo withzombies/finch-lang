@@ -91,7 +91,7 @@ impl FnLowerer<'_, '_> {
                 return self.ordering_test(result, op, span);
             }
         };
-        self.comparison(op, left, right, span)
+        self.b.test(op, left, right, span)
     }
 
     fn string_order(&mut self, lhs: Operand, rhs: Operand, span: Span) -> (Operand, Operand) {
@@ -102,10 +102,6 @@ impl FnLowerer<'_, '_> {
             Operand::copy_local(cmp),
             self.ctx.default_const_operand(&MirType::i32()),
         )
-    }
-
-    fn comparison(&mut self, op: BinaryOp, lhs: Operand, rhs: Operand, span: Span) -> LocalId {
-        self.b.test(op, lhs, rhs, span)
     }
 
     /// One comparison call suffices for all four tests. In particular,
@@ -122,7 +118,7 @@ impl FnLowerer<'_, '_> {
         } else {
             ORDER_GREATER_TAG
         };
-        self.comparison(
+        self.b.test(
             test,
             Operand::move_local(tag),
             Operand::const_i64(case.into()),
@@ -160,24 +156,13 @@ impl FnLowerer<'_, '_> {
         if *ty == Ty::Float64 {
             // A single NaN sorts last. Two NaNs fall through to the same
             // tie as signed zeros, without changing IEEE operator equality.
-            let left_nan = Operand::copy_local(self.comparison(
-                BinaryOp::Ne,
-                left.clone(),
-                left.clone(),
-                span,
-            ));
-            let right_nan = Operand::copy_local(self.comparison(
-                BinaryOp::Ne,
-                right.clone(),
-                right.clone(),
-                span,
-            ));
-            let one_nan = Operand::copy_local(self.comparison(
-                BinaryOp::Ne,
-                left_nan.clone(),
-                right_nan.clone(),
-                span,
-            ));
+            let mut differ = |left: &Operand, right: &Operand| {
+                let test = self.b.test(BinaryOp::Ne, left.clone(), right.clone(), span);
+                Operand::copy_local(test)
+            };
+            let left_nan = differ(&left, &left);
+            let right_nan = differ(&right, &right);
+            let one_nan = differ(&left_nan, &right_nan);
             let unordered = self.b.new_block();
             let ordered = self.b.new_block();
             self.b.branch(one_nan, unordered, ordered, span);
@@ -185,12 +170,10 @@ impl FnLowerer<'_, '_> {
             self.b.branch(left_nan, greater, less, span);
             self.b.switch_to_block(ordered);
         }
-        let lt =
-            Operand::copy_local(self.comparison(BinaryOp::Lt, left.clone(), right.clone(), span));
+        let lt = Operand::copy_local(self.b.test(BinaryOp::Lt, left.clone(), right.clone(), span));
         self.b.branch(lt, less, check_greater, span);
         self.b.switch_to_block(check_greater);
-        let gt =
-            Operand::copy_local(self.comparison(BinaryOp::Gt, left.clone(), right.clone(), span));
+        let gt = Operand::copy_local(self.b.test(BinaryOp::Gt, left.clone(), right.clone(), span));
         self.b.branch(gt, greater, equal, span);
 
         let enum_id = self.ctx.ensure_enum(WellKnown::Ordering.def_id(), &[]);

@@ -1,7 +1,7 @@
 //! Structured [`MirBuilder`] and canonical control-flow lowering templates for
-//! `scoped(acquire:_:onExit:)`, `for` loops, and `par let` (`?` and plain)
+//! `scoped(acquire:_:onExit:)` and `par let` (`?` and plain)
 //! (`guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`,
-//! `guide/src/green-threads.md`, `guide/src/stdlib/streams.md#the-pull-model-iterablecursorin`;
+//! `guide/src/green-threads.md`;
 //! internal MIR lowering in historical design archive `book/mir.md`).
 
 use finch_abi::symbols;
@@ -415,6 +415,15 @@ impl MirBuilder {
     // Canonical Lowering Template 1: `scoped(acquire:_:onExit:)`
     // -----------------------------------------------------------------------
 
+    /// The enclosing cleanup block, or a new one that leaves the function.
+    fn exit_block(&mut self, outer: Option<BlockId>, exit: TerminatorKind, span: Span) -> BlockId {
+        outer.unwrap_or_else(|| {
+            let block = self.new_block();
+            self.func.blocks[block.index()].terminator = Some(Terminator::new(exit, span));
+            block
+        })
+    }
+
     /// Lowers `scoped(acquire:_:onExit:)` or `scoped(_:onExit:)` following
     /// `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`
     /// (internal MIR lowering in historical design archive `book/mir.md#scoped-operations`):
@@ -462,26 +471,11 @@ impl MirBuilder {
         let bb_body_cancel = self.new_block();
         let bb_after = self.new_block();
 
-        let bb_acq_cancel = spec.outer_cancel.unwrap_or_else(|| {
-            let b = self.new_block();
-            self.func.blocks[b.index()].terminator =
-                Some(Terminator::new(TerminatorKind::PropagateCancel, span));
-            b
-        });
-        let bb_resume_err = spec.outer_err.unwrap_or_else(|| {
-            let b = self.new_block();
-            self.func.blocks[b.index()].terminator = Some(Terminator::new(
-                TerminatorKind::PropagateError { error: None },
-                span,
-            ));
-            b
-        });
-        let bb_resume_cancel = spec.outer_cancel.unwrap_or_else(|| {
-            let b = self.new_block();
-            self.func.blocks[b.index()].terminator =
-                Some(Terminator::new(TerminatorKind::PropagateCancel, span));
-            b
-        });
+        let cancel = TerminatorKind::PropagateCancel;
+        let fail = TerminatorKind::PropagateError { error: None };
+        let bb_acq_cancel = self.exit_block(spec.outer_cancel, cancel.clone(), span);
+        let bb_resume_err = self.exit_block(spec.outer_err, fail, span);
+        let bb_resume_cancel = self.exit_block(spec.outer_cancel, cancel, span);
 
         // Step 1: Acquire (if present) or jump directly to arming.
         if let Some(acq) = spec.acquire {
