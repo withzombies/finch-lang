@@ -1,0 +1,335 @@
+//! Work that runs while the task holds a mutex or a permit.
+
+use finch_abi::symbols::*;
+use finch_diagnostics::Span;
+use finch_sema::{HirExpr, Ty, WellKnown};
+
+use super::super::fn_lower::FnLowerer;
+use super::super::types::{OPT_NONE_TAG, OPT_SOME_TAG};
+use crate::builder::{AcquireSpec, MirBuilder, ScopedBodyTargets, ScopedSpec};
+use crate::ir::{AggregateKind, BlockId, LocalId, MirCallee, MirType, Operand, Place, Rvalue};
+
+/// The runtime calls around the work, both with the same arguments. A task
+/// that already owns the permit does not acquire it.
+struct Guard {
+    acquire: Option<&'static str>,
+    release: &'static str,
+    args: Vec<Operand>,
+    /// Whether the work calls a closure, which can fail.
+    fallible: bool,
+}
+
+/// A mutex is an object that holds the lock and the value.
+fn lock(mutex: LocalId) -> Operand {
+    Operand::Copy(Place::local(mutex).class_field(0))
+}
+
+fn guarded(mutex: LocalId) -> Place {
+    Place::local(mutex).class_field(1)
+}
+
+/// Store a new value. Other tasks can read it as soon as the lock is free, so
+/// count its owners atomically from here on.
+fn publish(b: &mut MirBuilder, mutex: LocalId, value: Place, counted: bool, span: Span) {
+    if counted {
+        b.make_shared(value.clone(), span);
+    }
+    let value = if value.is_local() {
+        Operand::Move(value)
+    } else {
+        Operand::Copy(value)
+    };
+    b.set(guarded(mutex), value, span);
+}
+
+/// Run a closure in the body of a guard and continue at `next`.
+fn call_work(
+    b: &mut MirBuilder,
+    work: LocalId,
+    args: Vec<Operand>,
+    dest: Option<LocalId>,
+    next: BlockId,
+    exits: &ScopedBodyTargets,
+    span: Span,
+) {
+    b.call(
+        MirCallee::Closure(Place::local(work)),
+        args,
+        dest.map(Place::local),
+        next,
+        Some(exits.err_block),
+        Some(exits.cancel_block),
+        false,
+        span,
+    );
+}
+
+impl FnLowerer<'_, '_> {
+    /// Release on every way out of `body`, which stores its result and
+    /// continues at `ok_block`.
+    fn hold(
+        &mut self,
+        guard: Guard,
+        result: &MirType,
+        span: Span,
+        body: impl FnOnce(&mut MirBuilder, ScopedBodyTargets),
+    ) -> Operand {
+        let Guard {
+            acquire,
+            release,
+            args,
+            fallible,
+        } = guard;
+        let spec = ScopedSpec {
+            acquire: acquire.map(|symbol| AcquireSpec {
+                callee: MirCallee::runtime(symbol),
+                args: args.clone(),
+                resource_ty: MirType::Void,
+                commits_grant: true,
+            }),
+            result_ty: result.clone(),
+            child_scope_local: None,
+            outer_cancel: Some(self.make_cancel_block(span)),
+            outer_err: (fallible.then(|| self.scoped_error_target(span))).flatten(),
+            span,
+        };
+        let scoped = self.b.lower_scoped(
+            spec,
+            |b, _, exits| body(b, exits),
+            |b, _| b.call_next(MirCallee::runtime(release), args.clone(), None, span),
+        );
+        if result.is_void() {
+            Operand::const_void()
+        } else {
+            Operand::move_local(scoped.result_local)
+        }
+    }
+
+    fn save_mutex(&mut self, value: Operand, ty: &Ty, span: Span) -> (LocalId, MirType) {
+        let state = match ty {
+            Ty::Opaque { args, .. } => args.first().map(|ty| self.ctx.lower_ty(ty)),
+            _ => None,
+        };
+        let ty = self.ctx.lower_ty(ty);
+        (self.b.save(value, ty, span), state.unwrap_or(MirType::Void))
+    }
+
+    pub(super) fn lower_mutex_init(&mut self, value: &HirExpr, span: Span) -> Option<Operand> {
+        let ty = self.lower_ty(&value.ty);
+        let value = self.eval(value)?;
+        let lock = vec![Operand::const_i64(0)];
+        let lock = self
+            .b
+            .runtime_value(RT_MUTEX_NEW, lock, MirType::RawPtr, span);
+        let class = self.ctx.ensure_mutex_box_class(ty);
+        Some(self.allocate(class, vec![Operand::move_local(lock), value], span))
+    }
+
+    pub(super) fn lower_mutex_method(
+        &mut self,
+        wk: WellKnown,
+        (value, ty): (Operand, Ty),
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Option<Operand> {
+        let (mutex, state) = self.save_mutex(value, &ty, span);
+        if wk == WellKnown::MutexUnlockMethod {
+            self.emit_runtime_call(RT_MUTEX_UNLOCK, vec![lock(mutex)], None, span);
+            return Some(Operand::const_void());
+        }
+        let guard = Guard {
+            acquire: Some(RT_MUTEX_LOCK),
+            release: RT_MUTEX_UNLOCK,
+            args: vec![lock(mutex)],
+            fallible: wk != WellKnown::MutexReadMethod,
+        };
+        let current = Operand::Copy(guarded(mutex));
+        if wk == WellKnown::MutexReadMethod {
+            return Some(self.hold(guard, &state, span, |b, exits| {
+                b.set(exits.result_local, current, span);
+                b.goto(exits.ok_block, span);
+            }));
+        }
+        let work = self.save_expr(args.first()?)?;
+        if wk == WellKnown::MutexWithLockMethod {
+            return Some(self.replace_locked(guard, &[(mutex, state)], work, ret_ty, span));
+        }
+        // `update` returns the value that it replaced.
+        let counted = state.needs_arc(&self.ctx.module);
+        Some(self.hold(guard, &state, span, |b, exits| {
+            let old = b.save(current, state.clone(), span);
+            let new = b.new_temp(state.clone(), None, span);
+            let next = b.new_block();
+            let args = vec![Operand::copy_local(old)];
+            call_work(b, work, args, Some(new), next, &exits, span);
+            b.switch_to_block(next);
+            publish(b, mutex, Place::local(new), counted, span);
+            b.set(exits.result_local, Operand::move_local(old), span);
+            b.goto(exits.ok_block, span);
+        }))
+    }
+
+    pub(super) fn lower_with_locks(
+        &mut self,
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Option<Operand> {
+        let (work, mutexes) = args.split_last()?;
+        let mut saved = Vec::with_capacity(mutexes.len());
+        for mutex in mutexes {
+            let value = self.eval(mutex)?;
+            let ty = self.resolve_ty(&mutex.ty);
+            saved.push(self.save_mutex(value, &ty, mutex.span));
+        }
+        let work = self.save_expr(work)?;
+        // The runtime sorts the locks by address.
+        let locks = Rvalue::Aggregate {
+            kind: AggregateKind::Array(MirType::RawPtr),
+            operands: saved.iter().map(|(mutex, _)| lock(*mutex)).collect(),
+        };
+        let locks = self.b.compute(MirType::array(MirType::RawPtr), locks, span);
+        let guard = Guard {
+            acquire: Some(RT_MUTEX_LOCK_MULTI),
+            release: RT_MUTEX_UNLOCK_MULTI,
+            args: vec![
+                Operand::copy_local(locks),
+                Operand::const_i64(saved.len() as i64),
+            ],
+            fallible: true,
+        };
+        Some(self.replace_locked(guard, &saved, work, ret_ty, span))
+    }
+
+    /// Call `work` with the guarded values. It returns their replacements,
+    /// as a tuple if there are several, and a reply.
+    fn replace_locked(
+        &mut self,
+        guard: Guard,
+        mutexes: &[(LocalId, MirType)],
+        work: LocalId,
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Operand {
+        let reply = self.lower_ty(ret_ty);
+        let states: Vec<_> = mutexes.iter().map(|(_, state)| state.clone()).collect();
+        let counted: Vec<_> = states
+            .iter()
+            .map(|state| state.needs_arc(&self.ctx.module))
+            .collect();
+        let replacements = match states.as_slice() {
+            [state] => state.clone(),
+            _ => MirType::Tuple(states),
+        };
+        let returned = MirType::Tuple(vec![replacements, reply.clone()]);
+        self.hold(guard, &reply, span, |b, exits| {
+            let args = mutexes
+                .iter()
+                .map(|(mutex, state)| {
+                    let value = Operand::Copy(guarded(*mutex));
+                    Operand::move_local(b.save(value, state.clone(), span))
+                })
+                .collect();
+            let returned = b.new_temp(returned, None, span);
+            let next = b.new_block();
+            call_work(b, work, args, Some(returned), next, &exits, span);
+            b.switch_to_block(next);
+            let replacements = Place::local(returned).field(0);
+            for (i, ((mutex, _), counted)) in mutexes.iter().zip(counted).enumerate() {
+                let value = match mutexes {
+                    [_] => replacements.clone(),
+                    _ => replacements.clone().field(i),
+                };
+                publish(b, *mutex, value, counted, span);
+            }
+            if !reply.is_void() {
+                b.set(exits.result_local, Operand::field(returned, 1), span);
+            }
+            b.goto(exits.ok_block, span);
+        })
+    }
+
+    pub(super) fn lower_try_acquire(
+        &mut self,
+        permits: Operand,
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Option<Operand> {
+        let granted =
+            self.b
+                .runtime_value(RT_SEMAPHORE_TRY_ACQUIRE, vec![permits], MirType::u8(), span);
+        let ty = self.lower_ty(ret_ty);
+        let MirType::Enum(id) = ty else {
+            self.emit_internal_error("expected an enum for the outcome", span);
+            return None;
+        };
+        let yes = self.ctx.required_tag(id, "granted", span)?;
+        let no = self.ctx.required_tag(id, "busy", span)?;
+        let out = self.b.new_temp(ty, None, span);
+        let blocks = self.b.fork(granted, span);
+        let outcome = |tag| Rvalue::variant(id, tag, Vec::new());
+        self.b
+            .choose(out, blocks, (outcome(yes), outcome(no)), span);
+        Some(Operand::move_local(out))
+    }
+
+    pub(super) fn lower_with_permit(
+        &mut self,
+        wk: WellKnown,
+        (value, ty): (Operand, Ty),
+        args: &[HirExpr],
+        ret_ty: &Ty,
+        span: Span,
+    ) -> Option<Operand> {
+        let ty = self.ctx.lower_ty(&ty);
+        let permits = self.b.save(value, ty, span);
+        let work = self.save_expr(args.first()?)?;
+        let args = vec![Operand::copy_local(permits)];
+        let run = |b: &mut MirBuilder, result: &MirType, exits: ScopedBodyTargets| {
+            let dest = (!result.is_void()).then_some(exits.result_local);
+            call_work(b, work, Vec::new(), dest, exits.ok_block, &exits, span);
+        };
+        let result = self.lower_ty(ret_ty);
+        if wk == WellKnown::SemaphoreWithPermitMethod {
+            let guard = Guard {
+                acquire: Some(RT_SEMAPHORE_ACQUIRE),
+                release: RT_SEMAPHORE_RELEASE,
+                args,
+                fallible: true,
+            };
+            return Some(self.hold(guard, &result, span, |b, exits| run(b, &result, exits)));
+        }
+
+        let (MirType::Enum(optional), Ty::Optional(value)) = (&result, self.resolve_ty(ret_ty))
+        else {
+            self.emit_internal_error("expected an optional result", span);
+            return None;
+        };
+        let optional = *optional;
+        let value = self.ctx.lower_ty(&value);
+        let out = self.b.new_temp(result, None, span);
+        let granted =
+            self.b
+                .runtime_value(RT_SEMAPHORE_TRY_ACQUIRE, args.clone(), MirType::u8(), span);
+        let (granted, busy) = self.b.fork(granted, span);
+        let done = self.b.new_block();
+        self.b.switch_to_block(busy);
+        self.b
+            .set_variant(out, optional, OPT_NONE_TAG, Vec::new(), span);
+        self.b.goto(done, span);
+        self.b.switch_to_block(granted);
+        let guard = Guard {
+            acquire: None,
+            release: RT_SEMAPHORE_RELEASE,
+            args,
+            fallible: true,
+        };
+        let value = self.hold(guard, &value, span, |b, exits| run(b, &value, exits));
+        self.b
+            .set_variant(out, optional, OPT_SOME_TAG, vec![value], span);
+        self.b.goto(done, span);
+        self.b.switch_to_block(done);
+        Some(Operand::move_local(out))
+    }
+}

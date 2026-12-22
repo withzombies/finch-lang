@@ -11,8 +11,8 @@ use finch_sema::Ty;
 use finch_sema::hir::HirStringPart;
 use finch_sema::updates::{Operands, UpdateKind};
 
-use super::builtins::IndexedLoop;
 use super::fn_lower::FnLowerer;
+use crate::emit::CountLoop;
 use crate::ir::{BinaryOp, LocalId, MirType, Operand, Place, Rvalue};
 
 impl FnLowerer<'_, '_> {
@@ -167,7 +167,7 @@ impl FnLowerer<'_, '_> {
                     // Do not check for cancellation. The variable that held
                     // the array can be empty until the result is stored, and
                     // leaving early would lose its elements.
-                    self.advance_indexed_loop(&scan, span);
+                    self.b.advance(&scan, span);
                     self.b.goto(scan.header, span);
                     self.b.switch_to_block(scan.done);
                 }
@@ -244,14 +244,14 @@ impl FnLowerer<'_, '_> {
         dest: LocalId,
         source: LocalId,
         span: Span,
-    ) -> Option<IndexedLoop> {
+    ) -> Option<CountLoop> {
         let MirType::Array(element) = &self.b.func().locals[source.index()].ty else {
             self.emit_internal_error("expected an array to append", span);
             return None;
         };
         let element = (**element).clone();
         let scan = self.begin_array_loop(source, span);
-        let item = self.array_item(source, scan.index, element, span);
+        let item = self.b.array_item(source, scan.index, element, span);
         self.push_array_item(dest, Operand::move_local(item), span);
         Some(scan)
     }
@@ -265,7 +265,7 @@ impl FnLowerer<'_, '_> {
         } else {
             Rvalue::BinaryOp {
                 op: BinaryOp::WrapSub,
-                lhs: Operand::move_local(self.array_length(array, span)),
+                lhs: Operand::move_local(self.b.array_length(array, span)),
                 rhs: Operand::const_i64(1),
             }
         };

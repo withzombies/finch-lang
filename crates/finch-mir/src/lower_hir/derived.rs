@@ -1,13 +1,14 @@
 //! Structural synthesis. Equality, hashing, debugging and encoding all
 //! enter an enum arm only after inspecting the tag of the active case.
 
+use finch_abi::symbols;
 use finch_diagnostics::Span;
-use finch_sema::Ty;
 use finch_sema::hir::{HirEnumCase, HirField};
+use finch_sema::{Ty, WellKnown};
 
 use super::LowerCtx;
 use crate::builder::MirBuilder;
-use crate::ir::{BlockId, LocalId, MirConst, MirType, Operand, Place, TerminatorKind};
+use crate::ir::{BlockId, LocalId, MirCallee, MirType, Operand, Place, TerminatorKind};
 
 pub(super) struct CaseArm<'pkg> {
     pub block: BlockId,
@@ -16,6 +17,42 @@ pub(super) struct CaseArm<'pkg> {
 }
 
 impl<'pkg> LowerCtx<'pkg> {
+    /// The implementation of a trait method for a concrete type.
+    pub(super) fn witness(
+        &mut self,
+        (conformance, method): (WellKnown, WellKnown),
+        ty: &Ty,
+        type_args: &[Ty],
+    ) -> Option<MirCallee> {
+        self.resolve_trait_method_func(conformance.def_id(), method.def_id(), ty, type_args)
+            .map(MirCallee::Direct)
+    }
+
+    /// The elements of a collection as an array. A dictionary has an array of
+    /// keys and one of values. Both follow the slots of the same immutable
+    /// value, so an index means the same entry in each.
+    pub(super) fn snapshot(
+        &mut self,
+        b: &mut MirBuilder,
+        source: Place,
+        ty: &Ty,
+        span: Span,
+    ) -> (Place, Option<Place>) {
+        let mut array = |symbol, element| {
+            let ty = MirType::array(self.lower_ty(element));
+            let source = vec![Operand::Copy(source.clone())];
+            Place::local(b.runtime_value(symbol, source, ty, span))
+        };
+        match ty {
+            Ty::Set(element) => (array(symbols::RT_SET_TO_ARRAY, element), None),
+            Ty::Dict(key, value) => (
+                array(symbols::RT_DICT_KEYS_ARRAY, key),
+                Some(array(symbols::RT_DICT_VALUES_ARRAY, value)),
+            ),
+            _ => (source, None),
+        }
+    }
+
     pub(super) fn record_fields(&mut self, ty: &Ty, span: Span) -> Vec<(&'pkg HirField, Ty)> {
         let Ty::Struct { def, .. } = ty else {
             self.emit_internal_error("expected a struct for field synthesis", span);
@@ -102,16 +139,8 @@ impl<'pkg> LowerCtx<'pkg> {
                 let done = b.new_block();
                 for arm in self.case_arms(b, ty, tag, span) {
                     b.switch_to_block(arm.block);
-                    self.emit_hasher_mix_u64(
-                        b,
-                        hasher,
-                        Operand::Const(MirConst::Int {
-                            value: i128::from(arm.case.tag),
-                            bits: 64,
-                            signed: false,
-                        }),
-                        span,
-                    );
+                    let tag = Operand::const_u64(u64::from(arm.case.tag));
+                    self.hash_word(b, hasher, tag, span);
                     for (index, field) in arm.payload.iter().enumerate() {
                         let payload = value.clone().variant_payload(arm.case.tag, index);
                         self.emit_hash_value(b, hasher, Operand::Copy(payload), field, None, span);

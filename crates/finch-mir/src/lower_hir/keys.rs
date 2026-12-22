@@ -188,7 +188,7 @@ impl LowerCtx<'_> {
                 span,
             );
             self.emit_hash_value(&mut b, hasher, Operand::field(left, 0), ty, None, span);
-            self.emit_hasher_mix_u64(&mut b, hasher, Operand::copy_local(LocalId::new(3)), span);
+            self.hash_word(&mut b, hasher, Operand::copy_local(LocalId::new(3)), span);
             Operand::Copy(Place::local(hasher).class_field(0))
         } else {
             Operand::move_local(self.emit_value_equals(

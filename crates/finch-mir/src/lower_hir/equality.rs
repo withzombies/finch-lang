@@ -209,14 +209,6 @@ impl FnLowerer<'_, '_> {
     }
 }
 
-// rt_array_get copies an owned element out. Give it a local so that
-// payload projections have a stable address and ARC sees the release on
-// every short circuit, loop back edge and cancellation edge.
-fn element(b: &mut MirBuilder, array: Place, index: LocalId, ty: MirType, span: Span) -> Place {
-    let item = b.save(Operand::Copy(array.index(index)), ty, span);
-    Place::local(item)
-}
-
 fn require(b: &mut MirBuilder, value: LocalId, failure: BlockId, span: Span) {
     let yes = b.new_block();
     b.branch(Operand::move_local(value), yes, failure, span);
@@ -265,29 +257,10 @@ impl LowerCtx<'_> {
                 );
             }
             _ => {
-                if let Some(eq_fid) = self.resolve_trait_method_func(
-                    WellKnown::Equatable.def_id(),
-                    WellKnown::EquatableEqualsMethod.def_id(),
-                    ty,
-                    &[],
-                ) {
-                    let bb_after = b.new_block();
-                    let bb_cancel = on_cancel.or_else(|| {
-                        b.func()
-                            .is_cancellable
-                            .then(|| b.propagate_cancel_block(span))
-                    });
-                    b.call(
-                        MirCallee::Direct(eq_fid),
-                        vec![Operand::Copy(lhs), Operand::Copy(rhs)],
-                        Some(Place::local(out)),
-                        bb_after,
-                        None,
-                        bb_cancel,
-                        false,
-                        span,
-                    );
-                    b.switch_to_block(bb_after);
+                let method = (WellKnown::Equatable, WellKnown::EquatableEqualsMethod);
+                if let Some(equals) = self.witness(method, ty, &[]) {
+                    let args = vec![Operand::Copy(lhs), Operand::Copy(rhs)];
+                    b.call_finch(equals, args, Some(out.into()), on_cancel, span);
                 } else if matches!(
                     ty,
                     Ty::Optional(_)
@@ -352,139 +325,79 @@ impl LowerCtx<'_> {
                     b.goto(yes, span);
                 }
             }
-            Ty::Struct { .. } => {
-                for (index, (_, field)) in self.record_fields(ty, span).into_iter().enumerate() {
-                    let equal = self.emit_value_equals(
-                        b,
-                        lhs.clone().field(index),
-                        rhs.clone().field(index),
-                        &field,
-                        cancel,
-                        span,
-                    );
-                    require(b, equal, no, span);
-                }
-                b.goto(yes, span);
-            }
-            Ty::Tuple(fields) => {
+            Ty::Struct { .. } | Ty::Tuple(_) => {
+                let fields: Vec<_> = match ty {
+                    Ty::Tuple(fields) => fields.iter().map(|field| field.ty.clone()).collect(),
+                    _ => (self.record_fields(ty, span).into_iter())
+                        .map(|(_, field)| field)
+                        .collect(),
+                };
                 for (index, field) in fields.iter().enumerate() {
-                    let equal = self.emit_value_equals(
-                        b,
-                        lhs.clone().field(index),
-                        rhs.clone().field(index),
-                        &field.ty,
-                        cancel,
-                        span,
-                    );
+                    let (left, right) = (lhs.clone().field(index), rhs.clone().field(index));
+                    let equal = self.emit_value_equals(b, left, right, field, cancel, span);
                     require(b, equal, no, span);
                 }
                 b.goto(yes, span);
             }
-            Ty::Array(item) | Ty::Set(item) | Ty::Dict(item, _) => {
-                let len_fn = match ty {
+            Ty::Array(element) | Ty::Set(element) | Ty::Dict(_, element) => {
+                let length = match ty {
                     Ty::Set(_) => symbols::RT_SET_LEN,
                     Ty::Dict(_, _) => symbols::RT_DICT_LEN,
                     _ => symbols::RT_ARRAY_LEN,
                 };
-                let len = b.runtime_value(
-                    len_fn,
-                    vec![Operand::Copy(lhs.clone())],
-                    MirType::i64(),
-                    span,
-                );
-                let other = b.runtime_value(
-                    len_fn,
-                    vec![Operand::Copy(rhs.clone())],
-                    MirType::i64(),
-                    span,
-                );
-                same(b, len, other, no, span);
+                let [count, other] = [&lhs, &rhs].map(|side| {
+                    let side = vec![Operand::Copy(side.clone())];
+                    b.runtime_value(length, side, MirType::i64(), span)
+                });
+                same(b, count, other, no, span);
 
-                let mut snapshot = |name: &str, t: &Ty| {
-                    let array = MirType::array(self.lower_ty(t));
-                    Place::local(b.runtime_value(
-                        name,
-                        vec![Operand::Copy(lhs.clone())],
-                        array,
-                        span,
-                    ))
-                };
-                let (items, values) = match ty {
-                    Ty::Set(_) => (snapshot(symbols::RT_SET_TO_ARRAY, item), None),
-                    Ty::Dict(_, v) => (
-                        snapshot(symbols::RT_DICT_KEYS_ARRAY, item),
-                        Some((snapshot(symbols::RT_DICT_VALUES_ARRAY, v), v)),
-                    ),
-                    _ => (lhs, None),
-                };
-                let index = b.new_local(MirType::i64(), true, None, span);
-                b.set(index, Operand::const_i64(0), span);
-                let head = b.new_block();
-                let body = b.new_block();
-                b.goto(head, span);
-                b.switch_to_block(head);
-                let more = b.test(
-                    BinaryOp::Lt,
-                    Operand::copy_local(index),
-                    Operand::copy_local(len),
-                    span,
-                );
-                b.branch(Operand::move_local(more), body, yes, span);
-                b.switch_to_block(body);
-                let key = element(b, items, index, self.lower_ty(item), span);
-                let equal = if let Some((values, value_ty)) = values {
-                    let opt = MirType::Enum(self.ensure_optional_enum(value_ty));
-                    let found = b.runtime_value(
-                        symbols::RT_DICT_GET,
-                        vec![Operand::Copy(rhs), Operand::Copy(key)],
-                        opt,
-                        span,
-                    );
-                    let tag = b.tag(found, span);
-                    require(b, tag, no, span);
-                    let value = element(b, values, index, self.lower_ty(value_ty), span);
-                    self.emit_value_equals(
-                        b,
-                        value,
-                        Place::local(found).variant_payload(OPT_SOME_TAG, 0),
-                        value_ty,
-                        cancel,
-                        span,
-                    )
-                } else if matches!(ty, Ty::Set(_)) {
-                    b.runtime_value(
-                        symbols::RT_SET_CONTAINS,
-                        vec![Operand::Copy(rhs), Operand::Copy(key)],
-                        MirType::Bool,
-                        span,
-                    )
-                } else {
-                    let other = element(b, rhs, index, self.lower_ty(item), span);
-                    self.emit_value_equals(b, key, other, item, cancel, span)
+                let element_ty = self.lower_ty(element);
+                let (items, values) = self.snapshot(b, lhs, ty, span);
+                let scan = b.count(Operand::const_i64(0), count, span);
+                let equal = match (ty, values) {
+                    (Ty::Dict(key, _), Some(values)) => {
+                        let key = b.array_item(items, scan.index, self.lower_ty(key), span);
+                        let found = b.runtime_value(
+                            symbols::RT_DICT_GET,
+                            vec![Operand::Copy(rhs), Operand::copy_local(key)],
+                            MirType::Enum(self.ensure_optional_enum(element)),
+                            span,
+                        );
+                        let tag = b.tag(found, span);
+                        require(b, tag, no, span);
+                        let value = b.array_item(values, scan.index, element_ty, span);
+                        let other = Place::local(found).variant_payload(OPT_SOME_TAG, 0);
+                        self.emit_value_equals(b, value.into(), other, element, cancel, span)
+                    }
+                    (Ty::Set(_), _) => {
+                        let item = b.array_item(items, scan.index, element_ty, span);
+                        let args = vec![Operand::Copy(rhs), Operand::copy_local(item)];
+                        b.runtime_value(symbols::RT_SET_CONTAINS, args, MirType::Bool, span)
+                    }
+                    _ => {
+                        let [left, right] = [items, rhs].map(|side| {
+                            let item = b.array_item(side, scan.index, element_ty.clone(), span);
+                            Place::local(item)
+                        });
+                        self.emit_value_equals(b, left, right, element, cancel, span)
+                    }
                 };
                 require(b, equal, no, span);
-                b.assign(
-                    index,
-                    Rvalue::binary(
-                        BinaryOp::WrapAdd,
-                        Operand::copy_local(index),
-                        Operand::const_i64(1),
-                    ),
-                    span,
-                );
-                b.poll_or_cancel(head, cancel, span);
+                b.advance(&scan, span);
+                b.poll_or_cancel(scan.header, cancel, span);
+                b.switch_to_block(scan.done);
+                b.goto(yes, span);
             }
             _ => {
                 self.emit_internal_error("unsupported structural equality", span);
                 return;
             }
         }
-        b.switch_to_block(yes);
-        b.set(out, Operand::const_bool(true), span);
-        b.goto(done, span);
-        b.switch_to_block(no);
-        b.set(out, Operand::const_bool(false), span);
-        b.goto(done, span);
+        for (block, equal) in [(yes, true), (no, false)] {
+            b.switch_to_block(block);
+            b.set(out, Operand::const_bool(equal), span);
+            b.goto(done, span);
+        }
         b.switch_to_block(done);
     }
 }

@@ -101,8 +101,7 @@ impl LowerCtx<'_> {
         );
         let tmp = b.new_temp(MirType::Enum(source), None, span);
         call(b, callee, args, tmp, span);
-        self.check_res_or_return_err_into(b, tmp, source, result, span);
-        let payload = Operand::payload(tmp, RES_OK_TAG);
+        let payload = self.ok_or_return(b, tmp, source, result, span);
         let (value, failure) = checked_integer_bits(b, payload, word, kind, span);
         b.return_variant(result, RES_OK_TAG, vec![value], span);
         if let Some(bad) = failure {

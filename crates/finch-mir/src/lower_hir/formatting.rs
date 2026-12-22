@@ -10,7 +10,8 @@ use super::types::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
 use super::{LowerCtx, fn_lower::FnLowerer};
 use crate::builder::MirBuilder;
 use crate::ir::{
-    BinaryOp, BlockId, LocalId, MirCallee, MirType, Operand, Place, Rvalue, TrapReason,
+    AggregateKind, BinaryOp, BlockId, LocalId, MirCallee, MirType, Operand, Place, Rvalue,
+    TrapReason,
 };
 
 pub(super) struct FieldOptions {
@@ -205,35 +206,16 @@ impl LowerCtx<'_> {
                 let text = self.emit_to_string_with_cancel(b, op, ty, cancel, span);
                 self.emit_debug_with_cancel(b, Operand::move_local(text), &Ty::String, cancel, span)
             }
-            Ty::Array(element) | Ty::Set(element) => {
-                self.debug_collection(b, op, ty, element, None, cancel, span)
-            }
-            Ty::Dict(key, value) => {
-                self.debug_collection(b, op, ty, key, Some(value), cancel, span)
+            Ty::Array(_) | Ty::Set(_) | Ty::Dict(..) => {
+                self.debug_collection(b, op, ty, cancel, span)
             }
             Ty::Optional(_) | Ty::Result { .. } => self.debug_variant(b, op, ty, cancel, span),
             Ty::Void => b.save(Operand::const_str("()"), MirType::String, span),
             _ => {
-                if let Some(fid) = self.resolve_trait_method_func(
-                    WellKnown::Debug.def_id(),
-                    WellKnown::DebugDescriptionMethod.def_id(),
-                    ty,
-                    &[],
-                ) {
+                let method = (WellKnown::Debug, WellKnown::DebugDescriptionMethod);
+                if let Some(describe) = self.witness(method, ty, &[]) {
                     let out = b.new_temp(MirType::String, None, span);
-                    let next = b.new_block();
-                    let cancelled = cancel.unwrap_or_else(|| b.propagate_cancel_block(span));
-                    b.call(
-                        MirCallee::Direct(fid),
-                        vec![op],
-                        Some(Place::local(out)),
-                        next,
-                        None,
-                        Some(cancelled),
-                        false,
-                        span,
-                    );
-                    b.switch_to_block(next);
+                    b.call_finch(describe, vec![op], Some(out.into()), cancel, span);
                     out
                 } else {
                     self.emit_to_string_with_cancel(b, op, ty, cancel, span)
@@ -289,96 +271,135 @@ impl LowerCtx<'_> {
         result
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn debug_collection(
         &mut self,
         b: &mut MirBuilder,
         op: Operand,
         ty: &Ty,
-        item: &Ty,
-        dict_value: Option<&Ty>,
         cancel: Option<BlockId>,
         span: Span,
     ) -> LocalId {
+        let (Ty::Array(item) | Ty::Set(item) | Ty::Dict(item, _)) = ty else {
+            return self.emit_to_string_with_cancel(b, op, ty, cancel, span);
+        };
         let source = b.save(op, self.lower_ty(ty), span);
-        let mut snapshot = |symbol: &str, item: &Ty| {
-            b.runtime_value(
-                symbol,
-                vec![Operand::copy_local(source)],
-                MirType::array(self.lower_ty(item)),
-                span,
-            )
-        };
-        // Keys and values walk the same immutable dictionary in slot order.
-        let (items, values) = match ty {
-            Ty::Set(_) => (snapshot(symbols::RT_SET_TO_ARRAY, item), None),
-            Ty::Dict(_, _) => (
-                snapshot(symbols::RT_DICT_KEYS_ARRAY, item),
-                dict_value.map(|value| (snapshot(symbols::RT_DICT_VALUES_ARRAY, value), value)),
-            ),
-            _ => (source, None),
-        };
+        let (items, values) = self.snapshot(b, source.into(), ty, span);
         let result = b.new_local(MirType::String, true, None, span);
         b.set(result, Operand::const_str("["), span);
-        let len = b.runtime_value(
-            symbols::RT_ARRAY_LEN,
-            vec![Operand::copy_local(items)],
-            MirType::i64(),
-            span,
-        );
-        let index = b.new_local(MirType::i64(), true, None, span);
-        b.set(index, Operand::const_i64(0), span);
-        let head = b.new_block();
-        let body = b.new_block();
+        let count = b.array_length(items.clone(), span);
+        let scan = b.count(Operand::const_i64(0), count, span);
         let comma = b.new_block();
         let element = b.new_block();
-        let done = b.new_block();
-        b.goto(head, span);
-        b.switch_to_block(head);
-        let has_next = b.test(
-            BinaryOp::Lt,
-            Operand::copy_local(index),
-            Operand::copy_local(len),
-            span,
-        );
-        b.branch(Operand::move_local(has_next), body, done, span);
-        b.switch_to_block(body);
-        b.switch_int(Operand::copy_local(index), vec![(0, element)], comma, span);
+        let index = Operand::copy_local(scan.index);
+        b.switch_int(index, vec![(0, element)], comma, span);
         b.switch_to_block(comma);
         self.append_str_const(b, result, ", ".to_owned(), span);
         b.goto(element, span);
         b.switch_to_block(element);
-        let rendered = self.emit_debug_with_cancel(
-            b,
-            Operand::Copy(Place::local(items).index(index)),
-            item,
-            cancel,
-            span,
-        );
+        let item_value = Operand::Copy(items.index(scan.index));
+        let rendered = self.emit_debug_with_cancel(b, item_value, item, cancel, span);
         self.append_str_local(b, result, rendered, span);
-        if let Some((values, value_ty)) = values {
+        if let (Some(values), Ty::Dict(_, value_ty)) = (values, ty) {
             self.append_str_const(b, result, ": ".to_owned(), span);
-            let value = self.emit_debug_with_cancel(
-                b,
-                Operand::Copy(Place::local(values).index(index)),
-                value_ty,
-                cancel,
-                span,
-            );
-            self.append_str_local(b, result, value, span);
+            let value = Operand::Copy(values.index(scan.index));
+            let rendered = self.emit_debug_with_cancel(b, value, value_ty, cancel, span);
+            self.append_str_local(b, result, rendered, span);
         }
-        b.assign(
-            index,
-            Rvalue::binary(
-                BinaryOp::Add,
-                Operand::copy_local(index),
-                Operand::const_i64(1),
-            ),
-            span,
-        );
-        b.poll_or_cancel(head, cancel, span);
-        b.switch_to_block(done);
+        b.advance(&scan, span);
+        b.poll_or_cancel(scan.header, cancel, span);
+        b.switch_to_block(scan.done);
         self.append_str_const(b, result, "]".to_owned(), span);
         result
+    }
+
+    pub(super) fn append_str_const(
+        &self,
+        b: &mut MirBuilder,
+        text: LocalId,
+        more: String,
+        span: Span,
+    ) {
+        let more = b.save(Operand::const_str(more), MirType::String, span);
+        self.append_str_local(b, text, more, span);
+    }
+
+    pub(super) fn append_str_local(
+        &self,
+        b: &mut MirBuilder,
+        text: LocalId,
+        more: LocalId,
+        span: Span,
+    ) {
+        let args = vec![Operand::move_local(text), Operand::move_local(more)];
+        let joined = b.runtime_value(symbols::RT_STRING_CONCAT, args, MirType::String, span);
+        b.set(text, Operand::move_local(joined), span);
+    }
+
+    pub(super) fn emit_to_string_with_cancel(
+        &mut self,
+        b: &mut MirBuilder,
+        op: Operand,
+        ty: &Ty,
+        cancel: Option<BlockId>,
+        span: Span,
+    ) -> LocalId {
+        let string = MirType::String;
+        match ty {
+            Ty::String => b.save(op, string, span),
+            Ty::Int(kind) if kind.is_signed() => {
+                let value = if kind.bits() == 64 {
+                    op
+                } else {
+                    let wide = Rvalue::int_cast(64, true, op);
+                    Operand::move_local(b.compute(MirType::i64(), wide, span))
+                };
+                b.runtime_value(symbols::RT_STRING_FROM_I64, vec![value], string, span)
+            }
+            Ty::Int(_) | Ty::Float64 => FieldOptions::default().emit(b, op, ty, span),
+            Ty::Bool => b.runtime_value(symbols::RT_STRING_FROM_BOOL, vec![op], string, span),
+            Ty::Optional(some) => {
+                let optional = b.save(op, self.lower_ty(ty), span);
+                let out = b.new_temp(string, None, span);
+                let (absent, present) = b.branch_on_tag(optional, OPT_NONE_TAG, span);
+                let done = b.new_block();
+                b.switch_to_block(absent);
+                b.set(out, Operand::const_str("nil"), span);
+                b.goto(done, span);
+                b.switch_to_block(present);
+                let value = Operand::payload(optional, OPT_SOME_TAG);
+                let text = self.emit_to_string_with_cancel(b, value, some, cancel, span);
+                b.set(out, Operand::move_local(text), span);
+                b.goto(done, span);
+                b.switch_to_block(done);
+                out
+            }
+            // These have no Display. Their type name would hide the contents.
+            Ty::Array(_) | Ty::Set(_) | Ty::Dict(..) | Ty::Result { .. } => {
+                self.emit_debug_with_cancel(b, op, ty, cancel, span)
+            }
+            _ if ty.is_unicode_scalar() => {
+                let scalars = Rvalue::Aggregate {
+                    kind: AggregateKind::Array(MirType::u32()),
+                    operands: vec![op],
+                };
+                let array = self.lower_ty(&Ty::array(ty.clone()));
+                let scalars = b.compute(array, scalars, span);
+                let make = MirCallee::Builtin(BuiltinId::rt_text_from_scalars);
+                b.call_value(make, vec![Operand::move_local(scalars)], string, span)
+            }
+            _ => {
+                let display = (WellKnown::Display, WellKnown::DisplayDescriptionMethod);
+                let debug = (WellKnown::Debug, WellKnown::DebugDescriptionMethod);
+                let describe =
+                    (self.witness(display, ty, &[])).or_else(|| self.witness(debug, ty, &[]));
+                let Some(describe) = describe else {
+                    let name = Operand::const_str(self.package.display_ty(ty));
+                    return b.save(name, string, span);
+                };
+                let out = b.new_temp(string, None, span);
+                b.call_finch(describe, vec![op], Some(out.into()), cancel, span);
+                out
+            }
+        }
     }
 }

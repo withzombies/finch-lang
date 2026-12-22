@@ -137,7 +137,7 @@ impl LowerCtx<'_> {
             response,
             span,
         );
-        self.check_res_or_return_err_into(b, response, source, result, span);
+        self.ok_or_return(b, response, source, result, span);
 
         let value = Place::local(response).variant_payload(RES_OK_TAG, 0);
         let tag = b.tag(value.clone(), span);

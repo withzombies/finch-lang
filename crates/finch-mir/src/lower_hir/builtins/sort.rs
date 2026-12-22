@@ -13,7 +13,7 @@ impl FnLowerer<'_, '_> {
         span: Span,
     ) -> Operand {
         let item_ty = self.ctx.lower_ty(element);
-        let length = self.array_length(source, span);
+        let length = self.b.array_length(source, span);
         Sort {
             f: self,
             source,
@@ -43,9 +43,7 @@ impl Sort<'_, '_, '_> {
         let merge = self.f.b.new_block();
 
         // Empty, singleton and ordered inputs return the original snapshot.
-        let scan = self
-            .f
-            .begin_indexed_loop(Operand::const_i64(1), self.length, span);
+        let scan = self.f.b.count(Operand::const_i64(1), self.length, span);
         let previous = self.index();
         self.calculate(previous, BinaryOp::Sub, scan.index, Operand::const_i64(1));
         let inverted = self.before(scan.index, previous);
@@ -98,9 +96,7 @@ impl Sort<'_, '_, '_> {
         for cursor in [left, right, middle, end] {
             self.set(cursor, Operand::const_i64(0));
         }
-        let output = self
-            .f
-            .begin_indexed_loop(Operand::const_i64(0), self.length, span);
+        let output = self.f.b.count(Operand::const_i64(0), self.length, span);
         let [
             start,
             choose,
@@ -137,6 +133,7 @@ impl Sort<'_, '_, '_> {
         self.f.b.switch_to_block(write);
         let item = self
             .f
+            .b
             .array_item(self.source, selected, self.item_ty.clone(), span);
         self.f.b.set(
             Place::local(dest).index(output.index),
@@ -148,16 +145,18 @@ impl Sort<'_, '_, '_> {
 
     fn before(&mut self, a: LocalId, b: LocalId) -> LocalId {
         let mut item = |i| {
-            Operand::move_local(
-                self.f
-                    .array_item(self.source, i, self.item_ty.clone(), self.span),
-            )
+            Operand::move_local(self.f.b.array_item(
+                self.source,
+                i,
+                self.item_ty.clone(),
+                self.span,
+            ))
         };
         let (a, b) = (item(a), item(b));
         if let Some(predicate) = self.comparator {
             let test = self.f.b.new_temp(MirType::Bool, None, self.span);
             self.f
-                .collection_callback(predicate, vec![a, b], Some(test), self.span);
+                .call_closure_into(predicate, vec![a, b], Some(test), self.span);
             test
         } else {
             self.f.ordered_before(self.element, a, b, self.span)

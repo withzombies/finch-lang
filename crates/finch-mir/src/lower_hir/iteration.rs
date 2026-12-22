@@ -230,36 +230,9 @@ impl FnLowerer<'_, '_> {
             );
             return vec![lo, hi, Operand::move_local(available)];
         }
-        let mut values = None;
+        let (items, values) = self.ctx.snapshot(&mut self.b, src.into(), ty, span);
         let snapshot = match ty {
-            // The two runtime operations visit occupied slots in exactly
-            // the same order on this one immutable dictionary snapshot.
-            Ty::Dict(k, v) => {
-                let keys_ty = MirType::array(self.ctx.lower_ty(k));
-                let values_ty = MirType::array(self.ctx.lower_ty(v));
-                let keys = self.cursor_call(
-                    symbols::RT_DICT_KEYS_ARRAY,
-                    vec![Operand::copy_local(src)],
-                    keys_ty,
-                    span,
-                );
-                values = Some(self.cursor_call(
-                    symbols::RT_DICT_VALUES_ARRAY,
-                    vec![Operand::copy_local(src)],
-                    values_ty,
-                    span,
-                ));
-                keys
-            }
-            Ty::Set(t) => {
-                let arr = MirType::array(self.ctx.lower_ty(t));
-                self.cursor_call(
-                    symbols::RT_SET_TO_ARRAY,
-                    vec![Operand::copy_local(src)],
-                    arr,
-                    span,
-                )
-            }
+            Ty::Dict(..) | Ty::Set(_) => items.local,
             Ty::Opaque { def, .. } if *def == WellKnown::Utf16View.def_id() => {
                 let ty = MirType::array(MirType::u16());
                 let units = self.unicode_call(
@@ -301,7 +274,7 @@ impl FnLowerer<'_, '_> {
             Operand::move_local(len),
         ];
         if let Some(values) = values {
-            fields.push(Operand::move_local(values));
+            fields.push(Operand::Move(values));
         }
         fields
     }
