@@ -1,9 +1,13 @@
 //! Callback obligations follow a function value through immutable aliases.
 //! Inference and checking must agree about the callee and the argument slots.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{ValueShareProof, align_arg_param_indices, callback_def, summaries::Summary};
+use super::{
+    ValueShareProof, align_arg_param_indices, callback_def,
+    dispatchers::{Receives, held_locals, may_share, selected},
+    summaries::Summary,
+};
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
 use crate::hir::{
@@ -33,7 +37,7 @@ pub(super) fn needs_contract(ty: &Ty, generic: bool) -> bool {
             ok: key,
             err: value,
         } => needs_contract(key, generic) || needs_contract(value, generic),
-        Ty::Param { .. } | Ty::AssocProj { .. } => generic,
+        Ty::Param { .. } | Ty::AssocProj { .. } | Ty::SelfTy => generic,
         _ => false,
     }
 }
@@ -71,6 +75,14 @@ pub(super) fn is_item_of(ctx: &SemaContext, source: &Ty, item: &Ty) -> bool {
     item_type(ctx, source).as_ref() == Some(item)
 }
 
+/// Methods of these built-in types pass their elements to callbacks.
+pub(super) fn has_elements(ty: &Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Array(_) | Ty::Dict(..) | Ty::Set(_) | Ty::Optional(_) | Ty::Result { .. }
+    )
+}
+
 pub(super) fn checked_at_call(ty: &Ty) -> bool {
     needs_contract(ty, false)
 }
@@ -79,6 +91,8 @@ pub(super) fn checked_at_call(ty: &Ty) -> bool {
 pub(crate) struct CallTargets {
     aliases: HashMap<LocalId, Target>,
     literals: HashMap<ClosureId, Vec<ParamSummary>>,
+    /// Locals whose unknown function may give its argument to another task.
+    held: HashSet<LocalId>,
 }
 
 impl CallTargets {
@@ -99,7 +113,10 @@ impl CallTargets {
             ctx,
             where_env,
             name: &func.name,
-            targets: Self::default(),
+            targets: Self {
+                held: held_locals(func, body),
+                ..Self::default()
+            },
             writes: 0,
         };
         visit_block(body, &mut collector);
@@ -139,10 +156,29 @@ impl CallTargets {
         receiver: &HirExpr,
         args: &[HirExpr],
     ) -> bool {
-        if !matches!(
-            receiver.ty,
-            Ty::Array(_) | Ty::Dict(..) | Ty::Set(_) | Ty::Optional(_) | Ty::Result { .. }
-        ) {
+        self.uses_elements(ctx, target, receiver, args, Self::dispatches)
+    }
+
+    /// The same, but only for callbacks known to use another task.
+    pub(super) fn sends_elements(
+        &self,
+        ctx: &SemaContext,
+        target: &CallTarget,
+        receiver: &HirExpr,
+        args: &[HirExpr],
+    ) -> bool {
+        self.uses_elements(ctx, target, receiver, args, Self::reaches_task)
+    }
+
+    fn uses_elements(
+        &self,
+        ctx: &SemaContext,
+        target: &CallTarget,
+        receiver: &HirExpr,
+        args: &[HirExpr],
+        uses: fn(&Self, &SemaContext, &HirExpr, usize) -> bool,
+    ) -> bool {
+        if !has_elements(&receiver.ty) {
             return false;
         }
         let Some(def) = callback_def(target).filter(|d| WellKnown::from_def_id(*d).is_some())
@@ -173,16 +209,40 @@ impl CallTargets {
                 // The first reducer parameter is the accumulator, not an element.
                 !(def == WellKnown::ArrayReduceMethod.def_id() && index == 0)
                     && needs_contract(ty, true)
-                    && self.dispatches(ctx, arg, index)
+                    && uses(self, ctx, arg, index)
             })
         })
     }
 
-    pub(super) fn dispatches(&self, ctx: &SemaContext, callback: &HirExpr, param: usize) -> bool {
-        self.value(callback)
-            .and_then(|v| self.params(ctx, v))
+    /// Whether a known function gives this argument to another task. An
+    /// unknown one does not: `dispatchers` checked it where it was made.
+    pub(super) fn reaches_task(&self, ctx: &SemaContext, callback: &HirExpr, param: usize) -> bool {
+        self.effects(ctx, callback)
             .and_then(|effects| effects.get(param))
-            .is_none_or(|s| s.required_sharing != ShareRequirement::Local || s.crosses_task)
+            .is_some_and(|s| s.reaches_task)
+    }
+
+    pub(super) fn effects<'a>(
+        &'a self,
+        ctx: &'a SemaContext,
+        callback: &HirExpr,
+    ) -> Option<&'a [ParamSummary]> {
+        self.value(callback).and_then(|v| self.params(ctx, v))
+    }
+
+    fn may_share(&self, function: &HirExpr) -> bool {
+        let mut values = Vec::new();
+        selected(function, &mut values);
+        values.iter().any(|value| may_share(&self.held, value))
+    }
+
+    pub(super) fn dispatches(&self, ctx: &SemaContext, callback: &HirExpr, param: usize) -> bool {
+        self.effects(ctx, callback)
+            .and_then(|effects| effects.get(param))
+            .map_or_else(
+                || self.may_share(callback),
+                |s| s.required_sharing != ShareRequirement::Local || s.crosses_task,
+            )
     }
 
     pub(crate) fn resolve<'a>(
@@ -208,15 +268,23 @@ impl CallTargets {
         let fallback =
             if shares_seed || (matches!(target, CallTarget::Indirect) && params.is_none()) {
                 // A mutable function variable or higher-order parameter can refer
-                // to a dispatcher. Its type does not exclude storing or sharing a
-                // callback. Keep ordinary scalar and task-local data calls local.
+                // to a dispatcher. `dispatchers` keeps one out of every other
+                // place. Any function can store its argument.
+                let shares = shares_seed || callee.is_some_and(|c| self.may_share(c));
                 Some(ParamSummary {
                     escapes: true,
                     // Defer checking a generic argument until its concrete
                     // callback type is known at the instantiating call.
-                    required_sharing: ShareRequirement::Value,
-                    feeds_result_back: !shares_seed,
+                    required_sharing: if shares {
+                        ShareRequirement::Value
+                    } else {
+                        ShareRequirement::Local
+                    },
+                    feeds_result_back: shares && !shares_seed,
                     retains_env_in_return: true,
+                    reaches_task: matches!(args, [_, combine] if shares_seed
+                        && self.reaches_task(ctx, combine, 0)),
+                    called_unchecked: true,
                     ..ParamSummary::default()
                 })
             } else {
@@ -353,7 +421,10 @@ impl Visitor<'_> for Collector<'_> {
                 self.ctx,
                 self.where_env,
                 self.name,
-                params,
+                Receives {
+                    receiver: None,
+                    params,
+                },
                 body,
                 &self.targets,
                 self.writes != before,

@@ -219,8 +219,12 @@ func forward(_ source: () -> Void) {
     let body = f.body.as_ref().unwrap();
     let where_env = WhereEnv::for_function(&ctx, f);
     let calls = CallTargets::collect(&ctx, f, body, &where_env);
+    let receives = Receives {
+        receiver: None,
+        params: &f.params,
+    };
     let (effects, visits) =
-        Summary::for_params(&ctx, &where_env, &f.name, &f.params, body, &calls, true);
+        Summary::for_params(&ctx, &where_env, &f.name, receives, body, &calls, true);
     assert_eq!(visits, count);
     assert!(effects[0].crosses_task);
     assert_eq!(effects[0].required_sharing, ShareRequirement::Value);

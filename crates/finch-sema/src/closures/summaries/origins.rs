@@ -21,16 +21,27 @@ pub(super) struct Origin {
 #[derive(Default)]
 pub(super) struct Sources {
     pub(super) params: HashSet<Origin>,
+    /// Some part comes from elsewhere, such as `self`, a call or a transfer.
+    /// No argument of this function can prove that part shareable.
+    pub(super) unchecked: bool,
     locals: Vec<LocalId>,
 }
 
 impl Sources {
+    pub(super) fn from_elsewhere() -> Self {
+        Self {
+            unchecked: true,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn is_empty(&self) -> bool {
-        self.params.is_empty() && self.locals.is_empty()
+        self.params.is_empty() && self.locals.is_empty() && !self.unchecked
     }
 
     pub(super) fn extend(&mut self, other: Self) {
         self.params.extend(other.params);
+        self.unchecked |= other.unchecked;
         self.locals.extend(other.locals);
     }
 }
@@ -69,6 +80,7 @@ pub(super) struct Origins<'a> {
     ctx: &'a SemaContext,
     params: &'a [HirParam],
     known: HashMap<LocalId, HashSet<Origin>>,
+    unchecked: HashSet<LocalId>,
     phase: Phase<'a>,
 }
 
@@ -96,8 +108,14 @@ impl<'a> Origins<'a> {
             ctx,
             params,
             known,
+            unchecked: HashSet::new(),
             phase,
         }
+    }
+
+    /// This local holds a value which did not come from a parameter.
+    pub(super) fn mark_unchecked(&mut self, id: LocalId) {
+        self.unchecked.insert(id);
     }
 
     pub(super) fn read(&self, id: LocalId) -> Sources {
@@ -108,6 +126,7 @@ impl<'a> Origins<'a> {
             },
             _ => Sources {
                 params: self.known.get(&id).cloned().unwrap_or_default(),
+                unchecked: self.unchecked.contains(&id),
                 ..Sources::default()
             },
         }
@@ -120,6 +139,9 @@ impl<'a> Origins<'a> {
         projection: Option<Projection<'a>>,
     ) {
         let edge = Edge { target, projection };
+        if inputs.unchecked {
+            self.unchecked.insert(target);
+        }
         match &mut self.phase {
             Phase::Discover(outgoing) => {
                 for &local in &inputs.locals {
@@ -145,6 +167,14 @@ impl<'a> Origins<'a> {
         let Phase::Discover(outgoing) = std::mem::replace(&mut self.phase, Phase::Resolved) else {
             return 0;
         };
+        let mut pending: Vec<_> = self.unchecked.iter().copied().collect();
+        while let Some(local) = pending.pop() {
+            for edge in outgoing.get(&local).into_iter().flatten() {
+                if self.unchecked.insert(edge.target) {
+                    pending.push(edge.target);
+                }
+            }
+        }
         let mut pending: Vec<_> = self
             .known
             .iter()

@@ -156,6 +156,14 @@ pub struct ParamSummary {
     /// What a caller must prove before supplying a callback or collection.
     #[serde(default)]
     pub required_sharing: ShareRequirement,
+    /// Whether another task can use part of this argument. Passing it to an
+    /// unknown function requires sharing too, but does not set this.
+    #[serde(default)]
+    pub reaches_task: bool,
+    /// Whether this callback can receive a value whose environment nobody
+    /// checked, or is kept where its later calls are unknown.
+    #[serde(default)]
+    pub called_unchecked: bool,
     /// Whether this parameter's closure environment may be retained in the function's return value.
     pub retains_env_in_return: bool,
     /// Human-readable trace of why `crosses_task` / `escapes` / `Many` / `onExit` was inferred.

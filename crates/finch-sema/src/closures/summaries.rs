@@ -2,11 +2,11 @@
 //! boundary preserves which diagnostic trace appears first. A changed
 //! summary can only affect bodies which read that callee's contract.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{
     assigned_local, callback_def,
-    calls::{CallTargets, is_item_of},
+    calls::{CallTargets, is_item_of, needs_contract},
     is_send_projection, trait_methods,
 };
 use crate::assoc::WhereEnv;
@@ -15,12 +15,13 @@ use crate::hir::{
     CallTarget, HirAssignTarget, HirBlock, HirCondition, HirExpr, HirExprKind, HirFunction,
     HirParam, HirPattern, HirStmt, HirStmtKind, MaxInvocations, ParamSummary, ShareRequirement,
 };
-use crate::ids::{DefId, WellKnown};
+use crate::ids::{ClosureId, DefId, WellKnown};
 use crate::traits::is_ty_send;
 use crate::ty::Ty;
 use crate::visit::{Visitor, visit_block};
 
 mod origins;
+use super::dispatchers::{self, Receives};
 use origins::{Origin, Origins, Projection, Sources};
 
 fn initial(n: usize) -> Vec<ParamSummary> {
@@ -36,11 +37,11 @@ fn initial(n: usize) -> Vec<ParamSummary> {
 pub(super) fn infer<'a>(ctx: &mut SemaContext, functions: impl Iterator<Item = &'a HirFunction>) {
     let mut bodies = Vec::new();
     for f in functions {
-        if !ctx.callback_summaries.contains_key(&f.def_id) {
+        ctx.callback_summaries.entry(f.def_id).or_insert_with(|| {
             let mut bottom = initial(f.params.len());
-            trait_methods::declare(ctx, f, &mut bottom);
-            ctx.callback_summaries.insert(f.def_id, bottom);
-        }
+            trait_methods::declare(f, &mut bottom);
+            bottom
+        });
         if !f.params.is_empty()
             && let Some(body) = &f.body
         {
@@ -137,6 +138,8 @@ fn merge(previous: &mut [ParamSummary], computed: Vec<ParamSummary>) -> bool {
         for (dest, incoming) in [
             (&mut old.escapes, new.escapes),
             (&mut old.crosses_task, new.crosses_task),
+            (&mut old.reaches_task, new.reaches_task),
+            (&mut old.called_unchecked, new.called_unchecked),
             (
                 &mut old.forwards_scoped_exit_arg,
                 new.forwards_scoped_exit_arg,
@@ -176,6 +179,8 @@ pub(super) struct Summary<'a> {
     calls: &'a CallTargets,
     origins: Origins<'a>,
     computed: Vec<ParamSummary>,
+    /// Closures called only with elements that a caller has checked.
+    receives_elements: HashSet<ClosureId>,
 }
 
 impl<'a> Summary<'a> {
@@ -202,7 +207,10 @@ impl<'a> Summary<'a> {
             ctx,
             &where_env,
             &func.name,
-            &func.params,
+            Receives {
+                receiver: func.locals.iter().find(|l| l.is_self).map(|l| l.id),
+                params: &func.params,
+            },
             body,
             &calls,
             has_writes,
@@ -214,11 +222,12 @@ impl<'a> Summary<'a> {
         ctx: &'a SemaContext,
         where_env: &'a WhereEnv,
         name: &'a str,
-        params: &'a [HirParam],
+        receives: Receives<'a>,
         body: &'a HirBlock,
         calls: &'a CallTargets,
         has_writes: bool,
     ) -> (Vec<ParamSummary>, usize) {
+        let params = receives.params;
         let mut summary = Self {
             ctx,
             where_env,
@@ -227,7 +236,11 @@ impl<'a> Summary<'a> {
             calls,
             origins: Origins::new(ctx, params, has_writes),
             computed: initial(params.len()),
+            receives_elements: HashSet::new(),
         };
+        if let Some(receiver) = receives.receiver {
+            summary.origins.mark_unchecked(receiver);
+        }
 
         // A later assignment may reach an earlier read through a loop or a
         // stored closure. Solve just those local dependencies before counting
@@ -292,11 +305,41 @@ impl<'a> Summary<'a> {
         *prior = (*prior).max(projected);
     }
 
+    fn crosses(&mut self, param: usize) {
+        let summary = &mut self.computed[param];
+        summary.crosses_task = true;
+        summary.reaches_task = true;
+        summary.required_sharing = ShareRequirement::Value;
+    }
+
+    /// A function read back from a collection or a pattern has no known
+    /// origin, so its later calls check nothing.
+    fn hides(&mut self, value: &Sources, ty: &Ty) {
+        if matches!(ty, Ty::Fn { .. }) {
+            for origin in &value.params {
+                self.computed[origin.param].called_unchecked = true;
+            }
+        }
+    }
+
+    /// A caller sees only the type of its argument. It can miss a closure
+    /// inside a class or tuple, or one that a method of the argument makes.
+    fn unchecked(&self, value: &Sources, ty: &Ty) -> bool {
+        needs_contract(ty, true)
+            && !is_ty_send(self.ctx, ty, self.where_env)
+            && (value.unchecked
+                || value.params.iter().any(|origin| {
+                    !origin.element
+                        && !dispatchers::shows(self.ctx, &self.params[origin.param].ty, ty)
+                }))
+    }
+
     fn record_return(&mut self, origins: Sources) {
         for origin in origins.params {
             let p_idx = origin.param;
             self.computed[p_idx].escapes = true;
             self.computed[p_idx].retains_env_in_return = true;
+            self.computed[p_idx].called_unchecked = true;
             self.computed[p_idx]
                 .trace
                 .push(format!("returned from `{}`", self.name));
@@ -330,6 +373,7 @@ impl<'a> Summary<'a> {
                 for &origin in &rhs.params {
                     let p_idx = origin.param;
                     self.computed[p_idx].escapes = true;
+                    self.computed[p_idx].called_unchecked = true;
                     self.computed[p_idx]
                         .trace
                         .push(format!("stored in field inside `{}`", self.name));
@@ -376,8 +420,7 @@ impl<'a> Summary<'a> {
                 let used = self.expr(init, inv_counts, in_loop, true);
                 for origin in used.params {
                     let p_idx = origin.param;
-                    self.computed[p_idx].crosses_task = true;
-                    self.computed[p_idx].required_sharing = ShareRequirement::Value;
+                    self.crosses(p_idx);
                     self.computed[p_idx]
                         .trace
                         .push(format!("crossed `par let` boundary in `{}`", self.name));
@@ -452,6 +495,7 @@ impl<'a> Summary<'a> {
             }
             HirCondition::Case { pattern, value } => {
                 let origins = self.expr(value, inv_counts, in_loop, in_cross_task);
+                self.hides(&origins, &value.ty);
                 self.bind_pattern(pattern, &origins, None);
             }
         }
@@ -470,8 +514,7 @@ impl<'a> Summary<'a> {
                 if in_cross_task {
                     for &origin in &set.params {
                         let p_idx = origin.param;
-                        self.computed[p_idx].crosses_task = true;
-                        self.computed[p_idx].required_sharing = ShareRequirement::Value;
+                        self.crosses(p_idx);
                         self.computed[p_idx]
                             .trace
                             .push(format!("used across task boundary in `{}`", self.name));
@@ -487,6 +530,7 @@ impl<'a> Summary<'a> {
             } => {
                 let mut result_origins = Sources::default();
                 let callee = callee.as_deref();
+                let mut called = HashSet::new();
                 if let Some(c) = callee {
                     let c_origins = self.expr(c, inv_counts, in_loop, in_cross_task);
                     let step = if in_loop {
@@ -494,25 +538,32 @@ impl<'a> Summary<'a> {
                     } else {
                         MaxInvocations::ZeroOrOne
                     };
-                    for origin in c_origins.params {
+                    for &origin in &c_origins.params {
                         let p_idx = origin.param;
                         inv_counts[p_idx] = inv_counts[p_idx].seq(step);
                         if in_cross_task {
-                            self.computed[p_idx].crosses_task = true;
-                            self.computed[p_idx].required_sharing = ShareRequirement::Value;
+                            self.crosses(p_idx);
                         }
                     }
+                    called = c_origins.params;
                 }
 
+                // A collection method gives its callback only the elements
+                // and arguments, so those decide what the callback receives.
+                let feeds = dispatchers::feeds_elements(target, receiver.as_deref());
+                let mut unchecked = false;
                 if let Some(r) = receiver {
                     let r_origins = self.expr(r, inv_counts, in_loop, in_cross_task);
                     if !r_origins.params.is_empty()
                         && self.calls.shares_elements(self.ctx, target, r, args)
                     {
+                        let reaches = self.calls.sends_elements(self.ctx, target, r, args);
                         for &origin in &r_origins.params {
                             self.require(origin, &r.ty, ShareRequirement::Elements);
+                            self.computed[origin.param].reaches_task |= reaches;
                         }
                     }
+                    unchecked = self.unchecked(&r_origins, &r.ty);
                     // As with a field, a Send result leaves its receiver behind.
                     if !is_ty_send(self.ctx, &expr.ty, self.where_env) {
                         result_origins.extend(r_origins);
@@ -530,7 +581,20 @@ impl<'a> Summary<'a> {
                     d == WellKnown::Scoped.def_id() || d == WellKnown::ScopedAcquire.def_id()
                 });
 
+                let constructs = matches!(
+                    target,
+                    CallTarget::StructInit { .. }
+                        | CallTarget::ClassInit { .. }
+                        | CallTarget::StructCopy { .. }
+                        | CallTarget::EnumVariant { .. }
+                );
                 for (ai, a) in args.iter().enumerate() {
+                    if let HirExprKind::Closure { id, .. } = &a.kind
+                        && feeds
+                        && !unchecked
+                    {
+                        self.receives_elements.insert(*id);
+                    }
                     let ps = contract.argument(ai, &a.ty);
                     let arg_cross = in_cross_task
                         || (ps.is_some_and(|s| s.crosses_task)
@@ -538,25 +602,22 @@ impl<'a> Summary<'a> {
                     let arg_loop =
                         in_loop || ps.is_some_and(|s| s.max_invocations == MaxInvocations::Many);
                     let arg_origins = self.expr(a, inv_counts, arg_loop, arg_cross);
+                    let is_callback = matches!(a.ty, Ty::Fn { .. });
+                    if !is_callback {
+                        unchecked |= self.unchecked(&arg_origins, &a.ty);
+                    }
+                    let keeps = ps.is_none_or(|s| s.called_unchecked)
+                        || !dispatchers::checks_callbacks(target, receiver.as_deref());
 
                     // Aggregate constructors and retaining callees carry their inputs
                     // into the result in both the dependency and effect passes.
-                    let retained = ps.map_or_else(
-                        || {
-                            matches!(
-                                target,
-                                CallTarget::StructInit { .. }
-                                    | CallTarget::ClassInit { .. }
-                                    | CallTarget::StructCopy { .. }
-                                    | CallTarget::EnumVariant { .. }
-                            )
-                        },
-                        |s| s.retains_env_in_return,
-                    );
+                    let retained = ps.map_or_else(|| constructs, |s| s.retains_env_in_return);
 
                     // Propagate callee's summary back to caller's forwarded parameter.
                     for &origin in &arg_origins.params {
                         let p_idx = origin.param;
+                        self.computed[p_idx].called_unchecked |=
+                            keeps || (is_callback && feeds && unchecked);
                         if let Some(s) = ps {
                             if s.escapes {
                                 self.computed[p_idx].escapes = true;
@@ -566,13 +627,13 @@ impl<'a> Summary<'a> {
                                 ));
                             }
                             if s.crosses_task || in_cross_task {
-                                self.computed[p_idx].crosses_task = true;
-                                self.computed[p_idx].required_sharing = ShareRequirement::Value;
+                                self.crosses(p_idx);
                                 self.computed[p_idx].trace.push(format!(
                                     "`{}` forwards to `{callee_name}` (crosses task)",
                                     self.name
                                 ));
                             }
+                            self.computed[p_idx].reaches_task |= s.reaches_task;
                             if s.feeds_result_back {
                                 self.computed[p_idx].feeds_result_back = true;
                             }
@@ -606,9 +667,33 @@ impl<'a> Summary<'a> {
                     }
                 }
 
+                if unchecked {
+                    for origin in called {
+                        self.computed[origin.param].called_unchecked = true;
+                    }
+                }
+                // Constructors return only their arguments. A collection
+                // method without a callback returns those and its elements.
+                if !constructs
+                    && (!feeds || unchecked || args.iter().any(|a| matches!(a.ty, Ty::Fn { .. })))
+                    && dispatchers::is_open(&expr.ty)
+                {
+                    result_origins.unchecked = true;
+                }
                 result_origins
             }
-            HirExprKind::Closure { captures, body, .. } => {
+            HirExprKind::Closure {
+                id,
+                params,
+                captures,
+                body,
+                ..
+            } => {
+                if !self.receives_elements.contains(id) {
+                    for param in params {
+                        self.origins.mark_unchecked(param.local_id);
+                    }
+                }
                 // Any parameter captured by a nested closure inherits the nested closure's context.
                 let mut cap_param_origins = Sources::default();
                 for cap in captures {
@@ -647,10 +732,10 @@ impl<'a> Summary<'a> {
                 }
                 for origin in origins.params {
                     inv_counts[origin.param] = MaxInvocations::Many;
+                    self.crosses(origin.param);
                     let summary = &mut self.computed[origin.param];
                     summary.escapes = true;
-                    summary.crosses_task = true;
-                    summary.required_sharing = ShareRequirement::Value;
+                    summary.called_unchecked = true;
                     summary
                         .trace
                         .push(format!("became a sendable closure in `{}`", self.name));
@@ -672,15 +757,20 @@ impl<'a> Summary<'a> {
             HirExprKind::Tuple(elems) | HirExprKind::ArrayLit(elems) => {
                 let mut out = Sources::default();
                 for e in elems {
-                    out.extend(self.expr(e, inv_counts, in_loop, in_cross_task));
+                    let item = self.expr(e, inv_counts, in_loop, in_cross_task);
+                    self.hides(&item, &e.ty);
+                    out.extend(item);
                 }
                 out
             }
             HirExprKind::DictLit(entries) => {
                 let mut out = Sources::default();
                 for (key, value) in entries {
-                    out.extend(self.expr(key, inv_counts, in_loop, in_cross_task));
-                    out.extend(self.expr(value, inv_counts, in_loop, in_cross_task));
+                    for e in [key, value] {
+                        let item = self.expr(e, inv_counts, in_loop, in_cross_task);
+                        self.hides(&item, &e.ty);
+                        out.extend(item);
+                    }
                 }
                 out
             }
@@ -726,7 +816,9 @@ impl<'a> Summary<'a> {
             }
             HirExprKind::Match { subject, arms } => {
                 let mut origins = Sources::default();
+                let ty = &subject.ty;
                 let subject = self.expr(subject, inv_counts, in_loop, in_cross_task);
+                self.hides(&subject, ty);
                 let mut combined = vec![MaxInvocations::Zero; inv_counts.len()];
                 for arm in arms {
                     let mut arm_inv = vec![MaxInvocations::Zero; inv_counts.len()];
@@ -745,12 +837,13 @@ impl<'a> Summary<'a> {
                 origins
             }
             HirExprKind::Block(b) => self.block(b, inv_counts, in_loop, in_cross_task),
+            // A transfer to one task does not show that several may use it.
+            HirExprKind::Move { .. } => Sources::from_elsewhere(),
             HirExprKind::IntLit { .. }
             | HirExprKind::FloatLit(_)
             | HirExprKind::BoolLit(_)
             | HirExprKind::NilLit
             | HirExprKind::StringLit(_)
-            | HirExprKind::Move { .. }
             | HirExprKind::ModuleLet(_)
             | HirExprKind::FuncRef { receiver: None, .. }
             | HirExprKind::EnumUnit { .. }

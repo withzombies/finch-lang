@@ -4,6 +4,7 @@
 //! (`guide/src/functions-and-closures.md#closures`, `guide/src/green-threads.md#structured-parallelism-with-par-let`, `guide/src/actors-locks-and-cleanup.md#scoped-cleanup-with-scoped--onexit`).
 
 mod calls;
+mod dispatchers;
 mod factories;
 mod summaries;
 mod trait_methods;
@@ -342,6 +343,7 @@ fn check_fn_closures(
         bag,
     };
 
+    dispatchers::check(ctx, &enforcer.where_env, &calls, &body, enforcer.bag);
     let errors = enforcer.bag.error_count();
     enforcer.refuse_unchecked(&unchecked);
     enforcer.check_block(&mut body, false, false);

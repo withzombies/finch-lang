@@ -6,12 +6,13 @@
 use super::{
     ClosureEnforcer, ValueShareProof,
     calls::{checked_at_call, needs_contract},
+    dispatchers::is_trait_method,
     summaries::Summary,
 };
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
-use crate::hir::{FuncKind, HirBlock, HirFunction, HirParam, ParamSummary, ShareRequirement};
-use crate::ids::{LocalId, WellKnown};
+use crate::hir::{FuncKind, HirBlock, HirFunction, ParamSummary, ShareRequirement};
+use crate::ids::LocalId;
 use crate::traits::is_ty_send;
 use crate::ty::Ty;
 use finch_diagnostics::{Diagnostic, Span};
@@ -52,13 +53,10 @@ impl Parameter {
 }
 
 /// Callers then prove the value shareable where they supply it.
-fn promise(ctx: &SemaContext, ty: &Ty) -> String {
+pub(super) fn promise(ctx: &SemaContext, ty: &Ty, place: &str) -> String {
     let sendable = |ty: &Ty| ctx.display_ty(&ty.clone().with_function_send(true));
     match ty {
-        Ty::Fn { .. } => format!(
-            "declare it as `{}` in the trait and its implementations",
-            sendable(ty)
-        ),
+        Ty::Fn { .. } => format!("declare it as `{}` in {place}", sendable(ty)),
         Ty::Struct { def, .. } => {
             let plain = ctx.structs.get(def).and_then(|s| {
                 let field = s
@@ -74,23 +72,15 @@ fn promise(ctx: &SemaContext, ty: &Ty) -> String {
             });
             plain.unwrap_or_else(|| "make every field of its type `Send`".to_string())
         }
-        Ty::Param { name, .. } => format!("require `{name}: Send` in the trait"),
-        _ => "give the parameter a `Send` type in the trait".to_string(),
+        Ty::Param { name, .. } => format!("require `{name}: Send` in {place}"),
+        _ => format!("give the parameter a `Send` type in {place}"),
     }
-}
-
-/// Follow a projection such as `S.Iter.Item` back to `S`.
-fn root(mut ty: &Ty) -> &Ty {
-    while let Ty::AssocProj { base, .. } = ty {
-        ty = base;
-    }
-    ty
 }
 
 /// Visit the open types which [`needs_contract`] defers to a caller.
-fn open_types<'a>(ty: &'a Ty, out: &mut Vec<&'a Ty>) {
+pub(super) fn open_types<'a>(ty: &'a Ty, out: &mut Vec<&'a Ty>) {
     match ty {
-        Ty::Param { .. } | Ty::AssocProj { .. } => out.push(ty),
+        Ty::Param { .. } | Ty::AssocProj { .. } | Ty::SelfTy => out.push(ty),
         Ty::Array(item) | Ty::Set(item) | Ty::Optional(item) => open_types(item, out),
         Ty::Dict(a, b) | Ty::Result { ok: a, err: b } => {
             open_types(a, out);
@@ -100,57 +90,14 @@ fn open_types<'a>(ty: &'a Ty, out: &mut Vec<&'a Ty>) {
     }
 }
 
-fn has_function_of(ty: &Ty, target: &Ty) -> bool {
-    let takes = |p: &Ty| p.find_component(|part| part == target).is_some();
-    ty.find_component(|t| matches!(t, Ty::Fn { params, .. } if params.iter().any(takes)))
-        .is_some()
-}
-
-/// In `each<T>(_ item: T, _ body: (T) -> Int)` the caller supplies both the
-/// value and a function that could send it to a task. Ask for the same proof
-/// as an ordinary generic function. Without such a function in the signature
-/// the caller owes nothing. This reads only the requirement, never its
-/// implementations.
-fn required_sharing(
-    ctx: &SemaContext,
-    env: &WhereEnv,
-    params: &[HirParam],
-    ty: &Ty,
-) -> ShareRequirement {
-    let mut open = Vec::new();
-    open_types(ty, &mut open);
-    let mut need = ShareRequirement::Local;
-    for part in open {
-        if !params.iter().any(|p| has_function_of(&p.ty, root(part))) {
-            continue;
+/// Callers owe a requirement no proof. In return they never supply a
+/// function that shares its argument, so an implementation may give any
+/// value to its callbacks.
+pub(super) fn declare(func: &HirFunction, summaries: &mut [ParamSummary]) {
+    if is_trait_method(func) {
+        for summary in summaries {
+            summary.called_unchecked = true;
         }
-        let items = [WellKnown::Iterable, WellKnown::Cursor]
-            .iter()
-            .any(|t| env.has_bound(ctx, part, t.def_id()));
-        need = need.max(if items && part == ty {
-            ShareRequirement::Elements
-        } else {
-            ShareRequirement::Value
-        });
-    }
-    need
-}
-
-/// Fix what callers of a requirement must prove before reading any body.
-/// Other effects of a default body are still inferred.
-pub(super) fn declare(ctx: &SemaContext, func: &HirFunction, summaries: &mut [ParamSummary]) {
-    if !matches!(
-        func.kind,
-        FuncKind::TraitRequirement | FuncKind::TraitDefault
-    ) {
-        return;
-    }
-    let env = WhereEnv::for_function(ctx, func);
-    for (param, summary) in func.params.iter().zip(summaries) {
-        summary.required_sharing = required_sharing(ctx, &env, &func.params, &param.ty);
-        // A reducer can receive its previous result on another task.
-        summary.feeds_result_back = matches!(&param.ty, Ty::Fn { params, ret, .. }
-            if params.first() == Some(ret.as_ref()) && needs_contract(ret, true));
     }
 }
 
@@ -160,6 +107,7 @@ pub(super) fn keep_declared(func: &HirFunction, computed: &mut [ParamSummary]) {
     if func.kind == FuncKind::TraitDefault {
         for summary in computed {
             summary.crosses_task = false;
+            summary.reaches_task = false;
             summary.required_sharing = ShareRequirement::Local;
         }
     }
@@ -174,28 +122,14 @@ pub(super) fn unchecked(
     body: &HirBlock,
 ) -> Vec<(LocalId, Parameter)> {
     let inferred;
-    let (requirement, used) = match func.kind {
+    let used = match func.kind {
         FuncKind::TraitDefault => {
             inferred = Summary::inferred(ctx, func, body, true);
-            (Some(func.def_id), Some(inferred.as_slice()))
+            Some(&inferred)
         }
-        FuncKind::TraitImplMethod => {
-            let requirement = func
-                .trait_def
-                .and_then(|def| ctx.traits.get(&def))
-                .and_then(|tr| {
-                    tr.methods.iter().copied().find(|id| {
-                        ctx.funcs
-                            .get(id)
-                            .is_some_and(|f| f.callable_key == func.callable_key)
-                    })
-                });
-            let used = ctx.callback_summaries.get(&func.def_id);
-            (requirement, used.map(Vec::as_slice))
-        }
+        FuncKind::TraitImplMethod => ctx.callback_summaries.get(&func.def_id),
         _ => return Vec::new(),
     };
-    let declared = requirement.and_then(|id| ctx.callback_summaries.get(&id));
     let owner = func.trait_def.and_then(|def| ctx.traits.get(&def));
     let method = owner.map_or_else(
         || func.name.clone(),
@@ -203,20 +137,16 @@ pub(super) fn unchecked(
     );
     func.params
         .iter()
-        .zip(used.unwrap_or_default())
-        .enumerate()
-        .filter(|(index, (param, used))| {
-            let allowed = declared
-                .and_then(|d| d.get(*index))
-                .map_or(ShareRequirement::Local, |d| d.required_sharing);
-            (used.crosses_task || used.required_sharing > allowed)
+        .zip(used.into_iter().flatten())
+        .filter(|(param, used)| {
+            (used.crosses_task || used.required_sharing != ShareRequirement::Local)
                 && !is_ty_send(ctx, &param.ty, env)
         })
-        .map(|(_, (param, _))| {
+        .map(|(param, _)| {
             let parameter = Parameter {
                 name: param.int_name.clone(),
                 method: method.clone(),
-                promise: promise(ctx, &param.ty),
+                promise: promise(ctx, &param.ty, "the trait and its implementations"),
                 span: param.span,
             };
             (param.local_id, parameter)

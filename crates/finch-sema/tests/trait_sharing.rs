@@ -146,16 +146,26 @@ fn every_kind_of_method_answers_for_its_own_tasks() {
 /// function that could send it to a task, as for an ordinary function.
 #[test]
 fn a_caller_checks_only_what_the_signature_shows() {
-    let relay = |captured: &str, job: &str| {
+    let relay = |job: &str, start: &str| {
         format!(
             "trait Runner {{ func run<J>(_ job: J, _ start: (J) -> Int) -> Int }}
             struct P {{ let n: Int }}
             impl Runner for P {{ func run<J>(_ job: J, _ start: (J) -> Int) -> Int {{ start(job) }} }}
-            func use<R: Runner>(_ r: R, _ value: {captured}) -> Int {{ r.run({{ () -> Int in {job} }}, both) }}"
+            func use<R: Runner>(_ r: R, _ box: Box) -> Int {{ r.run({{ () -> Int in {job} }}) {start} }}"
         )
     };
-    accept(&relay("Int", "value"));
-    assert!(!check(&relay("Box", "spin(value)")).is_ok());
+    accept(&relay("1", "{ job in job() }"));
+    accept(&relay("spin(box)", "{ job in job() }"));
+    // An implementation could give `start` a closure of its own.
+    let output = check(&relay("1", "{ job in both(job) }"));
+    assert!(
+        output
+            .diagnostics
+            .diagnostics()
+            .iter()
+            .any(|d| d.message
+                == "cannot hide that a function shares its argument with another task")
+    );
     for receiver in ["func use<R: Runner>(_ r: R", "func use(_ r: any Runner"] {
         accept(&format!(
             "{}\n{receiver}, _ box: Box) -> Int {{ r.run {{ spin(box) }} }}",
@@ -230,5 +240,19 @@ fn the_racing_append_no_longer_compiles() {
         }
         func main() { let log = Log(items: [])\n _ = use(Parallel(n: 1), log)\n print(log.items.count) }",
         "job()\n par",
+    );
+}
+
+/// A function kept in a field cannot share its argument without saying so.
+/// A middleware written as a closure may therefore receive the next handler.
+#[test]
+fn a_stored_function_can_receive_a_plain_closure() {
+    accept(
+        "struct Next { let call: (Int) -> Int }
+        trait Layer { func handle(_ n: Int, next: Next) -> Int }
+        struct Custom { let run: ((Int, Next) -> Int) & Send }
+        impl Layer for Custom { func handle(_ n: Int, next: Next) -> Int { let run = self.run\n return run(n, next) } }
+        func plain(_ box: Box) -> Int { Custom(run: { n, next in let call = next.call\n return call(n) })
+            .handle(1, next: Next(call: { n in spin(box) + n })) }",
     );
 }
