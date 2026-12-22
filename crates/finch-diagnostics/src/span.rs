@@ -105,6 +105,8 @@ impl Span {
     /// Creates a new span `[start, end)` in `file`.
     ///
     /// Panics if `start > end`.
+    #[cfg_attr(kani, kani::requires(start.0 <= end.0))]
+    #[cfg_attr(kani, kani::ensures(|s| s.file.0 == file.0 && s.start.0 == start.0 && s.end.0 == end.0))]
     pub const fn new(file: FileId, start: BytePos, end: BytePos) -> Self {
         assert!(start.0 <= end.0, "Span start must not exceed end");
         Self { file, start, end }

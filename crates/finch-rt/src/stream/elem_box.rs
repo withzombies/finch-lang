@@ -111,6 +111,17 @@ pub(crate) unsafe fn elem_promote(ptr: *mut u8, ops: &ElemOps) {
     }
 }
 
+// Keep the copy-only constructor closed to arbitrary Copy implementations.
+// An opaque scope pointer is borrowed by a thunk. It carries no ARC claim.
+mod scalar {
+    pub trait Value: Copy {}
+    impl Value for () {}
+    impl Value for u8 {}
+    impl Value for i64 {}
+    impl Value for u128 {}
+    impl Value for *const crate::scope::scope::RtScope {}
+}
+
 enum Store {
     Inline([MaybeUninit<u64>; INLINE_WORDS]),
     Heap(*mut u8, Layout),
@@ -192,18 +203,12 @@ impl ElemBox {
         b
     }
 
-    /// Builds a box from a plain-old-data Rust value with matching layout.
-    pub(crate) fn from_pod<T: Copy>(value: T, ops: ElemOps) -> Self {
-        debug_assert_eq!(ops.elem_size, core::mem::size_of::<T>());
-        let mut b = Self::new_uninit(ops);
-        if core::mem::size_of::<T>() <= ops.elem_size {
-            // SAFETY: Storage holds `elem_size >= size_of::<T>()` bytes aligned to
-            // `elem_align`; we write `T` bytewise (unaligned-safe).
-            // KANI: proof_stream_elem_box_kernels
-            unsafe { core::ptr::write_unaligned(b.as_mut_ptr().cast::<T>(), value) };
-            b.live = true;
-        }
-        b
+    /// A fresh scalar always uses its own layout and has no ownership hooks.
+    pub(crate) fn scalar<T: scalar::Value>(value: T) -> Self {
+        // SAFETY: The scalar and layout have exactly the same type. Copying
+        // the slot as bytes preserves pointer provenance and transfers no claim.
+        // KANI: proof_stream_elem_box_kernels
+        unsafe { Self::from_owned((&raw const value).cast(), array_elem_ops_copy::<T>()) }
     }
 
     /// Marks freshly written storage as holding an owned value.
@@ -218,6 +223,16 @@ impl ElemBox {
     /// Returns `true` if the box currently owns an initialized value.
     pub(crate) fn is_live(&self) -> bool {
         self.live
+    }
+
+    /// Necessary checks only. Two records of the same size can still
+    /// store references at different offsets. The producer establishes
+    /// the exact element type independently of these checks.
+    pub(crate) fn compatible_storage(&self, ops: &ElemOps) -> bool {
+        self.ops.elem_size == ops.elem_size
+            && self.ops.elem_align == ops.elem_align
+            && self.ops.retain.is_some() == ops.retain.is_some()
+            && self.ops.release.is_some() == ops.release.is_some()
     }
 
     /// Read pointer to the value storage.
@@ -236,12 +251,19 @@ impl ElemBox {
         }
     }
 
-    /// Reads the value as a plain Rust `T` (scalars only; no claim transfer).
-    pub(crate) fn read_pod<T: Copy>(&self) -> Option<T> {
+    /// Copy an initialized prefix without transferring any ownership.
+    ///
+    /// # Safety
+    /// When the value is live and the prefix fits, the caller must know that
+    /// it holds a valid `T`. Do not read padding or an inactive enum payload.
+    /// Read pointers as pointers. A returned handle borrows the box's claim.
+    // KANI: proof_stream_elem_box_kernels
+    pub(crate) unsafe fn read_prefix<T: Copy>(&self) -> Option<T> {
         if !self.live || self.ops.elem_size < core::mem::size_of::<T>() {
             return None;
         }
-        // SAFETY: Live storage holds at least `size_of::<T>()` initialized bytes.
+        // SAFETY: The caller identifies an initialized field of type T and
+        // we checked its extent. The slot may have weaker alignment than T.
         // KANI: proof_stream_elem_box_kernels
         Some(unsafe { core::ptr::read_unaligned(self.as_ptr().cast::<T>()) })
     }
@@ -331,6 +353,7 @@ pub(crate) const UNIT_OPS: ElemOps = array_elem_ops_copy::<()>();
 pub(crate) const BOOL_OPS: ElemOps = array_elem_ops_copy::<bool>();
 
 /// [`ElemOps`] for `Int` (`i64`) values.
+#[cfg(any(test, kani, feature = "kani-check"))]
 pub(crate) const I64_OPS: ElemOps = array_elem_ops_copy::<i64>();
 
 /// Reads an [`ElemOps`] table from a C ABI pointer, trapping on null or an
@@ -362,8 +385,9 @@ mod tests {
 
     #[test]
     fn scalar_roundtrip_inline_and_heap() {
-        let b = ElemBox::from_pod(42i64, I64_OPS);
-        assert_eq!(b.read_pod::<i64>(), Some(42));
+        let b = ElemBox::scalar(42_i64);
+        // SAFETY: The scalar is an initialized i64.
+        assert_eq!(unsafe { b.read_prefix::<i64>() }, Some(42));
         let big = ElemOps {
             elem_size: 48,
             elem_align: 8,
@@ -379,6 +403,44 @@ mod tests {
         // SAFETY: `out` is writable for 48 bytes.
         unsafe { hb.move_into(out.as_mut_ptr()) };
         assert_eq!(out, src);
+    }
+
+    #[test]
+    fn prefix_checks_bounds_and_liveness_before_reading() {
+        let vacant = ElemBox::new_uninit(I64_OPS);
+        let mut byte = ElemBox::scalar(u8::MAX);
+        // SAFETY: The only readable field is a single initialized byte.
+        // All other requests must return before touching storage.
+        unsafe {
+            assert_eq!(vacant.read_prefix::<i64>(), None);
+            assert_eq!(byte.read_prefix::<u8>(), Some(u8::MAX));
+            assert_eq!(byte.read_prefix::<u32>(), None);
+            byte.forget_value();
+            assert_eq!(byte.read_prefix::<u8>(), None);
+        }
+    }
+
+    #[test]
+    fn an_empty_variant_only_initializes_its_tag() {
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Empty {
+            tag: u32,
+            inactive: MaybeUninit<i64>,
+        }
+        let value = Empty {
+            tag: 0,
+            inactive: MaybeUninit::uninit(),
+        };
+        // SAFETY: A valid empty variant has a tag and no live payload.
+        // Neither the inactive bytes nor the padding are interpreted.
+        unsafe {
+            let boxed =
+                ElemBox::from_owned((&raw const value).cast(), array_elem_ops_copy::<Empty>());
+            let copy = boxed.clone_value();
+            drop(boxed);
+            assert_eq!(copy.read_prefix::<u32>(), Some(0));
+        }
     }
 
     #[test]

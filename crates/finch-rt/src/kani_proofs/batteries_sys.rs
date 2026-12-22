@@ -115,18 +115,16 @@ pub(super) fn proof_batt_sys_u8_array_and_string_handles() {
         assert_eq!(read_string_handle(EMPTY_OBJ_HANDLE), Ok(String::new()));
     }
 
-    // Live `Array<UInt8>` and `String` handles built through the `Once`-free raw
-    // allocation kernels (production `rt_array_new` registers a global free hook
-    // through `std::sync::Once`, which CBMC cannot model) are read back exactly.
+    // Read back a real byte array and a string from their live handles.
     #[cfg(kani)]
     {
-        use crate::batteries::wire::alloc_u8_array_raw_from_parts;
+        use crate::batteries::wire::alloc_u8_array_from_parts;
         use crate::collections::array::array_free_storage_only;
-        use crate::collections::string::{alloc_string_buffer_raw, string_free_storage_only};
+        use crate::collections::string::{string_free_storage_only, string_from_str};
 
         let p0: u8 = kani::any();
         let p1: u8 = kani::any();
-        let arr = alloc_u8_array_raw_from_parts(&[p0], &[p1]);
+        let arr = alloc_u8_array_from_parts(&[p0], &[p1]);
         assert!(!arr.is_null());
         // SAFETY: `arr` is a live, uniquely owned `Array<UInt8>` freed exactly once below;
         // `s_obj` is a live `String` buffer freed exactly once below.
@@ -137,7 +135,7 @@ pub(super) fn proof_batt_sys_u8_array_and_string_handles() {
             assert_eq!(got[1], p1);
             array_free_storage_only(arr);
 
-            let s_obj = alloc_string_buffer_raw("hi").cast::<ObjHeader>();
+            let s_obj = string_from_str("hi").cast::<ObjHeader>();
             assert!(!s_obj.is_null());
             assert_eq!(read_string_handle(s_obj.cast_const()), Ok("hi".to_owned()));
             string_free_storage_only(s_obj);
@@ -692,8 +690,7 @@ pub fn run_smoke_proofs() {
     proof_batt_sys_http_wire_and_headers();
     proof_batt_sys_process_wire_and_validation();
 
-    // Exercise the `std::sync::Once`-registered array/string handle paths under native/Miri
-    // smoke tests (the `Once`-free raw allocation kernels are proved directly by Kani above).
+    // Run full ARC teardown under the native and Miri schedulers.
     use crate::arc::header::rt_rc_dec;
     use crate::batteries_sys::wire_sys::alloc_u8_array_handle;
     use crate::collections::string::string_from_str;

@@ -16,9 +16,11 @@ macro_rules! acquire_final_release {
 }
 
 pub(crate) mod actors;
+pub(crate) mod claim;
 pub mod cycles;
 pub mod header;
 pub mod outcome;
+pub(crate) mod publication;
 pub(crate) mod retire;
 pub mod rt_handle;
 pub mod weak;
@@ -30,11 +32,10 @@ pub use cycles::{
     with_current_suspects,
 };
 pub use header::{
-    TelemetrySnapshot, alloc_obj_local, alloc_obj_shared, live_allocations,
-    register_variable_storage_free_hook, rt_alloc_obj, rt_dealloc_obj, rt_make_shared,
-    rt_make_shared_leaves, rt_rc_dec, rt_rc_dec_acyclic, rt_rc_dec_cyclic, rt_rc_inc,
-    rt_rc_is_unique, total_allocations, total_deallocations, total_demotions, total_drops,
-    try_demote_unique_cow_buffer,
+    TelemetrySnapshot, alloc_obj_local, alloc_obj_shared, live_allocations, rt_alloc_obj,
+    rt_dealloc_obj, rt_make_shared, rt_make_shared_leaves, rt_rc_dec, rt_rc_dec_acyclic,
+    rt_rc_dec_cyclic, rt_rc_inc, rt_rc_is_unique, total_allocations, total_deallocations,
+    total_demotions, total_drops, try_demote_unique_cow_buffer,
 };
 pub use outcome::{live_outcomes, outcome_payload_ptr, rt_outcome_free, rt_outcome_new};
 pub use weak::{

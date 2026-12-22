@@ -271,6 +271,19 @@ pub(super) fn pins(word: isize, pins: usize, shared: bool, a: usize, b: usize, s
             "report all remaining pins"
         );
         check_state(&buf, word, pins);
+    } else {
+        // The public wrapper panics after this refusal. Check its atomic
+        // update here, and test the panic boundary in native Rust.
+        let before = buf.fetch_adjust_borrows(1);
+        assert!(
+            before == usize::MAX && buf.foreign_borrows.load(Relaxed) == usize::MAX,
+            "overflow must leave every existing pin in place"
+        );
+        #[cfg(kani)]
+        kani::cover!(
+            word == -1 && !buf.is_uniquely_owned(),
+            "overflow cannot authorize mutation"
+        );
     }
     if pins > 0 {
         assert_eq!(
@@ -285,6 +298,17 @@ pub(super) fn pins(word: isize, pins: usize, shared: bool, a: usize, b: usize, s
             "report the acquired pin"
         );
         check_state(&buf, word, pins);
+    } else {
+        let before = buf.fetch_adjust_borrows(-1);
+        assert!(
+            before == 0 && buf.foreign_borrows.load(Relaxed) == 0,
+            "an unmatched release must leave the count at zero"
+        );
+        #[cfg(kani)]
+        kani::cover!(
+            word == 1 && buf.is_uniquely_owned(),
+            "underflow cannot create pins"
+        );
     }
     #[cfg(kani)]
     {
@@ -369,5 +393,44 @@ fn check_handles(buf: &BufferHeader, len: usize, cap: usize, align: usize) {
         );
         // SAFETY: The field has eight initialized bytes.
         assert_eq!(unsafe { *data }, 42, "read the first initialized byte");
+    }
+}
+#[cfg(kani)]
+pub(crate) fn same_dimensions(ptr: *const BufferHeader, out: (usize, usize)) -> bool {
+    // SAFETY: The precondition on the read has established that this
+    // optional header is valid for the duration of the call.
+    unsafe { ptr.as_ref() }.map_or(out == (0, 0), |header| {
+        out.0 == header.len && out.1 == header.cap
+    })
+}
+
+pub(super) fn dimensions(present: bool, shared: bool, a: usize, b: usize) {
+    let (len, cap) = (a.min(b), a.max(b));
+    let header = if shared {
+        BufferHeader::new_shared(&ABI_KANI_DESC, len, cap)
+    } else {
+        BufferHeader::new_local(&ABI_KANI_DESC, len, cap)
+    };
+    let ptr = if present {
+        &raw const header
+    } else {
+        ptr::null()
+    };
+    // SAFETY: The storage remains initialized and immobile until the read ends.
+    let pair = unsafe { crate::header::buffer_dimensions(ptr) };
+    assert_eq!(
+        pair,
+        if present { (len, cap) } else { (0, 0) },
+        "metadata reads preserve the dimensions supplied to the constructor"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(!present && cap > 0, "null discards unrelated dimensions");
+        kani::cover!(present && len == 0 && cap > 0, "reserved empty buffer");
+        kani::cover!(present && !shared && len == usize::MAX, "full local buffer");
+        kani::cover!(
+            present && shared && len > u32::MAX as usize && len < cap,
+            "wide shared dimensions"
+        );
     }
 }

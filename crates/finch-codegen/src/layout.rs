@@ -13,12 +13,13 @@ use finch_abi::{
 };
 use finch_mir::{ClassId, EnumId, MirModule, MirType, StructId};
 
-/// Alignment-rounding helper (`align` must be a non-zero power of two).
+/// Round a known layout up to a power of two. Use `checked_align_up`
+/// when the offset or alignment can still be invalid.
 #[inline]
+#[cfg_attr(kani, kani::requires(align.is_power_of_two() && offset <= usize::MAX - (align - 1)))]
+#[cfg_attr(kani, kani::ensures(|end| *end >= offset && *end - offset < align && *end & (align - 1) == 0))]
 pub const fn align_up(offset: usize, align: usize) -> usize {
-    debug_assert!(align != 0 && align.is_power_of_two());
-    let mask = align - 1;
-    (offset + mask) & !mask
+    finch_abi::aligned_payload_offset(offset, align)
 }
 
 /// Checked alignment-rounding helper returning `None` if `align` is not a
@@ -28,9 +29,8 @@ pub const fn checked_align_up(offset: usize, align: usize) -> Option<usize> {
     if align == 0 || !align.is_power_of_two() {
         return None;
     }
-    let mask = align - 1;
-    match offset.checked_add(mask) {
-        Some(sum) => Some(sum & !mask),
+    match offset.checked_add(align - 1) {
+        Some(_) => Some(align_up(offset, align)),
         None => None,
     }
 }

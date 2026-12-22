@@ -35,9 +35,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use finch_abi::tbb::SiblingAdmission;
-use finch_abi::{ObjHeader, POOL_TYPE_ID, TypeDesc};
+use finch_abi::{ObjHeader, POOL_TYPE_ID};
 
-use crate::arc::rt_handle::{OwnedHandle, destroy_boxed, handle_desc, handle_ref, new_handle};
+use crate::arc::rt_handle::{HandleDesc, OwnedHandle, handle_ref, new_handle};
 use crate::sync::bridge::{Interruption, WaitResult, WaiterHandle, scheduler_hooks};
 
 static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
@@ -358,11 +358,19 @@ pub(crate) fn current_pool_handle() -> Option<OwnedHandle> {
 /// Current ambient pool quota, if any.
 pub fn current_pool() -> Option<Arc<PoolInner>> {
     let handle = current_pool_handle()?;
-    pool_inner_of(handle.as_ptr())
+    retained_pool(&handle)
+}
+
+fn retained_pool(handle: &OwnedHandle) -> Option<Arc<PoolInner>> {
+    handle.payload(&POOL_DESC).map(|d| Arc::clone(&d.inner))
 }
 
 /// Returns the quota state of a pool handle.
-pub(crate) fn pool_inner_of(obj: *const ObjHeader) -> Option<Arc<PoolInner>> {
+///
+/// # Safety
+/// `obj` is null or a live handle borrowed through this call.
+// KANI: proof_pool_handle_projection
+pub(crate) unsafe fn pool_inner_of(obj: *const ObjHeader) -> Option<Arc<PoolInner>> {
     // SAFETY: Callers pass null or a live handle they hold a claim on.
     // KANI: proof_pool_handle_projection
     unsafe { handle_ref::<PoolData>(obj, &POOL_DESC) }.map(|d| Arc::clone(&d.inner))
@@ -486,7 +494,7 @@ pub(crate) struct PoolData {
 }
 
 /// Static descriptor of `tasks.Pool` handles.
-pub(crate) static POOL_DESC: TypeDesc = handle_desc(POOL_TYPE_ID, destroy_boxed::<PoolData>);
+pub(crate) static POOL_DESC: HandleDesc<PoolData> = HandleDesc::new(POOL_TYPE_ID);
 
 /// Rust-side constructor returning a `+1` pool handle.
 pub fn new_pool_handle(limit: i64) -> *mut ObjHeader {
@@ -512,7 +520,9 @@ pub extern "C" fn rt_pool_new(limit: i64) -> *mut ObjHeader {
 // KANI: proof_pool_handle_projection
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_pool_limit(pool: *const ObjHeader) -> i64 {
-    pool_inner_of(pool).map_or(-1, |p| i64::try_from(p.limit).unwrap_or(i64::MAX))
+    // SAFETY: The caller lends a live pool handle or null.
+    // KANI: proof_pool_handle_projection
+    unsafe { pool_inner_of(pool) }.map_or(-1, |p| i64::try_from(p.limit).unwrap_or(i64::MAX))
 }
 
 /// Returns the current task's ambient pool (`+1`) or null.
@@ -559,7 +569,7 @@ fn admit_sibling() -> (SiblingAdmission, *mut ObjHeader) {
     let Some(handle) = current_pool_handle() else {
         return (Spawn, null);
     };
-    let Some(pool) = pool_inner_of(handle.as_ptr()) else {
+    let Some(pool) = retained_pool(&handle) else {
         return (Spawn, null);
     };
     if !pool.is_bounded() {
@@ -609,10 +619,13 @@ pub extern "C" fn rt_pool_try_acquire_sibling() -> *mut ObjHeader {
 ///
 /// # Safety
 /// `token` must be null or a live pool handle obtained from a sibling grant.
-// KANI: proof_pool_slot_quota_and_sibling_decision
+// KANI: proof_pool_handle_projection
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_pool_sibling_enter(token: *mut ObjHeader) {
-    if let Some(pool) = pool_inner_of(token)
+    // SAFETY: The caller retains the sibling token throughout this call.
+    // KANI: proof_pool_handle_projection
+    let pool = unsafe { pool_inner_of(token) };
+    if let Some(pool) = pool
         && pool.is_bounded()
     {
         mark_owned(pool.id, true);
@@ -626,10 +639,13 @@ pub unsafe extern "C" fn rt_pool_sibling_enter(token: *mut ObjHeader) {
 /// # Safety
 /// `token` must be null or a live, unentered sibling grant, returned once.
 /// The caller drops its own ARC claim after this call.
-// KANI: proof_pool_slot_quota_and_sibling_decision
+// KANI: proof_pool_handle_projection
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_pool_abandon_sibling(token: *mut ObjHeader) {
-    if let Some(pool) = pool_inner_of(token) {
+    // SAFETY: The caller retains the sibling token throughout this call.
+    // KANI: proof_pool_handle_projection
+    let pool = unsafe { pool_inner_of(token) };
+    if let Some(pool) = pool {
         pool.release_raw();
     }
 }
@@ -639,10 +655,13 @@ pub unsafe extern "C" fn rt_pool_abandon_sibling(token: *mut ObjHeader) {
 ///
 /// # Safety
 /// `token` must be null or a live grant entered on this task, released once.
-// KANI: proof_pool_slot_quota_and_sibling_decision
+// KANI: proof_pool_handle_projection
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_pool_release_sibling(token: *mut ObjHeader) {
-    if let Some(pool) = pool_inner_of(token)
+    // SAFETY: The caller retains the sibling token throughout this call.
+    // KANI: proof_pool_handle_projection
+    let pool = unsafe { pool_inner_of(token) };
+    if let Some(pool) = pool
         && pool.is_bounded()
     {
         mark_owned(pool.id, false);

@@ -36,7 +36,7 @@ thread_local! {
 #[cfg(kani)]
 #[inline]
 fn check(cond: bool, msg: &'static str) {
-    kani::assert(cond, msg);
+    assert!(cond, "{msg}");
 }
 
 #[cfg(not(kani))]

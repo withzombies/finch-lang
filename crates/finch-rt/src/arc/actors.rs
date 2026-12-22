@@ -13,7 +13,8 @@
 //!    outgoing ARC releases. The teardown claims prevent recursive destruction
 //!    inside the group, in any order. No user hook runs under a collector lock.
 
-use std::collections::{HashMap, HashSet};
+pub(crate) mod graph;
+
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -24,21 +25,34 @@ use super::header::rt_rc_dec;
 use super::retire::{Retired, release_group, retire};
 use super::weak::{has_actor_observations, pin_observed_actors};
 
-static COLLECTOR: Mutex<()> = Mutex::new(());
+// Keep the two admission gates in one collector. Besides making their
+// different roles explicit, this keeps the retain word in its own
+// allocation in Kani 0.68. On macOS an isolated zero-valued atomic was
+// reused as RawVec's immutable zero-capacity constant in the CBMC model.
+struct Collector {
+    scan: Mutex<()>,
+    retains: AtomicUsize,
+}
+
+static COLLECTOR: Collector = Collector {
+    scan: Mutex::new(()),
+    retains: AtomicUsize::new(0),
+};
+
 // A collector never waits for a concurrent retain. It defers the scan if
 // there is any such operation in flight. Only the final count recheck and
 // retirement take the exclusive state, never graph tracing or field teardown.
 // Dropping a handle never acquires this gate.
 const VALIDATING: usize = usize::MAX;
-static RETAINS: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) struct RetainGuard;
 
 pub(crate) fn retain_guard() -> RetainGuard {
     loop {
-        let readers = RETAINS.load(Ordering::Relaxed);
+        let readers = COLLECTOR.retains.load(Ordering::Relaxed);
         if readers < VALIDATING - 1
-            && RETAINS
+            && COLLECTOR
+                .retains
                 .compare_exchange_weak(readers, readers + 1, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
         {
@@ -50,37 +64,33 @@ pub(crate) fn retain_guard() -> RetainGuard {
 
 impl Drop for RetainGuard {
     fn drop(&mut self) {
-        RETAINS.fetch_sub(1, Ordering::Release);
+        COLLECTOR.retains.fetch_sub(1, Ordering::Release);
     }
 }
 
-struct Validation;
+pub(crate) struct Validation(());
 
 impl Validation {
     fn begin() -> Option<Self> {
-        RETAINS
+        COLLECTOR
+            .retains
             .compare_exchange(0, VALIDATING, Ordering::Acquire, Ordering::Relaxed)
             .ok()
-            .map(|_| Self)
+            .map(|_| Self(()))
     }
 }
 
 impl Drop for Validation {
     fn drop(&mut self) {
-        RETAINS.store(0, Ordering::Release);
+        COLLECTOR.retains.store(0, Ordering::Release);
     }
 }
 
 type Object = *mut ObjHeader;
 
-struct Node {
-    edges: Vec<Object>,
-    incoming: usize,
-    live: bool,
-}
-
 /// A temporary root pin is internal to this collection. A mismatch in either
 /// direction leaves the node live. Never overflow when reserving teardown.
+#[cfg_attr(kani, kani::ensures(|yes: &bool| *yes == crate::kani_proofs::actor_edges::balanced(word, incoming, pinned)))]
 pub(crate) fn exclusively_internal(word: isize, incoming: usize, pinned: bool) -> bool {
     word != 0
         && incoming < MAX_STRONG_COUNT
@@ -94,10 +104,11 @@ pub(crate) fn exclusively_internal(word: isize, incoming: usize, pinned: bool) -
 /// obj is pinned directly or through an immutable chain of strong references.
 /// Actor admissions are excluded for the duration of the visit.
 // SAFETY: The root pin and turn registry protect visited allocations.
-// KANI: proof_actor_graph_lifetime
+// KANI: proof_actor_edges_alias_accounting
+#[cfg_attr(kani, kani::requires(!obj.is_null() && crate::kani_proofs::arc::live_or_empty(obj)))]
 pub(crate) unsafe fn visit_edges(obj: Object, idle: &dyn Fn(usize) -> bool) -> Option<Vec<Object>> {
     // SAFETY: The caller pins the header and its static descriptor.
-    // KANI: proof_actor_graph_lifetime
+    // KANI: proof_actor_edges_alias_accounting
     let (hdr, desc) = unsafe { (&*obj, (*obj).desc()) };
     let visit = desc.visit_strong?;
     if desc.drop_hook.is_some() || hdr.is_buffered() || (desc.flags.is_actor() && !idle(obj.addr()))
@@ -105,122 +116,107 @@ pub(crate) unsafe fn visit_edges(obj: Object, idle: &dyn Fn(usize) -> bool) -> O
         return None;
     }
     // SAFETY: The descriptor's offset is within the pinned live allocation.
-    // KANI: proof_actor_graph_lifetime
+    // KANI: proof_actor_edges_alias_accounting
     let payload = unsafe { obj.cast::<u8>().add(desc.payload_offset) };
     let mut edges = Vec::new();
     visit(payload, collect_child_edge, (&raw mut edges).cast());
     Some(edges)
 }
 
+/// Concurrent retains may have invalidated the optimistic snapshot. Only a
+/// complete, current match may keep the gate closed through retirement.
+///
 /// # Safety
-/// Every member of pins has a live, owned strong reference. The closure
+/// Each candidate is pinned through a stable edge or an owned registry pin
+/// until the returned validation guard is dropped.
+// SAFETY: Caller retains the pins and excludes admission throughout the check.
+// KANI: proof_actor_edges_recheck
+pub(crate) unsafe fn validate_candidates(
+    candidates: impl IntoIterator<Item = (Object, usize, bool)>,
+) -> Option<Validation> {
+    let gate = Validation::begin()?;
+    for (obj, incoming, pinned) in candidates {
+        // SAFETY: Each input remains live for the duration of validation.
+        // KANI: proof_actor_edges_recheck
+        let count = unsafe { (*obj).count.load(Ordering::Acquire) };
+        if !exclusively_internal(count, incoming, pinned) {
+            return None;
+        }
+    }
+    Some(gate)
+}
+
+/// # Safety
+/// Every member of pins has a distinct live, owned strong reference. The closure
 /// reports idleness under the same registry lock used by turn admission.
 // SAFETY: collect holds pins and the turn registry until all retirements commit.
-// KANI: proof_actor_graph_lifetime
-unsafe fn identify(pins: &mut Vec<Object>, idle: &dyn Fn(usize) -> bool) -> Vec<Retired> {
-    let mut graph = HashMap::<Object, Node>::new();
-    let mut seen = HashSet::new();
-    let mut work = pins.clone();
-    while let Some(obj) = work.pop() {
-        if !seen.insert(obj) {
-            continue;
-        }
-        // SAFETY: Pinned roots or stable outgoing edges of pinned idle actors.
-        // KANI: proof_actor_graph_lifetime
-        if let Some(edges) = unsafe { visit_edges(obj, idle) } {
-            work.extend_from_slice(&edges);
-            graph.insert(
-                obj,
-                Node {
-                    edges,
-                    incoming: 0,
-                    live: false,
-                },
-            );
-        }
-    }
+// KANI: proof_actor_edges_identify
+pub(crate) unsafe fn identify(
+    pins: &mut Vec<Object>,
+    idle: &dyn Fn(usize) -> bool,
+) -> Vec<Retired> {
+    // SAFETY: Every object is a pinned root or is held through a chain
+    // of stable strong fields. Busy actors are never traversed.
+    // KANI: proof_actor_edges_identify
+    let visit = |obj| unsafe { visit_edges(obj, idle) };
+    // SAFETY: The same pins protect every object through the entire scan.
+    // KANI: proof_actor_edges_identify
+    let read = |obj: Object| unsafe { (*obj).count.load(Ordering::Acquire) };
+    let graph = graph::isolated(pins, visit, read);
     if graph.is_empty() {
         return Vec::new();
     }
-
-    let mut incoming = HashMap::<Object, usize>::new();
-    for node in graph.values() {
-        for &child in &node.edges {
-            *incoming.entry(child).or_default() += 1;
-        }
-    }
-
-    let pinned: HashSet<Object> = pins.iter().copied().collect();
-    for (&obj, node) in &mut graph {
-        node.incoming = incoming.get(&obj).copied().unwrap_or_default();
-        // SAFETY: Every object is still held by the root or an immutable edge.
-        // KANI: proof_actor_graph_lifetime
-        let count = unsafe { (*obj).count.load(Ordering::Acquire) };
-        if !exclusively_internal(count, node.incoming, pinned.contains(&obj)) {
-            work.push(obj);
-        }
-    }
-    // The optimistic scan may race with a client moving a claim. It only
-    // chooses candidates. The definitive recheck below excludes retains.
-    while let Some(obj) = work.pop() {
-        if let Some(node) = graph.get_mut(&obj)
-            && !node.live
-        {
-            node.live = true;
-            work.extend_from_slice(&node.edges);
-        }
-    }
-
-    graph.retain(|_, node| !node.live);
-    if graph.is_empty() {
-        return Vec::new();
-    }
-    let Some(_validation) = Validation::begin() else {
+    let candidates = graph
+        .iter()
+        .map(|(&obj, node)| (obj, node.incoming, node.pinned));
+    // SAFETY: Root pins and stable outgoing edges outlive the validation.
+    // KANI: proof_actor_edges_identify
+    let Some(_validation) = (unsafe { validate_candidates(candidates) }) else {
         return Vec::new();
     };
-    for (&obj, node) in &graph {
-        // SAFETY: The roots and their stable outgoing edges remain pinned.
-        // KANI: proof_actor_graph_lifetime
-        let count = unsafe { (*obj).count.load(Ordering::Acquire) };
-        if !exclusively_internal(count, node.incoming, pinned.contains(&obj)) {
-            return Vec::new();
-        }
-    }
     pins.retain(|ptr| !graph.contains_key(ptr));
     let mut retired = Vec::new();
     for (obj, node) in graph {
         // SAFETY: No external edge, admission or upgrade can reach this
         // group. Existing collector pins become the teardown claims.
-        // KANI: proof_actor_graph_lifetime
+        // KANI: proof_actor_edges_identify
         retired.push(unsafe { retire(obj, node.incoming, node.edges) });
     }
     retired
 }
 
+// Take the global collector gate only for observation and detachment. The
+// caller tears down fields and releases pins after this scope has ended.
+fn try_observe<T>(inspect: impl FnOnce() -> T) -> Option<T> {
+    if !has_actor_observations() {
+        return None;
+    }
+    let _collector = COLLECTOR.scan.try_lock().ok()?;
+    Some(inspect())
+}
+
 /// Opportunistic safe point. Concurrent collectors never wait for one another.
 pub(crate) fn collect() -> usize {
-    if !has_actor_observations() {
-        return 0;
-    }
-    let Ok(collector) = COLLECTOR.try_lock() else {
+    let Some((pins, retired)) = try_observe(|| {
+        let mut pins = pin_observed_actors();
+        let retired = crate::sync::actor::with_idle_actors(|idle| {
+            // SAFETY: Each pin is a live owned claim. The registry blocks
+            // admission until idle graphs have been validated and detached.
+            // KANI: proof_actor_edges_pin_return
+            unsafe { identify(&mut pins, idle) }
+        });
+        (pins, retired)
+    }) else {
         return 0;
     };
-    let mut pins = pin_observed_actors();
-    let retired = crate::sync::actor::with_idle_actors(|idle| {
-        // SAFETY: Each pin is a live owned claim. The registry blocks
-        // admission until idle graphs have been validated and detached.
-        // KANI: proof_actor_graph_lifetime
-        unsafe { identify(&mut pins, idle) }
-    });
-    drop(collector);
     let reclaimed = retired.len();
     // SAFETY: No thread can use a retired object. User code runs only after
     // all collector state and turn registry locks have been released.
-    // KANI: proof_actor_graph_lifetime
+    // KANI: proof_actor_edges_pin_return
     unsafe { release_group(retired) };
     for obj in pins {
         // SAFETY: Each surviving root still has one unconsumed temporary pin.
-        // KANI: proof_actor_graph_lifetime
+        // KANI: proof_actor_edges_pin_return
         unsafe { rt_rc_dec(obj) };
     }
     reclaimed
@@ -411,7 +407,7 @@ mod tests {
                 .write(resource);
             // Entry registers this actor for collection. Keep parallel scans
             // from taking a temporary strong pin so our release is the last.
-            let _collector = COLLECTOR.lock().unwrap();
+            let _collector = COLLECTOR.scan.lock().unwrap();
             open(actor);
             rt_actor_exit(actor);
             assert_eq!(drops.load(Ordering::SeqCst), 0);

@@ -37,7 +37,17 @@ impl<T, W> Reply<T, W> {
 }
 
 /// Never wrap and reissue a retired key to a late callback.
+#[cfg_attr(kani, kani::modifies(last))]
+#[cfg_attr(kani, kani::ensures(|issued: &Option<u64>| transition(old(*last), *last, *issued)))]
 pub(crate) fn next_key(last: &mut u64) -> Option<u64> {
     *last = last.checked_add(1)?;
     Some(*last)
+}
+
+#[cfg(kani)]
+fn transition(previous: u64, current: u64, issued: Option<u64>) -> bool {
+    match issued {
+        Some(id) => id == current && id > previous && id - previous == 1,
+        None => previous == u64::MAX && current == previous,
+    }
 }

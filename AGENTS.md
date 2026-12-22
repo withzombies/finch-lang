@@ -194,6 +194,12 @@ user-facing names. Keep target triples and external tool identifiers intact.
   by `finch-bindgen`. An annotation alone gives no evidence of execution.
   Use the [entry audit](docs/verification-report.md#does-the-proof-enter-the-operation)
   to see which operations the named proofs can actually reach.
+- For [function contracts](docs/verification-report.md#which-side-of-a-call-did-we-check),
+  distinguish the caller's obligations from the implementation's guarantees.
+  Register `proof_for_contract` targets in `DIRECT` and additional functions
+  with caller preconditions in `CALLER_CHECKS` in
+  [the contract audit](scripts/kani_contracts.py). Exercise real callers
+  and demonstrate that a broken handoff fails at the intended boundary.
 - For unsafe code, pointer tags, memory or ABI layout, ARC, collection
   or codec internals, scheduler and synchronization changes or FFI shims,
   **run `./scripts/verify-unsafe.sh`**. It checks coverage, `kani-check`,

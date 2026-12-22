@@ -2,9 +2,7 @@
 //! holds only completed child indices. Nesting never grows the native call
 //! stack, even when dropping a partial document after a syntax error.
 
-use std::collections::HashMap;
-
-use super::{CodecNode, ParseErr};
+use super::{CodecNode, FieldMap, ParseErr};
 
 pub(crate) mod string;
 
@@ -35,7 +33,7 @@ enum Parent {
 struct Record {
     type_name: Option<String>,
     keys: Vec<String>,
-    entries: HashMap<String, usize>,
+    entries: FieldMap,
 }
 
 enum Step {

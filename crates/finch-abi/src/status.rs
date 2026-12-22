@@ -115,7 +115,8 @@ pub struct OutcomeHeader {
     pub flags: u8,
     /// Reserved alignment padding (must be zero).
     pub reserved: u16,
-    /// Byte size of the payload area immediately following this header.
+    /// Capacity in bytes of this specific allocation. A callee forwarding
+    /// an error or cancellation must leave the destination capacity intact.
     pub payload_size: u32,
     /// Target scope identity for targeted `par let ...?` cancellation
     /// interruptions (`0` when untargeted).

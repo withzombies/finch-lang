@@ -687,11 +687,22 @@ pub(super) fn proof_mutex_c_abi_multi_collect_and_reverse_unlock_order() {
     assert_eq!(rel[2], acq[0]);
 }
 
+// A positive capacity must never reach the native diagnostic. Keep this
+// branch a failure without expanding stack unwinding and stderr in CBMC.
+#[cfg(kani)]
+fn unexpected_semaphore_trap() -> ! {
+    panic!("positive semaphore capacity must not trap");
+}
+
 /// A retained semaphore handle remains valid when its first owner exits.
 /// The permit counters conserve capacity across acquisitions, releases
 /// and committed grants waiting to resume.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(6))]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::trap::semaphore_without_permits, unexpected_semaphore_trap)
+)]
 #[cfg_attr(
     kani,
     kani::stub(crate::arc::worklist::destroy_object_iterative, destroy_handle_leaf)
@@ -738,6 +749,12 @@ pub(super) fn proof_semaphore_c_abi_lifecycle_and_permit_conservation() {
         }
         assert_eq!(permits.available + permits.held + permits.in_transit, cap);
     }
+    #[cfg(kani)]
+    {
+        kani::cover!(cap == 1, "retain and release a single-permit semaphore");
+        kani::cover!(cap == 4, "retain and release the largest tested semaphore");
+        kani::cover!(permits.in_transit > 0, "commit a grant before resumption");
+    }
 }
 
 /// Moving a typed result into a state or error slot preserves the active
@@ -774,7 +791,9 @@ pub(super) fn proof_service_outcome_buffer_and_out_ptr_bounds() {
     let word = kani::any::<u64>();
     let mut layout = array_elem_ops_copy::<[u64; 2]>();
     layout.release = Some(count);
-    let result = ElemBox::from_pod([u64::from(failure), word], layout);
+    let words = [u64::from(failure), word];
+    // SAFETY: The two words match the counted result slot. Its claim moves.
+    let result = unsafe { ElemBox::from_owned((&raw const words).cast(), layout) };
     let mut payload = array_elem_ops_copy::<u64>();
     payload.release = Some(count);
     // SAFETY: The result holds a tag and one owned aligned word at offset 8.

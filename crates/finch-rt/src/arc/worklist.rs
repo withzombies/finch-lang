@@ -60,20 +60,24 @@ thread_local! {
     static WORKLIST: RefCell<DestroyWorklist> = const { RefCell::new(DestroyWorklist::new()) };
 }
 
-/// RAII guard ensuring `WORKLIST.active` is reset even if a test hook panics.
-struct ActiveGuard;
-
-pub(crate) fn is_destroying() -> bool {
-    WORKLIST.with(|cell| cell.borrow().active)
+#[inline]
+fn with_worklist<R>(operation: impl FnOnce(&RefCell<DestroyWorklist>) -> R) -> R {
+    WORKLIST.with(operation)
 }
 
-impl Drop for ActiveGuard {
+/// Release the drain flag even if a test hook panics. Only the outermost
+/// call holds this guard. No RefCell borrow may span a destructor callback.
+struct ActiveGuard<'a>(&'a RefCell<DestroyWorklist>);
+
+pub(crate) fn is_destroying() -> bool {
+    with_worklist(|cell| cell.borrow().active)
+}
+
+impl Drop for ActiveGuard<'_> {
     fn drop(&mut self) {
-        WORKLIST.with(|cell| {
-            let mut wl = cell.borrow_mut();
-            wl.active = false;
-            wl.queue.clear();
-        });
+        let mut list = self.0.borrow_mut();
+        list.active = false;
+        list.queue.clear();
     }
 }
 
@@ -86,7 +90,7 @@ extern "C" fn release_visited_child(child: *mut ObjHeader, _ctx: *mut u8) {
     }
     // SAFETY: `visit_strong` yields each owned strong child pointer once during
     // teardown; decrementing it transfers/releases the parent's claim.
-    // KANI: proof_arc_worklist_destruction_order
+    // KANI: proof_worklist_visitor_release
     unsafe {
         rt_rc_dec(child);
     }
@@ -104,33 +108,34 @@ extern "C" fn release_visited_child(child: *mut ObjHeader, _ctx: *mut u8) {
 /// transitioned to `0` (with `Acquire` synchronization already established for
 /// shared objects), giving the caller exclusive ownership to destroy and free
 /// `obj`.
-// KANI: proof_arc_worklist_destruction_order
+// KANI: proof_worklist_queue_drain
 pub(crate) unsafe fn destroy_object_iterative(obj: *mut ObjHeader) {
     if obj.is_null() {
         return;
     }
 
-    let should_drain = WORKLIST.with(|cell| cell.borrow_mut().push_and_enter(obj));
-
-    if !should_drain {
-        return;
-    }
-
-    let _guard = ActiveGuard;
-    loop {
-        let next = WORKLIST.with(|cell| cell.borrow_mut().pop_next());
-        let Some(cur) = next else {
-            break;
-        };
-        // SAFETY: Every pointer pushed onto `WORKLIST` has strong count `0` and
-        // exclusive ownership transferred here.
-        // KANI: proof_arc_worklist_destruction_order
-        unsafe {
-            destroy_single_object(cur);
+    let drained = with_worklist(|cell| {
+        if !cell.borrow_mut().push_and_enter(obj) {
+            return false;
         }
+        let _active = ActiveGuard(cell);
+        loop {
+            let next = cell.borrow_mut().pop_next();
+            let Some(cur) = next else {
+                break;
+            };
+            // SAFETY: The last release transferred exclusive ownership of
+            // each queued object. Its count remains zero until reclamation.
+            // KANI: proof_worklist_queue_drain
+            unsafe {
+                destroy_single_object(cur);
+            }
+        }
+        true
+    });
+    if drained {
+        crate::batteries_sys::dispose::flush(false);
     }
-    drop(_guard);
-    crate::batteries_sys::dispose::flush(false);
 }
 
 /// Pure TLS/lock-free destruction kernel parameterized by the `visit_strong`
@@ -140,17 +145,18 @@ pub(crate) unsafe fn destroy_object_iterative(obj: *mut ObjHeader) {
 /// # Safety
 /// `obj` must be a valid, non-null `ObjHeader` with strong count `0`, already
 /// unlinked from any suspect list and weak table, owned exclusively here.
-// KANI: proof_arc_worklist_destruction_order
+// KANI: proof_worklist_visitor_release
+#[cfg_attr(kani, kani::requires(crate::kani_proofs::worklist::dead_header(obj)))]
 pub(crate) unsafe fn destroy_object_hooks_and_free_with_visitor(
     obj: *mut ObjHeader,
     visit_cb: finch_abi::VisitCallbackFn,
 ) {
     // 3. Read static `TypeDesc` metadata before invoking hooks or freeing.
     // SAFETY: `obj` carries a valid `'static` `TypeDesc` pointer.
-    // KANI: proof_arc_worklist_destruction_order
+    // KANI: proof_worklist_visitor_release
     let desc = unsafe { (*obj).desc() };
     // SAFETY: `desc.payload_offset` is within the allocation of `obj`.
-    // KANI: proof_arc_worklist_destruction_order
+    // KANI: proof_worklist_visitor_release
     let payload = unsafe { obj.cast::<u8>().add(desc.payload_offset) };
 
     // 4. Invoke user-defined `Drop.drop` once (if present).
@@ -171,21 +177,23 @@ pub(crate) unsafe fn destroy_object_hooks_and_free_with_visitor(
     if !desc.flags.is_variable_size() {
         // SAFETY: `obj` was allocated with `(desc.size, desc.align)` and is no
         // longer referenced by any strong claim, weak control block, or suspect list.
-        // KANI: proof_arc_worklist_destruction_order
+        // KANI: proof_worklist_visitor_release
         unsafe {
             dealloc_fixed_object(obj, desc);
         }
     }
 }
 
-/// Pure TLS/lock-free destruction kernel using the default `release_visited_child` callback.
+/// Run the descriptor with the normal child-release callback. Final child
+/// releases join the worklist already active on this thread.
 ///
 /// # Safety
 /// Same exclusive ownership preconditions as [`destroy_object_hooks_and_free_with_visitor`].
-// KANI: proof_arc_worklist_destruction_order
+// KANI: proof_worklist_visitor_release
+#[cfg_attr(kani, kani::requires(crate::kani_proofs::worklist::dead_header(obj)))]
 pub(crate) unsafe fn destroy_object_hooks_and_free(obj: *mut ObjHeader) {
     // SAFETY: Forwarded from caller contract.
-    // KANI: proof_arc_worklist_destruction_order
+    // KANI: proof_worklist_visitor_release
     unsafe {
         destroy_object_hooks_and_free_with_visitor(obj, release_visited_child);
     }
@@ -197,15 +205,16 @@ pub(crate) unsafe fn destroy_object_hooks_and_free(obj: *mut ObjHeader) {
 /// # Safety
 /// `obj` must be a valid, non-null `ObjHeader` with strong count `0` and
 /// exclusive ownership held by this destruction step.
-// KANI: proof_arc_worklist_destruction_order
-unsafe fn destroy_single_object(obj: *mut ObjHeader) {
+// KANI: proof_worklist_visitor_release
+#[cfg_attr(kani, kani::requires(crate::kani_proofs::worklist::dead_header(obj)))]
+pub(crate) unsafe fn destroy_single_object(obj: *mut ObjHeader) {
     // 1. Unlink from the task's suspect list if still buffered.
     // SAFETY: `obj` is live header memory not yet deallocated.
-    // KANI: proof_arc_worklist_destruction_order
+    // KANI: proof_worklist_visitor_release
     let is_buffered = unsafe { (*obj).is_buffered() };
     if is_buffered {
         // SAFETY: `obj` is buffered in the current task's suspect list.
-        // KANI: proof_arc_worklist_destruction_order
+        // KANI: proof_worklist_visitor_release
         unsafe {
             unlink_suspect_current(obj);
         }
@@ -213,13 +222,13 @@ unsafe fn destroy_single_object(obj: *mut ObjHeader) {
 
     // 2. Invalidate all weak references to `obj` BEFORE running `Drop.drop`.
     // SAFETY: `obj` has strong count `0` and is about to be destroyed.
-    // KANI: proof_arc_weak_control_block_state_machine
+    // KANI: proof_worklist_leaf_drop
     unsafe {
         invalidate_weak_for(obj);
     }
 
     // SAFETY: `obj` is unlinked and weak-invalidated; run hooks and free.
-    // KANI: proof_arc_worklist_destruction_order
+    // KANI: proof_worklist_leaf_drop
     unsafe {
         destroy_object_hooks_and_free(obj);
     }

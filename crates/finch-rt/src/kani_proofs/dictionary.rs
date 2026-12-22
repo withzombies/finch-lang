@@ -5,7 +5,7 @@
 #[cfg(not(kani))]
 use super::kani;
 use crate::collections::dict::*;
-use crate::collections::string::{alloc_string_buffer_raw, siphash_1_3, string_free_storage_only};
+use crate::collections::string::{siphash_1_3, string_free_storage_only, string_from_str};
 use core::sync::atomic::Ordering::Relaxed;
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE, ObjHeader};
 
@@ -81,8 +81,8 @@ pub(super) fn proof_dict_scalar_key_adapters() {
 #[cfg_attr(kani, kani::unwind(5))]
 pub(super) fn proof_dict_string_key_adapters() {
     both_choices(|same| {
-        let left = alloc_string_buffer_raw("é");
-        let right = alloc_string_buffer_raw(if same { "é" } else { "è" });
+        let left = string_from_str("é");
+        let right = string_from_str(if same { "é" } else { "è" });
         let empty = EMPTY_BUFFER_HANDLE;
         // SAFETY: The two live string allocations and the null sentinel are
         // stored in aligned handle slots. No claim escapes these lookups.
@@ -150,13 +150,6 @@ pub(super) fn proof_dict_lookup_wrappers() {
 /// skip registration of the collector hook, which no scalar fixture needs.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(3))]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::dict::alloc_dict_buffer,
-        crate::collections::dict::alloc_dict_buffer_raw
-    )
-)]
 pub(super) fn proof_dict_allocation_wrappers() {
     both_choices(|small| {
         let ops = byte_ops();
@@ -373,13 +366,6 @@ pub(super) fn proof_dict_shared_singleton() {
 #[cfg_attr(
     kani,
     kani::stub(
-        crate::collections::dict::alloc_dict_buffer,
-        crate::collections::dict::alloc_dict_buffer_raw
-    )
-)]
-#[cfg_attr(
-    kani,
-    kani::stub(
         crate::arc::worklist::destroy_object_iterative,
         unexpected_final_release
     )
@@ -451,13 +437,6 @@ pub(super) fn proof_dict_shared_remove() {
 /// A second colliding key belongs only to the new table.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(10))]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::dict::alloc_dict_buffer,
-        crate::collections::dict::alloc_dict_buffer_raw
-    )
-)]
 #[cfg_attr(
     kani,
     kani::stub(
@@ -590,13 +569,6 @@ pub(super) fn proof_dict_merge_right_wins() {
 /// selected side of each bucket.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(10))]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::collections::array::alloc_array_buffer,
-        crate::collections::array::alloc_array_buffer_raw
-    )
-)]
 #[cfg_attr(
     kani,
     kani::stub(

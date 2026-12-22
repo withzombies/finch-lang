@@ -228,3 +228,65 @@ impl Look for Store {{ func view(_ f: Flight) {{ self.saved = .some(f) }} }}"
         &["E0412"],
     );
 }
+
+#[test]
+fn forwarded_move_tracks_the_argument_when_a_helper_reorders_inputs() {
+    compare(
+        r#"
+class Flight { var remaining: Int }
+func accepted(_ left: Flight, _ right: Flight) -> Int {
+    let result = forward(move left, right)
+    return result + right.remaining
+}
+func missing(_ left: Flight, _ right: Flight) -> Int {
+    forward(left, right)
+}
+func staleAlias(_ left: Flight, _ right: Flight) -> Int {
+    let alias = left
+    let result = forward(move left, right)
+    return result + alias.remaining
+}
+func forward(_ left: Flight, _ right: Flight) -> Int {
+    dispatch(right, move left)
+}
+func dispatch(_ idle: Flight, _ taken: Flight) -> Int {
+    par let seats = read(move taken)
+    return seats + idle.remaining
+}
+func read(_ flight: Flight) -> Int { flight.remaining }
+"#,
+        &["E0421", "E0410"],
+    );
+}
+
+#[test]
+fn other_effects_can_grow_after_a_move_has_stabilized() {
+    use stores::Owner::{Argument, Receiver};
+
+    let mut summary = OwnershipSummary::empty(2);
+    summary.params[0].required = Some(Span::DUMMY);
+    summary.params[0].stored_in.insert(Receiver);
+
+    let mut next = OwnershipSummary::empty(2);
+    next.params[0].stored_in.insert(Argument(1));
+    assert!(summary.merge(&next));
+    assert!(summary.params[0].may_retain());
+    assert_eq!(
+        summary.params[0].stored_in,
+        BTreeSet::from([Receiver, Argument(1)])
+    );
+    assert!(!summary.merge(&next));
+
+    next.params[1].invocations = MaxInvocations::ZeroOrOne;
+    assert!(summary.merge(&next));
+    next.receiver_invocations = MaxInvocations::Many;
+    assert!(summary.merge(&next));
+    next.shared_result = true;
+    assert!(summary.merge(&next));
+    assert!(!summary.merge(&OwnershipSummary::empty(2)));
+    assert!(!summary.merge(&next));
+    assert_eq!(summary.params[0].required, Some(Span::DUMMY));
+    assert_eq!(summary.params[1].invocations, MaxInvocations::ZeroOrOne);
+    assert_eq!(summary.receiver_invocations, MaxInvocations::Many);
+    assert!(summary.shared_result);
+}

@@ -23,8 +23,7 @@
 use core::ffi::c_void;
 use std::sync::Arc;
 
-use finch_abi::BufferHeader;
-
+pub use crate::collections::pin::FfiBorrowGuard;
 use crate::sched::blocking_pool::BlockingError;
 use crate::sched::context::{NativeThunkFn, call_on_native_stack};
 use crate::sched::worker::{
@@ -57,46 +56,6 @@ pub struct FfiCallRecord {
     pub errno_value: i32,
     /// Non-zero if pending task cancellation was observed after restoring invariants.
     pub cancelled: u8,
-}
-
-/// RAII borrow-pinning guard that increments `BufferHeader::foreign_borrows` for the
-/// lifetime of a native call and guarantees unpinning on every exit path.
-pub struct FfiBorrowGuard {
-    header: *const BufferHeader,
-}
-
-impl FfiBorrowGuard {
-    /// Pins `header` against CoW mutation, relocation, or lazy demotion.
-    ///
-    /// Null pointers (empty CoW buffers) are accepted as a safe no-op.
-    ///
-    /// # Safety
-    /// If `header` is non-null, it must point to a live `BufferHeader` that remains
-    /// valid for the lifetime of this guard.
-    // KANI: proof_ffi_borrow_guard_pin_and_release
-    pub unsafe fn pin(header: *const BufferHeader) -> Self {
-        if !header.is_null() {
-            // SAFETY: Caller guarantees non-null `header` points to a live `BufferHeader`.
-            // KANI: proof_ffi_borrow_guard_pin_and_release
-            unsafe {
-                (*header).acquire_foreign_borrow();
-            }
-        }
-        Self { header }
-    }
-}
-
-impl Drop for FfiBorrowGuard {
-    fn drop(&mut self) {
-        if !self.header.is_null() {
-            // SAFETY: `FfiBorrowGuard::pin` guaranteed `self.header` remains live until drop
-            // and incremented `foreign_borrows` once.
-            // KANI: proof_ffi_borrow_guard_pin_and_release
-            unsafe {
-                (*self.header).release_foreign_borrow();
-            }
-        }
-    }
 }
 
 /// Pure OS-independent FFI thunk validation and direct invocation kernel.

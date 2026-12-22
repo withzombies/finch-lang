@@ -1260,8 +1260,7 @@ fn ffi_blocking_cancellation_retains_owned_args_until_native_completion_and_borr
     let buf = BufferHeader::new_local(&BUF_DESC, 4, 8);
     assert!(buf.is_uniquely_owned());
     {
-        // SAFETY: `buf` lives for the entire scope of `_pin`.
-        let _pin = unsafe { FfiBorrowGuard::pin(&buf as *const BufferHeader) };
+        let _pin = FfiBorrowGuard::borrow(&buf);
         assert!(!buf.is_uniquely_owned());
     }
     assert!(buf.is_uniquely_owned());

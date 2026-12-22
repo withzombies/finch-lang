@@ -5,12 +5,11 @@
 //! on `env` (so the runtime retains `env` before every call), and results are
 //! written `+1` at `outcome + OUTCOME_HEADER_SIZE`.
 
-use finch_abi::{
-    CallStatus, OUTCOME_HEADER_SIZE, ObjHeader, RtBinaryThunk, RtNullaryThunk, RtUnaryThunk,
-};
+use finch_abi::{CallStatus, OUTCOME_HEADER_SIZE, RtBinaryThunk, RtNullaryThunk, RtUnaryThunk};
 
+use crate::arc::claim::Claim;
 use crate::collections::array::ElemOps;
-use crate::stream::elem_box::ElemBox;
+use crate::stream::elem_box::{BOOL_OPS, ElemBox};
 
 /// Marker error: the thunk reported cancellation (or an unsupported status).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +37,7 @@ fn with_outcome<R>(out_size: usize, f: impl FnOnce(*mut u8) -> R) -> R {
 /// Retained closure (`fn_ptr`, `env`) owned by a runtime stage.
 pub(crate) struct Closure {
     fn_ptr: *const (),
-    env: *mut u8,
+    env: Claim,
 }
 
 // SAFETY: `env` is promoted to `Shared` (atomic counts) when the closure is
@@ -55,7 +54,7 @@ impl Closure {
     /// `Shared` for cross-task use. Returns `None` if `fn_ptr` is null.
     ///
     /// # Safety
-    /// `fn_ptr` must be null or a valid thunk of the arity later invoked;
+    /// `fn_ptr` must match the arity and slot types used at invocation or be null;
     /// `env` must be null or a live ARC closure environment owned by the
     /// calling task.
     // KANI: proof_stream_thunk_env_claims
@@ -63,17 +62,12 @@ impl Closure {
         if fn_ptr.is_null() {
             return None;
         }
-        if !env.is_null() {
-            // SAFETY: Caller guarantees `env` is a live ARC object.
-            // KANI: proof_stream_thunk_env_claims
-            unsafe {
-                crate::arc::header::rt_rc_inc(env.cast::<ObjHeader>());
-                crate::arc::header::rt_make_shared(env.cast::<ObjHeader>());
-            }
-        }
-        // SAFETY: The thunk is non-null and we just retained the shared env.
+        // SAFETY: The caller lends a live environment that permits sharing.
         // KANI: proof_stream_thunk_env_claims
-        Some(unsafe { Self::from_owned(fn_ptr, env) })
+        let env = unsafe { Claim::capture(env.cast()) };
+        #[cfg(kani)]
+        assert!(crate::kani_proofs::arc::shared_or_empty(env.as_ptr()));
+        Some(Self { fn_ptr, env })
     }
 
     /// Adopts a transferred closure claim. Dropping a queued callback that
@@ -83,17 +77,19 @@ impl Closure {
     /// The thunk must be valid for the arity and slot types used at invocation.
     /// The caller transfers one shared environment claim or a null environment.
     // SAFETY: Only called for a valid typed thunk and an owned shared capture.
-    // KANI: proof_stream_thunk_env_claims
+    // KANI: proof_service_raw_state_and_owned_env_lifecycle
+    #[cfg_attr(kani, kani::requires(crate::kani_proofs::arc::shared_or_empty(env.cast())))]
     pub(crate) unsafe fn from_owned(fn_ptr: *const (), env: *mut u8) -> Self {
+        // SAFETY: The caller transfers a shared claim to this closure.
+        // KANI: proof_service_raw_state_and_owned_env_lifecycle
+        let env = unsafe { Claim::take(env.cast()) };
         Self { fn_ptr, env }
     }
 
-    fn retain_env_for_call(&self) {
-        if !self.env.is_null() {
-            // SAFETY: `self` holds a live claim on `env`; the callee consumes one.
-            // KANI: proof_stream_thunk_env_claims
-            unsafe { crate::arc::header::rt_rc_inc(self.env.cast::<ObjHeader>()) };
-        }
+    /// One fresh claim moves into each invocation, including a cancelled one.
+    #[inline]
+    fn env_for_call(&self) -> *mut u8 {
+        self.env.clone().into_raw().cast()
     }
 
     /// Adopts a `+1` result written at `outcome + OUTCOME_HEADER_SIZE`.
@@ -113,7 +109,6 @@ impl Closure {
 
     /// Invokes a zero-argument thunk producing one `out_ops` value.
     pub(crate) fn call0(&self, out_ops: ElemOps) -> Result<ElemBox, Cancelled> {
-        self.retain_env_for_call();
         // SAFETY: `fn_ptr` is a valid `RtNullaryThunk` per `capture` contract.
         // KANI: proof_stream_thunk_env_claims
         let f: RtNullaryThunk =
@@ -121,7 +116,7 @@ impl Closure {
         with_outcome(out_ops.elem_size, |outcome| {
             // SAFETY: Valid outcome buffer; env claim retained for the callee.
             // KANI: proof_stream_thunk_env_claims
-            let status = unsafe { f(outcome, self.env) };
+            let status = unsafe { f(outcome, self.env_for_call()) };
             // SAFETY: Result layout is `out_ops` by the stage's type contract.
             // KANI: proof_stream_thunk_env_claims
             unsafe { Self::finish(status, outcome, out_ops) }
@@ -130,7 +125,6 @@ impl Closure {
 
     /// Invokes a one-argument thunk, moving `arg`'s claim into the callee.
     pub(crate) fn call1(&self, mut arg: ElemBox, out_ops: ElemOps) -> Result<ElemBox, Cancelled> {
-        self.retain_env_for_call();
         // SAFETY: `fn_ptr` is a valid `RtUnaryThunk` per `capture` contract.
         // KANI: proof_stream_thunk_env_claims
         let f: RtUnaryThunk =
@@ -142,13 +136,22 @@ impl Closure {
         let r = with_outcome(out_ops.elem_size, |outcome| {
             // SAFETY: `arg_ptr` holds an owned value that moves into the callee.
             // KANI: proof_stream_thunk_env_claims
-            let status = unsafe { f(outcome, self.env, arg_ptr) };
+            let status = unsafe { f(outcome, self.env_for_call(), arg_ptr) };
             // SAFETY: Result layout is `out_ops` by the stage's type contract.
             // KANI: proof_stream_thunk_env_claims
             unsafe { Self::finish(status, outcome, out_ops) }
         });
         drop(arg);
         r
+    }
+
+    /// A successful filter predicate returns exactly one Finch Bool byte.
+    pub(crate) fn call_predicate(&self, arg: ElemBox) -> Result<bool, Cancelled> {
+        let result = self.call1(arg, BOOL_OPS)?;
+        // SAFETY: The filter ABI requires an initialized byte on success.
+        // KANI: proof_stream_predicate_result
+        let flag = unsafe { result.read_prefix::<u8>() };
+        Ok(flag.unwrap_or(0) != 0)
     }
 
     /// Invokes a two-argument thunk, moving both claims into the callee.
@@ -158,7 +161,6 @@ impl Closure {
         mut b: ElemBox,
         out_ops: ElemOps,
     ) -> Result<ElemBox, Cancelled> {
-        self.retain_env_for_call();
         // SAFETY: `fn_ptr` is a valid `RtBinaryThunk` per `capture` contract.
         // KANI: proof_stream_thunk_env_claims
         let f: RtBinaryThunk =
@@ -170,7 +172,7 @@ impl Closure {
         let r = with_outcome(out_ops.elem_size, |outcome| {
             // SAFETY: Both slots hold owned values that move into the callee.
             // KANI: proof_stream_thunk_env_claims
-            let status = unsafe { f(outcome, self.env, a_ptr, b_ptr) };
+            let status = unsafe { f(outcome, self.env_for_call(), a_ptr, b_ptr) };
             // SAFETY: Result layout is `out_ops` by the stage's type contract.
             // KANI: proof_stream_thunk_env_claims
             unsafe { Self::finish(status, outcome, out_ops) }
@@ -178,15 +180,5 @@ impl Closure {
         drop(a);
         drop(b);
         r
-    }
-}
-
-impl Drop for Closure {
-    fn drop(&mut self) {
-        if !self.env.is_null() {
-            // SAFETY: `capture` acquired exactly one claim on `env`.
-            // KANI: proof_stream_thunk_env_claims
-            unsafe { crate::arc::header::rt_rc_dec(self.env.cast::<ObjHeader>()) };
-        }
     }
 }

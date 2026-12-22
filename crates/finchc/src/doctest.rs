@@ -33,7 +33,10 @@ use crate::runtime_locator::{RuntimeSearchConfig, locate_runtime_lib};
 use crate::stdlib_docs::{Origins, Reference};
 
 pub mod command;
+mod fence;
 mod lint;
+
+use fence::{is_closing_fence, parse_opening_fence};
 
 static DOCTEST_RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -370,43 +373,6 @@ pub(crate) fn extract_fences(path: &Path, markdown: &str, origins: &Origins) -> 
     }
 
     blocks
-}
-
-/// Parses a CommonMark-style opening code fence (`   ```info` or `~~~info`).
-fn parse_opening_fence(line: &str) -> Option<(char, usize, &str)> {
-    let leading_spaces = line.bytes().take_while(|b| *b == b' ').count();
-    if leading_spaces > 3 {
-        return None;
-    }
-    let rest = &line[leading_spaces..];
-    let first = rest.chars().next()?;
-    if first != '`' && first != '~' {
-        return None;
-    }
-    let fence_len = rest.chars().take_while(|c| *c == first).count();
-    if fence_len < 3 {
-        return None;
-    }
-    let info = &rest[fence_len..];
-    // Per CommonMark, backtick info strings cannot contain backticks.
-    if first == '`' && info.contains('`') {
-        return None;
-    }
-    Some((first, fence_len, info))
-}
-
-/// Checks whether `line` closes a fence opened with `(fence_char, fence_len)`.
-fn is_closing_fence(line: &str, fence_char: char, fence_len: usize) -> bool {
-    let leading_spaces = line.bytes().take_while(|b| *b == b' ').count();
-    if leading_spaces > 3 {
-        return false;
-    }
-    let rest = &line[leading_spaces..];
-    let count = rest.chars().take_while(|c| *c == fence_char).count();
-    if count < fence_len {
-        return false;
-    }
-    rest[count..].chars().all(|c| c == ' ' || c == '\t')
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,0 +1,178 @@
+//! Keep the typed descriptor through setup and every nonblocking attempt.
+//! Returning an error drops the owner, including a partially configured
+//! pair or an accepted socket that could not be put in nonblocking mode.
+
+use super::{Domain, IoError, Native, Protocol, Type, io_error};
+
+fn stream() -> Type {
+    #[cfg(target_os = "linux")]
+    return Type::STREAM.nonblocking();
+    #[cfg(not(target_os = "linux"))]
+    Type::STREAM
+}
+
+fn configured(socket: Native) -> Result<Native, IoError> {
+    // socket2 installs close-on-exec and SO_NOSIGPIPE on Apple systems.
+    // Linux creates the descriptor with CLOEXEC and NONBLOCK atomically.
+    #[cfg(not(target_os = "linux"))]
+    socket.set_nonblocking(true).map_err(io_error)?;
+    Ok(socket)
+}
+
+pub(super) fn open() -> Result<Native, IoError> {
+    configured(Native::new(Domain::IPV4, stream(), Some(Protocol::TCP)).map_err(io_error)?)
+}
+
+pub(super) fn pair() -> Result<(Native, Native), IoError> {
+    let (a, b) = Native::pair(Domain::UNIX, stream(), None).map_err(io_error)?;
+    Ok((configured(a)?, configured(b)?))
+}
+
+pub(super) fn accept(listener: &Native) -> Result<Native, IoError> {
+    let (socket, _) = retry(|| {
+        #[cfg(target_os = "linux")]
+        return listener.accept4(libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC);
+        #[cfg(not(target_os = "linux"))]
+        listener.accept()
+    })?;
+    configured(socket)
+}
+
+pub(super) fn receive(socket: &Native, buf: &mut [u8], peek: bool) -> Result<usize, IoError> {
+    use rustix::net::{RecvFlags, recv};
+
+    let flags = if peek {
+        RecvFlags::PEEK
+    } else {
+        RecvFlags::empty()
+    };
+    retry(|| {
+        recv(socket, &mut *buf, flags)
+            .map(|(_, n)| n)
+            .map_err(Into::into)
+    })
+}
+
+pub(super) fn send(socket: &Native, buf: &[u8]) -> Result<usize, IoError> {
+    #[cfg(target_os = "linux")]
+    let flags = libc::MSG_NOSIGNAL;
+    #[cfg(not(target_os = "linux"))]
+    let flags = 0;
+    retry(|| socket.send_with_flags(buf, flags))
+}
+
+/// Only EINTR restarts in place. WouldBlock returns to the readiness loop
+/// so an idle connection cannot keep an OS worker spinning.
+fn retry<T>(mut attempt: impl FnMut() -> std::io::Result<T>) -> Result<T, IoError> {
+    loop {
+        match attempt() {
+            Ok(value) => return Ok(value),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(io_error(e)),
+        }
+    }
+}
+
+/// The ring retains a copy of the complete storage until the kernel
+/// completes the request, but submits only the initialized IPv4 prefix.
+#[cfg(any(
+    all(target_os = "linux", not(miri)),
+    kani,
+    feature = "kani-check",
+    test
+))]
+#[cfg_attr(kani, kani::ensures(|result| crate::kani_proofs::ffi_and_io::ipv4_prefix(addr, result)))]
+pub(crate) fn connect_address(
+    addr: std::net::SocketAddrV4,
+) -> (libc::sockaddr_storage, libc::socklen_t) {
+    use core::mem::{align_of, size_of};
+    const LEN: usize = size_of::<libc::sockaddr_in>();
+    const {
+        assert!(LEN <= size_of::<libc::sockaddr_storage>());
+        assert!(align_of::<libc::sockaddr_in>() <= align_of::<libc::sockaddr_storage>());
+    }
+    let ipv4 = super::build_sockaddr_in(addr);
+    // SAFETY: All-zero storage is a valid POSIX address container. Its
+    // size and alignment admit the complete initialized IPv4 prefix.
+    // KANI: proof_socket_address_contract
+    let storage = unsafe {
+        let mut storage = core::mem::zeroed::<libc::sockaddr_storage>();
+        (&raw mut storage).cast::<libc::sockaddr_in>().write(ipv4);
+        storage
+    };
+    (storage, LEN as libc::socklen_t)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::io::socket::{Listener, Socket, SocketInner};
+    use rustix::fs::{OFlags, fcntl_getfl};
+    use rustix::io::{FdFlags, fcntl_getfd};
+    use std::net::{Ipv4Addr, SocketAddrV4};
+
+    fn assert_ready(inner: &SocketInner) {
+        let guard = inner.fd.read().unwrap();
+        let fd = guard.as_ref().unwrap();
+        assert!(fcntl_getfl(fd).unwrap().contains(OFlags::NONBLOCK));
+        assert!(fcntl_getfd(fd).unwrap().contains(FdFlags::CLOEXEC));
+    }
+
+    #[test]
+    fn connect_prefix_and_network_port_survive_storage_copy() {
+        let addr = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 9), 0x12fe);
+        let (storage, len) = connect_address(addr);
+        assert_eq!(len as usize, size_of::<libc::sockaddr_in>());
+        // SAFETY: The first len bytes are a complete IPv4 address. Check
+        // the wire bytes directly, independently of the Rust field names.
+        let bytes =
+            unsafe { core::slice::from_raw_parts((&raw const storage).cast::<u8>(), len as usize) };
+        assert_eq!(&bytes[2..8], &[0x12, 0xfe, 192, 0, 2, 9]);
+    }
+
+    #[test]
+    fn only_interrupted_attempts_retry_before_park() {
+        let mut attempts = 0usize;
+        let result = retry(|| {
+            attempts += 1;
+            let error = match attempts {
+                1 => libc::EINTR,
+                2 => libc::EAGAIN,
+                _ => return Ok(()),
+            };
+            Err(std::io::Error::from_raw_os_error(error))
+        });
+        assert_eq!(result, Err(IoError::WouldBlock));
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn listener_connect_accept_and_pair_keep_descriptor_flags_and_single_close() {
+        let listener = Listener::bind_ipv4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        assert_ready(&listener.inner);
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, listener.local_port());
+        let client = Socket::connect_ipv4(addr).unwrap();
+        let accepted = listener.accept().unwrap();
+        assert_ready(&client.inner);
+        assert_ready(&accepted.inner);
+        assert_eq!(client.peer_addr().unwrap(), addr.into());
+        let alias = listener.clone();
+        listener.close();
+        alias.close();
+        assert_eq!(alias.native_close_count(), 1);
+        assert!(matches!(alias.accept(), Err(IoError::Closed)));
+
+        // Closing the listener leaves the accepted stream usable.
+        client.write_all(b"y").unwrap();
+        assert_eq!(accepted.read_byte(), Ok(b'y'));
+        let (a, b) = Socket::pair().unwrap();
+        for socket in [client, accepted, a, b] {
+            assert_ready(&socket.inner);
+            let alias = socket.clone();
+            socket.close();
+            alias.close();
+            assert_eq!(alias.native_close_count(), 1);
+            assert_eq!(alias.read_byte(), Err(IoError::Closed));
+            assert_eq!(alias.write(b"z"), Err(IoError::Closed));
+        }
+    }
+}

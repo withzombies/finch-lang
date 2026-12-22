@@ -27,6 +27,7 @@ impl Wake for Notify {
 /// The runtime supplies a live frame exclusive to this invocation.
 // SAFETY: A step borrows the frame only while its task is running.
 // KANI: proof_async_future_slot
+#[cfg_attr(kani, kani::requires(kani::mem::can_dereference(ptr)))]
 pub(super) unsafe fn frame<'a>(ptr: *mut FutureStep) -> &'a mut FutureStep {
     if ptr.is_null() || !ptr.is_aligned() {
         std::process::abort();
@@ -41,6 +42,7 @@ pub(super) unsafe fn frame<'a>(ptr: *mut FutureStep) -> &'a mut FutureStep {
 /// caller keeps the pinned future on its owner and never polls concurrently.
 // SAFETY: A generated thunk is the only writer of its state slot.
 // KANI: proof_async_future_slot
+#[cfg_attr(kani, kani::requires(__finch_future_slot::valid_slot::<F>(frame.state)))]
 pub(super) unsafe fn poll<F: Future<Output = ()>>(
     frame: &mut FutureStep,
     create: impl FnOnce() -> F,

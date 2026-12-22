@@ -69,8 +69,8 @@ pub unsafe extern "C" fn rt_outcome_new(payload_size: u32) -> *mut OutcomeHeader
 ///
 /// # Safety
 /// If `outcome` is non-null, it must have been returned by [`rt_outcome_new`]
-/// and must not have been freed previously. Any initialized payload fields must
-/// have already been consumed or released by the caller.
+/// and must still contain its original `payload_size`. The caller must have
+/// consumed or released any initialized payload and must not have freed the record.
 #[unsafe(no_mangle)]
 // KANI: proof_arc_outcome_layout_and_lifecycle
 pub unsafe extern "C" fn rt_outcome_free(outcome: *mut OutcomeHeader) {

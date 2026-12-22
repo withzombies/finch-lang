@@ -217,6 +217,40 @@ retains and releases use atomic read-modify-write instructions.
 That extra synchronization protects the lifetime of the allocation.
 It provides no mutual exclusion for the seat count inside it.
 
+### Who owes the next release?
+
+A callback receives a borrowed pointer. It wants to keep that object
+after it returns. A second callback receives the same pointer as an
+owned result. Which one should increment the count?
+
+The first callback needs a new reference. The second already owns one.
+If it increments again, it leaks the original. If the first skips the
+increment, the caller can free the object while the callback still uses
+it. Both mistakes can start with an aligned pointer and a count of one.
+
+The Rust runtime uses a [`Claim` guard](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/arc/claim.rs)
+to represent one obligation to release. Here is a local object making
+a round trip across a raw interface. The caller keeps its original
+reference throughout.
+
+| Step | Strong count | Who owes a release |
+| --- | ---: | --- |
+| Borrow the pointer | 1 | Caller |
+| `Claim::retain` keeps a copy | 2 | Caller and guard |
+| Clone the guard | 3 | Caller and two guards |
+| `into_raw` hands one claim to the interface | 3 | Caller, remaining guard and recipient |
+| Drop the remaining guard | 2 | Caller and recipient |
+| `Claim::take` adopts the result | 2 | Caller and recipient's guard |
+| Drop that guard | 1 | Caller |
+
+The [Kani proof](https://github.com/withzombies/finch-lang/blob/main/crates/finch-rt/src/kani_proofs/claims.rs)
+checks the count after each step. It also tries a shared object, a null
+pointer and either choice of guard to export. A separate precondition
+checks for a live header when the runtime increments a non-null pointer.
+The distinction matters. Checking a count can catch a retain after the
+count reached zero. Only the handoff tells us which callback needed a
+retain in the first place.
+
 ### Why publication has an order
 
 Consider moving a private flight that contains a string the caller
@@ -421,6 +455,22 @@ A call takes one of these exits. A parent already draining the scope
 can discover the error directly, without an interrupt. After draining,
 `attempt` returns `.err(.soldOut)`
 as a normal value to its own caller. The outer initializer has no `?`.
+
+One field in that header belongs to the caller. Suppose a child can
+return a tuple of three `Int` values, while its parent returns one `Int`.
+Both can propagate an eight-byte error. The child needs 24 bytes of
+payload space and the parent needs eight. On error, Finch forwards the
+status, flags, scope ID and error bytes. The parent keeps its own
+capacity. On cancellation it keeps the same capacity and copies no
+payload. Copying the whole header would make the parent later ask the
+allocator to free an eight-byte payload as if it held 24 bytes.
+
+The [layout checks](https://github.com/withzombies/finch-lang/blob/main/crates/finch-codegen/src/kani_proofs.rs)
+ask which bytes should cross that boundary for arbitrary return sizes.
+A [native test](https://github.com/withzombies/finch-lang/blob/main/crates/finch-codegen/tests/native_exec.rs)
+also runs all three exits and compares each heap record's capacity at
+release with its original allocation. Equal-sized test values used to
+hide this bug.
 
 ### Why verify MIR before generating machine code?
 

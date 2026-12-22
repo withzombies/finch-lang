@@ -1,5 +1,4 @@
-//! Bounded Kani proofs covering every `unsafe` site in `crates/finch-rt/src/ffi/**`
-//! and `crates/finch-rt/src/io/**`.
+//! Selected foreign buffer, socket address and file boundary checks.
 
 #![allow(dead_code)]
 
@@ -45,38 +44,81 @@ unsafe extern "C" fn sample_add_thunk(arg: *mut c_void) -> i32 {
     v.wrapping_add(7)
 }
 
-/// Proves `FfiBorrowGuard::pin` handles null as a safe no-op and pins/unpins
-/// `BufferHeader::foreign_borrows` symmetrically across nested guards, preventing
-/// CoW uniqueness while any foreign borrow is active.
+// These predicates check the header and arithmetic on calls explored by
+// Kani. A nonzero total cannot identify the owner of a particular pin.
+#[cfg(kani)]
+fn foreign_pins(buf: *const BufferHeader) -> Option<usize> {
+    if buf.is_null() || !kani::mem::can_dereference(buf) || !super::arc::live_or_empty(buf.cast()) {
+        return None;
+    }
+    // SAFETY: The complete header is readable. Inspect only the counter.
+    Some(unsafe { (*buf).foreign_borrows.load(Ordering::Relaxed) })
+}
+
+#[cfg(kani)]
+pub(crate) fn can_pin(buf: *const BufferHeader) -> bool {
+    buf.is_null() || foreign_pins(buf).is_some_and(|pins| pins < usize::MAX)
+}
+
+#[cfg(kani)]
+pub(crate) fn can_unpin(buf: *const BufferHeader) -> bool {
+    buf.is_null() || foreign_pins(buf).is_some_and(|pins| pins > 0)
+}
+
+/// Interleave an RAII guard and an optional manual pin. Return from a
+/// nested Rust borrow while keeping the first guard alive.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
 pub(super) fn proof_ffi_borrow_guard_pin_and_release() {
-    // Null buffer handle is a safe no-op.
-    // SAFETY: Null pointer is explicitly accepted by `FfiBorrowGuard::pin`.
-    let null_guard = unsafe { FfiBorrowGuard::pin(core::ptr::null()) };
-    drop(null_guard);
+    use crate::collections::{rt_buffer_borrow_pin, rt_buffer_borrow_unpin};
+    // SAFETY: The empty sentinel is accepted by the ABI.
+    drop(unsafe { FfiBorrowGuard::pin(core::ptr::null()) });
 
     let buf = BufferHeader::new_local(&FFI_KANI_BUF_DESC, 4, 8);
-    assert!(buf.is_uniquely_owned());
-    assert_eq!(buf.foreign_borrows.load(Ordering::Acquire), 0);
-
+    let raw = (&raw const buf).cast_mut();
+    let manual: bool = kani::any();
     let nested: bool = kani::any();
-    {
-        // SAFETY: `buf` lives across the entire guard scope.
-        let _g1 = unsafe { FfiBorrowGuard::pin(core::ptr::addr_of!(buf)) };
-        assert_eq!(buf.foreign_borrows.load(Ordering::Acquire), 1);
-        assert!(!buf.is_uniquely_owned());
-
-        if nested {
-            // SAFETY: `buf` remains live across the nested guard scope.
-            let _g2 = unsafe { FfiBorrowGuard::pin(core::ptr::addr_of!(buf)) };
-            assert_eq!(buf.foreign_borrows.load(Ordering::Acquire), 2);
-            assert!(!buf.is_uniquely_owned());
-        }
-        assert_eq!(buf.foreign_borrows.load(Ordering::Acquire), 1);
+    if manual {
+        // SAFETY: The stack header stays live through the matching unpin.
+        unsafe { rt_buffer_borrow_pin(raw) };
     }
-
-    assert_eq!(buf.foreign_borrows.load(Ordering::Acquire), 0);
+    let before = usize::from(manual);
+    {
+        // SAFETY: The buffer outlives both guards.
+        let _outer = unsafe { FfiBorrowGuard::pin(raw) };
+        assert!(
+            buf.foreign_borrows.load(Ordering::Acquire) == before + 1,
+            "a raw guard must own one pin"
+        );
+        assert!(!buf.is_uniquely_owned());
+        if nested {
+            let _inner = FfiBorrowGuard::borrow(&buf);
+            assert!(
+                buf.foreign_borrows.load(Ordering::Acquire) == before + 2,
+                "nested guards have distinct pins"
+            );
+        }
+        assert!(
+            buf.foreign_borrows.load(Ordering::Acquire) == before + 1,
+            "guard drop must release only its own pin"
+        );
+    }
+    assert!(
+        buf.foreign_borrows.load(Ordering::Acquire) == before,
+        "the outer guard must restore the original pin count"
+    );
+    assert_eq!(buf.is_uniquely_owned(), !manual);
+    if manual {
+        // SAFETY: Release only the manual pin from before the guards.
+        unsafe { rt_buffer_borrow_unpin(raw) };
+    }
     assert!(buf.is_uniquely_owned());
+    #[cfg(kani)]
+    {
+        kani::cover!(manual && nested, "manual and two scoped borrows");
+        kani::cover!(!manual && nested, "inner borrow ends first");
+        kani::cover!(!manual && !nested, "last guard restores uniqueness");
+    }
 }
 
 /// Proves FFI thunk null validation (`-EINVAL`), direct thunk dispatch via
@@ -339,6 +381,57 @@ pub(super) fn proof_file_single_close_and_c_abi_handle_lifecycle() {
     }
 }
 
+/// Compare the submitted bytes and length with the caller's logical address.
+/// An address-size mistake can otherwise pass all the host order checks.
+pub(crate) fn ipv4_prefix(
+    addr: SocketAddrV4,
+    result: &(libc::sockaddr_storage, libc::socklen_t),
+) -> bool {
+    let (storage, len) = result;
+    // SAFETY: connect_address returns initialized storage whose first
+    // bytes fit sockaddr_in, which has no invalid bit patterns.
+    let sa = unsafe {
+        core::ptr::from_ref(storage)
+            .cast::<libc::sockaddr_in>()
+            .read()
+    };
+    #[cfg(target_os = "macos")]
+    if u32::from(sa.sin_len) != *len {
+        return false;
+    }
+    *len as usize == core::mem::size_of::<libc::sockaddr_in>()
+        && sa.sin_family == libc::AF_INET as libc::sa_family_t
+        && sa.sin_port.to_ne_bytes() == addr.port().to_be_bytes()
+        && sa.sin_addr.s_addr.to_ne_bytes() == addr.ip().octets()
+        && sa.sin_zero == [0; 8]
+}
+
+#[cfg_attr(
+    kani,
+    kani::proof_for_contract(crate::io::socket::native::connect_address)
+)]
+pub(super) fn proof_socket_address_contract() {
+    #[cfg(kani)]
+    let (octets, port) = (kani::any::<[u8; 4]>(), kani::any::<u16>());
+    #[cfg(not(kani))]
+    let (octets, port) = ([192, 0, 2, 1], 0x01fe);
+    let addr = SocketAddrV4::new(Ipv4Addr::from(octets), port);
+    let actual = crate::io::socket::native::connect_address(addr);
+    assert!(
+        ipv4_prefix(addr, &actual),
+        "submitted address must keep the IPv4 prefix and length"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(port == 0, "zero port");
+        kani::cover!(port == u16::MAX, "largest port");
+        kani::cover!(
+            port != port.swap_bytes() && octets[0] != octets[3],
+            "asymmetric port and address"
+        );
+    }
+}
+
 /// Proves `sockaddr_in` IPv4 construction, big-endian port roundtrip, exact `sin_len`,
 /// zeroed `sin_zero`, and `IoError::from_errno` / `to_neg_errno` sign invariants.
 #[cfg_attr(kani, kani::proof)]
@@ -458,10 +551,10 @@ pub(super) fn proof_socket_c_abi_handle_and_slice_guards() {
 /// mapping across all `IoError` variants, and `EMPTY_BUFFER_HANDLE` null-sentinel invariants.
 #[cfg_attr(kani, kani::proof)]
 pub(super) fn proof_finch_io_string_and_error_encoding() {
-    use crate::collections::string::{alloc_string_buffer_raw, string_free_storage_only};
+    use crate::collections::string::{string_free_storage_only, string_from_str};
 
     let text = if kani::any() { "A\0" } else { "é" };
-    let buffer = alloc_string_buffer_raw(text);
+    let buffer = string_from_str(text);
     assert!(!buffer.is_null());
     // SAFETY: The empty handle and the immutable live Finch string are valid.
     // Free the only reference before examining the independent Rust copy.
@@ -586,6 +679,7 @@ pub(super) fn run_smoke_proofs() {
     proof_file_c_abi_slice_and_path_guards();
     proof_file_positional_and_offset_bounds();
     proof_file_single_close_and_c_abi_handle_lifecycle();
+    proof_socket_address_contract();
     proof_socket_sockaddr_in_and_errno_roundtrip();
     proof_socket_c_abi_handle_and_slice_guards();
     proof_udp_adapter();

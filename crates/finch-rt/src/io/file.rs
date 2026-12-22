@@ -13,10 +13,10 @@
 use core::ffi::c_void;
 use std::borrow::Cow;
 use std::ffi::CString;
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::ffi::bridge::call_blocking_owned;
 use crate::io::socket::IoError;
@@ -44,6 +44,9 @@ fn map_std_io_err(err: std::io::Error) -> IoError {
 
 const DEFAULT_READER_BUF_CAP: usize = 4096;
 
+pub(crate) mod lease;
+#[cfg(all(test, not(miri)))]
+mod lifetime_tests;
 mod line;
 
 #[inline]
@@ -189,30 +192,32 @@ fn read_at(
 }
 
 struct FileInner {
-    fd: RwLock<Option<RawFd>>,
-    closed: AtomicBool,
+    raw: RawFd,
+    usage: AtomicUsize,
     positional_kind: OnceLock<libc::mode_t>,
     #[cfg(test)]
     positional_probes: AtomicUsize,
     native_closes: AtomicUsize,
-    /// Serializes shared stream-offset operations (`read`, `read_line`, `write`).
+    /// Only for sleeping and waking blocking workers contending for the cursor.
     stream_lock: Mutex<()>,
+    stream_ready: Condvar,
 }
 
 impl FileInner {
     fn new(fd: RawFd) -> Arc<Self> {
         Arc::new(Self {
-            fd: RwLock::new(Some(fd)),
-            closed: AtomicBool::new(false),
+            raw: fd,
+            usage: AtomicUsize::new(0),
             positional_kind: OnceLock::new(),
             #[cfg(test)]
             positional_probes: AtomicUsize::new(0),
             native_closes: AtomicUsize::new(0),
             stream_lock: Mutex::new(()),
+            stream_ready: Condvar::new(),
         })
     }
 
-    /// The fd read lock protects the descriptor. Its type and positional
+    /// A lease protects the descriptor. Its type and positional
     /// capability stay fixed for its lifetime, while the cursor can move.
     fn require_positional_read(&self, fd: RawFd) -> Result<(), IoError> {
         if self.positional_kind.get().is_none() {
@@ -235,40 +240,18 @@ impl FileInner {
         let _ = self.positional_kind.set(kind);
         Ok((kind, offset))
     }
+}
 
-    fn close_once(&self) {
-        if self.closed.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let raw_fd = self.fd.write().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(fd) = raw_fd {
-            #[cfg(all(target_os = "linux", not(any(miri, kani))))]
-            {
-                if uring_fs::is_available() {
-                    let _ = uring_fs::close_fd(fd);
-                } else {
-                    // SAFETY: `fd` was owned exclusively by this `FileInner` and is closed once here.
-                    // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
-                    unsafe {
-                        let _ = libc::close(fd);
-                    }
-                }
-            }
-            #[cfg(not(all(target_os = "linux", not(any(miri, kani)))))]
-            {
-                // SAFETY: `fd` was owned exclusively by this `FileInner` and is closed once here.
-                // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
-                unsafe {
-                    let _ = libc::close(fd);
-                }
-            }
-            self.native_closes.fetch_add(1, Ordering::AcqRel);
-        }
+/// Consume the descriptor exactly once. On Linux, transfer ownership
+/// to the ring when available. Otherwise use the platform close in Drop.
+fn close_descriptor(fd: OwnedFd) {
+    #[cfg(all(target_os = "linux", not(any(miri, kani))))]
+    if uring_fs::is_available() {
+        use std::os::fd::IntoRawFd;
+        let _ = uring_fs::close_fd(fd.into_raw_fd());
+        return;
     }
-
-    fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
-    }
+    drop(fd);
 }
 
 impl Drop for FileInner {
@@ -325,7 +308,7 @@ impl File {
     ///
     /// # Safety
     /// `fd` must be a valid, uniquely owned open file descriptor.
-    // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
+    // KANI: proof_io_file_close
     pub unsafe fn from_raw_fd(fd: RawFd) -> Self {
         Self {
             inner: FileInner::new(fd),
@@ -343,49 +326,25 @@ impl File {
             return Ok(0);
         }
         #[cfg(all(target_os = "linux", not(any(miri, kani))))]
-        {
-            let lock_opt = match self.inner.stream_lock.try_lock() {
-                Ok(g) => Some(g),
-                Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
-                Err(std::sync::TryLockError::WouldBlock) => None,
-            };
-            if let Some(_stream) = lock_opt {
-                if self.inner.is_closed() {
-                    return Err(IoError::Closed);
+        if let Some(lease) = self.try_stream()? {
+            if current_task().is_some()
+                && let Some(rt) = active_runtime_inner()
+                && rt.poller.is_io_uring_active()
+            {
+                match rt.poller.read_lease(lease, buf, u64::MAX) {
+                    Ok(n) => return Ok(n),
+                    Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {}
+                    Err(e) => return Err(map_std_io_err(e)),
                 }
-                let raw_fd = {
-                    let fd_guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
-                    let Some(fd) = *fd_guard else {
-                        return Err(IoError::Closed);
-                    };
-                    fd
-                };
-                if current_task().is_some()
-                    && let Some(rt) = active_runtime_inner()
-                    && rt.poller.is_io_uring_active()
-                {
-                    match rt.poller.uring_read_at(raw_fd, buf, u64::MAX) {
-                        Ok(n) => return Ok(n),
-                        Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {}
-                        Err(e) => return Err(map_std_io_err(e)),
-                    }
-                }
-                if uring_fs::is_available() {
-                    return uring_fs::read_stream(raw_fd, buf).map_err(map_std_io_err);
-                }
+            } else if uring_fs::is_available() {
+                return uring_fs::read_stream(lease.as_raw_fd(), buf).map_err(map_std_io_err);
             }
         }
-        let inner = Arc::clone(&self.inner);
+        let file = self.clone();
         let max_len = buf.len();
         let data = call_blocking_owned(move || {
-            let _stream = inner.stream_lock.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.is_closed() {
-                return Err(IoError::Closed);
-            }
-            let fd_guard = inner.fd.read().unwrap_or_else(|e| e.into_inner());
-            let Some(raw_fd) = *fd_guard else {
-                return Err(IoError::Closed);
-            };
+            let lease = file.wait_for_stream()?;
+            let raw_fd = lease.as_raw_fd();
             let mut tmp = vec![0u8; max_len];
             loop {
                 check_file_deadline(deadline)?;
@@ -422,14 +381,9 @@ impl File {
         let off = checked_pread_offset(offset)?;
         #[cfg(all(target_os = "linux", not(any(miri, kani))))]
         {
-            let raw_fd = {
-                let fd_guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
-                let Some(fd) = *fd_guard else {
-                    return Err(IoError::Closed);
-                };
-                self.inner.require_positional_read(fd)?;
-                fd
-            };
+            let lease = self.independent()?;
+            let raw_fd = lease.as_raw_fd();
+            self.inner.require_positional_read(raw_fd)?;
             if buf.is_empty() {
                 return Ok(0);
             }
@@ -437,13 +391,12 @@ impl File {
                 && let Some(rt) = active_runtime_inner()
                 && rt.poller.is_io_uring_active()
             {
-                match rt.poller.uring_read_at(raw_fd, buf, offset) {
+                match rt.poller.read_lease(lease, buf, offset) {
                     Ok(n) => return Ok(n),
                     Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {}
                     Err(e) => return Err(map_std_io_err(e)),
                 }
-            }
-            if uring_fs::is_available() {
+            } else if uring_fs::is_available() {
                 return uring_fs::pread(raw_fd, buf, offset).map_err(map_std_io_err);
             }
         }
@@ -451,13 +404,8 @@ impl File {
         let max_len = buf.len();
 
         let data = call_blocking_owned(move || {
-            if inner.is_closed() {
-                return Err(IoError::Closed);
-            }
-            let fd_guard = inner.fd.read().unwrap_or_else(|e| e.into_inner());
-            let Some(raw_fd) = *fd_guard else {
-                return Err(IoError::Closed);
-            };
+            let lease = inner.independent()?;
+            let raw_fd = lease.as_raw_fd();
             inner.require_positional_read(raw_fd)?;
             if max_len == 0 {
                 return Ok(Vec::new());
@@ -485,49 +433,25 @@ impl File {
             return Ok(0);
         }
         #[cfg(all(target_os = "linux", not(any(miri, kani))))]
-        {
-            let lock_opt = match self.inner.stream_lock.try_lock() {
-                Ok(g) => Some(g),
-                Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
-                Err(std::sync::TryLockError::WouldBlock) => None,
-            };
-            if let Some(_stream) = lock_opt {
-                if self.inner.is_closed() {
-                    return Err(IoError::Closed);
+        if let Some(lease) = self.try_stream()? {
+            if current_task().is_some()
+                && let Some(rt) = active_runtime_inner()
+                && rt.poller.is_io_uring_active()
+            {
+                match rt.poller.write_lease(lease, buf, u64::MAX) {
+                    Ok(n) => return Ok(n),
+                    Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {}
+                    Err(e) => return Err(map_std_io_err(e)),
                 }
-                let raw_fd = {
-                    let fd_guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
-                    let Some(fd) = *fd_guard else {
-                        return Err(IoError::Closed);
-                    };
-                    fd
-                };
-                if current_task().is_some()
-                    && let Some(rt) = active_runtime_inner()
-                    && rt.poller.is_io_uring_active()
-                {
-                    match rt.poller.uring_write_at(raw_fd, buf, u64::MAX) {
-                        Ok(n) => return Ok(n),
-                        Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {}
-                        Err(e) => return Err(map_std_io_err(e)),
-                    }
-                }
-                if uring_fs::is_available() {
-                    return uring_fs::write_stream(raw_fd, buf).map_err(map_std_io_err);
-                }
+            } else if uring_fs::is_available() {
+                return uring_fs::write_stream(lease.as_raw_fd(), buf).map_err(map_std_io_err);
             }
         }
-        let inner = Arc::clone(&self.inner);
+        let file = self.clone();
         let owned = buf.to_vec();
         call_blocking_owned(move || {
-            let _stream = inner.stream_lock.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.is_closed() {
-                return Err(IoError::Closed);
-            }
-            let fd_guard = inner.fd.read().unwrap_or_else(|e| e.into_inner());
-            let Some(raw_fd) = *fd_guard else {
-                return Err(IoError::Closed);
-            };
+            let lease = file.wait_for_stream()?;
+            let raw_fd = lease.as_raw_fd();
             loop {
                 check_file_deadline(deadline)?;
                 // SAFETY: `raw_fd` is guarded live and `owned` is a valid readable slice.
@@ -568,39 +492,27 @@ impl File {
         }
         #[cfg(all(target_os = "linux", not(any(miri, kani))))]
         {
-            let raw_fd = {
-                let fd_guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
-                let Some(fd) = *fd_guard else {
-                    return Err(IoError::Closed);
-                };
-                fd
-            };
+            let lease = self.independent()?;
             if current_task().is_some()
                 && let Some(rt) = active_runtime_inner()
                 && rt.poller.is_io_uring_active()
             {
-                match rt.poller.uring_fsync(raw_fd) {
+                match rt.poller.sync_lease(lease) {
                     Ok(()) => return Ok(()),
                     Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {}
                     Err(e) => return Err(map_std_io_err(e)),
                 }
-            }
-            if uring_fs::is_available() {
-                return uring_fs::fsync(raw_fd).map_err(map_std_io_err);
+            } else if uring_fs::is_available() {
+                return uring_fs::fsync(lease.as_raw_fd()).map_err(map_std_io_err);
             }
         }
         let inner = Arc::clone(&self.inner);
         call_blocking_owned(move || {
-            if inner.is_closed() {
-                return Err(IoError::Closed);
-            }
-            let fd_guard = inner.fd.read().unwrap_or_else(|e| e.into_inner());
-            let Some(raw_fd) = *fd_guard else {
-                return Err(IoError::Closed);
-            };
+            let lease = inner.independent()?;
+            let raw_fd = lease.as_raw_fd();
             loop {
                 check_file_deadline(deadline)?;
-                // SAFETY: `raw_fd` is guarded live by `fd.read()`.
+                // SAFETY: `raw_fd` is kept live by the lease.
                 // KANI: proof_file_single_close_and_c_abi_handle_lifecycle
                 let rc = unsafe { libc::fsync(raw_fd) };
                 if rc == 0 {
@@ -630,11 +542,8 @@ impl File {
             return Err(IoError::Closed);
         }
         {
-            let fd_guard = self.inner.fd.read().unwrap_or_else(|e| e.into_inner());
-            let Some(raw_fd) = *fd_guard else {
-                return Err(IoError::Closed);
-            };
-            self.inner.require_positional_read(raw_fd)?;
+            let lease = self.independent()?;
+            self.inner.require_positional_read(lease.as_raw_fd())?;
         }
         Ok(FileReader {
             file: self.clone(),
@@ -645,7 +554,8 @@ impl File {
         })
     }
 
-    /// Explicitly closes this file (affecting all aliases and readers) with exactly one native close.
+    /// Rejects new work through all aliases and readers immediately. The last
+    /// already admitted operation closes the native descriptor exactly once.
     pub fn close(&self) {
         self.inner.close_once();
     }
@@ -655,7 +565,7 @@ impl File {
         self.inner.is_closed()
     }
 
-    /// Returns the count of native `libc::close()` calls executed (`0` while open, `1` once closed).
+    /// Counts native close operations (`0` while open, `1` once closed).
     pub fn native_close_count(&self) -> usize {
         self.inner.native_closes.load(Ordering::Acquire)
     }
@@ -960,7 +870,7 @@ mod tests {
     }
 
     #[test]
-    fn file_recovers_from_poisoned_stream_and_fd_locks() {
+    fn file_recovers_from_poisoned_cursor_wait_lock() {
         let mut path = std::env::temp_dir();
         path.push(format!(
             "finch_rt_poison_file_{}_{}.tmp",
@@ -972,22 +882,15 @@ mod tests {
         let file = File::open(&path, libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC, 0o600).unwrap();
         file.write_all(b"hello").unwrap();
 
-        // Poison both `stream_lock` and `fd` RwLock via panicking threads.
+        // Poison the cursor wait lock before returning a stream permit.
         let inner_for_stream = Arc::clone(&file.inner);
         let _ = std::thread::spawn(move || {
             let _g = inner_for_stream.stream_lock.lock().unwrap();
             panic!("poison stream_lock");
         })
         .join();
-        let inner_for_fd = Arc::clone(&file.inner);
-        let _ = std::thread::spawn(move || {
-            let _g = inner_for_fd.fd.write().unwrap();
-            panic!("poison fd rwlock");
-        })
-        .join();
-
         assert!(file.inner.stream_lock.is_poisoned());
-        assert!(file.inner.fd.is_poisoned());
+        drop(file.wait_for_stream().unwrap());
 
         // Operations must recover from poison without panicking.
         let mut buf = [0u8; 5];

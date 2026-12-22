@@ -7,8 +7,8 @@
 //! is never stored.
 
 use crate::arc::header::rt_rc_dec_acyclic;
-use crate::arc::rt_handle::{destroy_boxed, handle_desc, handle_ref, module_handle, new_handle};
-use finch_abi::{ObjHeader, TypeDesc};
+use crate::arc::rt_handle::{HandleDesc, handle_ref, module_handle, new_handle};
+use finch_abi::ObjHeader;
 use std::sync::Arc;
 use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -156,7 +156,7 @@ impl AtomicInt {
 /// single stable object. The last release destroys the payload once.
 pub type RtAtomic = ObjHeader;
 
-static ATOMIC_DESC: TypeDesc = handle_desc(0x4649_4E43_485F_4154, destroy_boxed::<AtomicInt>);
+static ATOMIC_DESC: HandleDesc<AtomicInt> = HandleDesc::new(0x4649_4E43_485F_4154);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_atomic_new(initial: i64) -> *mut RtAtomic {

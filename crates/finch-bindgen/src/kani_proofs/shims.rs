@@ -20,20 +20,26 @@ pub fn proof_shim_spans() {
     #[cfg(kani)]
     check_spans(kani::any(), kani::any());
     #[cfg(not(kani))]
-    for len in 0..=3 {
-        check_spans(len, 0xff);
+    for shape in 0..8 {
+        check_spans(shape, 0xff);
     }
 }
 
 fn check_spans(size: u8, byte: u8) {
     let len = usize::from(size % 4);
-    let storage = [byte, 0, !byte];
-    let raw = if len == 0 {
-        ptr::null()
+    let interior = size & 4 != 0;
+    let storage = if interior {
+        [42, byte, 0, !byte]
     } else {
-        storage.as_ptr()
+        [byte, 0, !byte, 42]
     };
-    // SAFETY: The prefix lies within the immutable array, or is empty.
+    let raw = match (len, interior) {
+        (0, false) => ptr::null(),
+        (0, true) => storage.as_ptr().wrapping_add(storage.len()),
+        (_, false) => storage.as_ptr(),
+        (_, true) => storage.as_ptr().wrapping_add(1),
+    };
+    // SAFETY: The nonempty range lies wholly inside the immutable array.
     let bytes = unsafe { spans::bytes(raw, len) };
     assert!(bytes.len() == len, "span changed length");
     if len != 0 {
@@ -59,7 +65,12 @@ fn check_spans(size: u8, byte: u8) {
     assert!(text == expected, "text changed its bytes");
     #[cfg(kani)]
     {
-        kani::cover!(len == 0, "empty null input");
+        kani::cover!(len == 0 && !interior, "empty null input");
+        kani::cover!(len == 0 && interior, "empty input at the end of storage");
+        kani::cover!(
+            len == 3 && interior,
+            "interior span ending at the allocation boundary"
+        );
         kani::cover!(
             len == 1 && byte == 255,
             "binary input alongside a NUL string"
@@ -74,20 +85,20 @@ pub fn proof_shim_owned_buffer() {
     #[cfg(kani)]
     check_buffer(kani::any(), kani::any());
     #[cfg(not(kani))]
-    for size in 0..=3 {
+    for size in 0..=4 {
         check_buffer(size, 17);
     }
 }
 
 fn check_buffer(size: u8, byte: u8) {
     let shape = size % 4;
-    let mut source = if shape == 0 {
-        Vec::new()
-    } else {
-        vec![byte, !byte]
-    };
-    if shape > 0 {
-        source.truncate(usize::from(shape - 1));
+    // Never initialize the unused suffix. Reclaim may not read it.
+    let mut source = Vec::with_capacity(if shape == 0 { 0 } else { 2 });
+    if shape >= 2 {
+        source.push(byte);
+    }
+    if shape == 3 {
+        source.push(!byte);
     }
     let original = (source.as_ptr(), source.len(), source.capacity());
     let record = owned_buf::transfer(source);
@@ -97,8 +108,14 @@ fn check_buffer(size: u8, byte: u8) {
     );
     assert!(record.len == original.1, "transfer changed length");
     assert!(record.cap == original.2, "transfer lost spare capacity");
-    // SAFETY: This is the original record. No alias is used after this point.
-    let reclaimed = unsafe { owned_buf::reclaim(record.ptr, record.len, record.cap) };
+    let sentinel = shape == 0 && size & 4 != 0;
+    let raw = if sentinel {
+        ptr::null_mut()
+    } else {
+        record.ptr
+    };
+    // SAFETY: This is the original record or the empty sentinel. No alias survives.
+    let reclaimed = unsafe { owned_buf::reclaim(raw, record.len, record.cap) };
     assert!(reclaimed.len() == original.1, "reclaim changed length");
     assert!(
         reclaimed.capacity() == original.2,
@@ -119,7 +136,8 @@ fn check_buffer(size: u8, byte: u8) {
     drop(reclaimed);
     #[cfg(kani)]
     {
-        kani::cover!(shape == 0, "unallocated empty buffer");
+        kani::cover!(shape == 0 && !sentinel, "unallocated empty buffer");
+        kani::cover!(sentinel, "null empty record");
         kani::cover!(shape == 1, "empty buffer retaining an allocation");
         kani::cover!(shape == 2, "partial buffer");
         kani::cover!(shape == 3, "full buffer");
@@ -131,7 +149,7 @@ pub fn proof_shim_handle() {
     #[cfg(kani)]
     check_handle(kani::any(), kani::any());
     #[cfg(not(kani))]
-    for route in 0..4 {
+    for route in 0..5 {
         check_handle(route, 42);
     }
 }
@@ -147,8 +165,24 @@ fn check_handle(route: u8, byte: u8) {
         }
     }
 
+    let route = route % 5;
+    if route == 4 {
+        #[repr(align(8))]
+        struct Token;
+        let token = Box::into_raw(Box::new(Token));
+        // SAFETY: This is a live, aligned zero-sized box with no allocation.
+        let borrowed = unsafe { handles::shared::<Token>(token.cast()) };
+        assert!(
+            ptr::eq(borrowed, token),
+            "zero-sized handle changed identity"
+        );
+        // SAFETY: The borrow ended. This sole owner returns the same token.
+        unsafe { handles::release::<Token>(token.cast()) };
+        #[cfg(kani)]
+        kani::cover!(token.is_aligned(), "aligned zero-sized handle");
+        return;
+    }
     let drops = Cell::new(0);
-    let route = route % 4;
     let mut raw: *mut u8 = if route < 2 {
         ptr::null_mut()
     } else {
@@ -212,7 +246,7 @@ pub fn proof_shim_output() {
 fn check_output(present: bool, null: bool, byte: u8) {
     let value = u16::from(byte);
     let mut payload = [7u16, 256, 11];
-    let mut tag = 2u8;
+    let mut tag = core::mem::MaybeUninit::<u8>::uninit();
     let out = if !present && null {
         ptr::null_mut()
     } else {
@@ -221,7 +255,9 @@ fn check_output(present: bool, null: bool, byte: u8) {
     // SAFETY: A live, exclusive middle slot is provided whenever Some is active.
     let has = unsafe { output::optional(out, present.then_some(value)) };
     // SAFETY: This separate tag slot is always live and writable.
-    unsafe { output::write(&mut tag, has) };
+    unsafe { output::write(tag.as_mut_ptr(), has) };
+    // SAFETY: The write above initialized the entire tag on both paths.
+    let tag = unsafe { tag.assume_init() };
     assert!(tag == u8::from(present), "option presence tag mismatch");
     assert!(
         payload[1] == if present { value } else { 256 },

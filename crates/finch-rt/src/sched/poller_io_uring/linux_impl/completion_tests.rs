@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Drive a separate ring from the test thread. The worker parks and resumes
 //! normally, but only this test can submit its request or deliver a CQE.
 
@@ -41,7 +42,12 @@ fn cancel_read(timing: CancelAt) -> io::Result<()> {
         ..RuntimeConfig::default()
     })?;
     let (reader, mut writer) = io::pipe()?;
-    let fd = reader.as_raw_fd();
+    use std::os::fd::IntoRawFd;
+    // SAFETY: Transfer the only reader descriptor to the Finch file.
+    let file = unsafe { crate::io::File::from_raw_fd(reader.into_raw_fd()) };
+    let Ok(Some(lease)) = file.try_stream() else {
+        return Err(io::Error::other("new pipe has no stream permit"));
+    };
     let poller = Arc::new(IoUringPoller::new()?);
     let Backend::IoUring(uring) = &poller.backend else {
         return Err(io::Error::other("this test requires io_uring"));
@@ -50,7 +56,7 @@ fn cancel_read(timing: CancelAt) -> io::Result<()> {
     let worker_poller = Arc::clone(&poller);
     let child = rt.spawn(move || {
         let mut out = [0xff];
-        let result = worker_poller.uring_read_at(fd, &mut out, u64::MAX);
+        let result = worker_poller.read_lease(lease, &mut out, u64::MAX);
         let _ = tx.send((result, out));
     })?;
 
@@ -67,6 +73,13 @@ fn cancel_read(timing: CancelAt) -> io::Result<()> {
     child.join_blocking();
     assert!(matches!(result, Err(err) if err.raw_os_error() == Some(libc::ECANCELED)));
     assert_eq!(out, [0xff]);
+    assert!(
+        matches!(file.try_stream(), Ok(None)),
+        "cancellation released the cursor before completion"
+    );
+    file.close();
+    assert!(file.is_closed());
+    assert_eq!(file.native_close_count(), 0);
     {
         let map = lock(&uring.in_flight)?;
         let op = &map[&id];
@@ -109,6 +122,11 @@ fn cancel_read(timing: CancelAt) -> io::Result<()> {
         0
     );
     if timing != CancelAt::BeforeSubmission {
+        assert_eq!(
+            file.native_close_count(),
+            0,
+            "cancel acknowledgement is not retirement"
+        );
         {
             let map = lock(&uring.in_flight)?;
             let op = &map[&id];
@@ -129,6 +147,7 @@ fn cancel_read(timing: CancelAt) -> io::Result<()> {
     }
     assert!(lock(&uring.in_flight)?.is_empty());
     assert_eq!(poller.delivered_events(), 0);
+    assert_eq!(file.native_close_count(), 1);
     Ok(())
 }
 
@@ -139,6 +158,15 @@ fn lock<T>(mutex: &Mutex<T>) -> io::Result<MutexGuard<'_, T>> {
 }
 
 fn parked_read(uring: &IoUringBackend, child: &TaskHandle) -> io::Result<(u64, usize)> {
+    let id = parked_operation(uring, child)?;
+    let map = lock(&uring.in_flight)?;
+    let OwnedOpBuffer::Bytes(bytes) = &map[&id].buf else {
+        return Err(io::Error::other("missing read buffer"));
+    };
+    Ok((id, bytes.as_ptr().addr()))
+}
+
+fn parked_operation(uring: &IoUringBackend, child: &TaskHandle) -> io::Result<u64> {
     let deadline = Instant::now() + LIMIT;
     let generation = loop {
         if let ParkState::Parked { generation } = child.task().park.state() {
@@ -161,10 +189,7 @@ fn parked_read(uring: &IoUringBackend, child: &TaskHandle) -> io::Result<(u64, u
             .ok_or_else(|| io::Error::other("missing read waiter"))?;
         assert_eq!(waiter.wait_gen, generation);
         assert!(Arc::ptr_eq(&waiter.task, child.task()));
-        let OwnedOpBuffer::Bytes(bytes) = &op.buf else {
-            return Err(io::Error::other("missing read buffer"));
-        };
-        Ok((id, bytes.as_ptr().addr()))
+        Ok(id)
     }
 }
 
@@ -202,4 +227,115 @@ fn receive(
             return Err(err);
         }
     }
+}
+#[test]
+fn late_accept_closes_the_unclaimed_socket_only_on_the_original_completion() -> io::Result<()> {
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+
+    let runtime = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        ..RuntimeConfig::default()
+    })?;
+    let poller = Arc::new(IoUringPoller::new()?);
+    let Backend::IoUring(uring) = &poller.backend else {
+        return Err(io::Error::other("this test requires io_uring"));
+    };
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut peer = TcpStream::connect(listener.local_addr()?)?;
+    let fd = listener.as_raw_fd();
+    let (tx, rx) = mpsc::channel();
+    let worker = Arc::clone(&poller);
+    let child = runtime.spawn(move || {
+        let result = worker.uring_accept(fd);
+        let _ = tx.send(result.err().and_then(|e| e.raw_os_error()));
+    })?;
+
+    let id = parked_operation(uring, &child)?;
+    let accept = pack_user_data(UringTag::AsyncOp, id);
+    let cancel = pack_user_data(UringTag::Cancel, id);
+    let mut completions = HashMap::new();
+    {
+        let mut ring = lock(&uring.ring_state)?;
+        submit_one(uring, &mut ring)?;
+        receive(&mut ring, &mut completions, 1)?;
+        assert!(completions[&accept] >= 0);
+        // The kernel has already created a socket. Only the test can
+        // deliver that result. Have cancellation win the waiter first.
+        runtime.cancel(&child, 0);
+        assert_eq!(
+            rx.recv_timeout(LIMIT).map_err(io::Error::other)?,
+            Some(libc::ECANCELED)
+        );
+        child.join_blocking();
+        submit_one(uring, &mut ring)?;
+        receive(&mut ring, &mut completions, 2)?;
+    }
+    poller.dispatch_uring_completions(uring, [(cancel, completions[&cancel])]);
+    let mut byte = [0u8];
+    peer.set_nonblocking(true)?;
+    assert!(matches!(peer.read(&mut byte), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+    peer.set_nonblocking(false)?;
+    peer.set_read_timeout(Some(LIMIT))?;
+    poller.dispatch_uring_completions(uring, [(accept, completions[&accept])]);
+    assert!(lock(&uring.in_flight)?.is_empty());
+    assert_eq!(
+        peer.read(&mut byte)?,
+        0,
+        "the unclaimed connection must be closed"
+    );
+    Ok(())
+}
+
+// Keep the kernel queue empty until an independent close and an attempt to
+// reuse the same descriptor number. F_DUPFD_CLOEXEC only uses an unused fd.
+#[test]
+fn queued_read_keeps_the_original_description() -> io::Result<()> {
+    use std::os::fd::IntoRawFd;
+    let runtime = Runtime::with_config(RuntimeConfig {
+        worker_permits: 1,
+        ..RuntimeConfig::default()
+    })?;
+    let poller = Arc::new(IoUringPoller::new()?);
+    let Backend::IoUring(uring) = &poller.backend else {
+        return Err(io::Error::other("this test requires io_uring"));
+    };
+    let mut first = tempfile::tempfile()?;
+    let mut second = tempfile::tempfile()?;
+    first.write_all(b"F")?;
+    second.write_all(b"S")?;
+    let owner = rustix::io::fcntl_dupfd_cloexec(&first, 96)?;
+    let fd = owner.as_raw_fd();
+    // SAFETY: The new File owns the sole close responsibility for this fd.
+    let file = unsafe { crate::io::File::from_raw_fd(owner.into_raw_fd()) };
+    let (tx, rx) = mpsc::channel();
+    let worker = Arc::clone(&poller);
+    let child = runtime.spawn(move || {
+        let mut data = [0u8; 1];
+        let result = worker.uring_read_at(fd, &mut data, 0);
+        let _ = tx.send((result, data));
+    })?;
+    let (id, _) = parked_read(uring, &child)?;
+    file.close();
+    assert!(file.is_closed());
+    let replacement = rustix::io::fcntl_dupfd_cloexec(&second, fd)?;
+    let mut completions = HashMap::new();
+    {
+        let mut ring = lock(&uring.ring_state)?;
+        submit_one(uring, &mut ring)?;
+        receive(&mut ring, &mut completions, 1)?;
+    }
+    let tag = pack_user_data(UringTag::AsyncOp, id);
+    poller.dispatch_uring_completions(uring, [(tag, completions[&tag])]);
+    let (result, data) = rx.recv_timeout(LIMIT).map_err(io::Error::other)?;
+    child.join_blocking();
+    assert_eq!(result?, 1);
+    assert_eq!(
+        data,
+        *b"F",
+        "queued read was redirected from fd {fd} to replacement {}",
+        replacement.as_raw_fd()
+    );
+    assert!(lock(&uring.in_flight)?.is_empty());
+    Ok(())
 }

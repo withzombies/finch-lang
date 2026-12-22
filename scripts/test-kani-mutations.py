@@ -11,10 +11,19 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kani_mutations import CATALOG, FAILED, cases, classify, clean_result, minimum, replay, run
+from kani_mutations import CATALOG, FAILED, cases, classify, clean_result, minimum, production_source, replay, run
 
 
 class MutationGate(unittest.TestCase):
+    def test_mutations_are_restricted_to_production_paths(self):
+        for name in ("finch-text", "finch-fmt", "finchc", "finch-rt"):
+            self.assertTrue(production_source(f"crates/{name}/src/lib.rs"))
+        for path in ("tests/check.rs", "src/kani_proofs.rs", "src/lex/contracts.rs",
+                     "src/kani_proofs/one.rs", "src/unit_tests.rs", "src/tests/two.rs",
+                     "src/../one.rs", "src/foo.txt", "src/test.rs"):
+            self.assertFalse(production_source("crates/finch-rt/" + path), path)
+        self.assertFalse(production_source("crates/finch-nope/src/lib.rs"))
+
     @classmethod
     def setUpClass(cls):
         cls.case = cases()[0]

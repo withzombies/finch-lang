@@ -38,12 +38,30 @@ class Site:
     proofs: tuple
 
 
-# Each file in this set has concrete entry witnesses. Keep other runtime
-# subsystems in the diagnostic until their proofs exercise every body.
+# The file list detects missing inventory rows. Include *new* ARC files
+# and unsafe operations outside finch-rt even before they have a row here.
+ARC = Path("crates/finch-rt/src/arc")
 REQUIRED_RUNTIME = {
+    "crates/finch-rt/src/arc/actors.rs",
+    "crates/finch-rt/src/arc/claim.rs",
+    "crates/finch-rt/src/arc/cycles.rs",
+    "crates/finch-rt/src/arc/cycles/current.rs",
+    "crates/finch-rt/src/arc/cycles/trial.rs",
+    "crates/finch-rt/src/arc/header.rs",
+    "crates/finch-rt/src/arc/outcome.rs",
+    "crates/finch-rt/src/arc/publication.rs",
+    "crates/finch-rt/src/arc/retire.rs",
+    "crates/finch-rt/src/arc/rt_handle.rs",
+    "crates/finch-rt/src/arc/weak.rs",
+    "crates/finch-rt/src/arc/worklist.rs",
     "crates/finch-rt/src/collections/array.rs",
     "crates/finch-rt/src/collections/dict.rs",
+    "crates/finch-rt/src/collections/pin.rs",
     "crates/finch-rt/src/collections/set.rs",
+    "crates/finch-rt/src/ffi/buffer.rs",
+    "crates/finch-rt/src/io/finch_io.rs",
+    "crates/finch-rt/src/io/socket/native.rs",
+    "crates/finch-rt/src/stream/pipe.rs",
 }
 REQUIRED_CRATES = {"finch-abi", "finch-bindgen", "finch-runtime"}
 RUNTIME_BATCHES = {"runtime", "streams", "scheduler"}
@@ -56,7 +74,8 @@ def required_sites(sites):
     if missing or absent:
         raise ValueError(f"missing required production sites in {sorted(missing | absent)}")
     return [s for s in sites if s.file in REQUIRED_RUNTIME
-            or Path(s.file).parts[1] in REQUIRED_CRATES]
+            or Path(s.file).is_relative_to(ARC)
+            or Path(s.file).parts[1] != "finch-rt"]
 
 
 def require_entries(counts):

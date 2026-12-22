@@ -3,13 +3,13 @@
 
 use super::finch_io::{IOERR_OTHER, STATUS_OK, alloc_finch_u8_array, io_error_status_code};
 use super::{IoError, UdpSocket, dial};
-use crate::arc::rt_handle::{destroy_boxed, handle_desc, new_handle};
+use crate::arc::rt_handle::{HandleDesc, new_handle};
 use crate::batteries::input::buffer_export;
 use crate::collections::string::string_from_str;
-use finch_abi::{BufferHeader, ObjHeader, TypeDesc};
+use finch_abi::{BufferHeader, ObjHeader};
 use std::net::SocketAddr;
 
-pub(crate) static UDP: TypeDesc = handle_desc(0x4649_4E43_494F_0005, destroy_boxed::<UdpSocket>);
+pub(crate) static UDP: HandleDesc<UdpSocket> = HandleDesc::new(0x4649_4E43_494F_0005);
 const IOERR_LIMIT_EXCEEDED: i32 = 4;
 
 type Text<'a> = Result<&'a str, std::str::Utf8Error>;
