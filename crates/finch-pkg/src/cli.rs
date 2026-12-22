@@ -1,6 +1,7 @@
 //! Command-line argument parser and help text for the Cargo-style `finch` CLI.
 
 use core::fmt;
+use finchc::args::{ArgError, Args, Parsed};
 pub use finchc::doctest::command::DoctestArgs;
 use std::path::PathBuf;
 
@@ -230,24 +231,24 @@ where
         "-h" | "--help" => Ok(Command::Help(None)),
         "help" => Ok(Command::Help(rest.first().cloned())),
         "-V" | "--version" | "version" => Ok(Command::Version),
-        "new" => parse_new(rest),
-        "init" => parse_init(rest),
-        "check" => parse_check(rest),
-        "build" => parse_build(rest),
-        "run" => parse_run(rest),
+        "new" => finish("new", parse_new(rest), Command::New),
+        "init" => finish("init", parse_init(rest), Command::Init),
+        "check" => finish("check", parse_check(rest), Command::Check),
+        "build" => finish("build", parse_build(rest), Command::Build),
+        "run" => finish("run", parse_run(rest), Command::Run),
         "interpret" => Ok(finchc::interpret::parse(rest)
             .map_err(CliError::Interpret)?
             .map_or_else(
                 || Command::Help(Some("interpret".into())),
                 Command::Interpret,
             )),
-        "test" => parse_test(rest),
-        "doctest" => parse_doctest(rest),
-        "fmt" => parse_fmt(rest),
-        "lint" => parse_lint(rest),
-        "metadata" => crate::metadata::parse(rest),
-        "tree" => parse_tree(rest),
-        "clean" => parse_clean(rest),
+        "test" => finish("test", parse_test(rest), Command::Test),
+        "doctest" => finish("doctest", DoctestArgs::parse(rest), Command::Doctest),
+        "fmt" => finish("fmt", parse_fmt(rest), Command::Fmt),
+        "lint" => finish("lint", parse_lint(rest), Command::Lint),
+        "metadata" => finish("metadata", crate::metadata::parse(rest), Command::Metadata),
+        "tree" => finish("tree", parse_tree(rest), Command::Tree),
+        "clean" => finish("clean", parse_clean(rest), Command::Clean),
         "lsp" => Ok(Command::Lsp(LspArgs {
             forward_args: rest.to_vec(),
         })),
@@ -300,657 +301,235 @@ pub fn render_help(topic: Option<&str>) -> String {
     finchc::cli::with_target_help(topic, help)
 }
 
-fn parse_new(args: &[String]) -> Result<Command, CliError> {
-    let mut path: Option<PathBuf> = None;
-    let mut is_bin = false;
-    let mut is_lib = false;
-    let mut name: Option<String> = None;
-    let mut i = 0;
-
-    while let Some(arg) = args.get(i) {
-        match arg.as_str() {
-            "-h" | "--help" => return Ok(Command::Help(Some("new".to_string()))),
-            "--bin" => is_bin = true,
-            "--lib" => is_lib = true,
-            "--name" => {
-                i += 1;
-                name = Some(take_value(args, i, "new", "--name")?);
-            }
-            _ => {
-                if let Some(val) = arg.strip_prefix("--name=") {
-                    name = Some(val.to_string());
-                } else if arg.starts_with('-') {
-                    return Err(CliError::UnknownFlag {
-                        subcommand: "new",
-                        flag: arg.clone(),
-                    });
-                } else if path.is_none() {
-                    path = Some(PathBuf::from(arg));
-                } else {
-                    return Err(CliError::UnexpectedPositional {
-                        subcommand: "new",
-                        value: arg.clone(),
-                    });
-                }
-            }
-        }
-        i += 1;
+fn finish<T>(
+    subcommand: &'static str,
+    parsed: Parsed<T>,
+    wrap: fn(T) -> Command,
+) -> Result<Command, CliError> {
+    match parsed {
+        Ok(Some(args)) => Ok(wrap(args)),
+        Ok(None) => Ok(Command::Help(Some(subcommand.to_string()))),
+        Err(err) => Err(match err {
+            ArgError::MissingValue(flag) => CliError::MissingValue { subcommand, flag },
+            ArgError::MissingArgument(arg) => CliError::MissingPositional { subcommand, arg },
+            ArgError::UnknownFlag(flag) => CliError::UnknownFlag { subcommand, flag },
+            ArgError::UnknownFormat(format) => CliError::InvalidMetadataFormat(format),
+            ArgError::ExtraPath(value) => CliError::UnexpectedPositional { subcommand, value },
+            ArgError::Conflict(detail) => CliError::ConflictingFlags { subcommand, detail },
+        }),
     }
-
-    if is_bin && is_lib {
-        return Err(CliError::ConflictingFlags {
-            subcommand: "new",
-            detail: "cannot specify both `--bin` and `--lib`",
-        });
-    }
-    let Some(path) = path else {
-        return Err(CliError::MissingPositional {
-            subcommand: "new",
-            arg: "path",
-        });
-    };
-    let kind = if is_lib {
-        TemplateKind::Lib
-    } else {
-        TemplateKind::Bin
-    };
-    Ok(Command::New(NewArgs { path, kind, name }))
 }
 
-fn parse_init(args: &[String]) -> Result<Command, CliError> {
-    let mut path: Option<PathBuf> = None;
+fn parse_init(args: &[String]) -> Parsed<InitArgs> {
+    let mut path = None;
     let mut is_bin = false;
     let mut is_lib = false;
-    let mut name: Option<String> = None;
-    let mut i = 0;
-
-    while let Some(arg) = args.get(i) {
-        match arg.as_str() {
-            "-h" | "--help" => return Ok(Command::Help(Some("init".to_string()))),
+    let mut name = None;
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
+        match arg {
+            "-h" | "--help" => return Ok(None),
             "--bin" => is_bin = true,
             "--lib" => is_lib = true,
-            "--name" => {
-                i += 1;
-                name = Some(take_value(args, i, "init", "--name")?);
-            }
-            _ => {
-                if let Some(val) = arg.strip_prefix("--name=") {
-                    name = Some(val.to_string());
-                } else if arg.starts_with('-') {
-                    return Err(CliError::UnknownFlag {
-                        subcommand: "init",
-                        flag: arg.clone(),
-                    });
-                } else if path.is_none() {
-                    path = Some(PathBuf::from(arg));
-                } else {
-                    return Err(CliError::UnexpectedPositional {
-                        subcommand: "init",
-                        value: arg.clone(),
-                    });
-                }
-            }
+            _ if let Some(v) = args.value(&["--name"])? => name = Some(v),
+            _ => args.positional(&mut path)?,
         }
-        i += 1;
     }
-
-    if is_bin && is_lib {
-        return Err(CliError::ConflictingFlags {
-            subcommand: "init",
-            detail: "cannot specify both `--bin` and `--lib`",
-        });
-    }
-    let kind = if is_lib {
-        TemplateKind::Lib
-    } else {
-        TemplateKind::Bin
+    let kind = match (is_bin, is_lib) {
+        (true, true) => {
+            return Err(ArgError::Conflict(
+                "cannot specify both `--bin` and `--lib`",
+            ));
+        }
+        (_, true) => TemplateKind::Lib,
+        (_, false) => TemplateKind::Bin,
     };
-    Ok(Command::Init(InitArgs { path, kind, name }))
+    Ok(Some(InitArgs { path, kind, name }))
 }
 
-fn parse_check(args: &[String]) -> Result<Command, CliError> {
+fn parse_new(args: &[String]) -> Parsed<NewArgs> {
+    let Some(InitArgs { path, kind, name }) = parse_init(args)? else {
+        return Ok(None);
+    };
+    let path = path.ok_or(ArgError::MissingArgument("path"))?;
+    Ok(Some(NewArgs { path, kind, name }))
+}
+
+fn parse_check(args: &[String]) -> Parsed<CheckArgs> {
     let mut out = CheckArgs::default();
-    let mut i = 0;
-    while let Some(arg) = args.get(i) {
-        match arg.as_str() {
-            "-h" | "--help" => return Ok(Command::Help(Some("check".to_string()))),
-            "-p" | "--package" => {
-                i += 1;
-                out.package = Some(take_value(args, i, "check", arg)?);
-            }
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
+        match arg {
+            "-h" | "--help" => return Ok(None),
             "--workspace" => out.workspace = true,
             "--release" => out.release = true,
             "-v" | "--verbose" => out.verbose = true,
-            "--target" => {
-                i += 1;
-                out.target = Some(take_value(args, i, "check", "--target")?);
+            _ if let Some(v) = args.value(&["-p", "--package"])? => out.package = Some(v),
+            _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
+            _ if let Some(v) = args.value(&["--manifest-path"])? => {
+                out.manifest_path = Some(v.into())
             }
-            "--manifest-path" => {
-                i += 1;
-                out.manifest_path = Some(PathBuf::from(take_value(
-                    args,
-                    i,
-                    "check",
-                    "--manifest-path",
-                )?));
-            }
-            _ => {
-                if let Some(val) = split_eq_flag(arg, &["-p=", "--package="]) {
-                    out.package = Some(val.to_string());
-                } else if let Some(val) = arg.strip_prefix("--target=") {
-                    out.target = Some(val.to_string());
-                } else if let Some(val) = arg.strip_prefix("--manifest-path=") {
-                    out.manifest_path = Some(PathBuf::from(val));
-                } else if arg.starts_with('-') {
-                    return Err(CliError::UnknownFlag {
-                        subcommand: "check",
-                        flag: arg.clone(),
-                    });
-                } else {
-                    return Err(CliError::UnexpectedPositional {
-                        subcommand: "check",
-                        value: arg.clone(),
-                    });
-                }
-            }
+            _ => return Err(args.unexpected()),
         }
-        i += 1;
     }
-    Ok(Command::Check(out))
+    Ok(Some(out))
 }
 
-fn parse_build(args: &[String]) -> Result<Command, CliError> {
+fn parse_build(args: &[String]) -> Parsed<BuildArgs> {
     let mut out = BuildArgs::default();
-    let mut i = 0;
-    while let Some(arg) = args.get(i) {
-        match arg.as_str() {
-            "-h" | "--help" => return Ok(Command::Help(Some("build".to_string()))),
-            "-p" | "--package" => {
-                i += 1;
-                out.package = Some(take_value(args, i, "build", arg)?);
-            }
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
+        match arg {
+            "-h" | "--help" => return Ok(None),
             "--workspace" => out.workspace = true,
-            "--bin" => {
-                i += 1;
-                out.bin = Some(take_value(args, i, "build", "--bin")?);
-            }
             "--bins" => out.bins = true,
             "--lib" => out.lib = true,
             "--release" => out.release = true,
             "-v" | "--verbose" => out.verbose = true,
-            "--target" => {
-                i += 1;
-                out.target = Some(take_value(args, i, "build", "--target")?);
+            _ if let Some(v) = args.value(&["-p", "--package"])? => out.package = Some(v),
+            _ if let Some(v) = args.value(&["--bin"])? => out.bin = Some(v),
+            _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
+            _ if let Some(v) = args.value(&["--manifest-path"])? => {
+                out.manifest_path = Some(v.into())
             }
-            "--manifest-path" => {
-                i += 1;
-                out.manifest_path = Some(PathBuf::from(take_value(
-                    args,
-                    i,
-                    "build",
-                    "--manifest-path",
-                )?));
-            }
-            "--runtime-lib" => {
-                i += 1;
-                out.runtime_lib = Some(PathBuf::from(take_value(
-                    args,
-                    i,
-                    "build",
-                    "--runtime-lib",
-                )?));
-            }
-            _ => {
-                if let Some(val) = split_eq_flag(arg, &["-p=", "--package="]) {
-                    out.package = Some(val.to_string());
-                } else if let Some(val) = arg.strip_prefix("--bin=") {
-                    out.bin = Some(val.to_string());
-                } else if let Some(val) = arg.strip_prefix("--target=") {
-                    out.target = Some(val.to_string());
-                } else if let Some(val) = arg.strip_prefix("--manifest-path=") {
-                    out.manifest_path = Some(PathBuf::from(val));
-                } else if let Some(val) = arg.strip_prefix("--runtime-lib=") {
-                    out.runtime_lib = Some(PathBuf::from(val));
-                } else if arg.starts_with('-') {
-                    return Err(CliError::UnknownFlag {
-                        subcommand: "build",
-                        flag: arg.clone(),
-                    });
-                } else {
-                    return Err(CliError::UnexpectedPositional {
-                        subcommand: "build",
-                        value: arg.clone(),
-                    });
-                }
-            }
+            _ if let Some(v) = args.value(&["--runtime-lib"])? => out.runtime_lib = Some(v.into()),
+            _ => return Err(args.unexpected()),
         }
-        i += 1;
     }
     if out.lib && (out.bins || out.bin.is_some()) {
-        return Err(CliError::ConflictingFlags {
-            subcommand: "build",
-            detail: "cannot combine `--lib` with `--bin` or `--bins`",
-        });
+        return Err(ArgError::Conflict(
+            "cannot combine `--lib` with `--bin` or `--bins`",
+        ));
     }
-    Ok(Command::Build(out))
+    Ok(Some(out))
 }
 
-fn parse_run(args: &[String]) -> Result<Command, CliError> {
+fn parse_run(args: &[String]) -> Parsed<RunArgs> {
     let mut out = RunArgs::default();
-    let mut i = 0;
-    while let Some(arg) = args.get(i) {
-        if arg == "--" {
-            if let Some(rest) = args.get(i + 1..) {
-                out.app_args.extend(rest.iter().cloned());
-            }
-            break;
-        }
-        match arg.as_str() {
-            "-h" | "--help" => return Ok(Command::Help(Some("run".to_string()))),
-            "-p" | "--package" => {
-                i += 1;
-                out.package = Some(take_value(args, i, "run", arg)?);
-            }
-            "--bin" => {
-                i += 1;
-                out.bin = Some(take_value(args, i, "run", "--bin")?);
-            }
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
+        match arg {
+            "-h" | "--help" => return Ok(None),
+            "--" => out.app_args = args.remaining(),
             "--release" => out.release = true,
             "-v" | "--verbose" => out.verbose = true,
-            "--target" => {
-                i += 1;
-                out.target = Some(take_value(args, i, "run", "--target")?);
+            _ if let Some(v) = args.value(&["-p", "--package"])? => out.package = Some(v),
+            _ if let Some(v) = args.value(&["--bin"])? => out.bin = Some(v),
+            _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
+            _ if let Some(v) = args.value(&["--manifest-path"])? => {
+                out.manifest_path = Some(v.into())
             }
-            "--manifest-path" => {
-                i += 1;
-                out.manifest_path = Some(PathBuf::from(take_value(
-                    args,
-                    i,
-                    "run",
-                    "--manifest-path",
-                )?));
-            }
-            "--runtime-lib" => {
-                i += 1;
-                out.runtime_lib = Some(PathBuf::from(take_value(args, i, "run", "--runtime-lib")?));
-            }
-            _ => {
-                if let Some(val) = split_eq_flag(arg, &["-p=", "--package="]) {
-                    out.package = Some(val.to_string());
-                } else if let Some(val) = arg.strip_prefix("--bin=") {
-                    out.bin = Some(val.to_string());
-                } else if let Some(val) = arg.strip_prefix("--target=") {
-                    out.target = Some(val.to_string());
-                } else if let Some(val) = arg.strip_prefix("--manifest-path=") {
-                    out.manifest_path = Some(PathBuf::from(val));
-                } else if let Some(val) = arg.strip_prefix("--runtime-lib=") {
-                    out.runtime_lib = Some(PathBuf::from(val));
-                } else if arg.starts_with('-') {
-                    return Err(CliError::UnknownFlag {
-                        subcommand: "run",
-                        flag: arg.clone(),
-                    });
-                } else {
-                    return Err(CliError::UnexpectedPositional {
-                        subcommand: "run",
-                        value: arg.clone(),
-                    });
-                }
-            }
+            _ if let Some(v) = args.value(&["--runtime-lib"])? => out.runtime_lib = Some(v.into()),
+            _ => return Err(args.unexpected()),
         }
-        i += 1;
     }
-    Ok(Command::Run(out))
+    Ok(Some(out))
 }
 
-fn parse_test(args: &[String]) -> Result<Command, CliError> {
+fn parse_test(args: &[String]) -> Parsed<TestArgs> {
     let mut out = TestArgs::default();
-    let mut i = 0;
-    while let Some(arg) = args.get(i) {
-        match arg.as_str() {
-            "-h" | "--help" => return Ok(Command::Help(Some("test".to_string()))),
-            "-p" | "--package" => {
-                i += 1;
-                out.package = Some(take_value(args, i, "test", arg)?);
-            }
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
+        match arg {
+            "-h" | "--help" => return Ok(None),
             "--workspace" => out.workspace = true,
             "--lib" => out.lib = true,
-            "--test" => {
-                i += 1;
-                out.test = Some(take_value(args, i, "test", "--test")?);
-            }
             "--release" => out.release = true,
-            "--serial" | "--jobs" | "-j" => {
-                let value = if arg == "--serial" {
-                    "1".to_owned()
-                } else {
-                    i += 1;
-                    take_value(args, i, "test", arg)?
-                };
-                finchc::testing::set_worker_count(&mut out.workers, &value).map_err(|detail| {
-                    CliError::ConflictingFlags {
-                        subcommand: "test",
-                        detail,
-                    }
-                })?;
-            }
-            _ if arg.starts_with("--jobs=") => {
-                finchc::testing::set_worker_count(&mut out.workers, &arg[7..]).map_err(
-                    |detail| CliError::ConflictingFlags {
-                        subcommand: "test",
-                        detail,
-                    },
-                )?;
-            }
-            "--filter" => {
-                i += 1;
-                out.filter = Some(take_value(args, i, "test", arg)?);
-            }
-            _ if arg.starts_with("--filter=") => out.filter = Some(arg[9..].to_owned()),
-
             "-v" | "--verbose" => out.verbose = true,
-            "--target" => {
-                i += 1;
-                out.target = Some(take_value(args, i, "test", "--target")?);
+            _ if args.worker_count(&mut out.workers)? => {}
+            _ if let Some(v) = args.value(&["-p", "--package"])? => out.package = Some(v),
+            _ if let Some(v) = args.value(&["--test"])? => out.test = Some(v),
+            _ if let Some(v) = args.value(&["--filter"])? => out.filter = Some(v),
+            _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
+            _ if let Some(v) = args.value(&["--manifest-path"])? => {
+                out.manifest_path = Some(v.into())
             }
-            "--manifest-path" => {
-                i += 1;
-                out.manifest_path = Some(PathBuf::from(take_value(
-                    args,
-                    i,
-                    "test",
-                    "--manifest-path",
-                )?));
-            }
-            "--runtime-lib" => {
-                i += 1;
-                out.runtime_lib =
-                    Some(PathBuf::from(take_value(args, i, "test", "--runtime-lib")?));
-            }
-            _ => {
-                if let Some(val) = split_eq_flag(arg, &["-p=", "--package="]) {
-                    out.package = Some(val.to_string());
-                } else if let Some(val) = arg.strip_prefix("--test=") {
-                    out.test = Some(val.to_string());
-                } else if let Some(val) = arg.strip_prefix("--target=") {
-                    out.target = Some(val.to_string());
-                } else if let Some(val) = arg.strip_prefix("--manifest-path=") {
-                    out.manifest_path = Some(PathBuf::from(val));
-                } else if let Some(val) = arg.strip_prefix("--runtime-lib=") {
-                    out.runtime_lib = Some(PathBuf::from(val));
-                } else if arg.starts_with('-') {
-                    return Err(CliError::UnknownFlag {
-                        subcommand: "test",
-                        flag: arg.clone(),
-                    });
-                } else if out.filter.is_none() {
-                    out.filter = Some(arg.clone());
-                } else {
-                    return Err(CliError::UnexpectedPositional {
-                        subcommand: "test",
-                        value: arg.clone(),
-                    });
-                }
-            }
+            _ if let Some(v) = args.value(&["--runtime-lib"])? => out.runtime_lib = Some(v.into()),
+            _ => args.positional(&mut out.filter)?,
         }
-        i += 1;
     }
     if out.lib && out.test.is_some() {
-        return Err(CliError::ConflictingFlags {
-            subcommand: "test",
-            detail: "cannot combine `--lib` and `--test <name>`",
-        });
+        return Err(ArgError::Conflict(
+            "cannot combine `--lib` and `--test <name>`",
+        ));
     }
-    Ok(Command::Test(out))
+    Ok(Some(out))
 }
 
-fn parse_doctest(args: &[String]) -> Result<Command, CliError> {
-    use finchc::doctest::command::ArgError;
-    let input = DoctestArgs::parse(args).map_err(|err| match err {
-        ArgError::MissingValue(flag) => CliError::MissingValue {
-            subcommand: "doctest",
-            flag,
-        },
-        ArgError::UnknownFlag(flag) => CliError::UnknownFlag {
-            subcommand: "doctest",
-            flag,
-        },
-        ArgError::ExtraPath(value) => CliError::UnexpectedPositional {
-            subcommand: "doctest",
-            value,
-        },
-    })?;
-    Ok(input.map_or_else(
-        || Command::Help(Some("doctest".to_string())),
-        Command::Doctest,
-    ))
-}
-
-fn parse_fmt(args: &[String]) -> Result<Command, CliError> {
+fn parse_fmt(args: &[String]) -> Parsed<FmtArgs> {
     let mut out = FmtArgs::default();
-    let mut i = 0;
-    while let Some(arg) = args.get(i) {
-        match arg.as_str() {
-            "-h" | "--help" => return Ok(Command::Help(Some("fmt".to_string()))),
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
+        match arg {
+            "-h" | "--help" => return Ok(None),
             "--check" => out.check = true,
-            "-p" | "--package" => {
-                i += 1;
-                out.package = Some(take_value(args, i, "fmt", arg)?);
-            }
             "--workspace" => out.workspace = true,
             "-v" | "--verbose" => out.verbose = true,
-            "--manifest-path" => {
-                i += 1;
-                out.manifest_path = Some(PathBuf::from(take_value(
-                    args,
-                    i,
-                    "fmt",
-                    "--manifest-path",
-                )?));
+            _ if let Some(v) = args.value(&["-p", "--package"])? => out.package = Some(v),
+            _ if let Some(v) = args.value(&["--manifest-path"])? => {
+                out.manifest_path = Some(v.into())
             }
-            _ => {
-                if let Some(val) = split_eq_flag(arg, &["-p=", "--package="]) {
-                    out.package = Some(val.to_string());
-                } else if let Some(val) = arg.strip_prefix("--manifest-path=") {
-                    out.manifest_path = Some(PathBuf::from(val));
-                } else if arg.starts_with('-') {
-                    return Err(CliError::UnknownFlag {
-                        subcommand: "fmt",
-                        flag: arg.clone(),
-                    });
-                } else {
-                    out.paths.push(PathBuf::from(arg));
-                }
-            }
+            _ if arg.starts_with('-') => return Err(args.unexpected()),
+            _ => out.paths.push(arg.into()),
         }
-        i += 1;
     }
-    Ok(Command::Fmt(out))
+    Ok(Some(out))
 }
 
-fn parse_lint(args: &[String]) -> Result<Command, CliError> {
+fn parse_lint(args: &[String]) -> Parsed<LintArgs> {
     let mut out = LintArgs::default();
-    let mut i = 0;
-    while let Some(arg) = args.get(i) {
-        match arg.as_str() {
-            "-h" | "--help" => return Ok(Command::Help(Some("lint".to_string()))),
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
+        match arg {
+            "-h" | "--help" => return Ok(None),
             "--fix" => out.fix = true,
             "--dry-run" => out.dry_run = true,
             "--list" => out.list = true,
             "--extended" => out.extended = true,
-            "--deny-warnings" => out.deny_warnings = true,
-            "-D" => {
-                i += 1;
-                let val = take_value(args, i, "lint", "-D")?;
-                if val == "warnings" {
-                    out.deny_warnings = true;
-                } else {
-                    return Err(CliError::UnknownFlag {
-                        subcommand: "lint",
-                        flag: format!("-D {val}"),
-                    });
-                }
-            }
-            "--allow" => {
-                i += 1;
-                out.allow.push(take_value(args, i, "lint", "--allow")?);
-            }
-            "-p" | "--package" => {
-                i += 1;
-                out.package = Some(take_value(args, i, "lint", arg)?);
-            }
             "--workspace" => out.workspace = true,
-            "--target" => {
-                i += 1;
-                out.target = Some(take_value(args, i, "lint", "--target")?);
+            _ if args.denies_warnings()? => out.deny_warnings = true,
+            _ if let Some(v) = args.value(&["--allow"])? => out.allow.push(v),
+            _ if let Some(v) = args.value(&["-p", "--package"])? => out.package = Some(v),
+            _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
+            _ if let Some(v) = args.value(&["--manifest-path"])? => {
+                out.manifest_path = Some(v.into())
             }
-            "--manifest-path" => {
-                i += 1;
-                out.manifest_path = Some(PathBuf::from(take_value(
-                    args,
-                    i,
-                    "lint",
-                    "--manifest-path",
-                )?));
-            }
-            _ => {
-                if let Some(val) = arg.strip_prefix("-D") {
-                    if val == "warnings" {
-                        out.deny_warnings = true;
-                    } else {
-                        return Err(CliError::UnknownFlag {
-                            subcommand: "lint",
-                            flag: arg.clone(),
-                        });
-                    }
-                } else if let Some(val) = arg.strip_prefix("--allow=") {
-                    out.allow.push(val.to_string());
-                } else if let Some(val) = split_eq_flag(arg, &["-p=", "--package="]) {
-                    out.package = Some(val.to_string());
-                } else if let Some(val) = arg.strip_prefix("--target=") {
-                    out.target = Some(val.to_string());
-                } else if let Some(val) = arg.strip_prefix("--manifest-path=") {
-                    out.manifest_path = Some(PathBuf::from(val));
-                } else if arg.starts_with('-') {
-                    return Err(CliError::UnknownFlag {
-                        subcommand: "lint",
-                        flag: arg.clone(),
-                    });
-                } else if out.target_path.is_none() {
-                    out.target_path = Some(PathBuf::from(arg));
-                } else {
-                    return Err(CliError::UnexpectedPositional {
-                        subcommand: "lint",
-                        value: arg.clone(),
-                    });
-                }
-            }
+            _ => args.positional(&mut out.target_path)?,
         }
-        i += 1;
     }
-    Ok(Command::Lint(out))
+    Ok(Some(out))
 }
 
-fn parse_tree(args: &[String]) -> Result<Command, CliError> {
+fn parse_tree(args: &[String]) -> Parsed<TreeArgs> {
     let mut out = TreeArgs::default();
-    let mut i = 0;
-    while let Some(arg) = args.get(i) {
-        match arg.as_str() {
-            "-h" | "--help" => return Ok(Command::Help(Some("tree".to_string()))),
-            "-p" | "--package" => {
-                i += 1;
-                out.package = Some(take_value(args, i, "tree", arg)?);
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
+        match arg {
+            "-h" | "--help" => return Ok(None),
+            _ if let Some(v) = args.value(&["-p", "--package"])? => out.package = Some(v),
+            _ if let Some(v) = args.value(&["--manifest-path"])? => {
+                out.manifest_path = Some(v.into())
             }
-            "--manifest-path" => {
-                i += 1;
-                out.manifest_path = Some(PathBuf::from(take_value(
-                    args,
-                    i,
-                    "tree",
-                    "--manifest-path",
-                )?));
-            }
-            _ => {
-                if let Some(val) = split_eq_flag(arg, &["-p=", "--package="]) {
-                    out.package = Some(val.to_string());
-                } else if let Some(val) = arg.strip_prefix("--manifest-path=") {
-                    out.manifest_path = Some(PathBuf::from(val));
-                } else if arg.starts_with('-') {
-                    return Err(CliError::UnknownFlag {
-                        subcommand: "tree",
-                        flag: arg.clone(),
-                    });
-                } else {
-                    return Err(CliError::UnexpectedPositional {
-                        subcommand: "tree",
-                        value: arg.clone(),
-                    });
-                }
-            }
+            _ => return Err(args.unexpected()),
         }
-        i += 1;
     }
-    Ok(Command::Tree(out))
+    Ok(Some(out))
 }
 
-fn parse_clean(args: &[String]) -> Result<Command, CliError> {
+fn parse_clean(args: &[String]) -> Parsed<CleanArgs> {
     let mut out = CleanArgs::default();
-    let mut i = 0;
-    while let Some(arg) = args.get(i) {
-        match arg.as_str() {
-            "-h" | "--help" => return Ok(Command::Help(Some("clean".to_string()))),
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
+        match arg {
+            "-h" | "--help" => return Ok(None),
             "-v" | "--verbose" => out.verbose = true,
-            "--manifest-path" => {
-                i += 1;
-                out.manifest_path = Some(PathBuf::from(take_value(
-                    args,
-                    i,
-                    "clean",
-                    "--manifest-path",
-                )?));
+            _ if let Some(v) = args.value(&["--manifest-path"])? => {
+                out.manifest_path = Some(v.into())
             }
-            _ => {
-                if let Some(val) = arg.strip_prefix("--manifest-path=") {
-                    out.manifest_path = Some(PathBuf::from(val));
-                } else if arg.starts_with('-') {
-                    return Err(CliError::UnknownFlag {
-                        subcommand: "clean",
-                        flag: arg.clone(),
-                    });
-                } else {
-                    return Err(CliError::UnexpectedPositional {
-                        subcommand: "clean",
-                        value: arg.clone(),
-                    });
-                }
-            }
-        }
-        i += 1;
-    }
-    Ok(Command::Clean(out))
-}
-
-pub(super) fn take_value(
-    args: &[String],
-    idx: usize,
-    subcommand: &'static str,
-    flag: &str,
-) -> Result<String, CliError> {
-    args.get(idx)
-        .cloned()
-        .ok_or_else(|| CliError::MissingValue {
-            subcommand,
-            flag: flag.to_string(),
-        })
-}
-
-fn split_eq_flag<'a>(arg: &'a str, prefixes: &[&str]) -> Option<&'a str> {
-    for prefix in prefixes {
-        if let Some(rest) = arg.strip_prefix(prefix) {
-            return Some(rest);
+            _ => return Err(args.unexpected()),
         }
     }
-    None
+    Ok(Some(out))
 }
 
 #[cfg(test)]

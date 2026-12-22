@@ -1,6 +1,8 @@
 //! Shared command-line behavior for `finch doctest` and `finchc doctest`.
 //! Keep mdBook's renderer probe separate from checking a chapter.
 
+use crate::args::{Args, Parsed};
+
 use super::{ColorMode, DoctestOptions, DriverError};
 use std::path::PathBuf;
 
@@ -18,25 +20,11 @@ pub struct DoctestArgs {
     pub mdbook_supports_renderer: Option<String>,
 }
 
-/// Each driver renders these using its own command name and diagnostics.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ArgError {
-    MissingValue(String),
-    UnknownFlag(String),
-    ExtraPath(String),
-}
-
 impl DoctestArgs {
-    /// Return `None` when the user asks for help.
-    pub fn parse(args: &[String]) -> Result<Option<Self>, ArgError> {
+    pub fn parse(args: &[String]) -> Parsed<Self> {
         let mut out = Self::default();
-        let mut args = args.iter().map(String::as_str);
-        while let Some(arg) = args.next() {
-            let mut value = || {
-                args.next()
-                    .map(str::to_owned)
-                    .ok_or_else(|| ArgError::MissingValue(arg.to_owned()))
-            };
+        let mut args = Args::new(args);
+        while let Some(arg) = args.advance() {
             match arg {
                 "-h" | "--help" => return Ok(None),
                 "--run" => out.run = true,
@@ -45,26 +33,15 @@ impl DoctestArgs {
                 "--release" => out.release = true,
                 "--mdbook-preprocessor" => out.mdbook_preprocessor = true,
                 "supports" if out.mdbook_preprocessor => {
-                    out.mdbook_supports_renderer = Some(value()?)
+                    out.mdbook_supports_renderer = Some(args.following()?);
                 }
-                "--runtime-lib" => out.runtime_lib = Some(value()?.into()),
-                "--target" => out.target = Some(value()?),
-                "--filter" => out.filter = Some(value()?),
-                _ => {
-                    if let Some(path) = arg.strip_prefix("--runtime-lib=") {
-                        out.runtime_lib = Some(path.into());
-                    } else if let Some(name) = arg.strip_prefix("--target=") {
-                        out.target = Some(name.to_owned());
-                    } else if let Some(filter) = arg.strip_prefix("--filter=") {
-                        out.filter = Some(filter.to_owned());
-                    } else if arg.starts_with('-') {
-                        return Err(ArgError::UnknownFlag(arg.to_owned()));
-                    } else if out.mdbook_preprocessor || out.path.is_some() {
-                        return Err(ArgError::ExtraPath(arg.to_owned()));
-                    } else {
-                        out.path = Some(arg.into());
-                    }
+                _ if let Some(v) = args.value(&["--runtime-lib"])? => {
+                    out.runtime_lib = Some(v.into());
                 }
+                _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
+                _ if let Some(v) = args.value(&["--filter"])? => out.filter = Some(v),
+                _ if out.mdbook_preprocessor => return Err(args.unexpected()),
+                _ => args.positional(&mut out.path)?,
             }
         }
         Ok(Some(out))

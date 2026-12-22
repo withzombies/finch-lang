@@ -5,6 +5,7 @@
 //! `finchc check`, `finchc test`, `finchc new`, `finchc init`, and `dump-*`
 //! compiler inspection subcommands).
 
+pub mod args;
 pub mod backend;
 pub mod cache;
 pub mod cli;

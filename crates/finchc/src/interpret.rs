@@ -6,6 +6,7 @@ use finch_mir::{LowerOptions, lower_typed_package};
 use finch_sema::ImportGraph;
 use std::path::PathBuf;
 
+use crate::args::{ArgError, Args, Parsed};
 use crate::driver::{DriverError, check_loaded_project, report_warnings};
 use crate::project::load_project_for;
 
@@ -43,51 +44,47 @@ Pass a .finch file or a package. Unsupported operations stop at the call site.
 
 /// `None` asks the enclosing CLI to print its command help.
 pub fn parse(args: &[String]) -> Result<Option<InterpretArgs>, String> {
+    parse_options(args).map_err(|err| match err {
+        ArgError::MissingValue(flag) if flag == "--steps" => {
+            "--steps requires a positive integer".into()
+        }
+        ArgError::UnknownFlag(flag) => format!("unknown option `{flag}` for interpret"),
+        ArgError::ExtraPath(path) => {
+            format!("unexpected path `{path}` for interpret, pass program arguments after --")
+        }
+        ArgError::Conflict(detail) => detail.into(),
+        _ => "--filter requires a test name or substring".into(),
+    })
+}
+
+fn parse_options(args: &[String]) -> Parsed<InterpretArgs> {
     let mut out = InterpretArgs::default();
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
+    let mut args = Args::new(args);
+    while let Some(arg) = args.advance() {
+        match arg {
             "-h" | "--help" => return Ok(None),
             "--release" => out.release = true,
             "--compare" => out.compare = true,
             "--test" => out.test = true,
-            _ if arg == "--filter" || arg.starts_with("--filter=") => {
-                let filter = arg
-                    .strip_prefix("--filter=")
-                    .or_else(|| rest.next().map(String::as_str))
-                    .filter(|s| !s.is_empty())
-                    .ok_or("--filter requires a test name or substring")?;
-                out.filter = Some(filter.to_owned());
-            }
             "--stats" => out.stats = true,
             "--trace" => out.trace = true,
-            "--" => {
-                out.argv.extend(rest.cloned());
-                break;
+            "--" => out.argv = args.remaining(),
+            _ if let Some(filter) = args.value(&["--filter"])? => {
+                if filter.is_empty() {
+                    return Err(ArgError::MissingValue("--filter".into()));
+                }
+                out.filter = Some(filter);
             }
-            _ if arg == "--steps" || arg.starts_with("--steps=") => {
-                let raw = arg
-                    .strip_prefix("--steps=")
-                    .or_else(|| rest.next().map(String::as_str));
-                let n = raw
-                    .and_then(|s| s.parse().ok())
-                    .filter(|n| *n > 0)
-                    .ok_or("--steps requires a positive integer")?;
-                out.max_steps = Some(n);
+            _ if let Some(count) = args.value(&["--steps"])? => {
+                let steps = count.parse().ok().filter(|n| *n > 0);
+                out.max_steps =
+                    Some(steps.ok_or_else(|| ArgError::MissingValue("--steps".into()))?);
             }
-            _ if arg.starts_with('-') => {
-                return Err(format!("unknown option `{arg}` for interpret"));
-            }
-            _ if out.path.is_none() => out.path = Some(arg.into()),
-            _ => {
-                return Err(format!(
-                    "unexpected path `{arg}` for interpret, pass program arguments after --"
-                ));
-            }
+            _ => args.positional(&mut out.path)?,
         }
     }
     if out.filter.is_some() && !out.test {
-        return Err("--filter requires --test".into());
+        return Err(ArgError::Conflict("--filter requires --test"));
     }
     Ok(Some(out))
 }
