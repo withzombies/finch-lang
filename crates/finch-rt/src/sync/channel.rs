@@ -406,4 +406,83 @@ mod tests {
         assert_eq!(ch.send(99), Err(ChannelSendError::Closed(99)));
         assert_eq!(ch.recv(), Err(ChannelRecvError::Closed));
     }
+
+    /// Runs `wait` on other threads and returns once `ready` sees them all in
+    /// a queue. A thread that nobody wakes would wait for ever, so
+    /// [`Waiting::results`] joins them only after each has answered.
+    fn waiting<R: Send + 'static>(
+        ch: &Channel<u64>,
+        count: usize,
+        wait: fn(&Channel<u64>) -> R,
+        ready: fn(&ChannelState<u64>) -> usize,
+    ) -> Waiting<R> {
+        let (tx, answers) = std::sync::mpsc::channel();
+        let threads = (0..count)
+            .map(|_| {
+                let (ch, tx) = (ch.clone(), tx.clone());
+                std::thread::spawn(move || drop(tx.send(wait(&ch))))
+            })
+            .collect();
+        while ready(&ch.inner.lock().unwrap()) < count {
+            std::thread::yield_now();
+        }
+        Waiting { answers, threads }
+    }
+
+    struct Waiting<R> {
+        answers: std::sync::mpsc::Receiver<R>,
+        threads: Vec<std::thread::JoinHandle<()>>,
+    }
+
+    impl<R> Waiting<R> {
+        fn results(self, why: &str) -> Vec<R> {
+            let answer = |_: &_| {
+                // Miri has no real clock here and reports a deadlock itself.
+                if cfg!(miri) {
+                    self.answers.recv().ok()
+                } else {
+                    let limit = std::time::Duration::from_secs(20);
+                    self.answers.recv_timeout(limit).ok()
+                }
+            };
+            let results = self.threads.iter().map(answer);
+            let results = results.collect::<Option<Vec<_>>>().expect(why);
+            for thread in self.threads {
+                thread.join().unwrap();
+            }
+            results
+        }
+    }
+
+    #[test]
+    fn close_wakes_every_waiting_receiver() {
+        let ch = Channel::new(0);
+        let waiting = waiting(&ch, 2, Channel::recv, |st| st.receivers.len());
+        ch.close();
+        let results = waiting.results("a receiver of a closed channel must wake");
+        assert_eq!(results, [(), ()].map(|()| Err(ChannelRecvError::Closed)));
+    }
+
+    #[test]
+    fn close_returns_the_value_of_every_waiting_sender() {
+        let ch = Channel::new(0);
+        let waiting = waiting(&ch, 2, |ch| ch.send(7), |st| st.senders.len());
+        ch.close();
+        let results = waiting.results("a sender to a closed channel must wake");
+        assert_eq!(results, [7, 7].map(|n| Err(ChannelSendError::Closed(n))));
+    }
+
+    #[test]
+    fn a_receive_wakes_the_sender_whose_value_or_place_it_took() {
+        for capacity in [0, 1] {
+            let ch = Channel::new(capacity);
+            for _ in 0..capacity {
+                assert_eq!(ch.send(7), Ok(()));
+            }
+            let waiting = waiting(&ch, 1, |ch| ch.send(7), |st| st.senders.len());
+            assert_eq!(ch.recv(), Ok(7));
+            let results = waiting.results("the sender must wake after a receive");
+            assert_eq!(results, [Ok(())], "capacity {capacity}");
+        }
+    }
 }
